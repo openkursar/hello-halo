@@ -17,7 +17,6 @@ import {
   CliToolStore,
   EXTERNAL_VERSION,
   commandOnPath,
-  compareVersions,
   toolBlock,
   type CatalogToolStatus,
   type CliToolSkillSummary,
@@ -28,6 +27,7 @@ import {
 } from './store'
 import { CliToolError, isCliToolError, type CliToolErrorCode } from './errors'
 import type { CliCredentialBinding } from './credentials'
+import { compareSemver } from '../../../shared/semver'
 import type { CliSupportFilesConfig } from './support-files'
 import { PRESET_CATALOG_FILE, readPresetCatalog, type PresetCatalog } from './preset-catalog'
 import { BUNDLE_MAX_BYTES, readBundle, type BundleReference } from './bundle'
@@ -234,7 +234,7 @@ async function importPresets(cliStore: CliToolStore, presetDir: string, root: st
       const tool = (await cliStore.readState()).tools[result.id]
       const current = state.tools[result.id]?.current
       const canActivate = !bundled ||
-        (result.installed && !tool?.revoked && (!current || compareVersions(result.version, current) > 0))
+        (result.installed && !tool?.revoked && (!current || (current !== EXTERNAL_VERSION && compareSemver(result.version, current) > 0)))
       if (canActivate && shouldActivatePreset(state, result.id, result.version) && tool && tool.current !== result.version) {
         await cliStore.activateVersion(result.id, result.version)
       }
@@ -412,7 +412,7 @@ export function buildToolViews(
     const block = toolBlock(tool)
     const current = tool.current ? tool.versions[tool.current] : undefined
     const versions: CliToolVersionView[] = Object.entries(tool.versions)
-      .sort(([a], [b]) => (a === EXTERNAL_VERSION ? 1 : b === EXTERNAL_VERSION ? -1 : compareVersions(b, a)))
+      .sort(([a], [b]) => (a === EXTERNAL_VERSION ? 1 : b === EXTERNAL_VERSION ? -1 : compareSemver(b, a)))
       .map(([version, record]) => ({
         version,
         source: record.source,
@@ -564,5 +564,5 @@ export function shouldActivatePreset(stateBefore: CliToolState, toolId: string, 
   if (!tool?.current) return true
   const source = tool.versions[tool.current]?.source
   if (source === 'preset') return true
-  return source === 'catalog' && tool.autoInstall === true && compareVersions(version, tool.current) > 0
+  return source === 'catalog' && tool.autoInstall === true && compareSemver(version, tool.current) > 0
 }

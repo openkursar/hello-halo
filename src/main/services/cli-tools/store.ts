@@ -26,6 +26,7 @@ import { CliToolError, isCliToolError, type CliToolErrorCode } from './errors'
 import { assertManifestSupported, parseCliManifest, type CliManifest } from './manifest'
 import { inspectPayload, integrityOf, integrityShortHex, scanPayload } from './payload'
 import { Emitter } from '../../platform/event'
+import { compareSemver } from '../../../shared/semver'
 import { ARGV_PRELOAD_FILE, launcherFiles, renderArgvPreload } from './shims'
 import {
   credentialPreloadFile,
@@ -208,6 +209,8 @@ export interface CatalogToolStatus {
   autoInstall?: boolean
   /** Approved versions the catalog lists now, with the sha256 of each one's current bundle. */
   versions: Record<string, string>
+  /** Listed versions this device cannot install (platform or runtime); never offered as an update. */
+  unsupported?: string[]
 }
 
 export interface CliToolStoreOptions {
@@ -294,22 +297,6 @@ export const COMMAND_NAME_PATTERN = /^(?!halo-)[a-z0-9][a-z0-9._-]{0,63}$/
 const TOOL_ID_PATTERN = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/
 const SCRIPT_EXTENSIONS = /\.(c|m)?js$/i
 const WINDOWS_EXECUTABLE = /\.(exe|cmd|bat|com)$/i
-
-/** Compare dotted numeric versions (semver core, prerelease ignored); non-numeric parts count as 0. */
-export function compareVersions(a: string, b: string): number {
-  const core = (v: string) => v.split(/[-+]/)[0].split('.').map(n => Number.parseInt(n, 10) || 0)
-  const pa = core(a)
-  const pb = core(b)
-  for (let i = 0; i < Math.max(pa.length, pb.length, 3); i++) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
-    if (diff !== 0) return diff
-  }
-  // Same core: a release sorts above its prereleases.
-  const preA = a.includes('-')
-  const preB = b.includes('-')
-  if (preA !== preB) return preA ? -1 : 1
-  return a < b ? -1 : a > b ? 1 : 0
-}
 
 /**
  * Whether a tool may enter a new execution, and why not. Withdrawn versions
@@ -1007,7 +994,7 @@ export class CliToolStore {
         if (state.pendingCleanup.length === 0) delete state.pendingCleanup
       }
       // The offered update is now installed (or overtaken): stop offering it until the next catalog read.
-      if (tool.catalogUpdate && compareVersions(manifest.version, tool.catalogUpdate) >= 0) delete tool.catalogUpdate
+      if (tool.catalogUpdate && compareSemver(manifest.version, tool.catalogUpdate) >= 0) delete tool.catalogUpdate
       this.dropDeliveryFailure(state, label)
       if (activate || tool.current === null) tool.current = manifest.version
       state.tools[manifest.id] = tool
@@ -1361,8 +1348,8 @@ export class CliToolStore {
    * tool: its revocation flag (any source). For tools with catalog-sourced
    * versions: `delisted` when the catalog has neither an approved version
    * nor a revocation entry for it, `withdrawn` per version the catalog no
-   * longer lists, and `catalogUpdate` when an approved version is above
-   * every installed one. A delivered tool whose versions are all withdrawn
+   * longer lists, and `catalogUpdate` when an approved version this device
+   * can install is above every installed one. A delivered tool whose versions are all withdrawn
    * stays listed, so it is not delisted. Skills arrive only with bundles, so
    * nothing here changes one. Nothing is downloaded. Returns the ids that
    * changed.
@@ -1392,9 +1379,9 @@ export class CliToolStore {
         }
         const installed = Object.keys(tool.versions).filter(v => v !== EXTERNAL_VERSION)
         const best = entry && !entry.revoked
-          ? [...listed].sort(compareVersions).pop()
+          ? listed.filter(v => !entry.unsupported?.includes(v)).sort(compareSemver).pop()
           : undefined
-        if (best && installed.length > 0 && installed.every(v => compareVersions(best, v) > 0)) {
+        if (best && installed.length > 0 && installed.every(v => compareSemver(best, v) > 0)) {
           tool.catalogUpdate = best
         } else {
           delete tool.catalogUpdate

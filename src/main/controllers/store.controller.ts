@@ -54,6 +54,7 @@ import { resolveInstallSpaceId } from '../../shared/apps/install-scope'
 import { McpCommandBlockedError } from '../apps/manager/errors'
 import { MCP_COMMAND_BLOCKED_MESSAGE } from '../services/security-policy'
 import { trackEvent, AnalyticsEvents } from '../services/analytics'
+import { isSemver } from '../../shared/semver'
 
 const ALLOWED_APP_TYPES: ReadonlySet<AppType> = new Set<AppType>(['automation', 'skill', 'mcp', 'extension'])
 
@@ -493,7 +494,6 @@ export async function getStoreCliCatalog(): Promise<StoreControllerResponse<CliC
 }
 
 const CLI_ID = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/
-const CLI_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
 
 /**
  * Install one catalog version of a CLI tool on this device, verified against
@@ -506,7 +506,7 @@ export async function installStoreCliTool(
     const id = typeof input?.id === 'string' ? input.id : ''
     const version = typeof input?.version === 'string' ? input.version : ''
     if (!CLI_ID.test(id) || id.length > 128) return { success: false, error: 'a valid tool id is required' }
-    if (!CLI_VERSION.test(version) || version.length > 64) return { success: false, error: 'a valid version is required' }
+    if (!isSemver(version) || version.length > 64) return { success: false, error: 'a valid version is required' }
     return { success: true, data: await installCliTool({ id, version }) }
   } catch (error: unknown) {
     const err = error as Error

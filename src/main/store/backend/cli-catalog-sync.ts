@@ -29,7 +29,6 @@
 import {
   EXTERNAL_VERSION,
   batchCurrentToolChanges,
-  compareVersions,
   isCliToolError,
   readCliToolState,
   recordCliDeliveryFailure,
@@ -38,12 +37,14 @@ import {
   type CliToolRecord,
   type CliToolState,
 } from '../../services/cli-tools'
+import { compareSemver } from '../../../shared/semver'
 import { STORE_NOT_SIGNED_IN } from '../../../shared/store/store-types'
 import type { CliCatalogSyncResult } from '../../../shared/store/store-types'
 import {
   applyStatus,
   downloadAndInstall,
   hasCliCatalogSource,
+  installableHere,
   loadCatalog,
   type CatalogToolRecord,
 } from './cli-catalog'
@@ -98,7 +99,7 @@ export class CliCatalogSchedule {
 export type DeliveryStep = { action: 'install' | 'activate' | 'realign'; version: string }
 
 function highest(versions: string[]): string | undefined {
-  return [...versions].sort(compareVersions).pop()
+  return [...versions].sort(compareSemver).pop()
 }
 
 type DeliveryFailures = CliToolState['deliveryFailures']
@@ -132,10 +133,7 @@ export function planDelivery(
   failures: DeliveryFailures,
   nodeVersion: string,
 ): DeliveryStep | null {
-  const candidates = tool.versions.filter(v =>
-    v.view.supported &&
-    (!v.view.minNode || compareVersions(nodeVersion, v.view.minNode) >= 0) &&
-    !refused(tool, v, failures))
+  const candidates = tool.versions.filter(v => installableHere(v.view, nodeVersion) && !refused(tool, v, failures))
   const best = highest(candidates.map(v => v.view.version))
   if (!installed) return best ? { action: 'install', version: best } : null
 

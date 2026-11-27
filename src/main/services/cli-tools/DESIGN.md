@@ -51,7 +51,9 @@ rejected, and new fields require a new schema id.
 Required manifest fields:
 
 - `id`: reverse-DNS.
-- `version`: semver. One id and version always maps to one content.
+- `version`: strict semver. One id and version always maps to one content.
+  Versions are ordered by semver precedence (`src/shared/semver.ts`):
+  `1.0.0-rc.10` follows `1.0.0-rc.9`, build metadata does not count.
 - `commands[]`: each item has a `name` and an `entry`. `entry` is a `.js`,
   `.mjs` or `.cjs` file under `payload/`, or an extensionless script as npm
   `bin` entries often are. Command names cannot begin with
@@ -516,7 +518,8 @@ For each tool with a catalog version installed:
   that never came from the catalog are never delisted.
 - Each catalog version that is no longer listed gets `withdrawn`. This is
   advice only: it does not disable the version, and the UI suggests updating.
-- `catalogUpdate` holds the newest listed version that is higher than every
+- `catalogUpdate` holds the newest listed version this device can install
+  (its platform and the bundled runtime's Node) that is higher than every
   installed one. A revoked tool gets none. Nothing is downloaded until the
   user confirms; the UI then calls the store's `installCliTool`.
 - `autoInstall` mirrors the catalog's mark (administrator delivery, see

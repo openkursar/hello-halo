@@ -22,6 +22,7 @@
  */
 
 import { getPrimaryRegistry } from '../registry.service'
+import { isSemver, meetsMinimumVersion } from '../../../shared/semver'
 import { getAdapter } from '../adapters'
 import {
   BUNDLE_MAX_BYTES,
@@ -41,7 +42,6 @@ import type { RegistryAdapter } from '../adapters/types'
 export const CLI_CATALOG_SCHEMA = 'halo.cli.catalog/2'
 
 const ID_PATTERN = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/
-const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
 const SHA256_HEX = /^[0-9a-f]{64}$/
 
 /** A catalog version with the fields only the main process may see. */
@@ -106,7 +106,7 @@ function parseVersion(raw: unknown, id: string): CatalogVersionRecord | null {
   if (!raw || typeof raw !== 'object') return null
   const v = raw as Record<string, unknown>
   const version = readString(v.version, 64)
-  if (!version || !VERSION_PATTERN.test(version)) return null
+  if (!version || !isSemver(version)) return null
   const bundle = parseBundle(v.bundle, id, version)
   if (!bundle) return null
   const platforms = Array.isArray(v.platforms)
@@ -225,14 +225,27 @@ export async function loadCatalog(): Promise<{ tools: CatalogToolRecord[]; chang
   return { tools, changed: await applyStatus(tools) }
 }
 
-/** What `applyCatalogStatus` needs from a parsed catalog; exported for tests. */
-export function catalogStatusOf(tools: CatalogToolRecord[]): CatalogToolStatus[] {
-  return tools.map(tool => ({
-    id: tool.id,
-    revoked: tool.revoked,
-    versions: Object.fromEntries(tool.versions.map(v => [v.view.version, v.bundle.sha256])),
-    ...(tool.autoInstall ? { autoInstall: true } : {}),
-  }))
+/** Whether this device can install a listed version: its platform, and the bundled runtime's Node. */
+export function installableHere(view: CliCatalogVersion, nodeVersion: string = process.versions.node): boolean {
+  return view.supported && (!view.minNode || meetsMinimumVersion(nodeVersion, view.minNode))
+}
+
+/**
+ * What `applyCatalogStatus` needs from a parsed catalog; exported for tests.
+ * Every listed version counts for withdrawal and revocation; only those this
+ * device can install count as an update.
+ */
+export function catalogStatusOf(tools: CatalogToolRecord[], nodeVersion: string = process.versions.node): CatalogToolStatus[] {
+  return tools.map(tool => {
+    const unsupported = tool.versions.filter(v => !installableHere(v.view, nodeVersion)).map(v => v.view.version)
+    return {
+      id: tool.id,
+      revoked: tool.revoked,
+      versions: Object.fromEntries(tool.versions.map(v => [v.view.version, v.bundle.sha256])),
+      ...(unsupported.length > 0 ? { unsupported } : {}),
+      ...(tool.autoInstall ? { autoInstall: true } : {}),
+    }
+  })
 }
 
 export async function applyStatus(tools: CatalogToolRecord[]): Promise<string[]> {

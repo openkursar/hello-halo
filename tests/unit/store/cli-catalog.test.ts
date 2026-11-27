@@ -564,3 +564,52 @@ describe('cli catalog: administrator delivery', () => {
     expect(schedule.isDue()).toBe(true)
   })
 })
+
+describe('cli catalog: version order and what this device can install', () => {
+  const elsewhere = process.platform === 'win32' ? 'linux-x64' : 'win32-x64'
+
+  it('orders prereleases by number: rc.10 is delivered and offered over rc.9', async () => {
+    const rc9 = bundleOf('1.0.0-rc.9')
+    let body = catalogBody([tool([versionEntry('1.0.0-rc.9', rc9)], { latest: '1.0.0-rc.9' })])
+    const { catalog, sync, host } = await load({ fetchCliCatalog: vi.fn(async () => ({ status: 'ok', document: body })), downloadCliPackage: downloads(rc9) })
+
+    const [listed] = catalog.parseCliCatalog(catalogBody([tool([versionEntry('1.0.0-rc.9'), versionEntry('1.0.0-rc.10')], { autoInstall: true })]))
+    expect(sync.planDelivery(listed, undefined, undefined, '22.14.0')).toEqual({ action: 'install', version: '1.0.0-rc.10' })
+
+    await catalog.installCliTool({ id: ID, version: '1.0.0-rc.9' })
+    body = catalogBody([tool([versionEntry('1.0.0-rc.10'), versionEntry('1.0.0-rc.9', rc9)], { latest: '1.0.0-rc.10' })])
+    await sync.syncCliCatalogNow()
+    expect((await host.readCliToolState())!.tools[ID].catalogUpdate).toBe('1.0.0-rc.10')
+  })
+
+  it('offers an update only for a version this device supports; revocation still reads every listed version', async () => {
+    const shipped = bundleOf('1.0.0')
+    let body = catalogBody([tool([versionEntry('1.0.0', shipped)])])
+    const { catalog, sync, host } = await load({ fetchCliCatalog: vi.fn(async () => ({ status: 'ok', document: body })), downloadCliPackage: downloads(shipped) })
+    await catalog.installCliTool({ id: ID, version: '1.0.0' })
+
+    body = catalogBody([tool([
+      versionEntry('3.0.0', FAKE, { platforms: [elsewhere] }),
+      versionEntry('2.0.0', FAKE, { minNode: '999' }),
+      versionEntry('1.0.0', shipped),
+    ], { latest: '3.0.0' })])
+    expect((await sync.syncCliCatalogNow()).updates).toBe(0)
+    let record = (await host.readCliToolState())!.tools[ID]
+    expect(record.catalogUpdate).toBeUndefined()
+    expect(record.versions['1.0.0'].withdrawn).toBeUndefined()
+
+    body = catalogBody([tool([
+      versionEntry('3.0.0', FAKE, { platforms: [elsewhere] }),
+      versionEntry('1.5.0'),
+      versionEntry('1.0.0', shipped),
+    ], { latest: '3.0.0' })])
+    await sync.syncCliCatalogNow()
+    expect((await host.readCliToolState())!.tools[ID].catalogUpdate).toBe('1.5.0')
+
+    body = catalogBody([tool([versionEntry('3.0.0', FAKE, { platforms: [elsewhere] })], { latest: '3.0.0', revoked: true })])
+    await sync.syncCliCatalogNow()
+    record = (await host.readCliToolState())!.tools[ID]
+    expect(record.revoked).toBe(true)
+    expect(record.catalogUpdate).toBeUndefined()
+  })
+})

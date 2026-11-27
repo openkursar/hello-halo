@@ -4,7 +4,7 @@
  * only; see DESIGN.md.
  */
 
-export { CliToolStore, COMMAND_NAME_PATTERN, EXTERNAL_VERSION, GUIDE_MAX_BYTES, commandOnPath, compareVersions, toolBlock } from './store'
+export { CliToolStore, COMMAND_NAME_PATTERN, EXTERNAL_VERSION, GUIDE_MAX_BYTES, commandOnPath, toolBlock } from './store'
 export {
   applyCatalogRevocations,
   applyCatalogStatus,

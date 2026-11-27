@@ -441,7 +441,8 @@ a service), and the store stays the only owner of source transport.
   `delisted` (installed from the catalog, now unlisted or listed with no
   version: excluded from new executions), `withdrawn` per version (advice only;
   the version stays usable and an update is suggested) and `catalogUpdate`
-  (a newer listed version; nothing is downloaded until the user confirms).
+  (a newer listed version this device can install; nothing is downloaded
+  until the user confirms).
   Parsing keeps zero-version tools for this purpose. `fetchCliCatalog` drops
   them from the view, and a failed read applies nothing.
 - **When the catalog is read.** `backend/cli-catalog-sync.ts` decides.
