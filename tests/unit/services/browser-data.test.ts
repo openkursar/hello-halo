@@ -51,6 +51,30 @@ describe('shared browser data cleanup', () => {
     log.mockRestore()
   })
 
+  it('puts back what Halo keeps in the browser before open pages reload, and does not wait on it forever', async () => {
+    const page = { id: 1, session: native, isDestroyed: () => false, reload: vi.fn() }
+    native.getAllWebContents.mockReturnValue([page])
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const restore = vi.fn(async () => { expect(page.reload).not.toHaveBeenCalled() })
+    const stop = browser.onBrowserDataCleared(restore)
+    await clearData()
+    expect(restore).toHaveBeenCalledOnce()
+    expect(native.clearCache.mock.invocationCallOrder[0]).toBeLessThan(restore.mock.invocationCallOrder[0])
+    expect(page.reload).toHaveBeenCalledOnce()
+    stop()
+
+    vi.useFakeTimers()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const stopHung = browser.onBrowserDataCleared(() => new Promise<void>(() => {}))
+    const cleared = clearData()
+    await vi.advanceTimersByTimeAsync(10_000)
+    await expect(cleared).resolves.toBeUndefined()
+    expect(page.reload).toHaveBeenCalledTimes(2)
+    stopHung()
+    vi.useRealTimers()
+    warn.mockRestore()
+  })
+
   it('shares in-flight cleanup and permits another completed request', async () => {
     let finish!: () => void
     native.clearStorageData.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))

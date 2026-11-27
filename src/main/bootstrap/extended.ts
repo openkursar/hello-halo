@@ -66,8 +66,8 @@ import { initializeHealthSystem, setSessionCleanupFn } from '../services/health'
 import { closeAllV2Sessions, initializeSdkRuntime, closeSdkRuntime, requestSessionRebuild, getHeadlessElectronPath } from '../services/agent'
 import { initCliTools } from '../services/cli-tools'
 import { createCliToolSkillStartup } from './cli-tool-skills'
-import { getToolCredentialBindings, initEnterpriseIdentity, issueModelAccountCredential, shutdownEnterpriseIdentity } from '../services/enterprise-identity'
-import { getBrowserSession } from '../services/browser-view.service'
+import { getToolCredentialBindings, initEnterpriseIdentity, issueModelAccountCredential, restoreOrgBrowserCookies, shutdownEnterpriseIdentity } from '../services/enterprise-identity'
+import { getBrowserSession, onBrowserDataCleared } from '../services/browser-view.service'
 import { ENTERPRISE_IDENTITY_CHANGED_EVENT } from '../../shared/rpc/contracts/enterprise-identity.contract'
 import { registerHealthHandlers } from '../ipc/health'
 import { initBackground, shutdownBackground, getBackgroundService, setDaemonStealthInjector } from '../platform/background'
@@ -1529,6 +1529,8 @@ export function initializeExtendedServices(): void {
     onDidChangeModelAccounts: followOrganizationSignIn,
   })
   getAISourceManager().setOrganizationSignIn(issueModelAccountCredential)
+  // Clearing browser data is clearing a cache, not signing out of the organization.
+  onBrowserDataCleared(restoreOrgBrowserCookies)
   // Paths only; the idle task prepares the store and writes launchers and skills.
   const supportFiles = loadProductConfig().cliTools?.supportFiles
   const cliRoot = join(app.getPath('userData'), 'cli')

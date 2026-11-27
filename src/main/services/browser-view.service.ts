@@ -1258,6 +1258,17 @@ export function getBrowserSession(): Electron.Session {
 }
 
 let browserDataCleanup: Promise<void> | null = null
+const restoresAfterClear = new Set<() => Promise<void>>()
+const RESTORE_AFTER_CLEAR_MS = 10_000
+
+/**
+ * Puts back what Halo itself keeps in the shared browser (not the person's
+ * own browsing) after its data is cleared, before open pages reload.
+ */
+export function onBrowserDataCleared(restore: () => Promise<void>): () => void {
+  restoresAfterClear.add(restore)
+  return () => { restoresAfterClear.delete(restore) }
+}
 
 /** Clears only the shared browser session; concurrent callers share completion or failure. */
 export function clearBrowserData(): Promise<void> {
@@ -1267,6 +1278,15 @@ export function clearBrowserData(): Promise<void> {
     const browserSession = session.fromPartition('persist:browser')
     await browserSession.clearStorageData()
     await browserSession.clearCache()
+    await Promise.all([...restoresAfterClear].map(restore => new Promise<void>(resolve => {
+      const timer = setTimeout(() => {
+        console.warn('[Browser] Restoring after clearing browser data is still running; pages reload without waiting')
+        resolve()
+      }, RESTORE_AFTER_CLEAR_MS)
+      restore().catch(error => {
+        console.warn('[Browser] Could not restore after clearing browser data', { message: error instanceof Error ? error.message : String(error) })
+      }).finally(() => { clearTimeout(timer); resolve() })
+    })))
     // A page left running keeps its session in memory and would write the
     // cleared cookies/storage straight back, so every open page starts over.
     const reloaded = browserViewManager.reloadSessionPages(browserSession)

@@ -216,6 +216,11 @@ export function getOrgMailboxCredential(): Promise<OrgMailbox> {
   return service?.mailboxCredential() ?? Promise.reject(new OrgMailboxError('unavailable'))
 }
 
+/** After the built-in browser's data was cleared: signed-in pages get the sign-in's cookies back. Memory only when unused. */
+export function restoreOrgBrowserCookies(): Promise<void> {
+  return service?.restoreBrowserCookies() ?? Promise.resolve()
+}
+
 export async function retryEnterpriseIdentity(): Promise<OrgSignInState> {
   return (await getService()?.retry()) ?? peekEnterpriseIdentityState()
 }

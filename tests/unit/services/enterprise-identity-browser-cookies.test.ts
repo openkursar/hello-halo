@@ -106,6 +106,25 @@ describe('organization browser cookies', () => {
     expect(store.jar.has('docs.example.com|/|SITE')).toBe(true)
   })
 
+  it('writes the cookies again at once after the browser data was cleared, and only while signed in', async () => {
+    const store = fakeStore()
+    const p = provider(() => [ticket('first')])
+    const cookies = new OrgBrowserCookies({ store: () => store, recordFile })
+    cookies.sync(p, 'alice', 'alice|intranet')
+    await flush()
+    store.jar.clear()
+    await cookies.restore()
+    await flush()
+    expect(store.jar.get('.example.com|/|TICKET')!.value).toBe('first')
+    expect(p.browserCookies).toHaveBeenCalledTimes(2)
+
+    await cookies.withdraw()
+    await cookies.restore()
+    await flush()
+    expect(store.jar.has('.example.com|/|TICKET')).toBe(false)
+    expect(p.browserCookies).toHaveBeenCalledTimes(2)
+  })
+
   it('ends the previous person\'s page sessions when a different person signs in, also after a restart', async () => {
     const store = fakeStore()
     const first = new OrgBrowserCookies({ store: () => store, recordFile })

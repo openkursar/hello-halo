@@ -145,6 +145,16 @@ export class OrgBrowserCookies {
     else this.arm()
   }
 
+  /** The browser's data was cleared: write the current sign-in's cookies again now. */
+  restore(): Promise<void> {
+    if (this.disposed || this.basis === null) return Promise.resolve()
+    // An answer already on its way may have been written before the clearing.
+    this.generation++
+    this.failures = 0
+    this.refreshAt = this.now()
+    return this.fetch()
+  }
+
   /** Remove what Halo wrote; pages the person signed in to keep their own sessions. */
   withdraw(): Promise<void> {
     this.generation++

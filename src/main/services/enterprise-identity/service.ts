@@ -354,6 +354,11 @@ export class EnterpriseIdentityService {
     return mailbox
   }
 
+  /** The built-in browser's data was cleared; the sign-in's page cookies are written again. */
+  restoreBrowserCookies(): Promise<void> {
+    return this.cookies?.restore() ?? Promise.resolve()
+  }
+
   retry(): Promise<OrgSignInState> {
     return this.retryTask ??= Promise.resolve().then(async () => {
       if (this.disposed) return this.state
