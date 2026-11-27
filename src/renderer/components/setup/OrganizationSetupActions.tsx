@@ -3,6 +3,7 @@ import { useTranslation } from '../../i18n'
 import { useOrgSignInStore } from '../../stores/org-sign-in.store'
 import { orgSignInCardView } from '../org-sign-in/org-sign-in-view'
 import { OrgSignInNotice } from '../org-sign-in/OrgSignInNotice'
+import { OrgSignInProgress } from '../org-sign-in/OrgSignInProgress'
 
 interface OrganizationSetupActionsProps {
   hasModel: boolean
@@ -14,7 +15,7 @@ interface OrganizationSetupActionsProps {
 
 export function OrganizationSetupActions({ hasModel, onSkip, onSignedIn }: OrganizationSetupActionsProps) {
   const { t } = useTranslation()
-  const { state, readFailed, start, signIn, retry, lastResult } = useOrgSignInStore()
+  const { state, readFailed, start, signIn, retry } = useOrgSignInStore()
   const [busy, setBusy] = useState(false)
   useEffect(() => { start() }, [start])
   const view = orgSignInCardView(state, readFailed, true)
@@ -33,8 +34,7 @@ export function OrganizationSetupActions({ hasModel, onSkip, onSignedIn }: Organ
       {view.notice && <OrgSignInNotice notice={view.notice} />}
       {view.offerRetry && <button type="button" disabled={busy} onClick={() => void retry()} className={primary}>{t('Retry')}</button>}
       {view.offerSignIn && <button type="button" disabled={busy || state?.signingIn} onClick={() => void run(signInThenLeave)} className={primary}>{t('Sign in to {{name}}', { name })}</button>}
-      {lastResult === 'failed' && <p role="alert" className="text-sm text-destructive">{t('Sign-in did not complete. Please try again.')}</p>}
-      {lastResult === 'expired' && <p role="alert" className="text-sm text-destructive">{t('The sign-in page timed out. Please try again.')}</p>}
+      <OrgSignInProgress className="text-sm" />
       <button type="button" disabled={busy || state?.signingIn} onClick={() => void run(view.signedIn ? onSignedIn : onSkip)} className={view.signedIn && !view.offerSignIn ? primary : 'min-h-11 text-sm text-muted-foreground hover:text-foreground'}>
         {view.signedIn ? t('Continue') : t('Skip organization sign-in')}
       </button>

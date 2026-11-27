@@ -7,11 +7,11 @@ import { useTranslation, getCurrentLanguage } from '../../i18n'
 import { useOrgSignInStore } from '../../stores/org-sign-in.store'
 import { AISourceInlinePanel } from '../settings/AISourceInlinePanel'
 import { joinLabels } from './org-sign-in-view'
+import { OrgSignInProgress } from './OrgSignInProgress'
 
 export function OrgSignInOption({ busy }: { busy: boolean }) {
   const { t } = useTranslation()
   const state = useOrgSignInStore(s => s.state)
-  const lastResult = useOrgSignInStore(s => s.lastResult)
   const signIn = useOrgSignInStore(s => s.signIn)
   const name = state?.name || t('Organization')
   const labels = state?.capabilities.map(capability => capability.label) ?? []
@@ -29,8 +29,7 @@ export function OrgSignInOption({ busy }: { busy: boolean }) {
         busy={busy || state?.signingIn}
         onOpen={() => void signIn()}
       />
-      {lastResult === 'failed' && <p role="alert" className="mt-1 pl-1 text-xs text-halo-warning">{t('Sign-in did not complete. Please try again.')}</p>}
-      {lastResult === 'expired' && <p role="alert" className="mt-1 pl-1 text-xs text-halo-warning">{t('The sign-in page timed out. Please try again.')}</p>}
+      <OrgSignInProgress className="mt-1 pl-1 text-xs" />
     </div>
   )
 }

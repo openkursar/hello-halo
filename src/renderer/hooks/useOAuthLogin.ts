@@ -9,8 +9,8 @@
  */
 
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../api'
 import { useTranslation } from '../i18n'
+import { cancelAccountLogin, finishAccountLogin, startAccountLogin, type AccountLogin } from '../services/account-login'
 
 export type OAuthLoginPhase = 'starting' | 'waiting' | 'redirect'
 
@@ -36,6 +36,7 @@ export interface OAuthLoginView {
 interface LoginOwner {
   provider: string
   loginId?: string
+  login?: AccountLogin
 }
 
 interface UseOAuthLoginOptions {
@@ -58,16 +59,8 @@ export function useOAuthLogin({ onSignedIn, onError }: UseOAuthLoginOptions) {
   /** Returns the failure text, or null when the login is gone either way. */
   const cancelOwned = async (owner: LoginOwner): Promise<string | null> => {
     if (!owner.loginId) return null
-    try {
-      const result = await api.authCancelLogin(owner.provider, owner.loginId)
-      if (result.success) return null
-      // The error text may echo authorization details; the log names only the provider.
-      console.warn(`[OAuthLogin] Could not cancel login for ${owner.provider}`)
-      return result.error || t('Unable to cancel login')
-    } catch {
-      console.warn(`[OAuthLogin] Could not cancel login for ${owner.provider}`)
-      return t('Unable to cancel login')
-    }
+    const failure = await cancelAccountLogin(owner.provider, owner.loginId)
+    return failure && (failure.error || t('Unable to cancel login'))
   }
 
   useEffect(() => {
@@ -119,28 +112,28 @@ export function useOAuthLogin({ onSignedIn, onError }: UseOAuthLoginOptions) {
     callbacksRef.current.onError(null)
     setLogin({ provider, phase: 'starting' })
     try {
-      const result = await api.authStartLogin(provider)
-      if (result.data?.loginId) owner.loginId = result.data.loginId
+      const started = await startAccountLogin(provider)
+      owner.loginId = started.ok ? started.login.loginId : started.loginId
       if (!isCurrent(owner)) {
         await cancelOwned(owner)
         return
       }
-      if (!result.success || !result.data) throw new Error(result.error || t('Failed to start login'))
-      const { loginId, loginUrl, state, userCode, verificationUri, redirectUri } = result.data
+      if (!started.ok) throw new Error(started.error || t('Failed to start login'))
+      const login = owner.login = started.login
 
-      if (redirectUri && loginUrl) {
+      if (login.redirect) {
         setLogin({
           provider,
           phase: 'redirect',
-          redirect: { loginUrl, manualCode: '', windowOpen: false, submitting: false, copied: false, error: null }
+          redirect: { loginUrl: login.loginUrl, manualCode: '', windowOpen: false, submitting: false, copied: false, error: null }
         })
         return
       }
 
-      setLogin({ provider, phase: 'waiting', userCode, verificationUri })
-      const completed = await api.authCompleteLogin(provider, state, loginId)
+      setLogin({ provider, phase: 'waiting', userCode: login.userCode, verificationUri: login.verificationUri })
+      const completed = await finishAccountLogin(login, 'wait')
       if (!isCurrent(owner)) return
-      if (!completed.success) throw new Error(completed.error || t('Login failed'))
+      if (!completed.ok) throw new Error(completed.error || t('Login failed'))
       await finish(owner)
     } catch (error) {
       await fail(owner, error)
@@ -150,16 +143,14 @@ export function useOAuthLogin({ onSignedIn, onError }: UseOAuthLoginOptions) {
   const completeRedirect = async (manual: boolean) => {
     const owner = ownerRef.current
     const redirect = login?.redirect
-    if (!owner?.loginId || !redirect || redirect.windowOpen || redirect.submitting) return
+    if (!owner?.login || !redirect || redirect.windowOpen || redirect.submitting) return
     const code = redirect.manualCode.trim()
     if (manual && !code) return
     updateRedirect({ windowOpen: !manual, submitting: manual, error: null })
     try {
-      const result = manual
-        ? await api.authCompleteLogin(owner.provider, code, owner.loginId)
-        : await api.authOpenLoginWindow(owner.provider, owner.loginId)
+      const result = await finishAccountLogin(owner.login, manual ? { code } : 'window')
       if (!isCurrent(owner)) return
-      if (!result.success) throw new Error(result.error || t('Login failed'))
+      if (!result.ok) throw new Error(result.error || t('Login failed'))
       await finish(owner)
     } catch (error) {
       await fail(owner, error)

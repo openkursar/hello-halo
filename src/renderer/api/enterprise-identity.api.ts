@@ -1,8 +1,22 @@
 import { ENTERPRISE_IDENTITY_CHANGED_EVENT, type enterpriseIdentityRpc } from '../../shared/rpc/contracts/enterprise-identity.contract'
 import type { RpcClient } from '../../shared/rpc/define'
 import type { OrgSignInState } from '../../shared/types/enterprise-identity'
-import { httpRequest, isElectron, onEvent } from './_shared'
+import { getServerUrl, httpRequest, isElectron, onEvent } from './_shared'
 import { ensureExtendedServicesReady } from './bootstrap-ready'
+
+/** What the server a remote client last read its settings from said; another server says nothing yet. */
+let remoteOffer: { server: string | null; offered: boolean } | null = null
+
+/** Records whether the server just read offers the organization sign-in to remote clients. */
+export function setRemoteOrgSignIn(offered: boolean): void {
+  remoteOffer = { server: getServerUrl(), offered }
+}
+
+/** Whether this client shows the organization sign-in at all; synchronous, so screens can branch on it while rendering. */
+export function orgSignInOffered(): boolean {
+  if (isElectron()) return window.haloOrgSignIn === true
+  return remoteOffer?.server === getServerUrl() && remoteOffer.offered
+}
 
 async function desktop<T>(operation: () => Promise<T>): Promise<T> {
   await ensureExtendedServicesReady()

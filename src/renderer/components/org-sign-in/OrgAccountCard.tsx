@@ -13,6 +13,7 @@ import { useOrgSignInStore } from '../../stores/org-sign-in.store'
 import { Disclosure } from '../ui/Disclosure'
 import { OrgCapabilityList } from './OrgCapabilityList'
 import { OrgSignInNotice } from './OrgSignInNotice'
+import { OrgSignInProgress } from './OrgSignInProgress'
 import { joinLabels, orgSignInCardView, WORK_MAILBOX_ANCHOR } from './org-sign-in-view'
 
 /** Where the card is found when no model account came with the sign-in. */
@@ -37,7 +38,6 @@ export function OrgAccountCard({ account, chosen, expanded, busy, editor, onTogg
   const { t } = useTranslation()
   const state = useOrgSignInStore(s => s.state)
   const readFailed = useOrgSignInStore(s => s.readFailed)
-  const lastResult = useOrgSignInStore(s => s.lastResult)
   const signIn = useOrgSignInStore(s => s.signIn)
   const signOut = useOrgSignInStore(s => s.signOut)
   const retry = useOrgSignInStore(s => s.retry)
@@ -154,8 +154,7 @@ export function OrgAccountCard({ account, chosen, expanded, busy, editor, onTogg
               open: () => document.getElementById(WORK_MAILBOX_ANCHOR)?.scrollIntoView({ behavior: 'smooth', block: 'center' }),
             } : undefined}
           />}
-          {lastResult === 'failed' && <p className="text-xs text-halo-warning">{t('Sign-in did not complete. Please try again.')}</p>}
-          {lastResult === 'expired' && <p className="text-xs text-halo-warning">{t('The sign-in page timed out. Please try again.')}</p>}
+          <OrgSignInProgress />
 
           {view.tools.length > 0 && (
             <Disclosure title={t('Tools that use this sign-in')}>

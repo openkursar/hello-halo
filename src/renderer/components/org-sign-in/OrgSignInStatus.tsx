@@ -10,7 +10,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertTriangle, Building2, CircleAlert, Loader2 } from 'lucide-react'
 import { useTranslation } from '../../i18n'
-import { isElectron, orgSignInOffered } from '../../api/transport'
+import { isElectron } from '../../api/transport'
+import { orgSignInOffered } from '../../api/enterprise-identity.api'
 import { useOrgSignInStore } from '../../stores/org-sign-in.store'
 import { QuotaRing, useComposerQuota } from '../ai-config/QuotaPill'
 import { QuotaDetails } from '../ai-config/QuotaPopover'
@@ -18,6 +19,7 @@ import { useAppStore } from '../../stores/app.store'
 import { orgIndicatorView, orgMailboxSetupCapability } from './org-sign-in-view'
 import { OrgCapabilityList } from './OrgCapabilityList'
 import { OrgSignInNotice } from './OrgSignInNotice'
+import { OrgSignInProgress } from './OrgSignInProgress'
 
 interface OrgSignInStatusProps {
   /** The sign-in button above the home page's empty conversation, shown only while signed out; otherwise the indicator. */
@@ -34,7 +36,6 @@ function OrgSignInIndicator({ invitation, quotaSourceId }: { invitation: boolean
   const { t } = useTranslation()
   const state = useOrgSignInStore(s => s.state)
   const readFailed = useOrgSignInStore(s => s.readFailed)
-  const lastResult = useOrgSignInStore(s => s.lastResult)
   const start = useOrgSignInStore(s => s.start)
   const retry = useOrgSignInStore(s => s.retry)
   const [retrying, setRetrying] = useState(false)
@@ -105,9 +106,6 @@ function OrgSignInIndicator({ invitation, quotaSourceId }: { invitation: boolean
       : <QuotaRing ratio={quota.ratio} low={quota.low} filled={quota.hasBar} />
 
   const canAct = desktop && !state?.signingIn
-  const resultNote = lastResult === 'failed'
-    ? t('Sign-in did not complete. Please try again.')
-    : lastResult === 'expired' ? t('The sign-in page timed out. Please try again.') : null
 
   if (invitation) {
     if (!desktop || state?.status !== 'signed-out' || notice) return null
@@ -116,7 +114,7 @@ function OrgSignInIndicator({ invitation, quotaSourceId }: { invitation: boolean
         <button type="button" data-testid="org-sign-in-invitation" disabled={state?.signingIn} onClick={() => void signIn()} className="inline-flex min-h-11 max-w-full items-center gap-2 rounded-lg bg-primary/10 px-4 py-2 text-sm font-medium text-primary hover:bg-primary/20 disabled:opacity-60">
           <Building2 aria-hidden="true" className="h-4 w-4 shrink-0" /><span className="break-words">{t('Sign in to {{name}}', { name })}</span>
         </button>
-        {resultNote && <p role="alert" className="mt-1 text-xs text-halo-warning">{resultNote}</p>}
+        <OrgSignInProgress className="mt-1 text-xs" />
       </div>
     )
   }
@@ -159,7 +157,7 @@ function OrgSignInIndicator({ invitation, quotaSourceId }: { invitation: boolean
               />
             )}
 
-            {resultNote && <p className="text-xs text-halo-warning">{resultNote}</p>}
+            <OrgSignInProgress />
 
             {view.offerRetry && (
               <button type="button" disabled={retrying || state?.signingIn} onClick={() => {

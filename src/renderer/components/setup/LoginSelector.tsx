@@ -26,9 +26,11 @@ import { getApiKeyProviders, type BuiltinProvider } from '../../types'
 import { getProviderIcon } from '../icons/BrandIcons'
 import { ProviderIconTile } from '../icons/ProviderIconTile'
 import brandMarkAnimated from '../../assets/brand/halo-mark-animated.svg'
-import { isElectron, orgSignInOffered } from '../../api/transport'
+import { isElectron } from '../../api/transport'
+import { orgSignInOffered } from '../../api/enterprise-identity.api'
 import { useOrgSignInStore } from '../../stores/org-sign-in.store'
 import { joinLabels } from '../org-sign-in/org-sign-in-view'
+import { OrgSignInProgress } from '../org-sign-in/OrgSignInProgress'
 
 // Re-export so existing renderer imports (`from './LoginSelector'`) continue
 // to work without churn. The canonical definition lives in shared/types.
@@ -357,6 +359,7 @@ export function LoginSelector({ onSelectProvider, onSelectPreset, onSelectCustom
 
             {secondaryProviders.map(renderSecondary)}
             {byokEntry && renderCustom(byokEntry)}
+            {organization && <OrgSignInProgress className="text-center text-xs" codeOnly />}
           </div>
         )}
 

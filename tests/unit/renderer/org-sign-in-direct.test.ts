@@ -12,8 +12,9 @@ const setConfig = vi.hoisted(() => vi.fn())
 
 vi.mock('../../../src/renderer/api', () => ({ api }))
 vi.mock('../../../src/renderer/api/transport', () => ({
-  isElectron: () => true, onServerUrlChange: vi.fn(), onWsAuthenticated: vi.fn(), orgSignInOffered: () => true,
+  isElectron: () => true, onServerUrlChange: vi.fn(), onWsAuthenticated: vi.fn(),
 }))
+vi.mock('../../../src/renderer/api/enterprise-identity.api', () => ({ orgSignInOffered: () => true }))
 vi.mock('../../../src/renderer/stores/app.store', () => ({ useAppStore: { getState: () => ({ setConfig }) } }))
 
 const { useOrgSignInStore } = await import('../../../src/renderer/stores/org-sign-in.store')
@@ -27,7 +28,7 @@ function deferred<T>() {
 describe('organization sign-in followed by a direct account sign-in', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    useOrgSignInStore.setState({ lastResult: null })
+    useOrgSignInStore.setState({ lastResult: null, deviceCode: null })
     api.authStartLogin.mockResolvedValue({ success: true, data: { loginId: 'login-1', loginUrl: 'https://cloud.example/login', state: 's', redirectUri: 'http://127.0.0.1:9/callback' } })
     api.getConfig.mockResolvedValue({ success: true, data: { aiSources: { version: 2, sources: [{ id: 'a' }] } } })
   })
@@ -66,6 +67,20 @@ describe('organization sign-in followed by a direct account sign-in', () => {
     expect(api.getConfig).toHaveBeenCalledTimes(2)
     expect(api.authStartLogin).toHaveBeenCalledOnce()
     expect(setConfig).toHaveBeenCalledOnce()
+  })
+
+  it('shows the code a device-code account login waits for, until it ends', async () => {
+    const completed = deferred<{ success: boolean }>()
+    api.enterpriseIdentitySignIn.mockResolvedValue({ success: true, data: { alternative: 'model-device' } })
+    api.authStartLogin.mockResolvedValue({ success: true, data: { loginId: 'login-2', loginUrl: 'https://cloud.example/device', state: 's2', userCode: 'ABCD-1234', verificationUri: 'https://cloud.example/device' } })
+    api.authCompleteLogin.mockReturnValue(completed.promise)
+    const run = useOrgSignInStore.getState().signIn()
+    await vi.waitFor(() => expect(useOrgSignInStore.getState().deviceCode).toEqual({ userCode: 'ABCD-1234', verificationUri: 'https://cloud.example/device' }))
+    expect(api.authCompleteLogin).toHaveBeenCalledWith('model-device', 's2', 'login-2')
+    expect(api.authOpenLoginWindow).not.toHaveBeenCalled()
+    completed.resolve({ success: true })
+    expect(await run).toEqual({ alternative: 'model-device' })
+    expect(useOrgSignInStore.getState().deviceCode).toBeNull()
   })
 
   it('leaves an organization result untouched', async () => {

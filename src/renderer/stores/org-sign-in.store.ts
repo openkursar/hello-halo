@@ -1,15 +1,25 @@
 import { create } from 'zustand'
 import { api } from '../api'
-import { isElectron, onServerUrlChange, onWsAuthenticated, orgSignInOffered } from '../api/transport'
+import { isElectron, onServerUrlChange, onWsAuthenticated } from '../api/transport'
+import { orgSignInOffered } from '../api/enterprise-identity.api'
+import { cancelAccountLogin, finishAccountLogin, startAccountLogin } from '../services/account-login'
 import type { RpcResponse } from '../../shared/rpc/define'
 import type { OrgSignInResult, OrgSignInState } from '../../shared/types/enterprise-identity'
 import type { HaloConfig } from '../types'
 import { useAppStore } from './app.store'
 
+/** A device-code account login waiting for the person to enter its code. */
+export interface OrgDeviceCode {
+  userCode: string
+  verificationUri?: string
+}
+
 interface OrgSignInStore {
   state: OrgSignInState | null
   readFailed: boolean
   lastResult: OrgSignInResult | null
+  /** Shown while the direct account sign-in chosen in the sign-in window waits for a code. */
+  deviceCode: OrgDeviceCode | null
   start: () => void
   retry: () => Promise<void>
   /** Joins a sign-in already running, including the direct account sign-in chosen in its window. */
@@ -22,27 +32,26 @@ function unwrap<T>(res: RpcResponse<T>): T {
   return res.data
 }
 
-const CLOSED_BY_USER = new Set(['Login window closed', 'Login cancelled'])
-
 /** Signs in to a model account on its own and loads the saved account. */
-async function signInDirectly(provider: string): Promise<OrgSignInResult> {
+async function signInDirectly(provider: string, showCode: (code: OrgDeviceCode | null) => void): Promise<OrgSignInResult> {
   let loginId: string | undefined
   try {
-    const started = await api.authStartLogin(provider)
-    loginId = started.data?.loginId
-    if (!started.success || !started.data || !loginId) throw new Error(started.error || 'Login did not start')
-    const { loginUrl, state, redirectUri } = started.data
-    const done = redirectUri && loginUrl
-      ? await api.authOpenLoginWindow(provider, loginId)
-      : await api.authCompleteLogin(provider, state, loginId)
-    if (!done.success) {
-      void api.authCancelLogin(provider, loginId).catch(() => undefined)
-      return CLOSED_BY_USER.has(done.error ?? '') ? 'cancelled' : 'failed'
+    const started = await startAccountLogin(provider)
+    loginId = started.ok ? started.login.loginId : started.loginId
+    if (!started.ok) throw new Error(started.error || 'Login did not start')
+    const { login } = started
+    if (!login.redirect && login.userCode) showCode({ userCode: login.userCode, verificationUri: login.verificationUri })
+    const done = await finishAccountLogin(login, login.redirect ? 'window' : 'wait')
+    if (!done.ok) {
+      void cancelAccountLogin(provider, login.loginId)
+      return done.closed ? 'cancelled' : 'failed'
     }
   } catch (error) {
     console.warn('[OrgSignIn] Direct account sign-in failed', error)
-    if (loginId) void api.authCancelLogin(provider, loginId).catch(() => undefined)
+    if (loginId) void cancelAccountLogin(provider, loginId)
     return 'failed'
+  } finally {
+    showCode(null)
   }
   // The account is saved; a failed read is retried, never a second sign-in.
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -79,6 +88,7 @@ export const useOrgSignInStore = create<OrgSignInStore>((set) => {
     state: null,
     readFailed: false,
     lastResult: null,
+    deviceCode: null,
 
     start: () => {
       if (stop || !orgSignInOffered()) return
@@ -112,7 +122,7 @@ export const useOrgSignInStore = create<OrgSignInStore>((set) => {
         console.warn('[OrgSignIn] Sign-in failed', error)
         result = 'failed'
       }
-      if (typeof result === 'object') result = await signInDirectly(result.alternative)
+      if (typeof result === 'object') result = await signInDirectly(result.alternative, deviceCode => set({ deviceCode }))
       set({ lastResult: result })
       return result
     })().finally(() => { signingIn = undefined }),

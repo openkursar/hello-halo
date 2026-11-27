@@ -23,6 +23,7 @@ const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 
 
 async function boot(orgSignIn: boolean) {
   const transport = await import('../../../src/renderer/api/transport')
+  const availability = await import('../../../src/renderer/api/enterprise-identity.api')
   const { configApi } = await import('../../../src/renderer/api/config.api')
   const { useOrgSignInStore } = await import('../../../src/renderer/stores/org-sign-in.store')
   fetchRequest.mockResolvedValueOnce(json({ success: true, data: {}, orgSignIn }))
@@ -35,7 +36,7 @@ async function boot(orgSignIn: boolean) {
     socket.receive({ type: 'auth:success' })
     return socket
   }
-  return { connect, transport, useOrgSignInStore }
+  return { connect, transport, availability, useOrgSignInStore }
 }
 
 const orgRequests = () => fetchRequest.mock.calls.filter(([url]) => String(url).endsWith('/api/enterprise-identity/state'))
@@ -58,12 +59,19 @@ describe('remote organization sign-in', () => {
   })
 
   it('makes no organization request on an unconfigured bootstrap or reconnect', async () => {
-    const { connect, transport } = await boot(false)
-    expect(transport.orgSignInOffered()).toBe(false)
+    const { connect, availability } = await boot(false)
+    expect(availability.orgSignInOffered()).toBe(false)
     connect().close()
     connect()
     expect(fetchRequest).toHaveBeenCalledTimes(1)
     expect(orgRequests()).toHaveLength(0)
+  })
+
+  it('forgets what one server offered once the client points at another', async () => {
+    const { transport, availability } = await boot(true)
+    expect(availability.orgSignInOffered()).toBe(true)
+    transport.setActiveServerUrl('https://other.test')
+    expect(availability.orgSignInOffered()).toBe(false)
   })
 
   it('reads one snapshot at reconnect and does not overwrite newer pushes', async () => {

@@ -15,7 +15,7 @@
 
 import { useState } from 'react'
 import { AlertTriangle, Plus, X } from 'lucide-react'
-import { orgSignInOffered } from '../../api/transport'
+import { orgSignInOffered } from '../../api/enterprise-identity.api'
 import {
   CAPABILITY_MCP_TOGGLES,
   CAPABILITY_TOOL_GROUPS,

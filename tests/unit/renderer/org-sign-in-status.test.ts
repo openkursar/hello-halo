@@ -13,7 +13,8 @@ const env = vi.hoisted(() => ({ desktop: true, state: null as OrgSignInState | n
 vi.mock('../../../src/renderer/i18n', () => ({
   useTranslation: () => ({ t: (text: string, values?: Record<string, unknown>) => text.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name] ?? '')) }),
 }))
-vi.mock('../../../src/renderer/api/transport', () => ({ isElectron: () => env.desktop, orgSignInOffered: () => true }))
+vi.mock('../../../src/renderer/api/transport', () => ({ isElectron: () => env.desktop }))
+vi.mock('../../../src/renderer/api/enterprise-identity.api', () => ({ orgSignInOffered: () => true }))
 vi.mock('../../../src/renderer/stores/org-sign-in.store', () => {
   const store = () => ({ state: env.state, readFailed: false, lastResult: null, start: () => {}, retry: vi.fn(), signIn: vi.fn() })
   return { useOrgSignInStore: (select: (value: ReturnType<typeof store>) => unknown) => select(store()) }

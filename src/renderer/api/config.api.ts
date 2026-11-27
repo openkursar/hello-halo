@@ -9,7 +9,7 @@ import {
 import type {
   ApiResponse,
 } from './_shared'
-import { setRemoteOrgSignIn } from './transport'
+import { setRemoteOrgSignIn } from './enterprise-identity.api'
 import type { ModelOption, ModelRefreshSummary } from '../../shared/types'
 import type { CatalogModelCapability, ModelCapabilityOverride } from '../../shared/types/model-capabilities'
 import { CONFIG_RELOAD_REQUIRED_CODE, CONFIG_UNREADABLE_CODE, type ConfigReadMetadata } from '../../shared/rpc/contracts/config.contract'

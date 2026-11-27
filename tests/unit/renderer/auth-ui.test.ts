@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement } from 'react'
 
-const env = vi.hoisted(() => ({ runner: null as any, remote: false, api: {} as any, app: {} as any }))
+const env = vi.hoisted(() => ({ runner: null as any, remote: false, api: {} as any, app: {} as any, orgOffered: false, orgState: null as any }))
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
   useState: (initial: any) => env.runner.state(initial),
@@ -11,9 +11,10 @@ vi.mock('react', async original => ({
 }))
 // Without an organization sign-in in this build, its store is never started.
 vi.mock('../../../src/renderer/stores/org-sign-in.store', () => {
-  const store = { state: null, readFailed: false, lastResult: null, start: () => {}, signIn: async () => 'cancelled', signOut: async () => {}, retry: async () => {} }
-  return { useOrgSignInStore: Object.assign((select: (value: typeof store) => unknown) => select(store), { getState: () => store }) }
+  const store = () => ({ state: env.orgState, readFailed: false, lastResult: null, deviceCode: null, start: () => {}, signIn: async () => 'cancelled', signOut: async () => {}, retry: async () => {} })
+  return { useOrgSignInStore: Object.assign((select: (value: ReturnType<typeof store>) => unknown) => select(store()), { getState: store }) }
 })
+vi.mock('../../../src/renderer/api/enterprise-identity.api', () => ({ orgSignInOffered: () => env.orgOffered }))
 vi.mock('../../../src/renderer/api', () => ({ api: env.api }))
 vi.mock('../../../src/renderer/i18n', () => ({ useTranslation: () => ({ t: (text: string) => text }), getCurrentLanguage: () => 'en' }))
 vi.mock('../../../src/renderer/stores/app.store', () => ({ useAppStore: () => env.app }))
@@ -103,6 +104,8 @@ function deferred<T>() {
 
 beforeEach(() => {
   env.remote = false
+  env.orgOffered = false
+  env.orgState = null
   Object.assign(env.api, {
     isRemoteMode: () => env.remote,
     authGetProviders: vi.fn().mockResolvedValue({ success: true, data: [provider('external-pkce'), provider('device-provider'), provider(CLI_DELEGATED_PROVIDER_ID), provider('preset', { baseUrl: 'https://preset.example' })] }),
@@ -307,7 +310,7 @@ describe('AI sources OAuth UI', () => {
     resolveStart(start('late-login'))
     await flush()
     expect(warn).toHaveBeenCalledTimes(1)
-    expect(warn).toHaveBeenCalledWith('[OAuthLogin] Could not cancel login for external-pkce')
+    expect(warn).toHaveBeenCalledWith('[AccountLogin] Could not cancel login for external-pkce')
     expect(env.api.authCancelLogin).toHaveBeenCalledWith('external-pkce', 'late-login')
     expect(env.api.authCompleteLogin).not.toHaveBeenCalled()
     expect(setConfig).not.toHaveBeenCalled()
@@ -508,7 +511,7 @@ describe('first-run setup OAuth ownership', () => {
     resolveStart(start('late-login'))
     await pending
     expect(warn).toHaveBeenCalledTimes(1)
-    expect(warn).toHaveBeenCalledWith('[OAuthLogin] Could not cancel login for external-pkce')
+    expect(warn).toHaveBeenCalledWith('[AccountLogin] Could not cancel login for external-pkce')
     expect(env.api.authCancelLogin).toHaveBeenCalledWith('external-pkce', 'late-login')
     expect(env.api.authCompleteLogin).not.toHaveBeenCalled()
     expect(env.app.enterApp).not.toHaveBeenCalled()

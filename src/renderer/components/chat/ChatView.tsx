@@ -46,7 +46,7 @@ import {
   getOnboardingPrompt,
 } from '../onboarding/onboardingData'
 import { api } from '../../api'
-import { orgSignInOffered } from '../../api/transport'
+import { orgSignInOffered } from '../../api/enterprise-identity.api'
 import { useConversationDetail } from '../../hooks/useConversationDetail'
 import { useConversationEngineId } from '../../hooks/useConversationEngine'
 import { useVisibleConversation } from '../../hooks/useVisibleConversation'

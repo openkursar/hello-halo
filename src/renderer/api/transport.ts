@@ -41,16 +41,6 @@ export function isRemoteClient(): boolean {
   return !isElectron() && !isCapacitor()
 }
 
-let remoteOrgSignIn = false
-
-export function setRemoteOrgSignIn(offered: boolean): void {
-  remoteOrgSignIn = offered
-}
-
-export function orgSignInOffered(): boolean {
-  return isElectron() ? window.haloOrgSignIn === true : remoteOrgSignIn
-}
-
 // ---------------------------------------------------------------------------
 // Server URL management (Capacitor mode)
 //
@@ -74,7 +64,6 @@ export function onServerUrlChange(listener: () => void): () => void {
 
 function notifyServerUrlChange(previous: string | null): void {
   if (previous === getServerUrl()) return
-  remoteOrgSignIn = false
   serverUrlListeners.forEach(listener => listener())
 }
 

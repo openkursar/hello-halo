@@ -38,7 +38,8 @@ vi.mock('../../../src/renderer/i18n', () => ({
 vi.mock('../../../src/renderer/hooks/useLanguagePicker', () => ({ useLanguagePicker: () => ['en', vi.fn()] }))
 vi.mock('../../../src/renderer/hooks/useOAuthLogin', () => ({ useOAuthLogin: () => ({ login: null }) }))
 vi.mock('../../../src/renderer/api', () => ({ api }))
-vi.mock('../../../src/renderer/api/transport', () => ({ isElectron: () => true, orgSignInOffered: () => true }))
+vi.mock('../../../src/renderer/api/transport', () => ({ isElectron: () => true }))
+vi.mock('../../../src/renderer/api/enterprise-identity.api', () => ({ orgSignInOffered: () => true }))
 vi.mock('../../../src/renderer/stores/app.store', () => {
   const store = () => ({ enterApp, setConfig: vi.fn(), refreshConfig, config: env.config })
   return { useAppStore: Object.assign((select?: (s: unknown) => unknown) => select ? select(store()) : store(), { getState: store }) }
