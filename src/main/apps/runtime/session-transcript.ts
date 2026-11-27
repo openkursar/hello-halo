@@ -9,7 +9,7 @@
 
 import { jsonrepair } from 'jsonrepair'
 import { join } from 'path'
-import { isTransparentTool } from '../../services/agent/constants'
+import { isStopAcknowledgement, isTransparentTool } from '../../services/agent/constants'
 import type { TeamTriggerContext } from '../../../shared/apps/team-types'
 import type { ImageAttachment, ImageMediaType } from '../../../shared/types/image-attachment'
 import type { ContentReference } from '../../../shared/types/content-reference'
@@ -770,7 +770,7 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
     // reconstructed. Engine-agnostic: Claude carries text in assistant events,
     // so `lastTextThought` is already set and this stays inert. Some engines
     // report failures only in the result; preserve those without treating a
-    // step limit or the SDK's cancellation acknowledgement as a provider error.
+    // step limit or an engine's acknowledgement of a stop as a provider error.
     if (event.type === 'result') {
       if (event.is_error !== true) {
         const resultText = typeof event.result === 'string' ? event.result : ''
@@ -779,11 +779,9 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
           pendingResultTs = ts
         }
       } else if (event.subtype !== 'error_max_turns' && event.parent_tool_use_id == null) {
-        const expectedAbort = event.subtype === 'error_during_execution' && event.result === 'Operation was aborted'
-          && Array.isArray(event.errors) && event.errors.length === 1 && event.errors[0] === 'Operation was aborted'
         const errorText = typeof event.result === 'string' && event.result
           ? event.result : Array.isArray(event.errors) ? event.errors.filter(error => typeof error === 'string').join('\n') : ''
-        if (!expectedAbort && errorText && !pendingError) {
+        if (!isStopAcknowledgement(event) && errorText && !pendingError) {
           turnFirstLine ??= lineOf(index)
           pendingError = errorText
           pendingErrorTs = ts

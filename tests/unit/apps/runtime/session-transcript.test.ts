@@ -204,6 +204,8 @@ describe('terminal result failures', () => {
   it('does not turn a known cancellation acknowledgement or step limit into a provider error', () => {
     for (const terminal of [
       { subtype: 'error_during_execution', result: 'Operation was aborted', errors: ['Operation was aborted'] },
+      ...['aborted_streaming', 'aborted_tools'].map(terminal_reason => ({ subtype: 'error_during_execution', terminal_reason,
+        errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null'] })),
       { subtype: 'error_max_turns', result: 'Max turns exceeded', errors: ['Max turns exceeded'] },
     ]) {
       const messages = convertEventsToMessages([user('hello', 1), assistant([text('partial answer')], 2),
@@ -211,6 +213,12 @@ describe('terminal result failures', () => {
       expect(messages[1]).toMatchObject({ content: 'partial answer' })
       expect(messages[1].error).toBeUndefined()
     }
+  })
+
+  it('keeps a failure Claude Code names only in its errors', () => {
+    const messages = convertEventsToMessages([user('hello', 1), assistant([text('partial answer')], 2),
+      { _ts: ts(3), type: 'result', subtype: 'error_during_execution', is_error: true, terminal_reason: 'api_error', errors: ['API Error: 529 overloaded'] }])
+    expect(messages[1]).toMatchObject({ content: 'partial answer', error: 'API Error: 529 overloaded' })
   })
 })
 

@@ -408,6 +408,7 @@ Key invariants:
 - Tool calls go through three states: `pending` → `running` → `completed`/`failed`. Each state transition is a separate thought event.
 - `requiresApproval: true` tool calls **block** the stream until permission-handler resolves.
 - How a turn ended is read from the `result` frame's `subtype`, not from `is_error`. The step limit is `error_max_turns`, which Claude Code and Halo SDK both flag `is_error`; it is a limit the turn ran into, not a failure: no error thought, the engine's error text is neither the answer nor an error, the limit it names becomes `StreamResult.maxTurnsLimit`, and the stream processor's own notice says why the turn stopped. A reply cut at the output-token ceiling ends as `success` with `stop_reason: 'max_tokens'` once the engine's own recovery runs out — an adapter mapping its own vocabulary gives it that shape, never `error_max_turns`.
+- A stop is acknowledged with an `error_during_execution` result that both engines flag `is_error`: Halo SDK's names the abort ("Operation was aborted"), Claude Code's carries `terminal_reason` `aborted_streaming` / `aborted_tools` and no text. It is the stop, not a failure — no error thought, nothing for the stopped turn's record — read by one rule, `constants.ts isStopAcknowledgement`, live (the stream processor's drain) and on replay (apps/runtime `session-transcript`). A provider failure that races the stop has neither mark and stays the turn's error.
 
 ### 3.1) One consumption model, pluggable destinations
 
