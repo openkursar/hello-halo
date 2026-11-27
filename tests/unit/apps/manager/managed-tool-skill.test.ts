@@ -62,6 +62,25 @@ function put(path: string, bytes: string) {
 }
 
 describe('managed CLI skill lifecycle', () => {
+  it('lists managed folders without scanning the skill table on every restricted turn', async () => {
+    const scan = vi.spyOn(store, 'listSkillRecords')
+    expect(manager.listManagedToolSkillFolders()).toEqual([])
+    expect(manager.listManagedToolSkillFolders()).toEqual([])
+    expect(scan).toHaveBeenCalledTimes(1)
+
+    await manager.reconcileManagedToolSkill(input)
+    scan.mockClear()
+    expect(manager.listManagedToolSkillFolders()).toContain(dirname(file))
+    expect(manager.listManagedToolSkillFolders(toolId => toolId !== input.toolId)).toEqual([])
+    expect(scan).not.toHaveBeenCalled()
+
+    await manager.removeManagedToolSkill(input.toolId)
+    expect(manager.listManagedToolSkillFolders()).toEqual([])
+    restart()
+    await manager.reconcileManagedToolSkill(input)
+    expect(manager.listManagedToolSkillFolders()).toContain(dirname(file))
+  })
+
   it('installs globally, keeps the same file on no-op, updates in place without undoing pause, and trashes untouched files on removal', async () => {
     await manager.reconcileManagedToolSkill(input)
     const record = currentRecord()

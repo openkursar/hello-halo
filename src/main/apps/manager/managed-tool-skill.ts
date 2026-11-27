@@ -72,6 +72,17 @@ function owns(state: SkillInstallationState, toolId: string): boolean {
 
 export function createManagedToolSkillLifecycle(store: AppManagerDeps['store'], trash: (path: string) => Promise<void>) {
   const pending = new Map<string, Promise<unknown>>()
+  /**
+   * Ids of the records that manage a tool's skill: read from the table once
+   * per process, then kept as this lifecycle creates records, so a restricted
+   * turn on a computer without tool skills reads no skill rows at all.
+   */
+  let managedIds: Set<string> | null = null
+
+  function knownManagedIds(): Set<string> {
+    managedIds ??= new Set(store.listSkillRecords(null).filter(app => app.userOverrides.skill?.managedTool).map(app => app.id))
+    return managedIds
+  }
 
   function enqueue<T>(toolId: string, work: () => Promise<T>): Promise<T> {
     const previous = pending.get(toolId)
@@ -255,6 +266,7 @@ export function createManagedToolSkillLifecycle(store: AppManagerDeps['store'], 
     // Commit provenance before publication; the staging directory keeps its identity across the rename.
     try {
       store.insert(app)
+      managedIds?.add(app.id)
     } catch (error) {
       console.warn('[SkillLifecycle] Preserved unpublished CLI skill after record failure', { toolId })
       throw error
@@ -349,7 +361,13 @@ export function createManagedToolSkillLifecycle(store: AppManagerDeps['store'], 
      */
     listManagedToolSkillFolders(include?: (toolId: string) => boolean): string[] {
       const folders: string[] = []
-      for (const app of store.listSkillRecords(null)) {
+      const ids = knownManagedIds()
+      for (const id of [...ids]) {
+        const app = store.getById(id)
+        if (!app) {
+          ids.delete(id)
+          continue
+        }
         const state = app.userOverrides.skill
         const toolId = state?.managedTool?.toolId
         if (!toolId || app.spec.type !== 'skill' || app.status !== 'active' || pending.has(toolId)) continue
