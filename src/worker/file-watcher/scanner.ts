@@ -44,9 +44,12 @@ const FILE_ICON_IDS: Record<string, string> = {
 
 // --- Helpers ---
 
+// Unique across worker restarts: clients keep the ids of rows they already
+// show, so a restarted worker counting from 1 again would hand those out twice.
+const ID_PREFIX = `artifact-${Math.random().toString(36).slice(2, 8)}-`
 let idCounter = 0
 export function generateId(): string {
-  return `artifact-${++idCounter}`
+  return `${ID_PREFIX}${++idCounter}`
 }
 
 export function getFileIconId(ext: string): string {

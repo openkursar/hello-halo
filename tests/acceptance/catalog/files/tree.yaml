@@ -1,0 +1,170 @@
+version: 1
+id: files.tree
+module: files
+title:
+  en: Keep track of the space's files in the Files panel
+  zh: 在文件栏如实看到并整理空间文件
+story:
+  en: The Files panel shows what is in my space folder and keeps up as the AI or other programs change it. I can create, rename and delete there as in any file manager, and if it ever shows something else, refreshing or coming back to the window puts it right without restarting.
+  zh: 文件栏显示空间文件夹里的实际内容，并随 AI 或其他程序的改动保持最新。我能像在任何文件管理器里一样新建、重命名和删除；一旦显示不对，刷新或切回窗口即可纠正，无需重启。
+basis: documented
+references:
+  - src/renderer/components/artifact/ArtifactTree.tsx
+  - src/renderer/components/artifact/tree-index.ts
+  - src/main/services/artifact-cache.service.ts
+  - src/worker/file-watcher/DESIGN.md
+  - src/shared/constants/ignore-patterns.ts
+  - tests/e2e/specs/acceptance-file-tree.spec.ts
+  - tests/unit/renderer/artifact-tree-stays-current.test.ts
+questions:
+  - en: Should folders the watcher deliberately does not follow also update by themselves? These are dependency, cache and build-output folders such as node_modules, dist, build, out, coverage, target and vendor, plus .halo. Today the panel shows them but reflects changes inside them only after refresh or returning to the window, so files the AI writes into dist or build do not appear live. Skipping them keeps watching cheap in large projects.
+    zh: 监听刻意不跟踪的文件夹是否也应自动更新？包括 node_modules、dist、build、out、coverage、target、vendor 等依赖、缓存和构建输出目录，以及 .halo。目前文件栏会显示这些文件夹，但其中的变化只在刷新或切回窗口后才体现，因此 AI 写进 dist 或 build 的文件不会实时出现。不跟踪它们是为了让大型项目的监听开销保持很低。
+  - en: Should an empty space folder offer New File and New Folder in the Files panel? Today it shows only "No files" and the refresh button, so the first item has to be made elsewhere.
+    zh: 空间文件夹为空时，文件栏是否应提供新建文件和新建文件夹？目前只显示“无文件”和刷新按钮，第一个项目只能在别处创建。
+promises:
+  current:
+    en: An open folder lists what is on disk. Files the AI or another program adds, changes or removes there appear without any action, also when the whole folder is deleted and made again.
+    zh: 展开的文件夹列出磁盘上的实际内容。AI 或其他程序在其中新增、修改或删除的文件无需任何操作即会出现，整个文件夹被删掉重建时也一样。
+  recover:
+    en: When the panel shows something other than the disk, the refresh button or coming back to the Halo window shows what is on disk and keeps open folders open; a restart is never needed.
+    zh: 文件栏与磁盘不一致时，点刷新按钮或切回 Halo 窗口即显示磁盘上的内容，展开的文件夹保持展开，永远不需要重启。
+  create:
+    en: New File and New Folder create the item where it was asked, keep what that folder already holds in view, and keep a name being typed when files change around it.
+    zh: 新建文件和新建文件夹在指定位置创建，该文件夹原有内容保持可见，周围文件变动时正在输入的名称不会丢失。
+  created-is-ordinary:
+    en: An item made in the panel then behaves like any other. Expanding it lists what is inside, renaming renames it, and deleting it asks first and moves it to the Trash.
+    zh: 在文件栏新建的项目之后与其他项目无异：展开列出其中内容，重命名就是改名，删除先确认并移到废纸篓。
+scenarios:
+  - id: files.tree.created-folder-filled
+    title:
+      en: The AI fills a folder I made in the panel
+      zh: AI 往我在文件栏新建的文件夹里写文件
+    verifies:
+      - created-is-ordinary
+      - current
+    platforms: &all
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements:
+      - halo-sdk
+    notes:
+      en: The reported case. The folder is made through the panel's own New Folder button and named with Chinese text and spaces; a scripted model makes the AI write the files with its real file tool, so the files reach the panel only through the application's own watching and listing.
+      zh: 即用户报告的情形。文件夹通过文件栏自身的新建文件夹按钮创建，名称含中文与空格；脚本模型让 AI 用真实文件工具写入，文件只能经应用自身的监听与列举出现在文件栏。
+    preconditions:
+      - en: The space shows its files in the Files panel.
+        zh: 文件栏显示当前空间的文件。
+    steps:
+      - en: Make a folder with New Folder, ask the AI to write several files and a subfolder into it, then expand the folder.
+        zh: 用新建文件夹建一个文件夹，让 AI 在其中写入几个文件和一个子文件夹，然后展开该文件夹。
+    expected:
+      - en: The folder lists exactly what the AI wrote, and the folder exists once on disk.
+        zh: 文件夹恰好列出 AI 写入的内容，磁盘上该文件夹只有一个。
+  - id: files.tree.created-item-actions
+    title:
+      en: Rename and delete what I made in the panel
+      zh: 重命名和删除我在文件栏新建的项目
+    verifies:
+      - created-is-ordinary
+    platforms: *all
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    notes:
+      en: The application's own path from the menu to the system Trash call is real; that call is redirected into the run's isolated folder so a run never puts files in the person's real Trash. Restoring an item from the Trash is not checked.
+      zh: 从菜单到调用系统废纸篓的应用路径是真实的；该调用被重定向到本次运行的隔离目录，避免把文件放进使用者真实的废纸篓。未检查从废纸篓恢复。
+    preconditions:
+      - en: The space shows its files in the Files panel.
+        zh: 文件栏显示当前空间的文件。
+    steps:
+      - en: Make a folder with New Folder and rename it from its menu; make a file inside it with New File and delete that file from its menu, confirming.
+        zh: 用新建文件夹建一个文件夹并从其菜单重命名；在其中用新建文件建一个文件，再从其菜单删除并确认。
+    expected:
+      - en: One folder with the new name exists and none with the old name.
+        zh: 只存在一个新名称的文件夹，旧名称的文件夹不存在。
+      - en: Deleting asks first, naming the file; after confirming, the file leaves the folder for the Trash and its row disappears.
+        zh: 删除前先询问并说明文件名；确认后文件离开该文件夹进入废纸篓，其行消失。
+  - id: files.tree.create-in-closed-folder
+    title:
+      en: Create a file in a closed folder while files change next to it
+      zh: 在未展开的文件夹里新建文件，同时旁边有文件变动
+    verifies:
+      - create
+      - current
+    platforms: *all
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    notes:
+      en: The other program is the test process writing into the space folder.
+      zh: 其他程序即测试进程向空间文件夹写入。
+    preconditions:
+      - en: A closed folder already holds a file.
+        zh: 一个未展开的文件夹里已有文件。
+    steps:
+      - en: Choose New File from the folder's menu; while the name is being typed, another program writes a file into the same folder; finish the name.
+        zh: 从该文件夹菜单选择新建文件；输入名称期间，其他程序向同一文件夹写入一个文件；完成名称输入。
+    expected:
+      - en: The folder lists its earlier file, the other program's file and the new file, each once, and the new file has the typed name.
+        zh: 文件夹列出原有文件、其他程序的文件和新文件，各一次，新文件使用输入的名称。
+  - id: files.tree.folder-remade
+    title:
+      en: An open folder is deleted and made again
+      zh: 展开的文件夹被删除后重建
+    verifies:
+      - current
+    platforms: *all
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    notes:
+      en: The other program is the test process, replacing the folder within half a second. Depending on how the system reports it, the folder stays open or reappears closed; either way, opening it lists only the new files.
+      zh: 其他程序即测试进程，在半秒内替换该文件夹。根据系统通知方式，文件夹保持展开或重新出现为收起状态；无论哪种，展开后只列出新文件。
+    preconditions:
+      - en: An open folder lists an earlier output.
+        zh: 一个展开的文件夹列出之前的输出。
+    steps:
+      - en: Another program deletes the folder and makes it again with different files.
+        zh: 其他程序删除该文件夹并用不同文件重建。
+    expected:
+      - en: The folder lists the new files only, never the deleted ones.
+        zh: 文件夹只列出新文件，不再列出已删除的文件。
+  - id: files.tree.recover
+    title:
+      en: Put the panel right when it shows something else than the disk
+      zh: 文件栏与磁盘不一致时纠正
+    verifies:
+      - recover
+    platforms: *all
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    notes:
+      en: The difference is produced with a dependency folder the application deliberately does not watch, which is real, documented behavior. Differences caused by lost or misordered updates cannot be produced on demand in a running application; they are covered by tests of the real panel, cache and directory scanner outside Electron. Playwright keeps the page focused whatever the operating system does, so coming back to the window is signalled with the window's focus event inside the page; the operating system's own window switching is not exercised.
+      zh: 不一致通过应用刻意不监听的依赖文件夹产生，这是真实且有文档说明的行为。更新丢失或乱序造成的不一致无法在运行中的应用里按需制造，由脱离 Electron、使用真实文件栏、缓存和目录扫描的测试覆盖。Playwright 无论操作系统如何都让页面保持焦点，因此切回窗口以页面内的窗口获得焦点事件表示，未覆盖操作系统本身的窗口切换。
+    preconditions:
+      - en: An open dependency folder gets a new file from another program, and the panel does not show it.
+        zh: 一个展开的依赖文件夹被其他程序新增了文件，而文件栏没有显示。
+    steps:
+      - en: Use the trigger of this variant.
+        zh: 使用本变体对应的触发方式。
+    expected:
+      - en: The new file appears and the folder stays open, without a restart.
+        zh: 新文件出现，文件夹保持展开，无需重启。
+    variants:
+      trigger:
+        - refresh-button
+        - window-focus

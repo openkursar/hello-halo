@@ -46,3 +46,17 @@ describe('scanDirectoryTreeShallow', () => {
     await expect(scan(root)).rejects.toMatchObject({ code })
   })
 })
+
+describe('row ids', () => {
+  // The tree keeps the ids of rows it shows across a worker restart, so a
+  // restarted worker must not hand the same ids out again.
+  it('are not reused by a restarted worker', async () => {
+    vi.resetModules()
+    const first = await import('../../../../src/worker/file-watcher/scanner')
+    const before = [first.generateId(), first.generateId()]
+    vi.resetModules()
+    const restarted = await import('../../../../src/worker/file-watcher/scanner')
+    const after = [restarted.generateId(), restarted.generateId()]
+    expect(new Set([...before, ...after]).size).toBe(4)
+  })
+})

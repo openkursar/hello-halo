@@ -31,7 +31,18 @@ import { downloadArtifact } from '../../services/artifact-download'
 import { useSpaceStore } from '../../stores/space.store'
 import { useOnboardingStore } from '../../stores/onboarding.store'
 import { ONBOARDING_ARTIFACT_NAME } from '../onboarding/onboardingData'
-import { fillFolder, indexNodes, loadedOrOpenFolderPaths, mergeChildren, unloadSubtree } from './tree-index'
+import {
+  PENDING_CREATE_PREFIX,
+  detachNode,
+  fillFolder,
+  indexNodes,
+  isPendingCreate,
+  loadedOrOpenFolderPaths,
+  mergeChildren,
+  sameListing,
+  settleCreated,
+  unloadSubtree,
+} from './tree-index'
 
 // Context to pass openFile function to tree nodes without each node subscribing to store
 type OpenFileFn = (path: string, title?: string) => Promise<void>
@@ -77,6 +88,10 @@ interface ArtifactTreeProps {
 // Matches the prototype's `.tree-item{padding:5px 8px}` with inherited 1.55
 // line-height at the 12px `.rail-body` font size: 5 + 12*1.55 + 5 ≈ 29px.
 const TREE_ROW_HEIGHT = 29
+
+// Window focus re-lists what the tree shows at most this often; main's own
+// rescan on focus has the same cooldown.
+const FOCUS_RELIST_MIN_INTERVAL_MS = 2000
 
 /**
  * The virtualized tree needs an explicit pixel height; measure the box it
@@ -189,12 +204,75 @@ export function ArtifactTree({ spaceId, onRootCountChange }: ArtifactTreeProps) 
     }
   }, [spaceId])
 
+  // Lazy load children for a folder — mutates ref in place, O(1) lookup
+  const loadChildren = useCallback(async (dirPath: string): Promise<void> => {
+    if (!spaceId) return
+
+    try {
+      setLoadingPaths(prev => new Set(prev).add(dirPath))
+      if (!nodeIndex.current.has(dirPath)) {
+        console.warn('[ArtifactTree] loadChildren: parent not in index — path=%s', dirPath)
+        return
+      }
+      const fetchChildren = async (path: string): Promise<ArtifactTreeNode[] | null> => {
+        const response = await api.loadArtifactChildren(spaceId, path)
+        if (response.success && response.data) return response.data as ArtifactTreeNode[]
+        console.warn('[ArtifactTree] loadChildren: empty response — path=%s', path)
+        return null
+      }
+      const isOpen = (id: string) => treeRef.current?.isOpen(id) ?? false
+      if (await fillFolder(dirPath, fetchChildren, isOpen, nodeIndex.current)) setRevision(r => r + 1)
+    } catch (error) {
+      console.error('[ArtifactTree] Failed to load children:', error)
+      // A failing open subfolder may leave its parent already filled
+      setRevision(r => r + 1)
+    } finally {
+      setLoadingPaths(prev => {
+        const next = new Set(prev)
+        next.delete(dirPath)
+        return next
+      })
+    }
+  }, [spaceId])
+
+  // Collapsing a folder drops its loaded subtree, so what the tree holds (and
+  // what each revision rebuilds) tracks what is open, not everything ever opened.
+  const unloadChildren = useCallback((dirPath: string) => {
+    const node = nodeIndex.current.get(dirPath)
+    if (node && unloadSubtree(node, nodeIndex.current)) setRevision(r => r + 1)
+  }, [])
+
+  // The children array a row sits in now (the root's, or its folder's).
+  const siblingsOf = useCallback((path: string): ArtifactTreeNode[] | undefined => {
+    const dirPath = getParentPath(path)
+    return dirPath === workspaceRootRef.current ? treeDataRef.current : nodeIndex.current.get(dirPath)?.children
+  }, [])
+
+  // A create waiting for its folder's listing. Another New File / New Folder in
+  // that time is ignored, as a double click: its row would take the name editor
+  // and leave the first row empty with nothing to remove it.
+  const createWaitingRef = useRef(false)
+
   // onCreate - Create temporary node
   const handleCreate: CreateHandler<ArtifactTreeNode> = useCallback(async (args) => {
+    if (createWaitingRef.current) return null
     const { parentNode, index, type } = args
-    // Create a temporary node — real file is created in handleRename on submit
-    const tempId = `temp-${Date.now()}`
     const parentPath = parentNode?.data.path || workspaceRootRef.current
+    // The new row joins the folder's contents: a folder not listed yet (closed,
+    // or opened just to create in it) is listed first, or it would show the
+    // new row alone.
+    if (parentNode && !nodeIndex.current.get(parentPath)?.childrenLoaded) {
+      createWaitingRef.current = true
+      try {
+        await loadChildren(parentPath)
+      } finally {
+        createWaitingRef.current = false
+      }
+    }
+    const parent = parentNode ? nodeIndex.current.get(parentPath) ?? parentNode.data : null
+
+    // Create a temporary node — real file is created in handleRename on submit
+    const tempId = `${PENDING_CREATE_PREFIX}${Date.now()}`
 
     const tempNode: ArtifactTreeNode = {
       id: tempId,
@@ -211,12 +289,11 @@ export function ArtifactTree({ spaceId, onRootCountChange }: ArtifactTreeProps) 
 
     // Mutate tree in place then bump revision — avoids deep cloning the full tree.
     // react-arborist virtual scrolling means only ~20-30 visible nodes re-render.
-    if (parentNode) {
-      if (!parentNode.data.children) {
-        parentNode.data.children = []
+    if (parent) {
+      if (!parent.children) {
+        parent.children = []
       }
-      parentNode.data.children.splice(index, 0, tempNode)
-      parentNode.data.childrenLoaded = true
+      parent.children.splice(index, 0, tempNode)
     } else {
       treeDataRef.current.splice(index, 0, tempNode)
     }
@@ -237,72 +314,43 @@ export function ArtifactTree({ spaceId, onRootCountChange }: ArtifactTreeProps) 
     })
     
     return tempNode
-  }, [])
+  }, [loadChildren])
 
   // onRename - Create real file or rename existing file
   const handleRename: RenameHandler<ArtifactTreeNode> = useCallback(async (args) => {
-    const { id, name, node } = args
+    const { name, node } = args
     const newName = name.trim()
 
     if (!newName) return
 
-    // Check if this is a new file (temp ID) or rename
-    const isCreating = id.toString().startsWith('temp-')
-
-    if (isCreating) {
+    if (isPendingCreate(node.data)) {
+      const placeholder = node.data
       const result = await createNewArtifact(node, newName)
+      const siblings = siblingsOf(placeholder.path)
       if (result.success && result.resolvedPath) {
-        // Update node path and index with the real absolute path from backend.
-        // This ensures that if the user immediately creates a child inside this node,
-        // the parent path is correct (not a stale temp- placeholder).
-        const oldPath = node.data.path
-        node.data.path = result.resolvedPath
-        nodeIndex.current.delete(oldPath)
-        nodeIndex.current.set(result.resolvedPath, node.data)
+        settleCreated(placeholder, result.resolvedPath, workspaceRootRef.current, siblings, nodeIndex.current)
+      } else {
+        // Nothing was created; the row would stand for a file that is not there.
+        detachNode(placeholder, siblings, nodeIndex.current)
       }
-    } else {
-      await renameExistingArtifact(node, newName)
+      setRevision(r => r + 1)
+      return
     }
 
     // File watcher will automatically update tree
-  }, [createNewArtifact, renameExistingArtifact])
+    await renameExistingArtifact(node, newName)
+  }, [createNewArtifact, renameExistingArtifact, siblingsOf])
 
   // onDelete - Delete file/folder with confirmation
   const handleDelete: DeleteHandler<ArtifactTreeNode> = useCallback(async (args) => {
     const { ids, nodes } = args
     const fileName = nodes[0].data.name
     const count = ids.length
-    
-    // Check if any nodes are temporary (being created)
-    const hasTempNodes = nodes.some((n: NodeApi<ArtifactTreeNode>) => n.id.toString().startsWith('temp-'))
-    
-    if (hasTempNodes) {
-      // Cancel in-progress creation — remove temp nodes, no confirmation needed
-      for (const node of nodes) {
-        const isRootNode = !node.parent || node.parent.id === '__REACT_ARBORIST_INTERNAL_ROOT__'
-        
-        if (isRootNode) {
-          // Remove from root
-          const index = treeDataRef.current.findIndex(n => n.id === node.id)
-          if (index !== -1) {
-            treeDataRef.current.splice(index, 1)
-          }
-        } else {
-          // Remove from parent's children
-          const parent = node.parent?.data
-          if (parent?.children) {
-            const index = parent.children.findIndex((c: ArtifactTreeNode) => c.id === node.id)
-            if (index !== -1) {
-              parent.children.splice(index, 1)
-            }
-          }
-        }
-        
-        // Remove from index
-        nodeIndex.current.delete(node.data.path)
-      }
-      
-      // Trigger re-render
+
+    // Cancelling an inline create: that row was never on disk, so no confirmation
+    const pending = nodes.filter((n: NodeApi<ArtifactTreeNode>) => isPendingCreate(n.data))
+    if (pending.length > 0) {
+      for (const node of pending) detachNode(node.data, siblingsOf(node.data.path), nodeIndex.current)
       setRevision(r => r + 1)
       return
     }
@@ -349,7 +397,7 @@ export function ArtifactTree({ spaceId, onRootCountChange }: ArtifactTreeProps) 
     }
     
     // File watcher will automatically update tree
-  }, [spaceId, t, showConfirm, deleteArtifact])
+  }, [t, showConfirm, deleteArtifact, siblingsOf])
 
   // onMove - Drag and drop move
   // Sends (oldPath, newParentPath) — backend constructs the destination path
@@ -455,46 +503,6 @@ export function ArtifactTree({ spaceId, onRootCountChange }: ArtifactTreeProps) 
     return () => container.removeEventListener('keydown', handleKeyDown)
   }, [])
 
-  // Lazy load children for a folder — mutates ref in place, O(1) lookup
-  const loadChildren = useCallback(async (dirPath: string): Promise<void> => {
-    if (!spaceId) return
-
-    try {
-      setLoadingPaths(prev => new Set(prev).add(dirPath))
-      const parent = nodeIndex.current.get(dirPath)
-      if (!parent) {
-        console.warn('[ArtifactTree] loadChildren: parent not in index — path=%s', dirPath)
-        return
-      }
-      const fetchChildren = async (path: string): Promise<ArtifactTreeNode[] | null> => {
-        const response = await api.loadArtifactChildren(spaceId, path)
-        if (response.success && response.data) return response.data as ArtifactTreeNode[]
-        console.warn('[ArtifactTree] loadChildren: empty response — path=%s', path)
-        return null
-      }
-      const isOpen = (id: string) => treeRef.current?.isOpen(id) ?? false
-      await fillFolder(parent, fetchChildren, isOpen, nodeIndex.current)
-      if (parent.childrenLoaded) setRevision(r => r + 1)
-    } catch (error) {
-      console.error('[ArtifactTree] Failed to load children:', error)
-      // A failing open subfolder may leave its parent already filled
-      setRevision(r => r + 1)
-    } finally {
-      setLoadingPaths(prev => {
-        const next = new Set(prev)
-        next.delete(dirPath)
-        return next
-      })
-    }
-  }, [spaceId])
-
-  // Collapsing a folder drops its loaded subtree, so what the tree holds (and
-  // what each revision rebuilds) tracks what is open, not everything ever opened.
-  const unloadChildren = useCallback((dirPath: string) => {
-    const node = nodeIndex.current.get(dirPath)
-    if (node && unloadSubtree(node, nodeIndex.current)) setRevision(r => r + 1)
-  }, [])
-
   // Handle tree update events from watcher (pre-computed data, zero IPC round-trips)
   // O(1) node lookup via index, mutate in place, single revision bump
   const handleTreeUpdate = useCallback((data: {
@@ -511,14 +519,14 @@ export function ArtifactTree({ spaceId, onRootCountChange }: ArtifactTreeProps) 
         // Collapsed directories hold no children; they are fetched again on expand.
         // An open one takes the listing even with none loaded, as after a failed listing.
         if (!parent.childrenLoaded && !treeRef.current?.isOpen(parent.id)) continue
-        parent.children = mergeChildren(incomingChildren, parent.children || [], nodeIndex.current, recentlyCreatedPaths.current)
+        parent.children = mergeChildren(incomingChildren, parent.children || [], nodeIndex.current)
         parent.childrenLoaded = true
       } else {
         // Root-level update or initial load
-        const isRoot = treeDataRef.current.length > 0 &&
-          treeDataRef.current.some(n => getParentPath(n.path) === dirPath)
+        const isRoot = dirPath === workspaceRootRef.current || (treeDataRef.current.length > 0 &&
+          treeDataRef.current.some(n => getParentPath(n.path) === dirPath))
         if (isRoot || treeDataRef.current.length === 0) {
-          treeDataRef.current = mergeChildren(incomingChildren, treeDataRef.current, nodeIndex.current, recentlyCreatedPaths.current)
+          treeDataRef.current = mergeChildren(incomingChildren, treeDataRef.current, nodeIndex.current)
           setRootError(null)
         }
         // Else: untracked directory — loaded on first expand
@@ -539,45 +547,97 @@ export function ArtifactTree({ spaceId, onRootCountChange }: ArtifactTreeProps) 
     return api.onArtifactTreeUpdate(handleTreeUpdate)
   }, [spaceId, handleTreeUpdate])
 
-  // Changes were lost (the watcher overflowed, or this client's hold lapsed and
-  // main rebuilt the space's cache without the folders open here): re-list the
-  // root and every loaded or open folder and merge, keeping ids and open state.
-  const reloadLoadedDirs = useCallback(async () => {
-    if (!spaceId) return
+  // The children the tree holds for a folder; null when it holds no listing
+  // for it. The root is known once listed (that listing sets its path).
+  const heldListing = useCallback((dirPath: string): ArtifactTreeNode[] | null => {
+    if (dirPath === workspaceRootRef.current) return treeDataRef.current
+    const folder = nodeIndex.current.get(dirPath)
+    return folder?.childrenLoaded ? folder.children ?? [] : null
+  }, [])
+
+  // The root and every loaded or open folder, parents first.
+  const shownDirs = useCallback((): string[] => {
     const isOpen = (id: string) => treeRef.current?.isOpen(id) ?? false
-    const dirs = [workspaceRootRef.current, ...loadedOrOpenFolderPaths(nodeIndex.current, isOpen)].filter(Boolean)
-    const listed = await Promise.all(dirs.map(async dirPath => {
+    return [workspaceRootRef.current, ...loadedOrOpenFolderPaths(nodeIndex.current, isOpen)].filter(Boolean)
+  }, [])
+
+  // Lists `dirs` again and applies each listing that differs from what the
+  // tree holds, keeping ids and open state; an unchanged tree is not
+  // re-rendered. Returns how many folders were updated.
+  const relist = useCallback(async (dirs: string[]): Promise<number> => {
+    if (!spaceId || dirs.length === 0) return 0
+    // Parents are applied before their subfolders: a subfolder deleted since
+    // then leaves the tree with its parent's listing, before the empty listing
+    // a deleted folder answers with could be applied to it.
+    const ordered = [...dirs].sort((a, b) => a.length - b.length)
+    const listed = await Promise.all(ordered.map(async dirPath => {
       try {
         const response = await api.loadArtifactChildren(spaceId, dirPath)
         return response.success && response.data ? { dirPath, children: response.data as unknown[] } : null
       } catch (error) {
-        console.warn('[ArtifactTree] Reload of %s failed:', dirPath, error)
+        console.warn('[ArtifactTree] Re-list of %s failed:', dirPath, error)
         return null
       }
     }))
-    const updatedDirs = listed.filter((d): d is { dirPath: string; children: unknown[] } => d !== null)
+    const updatedDirs = listed.filter((d): d is { dirPath: string; children: unknown[] } => {
+      if (!d) return false
+      const held = heldListing(d.dirPath)
+      return held === null || !sameListing(held, d.children as ArtifactTreeNode[])
+    })
     handleTreeUpdate({ spaceId, updatedDirs })
-  }, [spaceId, handleTreeUpdate])
+    return updatedDirs.length
+  }, [spaceId, heldListing, handleTreeUpdate])
 
   useEffect(() => {
     if (!spaceId) return
     return api.onArtifactChangedBatch(batch => {
-      if (batch.spaceId === spaceId && batch.resync) void reloadLoadedDirs()
+      if (batch.spaceId !== spaceId) return
+      // Changes were lost (the watcher overflowed, or this client's hold lapsed
+      // and main rebuilt the space's cache without the folders open here).
+      if (batch.resync) {
+        void relist(shownDirs())
+        return
+      }
+      // A folder deleted and made again within one update arrives only as
+      // added, and what the tree holds for it is the old folder's contents.
+      const remade = batch.changes
+        .filter(change => change.type === 'addDir' && heldListing(change.path) !== null)
+        .map(change => change.path)
+      if (remade.length > 0) void relist(remade)
     })
-  }, [spaceId, reloadLoadedDirs])
+  }, [spaceId, relist, shownDirs, heldListing])
 
-  // Returning to the window re-checks the shown space for changes the watcher
-  // missed (sleep, OS event drops, directories the watcher does not follow).
+  // Refresh and returning to the window: main re-reads the folders it caches
+  // (the watcher may have missed changes: sleep, OS event drops, folders it
+  // does not follow), then the tree lists what it shows again, so a panel that
+  // drifted from the disk recovers here, as VS Code's explorer does, rather
+  // than only after a restart. A run in progress is joined.
+  const relistRunRef = useRef<Promise<void> | null>(null)
+  const lastRelistAtRef = useRef(0)
+  const refreshShown = useCallback((trigger: 'refresh' | 'focus'): Promise<void> => {
+    if (!spaceId) return Promise.resolve()
+    if (relistRunRef.current) return relistRunRef.current
+    if (trigger === 'focus' && Date.now() - lastRelistAtRef.current < FOCUS_RELIST_MIN_INTERVAL_MS) return Promise.resolve()
+    lastRelistAtRef.current = Date.now()
+    const run = (async () => {
+      try {
+        await api.reconcileArtifacts(spaceId)
+      } catch (error) {
+        console.error('[ArtifactTree] Reconcile on %s failed:', trigger, error)
+      }
+      const updated = await relist(shownDirs())
+      if (updated > 0) console.warn('[ArtifactTree] Re-list on %s updated %d folder(s)', trigger, updated)
+    })().finally(() => { relistRunRef.current = null })
+    relistRunRef.current = run
+    return run
+  }, [spaceId, relist, shownDirs])
+
   useEffect(() => {
     if (!spaceId) return
-    const onFocus = () => {
-      api.reconcileArtifacts(spaceId).catch(err => {
-        console.error('[ArtifactTree] Reconcile on focus failed:', err)
-      })
-    }
+    const onFocus = () => { void refreshShown('focus') }
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
-  }, [spaceId])
+  }, [spaceId, refreshShown])
 
   // Load on mount and when space changes
   useEffect(() => {
@@ -628,7 +688,7 @@ export function ArtifactTree({ spaceId, onRootCountChange }: ArtifactTreeProps) 
   const toolbarButtonClass = 'w-6 h-6 flex items-center justify-center rounded-sm text-faint-foreground opacity-60 theme-dark:opacity-100 group-hover/toolbar:opacity-100 focus-visible:opacity-100 transition-[color,opacity] ease-halo hover:bg-surface-hover hover:text-foreground'
   const refreshButton = (
     <button
-      onClick={() => { api.reconcileArtifacts(spaceId) }}
+      onClick={() => { void refreshShown('refresh') }}
       className={toolbarButtonClass}
       title={t('Refresh file tree')}
     >
@@ -803,7 +863,7 @@ function EditingNode({ node, style, tree }: NodeRendererProps<ArtifactTreeNode>)
   const checkNameExists = useCallback((name: string): boolean => {
     if (!name) return false
     
-    const isCreating = node.id.toString().startsWith('temp-')
+    const isCreating = isPendingCreate(node.data)
     
     const siblings: NodeApi<ArtifactTreeNode>[] =
       node.parent && node.parent.id !== '__REACT_ARBORIST_INTERNAL_ROOT__'
@@ -880,7 +940,7 @@ function EditingNode({ node, style, tree }: NodeRendererProps<ArtifactTreeNode>)
   
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     // Check if this is a new node (temp ID)
-    const isCreating = node.id.toString().startsWith('temp-')
+    const isCreating = isPendingCreate(node.data)
     
     if (e.key === 'Enter') {
       e.preventDefault()
@@ -904,7 +964,7 @@ function EditingNode({ node, style, tree }: NodeRendererProps<ArtifactTreeNode>)
 
   const handleBlur = (e: React.FocusEvent<HTMLInputElement>) => {
     const value = e.currentTarget.value.trim()
-    const isCreating = node.id.toString().startsWith('temp-')
+    const isCreating = isPendingCreate(node.data)
 
     if (errorMessage) {
       isCreating ? node.tree.delete(node.id) : node.reset()
