@@ -29,8 +29,8 @@ export function OrgCapabilityList({ capabilities, compact = false, setup }: OrgC
           ? t('Connected')
           : capability.status === 'expired' ? t('Expired, sign in again') : signedIn ? t('Not included') : t('Not signed in')
         const tone = capability.status === 'ready'
-          ? 'text-green-600 dark:text-green-400'
-          : capability.status === 'expired' ? 'text-amber-600 dark:text-amber-500' : 'text-muted-foreground'
+          ? 'text-halo-success'
+          : capability.status === 'expired' ? 'text-halo-warning' : 'text-muted-foreground'
         return (
           <li key={capability.id} className="flex items-center justify-between gap-3 text-sm" data-testid="org-capability" data-status={capability.status}>
             <span className="truncate min-w-0">{capability.label}</span>

@@ -130,7 +130,7 @@ function OrgSignInIndicator({ invitation, quotaSourceId }: { invitation: boolean
         className="relative flex h-8 w-6 items-center justify-center rounded-sm transition-colors ease-halo hover:bg-secondary"
       >
         {icon}
-        {quota.stale && view.tone !== 'attention' && <AlertTriangle aria-hidden="true" className="absolute right-0.5 top-0.5 w-2.5 h-2.5 text-amber-500" />}
+        {quota.stale && view.tone !== 'attention' && <AlertTriangle aria-hidden="true" className="absolute right-0.5 top-0.5 w-2.5 h-2.5 text-halo-warning" />}
       </button>
 
       {open && placePanel(narrowBox, (
