@@ -230,6 +230,17 @@ describe('AI sources OAuth UI', () => {
     expect(env.api.authCompleteLogin).toHaveBeenCalledWith('external-pkce', 'code#csrf', 'owned-login')
   })
 
+  it('keeps a login the organization stands for on a remote client, which cannot sign in to the organization', async () => {
+    env.orgOffered = true
+    env.orgState = { status: 'signed-out', name: 'Example Org', capabilities: [], boundTools: [], signingIn: false, canUnbindDevice: false }
+    env.api.authGetProviders.mockResolvedValue({ success: true, data: [provider('external-pkce'), { ...provider('org-cloud'), organizationSignIn: true }] })
+    const { render } = await settings()
+    expect(button(render(), 'org-cloud description')).toBeDefined()
+
+    env.orgState = { ...env.orgState, status: 'active' }
+    expect(button(render(), 'org-cloud description')).toBeUndefined()
+  })
+
   it.each([false, true])('automatically waits for provider-owned login before reloading config (remote=%s)', async remote => {
     env.remote = remote
     env.api.authStartLogin.mockResolvedValue(providerOwnedStart())

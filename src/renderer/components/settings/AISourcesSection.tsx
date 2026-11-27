@@ -591,7 +591,9 @@ export function AISourcesSection({ config, setConfig }: AISourcesSectionProps) {
 
   const availablePresetProviders = oauthProviders.filter(provider => provider.preset && (providerEditor?.preset?.type === provider.type || !aiSources.sources.some(source => source.isPreset === true && source.apiUrl === provider.preset!.baseUrl)))
   const loginProviders = oauthProviders.filter(provider => !provider.preset)
-  const availableOAuthProviders = loginProviders.filter(provider => !provider.organizationSignIn && (provider.type !== CLI_DELEGATED_PROVIDER_ID || !api.isRemoteMode() && !aiSources.sources.some(source => source.provider === provider.type)))
+  // A remote client cannot sign in to the organization, so a login it stands for stays until its card is here.
+  const organizationStandsIn = organization && (isElectron() || orgPlacement !== 'none')
+  const availableOAuthProviders = loginProviders.filter(provider => !(provider.organizationSignIn && organizationStandsIn) && (provider.type !== CLI_DELEGATED_PROVIDER_ID || !api.isRemoteMode() && !aiSources.sources.some(source => source.provider === provider.type)))
   const loginRows = availableOAuthProviders.map(provider => (
     <AISourceInlinePanel
       key={provider.type}

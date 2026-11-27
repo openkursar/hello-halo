@@ -12,8 +12,8 @@
  *
  * Entries flagged `setupHidden` in product.json are filtered out here so they
  * stay out of onboarding while remaining available in the in-app AI settings.
- * A login whose account comes with the organization sign-in is offered as that
- * sign-in instead, while it can still be started here.
+ * On the desktop, a login whose account comes with the organization sign-in is
+ * offered as that sign-in instead, while it can still be started here.
  */
 
 import { useState, useEffect, useMemo } from 'react'
@@ -142,7 +142,8 @@ export function LoginSelector({ onSelectProvider, onSelectPreset, onSelectCustom
   const offerOrganization = organization && orgState?.status === 'signed-out' && !orgState.withdrawalPending
   const replaced = fetchedProviders.find(p => p.organizationSignIn)
   const providers = fetchedProviders.flatMap(p => {
-    if (!p.organizationSignIn) return [p]
+    // Where the organization option is not offered (a remote client), its logins stay as they are.
+    if (!p.organizationSignIn || !organization) return [p]
     if (p !== replaced || !offerOrganization) return []
     return [{
       ...p, docs: undefined, preset: undefined,
