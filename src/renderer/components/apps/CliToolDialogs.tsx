@@ -11,23 +11,11 @@
 
 import { useState } from 'react'
 import { AlertTriangle, Loader2 } from 'lucide-react'
-import { getCurrentLanguage, useTranslation } from '../../i18n'
+import { useTranslation } from '../../i18n'
+import { Disclosure } from '../ui/Disclosure'
 import { CapabilityDialog } from './CapabilityDialog'
-import { skillSourceLabel, sourceLabel } from './cli-tools-labels'
+import { authLabel, formatSize, sideEffectsLabel, skillSourceLabel, sourceLabel } from './cli-tools-labels'
 import type { CliExternalPick, CliPackagePreviewView } from '../../../shared/types/cli-tools'
-
-function formatSize(bytes: number): string {
-  const units = ['byte', 'kilobyte', 'megabyte'] as const
-  let value = bytes
-  let unit = 0
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024
-    unit++
-  }
-  return new Intl.NumberFormat(getCurrentLanguage(), {
-    style: 'unit', unit: units[unit], unitDisplay: 'short', maximumFractionDigits: unit === 0 ? 0 : 1,
-  }).format(value)
-}
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -50,20 +38,18 @@ export function CliImportDialog({ preview, onClose, onConfirm }: {
   const [working, setWorking] = useState(false)
   const blocked = preview.sameVersion !== null
 
-  const sideEffects = preview.sideEffects === 'read-only' ? t('Read-only') : preview.sideEffects === 'writes' ? t('Can change data') : t('Not declared')
-  const auth = preview.auth === 'none' ? t('No sign-in needed') : preview.auth === 'env-ref' ? t('Uses a configured credential') : preview.auth === 'external-login' ? t('Signs in on its own') : t('Not declared')
+  const sideEffects = sideEffectsLabel(t, preview.sideEffects) ?? t('Not declared')
+  const auth = authLabel(t, preview.auth) ?? t('Not declared')
 
   return (
     <CapabilityDialog title={t('Import command-line tool')} onClose={onClose}>
       <div className="space-y-3 p-4 text-sm" data-testid="cli-import-preview">
         <div className="flex items-start gap-2 rounded-lg bg-halo-warning/10 px-3 py-2 text-xs text-halo-warning">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
-          <span>{t('Not signed by your enterprise. Import it only if you trust where it came from. Nothing in the package has run yet.')}</span>
+          <span>{t('Not signed by your organization. Import it only if you trust where it came from. Nothing in the package has run yet.')}</span>
         </div>
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
-          <Row label={t('Source')}>{t('Imported by you')} · <span className="font-mono">{preview.fileName}</span></Row>
-          <Row label={t('Name')}>{preview.name}</Row>
-          <Row label={t('Tool ID')}><span className="font-mono">{preview.id}</span></Row>
+          <Row label={t('Name')}><span title={preview.id}>{preview.name}</span></Row>
           <Row label={t('Version')}>{preview.version}</Row>
           <Row label={t('Commands')}>
             <ul className="space-y-0.5">
@@ -76,13 +62,10 @@ export function CliImportDialog({ preview, onClose, onConfirm }: {
               ))}
             </ul>
           </Row>
-          <Row label={t('Platforms')}>{preview.platforms.join(', ')}</Row>
-          <Row label={t('Minimum Node.js')}>{preview.minNode ?? t('Not declared')}</Row>
           <Row label={t('Side effects')}>{sideEffects}</Row>
           <Row label={t('Sign-in')}>{auth}</Row>
-          <Row label={t('Size')}>{t('{{archive}} package, {{payload}} unpacked, {{files}} files', { archive: formatSize(preview.archiveBytes), payload: formatSize(preview.payloadBytes), files: preview.files })}</Row>
           <Row label={t('AI skill')}>
-            <span className="font-mono">{preview.skill.name}</span> · {preview.skill.description}
+            <span title={preview.skill.name}>{preview.skill.description}</span>
             <span className="block text-muted-foreground">{skillSourceLabel(t, preview.skill.source)}</span>
             {preview.skill.source !== 'package' && (
               <span className="block text-muted-foreground">{t('The AI picks this tool by this description. Ask the publisher to describe in the package guide when to use it.')}</span>
@@ -90,10 +73,19 @@ export function CliImportDialog({ preview, onClose, onConfirm }: {
           </Row>
         </dl>
         {preview.description && <p className="text-xs text-muted-foreground">{preview.description}</p>}
+        <Disclosure title={t('Details')} contentClassName="mt-2">
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+            <Row label={t('File')}><span className="break-all font-mono">{preview.fileName}</span></Row>
+            <Row label={t('Tool ID')}><span className="break-all font-mono">{preview.id}</span></Row>
+            <Row label={t('Platforms')}>{preview.platforms.join(', ')}</Row>
+            <Row label={t('Minimum Node.js')}>{preview.minNode ?? t('Not declared')}</Row>
+            <Row label={t('Size')}>{t('{{archive}} package, {{payload}} unpacked, {{files}} files', { archive: formatSize(preview.archiveBytes), payload: formatSize(preview.payloadBytes), files: preview.files })}</Row>
+          </dl>
+        </Disclosure>
 
         {preview.sameVersion === 'identical' && <p className="text-xs text-muted-foreground">{t('This exact version is already installed.')}</p>}
         {preview.sameVersion === 'conflict' && (
-          <p role="alert" className="text-xs text-halo-error">{t('This version number is already installed with different content. Versions are immutable: ask the publisher for a new version number, or delete the installed one first.')}</p>
+          <p role="alert" className="text-xs text-halo-error">{t('This version is already installed with different content. Ask the publisher for a new version, or delete the installed one first.')}</p>
         )}
         {!blocked && hasCurrent && (
           <div className="rounded-lg border border-border px-3 py-2 text-xs">
@@ -103,12 +95,11 @@ export function CliImportDialog({ preview, onClose, onConfirm }: {
             })}</p>
             <label className="mt-1.5 flex items-center gap-2">
               <input type="checkbox" checked={makeCurrent} onChange={e => setMakeCurrent(e.target.checked)} />
-              {t('Set as current (applies to tasks started afterwards)')}
+              {t('Set as current (applies to the next command)')}
             </label>
           </div>
         )}
-        <div className="flex justify-end gap-2 pt-1">
-          <button onClick={onClose} className="min-h-9 rounded-lg border border-border px-3 text-[13px] hover:bg-secondary">{t('Cancel')}</button>
+        <div className="flex justify-end pt-1">
           <button disabled={blocked || working}
             onClick={async () => { setWorking(true); try { await onConfirm(makeCurrent) } finally { setWorking(false) } }}
             className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground disabled:opacity-50">
@@ -152,7 +143,7 @@ export function CliExternalDialog({ pick, onClose, onSubmit }: {
         }}>
         <div className="flex items-start gap-2 rounded-lg bg-halo-warning/10 px-3 py-2 text-xs text-halo-warning">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
-          <span>{t('Not managed by Halo; its dependencies may be updated outside Halo. Halo only records its location and fingerprint, and never copies, changes or deletes the file. If the file changes, tasks stop using it until you re-confirm.')}</span>
+          <span>{t('Not managed by Halo; its dependencies may be updated outside Halo. Halo only records where it is and checks it has not changed; the file is never copied, changed or deleted. If it changes, it is not run until you re-confirm.')}</span>
         </div>
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
           <Row label={t('Program')}><span className="break-all font-mono">{pick.path}</span></Row>
@@ -175,8 +166,7 @@ export function CliExternalDialog({ pick, onClose, onSubmit }: {
             className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm" />
         </label>
         {error && <p role="alert" className="text-xs text-halo-error">{error}</p>}
-        <div className="flex justify-end gap-2 pt-1">
-          <button type="button" onClick={onClose} className="min-h-9 rounded-lg border border-border px-3 text-[13px] hover:bg-secondary">{t('Cancel')}</button>
+        <div className="flex justify-end pt-1">
           <button type="submit" disabled={!commandValid || !name.trim() || working}
             className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground disabled:opacity-50">
             {working && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{t('Add program')}

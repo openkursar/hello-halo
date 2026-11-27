@@ -42,7 +42,7 @@ export interface CliToolView {
   disabled: boolean
   revoked: boolean
   delisted: boolean
-  /** Higher approved catalog version; installing it needs the user's confirmation. */
+  /** Higher approved catalog version this device can install; one click installs it. */
   catalogUpdate?: string
   /** Holds a version shipped with Halo: the tool can be disabled, not removed. */
   hasPreset: boolean

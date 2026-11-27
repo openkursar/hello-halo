@@ -3,11 +3,11 @@
  * on this device, from every source: shipped with Halo, the enterprise
  * catalog, packages the user imported, and programs already on the computer.
  *
- * It works without the enterprise store: everything here reads the local
- * tool store. Store calls are "Update", which the user confirms, and the
- * catalog sync, which installs only what the administrator delivers.
- * A change takes effect at the tool's next run; a command already running
- * finishes on the version it started with (see services/cli-tools/DESIGN.md).
+ * It works without a store: everything here reads the local tool store. Store
+ * calls are "Update", shared with the store tab, and the catalog sync, which
+ * installs only what the administrator delivers. A change takes effect at the
+ * tool's next run; a command already running finishes on the version it
+ * started with (see services/cli-tools/DESIGN.md).
  */
 
 import { useCallback, useEffect, useState } from 'react'
@@ -16,9 +16,10 @@ import { api } from '../../api'
 import { useTranslation } from '../../i18n'
 import { useNotificationStore } from '../../stores/notification.store'
 import { useStoreCapabilities } from '../../hooks/useStoreCapabilities'
+import { useCliToolInstall, type CliToolInstallResult } from '../../hooks/useCliToolInstall'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { CliImportDialog, CliExternalDialog } from './CliToolDialogs'
-import { cliToolsErrorText, skillSourceLabel, sourceLabel, statusClass, statusLabel } from './cli-tools-labels'
+import { cliCatalogErrorText, cliToolsErrorText, skillSourceLabel, sourceLabel, statusClass, statusLabel } from './cli-tools-labels'
 import type { RpcResponse } from '../../../shared/rpc/define'
 import type { CliCatalogSyncResult } from '../../../shared/store/store-types'
 import type {
@@ -48,7 +49,6 @@ function syncSummary(t: Translate, r: CliCatalogSyncResult): string {
 type Pending =
   | { kind: 'remove-version'; tool: CliToolView; version: CliToolVersionView }
   | { kind: 'remove-tool'; tool: CliToolView }
-  | { kind: 'update'; tool: CliToolView; version: string }
 
 export function CliToolsWall() {
   const { t } = useTranslation()
@@ -61,6 +61,7 @@ export function CliToolsWall() {
   const [pending, setPending] = useState<Pending | null>(null)
   const [preview, setPreview] = useState<CliPackagePreviewView | null>(null)
   const [externalPick, setExternalPick] = useState<CliExternalPick | null>(null)
+  const { busyId: updatingId, result: updateResult, install } = useCliToolInstall()
 
   const load = useCallback(async () => {
     try {
@@ -88,7 +89,7 @@ export function CliToolsWall() {
         const r = res.data
         showToast({ title: syncSummary(t, r), variant: r.failed.length ? 'warning' : 'success', duration: 5000 })
       } else {
-        showToast({ title: res.error || t('Sync failed. Please try again.'), variant: 'error', duration: 6000 })
+        showToast({ title: cliCatalogErrorText(t, res.code), variant: 'error', duration: 6000 })
       }
     } finally {
       setSyncing(false)
@@ -146,23 +147,14 @@ export function CliToolsWall() {
     if (!p) return
     if (p.kind === 'remove-version') {
       await run(() => call(api.cliToolsRemoveVersion({ id: p.tool.id, version: p.version.version })),
-        p.version.inUse ? t('Removed. Its files will be cleaned up after running tasks finish.') : t('Version removed.'))
-    } else if (p.kind === 'remove-tool') {
-      await run(() => call(api.cliToolsRemoveTool({ id: p.tool.id })), t('{{name}} removed.', { name: p.tool.name }))
+        p.version.inUse ? t('Removed. Its files are deleted once the command still using them finishes.') : t('Version removed.'))
     } else {
-      setBusy(true)
-      try {
-        const res = await api.storeInstallCliTool({ id: p.tool.id, version: p.version })
-        if (res.success) {
-          showToast({ title: t('{{name}} {{version}} installed. New tasks can use it.', { name: p.tool.name, version: p.version }), variant: 'success', duration: 4000 })
-        } else {
-          showToast({ title: res.error || t('Install failed. Please try again.'), variant: 'error', duration: 6000 })
-        }
-      } finally {
-        setBusy(false)
-        await load()
-      }
+      await run(() => call(api.cliToolsRemoveTool({ id: p.tool.id })), t('{{name}} removed.', { name: p.tool.name }))
     }
+  }
+
+  const update = async (tool: CliToolView, version: string) => {
+    if (await install({ id: tool.id, name: tool.name }, version)) await load()
   }
 
   if (!overview) {
@@ -179,7 +171,7 @@ export function CliToolsWall() {
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 sm:px-10 pb-6">
       <div className="flex flex-wrap items-start justify-between gap-3 pt-2">
         <p className="max-w-2xl text-xs text-muted-foreground">
-          {t('Command-line tools on this device that tasks can call. Changes apply to tasks started afterwards; running tasks keep the tools they started with.')}
+          {t('Command-line tools on this computer that the AI can run. A change applies to the next command; one already running finishes as it started.')}
         </p>
         <div className="flex flex-wrap gap-2">
           {hasCatalog && (
@@ -199,13 +191,13 @@ export function CliToolsWall() {
         </div>
       </div>
 
-      {overview.signature !== 'on' && (
+      {(overview.signature === 'broken' || overview.signature === 'off' && hasCatalog) && (
         <div role="note" className="mt-3 flex items-start gap-2 rounded-lg border border-border bg-secondary/50 px-3 py-2 text-xs text-muted-foreground">
           <ShieldOff className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
           <span>
             {overview.signature === 'off'
-              ? t('Signature verification is not enabled on this build. Catalog packages are checked against the catalog digest only.')
-              : t('The trusted signing keys of this build are unusable, so installs from the enterprise catalog are refused.')}
+              ? t('This build does not check publisher signatures. Tools from the store are checked against the store\'s own record only.')
+              : t('This build\'s signing keys cannot be used, so tools from the store cannot be installed.')}
           </span>
         </div>
       )}
@@ -224,7 +216,7 @@ export function CliToolsWall() {
       )}
       {overview.pendingCleanup > 0 && (
         <p role="status" className="mt-2 text-xs text-muted-foreground">
-          {t('{{count}} removed version(s) are still used by running tasks and will be cleaned up when Halo next starts.', { count: overview.pendingCleanup })}
+          {t('{{count}} removed version(s) are still used by a running command and will be deleted once it finishes, at the latest when Halo next starts.', { count: overview.pendingCleanup })}
         </p>
       )}
 
@@ -234,19 +226,21 @@ export function CliToolsWall() {
         <div className="mt-10 flex flex-col items-center gap-2 text-center">
           <SquareTerminal className="h-8 w-8 text-muted-foreground" />
           <p className="text-sm font-medium">{t('No command-line tools yet')}</p>
-          <p className="max-w-sm text-xs text-muted-foreground">{t('Install one from the enterprise store, import a .hcli package, or add a program already on this computer.')}</p>
+          <p className="max-w-sm text-xs text-muted-foreground">{t('Import a command-line tool package, or add a program already on this computer.')}</p>
         </div>
       ) : (
         <ul className="mt-3 grid gap-3 lg:grid-cols-2">
           {overview.tools.map(tool => (
-            <CliToolCard key={tool.id} tool={tool} busy={busy}
+            <CliToolCard key={tool.id} tool={tool} busy={busy || updatingId !== null}
+              updating={updatingId === tool.id}
+              updateResult={updateResult?.id === tool.id ? updateResult : null}
               onSetCurrent={version => void run(() => call(api.cliToolsSetCurrent({ id: tool.id, version })),
-                t('{{name}} now uses {{version}} for new tasks.', { name: tool.name, version }))}
+                t('{{name}} now uses {{version}}.', { name: tool.name, version }))}
               onToggle={() => void run(() => call(api.cliToolsSetDisabled({ id: tool.id, disabled: !tool.disabled })))}
-              onReconfirm={() => void run(() => call(api.cliToolsReconfirmExternal({ id: tool.id })), t('Program re-confirmed. New tasks can use it.'))}
+              onReconfirm={() => void run(() => call(api.cliToolsReconfirmExternal({ id: tool.id })), t('Program re-confirmed.'))}
               onRemoveVersion={version => setPending({ kind: 'remove-version', tool, version })}
               onRemoveTool={() => setPending({ kind: 'remove-tool', tool })}
-              onUpdate={version => setPending({ kind: 'update', tool, version })}
+              onUpdate={version => void update(tool, version)}
             />
           ))}
         </ul>
@@ -254,20 +248,16 @@ export function CliToolsWall() {
 
       {pending && (
         <ConfirmDialog
-          variant={pending.kind === 'update' ? 'default' : 'danger'}
-          title={pending.kind === 'update'
-            ? t('Update {{name}} to {{version}}?', { name: pending.tool.name, version: pending.version })
-            : pending.kind === 'remove-tool'
-              ? t('Remove {{name}}?', { name: pending.tool.name })
-              : t('Delete version {{version}}?', { version: pending.version.version })}
-          message={pending.kind === 'update'
-            ? t('The package is downloaded from the enterprise catalog and verified. Running tasks keep the version they started with.')
-            : pending.kind === 'remove-tool'
-              ? t('All versions are removed. Files still used by running tasks are cleaned up later. A registered program file on your computer is not deleted.')
-              : pending.version.source === 'external'
-                ? t('Only the registration is removed. The program file on your computer is not deleted.')
-                : t('Files still used by running tasks are cleaned up later.')}
-          confirmLabel={pending.kind === 'update' ? t('Download and install') : t('Delete')}
+          variant="danger"
+          title={pending.kind === 'remove-tool'
+            ? t('Remove {{name}}?', { name: pending.tool.name })
+            : t('Delete version {{version}}?', { version: pending.version.version })}
+          message={pending.kind === 'remove-tool'
+            ? t('All versions are removed. Files a running command still uses are deleted once it finishes. A program you added from this computer is not deleted.')
+            : pending.version.source === 'external'
+              ? t('Only the registration is removed. The program file on your computer is not deleted.')
+              : t('Files a running command still uses are deleted once it finishes.')}
+          confirmLabel={t('Delete')}
           cancelLabel={t('Cancel')}
           onConfirm={() => void confirmPending()}
           onCancel={() => setPending(null)}
@@ -292,7 +282,7 @@ export function CliToolsWall() {
             if (res.ok) {
               setOverview(res.data)
               setExternalPick(null)
-              showToast({ title: t('Program added. New tasks can call it as {{command}}.', { command: input.command }), variant: 'success', duration: 4000 })
+              showToast({ title: t('Program added. The AI can run it as {{command}}.', { command: input.command }), variant: 'success', duration: 4000 })
               return null
             }
             if (res.code === 'EXPIRED') setExternalPick(null)
@@ -304,9 +294,11 @@ export function CliToolsWall() {
   )
 }
 
-function CliToolCard({ tool, busy, onSetCurrent, onToggle, onReconfirm, onRemoveVersion, onRemoveTool, onUpdate }: {
+function CliToolCard({ tool, busy, updating, updateResult, onSetCurrent, onToggle, onReconfirm, onRemoveVersion, onRemoveTool, onUpdate }: {
   tool: CliToolView
   busy: boolean
+  updating: boolean
+  updateResult: CliToolInstallResult | null
   onSetCurrent: (version: string) => void
   onToggle: () => void
   onReconfirm: () => void
@@ -321,8 +313,7 @@ function CliToolCard({ tool, busy, onSetCurrent, onToggle, onReconfirm, onRemove
     <li className="rounded-xl border border-border bg-card p-4" data-testid={`cli-tool-${tool.id}`}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
-          <h3 className="truncate text-sm font-semibold">{tool.name}</h3>
-          <p className="truncate font-mono text-[11px] text-muted-foreground">{tool.id}</p>
+          <h3 className="truncate text-sm font-semibold" title={tool.id}>{tool.name}</h3>
         </div>
         <span className="flex flex-wrap items-center gap-1.5">
           {tool.adminManaged && <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">{t('Delivered by your administrator')}</span>}
@@ -349,26 +340,31 @@ function CliToolCard({ tool, busy, onSetCurrent, onToggle, onReconfirm, onRemove
         )}
       </dl>
 
-      {tool.status === 'revoked' && <p className="mt-2 text-xs text-halo-error">{t('Revoked by your administrator. New tasks can no longer use it.')}</p>}
-      {tool.status === 'delisted' && <p className="mt-2 text-xs text-halo-error">{t('No longer offered by the enterprise catalog. New tasks can no longer use it; you can switch to a version from another source.')}</p>}
+      {tool.status === 'revoked' && <p className="mt-2 text-xs text-halo-error">{t('Revoked by your administrator. It can no longer be run.')}</p>}
+      {tool.status === 'delisted' && <p className="mt-2 text-xs text-halo-error">{t('No longer offered by the store. It can no longer be run; you can switch to a version from another source.')}</p>}
       {changed && (
         <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 rounded-lg bg-halo-warning/10 px-3 py-2 text-xs text-halo-warning">
           <AlertTriangle className="h-3.5 w-3.5" />
           <span className="flex-1">{changed === 'missing'
-            ? t('The program file is missing. New tasks will not use it until you re-confirm.')
-            : t('The program changed after you added it. New tasks will not use it until you re-confirm.')}</span>
+            ? t('The program file is missing. It will not be run until you re-confirm.')
+            : t('The program changed after you added it. It will not be run until you re-confirm.')}</span>
           <button disabled={busy} onClick={onReconfirm} className="rounded-md border border-current px-2 py-1 font-medium disabled:opacity-50">{t('Re-confirm')}</button>
         </div>
       )}
       {tool.catalogUpdate && tool.status !== 'revoked' && (
         <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg bg-primary/10 px-3 py-2 text-xs">
           <span className="flex-1">{t('Update available: {{version}}', { version: tool.catalogUpdate })}</span>
-          <button disabled={busy} onClick={() => onUpdate(tool.catalogUpdate!)} className="rounded-md bg-primary px-2 py-1 font-medium text-primary-foreground disabled:opacity-50">{t('Update')}</button>
+          <button disabled={busy} onClick={() => onUpdate(tool.catalogUpdate!)} className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 font-medium text-primary-foreground disabled:opacity-50">
+            {updating && <Loader2 className="h-3 w-3 animate-spin" />}{t('Update')}
+          </button>
         </div>
+      )}
+      {updateResult && (
+        <p role={updateResult.ok ? 'status' : 'alert'} className={`mt-2 text-xs ${updateResult.ok ? 'text-halo-success' : 'text-halo-error'}`}>{updateResult.text}</p>
       )}
 
       <div className="mt-3 border-t border-border-faint pt-2">
-        <p className="mb-1 text-[11px] text-muted-foreground">{t('Installed versions. Switching applies only to tasks started afterwards.')}</p>
+        <p className="mb-1 text-[11px] text-muted-foreground">{t('Installed versions. Switching applies to the next command.')}</p>
         <ul className="space-y-1">
           {tool.versions.map(v => (
             <li key={v.version} className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 py-1 text-xs">
@@ -376,7 +372,7 @@ function CliToolCard({ tool, busy, onSetCurrent, onToggle, onReconfirm, onRemove
               {v.source !== 'external' && <span className="text-muted-foreground">{sourceLabel(t, v.source)}</span>}
               {v.current && <span className="rounded bg-secondary px-1.5 text-[11px]">{t('Current')}</span>}
               {v.withdrawn && <span className="rounded bg-halo-warning/10 px-1.5 text-[11px] text-halo-warning">{t('Withdrawn')}</span>}
-              {v.inUse && <span className="rounded bg-secondary px-1.5 text-[11px] text-muted-foreground">{t('In use by a task')}</span>}
+              {v.inUse && <span className="rounded bg-secondary px-1.5 text-[11px] text-muted-foreground">{t('In use by a running command')}</span>}
               <span className="ml-auto flex gap-2">
                 {!v.current && !(v.external?.changed) && (
                   <button disabled={busy} onClick={() => onSetCurrent(v.version)} className="text-primary hover:underline disabled:opacity-50">{t('Set as current')}</button>
@@ -391,7 +387,7 @@ function CliToolCard({ tool, busy, onSetCurrent, onToggle, onReconfirm, onRemove
                   <p className="text-halo-warning">{t('Not managed by Halo; its dependencies may be updated outside Halo.')}</p>
                 </div>
               )}
-              {v.withdrawn && <p className="w-full pl-1 text-[11px] text-muted-foreground">{t('The catalog no longer offers this version. It still works; consider updating.')}</p>}
+              {v.withdrawn && <p className="w-full pl-1 text-[11px] text-muted-foreground">{t('The store no longer offers this version. It still works; consider updating.')}</p>}
             </li>
           ))}
         </ul>
