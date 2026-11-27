@@ -14,7 +14,8 @@ import { isElectron, orgSignInOffered } from '../../api/transport'
 import { useOrgSignInStore } from '../../stores/org-sign-in.store'
 import { QuotaRing, useComposerQuota } from '../ai-config/QuotaPill'
 import { QuotaDetails } from '../ai-config/QuotaPopover'
-import { orgIndicatorView } from './org-sign-in-view'
+import { useAppStore } from '../../stores/app.store'
+import { orgIndicatorView, orgMailboxSetupCapability } from './org-sign-in-view'
 import { OrgCapabilityList } from './OrgCapabilityList'
 import { OrgSignInNotice } from './OrgSignInNotice'
 
@@ -55,7 +56,9 @@ function OrgSignInIndicator({ invitation, quotaSourceId }: { invitation: boolean
     return () => document.removeEventListener('keydown', handleKey)
   }, [open])
 
-  const view = orgIndicatorView(state, desktop, readFailed)
+  const config = useAppStore(s => s.config)
+  const openWorkMailboxSettings = useAppStore(s => s.openWorkMailboxSettings)
+  const view = orgIndicatorView(state, desktop, readFailed, orgMailboxSetupCapability(state, config))
   if (view.tone === 'hidden') return null
 
   const name = state?.name || t('Organization')
@@ -84,7 +87,10 @@ function OrgSignInIndicator({ invitation, quotaSourceId }: { invitation: boolean
   }
 
   const { notice, nothingWorks } = view
+  const mailLabel = state?.capabilities.find(capability => capability.id === view.mailboxSetup)?.label
   const label = notice === 'withdrawal' ? t('Earlier access may still work until it expires.')
+    : !notice && view.tone === 'attention' && view.mailboxSetup && !nothingWorks && view.expired.length === 0
+    ? t('{{name}}: {{capability}} needs setup', { name, capability: mailLabel ?? view.mailboxSetup })
     : !notice && view.tone === 'attention'
     ? (nothingWorks
         ? t('Not signed in to {{name}}', { name })
@@ -145,7 +151,13 @@ function OrgSignInIndicator({ invitation, quotaSourceId }: { invitation: boolean
             {!notice && nothingWorks && (
               <p className="text-sm text-muted-foreground">{t('Sign in to {{name}} to reach internal systems and more. You can keep chatting without it.', { name })}</p>
             )}
-            {state?.status === 'active' && !nothingWorks && (!notice || notice === 'issue-failed') && <OrgCapabilityList capabilities={state.capabilities} compact />}
+            {state?.status === 'active' && !nothingWorks && (!notice || notice === 'issue-failed') && (
+              <OrgCapabilityList
+                capabilities={state.capabilities}
+                compact
+                setup={view.mailboxSetup ? { capability: view.mailboxSetup, open: () => { setOpen(false); openWorkMailboxSettings() } } : undefined}
+              />
+            )}
 
             {resultNote && <p className="text-xs text-halo-warning">{resultNote}</p>}
 
@@ -160,7 +172,7 @@ function OrgSignInIndicator({ invitation, quotaSourceId }: { invitation: boolean
             {!desktop && notice && notice !== 'incompatible' && notice !== 'pending' && !view.offerRetry && (
               <p className="text-xs text-muted-foreground">{t('Manage organization sign-in from the Halo desktop app.')}</p>
             )}
-            {!notice && view.tone === 'attention' && (
+            {!notice && view.tone === 'attention' && (nothingWorks || view.expired.length > 0) && (
               desktop ? (
                 <button
                   type="button"

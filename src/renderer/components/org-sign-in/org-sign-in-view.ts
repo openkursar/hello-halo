@@ -1,4 +1,5 @@
 import type { OrgSignInState } from '../../../shared/types/enterprise-identity'
+import type { HaloConfig } from '../../types'
 
 export type OrgIndicatorTone = 'hidden' | 'pending' | 'muted' | 'attention' | 'ok'
 export type OrgSignInNotice = 'pending' | 'withdrawal' | 'incompatible' | 'temporary' | 'issue-failed' | 'read-failed'
@@ -64,12 +65,29 @@ export function joinLabels(labels: string[], language: string): string {
   }
 }
 
-export function orgIndicatorView(state: OrgSignInState | null, desktop: boolean, readFailed = false) {
+/** Element id of the work mailbox's row in Settings. */
+export const WORK_MAILBOX_ANCHOR = 'work-mailbox'
+
+/** A client password is saved for the signed-in mailbox (settings mask its value; only its presence is read). */
+export function orgMailboxUsesClientPassword(state: OrgSignInState | null, config: Pick<HaloConfig, 'organizationMailbox'> | null | undefined): boolean {
+  const saved = config?.organizationMailbox
+  const address = state?.mailbox?.address
+  return !!(saved?.password && address && saved.address?.toLowerCase() === address.toLowerCase())
+}
+
+/** The mail capability whose mailbox asks for its own client password and has none saved yet. */
+export function orgMailboxSetupCapability(state: OrgSignInState | null, config: Pick<HaloConfig, 'organizationMailbox'> | null | undefined): string | undefined {
+  return state?.status === 'active' && state.mailbox?.status === 'refused' && !orgMailboxUsesClientPassword(state, config)
+    ? state.mailbox.capability
+    : undefined
+}
+
+export function orgIndicatorView(state: OrgSignInState | null, desktop: boolean, readFailed = false, mailboxSetup?: string) {
   const view = orgSignInCardView(state, readFailed, desktop)
   const { working, expired, notice, nothingWorks } = view
   const tone: OrgIndicatorTone = !view.available ? 'hidden' : notice === 'pending' ? 'pending' :
     notice === 'withdrawal' || notice === 'issue-failed' ? 'attention' : notice ? 'muted' :
-      nothingWorks || expired.length > 0 ? 'attention' : 'ok'
+      nothingWorks || expired.length > 0 || mailboxSetup ? 'attention' : 'ok'
   const clickSignsIn = tone === 'attention' && !notice && nothingWorks && desktop && !state?.signingIn
-  return { ...view, tone, clickSignsIn }
+  return { ...view, tone, clickSignsIn, mailboxSetup }
 }

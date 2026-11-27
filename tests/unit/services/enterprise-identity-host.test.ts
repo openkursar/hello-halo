@@ -184,7 +184,7 @@ describe('organization sign-in host', () => {
     }
   })
 
-  it('allows remote state but rejects sign-in and both sign-out scopes without changing desktop credentials', async () => {
+  it('allows remote state but rejects sign-in, both sign-out scopes and the work mailbox password without changing desktop credentials', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const routes = new Map<string, (req: Request, res: Response) => unknown>()
     registerEnterpriseIdentityRoutes({ post: routes.set.bind(routes) } as unknown as Express)
@@ -199,7 +199,10 @@ describe('organization sign-in host', () => {
     const credentialDir = join(dir, 'credentials')
     try {
       configureProvider(dir, credentialDir)
-      for (const response of [await request('sign-in'), await request('retry'), await request('sign-out', { scope: 'session' }), await request('sign-out', { scope: 'device' })]) {
+      for (const response of [
+        await request('sign-in'), await request('retry'), await request('sign-out', { scope: 'session' }), await request('sign-out', { scope: 'device' }),
+        await request('mailbox-save-password', { password: 'client' }), await request('mailbox-forget-password'), await request('mailbox-reconnect'),
+      ]) {
         expect(response.status).toHaveBeenCalledWith(403)
         expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ success: false, code: 'DESKTOP_ONLY' }))
       }
@@ -214,7 +217,7 @@ describe('organization sign-in host', () => {
       expect(launcherToken(credentialDir)).toBe('new-token')
       expect(peekEnterpriseIdentityState().status).toBe('active')
       expect(mocks.openWindow).not.toHaveBeenCalled()
-      expect(routes.size).toBe(4)
+      expect(routes.size).toBe(7)
     } finally {
       shutdownEnterpriseIdentity()
       rmSync(dir, { recursive: true, force: true })

@@ -14,6 +14,9 @@ const requests: RpcClient<typeof enterpriseIdentityRpc> = {
   enterpriseIdentitySignIn: () => isElectron() ? desktop(() => window.halo.enterpriseIdentitySignIn()) : httpRequest('POST', '/api/enterprise-identity/sign-in', {}),
   enterpriseIdentityRetry: () => isElectron() ? desktop(() => window.halo.enterpriseIdentityRetry()) : httpRequest('POST', '/api/enterprise-identity/retry', {}),
   enterpriseIdentitySignOut: input => isElectron() ? desktop(() => window.halo.enterpriseIdentitySignOut(input)) : httpRequest('POST', '/api/enterprise-identity/sign-out', input),
+  enterpriseIdentityMailboxSavePassword: input => isElectron() ? desktop(() => window.halo.enterpriseIdentityMailboxSavePassword(input)) : httpRequest('POST', '/api/enterprise-identity/mailbox-save-password', {}),
+  enterpriseIdentityMailboxForgetPassword: () => isElectron() ? desktop(() => window.halo.enterpriseIdentityMailboxForgetPassword()) : httpRequest('POST', '/api/enterprise-identity/mailbox-forget-password', {}),
+  enterpriseIdentityMailboxReconnect: () => isElectron() ? desktop(() => window.halo.enterpriseIdentityMailboxReconnect()) : httpRequest('POST', '/api/enterprise-identity/mailbox-reconnect', {}),
 }
 
 export function onEnterpriseIdentityChanged(callback: (state: OrgSignInState) => void): () => void {

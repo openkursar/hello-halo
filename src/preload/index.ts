@@ -674,6 +674,9 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   enterpriseIdentitySignIn: EnterpriseIdentityRpcClient['enterpriseIdentitySignIn']
   enterpriseIdentityRetry: EnterpriseIdentityRpcClient['enterpriseIdentityRetry']
   enterpriseIdentitySignOut: EnterpriseIdentityRpcClient['enterpriseIdentitySignOut']
+  enterpriseIdentityMailboxSavePassword: EnterpriseIdentityRpcClient['enterpriseIdentityMailboxSavePassword']
+  enterpriseIdentityMailboxForgetPassword: EnterpriseIdentityRpcClient['enterpriseIdentityMailboxForgetPassword']
+  enterpriseIdentityMailboxReconnect: EnterpriseIdentityRpcClient['enterpriseIdentityMailboxReconnect']
   onEnterpriseIdentityChanged: (callback: (state: OrgSignInState) => void) => () => void
 
   // App Import / Export

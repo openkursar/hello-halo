@@ -28,7 +28,7 @@ import { isElectron, orgSignInOffered } from '../../api/transport'
 import { useOrgSignInStore } from '../../stores/org-sign-in.store'
 import { OrgAccountCard, ORG_CARD_ID } from '../org-sign-in/OrgAccountCard'
 import { OrgSignInOption } from '../org-sign-in/OrgSignInOption'
-import { organizationOptionIndex, orgSettingsPlacement } from '../org-sign-in/org-sign-in-view'
+import { organizationOptionIndex, orgMailboxSetupCapability, orgSettingsPlacement } from '../org-sign-in/org-sign-in-view'
 
 const SubagentModelsManager = lazy(() => import('../subagent-models/SubagentModelsManager'))
 
@@ -630,6 +630,7 @@ export function AISourcesSection({ config, setConfig }: AISourcesSectionProps) {
               }}
               onChoose={() => { if (orgAccount) void handleSwitchSource(orgAccount.id) }}
               onEdit={() => { if (orgAccount) openEditor({ kind: 'provider', sourceId: orgAccount.id }) }}
+              mailboxSetup={orgMailboxSetupCapability(orgState, config)}
             />}
             {listedSources.map(source => <AISourceCard
               key={source.id}

@@ -13,4 +13,7 @@ export function registerEnterpriseIdentityRoutes(app: Express): void {
   app.post('/api/enterprise-identity/sign-in', (_req, res) => desktopOnly(res))
   app.post('/api/enterprise-identity/retry', (_req, res) => desktopOnly(res))
   app.post('/api/enterprise-identity/sign-out', (_req, res) => desktopOnly(res))
+  app.post('/api/enterprise-identity/mailbox-save-password', (_req, res) => desktopOnly(res))
+  app.post('/api/enterprise-identity/mailbox-forget-password', (_req, res) => desktopOnly(res))
+  app.post('/api/enterprise-identity/mailbox-reconnect', (_req, res) => desktopOnly(res))
 }

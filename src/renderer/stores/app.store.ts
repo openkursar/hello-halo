@@ -27,7 +27,7 @@ interface AppState {
   view: AppView
   returnTo: AppView | null
   /** A place in Settings to open on its next visit; consumed there. */
-  settingsFocus: 'claude-code' | 'codex' | 'proxy' | null
+  settingsFocus: 'claude-code' | 'codex' | 'proxy' | 'work-mailbox' | null
   isLoading: boolean
   error: string | null
 
@@ -56,6 +56,8 @@ interface AppState {
   openClaudeCodeSettings: () => void
   openExternalRuntimeSettings: (runtimeId: 'anthropic' | 'codex') => void
   openProxySettings: () => void
+  /** Settings, at the mailbox that came with the organization sign-in. */
+  openWorkMailboxSettings: () => void
   clearSettingsFocus: () => void
   // Land in the main app experience: resolves which space to open via
   // space.store's own selection rule (space.store.ts:selectDefaultSpace —
@@ -139,6 +141,11 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   openProxySettings: () => {
     set({ settingsFocus: 'proxy' })
+    get().navigate('settings')
+  },
+
+  openWorkMailboxSettings: () => {
+    set({ settingsFocus: 'work-mailbox' })
     get().navigate('settings')
   },
 

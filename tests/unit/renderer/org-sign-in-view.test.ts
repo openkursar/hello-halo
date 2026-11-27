@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { joinLabels, orgIndicatorView, organizationOptionIndex, orgSettingsPlacement, orgSignInCardView } from '../../../src/renderer/components/org-sign-in/org-sign-in-view'
+import { joinLabels, orgIndicatorView, orgMailboxSetupCapability, orgMailboxUsesClientPassword, organizationOptionIndex, orgSettingsPlacement, orgSignInCardView } from '../../../src/renderer/components/org-sign-in/org-sign-in-view'
 import type { OrgSignInState } from '../../../src/shared/types/enterprise-identity'
 
 const base: OrgSignInState = {
@@ -126,5 +126,30 @@ describe('the sign-in among the AI model accounts', () => {
   it('lists capabilities the way the reader speaks', () => {
     expect(joinLabels(['Models', 'Internal systems', 'Mail'], 'en')).toBe('Models, Internal systems, and Mail')
     expect(joinLabels(['模型', '内网系统', '邮件'], 'zh-CN')).toBe('模型、内网系统和邮件')
+  })
+})
+
+describe('the work mailbox that asks for its own client password', () => {
+  const signedIn: OrgSignInState = {
+    ...base,
+    status: 'active',
+    capabilities: [{ id: 'mail', label: 'Mail', status: 'ready' }],
+    mailbox: { address: 'ZhangSan@example.com', status: 'refused', capability: 'mail' },
+  }
+  const saved = { organizationMailbox: { address: 'zhangsan@example.com', username: 'zhangsan', password: '***' } }
+
+  it('needs setting up until a client password is saved for that address', () => {
+    expect(orgMailboxSetupCapability(signedIn, {})).toBe('mail')
+    expect(orgMailboxUsesClientPassword(signedIn, saved)).toBe(true)
+    expect(orgMailboxSetupCapability(signedIn, saved)).toBeUndefined()
+    expect(orgMailboxSetupCapability(signedIn, { organizationMailbox: { ...saved.organizationMailbox, address: 'other@example.com' } })).toBe('mail')
+    expect(orgMailboxSetupCapability({ ...signedIn, mailbox: { ...signedIn.mailbox!, status: 'ready' } }, {})).toBeUndefined()
+  })
+
+  it('turns the composer indicator to attention without offering to sign in again', () => {
+    const view = orgIndicatorView(signedIn, true, false, 'mail')
+    expect(view.tone).toBe('attention')
+    expect(view.clickSignsIn).toBe(false)
+    expect(orgIndicatorView(signedIn, true, false).tone).toBe('ok')
   })
 })

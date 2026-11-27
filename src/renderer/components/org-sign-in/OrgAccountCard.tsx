@@ -13,7 +13,7 @@ import { useOrgSignInStore } from '../../stores/org-sign-in.store'
 import { Disclosure } from '../ui/Disclosure'
 import { OrgCapabilityList } from './OrgCapabilityList'
 import { OrgSignInNotice } from './OrgSignInNotice'
-import { joinLabels, orgSignInCardView } from './org-sign-in-view'
+import { joinLabels, orgSignInCardView, WORK_MAILBOX_ANCHOR } from './org-sign-in-view'
 
 /** Where the card is found when no model account came with the sign-in. */
 export const ORG_CARD_ID = 'organization-sign-in'
@@ -29,9 +29,11 @@ interface OrgAccountCardProps {
   onToggle: () => void
   onChoose: () => void
   onEdit: () => void
+  /** The mail capability whose mailbox still needs its client password set up. */
+  mailboxSetup?: string
 }
 
-export function OrgAccountCard({ account, chosen, expanded, busy, editor, onToggle, onChoose, onEdit }: OrgAccountCardProps) {
+export function OrgAccountCard({ account, chosen, expanded, busy, editor, onToggle, onChoose, onEdit, mailboxSetup }: OrgAccountCardProps) {
   const { t } = useTranslation()
   const state = useOrgSignInStore(s => s.state)
   const readFailed = useOrgSignInStore(s => s.readFailed)
@@ -145,7 +147,13 @@ export function OrgAccountCard({ account, chosen, expanded, busy, editor, onTogg
       ) : expanded && (
         <div className="space-y-3 border-t border-border p-3" data-testid="org-account-details">
           {notice && <OrgSignInNotice notice={notice} />}
-          {state && (!notice || notice === 'issue-failed') && <OrgCapabilityList capabilities={state.capabilities} />}
+          {state && (!notice || notice === 'issue-failed') && <OrgCapabilityList
+            capabilities={state.capabilities}
+            setup={mailboxSetup ? {
+              capability: mailboxSetup,
+              open: () => document.getElementById(WORK_MAILBOX_ANCHOR)?.scrollIntoView({ behavior: 'smooth', block: 'center' }),
+            } : undefined}
+          />}
           {lastResult === 'failed' && <p className="text-xs text-halo-warning">{t('Sign-in did not complete. Please try again.')}</p>}
           {lastResult === 'expired' && <p className="text-xs text-halo-warning">{t('The sign-in page timed out. Please try again.')}</p>}
 
