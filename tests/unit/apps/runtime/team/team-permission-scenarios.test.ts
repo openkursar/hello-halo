@@ -857,13 +857,13 @@ function recordOf(appId: string) {
  * Exactly the owner's own reach — nothing withheld, nothing re-asked, no file
  * boundary, every server, the session the engine builds for the owner.
  */
-function expectOwnersReach(turn: TurnCapture, servers: readonly string[] = OWNER_SERVERS): void {
+function expectOwnersReach(turn: TurnCapture, servers: readonly string[] = OWNER_SERVERS, preToolHooks: readonly unknown[] = []): void {
   expect(turn.options.permissionMode).toBe('bypassPermissions')
   expect(turn.options.extraArgs).toHaveProperty('dangerously-skip-permissions')
   expect(turn.options.disallowedTools).toBeUndefined()
   expect(turn.options.allowedTools).toEqual(h.ownerAutoAllowed)
   expect(serversOf(turn)).toEqual(servers)
-  expect(hookMatchers(turn, 'PreToolUse')).toEqual([])
+  expect(hookMatchers(turn, 'PreToolUse')).toEqual(preToolHooks)
   expect(turn.delegation?.files).toBeUndefined()
   expect(turn.delegation?.skills).toBeUndefined()
   expect(gateAllows(turn, 'Bash', { command: 'npm test' })).toBe(true)
@@ -888,7 +888,9 @@ async function expectTheOwnersOwn(turn: TurnCapture): Promise<void> {
  * has, yet on the owner's record and never merged into the owner's own turn.
  */
 async function expectEverythingOnTheRecord(turn: TurnCapture): Promise<void> {
-  expectOwnersReach(turn, COLLEAGUE_FULL_SERVERS)
+  // The skill gate keeps the owner's organization sign-in out of it; it allows every other skill.
+  expectOwnersReach(turn, COLLEAGUE_FULL_SERVERS, ['Skill'])
+  expect(gateAllows(turn, 'Skill', { skill: 'weekly-report' })).toBe(true)
   expect(hookMatchers(turn, 'PostToolUse')).toEqual([undefined])
   expect(turn.identity).toBe('colleague')
   expect(turn.delegation?.audit).toMatchObject({ appId: turn.appId, external: true })

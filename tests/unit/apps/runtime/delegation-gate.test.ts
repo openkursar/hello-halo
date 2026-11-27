@@ -22,6 +22,22 @@ beforeEach(() => {
   clearDelegation(CONV)
 })
 
+describe('the owner\u2019s organization sign-in is never lent', () => {
+  const withheld = [{ dirName: 'tickets-com-example-tickets-a1', name: 'tickets', path: '/s/t', granted: false, refusal: null, tool: true }]
+  const ask = (skill: string) => (createSkillGateHooks(CONV).PreToolUse[0] as { hooks: Array<(input: unknown) => Promise<any>> })
+    .hooks[0]({ tool_name: 'Skill', tool_input: { skill } })
+
+  it('refuses a withheld skill by either name even when everything else is granted', async () => {
+    beginDelegatedTurn(CONV, { policy: undefined, mode: 'permissive', withheldSkills: withheld })
+    for (const name of ['tickets', '/tickets-com-example-tickets-a1']) {
+      expect((await ask(name)).hookSpecificOutput).toMatchObject({ permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('organization sign-in') })
+    }
+    expect(await ask('weekly-report')).toEqual({})
+    beginDelegatedTurn(CONV, { policy: undefined, mode: 'permissive' })
+    expect(await ask('tickets')).toEqual({})
+  })
+})
+
 describe('a conversation nobody is borrowing', () => {
   it('decides nothing, so an owner’s own session is untouched', () => {
     expect(decideDelegatedTool(CONV, 'Bash', { command: 'rm -rf /' })).toEqual({ allow: true })

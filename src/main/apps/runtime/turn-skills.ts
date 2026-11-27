@@ -86,6 +86,26 @@ export function allowsToolSkills(
     && !disallowed.some(entry => !entry.includes('(') && canonicalBuiltinTool(entry) === 'Bash')
 }
 
+/** Told to the model when it asks for a skill whose tool runs with the owner's organization sign-in. */
+const OWNER_SIGN_IN_SKILL = 'runs with the owner\'s organization sign-in, which is never lent to someone else\'s request, however much else it may use.'
+
+/**
+ * Why a skill may not load in a turn serving someone other than the owner, or
+ * null: it is among `withheld`, by either name the engine answers to.
+ */
+export function withheldSkillRefusal(withheld: readonly Pick<TurnSkill, 'dirName' | 'name'>[], input: Record<string, unknown>): string | null {
+  const raw = typeof input.skill === 'string' ? input.skill.trim() : ''
+  const requested = raw.startsWith('/') ? raw.slice(1) : raw
+  const skill = withheld.find(item => item.dirName === requested || item.name === requested)
+  return skill ? `The skill "${requested}" ${OWNER_SIGN_IN_SKILL}` : null
+}
+
+/** Whether a message would run, as a command, a skill among `withheld`. */
+export function opensWithWithheldSkill(text: string, withheld: readonly Pick<TurnSkill, 'dirName' | 'name'>[]): boolean {
+  const command = /^\/(\S+)/.exec(text.trimStart())?.[1]
+  return !!command && withheld.some(skill => skill.dirName === command || skill.name === command)
+}
+
 /** Whether any command-line tool skill may load this turn. */
 export function grantsToolSkill(access: TurnSkillAccess | undefined): boolean {
   return !!access?.skills.some(skill => skill.tool && skill.granted)

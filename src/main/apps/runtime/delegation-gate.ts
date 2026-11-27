@@ -23,7 +23,7 @@ import {
   FILE_TOOLS,
   type TurnFileAccess,
 } from './turn-file-access'
-import { decideSkillCall, grantsToolSkill, type TurnSkillAccess } from './turn-skills'
+import { decideSkillCall, grantsToolSkill, withheldSkillRefusal, type TurnSkill, type TurnSkillAccess } from './turn-skills'
 import {
   allowsBuiltin,
   allowsBuiltinAtCallTime,
@@ -51,6 +51,12 @@ export interface ActiveDelegation {
   files?: TurnFileAccess
   /** Which skills this turn may load; see turn-skills. */
   skills?: TurnSkillAccess
+  /**
+   * Skills that never load this turn, whatever the policy grants: those of
+   * tools that run with the owner's organization sign-in, on a turn serving
+   * someone else.
+   */
+  withheldSkills?: readonly TurnSkill[]
   /** Identifies the turn in the owner's record. */
   audit?: {
     teamId: string
@@ -188,6 +194,8 @@ function judge(delegation: ActiveDelegation, toolName: string, input: Record<str
  */
 function judgeSkill(delegation: ActiveDelegation, input: Record<string, unknown>): ToolDecision {
   const { policy, mode, skills } = delegation
+  const withheld = delegation.withheldSkills ? withheldSkillRefusal(delegation.withheldSkills, input) : null
+  if (withheld) return { allow: false, reason: withheld }
   if (!isRestrictivePolicy(policy, mode)) return { allow: true }
   if (!skills || !(allowsBuiltin(policy, SKILL_TOOL, mode) || grantsToolSkill(skills))) {
     return { allow: false, reason: 'Skills were not granted for this request.' }

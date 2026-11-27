@@ -123,7 +123,7 @@ import {
   decideDelegatedTool,
   turnFileExportRefusal,
 } from './delegation-gate'
-import { allowsToolSkills, grantedSkillFolders, inertCommandText, turnSkillAccess, type TurnSkillAccess } from './turn-skills'
+import { allowsToolSkills, grantedSkillFolders, inertCommandText, opensWithWithheldSkill, turnSkillAccess, type TurnSkill, type TurnSkillAccess } from './turn-skills'
 import { listLoadableSkillCopies } from '../skill-discovery'
 import { allowsCollaboration, allowsBuiltin, allowsCapability, colleagueReach, intersectPolicies, SKILL_TOOL } from '../../../shared/apps/capability-policy'
 import type { CapabilityMode, CapabilityPolicy } from '../../../shared/apps/capability-policy'
@@ -1244,15 +1244,20 @@ async function runAppChatTurn(
 
   let applied: ReturnType<typeof applyCapabilityPolicy> | null = null
   let turnSkills: TurnSkillAccess | undefined
+  // A delegation lends Halo's capabilities; the owner's organization identity is
+  // never among them, however wide it is. The skills of tools that run with the
+  // owner's sign-in therefore never load for someone else's request.
+  const boundTools = new Set(getToolCredentialBindings().map(binding => binding.toolId))
+  const withheldToolFolders = !servesOwner && boundTools.size > 0
+    ? getAppManager()?.listManagedToolSkillFolders(toolId => boundTools.has(toolId)) ?? []
+    : []
+  const withheldSkills: TurnSkill[] = withheldToolFolders.length > 0
+    ? loadableSkills().filter(skill => withheldToolFolders.includes(skill.path))
+        .map(skill => ({ dirName: skill.dirName, name: skill.name, path: skill.path, granted: false, refusal: null, tool: true }))
+    : []
   if (delegation) {
-    // Halo's command-line tool skills load with the shell, not with the skill
-    // list (turn-skills) — except those of tools that run with the owner's
-    // organization sign-in, which a delegated turn never gets.
-    const boundTools = new Set(getToolCredentialBindings().map(binding => binding.toolId))
+    // Halo's command-line tool skills load with the shell, not with the skill list (turn-skills).
     const toolSkillFolders = getAppManager()?.listManagedToolSkillFolders(toolId => !boundTools.has(toolId)) ?? []
-    const withheldToolFolders = boundTools.size > 0
-      ? getAppManager()?.listManagedToolSkillFolders(toolId => boundTools.has(toolId)) ?? []
-      : []
     const keepSkillTool = toolSkillFolders.length > 0
       && allowsToolSkills(delegation.policy, delegation.mode, sdkOptions.disallowedTools ?? [])
     applied = applyCapabilityPolicy(sdkOptions, {
@@ -1316,6 +1321,9 @@ async function runAppChatTurn(
       )
     }
     addSdkHooks(sdkOptions, createDelegationAuditHooks(conversationId))
+    // Every recorded session carries the skill gate, so one reused for a later
+    // full-reach turn still keeps that turn from the owner's sign-in skills.
+    addSdkHooks(sdkOptions, createSkillGateHooks(conversationId))
     console.log(`[AppChat][${appId}] Borrowed turn (teammate=${teamContext?.fromAppId ?? 'person'}, origin=${origin}): full reach, recorded`)
   }
   const mounted = sdkOptions.mcpServers ?? mcpServers
@@ -1422,7 +1430,7 @@ async function runAppChatTurn(
     })
     if (applied?.enforced && fallback?.filePaths.length) return false
     const input = (fallback?.contextBlock ?? '') + text
-    return { text: applied?.enforced ? inertCommandText(input) : input, images: fallback ? undefined : liveImages }
+    return { text: applied?.enforced || opensWithWithheldSkill(input, withheldSkills) ? inertCommandText(input) : input, images: fallback ? undefined : liveImages }
   })
   stampTurnIdentity()
 
@@ -1443,6 +1451,7 @@ async function runAppChatTurn(
         ? { files: { ...turnFileAccess, skillFolders: grantedSkillFolders(turnSkills) } }
         : {}),
       ...(applied?.enforced && turnSkills ? { skills: turnSkills } : {}),
+      ...(withheldSkills.length > 0 ? { withheldSkills } : {}),
       ...(recordsCalls && borrowedTeamTurn && teamContext
         ? {
             audit: {
@@ -1693,9 +1702,9 @@ async function runAppChatTurn(
         )
 
     const messageText = memoryPreamble + turnText
-    // A borrowed turn's message never runs as a command (turn-skills).
+    // A borrowed turn's message never runs as a command, nor runs a skill the turn may not load (turn-skills).
     const messageContent = buildMessageContent(
-      applied?.enforced ? inertCommandText(messageText) : messageText,
+      applied?.enforced || opensWithWithheldSkill(messageText, withheldSkills) ? inertCommandText(messageText) : messageText,
       imageFallback ? undefined : images
     )
 

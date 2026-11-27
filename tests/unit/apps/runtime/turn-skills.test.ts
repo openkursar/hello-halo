@@ -12,6 +12,7 @@
 
 import { describe, it, expect } from 'vitest'
 import {
+  opensWithWithheldSkill,
   decideSkillCall,
   grantedSkillFolders,
   inertCommandText,
@@ -318,5 +319,15 @@ describe('the skills Halo installed for command-line tools follow the shell, not
     expect(call(skills, tool.dirName)).toEqual({ allow: true })
     expect(call(skills, bound.dirName).allow).toBe(false)
     expect(grantedSkillFolders(skills)).toEqual([tool.path])
+  })
+})
+
+describe('a message that would run a withheld skill', () => {
+  const withheld = [{ dirName: 'tickets-com-example-tickets-a1', name: 'tickets' }]
+  it('is recognized by either name, and nothing else is', () => {
+    expect(opensWithWithheldSkill('/tickets list mine', withheld)).toBe(true)
+    expect(opensWithWithheldSkill('  /tickets-com-example-tickets-a1', withheld)).toBe(true)
+    expect(opensWithWithheldSkill('/review this', withheld)).toBe(false)
+    expect(opensWithWithheldSkill('please /tickets', withheld)).toBe(false)
   })
 })

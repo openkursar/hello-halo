@@ -2496,6 +2496,16 @@ itself has no switch: it exists for a caller exactly when some skill does.
   moved copy is an ordinary skill. A name that an ungranted skill also
   answers to does not load. Granting the skill grants nothing else: every
   command and file access is judged as usual.
+- **The owner's organization identity is never lent.** A delegation lends
+  Halo's capabilities; the organization sign-in (its tool credentials, its
+  mailbox, its session variables) stays with turns serving the owner, however
+  wide the delegation. On a turn serving anyone else — a restricted one or a
+  colleague with full reach — the skill of a tool bound to the sign-in's
+  credential (`getToolCredentialBindings`) never loads (`withheldSkills`,
+  checked first by the skill gate), and a message opening with its name is not
+  run as a command. Every recorded session carries the skill gate for this,
+  full reach included. A turn that may run any command still runs as the
+  owner's system user, which the guest command setting says.
 - **A skill grants nothing beyond itself.** Each tool call it makes is judged by
   the policy like any other. What the engine lets a loaded skill do without
   asking — run the tools its `allowed-tools` pre-approve for the rest of the
