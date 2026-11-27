@@ -36,6 +36,7 @@ import {
 import type { BundleReference, CatalogToolStatus, CliToolState } from '../../services/cli-tools'
 import type {
   CliCatalog,
+  CliCatalogErrorCode,
   CliCatalogTool,
   CliCatalogVersion,
   RegistrySource,
@@ -46,6 +47,14 @@ export const CLI_CATALOG_SCHEMA = 'halo.cli.catalog/2'
 
 const ID_PATTERN = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/
 const SHA256_HEX = /^[0-9a-f]{64}$/
+
+/** A refused catalog action; callers branch on `code`, the message is for logs. */
+export class CliCatalogError extends Error {
+  constructor(readonly code: CliCatalogErrorCode, message: string) {
+    super(message)
+    this.name = 'CliCatalogError'
+  }
+}
 
 /** A catalog version with the fields only the main process may see. */
 export interface CatalogVersionRecord {
@@ -158,9 +167,9 @@ function parseTool(raw: unknown): CatalogToolRecord | null {
 
 /** Validate a catalog body; malformed tools and versions are dropped, never guessed. */
 export function parseCliCatalog(raw: unknown): CatalogToolRecord[] {
-  if (!raw || typeof raw !== 'object') throw new Error('The store returned an invalid CLI catalog')
+  if (!raw || typeof raw !== 'object') throw new CliCatalogError('CLI_CATALOG_INVALID', 'The store returned an invalid CLI catalog')
   const body = raw as Record<string, unknown>
-  if (body.schema !== CLI_CATALOG_SCHEMA) throw new Error('The store returned an unsupported CLI catalog')
+  if (body.schema !== CLI_CATALOG_SCHEMA) throw new CliCatalogError('CLI_CATALOG_INVALID', 'The store returned an unsupported CLI catalog')
   if (!Array.isArray(body.tools)) return []
   const seen = new Set<string>()
   const tools: CatalogToolRecord[] = []
@@ -213,7 +222,7 @@ async function readCatalog(): Promise<CatalogToolRecord[] | null> {
   }
   if (result.status === 'unchanged') {
     if (cached?.source === key) return cached.tools
-    throw new Error('The store answered an unconditional CLI catalog read as unchanged')
+    throw new CliCatalogError('CLI_CATALOG_INVALID', 'The store answered an unconditional CLI catalog read as unchanged')
   }
   const tools = parseCliCatalog(result.document)
   cached = result.validator ? { source: key, validator: result.validator, tools } : null
@@ -276,13 +285,13 @@ export async function fetchCliCatalog(): Promise<CliCatalog> {
  */
 export async function installCliTool(request: { id: string; version: string }): Promise<CliCatalogTool> {
   const tools = (await loadCatalog())?.tools
-  if (!tools) throw new Error('This store does not offer CLI tools')
+  if (!tools) throw new CliCatalogError('CLI_NOT_OFFERED', 'This store does not offer CLI tools')
   const tool = tools.find(t => t.id === request.id)
-  if (!tool) throw new Error('This CLI tool is not in the store catalog')
-  if (tool.revoked) throw new Error('This CLI tool has been revoked by an administrator')
+  if (!tool) throw new CliCatalogError('CLI_NOT_LISTED', 'This CLI tool is not in the store catalog')
+  if (tool.revoked) throw new CliCatalogError('CLI_REVOKED', 'This CLI tool has been revoked by an administrator')
   const entry = tool.versions.find(v => v.view.version === request.version)
-  if (!entry) throw new Error('This CLI version is no longer available from the store')
-  if (!entry.view.supported) throw new Error('This CLI version does not support this device')
+  if (!entry) throw new CliCatalogError('CLI_VERSION_UNAVAILABLE', 'This CLI version is no longer available from the store')
+  if (!installableHere(entry.view)) throw new CliCatalogError('CLI_VERSION_UNSUPPORTED', 'This CLI version does not support this device')
   await downloadAndInstall(entry)
   // The version was not installed when the catalog was applied above; give it its flags now.
   await applyStatus(tools)
@@ -297,7 +306,7 @@ export async function installCliTool(request: { id: string; version: string }): 
  */
 export async function downloadAndInstall(entry: CatalogVersionRecord): Promise<void> {
   const endpoint = primaryEndpoint('downloadCliPackage')
-  if (!endpoint) throw new Error('This store does not offer CLI tools')
+  if (!endpoint) throw new CliCatalogError('CLI_NOT_OFFERED', 'This store does not offer CLI tools')
   const { url, ...ref } = entry.bundle
   const bytes = await endpoint.call(endpoint.source, url, Math.min(ref.size, BUNDLE_MAX_BYTES))
   await installCatalogBundle(bytes, ref)

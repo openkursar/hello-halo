@@ -690,6 +690,20 @@ export interface CliCatalogSyncResult {
   updates: number
 }
 
+/**
+ * Why a command-line tool catalog action failed; the renderer maps it to
+ * localized text. A refused package or bundle carries its CLI tool code
+ * (`CliToolsErrorCode`) instead; `UNEXPECTED` covers network and server faults.
+ */
+export type CliCatalogErrorCode =
+  | 'CLI_NOT_OFFERED' // the store offers no command-line tools
+  | 'CLI_INVALID_REQUEST' // malformed tool id or version
+  | 'CLI_CATALOG_INVALID' // the store's catalog is unreadable or of an unknown schema
+  | 'CLI_NOT_LISTED' // the tool is not in the catalog
+  | 'CLI_REVOKED' // an administrator revoked the tool
+  | 'CLI_VERSION_UNAVAILABLE' // the catalog no longer lists the version
+  | 'CLI_VERSION_UNSUPPORTED' // the version does not run on this device
+
 /** How publishing will handle one skill a digital human depends on. */
 export interface SkillDepInspection {
   id: string

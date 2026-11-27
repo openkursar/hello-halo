@@ -516,6 +516,10 @@ a service), and the store stays the only owner of source transport.
   without the file, verification is off and the UI says so. A catalog
   delivery pass batches the CLI current-set notification; Apps reconciles its
   static skills after delivery. Skill text never reaches the renderer.
+- **Failures carry codes.** A refused list, install or sync answers with
+  `code` (`CliCatalogErrorCode`, a cli-tools refusal code, or `UNEXPECTED`
+  for network and server faults); the renderer translates the code and never
+  shows the English `error`, which is for logs.
 - **Renderer view.** `CliCatalog` carries no URL, digest or token. The entry is
   gated on `capabilities.cliTools`, the same handshake answer that decides
   whether the catalog is read at all (see the one switch above).

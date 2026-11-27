@@ -254,10 +254,10 @@ describe('cli catalog: install and revocation', () => {
     const downloadCliPackage = vi.fn()
     const { catalog } = await load({ fetchCliCatalog: vi.fn(async () => ({ status: 'ok', document: body })), downloadCliPackage })
 
-    await expect(catalog.installCliTool({ id: ID, version: '1.0.0' })).rejects.toThrow('revoked')
-    await expect(catalog.installCliTool({ id: 'com.example.absent', version: '1.0.0' })).rejects.toThrow('not in the store catalog')
-    await expect(catalog.installCliTool({ id: 'com.example.other', version: '2.0.0' })).rejects.toThrow('no longer available')
-    await expect(catalog.installCliTool({ id: 'com.example.other', version: '1.0.0' })).rejects.toThrow('does not support this device')
+    await expect(catalog.installCliTool({ id: ID, version: '1.0.0' })).rejects.toMatchObject({ code: 'CLI_REVOKED' })
+    await expect(catalog.installCliTool({ id: 'com.example.absent', version: '1.0.0' })).rejects.toMatchObject({ code: 'CLI_NOT_LISTED' })
+    await expect(catalog.installCliTool({ id: 'com.example.other', version: '2.0.0' })).rejects.toMatchObject({ code: 'CLI_VERSION_UNAVAILABLE' })
+    await expect(catalog.installCliTool({ id: 'com.example.other', version: '1.0.0' })).rejects.toMatchObject({ code: 'CLI_VERSION_UNSUPPORTED' })
     expect(downloadCliPackage).not.toHaveBeenCalled()
   })
 

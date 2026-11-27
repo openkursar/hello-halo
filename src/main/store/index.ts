@@ -35,7 +35,7 @@ export { getCategoryTaxonomy, invalidateServerTaxonomyCache } from './backend/ta
 export { getDiscoverLayout, invalidateDiscoverLayoutCache } from './backend/discover'
 export { getDiscoverPage } from './discover-page'
 export { fetchMyPublications, unpublishApp } from './backend/publications'
-export { fetchCliCatalog, installCliTool } from './backend/cli-catalog'
+export { CliCatalogError, fetchCliCatalog, installCliTool } from './backend/cli-catalog'
 export { requestCliCatalogSync, startCliCatalogSync, stopCliCatalogSync, syncCliCatalogNow } from './backend/cli-catalog-sync'
 export type { CliCatalogTrigger } from './backend/cli-catalog-sync'
 export { ensureStoreIdentity, getStoreIdentity, getStoreSignInStatus } from './backend/identity'
