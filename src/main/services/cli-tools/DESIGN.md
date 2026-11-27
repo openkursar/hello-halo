@@ -291,7 +291,8 @@ no non-ASCII text. A path under the launcher's own root is written relative to
 example an install directory with Chinese characters) is reached through a
 junction at `runtime/<hash of its folder>` in the root; a wrong link there is
 replaced, and anything else at that path is left alone and the absolute path is
-used. ASCII paths are written as before.
+used. When Halo runs from a new folder, the links of earlier folders are
+removed (the links only, never their targets). ASCII paths are written as before.
 
 The runtime also gets `--require <tools/<id>>/argv-preload.cjs`, which only sets
 `process.defaultApp = true`. Running as Node, Electron still reports

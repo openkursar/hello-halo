@@ -661,3 +661,21 @@ describe('cli catalog: one switch', () => {
     expect(fetchCliCatalog).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('cli catalog: removing a tool takes its skill files', () => {
+  it('deletes a removed version\'s stored skill at once, and the rest with the tool', async () => {
+    const v1 = bundleOf('1.0.0', { skill: { 'SKILL.md': '---\ndescription: First.\n---\nOne.\n' } })
+    const v2 = bundleOf('2.0.0', { skill: { 'SKILL.md': '---\ndescription: Second.\n---\nTwo.\n' } })
+    const body = catalogBody([tool([versionEntry('2.0.0', v2), versionEntry('1.0.0', v1)], { latest: '2.0.0' })])
+    const { catalog, host } = await load({ fetchCliCatalog: vi.fn(async () => ({ status: 'ok', document: body })), downloadCliPackage: downloads(v1, v2) })
+    await catalog.installCliTool({ id: ID, version: '1.0.0' })
+    await catalog.installCliTool({ id: ID, version: '2.0.0' })
+    const skills = join(dir, 'cli', 'skills')
+    expect(readdirSync(skills)).toHaveLength(2)
+
+    await host.removeCliToolVersion(ID, '1.0.0')
+    expect(readdirSync(skills)).toEqual([(await host.readCliToolState())!.tools[ID].versions['2.0.0'].skill!.sha256])
+    await host.removeCliTool(ID)
+    expect(readdirSync(skills)).toEqual([])
+  })
+})

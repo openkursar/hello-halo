@@ -1161,6 +1161,7 @@ export class CliToolStore {
       state.pendingCleanup = [...new Set([...(state.pendingCleanup ?? []), ...deferred])]
     }
     await this.writeState(state)
+    await this.pruneSkills(state)
     const failed: string[] = []
     for (const rel of now) {
       try {
@@ -1585,6 +1586,7 @@ export class CliToolStore {
         await fsp.symlink(target, link, 'junction').catch(async (err: NodeJS.ErrnoException) => {
           if (err.code !== 'EEXIST' || !(await linksTo(link, target))) throw err
         })
+        await this.removeOtherRuntimeLinks(basename(link))
       }
       return join(link, basename(this.runtimePath))
     } catch (err) {
@@ -1592,6 +1594,24 @@ export class CliToolStore {
         message: err instanceof Error ? err.message : String(err),
       })
       return this.runtimePath
+    }
+  }
+
+  /**
+   * Remove the links earlier install folders left under `runtime/`. Only links
+   * go, never what they point to; a launcher still naming one fails like one
+   * whose install folder was removed, and is rewritten by this pass.
+   */
+  private async removeOtherRuntimeLinks(keep: string): Promise<void> {
+    const names = await fsp.readdir(this.path('runtime')).catch(() => [] as string[])
+    for (const name of names) {
+      if (name === keep) continue
+      const link = this.path('runtime', name)
+      const stat = await fsp.lstat(link).catch(() => null)
+      if (!stat?.isSymbolicLink()) continue
+      await fsp.unlink(link).catch((err: NodeJS.ErrnoException) => {
+        this.log.error('[CliTools] Earlier runtime link could not be removed', { code: err.code })
+      })
     }
   }
 

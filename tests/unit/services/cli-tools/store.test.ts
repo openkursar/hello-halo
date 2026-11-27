@@ -395,6 +395,26 @@ describe('cli-tools store: launchers', () => {
     expect(existsSync(join(dir, '张三'))).toBe(true)
   })
 
+  it('removes the runtime link of an earlier install folder once Halo runs from a new one, never its target', async () => {
+    const oldDir = join(dir, '旧版本')
+    const newDir = join(dir, '新版本')
+    for (const folder of [oldDir, newDir]) {
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(join(folder, 'Halo.exe'), '')
+    }
+    const root = join(dir, '张三', 'cli')
+    await newStore({ root, platform: 'win32', arch: 'x64', runtimePath: join(oldDir, 'Halo.exe') })
+      .importPackage(writePackage(pkgs), { source: 'catalog' })
+    expect(readdirSync(join(root, 'runtime'))).toHaveLength(1)
+
+    const moved = newStore({ root, platform: 'win32', arch: 'x64', runtimePath: join(newDir, 'Halo.exe') })
+    await moved.syncLaunchers()
+    const links = readdirSync(join(root, 'runtime'))
+    expect(links).toHaveLength(1)
+    expect(realpathSync(join(root, 'runtime', links[0]))).toBe(realpathSync(newDir))
+    expect(existsSync(join(oldDir, 'Halo.exe'))).toBe(true)
+  })
+
   it.skipIf(process.platform === 'win32')('runs a tool through the sh launcher with args, cwd, stdin and exit code', async () => {
     const payload: Files = {
       'bin/tool.js': [
