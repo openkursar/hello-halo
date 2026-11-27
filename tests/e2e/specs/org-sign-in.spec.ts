@@ -26,6 +26,7 @@ function createOrgPresets(profile: string): string {
 }
 const capabilityLabels = ['Models', 'Internal systems', 'Mail']
 const indicator = (page: Page) => page.getByTestId('org-sign-in-status')
+const invitation = (page: Page) => page.getByTestId('org-sign-in-invitation')
 const settingsCard = (page: Page) => page.getByTestId('org-account-card')
 const signInOption = (page: Page) => page.getByTestId('org-sign-in-option')
 const rows = (list: Locator, status: string) => list.getByTestId('org-capability').and(list.locator(`[data-status="${status}"]`))
@@ -198,8 +199,18 @@ test.describe('configured organization', () => {
     model.respond(() => ({ text: reply }))
     await navigateToChat(window)
     await expect(indicator(window)).toHaveAttribute('data-tone', 'attention')
+    await expect(invitation(window)).toBeVisible()
     await sendAcceptanceMessage(window, message)
     await expect(window.locator('.message-assistant').last()).toContainText(reply)
+    await expect(invitation(window)).toHaveCount(0)
+    await expect(indicator(window)).toHaveAttribute('data-tone', 'attention')
+    await screenshotSizes(window, 'composer-signed-out-conversation', indicator(window), info)
+    await screenshotSizes(window, 'composer-popover-signed-out-conversation', window.getByTestId('org-sign-in-popover'), info, async () => {
+      await window.keyboard.press('Escape')
+      await window.mouse.move(0, 0)
+      await indicator(window).hover()
+    })
+    await window.keyboard.press('Escape')
     expect(model.exchanges.some(exchange => exchange.request.lastUserText.includes(message))).toBe(true)
     await navigateToSettings(window)
     await expect(settingsCard(window)).toHaveCount(0)

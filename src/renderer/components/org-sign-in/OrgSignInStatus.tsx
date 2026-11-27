@@ -20,7 +20,7 @@ import { OrgCapabilityList } from './OrgCapabilityList'
 import { OrgSignInNotice } from './OrgSignInNotice'
 
 interface OrgSignInStatusProps {
-  /** The invitation above an empty conversation instead of the indicator. */
+  /** The sign-in button above the home page's empty conversation, shown only while signed out; otherwise the indicator. */
   invitation?: boolean
   /** Source whose quota the indicator shows. */
   quotaSourceId?: string
@@ -109,17 +109,17 @@ function OrgSignInIndicator({ invitation, quotaSourceId }: { invitation: boolean
     ? t('Sign-in did not complete. Please try again.')
     : lastResult === 'expired' ? t('The sign-in page timed out. Please try again.') : null
 
-  const invite = desktop && state?.status === 'signed-out' && !notice
-  if (invitation !== invite) return null
-  const inviteLabel = t('Sign in to {{name}}', { name })
-  if (invite) return (
-    <div className="mx-auto mb-3 w-full max-w-chat px-3 text-center">
-      <button type="button" data-testid="org-sign-in-status" data-tone={view.tone} disabled={state?.signingIn} onClick={() => void signIn()} className="inline-flex min-h-11 max-w-full items-center gap-2 rounded-lg bg-primary/10 px-4 py-2 text-sm font-medium text-primary hover:bg-primary/20 disabled:opacity-60">
-        <Building2 aria-hidden="true" className="h-4 w-4 shrink-0" /><span className="break-words">{inviteLabel}</span>
-      </button>
-      {resultNote && <p role="alert" className="mt-1 text-xs text-halo-warning">{resultNote}</p>}
-    </div>
-  )
+  if (invitation) {
+    if (!desktop || state?.status !== 'signed-out' || notice) return null
+    return (
+      <div className="mx-auto mb-3 w-full max-w-chat px-3 text-center">
+        <button type="button" data-testid="org-sign-in-invitation" disabled={state?.signingIn} onClick={() => void signIn()} className="inline-flex min-h-11 max-w-full items-center gap-2 rounded-lg bg-primary/10 px-4 py-2 text-sm font-medium text-primary hover:bg-primary/20 disabled:opacity-60">
+          <Building2 aria-hidden="true" className="h-4 w-4 shrink-0" /><span className="break-words">{t('Sign in to {{name}}', { name })}</span>
+        </button>
+        {resultNote && <p role="alert" className="mt-1 text-xs text-halo-warning">{resultNote}</p>}
+      </div>
+    )
+  }
   return (
     <div ref={anchor} className="relative flex items-center" onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide}>
       <button

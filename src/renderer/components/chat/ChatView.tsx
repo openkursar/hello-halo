@@ -552,7 +552,7 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
     <>
     <EngineRecoveryNotice engineId={composerEngineId} spaceId={currentSpaceId} failure={errorType === 'engine_unavailable' ? error : null} />
     <GroupSwitchNotice />
-    <OrgSignInStatus invitation />
+    {isFullTakeoverEmpty && <OrgSignInStatus invitation />}
     <InputArea
       key={activeConversationId ?? 'none'}
       onSend={handleSend}
@@ -600,6 +600,7 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
         transition-[padding] duration-300 ease-out
         ${isCompact ? 'bg-background/50' : 'bg-background'}
       `}
+      data-chat-area
     >
       {/* Messages area wrapper - relative for button positioning */}
       <div className="flex-1 relative overflow-hidden">
