@@ -341,7 +341,7 @@
     },
     "enterpriseIdentity": {
       "type": "object",
-      "description": "Company sign-in for command-line tools (enterprise builds only). Unrelated to identityProvider. The provider module is loaded on first use; bound tools receive a short-lived credential in their own process only while the user is signed in. Omit for no enterprise sign-in.",
+      "description": "Organization sign-in (enterprise builds only): short-lived credentials for bound command-line tools, and when configured the built-in browser's sign-in, model accounts and the person's mailbox. Unrelated to identityProvider. The provider module is loaded on first use; bound tools receive a credential in their own process only while the user is signed in. Omit for no organization sign-in.",
       "properties": {
         "provider": {
           "type": "string",

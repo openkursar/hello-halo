@@ -9,8 +9,8 @@ context as the session's AI Browser tools and the same pages, with one
 difference: the cookie helper returns cookie values, HttpOnly ones included,
 which the AI Browser tools never show.
 
-The wire protocol is the WebCLI host protocol v1, published with WeWorker's
-WebCLI. Halo implements that existing open protocol rather than defining its
+The wire protocol is the open WebCLI host protocol v1 (Apache-2.0). Halo
+implements that existing open protocol rather than defining its
 own, so any program that speaks it works. Nothing here names a site, a tool or
 an organization; the variable names are the protocol's.
 

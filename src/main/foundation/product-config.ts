@@ -424,7 +424,9 @@ export interface ProductConfig {
   identityProvider?: string
 
   /**
-   * Company sign-in for command-line tools (optional, enterprise builds only).
+   * Organization sign-in (optional, enterprise builds only): credentials for
+   * bound command-line tools, and when configured the built-in browser's
+   * sign-in, model accounts and the person's mailbox.
    * Unrelated to `identityProvider` above, which names the store's account.
    * See services/enterprise-identity/DESIGN.md; omitted → no such sign-in and
    * no Settings entry.

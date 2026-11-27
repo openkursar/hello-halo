@@ -28,7 +28,7 @@ export type CliToolErrorCode =
   | 'VERSION_CONFLICT'
   /** The requested tool or version is not installed. */
   | 'NOT_FOUND'
-  /** The version is current or pinned by a running execution and cannot be removed. */
+  /** The version is current and cannot be removed; choose another first or remove the whole tool. */
   | 'IN_USE'
   /** state.json exists but cannot be parsed; it is never silently reset. */
   | 'STATE_CORRUPT'

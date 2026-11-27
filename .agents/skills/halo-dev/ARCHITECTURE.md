@@ -161,10 +161,10 @@ src/
 │       ├── browser-live/              # Live AI browser for remote owners. See browser-live/DESIGN.md
 │       ├── cli-tools/                 # Pure-JS command-line tools on the bundled runtime: `.hcli`
 │       │                              #   import transaction, immutable content-addressed versions,
-│       │                              #   per-execution pins and launchers. Pure Node. host.ts imports
-│       │                              #   bundled tools (resources/cli-preset) in an idle task and
-│       │                              #   appends launchers to user sessions (every engine) and
-│       │                              #   AI terminals. See cli-tools/DESIGN.md
+│       │                              #   launchers at a fixed path and a skill per usable tool. Pure
+│       │                              #   Node. host.ts imports bundled tools (resources/cli-preset) in
+│       │                              #   an idle task; sessions and terminals get no PATH change.
+│       │                              #   Catalog delivery lives in store/backend. See cli-tools/DESIGN.md
 │       ├── enterprise-identity/       # Optional company sign-in (QR or browser) from a build-supplied provider;
 │       │                              #   hands short-lived per-audience credentials to bound
 │       │                              #   CLI tools' processes only, and optional browser
@@ -1261,7 +1261,7 @@ When touching a module, read its design doc first:
 - `src/main/services/ai-terminal/DESIGN.md` — AI Terminal (pty + xterm headless, MCP tools, xterm.js viewer; the AI's terminals as canvas tabs, closing them, "operating" and "a person typed")
 - `src/main/services/browser-live/DESIGN.md` — Remote AI browser on desktop and Server: owner-only access, on-demand streaming, frame pacing, and stop reasons
 - `src/main/services/git/DESIGN.md` — Git for the changes view: how git is run and located (Windows included), the request gate, compare scopes, snapshots, writes, measured costs
-- `src/main/services/cli-tools/DESIGN.md` — CLI tools: the `halo.cli/1` package contract, the pure-JS rule, the import transaction, how executions pin versions and get launchers, and how bundled tools and sessions are wired
+- `src/main/services/cli-tools/DESIGN.md` — CLI tools: the `halo.cli/1` package contract, the pure-JS rule, the import transaction, launchers and skills per usable tool, delivery bundles, and how bundled tools and sessions are wired
 - `src/main/services/enterprise-identity/DESIGN.md` — Enterprise identity: the provider contract, the QR flow, the in-memory session, per-audience tool credentials on disk and how bound tools receive them, and the provider's browser cookies in the built-in browser
 - `src/main/services/browser-program-host/DESIGN.md` — Browser program host: which sessions' programs may use the session's browser, the loopback endpoint and token, one call at a time without a call id, what the person sees
 - `src/main/services/code-review/DESIGN.md` — Starting an AI review of a repository's changes as a background conversation, its built-in task, and the latest review per repository

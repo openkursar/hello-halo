@@ -1044,7 +1044,7 @@ export class CliToolStore {
 
   // ── current version, revocation, removal ─────────────────────────────
 
-  /** Make an installed version current (upgrade or rollback). Running pins are unaffected. */
+  /** Make an installed version current (upgrade or rollback). A command already running finishes on its version. */
   activateVersion(id: string, version: string): Promise<{ current: string; previous: string | null }> {
     return this.serialize(async () => {
       const state = await this.readState()
@@ -1058,7 +1058,7 @@ export class CliToolStore {
     })
   }
 
-  /** Exclude (or re-admit) a tool for new executions. Existing pins keep their launchers. */
+  /** Exclude (or re-admit) a tool for new executions. A command already running finishes. */
   setRevoked(id: string, revoked: boolean): Promise<void> {
     return this.serialize(async () => {
       const state = await this.readState()
@@ -1070,7 +1070,7 @@ export class CliToolStore {
     })
   }
 
-  /** Exclude (or re-admit) a tool for new executions by the user's choice. Running pins are unaffected. */
+  /** Exclude (or re-admit) a tool for new executions by the user's choice. A command already running finishes. */
   setDisabled(id: string, disabled: boolean): Promise<void> {
     return this.serialize(async () => {
       const state = await this.readState()
@@ -1088,8 +1088,8 @@ export class CliToolStore {
    * (IN_USE: choose another first, or remove the whole tool), and so is a
    * version shipped with the build (PRESET_PROTECTED) or delivered by the
    * catalog (ADMIN_MANAGED): disable those instead.
-   * Files a running execution still pins are kept and listed for cleanup at
-   * the next start; a registered program's file is never touched.
+   * Files a command started earlier may still run from are kept and deleted
+   * at the next start; a registered program's file is never touched.
    */
   removeVersion(id: string, version: string): Promise<{ deferred: boolean }> {
     return this.serialize(async () => {
