@@ -1203,12 +1203,14 @@ class AISourceManager {
   }
 
   /**
-   * Signs in each account that comes with the organization sign-in and is
-   * missing or signed out; `renew` signs in the signed-in ones again too.
+   * Signs in each account that comes with the organization sign-in, of the
+   * given types when named, and is missing or signed out; `renew` signs in the
+   * signed-in ones again too.
    */
-  async signInOrganizationAccounts(renew = false): Promise<void> {
+  async signInOrganizationAccounts(renew = false, providerTypes?: readonly string[]): Promise<void> {
     await this.ensureInitialized()
     for (const providerType of getOrganizationModelProviderTypes() as ProviderId[]) {
+      if (providerTypes && !providerTypes.includes(providerType)) continue
       if (!renew && findOrganizationSource(this.getAiSourcesConfig().sources, providerType)?.accessToken) continue
       const result = await this.signInOrganizationAccount(providerType)
       if (!result.success) console.warn(`[AISourceManager] Organization account not signed in: provider=${providerType} ${result.error}`)

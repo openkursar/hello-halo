@@ -36,7 +36,7 @@ vi.mock('../../../src/main/foundation/product-config', () => ({
 vi.mock('../../../src/main/services/login-window', () => ({ openLoginWindow: mocks.openWindow }))
 
 import {
-  getEnterpriseIdentityState, getToolCredentialBindings, initEnterpriseIdentity, peekEnterpriseIdentityState,
+  getEnterpriseIdentityState, getToolCredentialBindings, initEnterpriseIdentity, modelAccountsState, peekEnterpriseIdentityState,
   retryEnterpriseIdentity, shutdownEnterpriseIdentity, signInEnterpriseIdentity, signOutEnterpriseIdentity,
 } from '../../../src/main/services/enterprise-identity'
 import { registerEnterpriseIdentityRoutes } from '../../../src/main/http/routes/enterprise-identity.routes'
@@ -222,5 +222,20 @@ describe('organization sign-in host', () => {
       shutdownEnterpriseIdentity()
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('what the model accounts follow', () => {
+  const accounts = [
+    { aiSourceType: 'halo-cloud', audience: 'model', capability: 'model' },
+    { aiSourceType: 'other-cloud', audience: 'other', capability: 'intranet' },
+  ]
+
+  it('reads each account\'s own capability and keeps the person opaque', () => {
+    expect(modelAccountsState({ status: 'active', personKey: 'k1', ready: ['intranet'] }, accounts))
+      .toEqual({ status: 'active', personKey: 'k1', modelReady: { 'halo-cloud': false, 'other-cloud': true } })
+    expect(modelAccountsState({ status: 'signed-out', ready: [] }, accounts))
+      .toEqual({ status: 'signed-out', modelReady: { 'halo-cloud': false, 'other-cloud': false } })
+    expect(modelAccountsState({ status: 'unsettled', ready: [] }, undefined)).toEqual({ status: 'unsettled', modelReady: {} })
   })
 })

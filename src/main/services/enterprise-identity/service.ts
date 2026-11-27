@@ -1,3 +1,4 @@
+import { createHash } from 'crypto'
 import { rmdirSync } from 'fs'
 import {
   ENTERPRISE_IDENTITY_CONTRACT_VERSION,
@@ -96,6 +97,21 @@ function isProviderSnapshot(snapshot: unknown): snapshot is OrgProviderSnapshot 
     (state.expiresAt === undefined || Number.isFinite(state.expiresAt)))
 }
 
+/**
+ * The sign-in as the accounts that come with it see it. Main process only:
+ * `personKey` tells one signed-in person from another and never leaves it.
+ */
+export interface OrgAccountsView {
+  /**
+   * 'signed-out' from the moment a sign-out is asked for, whether or not the
+   * provider confirms it; 'unsettled' while loading, restoring or unavailable.
+   */
+  status: 'active' | 'signed-out' | 'unsettled'
+  personKey?: string
+  /** Capabilities that work now. */
+  ready: string[]
+}
+
 interface AudienceState {
   capability: string
   generation: number
@@ -122,8 +138,11 @@ export class EnterpriseIdentityService {
   private readonly now: () => number
   private readonly log: Pick<Console, 'error' | 'warn' | 'info'>
   private readonly changes = new Emitter<OrgSignInState>()
+  private readonly accountChanges = new Emitter<OrgAccountsView>()
   private readonly cookies?: OrgBrowserCookies
   readonly onDidChange = this.changes.event
+  readonly onDidChangeAccounts = this.accountChanges.event
+  private accounts = ''
   private state: OrgSignInState
   private providerLoad?: Promise<void>
   private providerIncompatible = false
@@ -184,6 +203,26 @@ export class EnterpriseIdentityService {
 
   peekState(): OrgSignInState {
     return this.state
+  }
+
+  accountsView(): OrgAccountsView {
+    const state = this.state
+    if (this.issuanceBlocked || this.signedOutLocally || state.status === 'signed-out') return { status: 'signed-out', ready: [] }
+    if (state.status !== 'active' || this.subject === undefined) return { status: 'unsettled', ready: [] }
+    return {
+      status: 'active',
+      personKey: createHash('sha256').update(this.subject).digest('hex').slice(0, 16),
+      ready: state.capabilities.filter(capability => capability.status === 'ready').map(capability => capability.id).sort(),
+    }
+  }
+
+  private notifyAccounts(): void {
+    if (this.disposed) return
+    const view = this.accountsView()
+    const key = JSON.stringify(view)
+    if (key === this.accounts) return
+    this.accounts = key
+    this.accountChanges.fire(view)
   }
 
   /** The provider's session variables while something works now; never loads or checks anything. */
@@ -485,6 +524,8 @@ export class EnterpriseIdentityService {
     })
     this.signOutTask = task
     this.issuanceBlocked = true
+    // The accounts that come with the sign-in end now, with the tool credentials.
+    this.notifyAccounts()
     if (this.attempt) this.finishSignIn(this.attempt, 'cancelled', this.provider)
     return task
   }
@@ -528,6 +569,7 @@ export class EnterpriseIdentityService {
     this.withdrawAll()
     this.cookies?.dispose()
     this.changes.dispose()
+    this.accountChanges.dispose()
   }
 
   private baseState(status: OrgSignInState['status'], unavailableReason?: OrgSignInState['unavailableReason']): OrgSignInState {
@@ -555,9 +597,13 @@ export class EnterpriseIdentityService {
   }
 
   private publish(state: OrgSignInState): void {
-    if (this.disposed || JSON.stringify(this.state) === JSON.stringify(state)) return
-    this.state = state
-    this.changes.fire(state)
+    if (this.disposed) return
+    if (JSON.stringify(this.state) !== JSON.stringify(state)) {
+      this.state = state
+      this.changes.fire(state)
+    }
+    // The person can change while what the screen shows does not.
+    this.notifyAccounts()
   }
 
   private providerUnavailable(reason: string, unavailableReason: OrgSignInState['unavailableReason'] = 'temporary'): void {

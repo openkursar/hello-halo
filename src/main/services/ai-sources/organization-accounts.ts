@@ -1,37 +1,45 @@
-import type { OrgSignInState } from '../../../shared/types/enterprise-identity'
 import { getAISourceManager } from './manager'
 
-let ready = false
-let signedOut = false
-let settled = false
+/** The organization sign-in as its model accounts follow it; assembled at bootstrap, main process only. */
+export interface OrganizationAccountsState {
+  /** 'signed-out' from the moment a sign-out is asked for; 'unsettled' changes nothing. */
+  status: 'active' | 'signed-out' | 'unsettled'
+  /** Opaque; differs between two people signed in one after the other. */
+  personKey?: string
+  /** Whether each account's own capability works now, by AI source type. */
+  modelReady: Readonly<Record<string, boolean>>
+}
+
+let last: OrganizationAccountsState | undefined
 
 /**
  * Keeps the accounts that come with the organization sign-in in step with it:
- * signed in in the background once it is ready, signed out once it ends.
- * Loading, restoring and unavailable states change nothing.
+ * each signed in in the background once its own capability is ready, all of
+ * them signed out once the sign-in ends or another person signs in.
  */
-export function followOrganizationSignIn(state: OrgSignInState): void {
+export function followOrganizationSignIn(state: OrganizationAccountsState): void {
+  if (state.status === 'unsettled') return
+  const previous = last
+  last = state
+  const manager = getAISourceManager()
   if (state.status === 'signed-out') {
     // The first settled state also clears accounts left signed in by an earlier run.
-    if (!signedOut) {
-      getAISourceManager().signOutOrganizationAccounts().catch(error => {
-        console.warn('[OrganizationAccounts] Sign-out of organization accounts failed', error)
-      })
-    }
-    ready = false
-    signedOut = true
-    settled = true
+    if (previous?.status !== 'signed-out') signOut()
     return
   }
-  if (state.status !== 'active') return
-  const now = state.capabilities.some(capability => capability.status === 'ready')
-  // A sign-in after an earlier one lapsed may be someone else's, so every account signs in again.
-  if (now && !ready) {
-    getAISourceManager().signInOrganizationAccounts(settled).catch(error => {
-      console.warn('[OrganizationAccounts] Sign-in of organization accounts failed', error)
+  const otherPerson = previous?.status === 'active' && previous.personKey !== state.personKey
+  if (otherPerson) signOut()
+  const due = Object.keys(state.modelReady).filter(type => state.modelReady[type]
+    && (otherPerson || previous?.status !== 'active' || !previous.modelReady[type]))
+  if (!due.length) return
+  // A sign-in after an earlier one lapsed may be someone else's, so these sign in again.
+  manager.signInOrganizationAccounts(previous !== undefined, due).catch(error => {
+    console.warn('[OrganizationAccounts] Sign-in of organization accounts failed', error)
+  })
+
+  function signOut(): void {
+    manager.signOutOrganizationAccounts().catch(error => {
+      console.warn('[OrganizationAccounts] Sign-out of organization accounts failed', error)
     })
   }
-  ready = now
-  signedOut = false
-  settled = true
 }

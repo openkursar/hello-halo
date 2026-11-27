@@ -654,6 +654,42 @@ describe('organization model account credentials', () => {
   })
 })
 
+describe('the sign-in as its model accounts see it', () => {
+  it('tells one person from another without naming either', async () => {
+    provider.current = active('principal-a', { intranet: { status: 'ready' }, mail: { status: 'expired' } })
+    const service = newService({ bindings: [] })
+    const views: Array<ReturnType<typeof service.accountsView>> = []
+    service.onDidChangeAccounts(view => views.push(view))
+    service.getState()
+    await flush()
+    expect(views.at(-1)).toMatchObject({ status: 'active', ready: ['intranet'] })
+    const first = views.at(-1)!.personKey
+    expect(first).toMatch(/^[0-9a-f]{16}$/)
+    expect(JSON.stringify(views)).not.toContain('principal-a')
+
+    // Same capabilities, same display name: only the person differs.
+    provider.set(active('principal-b', { intranet: { status: 'ready' }, mail: { status: 'expired' } }))
+    expect(views.at(-1)!.personKey).not.toBe(first)
+  })
+
+  it('is signed out from the moment a sign-out is asked for, even when the provider never confirms it', async () => {
+    provider.current = active()
+    const service = newService({ bindings: [] })
+    const views: Array<ReturnType<typeof service.accountsView>> = []
+    service.onDidChangeAccounts(view => views.push(view))
+    service.getState()
+    await flush()
+    expect(views.at(-1)!.status).toBe('active')
+
+    provider.signOut.mockRejectedValueOnce(new Error('offline'))
+    const signOut = service.signOut('session')
+    expect(views.at(-1)).toEqual({ status: 'signed-out', ready: [] })
+    await expect(signOut).rejects.toThrow('could not be confirmed')
+    expect(service.peekState().status).toBe('active')
+    expect(service.accountsView().status).toBe('signed-out')
+  })
+})
+
 describe('the mailbox that comes with the sign-in', () => {
   const mailbox = (overrides: Record<string, unknown> = {}) => ({
     address: 'zhangsan@example.com', username: 'zhangsan', password: 'ad-secret', expiresAt: Date.now() + 3_600_000, ...overrides,

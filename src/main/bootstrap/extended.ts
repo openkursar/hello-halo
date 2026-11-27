@@ -1525,8 +1525,8 @@ export function initializeExtendedServices(): void {
     onDidChange: state => {
       sendToRenderer(ENTERPRISE_IDENTITY_CHANGED_EVENT, state)
       broadcastToAll(ENTERPRISE_IDENTITY_CHANGED_EVENT, { ...state })
-      followOrganizationSignIn(state)
     },
+    onDidChangeModelAccounts: followOrganizationSignIn,
   })
   getAISourceManager().setOrganizationSignIn(issueModelAccountCredential)
   // Paths only; the idle task prepares the store and writes launchers and skills.

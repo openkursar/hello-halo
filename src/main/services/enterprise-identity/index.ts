@@ -8,7 +8,7 @@ import { resolveLocalizedText } from '../../../shared/types/ai-sources'
 import type { OrgSignInResult, OrgSignInState } from '../../../shared/types/enterprise-identity'
 import { getEnterpriseIdentityConfig, getEnterpriseMailConfig, getProductConfigPath, type EnterpriseModelAccountConfig } from '../../foundation/product-config'
 import { openLoginWindow } from '../login-window'
-import { EnterpriseIdentityService, OrgMailboxError, toolCredentialBindings, type ToolCredentialBinding } from './service'
+import { EnterpriseIdentityService, OrgMailboxError, toolCredentialBindings, type OrgAccountsView, type ToolCredentialBinding } from './service'
 import type { BrowserCookieStore } from './browser-cookies'
 
 export interface EnterpriseIdentityHostOptions {
@@ -16,6 +16,17 @@ export interface EnterpriseIdentityHostOptions {
   /** The built-in browser's cookies and a file outside `credentialDir` naming what was written there. */
   browserCookies?: { store: () => BrowserCookieStore; recordFile: string }
   onDidChange: (state: OrgSignInState) => void
+  /** Main process only: what the model accounts that come with the sign-in should follow. */
+  onDidChangeModelAccounts?: (state: OrgModelAccountsState) => void
+}
+
+/** The sign-in as its model accounts see it; never sent to a renderer. */
+export interface OrgModelAccountsState {
+  status: OrgAccountsView['status']
+  /** Opaque; differs between two people signed in one after the other. */
+  personKey?: string
+  /** Whether each account's own capability works now, by AI source type. */
+  modelReady: Record<string, boolean>
 }
 
 const UNCONFIGURED: OrgSignInState = {
@@ -87,6 +98,15 @@ function directSignInAlternatives(accounts: EnterpriseModelAccountConfig[] | und
   })
 }
 
+export function modelAccountsState(view: OrgAccountsView, accounts: EnterpriseModelAccountConfig[] | undefined): OrgModelAccountsState {
+  const modelReady: Record<string, boolean> = {}
+  for (const account of Array.isArray(accounts) ? accounts : []) {
+    if (typeof account?.aiSourceType !== 'string' || typeof account.capability !== 'string') continue
+    modelReady[account.aiSourceType] = view.status === 'active' && view.ready.includes(account.capability)
+  }
+  return { status: view.status, ...(view.personKey ? { personKey: view.personKey } : {}), modelReady }
+}
+
 function getService(): EnterpriseIdentityService | undefined {
   if (service) return service
   const config = getEnterpriseIdentityConfig()
@@ -110,10 +130,15 @@ function getService(): EnterpriseIdentityService | undefined {
     },
   })
   const changes = identity.onDidChange(hostOptions.onDidChange)
+  const followAccounts = hostOptions.onDidChangeModelAccounts
+  const accountChanges = followAccounts
+    ? identity.onDidChangeAccounts(view => followAccounts(modelAccountsState(view, config.modelAccounts)))
+    : undefined
   const resume = () => void identity.verify()
   powerMonitor.on('resume', resume)
   stopHostListeners = () => {
     changes.dispose()
+    accountChanges?.dispose()
     powerMonitor.removeListener('resume', resume)
   }
   service = identity
