@@ -18,10 +18,10 @@
  */
 
 import { createHash } from 'crypto'
-import type { UnzipFileInfo } from 'fflate'
 import { z } from 'zod'
 import { CliToolError } from './errors'
 import { isSafeRelativePath } from './manifest'
+import { readZip, sha256Sliced, type ZipEntryInfo } from './zip'
 import { assertBundleSignature, parseBundleSignature, type TrustStore } from './signature'
 
 export const BUNDLE_SCHEMA = 'halo.cli.bundle/1'
@@ -105,7 +105,7 @@ function invalid(message: string): CliToolError {
 }
 
 /** Check one zip directory entry against the bundle layout before it is inflated. */
-function admitEntry(file: UnzipFileInfo, seen: Set<string>, totals: { skillFiles: number; skillBytes: number }): void {
+function admitEntry(file: ZipEntryInfo, seen: Set<string>, totals: { skillFiles: number; skillBytes: number }): void {
   const directory = file.name.endsWith('/')
   const path = directory ? file.name.slice(0, -1) : file.name
   if (!isSafeRelativePath(path)) {
@@ -151,22 +151,21 @@ function parseJson(bytes: Uint8Array, name: string): unknown {
 export async function readBundle(bytes: Uint8Array, expected: BundleReference, trust: TrustStore): Promise<VerifiedBundle> {
   const label = `${expected.id}@${expected.version} r${expected.revision}`
   if (bytes.byteLength > BUNDLE_MAX_BYTES) throw invalid(`${label} bundle exceeds its size limit`)
-  const digest = sha256(bytes)
-  if (bytes.byteLength !== expected.size || digest !== expected.sha256) {
+  const digest = bytes.byteLength === expected.size ? await sha256Sliced(bytes) : null
+  if (digest !== expected.sha256) {
     throw new CliToolError('DIGEST_MISMATCH', `${label} bundle differs from the catalog digest or size`)
   }
 
-  // Loaded on first use: sessions read this module long before any bundle arrives.
-  const { unzipSync } = await import('fflate')
   const seen = new Set<string>()
   const totals = { skillFiles: 0, skillBytes: 0 }
-  let entries: Record<string, Uint8Array>
+  let unzipped: Map<string, Uint8Array>
   try {
-    entries = unzipSync(bytes, { filter: file => (admitEntry(file, seen, totals), true) })
+    unzipped = await readZip(bytes, file => admitEntry(file, seen, totals))
   } catch (err) {
     if (err instanceof CliToolError) throw err
     throw invalid(`${label} bundle is not a readable zip file`)
   }
+  const entries = Object.fromEntries(unzipped) as Record<string, Uint8Array>
 
   const bundleJson = entries['bundle.json']
   if (!bundleJson) throw invalid(`${label} bundle has no bundle.json`)
@@ -184,7 +183,7 @@ export async function readBundle(bytes: Uint8Array, expected: BundleReference, t
 
   const hcli = entries['cli.hcli']
   if (!hcli) throw invalid(`${label} bundle has no cli.hcli`)
-  if (hcli.byteLength !== info.cli.size || sha256(hcli) !== info.cli.archiveSha256) {
+  if (hcli.byteLength !== info.cli.size || await sha256Sliced(hcli) !== info.cli.archiveSha256) {
     throw new CliToolError('DIGEST_MISMATCH', `${label} CLI package differs from bundle.json`)
   }
 

@@ -1,20 +1,19 @@
 /**
  * Safe extraction of a `.hcli` package (a zip archive) into a staging directory.
  *
- * Zip rather than tar.gz: the app already unpacks `.dhpkg` with fflate, so no
- * new dependency is needed and Windows tooling handles the format natively.
+ * Zip rather than tar.gz: Windows tooling handles the format natively, and
+ * zip.ts reads it without holding the main thread.
  * Every entry is checked before anything is written: allowed top-level layout,
  * relative `/` paths only, no case-insensitive collisions (they would overwrite
  * each other on macOS and Windows), bounded count and decompressed size.
  * Symlinks cannot be produced: entries are always written as regular files.
  */
 
-import { createHash } from 'crypto'
 import { promises as fsp } from 'fs'
 import { dirname, join } from 'path'
-import type { UnzipFileInfo } from 'fflate'
 import { CliToolError } from './errors'
 import { isSafeRelativePath } from './manifest'
+import { readZip, sha256Sliced, type ZipEntryInfo } from './zip'
 
 export interface ArchiveLimits {
   /** Compressed archive size. */
@@ -68,46 +67,41 @@ export async function extractPackageArchive(
   if (size > limits.maxArchiveBytes) {
     throw new CliToolError('PACKAGE_INVALID', `package archive is ${size} bytes (max ${limits.maxArchiveBytes})`)
   }
-  // Loaded on first import: sessions read this module long before any package arrives.
-  const { unzipSync } = await import('fflate')
   const bytes = await fsp.readFile(archivePath)
-  const archiveSha256 = createHash('sha256').update(bytes).digest('hex')
+  const archiveSha256 = await sha256Sliced(bytes)
 
   let declared = 0
   let count = 0
   const folded = new Set<string>()
-  let entries: Record<string, Uint8Array>
+  let entries: Map<string, Uint8Array>
   try {
-    entries = unzipSync(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength), {
-      filter: (file: UnzipFileInfo) => {
-        checkEntryName(file.name)
-        const key = (file.name.endsWith('/') ? file.name.slice(0, -1) : file.name).toLowerCase()
-        if (folded.has(key)) {
-          throw new CliToolError('PATH_UNSAFE', `archive entry "${file.name.slice(0, 200)}" collides with another entry`)
-        }
-        folded.add(key)
-        count += 1
-        declared += file.originalSize
-        if (count > limits.maxEntries) {
-          throw new CliToolError('PACKAGE_INVALID', `package has more than ${limits.maxEntries} entries`)
-        }
-        if (declared > limits.maxExtractedBytes) {
-          throw new CliToolError('PACKAGE_INVALID', `package expands beyond ${limits.maxExtractedBytes} bytes`)
-        }
-        return true
-      },
+    entries = await readZip(bytes, (file: ZipEntryInfo) => {
+      checkEntryName(file.name)
+      const key = (file.name.endsWith('/') ? file.name.slice(0, -1) : file.name).toLowerCase()
+      if (folded.has(key)) {
+        throw new CliToolError('PATH_UNSAFE', `archive entry "${file.name.slice(0, 200)}" collides with another entry`)
+      }
+      folded.add(key)
+      count += 1
+      declared += file.originalSize
+      if (count > limits.maxEntries) {
+        throw new CliToolError('PACKAGE_INVALID', `package has more than ${limits.maxEntries} entries`)
+      }
+      if (declared > limits.maxExtractedBytes) {
+        throw new CliToolError('PACKAGE_INVALID', `package expands beyond ${limits.maxExtractedBytes} bytes`)
+      }
     })
   } catch (err) {
     if (err instanceof CliToolError) throw err
     throw new CliToolError('PACKAGE_INVALID', 'package archive is not a readable zip file')
   }
-  if (!entries['manifest.json']) {
+  if (!entries.has('manifest.json')) {
     throw new CliToolError('MANIFEST_INVALID', 'package has no manifest.json at its root')
   }
 
   let fileCount = 0
   let extractedBytes = 0
-  for (const [name, data] of Object.entries(entries)) {
+  for (const [name, data] of entries) {
     if (name.endsWith('/')) {
       await fsp.mkdir(join(destDir, name), { recursive: true })
       continue

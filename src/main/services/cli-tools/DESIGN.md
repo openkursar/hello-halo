@@ -591,7 +591,9 @@ store calls; the catalog routes take no token) and hands this service the bytes.
 
 Nothing runs on the startup path or when a session starts. Bootstrap only
 stores paths; the work runs once in an idle task. There is no watcher or scan.
-fflate is loaded only when an archive is extracted.
+Packages and bundles are read by `zip.ts`: only the zip directory is parsed on
+the main thread; entries inflate on the libuv thread pool and digests are
+hashed in 4 MiB slices, so a large delivery never stalls windows or IPC.
 
 - **Prepare:** on a computer with no `state.json` and a build that ships no
   tools, it stops after those two checks: no directory is created and no skill
@@ -600,8 +602,8 @@ fflate is loaded only when an archive is extracted.
   preset directory listing and each usable tool's `install.json`. Bundled packages are imported only when the directory
   changed; launchers are rewritten only when their `launchKey` changed.
 - **Import:** hashing is proportional to the package (tens of MB for the
-  tested tools), and extraction is synchronous inside fflate, bounded by the
-  limits above. A bundle is read into memory once (its size is checked
+  tested tools) and yields between slices; extraction inflates off the main
+  thread, bounded by the limits above. A bundle is read into memory once (its size is checked
   first); a skill-only revision of installed content costs that read and the
   skill write, no package extraction.
 - **A change to the usable set:** one `install.json` read per usable tool and
