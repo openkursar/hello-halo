@@ -212,7 +212,7 @@ export interface OAuthAISourceProvider extends AISourceProvider, OAuthProvider {
 /** Issued by the host for the model account's audience; never stored. */
 export interface OrganizationSignInProof {
   token: string
-  /** Epoch ms when the sign-in ends; the account must not outlive it. */
+  /** Epoch ms when the organization sign-in ends, not when this proof stops being accepted; the account must not outlive it. */
   expiresAt: number
 }
 

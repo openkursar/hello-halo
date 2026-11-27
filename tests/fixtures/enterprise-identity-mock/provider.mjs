@@ -254,7 +254,8 @@ export function createMockIdentity({ env = process.env, controlFile = defaultCon
       changes.emit('change')
     },
     async issueCredential(audience) {
-      const capability = audience.startsWith('mail-') ? 'mail' : 'intranet'
+      const modelAccount = audience.endsWith('-model')
+      const capability = audience.startsWith('mail-') ? 'mail' : modelAccount ? 'model' : 'intranet'
       function getReadyCapability() {
         const state = capabilities[capability]
         if (!subject || state?.status !== 'ready' || state.expiresAt <= Date.now()) {
@@ -269,7 +270,8 @@ export function createMockIdentity({ env = process.env, controlFile = defaultCon
       if (revision !== principalRevision) throw new Error('Mock subject changed before issuing a credential')
       if (mode === 'fail') throw new Error('Mock credential issuance failed')
       const state = getReadyCapability()
-      return { token: `mock-${nonce()}`, expiresAt: Math.min(state.expiresAt, Date.now() + 5 * 60 * 1000) }
+      // A model account's proof lasts as long as the sign-in; a tool credential is short-lived.
+      return { token: `mock-${nonce()}`, expiresAt: modelAccount ? state.expiresAt : Math.min(state.expiresAt, Date.now() + 5 * 60 * 1000) }
     }
   }
 

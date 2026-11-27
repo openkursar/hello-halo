@@ -27,7 +27,13 @@ export interface OrgCapabilityState {
 }
 
 export interface OrgProviderSnapshot {
-  /** 'restoring' while the provider is still recovering an earlier sign-in after load. */
+  /**
+   * 'restoring' while the provider is still recovering an earlier sign-in
+   * after load. A provider holding a sign-in it can restore reports
+   * 'restoring' from its first snapshot until the restore ends: a first
+   * settled snapshot without capabilities reads as signed out, which signs
+   * the model accounts that come with the sign-in out.
+   */
   phase: 'restoring' | 'settled'
   /**
    * Opaque id of the signed-in person and session. A different value means a
@@ -126,7 +132,13 @@ export interface EnterpriseIdentityProvider {
   readonly supportsDeviceUnbind?: boolean
   /** 'session' ends the sign-in; 'device' also removes this device's binding. */
   signOut(scope: 'session' | 'device'): Promise<void>
-  /** A credential for one audience; fails when its capability is not ready. */
+  /**
+   * A credential for one audience; fails when its capability is not ready.
+   * For a model account's audience (`enterpriseIdentity.modelAccounts`) it is
+   * a proof exchanged once for the account's own token, and `expiresAt` is
+   * when the sign-in ends, not when the proof stops being accepted: the
+   * account's token is capped by it and renewed shortly before it.
+   */
   issueCredential(audience: string): Promise<OrgToolCredential>
   /**
    * Variables every user session and the AI terminal receive while a capability
