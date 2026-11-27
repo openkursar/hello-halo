@@ -353,6 +353,7 @@ async function sendMessageInner(request: AgentRequest, maintenanceSignal: AbortS
       // manual has no way to discover the API, so the credentials would only
       // widen what an injected instruction can reach.
       selfApiAccess: true,
+      organizationAccess: true,
       credentials: resolvedCredentials,
       workDir,
       electronPath,
@@ -442,7 +443,7 @@ async function sendMessageInner(request: AgentRequest, maintenanceSignal: AbortS
     // The space's memory opens a new conversation only: a resumed one carries
     // it forward in its own transcript.
     const attachments = formatTurnAttachments({ references, task, taskInstructions: request.taskInstructions, workDir })
-    const orgReminder = prepareOrgReminder(orgConversationKey(spaceId, conversationId), message)
+    const orgReminder = prepareOrgReminder(orgConversationKey(spaceId, conversationId), message, true)
     const turnMessage = canvasPrefix + orgReminder.context + attachments + (imageFallback?.contextBlock ?? '') + message
     const memoryPreamble = spaceMemory && !sessionId && !opensWithSlashCommand(turnMessage)
       ? await buildSpaceMemoryPreamble(spaceMemory.layout, conversationId)

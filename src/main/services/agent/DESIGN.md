@@ -988,12 +988,17 @@ uses which:
 
 **Organization access follows the same split.** Installed CLI tools add
 nothing to a session: each tool's skill names its launcher by absolute path
-(see `services/cli-tools/DESIGN.md`). `buildUserSessionSdkOptions` adds the
+(see `services/cli-tools/DESIGN.md`). What Halo lends a session's programs
+lives in `session-host-env.ts`. `buildUserSessionSdkOptions` adds the
 organization session variables (`applyOrgSessionEnv`, for example a sign-in
-broker command) to every user session's env; their digest is part of
-`computeCredentialsFingerprint`, so signing in or out rebuilds an idle session.
-dsh builds its child env itself, so `dsh/options.ts` hands the same variables
-to `buildDshLaunchSpec` as `sessionEnv`. Internal tasks get neither.
+broker command) to the env of a user session serving the owner
+(`organizationAccess`: never one built for an IM guest's or another person's
+turn); their digest is part of `computeCredentialsFingerprint`, so signing in
+or out, or the next turn serving someone else, rebuilds the session. Once the
+MCP set is final, `prepareCreationTools` lends the session's browser
+(`browser-program-host`) and records everything lent in `sessionHostEnv`;
+dsh builds its child env itself, so `dsh/options.ts` hands that to
+`buildDshLaunchSpec` as `sessionEnv`. Internal tasks get neither.
 
 **Organization status reaches the model as a change-only system reminder**
 (`org-context.ts`). The text names the sign-in state, the organization tools
@@ -1001,7 +1006,9 @@ ready to use (skill name and display name from `cli-tools`
 `peekOrganizationTools`, at most ten) with a rule to prefer them unless the
 user names another tool, missing or expired capabilities, and how the user
 signs in. It is wrapped in `<system-reminder>` and put ahead of an owner's turn
-(space chat, digital-human chat, automation) only when it differs from what
+(space chat, digital-human chat, automation; every entry declares per turn
+whether it serves the owner, and a turn serving anyone else is told nothing,
+the hooks below included) only when it differs from what
 that conversation (`spaceId` + `conversationId`) was last told; the record is
 kept in memory once the engine accepted the turn, so after a restart a
 conversation is told once more. On engines that run hooks,

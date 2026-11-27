@@ -42,7 +42,7 @@ import { assertDelegatedAuthReady } from './cli-auth'
 import { waitForSdkInitialization } from './initialization'
 import { getDeviceIdentity } from '../../foundation/device-identity'
 import { applyOfficeRuntimeEnv } from '../office-runtime'
-import { applyOrgSessionEnv } from '../enterprise-identity'
+import { applyOrganizationEnvironment } from './session-host-env'
 import { orgConversationKey, orgReminderHooks } from './org-context'
 import { applyProxyEnv, mcpServerUrls } from '../proxy-policy'
 import { WorkingDirectoryUnavailableError } from './working-dir'
@@ -271,7 +271,13 @@ export interface SessionSdkOptionsParams {
 }
 
 /** A session the user is, in effect, running: chat, automation, a team member's turn. */
-export type UserSessionSdkOptionsParams = SessionSdkOptionsParams
+export interface UserSessionSdkOptionsParams extends SessionSdkOptionsParams {
+  /**
+   * Whether the session's programs get the organization sign-in's variables:
+   * only a session serving the owner, never one built for someone else's turn.
+   */
+  organizationAccess: boolean
+}
 
 /** A background task nobody asked for by name. It carries no session-shaped extras. */
 export type InternalTaskSdkOptionsParams = Pick<
@@ -973,8 +979,7 @@ export async function buildUserSessionSdkOptions(
   params: UserSessionSdkOptionsParams
 ): Promise<Record<string, any>> {
   const sdkOptions = await assembleSdkOptions(params, readUserAgentSettings())
-  const orgEnv = applyOrgSessionEnv(sdkOptions.env)
-  if (orgEnv) sdkOptions.orgSessionEnv = createHash('sha256').update(orgEnv).digest('hex').slice(0, 16)
+  if (params.organizationAccess) applyOrganizationEnvironment(sdkOptions)
   const engineId = sdkOptions.engineId as EngineId
   const orgHooks = getEngineCapabilities(engineId)?.features.hooks
     ? orgReminderHooks(orgConversationKey(params.spaceId, params.conversationId), engineId)

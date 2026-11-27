@@ -50,13 +50,13 @@ describe('formatOrgStatus', () => {
     expect(text).toContain('Example Org sign-in: signed in.')
     expect(text).toContain('Organization tools ready to use: tickets-com-example-tickets-7f3a9c (Tickets).')
     expect(text).toContain('use their skills first')
-    expect(text).not.toMatch(/Alice|sign in from/)
+    expect(text).not.toMatch(/Alice|sign in to/)
   })
 
   it('tells which capability is missing and how the user signs in', () => {
     const text = formatOrgStatus(active, [tickets])
     expect(text).toContain('signed in; Mail expired.')
-    expect(text).toContain('organization icon beside the send button')
+    expect(text).toContain('ask the user to sign in to Example Org in the Halo desktop app.')
     expect(text).toContain('Never ask for passwords')
   })
 
@@ -78,32 +78,32 @@ describe('formatOrgStatus', () => {
 describe('prepareOrgReminder', () => {
   it('tells a conversation once, again only after a change, and only once the turn was delivered', () => {
     const key = freshKey()
-    const first = prepareOrgReminder(key, 'look at my tickets')
+    const first = prepareOrgReminder(key, 'look at my tickets', true)
     expect(first.context).toMatch(/^<system-reminder>\n.*signed in\.[\s\S]*<\/system-reminder>\n\n$/)
     // Not delivered yet: a failed send is told again.
-    expect(prepareOrgReminder(key, 'again').context).toBe(first.context)
+    expect(prepareOrgReminder(key, 'again', true).context).toBe(first.context)
     first.delivered()
-    expect(prepareOrgReminder(key, 'next turn').context).toBe('')
+    expect(prepareOrgReminder(key, 'next turn', true).context).toBe('')
 
     identity.state = { ...ready, status: 'signed-out' }
-    const changed = prepareOrgReminder(key, 'and now')
+    const changed = prepareOrgReminder(key, 'and now', true)
     expect(changed.context).toContain('not signed in.')
     changed.delivered()
-    expect(prepareOrgReminder(key, 'later').context).toBe('')
-    expect(prepareOrgReminder(freshKey(), 'another conversation').context).toContain('not signed in.')
+    expect(prepareOrgReminder(key, 'later', true).context).toBe('')
+    expect(prepareOrgReminder(freshKey(), 'another conversation', true).context).toContain('not signed in.')
   })
 
   it('tells again when the organization tools change', () => {
     const key = freshKey()
-    prepareOrgReminder(key, 'hi').delivered()
+    prepareOrgReminder(key, 'hi', true).delivered()
     cli.tools = []
-    expect(prepareOrgReminder(key, 'hi').context).not.toContain('tickets-com')
+    expect(prepareOrgReminder(key, 'hi', true).context).not.toContain('tickets-com')
   })
 
   it('stays out of a slash command so the engine still routes it, and out of builds without sign-in', () => {
-    expect(prepareOrgReminder(freshKey(), '/review this').context).toBe('')
+    expect(prepareOrgReminder(freshKey(), '/review this', true).context).toBe('')
     identity.state = null
-    expect(prepareOrgReminder(freshKey(), 'hello').context).toBe('')
+    expect(prepareOrgReminder(freshKey(), 'hello', true).context).toBe('')
   })
 })
 
@@ -115,26 +115,43 @@ describe('orgReminderHooks', () => {
 
   it('reports a change after a shell command, once, and nothing when unchanged', async () => {
     const key = freshKey()
-    prepareOrgReminder(key, 'hi').delivered()
+    prepareOrgReminder(key, 'hi', true).delivered()
     const hooks = orgReminderHooks(key, 'halo')!
     expect(await run(hooks, 'PostToolUse')).toEqual({ matcher: 'Bash', output: {} })
     identity.state = { ...ready, status: 'signed-out' }
     const { output } = await run(hooks, 'PostToolUse')
     expect(output.hookSpecificOutput.additionalContext).toMatch(/^<system-reminder>\n.*not signed in\./)
     expect((await run(hooks, 'PostToolUse')).output).toEqual({})
-    expect(prepareOrgReminder(key, 'next').context).toBe('')
+    expect(prepareOrgReminder(key, 'next', true).context).toBe('')
   })
 
   it('carries the status across compaction on the Halo engine and retells it on the next turn elsewhere', async () => {
     const halo = freshKey()
-    prepareOrgReminder(halo, 'hi').delivered()
+    prepareOrgReminder(halo, 'hi', true).delivered()
     expect((await run(orgReminderHooks(halo, 'halo')!, 'PreCompact')).output.additionalContext).toContain('signed in.')
-    expect(prepareOrgReminder(halo, 'next').context).toBe('')
+    expect(prepareOrgReminder(halo, 'next', true).context).toBe('')
 
     const other = freshKey()
-    prepareOrgReminder(other, 'hi').delivered()
+    prepareOrgReminder(other, 'hi', true).delivered()
     expect((await run(orgReminderHooks(other, 'anthropic')!, 'PreCompact')).output).toEqual({})
-    expect(prepareOrgReminder(other, 'next').context).toContain('signed in.')
+    expect(prepareOrgReminder(other, 'next', true).context).toContain('signed in.')
+  })
+
+  it('stays silent while a turn serves someone other than the owner, and tells the owner again afterwards', async () => {
+    const key = freshKey()
+    prepareOrgReminder(key, 'hi', true).delivered()
+    const hooks = orgReminderHooks(key, 'halo')!
+    identity.state = { ...ready, status: 'signed-out' }
+
+    expect(prepareOrgReminder(key, 'a guest asks', false).context).toBe('')
+    expect((await run(hooks, 'PostToolUse')).output).toEqual({})
+    expect((await run(hooks, 'PreCompact')).output).toEqual({})
+
+    const owner = prepareOrgReminder(key, 'the owner again', true)
+    expect(owner.context).toContain('not signed in.')
+    owner.delivered()
+    identity.state = ready
+    expect((await run(hooks, 'PostToolUse')).output.hookSpecificOutput.additionalContext).toContain('signed in.')
   })
 
   it('adds no hooks without organization sign-in', () => {

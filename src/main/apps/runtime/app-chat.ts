@@ -150,6 +150,7 @@ import { buildBaseToolset } from '../../services/agent/toolsets/base'
 import { createOcrMcpServer } from '../../services/ocr'
 import { createApiRefMcpServer } from '../../services/api-ref'
 import { createEmailMcpServer } from '../../services/email-mcp'
+import { getToolCredentialBindings } from '../../services/enterprise-identity'
 import { listMailAccounts, mailAccountSource } from './mail-accounts'
 import { createConversationCollabMcpServer, resolveConversationCollab } from './conversation-collab'
 import { withheldWebSearch, withholdWebSearchBuiltins } from './web-search-switch'
@@ -977,11 +978,13 @@ async function runAppChatTurn(
   // nothing on.
   const servedOrigin: TeamRequestOrigin | undefined = permCtx?.isOwner === false ? 'guest' : origin ?? participant?.execution.origin
   const relayedOrigin = delegation ? servedOrigin : undefined
-  // The mailbox a sign-in brings is the owner's own identity; a turn serving
-  // anyone else gets only the mailbox set up in settings, whatever its policy.
-  // The tools read the mailboxes on each call, so only this scope is marked
-  // on the server: a session reused across owner and colleague turns is rebuilt.
-  const mailScope = { organization: servedOrigin === undefined }
+  // The organization sign-in is the owner's own identity: its mailbox, its
+  // session variables, its bound tools and what the model is told about it go
+  // to a turn serving the owner only, whatever the policy grants anyone else.
+  const servesOwner = servedOrigin === undefined
+  // The mailbox tools read the mailboxes on each call, so only this scope is
+  // marked on the server: a session reused across owner and colleague turns is rebuilt.
+  const mailScope = { organization: servesOwner }
   const mailboxAvailable = usesEmail && (await listMailAccounts(mailScope)).length > 0
 
   // The chat's own browser context (native chats keep it between turns; see
@@ -1170,6 +1173,7 @@ async function runAppChatTurn(
   const sdkOptions = await buildUserSessionSdkOptions({
     engineId,
     selfApiAccess: usesHaloApi,
+    organizationAccess: servesOwner,
     credentials: resolvedCreds,
     workDir,
     electronPath,
@@ -1241,8 +1245,14 @@ async function runAppChatTurn(
   let applied: ReturnType<typeof applyCapabilityPolicy> | null = null
   let turnSkills: TurnSkillAccess | undefined
   if (delegation) {
-    // Halo's command-line tool skills load with the shell, not with the skill list (turn-skills).
-    const toolSkillFolders = getAppManager()?.listManagedToolSkillFolders() ?? []
+    // Halo's command-line tool skills load with the shell, not with the skill
+    // list (turn-skills) — except those of tools that run with the owner's
+    // organization sign-in, which a delegated turn never gets.
+    const boundTools = new Set(getToolCredentialBindings().map(binding => binding.toolId))
+    const toolSkillFolders = getAppManager()?.listManagedToolSkillFolders(toolId => !boundTools.has(toolId)) ?? []
+    const withheldToolFolders = boundTools.size > 0
+      ? getAppManager()?.listManagedToolSkillFolders(toolId => boundTools.has(toolId)) ?? []
+      : []
     const keepSkillTool = toolSkillFolders.length > 0
       && allowsToolSkills(delegation.policy, delegation.mode, sdkOptions.disallowedTools ?? [])
     applied = applyCapabilityPolicy(sdkOptions, {
@@ -1285,7 +1295,7 @@ async function runAppChatTurn(
           allowedRules: sdkOptions.allowedTools ?? [],
           disallowed: sdkOptions.disallowedTools ?? [],
           hooked: strictFiles ? [SKILL_TOOL, ...FILE_TOOLS] : [SKILL_TOOL],
-        }, toolSkillFolders)
+        }, toolSkillFolders, withheldToolFolders)
       }
     }
     console.log(
@@ -1666,9 +1676,7 @@ async function runAppChatTurn(
     // goes without it: the engine routes a command only while it opens the text.
     // With the non-vision fallback active, image blocks are replaced by the
     // injected attachment-paths block.
-    const orgReminder = permCtx?.isOwner !== false && !origin
-      ? prepareOrgReminder(orgConversationKey(spaceId, conversationId), message)
-      : { context: '', delivered() {} }
+    const orgReminder = prepareOrgReminder(orgConversationKey(spaceId, conversationId), message, servesOwner)
     const turnText = formatCanvasContext(request.canvasContext)
       + orgReminder.context
       + formatTurnAttachments({ references: request.references, workDir })

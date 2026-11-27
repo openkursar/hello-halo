@@ -20,7 +20,6 @@ import { hostSystemPromptText } from '../system-prompt'
 import { partitionMcpServers } from '../mcp/partition'
 import { SdkMcpBridge } from '../mcp/sdk-bridge'
 import { buildDshLaunchSpec } from './runtime'
-import { applyOrgSessionEnv } from '../../enterprise-identity'
 import { resolveDshModel } from './routing'
 import { clampModelRuntimeLimits } from '../../../../shared/constants/model-runtime-limits'
 import { isReasoningEffortLevel } from '../../../../shared/constants/reasoning-effort'
@@ -130,12 +129,9 @@ export async function resolveDshOptions(
   }
 
   const { mcpServers, bridge } = await resolveMcpServers(sdkOptions.mcpServers)
-  // The runtime builds its children's environment itself, so organization
-  // access and the session's browser reach its commands only through the launch spec.
-  const orgEnv: Record<string, string> = {}
-  applyOrgSessionEnv(orgEnv)
-  const { applyProgramHostEnvironment } = await import('../../browser-program-host')
-  await applyProgramHostEnvironment(orgEnv, sdkOptions.mcpServers as Record<string, unknown> | undefined)
+  // The runtime builds its children's environment itself, so what Halo lent
+  // the session (session-host-env) reaches its commands only through the launch spec.
+  const sessionEnv = sdkOptions.sessionHostEnv as Record<string, string> | undefined
 
   try {
     const launch = buildDshLaunchSpec({
@@ -148,7 +144,7 @@ export async function resolveDshOptions(
       disallowedTools,
       mcpServers,
       ...(limits.contextWindow ? { contextWindow: limits.contextWindow } : {}),
-      ...(Object.keys(orgEnv).length > 0 ? { sessionEnv: orgEnv } : {}),
+      ...(sessionEnv && Object.keys(sessionEnv).length > 0 ? { sessionEnv } : {}),
     })
 
     return {

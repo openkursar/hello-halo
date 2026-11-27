@@ -37,6 +37,7 @@ import { onMcpServerRecovered } from './mcp-manager'
 import { emitAgentEvent } from './events'
 import { registerProcess, unregisterProcess, getCurrentInstanceId } from '../health'
 import { captureToolsetExecutionOptions, resolveCredentialsForSdk, buildUserSessionSdkOptions, computeCredentialsFingerprint, computeSessionInputsFingerprint, delegatedModelPolicyFingerprint, getSdkSourceId } from './sdk-config'
+import { applySessionHostEnvironment } from './session-host-env'
 import { captureDelegatedModelContext, getSessionDelegatedModelContext } from './delegated-model'
 import { resolveSpaceMemorySession } from './space-memory'
 import { applySessionReasoningEffort, pickReasoningEffort } from './reasoning-effort'
@@ -1423,11 +1424,7 @@ async function getOrCreateV2SessionInner(
     }
     // Programs the session runs share its browser exactly when its tools do,
     // so this follows the final server set.
-    if (sdkOptions.env) {
-      const { applyProgramHostEnvironment } = await import('../browser-program-host')
-      sdkOptions.env = { ...sdkOptions.env }
-      await applyProgramHostEnvironment(sdkOptions.env, sdkOptions.mcpServers)
-    }
+    await applySessionHostEnvironment(sdkOptions)
     if (gates?.toolsetInstructions && creationToolsetMode) {
       sdkOptions.systemPrompt = appendToSystemPrompt(baseSystemPrompt, gates.toolsetInstructions(creationToolsetMode))
     }
@@ -1638,6 +1635,7 @@ async function ensureSessionWarmInner(spaceId: string, conversationId: string, m
     // turn, so deriving this differently there would hand that turn a process
     // whose credentials disagree with its tools.
     selfApiAccess: true,
+    organizationAccess: true,
     credentials: resolvedCredentials,
     workDir,
     electronPath,

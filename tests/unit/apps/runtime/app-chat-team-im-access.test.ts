@@ -523,6 +523,24 @@ describe('a guest in a team-fronted chat is held exactly like a guest of a digit
   })
 })
 
+describe('the owner\u2019s organization sign-in stays with the owner\u2019s turns', () => {
+  it('a guest\u2019s turn is built without it, the owner\u2019s turn in the same chat with it', async () => {
+    const chat = teamChat()
+    setImPermissionContext(chat.conversationId, guest)
+    await sendAppChatMessage(imTurn(chat, true))
+    expect(buildUserSessionSdkOptions.mock.calls.at(-1)![0].organizationAccess).toBe(false)
+
+    setImPermissionContext(chat.conversationId, listedOwner)
+    await sendAppChatMessage(imTurn(chat))
+    expect(buildUserSessionSdkOptions.mock.calls.at(-1)![0].organizationAccess).toBe(true)
+
+    const plain = plainImTurn('g-org')
+    setImPermissionContext(plain.conversationId!, guest)
+    await sendAppChatMessage(plain)
+    expect(buildUserSessionSdkOptions.mock.calls.at(-1)![0].organizationAccess).toBe(false)
+  })
+})
+
 describe('owners of a team-fronted chat keep full access', () => {
   it('a listed owner is unrestricted, and hands nothing on as a stranger', async () => {
     const chat = teamChat()

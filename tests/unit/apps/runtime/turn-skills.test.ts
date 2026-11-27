@@ -305,4 +305,18 @@ describe('the skills Halo installed for command-line tools follow the shell, not
     const { skills } = managed({ ...LISTED_COMMANDS, allowedSkills: [] }, [tool, namesake])
     expect(call(skills, tool.dirName).allow).toBe(false)
   })
+  it('never loads the skill of a tool that runs with the owner\'s organization sign-in, listed or not', () => {
+    const bound = skill('mail-com-example-mail-d4e5f6')
+    const policy: CapabilityPolicy = { ...LISTED_COMMANDS, allowedSkills: [bound.dirName] }
+    const options: Record<string, any> = {}
+    applyCapabilityPolicy(options, { policy, mode: 'strict', mcpServers: {}, dbMcpServers: null, keepFileTools: true, keepSkillTool: true })
+    const skills = turnSkillAccess([tool, bound], policy, 'strict', {
+      allowedRules: options.allowedTools ?? [],
+      disallowed: options.disallowedTools ?? [],
+      hooked: ['Skill', ...FILE_TOOLS],
+    }, [tool.path], [bound.path])
+    expect(call(skills, tool.dirName)).toEqual({ allow: true })
+    expect(call(skills, bound.dirName).allow).toBe(false)
+    expect(grantedSkillFolders(skills)).toEqual([tool.path])
+  })
 })

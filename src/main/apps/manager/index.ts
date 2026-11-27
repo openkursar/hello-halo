@@ -97,8 +97,8 @@ export function listManagedToolSkillIds(): string[] {
   return requireManager().listManagedToolSkillIds()
 }
 
-export function listManagedToolSkillFolders(): string[] {
-  return requireManager().listManagedToolSkillFolders()
+export function listManagedToolSkillFolders(include?: (toolId: string) => boolean): string[] {
+  return requireManager().listManagedToolSkillFolders(include)
 }
 
 // ============================================

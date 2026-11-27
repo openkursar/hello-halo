@@ -41,8 +41,17 @@ vi.mock('../../../../src/main/services/enterprise-identity', () => ({
 vi.mock('../../../../src/main/services/cli-tools', () => ({
   peekOrganizationTools: () => [],
 }))
+vi.mock('../../../../src/main/services/browser-program-host', () => ({
+  applyProgramHostEnvironment: async (env: Record<string, unknown>, servers: Record<string, unknown> | undefined) => {
+    delete env.WEBCLI_HOST_TOKEN
+    if (!servers?.['ai-browser']) return {}
+    env.WEBCLI_HOST_TOKEN = 't'.repeat(64)
+    return { WEBCLI_HOST_TOKEN: 't'.repeat(64) }
+  },
+}))
 
-import { buildInternalTaskSdkOptions, buildUserSessionSdkOptions } from '../../../../src/main/services/agent/sdk-config'
+import { buildInternalTaskSdkOptions, buildUserSessionSdkOptions, computeCredentialsFingerprint } from '../../../../src/main/services/agent/sdk-config'
+import { applySessionHostEnvironment } from '../../../../src/main/services/agent/session-host-env'
 
 const params = () => ({
   credentials: { anthropicBaseUrl: 'https://example.invalid', anthropicApiKey: 'key', sdkModel: 'm', displayModel: 'M' },
@@ -50,6 +59,7 @@ const params = () => ({
   electronPath: '/electron',
   spaceId: 'space-1',
   conversationId: 'conv-1',
+  organizationAccess: true,
 })
 
 beforeAll(() => {
@@ -87,6 +97,30 @@ describe('user session options and installed CLI tools', () => {
     state.hooks = true
     state.signIn = 'unconfigured'
     expect((await buildUserSessionSdkOptions({ ...params(), engineId: 'halo' })).hooks?.PreCompact).toBeUndefined()
+  })
+
+  it('gives a session built for someone else no organization access, and rebuilds when the turn changes hands', async () => {
+    const owner = await buildUserSessionSdkOptions({ ...params(), engineId: 'halo' })
+    const guest = await buildUserSessionSdkOptions({ ...params(), engineId: 'halo', organizationAccess: false })
+    expect(guest.env.EC_BROKER_COMMAND).toBeUndefined()
+    expect(guest.orgSessionEnv).toBeUndefined()
+    expect(computeCredentialsFingerprint(guest)).not.toBe(computeCredentialsFingerprint(owner))
+    // Its hooks are there but read who each turn serves (org-context).
+    expect(guest.hooks.PreCompact).toHaveLength(1)
+  })
+
+  it('lends the browser once the server set is final and records everything lent for dsh', async () => {
+    const owner = await buildUserSessionSdkOptions({ ...params(), engineId: 'dsh' })
+    owner.mcpServers = { 'ai-browser': {} }
+    await applySessionHostEnvironment(owner)
+    expect(owner.env).toMatchObject({ EC_BROKER_COMMAND: '["broker"]', WEBCLI_HOST_TOKEN: 't'.repeat(64) })
+    expect(owner.sessionHostEnv).toEqual({ EC_BROKER_COMMAND: '["broker"]', WEBCLI_HOST_TOKEN: 't'.repeat(64) })
+
+    const guest = await buildUserSessionSdkOptions({ ...params(), engineId: 'dsh', organizationAccess: false })
+    guest.env.WEBCLI_HOST_TOKEN = 'inherited'
+    await applySessionHostEnvironment(guest)
+    expect(guest.env.WEBCLI_HOST_TOKEN).toBeUndefined()
+    expect(guest.sessionHostEnv).toEqual({})
   })
 
   it('give an internal task neither organization access nor reminders', async () => {

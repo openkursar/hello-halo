@@ -17,9 +17,13 @@ const MAX_TOOLS = 10
 /** Conversations whose last reminder is remembered; the oldest is forgotten first and simply told again. */
 const MAX_CONVERSATIONS = 500
 
-const SIGN_IN_HINT = 'ask the user to sign in from the organization icon beside the send button in Halo on the desktop. Never ask for passwords or tokens.'
+function signInHint(name: string): string {
+  return `ask the user to sign in to ${name} in the Halo desktop app. Never ask for passwords or tokens.`
+}
 
 const told = new Map<string, string>()
+/** Conversations whose current turn serves their owner; every turn sets or clears its own. */
+const ownerTurns = new Set<string>()
 
 function clean(text: string, max: number): string {
   return text.replace(/[<>&\r\n\t`]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
@@ -46,8 +50,8 @@ export function formatOrgStatus(state: OrgSignInState | null, tools: readonly Or
     return [
       `${name} sign-in: not signed in.`,
       tools.length > 0
-        ? `Organization tools that need it: ${toolList(tools)}. Before using them, ${SIGN_IN_HINT}`
-        : `If a task needs organization access, ${SIGN_IN_HINT}`,
+        ? `Organization tools that need it: ${toolList(tools)}. Before using them, ${signInHint(name)}`
+        : `If a task needs organization access, ${signInHint(name)}`,
     ].join('\n')
   }
   if (state.status !== 'active') return ''
@@ -59,7 +63,7 @@ export function formatOrgStatus(state: OrgSignInState | null, tools: readonly Or
   if (tools.length > 0) {
     lines.push(`Organization tools ready to use: ${toolList(tools)}.`, 'For these tasks use their skills first, unless the user names another tool.')
   }
-  if (lacking.length > 0) lines.push(`If a task needs one of the missing ones, ${SIGN_IN_HINT}`)
+  if (lacking.length > 0) lines.push(`If a task needs one of the missing ones, ${signInHint(name)}`)
   return lines.join('\n')
 }
 
@@ -82,14 +86,23 @@ export function orgConversationKey(spaceId: string | null | undefined, conversat
   return `${spaceId ?? ''}\u0000${conversationId}`
 }
 
+const NO_REMINDER = { context: '', delivered() {} }
+
 /**
- * The reminder ahead of an owner's turn: empty unless the conversation has not
- * been told the current status. Call `delivered` once the engine accepted the
- * turn, so a failed send tells it again next time. Reads memory only.
+ * Called ahead of every turn. A turn serving someone other than the owner (an
+ * IM guest, a request from outside) gets nothing, and neither do the session's
+ * hooks while it runs. An owner's turn gets the reminder unless the
+ * conversation was already told the current status. Call `delivered` once the
+ * engine accepted the turn, so a failed send tells it again next time. Reads
+ * memory only.
  */
-export function prepareOrgReminder(key: string, message: string): { context: string; delivered(): void } {
+export function prepareOrgReminder(key: string, message: string, servesOwner: boolean): { context: string; delivered(): void } {
+  ownerTurns.delete(key)
+  if (!servesOwner) return NO_REMINDER
+  ownerTurns.add(key)
+  if (ownerTurns.size > MAX_CONVERSATIONS) ownerTurns.delete(ownerTurns.values().next().value!)
   const text = opensWithSlashCommand(message) ? '' : currentStatus()
-  if (!text || told.get(key) === text) return { context: '', delivered() {} }
+  if (!text || told.get(key) === text) return NO_REMINDER
   return { context: `${reminder(text)}\n\n`, delivered: () => remember(key, text) }
 }
 
@@ -97,8 +110,9 @@ export function prepareOrgReminder(key: string, message: string): { context: str
  * Session hooks that keep the status current between the user's turns: after
  * a shell command (which is how organization tools run) when it changed, and
  * across compaction. The Halo engine carries compaction context forward; for
- * other engines the next turn tells the status again. None without
- * organization sign-in.
+ * other engines the next turn tells the status again. Silent while the turn
+ * serves someone other than the owner: a session can outlive the turn that
+ * built it. None without organization sign-in.
  */
 export function orgReminderHooks(key: string, engineId: EngineId): Record<string, unknown[]> | undefined {
   if (peekEnterpriseIdentityState().status === 'unconfigured') return undefined
@@ -106,7 +120,7 @@ export function orgReminderHooks(key: string, engineId: EngineId): Record<string
     PostToolUse: [{
       matcher: 'Bash',
       hooks: [async () => {
-        const text = currentStatus()
+        const text = ownerTurns.has(key) ? currentStatus() : ''
         if (!text || told.get(key) === text) return {}
         remember(key, text)
         return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: reminder(text) } }
@@ -114,7 +128,7 @@ export function orgReminderHooks(key: string, engineId: EngineId): Record<string
     }],
     PreCompact: [{
       hooks: [async () => {
-        const text = engineId === 'halo' ? currentStatus() : ''
+        const text = engineId === 'halo' && ownerTurns.has(key) ? currentStatus() : ''
         if (!text) {
           told.delete(key)
           return {}

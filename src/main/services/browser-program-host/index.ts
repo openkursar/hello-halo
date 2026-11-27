@@ -44,26 +44,28 @@ function programStateEnvironment(): Promise<Record<string, string>> {
 
 /**
  * Point a session's programs at the browser its mounted AI Browser server acts
- * on. Without such a server, or if the endpoint cannot start, the variables
- * are removed, so a session never inherits another's or Halo's own.
+ * on, and return the variables set. Without such a server, or if the endpoint
+ * cannot start, the variables are removed, so a session never inherits
+ * another's or Halo's own.
  */
 export async function applyProgramHostEnvironment(
   env: Record<string, string | number | undefined> | undefined,
   mcpServers: Record<string, unknown> | null | undefined,
-): Promise<void> {
-  if (!env) return
+): Promise<Record<string, string>> {
+  if (!env) return {}
   delete env[ENDPOINT_ENV]
   delete env[TOKEN_ENV]
   const ctx = Object.values(mcpServers ?? {}).map(browserContextOfServer).find(found => found && !found.isReleased)
-  if (!ctx) return
+  if (!ctx) return {}
   try {
     const [{ endpoint }, state] = await Promise.all([ensureListening(), programStateEnvironment()])
-    Object.assign(env, state)
-    env[ENDPOINT_ENV] = endpoint
-    env[TOKEN_ENV] = registrationFor(ctx).token
+    const lent = { ...state, [ENDPOINT_ENV]: endpoint, [TOKEN_ENV]: registrationFor(ctx).token }
+    Object.assign(env, lent)
+    return lent
   } catch (error) {
     console.error('[BrowserProgramHost] Endpoint unavailable; programs in this session cannot use the browser', {
       message: error instanceof Error ? error.message : String(error),
     })
+    return {}
   }
 }

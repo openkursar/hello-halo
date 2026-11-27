@@ -5,8 +5,9 @@
 A program the AI runs in a session (through Bash or a terminal command) can
 use that session's built-in browser: open and read pages, act on them, and
 make requests that carry the browser's sign-in. It reaches the same browser
-context as the session's AI Browser tools, so it can do exactly what those
-tools can do, no more.
+context as the session's AI Browser tools and the same pages, with one
+difference: the cookie helper returns cookie values, HttpOnly ones included,
+which the AI Browser tools never show.
 
 The wire protocol is the WebCLI host protocol v1, published with WeWorker's
 WebCLI. Halo implements that existing open protocol rather than defining its
@@ -21,8 +22,9 @@ The module depends on `ai-browser`'s public surface (`BrowserContext`,
 
 `applyProgramHostEnvironment(env, mcpServers)` is called once the session's
 MCP server set is final, right before the session starts
-(`agent/session-manager.ts` `prepareCreationTools`, and `agent/dsh/options.ts`
-for dsh, which builds its children's environment itself). It first removes
+(`agent/session-host-env.ts`, from `agent/session-manager.ts`
+`prepareCreationTools`), and returns what it set, which dsh, building its
+children's environment itself, takes from there. It first removes
 `WEBCLI_HOST_ENDPOINT` and `WEBCLI_HOST_TOKEN`, so a session never inherits
 another one's or Halo's own. It sets them again only when the set includes an
 AI Browser server, pointing at that server's browser context, together with
@@ -30,6 +32,14 @@ the state directories programs built for a host require (see "State"). A session
 without the browser capability, because it was excluded, filtered by a policy
 or never granted to a digital human, gets nothing. Each session gets the
 variables when it is created; a session that is reused keeps the ones it has.
+
+The token is no boundary against the person the session serves. Every
+program runs as the owner's system user: a guest or colleague whose turn may
+run any command acts as the owner, with the owner's organization sign-in
+(the session variables and bound tools are withheld from such a turn, but
+the system user can still reach what they protect) and, when the turn also
+has the browser, with every site signed in to in Halo's browser. The real
+control for someone else's turn is the "only these" command list.
 
 ## Endpoint and credentials
 

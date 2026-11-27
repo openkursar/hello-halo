@@ -347,12 +347,13 @@ export function createManagedToolSkillLifecycle(store: AppManagerDeps['store'], 
      * Folders of the tool skills Halo installed and still manages, whose files
      * are exactly what it wrote. Nothing in flight, customized or moved counts.
      */
-    listManagedToolSkillFolders(): string[] {
+    listManagedToolSkillFolders(include?: (toolId: string) => boolean): string[] {
       const folders: string[] = []
       for (const app of store.listSkillRecords(null)) {
         const state = app.userOverrides.skill
         const toolId = state?.managedTool?.toolId
         if (!toolId || app.spec.type !== 'skill' || app.status !== 'active' || pending.has(toolId)) continue
+        if (include && !include(toolId)) continue
         const managed = stateOf(app, toolId)
         if (!managed || !owns(managed, toolId) || managed.deleted || managed.customized) continue
         const { stagingId, removalId, directoryId, writtenDigest } = managed.managedTool

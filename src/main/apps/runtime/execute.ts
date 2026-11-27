@@ -589,6 +589,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     const sdkOptions = await buildUserSessionSdkOptions({
       engineId,
       selfApiAccess: usesHaloApi,
+      organizationAccess: true,
       credentials: resolvedCreds,
       workDir,
       electronPath,
@@ -754,7 +755,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
         store.updateRunSessionId(runId, sessionId)
       }
     }
-    const orgReminder = prepareOrgReminder(orgConversationKey(app.spaceId, sessionKey), initialMessage)
+    const orgReminder = prepareOrgReminder(orgConversationKey(app.spaceId, sessionKey), initialMessage, true)
     const turnContext = {
       execution: agentExecution,
       abortController,

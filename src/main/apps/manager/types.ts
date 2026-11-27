@@ -447,8 +447,11 @@ export interface AppManagerService {
   reconcileManagedToolSkill(input: ManagedToolSkillInput): Promise<string | null>
   removeManagedToolSkill(toolId: string): Promise<void>
   listManagedToolSkillIds(): string[]
-  /** Folders of the tool skills Halo installed whose files are unchanged; see the runtime's skill gate. */
-  listManagedToolSkillFolders(): string[]
+  /**
+   * Folders of the tool skills Halo installed whose files are unchanged, of the
+   * tools `include` accepts when given; see the runtime's skill gate.
+   */
+  listManagedToolSkillFolders(include?: (toolId: string) => boolean): string[]
 
   /**
    * Apply an author's new version — a store or bundled upgrade — without

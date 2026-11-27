@@ -68,7 +68,7 @@ describe('browser program host environment', () => {
   it('lends the browser of the mounted AI Browser server and nothing otherwise', async () => {
     const ctx = context()
     const env: Record<string, string | number | undefined> = { WEBCLI_HOST_ENDPOINT: 'inherited', WEBCLI_HOST_TOKEN: 'inherited', KEEP: '1' }
-    await applyProgramHostEnvironment(env, { 'web-search': {}, 'ai-browser': { ctx } })
+    const lent = await applyProgramHostEnvironment(env, { 'web-search': {}, 'ai-browser': { ctx } })
     expect(env.WEBCLI_HOST_ENDPOINT).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/webcli\/v1$/)
     expect(env.WEBCLI_HOST_TOKEN).toMatch(/^[a-f0-9]{64}$/)
     for (const name of ['WEWORKER_USER_ADAPTERS_DIR', 'WEBCLI_ADAPTERS_DIR', 'WEWORKER_ADAPTER_DATA_DIR', 'WEBCLI_HOST_STATE_DIR']) {
@@ -79,8 +79,10 @@ describe('browser program host environment', () => {
     await applyProgramHostEnvironment(again, { 'ai-browser': { ctx } })
     expect(again.WEBCLI_HOST_TOKEN).toBe(env.WEBCLI_HOST_TOKEN)
 
+    expect(lent).toEqual(Object.fromEntries(Object.entries(env).filter(([name]) => name !== 'KEEP')))
+
     const withoutBrowser: Record<string, string | number | undefined> = { WEBCLI_HOST_ENDPOINT: 'inherited', WEBCLI_HOST_TOKEN: 'inherited', KEEP: '1' }
-    await applyProgramHostEnvironment(withoutBrowser, { 'web-search': {} })
+    expect(await applyProgramHostEnvironment(withoutBrowser, { 'web-search': {} })).toEqual({})
     expect(withoutBrowser).toEqual({ KEEP: '1' })
     const released: Record<string, string | number | undefined> = {}
     await applyProgramHostEnvironment(released, { 'ai-browser': { ctx: { ...context(), isReleased: true } } })

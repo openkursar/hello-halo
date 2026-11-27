@@ -23,7 +23,9 @@
  * skill list: it only tells how to run a command, and every command is still
  * judged as one, so it loads whenever the turn may run commands, listed or
  * not. Only a folder whose files are exactly what Halo wrote counts, and a
- * skill of the same name that is not granted still blocks the name.
+ * skill of the same name that is not granted still blocks the name. A tool
+ * that runs with the owner's organization sign-in is the exception to that:
+ * its skill never loads for someone else's request, listed or not.
  */
 
 import { parse as parseYaml } from 'yaml'
@@ -93,14 +95,15 @@ export function grantsToolSkill(access: TurnSkillAccess | undefined): boolean {
  * Which skills are granted and which of those still cannot load.
  * `toolSkillFolders` are the folders of the command-line tool skills Halo
  * manages; the skills in them follow {@link allowsToolSkills} instead of the
- * skill list.
+ * skill list. The skills in `withheldToolFolders` never load.
  */
 export function turnSkillAccess(
   available: readonly AvailableSkill[],
   policy: CapabilityPolicy | undefined,
   mode: CapabilityMode,
   ceiling: SkillCeiling,
-  toolSkillFolders: readonly string[] = []
+  toolSkillFolders: readonly string[] = [],
+  withheldToolFolders: readonly string[] = []
 ): TurnSkillAccess {
   const allowed = new Set(ceiling.allowedRules.map(normalizeRule))
   const denied = new Set(ceiling.disallowed.filter(entry => !entry.includes('(')).map(canonicalBuiltinTool))
@@ -124,8 +127,12 @@ export function turnSkillAccess(
   // Without the skill tool itself only command-line tool skills may load.
   const skillTool = allowsBuiltin(policy, SKILL_TOOL, mode)
   const toolFolders = new Set(toolSkillFolders)
+  const withheld = new Set(withheldToolFolders)
   const commands = toolFolders.size > 0 && allowsToolSkills(policy, mode, ceiling.disallowed)
   const skills = available.map((skill): TurnSkill => {
+    if (withheld.has(skill.path)) {
+      return { dirName: skill.dirName, name: skill.name, path: skill.path, granted: false, refusal: null, tool: true }
+    }
     if (toolFolders.has(skill.path)) {
       return {
         dirName: skill.dirName,
