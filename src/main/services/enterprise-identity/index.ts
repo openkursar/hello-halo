@@ -3,12 +3,12 @@ import { app, powerMonitor } from 'electron'
 import { promises as fsp } from 'fs'
 import { dirname, join } from 'path'
 import { pathToFileURL } from 'url'
-import type { EnterpriseIdentityProvider, OrgSignInAlternative, OrgToolCredential } from '../../../shared/interfaces/enterprise-identity-provider'
+import type { EnterpriseIdentityProvider, OrgMailbox, OrgSignInAlternative, OrgToolCredential } from '../../../shared/interfaces/enterprise-identity-provider'
 import { resolveLocalizedText } from '../../../shared/types/ai-sources'
 import type { OrgSignInResult, OrgSignInState } from '../../../shared/types/enterprise-identity'
-import { getEnterpriseIdentityConfig, getProductConfigPath, type EnterpriseModelAccountConfig } from '../../foundation/product-config'
+import { getEnterpriseIdentityConfig, getEnterpriseMailConfig, getProductConfigPath, type EnterpriseModelAccountConfig } from '../../foundation/product-config'
 import { openLoginWindow } from '../login-window'
-import { EnterpriseIdentityService, toolCredentialBindings, type ToolCredentialBinding } from './service'
+import { EnterpriseIdentityService, OrgMailboxError, toolCredentialBindings, type ToolCredentialBinding } from './service'
 import type { BrowserCookieStore } from './browser-cookies'
 
 export interface EnterpriseIdentityHostOptions {
@@ -93,6 +93,7 @@ function getService(): EnterpriseIdentityService | undefined {
   if (!config || !hostOptions) return undefined
   const identityCredentialDir = hostOptions.credentialDir
   const locale = app.getLocale()
+  const mail = getEnterpriseMailConfig()
   const identity = new EnterpriseIdentityService({
     name: config.name ? resolveLocalizedText(config.name, locale) : undefined,
     bindings: config.toolCredentials ?? [],
@@ -101,6 +102,7 @@ function getService(): EnterpriseIdentityService | undefined {
     loadProvider: () => loadProvider(config.provider),
     openWindow: openLoginWindow,
     ...(hostOptions.browserCookies ? { browserCookies: hostOptions.browserCookies } : {}),
+    ...(mail ? { mail: { capability: mail.capability } } : {}),
     prepareCredentials: () => {
       const cleanup = leftovers ?? clearLeftoverCredentials(identityCredentialDir)
       leftovers = undefined
@@ -151,6 +153,42 @@ export async function issueModelAccountCredential(aiSourceType: string): Promise
   const account = Array.isArray(accounts) ? accounts.find(item => item?.aiSourceType === aiSourceType) : undefined
   if (typeof account?.audience !== 'string' || typeof account.capability !== 'string') return undefined
   return getService()?.issueAccountCredential(account.audience, account.capability)
+}
+
+export { OrgMailboxError }
+
+/** The signed-in person's mailbox, as last read; memory only. */
+export interface OrgMailboxView {
+  address: string
+  /** False while the sign-in that brought it has lapsed. */
+  ready: boolean
+  /** Its server refused the sign-in's password, until the person signs in again. */
+  refused: boolean
+}
+
+/**
+ * The person's organization mailbox, loading the provider and reading the
+ * address first when needed; undefined when the build offers none or the
+ * current sign-in carries none.
+ */
+export async function resolveOrgMailbox(): Promise<OrgMailboxView | undefined> {
+  if (!getEnterpriseMailConfig()) return undefined
+  return getService()?.resolveMailbox()
+}
+
+/** The person changed the mailbox so it takes the sign-in's password; allow one more try. */
+export function retryOrgMailbox(): void {
+  service?.retryMailbox()
+}
+
+/** The mail server refused the mailbox's password; it is not handed out again until the next sign-in. */
+export function reportOrgMailboxRefused(address: string): void {
+  service?.reportMailboxRefused(address)
+}
+
+/** The mailbox with its password for one connection; throws {@link OrgMailboxError} when it cannot connect. */
+export function getOrgMailboxCredential(): Promise<OrgMailbox> {
+  return service?.mailboxCredential() ?? Promise.reject(new OrgMailboxError('unavailable'))
 }
 
 export async function retryEnterpriseIdentity(): Promise<OrgSignInState> {

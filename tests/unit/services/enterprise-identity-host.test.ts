@@ -30,6 +30,7 @@ vi.mock('fs', async importOriginal => {
 })
 vi.mock('../../../src/main/foundation/product-config', () => ({
   getEnterpriseIdentityConfig: mocks.config,
+  getEnterpriseMailConfig: () => undefined,
   getProductConfigPath: mocks.productPath,
 }))
 vi.mock('../../../src/main/services/login-window', () => ({ openLoginWindow: mocks.openWindow }))

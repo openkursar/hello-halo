@@ -394,6 +394,37 @@
             "required": ["aiSourceType", "capability", "audience"],
             "additionalProperties": false
           }
+        },
+        "mail": {
+          "type": "object",
+          "description": "The signed-in person's own mailbox on the organization's mail servers. The provider supplies its address and password through mailbox(); Halo keeps only the address, offers the mailbox to the AI's email tools beside the person's own settings and never writes it into the email settings. Omit when the sign-in brings no mailbox.",
+          "properties": {
+            "capability": { "type": "string", "minLength": 1, "description": "Session capability that grants the mailbox, e.g. mail." },
+            "imap": {
+              "type": "object",
+              "description": "IMAP server, always TLS.",
+              "properties": {
+                "host": { "type": "string", "pattern": "^[A-Za-z0-9.-]{1,253}$" },
+                "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+              },
+              "required": ["host", "port"],
+              "additionalProperties": false
+            },
+            "smtp": {
+              "type": "object",
+              "properties": {
+                "host": { "type": "string", "pattern": "^[A-Za-z0-9.-]{1,253}$" },
+                "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                "secure": { "type": "boolean" }
+              },
+              "required": ["host", "port", "secure"],
+              "additionalProperties": false
+            },
+            "caldavUrl": { "type": "string", "pattern": "^https://", "description": "CalDAV URL; {host} (the SMTP host), {email} and {username} are filled in. Without it the calendar tools say no calendar is set up." },
+            "tlsCiphers": { "type": "string", "maxLength": 1024 }
+          },
+          "required": ["capability", "imap", "smtp"],
+          "additionalProperties": false
         }
       },
       "required": ["provider"],

@@ -49,7 +49,30 @@ export interface OrgSignInState {
   /** Earlier credentials could not be isolated from their launchers. */
   withdrawalPending?: true
   unavailableReason?: 'incompatible' | 'temporary'
+  /**
+   * The person's own mailbox that came with the sign-in. `expired` until they
+   * sign in again; `refused` when its server wants the mailbox's own client
+   * password, until they sign in again or set the mailbox up themselves.
+   */
+  mailbox?: { address: string; status: 'ready' | 'expired' | 'refused'; capability: string }
 }
+
+/**
+ * The client password a person saved for the mailbox that comes with their
+ * sign-in, used in place of the sign-in's password when that mailbox asks for
+ * its own (stored in config as `organizationMailbox`).
+ */
+export interface OrgMailboxClientPassword {
+  address: string
+  /** The sign-in name the server accepted with it. */
+  username: string
+  password: string
+}
+
+/** Why a work mailbox action did not complete. */
+export type OrgMailboxActionResult =
+  | { ok: true }
+  | { ok: false; reason: 'refused' | 'unreachable' | 'unavailable' }
 
 /** `{ alternative }`: the person chose to sign in to that model account directly instead. */
 export type OrgSignInResult = 'succeeded' | 'cancelled' | 'expired' | 'failed' | 'busy' | { alternative: string }

@@ -92,6 +92,20 @@ export interface OrgBrowserCookie {
   expiresAt: number
 }
 
+/**
+ * The signed-in person's own mailbox on the organization's mail servers, which
+ * the build names in product.json (`enterpriseIdentity.mail`).
+ */
+export interface OrgMailbox {
+  /** The person's address; Halo sends from it and shows it. */
+  address: string
+  /** Sign-in name for those servers. */
+  username: string
+  password: string
+  /** Epoch ms; the password is asked for again on the next connection after this. */
+  expiresAt: number
+}
+
 export interface EnterpriseIdentityProvider {
   readonly contractVersion: typeof ENTERPRISE_IDENTITY_CONTRACT_VERSION
   /** Every capability this provider can grant, so "not obtained" differs from "not offered". */
@@ -129,4 +143,12 @@ export interface EnterpriseIdentityProvider {
    * person or the ready capabilities change.
    */
   browserCookies?(): Promise<OrgBrowserCookie[]>
+  /**
+   * The person's mailbox while its capability is ready; null when this sign-in
+   * carries none or its address is not known for certain. Asked when the
+   * signed-in person or the ready capabilities change, and each time Halo opens
+   * a mail connection. Halo keeps only the address; the password goes to that
+   * connection and nowhere else.
+   */
+  mailbox?(): Promise<OrgMailbox | null>
 }

@@ -653,3 +653,127 @@ describe('organization model account credentials', () => {
     expect(log.warn).toHaveBeenCalledWith('[EnterpriseIdentity] Could not obtain account credential', { audience: 'model' })
   })
 })
+
+describe('the mailbox that comes with the sign-in', () => {
+  const mailbox = (overrides: Record<string, unknown> = {}) => ({
+    address: 'zhangsan@example.com', username: 'zhangsan', password: 'ad-secret', expiresAt: Date.now() + 3_600_000, ...overrides,
+  })
+
+  function withMailbox(read: () => unknown) {
+    Object.assign(provider, { mailbox: vi.fn(async () => read()) })
+    return provider as FakeProvider & { mailbox: ReturnType<typeof vi.fn> }
+  }
+
+  it('keeps only the address, shows it, and reads the password again for each connection', async () => {
+    const mailboxProvider = withMailbox(() => mailbox())
+    provider.current = active()
+    const service = newService({ mail: { capability: 'mail' } })
+    expect(await service.resolveMailbox()).toEqual({ address: 'zhangsan@example.com', ready: true, refused: false })
+    expect(service.getState().mailbox).toEqual({ address: 'zhangsan@example.com', status: 'ready', capability: 'mail' })
+    expect(JSON.stringify(service.getState())).not.toContain('ad-secret')
+    expect(mailboxProvider.mailbox).toHaveBeenCalledTimes(1)
+
+    expect(await service.mailboxCredential()).toMatchObject({ username: 'zhangsan', password: 'ad-secret' })
+    expect(await service.mailboxCredential()).toMatchObject({ password: 'ad-secret' })
+    expect(mailboxProvider.mailbox).toHaveBeenCalledTimes(3)
+    expect(existsSync(credentialPath('mailbox'))).toBe(false)
+  })
+
+  it('stays listed as expired while the mail capability lapses, and leaves with the sign-in', async () => {
+    withMailbox(() => mailbox())
+    provider.current = active()
+    const service = newService({ mail: { capability: 'mail' } })
+    await service.resolveMailbox()
+    provider.set(active('principal-a', { intranet: { status: 'ready' }, mail: { status: 'expired' } }))
+    expect(service.mailboxView()).toEqual({ address: 'zhangsan@example.com', ready: false, refused: false })
+    expect(service.getState().mailbox?.status).toBe('expired')
+    await expect(service.mailboxCredential()).rejects.toMatchObject({ reason: 'expired' })
+
+    provider.set({ phase: 'settled', capabilities: {} })
+    expect(service.mailboxView()).toBeUndefined()
+    expect(service.getState().mailbox).toBeUndefined()
+    await expect(service.mailboxCredential()).rejects.toMatchObject({ reason: 'unavailable' })
+  })
+
+  it('forgets the address when another person signs in', async () => {
+    let address = 'zhangsan@example.com'
+    withMailbox(() => mailbox({ address }))
+    provider.current = active('principal-a')
+    const service = newService({ mail: { capability: 'mail' } })
+    await service.resolveMailbox()
+    address = 'lisi@example.com'
+    provider.set(active('principal-b'))
+    expect(service.mailboxView()).toBeUndefined()
+    expect(await service.resolveMailbox()).toEqual({ address: 'lisi@example.com', ready: true, refused: false })
+  })
+
+  it('refuses a mailbox whose fields are not well formed, or whose address changed underneath', async () => {
+    let value: unknown = mailbox({ address: 'not an address' })
+    withMailbox(() => value)
+    provider.current = active()
+    const service = newService({ mail: { capability: 'mail' } })
+    expect(await service.resolveMailbox()).toBeUndefined()
+    expect(log.warn).toHaveBeenCalledWith('[EnterpriseIdentity] Ignored an invalid mailbox from the provider')
+
+    value = mailbox()
+    provider.set(active())
+    await flush()
+    expect(service.mailboxView()).toBeUndefined()
+    expect((await service.resolveMailbox())?.address).toBe('zhangsan@example.com')
+    value = mailbox({ address: 'other@example.com' })
+    await expect(service.mailboxCredential()).rejects.toMatchObject({ reason: 'unavailable' })
+    value = mailbox({ password: 'line\nbreak' })
+    await expect(service.mailboxCredential()).rejects.toMatchObject({ reason: 'unavailable' })
+    value = mailbox({ expiresAt: Date.now() - 1 })
+    await expect(service.mailboxCredential()).rejects.toMatchObject({ reason: 'expired' })
+  })
+
+  it('offers no mailbox when the build declares none or the provider has none', async () => {
+    withMailbox(() => mailbox())
+    provider.current = active()
+    expect(await newService().resolveMailbox()).toBeUndefined()
+    const none = withMailbox(() => null)
+    const service = newService({ mail: { capability: 'mail' } })
+    expect(await service.resolveMailbox()).toBeUndefined()
+    expect(none.mailbox).toHaveBeenCalledTimes(1)
+    service.getState()
+    await flush()
+    expect(none.mailbox).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks again on the next use after a failed read, not on every state change', async () => {
+    let fail = true
+    const flaky = withMailbox(() => { if (fail) throw new Error('transient'); return mailbox() })
+    provider.current = active()
+    const service = newService({ mail: { capability: 'mail' } })
+    expect(await service.resolveMailbox()).toBeUndefined()
+    service.getState()
+    await flush()
+    expect(flaky.mailbox).toHaveBeenCalledTimes(1)
+    fail = false
+    expect(await service.resolveMailbox()).toEqual({ address: 'zhangsan@example.com', ready: true, refused: false })
+    expect(flaky.mailbox).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops handing out a password the mail server refused until the person signs in again', async () => {
+    const mailboxProvider = withMailbox(() => mailbox())
+    provider.current = active()
+    const service = newService({ mail: { capability: 'mail' } })
+    await service.resolveMailbox()
+    service.reportMailboxRefused('ZhangSan@example.com')
+    expect(service.getState().mailbox).toEqual({ address: 'zhangsan@example.com', status: 'refused', capability: 'mail' })
+    service.retryMailbox()
+    expect(service.getState().mailbox?.status).toBe('ready')
+    service.reportMailboxRefused('zhangsan@example.com')
+    const calls = mailboxProvider.mailbox.mock.calls.length
+    await expect(service.mailboxCredential()).rejects.toMatchObject({ reason: 'refused' })
+    expect(mailboxProvider.mailbox).toHaveBeenCalledTimes(calls)
+
+    const signIn = service.signIn()
+    await flush()
+    provider.terminal.resolve('succeeded')
+    expect(await signIn).toBe('succeeded')
+    expect(service.getState().mailbox?.status).toBe('ready')
+    expect(await service.mailboxCredential()).toMatchObject({ password: 'ad-secret' })
+  })
+})

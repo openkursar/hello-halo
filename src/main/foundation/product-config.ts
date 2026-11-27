@@ -263,6 +263,20 @@ export interface EnterpriseIdentityProductConfig {
   name?: string | Record<string, string>
   toolCredentials?: EnterpriseToolCredentialConfig[]
   modelAccounts?: EnterpriseModelAccountConfig[]
+  /** The person's mailbox that comes with the sign-in; the provider supplies its address and password. */
+  mail?: EnterpriseMailConfig
+}
+
+/** The organization's mail servers. No credentials. */
+export interface EnterpriseMailConfig {
+  /** Session capability that grants the mailbox, e.g. "mail". */
+  capability: string
+  /** Always TLS. */
+  imap: { host: string; port: number }
+  smtp: { host: string; port: number; secure: boolean }
+  /** CalDAV URL with optional {host} (the SMTP host), {email} and {username}; calendar tools stay off without it. */
+  caldavUrl?: string
+  tlsCiphers?: string
 }
 
 /** A model account that comes with the sign-in instead of the provider's own login. */
@@ -804,6 +818,30 @@ export function getOrganizationModelProviderTypes(): string[] {
   const accounts = getEnterpriseIdentityConfig()?.modelAccounts
   if (!Array.isArray(accounts)) return []
   return [...new Set(accounts.flatMap(account => typeof account?.aiSourceType === 'string' && account.aiSourceType ? [account.aiSourceType] : []))]
+}
+
+const isServerHost = (value: unknown): value is string =>
+  typeof value === 'string' && /^[A-Za-z0-9.-]{1,253}$/.test(value)
+const isPort = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value > 0 && value < 65536
+
+let invalidMailReported = false
+
+/** The organization's mail servers when the build declares a well-formed `enterpriseIdentity.mail`. */
+export function getEnterpriseMailConfig(): EnterpriseMailConfig | undefined {
+  const mail = getEnterpriseIdentityConfig()?.mail
+  if (!mail) return undefined
+  const valid = typeof mail.capability === 'string' && mail.capability !== '' &&
+    isServerHost(mail.imap?.host) && isPort(mail.imap?.port) &&
+    isServerHost(mail.smtp?.host) && isPort(mail.smtp?.port) && typeof mail.smtp?.secure === 'boolean' &&
+    (mail.caldavUrl === undefined || (typeof mail.caldavUrl === 'string' && /^https:\/\//.test(mail.caldavUrl))) &&
+    (mail.tlsCiphers === undefined || (typeof mail.tlsCiphers === 'string' && mail.tlsCiphers.length <= 1024))
+  if (!valid) {
+    if (!invalidMailReported) console.warn('[ProductConfig] Ignored an invalid enterpriseIdentity.mail block')
+    invalidMailReported = true
+    return undefined
+  }
+  return mail
 }
 
 /**

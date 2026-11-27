@@ -93,3 +93,20 @@ attempt ends with `{ alternative }` (only an id the host offered), which is not
 an organization sign-in. The renderer's sign-in store then runs that account's
 own login in Halo's login window and reloads settings, as one in-flight run
 shared by every caller.
+
+`enterpriseIdentity.mail` names the organization's mail servers and the
+capability that brings the person's own mailbox. The provider's optional
+`mailbox()` returns its address, sign-in name, password and expiry, or null
+when the address is not known for certain. The host reads it when the person
+or the ready capabilities change, validates every field and keeps only the
+address, which the state shows; it keeps that address while the capability is
+merely expired, so a lapsed mailbox answers "sign in again". Each mail
+connection asks the provider again for the password and passes it to that
+connection only; nothing is written to the email settings or to disk. When the
+mail server refuses that password (the mailbox has its own client password),
+the mailbox is marked `refused` and its password is not handed out again until
+the person signs in again, so a failed login is not repeated on their domain
+account.
+`apps/runtime/mail-accounts.ts` joins it with the person's own email settings
+(the same address is one mailbox, theirs winning), and only for turns serving
+the owner.
