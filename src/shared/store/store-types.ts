@@ -627,10 +627,7 @@ export interface StoreCapabilities {
   reviewWorkflow: boolean
   /** Creator identity strength for publish / my-publications. */
   identity: StoreIdentityMode
-  /**
-   * CLI tool catalog entry point. True when the primary source serves the
-   * catalog and this build can present an account token to read it.
-   */
+  /** Command-line tool catalog entry point. True when the primary source declares command-line tools. */
   cliTools: boolean
 }
 
