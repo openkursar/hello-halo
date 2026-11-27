@@ -5,6 +5,7 @@ use crate::{
     harness::{Message, ResolvedHarness, TextId},
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
@@ -1252,6 +1253,7 @@ mod encoding_tests {
     const INVALID: &[u8] = &[0xd6, 0xd0, 0xce, 0xc4];
     const PRINT_INVALID: &str = r"printf '\326\320\316\304'";
     const NOTICE: &str = "Some output was not valid UTF-8";
+    const SAVED_NOTICE: &str = "UTF-8 decoding was lossy; raw bytes (combined stdout and stderr):";
 
     struct TempDirectory(PathBuf);
 
@@ -1285,16 +1287,43 @@ mod encoding_tests {
         (directory, shell, ctx)
     }
 
+    #[test]
+    fn complete_encoding_notice_preserves_harness_overrides() {
+        let harness = crate::harness::Harness::from_config(&json!({
+            "templates": {"tools.shell.invalid_utf8_saved": "Lossy preview; original bytes: {path}."},
+            "models": {
+                "custom-issue": {"tools.shell.invalid_utf8": "Custom decoding warning."},
+                "custom-wrapper": {"tools.shell.encoding_saved": "{path}: {issue}"}
+            }
+        })).unwrap();
+        let path = Some(Path::new("capture.out"));
+        let notice = |model| encoding_notice(&harness.for_model(model), true, 0, path, true, None);
+        assert_eq!(notice("default").as_deref(), Some("Lossy preview; original bytes: capture.out."));
+        assert_eq!(notice("custom-issue").as_deref(), Some(
+            "Custom decoding warning. The exact captured bytes of stdout and stderr, combined, are in capture.out."
+        ));
+        assert_eq!(notice("custom-wrapper").as_deref(), Some(
+            "capture.out: Some output was not valid UTF-8; the text preview cannot preserve those bytes."
+        ));
+
+        let common = crate::harness::Harness::from_config(&json!({
+            "templates": {
+                "tools.shell.invalid_utf8": "Common warning.",
+                "tools.shell.encoding_saved": "{issue} Read {path}."
+            }
+        })).unwrap().for_model("default");
+        assert_eq!(encoding_notice(&common, true, 0, path, true, None).as_deref(),
+            Some("Common warning. Read capture.out."));
+    }
+
     #[tokio::test]
     async fn foreground_invalid_stdout_saves_exact_bytes_without_replay() {
         let (directory, shell, ctx) = fixture();
         let output = shell.execute(&json!({"command": format!("printf run >> effect; {PRINT_INVALID}")}), ctx).await;
         assert_eq!(output["isError"], false);
         let text = output["content"].as_str().unwrap();
-        assert!(text.starts_with("����\n"), "{text}");
-        assert_eq!(text.matches(NOTICE).count(), 1, "{text}");
         let path = output["__haloSdkNativeSavedOutput"].as_str().unwrap();
-        assert!(text.contains(path), "{text}");
+        assert_eq!(text, format!("����\n{SAVED_NOTICE} {path}."));
         assert_eq!(tokio::fs::read(path).await.unwrap(), INVALID);
         assert_eq!(tokio::fs::read(directory.path().join("effect")).await.unwrap(), b"run");
         shell.close().await;
@@ -1307,10 +1336,8 @@ mod encoding_tests {
         let output = shell.execute(&json!({"command":command}), ctx).await;
         assert_eq!(output["isError"], true);
         let text = output["content"].as_str().unwrap();
-        assert!(text.starts_with("Command exited with code 7\n©\n����\n"), "{text}");
-        assert_eq!(text.matches(NOTICE).count(), 1, "{text}");
         let path = output["__haloSdkNativeSavedOutput"].as_str().unwrap();
-        assert!(text.contains(path), "{text}");
+        assert_eq!(text, format!("Command exited with code 7\n©\n����\n{SAVED_NOTICE} {path}."));
         let bytes = tokio::fs::read(path).await.unwrap();
         // The shared raw sink can receive either pipe first.
         assert!(bytes == ["©".as_bytes(), INVALID].concat() || bytes == [INVALID, "©".as_bytes()].concat(), "{bytes:?}");
@@ -1341,10 +1368,8 @@ mod encoding_tests {
         assert_eq!(task["status"], "completed");
         assert_eq!(task["exit_code"], 0);
         let text = task["result"].as_str().unwrap();
-        assert!(text.starts_with("����\n"), "{text}");
-        assert_eq!(text.matches(NOTICE).count(), 1, "{text}");
         let path = task["output_file"].as_str().unwrap();
-        assert!(text.contains(path), "{text}");
+        assert_eq!(text, format!("����\n{SAVED_NOTICE} {path}."));
         assert_eq!(tokio::fs::read(path).await.unwrap(), INVALID);
         shell.close().await;
     }
@@ -1385,6 +1410,36 @@ mod encoding_tests {
     }
 
     #[tokio::test]
+    async fn finished_valid_output_is_read_back_from_its_file_instead_of_kept_in_memory() {
+        let (_directory, shell, ctx) = fixture();
+        let launch = shell.execute(&json!({"command":"seq 1 12000; echo done >&2","run_in_background":true}), ctx.clone()).await;
+        assert_eq!(launch["isError"], false, "{}", launch["content"]);
+        let id = launch["metadata"]["task_id"].clone();
+        let first = task_output(&shell, &ctx, &id, true).await;
+        let path = first["task"]["output_file"].as_str().unwrap().to_owned();
+        let task = shell.tasks.lock().unwrap().get(id.as_str().unwrap()).cloned().unwrap();
+        {
+            let preview = task.preview.lock().unwrap();
+            assert_eq!(preview.text.capacity(), 0);
+            assert_eq!(preview.released.map(|(length, _)| length), Some(BACKGROUND_PREVIEW_LIMIT));
+        }
+        let saved = tokio::fs::read(&path).await.unwrap();
+        let result = first["task"]["result"].as_str().unwrap();
+        assert!(result.starts_with(std::str::from_utf8(&saved[..BACKGROUND_PREVIEW_LIMIT]).unwrap()), "{result}");
+        assert!(result.contains("The preview represents 32768 of"), "{result}");
+        assert_eq!(task_output(&shell, &ctx, &id, false).await["task"]["result"], result);
+
+        // A file that no longer starts with the captured bytes is not shown as this task's output.
+        let mut changed = saved.clone();
+        changed[0] = b'9';
+        tokio::fs::write(&path, &changed).await.unwrap();
+        let after = task_output(&shell, &ctx, &id, false).await;
+        assert!(after["task"]["result"].as_str().unwrap().contains(&path), "{after}");
+        assert!(!after["task"]["result"].as_str().unwrap().starts_with("9"), "{after}");
+        shell.close().await;
+    }
+
+    #[tokio::test]
     async fn background_preview_never_combines_invalid_bytes_from_different_pipes() {
         let (directory, shell, ctx) = fixture();
         let command = r"printf '\302'; while [ ! -f release ]; do sleep 0.02; done; printf '\251' >&2";
@@ -1395,9 +1450,7 @@ mod encoding_tests {
         tokio::fs::write(directory.path().join("release"), "").await.unwrap();
         let output = task_output(&shell, &ctx, &launch["metadata"]["task_id"], true).await;
         let text = output["task"]["result"].as_str().unwrap();
-        assert!(text.starts_with("��\n"), "{text}");
-        assert_eq!(text.matches(NOTICE).count(), 1, "{text}");
-        assert!(text.contains(path), "{text}");
+        assert_eq!(text, format!("��\n{SAVED_NOTICE} {path}."));
         assert_eq!(tokio::fs::read(path).await.unwrap(), b"\xc2\xa9");
         shell.close().await;
     }
@@ -1466,10 +1519,9 @@ mod encoding_tests {
         let text = output["content"].as_str().unwrap();
         assert!(crate::js::utf16_len(text) <= 512, "{text}");
         assert!(text.ends_with('.'), "{text}");
-        assert!(text.contains(NOTICE), "{text}");
         assert!(text.contains("command output was omitted"), "{text}");
         let path = output["__haloSdkNativeSavedOutput"].as_str().unwrap();
-        assert!(text.contains(path), "{text}");
+        assert!(text.ends_with(&format!("\n{SAVED_NOTICE} {path}.")), "{text}");
         let mut expected = INVALID.to_vec();
         expected.extend([b'0'; 500]);
         assert_eq!(tokio::fs::read(path).await.unwrap(), expected);
@@ -1578,7 +1630,10 @@ mod encoding_tests {
             let output = preview.render("preview.output", false, &crate::harness::baseline());
             let text = output["output"].as_str().unwrap();
             assert!(text.starts_with("a\n"), "{text}");
-            assert!(!text.contains('�') && !text.contains(NOTICE), "{text}");
+            assert!(
+                !text.contains('�') && !text.contains(SAVED_NOTICE) && !text.contains(NOTICE),
+                "{text}"
+            );
             assert!(text.contains("1 of 6 captured bytes"), "{text}");
             assert_eq!(output["truncated"], true);
             assert_eq!(output["fileComplete"], true);
@@ -1711,6 +1766,8 @@ struct BackgroundPreview {
     display_cut: bool,
     file_limited: bool,
     save_failed: bool,
+    /// Set once `text` was released: its length and SHA-256, which the output file's prefix must match.
+    released: Option<(usize, [u8; 32])>,
 }
 
 impl BackgroundPreview {
@@ -1722,7 +1779,33 @@ impl BackgroundPreview {
             display_cut: false,
             file_limited: false,
             save_failed: false,
+            released: None,
         }
+    }
+
+    /// A copy of the text of a finished task that the saved file may reproduce. Invalid
+    /// UTF-8, split characters or an incomplete file keep the text in memory, because the
+    /// combined file cannot reproduce what the separately decoded streams showed.
+    fn releasable(&self) -> Option<String> {
+        let complete = !self.save_failed
+            && !self.file_limited
+            && self.pipes.iter().all(|pipe| pipe.eof == Some(true) && !pipe.invalid_utf8 && pipe.withheld == 0);
+        (complete && !self.text.is_empty() && self.released.is_none()).then(|| self.text.clone())
+    }
+
+    /// Frees `text` after the saved file was found to start with exactly these bytes.
+    fn release(&mut self, saved: &str) {
+        if self.text == saved {
+            self.released = Some((saved.len(), Sha256::digest(saved.as_bytes()).into()));
+            self.text = String::new();
+        }
+    }
+
+    /// The preview text, read back from the output file when it was released.
+    async fn restore(released: (usize, [u8; 32]), path: &Path) -> Option<String> {
+        let bytes = read_prefix(path, released.0).await?;
+        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        (digest == released.1).then(|| String::from_utf8(bytes).ok()).flatten()
     }
 
     fn push(&mut self, pipe: usize, text: &str, raw_bytes: usize) {
@@ -1739,6 +1822,10 @@ impl BackgroundPreview {
     }
 
     fn render(&self, path: &str, running: bool, harness: &ResolvedHarness) -> Value {
+        self.render_text(self.text.clone(), path, running, harness)
+    }
+
+    fn render_text(&self, mut text: String, path: &str, running: bool, harness: &ResolvedHarness) -> Value {
         use super::output::SaveReason;
         let received: usize = self.pipes.iter().map(|pipe| pipe.received).fold(0, usize::saturating_add);
         let shown: usize = self.pipes.iter().map(|pipe| pipe.shown).sum();
@@ -1747,7 +1834,6 @@ impl BackgroundPreview {
         let invalid = self.pipes.iter().any(|pipe| pipe.invalid_utf8);
         let file_complete = !(running || incomplete || self.file_limited || self.save_failed);
         let shown_bytes = shown.to_string();
-        let mut text = self.text.clone();
         let mut append = |line: &str| {
             if !text.is_empty() && !text.ends_with('\n') {
                 text.push('\n');
@@ -1778,6 +1864,15 @@ impl BackgroundPreview {
         json!({"output": text, "truncated": self.display_cut || !file_complete,
             "shownBytes": shown, "fileComplete": file_complete, "noticesIncluded": true})
     }
+}
+
+/// Up to `length` bytes from the start of `path`; `None` if fewer exist or the read fails.
+async fn read_prefix(path: &Path, length: usize) -> Option<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let file = tokio::fs::File::open(path).await.ok()?;
+    let mut bytes = Vec::with_capacity(length);
+    file.take(length as u64).read_to_end(&mut bytes).await.ok()?;
+    (bytes.len() == length).then_some(bytes)
 }
 
 struct CaptureSinkState {
@@ -1943,6 +2038,7 @@ async fn drain<R: AsyncRead + Unpin>(
     }
 }
 /// How long a terminated command may take to exit and close its output before termination escalates.
+#[cfg(not(windows))]
 const TERMINATION_GRACE: Duration = if cfg!(test) {
     Duration::from_secs(1)
 } else {
@@ -2165,42 +2261,30 @@ async fn run(
     if !finished {
         stopping.cancel();
         #[cfg(windows)]
-        let terminate = |force| {
-            super::shell_platform::terminate_windows_shell(&owned_process, Path::new(&shell), force)
+        let settled = {
+            use super::shell_platform::{terminate_windows_shell, WINDOWS_STOP_BUDGET};
+            let deadline = tokio::time::Instant::now() + WINDOWS_STOP_BUDGET;
+            unconfirmed = !terminate_windows_shell(&owned_process, Path::new(&shell), deadline).await;
+            tokio::time::timeout_at(deadline, settle(&mut pipes, &mut exit, &mut output, &mut status))
+                .await.is_ok() && status.as_ref().is_some_and(std::result::Result::is_ok)
         };
         #[cfg(not(windows))]
-        let terminate = |force| {
-            let process = &owned_process;
-            async move {
-                process.terminate(force).await;
-                None::<bool>
+        let settled = {
+            owned_process.terminate(background).await;
+            if tokio::time::timeout(TERMINATION_GRACE, settle(&mut pipes, &mut exit, &mut output, &mut status)).await.is_ok() {
+                true
+            } else {
+                owned_process.terminate(true).await;
+                tokio::time::timeout(TERMINATION_GRACE, settle(&mut pipes, &mut exit, &mut output, &mut status)).await.is_ok()
             }
         };
-        unconfirmed = terminate(background).await == Some(false);
-        let settled = tokio::time::timeout(
-            TERMINATION_GRACE,
-            settle(&mut pipes, &mut exit, &mut output, &mut status),
-        )
-        .await
-        .is_ok();
-        if !settled || unconfirmed {
-            if let Some(confirmed) = terminate(true).await {
-                unconfirmed = !confirmed;
-            }
-            let settled = tokio::time::timeout(
-                TERMINATION_GRACE,
-                settle(&mut pipes, &mut exit, &mut output, &mut status),
-            )
-            .await
-            .is_ok();
-            if !settled {
-                unconfirmed = true;
-                tracing::warn!(session_id=%ctx.session_id,tool_use_id=%ctx.tool_use_id,pid,background,
-                    "command processes still running after forced termination");
-                detach.cancel();
-                if output.is_none() {
-                    output = Some(pipes.as_mut().await);
-                }
+        if !settled {
+            unconfirmed = true;
+            tracing::warn!(session_id=%ctx.session_id,tool_use_id=%ctx.tool_use_id,pid,background,
+                "command exit or output closure could not be confirmed after termination");
+            detach.cancel();
+            if output.is_none() {
+                output = Some(pipes.as_mut().await);
             }
         }
     }
@@ -2367,6 +2451,16 @@ fn encoding_notice(
     complete: bool,
     reason: Option<super::output::SaveReason>,
 ) -> Option<String> {
+    if let Some(path) = path.filter(|_| {
+        invalid_utf8 && withheld == 0 && complete
+            && !harness.has_override(TextId::ToolsShellInvalidUtf8)
+            && !harness.has_override(TextId::ToolsShellEncodingSaved)
+    }) {
+        return Some(harness.render(
+            TextId::ToolsShellInvalidUtf8Saved,
+            &[("path", &path.to_string_lossy())],
+        ));
+    }
     let issue = match (invalid_utf8, withheld) {
         (false, 0) => return None,
         (true, 0) => harness.text(TextId::ToolsShellInvalidUtf8).to_owned(),
@@ -2645,8 +2739,17 @@ impl ShellTools {
             tracing::warn!("decoded command preview is no longer retained");
             return Ok(missing(harness.render(TextId::ToolsShellTaskPreviewExpired, &[("path", path)])));
         };
+        let released = task.preview.lock().unwrap_or_else(|error| error.into_inner()).released;
+        let Some(released) = released else {
+            let preview = task.preview.lock().unwrap_or_else(|error| error.into_inner());
+            return Ok(preview.render(path, running, harness));
+        };
+        let Some(text) = BackgroundPreview::restore(released, Path::new(path)).await else {
+            tracing::warn!("saved command output no longer matches its preview");
+            return Ok(missing(harness.render(TextId::ToolsShellTaskPreviewExpired, &[("path", path)])));
+        };
         let preview = task.preview.lock().unwrap_or_else(|error| error.into_inner());
-        Ok(preview.render(path, running, harness))
+        Ok(preview.render_text(text, path, running, harness))
     }
     pub async fn context_async_call(
         &self,
@@ -3214,6 +3317,12 @@ impl ShellTools {
                 }
             }
             drop(output);
+            let releasable = task.preview.lock().unwrap_or_else(|error| error.into_inner()).releasable();
+            if let (Some(text), Some(path)) = (releasable, value["output_file"].as_str()) {
+                if read_prefix(Path::new(path), text.len()).await.as_deref() == Some(text.as_bytes()) {
+                    task.preview.lock().unwrap_or_else(|error| error.into_inner()).release(&text);
+                }
+            }
             if persistent {
                 if let Some(path) = value["output_file"].as_str() {
                     if let Err(error) =
