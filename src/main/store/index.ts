@@ -36,7 +36,7 @@ export { getDiscoverLayout, invalidateDiscoverLayoutCache } from './backend/disc
 export { getDiscoverPage } from './discover-page'
 export { fetchMyPublications, unpublishApp } from './backend/publications'
 export { fetchCliCatalog, installCliTool } from './backend/cli-catalog'
-export { requestCliCatalogSync, startCliCatalogBackstop, syncCliCatalogNow } from './backend/cli-catalog-sync'
+export { requestCliCatalogSync, startCliCatalogSync, stopCliCatalogSync, syncCliCatalogNow } from './backend/cli-catalog-sync'
 export type { CliCatalogTrigger } from './backend/cli-catalog-sync'
 export { ensureStoreIdentity, getStoreIdentity, getStoreSignInStatus } from './backend/identity'
 export { fetchCollections } from './backend/collections'

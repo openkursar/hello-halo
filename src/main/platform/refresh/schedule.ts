@@ -17,7 +17,7 @@ export class RefreshSchedule {
   private failures = 0
   private inFlight: Promise<unknown> | null = null
 
-  constructor(private readonly timing: RefreshTiming, private readonly now: () => number = Date.now) {}
+  constructor(private readonly timing: RefreshTiming, private readonly now: () => number = () => Date.now()) {}
 
   /** Never refreshed in this process counts as due. */
   isDue(): boolean {
@@ -65,7 +65,7 @@ export class RefreshSchedule {
 export class KeyedRefreshSchedule {
   private readonly schedules = new Map<string, RefreshSchedule>()
 
-  constructor(private readonly timing: RefreshTiming, private readonly now: () => number = Date.now) {}
+  constructor(private readonly timing: RefreshTiming, private readonly now: () => number = () => Date.now()) {}
 
   private of(key: string): RefreshSchedule {
     let schedule = this.schedules.get(key)

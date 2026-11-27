@@ -1,10 +1,12 @@
 /**
  * CLI tool catalog — the administrator-reviewed command-line tools the primary
- * source offers this account, merged with what is installed on this device.
+ * source offers, merged with what is installed on this device.
  *
- * Primary source only, like "my publications": the catalog and its bundles
- * are read with the build's account token, and that token belongs to one
- * store. Listing the catalog never fetches a bundle; a version is downloaded
+ * Primary source only, and only when its handshake declares command-line
+ * tools (`features.cliTools`, see server-features.ts): that one switch decides
+ * whether anything here reads the network. The catalog and its bundles are
+ * read from the source's account-free distribution routes, so no sign-in is
+ * involved. Listing the catalog never fetches a bundle; a version is downloaded
  * when the user installs it, or by the delivery pass (cli-catalog-sync.ts),
  * which also brings installed versions up to their current bundle revision.
  * A read sends the previous ETag, so an unchanged catalog costs no body.
@@ -24,6 +26,7 @@
 import { getPrimaryRegistry } from '../registry.service'
 import { isSemver, meetsMinimumVersion } from '../../../shared/semver'
 import { getAdapter } from '../adapters'
+import { primaryOffersCliTools } from './server-features'
 import {
   BUNDLE_MAX_BYTES,
   applyCatalogStatus,
@@ -68,9 +71,8 @@ let cached: { source: string; validator: string; tools: CatalogToolRecord[] } | 
 
 /**
  * The primary source's implementation of `method`, bound. Null when there is
- * no enabled primary source or its driver has no such endpoint. Whether the
- * method exists follows the driver, never the handshake (DESIGN.md §3.1): a
- * DHP v2 source without a catalog answers 404, which reads as "none".
+ * no enabled primary source or its driver has no such endpoint; whether the
+ * source serves it is the handshake's answer (`cliCatalogOffered`).
  */
 function primaryEndpoint<M extends 'fetchCliCatalog' | 'downloadCliPackage'>(
   method: M,
@@ -190,14 +192,18 @@ function toView(tool: CatalogToolRecord, state: CliToolState | null): CliCatalog
   }
 }
 
-/** Whether the primary source can serve a CLI catalog at all; no request is made. */
-export function hasCliCatalogSource(): boolean {
-  return primaryEndpoint('fetchCliCatalog') !== null
+/**
+ * Whether the primary source offers a CLI catalog: its driver can read one and
+ * its handshake declares command-line tools. Without a capable driver no
+ * request is made; the handshake itself is cached by the driver.
+ */
+export async function cliCatalogOffered(): Promise<boolean> {
+  return primaryEndpoint('fetchCliCatalog') !== null && await primaryOffersCliTools()
 }
 
 async function readCatalog(): Promise<CatalogToolRecord[] | null> {
   const endpoint = primaryEndpoint('fetchCliCatalog')
-  if (!endpoint) return null
+  if (!endpoint || !(await primaryOffersCliTools())) return null
   const key = `${endpoint.source.id} ${endpoint.source.url}`
   const validator = cached?.source === key ? cached.validator : undefined
   const result = await endpoint.call(endpoint.source, validator)

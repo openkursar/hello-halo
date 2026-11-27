@@ -2,9 +2,11 @@
  * Keeping this device in step with the CLI catalog: when to read it, and the
  * delivery pass that installs the tools it marks `autoInstall`.
  *
- * Reads are asked for by events (startup, sign-in, window focus, wake, the
- * tools page) plus an hourly backstop; a RefreshSchedule decides which of
- * them reach the network. The user's "Sync" ignores freshness. Every read
+ * Nothing here runs unless the primary source offers a catalog (its
+ * handshake declares command-line tools). Then reads are asked for by events
+ * (startup, window focus, wake, the tools page) plus an hourly backstop; a
+ * RefreshSchedule decides which of them reach the network. The focus and wake
+ * watchers and the backstop are attached only while a catalog is offered. The user's "Sync" ignores freshness. Every read
  * applies revocation, withdrawal, delisting and administrator texts (see
  * cli-catalog.ts), then delivers.
  *
@@ -37,20 +39,19 @@ import {
   type CliToolRecord,
   type CliToolState,
 } from '../../services/cli-tools'
-import { RefreshSchedule, startRefreshBackstop } from '../../platform/refresh'
+import { RefreshSchedule, startRefreshBackstop, watchAppSignals } from '../../platform/refresh'
 import { compareSemver } from '../../../shared/semver'
-import { STORE_NOT_SIGNED_IN } from '../../../shared/store/store-types'
 import type { CliCatalogSyncResult } from '../../../shared/store/store-types'
 import {
   applyStatus,
   downloadAndInstall,
-  hasCliCatalogSource,
+  cliCatalogOffered,
   installableHere,
   loadCatalog,
   type CatalogToolRecord,
 } from './cli-catalog'
 
-export type CliCatalogTrigger = 'startup' | 'sign-in' | 'focus' | 'resume' | 'page' | 'backstop'
+export type CliCatalogTrigger = 'startup' | 'focus' | 'resume' | 'page' | 'backstop'
 
 export const CLI_CATALOG_FRESH_MS = 15 * 60_000
 export const CLI_CATALOG_RETRY_MS = 2 * 60_000
@@ -193,26 +194,46 @@ async function syncOnce(retryRefused: boolean): Promise<CliCatalogSyncResult> {
 }
 
 const schedule = new RefreshSchedule(TIMING)
-let backstop: (() => void) | null = null
+let stopFreshness: (() => void) | null = null
+let stopped = false
 
 function run(retryRefused = false): Promise<CliCatalogSyncResult> {
   return schedule.run(() => batchCurrentToolChanges(() => syncOnce(retryRefused)))
 }
 
 /**
- * Read the catalog now if it is due (sign-in always is). Null when nothing
- * was read: no catalog source, still fresh, or nobody signed in. Never throws;
- * failures are logged and back off.
+ * Attach the focus and wake watchers and the hourly backstop (for machines
+ * whose window rarely gains focus, such as one that only runs scheduled
+ * digital humans) while a catalog is offered; detach them when it no longer is.
+ */
+function followOffer(offered: boolean): void {
+  if (offered && !stopFreshness && !stopped) {
+    const stopSignals = watchAppSignals(signal => void requestCliCatalogSync(signal))
+    const stopBackstop = startRefreshBackstop(BACKSTOP_MS, BACKSTOP_JITTER_MS, () => void requestCliCatalogSync('backstop'))
+    stopFreshness = () => {
+      stopSignals()
+      stopBackstop()
+    }
+  } else if (!offered && stopFreshness) {
+    stopFreshness()
+    stopFreshness = null
+  }
+}
+
+/**
+ * Read the catalog now if one is offered and it is due. Null when nothing was
+ * read: no catalog offered, or still fresh. Never throws; failures are logged
+ * and back off.
  */
 export async function requestCliCatalogSync(trigger: CliCatalogTrigger): Promise<CliCatalogSyncResult | null> {
-  if (!hasCliCatalogSource()) return null
-  if (!schedule.running && trigger !== 'sign-in' && !schedule.isDue()) return null
+  const offered = await cliCatalogOffered()
+  followOffer(offered)
+  if (!offered) return null
+  if (!schedule.running && !schedule.isDue()) return null
   try {
     return await run()
   } catch (error) {
-    if (!(error instanceof Error && error.message === STORE_NOT_SIGNED_IN)) {
-      console.warn('[CliCatalog] Sync failed; installed tools unchanged', { trigger, reason: describe(error) })
-    }
+    console.warn('[CliCatalog] Sync failed; installed tools unchanged', { trigger, reason: describe(error) })
     return null
   }
 }
@@ -223,19 +244,25 @@ export async function requestCliCatalogSync(trigger: CliCatalogTrigger): Promise
  * reports the outcome, or throws.
  */
 export async function syncCliCatalogNow(): Promise<CliCatalogSyncResult> {
-  if (!hasCliCatalogSource()) return { installed: [], failed: [], changed: 0, updates: 0 }
+  const offered = await cliCatalogOffered()
+  followOffer(offered)
+  if (!offered) return { installed: [], failed: [], changed: 0, updates: 0 }
   while (schedule.running) await schedule.running.catch(() => undefined)
   return run(true)
 }
 
 /**
- * Arm the hourly backstop for machines whose window rarely gains focus, such
- * as one that only runs scheduled digital humans. Returns the stop function.
+ * The launch read. When a catalog is offered it also starts keeping the
+ * device in step (see `followOffer`); otherwise nothing stays behind.
  */
-export function startCliCatalogBackstop(): () => void {
-  backstop ??= startRefreshBackstop(BACKSTOP_MS, BACKSTOP_JITTER_MS, () => void requestCliCatalogSync('backstop'))
-  return () => {
-    backstop?.()
-    backstop = null
-  }
+export function startCliCatalogSync(): Promise<CliCatalogSyncResult | null> {
+  stopped = false
+  return requestCliCatalogSync('startup')
+}
+
+/** Detach every watcher and timer; reads asked for afterwards attach none. */
+export function stopCliCatalogSync(): void {
+  stopped = true
+  stopFreshness?.()
+  stopFreshness = null
 }

@@ -79,7 +79,7 @@ stays in the domain module that owns the resulting shape.
 | my publications / unpublish | **primary only** | one identity token ⇒ one attributing store (§3.4) |
 | category taxonomy | **primary only** | there is one chip row |
 | discover layout | **primary only** | there is one discover page |
-| CLI tool catalog / package download | **primary only** | read with the account token (§3.13) |
+| CLI tool catalog / package download | **primary only** | the store that declares command-line tools; account-free routes (§3.13) |
 
 Merging N discover layouts has no meaning. Someone must decide, and the
 decision follows the existing `isDefault` flag — never a source id or name.
@@ -411,8 +411,14 @@ reaches account strength changes `auth.type` only; no client changes.
 ### 3.13 The CLI tool catalog installs through cli-tools
 
 `backend/cli-catalog.ts` reads the primary source's administrator-reviewed CLI
-catalog (`GET /clis.json`, schema `halo.cli.catalog/2`) with the identity
-token, like "my publications" (§3.4). It is the only store file that depends on
+catalog (`GET /dist/clis.json`, schema `halo.cli.catalog/2`) from the source's
+account-free distribution routes: the catalog and bundles are the same for
+everyone, so no store token is sent and no sign-in is needed. **One switch:**
+the catalog is read only when the primary source's handshake declares
+`features.cliTools` (`backend/server-features.ts`, cached by the driver for an
+hour). The same answer decides whether anything keeps the catalog fresh and
+whether the store shows its command-line tools entry (`capabilities.cliTools`);
+a source without the declaration is never asked for `/dist/clis.json`. It is the only store file that depends on
 `services/cli-tools`, and only on its public surface; cli-tools knows nothing of
 stores, URLs or tokens. The dependency points downward (a domain module calling
 a service), and the store stays the only owner of source transport.
@@ -429,8 +435,11 @@ a service), and the store stays the only owner of source transport.
   as current. An unknown catalog schema, `halo.cli.catalog/1` included, is
   refused as unsupported and changes nothing installed.
 - **Untrusted paths.** The bundle `url` comes from the catalog body. The driver
-  accepts only a plain absolute path and joins it to the source URL, so the
-  token never leaves the source and a gateway prefix is kept.
+  accepts only a plain absolute path and joins it to the source URL, so a
+  gateway prefix is kept. No token is sent. A redirect the source answers
+  with (for example to its CDN) is followed: where the source serves its
+  files is the deployment's choice, and the bundle digest from the catalog
+  is checked before anything is installed.
 - **Revocation.** Every catalog read applies the catalog's `revoked` flags to
   the installed tools it lists. A revoked tool is excluded from new
   executions; running ones finish. A tool that disappears from the catalog
@@ -446,18 +455,22 @@ a service), and the store stays the only owner of source transport.
   Parsing keeps zero-version tools for this purpose. `fetchCliCatalog` drops
   them from the view, and a failed read applies nothing.
 - **When the catalog is read.** `backend/cli-catalog-sync.ts` decides.
-  Events ask for a read: the launch idle task, sign-in, window focus, wake
+  When a catalog is offered, events ask for a read: the launch idle task
+  (not awaited, so downloads never hold the idle queue), window focus, wake
   (`watchAppSignals` from `platform/refresh`, as the AI source catalog
   uses), opening the tools page, and an hourly backstop (±3 min,
   `startRefreshBackstop`) for machines that only run scheduled work. A
   `RefreshSchedule` lets an event through only when the
   last read is older than 15 minutes; a failed read backs off from 2 minutes,
-  doubling to 60. Sign-in and the user's "Sync" ignore freshness. Concurrent
+  doubling to 60. The user's "Sync" ignores freshness. The focus and wake
+  watchers and the backstop are attached the first time a check finds the
+  catalog offered and detached when one finds it no longer is; a build or
+  source without it attaches nothing. Concurrent
   requests share one read. Each read sends the previous `ETag` as
-  `If-None-Match` (`fetchCliCatalog(source, auth, validator?)` answers
+  `If-None-Match` (`fetchCliCatalog(source, validator?)` answers
   `ok | unchanged | absent`); on `304` the cached parse is reused and the
-  status is applied again. There is no server push and no unauthenticated
-  revision endpoint; with this cadence and a cached server response, many
+  status is applied again. There is no server push and no revision endpoint;
+  with this cadence and a cached server response, many
   clients cost a conditional GET each per quarter hour at most.
 - **Administrator delivery.** A tool the catalog marks `autoInstall` (the
   registry sets it on built-in tools with an approved version) is installed
@@ -504,9 +517,8 @@ a service), and the store stays the only owner of source transport.
   delivery pass batches the CLI current-set notification; Apps reconciles its
   static skills after delivery. Skill text never reaches the renderer.
 - **Renderer view.** `CliCatalog` carries no URL, digest or token. The entry is
-  gated on `capabilities.cliTools` (handshake `features.cliTools` and an
-  identity provider in this build), per §3.1 the handshake gates the surface,
-  not the method.
+  gated on `capabilities.cliTools`, the same handshake answer that decides
+  whether the catalog is read at all (see the one switch above).
 
 ## 5. Persistence
 

@@ -1680,5 +1680,17 @@
   {
     "method": "POST",
     "path": "/api/enterprise-identity/sign-out"
+  },
+  {
+    "method": "POST",
+    "path": "/api/enterprise-identity/mailbox-save-password"
+  },
+  {
+    "method": "POST",
+    "path": "/api/enterprise-identity/mailbox-forget-password"
+  },
+  {
+    "method": "POST",
+    "path": "/api/enterprise-identity/mailbox-reconnect"
   }
 ]

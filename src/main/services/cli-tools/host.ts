@@ -157,7 +157,9 @@ function getStore(): CliToolStore | null {
 /**
  * Delete versions removed while an earlier process could still run them,
  * import the packages shipped with this build, and bring every launcher up to
- * date. Runs once, from the idle task or the first management call.
+ * date. Runs once, from the idle task or the first management call. A
+ * computer with no tool store and a build that ships no tools has nothing to
+ * prepare: nothing is read or created until the first import or registration.
  */
 export function prepareCliTools(): Promise<void> {
   if (!prepared) prepared = runPrepare()
@@ -168,6 +170,7 @@ async function runPrepare(): Promise<void> {
   const cliStore = getStore()
   if (!cliStore || !options) return
   try {
+    if (!existsSync(join(options.root, 'state.json')) && !(await shipsPresets(options.presetDir))) return
     await cliStore.collectPendingCleanup()
     await fsp.rm(join(options.root, 'downloads'), { recursive: true, force: true })
     if (options.presetDir) await importPresets(cliStore, options.presetDir, options.root)
@@ -179,6 +182,15 @@ async function runPrepare(): Promise<void> {
       message: err instanceof Error ? err.message : String(err),
     })
   }
+}
+
+async function shipsPresets(presetDir: string | null): Promise<boolean> {
+  if (!presetDir || !existsSync(presetDir)) return false
+  return (await fsp.readdir(presetDir)).some(isPresetPackage)
+}
+
+function isPresetPackage(name: string): boolean {
+  return name.endsWith('.hcli') || name.endsWith('.zip')
 }
 
 interface PresetStamp {
@@ -199,7 +211,7 @@ interface PresetStamp {
 async function importPresets(cliStore: CliToolStore, presetDir: string, root: string): Promise<void> {
   if (!existsSync(presetDir)) return
   const entries = await fsp.readdir(presetDir)
-  const names = entries.filter(name => name.endsWith('.hcli') || name.endsWith('.zip')).sort()
+  const names = entries.filter(isPresetPackage).sort()
   if (names.length === 0) return
   const metadata = entries.filter(name => name === PRESET_CATALOG_FILE || name === TRUSTED_KEYS_FILE)
   const files: PresetStamp['files'] = []

@@ -141,7 +141,7 @@ describe('store capabilities', () => {
     expect(caps.identity).toBe('none')
   })
 
-  it('offers the CLI catalog only when advertised and this build has an identity provider', async () => {
+  it('offers the CLI catalog exactly when the handshake declares it, with or without a store identity provider', async () => {
     const m = await loadModules()
     m.resolvePublishTarget.mockReturnValue(null)
     withHandshake(m, features({ cliTools: true, identityBinding: 'account' }))
@@ -154,7 +154,7 @@ describe('store capabilities', () => {
     vi.mocked(config.getStoreIdentityProvider).mockReturnValue(undefined)
     try {
       withHandshake(m, features({ cliTools: true, identityBinding: 'account' }))
-      expect((await m.getStoreCapabilities()).cliTools).toBe(false)
+      expect((await m.getStoreCapabilities()).cliTools).toBe(true)
     } finally {
       vi.mocked(config.getStoreIdentityProvider).mockReturnValue('halo-cloud')
     }

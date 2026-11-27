@@ -584,8 +584,8 @@ an atomic publish into immutable content-addressed directories, failure keeping
 the current selection, no install scripts, SRI-form integrity, and no startup
 work. Catalog download does not reuse the `external-runtime` transfer: the
 catalog is an endpoint of the store source, so the store module fetches it and
-the package through its source driver (same proxy, timeout and token rules as
-other identity-bound store calls) and hands this service a local file.
+the package through its source driver (same proxy and timeout rules as other
+store calls; the catalog routes take no token) and hands this service the bytes.
 
 ## Cost
 
@@ -593,8 +593,11 @@ Nothing runs on the startup path or when a session starts. Bootstrap only
 stores paths; the work runs once in an idle task. There is no watcher or scan.
 fflate is loaded only when an archive is extracted.
 
-- **Prepare:** reads `state.json`, the preset directory listing and each usable
-  tool's `install.json`. Bundled packages are imported only when the directory
+- **Prepare:** on a computer with no `state.json` and a build that ships no
+  tools, it stops after those two checks: no directory is created and no skill
+  sync runs until the first import or registration (Apps still removes tool
+  skills left from an earlier store). Otherwise it reads `state.json`, the
+  preset directory listing and each usable tool's `install.json`. Bundled packages are imported only when the directory
   changed; launchers are rewritten only when their `launchKey` changed.
 - **Import:** hashing is proportional to the package (tens of MB for the
   tested tools), and extraction is synchronous inside fflate, bounded by the

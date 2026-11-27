@@ -258,8 +258,10 @@ export class DhpV2Adapter implements RegistryAdapter {
 
   /**
    * `downloadUrl` comes from the catalog body, so it is treated as untrusted:
-   * only a plain absolute path on this source is accepted. Joining it to the
-   * source URL keeps any gateway prefix and never reaches another origin.
+   * only a plain absolute path on this source is accepted, joined to the
+   * source URL so any gateway prefix is kept. A redirect the source answers
+   * with is followed, also to another origin (its CDN): no token is sent and
+   * the caller checks the bundle digest from the catalog.
    */
   async downloadCliPackage(
     source: RegistrySource,

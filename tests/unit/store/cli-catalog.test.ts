@@ -10,18 +10,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { generateKeyPairSync, sign } from 'crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
+import type { EventEmitter } from 'events'
 import type { RegistrySource } from '../../../src/shared/store/store-types'
 import { buildBundle, makeTempDir, removeTree, writePackage, type BundleSpec, type Files } from '../services/cli-tools/helpers'
 
 vi.mock('../../../src/main/store/registry.service', () => ({ getPrimaryRegistry: vi.fn(() => null) }))
 vi.mock('../../../src/main/store/adapters', () => ({ getAdapter: vi.fn(() => ({})) }))
 vi.mock('../../../src/main/store/backend/identity', () => ({ getStoreIdentityToken: vi.fn(async () => 'tok') }))
+const electron = vi.hoisted(() => ({ app: null as unknown, powerMonitor: null as unknown }))
+vi.mock('electron', async () => {
+  const { EventEmitter } = await import('events')
+  electron.app = new EventEmitter()
+  electron.powerMonitor = new EventEmitter()
+  return electron
+})
 
 const ID = 'com.example.tool'
 const PRIMARY: RegistrySource = { id: 'official', name: 'Primary', url: 'http://reg.test', enabled: true, sourceType: 'dhp-v2' }
 
 let dir: string
 let pkgs: string
+let stopSync: (() => void) | undefined
 
 /** The source driver methods under test; any other method is absent. */
 type Driver = Record<string, (...args: never[]) => unknown>
@@ -32,12 +41,14 @@ async function load(driver: Driver | null, presetDir: string | null = null) {
   const adapters = await import('../../../src/main/store/adapters')
   const identity = await import('../../../src/main/store/backend/identity')
   vi.mocked(registry.getPrimaryRegistry).mockReturnValue(driver ? PRIMARY : null)
-  vi.mocked(adapters.getAdapter).mockReturnValue((driver ?? {}) as never)
+  // A driver declares command-line tools in its handshake unless the test says otherwise.
+  vi.mocked(adapters.getAdapter).mockReturnValue((driver ? { serverFeatures: async () => ({ cliTools: true }), ...driver } : {}) as never)
   vi.mocked(identity.getStoreIdentityToken).mockResolvedValue('tok')
   const host = await import('../../../src/main/services/cli-tools/host')
   host.initCliTools({ root: join(dir, 'cli'), runtimePath: process.execPath, presetDir })
   const catalog = await import('../../../src/main/store/backend/cli-catalog')
   const sync = await import('../../../src/main/store/backend/cli-catalog-sync')
+  stopSync = sync.stopCliCatalogSync
   return { catalog, sync, host, identity: vi.mocked(identity.getStoreIdentityToken) }
 }
 
@@ -102,6 +113,9 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  stopSync?.()
+  stopSync = undefined
+  vi.useRealTimers()
   vi.restoreAllMocks()
   removeTree(dir)
 })
@@ -495,10 +509,13 @@ describe('cli catalog: administrator delivery', () => {
     let body = catalogBody([delivered([versionEntry('1.0.0', broken)])])
     const downloadCliPackage = downloads(broken, fixed)
     const { sync, host } = await load({ fetchCliCatalog: vi.fn(async () => ({ status: 'ok', document: body })), downloadCliPackage })
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const later = (): void => { vi.setSystemTime(Date.now() + sync.CLI_CATALOG_FRESH_MS) }
 
-    expect((await sync.requestCliCatalogSync('sign-in'))!.failed).toEqual([{ id: ID, version: '1.0.0' }])
+    expect((await sync.requestCliCatalogSync('focus'))!.failed).toEqual([{ id: ID, version: '1.0.0' }])
     expect((await host.getCliToolsOverview()).deliveryFailures).toEqual([{ id: ID, version: '1.0.0', code: 'DIGEST_MISMATCH' }])
-    expect((await sync.requestCliCatalogSync('sign-in'))!.failed).toEqual([])
+    later()
+    expect((await sync.requestCliCatalogSync('focus'))!.failed).toEqual([])
     expect(downloadCliPackage).toHaveBeenCalledTimes(1)
     // The user's Sync tries the remembered version once more.
     expect((await sync.syncCliCatalogNow()).failed).toEqual([{ id: ID, version: '1.0.0' }])
@@ -506,9 +523,11 @@ describe('cli catalog: administrator delivery', () => {
 
     body = catalogBody([delivered([versionEntry('1.0.0', fixed)])])
     downloadCliPackage.mockRejectedValueOnce(new Error('socket hang up'))
-    expect((await sync.requestCliCatalogSync('sign-in'))!.failed).toEqual([{ id: ID, version: '1.0.0' }])
+    later()
+    expect((await sync.requestCliCatalogSync('focus'))!.failed).toEqual([{ id: ID, version: '1.0.0' }])
     expect((await host.getCliToolsOverview()).deliveryFailures).toEqual([])
-    expect((await sync.requestCliCatalogSync('sign-in'))!.installed).toEqual([{ id: ID, version: '1.0.0' }])
+    later()
+    expect((await sync.requestCliCatalogSync('focus'))!.installed).toEqual([{ id: ID, version: '1.0.0' }])
     expect(downloadCliPackage).toHaveBeenCalledTimes(4)
   })
 
@@ -525,14 +544,16 @@ describe('cli catalog: administrator delivery', () => {
     expect((await host.getCliToolsOverview()).deliveryFailures).toEqual([])
   })
 
-  it('reads on events only when due, except at sign-in', async () => {
+  it('reads on events only when due; the user\'s Sync always reads', async () => {
     const fetchCliCatalog = vi.fn(async () => served([]))
     const { sync } = await load({ fetchCliCatalog })
+    vi.useFakeTimers({ toFake: ['Date'] })
 
     expect(await sync.requestCliCatalogSync('startup')).not.toBeNull()
     expect(await sync.requestCliCatalogSync('focus')).toBeNull()
-    expect(await sync.requestCliCatalogSync('sign-in')).not.toBeNull()
     await sync.syncCliCatalogNow()
+    vi.setSystemTime(Date.now() + sync.CLI_CATALOG_FRESH_MS)
+    expect(await sync.requestCliCatalogSync('resume')).not.toBeNull()
     expect(fetchCliCatalog).toHaveBeenCalledTimes(3)
   })
 })
@@ -583,5 +604,60 @@ describe('cli catalog: version order and what this device can install', () => {
     record = (await host.readCliToolState())!.tools[ID]
     expect(record.revoked).toBe(true)
     expect(record.catalogUpdate).toBeUndefined()
+  })
+})
+
+describe('cli catalog: one switch', () => {
+  const app = (): EventEmitter => electron.app as EventEmitter
+  const powerMonitor = (): EventEmitter => electron.powerMonitor as EventEmitter
+
+  // Earlier tests load the module several times; only the last copy is stopped.
+  beforeEach(() => {
+    app().removeAllListeners()
+    powerMonitor().removeAllListeners()
+  })
+
+  it('never reads a store that does not declare command-line tools, and watches nothing', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const fetchCliCatalog = vi.fn(async () => served([]))
+    const serverFeatures = vi.fn(async () => ({ cliTools: false }))
+    const { catalog, sync } = await load({ fetchCliCatalog, serverFeatures })
+
+    expect(await sync.startCliCatalogSync()).toBeNull()
+    expect(await sync.syncCliCatalogNow()).toEqual({ installed: [], failed: [], changed: 0, updates: 0 })
+    expect(await catalog.fetchCliCatalog()).toEqual({ tools: [] })
+    expect(fetchCliCatalog).not.toHaveBeenCalled()
+    expect(app().listenerCount('browser-window-focus')).toBe(0)
+    expect(powerMonitor().listenerCount('resume')).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('makes no request at all without a catalog-capable driver', async () => {
+    const serverFeatures = vi.fn(async () => ({ cliTools: true }))
+    const { sync } = await load({ serverFeatures })
+    expect(await sync.startCliCatalogSync()).toBeNull()
+    expect(serverFeatures).not.toHaveBeenCalled()
+    expect(app().listenerCount('browser-window-focus')).toBe(0)
+  })
+
+  it('keeps a declared catalog fresh on focus, wake and the backstop, and lets go when the store stops declaring it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let cliTools = true
+    const fetchCliCatalog = vi.fn(async () => served([]))
+    const { sync } = await load({ fetchCliCatalog, serverFeatures: async () => ({ cliTools }) })
+
+    expect(await sync.startCliCatalogSync()).not.toBeNull()
+    expect(app().listenerCount('browser-window-focus')).toBe(1)
+    expect(powerMonitor().listenerCount('resume')).toBe(1)
+    expect(vi.getTimerCount()).toBe(1)
+    await sync.requestCliCatalogSync('page')
+    expect(app().listenerCount('browser-window-focus')).toBe(1)
+
+    cliTools = false
+    expect(await sync.requestCliCatalogSync('page')).toBeNull()
+    expect(app().listenerCount('browser-window-focus')).toBe(0)
+    expect(powerMonitor().listenerCount('resume')).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(fetchCliCatalog).toHaveBeenCalledTimes(1)
   })
 })
