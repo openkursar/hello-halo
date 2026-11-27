@@ -138,7 +138,7 @@ async function coldStart(config: 'preset' | 'empty' | 'unconfigured' = 'preset')
   if (config !== 'unconfigured') host.initCliTools({ root: toolRoot, presetDir: config === 'empty' ? null : presetDir, runtimePath: process.execPath })
   const start = async () => {
     const options = await buildUserSessionSdkOptions({
-      engineId: 'halo', spaceId: 'test-space', conversationId: 'test-conversation',
+      engineId: 'halo', spaceId: 'test-space', conversationId: 'test-conversation', organizationAccess: true,
       workDir: root, electronPath: process.execPath, credentials: {
         anthropicBaseUrl: 'http://127.0.0.1:1', anthropicApiKey: '', sdkModel: 'synthetic-model', displayModel: 'synthetic-model',
       },
