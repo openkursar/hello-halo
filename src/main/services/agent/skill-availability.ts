@@ -37,14 +37,13 @@ export function readReadySessionSkills(options: Record<string, any>): SkillCatal
   if (typeof spaceId !== 'string' || !spaceId) return undefined
   const signal = options.abortController?.signal as AbortSignal | undefined
   signal?.throwIfAborted()
-  let catalog: SkillCatalogEntry[] | undefined
   try {
-    catalog = getEffectiveSkillCatalogForSession(spaceId, options.cwd)
+    return getEffectiveSkillCatalogForSession(spaceId, options.cwd)
   } catch (error) {
     if (signal?.aborted) throw error
     console.warn('[Agent] Skills not offered to the engine: ready catalog could not be read', { spaceId, error })
+    return undefined
   }
-  return catalog
 }
 
 function inside(file: string, root: string): boolean {
