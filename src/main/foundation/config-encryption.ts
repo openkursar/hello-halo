@@ -110,6 +110,9 @@ function visitSensitiveFields(config: Record<string, unknown>, fn: Visitor): voi
   }
 
   // Notification channels
+  const orgMailbox = config.organizationMailbox as Record<string, unknown> | undefined
+  if (orgMailbox && typeof orgMailbox.password === 'string') fn(orgMailbox, 'password', 'organizationMailbox.password', 'Work mailbox client password')
+
   const nc = config.notificationChannels as Record<string, Record<string, unknown>> | undefined
   if (nc) {
     const smtp = nc.email?.smtp as Record<string, unknown> | undefined

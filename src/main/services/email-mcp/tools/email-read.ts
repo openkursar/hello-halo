@@ -4,10 +4,10 @@
 
 import { z } from 'zod'
 import { tool } from '../../agent/resolved-sdk'
-import type { ImapClient } from '../imap-client'
-import { textResult } from '../helpers'
+import type { Mailboxes } from '../mailboxes'
+import { failureResult, messageIdParam, textResult } from '../helpers'
 
-export function createEmailReadTool(imap: ImapClient) {
+export function createEmailReadTool(mail: Mailboxes) {
   return tool(
     'email_read',
     'Read the full content of a specific email by its ID. Returns the complete email body, headers, and attachment list.\n\n' +
@@ -15,12 +15,7 @@ export function createEmailReadTool(imap: ImapClient) {
     'The email_id comes from the "id" field in email_list/email_search results.\n\n' +
     'Tip: Use format="text" for plain text (default), "html" for rich content, "full" for both.',
     {
-      email_id: z.string().describe(
-        'The email ID from email_list or email_search results. Example: "10841"'
-      ),
-      folder: z.string().default('INBOX').describe(
-        'The folder containing the email. Defaults to INBOX.'
-      ),
+      email_id: messageIdParam('email'),
       format: z.enum(['text', 'html', 'full']).default('text').describe(
         'Response format: "text" = plain text body, "html" = HTML body, "full" = both.'
       ),
@@ -30,15 +25,11 @@ export function createEmailReadTool(imap: ImapClient) {
     },
     async (input) => {
       try {
-        const detail = await imap.readEmail(
-          input.email_id,
-          input.folder,
-          input.format,
-          input.max_body_length
-        )
-        return textResult(JSON.stringify(detail, null, 2))
+        const { mailbox, ref } = await mail.locate(input.email_id)
+        const detail = await mailbox.imap.readEmail(ref, input.format, input.max_body_length)
+        return textResult(JSON.stringify({ account: mailbox.account.address, ...detail }, null, 2))
       } catch (err) {
-        return textResult(`Failed to read email: ${err instanceof Error ? err.message : String(err)}`, true)
+        return failureResult('Failed to read email', err)
       }
     }
   )

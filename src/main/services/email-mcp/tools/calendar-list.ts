@@ -4,10 +4,10 @@
 
 import { z } from 'zod'
 import { tool } from '../../agent/resolved-sdk'
-import type { CalDavClient } from '../caldav-client'
-import { textResult } from '../helpers'
+import type { Mailboxes } from '../mailboxes'
+import { accountParam, failureResult, textResult } from '../helpers'
 
-export function createCalendarListTool(caldav: CalDavClient) {
+export function createCalendarListTool(mail: Mailboxes) {
   return tool(
     'calendar_list',
     "List calendar events within a date range. Returns event details including title, time, location, and attendees.\n\n" +
@@ -15,6 +15,7 @@ export function createCalendarListTool(caldav: CalDavClient) {
     'Defaults to the next 7 days if no dates specified.\n\n' +
     'Example: { "start_date": "2026-04-14", "end_date": "2026-04-21" }',
     {
+      account: accountParam(),
       start_date: z.string().optional().describe(
         'Start of date range. Format: "YYYY-MM-DD". Defaults to today.'
       ),
@@ -27,6 +28,7 @@ export function createCalendarListTool(caldav: CalDavClient) {
     },
     async (input) => {
       try {
+        const { caldav } = await mail.select(input.account, 'calendar')
         const startDate = input.start_date || new Date().toISOString().slice(0, 10)
         const endDate = input.end_date || (() => {
           const d = new Date(startDate)
@@ -52,7 +54,7 @@ export function createCalendarListTool(caldav: CalDavClient) {
           range: { start: startDate, end: endDate },
         }, null, 2))
       } catch (err) {
-        return textResult(`Failed to list calendar events: ${err instanceof Error ? err.message : String(err)}`, true)
+        return failureResult('Failed to list calendar events', err)
       }
     }
   )

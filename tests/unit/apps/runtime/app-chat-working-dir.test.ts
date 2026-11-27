@@ -104,6 +104,10 @@ vi.mock('../../../../src/main/services/ai-browser', () => ({
 vi.mock('../../../../src/main/services/web-search', () => ({
   createWebSearchMcpServer: vi.fn().mockReturnValue({ _isMcpServer: true }),
 }))
+vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  listMailAccounts: async () => [],
+  mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
+}))
 vi.mock('../../../../src/main/services/email-mcp', () => ({
   createEmailMcpServer: vi.fn().mockReturnValue(null),
 }))

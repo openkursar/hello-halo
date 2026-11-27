@@ -885,6 +885,8 @@ interface HaloConfig {
   modelConfigSkipped?: boolean
   // External notification channels (email, WeCom, DingTalk, Feishu, webhook)
   notificationChannels?: import('../../shared/types/notification-channels').NotificationChannelsConfig
+  /** Client password for the mailbox an organization sign-in brings, when that mailbox requires one. */
+  organizationMailbox?: import('../../shared/types/enterprise-identity').OrgMailboxClientPassword
   /**
    * @deprecated Migrated to imChannels.instances[] on startup.
    * Kept only for backward-compatible migration detection.

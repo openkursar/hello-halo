@@ -95,15 +95,15 @@ describe('buildDisabledCapabilitiesGuidance', () => {
 describe('buildUnconfiguredCapabilitiesGuidance', () => {
   it('returns null when enabled capabilities are all configured', () => {
     const out = buildUnconfiguredCapabilitiesGuidance(makeApp([]), {
-      emailChannelConfigured: true,
+      mailboxAvailable: true,
       imContactsAvailable: true,
     })
     expect(out).toBeNull()
   })
 
-  it('flags Email when the toggle is ON but no email channel is configured', () => {
+  it('flags Email when the toggle is ON but no mailbox is set up', () => {
     const out = buildUnconfiguredCapabilitiesGuidance(makeApp([]), {
-      emailChannelConfigured: false,
+      mailboxAvailable: false,
       imContactsAvailable: true,
     })
     expect(out).toContain('Email')
@@ -113,7 +113,7 @@ describe('buildUnconfiguredCapabilitiesGuidance', () => {
 
   it('flags IM Push when the toggle is ON but no contact is connected', () => {
     const out = buildUnconfiguredCapabilitiesGuidance(makeApp([]), {
-      emailChannelConfigured: true,
+      mailboxAvailable: true,
       imContactsAvailable: false,
     })
     expect(out).toContain('IM Push')
@@ -123,7 +123,7 @@ describe('buildUnconfiguredCapabilitiesGuidance', () => {
 
   it('flags both when neither is configured', () => {
     const out = buildUnconfiguredCapabilitiesGuidance(makeApp([]), {
-      emailChannelConfigured: false,
+      mailboxAvailable: false,
       imContactsAvailable: false,
     })
     expect(out).toContain('Email')
@@ -133,7 +133,7 @@ describe('buildUnconfiguredCapabilitiesGuidance', () => {
   it('does not flag a capability that is turned OFF (that is disabled-guidance territory)', () => {
     // Email denied → its absence is a disabled capability, not an unconfigured one.
     const out = buildUnconfiguredCapabilitiesGuidance(makeApp(['email', 'im-push']), {
-      emailChannelConfigured: false,
+      mailboxAvailable: false,
       imContactsAvailable: false,
     })
     expect(out).toBeNull()
@@ -141,7 +141,7 @@ describe('buildUnconfiguredCapabilitiesGuidance', () => {
 
   it('respects explicit grants the same as defaults', () => {
     const out = buildUnconfiguredCapabilitiesGuidance(makeAppGranted(['email']), {
-      emailChannelConfigured: false,
+      mailboxAvailable: false,
       imContactsAvailable: true,
     })
     expect(out).toContain('Email')

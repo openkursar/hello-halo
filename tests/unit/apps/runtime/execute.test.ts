@@ -130,6 +130,10 @@ vi.mock('../../../../src/main/services/official-docs-mcp', () => ({
   })),
 }))
 
+vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  listMailAccounts: async () => [],
+  mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
+}))
 vi.mock('../../../../src/main/services/email-mcp', () => ({
   createEmailMcpServer: vi.fn().mockReturnValue(null),
 }))
@@ -233,7 +237,6 @@ vi.mock('../../../../src/main/apps/runtime/notify-tool', () => ({
 vi.mock('../../../../src/main/apps/runtime/notify-availability', () => ({
   resolveNotifyAvailability: vi.fn().mockReturnValue({
     channelsConfigured: false,
-    emailChannelConfigured: false,
     imContactsAvailable: false,
     notifyBotAvailable: false,
     anyNotifyToolAvailable: false,

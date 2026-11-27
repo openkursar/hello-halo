@@ -229,6 +229,10 @@ vi.mock('../../../../src/main/services/api-ref', () => ({
 vi.mock('../../../../src/main/services/conversation-interop', () => ({
   createConversationInteropMcpServer: vi.fn((_scope: { spaceId: string; conversationId: string }) => ({ _isMcpServer: true, name: 'halo-conversations' })),
 }))
+vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  listMailAccounts: async () => [],
+  mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
+}))
 vi.mock('../../../../src/main/services/email-mcp', () => ({
   createEmailMcpServer: () => ({ _isMcpServer: true, name: 'halo-email' }),
 }))
@@ -287,7 +291,7 @@ vi.mock('../../../../src/main/apps/runtime/reminders/tool', () => ({
 vi.mock('../../../../src/main/services/canvas-show', () => ({ createCanvasMcpServer: () => ({ _isMcpServer: true, name: 'canvas' }) }))
 vi.mock('../../../../src/main/apps/runtime/notify-availability', () => ({
   resolveNotifyAvailability: () => ({
-    channelsConfigured: false, emailChannelConfigured: false, imContactsAvailable: false,
+    channelsConfigured: false, imContactsAvailable: false,
     notifyBotAvailable: false, anyNotifyToolAvailable: false,
   }),
 }))

@@ -59,6 +59,7 @@ import {
   waitForSessionCleanup,
   orgConversationKey,
   prepareOrgReminder,
+  markMcpServerSettings,
   type AgentExecution,
   type V2SessionLease,
 } from '../../services/agent'
@@ -70,6 +71,7 @@ import { createOcrMcpServer } from '../../services/ocr'
 import { createApiRefMcpServer } from '../../services/api-ref'
 import { buildBaseToolset } from '../../services/agent/toolsets/base'
 import { createEmailMcpServer } from '../../services/email-mcp'
+import { listMailAccounts, mailAccountSource } from './mail-accounts'
 import { createConversationCollabMcpServer, resolveConversationCollab } from './conversation-collab'
 import { withheldWebSearch, withholdWebSearchBuiltins } from './web-search-switch'
 import { buildRunSenderKey } from '../../../shared/apps/im-keys'
@@ -380,7 +382,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       : ''
     const usesAIBrowser = resolvePermission(app, 'ai-browser')
     const usesTerminal = resolvePermission(app, 'ai-terminal') && isTerminalAvailable()
-    const usesEmail = resolvePermission(app, 'email') // gated on channel config below
+    const usesEmail = resolvePermission(app, 'email') // gated on a usable mailbox below
     const usesImPush = resolvePermission(app, 'im-push') // AI-driven IM push
     // Operating Halo is not a switch for a digital human, and a run is always
     // its owner's own; the tool, its credentials and its guide follow this one value.
@@ -442,6 +444,9 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       ? (getImSessionRegistry()?.getPushableSessions(app.id) ?? [])
       : []
     const notifyAvail = resolveNotifyAvailability(app, config.notificationChannels, imSessions)
+    // A run is always its owner's own, so the mailbox a sign-in brings is theirs to use.
+    const mailScope = { organization: true }
+    const mailboxAvailable = usesEmail && (await listMailAccounts(mailScope)).length > 0
 
     const systemPrompt = buildAppSystemPrompt({
       appId: app.id,
@@ -457,7 +462,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       autoSyncSessions,
       disabledCapabilities: buildDisabledCapabilitiesGuidance(app) ?? undefined,
       unconfiguredCapabilities: buildUnconfiguredCapabilitiesGuidance(app, {
-        emailChannelConfigured: notifyAvail.emailChannelConfigured,
+        mailboxAvailable,
         imContactsAvailable: notifyAvail.imContactsAvailable,
       }) ?? undefined,
       notifyToolsAvailable: notifyAvail.anyNotifyToolAvailable,
@@ -610,8 +615,8 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
         ...(conversationCollab
           ? { 'halo-conversations': await createConversationCollabMcpServer({ spaceId: app.spaceId!, conversationId: runSender }, conversationCollab) }
           : {}),
-        ...(usesEmail && config.notificationChannels?.email?.enabled
-          ? { 'halo-email': createEmailMcpServer(config.notificationChannels.email) }
+        ...(mailboxAvailable
+          ? { 'halo-email': markMcpServerSettings(createEmailMcpServer(mailAccountSource(mailScope)), mailScope) }
           : {}),
       },
     })

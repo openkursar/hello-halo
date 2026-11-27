@@ -284,6 +284,13 @@ describe('config-encryption', () => {
       expect((masked.notificationChannels as any).webhook.url).toBe('https://hook.example.com')
     })
 
+    it('masks the work mailbox client password and keeps its address', () => {
+      setProfile(false)
+      const config = { organizationMailbox: { address: 'zhangsan@example.com', username: 'zhangsan', password: 'fixture-client-password' } }
+      const masked = maskConfigFields(config) as typeof config
+      expect(masked.organizationMailbox).toEqual({ address: 'zhangsan@example.com', username: 'zhangsan', password: MASK_SENTINEL })
+    })
+
     it('does not mutate the original config object', () => {
       setProfile(false)
       const config = makeConfig()

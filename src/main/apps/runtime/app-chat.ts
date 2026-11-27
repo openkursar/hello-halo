@@ -46,7 +46,7 @@ import {
 import { emitAgentEvent } from '../../services/agent/events'
 import { addSdkHooks } from '../../services/agent/sdk-config'
 import { applyReasoningEffort, applyEffectiveReasoning, pickReasoningEffort } from '../../services/agent/reasoning-effort'
-import { captureDelegatedModelContext, orgConversationKey, prepareOrgReminder } from '../../services/agent'
+import { captureDelegatedModelContext, markMcpServerSettings, orgConversationKey, prepareOrgReminder } from '../../services/agent'
 import { validateModelSelectionRestore } from '@hello-halo/agent-sdk/collaboration'
 import { prepareSubagentModelMetadata } from '../../services/agent'
 import type { ReasoningEffortLevel } from '../../../shared/constants/reasoning-effort'
@@ -150,6 +150,7 @@ import { buildBaseToolset } from '../../services/agent/toolsets/base'
 import { createOcrMcpServer } from '../../services/ocr'
 import { createApiRefMcpServer } from '../../services/api-ref'
 import { createEmailMcpServer } from '../../services/email-mcp'
+import { listMailAccounts, mailAccountSource } from './mail-accounts'
 import { createConversationCollabMcpServer, resolveConversationCollab } from './conversation-collab'
 import { withheldWebSearch, withholdWebSearchBuiltins } from './web-search-switch'
 import { getSpace, getSpaceDir, isSpaceMemoryEnabled } from '../../services/space.service'
@@ -861,7 +862,7 @@ async function runAppChatTurn(
       })
   const usesAIBrowser = resolvePermission(app, 'ai-browser')
   const usesTerminal = resolvePermission(app, 'ai-terminal') && isTerminalAvailable()
-  const usesEmail = resolvePermission(app, 'email') // gated on channel config downstream
+  const usesEmail = resolvePermission(app, 'email') // gated on a usable mailbox downstream
   const usesImPush = resolvePermission(app, 'im-push') // AI-driven IM push
 
   // Runtime facts a capability toggle cannot convey: a capability can be ON yet
@@ -976,6 +977,12 @@ async function runAppChatTurn(
   // nothing on.
   const servedOrigin: TeamRequestOrigin | undefined = permCtx?.isOwner === false ? 'guest' : origin ?? participant?.execution.origin
   const relayedOrigin = delegation ? servedOrigin : undefined
+  // The mailbox a sign-in brings is the owner's own identity; a turn serving
+  // anyone else gets only the mailbox set up in settings, whatever its policy.
+  // The tools read the mailboxes on each call, so only this scope is marked
+  // on the server: a session reused across owner and colleague turns is rebuilt.
+  const mailScope = { organization: servedOrigin === undefined }
+  const mailboxAvailable = usesEmail && (await listMailAccounts(mailScope)).length > 0
 
   // The chat's own browser context (native chats keep it between turns; see
   // app-chat-browser). Losing the permission ends it: a context nobody may use
@@ -1098,11 +1105,11 @@ async function runAppChatTurn(
     ...(conversationCollab
       ? { 'halo-conversations': await createConversationCollabMcpServer({ spaceId, conversationId }, conversationCollab) }
       : {}),
-    ...(usesEmail && config.notificationChannels?.email?.enabled
+    ...(mailboxAvailable
       ? {
-          'halo-email': createEmailMcpServer(config.notificationChannels.email, {
+          'halo-email': markMcpServerSettings(createEmailMcpServer(mailAccountSource(mailScope), {
             refuseAttachment: filePath => turnFileExportRefusal(conversationId, filePath),
-          }),
+          }), mailScope),
         }
       : {}),
     // Inject file-send tool when the originating IM channel supports file delivery
@@ -1318,7 +1325,7 @@ async function runAppChatTurn(
     modelInfo: resolvedCreds.displayModel,
     disabledCapabilities: buildDisabledCapabilitiesGuidance(app) ?? undefined,
     unconfiguredCapabilities: buildUnconfiguredCapabilitiesGuidance(app, {
-      emailChannelConfigured: notifyAvail.emailChannelConfigured,
+      mailboxAvailable,
       imContactsAvailable: notifyAvail.imContactsAvailable,
     }) ?? undefined,
     standingTeams: haloApiAvailable ? listStandingTeams(appId) : undefined,

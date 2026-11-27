@@ -351,6 +351,11 @@ vi.mock('../../../../../src/main/services/api-ref', () => ({
   HALO_API_USAGE_GUIDE: 'Halo API usage',
   HALO_API_TOOLSET_ID: 'halo-api-ref',
 }))
+// The mailbox from settings (see getConfig below) is listed for every turn.
+vi.mock('../../../../../src/main/apps/runtime/mail-accounts', () => ({
+  listMailAccounts: async () => [{ address: 'owner@example.com' }],
+  mailAccountSource: () => ({ list: async () => [{ address: 'owner@example.com' }], setupHint: '' }),
+}))
 vi.mock('../../../../../src/main/services/email-mcp', () => ({
   createEmailMcpServer: () => ({ _isMcpServer: true, name: 'halo-email' }),
 }))

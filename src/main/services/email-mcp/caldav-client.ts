@@ -4,12 +4,12 @@
  * Handles calendar operations via CalDAV protocol.
  * Stateless HTTP client — each request is independent with Basic auth.
  *
- * The CalDAV URL is configured via `config.caldavUrl` (supports {host} and {email}
+ * The CalDAV URL comes with the mailbox (supports {host}, {email} and {username}
  * placeholders).
  */
 
 import https from 'https'
-import type { EmailChannelConfig } from '../../../shared/types/notification-channels'
+import { calendarUrl, refusedPassword, type MailConnection } from './accounts'
 
 // ============================================
 // Types
@@ -49,32 +49,23 @@ export interface CreateEventOptions {
 // ============================================
 
 export class CalDavClient {
-  private config: EmailChannelConfig
-  private calendarUrl: string
-  private authHeader: string
-  private agent: https.Agent
+  /** @param connection - Read for each request; the password is not kept here */
+  constructor(private readonly connection: () => Promise<MailConnection>) {}
 
-  constructor(config: EmailChannelConfig) {
-    this.config = config
-    const email = config.smtp.user
-    const host = config.smtp.host
-
-    this.calendarUrl = (config.caldavUrl || '')
-      .replace(/\{host\}/g, host)
-      .replace(/\{email\}/g, email)
-
-    this.authHeader = 'Basic ' + Buffer.from(`${email}:${config.smtp.password}`).toString('base64')
-
-    const tlsOptions: Record<string, unknown> = { rejectUnauthorized: false }
-    if (config.tlsCiphers) {
-      tlsOptions.ciphers = config.tlsCiphers
+  /** Where requests go and how they authenticate, from the mailbox's current settings. */
+  private async target(): Promise<{ calendarUrl: string; authHeader: string; agent: https.Agent; address: string; refused: () => Error }> {
+    const connection = await this.connection()
+    const url = calendarUrl(connection)
+    if (!url) throw new Error('No calendar is set up for this mailbox')
+    const tlsOptions: Record<string, unknown> = { rejectUnauthorized: connection.verifyCertificate === true }
+    if (connection.tlsCiphers) tlsOptions.ciphers = connection.tlsCiphers
+    return {
+      calendarUrl: url,
+      authHeader: 'Basic ' + Buffer.from(`${connection.username}:${connection.password}`).toString('base64'),
+      agent: new https.Agent(tlsOptions),
+      address: connection.address,
+      refused: () => refusedPassword(connection, 'HTTP 401'),
     }
-    this.agent = new https.Agent(tlsOptions)
-  }
-
-  /** Whether CalDAV is available (caldavUrl must be configured) */
-  get available(): boolean {
-    return this.calendarUrl.length > 0
   }
 
   /**
@@ -101,7 +92,8 @@ export class CalDavClient {
 
     console.log(`[EmailMCP][CalDAV] Listing events from ${startDate} to ${endDate}`)
 
-    const response = await this.request('REPORT', this.calendarUrl, body, { 'Depth': '1' })
+    const target = await this.target()
+    const response = await this.request(target, 'REPORT', target.calendarUrl, body, { 'Depth': '1' })
     return parseCalDavResponse(response)
   }
 
@@ -111,12 +103,13 @@ export class CalDavClient {
   async createEvent(options: CreateEventOptions): Promise<string> {
     const { randomUUID } = await import('crypto')
     const uid = randomUUID()
-    const icsContent = buildICalEvent(uid, options, this.config.smtp.user)
-    const eventUrl = `${this.calendarUrl}${uid}.ics`
+    const target = await this.target()
+    const icsContent = buildICalEvent(uid, options, target.address)
+    const eventUrl = `${target.calendarUrl}${uid}.ics`
 
     console.log(`[EmailMCP][CalDAV] Creating event: uid=${uid}, summary="${options.summary}"`)
 
-    await this.request('PUT', eventUrl, icsContent, {
+    await this.request(target, 'PUT', eventUrl, icsContent, {
       'Content-Type': 'text/calendar; charset=utf-8',
       'If-None-Match': '*',
     })
@@ -128,22 +121,24 @@ export class CalDavClient {
    * Delete a calendar event by UID.
    */
   async deleteEvent(uid: string): Promise<void> {
-    const eventUrl = `${this.calendarUrl}${uid}.ics`
+    const target = await this.target()
+    const eventUrl = `${target.calendarUrl}${uid}.ics`
     console.log(`[EmailMCP][CalDAV] Deleting event: uid=${uid}`)
-    await this.request('DELETE', eventUrl)
+    await this.request(target, 'DELETE', eventUrl)
   }
 
   /**
    * Send an HTTP request to the CalDAV server.
    */
   private async request(
+    target: { authHeader: string; agent: https.Agent; refused: () => Error },
     method: string,
     url: string,
     body?: string,
     extraHeaders?: Record<string, string>
   ): Promise<string> {
     const headers: Record<string, string> = {
-      'Authorization': this.authHeader,
+      'Authorization': target.authHeader,
       'Content-Type': 'application/xml; charset=utf-8',
       ...extraHeaders,
     }
@@ -153,7 +148,7 @@ export class CalDavClient {
       headers,
       body: body || undefined,
       // @ts-expect-error - Node.js fetch supports agent option
-      agent: this.agent,
+      agent: target.agent,
     })
 
     // Accept 200, 201, 204, 207 (Multi-Status) as success
@@ -161,6 +156,7 @@ export class CalDavClient {
       return await response.text()
     }
 
+    if (response.status === 401) throw target.refused()
     const errorText = await response.text().catch(() => '')
     throw new Error(`CalDAV ${method} failed: HTTP ${response.status} ${response.statusText}. ${errorText.slice(0, 200)}`)
   }

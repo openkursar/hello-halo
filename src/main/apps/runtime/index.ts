@@ -76,6 +76,7 @@ import { TEAM_MCP_SERVER_NAME } from '../../../shared/apps/team-types'
 import { registerAppBridge } from '../../services/app-bridge'
 import { getSkillLibrary } from '../skills'
 import { registerToolset } from '../../services/agent/toolsets/registry'
+import { registerSpaceChatToolsets } from './space-toolsets'
 import { handleMcpAppsChange } from '../../services/agent/session-manager'
 import { handleMcpAppsChangeForStatus } from '../../services/agent/mcp-probe'
 import type { AppRuntimeService } from './types'
@@ -324,6 +325,7 @@ async function initializeAppRuntime(deps: InitAppRuntimeDeps): Promise<AppRuntim
     isAvailable: () => true,
     createServer: (scope) => createSpaceTeamMcpServer(scope),
   })
+  registerSpaceChatToolsets()
   // Keep the shared MCP status cache honest: probe on enable/install/update,
   // drop stale entries on pause/uninstall.
   onMcpAppsChange(handleMcpAppsChangeForStatus)

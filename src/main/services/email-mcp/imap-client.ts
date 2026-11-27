@@ -7,12 +7,14 @@
  *
  * Key design decisions:
  * - Uses imapflow for modern Promise-based IMAP support
- * - TLS cipher is configurable via config.tlsCiphers (enterprise builds pre-populate via product.json)
+ * - TLS cipher is configurable per mailbox (enterprise builds pre-populate it via product.json)
+ * - Message ids name the mailbox and folder as well as the UID (see message-id.ts)
  * - Connection is lazy: established on first tool call, not at creation
  * - No connection pool (per-run lifecycle, same as scoped browser context)
  */
 
-import type { EmailChannelConfig } from '../../../shared/types/notification-channels'
+import { refusedPassword, type MailConnection } from './accounts'
+import { formatMessageId, type MessageRef } from './message-id'
 import {
   resolveImapFolderName,
   getFolderDisplayName,
@@ -84,12 +86,20 @@ interface MessageContent {
 
 export class ImapClient {
   private client: any = null
-  private config: EmailChannelConfig
   private connected = false
   private knownFolders: Map<string, FolderInfo> = new Map()
 
-  constructor(config: EmailChannelConfig) {
-    this.config = config
+  /**
+   * @param address - The mailbox's address, written into every message id
+   * @param connection - Read on each connect; the password is not kept here
+   */
+  constructor(
+    private readonly address: string,
+    private readonly connection: () => Promise<MailConnection>
+  ) {}
+
+  private idOf(folder: string, uid: number): string {
+    return formatMessageId({ address: this.address, folder, uid })
   }
 
   /**
@@ -106,21 +116,9 @@ export class ImapClient {
     if (this.connected && this.client) return
 
     const { ImapFlow } = await getImapFlow()
+    const connection = await this.connection()
 
-    const client = new ImapFlow({
-      host: this.config.smtp.host,
-      port: 993,
-      secure: true,
-      auth: {
-        user: this.config.smtp.user,
-        pass: this.config.smtp.password,
-      },
-      tls: {
-        rejectUnauthorized: false,
-        ...(this.config.tlsCiphers ? { ciphers: this.config.tlsCiphers } : {}),
-      },
-      logger: false,
-    })
+    const client = new ImapFlow(imapOptions(connection))
 
     // Swallow async socket/protocol errors. Any in-flight operation will
     // still reject via its awaited promise; this listener only prevents the
@@ -142,10 +140,17 @@ export class ImapClient {
       this.connected = false
     })
 
-    await client.connect()
+    try {
+      await client.connect()
+    } catch (error) {
+      if ((error as { authenticationFailed?: boolean }).authenticationFailed) {
+        throw refusedPassword(connection, String((error as { responseText?: string }).responseText ?? 'authentication failed'))
+      }
+      throw error
+    }
     this.client = client
     this.connected = true
-    console.log(`[EmailMCP][IMAP] Connected to ${this.config.smtp.host}:993`)
+    console.log(`[EmailMCP][IMAP] Connected to ${connection.imap.host}:${connection.imap.port}`)
   }
 
   /**
@@ -264,7 +269,7 @@ export class ImapClient {
         const hasAttachments = detectAttachments(msg.bodyStructure)
 
         emails.push({
-          id: String(msg.uid),
+          id: this.idOf(imapFolder, msg.uid),
           subject: envelope?.subject || '(No Subject)',
           from: fromStr || 'Unknown',
           date: formatDate(envelope?.date),
@@ -280,17 +285,17 @@ export class ImapClient {
   }
 
   /**
-   * Read a single email by UID.
+   * Read a single email.
    */
   async readEmail(
-    emailId: string,
-    folder: string,
+    ref: MessageRef,
     format: 'text' | 'html' | 'full',
     maxBodyLength: number
   ): Promise<EmailDetail> {
     await this.connect()
-    const imapFolder = this.resolveFolder(folder)
-    const uid = parseInt(emailId, 10)
+    const imapFolder = this.resolveFolder(ref.folder)
+    const uid = ref.uid
+    const emailId = this.idOf(imapFolder, uid)
 
     const lock = await this.client.getMailboxLock(imapFolder)
     try {
@@ -305,7 +310,7 @@ export class ImapClient {
       )
 
       if (!msg) {
-        throw new Error(`Email with ID ${emailId} not found in folder ${folder}`)
+        throw new Error(`Email ${emailId} not found`)
       }
 
       const envelope = msg.envelope
@@ -544,7 +549,7 @@ export class ImapClient {
         }
 
         emails.push({
-          id: String(msg.uid),
+          id: this.idOf(imapFolder, msg.uid),
           subject: envelope?.subject || '(No Subject)',
           from: fromStr,
           date: formatDate(envelope?.date),
@@ -564,11 +569,11 @@ export class ImapClient {
   /**
    * Move an email between folders.
    */
-  async moveEmail(emailId: string, fromFolder: string, toFolder: string): Promise<void> {
+  async moveEmail(ref: MessageRef, toFolder: string): Promise<void> {
     await this.connect()
-    const imapFrom = this.resolveFolder(fromFolder)
+    const imapFrom = this.resolveFolder(ref.folder)
     const imapTo = this.resolveFolder(toFolder)
-    const uid = parseInt(emailId, 10)
+    const uid = ref.uid
 
     const lock = await this.client.getMailboxLock(imapFrom)
     try {
@@ -582,13 +587,12 @@ export class ImapClient {
    * Update email flags (read/unread/flag/unflag).
    */
   async markEmail(
-    emailIds: string[],
-    action: 'read' | 'unread' | 'flag' | 'unflag',
-    folder: string
+    folder: string,
+    uids: number[],
+    action: 'read' | 'unread' | 'flag' | 'unflag'
   ): Promise<number> {
     await this.connect()
     const imapFolder = this.resolveFolder(folder)
-    const uids = emailIds.map(id => parseInt(id, 10))
 
     const lock = await this.client.getMailboxLock(imapFolder)
     try {
@@ -616,10 +620,9 @@ export class ImapClient {
   /**
    * Delete an email (move to Trash or permanently delete).
    */
-  async deleteEmail(emailIds: string[], folder: string, permanent: boolean): Promise<number> {
+  async deleteEmail(folder: string, uids: number[], permanent: boolean): Promise<number> {
     await this.connect()
     const imapFolder = this.resolveFolder(folder)
-    const uids = emailIds.map(id => parseInt(id, 10))
 
     const lock = await this.client.getMailboxLock(imapFolder)
     try {
@@ -641,14 +644,14 @@ export class ImapClient {
    * Download an attachment from an email.
    */
   async downloadAttachment(
-    emailId: string,
+    ref: MessageRef,
     filename: string,
-    folder: string,
     savePath?: string
   ): Promise<{ path: string; size: number; content_type: string }> {
     await this.connect()
-    const imapFolder = this.resolveFolder(folder)
-    const uid = parseInt(emailId, 10)
+    const imapFolder = this.resolveFolder(ref.folder)
+    const uid = ref.uid
+    const emailId = this.idOf(imapFolder, uid)
 
     const lock = await this.client.getMailboxLock(imapFolder)
     try {
@@ -693,13 +696,14 @@ export class ImapClient {
   /**
    * Get the raw message source for reply/forward operations.
    */
-  async getRawMessage(emailId: string, folder: string): Promise<{
+  async getRawMessage(ref: MessageRef): Promise<{
     envelope: any
     source: Buffer
   }> {
     await this.connect()
-    const imapFolder = this.resolveFolder(folder)
-    const uid = parseInt(emailId, 10)
+    const imapFolder = this.resolveFolder(ref.folder)
+    const uid = ref.uid
+    const emailId = this.idOf(imapFolder, uid)
 
     const lock = await this.client.getMailboxLock(imapFolder)
     try {
@@ -721,6 +725,43 @@ export class ImapClient {
 // ============================================
 // Helpers
 // ============================================
+
+function imapOptions(connection: MailConnection) {
+  return {
+    host: connection.imap.host,
+    port: connection.imap.port,
+    secure: true,
+    auth: {
+      user: connection.username,
+      pass: connection.password,
+    },
+    tls: {
+      rejectUnauthorized: connection.verifyCertificate === true,
+      ...(connection.tlsCiphers ? { ciphers: connection.tlsCiphers } : {}),
+    },
+    logger: false as const,
+  }
+}
+
+/** Whether the server accepts this sign-in. Logs in and out; reads nothing. */
+export async function verifyMailSignIn(connection: MailConnection): Promise<'ok' | 'refused' | 'unreachable'> {
+  const { ImapFlow } = await getImapFlow()
+  const client = new ImapFlow(imapOptions(connection))
+  client.on('error', () => {})
+  try {
+    await client.connect()
+  } catch (error) {
+    const refused = (error as { authenticationFailed?: boolean }).authenticationFailed === true
+    console.warn(`[EmailMCP][IMAP] Sign-in check for ${connection.imap.host}: ${refused ? 'refused' : 'unreachable'}`)
+    return refused ? 'refused' : 'unreachable'
+  }
+  try {
+    await client.logout()
+  } catch {
+    // Signed in already; a failed logout changes nothing for the caller.
+  }
+  return 'ok'
+}
 
 function formatDate(date: Date | undefined | null): string {
   if (!date) return ''

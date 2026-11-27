@@ -69,6 +69,10 @@ vi.mock('../../../../src/main/services/official-docs-mcp', () => ({
 }))
 vi.mock('../../../../src/main/services/api-ref', () => ({ createApiRefMcpServer: () => ({ name: 'halo-api-ref' }) }))
 vi.mock('../../../../src/main/services/ocr', () => ({ createOcrMcpServer: () => ({ name: 'ocr' }) }))
+vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  listMailAccounts: async () => [],
+  mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
+}))
 vi.mock('../../../../src/main/services/email-mcp', () => ({ createEmailMcpServer: vi.fn() }))
 vi.mock('../../../../src/main/services/conversation-interop', () => ({ getPendingConversationInputIds: () => [], holdConversationAfterStop: vi.fn() }))
 vi.mock('../../../../src/main/apps/manager', () => ({ getAppManager: () => ({ getApp: () => app, listManagedToolSkillFolders: () => [] }) }))

@@ -199,6 +199,10 @@ vi.mock('../../../../src/main/services/ai-terminal', () => ({
   AI_TERMINAL_SYSTEM_PROMPT: '', isTerminalAvailable: () => false, createTerminalMcpServer: vi.fn(), getGlobalTerminalContext: vi.fn(),
 }))
 vi.mock('../../../../src/main/services/ocr', () => ({ createOcrMcpServer: () => ({}) }))
+vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  listMailAccounts: async () => [],
+  mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
+}))
 vi.mock('../../../../src/main/services/email-mcp', () => ({ createEmailMcpServer: vi.fn() }))
 vi.mock('../../../../src/main/services/api-ref', () => ({
   HALO_API_TOOLSET_ID: 'halo-api-ref', HALO_API_USAGE_GUIDE: '', createApiRefMcpServer: vi.fn(),

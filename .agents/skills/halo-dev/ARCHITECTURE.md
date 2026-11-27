@@ -180,7 +180,9 @@ src/
 │       ├── code-review/               # The changes view's review buttons: snapshot, background review
 │       │                              #   conversation, built-in review task, latest review per
 │       │                              #   repository. See code-review/DESIGN.md
-│       ├── email-mcp/                 # Email-as-MCP tool server
+│       ├── email-mcp/                 # Email-as-MCP tool server over the mailboxes the caller lists per call
+│       │                              #   (own settings + a sign-in's mailbox, composed in apps/runtime/mail-accounts);
+│       │                              #   message ids name mailbox, folder and UID
 │       ├── git/                       # git CLI for a space's repositories (remembered paths + shallow/opened-file discovery):
 │       │                              #   status, change lists for four compare scopes, file sides,
 │       │                              #   working-tree snapshots, stage/discard/commit/sync. Reads take

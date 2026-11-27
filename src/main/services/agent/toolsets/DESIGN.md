@@ -66,6 +66,12 @@ deferred (`tool-discovery.ts`) and only a one-line summary sits in every request
 digital human's own chat in Halo mounts it from `apps/runtime/app-chat.ts`;
 IM, HTTP, team and automation entries have no screen and do not.
 
+Feature modules may register toolsets too, keeping the broker's dependencies
+downward: `apps/runtime` registers team collaboration, and email (`halo-email`,
+always offered; its mailboxes are read on each call) and notifications
+(`halo-notify`, `notify_channel` only, while a channel is enabled) through
+`space-toolsets.ts`, built by the same code a digital human's switches use.
+
 ## 4) Seeding & rebuild
 
 - `send-message.ts` / `ensureSessionWarm` pass a deferred builder
