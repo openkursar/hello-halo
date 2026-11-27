@@ -97,7 +97,7 @@ function CommandAccessFields({
   // Commands run as the owner's own system user, so they act with whatever the
   // owner is signed in to on this computer.
   const signIns = orgSignInOffered()
-    ? t('They also act with your organization sign-in and, with the browser, the sites you are signed in to in Halo\'s browser. Choose "Only these" to keep them to what you allow.')
+    ? t('Halo does not hand them your organization sign-in, but commands that run as you can still reach it, and with the browser, the sites you are signed in to in Halo\'s browser. Choose "Only these" to keep them to what you allow.')
     : t('With the browser, they also act on the sites you are signed in to in Halo\'s browser. Choose "Only these" to keep them to what you allow.')
 
   const scopes: { id: BashAccess['scope']; label: string }[] = [
