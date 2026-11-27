@@ -33,7 +33,7 @@ import { GatewayAttachClient } from './gateway-attach'
 import { createRemoteBusyOverlay } from './remote-busy-overlay'
 import type { FederationStore, OfficeCredentialLike } from './deps'
 import type { TeamStore, BlackboardTask } from '../../team'
-import { createOfficeAuthority, type OfficeAuthority } from './authority/office-authority'
+import { createOfficeAuthority, type OfficeAuthority, type OfficeAuthorityDeps } from './authority/office-authority'
 import { createScopeGate } from './authority/scope-gate'
 import type { ReadMemberHistory } from './authority/history-fetch'
 import { STOP_ERR_CONDITIONS_UNSUPPORTED, STOP_ERR_OWNER_UNREACHABLE, type StopMemberTurn } from './authority/stop-turn'
@@ -966,12 +966,18 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
    * M2 is off (no authorityStore injected) → the office runs M1b behaviour only.
    * The module's send/broadcast ride the office's own link; its callbacks bridge
    * back to the manager/bootstrap (run epoch, owner status, reassign, member-write
-   * apply, authority-change UI).
+   * apply, authority-change UI). `owner` is passed for an office this node
+   * created (hostOffice).
    */
-  function buildAuthority(officeId: string, link: FederationLink): OfficeAuthority | undefined {
+  function buildAuthority(
+    officeId: string,
+    link: FederationLink,
+    owner?: OfficeAuthorityDeps['owner']
+  ): OfficeAuthority | undefined {
     const authorityStore = deps.authorityStore
     if (!authorityStore) return undefined
     return createOfficeAuthority({
+      ...(owner ? { owner } : {}),
       officeId,
       selfNodeId: deps.getLocalNodeId(),
       federationStore: deps.federationStore,
@@ -1307,9 +1313,18 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
     }
     for (const [officeId, entry] of hosted) {
       try {
-        const relay = entry.gateway ? (entry.gateway.isAttached() ? 'attached' : 'detached') : 'off'
+        const refusal = entry.gateway?.getRefusal()
+        const relay = !entry.gateway
+          ? 'off'
+          : entry.gateway.isAttached()
+            ? 'attached'
+            : refusal
+              ? `refused(${refusal.code}${refusal.pinnedTerm !== null ? ` pinned=${refusal.pinnedTerm}` : ''})`
+              : 'detached'
+        const tenure = entry.authority?.ownerTenure?.describe()
         console.log(
           `${LOG_TAG} health office=${officeId} role=host relay=${relay}` +
+            (tenure ? ` ${tenure}` : '') +
             ` lanClients=${entry.nodeToClient.size} relayed=${entry.nodeToGateway.size} lanShed=${entry.lanShed}` +
             (entry.refusedDropped > 0 ? ` refusedDropped=${entry.refusedDropped}` : '') +
             ` acked[${describeDelivery(officeId, entry.ctrlFeed)}] nodePendingReceipts=${turnCompleteWaiters.size} pendingAdmission=${entry.federation.coordinator.pendingWakeAdmissions()}` +
@@ -1438,7 +1453,18 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       // re-claimed, grant presence grace so the outage is not mass-confirmed as
       // peer death the moment frames resume.
       onStateChange: (state) => {
-        if (state === 'attached') entry.federation?.coordinator.notifyResume()
+        if (state !== 'attached') return
+        entry.federation?.coordinator.notifyResume()
+        entry.authority?.ownerTenure?.onRoomClaimed()
+        askMembersToRejoin(officeId, entry)
+      },
+      // A member elected while this node was away holds the room: keep the
+      // refused session, the one path to that member until the office is back.
+      onAttachRefused: (refusal) => {
+        const tenure = entry.authority?.ownerTenure
+        if (!tenure) return false
+        tenure.onRoomRefused(refusal.pinnedTerm)
+        return true
       },
       signAnnounce: deps.signGatewayAnnounce,
       getIdentityId: () => deps.getLocalNodeId(),
@@ -1449,6 +1475,23 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       getDisplayName: () => deps.getLocalDisplayName?.() ?? undefined,
     })
     console.log(`${LOG_TAG} gateway attach opened office=${officeId} url=${gatewayUrl}`)
+  }
+
+  /**
+   * The room was just claimed. A member that reconnected while it had no host
+   * sent its join into nothing and stays unadmitted, hearing no broadcast, until
+   * the gateway times its session out a minute later. The room delivers an
+   * addressed frame to such a session, so ask every known member to join again.
+   */
+  function askMembersToRejoin(officeId: string, entry: HostedOffice): void {
+    const self = deps.getLocalNodeId()
+    let asked = 0
+    for (const node of deps.federationStore.listNodesByOffice(officeId)) {
+      if (node.nodeId === self || entry.nodeToClient.has(node.nodeId)) continue
+      entry.gateway?.send(node.nodeId, { kind: 'rejoin-request', officeId })
+      asked++
+    }
+    if (asked > 0) console.log(`${LOG_TAG} room claimed; asked members to rejoin office=${officeId} members=${asked}`)
   }
 
   /**
@@ -1716,7 +1759,29 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
     ensureGatewayAttach(officeId, entry)
 
     // M2 authority module for this hosted office (undefined when M2 is off).
-    const authority = buildAuthority(officeId, link)
+    // This node created the office, so it takes it back from a tenure elected
+    // while it was away.
+    const authority = buildAuthority(officeId, link, {
+      sendTo: (to, frame) => {
+        const gateway = entry.gateway
+        // While another node holds the room, the refused session reaches that node alone.
+        if (gateway?.getRefusal()) return gateway.sendToRoomHost(frame)
+        if (to === null) return false
+        if (entry.nodeToClient.has(to)) {
+          link.send(to, frame)
+          return true
+        }
+        // Addressed straight to the room: a node that has not been heard from
+        // yet (a pending session) is still reachable there.
+        if (gateway?.isAttached()) {
+          gateway.send(to, frame)
+          return true
+        }
+        return false
+      },
+      onTermRaised: () => entry.gateway?.reattach(),
+      claimRoom: (term) => entry.gateway?.reattach(term),
+    })
 
     const federation = createFederation({
       context: { officeId, selfNodeId: deps.getLocalNodeId() },
@@ -1980,6 +2045,9 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       entry.ctrlFeed?.forgetPeer(node)
       return
     }
+    // The node may come from a tenure elected while this node was away, or
+    // still follow one: check its log, and tell it who holds the office.
+    entry.authority?.ownerTenure?.verifyNode(node)
     announceFeedsAfterJoin(officeId, entry.sessionFeed, node)
     if (frame.pv === FEDERATION_PROTOCOL_VERSION) retryJoinsRefusedBy(node, `admitted to office=${officeId}`)
   }

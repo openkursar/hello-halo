@@ -36,6 +36,12 @@ export interface FakeGateway {
   authPayloads: Array<Record<string, unknown>>
   /** How many times a session completed gw:host-attach. */
   attachCount: () => number
+  /** Every gw:host-attach payload received, refused or not, in order. */
+  attachPayloads: Array<Record<string, unknown>>
+  /** Federation frames received on the latest refused session, in order. */
+  refusedFrames: Array<Record<string, unknown>>
+  /** Push a message object to the latest refused session (it stays open if the client keeps it). */
+  sendToRefused: (message: Record<string, unknown>) => void
   /** Push a message object to the current host session (JSON-encoded). */
   sendToHost: (message: Record<string, unknown>) => void
   /**
@@ -51,6 +57,8 @@ export interface FakeGateway {
 export interface FakeGatewayOptions {
   /** Refuse this many gw:host-attach attempts with HOST_CONFLICT before accepting (§9.2 pinning). */
   rejectAttaches?: number
+  /** The gw:error payload of a refused attach (default `{ code: 'HOST_CONFLICT' }`). */
+  refusal?: Record<string, unknown>
 }
 
 export async function startFakeGateway(options: FakeGatewayOptions = {}): Promise<FakeGateway> {
@@ -65,6 +73,9 @@ export async function startFakeGateway(options: FakeGatewayOptions = {}): Promis
   let attaches = 0
   let attachRejectsLeft = options.rejectAttaches ?? 0
   let hostSocket: WebSocket | null = null
+  let refusedSocket: WebSocket | null = null
+  const attachPayloads: Array<Record<string, unknown>> = []
+  const refusedFrames: Array<Record<string, unknown>> = []
 
   wss.on('connection', (socket) => {
     let authed = false
@@ -94,19 +105,26 @@ export async function startFakeGateway(options: FakeGatewayOptions = {}): Promis
         }
         case 'gw:host-attach': {
           if (!authed) return
+          attachPayloads.push(message.payload ?? {})
           if (attachRejectsLeft > 0) {
             attachRejectsLeft -= 1
+            refusedSocket = socket
             socket.send(
-              JSON.stringify({ type: 'gw:error', payload: { code: 'HOST_CONFLICT' } })
+              JSON.stringify({ type: 'gw:error', payload: options.refusal ?? { code: 'HOST_CONFLICT' } })
             )
             return
           }
           attaches += 1
           hostSocket = socket
+          if (refusedSocket === socket) refusedSocket = null
           socket.send(JSON.stringify({ type: 'gw:attached', payload: { role: 'host' } }))
           return
         }
         case 'federation':
+          if (socket === refusedSocket) {
+            refusedFrames.push(message.payload as Record<string, unknown>)
+            return
+          }
           hostFrames.push({
             to: (message.to ?? null) as string | null,
             payload: message.payload as Record<string, unknown>,
@@ -122,6 +140,7 @@ export async function startFakeGateway(options: FakeGatewayOptions = {}): Promis
     })
     socket.on('close', () => {
       if (hostSocket === socket) hostSocket = null
+      if (refusedSocket === socket) refusedSocket = null
     })
   })
 
@@ -136,6 +155,9 @@ export async function startFakeGateway(options: FakeGatewayOptions = {}): Promis
     authProofs,
     authPayloads,
     attachCount: () => attaches,
+    attachPayloads,
+    refusedFrames,
+    sendToRefused: (message) => refusedSocket?.send(JSON.stringify(message)),
     sendToHost: (message) => hostSocket?.send(JSON.stringify(message)),
     relayToHost: (frame, from) =>
       hostSocket?.send(JSON.stringify({ type: 'federation', ...(from ? { from } : {}), payload: frame })),

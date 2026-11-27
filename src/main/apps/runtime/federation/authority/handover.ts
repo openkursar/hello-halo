@@ -73,6 +73,12 @@ export interface HandoverDeps {
    * "safe and available".
    */
   requestCatchup?: (from: NodeId) => void
+  /**
+   * Present only on the office's first host, which never follows another
+   * tenure: a higher term it observes is handed here (it takes the office back
+   * above that term) instead of making it step down.
+   */
+  onHigherTenure?: (from: NodeId, term: number) => void
   now?: () => number
   schedule?: (ms: number, fn: () => void) => () => void
   jitter?: (ms: number) => number
@@ -235,6 +241,10 @@ export function createHandover(deps: HandoverDeps): Handover {
 
   function observeFrameTerm(fromNode: NodeId, term: number): void {
     if (term <= termState.getTerm()) return
+    if (deps.onHigherTenure) {
+      deps.onHigherTenure(fromNode, term)
+      return
+    }
     followAuthority(fromNode, term)
     if (paused) deps.requestCatchup?.(fromNode)
   }

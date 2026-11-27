@@ -40,6 +40,7 @@ import type {
   AckFrame,
   BlackboardReplicateFrame,
   BlackboardWriteFrame,
+  CatchupEntry,
   CatchupRequestFrame,
   CatchupResponseFrame,
   Fid,
@@ -120,6 +121,18 @@ export interface RosterEntry {
 export type CatchupResult =
   | { mode: 'incremental'; entries: ReplicationLogEntry[] }
   | { mode: 'snapshot'; snapshot: ReplicationSnapshot }
+
+/** What adopting another tenure's log changed. */
+export interface TenureMerge {
+  /** Entries taken from that tenure, at their own seqs. */
+  adopted: number
+  /** Of those, the ones whose rows this node lacked. */
+  applied: number
+  /** This node's own entries appended again above them. */
+  rebased: number
+  /** The log's new head seq. */
+  head: number
+}
 
 /** One board-visible row a hot-standby applied, carried so listeners can merge it without a re-read. */
 export interface ReplicaAppliedEntry {
@@ -227,6 +240,11 @@ export interface ReplicationDeps {
   onReplicaApplied?: (applied: ReplicaAppliedBatch) => void
   /** A requested peer's current-tenure catch-up reached its reported head. */
   onCatchupComplete?: (from: NodeId, term: number) => void
+  /**
+   * AUTHORITY: hold a peer's catch-up request and answer it later through
+   * `answer`; true when held. Default: every request is answered at once.
+   */
+  deferCatchup?: (from: NodeId, answer: () => void) => boolean
   /** The request expired; the owner decides whether recovery still needs it. */
   onCatchupTimeout?: (from: NodeId) => void
   /**
@@ -259,8 +277,40 @@ export interface Replication {
   /** EPOCH_STALE check + scope admit + applyMemberWrite (re-enters captureLocalWrite). */
   handleBlackboardWrite(from: NodeId, frame: BlackboardWriteFrame): void
 
+  // ── FIRST HOST: taking the office back (see owner-tenure.ts) ──
+  /**
+   * Replace this log above `floor` with the log of a tenure elected while this
+   * node was away (`entries`, contiguous from floor + 1, keeping their seqs,
+   * terms and fids), apply the rows this node lacks, then append its own
+   * displaced entries above them in the current term, applying them again so
+   * every node ends with the same rows: that tenure's writes first, this node's
+   * after. Null, with nothing changed, when the two logs disagree at or below
+   * `floor`. Call with the new term already set.
+   */
+  adoptTenureLog(input: { floor: number; entries: CatchupEntry[]; committedSeq: number }): TenureMerge | null
+  /** Append the entries this log lacks (by fid) in the current term and apply their rows. Returns how many. */
+  appendMissingEntries(entries: CatchupEntry[]): number
+  /**
+   * Add a snapshot's rows this node lacks, removing none of its own; a task both
+   * hold keeps whichever side changed it last. Returns how many rows changed.
+   */
+  mergeSnapshotRows(snapshot: NonNullable<CatchupResponseFrame['snapshot']>): number
+  /** The highest seq `node` has acknowledged from this node's log since this node started, if any. */
+  getPeerAckedSeq(node: NodeId): number | undefined
+  /** `node`'s log differs from this one above `floor`: its next catch-up above it is a snapshot. */
+  requireSnapshotFor(node: NodeId, floor: number): void
+  /**
+   * `node`'s log was read up to `head`. A catch-up it asks from below its own
+   * head comes from a node that wrote that log as an authority and never
+   * counted it as applied; pages would only replay its own entries, which it
+   * skips without moving its position, and it would ask again forever. It gets
+   * a snapshot instead.
+   */
+  notePeerLogHead(node: NodeId, head: number): void
+
   // ── CATCH-UP ──
-  buildCatchup(lastAckedSeq: number): CatchupResult
+  /** `requester` is consulted for a pending snapshot repair (requireSnapshotFor). */
+  buildCatchup(lastAckedSeq: number, requester?: NodeId): CatchupResult
   /**
    * STANDBY/CANDIDATE: ask `peer` to replay the log above our applied water
    * mark. The handover layer drives this after a freshness-vetoed claim — the
@@ -342,6 +392,13 @@ export function createReplication(deps: ReplicationDeps): Replication {
   // Per-node highest acked seq (not per-seq ack sets), recomputed into commit —
   // keeps tracking O(standbys) and monotone.
   const ackedSeqByNode = new Map<NodeId, number>()
+
+  // Nodes whose log differs from this one above the recorded seq: their next
+  // catch-up above it is answered with a snapshot, since an incremental page
+  // would skip the seqs they hold different entries at.
+  const snapshotRepairs = new Map<NodeId, number>()
+  // Log heads read from other nodes (notePeerLogHead), consumed by their next catch-up.
+  const peerLogHeads = new Map<NodeId, number>()
 
   // Pending roster-write resolvers keyed by seq: resolved true on commit, false on
   // timeout (partition / insufficient quorum). `epoch` is the absolute roster
@@ -787,9 +844,180 @@ export function createReplication(deps: ReplicationDeps): Replication {
     pendingMemberFid = null
   }
 
+  // ── First host: taking the office back ──
+
+  function entryFrame(entry: CatchupEntry): BlackboardReplicateFrame {
+    return {
+      kind: 'blackboard-replicate',
+      officeId,
+      fromNode: selfNodeId,
+      term: entry.term,
+      seq: entry.seq,
+      op: entry.op,
+      payload: entry.payload,
+      ...(entry.taskId !== undefined ? { taskId: entry.taskId } : {}),
+      fid: entry.fid,
+    }
+  }
+
+  function appliedRow(entry: CatchupEntry): ReplicaAppliedEntry {
+    return { op: entry.op, payload: entry.payload, ...(entry.taskId !== undefined ? { taskId: entry.taskId } : {}) }
+  }
+
+  function listLogAbove(floor: number): ReplicationLogEntry[] {
+    const out: ReplicationLogEntry[] = []
+    let after = floor
+    for (;;) {
+      const page = authorityStore.listLogAfter(officeId, after, REPLICATION_CATCHUP_BATCH)
+      out.push(...page)
+      if (page.length < REPLICATION_CATCHUP_BATCH) return out
+      after = page[page.length - 1].seq
+    }
+  }
+
+  function adoptTenureLog(input: { floor: number; entries: CatchupEntry[]; committedSeq: number }): TenureMerge | null {
+    const { floor, entries } = input
+    // Adopted entries keep their seqs, so they must continue the floor without a hole.
+    if (entries.some((e, i) => e.seq !== floor + 1 + i)) return null
+    const rows: ReplicaAppliedEntry[] = []
+    const merge = authorityStore.transaction((): TenureMerge | null => {
+      const displaced = listLogAbove(floor)
+      const displacedFids = new Set(displaced.map((e) => e.fid))
+      // A write this log already holds at or below the floor would sit twice in
+      // the adopted log: the two logs disagree where they must agree.
+      if (entries.some((e) => !displacedFids.has(e.fid) && authorityStore.hasFid(officeId, e.fid))) return null
+      authorityStore.truncateLogAfter(officeId, floor)
+      let applied = 0
+      for (const entry of entries) {
+        authorityStore.appendLogEntry({
+          officeId,
+          seq: entry.seq,
+          term: entry.term,
+          op: entry.op,
+          payload: entry.payload,
+          fid: entry.fid,
+          taskId: entry.taskId ?? null,
+          createdAt: now(),
+        })
+        if (displacedFids.has(entry.fid)) continue
+        applied++
+        if (applyToReplica(entryFrame(entry))) rows.push(appliedRow(entry))
+      }
+      const adoptedFids = new Set(entries.map((e) => e.fid))
+      const term = getTerm()
+      let rebased = 0
+      for (const own of displaced) {
+        if (adoptedFids.has(own.fid)) continue
+        const entry: CatchupEntry = {
+          seq: own.seq,
+          term: own.term,
+          op: own.op,
+          payload: own.payload,
+          ...(own.taskId !== null ? { taskId: own.taskId } : {}),
+          fid: own.fid,
+        }
+        if (applyToReplica(entryFrame(entry))) rows.push(appliedRow(entry))
+        authorityStore.appendLogEntry({ ...own, seq: authorityStore.getMaxSeq(officeId) + 1, term, createdAt: now() })
+        rebased++
+      }
+      const adoptedHead = entries.length > 0 ? entries[entries.length - 1].seq : floor
+      // Only advances: the committed mark never retreats. A tenure is elected
+      // from a log holding everything committed before it, so this node's own
+      // committed entries all lie at or below the adopted head.
+      setCommittedSeq(Math.min(input.committedSeq, adoptedHead))
+      if (getCommittedSeq() > adoptedHead) {
+        console.warn(`${LOG_TAG} adopted log ends below the committed mark office=${officeId} committedSeq=${getCommittedSeq()} adoptedHead=${adoptedHead}`)
+      }
+      return { adopted: entries.length, applied, rebased, head: authorityStore.getMaxSeq(officeId) }
+    })
+    if (!merge) return null
+    replicaAppliedSeq = merge.head
+    // A node that acknowledged this log's old numbering above the floor holds
+    // entries the adopted log has at other seqs.
+    for (const [node, acked] of ackedSeqByNode) {
+      if (acked <= floor) continue
+      requireSnapshotFor(node, floor)
+      ackedSeqByNode.set(node, floor)
+    }
+    pendingRoster.forEach((pending, seq) => {
+      if (seq <= floor) return
+      clearTimeout(pending.timer)
+      pendingRoster.delete(seq)
+      pending.resolve(false)
+    })
+    if (rows.length > 0) onReplicaApplied({ entries: rows, snapshot: false })
+    return merge
+  }
+
+  function appendMissingEntries(entries: CatchupEntry[]): number {
+    const rows: ReplicaAppliedEntry[] = []
+    let appended = 0
+    for (const entry of entries) {
+      if (authorityStore.hasFid(officeId, entry.fid)) continue
+      if (authorityStore.transaction(() => applyToReplica(entryFrame(entry)))) rows.push(appliedRow(entry))
+      appendAndBroadcast(entry.op, entry.payload, entry.taskId, entry.fid)
+      appended++
+    }
+    if (appended > 0) tryAdvanceCommit()
+    if (rows.length > 0) onReplicaApplied({ entries: rows, snapshot: false })
+    return appended
+  }
+
+  function mergeSnapshotRows(snapshot: NonNullable<CatchupResponseFrame['snapshot']>): number {
+    let added = 0
+    authorityStore.transaction(() => {
+      for (const task of snapshot.tasks as BlackboardTask[]) {
+        const local = replicaStore.getTaskById(task.id)
+        // Either side may have moved a task while apart; the later change is kept.
+        if (local && local.updatedAt >= task.updatedAt) continue
+        upsertReplicaTask(task)
+        added++
+      }
+      const known = new Set(replicaStore.listFindingsByTeam(officeId).map((f) => f.id))
+      for (const finding of snapshot.findings as BlackboardFinding[]) {
+        if (known.has(finding.id)) continue
+        insertFindingIdempotent(finding)
+        added++
+      }
+      for (const activity of snapshot.activities as TeamActivity[]) replicaStore.insertActivity(activity)
+      const epochs = new Set(replicaStore.listEpochsByTeam(officeId).map((e) => e.id))
+      for (const epoch of snapshot.epochs as TeamEpoch[]) {
+        if (epochs.has(epoch.id)) continue
+        replicaStore.upsertEpoch(epoch)
+        added++
+      }
+    })
+    if (added > 0) onReplicaApplied({ entries: [], snapshot: true })
+    return added
+  }
+
+  function requireSnapshotFor(node: NodeId, floor: number): void {
+    const prev = snapshotRepairs.get(node)
+    snapshotRepairs.set(node, prev === undefined ? floor : Math.min(prev, floor))
+  }
+
   // ── Catch-up ──
 
-  function buildCatchup(lastAckedSeq: number): CatchupResult {
+  function buildCatchup(lastAckedSeq: number, requester?: NodeId): CatchupResult {
+    if (requester !== undefined) {
+      const repairAbove = snapshotRepairs.get(requester)
+      const head = peerLogHeads.get(requester)
+      peerLogHeads.delete(requester)
+      const reason =
+        repairAbove !== undefined && lastAckedSeq > repairAbove
+          ? `log-differs-above=${repairAbove}`
+          : head !== undefined && lastAckedSeq < head
+            ? `holds-own-log-to=${head}`
+            : null
+      if (reason) {
+        snapshotRepairs.delete(requester)
+        console.log(`${LOG_TAG} serving a snapshot office=${officeId} peer=${requester} reason=${reason} peerSeq=${lastAckedSeq}`)
+        // The peer skips this log's entries from the lower of the two points;
+        // their findings and record must ride the snapshot, which otherwise
+        // carries only the task epochs' findings and the open epochs' record.
+        return { mode: 'snapshot', snapshot: buildSnapshot(Math.min(lastAckedSeq, repairAbove ?? lastAckedSeq)) }
+      }
+    }
     const minSeq = authorityStore.getMinSeq(officeId)
     // Gap predates the retained log (or the log was pruned) → full snapshot.
     if (minSeq > 0 && lastAckedSeq < minSeq - 1) {
@@ -799,12 +1027,29 @@ export function createReplication(deps: ReplicationDeps): Replication {
     return { mode: 'incremental', entries }
   }
 
-  function buildSnapshot(): ReplicationSnapshot {
+  /** `rowsAbove`: also carry the findings and record written in the log above that seq. */
+  function buildSnapshot(rowsAbove?: number): ReplicationSnapshot {
     const tasks = replicaStore.listTasksByTeam(officeId)
+    const activities = replicaStore
+      .listOpenEpochs(officeId)
+      .flatMap((epoch) => replicaStore.listRecentActivityByEpoch(officeId, epoch.id, SNAPSHOT_EPOCH_ACTIVITY_LIMIT))
     // Findings are per-epoch; gather across the office's tasks' epochs. The replica
     // mirrors the authority, so a per-team aggregation reconstructs the board.
+    const epochs = new Set(tasks.map((t) => t.epochId))
+    if (rowsAbove !== undefined) {
+      const activityIds = new Set(activities.map((a) => a.id))
+      for (const entry of listLogAbove(rowsAbove)) {
+        const row = entry.payload as { id?: unknown; epochId?: unknown }
+        // A receiver prunes its findings to the snapshot's within every epoch the
+        // snapshot covers, so an epoch is carried whole or not at all.
+        if (entry.op === 'post_finding' && typeof row.epochId === 'string') epochs.add(row.epochId)
+        if (entry.op === 'post_activity' && typeof row.id === 'string' && !activityIds.has(row.id)) {
+          activityIds.add(row.id)
+          activities.push(entry.payload as unknown as TeamActivity)
+        }
+      }
+    }
     const findings: BlackboardFinding[] = []
-    const epochs = Array.from(new Set(tasks.map((t) => t.epochId)))
     for (const epochId of epochs) {
       findings.push(...replicaStore.listFindingsByEpoch(officeId, epochId))
     }
@@ -821,9 +1066,7 @@ export function createReplication(deps: ReplicationDeps): Replication {
       findings,
       epochs: replicaStore.listEpochsByTeam(officeId),
       checks: replicaStore.listChecksByTeam(officeId),
-      activities: replicaStore
-        .listOpenEpochs(officeId)
-        .flatMap((epoch) => replicaStore.listRecentActivityByEpoch(officeId, epoch.id, SNAPSHOT_EPOCH_ACTIVITY_LIMIT)),
+      activities,
       roster,
       appliedSeq: getAppliedSeq(),
       term: getTerm(),
@@ -868,7 +1111,12 @@ export function createReplication(deps: ReplicationDeps): Replication {
   /** AUTHORITY: serve a standby's catch-up request from the durable log/snapshot. */
   function handleCatchupRequest(from: NodeId, frame: CatchupRequestFrame): void {
     if (frame.officeId !== officeId) return
-    const result = buildCatchup(frame.lastAckedSeq)
+    if (deps.deferCatchup?.(from, () => answerCatchup(from, frame))) return
+    answerCatchup(from, frame)
+  }
+
+  function answerCatchup(from: NodeId, frame: CatchupRequestFrame): void {
+    const result = buildCatchup(frame.lastAckedSeq, from)
     const response: CatchupResponseFrame =
       result.mode === 'incremental'
         ? {
@@ -1112,6 +1360,12 @@ export function createReplication(deps: ReplicationDeps): Replication {
     handleReplicate,
     handleAck,
     handleBlackboardWrite,
+    adoptTenureLog,
+    appendMissingEntries,
+    mergeSnapshotRows,
+    getPeerAckedSeq: (node) => ackedSeqByNode.get(node),
+    requireSnapshotFor,
+    notePeerLogHead: (node, head) => peerLogHeads.set(node, head),
     buildCatchup,
     requestCatchupFrom: (peer) => requestCatchup(peer),
     cancelCatchup: () => {

@@ -304,6 +304,8 @@ reconnect or election.
   took office counts as 0), never inside the newest `REPLICATION_LOG_RETAIN`
   entries; a standby keeps committed − `REPLICATION_LOG_RETAIN`. Its size
   (rows/KB) rides the per-office health line every 10 minutes),
+  `owner-tenure.ts` (the office's first host taking the office back from a
+  tenure elected while it was away; see "The first host coming back" below),
   `scope-gate.ts` (invite-scope enforcement), `governance.ts`,
   `escalation-routing.ts`, `location-aware-blackboard.ts`,
   `artifact-fetch.ts` (lazy artifact bytes), `history-fetch.ts` (transcript pull),
@@ -613,6 +615,88 @@ room via `ensureJoinedGatewayTakeover` (a joined office learns it is
 relay-backed from `gw:host-lost`). The gateway still holds no roster and never
 interprets payloads beyond `kind`.
 
+A connected host is never displaced at the gateway: a higher term takes over
+only a room whose host is gone, and a refused attach leaves the pin unchanged.
+The refusal (`HOST_CONFLICT`, `STALE_TERM`) carries the pinned `term`. A
+gateway that predates that field refuses every termed attach to a room pinned
+higher, so after a `STALE_TERM` without a term the next attach is term-less,
+which such a gateway admits once the holder has been gone past retention.
+
+### The first host coming back
+
+The node that created an office (it hosts it; `hostOffice`) never follows
+another tenure. While it is away its members may elect one of themselves,
+which keeps the office working (for a relayed office, it also claims the
+room). When the first host returns it takes the office back with no step by
+anyone, on a relayed and a LAN-only office alike, and members on any build
+follow it, because it uses only what every shipped build does:
+answer a `catchup-request` from its own log, and follow an announced higher
+term (an elected member doing so closes its room claim and re-enrolls).
+
+- **Reaching the holder.** A refused claim is kept open
+  (`GatewayAttachClient.onAttachRefused`). The gateway leaves that session in
+  the room as a pending member, routes its frames to the room's host, and
+  delivers the host's addressed answers back. Frames queued for the room
+  before the refusal are dropped: they describe a state its holder never had.
+- **Taking it back** (`owner-tenure.ts`). The first host probes the holder
+  with a `catchup-request` (see "Every admitted node" for where a probe
+  starts), merges the answer, takes a
+  term above both the holder's and the pinned one, and announces it through
+  the refused session. The holder follows and leaves the room; `gw:host-lost`
+  reaches the refused session and it attaches at once with the new term. On
+  attach the term is announced to every member, and a term raised while
+  attached is re-sent to the gateway so the pin follows it.
+- **A holder that is gone** answers nothing (a hostless room relays only
+  admitted members' election frames). When the refusal reported the pinned
+  term, the first host claims the room above it after `ROOM_HOLDER_ANSWER_MS`
+  without raising its office term, which rises only once a member of that
+  tenure is merged. Behind a gateway that reports no term it waits out the
+  retention window and attaches term-less.
+- **Members are asked to rejoin on every claim of the room.** A member that
+  reconnected while the room had no host sent its join into nothing and stays
+  unadmitted, hearing no broadcast, until the gateway times its session out a
+  minute later; a `rejoin-request` addressed to it reaches it there.
+- **Every admitted node is probed too**, because the holder may be gone when
+  the first host returns, and because a node's term says nothing about its log: a
+  member may already follow the first host and still hold records an earlier
+  successor wrote. A probe compares logs, never terms. Two logs holding the
+  same entry at a seq agree below it, so a probe compares one entry: the last
+  one the node acknowledged from this log, or this node's committed one when it
+  has heard no acknowledgement since it started, and reads only what the node
+  holds above it. A member that reconnects after missing ten records returns
+  one or two entries, not its whole history. A node whose log ends before that
+  point is compared at the last entry it reports committed; only when the
+  entries differ does the probe step back, one term of this log at a time,
+  until the logs meet. A node's catch-up request waits while its probe is out
+  (`deferCatchup`), so it is answered after the comparison.
+- **The term is repeated until every node has joined again.** On the local
+  network a member that followed the elected node hears the first host only on
+  the session it first joined over, which reconnects on its own backoff
+  schedule and carries nothing addressed to it. After taking the office back
+  the first host repeats its announce every `REANNOUNCE_INTERVAL_MS` until each
+  node in its ledger has joined it again, for at most `REANNOUNCE_WINDOW_MS`.
+  Nothing is repeated in an office that was never taken over.
+- **Merging** (`replication.ts`). From a node holding a higher term, the log
+  above the meeting point is adopted at its own seqs and the first host's own
+  entries there are appended again above it, applied again in that order, so
+  every node ends with the same rows (the other tenure's writes, then the
+  first host's). From any other node, entries this log lacks are appended in
+  the current term with their fids. A node whose log differs at some seq, or
+  that wrote a log as an authority it never counted as applied (an elected
+  member that was deposed while running skips its own entries by fid without
+  moving its position, and would ask for the same page forever), is answered
+  with a snapshot that also carries every finding epoch and record row written
+  above its position. A node that had acknowledged the first host's old
+  numbering gets one too. When the holder can only answer with a snapshot (its
+  log no longer reaches the comparison point), its rows are added and a task
+  both sides hold keeps the later change by `updatedAt`.
+- **Replicated writes of the other tenure** that reach the first host are
+  dropped; the first is logged per sender and tenure, the rest are counted on
+  the office health line (`foreignDropped`).
+- **Not covered.** A member profile edit written while the office was split
+  reaches a node that needed a snapshot only with the next edit, since
+  snapshots carry no profiles.
+
 ## Where to make a change
 
 | Task | Start here |
@@ -644,8 +728,13 @@ in seconds. The real-process `npm run test:team -- scale` suite is the
 release-time confirmation of the same bounds.
 
 Unit tests live in `tests/unit/apps/runtime/federation/*` (in-memory hub +
-in-process links; `_fake-gateway.ts` / `gateway-interop.ts` exercise the real Go
-binary). Federation/team changes additionally require the multi-process cluster
+in-process links; `_fake-gateway.ts` is an in-process stand-in, while
+`gateway-interop.test.ts` and `owner-return-interop.test.ts` run real managers
+against the real Go binary through `_go-gateway.ts`). The first host's return
+is unit-tested in `authority/owner-tenure.test.ts`, and on real processes over
+the local network by the cluster scenario C6b. That it works with members on
+shipped builds was checked against those builds and is not a standing test.
+Federation/team changes additionally require the multi-process cluster
 tier in `tests/decentralized/` (`npm run test:team -- federation`) — build first,
 never run suites in parallel.
 

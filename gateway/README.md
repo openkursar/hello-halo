@@ -11,10 +11,14 @@ the server role of the Halo federation wire protocol in **relay mode**:
   challenge signature. Office invite tokens are opaque to the gateway (may be
   empty for hosts) and are verified end-to-end by the nodes themselves.
 - **Room pinning** — the first `gw:host-attach` pins the office to that
-  identity. The same identity may always replace its own connection; a
-  different identity can take over only after the previous host has been
-  disconnected past the retention window (logged as a warning and counted in
-  `halo_gw_host_takeovers_total`). Anything else gets `gw:error HOST_CONFLICT`.
+  identity. The same identity may always replace its own connection. A
+  different identity takes over only a room whose host is gone: at once with
+  a higher authority term, or term-less after the retention window (logged as
+  a warning and counted in `halo_gw_host_takeovers_total`). A connected host
+  is never displaced. A refused attach gets `gw:error HOST_CONFLICT` (or
+  `STALE_TERM` for a term at or below the pinned one) carrying the pinned
+  `term`, and leaves the pin unchanged. The refused session stays in the room
+  as a pending member, so the node can still reach the room's host.
 - **Discovery directory** — nodes publish signed, TTL-bound endpoint
   announcements for direct-dial optimization. Memory-only; rebuilt by nodes
   after a restart.

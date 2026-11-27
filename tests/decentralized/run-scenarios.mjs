@@ -61,6 +61,7 @@ export const acceptanceCases = declareClusterCases('federation', import.meta.url
   { nativeId: 'C4', caseId: 'offices.cluster.member-rejoin', title: 'A restarted member owner rejoins its office' },
   { nativeId: 'C5', caseId: 'offices.cluster.host-restart', title: 'A restarted host restores its office' },
   { nativeId: 'C6', caseId: 'offices.cluster.minority-pauses', title: 'A survivor without quorum does not appoint itself authority', nodes: 2 },
+  { nativeId: 'C6b', caseId: 'offices.cluster.owner-takes-back', title: 'A returning creator takes its office back from the elected survivor' },
   { nativeId: 'D1', caseId: 'offices.cluster.lead-propagation', title: 'Changing the lead propagates to joined nodes' },
   { nativeId: 'D2', caseId: 'offices.cluster.member-addition', title: 'Adding a member propagates to joined nodes' },
   { nativeId: 'D3', caseId: 'offices.cluster.member-removal', title: 'Removing a member propagates to joined nodes' },
@@ -543,9 +544,74 @@ async function categoryCD(host, joiners, allNodes) {
     await sleep(4000)
   }
 
+  if (want('C6b')) {
+    if (joiners.length < 2) {
+      reporter.skip('C6b', 'needs a host and two joiners')
+    } else {
+      await ownerTakesBack(host, joiners.slice(0, 2))
+    }
+  }
+
   if (want('C7')) {
     reporter.skip('C7', '>24h offline rejoin needs clock injection; shared wall clock on one machine (SCENARIOS §0.3)')
   }
+}
+
+/**
+ * C6b, on the local network only: the creator goes away, the two survivors elect
+ * one of themselves and keep working, the creator comes back. Nobody else is
+ * restarted. The creator must hold the office again, both survivors must follow
+ * it, and a conversation opened on either side while apart must reach every node.
+ */
+async function ownerTakesBack(host, survivors) {
+  const off = await buildOffice(host, survivors, 'C6b')
+  const presence = async (node) => (await api(node, 'GET', `/api/teams/${off.officeId}/federation/presence`)).json?.data
+  const hasConversation = async (node, epochId) => {
+    const r = await api(node, 'GET', `/api/teams/${off.officeId}/conversations`)
+    return r.status === 200 && r.json?.success && (r.json.data ?? []).some((c) => c.epochId === epochId)
+  }
+  const everyNodeHas = async (epochId) => (await Promise.all([host, ...survivors].map((n) => hasConversation(n, epochId)))).every(Boolean)
+
+  killNode(host)
+  const awayAt = Date.now()
+  const elected = await pollUntil(async () => {
+    for (const s of survivors) if ((await presence(s))?.authority?.isSelf) return s
+    return null
+  }, { timeoutMs: 90_000, intervalMs: 2000 })
+  if (!elected) {
+    reporter.fail('C6b', 'no survivor was elected within 90s of the host going away')
+    await reviveNode(host, CLUSTER_DIR)
+    await sleep(4000)
+    return
+  }
+  const electedAfter = Date.now() - awayAt
+  const awayOpen = await api(elected, 'POST', `/api/teams/${off.officeId}/conversations`, { title: 'Opened while the host was away' })
+  const awayEpoch = awayOpen.json?.data?.epochId
+  const awayReplicated = awayEpoch
+    ? await pollUntil(async () => ((await Promise.all(survivors.map((s) => hasConversation(s, awayEpoch)))).every(Boolean) ? true : null), { timeoutMs: 20_000, intervalMs: 1500 })
+    : null
+
+  const backAt = Date.now()
+  await reviveNode(host, CLUSTER_DIR)
+  const followed = await pollUntil(async () => {
+    const own = await presence(host)
+    if (own?.role !== 'host' || !own.authority?.isSelf) return null
+    const views = await Promise.all(survivors.map(presence))
+    return views.every((v) => v?.authority?.authorityNodeId === host.identityId && !v.authority.isSelf) ? own : null
+  }, { timeoutMs: 120_000, intervalMs: 2000 })
+  const followedAfter = Date.now() - backAt
+  const hostHasAway = awayEpoch ? await pollUntil(async () => ((await hasConversation(host, awayEpoch)) ? true : null), { timeoutMs: 20_000, intervalMs: 1500 }) : null
+  const backOpen = followed ? await api(host, 'POST', `/api/teams/${off.officeId}/conversations`, { title: 'Opened after the host came back' }) : null
+  const backEpoch = backOpen?.json?.data?.epochId
+  const backEverywhere = backEpoch ? await pollUntil(async () => ((await everyNodeHas(backEpoch)) ? true : null), { timeoutMs: 30_000, intervalMs: 1500 }) : null
+
+  const ok = Boolean(followed && awayReplicated && hostHasAway && backEverywhere)
+  reporter[ok ? 'pass' : 'fail'](
+    'C6b',
+    `elected=node-${elected.index} after ${electedAfter}ms; host back and followed=${Boolean(followed)} after ${followedAfter}ms ` +
+      `term=${followed?.authority?.term ?? '?'}; away record on survivors=${Boolean(awayReplicated)} on host=${Boolean(hostHasAway)}; ` +
+      `record after return on every node=${Boolean(backEverywhere)}`
+  )
 }
 
 // ── E. Run + run-state, F. Blackboard replication ────────────────────────────
