@@ -215,7 +215,7 @@ export function StoreHeader({ onRefresh }: StoreHeaderProps = {}) {
         ))}
         {capabilities?.cliTools && (
           <TabButton active={storeCliOpen} onClick={handleCliTabClick}>
-            {t('CLI tools')}
+            {t('Command-line tools')}
           </TabButton>
         )}
       </div>

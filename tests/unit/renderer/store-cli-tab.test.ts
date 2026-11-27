@@ -88,20 +88,20 @@ beforeEach(() => {
 
 it('offers command-line tools as a tab in the type row only when the store supports them', () => {
   const labels = renderHeader().filter(node => node?.type === 'button' && /border-b-2/.test(node.props.className)).map(text)
-  expect(labels).toEqual(['Discover', 'Digital Human', 'Skill', 'MCP', 'CLI tools'])
+  expect(labels).toEqual(['Discover', 'Digital Human', 'Skill', 'MCP', 'Command-line tools'])
 
   env.capabilities = { cliTools: false, publish: true, identity: 'account' }
-  expect(tab(renderHeader(), 'CLI tools')).toBeUndefined()
+  expect(tab(renderHeader(), 'Command-line tools')).toBeUndefined()
   expect(renderHeader().some(node => node?.type?.name === 'PublishButton')).toBe(true)
 })
 
 it('selects the CLI tab, then returns to a type tab with a fresh listing', () => {
-  tab(renderHeader(), 'CLI tools').props.onClick()
+  tab(renderHeader(), 'Command-line tools').props.onClick()
   expect(env.page.setStoreCliOpen).toHaveBeenCalledWith(true)
   expect(env.page.setStoreSearch).toHaveBeenCalledWith('')
 
   const tree = renderHeader()
-  expect(tab(tree, 'CLI tools').props.className).toContain('border-primary')
+  expect(tab(tree, 'Command-line tools').props.className).toContain('border-primary')
   expect(tab(tree, 'Discover').props.className).not.toContain('border-primary')
   expect(tree.find(node => node?.type === 'input').props.placeholder).toBe('Search command-line tools')
 
