@@ -158,12 +158,55 @@ describe('Skill list delivery', () => {
           : [],
       ) ?? [];
       const text = String(results.find(block => typeof block.content === 'string')?.content ?? '');
-      expect(text).toContain('[Content truncated:');
       expect(text.length).toBeLessThanOrEqual(1_000);
+      expect(text).not.toContain('[Content truncated:');
+      expect(text).not.toContain('entry-000-');
+      expect(text).toMatch(/^Available skills \(120\):\n {2}fixture-000\n {2}fixture-001\n/);
+      expect(text).toMatch(/\nName-only entries above: \d+\. Their descriptions did not fit;.*\n\d+ entries omitted\. Repeat skill="list" with args set to a name fragment/);
       expect(text).not.toContain('fixture-119');
     } finally {
       session.close();
       await session.flush();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('sizes the prompt catalog to the session context window', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'halo-sdk-skill-window-'));
+    const skill = join(directory, 'fixture.md');
+    writeFileSync(skill, '---\ndescription: Fixture\n---\nBODY');
+    const description = 'Large workflow guidance. '.repeat(1_200).trim();
+    const firstRequest = async (contextWindow?: number) => {
+      const { provider, requests } = scriptedProvider([{ events: textStream('done') }]);
+      const session = await createSession({
+        provider,
+        cwd: directory,
+        env: { HOME: directory, USERPROFILE: directory, CLAUDE_CONFIG_DIR: join(directory, 'state') },
+        settingSources: [],
+        model: 'test-model',
+        permissionMode: 'bypassPermissions',
+        persistSession: false,
+        tools: ['Skill'],
+        skillCatalog: [{ name: 'large', description, source: { kind: 'file', path: skill } }],
+        ...(contextWindow ? { contextWindow } : {}),
+        maxTurns: 2,
+        systemPrompt: 'Fixture.',
+      } as Parameters<typeof createSession>[0]);
+      try {
+        await session.send('hi');
+        await driveTurn(session);
+        return JSON.stringify(requests[0]?.messages ?? []);
+      } finally {
+        session.close();
+        await session.flush();
+      }
+    };
+    try {
+      const standard = await firstRequest();
+      expect(standard).toContain('- large\\nName-only entries above: 1. Their descriptions did not fit here;');
+      expect(standard).not.toContain(description);
+      expect(await firstRequest(1_000_000)).toContain(`- large: ${description}`);
+    } finally {
       rmSync(directory, { recursive: true, force: true });
     }
   });

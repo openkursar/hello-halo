@@ -189,6 +189,10 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
     let mut environment = if options["systemPrompt"].is_string(){json!({})}else{crate::prompt::probe_environment(&options).await};
     environment["tools"] = json!(tools.definitions());
     let model = options["model"].as_str().unwrap().to_owned();
+    let window = options["contextWindow"]
+        .as_f64()
+        .filter(|n| *n > 0.0)
+        .unwrap_or(200_000.0);
     let mut context = LoopContext {
         environment,
         memory: Default::default(),
@@ -199,6 +203,7 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
         {
             crate::prompt::skill_context::build_with_harness(
                 &tools.skill_catalog_with_harness(&resolved_harness),
+                window,
                 &resolved_harness,
             )
         } else {
@@ -213,10 +218,6 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
         thinking: thinking(&options),
     };
 
-    let window = options["contextWindow"]
-        .as_f64()
-        .filter(|n| *n > 0.0)
-        .unwrap_or(200_000.0);
     let output = options["maxOutputTokens"]
         .as_f64()
         .filter(|n| *n > 0.0)

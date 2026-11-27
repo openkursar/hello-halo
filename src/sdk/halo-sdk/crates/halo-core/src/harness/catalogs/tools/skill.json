@@ -21,6 +21,16 @@
       "count"
     ]
   },
+  "tools.skill.list_names_only": {
+    "text": "Name-only entries above: {count}. Their descriptions did not fit; repeat skill=\"list\" with args set to a name to read its description.",
+    "slots": [
+      "count"
+    ]
+  },
+  "tools.skill.list_description_over_limit": {
+    "text": "This description is longer than one tool result can hold, so no narrower request returns the omitted part.",
+    "slots": []
+  },
   "tools.skill.list_omitted": {
     "text": "{count} entries omitted. Repeat skill=\"list\" with args set to a name fragment to narrow the list.",
     "slots": [

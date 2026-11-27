@@ -52,6 +52,7 @@ pub(crate) fn select_model(
         {
             crate::prompt::skill_context::build_with_harness(
                 &tools.skill_catalog_with_harness(&context.harness),
+                budget.context_window(),
                 &context.harness,
             )
         } else {

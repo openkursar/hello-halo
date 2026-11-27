@@ -318,6 +318,17 @@ fn invalid_policies_large_catalog_and_unicode_queries_are_bounded() {
     assert_eq!(rejected["isError"],true); assert!(rejected["content"].as_str().unwrap().contains("Use a shorter purpose")); assert_eq!(state.snapshot()["definitions"],json!([]));
 }
 #[test]
+fn service_summaries_cut_for_the_directory_say_so() {
+    let directory = |summary: String| catalog::Catalog::new(&[tool("lookup","Look up customer records.")],&json!({"services":{"crm":{"identity":"fixture","loading":"deferred","summary":summary}}})).unwrap().directory;
+    assert!(directory(format!("  {}  ","客".repeat(512))).contains(&format!("\"summary\":\"{}\"","客".repeat(512))));
+    assert!(directory("客".repeat(513)).contains(&format!("\"summary\":\"{}... [truncated]\"","客".repeat(512))));
+    let combined = catalog::Catalog::new(&[tool("lookup",&"x".repeat(600))],&json!({"services":{"crm":{"identity":"fixture","loading":"deferred"}}})).unwrap().directory;
+    assert!(combined.contains(&format!("\"summary\":\"{}... [truncated]\"","x".repeat(512))));
+    let marked = catalog::Catalog::new(&[tool("lookup","Look up customer records.")],&json!({"services":{"crm":{"identity":"fixture","loading":"deferred","summary":"客".repeat(513)}}})).unwrap();
+    assert!(marked.search("truncated",None).is_empty());
+    assert_eq!(marked.search("customer",None).len(),1);
+}
+#[test]
 fn catalog_search_indexes_identifiers_ranks_exact_names_and_filters_services() {
     let catalog = catalog::Catalog::new(&[tool("get_orders",""),tool("getHTTPStatus","")],&policy()).unwrap();
     let names = |query: &str| catalog.search(query,None).iter().map(|item|item["originalName"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
