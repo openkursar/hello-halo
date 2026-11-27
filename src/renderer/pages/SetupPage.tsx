@@ -77,7 +77,24 @@ export function SetupPage() {
     }
   }
 
-  // Signing in is how the person chose to start, whether or not a model came with it.
+  // Signing in from either first-run screen enters the app. A model account
+  // that comes with the sign-in is saved after it returns, so none yet counts
+  // as "configure later"; only the flags are written, never overwriting it.
+  const enterAfterOrganizationSignIn = async () => {
+    setError(null)
+    try {
+      const latest = await api.getConfig({ snapshot: true })
+      if (!latest.success || !latest.data) throw new Error(latest.error || t('Failed to load config'))
+      const hasModel = hasAnyAISource((latest.data as HaloConfig).aiSources)
+      const saved = await api.setConfig(hasModel ? { isFirstLaunch: false } : { isFirstLaunch: false, modelConfigSkipped: true })
+      if (!saved.success) throw new Error(saved.error || t('Failed to save settings'))
+      await useAppStore.getState().refreshConfig()
+      await enterApp()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('Failed to save settings'))
+    }
+  }
+
   const handleSelectOrganization = async () => {
     setError(null)
     const result = await useOrgSignInStore.getState().signIn()
@@ -85,16 +102,7 @@ export function SetupPage() {
       setError(result === 'failed' ? t('Sign-in did not complete. Please try again.') : t('The sign-in page timed out. Please try again.'))
       return
     }
-    if (result !== 'succeeded' && typeof result !== 'object') return
-    try {
-      const latest = await api.getConfig({ snapshot: true })
-      if (!latest.success || !latest.data) throw new Error(latest.error || t('Failed to load config'))
-      setConfig(latest.data as HaloConfig)
-      if (hasAnyAISource((latest.data as HaloConfig).aiSources)) await enterApp()
-      else await handleSkipModelConfig()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('Failed to load config'))
-    }
+    if (result === 'succeeded' || typeof result === 'object') await enterAfterOrganizationSignIn()
   }
 
   // Handle preset-API selection (fixed-baseUrl API key form)
@@ -117,7 +125,9 @@ export function SetupPage() {
 
   // Render based on derived step (see hasPassedPreferences comment above)
   if (effectiveStep === 'preferences') {
-    const organizationSetup = isElectron() && orgSignInOffered() ? { hasModel: !!config && hasAnyAISource(config.aiSources) } : undefined
+    const organizationSetup = isElectron() && orgSignInOffered()
+      ? { hasModel: !!config && hasAnyAISource(config.aiSources), onSignedIn: enterAfterOrganizationSignIn }
+      : undefined
     return <>
       <PreferencesStep organizationSetup={organizationSetup} onContinue={async () => {
         if (!organizationSetup?.hasModel) { setHasPassedPreferences(true); return }

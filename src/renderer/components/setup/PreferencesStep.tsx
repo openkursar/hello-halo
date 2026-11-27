@@ -29,7 +29,11 @@ import { HaloLogo } from '../brand/HaloLogo'
 interface PreferencesStepProps {
   /** Invoked once preferences are persisted, hands off to LoginSelector. */
   onContinue: () => void | Promise<void>
-  organizationSetup?: { hasModel: boolean }
+  organizationSetup?: {
+    hasModel: boolean
+    /** Where a successful organization sign-in leads, once preferences are saved. */
+    onSignedIn: () => Promise<void>
+  }
 }
 
 // Theme button option metadata, keyed for stable iteration order.
@@ -66,7 +70,7 @@ export function PreferencesStep({ onContinue, organizationSetup }: PreferencesSt
     }
   }
 
-  const handleContinue = async () => {
+  const savePreferencesThen = async (next: () => void | Promise<void>) => {
     if (isSubmitting) return
     setIsSubmitting(true)
     try {
@@ -79,9 +83,10 @@ export function PreferencesStep({ onContinue, organizationSetup }: PreferencesSt
       console.error('[PreferencesStep] Failed to persist theme:', err)
     } finally {
       setIsSubmitting(false)
-      await onContinue()
+      await next()
     }
   }
+  const handleContinue = () => savePreferencesThen(onContinue)
 
   return (
     <div className="h-full w-full flex flex-col items-center justify-center bg-background p-4 sm:p-8">
@@ -168,7 +173,11 @@ export function PreferencesStep({ onContinue, organizationSetup }: PreferencesSt
           </div>
         </div>
 
-        {organizationSetup ? <OrganizationSetupActions hasModel={organizationSetup.hasModel} onContinue={handleContinue} /> : <>
+        {organizationSetup ? <OrganizationSetupActions
+          hasModel={organizationSetup.hasModel}
+          onSkip={handleContinue}
+          onSignedIn={() => savePreferencesThen(organizationSetup.onSignedIn)}
+        /> : <>
         <button
           type="button"
           onClick={handleContinue}
