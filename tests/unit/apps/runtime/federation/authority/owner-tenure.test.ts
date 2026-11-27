@@ -185,6 +185,8 @@ describe('owner tenure — the first host takes its office back', () => {
       kill: (id: string) => dead.add(id),
       revive: (id: string) => dead.delete(id),
       hold: (id: string) => held.set(id, []),
+      /** Lose every frame held for `id`. */
+      drop: (id: string) => held.delete(id),
       flush: (id: string) => {
         const queue = held.get(id) ?? []
         held.delete(id)
@@ -497,5 +499,30 @@ describe('owner tenure — the first host takes its office back', () => {
         expect(c.status(id, 't1')).toBe('done')
       }
     })
+  })
+
+  it('keeps its own task when a member that never took over answers with a snapshot stamped by a clock running ahead', () => {
+    const c = build()
+    c.write('R', 't1')
+    // A member whose clock runs ahead moves t1; the acknowledgements are lost.
+    c.hold('R')
+    c.move('R', 't1', 'pending', 1000)
+    c.drop('R')
+    expect(c.status('B', 't1')).toBe('pending')
+    // While B is away the owner moves t1 on, by its own slower clock.
+    c.kill('B')
+    c.move('R', 't1', 'done', 10)
+    // B's log no longer reaches back to the last entry it acknowledged.
+    c.node('B').auth.pruneLogBefore(OFFICE, 1)
+    expect(c.node('B').team.getTaskById('t1')?.updatedAt).toBe(1000)
+    c.revive('B')
+
+    c.node('R').office.ownerTenure!.verifyNode('B')
+    expect(c.node('R').office.getTerm()).toBe(0)
+    expect(c.status('R', 't1')).toBe('done')
+    expect(c.status('A', 't1')).toBe('done')
+    // B is brought to the owner's board.
+    c.node('B').office.replication.requestCatchupFrom('R')
+    expect(c.status('B', 't1')).toBe('done')
   })
 })

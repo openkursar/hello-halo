@@ -291,10 +291,16 @@ export interface Replication {
   /** Append the entries this log lacks (by fid) in the current term and apply their rows. Returns how many. */
   appendMissingEntries(entries: CatchupEntry[]): number
   /**
-   * Add a snapshot's rows this node lacks, removing none of its own; a task both
-   * hold keeps whichever side changed it last. Returns how many rows changed.
+   * Add a snapshot's rows this node lacks, removing none of its own. With
+   * `keepLaterTaskChange`, a task both hold also takes the snapshot's version
+   * when that one changed later. That comparison trusts the writers' clocks, so
+   * it is only for taking an office back, after which every node is brought to
+   * the merged board. Returns how many rows changed.
    */
-  mergeSnapshotRows(snapshot: NonNullable<CatchupResponseFrame['snapshot']>): number
+  mergeSnapshotRows(
+    snapshot: NonNullable<CatchupResponseFrame['snapshot']>,
+    options?: { keepLaterTaskChange?: boolean }
+  ): number
   /** The highest seq `node` has acknowledged from this node's log since this node started, if any. */
   getPeerAckedSeq(node: NodeId): number | undefined
   /** `node`'s log differs from this one above `floor`: its next catch-up above it is a snapshot. */
@@ -963,13 +969,15 @@ export function createReplication(deps: ReplicationDeps): Replication {
     return appended
   }
 
-  function mergeSnapshotRows(snapshot: NonNullable<CatchupResponseFrame['snapshot']>): number {
+  function mergeSnapshotRows(
+    snapshot: NonNullable<CatchupResponseFrame['snapshot']>,
+    options: { keepLaterTaskChange?: boolean } = {}
+  ): number {
     let added = 0
     authorityStore.transaction(() => {
       for (const task of snapshot.tasks as BlackboardTask[]) {
         const local = replicaStore.getTaskById(task.id)
-        // Either side may have moved a task while apart; the later change is kept.
-        if (local && local.updatedAt >= task.updatedAt) continue
+        if (local && (!options.keepLaterTaskChange || local.updatedAt >= task.updatedAt)) continue
         upsertReplicaTask(task)
         added++
       }

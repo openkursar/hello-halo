@@ -51,6 +51,8 @@ export interface FakeGateway {
   relayToHost: (frame: Record<string, unknown>, from?: string) => void
   /** Server-side drop of the host socket (drives client reconnect). */
   dropHost: () => void
+  /** Refuse the next `count` gw:host-attach attempts, as `rejectAttaches` does at start. */
+  refuseNextAttaches: (count: number) => void
   close: () => Promise<void>
 }
 
@@ -162,6 +164,9 @@ export async function startFakeGateway(options: FakeGatewayOptions = {}): Promis
     relayToHost: (frame, from) =>
       hostSocket?.send(JSON.stringify({ type: 'federation', ...(from ? { from } : {}), payload: frame })),
     dropHost: () => hostSocket?.terminate(),
+    refuseNextAttaches: (count) => {
+      attachRejectsLeft = count
+    },
     close: () =>
       new Promise<void>((resolve) => {
         for (const client of wss.clients) client.terminate()

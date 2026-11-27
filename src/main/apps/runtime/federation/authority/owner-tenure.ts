@@ -311,7 +311,8 @@ export function createOwnerTenure(deps: OwnerTenureDeps): OwnerTenure {
     if (last.mode === 'snapshot') {
       if (higher) takeBack(probe, from, last, [])
       else {
-        // Its log does not reach back this far; keep whatever rows it holds.
+        // Its log does not reach back this far; add the rows it holds that this
+        // node lacks. This node's own rows stand: they are the office's.
         if (last.snapshot) replication.mergeSnapshotRows(last.snapshot)
         replication.requireSnapshotFor(from, probe.anchor)
       }
@@ -349,8 +350,10 @@ export function createOwnerTenure(deps: OwnerTenureDeps): OwnerTenure {
     let outcome: string
     if (last.mode === 'snapshot') {
       // Its log does not reach back to the anchor: keep every row either side
-      // holds, and bring every node to this board with a snapshot.
-      const added = last.snapshot ? replication.mergeSnapshotRows(last.snapshot) : 0
+      // holds, a task both hold taking whichever side moved it last (that tenure
+      // ran the office meanwhile), and bring every node to this board with a
+      // snapshot.
+      const added = last.snapshot ? replication.mergeSnapshotRows(last.snapshot, { keepLaterTaskChange: true }) : 0
       repairEveryNodeAbove(probe.anchor)
       outcome = `merge=snapshot added=${added}`
     } else {

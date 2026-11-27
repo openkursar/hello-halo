@@ -749,6 +749,12 @@ interface HostedOffice {
   lanShedLogged: Set<string>
   /** Frames dropped since start because their node had been refused admission (health line). */
   refusedDropped: number
+  /**
+   * Members are asked to join again on the next room claim: the first one since
+   * this node started hosting, or one after another node held the room. A claim
+   * after an ordinary reconnect (sleep, a network change) leaves them alone.
+   */
+  rejoinOnClaim: boolean
 }
 
 interface JoinedOffice {
@@ -1456,11 +1462,15 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
         if (state !== 'attached') return
         entry.federation?.coordinator.notifyResume()
         entry.authority?.ownerTenure?.onRoomClaimed()
-        askMembersToRejoin(officeId, entry)
+        if (entry.rejoinOnClaim) {
+          entry.rejoinOnClaim = false
+          askMembersToRejoin(officeId, entry)
+        }
       },
       // A member elected while this node was away holds the room: keep the
       // refused session, the one path to that member until the office is back.
       onAttachRefused: (refusal) => {
+        entry.rejoinOnClaim = true
         const tenure = entry.authority?.ownerTenure
         if (!tenure) return false
         tenure.onRoomRefused(refusal.pinnedTerm)
@@ -1478,10 +1488,13 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
   }
 
   /**
-   * The room was just claimed. A member that reconnected while it had no host
-   * sent its join into nothing and stays unadmitted, hearing no broadcast, until
-   * the gateway times its session out a minute later. The room delivers an
-   * addressed frame to such a session, so ask every known member to join again.
+   * The room was just claimed after this node started or after another node held
+   * it. A member that reconnected meanwhile sent its join into a room this node
+   * did not hold and stays unadmitted, hearing no broadcast, until the gateway
+   * times its session out a minute later. The room delivers an addressed frame to
+   * such a session, so ask every known member to join again. Each join costs a
+   * presence broadcast and a roster, so an ordinary reconnect, after which the
+   * relay still holds every member as admitted, does not ask.
    */
   function askMembersToRejoin(officeId: string, entry: HostedOffice): void {
     const self = deps.getLocalNodeId()
@@ -1715,6 +1728,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       lanShed: 0,
       lanShedLogged: new Set(),
       refusedDropped: 0,
+      rejoinOnClaim: true,
     }
 
     // Host link: send(nodeId) resolves a clientId then hostSend; broadcast fans

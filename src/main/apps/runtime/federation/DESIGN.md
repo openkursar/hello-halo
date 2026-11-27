@@ -652,10 +652,15 @@ term (an elected member doing so closes its room claim and re-enrolls).
   without raising its office term, which rises only once a member of that
   tenure is merged. Behind a gateway that reports no term it waits out the
   retention window and attaches term-less.
-- **Members are asked to rejoin on every claim of the room.** A member that
-  reconnected while the room had no host sent its join into nothing and stays
-  unadmitted, hearing no broadcast, until the gateway times its session out a
-  minute later; a `rejoin-request` addressed to it reaches it there.
+- **Members are asked to rejoin on the first claim of the room after the first
+  host starts, and on the first claim after a refusal** (another node held the
+  room). A member that reconnected while this host did not hold the room sent
+  its join into nothing and stays unadmitted, hearing no broadcast, until the
+  gateway times its session out a minute later; a `rejoin-request` addressed to
+  it reaches it there. A claim after an ordinary reconnect (sleep, a network
+  change) asks nothing: the gateway kept every member admitted while the room
+  was held for this host, and each rejoin costs a presence broadcast and a
+  roster, so asking every member would cost the square of the office's size.
 - **Every admitted node is probed too**, because the holder may be gone when
   the first host returns, and because a node's term says nothing about its log: a
   member may already follow the first host and still hold records an earlier
@@ -687,9 +692,13 @@ term (an elected member doing so closes its room claim and re-enrolls).
   moving its position, and would ask for the same page forever), is answered
   with a snapshot that also carries every finding epoch and record row written
   above its position. A node that had acknowledged the first host's old
-  numbering gets one too. When the holder can only answer with a snapshot (its
-  log no longer reaches the comparison point), its rows are added and a task
-  both sides hold keeps the later change by `updatedAt`.
+  numbering gets one too. A node that can only answer with a snapshot (its log
+  no longer reaches the comparison point) has its rows added and never
+  overwrites a row the first host holds, with one exception: when that node
+  holds the tenure being taken back, a task both sides hold keeps the later
+  change by `updatedAt`, since that tenure ran the office meanwhile and every
+  node is then brought to the merged board. Anywhere else a writer's clock
+  running ahead could replace the office's row with a stale one.
 - **Replicated writes of the other tenure** that reach the first host are
   dropped; the first is logged per sender and tenure, the rest are counted on
   the office health line (`foreignDropped`).
