@@ -8,7 +8,7 @@ import { createAppManagerService } from '../../../../src/main/apps/manager/servi
 import { AppManagerStore } from '../../../../src/main/apps/manager/store'
 import { MIGRATION_NAMESPACE, migrations } from '../../../../src/main/apps/manager/migrations'
 import { createSkillLibrary, subscribeToolSkillSync } from '../../../../src/main/apps/skills'
-import { signedBundleBytes } from '../../../../src/main/services/cli-tools/signature'
+import { signedBundleBytes } from '../../../../src/main/services/cli-tools/contract/signature'
 import { buildBundle, removeTree, writePackage, type BundleSpec, type Files, type PackageSpec } from '../../services/cli-tools/helpers'
 
 vi.mock('node:os', async importOriginal => ({

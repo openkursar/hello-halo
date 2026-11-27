@@ -9,150 +9,36 @@
  * stops a conversation or a terminal from starting.
  */
 
-import { randomUUID } from 'crypto'
 import { existsSync, promises as fsp } from 'fs'
 import { join } from 'path'
-import { Emitter } from '../../platform/event'
-import {
-  CliToolStore,
-  EXTERNAL_VERSION,
-  commandOnPath,
-  toolBlock,
-  type CatalogToolStatus,
-  type CliToolSkillSummary,
-  type CliToolState,
-  type ImportResult,
-  type PackagePreview,
-  type RegisterExternalOptions,
-} from './store'
-import { CliToolError, isCliToolError, type CliToolErrorCode } from './errors'
-import type { CliCredentialBinding } from './credentials'
-import { compareSemver } from '../../../shared/semver'
-import type { CliSupportFilesConfig } from './support-files'
-import { PRESET_CATALOG_FILE, readPresetCatalog, type PresetCatalog } from './preset-catalog'
-import { BUNDLE_MAX_BYTES, readBundle, type BundleReference } from './bundle'
-import { TRUSTED_KEYS_FILE, loadTrustStore, type TrustMode } from './signature'
-import type {
-  CliDeliveryFailureView,
-  CliToolView,
-  CliToolsOverview,
-  CliToolVersionView,
-} from '../../../shared/types/cli-tools'
+import { commandOnPath, type CliToolState } from './state'
+import { CliToolError, isCliToolError, type CliToolErrorCode } from './contract/errors'
+import type { BundleReference } from './contract/bundle'
+import type { ImportResult } from './importer'
+import type { RegisterExternalOptions } from './externals'
+import type { CatalogToolStatus } from './catalog-status'
+import type { CliToolsOverview } from '../../../shared/types/cli-tools'
+import { getHostOptions, getStore, refreshOrganizationTools, requireStore } from './instance'
+import { importPresets, shipsPresets } from './presets'
+import { catalogSignatureMode, importBundleBytes } from './delivery'
+import { buildToolViews, deliveryFailureViews, type UserPackagePreview } from './overview'
 
-export interface CliToolsHostOptions {
-  /** Store root, e.g. `<userData>/cli`. */
-  root: string
-  /** Executable launched as Node. */
-  runtimePath: string
-  /** Directory of the delivery bundles (and plain `.hcli` packages) shipped with the build; null when it has none. */
-  presetDir: string | null
-  /** Tools whose process receives a host-held credential; supplied by the caller, never read here. */
-  credentialBindings?: CliCredentialBinding[]
-  supportFiles?: CliSupportFilesConfig
-}
+export {
+  batchCurrentToolChanges,
+  getPreparedCurrentToolsRevision,
+  initCliTools,
+  onDidChangeCurrentTools,
+  peekOrganizationTools,
+  readCurrentToolSkills,
+  recordCliToolSkill,
+} from './instance'
+export type { CliToolsHostOptions, OrganizationTool } from './instance'
+export { shouldActivatePreset } from './presets'
+export { catalogSignatureMode } from './delivery'
+export { buildToolViews } from './overview'
+export type { UserPackagePreview } from './overview'
 
-/** A usable tool an organization supplied (bundled or delivered) whose skill is installed. */
-export interface OrganizationTool {
-  toolId: string
-  name: string
-  skillName: string
-}
-
-let options: CliToolsHostOptions | null = null
-let store: CliToolStore | null = null
 let prepared: Promise<void> | null = null
-const currentToolsChanged = new Emitter<string>()
-let currentToolBatchDepth = 0
-let batchedRevision: string | undefined
-let organizationTools: readonly OrganizationTool[] = []
-
-/** Fires after a committed change to the current usable tool set. */
-export const onDidChangeCurrentTools = currentToolsChanged.event
-
-/** Publish one current-set notification for a catalog delivery pass. */
-export async function batchCurrentToolChanges<T>(task: () => Promise<T>): Promise<T> {
-  currentToolBatchDepth += 1
-  try {
-    return await task()
-  } finally {
-    if (--currentToolBatchDepth === 0 && batchedRevision !== undefined) {
-      const revision = batchedRevision
-      batchedRevision = undefined
-      currentToolsChanged.fire(revision)
-    }
-  }
-}
-
-export function getPreparedCurrentToolsRevision(): string | undefined {
-  return store?.preparedCurrentToolsRevision
-}
-
-export function readCurrentToolSkills() {
-  return getStore()?.readCurrentToolSkills()
-}
-
-/**
- * Record in a tool's installation where its skill went, or that it has none
- * (the skill could not be installed or was given up to the user). Also
- * refreshes the organization tools the agent is told about.
- */
-export async function recordCliToolSkill(toolId: string, installId: string, skill: { name: string; path: string } | null): Promise<void> {
-  const cliStore = getStore()
-  if (!cliStore) return
-  try {
-    await cliStore.recordSkillLocation(toolId, installId, skill)
-  } catch (err) {
-    console.error('[CliTools] Skill location not recorded', { tool: toolId, message: err instanceof Error ? err.message : String(err) })
-  }
-  await refreshOrganizationTools()
-}
-
-/** Organization tools with an installed skill, from memory; empty until the store is prepared. */
-export function peekOrganizationTools(): readonly OrganizationTool[] {
-  return organizationTools
-}
-
-async function refreshOrganizationTools(): Promise<void> {
-  const cliStore = getStore()
-  if (!cliStore) return
-  try {
-    const state = await cliStore.readState()
-    const next: OrganizationTool[] = []
-    for (const [toolId, tool] of Object.entries(state.tools).sort(([a], [b]) => a.localeCompare(b))) {
-      const record = tool.current ? tool.versions[tool.current] : undefined
-      if (toolBlock(tool) !== null || !record || (record.source !== 'preset' && record.source !== 'catalog')) continue
-      const install = await cliStore.readInstallRecord(toolId)
-      if (!install?.skill || install.installId !== tool.installId) continue
-      next.push({ toolId, name: record.name ?? toolId, skillName: install.skill.name })
-    }
-    organizationTools = next
-  } catch (err) {
-    console.error('[CliTools] Organization tools could not be read', { message: err instanceof Error ? err.message : String(err) })
-  }
-}
-
-export function initCliTools(hostOptions: CliToolsHostOptions): void {
-  options = hostOptions
-}
-
-function getStore(): CliToolStore | null {
-  if (!options) return null
-  if (!store) {
-    store = new CliToolStore({
-      root: options.root,
-      runtimePath: options.runtimePath,
-      runtimeNodeVersion: process.versions.node,
-      credentialBindings: options.credentialBindings,
-      supportFiles: options.supportFiles,
-    })
-    store.onDidChangeCurrentTools(revision => {
-      void refreshOrganizationTools()
-      if (currentToolBatchDepth > 0) batchedRevision = revision
-      else currentToolsChanged.fire(revision)
-    })
-  }
-  return store
-}
 
 /**
  * Delete versions removed while an earlier process could still run them,
@@ -168,6 +54,7 @@ export function prepareCliTools(): Promise<void> {
 
 async function runPrepare(): Promise<void> {
   const cliStore = getStore()
+  const options = getHostOptions()
   if (!cliStore || !options) return
   try {
     if (!existsSync(join(options.root, 'state.json')) && !(await shipsPresets(options.presetDir))) return
@@ -182,146 +69,6 @@ async function runPrepare(): Promise<void> {
       message: err instanceof Error ? err.message : String(err),
     })
   }
-}
-
-async function shipsPresets(presetDir: string | null): Promise<boolean> {
-  if (!presetDir || !existsSync(presetDir)) return false
-  return (await fsp.readdir(presetDir)).some(isPresetPackage)
-}
-
-function isPresetPackage(name: string): boolean {
-  return name.endsWith('.hcli') || name.endsWith('.zip')
-}
-
-interface PresetStamp {
-  files: Array<{ name: string; size: number; mtimeMs: number }>
-}
-
-/**
- * Import what the build ships in its preset directory: delivery bundles
- * (`*.zip`), each checked against the build's catalog snapshot exactly as a
- * catalog download is, and plain `.hcli` packages, which carry no skill of
- * their own. A preset becomes current only when the tool has no current
- * version or its current version also came from a preset; a bundle further
- * needs to be newly installed and above the current version, so an older
- * build never takes back a version a newer one or the catalog set. An
- * unchanged preset directory is skipped by its stamp, so later launches
- * re-hash nothing.
- */
-async function importPresets(cliStore: CliToolStore, presetDir: string, root: string): Promise<void> {
-  if (!existsSync(presetDir)) return
-  const entries = await fsp.readdir(presetDir)
-  const names = entries.filter(isPresetPackage).sort()
-  if (names.length === 0) return
-  const metadata = entries.filter(name => name === PRESET_CATALOG_FILE || name === TRUSTED_KEYS_FILE)
-  const files: PresetStamp['files'] = []
-  for (const name of [...names, ...metadata]) {
-    const stat = await fsp.stat(join(presetDir, name))
-    files.push({ name, size: stat.size, mtimeMs: Math.trunc(stat.mtimeMs) })
-  }
-  const stampFile = join(root, 'preset-stamp.json')
-  const stamp = JSON.stringify({ files } satisfies PresetStamp)
-  const previous = await fsp.readFile(stampFile, 'utf-8').catch(() => '')
-  if (previous === stamp) return
-
-  let failures = 0
-  let catalog: PresetCatalog | undefined
-  if (entries.includes(PRESET_CATALOG_FILE)) {
-    try {
-      catalog = await readPresetCatalog(join(presetDir, PRESET_CATALOG_FILE))
-    } catch (err) {
-      failures += 1
-      console.error('[CliTools] Bundled CLI catalog unreadable; bundled bundles are not imported', {
-        message: err instanceof Error ? err.message : String(err),
-      })
-    }
-  }
-  for (const name of names) {
-    try {
-      const state = await cliStore.readState()
-      const bundled = name.endsWith('.zip')
-      const result = bundled
-        ? await importPresetBundle(cliStore, presetDir, name, catalog)
-        : await cliStore.importPackage(join(presetDir, name), { source: 'preset', activate: false })
-      const tool = (await cliStore.readState()).tools[result.id]
-      const current = state.tools[result.id]?.current
-      const canActivate = !bundled ||
-        (result.installed && !tool?.revoked && (!current || (current !== EXTERNAL_VERSION && compareSemver(result.version, current) > 0)))
-      if (canActivate && shouldActivatePreset(state, result.id, result.version) && tool && tool.current !== result.version) {
-        await cliStore.activateVersion(result.id, result.version)
-      }
-    } catch (err) {
-      failures += 1
-      console.error('[CliTools] Bundled tool not imported; the installed versions are unchanged', {
-        file: name,
-        code: isCliToolError(err) ? err.code : 'UNEXPECTED',
-        message: err instanceof Error ? err.message : String(err),
-      })
-    }
-  }
-  // A failed preset is retried on the next launch.
-  if (failures === 0) {
-    await fsp.mkdir(root, { recursive: true })
-    await fsp.writeFile(stampFile, stamp, 'utf-8')
-  }
-  console.log('[CliTools] Bundled tools checked', { packages: names.length, failures })
-}
-
-async function importPresetBundle(
-  cliStore: CliToolStore,
-  presetDir: string,
-  name: string,
-  catalog: PresetCatalog | undefined,
-): Promise<ImportResult> {
-  const ref = catalog?.bundle(name)
-  if (!ref) throw new CliToolError('PACKAGE_INVALID', 'bundled bundle is not named by the bundled CLI catalog')
-  if (catalog!.revoked(ref.id)) throw new CliToolError('PACKAGE_INVALID', 'bundled CLI catalog marks this tool as revoked')
-  return importBundleBytes(cliStore, await readFileWithin(join(presetDir, name), BUNDLE_MAX_BYTES), ref, 'preset', false)
-}
-
-async function readFileWithin(file: string, maxBytes: number): Promise<Buffer> {
-  const stat = await fsp.stat(file)
-  if (stat.size > maxBytes) throw new CliToolError('PACKAGE_INVALID', 'bundle exceeds its size limit')
-  return fsp.readFile(file)
-}
-
-/**
- * Verify a bundle and import its CLI package with the bundle's revision and
- * skill. Identical installed content only takes the new skill.
- */
-async function importBundleBytes(
-  cliStore: CliToolStore,
-  bytes: Uint8Array,
-  ref: BundleReference,
-  source: 'preset' | 'catalog',
-  activate: boolean,
-): Promise<ImportResult> {
-  const bundle = await readBundle(bytes, ref, await loadTrustStore(trustFile()))
-  const dir = join(options!.root, 'downloads')
-  const archive = join(dir, `${randomUUID()}.hcli`)
-  await fsp.mkdir(dir, { recursive: true })
-  try {
-    await fsp.writeFile(archive, bundle.hcli, { flag: 'wx' })
-    return await cliStore.importPackage(archive, {
-      source,
-      expectedArchiveSha256: bundle.cli.archiveSha256,
-      expectedIntegrity: bundle.cli.integrity,
-      expectedTool: { id: ref.id, version: ref.version },
-      activate,
-      bundle,
-    })
-  } finally {
-    await fsp.rm(archive, { force: true }).catch(() => undefined)
-  }
-}
-
-function trustFile(): string | null {
-  return options?.presetDir ? join(options.presetDir, TRUSTED_KEYS_FILE) : null
-}
-
-/** Whether bundle signatures are checked on this build (see signature.ts). */
-export async function catalogSignatureMode(): Promise<TrustMode> {
-  return (await loadTrustStore(trustFile())).mode
 }
 
 /** Installed tools once the store is prepared; null when the host has no store. */
@@ -380,12 +127,6 @@ export async function applyCatalogStatus(catalog: CatalogToolStatus[]): Promise<
   return cliStore.applyCatalogStatus(catalog)
 }
 
-function requireStore(): CliToolStore {
-  const cliStore = getStore()
-  if (!cliStore) throw new CliToolError('RUNTIME_MISSING', 'the CLI tool store is not available in this process')
-  return cliStore
-}
-
 /** The installed tools as the management view shows them. */
 export async function getCliToolsOverview(): Promise<CliToolsOverview> {
   const cliStore = getStore()
@@ -401,77 +142,6 @@ export async function getCliToolsOverview(): Promise<CliToolsOverview> {
     pendingCleanup: state.pendingCleanup?.length ?? 0,
     deliveryFailures: deliveryFailureViews(state),
   }
-}
-
-function deliveryFailureViews(state: CliToolState): CliDeliveryFailureView[] {
-  return Object.entries(state.deliveryFailures ?? {}).map(([key, failure]) => {
-    const at = key.lastIndexOf('@')
-    return { id: key.slice(0, at), version: key.slice(at + 1), code: failure.code }
-  })
-}
-
-/**
- * Pure projection of state; exported for tests. `launched` holds the store
- * directories this process gave launchers to: a version among them that is no
- * longer current may still run a command, so its removal waits.
- */
-export function buildToolViews(
-  state: CliToolState,
-  launched: ReadonlySet<string> = new Set(),
-  skills: Record<string, CliToolSkillSummary> = {},
-): CliToolView[] {
-  return Object.entries(state.tools).map(([id, tool]): CliToolView => {
-    const block = toolBlock(tool)
-    const current = tool.current ? tool.versions[tool.current] : undefined
-    const versions: CliToolVersionView[] = Object.entries(tool.versions)
-      .sort(([a], [b]) => (a === EXTERNAL_VERSION ? 1 : b === EXTERNAL_VERSION ? -1 : compareSemver(b, a)))
-      .map(([version, record]) => ({
-        version,
-        source: record.source,
-        current: tool.current === version,
-        commands: record.commands.map(c => c.name),
-        importedAt: record.importedAt,
-        ...(record.minNode ? { minNode: record.minNode } : {}),
-        ...(record.sideEffects ? { sideEffects: record.sideEffects } : {}),
-        ...(record.auth ? { auth: record.auth } : {}),
-        ...(record.withdrawn ? { withdrawn: true } : {}),
-        inUse: tool.current !== version && !!record.dir && launched.has(record.dir),
-        removable: tool.current !== version && record.source !== 'preset' && !(record.source === 'catalog' && tool.autoInstall),
-        ...(record.external
-          ? {
-              external: {
-                path: record.external.path,
-                interpreter: record.external.interpreter,
-                registeredAt: record.external.registeredAt,
-                ...(record.external.changed ? { changed: record.external.changed } : {}),
-              },
-            }
-          : {}),
-      }))
-    const named = current ?? Object.values(tool.versions).find(v => v.name)
-    return {
-      id,
-      name: named?.name ?? id,
-      ...(named?.description ? { description: named.description } : {}),
-      current: tool.current,
-      status: block ?? 'available',
-      disabled: tool.disabled === true,
-      revoked: tool.revoked,
-      delisted: tool.delisted === true,
-      ...(tool.catalogUpdate ? { catalogUpdate: tool.catalogUpdate } : {}),
-      hasPreset: Object.values(tool.versions).some(v => v.source === 'preset'),
-      adminManaged: tool.autoInstall === true,
-      commands: current?.commands.map(c => c.name) ?? [],
-      ...(skills[id] ? { skill: { ...skills[id] } } : {}),
-      versions,
-    }
-  }).sort((a, b) => a.name.localeCompare(b.name))
-}
-
-export interface UserPackagePreview extends PackagePreview {
-  existing: { current: string | null; currentSource: CliToolView['versions'][number]['source'] | null } | null
-  sameVersion: 'identical' | 'conflict' | null
-  clashes: Record<string, 'tool' | 'path' | null>
 }
 
 /**
@@ -564,17 +234,4 @@ export async function reconfirmExternalProgram(id: string): Promise<void> {
   const cliStore = requireStore()
   await prepareCliTools()
   await cliStore.reconfirmExternal(id)
-}
-
-/**
- * Whether a bundled version may replace a tool's current version: when it has
- * none, when that also came from a preset, or when a newer build ships a
- * higher version of a tool the administrator delivers.
- */
-export function shouldActivatePreset(stateBefore: CliToolState, toolId: string, version: string): boolean {
-  const tool = stateBefore.tools[toolId]
-  if (!tool?.current) return true
-  const source = tool.versions[tool.current]?.source
-  if (source === 'preset') return true
-  return source === 'catalog' && tool.autoInstall === true && compareSemver(version, tool.current) > 0
 }

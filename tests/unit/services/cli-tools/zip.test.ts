@@ -3,8 +3,8 @@ import { randomBytes } from 'crypto'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { strToU8, zipSync } from 'fflate'
-import { readZip, sha256Sliced } from '../../../../src/main/services/cli-tools/zip'
-import { readBundle } from '../../../../src/main/services/cli-tools/bundle'
+import { readZip, sha256Sliced } from '../../../../src/main/services/cli-tools/contract/zip'
+import { readBundle } from '../../../../src/main/services/cli-tools/contract/bundle'
 import { buildBundle, makeTempDir, removeTree, writePackage } from './helpers'
 
 /** Counts event-loop turns until stopped: a stalled main thread counts none. */

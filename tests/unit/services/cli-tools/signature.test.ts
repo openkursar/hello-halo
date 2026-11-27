@@ -15,7 +15,7 @@ import {
   parseTrustStore,
   signedBundleBytes,
   type BundleSignature,
-} from '../../../../src/main/services/cli-tools/signature'
+} from '../../../../src/main/services/cli-tools/contract/signature'
 import { makeTempDir, removeTree } from './helpers'
 
 const VECTOR_TRUST = JSON.stringify({

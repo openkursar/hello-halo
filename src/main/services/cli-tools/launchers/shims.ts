@@ -27,7 +27,7 @@
  */
 
 import { win32 } from 'path'
-import { CliToolError } from './errors'
+import { CliToolError } from '../contract/errors'
 
 /** File name of the argv preload, written next to a view's `bin/`. */
 export const ARGV_PRELOAD_FILE = 'argv-preload.cjs'

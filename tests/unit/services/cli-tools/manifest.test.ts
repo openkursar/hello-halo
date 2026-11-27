@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CliToolError, parseCliManifest } from '../../../../src/main/services/cli-tools'
-import { assertManifestSupported, isSafeRelativePath } from '../../../../src/main/services/cli-tools/manifest'
+import { assertManifestSupported, isSafeRelativePath } from '../../../../src/main/services/cli-tools/contract/manifest'
 import { buildManifest } from './helpers'
 
 const host = { platform: 'darwin', arch: 'arm64', nodeVersion: '24.21.0' }

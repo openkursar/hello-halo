@@ -1,8 +1,8 @@
 import { createHash } from 'crypto'
 import { constants, promises as fsp, type Stats } from 'fs'
 import { isAbsolute, join, parse, relative, sep } from 'path'
-import { CliToolError } from './errors'
-import { isSafeRelativePath } from './manifest'
+import { CliToolError } from './contract/errors'
+import { isSafeRelativePath } from './contract/manifest'
 
 export const BASE_SUPPORT_FILE = '.halo-support.json'
 const PACKAGE_ROOTS = new Set(['payload', 'manifest.json', 'guide', 'licenses'])

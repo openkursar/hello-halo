@@ -9,7 +9,7 @@
 
 import { z } from 'zod'
 import { CliToolError } from './errors'
-import { meetsMinimumVersion } from '../../../shared/semver'
+import { meetsMinimumVersion } from '../../../../shared/semver'
 
 export const CLI_MANIFEST_SCHEMA = 'halo.cli/1'
 

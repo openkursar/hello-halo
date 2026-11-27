@@ -34,6 +34,33 @@ management UI for installed tools reach it through
 `controllers/cli-tools.controller.ts` (see "Local management"). Callers depend
 only on `index.ts`.
 
+### Files
+
+A file imports only files listed above it; `contract/` imports nothing else here.
+
+```
+contract/                 package, bundle, signature, zip, archive, payload, preset catalog, error codes
+state.ts                  state.json records and rules: usable tools, revision, install ids, file helpers
+support-files.ts          the deployment's support files: load, place, check, launch preload
+launchers/credentials.ts  credential bindings and their preload
+context.ts                what CliToolStore hands its modules (settings, caches, state access)
+support-variants.ts       which root a version runs from; publishes support variants
+launchers/shims.ts        launcher and argv preload text
+launchers/writer.ts       keeps tools/<id>/ in line with state
+skills.ts                 skill names and text, stored bundle skills, management summaries
+lifecycle.ts              current version, revoke, disable, remove, deferred cleanup
+importer.ts               import transaction, preview, bundle records
+externals.ts              registered existing programs
+catalog-status.ts         catalog status and delivery failures
+store.ts                  CliToolStore: serialized mutations, writeState, launcher sync
+instance.ts               the process's store, change batching, organization tools
+delivery.ts               bundle install from bytes, trust file
+presets.ts                bundled tools
+overview.ts               management view projection
+host.ts                   prepare and every host call that waits for it (the host surface)
+index.ts                  public surface
+```
+
 ## Package contract (`halo.cli/1`)
 
 A package is a zip archive with this layout:
@@ -247,7 +274,7 @@ Every usable tool (`toolBlock(tool) === null`, with commands) has a directory
 
 ```
 tools/<id>/bin/<command>        sh launcher (and <command>.cmd on Windows)
-tools/<id>/argv-preload.cjs     argv fix (see shims.ts)
+tools/<id>/argv-preload.cjs     argv fix (see launchers/shims.ts)
 tools/<id>/support-<n>.cjs      required support file check, when configured
 tools/<id>/credential-<n>.cjs   credential preload, for a bound tool
 tools/<id>/install.json         the installation record
@@ -312,7 +339,7 @@ launchers in this process is deleted at once, and one that cannot be deleted
 now also waits. `launchedDirs()` exposes that set; the management view shows
 such a version as in use.
 
-### Delivery bundles (`bundle.ts`)
+### Delivery bundles (`contract/bundle.ts`)
 
 A delivery bundle is a zip holding `bundle.json`, an optional `bundle.sig`,
 `cli.hcli` (the approved package, byte for byte) and `skill/` (SKILL.md and
@@ -354,7 +381,7 @@ when the tool uses its identity.
 ### Credential bindings
 
 `CliToolStoreOptions.credentialBindings` lists tools whose process receives a
-host-held credential (`credentials.ts`; supplied by enterprise-identity, see
+host-held credential (`launchers/credentials.ts`; supplied by enterprise-identity, see
 its DESIGN.md). A binding applies only to a version whose source is `preset` or
 `catalog`; a user import or a registered program of the same id never gets
 one. Invalid bindings (reserved or malformed variable names such as `PATH`,
@@ -535,7 +562,7 @@ For each tool with a catalog version installed:
   overview returns them for the tools page.
 - A failed catalog read changes nothing.
 
-**Signatures (A07).** `signature.ts` checks a bundle's `bundle.sig`
+**Signatures (A07).** `contract/signature.ts` checks a bundle's `bundle.sig`
 (`{alg: 'ed25519', keyId, value}`) with Ed25519 over
 `"halo.cli.bundle/1\n"` followed by the raw bytes of its `bundle.json`. Trust
 comes from `<presetDir>/trusted-keys.json` (`halo.cli.trust/1`, raw 32-byte
@@ -592,7 +619,7 @@ store calls; the catalog routes take no token) and hands this service the bytes.
 
 Nothing runs on the startup path or when a session starts. Bootstrap only
 stores paths; the work runs once in an idle task. There is no watcher or scan.
-Packages and bundles are read by `zip.ts`: only the zip directory is parsed on
+Packages and bundles are read by `contract/zip.ts`: only the zip directory is parsed on
 the main thread; entries inflate on the libuv thread pool and digests are
 hashed in 4 MiB slices, so a large delivery never stalls windows or IPC.
 

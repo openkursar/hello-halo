@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { dirname, join } from 'path'
 import { strToU8, zipSync } from 'fflate'
 import { CliToolError, CliToolStore, buildToolViews, cliSkillName } from '../../../../src/main/services/cli-tools'
-import { readBundle } from '../../../../src/main/services/cli-tools/bundle'
+import { readBundle } from '../../../../src/main/services/cli-tools/contract/bundle'
 import { buildBundle, defaultPayload, makeTempDir, removeTree, writePackage, type Files } from './helpers'
 
 const silent = { log: () => undefined, error: () => undefined }

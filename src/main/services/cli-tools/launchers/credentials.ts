@@ -21,7 +21,7 @@
  */
 
 import { isAbsolute } from 'path'
-import type { CliToolSource } from './store'
+import type { CliToolSource } from '../state'
 
 export interface CliCredentialBinding {
   /** Tool id the binding applies to. */

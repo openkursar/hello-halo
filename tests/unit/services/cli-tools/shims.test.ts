@@ -6,7 +6,7 @@ import {
   renderCmdLauncher,
   renderShLauncher,
   shQuote,
-} from '../../../../src/main/services/cli-tools/shims'
+} from '../../../../src/main/services/cli-tools/launchers/shims'
 
 const posix = { runtimePath: '/rt/Electron Helper', preloadPath: '/v/k/argv-preload.cjs', entryPath: '/s/entry.js' }
 const win = {

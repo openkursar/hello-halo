@@ -4,7 +4,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { createRequire } from 'module'
 import { runInNewContext } from 'vm'
-import { renderCredentialPreload } from '../../../src/main/services/cli-tools/credentials'
+import { renderCredentialPreload } from '../../../src/main/services/cli-tools/launchers/credentials'
 
 const faults = vi.hoisted(() => ({ replace: new Set<string>(), remove: new Set<string>() }))
 vi.mock('fs', async importOriginal => {

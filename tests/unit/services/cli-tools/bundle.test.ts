@@ -6,8 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { generateKeyPairSync, sign } from 'crypto'
 import { readFileSync } from 'fs'
 import { CliToolError } from '../../../../src/main/services/cli-tools'
-import { readBundle, skillPackageSha256 } from '../../../../src/main/services/cli-tools/bundle'
-import { parseTrustStore, signedBundleBytes, type TrustStore } from '../../../../src/main/services/cli-tools/signature'
+import { readBundle, skillPackageSha256 } from '../../../../src/main/services/cli-tools/contract/bundle'
+import { parseTrustStore, signedBundleBytes, type TrustStore } from '../../../../src/main/services/cli-tools/contract/signature'
 import { buildBundle, makeTempDir, removeTree, writePackage } from './helpers'
 
 const OFF: TrustStore = { mode: 'off', keys: new Map() }
