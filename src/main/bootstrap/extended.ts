@@ -57,7 +57,7 @@ import {
   isNativeConversationBusy,
 } from '../services/conversation-interop'
 import { setConversationInteropFactory } from '../services/agent/toolsets/broker'
-import { followOrganizationSignIn, getAISourceManager, startGroupRouting, watchCatalogSignals, watchListedSources } from '../services/ai-sources'
+import { followOrganizationSignIn, getAISourceManager, startGroupRouting, watchListedSources } from '../services/ai-sources'
 import { setRequestCredentialResolver } from '../openai-compat-router'
 import { initSpaceMemoryConsolidation, disposeSpaceMemoryConsolidation } from '../services/memory-consolidation'
 import { markExtendedServicesReady } from './state'
@@ -79,6 +79,7 @@ import { initTaskState } from '../platform/task-state'
 import { initScheduler, shutdownScheduler } from '../platform/scheduler'
 import { combinedDisposable } from '../platform/event'
 import { initMemory } from '../platform/memory'
+import { watchAppSignals } from '../platform/refresh'
 import { initAppManager, shutdownAppManager, getAppManager } from '../apps/manager'
 import { initAppRuntime, shutdownAppRuntime, getEventRouter, getActivityStore, getImSessionRegistry, isNativeChatGone, onNativeChatDeleted, createDigitalHumanConversationSource, createRunConversationSource, deliverRunCollaborationSource, releaseTeamEpochSessions, getAppRuntime, beginWorkspaceRecovery, setWorkspaceInitialization } from '../apps/runtime'
 import { initTeamStore, shutdownTeamStore, getTeamStore, initTeamService, shutdownTeamService, getTeamService, collabReportOwnership, releaseCollaboration, releaseCollaborationsOfApp } from '../apps/team'
@@ -186,7 +187,7 @@ function startModelCatalogFreshness(): void {
     sendToRenderer('ai-sources:catalog-changed', event)
     broadcastToAll('ai-sources:catalog-changed', { ...event })
   })
-  const stopSignals = watchCatalogSignals(signal => void manager.refreshStaleCatalogs(signal))
+  const stopSignals = watchAppSignals(signal => void manager.refreshStaleCatalogs(signal))
   stopModelCatalogFreshness = () => {
     stopSignals()
     stopListing()
@@ -196,7 +197,7 @@ function startModelCatalogFreshness(): void {
 
 /** The CLI catalog follows the same focus and wake moments; its startup read is an idle task. */
 function startCliCatalogFreshness(): void {
-  const stopSignals = watchCatalogSignals(signal => void requestCliCatalogSync(signal))
+  const stopSignals = watchAppSignals(signal => void requestCliCatalogSync(signal))
   const stopBackstop = startCliCatalogBackstop()
   stopCliCatalogFreshness = () => {
     stopSignals()

@@ -63,6 +63,10 @@ Platform Layer (src/main/platform)
                   flushes startup arrivals on readiness; see its DESIGN.md)
   - file-cache  : caches of values derived from files, valid while the file's
                   stamp (size + mtime + inode) is unchanged (`createStampedLru`)
+  - refresh     : the one background-refresh mechanism — RefreshSchedule
+                  (freshness, backoff, one run at a time), app signals (window
+                  focus, wake) and a jittered backstop timer; callers own the
+                  request (model catalogs, CLI catalog). See its DESIGN.md
 
 Foundation Layer (src/main/foundation)  ← bedrock, zero upward deps
   - config.service, config-encryption, crypto-envelope, credential-safety
@@ -144,7 +148,7 @@ src/
 │   │                                  #   (cross-node offices: coordinator, manager, feed
 │   │                                  #   substrate log/, ctrl-feed, session-feed, authority/),
 │   │                                  #   runtime/im-channels (IM providers)
-│   ├── platform/                      # Platform Layer (store, scheduler, event, memory, background)
+│   ├── platform/                      # Platform Layer (store, scheduler, event, memory, background, refresh, ...)
 │   ├── openai-compat-router/          # Anthropic <-> OpenAI bridge; identity.ts is its pure Node identity surface
 │   └── services/                      # Domain services — grouped by role:
 │       ├── agent/                     # Agent engine — largest subsystem. See agent/DESIGN.md
@@ -1271,6 +1275,7 @@ When touching a module, read its design doc first:
 - `src/main/platform/scheduler/DESIGN.md`
 - `src/main/platform/memory/DESIGN.md`
 - `src/main/platform/background/DESIGN.md`
+- `src/main/platform/refresh/DESIGN.md` — Background refresh: when a refresh is due, one at a time, focus/wake signals, the backstop timer
 - `src/main/apps/runtime/federation/DESIGN.md` — cross-node office federation (read before any team/federation change)
 - `src/main/apps/runtime/federation/log/DESIGN.md` — unified feed substrate (durable outbox / replication)
 - `src/renderer/stores/chat/DESIGN.md` — chat store: one page over space and digital-human conversations (conversation sources, active conversation, turn settle, cache)

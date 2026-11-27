@@ -3,7 +3,7 @@
  * delivery pass that installs the tools it marks `autoInstall`.
  *
  * Reads are asked for by events (startup, sign-in, window focus, wake, the
- * tools page) plus an hourly backstop; CliCatalogSchedule decides which of
+ * tools page) plus an hourly backstop; a RefreshSchedule decides which of
  * them reach the network. The user's "Sync" ignores freshness. Every read
  * applies revocation, withdrawal, delisting and administrator texts (see
  * cli-catalog.ts), then delivers.
@@ -37,6 +37,7 @@ import {
   type CliToolRecord,
   type CliToolState,
 } from '../../services/cli-tools'
+import { RefreshSchedule, startRefreshBackstop } from '../../platform/refresh'
 import { compareSemver } from '../../../shared/semver'
 import { STORE_NOT_SIGNED_IN } from '../../../shared/store/store-types'
 import type { CliCatalogSyncResult } from '../../../shared/store/store-types'
@@ -57,43 +58,15 @@ export const CLI_CATALOG_MAX_RETRY_MS = 60 * 60_000
 const BACKSTOP_MS = 60 * 60_000
 const BACKSTOP_JITTER_MS = 3 * 60_000
 
+/** A successful read stays fresh; a failed one backs off, doubling up to an hour. */
+const TIMING = { freshMs: CLI_CATALOG_FRESH_MS, retryMs: CLI_CATALOG_RETRY_MS, maxRetryMs: CLI_CATALOG_MAX_RETRY_MS }
+
 /** Package refusals that would repeat on every attempt; anything else is retried. */
 const PERMANENT_REFUSALS = new Set<CliToolErrorCode>([
   'PACKAGE_INVALID', 'MANIFEST_INVALID', 'DIGEST_MISMATCH', 'PATH_UNSAFE', 'PLATFORM_UNSUPPORTED',
   'NATIVE_NOT_ALLOWED', 'RUNTIME_KIND_UNSUPPORTED', 'RUNTIME_VERSION_UNSUPPORTED', 'VERSION_CONFLICT',
   'SIGNATURE_MISSING', 'SIGNATURE_INVALID',
 ])
-
-/**
- * When the next read is worth making. A successful read stays fresh for
- * CLI_CATALOG_FRESH_MS; a failed one backs off from CLI_CATALOG_RETRY_MS,
- * doubling up to CLI_CATALOG_MAX_RETRY_MS. With nobody signed in nothing was
- * asked of the server, so the next event may try again after the short wait.
- */
-export class CliCatalogSchedule {
-  private dueAt = 0
-  private failures = 0
-
-  constructor(private readonly now: () => number = Date.now) {}
-
-  isDue(): boolean {
-    return this.now() >= this.dueAt
-  }
-
-  succeeded(): void {
-    this.failures = 0
-    this.dueAt = this.now() + CLI_CATALOG_FRESH_MS
-  }
-
-  failed(): void {
-    this.dueAt = this.now() + Math.min(CLI_CATALOG_RETRY_MS * 2 ** this.failures, CLI_CATALOG_MAX_RETRY_MS)
-    this.failures += 1
-  }
-
-  signedOut(): void {
-    this.dueAt = this.now() + CLI_CATALOG_RETRY_MS
-  }
-}
 
 /** `realign` takes the listed bundle of the version already current. */
 export type DeliveryStep = { action: 'install' | 'activate' | 'realign'; version: string }
@@ -219,24 +192,11 @@ async function syncOnce(retryRefused: boolean): Promise<CliCatalogSyncResult> {
   return result
 }
 
-const schedule = new CliCatalogSchedule()
-let running: Promise<CliCatalogSyncResult> | null = null
-let backstop: ReturnType<typeof setTimeout> | null = null
+const schedule = new RefreshSchedule(TIMING)
+let backstop: (() => void) | null = null
 
 function run(retryRefused = false): Promise<CliCatalogSyncResult> {
-  running ??= batchCurrentToolChanges(() => syncOnce(retryRefused))
-    .then(result => {
-      schedule.succeeded()
-      return result
-    }, (error: unknown) => {
-      if (error instanceof Error && error.message === STORE_NOT_SIGNED_IN) schedule.signedOut()
-      else schedule.failed()
-      throw error
-    })
-    .finally(() => {
-      running = null
-    })
-  return running
+  return schedule.run(() => batchCurrentToolChanges(() => syncOnce(retryRefused)))
 }
 
 /**
@@ -246,7 +206,7 @@ function run(retryRefused = false): Promise<CliCatalogSyncResult> {
  */
 export async function requestCliCatalogSync(trigger: CliCatalogTrigger): Promise<CliCatalogSyncResult | null> {
   if (!hasCliCatalogSource()) return null
-  if (!running && trigger !== 'sign-in' && !schedule.isDue()) return null
+  if (!schedule.running && trigger !== 'sign-in' && !schedule.isDue()) return null
   try {
     return await run()
   } catch (error) {
@@ -264,7 +224,7 @@ export async function requestCliCatalogSync(trigger: CliCatalogTrigger): Promise
  */
 export async function syncCliCatalogNow(): Promise<CliCatalogSyncResult> {
   if (!hasCliCatalogSource()) return { installed: [], failed: [], changed: 0, updates: 0 }
-  while (running) await running.catch(() => undefined)
+  while (schedule.running) await schedule.running.catch(() => undefined)
   return run(true)
 }
 
@@ -273,17 +233,9 @@ export async function syncCliCatalogNow(): Promise<CliCatalogSyncResult> {
  * as one that only runs scheduled digital humans. Returns the stop function.
  */
 export function startCliCatalogBackstop(): () => void {
-  const arm = (): void => {
-    const delay = BACKSTOP_MS + Math.round((Math.random() * 2 - 1) * BACKSTOP_JITTER_MS)
-    backstop = setTimeout(() => {
-      void requestCliCatalogSync('backstop')
-      arm()
-    }, delay)
-    backstop.unref?.()
-  }
-  if (!backstop) arm()
+  backstop ??= startRefreshBackstop(BACKSTOP_MS, BACKSTOP_JITTER_MS, () => void requestCliCatalogSync('backstop'))
   return () => {
-    if (backstop) clearTimeout(backstop)
+    backstop?.()
     backstop = null
   }
 }

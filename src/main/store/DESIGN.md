@@ -447,9 +447,10 @@ a service), and the store stays the only owner of source transport.
   them from the view, and a failed read applies nothing.
 - **When the catalog is read.** `backend/cli-catalog-sync.ts` decides.
   Events ask for a read: the launch idle task, sign-in, window focus, wake
-  (`watchCatalogSignals`, shared with the AI source catalog), opening the
-  tools page, and an hourly backstop (±3 min) for machines that only run
-  scheduled work. `CliCatalogSchedule` lets an event through only when the
+  (`watchAppSignals` from `platform/refresh`, as the AI source catalog
+  uses), opening the tools page, and an hourly backstop (±3 min,
+  `startRefreshBackstop`) for machines that only run scheduled work. A
+  `RefreshSchedule` lets an event through only when the
   last read is older than 15 minutes; a failed read backs off from 2 minutes,
   doubling to 60. Sign-in and the user's "Sync" ignore freshness. Concurrent
   requests share one read. Each read sends the previous `ETag` as

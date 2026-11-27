@@ -535,34 +535,6 @@ describe('cli catalog: administrator delivery', () => {
     await sync.syncCliCatalogNow()
     expect(fetchCliCatalog).toHaveBeenCalledTimes(3)
   })
-
-  it('stays fresh after a read and backs off after failures', async () => {
-    const { sync } = await load(null)
-    let now = 0
-    const schedule = new sync.CliCatalogSchedule(() => now)
-    expect(schedule.isDue()).toBe(true)
-
-    schedule.succeeded()
-    now = sync.CLI_CATALOG_FRESH_MS - 1
-    expect(schedule.isDue()).toBe(false)
-    now += 1
-    expect(schedule.isDue()).toBe(true)
-
-    const waits: number[] = []
-    for (let i = 0; i < 7; i++) {
-      const start = now
-      schedule.failed()
-      while (!schedule.isDue()) now += 1000
-      waits.push(now - start)
-    }
-    expect(waits.slice(0, 3)).toEqual([sync.CLI_CATALOG_RETRY_MS, sync.CLI_CATALOG_RETRY_MS * 2, sync.CLI_CATALOG_RETRY_MS * 4])
-    expect(waits[6]).toBe(sync.CLI_CATALOG_MAX_RETRY_MS)
-
-    schedule.signedOut()
-    expect(schedule.isDue()).toBe(false)
-    now += sync.CLI_CATALOG_RETRY_MS
-    expect(schedule.isDue()).toBe(true)
-  })
 })
 
 describe('cli catalog: version order and what this device can install', () => {
