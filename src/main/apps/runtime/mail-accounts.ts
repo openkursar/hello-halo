@@ -217,11 +217,7 @@ function isSameMailbox(own: EmailAccount, organization: EmailAccount, servers: E
 
 /** The mailboxes a turn may use, the person's own first; never throws. */
 export async function listMailAccounts(scope: MailAccountScope): Promise<EmailAccount[]> {
-  const own = accountFromChannel(
-    getConfig().notificationChannels?.email,
-    getServiceDefaults()?.email,
-    'set up in Halo settings',
-  )
+  const own = ownAccount()
   let organization: EmailAccount | undefined
   if (scope.organization) {
     try {
@@ -242,7 +238,26 @@ export async function listMailAccounts(scope: MailAccountScope): Promise<EmailAc
  */
 export function offersMailbox(): boolean {
   if (getEnterpriseMailConfig()) return true
-  return !!accountFromChannel(getConfig().notificationChannels?.email, getServiceDefaults()?.email, 'set up in Halo settings')
+  return !!ownAccount()
+}
+
+function ownAccount(): EmailAccount | undefined {
+  return accountFromChannel(getConfig().notificationChannels?.email, getServiceDefaults()?.email, 'set up in Halo settings')
+}
+
+/**
+ * Whether the calendar tools come with the email tools, by one rule for every
+ * entry: some mailbox the turn may use has a calendar. From the listed
+ * mailboxes when a turn has them; otherwise ({@link calendarOfferedNow}) from
+ * the settings and the sign-in as they stand, without loading anything.
+ */
+export function calendarOffered(accounts: EmailAccount[]): boolean {
+  return accounts.some(account => account.hasCalendar)
+}
+
+export function calendarOfferedNow(scope: MailAccountScope): boolean {
+  if (ownAccount()?.hasCalendar) return true
+  return scope.organization && !!getEnterpriseMailConfig()?.caldavUrl && !!peekEnterpriseIdentityState().mailbox
 }
 
 export function mailAccountSource(scope: MailAccountScope): EmailAccountSource {

@@ -131,6 +131,7 @@ vi.mock('../../../../src/main/services/official-docs-mcp', () => ({
 }))
 
 vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  calendarOffered: () => false,
   listMailAccounts: async () => [],
   mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
 }))

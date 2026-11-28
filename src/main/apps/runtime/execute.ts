@@ -71,7 +71,7 @@ import { createOcrMcpServer } from '../../services/ocr'
 import { createApiRefMcpServer } from '../../services/api-ref'
 import { buildBaseToolset } from '../../services/agent/toolsets/base'
 import { createEmailMcpServer } from '../../services/email-mcp'
-import { listMailAccounts, mailAccountSource } from './mail-accounts'
+import { calendarOffered, listMailAccounts, mailAccountSource } from './mail-accounts'
 import { createConversationCollabMcpServer, resolveConversationCollab } from './conversation-collab'
 import { withheldWebSearch, withholdWebSearchBuiltins } from './web-search-switch'
 import { buildRunSenderKey } from '../../../shared/apps/im-keys'
@@ -446,7 +446,9 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     const notifyAvail = resolveNotifyAvailability(app, config.notificationChannels, imSessions)
     // A run is always its owner's own, so the mailbox a sign-in brings is theirs to use.
     const mailScope = { organization: true }
-    const mailboxAvailable = usesEmail && (await listMailAccounts(mailScope)).length > 0
+    const mailboxes = usesEmail ? await listMailAccounts(mailScope) : []
+    const mailboxAvailable = mailboxes.length > 0
+    const mailCalendar = calendarOffered(mailboxes)
 
     const systemPrompt = buildAppSystemPrompt({
       appId: app.id,
@@ -617,7 +619,12 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
           ? { 'halo-conversations': await createConversationCollabMcpServer({ spaceId: app.spaceId!, conversationId: runSender }, conversationCollab) }
           : {}),
         ...(mailboxAvailable
-          ? { 'halo-email': markMcpServerSettings(createEmailMcpServer(mailAccountSource(mailScope)), mailScope) }
+          ? {
+              'halo-email': markMcpServerSettings(
+                createEmailMcpServer(mailAccountSource(mailScope), { calendar: mailCalendar }),
+                { ...mailScope, calendar: mailCalendar },
+              ),
+            }
           : {}),
       },
     })

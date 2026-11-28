@@ -151,7 +151,7 @@ import { createOcrMcpServer } from '../../services/ocr'
 import { createApiRefMcpServer } from '../../services/api-ref'
 import { createEmailMcpServer } from '../../services/email-mcp'
 import { getToolCredentialBindings } from '../../services/enterprise-identity'
-import { listMailAccounts, mailAccountSource } from './mail-accounts'
+import { calendarOffered, listMailAccounts, mailAccountSource } from './mail-accounts'
 import { createConversationCollabMcpServer, resolveConversationCollab } from './conversation-collab'
 import { withheldWebSearch, withholdWebSearchBuiltins } from './web-search-switch'
 import { getSpace, getSpaceDir, isSpaceMemoryEnabled } from '../../services/space.service'
@@ -985,7 +985,9 @@ async function runAppChatTurn(
   // The mailbox tools read the mailboxes on each call, so only this scope is
   // marked on the server: a session reused across owner and colleague turns is rebuilt.
   const mailScope = { organization: servesOwner }
-  const mailboxAvailable = usesEmail && (await listMailAccounts(mailScope)).length > 0
+  const mailboxes = usesEmail ? await listMailAccounts(mailScope) : []
+  const mailboxAvailable = mailboxes.length > 0
+  const mailCalendar = calendarOffered(mailboxes)
 
   // The chat's own browser context (native chats keep it between turns; see
   // app-chat-browser). Losing the permission ends it: a context nobody may use
@@ -1111,8 +1113,9 @@ async function runAppChatTurn(
     ...(mailboxAvailable
       ? {
           'halo-email': markMcpServerSettings(createEmailMcpServer(mailAccountSource(mailScope), {
+            calendar: mailCalendar,
             refuseAttachment: filePath => turnFileExportRefusal(conversationId, filePath),
-          }), mailScope),
+          }), { ...mailScope, calendar: mailCalendar }),
         }
       : {}),
     // Inject file-send tool when the originating IM channel supports file delivery

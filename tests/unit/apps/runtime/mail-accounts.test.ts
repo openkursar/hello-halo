@@ -42,7 +42,7 @@ vi.mock('../../../../src/main/services/enterprise-identity', () => {
   }
   return {
     OrgMailboxError,
-    peekEnterpriseIdentityState: () => ({ name: 'Company sign-in' }),
+    peekEnterpriseIdentityState: () => ({ name: 'Company sign-in', ...(state.mailbox ? { mailbox: { address: state.mailbox.address } } : {}) }),
     resolveOrgMailbox: async () => state.mailbox,
     getOrgMailboxCredential: state.credential,
     reportOrgMailboxRefused: state.refused,
@@ -53,6 +53,8 @@ vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({ tool: vi.fn
 
 import {
   forgetOrgMailboxClientPassword,
+  calendarOffered,
+  calendarOfferedNow,
   listMailAccounts,
   mailAccountSource,
   offersMailbox,
@@ -156,6 +158,21 @@ describe('mailboxes for a turn', () => {
     state.email = undefined
     state.mail = { capability: 'mail', imap: { host: 'mail.example.com', port: 993 }, smtp: { host: 'mail.example.com', port: 465, secure: true } }
     expect(offersMailbox()).toBe(true)
+  })
+
+  it('offers the calendar tools by one rule: some mailbox the turn may use has a calendar', async () => {
+    state.email = own('me@qq.com')
+    const withWork = await listMailAccounts({ organization: true })
+    expect(calendarOffered(withWork)).toBe(true)
+    expect(calendarOfferedNow({ organization: true })).toBe(true)
+    // A turn serving someone else has only the person's own mailbox, which has no calendar.
+    expect(calendarOffered(await listMailAccounts({ organization: false }))).toBe(false)
+    expect(calendarOfferedNow({ organization: false })).toBe(false)
+    state.mail = { ...state.mail, caldavUrl: undefined }
+    expect(calendarOffered(await listMailAccounts({ organization: true }))).toBe(false)
+    expect(calendarOfferedNow({ organization: true })).toBe(false)
+    state.email = { ...own('me@qq.com'), caldavUrl: 'https://dav.qq.com/{email}/' }
+    expect(calendarOfferedNow({ organization: false })).toBe(true)
   })
 
   it('tells the model how to add a mailbox, naming the sign-in only where it applies', () => {

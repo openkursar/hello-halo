@@ -8,10 +8,11 @@
  */
 
 import { getConfig } from '../../foundation/config.service'
+import { markMcpServerSettings } from '../../services/agent'
 import { registerToolset } from '../../services/agent/toolsets/registry'
 import { createEmailMcpServer } from '../../services/email-mcp'
 import { getEnabledChannels } from '../../services/notify-channels'
-import { mailAccountSource, offersMailbox } from './mail-accounts'
+import { calendarOfferedNow, mailAccountSource, offersMailbox } from './mail-accounts'
 import { createChannelNotifyServer } from './notify-tool'
 
 export function registerSpaceChatToolsets(): void {
@@ -32,7 +33,12 @@ export function registerSpaceChatToolsets(): void {
         return false
       }
     },
-    createServer: () => createEmailMcpServer(mailAccountSource({ organization: true })),
+    createServer: () => {
+      const scope = { organization: true }
+      const calendar = calendarOfferedNow(scope)
+      // A calendar that appears or goes later rebuilds the session at the next turn.
+      return markMcpServerSettings(createEmailMcpServer(mailAccountSource(scope), { calendar }), { calendar })
+    },
   })
 
   registerToolset({

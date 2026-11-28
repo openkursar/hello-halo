@@ -1,0 +1,40 @@
+# services/email-mcp
+
+The email and calendar tools (`halo-email`). The module knows mailboxes, not
+where they come from: the caller hands it an `EmailAccountSource` (accounts.ts),
+read on every tool call, so settings changed or a sign-in that ended
+mid-conversation take effect on the next call. `apps/runtime/mail-accounts.ts`
+composes that source from the person's own settings and the mailbox an
+organization sign-in brings; this module never imports either.
+
+## Mailboxes and message ids
+
+- One mailbox is used without naming it; with several, a tool that writes
+  (send) refuses until the model names one by address, and reading tools take
+  an optional `account`.
+- A message id carries its mailbox and folder: `<address>/<folder>/<uid>`
+  (message-id.ts). That is what lets a reply or forward go out from the mailbox
+  the original is in, and lets read/move/mark/delete work without a `folder`
+  parameter. The parser splits at the first and the last `/`, so a folder name
+  with `/` is safe; an id only acts on a mailbox the current caller lists.
+  Older bare UIDs (`10841`) are refused with "list again", which the model
+  recovers from on its own. Single-mailbox users therefore saw the parameters
+  and id format change once; the tool descriptions stayed the same length.
+
+## Calendar
+
+The three calendar tools are registered only when some mailbox the turn may
+use has a CalDAV URL (`opts.calendar`), by one rule for every entry: space
+chat, digital humans and automations (`calendarOffered` / `calendarOfferedNow`
+in mail-accounts.ts). The entry marks the server with that bit, so a calendar
+that appears or goes rebuilds the session at the next turn. With several
+mailboxes, one without a calendar answers calendar calls with what to set up.
+
+## Passwords
+
+Only `connection()` carries a password, read when a connection opens and not
+kept: the IMAP client drops a closed connection. A server refusal goes through
+`refusedPassword`, which tells the account (`onPasswordRefused`) so it is not
+tried again; for IMAP only `AUTHENTICATIONFAILED` counts when the server names
+a reason (`isPasswordRefusal`). `verifyMailSignIn` logs in and out with a 15 s
+connect limit, for settings that check a password before saving it.

@@ -152,15 +152,16 @@ describe('the account in the email settings', () => {
 
 describe('the email tools', () => {
   type Tool = { name: string; handler: (input: Record<string, unknown>) => Promise<{ content: Array<{ text: string }>; isError?: boolean }> }
-  const toolsOf = (accounts: EmailAccount[]) =>
-    (createEmailMcpServer(source(accounts)) as unknown as { tools: Tool[] }).tools
+  const toolsOf = (accounts: EmailAccount[], calendar = true) =>
+    (createEmailMcpServer(source(accounts), { calendar }) as unknown as { tools: Tool[] }).tools
+  const EMAIL_TOOLS = [
+    'email_list', 'email_read', 'email_search', 'email_send', 'email_reply', 'email_forward', 'email_move',
+    'email_mark', 'email_delete', 'email_folders', 'email_attachment_download',
+  ]
 
-  it('are offered whatever the mailboxes, calendar included', () => {
-    expect(toolsOf([]).map(tool => tool.name)).toEqual([
-      'email_list', 'email_read', 'email_search', 'email_send', 'email_reply', 'email_forward', 'email_move',
-      'email_mark', 'email_delete', 'email_folders', 'email_attachment_download',
-      'calendar_list', 'calendar_create', 'calendar_delete',
-    ])
+  it('come with the calendar tools only when some mailbox has a calendar', () => {
+    expect(toolsOf([]).map(tool => tool.name)).toEqual([...EMAIL_TOOLS, 'calendar_list', 'calendar_create', 'calendar_delete'])
+    expect(toolsOf([], false).map(tool => tool.name)).toEqual(EMAIL_TOOLS)
   })
 
   it('refuse to send from one of several mailboxes nobody named', async () => {

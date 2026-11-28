@@ -54,12 +54,13 @@ type SdkMcpServer = ReturnType<typeof createSdkMcpServer>
  * Create the Email MCP server.
  *
  * @param accounts - Lists the usable mailboxes each time a tool runs
+ * @param opts.calendar - Some usable mailbox has a calendar; without one the calendar tools are left out
  * @param opts.refuseAttachment - Why a local file may not be attached, or null
  * @returns An SDK MCP server instance
  */
 export function createEmailMcpServer(
   accounts: EmailAccountSource,
-  opts: { refuseAttachment?: (filePath: string) => string | null } = {}
+  opts: { calendar: boolean; refuseAttachment?: (filePath: string) => string | null }
 ): SdkMcpServer {
   const mail = new Mailboxes(accounts)
   return createSdkMcpServer({
@@ -77,10 +78,10 @@ export function createEmailMcpServer(
       createEmailDeleteTool(mail),
       createEmailFoldersTool(mail),
       createEmailAttachmentTool(mail),
-      // A mailbox without a CalDAV URL answers these with what to set up.
-      createCalendarListTool(mail),
-      createCalendarCreateTool(mail),
-      createCalendarDeleteTool(mail),
+      // A mailbox without a CalDAV URL beside one with it answers these with what to set up.
+      ...(opts.calendar
+        ? [createCalendarListTool(mail), createCalendarCreateTool(mail), createCalendarDeleteTool(mail)]
+        : []),
     ],
   })
 }

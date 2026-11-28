@@ -200,6 +200,7 @@ vi.mock('../../../../src/main/services/ai-terminal', () => ({
 }))
 vi.mock('../../../../src/main/services/ocr', () => ({ createOcrMcpServer: () => ({}) }))
 vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  calendarOffered: () => false,
   listMailAccounts: async () => [],
   mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
 }))
