@@ -1,7 +1,8 @@
 /**
  * What the screens promise about the organization sign-in: a delegation that
- * grants everything says the sign-in stays the owner's, and capability states
- * use the theme's status colors.
+ * grants everything says the organization's tools and mailbox stay the
+ * owner's and names what the browser still reaches, and capability states use
+ * the theme's status colors.
  */
 import { describe, expect, it, vi } from 'vitest'
 import { createElement } from 'react'
@@ -17,12 +18,12 @@ const { OrgCapabilityList } = await import('../../../src/renderer/components/org
 const picker = () => renderToStaticMarkup(createElement(DelegationPresetPicker, { value: 'full', onChange: vi.fn(), title: 'Permission', subtitle: 'For colleagues' }))
 
 describe('the organization sign-in next to a delegation that grants everything', () => {
-  it('is named as staying the owner\'s where the build has it, and not mentioned otherwise', () => {
+  it('keeps its tools and mailbox the owner\'s, says the browser still opens signed-in pages, and is not mentioned otherwise', () => {
     env.offered = true
-    expect(picker()).toContain('Operating Halo itself and your organization sign-in stay yours.')
+    expect(picker()).toContain('your organization&#x27;s tools and mailbox, stay yours; with the browser on, it can still open organization pages you are signed in to, as you.')
     env.offered = false
     expect(picker()).toContain('Operating Halo itself stays yours.')
-    expect(picker()).not.toContain('organization sign-in')
+    expect(picker()).not.toContain('organization')
   })
 })
 

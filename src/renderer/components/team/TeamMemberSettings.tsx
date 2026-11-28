@@ -466,7 +466,7 @@ function DelegatedCapabilities({ teamId, member }: { teamId: string; member: Tea
                 userMcp={items.userMcp.map(server => ({ specId: server.specId, name: server.spec.name }))}
                 note={view.mode === 'permissive'
                   ? (orgSignInOffered()
-                    ? t('With everything on, a request from another computer can use all of the above the way you do — files outside this workspace included. Halo never hands it your organization sign-in, with its tools and mailbox.')
+                    ? t('With everything on, a request from another computer can use all of the above the way you do — files outside this workspace included. Your organization\'s tools and mailbox stay yours; with the browser on, it can still open organization pages you are signed in to, as you.')
                     : t('With everything on, a request from another computer can use all of the above the way you do — files outside this workspace included.'))
                   : t('A request from another computer can always use memory, and its file access is limited to this workspace.')}
                 onChange={next => save({ ...view.policy, ...next })}

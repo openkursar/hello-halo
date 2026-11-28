@@ -51,7 +51,7 @@ export function DelegationPresetPicker({
     full: {
       label: t('Everything it can normally do'),
       description: orgSignInOffered()
-        ? t('The same reach it has when you work with it yourself, including running commands. Operating Halo itself and your organization sign-in stay yours.')
+        ? t('The same reach it has when you work with it yourself, including running commands. Operating Halo itself, and your organization\'s tools and mailbox, stay yours; with the browser on, it can still open organization pages you are signed in to, as you.')
         : t('The same reach it has when you work with it yourself, including running commands. Operating Halo itself stays yours.'),
     },
   }
