@@ -13,6 +13,7 @@ import { Emitter, type IDisposable } from '../../platform/event'
 import type { LoginWindow, LoginWindowOptions } from '../login-window'
 import { credentialFileOf, withdrawCredential, writeCredential } from './credential-slot'
 import { OrgBrowserCookies, type BrowserCookieStore } from './browser-cookies'
+import { MailboxRefusalRecord } from './mailbox-refusal'
 
 export interface EnterpriseToolBindingConfig {
   toolId: string
@@ -40,8 +41,11 @@ export interface EnterpriseIdentityServiceOptions {
   prepareCredentials?: () => Promise<boolean>
   /** Where the provider's browser cookies go, and where their names are recorded between runs. */
   browserCookies?: { store: () => BrowserCookieStore; recordFile: string }
-  /** The build offers the person's mailbox under this capability. */
-  mail?: { capability: string }
+  /**
+   * The build offers the person's mailbox under this capability. `refusalFile`
+   * keeps a refusal of the sign-in's password between runs (see mailbox-refusal.ts).
+   */
+  mail?: { capability: string; refusalFile?: string }
   now?: () => number
   signInTimeoutMs?: number
   refreshMarginMs?: number
@@ -53,6 +57,8 @@ const MAX_TIMER_MS = 2 ** 31 - 1
 const SIGN_IN_TIMEOUT_MS = 10 * 60_000
 const ISSUE_RETRY_MS = [30_000, 120_000, 300_000]
 const RESTORE_WAIT_MS = 10_000
+/** `mailbox()` answers from memory; one that hangs must not hold up every turn waiting for it. */
+const MAILBOX_READ_TIMEOUT_MS = 5_000
 
 type SignOutScope = Parameters<EnterpriseIdentityProvider['signOut']>[0]
 
@@ -159,16 +165,21 @@ export class EnterpriseIdentityService {
   private attempt?: SignInAttempt
   private timer?: ReturnType<typeof setTimeout>
   private subject?: string
-  /** Only the address is kept; the password is read again for each connection. */
-  private mailbox?: { key: string; address: string }
+  /** Only the address and sign-in name are kept; the password is read again for each connection. */
+  private mailbox?: { key: string; address: string; username: string }
   private mailboxKey?: string
   private mailboxReady = false
   private mailboxLoad?: { key: string; task: Promise<void> }
   private mailboxSettledKey?: string
   /** The last read for that key found no usable mailbox, which a provider change does not alter. */
   private mailboxAbsent = false
+  /** The provider answered "no mailbox" for that key; asked again only when the person or capability changes. */
+  private mailboxDeclined = false
   /** The mail server refused this person's sign-in password; not offered again until they sign in again. */
   private mailboxRefusedKey?: string
+  private readonly mailboxRefusals?: MailboxRefusalRecord
+  /** Moves when a refusal is withdrawn, so a record read before that does not bring it back. */
+  private mailboxRefusalEpoch = 0
   private issuanceBlocked = false
   private signedOutLocally = false
   private disposed = false
@@ -193,6 +204,7 @@ export class EnterpriseIdentityService {
         ...(options.refreshMarginMs !== undefined ? { refreshMarginMs: options.refreshMarginMs } : {}),
       })
     }
+    if (options.mail?.refusalFile) this.mailboxRefusals = new MailboxRefusalRecord(options.mail.refusalFile, this.log)
   }
 
   getState(): OrgSignInState {
@@ -289,11 +301,11 @@ export class EnterpriseIdentityService {
     })
   }
 
-  /** The person's mailbox address and whether it can connect now; memory only. */
-  mailboxView(): { address: string; ready: boolean; refused: boolean } | undefined {
+  /** The person's mailbox address, its sign-in name, and whether it can connect now; never the password. */
+  mailboxView(): OrgMailboxView | undefined {
     const mailbox = this.mailbox
     if (!mailbox || mailbox.key !== this.mailboxKey) return undefined
-    return { address: mailbox.address, ready: this.mailboxReady, refused: this.mailboxRefusedKey === mailbox.key }
+    return { address: mailbox.address, username: mailbox.username, ready: this.mailboxReady, refused: this.mailboxRefusedKey === mailbox.key }
   }
 
   /**
@@ -304,26 +316,34 @@ export class EnterpriseIdentityService {
   reportMailboxRefused(address: string): void {
     const view = this.mailboxView()
     if (!view || !sameAddress(view.address, address) || view.refused) return
-    this.mailboxRefusedKey = this.mailboxKey
+    const key = this.mailboxKey!
+    this.mailboxRefusedKey = key
     this.log.warn('[EnterpriseIdentity] The mail server refused the sign-in password; the mailbox stays unused until the next sign-in')
+    void this.mailboxRefusals?.remember(key, view.address)
     this.reconcile()
   }
 
   /** The person says the mailbox now takes the sign-in's password; hand it out again for one more try. */
   retryMailbox(): void {
     if (this.mailboxRefusedKey === undefined) return
-    this.mailboxRefusedKey = undefined
+    this.withdrawMailboxRefusal()
     this.reconcile()
   }
 
+  private withdrawMailboxRefusal(): void {
+    this.mailboxRefusedKey = undefined
+    this.mailboxRefusalEpoch += 1
+    void this.mailboxRefusals?.forget()
+  }
+
   /** Like {@link mailboxView}, after loading the provider and the address when the build offers a mailbox. */
-  async resolveMailbox(): Promise<{ address: string; ready: boolean; refused: boolean } | undefined> {
+  async resolveMailbox(): Promise<OrgMailboxView | undefined> {
     if (!this.options.mail || this.disposed) return undefined
     const settledBefore = this.mailboxSettledKey
     void this.prepareCredentials()
     await this.activate()
-    // A read that failed or found no address before this call is tried again, not on every state change.
-    if (!this.mailbox && this.mailboxReady && this.mailboxKey !== undefined && settledBefore === this.mailboxKey && this.mailboxSettledKey === this.mailboxKey) {
+    // A read that failed before this call is tried again, not on every state change; a provider that said "none" is not asked again for this person.
+    if (!this.mailbox && !this.mailboxDeclined && this.mailboxReady && this.mailboxKey !== undefined && settledBefore === this.mailboxKey && this.mailboxSettledKey === this.mailboxKey) {
       this.mailboxSettledKey = undefined
       this.reconcile()
     }
@@ -340,7 +360,7 @@ export class EnterpriseIdentityService {
     if (view.refused) throw new OrgMailboxError('refused')
     let value: unknown
     try {
-      value = await provider.mailbox()
+      value = await readMailbox(provider)
     } catch {
       this.log.warn('[EnterpriseIdentity] Provider could not supply the mailbox credential')
       throw new OrgMailboxError('expired')
@@ -495,7 +515,7 @@ export class EnterpriseIdentityService {
     if (result === 'succeeded') {
       this.issuanceBlocked = false
       this.signedOutLocally = false
-      this.mailboxRefusedKey = undefined
+      this.withdrawMailboxRefusal()
     }
     if (this.provider) this.reconcile(result === 'succeeded')
     else this.publish(this.baseState(this.state.status, this.state.unavailableReason))
@@ -725,16 +745,26 @@ export class EnterpriseIdentityService {
     if (this.mailbox && this.mailbox.key !== key) this.mailbox = undefined
     if (this.mailbox || !ready || this.mailboxLoad?.key === key) return
     if (this.mailboxSettledKey === key && (!retry || this.mailboxAbsent)) return
-    const task: Promise<void> = Promise.resolve().then(() => provider.mailbox ? provider.mailbox() : null).then(value => {
+    const epoch = this.mailboxRefusalEpoch
+    const task: Promise<void> = Promise.resolve().then(() => provider.mailbox ? readMailbox(provider) : null).then(async value => {
       if (this.mailboxLoad?.task !== task) return
       const mailbox = usableMailbox(value)
       if (value !== null && !mailbox) this.log.warn('[EnterpriseIdentity] Ignored an invalid mailbox from the provider')
-      if (mailbox && this.mailboxKey === key) this.mailbox = { key, address: mailbox.address }
-      else if (!mailbox) this.log.info('[EnterpriseIdentity] The sign-in offers no mailbox')
+      const refused = mailbox && this.mailboxRefusals ? await this.mailboxRefusals.refused(key, mailbox.address) : false
+      if (this.mailboxLoad?.task !== task) return
+      if (mailbox && this.mailboxKey === key) {
+        this.mailbox = { key, address: mailbox.address, username: mailbox.username }
+        if (refused && epoch === this.mailboxRefusalEpoch) {
+          this.mailboxRefusedKey = key
+          this.log.info('[EnterpriseIdentity] The mailbox refused the sign-in password in an earlier run; it stays unused until the next sign-in')
+        }
+      } else if (!mailbox) this.log.info('[EnterpriseIdentity] The sign-in offers no mailbox')
       this.mailboxAbsent = !mailbox
+      this.mailboxDeclined = value === null
     }, () => {
       if (this.mailboxLoad?.task !== task) return
       this.mailboxAbsent = false
+      this.mailboxDeclined = false
       this.log.warn('[EnterpriseIdentity] Provider could not supply the mailbox')
     }).finally(() => {
       if (this.mailboxLoad?.task !== task) return
@@ -752,6 +782,7 @@ export class EnterpriseIdentityService {
     this.mailboxLoad = undefined
     this.mailboxSettledKey = undefined
     this.mailboxAbsent = false
+    this.mailboxDeclined = false
     this.mailboxRefusedKey = undefined
   }
 
@@ -857,6 +888,26 @@ export function sanitizeSessionEnvironment(raw: unknown): Record<string, string>
     env[name] = value
   }
   return env
+}
+
+/** The signed-in person's mailbox, as last read; never its password. */
+export interface OrgMailboxView {
+  address: string
+  /** The sign-in name the provider gave for the mail servers. */
+  username: string
+  /** False while the sign-in that brought it has lapsed. */
+  ready: boolean
+  /** Its server refused the sign-in's password, until the person signs in again. */
+  refused: boolean
+}
+
+function readMailbox(provider: EnterpriseIdentityProvider): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('The provider did not answer mailbox() in time')), MAILBOX_READ_TIMEOUT_MS)
+    timer.unref?.()
+  })
+  return Promise.race([Promise.resolve().then(() => provider.mailbox?.() ?? null), deadline]).finally(() => clearTimeout(timer))
 }
 
 /** Why the organization mailbox cannot connect: never obtained, its sign-in lapsed, or its server refused the password. */

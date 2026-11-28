@@ -1513,6 +1513,7 @@ export function initializeExtendedServices(): void {
       store: () => getBrowserSession().cookies,
       recordFile: join(app.getPath('userData'), 'enterprise-identity-browser-cookies.json'),
     },
+    mailboxRefusalFile: join(app.getPath('userData'), 'enterprise-identity-mailbox.json'),
     onDidChange: state => {
       sendToRenderer(ENTERPRISE_IDENTITY_CHANGED_EVENT, state)
       broadcastToAll(ENTERPRISE_IDENTITY_CHANGED_EVENT, { ...state })

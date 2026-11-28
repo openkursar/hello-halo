@@ -159,8 +159,9 @@ export interface EnterpriseIdentityProvider {
    * The person's mailbox while its capability is ready; null when this sign-in
    * carries none or its address is not known for certain. Asked when the
    * signed-in person or the ready capabilities change, and each time Halo opens
-   * a mail connection. Halo keeps only the address; the password goes to that
-   * connection and nowhere else.
+   * a mail connection. Answer from memory: Halo waits at most a few seconds and
+   * treats a later answer as a failed read. Halo keeps only the address and
+   * sign-in name; the password goes to that connection and nowhere else.
    */
   mailbox?(): Promise<OrgMailbox | null>
 }

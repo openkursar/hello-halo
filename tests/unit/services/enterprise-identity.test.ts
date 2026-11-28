@@ -704,7 +704,7 @@ describe('the mailbox that comes with the sign-in', () => {
     const mailboxProvider = withMailbox(() => mailbox())
     provider.current = active()
     const service = newService({ mail: { capability: 'mail' } })
-    expect(await service.resolveMailbox()).toEqual({ address: 'zhangsan@example.com', ready: true, refused: false })
+    expect(await service.resolveMailbox()).toEqual({ address: 'zhangsan@example.com', username: 'zhangsan', ready: true, refused: false })
     expect(service.getState().mailbox).toEqual({ address: 'zhangsan@example.com', status: 'ready', capability: 'mail' })
     expect(JSON.stringify(service.getState())).not.toContain('ad-secret')
     expect(mailboxProvider.mailbox).toHaveBeenCalledTimes(1)
@@ -721,7 +721,7 @@ describe('the mailbox that comes with the sign-in', () => {
     const service = newService({ mail: { capability: 'mail' } })
     await service.resolveMailbox()
     provider.set(active('principal-a', { intranet: { status: 'ready' }, mail: { status: 'expired' } }))
-    expect(service.mailboxView()).toEqual({ address: 'zhangsan@example.com', ready: false, refused: false })
+    expect(service.mailboxView()).toEqual({ address: 'zhangsan@example.com', username: 'zhangsan', ready: false, refused: false })
     expect(service.getState().mailbox?.status).toBe('expired')
     await expect(service.mailboxCredential()).rejects.toMatchObject({ reason: 'expired' })
 
@@ -740,7 +740,7 @@ describe('the mailbox that comes with the sign-in', () => {
     address = 'lisi@example.com'
     provider.set(active('principal-b'))
     expect(service.mailboxView()).toBeUndefined()
-    expect(await service.resolveMailbox()).toEqual({ address: 'lisi@example.com', ready: true, refused: false })
+    expect(await service.resolveMailbox()).toEqual({ address: 'lisi@example.com', username: 'zhangsan', ready: true, refused: false })
   })
 
   it('refuses a mailbox whose fields are not well formed, or whose address changed underneath', async () => {
@@ -775,6 +775,24 @@ describe('the mailbox that comes with the sign-in', () => {
     service.getState()
     await flush()
     expect(none.mailbox).toHaveBeenCalledTimes(1)
+    // Each turn resolves the mailbox; a provider that said "none" for this person is not asked again.
+    expect(await service.resolveMailbox()).toBeUndefined()
+    expect(await service.resolveMailbox()).toBeUndefined()
+    expect(none.mailbox).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not wait on a provider whose mailbox() hangs, and asks again on the next use', async () => {
+    let hang = true
+    const slow = withMailbox(() => (hang ? new Promise(() => undefined) : mailbox()))
+    provider.current = active()
+    const service = newService({ mail: { capability: 'mail' } })
+    const first = service.resolveMailbox()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(await first).toBeUndefined()
+    expect(log.warn).toHaveBeenCalledWith('[EnterpriseIdentity] Provider could not supply the mailbox')
+    hang = false
+    expect((await service.resolveMailbox())?.address).toBe('zhangsan@example.com')
+    expect(slow.mailbox).toHaveBeenCalledTimes(2)
   })
 
   it('asks again on the next use after a failed read, not on every state change', async () => {
@@ -787,7 +805,7 @@ describe('the mailbox that comes with the sign-in', () => {
     await flush()
     expect(flaky.mailbox).toHaveBeenCalledTimes(1)
     fail = false
-    expect(await service.resolveMailbox()).toEqual({ address: 'zhangsan@example.com', ready: true, refused: false })
+    expect(await service.resolveMailbox()).toEqual({ address: 'zhangsan@example.com', username: 'zhangsan', ready: true, refused: false })
     expect(flaky.mailbox).toHaveBeenCalledTimes(2)
   })
 
@@ -811,5 +829,57 @@ describe('the mailbox that comes with the sign-in', () => {
     expect(await signIn).toBe('succeeded')
     expect(service.getState().mailbox?.status).toBe('ready')
     expect(await service.mailboxCredential()).toMatchObject({ password: 'ad-secret' })
+  })
+
+  describe('a refusal outlives a restart', () => {
+    const refusalFile = () => join(dir, 'enterprise-identity-mailbox.json')
+    const options = () => ({ mail: { capability: 'mail', refusalFile: refusalFile() } })
+
+    async function refusedInEarlierRun(): Promise<void> {
+      withMailbox(() => mailbox())
+      provider.current = active()
+      const earlier = newService(options())
+      await earlier.resolveMailbox()
+      earlier.reportMailboxRefused('zhangsan@example.com')
+      await vi.waitFor(() => expect(existsSync(refusalFile())).toBe(true))
+      earlier.dispose()
+    }
+
+    it('keeps the password from the mail server after a restart, storing no secret', async () => {
+      await refusedInEarlierRun()
+      expect(readFileSync(refusalFile(), 'utf8')).not.toMatch(/ad-secret|principal-a/)
+      const mailboxProvider = withMailbox(() => mailbox())
+      const service = newService(options())
+      expect((await service.resolveMailbox())?.refused).toBe(true)
+      expect(service.getState().mailbox?.status).toBe('refused')
+      const calls = mailboxProvider.mailbox.mock.calls.length
+      await expect(service.mailboxCredential()).rejects.toMatchObject({ reason: 'refused' })
+      expect(mailboxProvider.mailbox).toHaveBeenCalledTimes(calls)
+    })
+
+    it('is withdrawn by "reconnect" and by an interactive sign-in', async () => {
+      await refusedInEarlierRun()
+      const service = newService(options())
+      await service.resolveMailbox()
+      service.retryMailbox()
+      await vi.waitFor(() => expect(existsSync(refusalFile())).toBe(false))
+      expect(service.getState().mailbox?.status).toBe('ready')
+
+      service.reportMailboxRefused('zhangsan@example.com')
+      await vi.waitFor(() => expect(existsSync(refusalFile())).toBe(true))
+      const signIn = service.signIn()
+      await flush()
+      provider.terminal.resolve('succeeded')
+      expect(await signIn).toBe('succeeded')
+      await vi.waitFor(() => expect(existsSync(refusalFile())).toBe(false))
+    })
+
+    it('does not follow another person', async () => {
+      await refusedInEarlierRun()
+      provider.current = active('principal-b')
+      const service = newService(options())
+      expect((await service.resolveMailbox())?.refused).toBe(false)
+      await vi.waitFor(() => expect(existsSync(refusalFile())).toBe(false))
+    })
   })
 })

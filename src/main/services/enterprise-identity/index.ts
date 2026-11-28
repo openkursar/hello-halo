@@ -8,13 +8,15 @@ import { resolveLocalizedText } from '../../../shared/types/ai-sources'
 import type { OrgSignInResult, OrgSignInState } from '../../../shared/types/enterprise-identity'
 import { getEnterpriseIdentityConfig, getEnterpriseMailConfig, getProductConfigPath, type EnterpriseModelAccountConfig } from '../../foundation/product-config'
 import { openLoginWindow } from '../login-window'
-import { EnterpriseIdentityService, OrgMailboxError, toolCredentialBindings, type OrgAccountsView, type ToolCredentialBinding } from './service'
+import { EnterpriseIdentityService, OrgMailboxError, toolCredentialBindings, type OrgAccountsView, type OrgMailboxView, type ToolCredentialBinding } from './service'
 import type { BrowserCookieStore } from './browser-cookies'
 
 export interface EnterpriseIdentityHostOptions {
   credentialDir: string
   /** The built-in browser's cookies and a file outside `credentialDir` naming what was written there. */
   browserCookies?: { store: () => BrowserCookieStore; recordFile: string }
+  /** Outside `credentialDir`: that the person's mailbox refused the sign-in's password, kept between runs. */
+  mailboxRefusalFile?: string
   onDidChange: (state: OrgSignInState) => void
   /** Main process only: what the model accounts that come with the sign-in should follow. */
   onDidChangeModelAccounts?: (state: OrgModelAccountsState) => void
@@ -122,7 +124,7 @@ function getService(): EnterpriseIdentityService | undefined {
     loadProvider: () => loadProvider(config.provider),
     openWindow: openLoginWindow,
     ...(hostOptions.browserCookies ? { browserCookies: hostOptions.browserCookies } : {}),
-    ...(mail ? { mail: { capability: mail.capability } } : {}),
+    ...(mail ? { mail: { capability: mail.capability, ...(hostOptions.mailboxRefusalFile ? { refusalFile: hostOptions.mailboxRefusalFile } : {}) } } : {}),
     prepareCredentials: () => {
       const cleanup = leftovers ?? clearLeftoverCredentials(identityCredentialDir)
       leftovers = undefined
@@ -182,14 +184,7 @@ export async function issueModelAccountCredential(aiSourceType: string): Promise
 
 export { OrgMailboxError }
 
-/** The signed-in person's mailbox, as last read; memory only. */
-export interface OrgMailboxView {
-  address: string
-  /** False while the sign-in that brought it has lapsed. */
-  ready: boolean
-  /** Its server refused the sign-in's password, until the person signs in again. */
-  refused: boolean
-}
+export type { OrgMailboxView } from './service'
 
 /**
  * The person's organization mailbox, loading the provider and reading the
@@ -206,7 +201,7 @@ export function retryOrgMailbox(): void {
   service?.retryMailbox()
 }
 
-/** The mail server refused the mailbox's password; it is not handed out again until the next sign-in. */
+/** The mail server refused the mailbox's password; it is not handed out again until the next sign-in, also after a restart. */
 export function reportOrgMailboxRefused(address: string): void {
   service?.reportMailboxRefused(address)
 }

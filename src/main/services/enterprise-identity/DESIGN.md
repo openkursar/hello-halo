@@ -97,16 +97,22 @@ shared by every caller.
 `enterpriseIdentity.mail` names the organization's mail servers and the
 capability that brings the person's own mailbox. The provider's optional
 `mailbox()` returns its address, sign-in name, password and expiry, or null
-when the address is not known for certain. The host reads it when the person
-or the ready capabilities change, validates every field and keeps only the
-address, which the state shows; it keeps that address while the capability is
-merely expired, so a lapsed mailbox answers "sign in again". Each mail
-connection asks the provider again for the password and passes it to that
-connection only; nothing is written to the email settings or to disk. When the
-mail server refuses that password (the mailbox has its own client password),
-the mailbox is marked `refused` and its password is not handed out again until
-the person signs in again, so a failed login is not repeated on their domain
-account.
+when the address is not known for certain. It answers from memory; the host
+waits at most 5 seconds and counts a late answer as a failed read. The host
+reads it when the person or the ready capabilities change, validates every
+field and keeps only the address and sign-in name, which the state shows; it
+keeps them while the capability is merely expired, so a lapsed mailbox answers
+"sign in again". A failed read is tried again at the next use; a null answer
+is not, until the person or capability changes. Each mail connection asks the
+provider again for the password and passes it to that connection only; the
+password is never written to the email settings or to disk. When the mail
+server refuses that password (the mailbox has its own client password), the
+mailbox is marked `refused` and its password is not handed out again until the
+person signs in interactively or says they removed the client password
+("reconnect"), so a failed login is not repeated on their domain account. The
+refusal survives a restart: `enterprise-identity-mailbox.json`, outside the
+credential directory, holds a digest of the person and the address (no
+secret), and is dropped when another person signs in.
 `apps/runtime/mail-accounts.ts` joins it with the person's own email settings
 (the same address is one mailbox, theirs winning), and only for turns serving
 the owner.
