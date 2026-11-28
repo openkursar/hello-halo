@@ -95,7 +95,8 @@ export class SmtpClient {
       try {
         return await transporter.sendMail(message)
       } catch (error) {
-        if ((error as { code?: string }).code === 'EAUTH') throw refusedPassword(connection, 'authentication failed')
+        const { code, response } = error as { code?: string; response?: string }
+        if (code === 'EAUTH') throw refusedPassword(connection, response || 'authentication failed')
         throw error
       }
     }
