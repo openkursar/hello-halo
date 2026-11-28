@@ -163,6 +163,9 @@ export { mutateWorkspace } from './workspace-mutations'
 // Re-export inbound dispatch
 export { dispatchInboundMessage } from './dispatch-inbound'
 
+// What the settings screen does with the mailbox an organization sign-in brings
+export { forgetOrgMailboxClientPassword, reconnectOrgMailbox, saveOrgMailboxClientPassword } from './mail-accounts'
+
 // Re-export intentional-stop marker (called by IPC/HTTP stop handlers, read by app-chat.ts)
 export { markIntentionalStop } from './intentional-stop'
 

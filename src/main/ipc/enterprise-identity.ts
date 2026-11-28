@@ -1,6 +1,6 @@
 import { enterpriseIdentityRpc } from '../../shared/rpc/contracts/enterprise-identity.contract'
 import { getEnterpriseIdentityState, retryEnterpriseIdentity, signInEnterpriseIdentity, signOutEnterpriseIdentity } from '../services/enterprise-identity'
-import { forgetOrgMailboxClientPassword, reconnectOrgMailbox, saveOrgMailboxClientPassword } from '../apps/runtime/mail-accounts'
+import { forgetOrgMailboxClientPassword, reconnectOrgMailbox, saveOrgMailboxClientPassword } from '../apps/runtime'
 import { registerRpcHandlers } from './rpc'
 
 export function registerEnterpriseIdentityHandlers(): void {

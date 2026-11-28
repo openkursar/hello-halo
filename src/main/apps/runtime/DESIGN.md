@@ -1859,6 +1859,8 @@ src/main/apps/runtime/
   escalation-cut.ts          -- when a turn that asked the user may be ended (§2.3); applied by execute.ts and app-chat-sink.ts
   notify-tool.ts             -- halo-notify SDK MCP tool (notify_channel + notify_bot)
   notify-availability.ts     -- resolveNotifyAvailability() — single source of truth for whether notify tools are actually loaded (mirrors notify-tool injection rules; consumed by chat + automation prompts)
+  mail-accounts.ts           -- The mailboxes the email tools may use: the person's own settings and the mailbox an organization sign-in brings (owner turns only), whether the calendar tools come along, and the client-password actions of the settings screen (exported from index.ts for IPC). The sign-in's password is tried one connection at a time until its server accepts it
+  space-toolsets.ts          -- Registers email and notifications as space-chat toolsets with the agent's toolset broker (offered only when a mailbox / channel exists), so the broker keeps depending downward
   concurrency.ts              -- Counting semaphore
   execute.ts                 -- executeRun() core logic for automation runs
   engine-stop.ts             -- makes a stop reach a run's engine: interrupt, then close after a grace period (§2.22)
