@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const state = vi.hoisted(() => ({
   email: undefined as Record<string, unknown> | undefined,
   mail: undefined as Record<string, unknown> | undefined,
-  mailbox: undefined as { address: string; ready: boolean } | undefined,
+  mailbox: undefined as { address: string; username?: string; ready: boolean } | undefined,
   credential: vi.fn(),
   refused: vi.fn(),
   retried: vi.fn(),
@@ -74,12 +74,12 @@ beforeEach(() => {
     smtp: { host: 'mail.example.com', port: 465, secure: true },
     caldavUrl: 'https://{host}/dav/{username}/',
   }
-  state.mailbox = { address: 'zhangsan@example.com', ready: true }
+  state.mailbox = { address: 'zhangsan@example.com', username: 'zhangsan', ready: true }
   state.credential.mockReset()
   state.refused.mockReset()
   state.retried.mockReset()
   state.saveConfig.mockReset()
-  state.verify.mockReset()
+  state.verify.mockReset().mockResolvedValue('unreachable')
   state.saved = undefined
   state.docs = undefined
 })
@@ -158,6 +158,42 @@ describe('mailboxes for a turn', () => {
   })
 })
 
+describe('the first use of the sign-in\'s password', () => {
+  const credential = { address: 'zhangsan@example.com', username: 'zhangsan', password: 'ad-secret', expiresAt: Date.now() + 3_600_000 }
+
+  it('is tried by one connection at a time, so parallel calls cost the domain account one failed login', async () => {
+    state.mailbox = { address: 'first-refused@example.com', username: 'first', ready: true }
+    let refused = false
+    state.refused.mockImplementation(() => { refused = true })
+    state.credential.mockImplementation(async () => {
+      if (refused) throw new OrgMailboxError('refused')
+      return { ...credential, address: 'first-refused@example.com' }
+    })
+    let answer!: (value: string) => void
+    state.verify.mockImplementation(() => new Promise(resolve => { answer = resolve }))
+    const [chat] = await listMailAccounts({ organization: true })
+    const [automation] = await listMailAccounts({ organization: true })
+
+    const calls = [chat.connection(), automation.connection(), chat.connection()]
+    await vi.waitFor(() => expect(state.verify).toHaveBeenCalledTimes(1))
+    answer('refused')
+    for (const call of calls) await expect(call).rejects.toThrow(/client-only password/)
+    expect(state.verify).toHaveBeenCalledTimes(1)
+    expect(state.refused).toHaveBeenCalledTimes(1)
+  })
+
+  it('is checked once; after the server accepts it, connections go straight through', async () => {
+    state.mailbox = { address: 'first-ok@example.com', username: 'first', ready: true }
+    state.credential.mockResolvedValue({ ...credential, address: 'first-ok@example.com' })
+    state.verify.mockResolvedValue('ok')
+    const [account] = await listMailAccounts({ organization: true })
+    await Promise.all([account.connection(), account.connection()])
+    await account.connection()
+    expect(state.verify).toHaveBeenCalledTimes(1)
+    expect(state.credential).toHaveBeenCalledTimes(3)
+  })
+})
+
 describe('a work mailbox with its own client password', () => {
   it('tells the model why, both ways out, and the build\'s guide', async () => {
     state.docs = { url: 'https://docs.example.com/mail' }
@@ -170,10 +206,11 @@ describe('a work mailbox with its own client password', () => {
     expect(message).toContain('https://docs.example.com/mail')
   })
 
-  it('saves the client password only after the server accepts it, trying the address and then its name', async () => {
-    state.verify.mockResolvedValueOnce('refused').mockResolvedValueOnce('ok')
+  it('saves the client password only after the server accepts it, trying the sign-in\'s name, the address and then its name', async () => {
+    state.mailbox = { address: 'zhangsan@example.com', username: 'zsan01', ready: true }
+    state.verify.mockResolvedValueOnce('refused').mockResolvedValueOnce('refused').mockResolvedValueOnce('ok')
     expect(await saveOrgMailboxClientPassword('client-secret')).toEqual({ ok: true })
-    expect(state.verify.mock.calls.map(([connection]) => connection.username)).toEqual(['zhangsan@example.com', 'zhangsan'])
+    expect(state.verify.mock.calls.map(([connection]) => connection.username)).toEqual(['zsan01', 'zhangsan@example.com', 'zhangsan'])
     expect(state.verify.mock.calls[0][0]).toMatchObject({ verifyCertificate: true, password: 'client-secret' })
     expect(state.saved).toEqual({ address: 'zhangsan@example.com', username: 'zhangsan', password: 'client-secret' })
 
@@ -198,8 +235,27 @@ describe('a work mailbox with its own client password', () => {
     const connection = await account.connection()
     connection.onPasswordRefused?.()
     await expect(account.connection()).rejects.toThrow(/client password saved for zhangsan@example.com was refused/)
+    await expect(account.connection()).rejects.toThrow(/click "Remove" next to zhangsan@example.com .* then enter their current client password/)
     expect(forgetOrgMailboxClientPassword()).toEqual({ ok: true })
     expect(state.saved).toBeUndefined()
+  })
+
+  it('asks for the client password at once after the saved one is removed, without trying the sign-in\'s first', () => {
+    state.saved = { address: 'zhangsan@example.com', username: 'zhangsan', password: 'old-client' }
+    expect(forgetOrgMailboxClientPassword()).toEqual({ ok: true })
+    expect(state.refused).toHaveBeenCalledWith('zhangsan@example.com')
+    expect(state.credential).not.toHaveBeenCalled()
+
+    state.refused.mockReset()
+    expect(forgetOrgMailboxClientPassword()).toEqual({ ok: true })
+    expect(state.refused).not.toHaveBeenCalled()
+  })
+
+  it('drops a client password saved for an earlier person\'s mailbox', async () => {
+    state.saved = { address: 'lisi@example.com', username: 'lisi', password: 'old-client' }
+    await listMailAccounts({ organization: true })
+    expect(state.saved).toBeUndefined()
+    expect(state.refused).not.toHaveBeenCalled()
   })
 
   it('reconnects with the sign-in once the person removed the client password', async () => {
