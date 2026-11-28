@@ -77,6 +77,7 @@ for (const memory of ['enabled', 'disabled'] as const) {
     const discovered = await window.evaluate(spaceId => (window as unknown as { halo: HaloAPI }).halo.appListAvailableSkillsForSpace(spaceId), space.id)
     expect(discovered.success).toBe(true)
     const files = new Map<string, string>()
+    let chosenDirectory = ''
     for (const installed of [chosen, control]) {
       const matching = discovered.data?.filter(skill => skill.dirName === installed.app.specId) ?? []
       expect(matching).toHaveLength(1)
@@ -84,6 +85,7 @@ for (const memory of ['enabled', 'disabled'] as const) {
       const directory = realpathSync(matching[0].path)
       const owned = relative(realpathSync(acceptanceApp.profile), directory)
       expect(owned.length > 0 && !isAbsolute(owned) && owned !== '..' && !owned.startsWith(`..${sep}`)).toBe(true)
+      if (installed === chosen) chosenDirectory = directory
       const file = join(directory, 'SKILL.md')
       expect(readFileSync(file, 'utf8')).toBe(installed.content)
       files.set(file, installed.content)
@@ -131,7 +133,10 @@ for (const memory of ['enabled', 'disabled'] as const) {
     const blocks = [...observations[0].lastUserText.matchAll(/<skill-instructions name="([^"]+)">\n([\s\S]*?)\n<\/skill-instructions>/g)]
     expect(blocks).toHaveLength(1)
     expect(blocks[0][1]).toBe(name)
-    expect(blocks[0][2]).toBe(body.replace('$ARGUMENTS', argument))
+    // The whole installed body with its argument, led by where that copy's own files live.
+    const expanded = body.replace('$ARGUMENTS', argument)
+    expect(blocks[0][2].endsWith(expanded)).toBe(true)
+    expect(blocks[0][2].slice(0, -expanded.length)).toContain(chosenDirectory)
     expect(observations[0].text.split(instruction)).toHaveLength(2)
     expect(observations[0].text).not.toContain(controlInstruction)
     expect(blocks[0][2]).not.toContain('$ARGUMENTS')

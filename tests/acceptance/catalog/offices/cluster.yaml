@@ -414,6 +414,40 @@ scenarios:
       en: The driver uses real HTTP, WebSocket, SQLite and process lifecycle. This evidence does not
         verify renderer interactions or physical cross-machine network behavior.
       zh: 驱动使用真实 HTTP、WebSocket、SQLite 和进程生命周期；此证据不验证界面交互或真实跨机器网络行为。
+  - id: offices.cluster.owner-takes-back
+    title:
+      en: A returning creator takes its office back from the elected survivor
+      zh: 创建者回来后从临时接管的队友手中收回办公室
+    verifies:
+      - availability
+      - records
+    platforms:
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - regression
+    evidence: integration
+    mode: none
+    automation: automated
+    requirements:
+      - halo-sdk
+    preconditions:
+      - en: 3 isolated built Halo processes run on one computer and share an office over the local
+          network, without a gateway.
+        zh: 3 个已构建且数据隔离的 Halo 进程运行在同一台电脑上，经本地网络（不经网关）共享一个办公室。
+    steps:
+      - en: Stop the creator until the two survivors elect one of themselves, open a conversation on the
+          elected survivor, then start the creator again. Restart nobody else.
+        zh: 停掉创建者直到两位队友推选出临时接管者，在接管者上开一个对话，然后重新启动创建者，不重启其他人。
+    expected:
+      - en: The creator holds the office again and both survivors follow it, and a conversation opened on
+          either side while apart is on every node.
+        zh: 创建者重新拿回办公室，两位队友都跟随它；分开期间任一方开的对话每个节点都有。
+    notes:
+      en: The driver uses real HTTP, WebSocket, SQLite and process lifecycle. This evidence does not
+        verify renderer interactions or physical cross-machine network behavior.
+      zh: 驱动使用真实 HTTP、WebSocket、SQLite 和进程生命周期；此证据不验证界面交互或真实跨机器网络行为。
   - id: offices.cluster.lead-propagation
     title:
       en: Changing the lead propagates to joined nodes

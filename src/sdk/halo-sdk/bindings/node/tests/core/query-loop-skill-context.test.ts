@@ -190,6 +190,27 @@ describe('queryLoop — skill catalog injection', () => {
     expect(text).not.toContain('Home shadow copy');
   });
 
+  it('sizes the catalog to the session context window without letting one description hide the rest', async () => {
+    // Two 9,000-character descriptions: together past the 16,000 a 200K window allows,
+    // each within the 16 KiB metadata read.
+    const description = 'Large workflow guidance. '.repeat(360).trim();
+    for (const name of ['delta', 'gamma']) {
+      mkdirSync(join(project, '.claude', 'skills', name), { recursive: true });
+      writeFileSync(join(project, '.claude', 'skills', name, 'SKILL.md'), `---\ndescription: "${description}"\n---\nbody\n`, 'utf8');
+    }
+    const { provider, requests } = makeRecordingProvider();
+    await drain(queryLoop(makeConfig(project, home, { contextWindow: 32_000 }), provider, [SkillTool], 'hi'));
+    await drain(queryLoop(makeConfig(project, home, { contextWindow: 1_000_000 }), provider, [SkillTool], 'hi'));
+    const [small, large] = requests.map(requestText);
+    expect(small).toContain('alpha: Alpha does the first thing');
+    expect(small).toContain(`delta: ${description}`);
+    expect(small).toContain('- gamma\\n- pull-request: ');
+    expect(small).toContain('Name-only entries above: 1. Their descriptions did not fit here;');
+    expect(small).not.toContain(`gamma: ${description}`);
+    expect(large).toContain(`gamma: ${description}`);
+    expect(large).not.toContain('Name-only entries above');
+  });
+
   it('advertises bundled workflow metadata without their instructions when disk skills are absent', async () => {
     const emptyProject = join(root, 'empty-project');
     mkdirSync(emptyProject, { recursive: true });

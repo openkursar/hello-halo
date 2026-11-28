@@ -15,16 +15,9 @@ const deferredBuiltins = new Map([
   ['halo-notify', 'Send the user a notification through a configured channel such as email, WeCom or a webhook.'],
 ])
 
+// The SDK bounds the summary line and marks a cut; cutting here as well would hide that it is partial.
 function summaryText(value: string | undefined): string | undefined {
-  const text = value?.trim()
-  if (!text) return undefined
-  let result = ''
-  let count = 0
-  for (const character of text) {
-    if (count++ === 512) break
-    result += character
-  }
-  return result
+  return value?.trim() || undefined
 }
 
 /** Preserve an installed service's identity and preferences without changing its transport. */

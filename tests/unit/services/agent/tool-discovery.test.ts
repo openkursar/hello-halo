@@ -36,13 +36,12 @@ describe('Halo tool discovery policy', () => {
     })
   })
 
-  it('leaves a missing summary for SDK server metadata and bounds Unicode summaries', () => {
+  it('leaves a missing summary for SDK server metadata and hands long summaries to the SDK whole', () => {
     const empty = markInstalledMcpContext({}, app({}, 'empty', ''))
-    const long = markInstalledMcpContext({}, app({}, 'large', '😀'.repeat(600)))
+    const long = markInstalledMcpContext({}, app({}, 'large', ` ${'😀'.repeat(600)} `))
     const policies = buildToolDiscoveryOptions({ empty, long })!.services
     expect(policies.empty).not.toHaveProperty('summary')
-    expect(Array.from(policies.long.summary!)).toHaveLength(512)
-    expect(policies.long.summary).toBe('😀'.repeat(512))
+    expect(policies.long.summary).toBe('😀'.repeat(600))
   })
 
   it('only configures mounted servers and freezes the preferences selected for that preparation', () => {

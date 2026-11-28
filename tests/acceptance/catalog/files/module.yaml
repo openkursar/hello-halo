@@ -8,6 +8,15 @@ description:
   zh: 浏览生成文件、预览格式、编辑文本及管理标签页。
 paths:
   - src/main/services/artifact*.ts
+  - src/main/services/watcher-host.service.ts
+  - src/worker/file-watcher/**
+  - src/main/ipc/artifact.ts
+  - src/main/http/routes/artifact*
+  - src/shared/types/artifact.ts
+  - src/shared/protocol/file-watcher.protocol.ts
+  - src/shared/constants/ignore-patterns.ts
+  - src/renderer/hooks/useFileOperations.tsx
+  - src/renderer/services/artifact-*.ts
   - src/renderer/components/artifact/**
   - src/renderer/components/canvas/**
   - src/renderer/stores/canvas.store.ts
@@ -23,5 +32,5 @@ paths:
 dependsOn:
   - workspaces
 scope:
-  en: Workspace-owned files and explicit references; desktop and remote previews, read-only/unsupported formats, saved and dirty text tabs, live browser/terminal tab policies.
-  zh: 空间文件和明确引用；桌面及远程预览、只读/不支持格式、已保存和未保存文本标签、浏览器与终端标签策略。
+  en: Workspace-owned files and explicit references; the Files panel's listing, creating, renaming and deleting on desktop; desktop and remote previews, read-only/unsupported formats, saved and dirty text tabs, live browser/terminal tab policies.
+  zh: 空间文件和明确引用；桌面端文件栏的列举、新建、重命名与删除；桌面及远程预览、只读/不支持格式、已保存和未保存文本标签、浏览器与终端标签策略。

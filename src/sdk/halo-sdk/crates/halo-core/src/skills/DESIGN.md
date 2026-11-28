@@ -60,8 +60,18 @@ resources; the build also emits JavaScript baseline assets for synchronous
 constants. Direct and Worker invocation use the same native definitions without
 requiring a source checkout.
 
-The prompt catalog has a fixed text budget and points to `Skill(list)` if entries
-do not fit. Large lists are bounded too; `args` filters list entries by name.
+Descriptions are how the model chooses a skill, so within the result limit the
+prompt catalog and `Skill(list)` never cut one. Their text budget (`listing.rs`) is 2% of the
+session's context window at about four characters per token, and never less
+than 16,000 characters: 16,000 up to 200K, 80,000 at 1M. Every name stays
+visible; each entry whose description still fits is shown whole, in catalog
+order, so one oversized description does not hide the ones after it. The rest
+are listed by name with a note on how to read them, and only names that cannot
+fit become a count. `Skill(list)` lays itself out within that budget and skips
+generic tool-result truncation; an explicit `toolResultBudget` narrows it.
+`args` filters list entries by name. Exact names are listed first and whole; one
+longer than the larger of the budget and `toolResultBudget` is cut with a notice
+that the description exceeds the result limit.
 A disabled Skill tool also disables its catalog and generated slash
 commands. A slash invocation expands the actual instructions directly into the
 user message; it does not ask the model to invoke the Skill tool again.

@@ -1102,6 +1102,7 @@ impl ToolRuntime {
                 let mut result = skill::execute(
                     &self.skill_catalog_with_harness(&ctx.harness),
                     &input,
+                    skill::ListBudget::new(&self.options, true),
                     &ctx.harness,
                 )
                 .await;

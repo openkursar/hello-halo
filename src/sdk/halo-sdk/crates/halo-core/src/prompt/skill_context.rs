@@ -1,4 +1,5 @@
 use crate::harness::{fixed_text, ResolvedHarness, ResourceId, TextId};
+use crate::skills::listing;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -8,54 +9,53 @@ fn active_reminder(text: &str) -> Value {
     json!({"role":"user","content":[{"type":"text","text":format!("{open}\n{text}\n{close}")}]})
 }
 
-pub fn build(catalog: &Value) -> Option<Value> {
-    build_with_harness(catalog, &crate::harness::baseline())
+pub fn build(catalog: &Value, context_window: f64) -> Option<Value> {
+    build_with_harness(catalog, context_window, &crate::harness::baseline())
 }
-pub fn build_with_harness(catalog: &Value, harness: &ResolvedHarness) -> Option<Value> {
+pub fn build_with_harness(
+    catalog: &Value,
+    context_window: f64,
+    harness: &ResolvedHarness,
+) -> Option<Value> {
     let entries = catalog.as_array().filter(|entries| !entries.is_empty())?;
-    let mut lines = vec![
+    let lines = vec![
         harness.text(TextId::ContextSkillsHeading).to_owned(),
         harness
             .text(TextId::ContextSkillsCatalogGuidance)
             .to_owned(),
     ];
-    let mut length = crate::js::utf16_len(&lines.join("\n"));
-    let mut included = 0;
-    for entry in entries {
-        let mut description = String::new();
-        let mut whitespace = false;
-        for character in entry["description"].as_str().unwrap_or("").chars() {
-            if crate::js::is_whitespace(character) {
-                if !whitespace {
-                    description.push(' ');
-                }
-                whitespace = true;
-            } else {
-                description.push(character);
-                whitespace = false;
+    let entries = entries
+        .iter()
+        .map(|entry| {
+            let name = entry["name"].as_str().unwrap_or("");
+            listing::Entry {
+                described: harness.render(
+                    TextId::ContextSkillsCatalogEntry,
+                    &[
+                        ("name", name),
+                        (
+                            "description",
+                            &crate::js::collapse_whitespace(
+                                entry["description"].as_str().unwrap_or(""),
+                            ),
+                        ),
+                    ],
+                ),
+                named: harness.render(TextId::ContextSkillsCatalogNameEntry, &[("name", name)]),
             }
-        }
-        let line = harness.render(
-            TextId::ContextSkillsCatalogEntry,
-            &[
-                ("name", entry["name"].as_str().unwrap_or("")),
-                ("description", &crate::js::utf16_prefix(&description, 200)),
-            ],
-        );
-        let added = crate::js::utf16_len(&line) + 1;
-        if length + added > 15_900 {
-            break;
-        }
-        lines.push(line);
-        length += added;
-        included += 1;
-    }
-    if included < entries.len() {
-        lines.push(harness.render(
-            TextId::ContextSkillsCatalogOmitted,
-            &[("count", &(entries.len() - included).to_string())],
-        ));
-    }
+        })
+        .collect();
+    let lines = listing::render(
+        lines,
+        entries,
+        listing::budget(context_window),
+        0,
+        listing::Notices {
+            names_only: TextId::ContextSkillsCatalogNamesOnly,
+            omitted: TextId::ContextSkillsCatalogOmitted,
+        },
+        harness,
+    );
     let text = harness.render(
         TextId::ContextSkillsCatalogWrapper,
         &[("catalog", &lines.join("\n"))],
@@ -199,19 +199,89 @@ mod tests {
             json!({"role":"user","content":[{"type":"tool_result","tool_use_id":id,"content":"Instruction body","is_error":failed}]}),
         ]
     }
+    const WINDOW: f64 = 200_000.0;
+    const WRAPPER: usize = "<system-reminder>\n\n</system-reminder>".len();
+
+    fn rendered(catalog: &Value, context_window: f64) -> String {
+        let message = build(catalog, context_window).unwrap();
+        let text = message["content"][0]["text"].as_str().unwrap().to_owned();
+        assert!(crate::js::utf16_len(&text) <= listing::budget(context_window) + WRAPPER);
+        text
+    }
+    /// Indexes of entries shown whole and by name only.
+    fn shown(text: &str, count: usize, description: &str) -> (Vec<usize>, Vec<usize>) {
+        let lines: Vec<_> = text.lines().collect();
+        let whole = (0..count)
+            .filter(|index| lines.contains(&format!("- skill-{index}: {description}").as_str()))
+            .collect();
+        let named = (0..count)
+            .filter(|index| lines.contains(&format!("- skill-{index}").as_str()))
+            .collect();
+        (whole, named)
+    }
     #[test]
     fn catalogs_preserve_whitespace_and_budget_contracts() {
-        let message =
-            build(&json!([{"name":"sample","description":"\u{feff}one\n\t two \u{0085}"}]))
-                .unwrap();
+        let message = build(
+            &json!([{"name":"sample","description":"\u{feff}one\n\t two \u{0085}"}]),
+            WINDOW,
+        )
+        .unwrap();
         assert_eq!(message["content"][0]["text"], "<system-reminder>\n# skills\nAvailable workflows. Load a matching entry with Skill before using its instructions.\n- sample:  one two \u{0085}\n</system-reminder>");
+        let description = format!("{}Do not use for Word reports.", "读取、整理和生成表格工作簿。".repeat(60));
+        let text = rendered(&json!([{"name":"xlsx","description":description}]), WINDOW);
+        assert!(text.contains(&format!("\n- xlsx: {description}\n")));
+    }
+    #[test]
+    fn catalogs_over_budget_keep_every_name_and_never_cut_a_description() {
+        let description = "x".repeat(300);
         let entries: Vec<_> = (0..200)
-            .map(|index| json!({"name":format!("skill-{index}"),"description":"x".repeat(200)}))
+            .map(|index| json!({"name":format!("skill-{index}"),"description":description}))
             .collect();
-        let message = build(&json!(entries)).unwrap();
-        let text = message["content"][0]["text"].as_str().unwrap();
-        assert!(text.len() < 16000);
+        let text = rendered(&json!(entries), WINDOW);
+        let (whole, named) = shown(&text, 200, &description);
+        assert!(!whole.is_empty() && !named.is_empty());
+        assert_eq!(whole.len() + named.len(), 200);
+        assert!(whole.iter().max() < named.iter().min());
+        assert!(!text.lines().any(|line| line.starts_with("- skill-") && line.contains(':') && !line.ends_with(&description)));
+        assert!(text.contains(&format!("\nName-only entries above: {}. Their descriptions did not fit here;", named.len())));
+        assert!(!text.contains("more skills are available"));
+
+        let entries: Vec<_> = (0..2000)
+            .map(|index| json!({"name":format!("{index:04}-{}", "n".repeat(40)),"description":"d"}))
+            .collect();
+        let text = rendered(&json!(entries), WINDOW);
+        assert!(text.contains("\nName-only entries above: "));
         assert!(text.contains("more skills are available through Skill with skill=\"list\"."));
+    }
+    #[test]
+    fn larger_context_windows_show_more_descriptions_whole() {
+        let description = "x".repeat(300);
+        let entries = json!((0..200)
+            .map(|index| json!({"name":format!("skill-{index}"),"description":description}))
+            .collect::<Vec<_>>());
+        assert_eq!(rendered(&entries, 32_000.0), rendered(&entries, WINDOW));
+        let mut previous = 0;
+        for window in [WINDOW, 400_000.0, 1_000_000.0] {
+            let (whole, named) = shown(&rendered(&entries, window), 200, &description);
+            assert_eq!(whole.len() + named.len(), 200);
+            assert!(whole.len() > previous);
+            previous = whole.len();
+        }
+        assert_eq!(previous, 200);
+    }
+    #[test]
+    fn an_oversized_description_does_not_hide_the_descriptions_after_it() {
+        let description = "x".repeat(300);
+        let mut entries: Vec<_> = (0..20)
+            .map(|index| json!({"name":format!("skill-{index}"),"description":description}))
+            .collect();
+        entries[2]["description"] = json!("y".repeat(20_000));
+        let text = rendered(&json!(entries), WINDOW);
+        let (whole, named) = shown(&text, 20, &description);
+        assert_eq!(named, [2]);
+        assert_eq!(whole.len(), 19);
+        assert!(text.contains("\n- skill-2\n- skill-3: x"));
+        assert!(text.contains("\nName-only entries above: 1. Their descriptions did not fit here;"));
     }
     #[test]
     fn successful_skill_references_survive_repeated_history_rewrites() {
@@ -302,6 +372,7 @@ mod tests {
         .for_model("fixture");
         let catalog = build_with_harness(
             &json!([{"name":"sample","description":"Sample instructions"}]),
+            WINDOW,
             &harness,
         )
         .unwrap();

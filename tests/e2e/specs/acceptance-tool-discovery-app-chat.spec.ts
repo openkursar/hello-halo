@@ -2,8 +2,8 @@ import type { HaloAPI } from '../../../src/preload'
 import type { InstalledApp } from '../../../src/shared/apps/app-types'
 import type { Thought } from '../../../src/shared/types/transcript'
 import { test, expect, OWNER_ID, GUEST_ID, imTranscript, showImConversation, waitForGuestChannel, waitForImIdle } from '../fixtures/acceptance-guest'
-import { startAcceptanceMcp } from '../fixtures/acceptance-mcp'
-import { createToolDiscoveryScenario } from '../fixtures/acceptance-tool-discovery'
+import { echoAcceptanceSchema, startAcceptanceMcp } from '../fixtures/acceptance-mcp'
+import { carriesJson, createToolDiscoveryScenario } from '../fixtures/acceptance-tool-discovery'
 
 test.setTimeout(150000)
 
@@ -97,7 +97,7 @@ for (const entry of ['digital-human', 'im-owner', 'im-guest'] as const) {
           for (const request of turn) expect(request.body.tools).toEqual(turn[0].body.tools)
         } else if (phase !== 'disabled') {
           expect(turn[0].text).toContain('Return the supplied acceptance value.')
-          expect(turn[0].text).toContain('input_schema')
+          expect(carriesJson(turn[0].text, echoAcceptanceSchema)).toBe(true)
         }
         const history = await historyForTurn()
         expect(history.messages.some(message => message.role === 'user' && message.content.includes(question))).toBe(true)

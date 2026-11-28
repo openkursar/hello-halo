@@ -182,7 +182,8 @@ impl DirectToolOwner {
                         crate::skills::resolve_catalog_with_harness(&context, &ctx.harness).await?
                     }
                 };
-                skill::execute(&catalog, &input, &ctx.harness).await
+                let budget = skill::ListBudget::new(&context, false);
+                skill::execute(&catalog, &input, budget, &ctx.harness).await
             }
             "Goal" => self
                 .working(&context)

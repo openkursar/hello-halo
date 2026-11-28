@@ -500,8 +500,9 @@ class AppChatSink implements TurnSink {
     }
   }
 
-  private completeTurn(result: StreamResult): void {
-    this.persistSessionId(result)
+  private completeTurn(reported: StreamResult): void {
+    this.persistSessionId(reported)
+    const result = this.treatOwnCutAsFinished(reported)
     const replyEnding = replyEndingOf(result)
     // Text streamed but cut off reaches no complete block line; the ending keeps what the reply had shown.
     if (replyEnding) this.getWriter()?.writeEvent({ type: 'reply_ending', ending: replyEnding, ...(result.hasMeaningfulContent ? { content: result.finalContent } : {}) })
@@ -666,6 +667,19 @@ class AppChatSink implements TurnSink {
     if (!this.turnStartTimer) return
     clearTimeout(this.turnStartTimer)
     this.turnStartTimer = null
+  }
+
+  /**
+   * A turn this sink stopped once its question had gone out ended as intended,
+   * so an error the engine reports while that stop lands is not its outcome.
+   */
+  private treatOwnCutAsFinished(result: StreamResult): StreamResult {
+    if (!this.turn.cutIssued || result.stopReason !== 'internal' || !result.hasErrorThought) return result
+    console.log(
+      `[AppChat][${this.appId}] Turn ended after its question; engine report while stopping is not a failure: ` +
+      `conversation=${this.conversationId} report="${String(result.errorThought?.content ?? '').slice(0, 200)}"`
+    )
+    return { ...result, hasErrorThought: false, errorThought: undefined }
   }
 
   /**

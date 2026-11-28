@@ -40,6 +40,21 @@ const TRANSPARENT_TEAM_TOOLS = new Set<string>([
 
 const TEAM_TOOL_PREFIX = `mcp__${TEAM_MCP_SERVER_NAME}__`
 
+const ABORTED_TERMINAL_REASONS = new Set(['aborted_streaming', 'aborted_tools'])
+
+/**
+ * Whether a `result` frame only acknowledges that its turn was stopped. Engines
+ * flag that acknowledgement as an error: Halo SDK names the abort, Claude Code
+ * says so in `terminal_reason`. A failure racing the stop has neither and stays
+ * a failure.
+ */
+export function isStopAcknowledgement(result: Record<string, unknown>): boolean {
+  if (result.subtype !== 'error_during_execution') return false
+  if (typeof result.terminal_reason === 'string' && ABORTED_TERMINAL_REASONS.has(result.terminal_reason)) return true
+  return result.result === 'Operation was aborted'
+    && Array.isArray(result.errors) && result.errors.length === 1 && result.errors[0] === 'Operation was aborted'
+}
+
 /**
  * Whether a tool preserves text continuity between consecutive text blocks.
  *

@@ -166,6 +166,16 @@ have its result: a call left without one is a transcript some engines refuse to 
 which would strand the conversation the answer is meant to return to. What the model
 produced after asking is discarded.
 
+The cut is how the turn was meant to end, never its failure. Whatever error the engine
+reports while that stop lands, the chat sink settles a turn it cut after the question as
+finished; otherwise the member's team (on whichever computer ran the turn) records a failed
+turn and the lead reads "stopped with an error" for a member that only asked its owner. That
+includes a request failing at the same moment: it belongs to the output the cut discards,
+the question has already gone out, and a failure that lasts shows again on the turn the
+answer starts. Only the sink's own cut is read this way. A turn that failed before its
+question had a result is still a failure, and one a person had already stopped keeps the
+usual reading.
+
 The two cases differ only in what follows, and the tool result says so: a solo run is
 genuinely suspended on the answer, while a team member keeps being woken by teammates and
 periodic checks, so it is told the answer will arrive as its own wake quoting the question.

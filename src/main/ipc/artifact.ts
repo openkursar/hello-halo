@@ -80,7 +80,6 @@ export function registerArtifactHandlers(): void {
     // Load children for lazy tree expansion
     loadArtifactChildren: async (spaceId: string, dirPath: string) => {
       try {
-        console.log(`[IPC] artifact:load-children - spaceId: ${spaceId}, path: ${dirPath}`)
         const children = await loadTreeChildren(spaceId, dirPath)
         return { success: true, data: children }
       } catch (error) {
@@ -112,7 +111,6 @@ export function registerArtifactHandlers(): void {
     // Reconcile artifact cache against filesystem (push + pull recovery)
     reconcileArtifacts: async (spaceId: string) => {
       try {
-        console.log(`[IPC] artifact:reconcile - spaceId: ${spaceId}`)
         await reconcileArtifacts(spaceId)
         return { success: true }
       } catch (error) {

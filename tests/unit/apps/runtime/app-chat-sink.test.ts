@@ -973,6 +973,76 @@ describe('app-chat sink escalation cut', () => {
 
     expect(stopGeneration).not.toHaveBeenCalled()
   })
+
+  /** An error the engine reports while the cut lands, with no text of its own. */
+  const engineStopReport = {
+    wasAborted: true, stopReason: 'internal', isInterrupted: true,
+    hasErrorThought: true, errorThought: { type: 'error', content: '' },
+  }
+
+  function askAndCut(sink: ReturnType<typeof makeSink>) {
+    feedToolCall(sink, 'call-1')
+    sink.noteAskedUser()
+    feedToolResult(sink, 'call-1')
+  }
+
+  it('settles every message of a turn it ended after the question, though the engine calls the stop an error', async () => {
+    const sink = makeSink()
+    const askerReply = vi.fn()
+    const joinedReply = vi.fn()
+    const round = sink.beginRound({ onReply: askerReply })
+    sink.onTurnStart()
+    const joined = sink.observeLiveTurn({ onReply: joinedReply })
+    askAndCut(sink)
+    sink.onTurnComplete(makeResult({ hasMeaningfulContent: false, ...engineStopReport }))
+
+    await expect(round.done).resolves.toBeUndefined()
+    await expect(joined.done).resolves.toBeUndefined()
+    expect(askerReply).not.toHaveBeenCalled()
+    expect(joinedReply).not.toHaveBeenCalled()
+  })
+
+  it('hands over what was written before the question without a failure ending', async () => {
+    const sink = makeSink()
+    const onReply = vi.fn()
+    const onResult = vi.fn()
+    const round = sink.beginRound({ onReply, onResult })
+    sink.onTurnStart()
+    feedText(sink, 'The deploy is live; I asked the owner whether to roll back.')
+    askAndCut(sink)
+    sink.onTurnComplete(makeResult({ finalContent: 'The deploy is live; I asked the owner whether to roll back.', ...engineStopReport }))
+
+    await expect(round.done).resolves.toBeUndefined()
+    expect(onReply.mock.calls).toEqual([['The deploy is live; I asked the owner whether to roll back.']])
+    expect(onResult.mock.calls).toEqual([['The deploy is live; I asked the owner whether to roll back.']])
+  })
+
+  it('leaves a turn the person had already stopped to the usual reading', async () => {
+    const sink = makeSink()
+    const round = sink.beginRound({})
+    const reason = 'API Error: 529 overloaded'
+    sink.onTurnStart()
+    askAndCut(sink)
+    expect(stopGeneration).toHaveBeenCalledWith(IM_KEY, { reason: 'internal' })
+    // A turn keeps the reason of the first stop that reached it.
+    sink.onTurnComplete(makeResult({ hasMeaningfulContent: false, ...engineStopReport, stopReason: 'user',
+      errorThought: { type: 'error', content: reason } }))
+
+    await expect(round.done).rejects.toThrow(reason)
+  })
+
+  it('still fails a turn whose request failed before the question went out', async () => {
+    const sink = makeSink()
+    const round = sink.beginRound({})
+    const reason = 'API Error: 429 request quota exceeded'
+    sink.onTurnStart()
+    feedToolCall(sink, 'call-1')
+    sink.noteAskedUser()
+    sink.onTurnComplete(makeResult({ hasMeaningfulContent: false, hasErrorThought: true, errorThought: { type: 'error', content: reason } }))
+
+    await expect(round.done).rejects.toThrow(reason)
+    expect(stopGeneration).not.toHaveBeenCalled()
+  })
 })
 
 describe('idle sink release', () => {

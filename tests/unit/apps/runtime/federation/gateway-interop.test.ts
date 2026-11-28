@@ -18,12 +18,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { spawn, execFileSync, type ChildProcess } from 'child_process'
-import { generateKeyPairSync, createHash, sign as edSign, type KeyObject } from 'crypto'
-import { mkdtempSync, rmSync } from 'fs'
-import { tmpdir } from 'os'
-import path from 'path'
-import net from 'net'
+import { sign as edSign } from 'crypto'
 
 import { WsFederationClient } from '../../../../../src/main/apps/runtime/federation/ws-federation-client'
 import { GatewayAttachClient } from '../../../../../src/main/apps/runtime/federation/gateway-attach'
@@ -42,104 +37,21 @@ import {
   migrations as teamMigrations,
 } from '../../../../../src/main/apps/team/migrations'
 import { createFederationManager } from '../../../../../src/main/apps/runtime/federation/manager'
+import { hasGo, makeIdentity, makeProof, startGoGateway, waitFor, type GoGateway, type TestIdentity } from './_go-gateway'
 
-const REPO_ROOT = path.resolve(__dirname, '../../../../..')
 const OFFICE = 'office-interop-1'
 
-function hasGo(): boolean {
-  try {
-    execFileSync('go', ['version'], { stdio: 'ignore' })
-    return true
-  } catch {
-    return false
-  }
-}
-
-interface TestIdentity {
-  id: string
-  privateKey: KeyObject
-  publicKeyPem: string
-}
-
-/** Mirrors src/main/http/identity/device-key.ts deriveIdentityId (protocol §3.3). */
-function makeIdentity(): TestIdentity {
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
-  const der = publicKey.export({ type: 'spki', format: 'der' }) as Buffer
-  const id = `id_${createHash('sha256').update(der).digest('base64url').slice(0, 32)}`
-  return { id, privateKey, publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }) as string }
-}
-
-function makeProof(identity: TestIdentity, nonce: string): Record<string, unknown> {
-  return {
-    method: 'device-key',
-    identityId: identity.id,
-    publicKey: identity.publicKeyPem,
-    challenge: nonce,
-    signature: edSign(null, Buffer.from(nonce, 'base64'), identity.privateKey).toString('base64'),
-  }
-}
-
-async function pickFreePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer()
-    srv.listen(0, '127.0.0.1', () => {
-      const { port } = srv.address() as net.AddressInfo
-      srv.close(() => resolve(port))
-    })
-    srv.on('error', reject)
-  })
-}
-
-async function waitFor(cond: () => boolean, ms = 10_000): Promise<void> {
-  const deadline = Date.now() + ms
-  while (!cond()) {
-    if (Date.now() > deadline) throw new Error('waitFor timeout')
-    await new Promise((r) => setTimeout(r, 25))
-  }
-}
-
 describe.skipIf(!hasGo())('gateway interop (real Go binary)', () => {
-  let workDir: string
-  let gateway: ChildProcess | null = null
+  let gateway: GoGateway
   let baseUrl: string
-  let gatewayLog = ''
 
   beforeAll(async () => {
-    workDir = mkdtempSync(path.join(tmpdir(), 'halo-gw-interop-'))
-    const bin = path.join(workDir, 'halo-gateway')
-    execFileSync('go', ['build', '-o', bin, './cmd/gateway'], {
-      cwd: path.join(REPO_ROOT, 'gateway'),
-      stdio: ['ignore', 'pipe', 'pipe'],
-      // The electron-vitest environment strips parts of the shell profile; give
-      // the Go toolchain an explicit cache so builds work regardless of HOME.
-      env: { ...process.env, GOCACHE: path.join(workDir, 'gocache'), GOFLAGS: '-mod=mod' },
-    })
-
-    const port = await pickFreePort()
-    baseUrl = `http://127.0.0.1:${port}`
-    gateway = spawn(bin, ['-listen', `127.0.0.1:${port}`, '-log-level', 'info'], { stdio: ['ignore', 'pipe', 'pipe'] })
-    gateway.stdout?.on('data', chunk => { gatewayLog += chunk.toString() })
-    gateway.stderr?.on('data', chunk => { gatewayLog += chunk.toString() })
-
-    // Readiness: poll /healthz until the gateway serves.
-    const deadline = Date.now() + 10_000
-    for (;;) {
-      try {
-        const res = await fetch(`${baseUrl}/healthz`)
-        if (res.ok) break
-      } catch {
-        /* not up yet */
-      }
-      if (Date.now() > deadline) throw new Error('gateway did not become healthy')
-      await new Promise((r) => setTimeout(r, 100))
-    }
+    gateway = await startGoGateway()
+    baseUrl = gateway.baseUrl
   }, 60_000)
 
   afterAll(async () => {
-    gateway?.kill('SIGTERM')
-    await new Promise((r) => setTimeout(r, 300))
-    gateway?.kill('SIGKILL')
-    rmSync(workDir, { recursive: true, force: true })
+    await gateway?.stop()
   })
 
   it('relays the full join handshake, broadcast, and member traffic', async () => {
@@ -391,7 +303,7 @@ describe.skipIf(!hasGo())('gateway interop (real Go binary)', () => {
     try {
       hostNode.manager.hostOffice(officeId)
       // Hosting opens the relay asynchronously; admission requires an attached host.
-      await waitFor(() => gatewayLog.split('\n').some(line =>
+      await waitFor(() => gateway.log().split('\n').some(line =>
         line.includes('host attached') && line.includes(officeId)))
       const joined = await memberNode.manager.joinOffice({
         officeId,
