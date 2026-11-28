@@ -918,12 +918,15 @@ describe('a restricted borrowed turn keeps every tool-call watcher', () => {
   it('a colleague whose member grants everything never loads the skill of a tool that runs with the owner\u2019s organization sign-in', async () => {
     getDelegatedPolicy.mockReturnValue(null as never)
     const skill = (dirName: string, path: string) => ({ dirName, name: dirName, path, content: '---\nname: x\n---\n' })
-    toolSkills.folders = { 'com.example.tickets': '/skills/tickets', 'com.example.notes': '/skills/notes' }
+    toolSkills.folders = { 'com.example.tickets': '/skills/tickets-x', 'com.example.notes': '/skills/notes-x' }
     toolSkills.bound = ['com.example.tickets']
-    listLoadableSkillCopies.mockReturnValue([skill('tickets-x', '/skills/tickets'), skill('notes-x', '/skills/notes'), skill('weekly-report', '/skills/weekly')])
+    listLoadableSkillCopies.mockReturnValue([skill('tickets-x', '/skills/tickets-x'), skill('notes-x', '/skills/notes-x'), skill('weekly-report', '/skills/weekly')])
+    listLoadableSkillCopies.mockClear()
     try {
       const turn = memberTurn({ origin: 'colleague' })
       await sendAppChatMessage(turn)
+      // Known from Halo's own records: no skill file is read for it.
+      expect(listLoadableSkillCopies).not.toHaveBeenCalled()
       const options = buildUserSessionSdkOptions.mock.results.at(-1)!.value as { hooks: Record<string, Array<{ matcher?: string; hooks: Array<(input: unknown) => Promise<any>> }>> }
       const gate = options.hooks.PreToolUse.find(hook => hook.matcher === 'Skill')!
       const ask = (name: string) => gate.hooks[0]({ tool_name: 'Skill', tool_input: { skill: name } })

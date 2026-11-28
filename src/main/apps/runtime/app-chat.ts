@@ -28,7 +28,7 @@
  */
 
 import { writeFile } from 'fs/promises'
-import { join } from 'path'
+import { basename, join } from 'path'
 import { randomUUID } from 'crypto'
 import { getAppManager } from '../manager'
 import { analytics } from '../../services/analytics/analytics.service'
@@ -1254,10 +1254,10 @@ async function runAppChatTurn(
   const withheldToolFolders = !servesOwner && boundTools.size > 0
     ? getAppManager()?.listManagedToolSkillFolders(toolId => boundTools.has(toolId)) ?? []
     : []
-  const withheldSkills: TurnSkill[] = withheldToolFolders.length > 0
-    ? loadableSkills().filter(skill => withheldToolFolders.includes(skill.path))
-        .map(skill => ({ dirName: skill.dirName, name: skill.name, path: skill.path, granted: false, refusal: null, tool: true }))
-    : []
+  // Halo writes these skills itself and lists only untouched ones, so each
+  // folder bears the skill's name; no skill file needs reading to know it.
+  const withheldSkills: TurnSkill[] = [...new Map(withheldToolFolders.map(folder => [basename(folder), folder])).entries()]
+    .map(([name, path]) => ({ dirName: name, name, path, granted: false, refusal: null, tool: true }))
   if (delegation) {
     // Halo's command-line tool skills load with the shell, not with the skill list (turn-skills).
     const toolSkillFolders = getAppManager()?.listManagedToolSkillFolders(toolId => !boundTools.has(toolId)) ?? []
