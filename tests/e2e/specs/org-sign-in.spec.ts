@@ -100,7 +100,8 @@ async function screenshotSizes(page: Page, name: string, target: Locator, info: 
         await page.setViewportSize(viewport)
         await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(viewport.width)
         await prepare?.()
-        await target.scrollIntoViewIfNeeded()
+        // A width change can swap the composer's layout, replacing the element mid-scroll.
+        await expect(async () => { await target.scrollIntoViewIfNeeded({ timeout: 2000 }) }).toPass({ timeout: 10000 })
         const file = `${name}-${theme}-${viewport.width}.png`
         const path = evidenceDirectory ? join(evidenceDirectory, file) : info.outputPath(file)
         await page.screenshot({ path, animations: 'disabled' })
