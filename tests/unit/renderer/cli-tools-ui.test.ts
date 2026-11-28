@@ -39,7 +39,7 @@ vi.mock('../../../src/renderer/hooks/useStoreCapabilities', () => ({ useStoreCap
 vi.mock('../../../src/renderer/stores/notification.store', () => ({ useNotificationStore: (select: (s: { show: typeof toast }) => unknown) => select({ show: toast }) }))
 vi.mock('../../../src/renderer/stores/apps-page.store', () => ({ useAppsPageStore: (select: (s: typeof env.page) => unknown) => select(env.page) }))
 
-const { cliCatalogErrorText } = await import('../../../src/renderer/components/apps/cli-tools-labels')
+const { cliCatalogErrorText } = await import('../../../src/renderer/services/cli-tools-labels')
 const { CliToolsWall } = await import('../../../src/renderer/components/apps/CliToolsWall')
 const { StoreCliTools } = await import('../../../src/renderer/components/store/StoreCliTools')
 const { CliImportDialog, CliExternalDialog } = await import('../../../src/renderer/components/apps/CliToolDialogs')

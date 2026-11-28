@@ -14,7 +14,7 @@ import type { CliCatalogTool, CliCatalogVersion } from '../../../shared/store/st
 import { useAppsPageStore } from '../../stores/apps-page.store'
 import { useTranslation } from '../../i18n'
 import { useCliToolInstall, type CliToolInstallResult } from '../../hooks/useCliToolInstall'
-import { authLabel, cliCatalogErrorText, formatSize, sideEffectsLabel } from '../apps/cli-tools-labels'
+import { authLabel, cliCatalogErrorText, formatSize, sideEffectsLabel } from '../../services/cli-tools-labels'
 import { StoreNotice } from './StoreNotice'
 
 /** The version an install would bring: the catalog's latest when it runs here, else the newest that does. */

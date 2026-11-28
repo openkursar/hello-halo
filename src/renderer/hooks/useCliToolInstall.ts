@@ -8,7 +8,7 @@
 import { useCallback, useState } from 'react'
 import { api } from '../api'
 import { useTranslation } from '../i18n'
-import { cliCatalogErrorText } from '../components/apps/cli-tools-labels'
+import { cliCatalogErrorText } from '../services/cli-tools-labels'
 import type { CliCatalogTool } from '../../shared/store/store-types'
 
 export interface CliToolInstallResult {

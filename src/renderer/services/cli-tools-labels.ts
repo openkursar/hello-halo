@@ -1,8 +1,8 @@
 /** Localized labels and formatting for command-line tools, shared by the store tab and the capability library. */
 
-import { getCurrentLanguage } from '../../i18n'
-import type { CliCatalogErrorCode, CliCatalogVersion } from '../../../shared/store/store-types'
-import type { CliToolSkillView, CliToolsErrorCode, CliToolSourceKind, CliToolStatus } from '../../../shared/types/cli-tools'
+import { getCurrentLanguage } from '../i18n'
+import type { CliCatalogErrorCode, CliCatalogVersion } from '../../shared/store/store-types'
+import type { CliToolSkillView, CliToolsErrorCode, CliToolSourceKind, CliToolStatus } from '../../shared/types/cli-tools'
 
 type Translate = (key: string, options?: Record<string, unknown>) => string
 

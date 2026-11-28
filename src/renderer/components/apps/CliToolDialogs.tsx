@@ -14,7 +14,7 @@ import { AlertTriangle, Loader2 } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { Disclosure } from '../ui/Disclosure'
 import { CapabilityDialog } from './CapabilityDialog'
-import { authLabel, formatSize, sideEffectsLabel, skillSourceLabel, sourceLabel } from './cli-tools-labels'
+import { authLabel, formatSize, sideEffectsLabel, skillSourceLabel, sourceLabel } from '../../services/cli-tools-labels'
 import type { CliExternalPick, CliPackagePreviewView } from '../../../shared/types/cli-tools'
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {

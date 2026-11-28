@@ -19,7 +19,7 @@ import { useStoreCapabilities } from '../../hooks/useStoreCapabilities'
 import { useCliToolInstall, type CliToolInstallResult } from '../../hooks/useCliToolInstall'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { CliImportDialog, CliExternalDialog } from './CliToolDialogs'
-import { cliCatalogErrorText, cliToolsErrorText, skillSourceLabel, sourceLabel, statusClass, statusLabel } from './cli-tools-labels'
+import { cliCatalogErrorText, cliToolsErrorText, skillSourceLabel, sourceLabel, statusClass, statusLabel } from '../../services/cli-tools-labels'
 import type { RpcResponse } from '../../../shared/rpc/define'
 import type { CliCatalogSyncResult } from '../../../shared/store/store-types'
 import type {
