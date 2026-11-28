@@ -328,6 +328,15 @@ describe('config-encryption', () => {
       expect((incoming.mcpServers as any).myServer.env.API_KEY).toBe('mcp-secret')
     })
 
+    it('restores the work mailbox client password when a whole-settings save sends it back masked', () => {
+      const existing = { organizationMailbox: { address: 'zhangsan@example.com', username: 'zhangsan', password: 'fixture-client-password' } }
+      const incoming = { organizationMailbox: { address: 'zhangsan@example.com', username: 'zhangsan', password: MASK_SENTINEL } }
+
+      unmaskSentinels(incoming, existing)
+
+      expect(incoming.organizationMailbox.password).toBe('fixture-client-password')
+    })
+
     it('preserves explicitly-changed values (not ***)', () => {
       const existing = makeConfig()
       const incoming = makeConfig()
