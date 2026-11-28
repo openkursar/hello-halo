@@ -116,6 +116,17 @@ describe('DhpV2Adapter — handshake', () => {
     expect((await adapter.serverFeatures(SRC))?.installs).toBe(false)
   })
 
+  it('answers unknown, not absent, when the first probe fails, and keeps it unknown until a probe succeeds', async () => {
+    const adapter = new DhpV2Adapter()
+    fetchMock.mockResolvedValueOnce(reply(503))
+    expect(await adapter.serverFeatures(SRC)).toBeUndefined()
+    expect(await adapter.serverFeatures(SRC)).toBeUndefined()
+
+    vi.advanceTimersByTime(6 * 60 * 1000)
+    fetchMock.mockResolvedValueOnce(reply(200, { features: { cliTools: {} } }))
+    expect((await adapter.serverFeatures(SRC))?.cliTools).toBe(true)
+  })
+
   it('keeps one cache slot per source so a federation cannot cross-talk', async () => {
     const adapter = new DhpV2Adapter()
     const a = source('a', 'http://a.test')

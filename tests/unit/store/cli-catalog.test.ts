@@ -660,6 +660,28 @@ describe('cli catalog: one switch', () => {
     expect(vi.getTimerCount()).toBe(0)
     expect(fetchCliCatalog).toHaveBeenCalledTimes(1)
   })
+
+  it('keeps watching when the store cannot be reached at launch, and reads the catalog at the first focus after it answers', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    let reachable = false
+    const fetchCliCatalog = vi.fn(async () => served([]))
+    const serverFeatures = vi.fn(async () => (reachable ? { cliTools: true } : undefined))
+    const { sync } = await load({ fetchCliCatalog, serverFeatures })
+
+    expect(await sync.startCliCatalogSync()).toBeNull()
+    expect(app().listenerCount('browser-window-focus')).toBe(1)
+    expect(powerMonitor().listenerCount('resume')).toBe(1)
+    expect(vi.getTimerCount()).toBe(1)
+
+    // Still unreachable and backing off: a focus asks nothing of the catalog.
+    expect(await sync.requestCliCatalogSync('focus')).toBeNull()
+
+    reachable = true
+    vi.advanceTimersByTime(sync.CLI_CATALOG_RETRY_MS)
+    app().emit('browser-window-focus')
+    await vi.waitFor(() => expect(fetchCliCatalog).toHaveBeenCalledTimes(1))
+    expect(app().listenerCount('browser-window-focus')).toBe(1)
+  })
 })
 
 describe('cli catalog: removing a tool takes its skill files', () => {

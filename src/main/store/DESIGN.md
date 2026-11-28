@@ -170,7 +170,7 @@ several `dhp-v2` sources, so a module-level single variable would cross-talk.
 | Outcome | Cache policy |
 |---|---|
 | 200 / 404 / 501 | cache for **1 h** |
-| 5xx / 429 / network error | keep **last-known** value, retry after **5 min** |
+| 5xx / 429 / network error | keep **last-known** value (`undefined` = unknown when nothing is known yet), retry after **5 min** |
 
 The second row is load-bearing: one backend blip must not lock the read-only
 baseline in for an hour.
@@ -418,7 +418,10 @@ the catalog is read only when the primary source's handshake declares
 `features.cliTools` (`backend/server-features.ts`, cached by the driver for an
 hour). The same answer decides whether anything keeps the catalog fresh and
 whether the store shows its command-line tools entry (`capabilities.cliTools`);
-a source without the declaration is never asked for `/dist/clis.json`. It is the only store file that depends on
+a source without the declaration is never asked for `/dist/clis.json`.
+A handshake that cannot be read with nothing known from before (offline at
+launch) is neither answer: the freshness watchers stay attached and it counts
+as a failed read, backing off until the source answers either way. It is the only store file that depends on
 `services/cli-tools`, and only on its public surface; cli-tools knows nothing of
 stores, URLs or tokens. The dependency points downward (a domain module calling
 a service), and the store stays the only owner of source transport.

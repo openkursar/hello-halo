@@ -26,7 +26,7 @@
 import { getPrimaryRegistry } from '../registry.service'
 import { isSemver, meetsMinimumVersion } from '../../../shared/semver'
 import { getAdapter } from '../adapters'
-import { primaryOffersCliTools } from './server-features'
+import { primaryCliToolsOffer, type CliToolsOffer } from './server-features'
 import {
   BUNDLE_MAX_BYTES,
   applyCatalogStatus,
@@ -203,16 +203,17 @@ function toView(tool: CatalogToolRecord, state: CliToolState | null): CliCatalog
 
 /**
  * Whether the primary source offers a CLI catalog: its driver can read one and
- * its handshake declares command-line tools. Without a capable driver no
- * request is made; the handshake itself is cached by the driver.
+ * its handshake declares command-line tools; `unknown` while the handshake
+ * cannot be read. Without a capable driver no request is made; the handshake
+ * itself is cached by the driver.
  */
-export async function cliCatalogOffered(): Promise<boolean> {
-  return primaryEndpoint('fetchCliCatalog') !== null && await primaryOffersCliTools()
+export async function cliCatalogOffered(): Promise<CliToolsOffer> {
+  return primaryEndpoint('fetchCliCatalog') === null ? 'not-offered' : primaryCliToolsOffer()
 }
 
 async function readCatalog(): Promise<CatalogToolRecord[] | null> {
   const endpoint = primaryEndpoint('fetchCliCatalog')
-  if (!endpoint || !(await primaryOffersCliTools())) return null
+  if (!endpoint || (await primaryCliToolsOffer()) !== 'offered') return null
   const key = `${endpoint.source.id} ${endpoint.source.url}`
   const validator = cached?.source === key ? cached.validator : undefined
   const result = await endpoint.call(endpoint.source, validator)

@@ -58,7 +58,8 @@ const HANDSHAKE_TTL_MS = 60 * 60 * 1000
 const HANDSHAKE_RETRY_MS = 5 * 60 * 1000
 
 interface HandshakeEntry {
-  features: ServerFeatures | null
+  /** Undefined while no read has succeeded: unknown, not absent. */
+  features: ServerFeatures | null | undefined
   expiresAt: number
 }
 
@@ -122,10 +123,10 @@ export class DhpV2Adapter implements RegistryAdapter {
    * distinguishes a genuinely absent endpoint from a transient fault:
    *   - 404/501 → the deployment has no admin block; cache the read-only
    *     baseline for the full TTL, re-probing sooner would be wasteful.
-   *   - anything else → keep the last-known features (stale but not broken) and
-   *     retry after the short TTL.
+   *   - anything else → keep the last-known features (stale but not broken), or
+   *     undefined when nothing is known yet, and retry after the short TTL.
    */
-  async serverFeatures(source: RegistrySource): Promise<ServerFeatures | null> {
+  async serverFeatures(source: RegistrySource): Promise<ServerFeatures | null | undefined> {
     const key = baseUrl(source)
     const now = Date.now()
     const cached = this.handshakes.get(key)
@@ -162,9 +163,9 @@ export class DhpV2Adapter implements RegistryAdapter {
     cached: HandshakeEntry | undefined,
     now: number,
     reason: string,
-  ): ServerFeatures | null {
+  ): ServerFeatures | null | undefined {
     console.warn(`[DhpV2Adapter] /capabilities probe failed for ${key} (${reason}); keeping last-known`)
-    const stale = cached?.features ?? null
+    const stale = cached?.features
     this.handshakes.set(key, { features: stale, expiresAt: now + HANDSHAKE_RETRY_MS })
     return stale
   }

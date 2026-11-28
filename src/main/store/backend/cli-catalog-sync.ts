@@ -6,7 +6,10 @@
  * handshake declares command-line tools). Then reads are asked for by events
  * (startup, window focus, wake, the tools page) plus an hourly backstop; a
  * RefreshSchedule decides which of them reach the network. The focus and wake
- * watchers and the backstop are attached only while a catalog is offered. The user's "Sync" ignores freshness. Every read
+ * watchers and the backstop are attached while a catalog is offered, and also
+ * while the handshake cannot be read (offline at launch), which then counts
+ * as a failed read and backs off until the store answers either way. The
+ * user's "Sync" ignores freshness. Every read
  * applies revocation, withdrawal, delisting and administrator texts (see
  * cli-catalog.ts), then delivers.
  *
@@ -50,6 +53,7 @@ import {
   loadCatalog,
   type CatalogToolRecord,
 } from './cli-catalog'
+import type { CliToolsOffer } from './server-features'
 
 export type CliCatalogTrigger = 'startup' | 'focus' | 'resume' | 'page' | 'backstop'
 
@@ -204,9 +208,11 @@ function run(retryRefused = false): Promise<CliCatalogSyncResult> {
 /**
  * Attach the focus and wake watchers and the hourly backstop (for machines
  * whose window rarely gains focus, such as one that only runs scheduled
- * digital humans) while a catalog is offered; detach them when it no longer is.
+ * digital humans) unless the store says it offers no catalog; detach them
+ * once it does.
  */
-function followOffer(offered: boolean): void {
+function followOffer(offer: CliToolsOffer): void {
+  const offered = offer !== 'not-offered'
   if (offered && !stopFreshness && !stopped) {
     const stopSignals = watchAppSignals(signal => void requestCliCatalogSync(signal))
     const stopBackstop = startRefreshBackstop(BACKSTOP_MS, BACKSTOP_JITTER_MS, () => void requestCliCatalogSync('backstop'))
@@ -226,10 +232,16 @@ function followOffer(offered: boolean): void {
  * and back off.
  */
 export async function requestCliCatalogSync(trigger: CliCatalogTrigger): Promise<CliCatalogSyncResult | null> {
-  const offered = await cliCatalogOffered()
-  followOffer(offered)
-  if (!offered) return null
+  const offer = await cliCatalogOffered()
+  followOffer(offer)
+  if (offer === 'not-offered') return null
   if (!schedule.running && !schedule.isDue()) return null
+  if (offer === 'unknown') {
+    if (schedule.running) return null
+    schedule.failed()
+    console.warn('[CliCatalog] Store handshake unreadable; will ask again', { trigger })
+    return null
+  }
   try {
     return await run()
   } catch (error) {
@@ -244,16 +256,17 @@ export async function requestCliCatalogSync(trigger: CliCatalogTrigger): Promise
  * reports the outcome, or throws.
  */
 export async function syncCliCatalogNow(): Promise<CliCatalogSyncResult> {
-  const offered = await cliCatalogOffered()
-  followOffer(offered)
-  if (!offered) return { installed: [], failed: [], changed: 0, updates: 0 }
+  const offer = await cliCatalogOffered()
+  followOffer(offer)
+  if (offer === 'not-offered') return { installed: [], failed: [], changed: 0, updates: 0 }
+  if (offer === 'unknown') throw new Error('The store could not be reached')
   while (schedule.running) await schedule.running.catch(() => undefined)
   return run(true)
 }
 
 /**
- * The launch read. When a catalog is offered it also starts keeping the
- * device in step (see `followOffer`); otherwise nothing stays behind.
+ * The launch read. Unless the store says it offers no catalog, it also starts
+ * keeping the device in step (see `followOffer`); otherwise nothing stays behind.
  */
 export function startCliCatalogSync(): Promise<CliCatalogSyncResult | null> {
   stopped = false

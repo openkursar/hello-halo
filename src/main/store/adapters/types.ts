@@ -157,14 +157,16 @@ export interface RegistryAdapter {
 
   /**
    * Handshake: which store surfaces this backend advertises. Returns null
-   * when the source has no such endpoint.
+   * when the source has no such endpoint, and undefined when it could not be
+   * read just now with nothing known from before (a transient fault: ask
+   * again later).
    *
    * The result gates UI surfaces ONLY. It must never gate whether another driver
    * method is invoked — the endpoints mount on independent server-side
    * conditions, so a reachable ledger can coexist with an absent handshake.
    * See DESIGN.md §3.1.
    */
-  serverFeatures?(source: RegistrySource): Promise<ServerFeatures | null>
+  serverFeatures?(source: RegistrySource): Promise<ServerFeatures | null | undefined>
 
   /**
    * Open an install order against the source's ledger and receive the bundle
