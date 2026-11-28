@@ -108,8 +108,9 @@ function findDirectory(r: Reader): { count: number; offset: number } {
   throw new Error('not a zip file')
 }
 
-function readDirectory(r: Reader): DirectoryEntry[] {
+function readDirectory(r: Reader, admitCount?: (count: number) => void): DirectoryEntry[] {
   const { count, offset } = findDirectory(r)
+  admitCount?.(count)
   const entries: DirectoryEntry[] = []
   let at = offset
   for (let i = 0; i < count; i++) {
@@ -144,13 +145,19 @@ function readDirectory(r: Reader): DirectoryEntry[] {
 }
 
 /**
- * Read every entry of a zip. `admit` sees each directory entry before any
- * data is inflated and throws to refuse the archive. Directory entries (names
- * ending in `/`) are returned empty.
+ * Read every entry of a zip. `admitCount` sees the entry count the end record
+ * declares before the directory is parsed, so a crafted count is refused
+ * before millions of entries are built; `admit` sees each directory entry
+ * before any data is inflated. Either throws to refuse the archive. Directory
+ * entries (names ending in `/`) are returned empty.
  */
-export async function readZip(bytes: Uint8Array, admit: (entry: ZipEntryInfo) => void): Promise<Map<string, Uint8Array>> {
+export async function readZip(
+  bytes: Uint8Array,
+  admit: (entry: ZipEntryInfo) => void,
+  admitCount?: (count: number) => void,
+): Promise<Map<string, Uint8Array>> {
   const r = new Reader(bytes)
-  const directory = readDirectory(r)
+  const directory = readDirectory(r, admitCount)
   for (const entry of directory) admit({ name: entry.name, size: entry.size, originalSize: entry.originalSize, compression: entry.compression })
   const files = new Map<string, Uint8Array>()
   for (const entry of directory) {

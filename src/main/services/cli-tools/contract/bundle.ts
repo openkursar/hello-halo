@@ -32,6 +32,8 @@ export const BUNDLE_SKILL_MAIN_MAX_BYTES = 1024 * 1024
 const CLI_MAX_BYTES = 128 * 1024 * 1024
 const SKILL_MAX_BYTES = 32 * 1024 * 1024
 const SKILL_MAX_FILES = 2000
+/** The three bundle files and the skill folder, and no more folders than files inside it. */
+const BUNDLE_MAX_ENTRIES = 4 + SKILL_MAX_FILES * 2
 const METADATA_MAX_BYTES = 64 * 1024
 
 const SHA256_HEX = /^[0-9a-f]{64}$/
@@ -160,7 +162,9 @@ export async function readBundle(bytes: Uint8Array, expected: BundleReference, t
   const totals = { skillFiles: 0, skillBytes: 0 }
   let unzipped: Map<string, Uint8Array>
   try {
-    unzipped = await readZip(bytes, file => admitEntry(file, seen, totals))
+    unzipped = await readZip(bytes, file => admitEntry(file, seen, totals), total => {
+      if (total > BUNDLE_MAX_ENTRIES) throw invalid(`${label} bundle has more than ${BUNDLE_MAX_ENTRIES} entries`)
+    })
   } catch (err) {
     if (err instanceof CliToolError) throw err
     throw invalid(`${label} bundle is not a readable zip file`)

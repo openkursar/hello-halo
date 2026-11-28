@@ -90,6 +90,10 @@ export async function extractPackageArchive(
       if (declared > limits.maxExtractedBytes) {
         throw new CliToolError('PACKAGE_INVALID', `package expands beyond ${limits.maxExtractedBytes} bytes`)
       }
+    }, total => {
+      if (total > limits.maxEntries) {
+        throw new CliToolError('PACKAGE_INVALID', `package has more than ${limits.maxEntries} entries`)
+      }
     })
   } catch (err) {
     if (err instanceof CliToolError) throw err

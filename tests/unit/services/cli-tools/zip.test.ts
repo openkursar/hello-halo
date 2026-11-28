@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { randomBytes } from 'crypto'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
@@ -53,6 +53,19 @@ describe('zip reading off the main thread', () => {
       if (sig === 0x04034b50) view.setUint32(at + 22, 1024, true)
     }
     await expect(readZip(zip, () => undefined)).rejects.toThrow()
+  })
+
+  it('refuses a declared entry count before parsing a single directory entry', async () => {
+    const zip = zipSync({ 'a.txt': strToU8('1') })
+    // Claim 65534 entries in the end record, as a crafted archive would.
+    const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength)
+    const end = zip.byteLength - 22
+    expect(view.getUint32(end, true)).toBe(0x06054b50)
+    view.setUint16(end + 8, 0xfffe, true)
+    view.setUint16(end + 10, 0xfffe, true)
+    const admit = vi.fn()
+    await expect(readZip(zip, admit, count => { if (count > 100) throw new Error(`${count} entries`) })).rejects.toThrow('65534 entries')
+    expect(admit).not.toHaveBeenCalled()
   })
 
   it('refuses something that is not a zip', async () => {
