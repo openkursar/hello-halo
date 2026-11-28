@@ -11,20 +11,27 @@ import { getConfig } from '../../foundation/config.service'
 import { registerToolset } from '../../services/agent/toolsets/registry'
 import { createEmailMcpServer } from '../../services/email-mcp'
 import { getEnabledChannels } from '../../services/notify-channels'
-import { mailAccountSource } from './mail-accounts'
+import { mailAccountSource, offersMailbox } from './mail-accounts'
 import { createChannelNotifyServer } from './notify-tool'
 
 export function registerSpaceChatToolsets(): void {
-  // Always offered: the mailboxes are read on each call, so one set up or
-  // signed in to later works in a conversation already open, and a call made
-  // with none says how to add one.
+  // Offered once the person has a mailbox, or the build brings one with its
+  // sign-in, so nobody else carries the tool definitions. A mailbox set up
+  // while a conversation is open changes the offered set, and the next turn
+  // picks it up. The mailboxes themselves are read on each call.
   registerToolset({
     id: 'halo-email',
     contextManaged: true,
     displayName: 'Email',
     summary: 'Read, search and send email, and manage calendar events, with the user\'s mailboxes.',
     usageGuide: '',
-    isAvailable: () => true,
+    isAvailable: () => {
+      try {
+        return offersMailbox()
+      } catch {
+        return false
+      }
+    },
     createServer: () => createEmailMcpServer(mailAccountSource({ organization: true })),
   })
 

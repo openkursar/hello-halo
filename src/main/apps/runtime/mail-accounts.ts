@@ -235,6 +235,16 @@ export async function listMailAccounts(scope: MailAccountScope): Promise<EmailAc
   return accounts
 }
 
+/**
+ * Whether the person has a mailbox the email tools could use: their own email
+ * settings, or a build whose organization sign-in brings one. Reads settings
+ * only; nothing is loaded or signed in to.
+ */
+export function offersMailbox(): boolean {
+  if (getEnterpriseMailConfig()) return true
+  return !!accountFromChannel(getConfig().notificationChannels?.email, getServiceDefaults()?.email, 'set up in Halo settings')
+}
+
 export function mailAccountSource(scope: MailAccountScope): EmailAccountSource {
   const offersOrganization = scope.organization && !!getEnterpriseMailConfig()
   return {

@@ -12,6 +12,7 @@ const deferredBuiltins = new Map([
   ['canvas', 'Bring a page, terminal or file in front of the user in Halo\'s canvas.'],
   ['halo-apps', 'Create and manage digital humans, their settings and installed capabilities.'],
   ['halo-email', 'Read, search and send email through the configured email account.'],
+  ['halo-notify', 'Send the user a notification through a configured channel such as email, WeCom or a webhook.'],
 ])
 
 function summaryText(value: string | undefined): string | undefined {

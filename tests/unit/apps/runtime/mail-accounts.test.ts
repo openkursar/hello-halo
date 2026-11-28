@@ -55,6 +55,7 @@ import {
   forgetOrgMailboxClientPassword,
   listMailAccounts,
   mailAccountSource,
+  offersMailbox,
   reconnectOrgMailbox,
   saveOrgMailboxClientPassword,
 } from '../../../../src/main/apps/runtime/mail-accounts'
@@ -143,6 +144,18 @@ describe('mailboxes for a turn', () => {
     expect(state.refused).toHaveBeenCalledWith('zhangsan@example.com')
     state.credential.mockRejectedValue(new OrgMailboxError('refused'))
     await expect(account.connection()).rejects.toThrow(/client-only password turned on/)
+  })
+
+  it('offers the email tools only to someone with a mailbox, or in a build whose sign-in brings one', () => {
+    state.mail = undefined
+    expect(offersMailbox()).toBe(false)
+    state.email = { ...own('me@qq.com'), enabled: false }
+    expect(offersMailbox()).toBe(false)
+    state.email = own('me@qq.com')
+    expect(offersMailbox()).toBe(true)
+    state.email = undefined
+    state.mail = { capability: 'mail', imap: { host: 'mail.example.com', port: 993 }, smtp: { host: 'mail.example.com', port: 465, secure: true } }
+    expect(offersMailbox()).toBe(true)
   })
 
   it('tells the model how to add a mailbox, naming the sign-in only where it applies', () => {
