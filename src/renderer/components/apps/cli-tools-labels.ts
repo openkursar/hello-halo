@@ -11,8 +11,8 @@ export function cliToolsErrorText(t: Translate, code: CliToolsErrorCode, message
   switch (code) {
     case 'PACKAGE_INVALID': return t('This file is damaged or is not a command-line tool package. Packages with install scripts are not allowed either.')
     case 'MANIFEST_INVALID': return t('The package does not describe itself correctly, or it declares install scripts, which are not allowed.')
-    case 'DIGEST_MISMATCH': return t('The package was changed after it was published, so it was not installed.')
-    case 'PATH_UNSAFE': return t('The package contains a file path that escapes its folder, or a link. It was rejected.')
+    case 'DIGEST_MISMATCH': return t('The package was changed after it was published.')
+    case 'PATH_UNSAFE': return t('The package contains a file path that escapes its folder, or a link.')
     case 'PLATFORM_UNSUPPORTED': return t('The package does not support this operating system or processor.')
     case 'NATIVE_NOT_ALLOWED': return t('The package contains native modules or install scripts, which are not allowed.')
     case 'RUNTIME_KIND_UNSUPPORTED': return t('The package needs a runtime Halo does not provide.')
@@ -26,8 +26,8 @@ export function cliToolsErrorText(t: Translate, code: CliToolsErrorCode, message
     case 'PRESET_PROTECTED': return t('This version ships with Halo and cannot be deleted. You can disable the tool instead.')
     case 'EXTERNAL_INVALID': return t('The program could not be registered: {{reason}}', { reason: message })
     case 'SIGNATURE_MISSING': return t('This version is not signed by your organization, and this build requires a signature.')
-    case 'SIGNATURE_INVALID': return t('The organization signature of this version is not valid. It was not installed.')
-    case 'SUPPORT_FILES_INVALID': return t('The files that come with this version are damaged. It was not installed.')
+    case 'SIGNATURE_INVALID': return t('The organization signature of this version is not valid.')
+    case 'SUPPORT_FILES_INVALID': return t('The files that come with this version are damaged.')
     case 'EXPIRED': return t('The selection expired. Choose the file again.')
     default: return message || t('Something went wrong. Please try again.')
   }

@@ -109,7 +109,7 @@ describe('store failures about command-line tools', () => {
   it('are said in the person\'s language, never with the server\'s text', () => {
     expect(cliCatalogErrorText(t, 'CLI_VERSION_UNSUPPORTED')).toBe('This version does not run on this computer.')
     expect(cliCatalogErrorText(t, 'CLI_REVOKED')).toBe('Your administrator revoked this tool.')
-    expect(cliCatalogErrorText(t, 'DIGEST_MISMATCH')).toBe('The package was changed after it was published, so it was not installed.')
+    expect(cliCatalogErrorText(t, 'DIGEST_MISMATCH')).toBe('The package was changed after it was published.')
     expect(cliCatalogErrorText(t, 'UNEXPECTED')).toBe('Couldn\'t reach the store. Try again.')
     expect(cliCatalogErrorText(t, undefined)).toBe('Couldn\'t reach the store. Try again.')
   })
