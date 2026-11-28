@@ -6,9 +6,9 @@ import { test, expect, sendAcceptanceMessage, waitForAcceptanceIdle, readAccepta
 import { test as automationTest, openAutomation, openAutomationProcess, startAutomation, waitForAutomationResult, readAutomationTranscript } from '../fixtures/acceptance-automation'
 import { seedManagedSpace, seedManagedConversation, openManagedConversation } from '../fixtures/acceptance-management'
 import { createAwareTeam, installTeammate, memberTranscript } from '../fixtures/acceptance-team-awareness'
-import { startAcceptanceMcp } from '../fixtures/acceptance-mcp'
+import { echoAcceptanceSchema, startAcceptanceMcp } from '../fixtures/acceptance-mcp'
 import { collaboratorReceipt, type CollaboratorReceipt } from '../fixtures/acceptance-collaboration'
-import { createToolDiscoveryScenario, planModelTool } from '../fixtures/acceptance-tool-discovery'
+import { carriesJson, createToolDiscoveryScenario, planModelTool } from '../fixtures/acceptance-tool-discovery'
 import { initialUserInput, modelTool, type ModelRequest } from '../fixtures/acceptance-model'
 
 test.setTimeout(150000)
@@ -52,7 +52,7 @@ function assertTurn(scenario: ReturnType<typeof createToolDiscoveryScenario>, en
     expect(requests[1].text).toContain('Return the supplied acceptance value.')
   } else if (phase !== 'disabled') {
     expect(requests[0].text).toContain('Return the supplied acceptance value.')
-    expect(requests[0].text).toContain('input_schema')
+    expect(carriesJson(requests[0].text, echoAcceptanceSchema)).toBe(true)
   }
   if (phase === 'disabled') {
     expect(scenario.results.get(phase)).toMatch(/unavailable|not available|not found|not registered|not discovered|disabled|search/i)

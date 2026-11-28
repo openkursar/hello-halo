@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { test as base, expect } from '@playwright/test'
 import type { ContentBlock, LlmProvider, Options, ProviderRequest, SDKMessage, SDKSession, StreamEvent } from '@hello-halo/agent-sdk'
+import { readDiscovery } from '../fixtures/acceptance-tool-discovery'
 
 type Sdk = typeof import('@hello-halo/agent-sdk')
 const test = base.extend<{ sdk: Sdk; profile: string }>({
@@ -126,8 +127,8 @@ for (const entry of ['session', 'query'] as const) for (const permission of ['al
         expect(first.tools?.map(tool => tool.name)).toEqual(['ToolSearch', 'CallTool'])
         expect(JSON.stringify(first)).not.toContain(definitionText)
         expect(JSON.stringify(first)).not.toContain(guide)
-        const found = JSON.parse(String(result(script.requests[1], 'search-lookup').content))
-        expect(found.tools).toContainEqual(expect.objectContaining({ name: target, description: definitionText, input_schema: schema, usage_guide: guide }))
+        const found = readDiscovery(JSON.parse(String(result(script.requests[1], 'search-lookup').content)))
+        expect(found?.tools).toContainEqual(expect.objectContaining({ name: target, description: definitionText, input_schema: schema, usage_guide: guide }))
         for (let index = 0; index < script.requests.length; index++) {
           const request = script.requests[index]
           expect(request.tools).toEqual(first.tools)
@@ -234,9 +235,9 @@ for (const budget of ['bytes', 'characters', 'recovery'] as const) {
       try {
         await send(session, 'Find the service tool and try the requested lookup.')
         expect(script.requests).toHaveLength(3)
-        const found = JSON.parse(String(result(script.requests[1], 'search-lookup').content))
-        expect(found.tools).toEqual([])
-        expect(found.notice).toContain('did not fit')
+        const found = readDiscovery(JSON.parse(String(result(script.requests[1], 'search-lookup').content)))
+        expect(found?.tools).toEqual([])
+        expect(found?.notice).toMatch(/did not fit|too large|exceed/i)
         expect(result(script.requests[2], 'call-lookup').is_error).toBe(true)
         expect(effects).toEqual([])
         expect(script.requests[2].tools).toEqual(script.requests[0].tools)

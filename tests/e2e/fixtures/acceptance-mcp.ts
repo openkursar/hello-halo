@@ -9,6 +9,8 @@ export interface McpExchange {
   cancelled: boolean
 }
 
+export const echoAcceptanceSchema = { type: 'object', properties: { value: { type: 'string' } }, required: ['value'], additionalProperties: false }
+
 export async function startAcceptanceMcp() {
   let available = true
   let failTools = false
@@ -51,7 +53,7 @@ export async function startAcceptanceMcp() {
           break
         case 'ping': result = {}; break
         case 'tools/list':
-          result = { tools: [{ name: 'echo_acceptance', description: 'Return the supplied acceptance value.', inputSchema: { type: 'object', properties: { value: { type: 'string' } }, required: ['value'], additionalProperties: false } }] }
+          result = { tools: [{ name: 'echo_acceptance', description: 'Return the supplied acceptance value.', inputSchema: echoAcceptanceSchema }] }
           break
         case 'tools/call': {
           if (message.params?.name !== 'echo_acceptance' || typeof message.params.arguments?.value !== 'string') throw new Error('Unexpected acceptance MCP tool arguments')
