@@ -112,7 +112,7 @@ vi.mock('../../../../src/main/services/agent/mcp-manager', () => ({
   onMcpServerRecovered: vi.fn(() => () => {}),
 }))
 vi.mock('../../../../src/main/services/agent/mcp-probe', () => ({ probeMcpApp: vi.fn(), probeUnhealthyServers: vi.fn() }))
-vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({ publishToolsetContextMode: vi.fn(),
+vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({ automaticToolsetsKey: () => '', publishToolsetContextMode: vi.fn(),
   setSessionInvalidator: vi.fn(), buildCreationTimeServers: () => ({}), openToolset: () => ({ ok: true }),
 }))
 vi.mock('../../../../src/main/services/agent/toolsets/capability-index', () => ({ buildToolsetSection: () => '' }))

@@ -26,8 +26,10 @@ organization sign-in brings; this module never imports either.
 The three calendar tools are registered only when some mailbox the turn may
 use has a CalDAV URL (`opts.calendar`), by one rule for every entry: space
 chat, digital humans and automations (`calendarOffered` / `calendarOfferedNow`
-in mail-accounts.ts). The entry marks the server with that bit, so a calendar
-that appears or goes rebuilds the session at the next turn. With several
+in mail-accounts.ts). A digital human or automation marks the server with that
+bit, and a space conversation reports it as its toolset's `variant`, so in
+either a calendar that appears or goes rebuilds the session at the next turn,
+as does a mailbox newly set up in an open space conversation. With several
 mailboxes, one without a calendar answers calendar calls with what to set up.
 
 ## Passwords

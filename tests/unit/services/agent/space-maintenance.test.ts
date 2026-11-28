@@ -25,7 +25,7 @@ vi.mock('../../../../src/main/services/agent/engine-routing', () => ({
 }))
 vi.mock('../../../../src/main/services/agent/reasoning-effort', () => ({ applySessionReasoningEffort: vi.fn(), pickReasoningEffort: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/knowledge-context', () => ({ resolveConversationKnowledgeBases: () => [], resolveConversationKnowledgeBaseIds: () => [] }))
-vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({ setSessionInvalidator: vi.fn(), buildCreationTimeServers: () => ({}) }))
+vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({ automaticToolsetsKey: () => '', setSessionInvalidator: vi.fn(), buildCreationTimeServers: () => ({}) }))
 vi.mock('../../../../src/main/services/agent/toolsets/capability-index', () => ({ buildToolsetSection: () => '' }))
 vi.mock('../../../../src/main/services/agent/toolsets/state', () => ({ dropConversationState: vi.fn(), getOpenToolsets: () => [] }))
 vi.mock('../../../../src/main/services/conversation.service', () => ({ getConversation: mocks.getConversation }))

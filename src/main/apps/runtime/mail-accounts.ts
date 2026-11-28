@@ -42,6 +42,7 @@ import {
   type MailConnection,
 } from '../../services/email-mcp'
 import type { OrgMailboxActionResult, OrgMailboxClientPassword } from '../../../shared/types/enterprise-identity'
+import type { NotificationChannelsConfig } from '../../../shared/types/notification-channels'
 
 export interface MailAccountScope {
   /** The turn serves the owner, so the organization mailbox may be used. */
@@ -242,14 +243,24 @@ export async function listMailAccounts(scope: MailAccountScope): Promise<EmailAc
   return accounts
 }
 
+/** What the person's own email settings bring the email tools, from the settings given. */
+export interface OwnMailSettings {
+  mailbox: boolean
+  calendar: boolean
+}
+
+export function ownMailSettings(channels: NotificationChannelsConfig | undefined): OwnMailSettings {
+  const own = accountFromChannel(channels?.email, getServiceDefaults()?.email, 'set up in Halo settings')
+  return { mailbox: !!own, calendar: !!own?.hasCalendar }
+}
+
 /**
  * Whether the person has a mailbox the email tools could use: their own email
  * settings, or a build whose organization sign-in brings one. Reads settings
  * only; nothing is loaded or signed in to.
  */
-export function offersMailbox(): boolean {
-  if (getEnterpriseMailConfig()) return true
-  return !!ownAccount()
+export function offersMailbox(own: OwnMailSettings = ownMailSettings(getConfig().notificationChannels)): boolean {
+  return !!getEnterpriseMailConfig() || own.mailbox
 }
 
 function ownAccount(): EmailAccount | undefined {
@@ -266,8 +277,8 @@ export function calendarOffered(accounts: EmailAccount[]): boolean {
   return accounts.some(account => account.hasCalendar)
 }
 
-export function calendarOfferedNow(scope: MailAccountScope): boolean {
-  if (ownAccount()?.hasCalendar) return true
+export function calendarOfferedNow(scope: MailAccountScope, own: OwnMailSettings = ownMailSettings(getConfig().notificationChannels)): boolean {
+  if (own.calendar) return true
   return scope.organization && !!getEnterpriseMailConfig()?.caldavUrl && !!peekEnterpriseIdentityState().mailbox
 }
 
