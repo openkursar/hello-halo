@@ -77,7 +77,7 @@ export function QuotaDetails({ snapshot, stale }: { snapshot: AuthQuotaSnapshot;
   return (
     <div>
       {stale && (
-        <div className="flex items-center gap-1.5 mb-2 text-xs text-amber-600 dark:text-amber-500">
+        <div className="flex items-center gap-1.5 mb-2 text-xs text-halo-warning">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
           <span>{t('Data may be outdated')}</span>
         </div>

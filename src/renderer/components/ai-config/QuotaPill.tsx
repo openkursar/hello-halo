@@ -67,7 +67,7 @@ export function QuotaRing({ ratio = 0, low = false, filled = true }: { ratio?: n
       {filled && (
         <circle
           cx="10" cy="10" r="7" fill="none" strokeWidth="2.4" strokeLinecap="round"
-          className={low ? 'stroke-amber-500' : 'stroke-primary'}
+          className={low ? 'stroke-halo-warning' : 'stroke-primary'}
           strokeDasharray={`${ratio * CIRCUMFERENCE} ${CIRCUMFERENCE}`}
         />
       )}
@@ -123,7 +123,7 @@ export function QuotaPill({ sourceId }: QuotaPillProps) {
         className="relative flex h-8 w-6 items-center justify-center rounded-sm transition-colors ease-halo hover:bg-secondary"
       >
         {quota.hasBar ? <QuotaRing ratio={quota.ratio} low={quota.low} /> : <Cloud className="w-4 h-4 text-faint-foreground" />}
-        {quota.stale && <AlertTriangle className="absolute right-0.5 top-0.5 w-2.5 h-2.5 text-amber-500" />}
+        {quota.stale && <AlertTriangle className="absolute right-0.5 top-0.5 w-2.5 h-2.5 text-halo-warning" />}
       </button>
 
       {open && <QuotaPopover snapshot={snapshot} stale={quota.stale} sourceName={sourceName} />}
