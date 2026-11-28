@@ -206,9 +206,9 @@ export function CliToolsWall() {
       {notInstalledFailures.length > 0 && (
         <div role="status" className="mt-3 space-y-0.5 rounded-lg bg-halo-warning/10 px-3 py-2 text-xs text-halo-warning" data-testid="cli-delivery-failures">
           {notInstalledFailures.map(f => (
-            <p key={`${f.id}@${f.version}`}>
+            <p key={`${f.id}@${f.version}`} title={f.id}>
               {t('{{name}} {{version}} from your administrator was not installed: {{reason}}', {
-                name: f.id,
+                name: f.name ?? f.id,
                 version: f.version,
                 reason: cliToolsErrorText(t, f.code, ''),
               })}

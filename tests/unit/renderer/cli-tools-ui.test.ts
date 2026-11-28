@@ -211,6 +211,19 @@ describe('the capability library', () => {
     expect(text(page)).not.toContain('2.0.0')
   })
 
+  it('names a tool that never installed by its catalog name, with its ID on hover, and by its ID only without a name', async () => {
+    api.cliToolsOverview.mockResolvedValue({ success: true, data: overview({ deliveryFailures: [
+      { id: 'example.reports', name: 'Report Builder', version: '3.0.0', code: 'SIGNATURE_INVALID' },
+      { id: 'example.unnamed', version: '1.0.0', code: 'DIGEST_MISMATCH' },
+    ] }) })
+    const tree = (await wall()).render()
+    const page = nodes(tree.find(node => node.props?.['data-testid'] === 'cli-delivery-failures'))
+    const named = page.find(node => node.props?.title === 'example.reports')
+    expect(text(named)).toBe('Report Builder 3.0.0 from your administrator was not installed: The organization signature of this version is not valid.')
+    expect(page.some(node => typeof node === 'object' && text(node).includes('example.reports'))).toBe(false)
+    expect(text(page.find(node => node.props?.title === 'example.unnamed'))).toContain('example.unnamed 1.0.0 from your administrator was not installed')
+  })
+
   it('syncs from an icon button and folds the versions and the AI skill into the card\'s details', async () => {
     env.capabilities = { cliTools: true }
     api.cliToolsOverview.mockResolvedValue({ success: true, data: overview({ tools: [{

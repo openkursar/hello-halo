@@ -99,6 +99,8 @@ export interface CliToolRecord {
 export interface CliDeliveryFailure {
   /** sha256 of the refused bundle. */
   bundle: string
+  /** The catalog's display name, when it gives one; the tool may never have been installed here. */
+  name?: string
   code: CliToolErrorCode
   at: string
 }

@@ -174,7 +174,11 @@ async function deliver(
       result.failed.push({ id: tool.id, version: step.version })
       const code = failureCode(error)
       const entry = tool.versions.find(v => v.view.version === step.version)
-      if (code && entry) await recordCliDeliveryFailure(tool.id, step.version, { bundle: entry.bundle.sha256, code })
+      if (code && entry) {
+        await recordCliDeliveryFailure(tool.id, step.version, {
+          bundle: entry.bundle.sha256, code, ...(tool.displayName !== tool.id ? { name: tool.displayName } : {}),
+        })
+      }
       else console.warn('[CliCatalog] Delivered version not installed; retried at the next sync', { tool: label, reason: describe(error) })
     }
   }

@@ -83,6 +83,8 @@ export interface CliToolsOverview {
 
 export interface CliDeliveryFailureView {
   id: string
+  /** The catalog's display name; absent when the catalog gives none. */
+  name?: string
   version: string
   code: CliToolsErrorCode
 }

@@ -13,7 +13,7 @@ import type {
 export function deliveryFailureViews(state: CliToolState): CliDeliveryFailureView[] {
   return Object.entries(state.deliveryFailures ?? {}).map(([key, failure]) => {
     const at = key.lastIndexOf('@')
-    return { id: key.slice(0, at), version: key.slice(at + 1), code: failure.code }
+    return { id: key.slice(0, at), ...(failure.name ? { name: failure.name } : {}), version: key.slice(at + 1), code: failure.code }
   })
 }
 

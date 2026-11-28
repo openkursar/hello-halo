@@ -217,7 +217,7 @@ export async function removeCliTool(id: string): Promise<{ deferred: number }> {
 export async function recordCliDeliveryFailure(
   id: string,
   version: string,
-  failure: { bundle: string; code: CliToolErrorCode },
+  failure: { bundle: string; code: CliToolErrorCode; name?: string },
 ): Promise<void> {
   const cliStore = requireStore()
   await prepareCliTools()

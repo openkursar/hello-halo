@@ -556,8 +556,10 @@ For each tool with a catalog version installed:
   `store/DESIGN.md` §3.13). It is kept while the catalog lists the tool with
   no version, so the store can still fall back to the preset copy, and
   dropped when the tool is listed with versions and no mark, or not listed.
-- `deliveryFailures` (`id@version` → `{bundle, code, at}`) records a
-  delivered bundle that was refused, so background reads skip it.
+- `deliveryFailures` (`id@version` → `{bundle, code, at, name?}`) records a
+  delivered bundle that was refused, so background reads skip it. `name` is
+  the catalog's display name, so the page can name a tool that never
+  installed here; without one the page shows the ID.
   `recordDeliveryFailure` writes it; a catalog read drops entries whose
   version is no longer listed with the same bundle sha256; a successful
   import of that version drops it too. The

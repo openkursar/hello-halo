@@ -513,7 +513,7 @@ describe('cli catalog: administrator delivery', () => {
     const later = (): void => { vi.setSystemTime(Date.now() + sync.CLI_CATALOG_FRESH_MS) }
 
     expect((await sync.requestCliCatalogSync('focus'))!.failed).toEqual([{ id: ID, version: '1.0.0' }])
-    expect((await host.getCliToolsOverview()).deliveryFailures).toEqual([{ id: ID, version: '1.0.0', code: 'DIGEST_MISMATCH' }])
+    expect((await host.getCliToolsOverview()).deliveryFailures).toEqual([{ id: ID, name: 'Example tool', version: '1.0.0', code: 'DIGEST_MISMATCH' }])
     later()
     expect((await sync.requestCliCatalogSync('focus'))!.failed).toEqual([])
     expect(downloadCliPackage).toHaveBeenCalledTimes(1)
@@ -529,6 +529,20 @@ describe('cli catalog: administrator delivery', () => {
     later()
     expect((await sync.requestCliCatalogSync('focus'))!.installed).toEqual([{ id: ID, version: '1.0.0' }])
     expect(downloadCliPackage).toHaveBeenCalledTimes(4)
+  })
+
+  it('names a refused delivery by the catalog\'s display name, and by its ID only when the catalog gives none', async () => {
+    const shipped = bundleOf('1.0.0')
+    const downloadCliPackage = vi.fn(async () => Buffer.from('corrupted on the way'))
+    let body = catalogBody([delivered([versionEntry('1.0.0', shipped)], { displayName: 'Report Builder' })])
+    const { sync, host } = await load({ fetchCliCatalog: vi.fn(async () => ({ status: 'ok', document: body })), downloadCliPackage })
+
+    await sync.syncCliCatalogNow()
+    expect((await host.getCliToolsOverview()).deliveryFailures).toEqual([{ id: ID, name: 'Report Builder', version: '1.0.0', code: 'DIGEST_MISMATCH' }])
+
+    body = catalogBody([delivered([versionEntry('1.0.0', shipped)], { displayName: undefined })])
+    await sync.syncCliCatalogNow()
+    expect((await host.getCliToolsOverview()).deliveryFailures).toEqual([{ id: ID, version: '1.0.0', code: 'DIGEST_MISMATCH' }])
   })
 
   it('installs a remembered refusal on Sync once the bundle arrives intact, and clears the record', async () => {
