@@ -25,18 +25,19 @@ function fixture({ sdk = true, sdkModules = true, link = true } = {}) {
   return { root, sdkDir, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
 
-function emitDist(sdkDir) {
+function emitDist(sdkDir, platforms = [`${process.platform}-${process.arch}`]) {
   for (const file of ENGINE_RUNTIMES.halo.requiredFiles) {
     fs.mkdirSync(path.dirname(path.join(sdkDir, file)), { recursive: true });
     fs.writeFileSync(path.join(sdkDir, file), 'export {}\n');
   }
   const bytes = Buffer.from('native fixture');
-  fs.writeFileSync(path.join(sdkDir, nativeRuntimeFile()), bytes);
+  const artifacts = platforms.map(platform => {
+    const file = nativeRuntimeFile(...platform.split('-'));
+    fs.writeFileSync(path.join(sdkDir, file), bytes);
+    return { platform, filename: path.basename(file), sha256: require('node:crypto').createHash('sha256').update(bytes).digest('hex') };
+  });
   fs.writeFileSync(path.join(sdkDir, 'dist/native/build-info.json'), JSON.stringify({
-    implementation: 'rust', abiVersion: 1, buildId: 'fixture', artifacts: [{
-      platform: `${process.platform}-${process.arch}`, filename: path.basename(nativeRuntimeFile()),
-      sha256: require('node:crypto').createHash('sha256').update(bytes).digest('hex'),
-    }],
+    implementation: 'rust', abiVersion: 1, buildId: 'fixture', artifacts,
   }));
 }
 
@@ -257,6 +258,66 @@ test('requires the requested native architecture instead of accepting the build 
       if (file !== 'npm') return '';
       emitDist(sdkDir);
     } }), /Native SDK build lacks/);
+  } finally { cleanup(); }
+});
+
+test('packaging for another platform also builds and checks the host library, so the checkout keeps loading', () => {
+  const { root, sdkDir, cleanup } = fixture();
+  try {
+    let requested;
+    buildHaloSdk(root, { targets: ['win32-x64'], platform: 'darwin', arch: 'arm64', env: { HALO_SDK_NATIVE_TARGETS: 'linux-x64' },
+      execFile: (file, args, options) => {
+        if (file !== 'npm') return '';
+        requested = options.env.HALO_SDK_NATIVE_TARGETS;
+        emitDist(sdkDir, ['darwin-arm64', 'win32-x64']);
+      } });
+    assert.equal(requested, 'darwin-arm64,win32-x64');
+    assert.throws(() => buildHaloSdk(root, { targets: ['win32-x64'], platform: 'darwin', arch: 'arm64', execFile: file => {
+      if (file === 'npm') emitDist(sdkDir, ['win32-x64']);
+    } }), /Native SDK build lacks darwin-arm64/);
+    assert.throws(() => buildHaloSdk(root, { targets: ['win32-x64'], platform: 'darwin', arch: 'arm64', execFile: file => {
+      if (file === 'npm') emitDist(sdkDir, ['darwin-arm64']);
+    } }), /Native SDK build lacks win32-x64/);
+  } finally { cleanup(); }
+});
+
+test('a Windows host runs the SDK build through npm.cmd in a shell; other hosts run npm directly', () => {
+  const { root, sdkDir, cleanup } = fixture();
+  try {
+    const builds = [];
+    const execFile = (file, args, options) => {
+      if (file === 'git') return '';
+      builds.push([file, options.shell, options.env.HALO_SDK_NATIVE_TARGETS]);
+      emitDist(sdkDir, ['win32-x64', 'darwin-arm64']);
+    };
+    buildHaloSdk(root, { targets: ['win32-x64'], platform: 'win32', arch: 'x64', env: {}, execFile });
+    buildHaloSdk(root, { targets: ['win32-x64'], platform: 'darwin', arch: 'arm64', env: {}, execFile });
+    assert.deepEqual(builds, [['npm.cmd', true, 'win32-x64'], ['npm', false, 'darwin-arm64,win32-x64']]);
+  } finally { cleanup(); }
+});
+
+test('the Windows package scripts build the SDK for win32-x64 before packaging', () => {
+  const { scripts } = JSON.parse(fs.readFileSync(path.join(__dirname, '../../package.json'), 'utf8'));
+  for (const name of ['build:win', 'build:win-x64']) {
+    const steps = scripts[name].split(' && ');
+    const sdk = steps.indexOf('node scripts/lib/halo-sdk-build.cjs --targets win32-x64');
+    assert.ok(sdk >= 0, `${name} builds the SDK for win32-x64`);
+    assert.ok(sdk < steps.findIndex(step => step.startsWith('electron-builder')), `${name} builds the SDK before packaging`);
+  }
+});
+
+test('run directly, it rejects malformed targets before building', () => {
+  const { root, cleanup } = fixture();
+  try {
+    for (const file of ['scripts/lib/halo-sdk-build.cjs', 'scripts/engine-runtimes.cjs', 'runtimes/dsh/manifest.cjs']) {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.copyFileSync(path.join(__dirname, '../..', file), path.join(root, file));
+    }
+    for (const argv of [['--targets'], ['--targets', 'win32'], ['--targets', 'win32-x64', '--x64'], ['win32-x64']]) {
+      const result = spawnSync(process.execPath, [path.join(root, 'scripts/lib/halo-sdk-build.cjs'), ...argv], { encoding: 'utf8' });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr.trim(), /^\[halo-sdk\] Usage: node scripts\/lib\/halo-sdk-build\.cjs \[--targets/);
+    }
   } finally { cleanup(); }
 });
 

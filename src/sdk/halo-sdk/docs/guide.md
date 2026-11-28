@@ -23,8 +23,15 @@ By default the native build targets the current OS and CPU. A package must retai
 its platform-qualified library, `dist/native/build-info.json`, and license
 notices. Build target names are `darwin-arm64`, `darwin-x64`, `win32-arm64`,
 `win32-x64`, `linux-arm64` and `linux-x64`; Windows targets use MSVC. Selecting
-another target with `HALO_SDK_NATIVE_TARGETS` requires its Rust target and C
-toolchain. Target configuration is not evidence of execution on that platform.
+other targets with the comma-separated `HALO_SDK_NATIVE_TARGETS` requires each
+Rust target (`rustup target add`) and C toolchain. Windows hosts build Windows
+targets with MSVC directly. Other hosts cross-compile them with
+[cargo-xwin](https://github.com/rust-cross/cargo-xwin) (`cargo install --locked
+cargo-xwin`), which needs LLVM's `clang-cl` and `llvm-ar` on `PATH` and downloads
+the Microsoft CRT and Windows SDK libraries on first use, under Microsoft's
+license terms. The build checks these tools before compiling anything. Target
+configuration and cross-compilation are not evidence of execution on that
+platform.
 
 The native entry exposes the loaded implementation and source identity:
 
