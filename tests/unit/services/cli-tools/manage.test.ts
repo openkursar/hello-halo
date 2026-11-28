@@ -8,6 +8,7 @@ import { spawnSync } from 'child_process'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { CliToolError, CliToolStore, buildToolViews } from '../../../../src/main/services/cli-tools'
+import type { CliToolState, CliToolVersionRecord } from '../../../../src/main/services/cli-tools'
 import { defaultPayload, makeTempDir, removeTree, writePackage } from './helpers'
 
 const silent = { log: () => undefined, error: () => undefined }
@@ -362,5 +363,19 @@ describe('cli-tools manage: catalog status', () => {
       ['2.0.0', 'catalog', true, false, false],
       ['1.0.0', 'preset', false, false, true],
     ])
+  })
+})
+
+describe('cli-tools manage: a stored version an older check let in', () => {
+  it('lists the tool with that version last instead of failing the whole list', () => {
+    const record = (): CliToolVersionRecord => ({
+      integrity: 'sha256-x', archiveSha256: 'x', dir: 'store/x', source: 'user-import', importedAt: '2026-01-01T00:00:00.000Z',
+      commands: [{ name: 'tool', entry: 'tool.js' }],
+    })
+    const state: CliToolState = {
+      schema: 1,
+      tools: { [ID]: { current: '1.2.0', revoked: false, versions: { '1.2.0-beta.05': record(), '1.2.0': record() } } },
+    }
+    expect(buildToolViews(state)[0].versions.map(v => v.version)).toEqual(['1.2.0', '1.2.0-beta.05'])
   })
 })

@@ -39,6 +39,7 @@ describe('cli-tools manifest', () => {
     ['wrong schema', { schema: 'halo.cli/2' }],
     ['uppercase id', { id: 'Com.Example' }],
     ['non-semver version', { version: 'v1.0' }],
+    ['prerelease number with a leading zero', { version: '1.2.0-beta.05' }],
     ['no commands', { commands: [] }],
     ['duplicate commands', { commands: [{ name: 'a', entry: 'a.js' }, { name: 'a', entry: 'b.js' }] }],
     ['reserved halo- prefix', { commands: [{ name: 'halo-x', entry: 'a.js' }] }],

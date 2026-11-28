@@ -40,7 +40,7 @@ import {
   type CliToolState,
 } from '../../services/cli-tools'
 import { RefreshSchedule, startRefreshBackstop, watchAppSignals } from '../../platform/refresh'
-import { compareSemver } from '../../../shared/semver'
+import { orderSemver } from '../../../shared/semver'
 import type { CliCatalogSyncResult } from '../../../shared/store/store-types'
 import {
   applyStatus,
@@ -73,7 +73,7 @@ const PERMANENT_REFUSALS = new Set<CliToolErrorCode>([
 export type DeliveryStep = { action: 'install' | 'activate' | 'realign'; version: string }
 
 function highest(versions: string[]): string | undefined {
-  return [...versions].sort(compareSemver).pop()
+  return [...versions].sort(orderSemver).pop()
 }
 
 type DeliveryFailures = CliToolState['deliveryFailures']

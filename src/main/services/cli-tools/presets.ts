@@ -6,7 +6,7 @@ import type { CliToolStore } from './store'
 import type { ImportResult } from './importer'
 import { EXTERNAL_VERSION, type CliToolState } from './state'
 import { CliToolError, isCliToolError } from './contract/errors'
-import { compareSemver } from '../../../shared/semver'
+import { orderSemver } from '../../../shared/semver'
 import { PRESET_CATALOG_FILE, readPresetCatalog, type PresetCatalog } from './contract/preset-catalog'
 import { BUNDLE_MAX_BYTES } from './contract/bundle'
 import { TRUSTED_KEYS_FILE } from './contract/signature'
@@ -74,7 +74,7 @@ export async function importPresets(cliStore: CliToolStore, presetDir: string, r
       const tool = (await cliStore.readState()).tools[result.id]
       const current = state.tools[result.id]?.current
       const canActivate = !bundled ||
-        (result.installed && !tool?.revoked && (!current || (current !== EXTERNAL_VERSION && compareSemver(result.version, current) > 0)))
+        (result.installed && !tool?.revoked && (!current || (current !== EXTERNAL_VERSION && orderSemver(result.version, current) > 0)))
       if (canActivate && shouldActivatePreset(state, result.id, result.version) && tool && tool.current !== result.version) {
         await cliStore.activateVersion(result.id, result.version)
       }
@@ -123,5 +123,5 @@ export function shouldActivatePreset(stateBefore: CliToolState, toolId: string, 
   if (!tool?.current) return true
   const source = tool.versions[tool.current]?.source
   if (source === 'preset') return true
-  return source === 'catalog' && tool.autoInstall === true && compareSemver(version, tool.current) > 0
+  return source === 'catalog' && tool.autoInstall === true && orderSemver(version, tool.current) > 0
 }

@@ -1,6 +1,6 @@
 /** How the management view shows installed tools, projected from state. */
 
-import { compareSemver } from '../../../shared/semver'
+import { orderSemver } from '../../../shared/semver'
 import { EXTERNAL_VERSION, toolBlock, type CliToolState } from './state'
 import type { PackagePreview } from './importer'
 import type { CliToolSkillSummary } from './skills'
@@ -31,7 +31,7 @@ export function buildToolViews(
     const block = toolBlock(tool)
     const current = tool.current ? tool.versions[tool.current] : undefined
     const versions: CliToolVersionView[] = Object.entries(tool.versions)
-      .sort(([a], [b]) => (a === EXTERNAL_VERSION ? 1 : b === EXTERNAL_VERSION ? -1 : compareSemver(b, a)))
+      .sort(([a], [b]) => (a === EXTERNAL_VERSION ? 1 : b === EXTERNAL_VERSION ? -1 : orderSemver(b, a)))
       .map(([version, record]) => ({
         version,
         source: record.source,

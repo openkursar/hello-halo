@@ -78,9 +78,11 @@ rejected, and new fields require a new schema id.
 Required manifest fields:
 
 - `id`: reverse-DNS.
-- `version`: strict semver. One id and version always maps to one content.
-  Versions are ordered by semver precedence (`src/shared/semver.ts`):
-  `1.0.0-rc.10` follows `1.0.0-rc.9`, build metadata does not count.
+- `version`: strict semver, checked by `src/shared/semver.ts` like every other
+  version. One id and version always maps to one content. Versions are ordered
+  by semver precedence: `1.0.0-rc.10` follows `1.0.0-rc.9`, build metadata
+  does not count. A stored version that is not semver (written before the
+  check was strict) ranks below every version instead of failing the list.
 - `commands[]`: each item has a `name` and an `entry`. `entry` is a `.js`,
   `.mjs` or `.cjs` file under `payload/`, or an extensionless script as npm
   `bin` entries often are. Command names cannot begin with

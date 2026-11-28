@@ -1,7 +1,7 @@
 /** What an administrator catalog read says about installed tools, and the deliveries this device refused. */
 
 import type { CliToolContext } from './context'
-import { compareSemver } from '../../../shared/semver'
+import { orderSemver } from '../../../shared/semver'
 import { EXTERNAL_VERSION, type CliDeliveryFailure, type CliToolState } from './state'
 import { pruneSkills } from './skills'
 
@@ -58,9 +58,9 @@ export async function applyCatalogStatus(ctx: CliToolContext, catalog: CatalogTo
     }
     const installed = Object.keys(tool.versions).filter(v => v !== EXTERNAL_VERSION)
     const best = entry && !entry.revoked
-      ? listed.filter(v => !entry.unsupported?.includes(v)).sort(compareSemver).pop()
+      ? listed.filter(v => !entry.unsupported?.includes(v)).sort(orderSemver).pop()
       : undefined
-    if (best && installed.length > 0 && installed.every(v => compareSemver(best, v) > 0)) {
+    if (best && installed.length > 0 && installed.every(v => orderSemver(best, v) > 0)) {
       tool.catalogUpdate = best
     } else {
       delete tool.catalogUpdate

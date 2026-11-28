@@ -8,6 +8,9 @@
  *
  * - `compareSemver` throws on a string that is not semver, so a caller never
  *   orders versions on a guess; validate untrusted input with `isSemver` first.
+ * - `orderSemver` is the same precedence as a total order for stored
+ *   versions: anything that is not semver ranks below every version, so one
+ *   unreadable record never breaks a list or a pick of the highest.
  * - `meetsMinimumVersion` accepts a partial minimum (`18`, `18.2`), as
  *   runtime requirements are usually written, and answers false for anything
  *   unreadable.
@@ -79,6 +82,16 @@ export function compareSemver(a: string, b: string): number {
   if (!left) throw new Error(`Not a semantic version: ${JSON.stringify(a)}`)
   if (!right) throw new Error(`Not a semantic version: ${JSON.stringify(b)}`)
   return compareParsed(left, right)
+}
+
+/** `compareSemver` that never throws: a non-semver string ranks below every semver one. */
+export function orderSemver(a: string, b: string): number {
+  const left = parseSemver(a)
+  const right = parseSemver(b)
+  if (left && right) return compareParsed(left, right)
+  if (left) return 1
+  if (right) return -1
+  return a < b ? -1 : a > b ? 1 : 0
 }
 
 /**

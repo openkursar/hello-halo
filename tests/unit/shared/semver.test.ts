@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compareSemver, isSemver, meetsMinimumVersion, parseSemver } from '../../../src/shared/semver'
+import { compareSemver, isSemver, meetsMinimumVersion, orderSemver, parseSemver } from '../../../src/shared/semver'
 
 describe('semver', () => {
   it('orders the spec example from lowest to highest', () => {
@@ -34,6 +34,12 @@ describe('semver', () => {
     }
     expect(parseSemver('1.2.3-rc.1+sha.5')).toEqual({ major: 1, minor: 2, patch: 3, prerelease: ['rc', '1'] })
     expect(() => compareSemver('external', '1.0.0')).toThrow()
+  })
+
+  it('orders stored versions without throwing, ranking what is not semver below every version', () => {
+    expect(['1.2.0', '1.2.0-beta.05', '1.1.0'].sort(orderSemver)).toEqual(['1.2.0-beta.05', '1.1.0', '1.2.0'])
+    expect(orderSemver('1.0.0-rc.10', '1.0.0-rc.9')).toBeGreaterThan(0)
+    expect(orderSemver('1.0.0-01', '1.0.0-02')).toBeLessThan(0)
   })
 
   it('reads a partial minimum, and refuses what it cannot read', () => {

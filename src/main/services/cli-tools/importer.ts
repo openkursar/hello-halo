@@ -9,7 +9,7 @@ import { CliToolError, isCliToolError } from './contract/errors'
 import { assertManifestSupported, parseCliManifest, type CliManifest } from './contract/manifest'
 import { inspectPayload, integrityShortHex } from './contract/payload'
 import type { VerifiedBundle } from './contract/bundle'
-import { compareSemver } from '../../../shared/semver'
+import { orderSemver } from '../../../shared/semver'
 import { setTreeReadOnly, type CliToolRecord, type CliToolSource, type CliToolState, type CliToolVersionRecord } from './state'
 import {
   assertRealDirectories, assertSupportFiles, BASE_SUPPORT_FILE, placeSupportFiles, supportDigest, supportError,
@@ -277,7 +277,7 @@ export async function importLocked(ctx: CliToolContext, archivePath: string, opt
       if (state.pendingCleanup.length === 0) delete state.pendingCleanup
     }
     // The offered update is now installed (or overtaken): stop offering it until the next catalog read.
-    if (tool.catalogUpdate && compareSemver(manifest.version, tool.catalogUpdate) >= 0) delete tool.catalogUpdate
+    if (tool.catalogUpdate && orderSemver(manifest.version, tool.catalogUpdate) >= 0) delete tool.catalogUpdate
     dropDeliveryFailure(state, label)
     if (activate || tool.current === null) tool.current = manifest.version
     state.tools[manifest.id] = tool

@@ -9,15 +9,12 @@
 
 import { z } from 'zod'
 import { CliToolError } from './errors'
-import { meetsMinimumVersion } from '../../../../shared/semver'
+import { isSemver, meetsMinimumVersion } from '../../../../shared/semver'
 
 export const CLI_MANIFEST_SCHEMA = 'halo.cli/1'
 
 /** Reverse-DNS style id, e.g. `com.example.deploy`. */
 const ID_PATTERN = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/
-/** Strict semver 2.0 (no leading `v`). */
-const SEMVER_PATTERN =
-  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
 /** A bare command name; never a path. The `halo-` prefix is reserved for conflict aliases. */
 const COMMAND_PATTERN = /^(?!halo-)[a-z0-9][a-z0-9._-]{0,63}$/
 const PLATFORM_PATTERN = /^(any|(darwin|win32|linux)-(arm64|x64))$/
@@ -54,7 +51,7 @@ const CommandSchema = z.object({
 export const CliManifestSchema = z.object({
   schema: z.literal(CLI_MANIFEST_SCHEMA),
   id: z.string().max(128).regex(ID_PATTERN, 'must be a lowercase reverse-DNS id'),
-  version: z.string().max(64).regex(SEMVER_PATTERN, 'must be semver'),
+  version: z.string().max(64).refine(isSemver, 'must be semver'),
   name: z.string().min(1).max(128).optional(),
   description: z.string().max(1024).optional(),
   commands: z.array(CommandSchema).min(1).max(32),
