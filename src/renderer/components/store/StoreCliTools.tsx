@@ -70,7 +70,7 @@ export function StoreCliTools({ reloadKey = 0 }: { reloadKey?: number }) {
   const shownTools = tools?.filter(tool => matchesQuery(tool, searchQuery)) ?? []
 
   return (
-    <div className="max-w-[880px] w-full px-6 sm:px-10 pt-4 pb-6">
+    <div className="w-full px-6 sm:px-10 pt-4 pb-6">
       {loading ? (
         <div className="flex justify-center py-16">
           <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
@@ -103,7 +103,7 @@ export function StoreCliTools({ reloadKey = 0 }: { reloadKey?: number }) {
               {t('No matching command-line tools')}
             </div>
           ) : (
-            <ul className="flex flex-col gap-2">
+            <ul className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {shownTools.map(tool => (
                 <CliToolRow
                   key={tool.id}
@@ -154,53 +154,46 @@ function CliToolRow({ tool, busy, disabled, result, onInstall }: CliToolRowProps
   ) : null
 
   return (
-    <li className="rounded-[10px] border border-border-soft bg-card px-3 sm:px-4 py-3">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-        <div className="flex min-w-0 gap-3">
-          <div className="w-8 h-8 flex-shrink-0 rounded-lg bg-secondary flex items-center justify-center">
-            <SquareTerminal className="w-4 h-4 text-muted-foreground" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-medium text-sm text-foreground break-all" title={tool.id}>{tool.displayName}</span>
-              <span className="font-mono text-[11px] text-muted-foreground">v{shown.version}</span>
-              {tool.revoked && (
-                <span className="inline-block px-1.5 py-px rounded text-[10.5px] leading-4 bg-destructive/10 text-destructive">
-                  {t('Revoked')}
-                </span>
-              )}
-              {!tool.revoked && current && (
-                <span className="inline-block px-1.5 py-px rounded text-[10.5px] leading-4 bg-halo-success/10 text-halo-success">
-                  {t('Installed {{version}}', { version: current })}
-                </span>
-              )}
-            </div>
-            {shown.commands.length > 0 && (
-              <div className="flex flex-wrap gap-1 mt-1.5">
-                {shown.commands.map(command => (
-                  <code key={command} className="px-1.5 py-px rounded bg-secondary text-[11px] text-foreground">
-                    {command}
-                  </code>
-                ))}
-              </div>
-            )}
-            {facts.length > 0 && (
-              <div className="text-xs text-muted-foreground mt-1.5">{facts.join(' · ')}</div>
-            )}
-            {tool.revoked ? (
-              <div className="text-xs text-destructive mt-1.5">
-                {t('Revoked by your administrator. It can no longer be run.')}
-              </div>
-            ) : !target ? (
-              <div className="text-xs text-halo-warning mt-1.5">{t('Not available for this device')}</div>
-            ) : null}
-            {result && (
-              <p role={result.ok ? 'status' : 'alert'} className={`text-xs mt-1.5 ${result.ok ? 'text-halo-success' : 'text-halo-error'}`}>{result.text}</p>
-            )}
-          </div>
+    <li className="flex flex-col gap-2.5 p-4 rounded-[10px] border border-border-soft bg-card">
+      <div className="flex items-start gap-3">
+        <div className="w-10 h-10 flex-shrink-0 rounded-lg bg-secondary flex items-center justify-center">
+          <SquareTerminal className="w-5 h-5 text-muted-foreground" />
         </div>
-        {action && <div className="flex flex-shrink-0 justify-end sm:pt-0.5">{action}</div>}
+        <div className="flex-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
+            <span className="text-sm font-semibold text-foreground break-words min-w-0" title={tool.id}>{tool.displayName}</span>
+            {tool.revoked ? (
+              <span className="flex-shrink-0 px-1.5 py-px rounded text-[10.5px] leading-4 bg-destructive/10 text-destructive">
+                {t('Revoked')}
+              </span>
+            ) : current ? (
+              <span className="flex-shrink-0 px-1.5 py-px rounded text-[10.5px] leading-4 bg-halo-success/10 text-halo-success">
+                {t('Installed {{version}}', { version: current })}
+              </span>
+            ) : null}
+          </div>
+          {facts.length > 0 && <p className="text-xs text-muted-foreground mt-[3px]">{facts.join(' · ')}</p>}
+        </div>
+        <span className="flex-shrink-0 text-[11px] text-muted-foreground/70">v{shown.version}</span>
       </div>
+      {shown.commands.length > 0 && (
+        <div className="flex flex-wrap gap-1">
+          {shown.commands.map(command => (
+            <code key={command} className="px-1.5 py-px rounded bg-secondary text-[11px] text-foreground">
+              {command}
+            </code>
+          ))}
+        </div>
+      )}
+      {tool.revoked ? (
+        <p className="text-xs text-destructive">{t('Revoked by your administrator. It can no longer be run.')}</p>
+      ) : !target ? (
+        <p className="text-xs text-halo-warning">{t('Not available for this device')}</p>
+      ) : null}
+      {result && (
+        <p role={result.ok ? 'status' : 'alert'} className={`text-xs ${result.ok ? 'text-halo-success' : 'text-halo-error'}`}>{result.text}</p>
+      )}
+      {action && <div className="flex justify-end mt-auto">{action}</div>}
     </li>
   )
 }

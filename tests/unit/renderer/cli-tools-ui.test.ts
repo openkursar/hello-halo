@@ -44,6 +44,7 @@ const { CliToolsWall } = await import('../../../src/renderer/components/apps/Cli
 const { StoreCliTools } = await import('../../../src/renderer/components/store/StoreCliTools')
 const { CliImportDialog, CliExternalDialog } = await import('../../../src/renderer/components/apps/CliToolDialogs')
 const { ConfirmDialog } = await import('../../../src/renderer/components/ui/ConfirmDialog')
+const { Disclosure } = await import('../../../src/renderer/components/ui/Disclosure')
 
 class Runner {
   values: any[] = []
@@ -148,6 +149,20 @@ describe('the store tab', () => {
   })
 })
 
+describe('the store tab layout', () => {
+  it('lays tools out in the store\'s card grid', async () => {
+    const listed = { id: 'example.tool', displayName: 'Example Tool', source: 'npm', revoked: false, latest: '1.1.0', installed: null,
+      versions: [{ version: '1.1.0', size: 10, platforms: ['any'], supported: true, commands: ['example'] }] }
+    api.storeGetCliCatalog.mockResolvedValue({ success: true, data: { tools: [listed] } })
+    const runner = new Runner()
+    runner.render(() => StoreCliTools({}))
+    await flush()
+    const shown = renderToStaticMarkup(runner.render(() => StoreCliTools({})) as never)
+    expect(shown).toContain('grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4')
+    expect(shown).not.toContain('max-w-[880px]')
+  })
+})
+
 describe('the capability library', () => {
   async function wall() {
     const runner = new Runner()
@@ -173,18 +188,45 @@ describe('the capability library', () => {
     expect(tree.some(node => text(node) === 'example.tool')).toBe(false)
   })
 
-  it('says nothing about signatures where no store delivers tools, unless the keys are broken', async () => {
-    api.cliToolsOverview.mockResolvedValueOnce({ success: true, data: overview({ tools: [] }) })
+  it('keeps the unchecked-signature note off the page, and names broken keys there', async () => {
+    env.capabilities = { cliTools: true }
     let shown = renderToStaticMarkup((await wall()).render()[0] as never)
     expect(shown).not.toContain('publisher signatures')
-    expect(shown).toContain('Import a command-line tool package, or add a program already on this computer.')
-    env.capabilities = { cliTools: true }
-    shown = renderToStaticMarkup((await wall()).render()[0] as never)
-    expect(shown).toContain('publisher signatures')
     env.capabilities = { cliTools: false }
     api.cliToolsOverview.mockResolvedValue({ success: true, data: overview({ signature: 'broken' }) })
     shown = renderToStaticMarkup((await wall()).render()[0] as never)
     expect(shown).toContain('signing keys cannot be used')
+  })
+
+  it('says a failed delivery on that tool\'s card, and on the page only for a tool not installed here', async () => {
+    api.cliToolsOverview.mockResolvedValue({ success: true, data: overview({ deliveryFailures: [
+      { id: 'example.tool', version: '2.0.0', code: 'SIGNATURE_INVALID' },
+      { id: 'example.other', version: '1.0.0', code: 'DIGEST_MISMATCH' },
+    ] }) })
+    const tree = (await wall()).render()
+    const card = tree.find(node => node.props?.['data-testid'] === 'cli-tool-example.tool')
+    expect(text(card)).toContain('Version 2.0.0 from your administrator was not installed: The organization signature of this version is not valid.')
+    const page = tree.find(node => node.props?.['data-testid'] === 'cli-delivery-failures')
+    expect(text(page)).toContain('1.0.0 from your administrator was not installed: The package was changed after it was published.')
+    expect(text(page)).not.toContain('2.0.0')
+  })
+
+  it('syncs from an icon button and folds the versions and the AI skill into the card\'s details', async () => {
+    env.capabilities = { cliTools: true }
+    api.cliToolsOverview.mockResolvedValue({ success: true, data: overview({ tools: [{
+      ...tool, skill: { name: 'example-skill', description: 'Runs the example', source: 'admin' },
+    } as never] }) })
+    const tree = (await wall()).render()
+    const sync = tree.find(node => node.type === 'button' && node.props['aria-label'] === 'Sync')
+    expect(sync).toBeDefined()
+    expect(text(sync)).toBe('')
+    const details = tree.find(node => node.type === Disclosure)
+    expect(details.props.title).toBe('Details')
+    expect(text(details)).toContain('Installed versions. Switching applies to the next command.')
+    expect(text(details)).toContain('Set by your administrator')
+    const card = tree.find(node => node.props?.['data-testid'] === 'cli-tool-example.tool')
+    const outside = nodes(card.props.children).filter(node => node.type !== Disclosure && !nodes(details).includes(node))
+    expect(outside.some(node => text(node) === 'Installed versions. Switching applies to the next command.')).toBe(false)
   })
 })
 
@@ -199,11 +241,25 @@ describe('the import and add-program dialogs', () => {
     expect(imported).not.toContain('>Cancel<')
     expect(imported).not.toContain('example-1.0.0.hcli')
     expect(imported).toContain('Details')
+    expect(imported).not.toContain('publisher signatures')
     const external = renderToStaticMarkup(createElement(CliExternalDialog, {
       pick: { pickId: 'k', path: '/usr/local/bin/example', fileName: 'example', suggestedCommand: 'example', interpreter: 'direct' } as never,
       onClose: vi.fn(), onSubmit: vi.fn(),
     }))
     expect(external).not.toContain('>Cancel<')
     expect(external).toContain('Add program')
+  })
+
+  it('tell in the import details, not on the page, that this build checks no publisher signatures', () => {
+    const preview = {
+      previewId: 'p', fileName: 'example-1.0.0.hcli', id: 'example.tool', name: 'Example Tool', version: '1.0.0',
+      commands: [{ name: 'example', clash: null }], platforms: ['any'], archiveBytes: 10, payloadBytes: 20, files: 2,
+      skill: { name: 'example-example.tool-1', description: 'Runs the example', source: 'package' }, existing: null, sameVersion: null,
+    } as never
+    const runner = new Runner()
+    const details = (signatureUnchecked: boolean) => nodes(runner.render(() => CliImportDialog({ preview, signatureUnchecked, onClose: vi.fn(), onConfirm: vi.fn() })))
+      .find(node => node.type === Disclosure)
+    expect(text(details(true))).toContain('This build does not check publisher signatures.')
+    expect(text(details(false))).not.toContain('publisher signatures')
   })
 })

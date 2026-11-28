@@ -18,12 +18,13 @@ import { useNotificationStore } from '../../stores/notification.store'
 import { useStoreCapabilities } from '../../hooks/useStoreCapabilities'
 import { useCliToolInstall, type CliToolInstallResult } from '../../hooks/useCliToolInstall'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
+import { Disclosure } from '../ui/Disclosure'
 import { CliImportDialog, CliExternalDialog } from './CliToolDialogs'
 import { cliCatalogErrorText, cliToolsErrorText, skillSourceLabel, sourceLabel, statusClass, statusLabel } from '../../services/cli-tools-labels'
 import type { RpcResponse } from '../../../shared/rpc/define'
 import type { CliCatalogSyncResult } from '../../../shared/store/store-types'
 import type {
-  CliExternalPick, CliPackagePreviewView, CliToolsErrorCode, CliToolsOverview, CliToolsResult, CliToolVersionView, CliToolView,
+  CliDeliveryFailureView, CliExternalPick, CliPackagePreviewView, CliToolsErrorCode, CliToolsOverview, CliToolsResult, CliToolVersionView, CliToolView,
 } from '../../../shared/types/cli-tools'
 
 /** Flatten the transport envelope into the action's own result. */
@@ -167,46 +168,47 @@ export function CliToolsWall() {
     )
   }
 
+  // A failed delivery belongs on its tool's card; only a tool that is not here at all is named on the page.
+  const notInstalledFailures = overview.deliveryFailures.filter(f => !overview.tools.some(tool => tool.id === f.id))
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 sm:px-10 pb-6">
-      <div className="flex flex-wrap items-start justify-between gap-3 pt-2">
+      <div className="flex flex-col gap-3 pt-2 sm:flex-row sm:items-start sm:justify-between">
         <p className="max-w-2xl text-xs text-muted-foreground">
           {t('Command-line tools on this computer that the AI can run. A change applies to the next command; one already running finishes as it started.')}
         </p>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-shrink-0 items-center gap-2">
           {hasCatalog && (
-            <button disabled={busy || !overview.available} onClick={() => void syncNow()}
-              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-[13px] hover:bg-secondary disabled:opacity-50">
-              <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />{t('Sync')}
+            <button disabled={busy || !overview.available} onClick={() => void syncNow()} title={t('Sync')} aria-label={t('Sync')}
+              className="flex-shrink-0 rounded-lg p-2 text-muted-foreground transition-colors hover:bg-secondary/50 hover:text-foreground disabled:opacity-50">
+              <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
             </button>
           )}
           <button disabled={busy || !overview.available} onClick={() => void pickPackage()}
-            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
-            <PackagePlus className="h-4 w-4" />{t('Import package')}
+            className="inline-flex min-h-9 flex-auto items-center justify-center gap-1.5 rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 sm:flex-none">
+            <PackagePlus className="hidden h-4 w-4 sm:block" />{t('Import package')}
           </button>
           <button disabled={busy || !overview.available} onClick={() => void pickExternal()}
-            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-[13px] hover:bg-secondary disabled:opacity-50">
-            <FilePlus2 className="h-4 w-4" />{t('Add existing program')}
+            className="inline-flex min-h-9 flex-auto items-center justify-center gap-1.5 rounded-lg border border-border px-3 text-[13px] hover:bg-secondary disabled:opacity-50 sm:flex-none">
+            <FilePlus2 className="hidden h-4 w-4 sm:block" />
+            <span className="sm:hidden">{t('Add program')}</span>
+            <span className="hidden sm:inline">{t('Add existing program')}</span>
           </button>
         </div>
       </div>
 
-      {(overview.signature === 'broken' || overview.signature === 'off' && hasCatalog) && (
+      {overview.signature === 'broken' && (
         <div role="note" className="mt-3 flex items-start gap-2 rounded-lg border border-border bg-secondary/50 px-3 py-2 text-xs text-muted-foreground">
           <ShieldOff className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
-          <span>
-            {overview.signature === 'off'
-              ? t('This build does not check publisher signatures. Tools from the store are checked against the store\'s own record only.')
-              : t('This build\'s signing keys cannot be used, so tools from the store cannot be installed.')}
-          </span>
+          <span>{t('This build\'s signing keys cannot be used, so tools from the store cannot be installed.')}</span>
         </div>
       )}
-      {overview.deliveryFailures.length > 0 && (
-        <div role="status" className="mt-2 space-y-0.5 rounded-lg bg-halo-warning/10 px-3 py-2 text-xs text-halo-warning" data-testid="cli-delivery-failures">
-          {overview.deliveryFailures.map(f => (
+      {notInstalledFailures.length > 0 && (
+        <div role="status" className="mt-3 space-y-0.5 rounded-lg bg-halo-warning/10 px-3 py-2 text-xs text-halo-warning" data-testid="cli-delivery-failures">
+          {notInstalledFailures.map(f => (
             <p key={`${f.id}@${f.version}`}>
               {t('{{name}} {{version}} from your administrator was not installed: {{reason}}', {
-                name: overview.tools.find(tool => tool.id === f.id)?.name ?? f.id,
+                name: f.id,
                 version: f.version,
                 reason: cliToolsErrorText(t, f.code, ''),
               })}
@@ -229,11 +231,12 @@ export function CliToolsWall() {
           <p className="max-w-sm text-xs text-muted-foreground">{t('Import a command-line tool package, or add a program already on this computer.')}</p>
         </div>
       ) : (
-        <ul className="mt-3 grid gap-3 lg:grid-cols-2">
+        <ul className="mt-3 grid items-start gap-3 lg:grid-cols-2">
           {overview.tools.map(tool => (
             <CliToolCard key={tool.id} tool={tool} busy={busy || updatingId !== null}
               updating={updatingId === tool.id}
               updateResult={updateResult?.id === tool.id ? updateResult : null}
+              deliveryFailures={overview.deliveryFailures.filter(f => f.id === tool.id)}
               onSetCurrent={version => void run(() => call(api.cliToolsSetCurrent({ id: tool.id, version })),
                 t('{{name}} now uses {{version}}.', { name: tool.name, version }))}
               onToggle={() => void run(() => call(api.cliToolsSetDisabled({ id: tool.id, disabled: !tool.disabled })))}
@@ -264,7 +267,7 @@ export function CliToolsWall() {
         />
       )}
       {preview && (
-        <CliImportDialog preview={preview}
+        <CliImportDialog preview={preview} signatureUnchecked={overview.signature === 'off' && hasCatalog}
           onClose={() => { void api.cliToolsCancelImport({ previewId: preview.previewId }); setPreview(null) }}
           onConfirm={async makeCurrent => {
             const ok = await run(() => call(api.cliToolsConfirmImport({ previewId: preview.previewId, makeCurrent })),
@@ -294,11 +297,12 @@ export function CliToolsWall() {
   )
 }
 
-function CliToolCard({ tool, busy, updating, updateResult, onSetCurrent, onToggle, onReconfirm, onRemoveVersion, onRemoveTool, onUpdate }: {
+function CliToolCard({ tool, busy, updating, updateResult, deliveryFailures, onSetCurrent, onToggle, onReconfirm, onRemoveVersion, onRemoveTool, onUpdate }: {
   tool: CliToolView
   busy: boolean
   updating: boolean
   updateResult: CliToolInstallResult | null
+  deliveryFailures: CliDeliveryFailureView[]
   onSetCurrent: (version: string) => void
   onToggle: () => void
   onReconfirm: () => void
@@ -309,6 +313,7 @@ function CliToolCard({ tool, busy, updating, updateResult, onSetCurrent, onToggl
   const { t } = useTranslation()
   const currentView = tool.versions.find(v => v.current)
   const changed = currentView?.external?.changed
+  const currentLabel = tool.current === null ? null : currentView?.source === 'external' ? t('Existing program') : tool.current
   return (
     <li className="rounded-xl border border-border bg-card p-4" data-testid={`cli-tool-${tool.id}`}>
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -321,87 +326,89 @@ function CliToolCard({ tool, busy, updating, updateResult, onSetCurrent, onToggl
         </span>
       </div>
       {tool.description && <p className="mt-1.5 text-xs text-muted-foreground">{tool.description}</p>}
-      <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
-        <dt className="text-muted-foreground">{t('Commands')}</dt>
-        <dd className="flex flex-wrap gap-1">
-          {tool.commands.length ? tool.commands.map(c => <code key={c} className="rounded bg-secondary px-1.5 py-0.5 text-[11px]">{c}</code>) : '—'}
-        </dd>
-        <dt className="text-muted-foreground">{t('Current version')}</dt>
-        <dd>{tool.current === null ? '—' : currentView?.source === 'external' ? t('Existing program') : tool.current}{currentView && currentView.source !== 'external' && <span className="text-muted-foreground"> · {sourceLabel(t, currentView.source)}</span>}</dd>
-        {tool.skill && (
-          <>
-            <dt className="text-muted-foreground">{t('AI skill')}</dt>
-            <dd className="min-w-0 break-words" data-testid={`cli-tool-skill-${tool.id}`}>
-              {tool.skill.description}
-              {' · '}
-              <span className="whitespace-nowrap text-muted-foreground">{skillSourceLabel(t, tool.skill.source)}</span>
-            </dd>
-          </>
-        )}
-      </dl>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+        {tool.commands.map(c => <code key={c} className="rounded bg-secondary px-1.5 py-0.5 text-[11px]">{c}</code>)}
+        {currentLabel && <span className="text-muted-foreground">{currentLabel}</span>}
+      </div>
 
       {tool.status === 'revoked' && <p className="mt-2 text-xs text-halo-error">{t('Revoked by your administrator. It can no longer be run.')}</p>}
       {tool.status === 'delisted' && <p className="mt-2 text-xs text-halo-error">{t('No longer offered by the store. It can no longer be run; you can switch to a version from another source.')}</p>}
       {changed && (
-        <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 rounded-lg bg-halo-warning/10 px-3 py-2 text-xs text-halo-warning">
-          <AlertTriangle className="h-3.5 w-3.5" />
+        <div role="alert" className="mt-2 flex items-start gap-2 text-xs text-halo-warning">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
           <span className="flex-1">{changed === 'missing'
             ? t('The program file is missing. It will not be run until you re-confirm.')
             : t('The program changed after you added it. It will not be run until you re-confirm.')}</span>
-          <button disabled={busy} onClick={onReconfirm} className="rounded-md border border-current px-2 py-1 font-medium disabled:opacity-50">{t('Re-confirm')}</button>
+          <button disabled={busy} onClick={onReconfirm} className="flex-shrink-0 rounded-md border border-current px-2 py-0.5 font-medium disabled:opacity-50">{t('Re-confirm')}</button>
         </div>
       )}
       {tool.catalogUpdate && tool.status !== 'revoked' && (
-        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg bg-primary/10 px-3 py-2 text-xs">
+        <div className="mt-2 flex items-center gap-2 text-xs">
           <span className="flex-1">{t('Update available: {{version}}', { version: tool.catalogUpdate })}</span>
-          <button disabled={busy} onClick={() => onUpdate(tool.catalogUpdate!)} className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 font-medium text-primary-foreground disabled:opacity-50">
+          <button disabled={busy} onClick={() => onUpdate(tool.catalogUpdate!)} className="inline-flex flex-shrink-0 items-center gap-1 rounded-md bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
             {updating && <Loader2 className="h-3 w-3 animate-spin" />}{t('Update')}
           </button>
         </div>
       )}
+      {deliveryFailures.map(f => (
+        <p key={f.version} role="status" className="mt-2 text-xs text-halo-warning">
+          {t('Version {{version}} from your administrator was not installed: {{reason}}', { version: f.version, reason: cliToolsErrorText(t, f.code, '') })}
+        </p>
+      ))}
       {updateResult && (
         <p role={updateResult.ok ? 'status' : 'alert'} className={`mt-2 text-xs ${updateResult.ok ? 'text-halo-success' : 'text-halo-error'}`}>{updateResult.text}</p>
       )}
 
-      <div className="mt-3 border-t border-border-faint pt-2">
-        <p className="mb-1 text-[11px] text-muted-foreground">{t('Installed versions. Switching applies to the next command.')}</p>
-        <ul className="space-y-1">
-          {tool.versions.map(v => (
-            <li key={v.version} className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 py-1 text-xs">
-              <span className="font-mono">{v.source === 'external' ? t('Existing program') : v.version}</span>
-              {v.source !== 'external' && <span className="text-muted-foreground">{sourceLabel(t, v.source)}</span>}
-              {v.current && <span className="rounded bg-secondary px-1.5 text-[11px]">{t('Current')}</span>}
-              {v.withdrawn && <span className="rounded bg-halo-warning/10 px-1.5 text-[11px] text-halo-warning">{t('Withdrawn')}</span>}
-              {v.inUse && <span className="rounded bg-secondary px-1.5 text-[11px] text-muted-foreground">{t('In use by a running command')}</span>}
-              <span className="ml-auto flex gap-2">
-                {!v.current && !(v.external?.changed) && (
-                  <button disabled={busy} onClick={() => onSetCurrent(v.version)} className="text-primary hover:underline disabled:opacity-50">{t('Set as current')}</button>
-                )}
-                {v.removable && (
-                  <button disabled={busy} onClick={() => onRemoveVersion(v)} className="text-halo-error hover:underline disabled:opacity-50">{v.source === 'external' ? t('Remove registration') : t('Delete')}</button>
-                )}
-              </span>
-              {v.external && (
-                <div className="w-full pl-1 text-[11px] text-muted-foreground">
-                  <p className="break-all font-mono">{v.external.path}{v.external.interpreter === 'halo-node' ? ` · ${t('runs on Halo\'s Node.js')}` : ''}</p>
-                  <p className="text-halo-warning">{t('Not managed by Halo; its dependencies may be updated outside Halo.')}</p>
-                </div>
-              )}
-              {v.withdrawn && <p className="w-full pl-1 text-[11px] text-muted-foreground">{t('The store no longer offers this version. It still works; consider updating.')}</p>}
-            </li>
-          ))}
-        </ul>
-      </div>
-
-      <div className="mt-2 flex flex-wrap gap-3 text-xs">
+      <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-xs">
         <button disabled={busy || tool.current === null} onClick={onToggle} className="text-foreground hover:underline disabled:opacity-50">
           {tool.disabled ? t('Enable') : t('Disable')}
         </button>
         {tool.adminManaged
-          ? <span className="text-muted-foreground">{t('Delivered by your administrator: can be disabled, not removed.')}</span>
+          ? <span className="text-muted-foreground">{t('Can be disabled, not removed.')}</span>
           : tool.hasPreset
             ? <span className="text-muted-foreground">{t('Shipped with Halo: can be disabled, not removed.')}</span>
             : <button disabled={busy} onClick={onRemoveTool} className="text-halo-error hover:underline disabled:opacity-50">{t('Remove tool')}</button>}
+      </div>
+
+      <div className="mt-3 border-t border-border-faint pt-2.5">
+        <Disclosure title={t('Details')} contentClassName="mt-2 space-y-3">
+          {tool.skill && (
+            <div className="text-xs" data-testid={`cli-tool-skill-${tool.id}`}>
+              <p className="text-muted-foreground">{t('AI skill')}</p>
+              <p className="mt-0.5 break-words">{tool.skill.description}</p>
+              <p className="text-muted-foreground">{skillSourceLabel(t, tool.skill.source)}</p>
+            </div>
+          )}
+          <div>
+            <p className="mb-1 text-xs text-muted-foreground">{t('Installed versions. Switching applies to the next command.')}</p>
+            <ul className="space-y-1">
+              {tool.versions.map(v => (
+                <li key={v.version} className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1 text-xs">
+                  <span className="font-mono">{v.source === 'external' ? t('Existing program') : v.version}</span>
+                  {v.source !== 'external' && <span className="text-muted-foreground">{sourceLabel(t, v.source)}</span>}
+                  {v.current && <span className="rounded bg-secondary px-1.5 text-[11px]">{t('Current')}</span>}
+                  {v.withdrawn && <span className="rounded bg-halo-warning/10 px-1.5 text-[11px] text-halo-warning">{t('Withdrawn')}</span>}
+                  {v.inUse && <span className="rounded bg-secondary px-1.5 text-[11px] text-muted-foreground">{t('In use by a running command')}</span>}
+                  <span className="ml-auto flex gap-2">
+                    {!v.current && !(v.external?.changed) && (
+                      <button disabled={busy} onClick={() => onSetCurrent(v.version)} className="text-primary hover:underline disabled:opacity-50">{t('Set as current')}</button>
+                    )}
+                    {v.removable && (
+                      <button disabled={busy} onClick={() => onRemoveVersion(v)} className="text-halo-error hover:underline disabled:opacity-50">{v.source === 'external' ? t('Remove registration') : t('Delete')}</button>
+                    )}
+                  </span>
+                  {v.external && (
+                    <div className="w-full text-[11px] text-muted-foreground">
+                      <p className="break-all font-mono">{v.external.path}{v.external.interpreter === 'halo-node' ? ` · ${t('runs on Halo\'s Node.js')}` : ''}</p>
+                      <p className="text-halo-warning">{t('Not managed by Halo; its dependencies may be updated outside Halo.')}</p>
+                    </div>
+                  )}
+                  {v.withdrawn && <p className="w-full text-[11px] text-muted-foreground">{t('The store no longer offers this version. It still works; consider updating.')}</p>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </Disclosure>
       </div>
     </li>
   )

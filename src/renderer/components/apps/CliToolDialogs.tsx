@@ -10,7 +10,7 @@
  */
 
 import { useState } from 'react'
-import { AlertTriangle, Loader2 } from 'lucide-react'
+import { AlertTriangle, Loader2, ShieldOff } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { Disclosure } from '../ui/Disclosure'
 import { CapabilityDialog } from './CapabilityDialog'
@@ -26,8 +26,10 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   )
 }
 
-export function CliImportDialog({ preview, onClose, onConfirm }: {
+export function CliImportDialog({ preview, signatureUnchecked = false, onClose, onConfirm }: {
   preview: CliPackagePreviewView
+  /** Store tools reach this build, which checks no publisher signatures. */
+  signatureUnchecked?: boolean
   onClose: () => void
   onConfirm: (makeCurrent: boolean) => Promise<boolean>
 }) {
@@ -81,6 +83,12 @@ export function CliImportDialog({ preview, onClose, onConfirm }: {
             <Row label={t('Minimum Node.js')}>{preview.minNode ?? t('Not declared')}</Row>
             <Row label={t('Size')}>{t('{{archive}} package, {{payload}} unpacked, {{files}} files', { archive: formatSize(preview.archiveBytes), payload: formatSize(preview.payloadBytes), files: preview.files })}</Row>
           </dl>
+          {signatureUnchecked && (
+            <p className="flex items-start gap-2 text-xs text-muted-foreground" data-testid="cli-signature-note">
+              <ShieldOff className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
+              <span>{t('This build does not check publisher signatures. Tools from the store are checked against the store\'s own record only.')}</span>
+            </p>
+          )}
         </Disclosure>
 
         {preview.sameVersion === 'identical' && <p className="text-xs text-muted-foreground">{t('This exact version is already installed.')}</p>}
