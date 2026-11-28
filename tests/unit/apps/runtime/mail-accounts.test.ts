@@ -117,6 +117,7 @@ describe('mailboxes for a turn', () => {
   })
 
   it('connects with the sign-in\'s password, read for that connection', async () => {
+    state.verify.mockResolvedValue('ok')
     state.credential.mockResolvedValue({ address: 'zhangsan@example.com', username: 'zhangsan', password: 'ad-secret', expiresAt: Date.now() + 1000 })
     const [account] = await listMailAccounts({ organization: true })
     const connection = await account.connection()
@@ -139,6 +140,7 @@ describe('mailboxes for a turn', () => {
   })
 
   it('reports a refused password once and then answers without trying it again', async () => {
+    state.verify.mockResolvedValue('ok')
     state.credential.mockResolvedValue({ address: 'zhangsan@example.com', username: 'zhangsan', password: 'ad-secret', expiresAt: Date.now() + 1000 })
     const [account] = await listMailAccounts({ organization: true })
     const connection = await account.connection()
@@ -210,6 +212,33 @@ describe('the first use of the sign-in\'s password', () => {
     for (const call of calls) await expect(call).rejects.toThrow(/client-only password/)
     expect(state.verify).toHaveBeenCalledTimes(1)
     expect(state.refused).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts a refusal once and hands the password to no connection after it', async () => {
+    state.mailbox = { address: 'refused-once@example.com', username: 'first', ready: true }
+    let refused = false
+    state.refused.mockImplementation(() => { refused = true })
+    state.credential.mockImplementation(async () => {
+      if (refused) throw new OrgMailboxError('refused')
+      return { ...credential, address: 'refused-once@example.com' }
+    })
+    state.verify.mockResolvedValue('refused')
+    const [account] = await listMailAccounts({ organization: true })
+    await expect(account.connection()).rejects.toThrow(/client-only password/)
+    await expect(account.connection()).rejects.toThrow(/client-only password/)
+    expect(state.verify).toHaveBeenCalledTimes(1)
+    expect(state.refused).toHaveBeenCalledTimes(1)
+  })
+
+  it('hands out no connection when the check cannot reach the server, and checks again on the next call', async () => {
+    state.mailbox = { address: 'flaky@example.com', username: 'first', ready: true }
+    state.credential.mockResolvedValue({ ...credential, address: 'flaky@example.com' })
+    state.verify.mockResolvedValueOnce('unreachable').mockResolvedValueOnce('ok')
+    const [account] = await listMailAccounts({ organization: true })
+    await expect(account.connection()).rejects.toThrow(/could not be reached just now/)
+    expect(state.refused).not.toHaveBeenCalled()
+    expect(await account.connection()).toMatchObject({ address: 'flaky@example.com', password: 'ad-secret' })
+    expect(state.verify).toHaveBeenCalledTimes(2)
   })
 
   it('is checked once; after the server accepts it, connections go straight through', async () => {

@@ -18,7 +18,8 @@
  * - Each failed try of the sign-in's password counts toward locking the
  *   person's domain account, so until its server has accepted it once in this
  *   run, one connection at a time checks it, across every conversation and
- *   automation, and the others wait for that answer.
+ *   automation, the others wait for that answer, and a password the check did
+ *   not confirm is never used for a real connection.
  */
 
 import { getConfig, saveConfig } from '../../foundation/config.service'
@@ -74,21 +75,28 @@ function oneAtATime<T>(revision: string, task: () => Promise<T>): Promise<T> {
 
 /**
  * Until the server has accepted the sign-in's password, each connection reads
- * it and checks it in turn: after a refusal the next one is turned away by the
- * sign-in itself, after an acceptance it goes straight through. An unreachable
- * server says nothing about the password, so that connection goes ahead.
+ * it and checks it in turn, and only an accepted password is handed on: after
+ * a refusal the next one is turned away by the sign-in itself; when the server
+ * could not be reached, this call fails and the next one checks again.
  */
-function firstSignIn(revision: string, open: () => Promise<MailConnection>, refusedHint: string): Promise<MailConnection> {
+function firstSignIn(
+  revision: string,
+  open: () => Promise<MailConnection>,
+  hints: { refused: string; unreachable: string },
+): Promise<MailConnection> {
   return oneAtATime(revision, async () => {
     const connection = await open()
     if (acceptedSignIns.has(revision)) return connection
     const result = await verifyMailSignIn(connection).catch(() => 'unreachable' as const)
-    if (result === 'ok') acceptedSignIns.add(revision)
+    if (result === 'ok') {
+      acceptedSignIns.add(revision)
+      return connection
+    }
     if (result === 'refused') {
       connection.onPasswordRefused?.()
-      throw new Error(refusedHint)
+      throw new Error(hints.refused)
     }
-    return connection
+    throw new Error(hints.unreachable)
   })
 }
 
@@ -198,7 +206,10 @@ async function organizationAccount(): Promise<EmailAccount | undefined> {
   return {
     ...base,
     revision,
-    connection: () => (acceptedSignIns.has(revision) ? open() : firstSignIn(revision, open, refusedHint)),
+    connection: () => (acceptedSignIns.has(revision) ? open() : firstSignIn(revision, open, {
+      refused: refusedHint,
+      unreachable: `The mail server for ${address} could not be reached just now. Tell the user plainly; trying again later may work.`,
+    })),
   }
 }
 

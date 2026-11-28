@@ -746,14 +746,18 @@ function imapOptions(connection: MailConnection) {
   }
 }
 
+/** Login answers that say the server cannot take a login right now (RFC 5530), not that the password is wrong. */
+const TEMPORARY_LOGIN_CODES = new Set(['UNAVAILABLE', 'INUSE'])
+
 /**
- * Whether a failed connect means the server refused the password. A server
- * that names its reason counts only AUTHENTICATIONFAILED; others, such as a
- * temporary UNAVAILABLE, say nothing about the password.
+ * Whether a failed connect means the server refused the password: any failed
+ * login counts, except one whose reason code says the server is only busy or
+ * down for now. Another try of a refused password can lock the account, so an
+ * unknown reason is taken as a refusal.
  */
 export function isPasswordRefusal(error: unknown): boolean {
   const { authenticationFailed, serverResponseCode } = (error ?? {}) as { authenticationFailed?: boolean; serverResponseCode?: string }
-  return authenticationFailed === true && (!serverResponseCode || serverResponseCode === 'AUTHENTICATIONFAILED')
+  return authenticationFailed === true && !(serverResponseCode && TEMPORARY_LOGIN_CODES.has(serverResponseCode.toUpperCase()))
 }
 
 /** What a failed connect logs: an error code and the server's reason code, never the sign-in. */

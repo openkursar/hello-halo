@@ -35,6 +35,11 @@ mailboxes, one without a calendar answers calendar calls with what to set up.
 Only `connection()` carries a password, read when a connection opens and not
 kept: the IMAP client drops a closed connection. A server refusal goes through
 `refusedPassword`, which tells the account (`onPasswordRefused`) so it is not
-tried again; for IMAP only `AUTHENTICATIONFAILED` counts when the server names
-a reason (`isPasswordRefusal`). `verifyMailSignIn` logs in and out with a 15 s
-connect limit, for settings that check a password before saving it.
+tried again. For IMAP every failed login counts as a refusal except one whose
+reason code says the server is only busy or down for now (`UNAVAILABLE`,
+`INUSE`; `isPasswordRefusal`): another try of a refused domain password can
+lock the account, so an unknown reason is taken as a refusal. `verifyMailSignIn`
+logs in and out with a 15 s connect limit; settings use it before saving a
+password, and the organization mailbox before its first real connection in a
+run (mail-accounts.ts), which is refused unless the check confirmed the
+password.
