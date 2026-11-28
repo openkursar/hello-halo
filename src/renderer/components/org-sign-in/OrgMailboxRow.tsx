@@ -40,7 +40,10 @@ export function OrgMailboxRow({ mailbox, source, usesClientPassword, desktop, do
   const [busy, setBusy] = useState<Busy>(null)
   const [note, setNote] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null)
 
-  const needsSetup = mailbox.status === 'refused' && !usesClientPassword
+  // Set once Remove succeeds, so the input shows whichever of the new settings and the new mailbox state arrives first.
+  const [removed, setRemoved] = useState(false)
+
+  const needsSetup = mailbox.status !== 'expired' && (mailbox.status === 'refused' || removed) && !usesClientPassword
   const ready = mailbox.status !== 'expired' && !needsSetup
 
   useEffect(() => {
@@ -66,6 +69,7 @@ export function OrgMailboxRow({ mailbox, source, usesClientPassword, desktop, do
       const result = response.success ? response.data : undefined
       if (result?.ok) {
         setPassword('')
+        setRemoved(kind === 'forget')
         if (kind === 'reconnect') setNote({ tone: 'ok', text: t('Connected. The AI can use this mailbox now.') })
         onChanged()
       } else {
@@ -109,7 +113,7 @@ export function OrgMailboxRow({ mailbox, source, usesClientPassword, desktop, do
 
           {mailbox.status === 'expired' && <p>{t('Sign in again to let the AI use this mailbox.')}</p>}
 
-          {ready && !usesClientPassword && <p>{t('The AI can read and send email with it while you are signed in.')}</p>}
+          {ready && !usesClientPassword && <p>{t('The AI can read and send email with it while you are signed in; notifications still use the account above.')}</p>}
 
           {ready && usesClientPassword && (
             <p>
