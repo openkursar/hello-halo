@@ -133,19 +133,22 @@ export class ImapClient {
 
     // Mark as disconnected when the server/socket closes so the next
     // tool call triggers a fresh connect() instead of using a dead client.
+    // The closed client is dropped too, and the sign-in it holds with it.
     client.on('close', () => {
       if (this.connected) {
         console.log('[EmailMCP][IMAP] Connection closed by server or network')
       }
       this.connected = false
+      if (this.client === client) this.client = null
     })
 
     try {
       await client.connect()
     } catch (error) {
-      if ((error as { authenticationFailed?: boolean }).authenticationFailed) {
+      if (isPasswordRefusal(error)) {
         throw refusedPassword(connection, String((error as { responseText?: string }).responseText ?? 'authentication failed'))
       }
+      console.warn(`[EmailMCP][IMAP] Cannot connect to ${connection.imap.host}:${connection.imap.port}: ${connectFailure(error)}`)
       throw error
     }
     this.client = client
@@ -743,16 +746,35 @@ function imapOptions(connection: MailConnection) {
   }
 }
 
+/**
+ * Whether a failed connect means the server refused the password. A server
+ * that names its reason counts only AUTHENTICATIONFAILED; others, such as a
+ * temporary UNAVAILABLE, say nothing about the password.
+ */
+export function isPasswordRefusal(error: unknown): boolean {
+  const { authenticationFailed, serverResponseCode } = (error ?? {}) as { authenticationFailed?: boolean; serverResponseCode?: string }
+  return authenticationFailed === true && (!serverResponseCode || serverResponseCode === 'AUTHENTICATIONFAILED')
+}
+
+/** What a failed connect logs: an error code and the server's reason code, never the sign-in. */
+function connectFailure(error: unknown): string {
+  const { code, serverResponseCode } = (error ?? {}) as { code?: string; serverResponseCode?: string }
+  return [code, serverResponseCode].filter(Boolean).join(' ') || (error instanceof Error ? error.name : 'unknown')
+}
+
+/** A sign-in check gives up well before a tool call would; the person is waiting on it. */
+const VERIFY_CONNECT_TIMEOUT_MS = 15_000
+
 /** Whether the server accepts this sign-in. Logs in and out; reads nothing. */
 export async function verifyMailSignIn(connection: MailConnection): Promise<'ok' | 'refused' | 'unreachable'> {
   const { ImapFlow } = await getImapFlow()
-  const client = new ImapFlow(imapOptions(connection))
+  const client = new ImapFlow({ ...imapOptions(connection), connectionTimeout: VERIFY_CONNECT_TIMEOUT_MS })
   client.on('error', () => {})
   try {
     await client.connect()
   } catch (error) {
-    const refused = (error as { authenticationFailed?: boolean }).authenticationFailed === true
-    console.warn(`[EmailMCP][IMAP] Sign-in check for ${connection.imap.host}: ${refused ? 'refused' : 'unreachable'}`)
+    const refused = isPasswordRefusal(error)
+    console.warn(`[EmailMCP][IMAP] Sign-in check for ${connection.imap.host}:${connection.imap.port}: ${refused ? 'refused' : `unreachable (${connectFailure(error)})`}`)
     return refused ? 'refused' : 'unreachable'
   }
   try {
