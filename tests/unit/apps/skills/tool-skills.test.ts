@@ -125,7 +125,7 @@ describe('static CLI skill sync', () => {
       onDidChange: changed.event,
       readSnapshot: async () => ({ revision, skills: [{
         toolId: firstTool, fingerprint: revision,
-        describe: async () => ({ toolId: firstTool, installId: 'a1b2c3', name: 'cli-example', description: revision, body: '' }),
+        describe: async () => ({ toolId: firstTool, installId: 'a1b2c3', name: 'cli-example', description: revision, body: '', attachments: [] }),
       }] }),
       upsert, remove: async () => {}, listManagedIds: () => [firstTool],
     })
