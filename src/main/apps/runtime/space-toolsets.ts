@@ -3,7 +3,7 @@
  *
  * A digital human gets these through its own switches (app-chat.ts,
  * execute.ts). A space conversation is always its owner's own, so they come
- * with it as capabilities the engine loads on demand, built by the same code.
+ * with it as capabilities offered automatically, built by the same code.
  * Registered from here so the toolset broker keeps depending downward.
  *
  * Whether each is offered, and whether email brings the calendar tools, is

@@ -68,9 +68,13 @@ IM, HTTP, team and automation entries have no screen and do not.
 
 Feature modules may register toolsets too, keeping the broker's dependencies
 downward: `apps/runtime` registers team collaboration, and email (`halo-email`,
-always offered; its mailboxes are read on each call) and notifications
-(`halo-notify`, `notify_channel` only, while a channel is enabled) through
-`space-toolsets.ts`, built by the same code a digital human's switches use.
+offered once a mailbox is set up or the sign-in brings one, deferred; its
+mailboxes are read on each call) and notifications (`halo-notify`,
+`notify_channel` only, while a channel is enabled) through `space-toolsets.ts`,
+built by the same code a digital human's switches use. `halo-notify` is not
+deferred anywhere: discovery classifies by server name, and a digital human's
+own `halo-notify` carries `notify_bot`, whose definition lists the contacts it
+can reach.
 
 ## 4) Seeding & rebuild
 
