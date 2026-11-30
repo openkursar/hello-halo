@@ -201,7 +201,13 @@ export function OrgAccountCard({ account, organizationSources, chosen, expanded,
               </button>
             )}
             {desktop && view.offerSignIn && (
-              <button type="button" data-testid="org-account-sign-in" onClick={() => void signIn()} disabled={disabled || state?.signingIn} className={`${actionClass} bg-primary font-medium text-primary-foreground hover:bg-primary-hover`}>
+              <button
+                type="button"
+                data-testid="org-account-sign-in"
+                onClick={() => void signIn()}
+                disabled={disabled || state?.signingIn}
+                className={`${actionClass} ${signedInDirectly ? 'bg-secondary text-muted-foreground hover:bg-surface-hover' : 'bg-primary font-medium text-primary-foreground hover:bg-primary-hover'}`}
+              >
                 {signInLabel}
               </button>
             )}

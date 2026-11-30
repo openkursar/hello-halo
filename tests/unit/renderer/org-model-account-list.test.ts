@@ -84,6 +84,18 @@ describe('the organization\'s model account list', () => {
     expect(render([account]).error).toBeNull()
   })
 
+  it('ignores a second retry while one is running', async () => {
+    let finish!: (result: { success: boolean }) => void
+    env.connect.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    render([]).onRetry('cloud')
+    render([]).onRetry('cloud')
+    expect(env.connect).toHaveBeenCalledTimes(1)
+    finish({ success: true })
+    await vi.waitFor(() => expect(render([]).retrying).toBeNull())
+    render([]).onRetry('cloud')
+    expect(env.connect).toHaveBeenCalledTimes(2)
+  })
+
   it('is disabled while the caller is busy or the sign-in is running', () => {
     expect(render([], true).disabled).toBe(true)
     env.state = { ...active, signingIn: true }
