@@ -14,7 +14,8 @@ import { issueSelfApiToken } from './token-store'
 import { redactResponses } from './redact'
 import { rejectNonApi, selfApiAuthMiddleware, selfApiErrorHandler } from './middleware'
 import { rejectWithheldFields } from './withheld-fields'
-import { isSkillRequest, parseSkillBody } from '../skills-body'
+import { isSkillRequest, SKILL_BODY_LIMIT } from '../skills-body'
+import { createSelfApiJsonParser, rejectNonUtf8Body } from './json-body'
 
 /** Distinct from the public listener's 3847 so the two never contend for a port. */
 const DEFAULT_PORT = 4791
@@ -41,7 +42,8 @@ export interface SelfApiInfo {
 let listenerUrl: string | null = null
 let starting: Promise<string> | null = null
 
-function buildApp(): Express {
+/** Exported only so tests can drive the listener's real middleware order; the module surface stays `index.ts`. */
+export function buildApp(): Express {
   const app = express()
   // Express's own final handler writes through res.end(), which the redaction
   // wrapper never sees, and it includes the stack outside production. Several
@@ -50,12 +52,14 @@ function buildApp(): Express {
   // an easy mistake to make with curl, and one that would otherwise answer
   // with a stack trace.
   app.set('env', 'production')
-  const parseJson = express.json()
+  const parseJson = createSelfApiJsonParser()
   app.use((req, res, next) => isSkillRequest(req.path) ? next() : parseJson(req, res, next))
+  // Ahead of auth because the parser above is: the refusal names only the encoding, never the route or caller.
+  app.use(rejectNonUtf8Body)
   app.use(rejectNonApi)
   app.use(redactResponses)
   app.use('/api', selfApiAuthMiddleware)
-  app.use('/api/skills', parseSkillBody)
+  app.use('/api/skills', createSelfApiJsonParser(SKILL_BODY_LIMIT), rejectNonUtf8Body)
   app.use('/api', rejectWithheldFields)
   registerApiRoutes(app, { assistant: true })
   app.use(selfApiErrorHandler)

@@ -5,4 +5,6 @@ export function isSkillRequest(path: string): boolean {
   return path.startsWith('/api/skills/')
 }
 
-export const parseSkillBody: RequestHandler = express.json({ limit: '48mb' })
+export const SKILL_BODY_LIMIT = '48mb'
+
+export const parseSkillBody: RequestHandler = express.json({ limit: SKILL_BODY_LIMIT })

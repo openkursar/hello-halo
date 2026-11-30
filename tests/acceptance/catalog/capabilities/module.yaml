@@ -20,6 +20,7 @@ paths:
   - src/shared/rpc/contracts/skills.contract.ts
   - src/main/ipc/skills.ts
   - src/main/http/routes/skills*
+  - src/main/http/skills-body.ts
   - src/renderer/components/apps/AppSkillsSection.tsx
   - src/renderer/stores/skills.store.ts
   - src/main/platform/memory/**

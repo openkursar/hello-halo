@@ -22,6 +22,9 @@ promises:
   core-api:
     en: Operate Halo is a core capability. Its API guide and scoped runtime credentials are available from the first turn without a human enablement step.
     zh: 操作 Halo 是核心能力；API 指南与限定作用域的运行凭据从第一轮即可使用，无需人工启用。
+  api-text:
+    en: A request body an assistant sends through the Halo API that is not valid UTF-8 is refused with how to fix it, and nothing is changed.
+    zh: 助手通过 Halo API 发送的请求体如果不是合法的 UTF-8，会被拒绝并给出改法，且不改动任何内容。
   on-demand-context:
     en: Ordinary native conversations carry only a concise browser and terminal directory. Requested operations receive complete definitions and service guidance through discovery before execution without changing the fixed tool declaration prefix.
     zh: 普通原生对话只携带简短浏览器和终端目录；请求操作时，执行前通过发现获得完整工具定义与服务指引，固定工具声明前缀不变。
@@ -129,6 +132,30 @@ scenarios:
       - Halo API has no enablement switch and its guide tool is advertised in the first model request.
       - The runtime supplies usable scoped credentials without exposing their values in the model response.
       - The requested workspace is returned without a request-to-enable call.
+  - id: chat.capabilities.halo-api-text
+    title:
+      en: Refuse a garbled request body from an assistant on Windows and accept its UTF-8 retry
+      zh: 拒收 Windows 上助手发来的乱码请求体，接受其 UTF-8 重发
+    verifies: [api-text]
+    platforms: [win32]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: planned
+    preconditions:
+      - en: A digital human on Windows sends a Chinese message to another digital human through the Halo API.
+        zh: Windows 上的数字人通过 Halo API 给另一个数字人发送中文消息。
+    steps:
+      - en: Send the message once with the text inline on the command line, then once from a UTF-8 file.
+        zh: 先把文字直接写在命令行里发送一次，再从 UTF-8 文件发送一次。
+    expected:
+      - en: When the inline body is not valid UTF-8, it is refused with an explanation that names the file-based fix, and no message is created.
+        zh: 命令行内联的请求体不是合法 UTF-8 时被拒绝，说明里给出用文件发送的改法，且不产生任何消息。
+      - en: The file-based message arrives with its Chinese text intact.
+        zh: 用文件发送的消息送达，中文完好无损。
+    notes:
+      en: A very short GBK text can happen to be valid UTF-8 and is then accepted as different characters; characters missing from the code page become "?". Neither is detectable. The refusal and the UTF-8 path, including skill saves, are covered over a real local socket through the listener's own wiring; a Windows application run is not yet bound.
+      zh: 极短的 GBK 文本可能恰好是合法 UTF-8，会被当作别的字符收下；代码页中没有的字会变成“?”；这两种情况都无法识别。拒收与 UTF-8 正常路径（含保存技能）已通过监听器自身的接线、经真实本地套接字覆盖；Windows 应用运行尚未绑定。
   - id: chat.capabilities.manual-compatibility
     title:
       en: Keep core capabilities available across conversation engines
