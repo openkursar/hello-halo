@@ -5,7 +5,7 @@ import { dirname, join } from 'path'
 import { pathToFileURL } from 'url'
 import type { EnterpriseIdentityProvider, OrgMailbox, OrgSignInAlternative, OrgToolCredential } from '../../../shared/interfaces/enterprise-identity-provider'
 import { resolveLocalizedText } from '../../../shared/types/ai-sources'
-import type { OrgSignInResult, OrgSignInState } from '../../../shared/types/enterprise-identity'
+import type { OrgModelAccountView, OrgSignInResult, OrgSignInState } from '../../../shared/types/enterprise-identity'
 import { getEnterpriseIdentityConfig, getEnterpriseMailConfig, getProductConfigPath, type EnterpriseModelAccountConfig } from '../../foundation/product-config'
 import { openLoginWindow } from '../login-window'
 import { EnterpriseIdentityService, OrgMailboxError, toolCredentialBindings, type OrgAccountsView, type OrgMailboxView, type ToolCredentialBinding } from './service'
@@ -100,6 +100,18 @@ function directSignInAlternatives(accounts: EnterpriseModelAccountConfig[] | und
   })
 }
 
+export function modelAccountViews(accounts: EnterpriseModelAccountConfig[] | undefined, locale: string): OrgModelAccountView[] {
+  if (!Array.isArray(accounts)) return []
+  const seen = new Set<string>()
+  return accounts.flatMap(account => {
+    const aiSourceType = account?.aiSourceType
+    if (typeof aiSourceType !== 'string' || !aiSourceType || typeof account.capability !== 'string' || !account.label || seen.has(aiSourceType)) return []
+    seen.add(aiSourceType)
+    const label = resolveLocalizedText(account.label, locale)
+    return label ? [{ aiSourceType, label, capability: account.capability }] : []
+  })
+}
+
 export function modelAccountsState(view: OrgAccountsView, accounts: EnterpriseModelAccountConfig[] | undefined): OrgModelAccountsState {
   const modelReady: Record<string, boolean> = {}
   for (const account of Array.isArray(accounts) ? accounts : []) {
@@ -119,6 +131,7 @@ function getService(): EnterpriseIdentityService | undefined {
   const identity = new EnterpriseIdentityService({
     name: config.name ? resolveLocalizedText(config.name, locale) : undefined,
     bindings: config.toolCredentials ?? [],
+    modelAccounts: modelAccountViews(config.modelAccounts, locale),
     alternatives: directSignInAlternatives(config.modelAccounts, locale),
     credentialDir: identityCredentialDir,
     loadProvider: () => loadProvider(config.provider),

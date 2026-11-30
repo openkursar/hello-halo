@@ -32,6 +32,14 @@ export interface OrgBoundToolView {
   access: 'ready' | 'none' | 'maybe-still-valid'
 }
 
+/** A model account that comes with the sign-in, as the sign-in lists it. */
+export interface OrgModelAccountView {
+  aiSourceType: string
+  label: string
+  /** The capability the account comes with. */
+  capability: string
+}
+
 export interface OrgSignInState {
   status: OrgSignInStatus
   /** Display name of the sign-in, chosen by the build. */
@@ -39,6 +47,8 @@ export interface OrgSignInState {
   account?: { displayName: string }
   /** Every capability the provider offers, in its order. */
   capabilities: OrgCapabilityView[]
+  /** Model accounts the build names for the sign-in to list, in its order. */
+  modelAccounts?: OrgModelAccountView[]
   boundTools: OrgBoundToolView[]
   /** A sign-in window is open. */
   signingIn: boolean

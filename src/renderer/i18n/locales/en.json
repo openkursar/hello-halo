@@ -1040,6 +1040,7 @@
   "Could not confirm receipt of your answer. Your draft is preserved. Check the current status and retry.": "Could not confirm receipt of your answer. Your draft is preserved. Check the current status and retry.",
   "Could not confirm sign-out. Please try again.": "Could not confirm sign-out. Please try again.",
   "Could not confirm this change. Check the setting and try again.": "Could not confirm this change. Check the setting and try again.",
+  "Could not connect {{label}}. Please try again later.": "Could not connect {{label}}. Please try again later.",
   "Could not continue this execution. Please refresh and try again.": "Could not continue this execution. Please refresh and try again.",
   "Could not copy the link. Select and copy it manually.": "Could not copy the link. Select and copy it manually.",
   "Could not copy the link. Select it and copy manually.": "Could not copy the link. Select it and copy manually.",

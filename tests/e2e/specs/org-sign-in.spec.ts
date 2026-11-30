@@ -234,7 +234,15 @@ test.describe('configured organization', () => {
     await navigateToSettings(window)
     await expect(settingsCard(window)).toHaveAttribute('data-status', 'active')
     await expect(signInOption(window)).toHaveCount(0)
-    await expect(rows(await openCard(window), 'ready')).toHaveText(capabilityLabels.map(label => `${label}Connected`))
+    const details = await openCard(window)
+    await expect(rows(details, 'ready')).toHaveText(capabilityLabels.map(label => `${label}Connected`))
+    // No model account can be exchanged for in this profile, so a retry says it could not connect.
+    const modelAccount = details.getByTestId('org-model-account')
+    await expect(modelAccount).toHaveText('Example trial modelsNot connectedRetry')
+    await modelAccount.getByRole('button', { name: 'Retry', exact: true }).click()
+    await expect(modelAccount.getByRole('alert')).toHaveText('Could not connect Example trial models. Please try again later.')
+    await expect(modelAccount).toHaveAttribute('data-status', 'not-connected')
+    await screenshotSizes(window, 'settings-model-account-retry-failed', details, info)
 
     // With every capability ready, only the IPC entry point can start a redundant sign-in.
     const renewal = await openLogin(app, () => window.evaluate(() => {
@@ -333,7 +341,10 @@ test.describe('model account that comes with the sign-in', () => {
     await window.keyboard.press('Escape')
 
     await navigateToSettings(window)
-    await (await openCard(window)).getByRole('button', { name: 'Sign out', exact: true }).click()
+    const opened = await openCard(window)
+    await expect(opened.getByTestId('org-model-account')).toHaveText('Example trial modelsConnected')
+    await expect(opened.getByTestId('org-model-account').getByRole('button')).toHaveCount(0)
+    await opened.getByRole('button', { name: 'Sign out', exact: true }).click()
     const dialog = window.getByRole('alertdialog')
     await expect(dialog).toContainText('Models, Internal systems, and Mail will stop working until you sign in again.')
     await expect(dialog).toContainText('New messages that use example-model will fail.')

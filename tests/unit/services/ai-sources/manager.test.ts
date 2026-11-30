@@ -50,9 +50,11 @@ vi.mock('../../../../src/main/services/ai-sources/auth-loader', () => ({
 }))
 
 const organizationTypes = vi.hoisted(() => ({ value: [] as string[] }))
+const enterpriseIdentity = vi.hoisted(() => ({ value: undefined as { name: string | Record<string, string> } | undefined }))
 vi.mock('../../../../src/main/foundation/product-config', () => ({
   loadProductConfig: vi.fn(() => ({ name: 'test', version: '0.0.0', authProviders: [] })),
-  getOrganizationModelProviderTypes: vi.fn(() => organizationTypes.value)
+  getOrganizationModelProviderTypes: vi.fn(() => organizationTypes.value),
+  getEnterpriseIdentityConfig: vi.fn(() => enterpriseIdentity.value)
 }))
 
 vi.mock('uuid', () => ({ v4: () => `uuid-${++uuidCounter.n}` }))
@@ -62,6 +64,7 @@ vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
   analytics: { track }
 }))
 
+import { app } from 'electron'
 import { AISourceManager } from '../../../../src/main/services/ai-sources/manager'
 import { getConfig } from '../../../../src/main/foundation/config.service'
 import type { AISource, AISourcesConfig, OAuthSourceConfig, OAuthStartResult } from '../../../../src/shared/types'
@@ -2086,6 +2089,22 @@ describe('an account that comes with the organization sign-in', () => {
     expect(current()).toBe(stored()[0].id)
   })
 
+  it('connects one account at the person\'s request and says why it could not', async () => {
+    seed({ sources: [] })
+    const signedIn = manager()
+    provider(signedIn, 'alice')
+    expect(await signedIn.connectOrganizationAccount('test-oauth')).toEqual({ success: true })
+    expect(stored()[0]).toMatchObject({ managedBy: 'organization', accessToken: 'token-alice' })
+
+    seed({ sources: [] })
+    const noProof = manager(async () => undefined)
+    const stub = provider(noProof, 'alice')
+    expect(await noProof.connectOrganizationAccount('test-oauth')).toMatchObject({ success: false, error: expect.any(String) })
+    expect(await noProof.connectOrganizationAccount('other-type')).toMatchObject({ success: false })
+    expect(stub.signInWithOrganization).not.toHaveBeenCalled()
+    expect(stored()).toHaveLength(0)
+  })
+
   it('keeps the account the person already selected', async () => {
     seed({ currentId: 'other', sources: [apiKeySource({ id: 'other' })] })
     const mgr = manager()
@@ -2239,6 +2258,29 @@ describe('an account that comes with the organization sign-in', () => {
     expect(stored()[0]).toMatchObject({ id: 'org', accessToken: 'tok' })
     expect(stored()[1]).toMatchObject({ accessToken: 'personal-alice', refreshToken: 'browser-refresh' })
     expect(stored()[1].managedBy).toBeUndefined()
+  })
+
+  it('is named after the sign-in, replacing any earlier name when it renews', async () => {
+    enterpriseIdentity.value = { name: { en: 'Company sign-in', 'zh-CN': '公司登录' } }
+    ;(app as unknown as { getLocale: () => string }).getLocale = () => 'zh-CN'
+    try {
+      seed({ sources: [oauthSource({
+        id: 'org', provider: 'test-oauth', managedBy: 'organization', name: 'Provider name', user: { uid: 'alice', name: 'alice' }
+      })] })
+      const mgr = manager()
+      provider(mgr, 'alice')
+      await mgr.signInOrganizationAccounts(true)
+      expect(stored()[0]).toMatchObject({ id: 'org', name: '公司登录' })
+    } finally {
+      enterpriseIdentity.value = undefined
+    }
+  })
+
+  it('keeps the sign-in\'s name when its settings are saved', () => {
+    seed({ sources: [oauthSource({ id: 'org', provider: 'test-oauth', managedBy: 'organization', name: 'Company sign-in' })] })
+    const mgr = new AISourceManager()
+    mgr.updateSource('org', { name: 'Renamed', modelOverrides: { m1: { vision: true } } })
+    expect(stored()[0]).toMatchObject({ name: 'Company sign-in', modelOverrides: { m1: { vision: true } } })
   })
 
   it('does nothing for a type the build does not declare', async () => {

@@ -168,6 +168,13 @@ export const configApi = {
     return reportIfNotSaved(await httpRequest('DELETE', `/api/ai-sources/sources/${sourceId}`))
   },
 
+  aiSourcesConnectOrganizationAccount: async (providerType: string): Promise<ApiResponse> => {
+    if (isElectron()) {
+      return window.halo.aiSourcesConnectOrganizationAccount(providerType)
+    }
+    return httpRequest('POST', '/api/ai-sources/connect-organization-account', { providerType })
+  },
+
   // ===== CLI Config (desktop-only) =====
   cliConfigGetPaths: async (): Promise<ApiResponse> => {
     if (isElectron()) return window.halo.cliConfigGetPaths()

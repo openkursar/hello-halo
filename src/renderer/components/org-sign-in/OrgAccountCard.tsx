@@ -7,6 +7,7 @@ import { useState, type ReactNode } from 'react'
 import { Building2, Check, ChevronRight, Edit2, Loader2, LogOut } from 'lucide-react'
 import type { AISource } from '../../../shared/types/ai-sources'
 import { useTranslation, getCurrentLanguage } from '../../i18n'
+import { api } from '../../api'
 import { isElectron } from '../../api/transport'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { useOrgSignInStore } from '../../stores/org-sign-in.store'
@@ -14,7 +15,7 @@ import { Disclosure } from '../ui/Disclosure'
 import { OrgCapabilityList } from './OrgCapabilityList'
 import { OrgSignInNotice } from './OrgSignInNotice'
 import { OrgSignInProgress } from './OrgSignInProgress'
-import { joinLabels, orgSignInCardView, WORK_MAILBOX_ANCHOR } from './org-sign-in-view'
+import { joinLabels, orgModelAccountRow, orgSignInCardView, WORK_MAILBOX_ANCHOR } from './org-sign-in-view'
 
 /** Where the card is found when no model account came with the sign-in. */
 export const ORG_CARD_ID = 'organization-sign-in'
@@ -45,6 +46,8 @@ export function OrgAccountCard({ account, chosen, expanded, busy, editor, onTogg
   const [forgetDevice, setForgetDevice] = useState(false)
   const [working, setWorking] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [connecting, setConnecting] = useState(false)
+  const [connectError, setConnectError] = useState<string | null>(null)
   const desktop = isElectron()
   const view = orgSignInCardView(state, readFailed, desktop)
   const { signedIn, notice, expired } = view
@@ -62,6 +65,27 @@ export function OrgAccountCard({ account, chosen, expanded, busy, editor, onTogg
       setError(t('Could not confirm sign-out. Please try again.'))
     } finally {
       setWorking(false)
+    }
+  }
+
+  const modelAccount = orgModelAccountRow(state, account, desktop)
+  const retryModelAccount = async () => {
+    if (modelAccount?.retry === 'sign-in') {
+      void signIn()
+      return
+    }
+    if (!modelAccount) return
+    setConnecting(true)
+    setConnectError(null)
+    try {
+      const result = await api.aiSourcesConnectOrganizationAccount(modelAccount.aiSourceType)
+      // The saved account reaches this card through the sources-changed event.
+      if (!result.success) throw new Error(result.error || 'Sign-in failed')
+    } catch (failure) {
+      console.warn('[OrgSignIn] Could not connect the organization model account', failure)
+      setConnectError(t('Could not connect {{label}}. Please try again later.', { label: modelAccount.label }))
+    } finally {
+      setConnecting(false)
     }
   }
 
@@ -149,6 +173,13 @@ export function OrgAccountCard({ account, chosen, expanded, busy, editor, onTogg
           {notice && <OrgSignInNotice notice={notice} />}
           {state && (!notice || notice === 'issue-failed') && <OrgCapabilityList
             capabilities={state.capabilities}
+            modelAccount={modelAccount && {
+              ...modelAccount,
+              onRetry: () => void retryModelAccount(),
+              retrying: connecting,
+              disabled: disabled || connecting || state?.signingIn,
+              error: connectError,
+            }}
             setup={mailboxSetup ? {
               capability: mailboxSetup,
               open: () => document.getElementById(WORK_MAILBOX_ANCHOR)?.scrollIntoView({ behavior: 'smooth', block: 'center' }),

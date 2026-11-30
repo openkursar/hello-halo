@@ -1040,6 +1040,7 @@
   "Could not confirm receipt of your answer. Your draft is preserved. Check the current status and retry.": "回答の受信を確認できませんでした。下書きは保持されています。現在の状態を確認して、再試行してください。",
   "Could not confirm sign-out. Please try again.": "サインアウトを確認できませんでした。もう一度お試しください。",
   "Could not confirm this change. Check the setting and try again.": "この変更を確認できませんでした。設定を確認して、もう一度お試しください。",
+  "Could not connect {{label}}. Please try again later.": "{{label}}に接続できませんでした。しばらくしてからもう一度お試しください。",
   "Could not continue this execution. Please refresh and try again.": "この実行を続行できませんでした。更新してもう一度お試しください。",
   "Could not copy the link. Select and copy it manually.": "リンクをコピーできませんでした。手動で選択してコピーしてください。",
   "Could not copy the link. Select it and copy manually.": "リンクをコピーできませんでした。選択して手動でコピーしてください。",

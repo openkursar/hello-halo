@@ -1139,6 +1139,7 @@
   "Could not confirm receipt of your answer. Your draft is preserved. Check the current status and retry.": "Impossible de confirmer la réception de votre réponse. Votre brouillon est conservé. Vérifiez l'état actuel et réessayez.",
   "Could not confirm sign-out. Please try again.": "Impossible de confirmer la déconnexion. Veuillez réessayer.",
   "Could not confirm this change. Check the setting and try again.": "Impossible de confirmer cette modification. Vérifiez le paramètre et réessayez.",
+  "Could not connect {{label}}. Please try again later.": "Impossible de connecter {{label}}. Veuillez réessayer plus tard.",
   "Could not continue this execution. Please refresh and try again.": "Impossible de poursuivre cette exécution. Veuillez actualiser et réessayer.",
   "Could not copy the link. Select and copy it manually.": "Impossible de copier le lien. Sélectionnez-le et copiez-le manuellement.",
   "Could not copy the link. Select it and copy manually.": "Impossible de copier le lien. Sélectionnez-le et copiez-le manuellement.",

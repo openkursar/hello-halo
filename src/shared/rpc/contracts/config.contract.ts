@@ -46,4 +46,6 @@ export const configRpc = {
   aiSourcesAddSource: rawRpcMethod('ai-sources:add-source'),
   aiSourcesUpdateSource: rawRpcMethod('ai-sources:update-source'),
   aiSourcesDeleteSource: rawRpcMethod('ai-sources:delete-source'),
+  /** Signs in now the model account of this type that comes with the organization sign-in. */
+  aiSourcesConnectOrganizationAccount: rawRpcMethod('ai-sources:connect-organization-account'),
 }

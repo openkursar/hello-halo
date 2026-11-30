@@ -80,9 +80,10 @@ scenarios:
     steps:
       - Open sign-in from the composer and confirm using the mock phone method.
       - Start another sign-in and expire only Mail while the window is open. Close the window without confirming.
-      - Check the composer and the organization card among the AI model accounts, then sign out from the card.
+      - Check the composer and the organization card among the AI model accounts, retry the model account the card lists, then sign out from the card.
     expected:
       - Confirmation closes the window and connects every capability, and the card replaces the login option.
+      - The model account no account server exchanges for is listed as not connected with a retry; retrying says it could not connect and leaves it not connected.
       - A capability update leaves the sign-in window open. Closing it cancels that attempt without signing me out or changing the remaining access.
       - The composer and the card draw attention to expired Mail; Models and Internal systems remain connected. Signing out names what stops working, resets access and offers the login again.
   - id: settings.organization-sign-in.restore
@@ -154,4 +155,4 @@ scenarios:
     steps:
       - Open the AI model settings and choose the account in the organization card. Hover the composer indicator. Start signing out from the card, then cancel.
     expected:
-      - The account appears only inside the organization card and becomes the one used for new chats. The single composer indicator shows its quota with the capabilities. Signing out first warns that messages using that model will fail, and cancelling keeps me signed in.
+      - The account appears only inside the organization card, which lists it after the capabilities as connected with no retry, and becomes the one used for new chats. The single composer indicator shows its quota with the capabilities. Signing out first warns that messages using that model will fail, and cancelling keeps me signed in.

@@ -39,7 +39,7 @@
       }
     ],
     "modelAccounts": [
-      { "aiSourceType": "example-cloud", "capability": "model", "audience": "example-cloud-model" }
+      { "aiSourceType": "example-cloud", "capability": "model", "audience": "example-cloud-model", "label": "Example trial models" }
     ]
   }
 }

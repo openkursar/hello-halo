@@ -1040,6 +1040,7 @@
   "Could not confirm receipt of your answer. Your draft is preserved. Check the current status and retry.": "Der Empfang Ihrer Antwort konnte nicht bestätigt werden. Ihr Entwurf bleibt erhalten. Überprüfen Sie den aktuellen Status und versuchen Sie es erneut.",
   "Could not confirm sign-out. Please try again.": "Die Abmeldung konnte nicht bestätigt werden. Bitte versuchen Sie es erneut.",
   "Could not confirm this change. Check the setting and try again.": "Diese Änderung konnte nicht bestätigt werden. Prüfen Sie die Einstellung und versuchen Sie es erneut.",
+  "Could not connect {{label}}. Please try again later.": "{{label}} konnte nicht verbunden werden. Bitte versuchen Sie es später erneut.",
   "Could not continue this execution. Please refresh and try again.": "Diese Ausführung konnte nicht fortgesetzt werden. Bitte aktualisieren Sie die Ansicht und versuchen Sie es erneut.",
   "Could not copy the link. Select and copy it manually.": "Der Link konnte nicht kopiert werden. Wählen Sie ihn aus und kopieren Sie ihn manuell.",
   "Could not copy the link. Select it and copy manually.": "Link konnte nicht kopiert werden. Wählen Sie ihn aus und kopieren Sie ihn manuell.",

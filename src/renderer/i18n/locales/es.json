@@ -1139,6 +1139,7 @@
   "Could not confirm receipt of your answer. Your draft is preserved. Check the current status and retry.": "No se pudo confirmar la recepción de tu respuesta. Tu borrador se conserva. Revisa el estado actual y vuelve a intentarlo.",
   "Could not confirm sign-out. Please try again.": "No se pudo confirmar el cierre de sesión. Inténtalo de nuevo.",
   "Could not confirm this change. Check the setting and try again.": "No se pudo confirmar este cambio. Revisa el ajuste y vuelve a intentarlo.",
+  "Could not connect {{label}}. Please try again later.": "No se pudo conectar {{label}}. Inténtalo de nuevo más tarde.",
   "Could not continue this execution. Please refresh and try again.": "No se pudo continuar esta ejecución. Actualiza e inténtalo de nuevo.",
   "Could not copy the link. Select and copy it manually.": "No se pudo copiar el enlace. Selecciónalo y cópialo manualmente.",
   "Could not copy the link. Select it and copy manually.": "No se pudo copiar el enlace. Selecciónalo y cópialo manualmente.",
