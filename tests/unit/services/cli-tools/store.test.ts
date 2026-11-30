@@ -302,7 +302,7 @@ describe('cli-tools store: launchers per tool', () => {
     const store = newStore()
     await store.importPackage(writePackage(pkgs), { source: 'catalog' })
     const { installId } = (await store.readInstallRecord(ID))!
-    const skill = { name: `tool-com-example-tool-${installId}`, path: join(dir, 'skills', 'SKILL.md') }
+    const skill = { name: 'halo-tool-com-example-tool', path: join(dir, 'skills', 'SKILL.md') }
     expect(await store.recordSkillLocation(ID, 'ffffff', skill)).toBe(false)
     expect(await store.recordSkillLocation(ID, installId, skill)).toBe(true)
     await store.importPackage(writePackage(pkgs, { version: '2.0.0' }), { source: 'catalog' })
@@ -475,17 +475,20 @@ describe('cli-tools store: tool skills', () => {
   it('names the installation and carries the launcher path and the guide itself', async () => {
     const store = newStore()
     const file = guidedPackage()
-    expect((await store.previewPackage(file)).skill).toEqual({ name: cliSkillName('tool', ID, ''), description: 'Query example tickets.', source: 'package' })
+    expect((await store.previewPackage(file)).skill).toEqual({ name: cliSkillName('tool', ID), description: 'Query example tickets.', source: 'package' })
     await store.importPackage(file, { source: 'user-import' })
     const { installId } = (await store.readInstallRecord(ID))!
     const skill = await skillOf(store)
-    expect(Object.keys(skill!).sort()).toEqual(['attachments', 'body', 'description', 'installId', 'name', 'toolId'])
+    expect(Object.keys(skill!).sort()).toEqual(['attachments', 'body', 'contentKey', 'dependsOn', 'description', 'displayName', 'installId', 'name', 'toolId'])
     expect(skill!.attachments).toEqual([])
     expect(skill).toMatchObject({
-      toolId: ID, installId, name: cliSkillName('tool', ID, installId),
+      toolId: ID, installId, name: cliSkillName('tool', ID),
       description: 'Companion skill for the tool command-line tool. Query example tickets.',
     })
-    expect(skill!.name).toBe(`tool-com-example-tool-${installId}`)
+    expect(skill!.name).toBe('halo-tool-com-example-tool')
+    // The launcher runs this installation's runtime, so a skill naming it also depends on that runtime.
+    expect(skill!.dependsOn).toEqual([launcher(), process.execPath])
+    expect(skill!.contentKey).toMatch(/^[0-9a-f]{64}$/)
     expect(skill!.body).toContain(`\`${launcher()}\``)
     expect(skill!.body).toContain('Run `tool list`.')
     expect(skill!.body).not.toMatch(/allowed-tools|HALO_CLI_TOOLS_BIN|TOOLS\.md/)
@@ -498,9 +501,9 @@ describe('cli-tools store: tool skills', () => {
     const state = await store.readState()
     const skills = await store.describeToolSkills(state)
     expect(skills).toEqual({
-      [ID]: { name: cliSkillName('tool', ID, state.tools[ID].installId!), description: 'From the manifest.', source: 'manifest' },
+      [ID]: { name: cliSkillName('tool', ID), description: 'From the manifest.', source: 'manifest' },
       'com.example.other': {
-        name: cliSkillName('other', 'com.example.other', state.tools['com.example.other'].installId!),
+        name: cliSkillName('other', 'com.example.other'),
         description: 'Use the com.example.other command-line tool.', source: 'default',
       },
     })
@@ -578,7 +581,7 @@ describe('cli-tools store: tool skills', () => {
     await store.importPackage(guidedPackage(), { source: 'user-import' })
     const state = await store.readState()
     const [view] = buildToolViews(state, new Set(), await store.describeToolSkills(state))
-    expect(view.skill).toEqual({ name: cliSkillName('tool', ID, state.tools[ID].installId!), description: 'Query example tickets.', source: 'package' })
+    expect(view.skill).toEqual({ name: cliSkillName('tool', ID), description: 'Query example tickets.', source: 'package' })
     expect(buildToolViews(state)[0].skill).toBeUndefined()
   })
 })

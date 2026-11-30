@@ -399,11 +399,40 @@ owner labels may remain as provenance. Owners are identified by `(kind, id)`;
 legacy owner metadata without a kind is read as `digital-human`.
 
 `reconcileManagedToolSkill`, `removeManagedToolSkill` and `listManagedToolSkillIds`
-are the host lifecycle for generated CLI skills. A record belongs to one
-installation of one tool (`managedTool.installId`); reconciling a new
-installation, or a record from before installations had ids, first withdraws
-the earlier installation's skill, preserving it as the user's if it was
-changed. Reconciliation resolves to the file Halo then manages, or null when
+are the host lifecycle for generated CLI skills. A tool's skill folder is one
+folder in the personal skill folder shared by every Halo installation on the
+computer; each installation keeps its own record of it (one per tool and skill
+name). The folder carries Halo's mark, `.halo-tool-skill.json`, which a skill
+package as read leaves out (services/skills `HALO_SKILL_MARK`): it is in no
+digest, the library never lists, exports or shares it, and a library edit that
+rewrites the whole package drops it, so the folder becomes the user's. The mark
+holds the installations using it (a key derived from each data
+folder, with the files its content depends on), what Halo last wrote (`digest`,
+plus `pending` while a write is under way, so an interrupted write is not taken
+for a user's edit), the content key and the files that content depends on (the
+tool supplies them: its launchers and the runtime they run). A folder
+counts as Halo's only while its files are what the mark says; any other folder
+of that name, edited or foreign, is the user's and is never written or removed
+(the manager logs it and manages nothing). An installation finding a marked
+folder adopts it as it is (another installation, or itself after a data-folder
+reset, wrote it) and takes what another installation wrote as its own baseline.
+A record also takes the folder at its path whenever that folder is exactly what
+its mark says: it joins a folder another installation published while its own
+install waited, and takes back a folder it gave up (an older Halo that does not
+know the mark gives a shared folder up without touching it). This happens only
+during a sync, at its start and before any "files no longer match" decision; a
+folder the user edited never equals its mark, and one the user deleted, moved,
+shares with another owner or has a personal namesake of is never taken.
+It rewrites the folder only when its content key differs or the files the folder
+names are gone (`listStaleToolSkills`, which the tool-skill sync treats as
+changed); otherwise it only adds itself to the mark, and leaves an unchanged
+mark as it is. A new mark is written in the staging folder and renamed in, so
+nothing temporary is ever left in the skill folder. Removal takes this
+installation out of the mark and trashes the folder only when no live
+installation (one whose named files still exist) is left. A record from an
+earlier name or the per-installation scheme is withdrawn only after the shared
+folder is in place, preserving it as the user's if it was changed.
+Reconciliation resolves to the file Halo then manages, or null when
 it manages none (a personal namesake, a customized copy, an unfinished
 operation). They never adopt a same-name personal skill. Update and withdrawal require a matching managed record, sole
 CLI ownership, the original directory identity and a digest matching Halo's
@@ -412,12 +441,27 @@ the CLI owner. Install, update and withdrawal record intent in installation
 metadata before publishing a folder, replacing instructions or trashing the
 verified copy. Recovery reads this intent on the next reconciliation, not by
 scanning skills at startup. The active package is a standard global skill, with
-no owner metadata in its instructions.
+no owner metadata in its instructions; its record carries the tool's own name
+as `display_name`, and its CLI owner, so the library shows that name marked as
+a command-line tool rather than the folder name.
+
+`sweepStrayToolSkills(isStray)` handles what this lifecycle cannot otherwise
+reach: per-installation tool skills of the earlier naming that this Halo wrote
+before its data folder was reset or replaced, which no record names. It looks
+once at the folders of the personal skill folder (the tool-skill sync calls it
+on a pass without a stamp) and moves to the trash an unmarked folder no skill
+record names, whose SKILL.md names that very folder and which `isStray`
+recognizes from its text and folder name (cli-tools: a header naming the
+installation the folder name ends with, and launchers inside this
+installation's tool store). Anything a record names, any marked shared folder,
+and a copy the user renamed stay.
 
 A tool skill may carry files beside SKILL.md (its delivery bundle's `skill/`).
-The digest covers every file. A change to SKILL.md alone is written in place; a
-change to any other file withdraws the verified folder (to the trash, like a
-removal) and installs the new package, so the two never mix.
+The digest covers every file but the mark. A change to SKILL.md alone is
+written in place; a change to any other file stages the new package, mark
+included, puts it in place of the verified folder and moves the old folder to
+the trash, so the two never mix. `listStaleToolSkills` reads no skill record on
+a computer without managed tool skills.
 `listManagedToolSkillFolders` returns the folders of active, untouched managed
 copies with nothing in flight, for the runtime's skill gate.
 

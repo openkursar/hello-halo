@@ -18,15 +18,18 @@ import type { ImportResult } from './importer'
 import type { RegisterExternalOptions } from './externals'
 import type { CatalogToolStatus } from './catalog-status'
 import type { CliToolsOverview } from '../../../shared/types/cli-tools'
-import { getHostOptions, getStore, refreshOrganizationTools, requireStore } from './instance'
+import { getHostOptions, getStore, markCliToolSnapshotPrepared, refreshToolSnapshot, requireStore } from './instance'
 import { importPresets, shipsPresets } from './presets'
 import { catalogSignatureMode, importBundleBytes } from './delivery'
 import { buildToolViews, deliveryFailureViews, type UserPackagePreview } from './overview'
+import { isLegacyCliSkillOfStore } from './skills'
 
 export {
   batchCurrentToolChanges,
   getPreparedCurrentToolsRevision,
   initCliTools,
+  isCliToolSnapshotPrepared,
+  isCliToolUsable,
   onDidChangeCurrentTools,
   peekOrganizationTools,
   readCurrentToolSkills,
@@ -55,20 +58,30 @@ export function prepareCliTools(): Promise<void> {
 async function runPrepare(): Promise<void> {
   const cliStore = getStore()
   const options = getHostOptions()
-  if (!cliStore || !options) return
   try {
+    if (!cliStore || !options) return
     if (!existsSync(join(options.root, 'state.json')) && !(await shipsPresets(options.presetDir))) return
     await cliStore.collectPendingCleanup()
     await fsp.rm(join(options.root, 'downloads'), { recursive: true, force: true })
     if (options.presetDir) await importPresets(cliStore, options.presetDir, options.root)
     await cliStore.syncLaunchers()
-    await refreshOrganizationTools()
+    await refreshToolSnapshot()
   } catch (err) {
     console.error('[CliTools] Preparing the tool store failed; sessions continue without changes', {
       code: isCliToolError(err) ? err.code : 'UNEXPECTED',
       message: err instanceof Error ? err.message : String(err),
     })
+    // The tools of the last state are still installed.
+    await refreshToolSnapshot()
+  } finally {
+    markCliToolSnapshotPrepared()
   }
+}
+
+/** Whether a skill folder is one this tool store wrote before skills were shared (see `isLegacyCliSkillOfStore`). */
+export function isLegacySkillOfThisToolStore(skillText: string, folderName: string): boolean {
+  const options = getHostOptions()
+  return !!options && isLegacyCliSkillOfStore(skillText, folderName, options.root)
 }
 
 /** Installed tools once the store is prepared; null when the host has no store. */

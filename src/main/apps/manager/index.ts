@@ -52,6 +52,7 @@ export type {
 // Re-export helpers
 export { isBuiltinApp } from './types'
 export { getCapabilityInventory, getPersonConnectionAccess } from './capability-inventory'
+export { isManagedToolSkillRecordId } from './managed-tool-skill'
 
 // Re-export error types
 export {

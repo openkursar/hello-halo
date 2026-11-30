@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { unzipSync } from 'fflate'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createDatabaseManager } from '../../../../src/main/platform/store/database-manager'
 import { createAppManagerService } from '../../../../src/main/apps/manager/service'
@@ -157,8 +158,7 @@ it('installs the offline CLI skill with its launcher when the store is prepared,
   startup.attachManager(manager)
   try {
     await startup.prepareInBackground()
-    const { installId } = (await host.readCliToolState())!.tools[id]
-    const name = `${launchName}-example-offline-${installId}`
+    const name = `halo-${launchName}-example-offline`
     const file = join(root, '.agents', 'skills', name, 'SKILL.md')
     await vi.waitFor(() => expect(existsSync(file)).toBe(true))
     await vi.waitFor(async () => expect((await new (await import('../../../../src/main/services/cli-tools')).CliToolStore({
@@ -277,7 +277,10 @@ it('rewrites the whole skill folder when files beside SKILL.md change', async ()
   db.runMigrations(appDb, MIGRATION_NAMESPACE, migrations)
   const manager = createAppManagerService({
     store: new AppManagerStore(appDb), getSpacePath: () => null, getAppDataPath: () => null,
-    getGlobalAppDir: () => join(root, 'halo'), trashItem: async path => { trashed.push(path); rmSync(path, { recursive: true, force: true }) },
+    getGlobalAppDir: () => join(root, 'halo'), trashItem: async path => {
+      trashed.push(readFileSync(join(path, 'refs', 'a.md'), 'utf8'))
+      rmSync(path, { recursive: true, force: true })
+    },
   })
   shipBundle(1, skillFiles('Description', 'Usage', { 'refs/a.md': 'first' }))
   try {
@@ -289,8 +292,26 @@ it('rewrites the whole skill folder when files beside SKILL.md change', async ()
     await pushSkills(await boot(), manager)
     expect(existsSync(join(folder, 'refs', 'a.md'))).toBe(false)
     expect(readFileSync(join(folder, 'refs', 'b.md'), 'utf8')).toBe('second')
-    expect(trashed).toHaveLength(1)
+    // Replaced, Halo's mark included; the earlier package goes to the trash rather than being deleted.
+    expect(trashed).toEqual(['first'])
+    expect(JSON.parse(readFileSync(join(folder, '.halo-tool-skill.json'), 'utf8'))).toMatchObject({ managedBy: 'halo', toolId: id })
     expect(manager.listManagedToolSkillFolders()).toContain(folder)
+  } finally { db.closeAll() }
+})
+
+it('opens a tool skill in the library without Halo\'s mark, in its files or its export', async () => {
+  const { db, manager, library } = setupSkillLibrary()
+  shipBundle(1, skillFiles('Description', 'Usage', { 'refs/a.md': 'notes' }))
+  try {
+    await pushSkills(await boot(), manager)
+    const name = (await skillOf(await boot())).name
+    const copy = library.list({ spaceId: null }).groups.flatMap(group => group.copies).find(item => item.name === name)!
+    expect(existsSync(join(root, '.agents', 'skills', name, '.halo-tool-skill.json'))).toBe(true)
+    const detail = library.read({ id: copy.id, spaceId: null })
+    expect(detail.files.map(file => file.path).sort()).toEqual(['SKILL.md', 'refs/a.md'])
+    expect(Object.keys(detail.spec.skill_files ?? {})).not.toContain('.halo-tool-skill.json')
+    const exported = unzipSync(Buffer.from(library.export({ id: copy.id, spaceId: null }).base64, 'base64'))
+    expect(Object.keys(exported).sort()).toEqual(['SKILL.md', 'refs/a.md'])
   } finally { db.closeAll() }
 })
 

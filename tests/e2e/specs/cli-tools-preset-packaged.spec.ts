@@ -24,7 +24,7 @@ const ENTRIES = { chat: 'CLI_PROBE_CHAT', dh: 'CLI_PROBE_DH', auto: 'CLI_PROBE_A
 type Entry = keyof typeof ENTRIES
 
 /** The launcher path a command's installed skill names. */
-const fromSkill = (name: string) => `"$(sed -n 's/^- \`${name}\`: \`\\(.*\\)\`$/\\1/p' "$HOME"/.agents/skills/${name}-*/SKILL.md 2>/dev/null | head -1)"`
+const fromSkill = (name: string) => `"$(sed -n 's/^- \`${name}\`: \`\\(.*\\)\`$/\\1/p' "$HOME"/.agents/skills/halo-${name}-*/SKILL.md 2>/dev/null | head -1)"`
 
 const PROBE = [
   `PRETTIER=${fromSkill('prettier')}`,

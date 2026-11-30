@@ -23,7 +23,7 @@ export interface SkillCopy {
   scope: 'global' | 'space'
   spaceId: string | null
   source: SkillSource
-  owners: Array<{ id: string; name: string }>
+  owners: Array<{ id: string; name: string; kind?: SkillInstallationOwner['kind'] }>
   enabled: boolean
   availability: SkillAvailability
   error?: string

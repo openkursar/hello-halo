@@ -255,6 +255,11 @@ describe('the import and add-program dialogs', () => {
     expect(imported).not.toContain('example-1.0.0.hcli')
     expect(imported).toContain('Details')
     expect(imported).not.toContain('publisher signatures')
+    // Without the organization's publisher keys, the build cannot speak of an organization.
+    expect(imported).toContain('Halo cannot confirm who published this package.')
+    expect(imported).not.toContain('your organization')
+    const withKeys = renderToStaticMarkup(createElement(CliImportDialog, { preview, publisherKeys: true, onClose: vi.fn(), onConfirm: vi.fn() }))
+    expect(withKeys).toContain('Not signed by your organization.')
     const external = renderToStaticMarkup(createElement(CliExternalDialog, {
       pick: { pickId: 'k', path: '/usr/local/bin/example', fileName: 'example', suggestedCommand: 'example', interpreter: 'direct' } as never,
       onClose: vi.fn(), onSubmit: vi.fn(),

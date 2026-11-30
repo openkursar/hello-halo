@@ -267,7 +267,7 @@ export function CliToolsWall() {
         />
       )}
       {preview && (
-        <CliImportDialog preview={preview} signatureUnchecked={overview.signature === 'off' && hasCatalog}
+        <CliImportDialog preview={preview} signatureUnchecked={overview.signature === 'off' && hasCatalog} publisherKeys={overview.signature !== 'off'}
           onClose={() => { void api.cliToolsCancelImport({ previewId: preview.previewId }); setPreview(null) }}
           onConfirm={async makeCurrent => {
             const ok = await run(() => call(api.cliToolsConfirmImport({ previewId: preview.previewId, makeCurrent })),

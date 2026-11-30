@@ -26,10 +26,12 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   )
 }
 
-export function CliImportDialog({ preview, signatureUnchecked = false, onClose, onConfirm }: {
+export function CliImportDialog({ preview, signatureUnchecked = false, publisherKeys = false, onClose, onConfirm }: {
   preview: CliPackagePreviewView
   /** Store tools reach this build, which checks no publisher signatures. */
   signatureUnchecked?: boolean
+  /** The build ships its organization's publisher keys, so an imported package is one it did not sign. */
+  publisherKeys?: boolean
   onClose: () => void
   onConfirm: (makeCurrent: boolean) => Promise<boolean>
 }) {
@@ -48,7 +50,9 @@ export function CliImportDialog({ preview, signatureUnchecked = false, onClose, 
       <div className="space-y-3 p-4 text-sm" data-testid="cli-import-preview">
         <div className="flex items-start gap-2 rounded-lg bg-halo-warning/10 px-3 py-2 text-xs text-halo-warning">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
-          <span>{t('Not signed by your organization. Import it only if you trust where it came from. Nothing in the package has run yet.')}</span>
+          <span>{publisherKeys
+            ? t('Not signed by your organization. Import it only if you trust where it came from. Nothing in the package has run yet.')
+            : t('Halo cannot confirm who published this package. Import it only if you trust where it came from. Nothing in the package has run yet.')}</span>
         </div>
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
           <Row label={t('Name')}><span title={preview.id}>{preview.name}</span></Row>

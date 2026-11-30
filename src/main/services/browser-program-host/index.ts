@@ -9,7 +9,9 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { getHaloDir } from '../../foundation/config.service'
+import { getBrowserHostToolIds } from '../../foundation/product-config'
 import { browserContextOfServer } from '../ai-browser'
+import { isCliToolSnapshotPrepared, isCliToolUsable } from '../cli-tools'
 import { ensureListening, registrationFor } from './server'
 
 const ENDPOINT_ENV = 'WEBCLI_HOST_ENDPOINT'
@@ -43,10 +45,20 @@ function programStateEnvironment(): Promise<Record<string, string>> {
 }
 
 /**
+ * A tool the build names as needing the host is installed and usable now
+ * (memory only). Until the tools are prepared that is not known yet, and a
+ * session keeps its environment, so one that starts early is lent the host.
+ */
+function programsNeedHost(): boolean {
+  const toolIds = getBrowserHostToolIds()
+  return toolIds.length > 0 && (!isCliToolSnapshotPrepared() || toolIds.some(isCliToolUsable))
+}
+
+/**
  * Point a session's programs at the browser its mounted AI Browser server acts
- * on, and return the variables set. Without such a server, or if the endpoint
- * cannot start, the variables are removed, so a session never inherits
- * another's or Halo's own.
+ * on, and return the variables set. Without such a server, without a usable
+ * tool that needs the host, or if the endpoint cannot start, the variables are
+ * removed, so a session never inherits another's or Halo's own.
  */
 export async function applyProgramHostEnvironment(
   env: Record<string, string | number | undefined> | undefined,
@@ -56,7 +68,7 @@ export async function applyProgramHostEnvironment(
   delete env[ENDPOINT_ENV]
   delete env[TOKEN_ENV]
   const ctx = Object.values(mcpServers ?? {}).map(browserContextOfServer).find(found => found && !found.isReleased)
-  if (!ctx) return {}
+  if (!ctx || !programsNeedHost()) return {}
   try {
     const [{ endpoint }, state] = await Promise.all([ensureListening(), programStateEnvironment()])
     const lent = { ...state, [ENDPOINT_ENV]: endpoint, [TOKEN_ENV]: registrationFor(ctx).token }

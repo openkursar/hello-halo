@@ -138,7 +138,7 @@ export async function previewPackage(ctx: CliToolContext, archivePath: string): 
     const archiveBytes = (await fsp.stat(archivePath)).size
     const guide = manifest.guide ? await readGuideHead(join(staging, manifest.guide)) : null
     const skill = {
-      name: cliSkillName(manifest.commands[0]?.name ?? manifest.id, manifest.id, ''),
+      name: cliSkillName(manifest.commands[0]?.name ?? manifest.id, manifest.id),
       ...resolveSkillDescription({
         package: guide ? splitGuide(guide.text).description : undefined,
         manifest: manifest.description,

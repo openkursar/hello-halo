@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, promises as fsp } from 'fs'
-import { dirname, join } from 'path'
+import { dirname, join, sep } from 'path'
 import { parse as parseYaml } from 'yaml'
 import type { CliToolContext } from './context'
 import { BUNDLE_SKILL_MAIN_MAX_BYTES, skillPackageSha256, type VerifiedBundle } from './contract/bundle'
@@ -28,8 +28,14 @@ export interface CliToolSkill {
   /** The tool's installation on this device; recorded with the skill's location. */
   installId: string
   name: string
+  /** The tool's own name, shown for the skill in place of its folder name. */
+  displayName: string
   description: string
   body: string
+  /** Fingerprint of the skill apart from the launcher paths it names, equal on every installation with this content. */
+  contentKey: string
+  /** The launcher paths the body names. */
+  dependsOn: string[]
   /** The bundle skill's other files, paths relative to the skill folder. */
   attachments: Array<{ path: string; bytes: Buffer }>
 }
@@ -79,23 +85,25 @@ export function resolveSkillDescription(input: {
 
 const SKILL_NAME_MAX = 64
 
+const SKILL_NAME_PREFIX = 'halo'
+
 /**
- * `<command>-<tool id>-<install id>`; without an install id (a package not yet
- * installed) the last part is left out. The install id keeps two Halo
- * installations on one computer, which share the personal skill folder, from
- * writing or removing each other's skill. A tool id cut to fit gets a digest,
- * so different ids never fold into one name.
+ * `halo-<command>-<tool id>`: one name for the tool on the whole computer, so
+ * every Halo installation that has it shares one skill folder in the personal
+ * skill folder (apps/manager keeps that folder's mark of who uses it). A tool
+ * id cut to fit gets a digest. Ids that differ only in `.` and `-` fold into
+ * one name; the second such tool finds the folder taken and gets no skill.
  */
-export function cliSkillName(command: string, toolId: string, installId: string): string {
+export function cliSkillName(command: string, toolId: string): string {
   const fold = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
   const head = (fold(command) || 'tool').slice(0, 24).replace(/-+$/, '')
   let slug = fold(toolId)
-  const room = SKILL_NAME_MAX - head.length - (installId ? installId.length + 2 : 1)
+  const room = SKILL_NAME_MAX - SKILL_NAME_PREFIX.length - head.length - 2
   if (slug.length > room) {
     const digest = createHash('sha256').update(toolId).digest('hex').slice(0, 8)
     slug = `${slug.slice(0, Math.max(0, room - digest.length - 1)).replace(/-+$/, '')}-${digest}`.replace(/^-/, '')
   }
-  return [head, slug, installId].filter(Boolean).join('-')
+  return [SKILL_NAME_PREFIX, head, slug].filter(Boolean).join('-')
 }
 
 /** A skill description that names the command it belongs to, within the length limit. */
@@ -116,9 +124,9 @@ export interface CliSkillLaunch {
  * package guide as written. The guide uses the bare command name, but the tool is not
  * on the shell's PATH, so the header names the file that command is.
  */
-export function renderCliSkill(input: { toolId: string; installId: string; launches: CliSkillLaunch[]; guide?: string }): string {
+export function renderCliSkill(input: { toolId: string; launches: CliSkillLaunch[]; guide?: string }): string {
   const lines = [
-    `<!-- Installed by Halo for ${input.toolId} (install ${input.installId}). Halo rewrites this file when the tool changes. -->`,
+    `<!-- Installed by Halo for ${input.toolId}. Halo rewrites this file when the tool changes. -->`,
     '',
     'Run the tool by the absolute path below, quoted, wherever the guide writes its command name:',
     '',
@@ -130,6 +138,24 @@ export function renderCliSkill(input: { toolId: string; installId: string; launc
   const guide = input.guide?.trim()
   lines.push('', guide || 'No usage guide was provided. Run the tool with `--help` to learn its commands.', '')
   return lines.join('\n')
+}
+
+// Skills written before tool skills were shared named their installation, and so did their folders.
+const LEGACY_SKILL_HEADER = /^<!-- Installed by Halo for \S+ \(install ([a-z0-9]+)\)\. Halo rewrites this file/m
+const SKILL_LAUNCHER = /^- `[^`]+`: `([^`]+)`$/gm
+
+/**
+ * Whether a skill folder is one this store's tools had before skills were
+ * shared, and nothing else: its header names the installation, the folder
+ * name ends with that installation, and every launcher it names is in the
+ * store at `root`. A copy the user made under another name is never one.
+ */
+export function isLegacyCliSkillOfStore(text: string, folderName: string, root: string): boolean {
+  const installId = LEGACY_SKILL_HEADER.exec(text)?.[1]
+  if (!installId || !folderName.endsWith(`-${installId}`)) return false
+  const tools = join(root, 'tools') + sep
+  const paths = [...text.matchAll(SKILL_LAUNCHER)].map(match => match[1])
+  return paths.length > 0 && paths.every(path => path.startsWith(tools))
 }
 
 /** Read only the beginning of a guide to find its frontmatter. */
@@ -227,22 +253,31 @@ async function renderToolSkill(ctx: CliToolContext, id: string, installId: strin
       toolName: record.name ?? id,
     })
   }
+  const launches = record.commands.map(({ name }) => ({
+    command: name,
+    path: launcherPath(ctx, id, name),
+    ...(ctx.platform === 'win32' ? { cmdPath: launcherPath(ctx, id, name, 'cmd') } : {}),
+  }))
+  const guide = text === null ? undefined : splitGuide(text).body
+  const name = cliSkillName(command, id)
+  const skillDescription = cliSkillDescription(command, description.description)
+  // The same tool content on another installation differs only in where its launchers are.
+  const placeholders = launches.map(launch => ({ command: launch.command, path: `<${launch.command}>`, ...(launch.cmdPath ? { cmdPath: `<${launch.command}.cmd>` } : {}) }))
+  const contentKey = createHash('sha256').update(JSON.stringify([
+    name, skillDescription, renderCliSkill({ toolId: id, launches: placeholders, guide }),
+    attachments.map(file => [file.path, createHash('sha256').update(file.bytes).digest('hex')]),
+  ])).digest('hex')
   return {
     toolId: id,
     installId,
-    name: cliSkillName(command, id, installId),
-    description: cliSkillDescription(command, description.description),
+    name,
+    displayName: record.name ?? id,
+    description: skillDescription,
     attachments,
-    body: renderCliSkill({
-      toolId: id,
-      installId,
-      launches: record.commands.map(({ name }) => ({
-        command: name,
-        path: launcherPath(ctx, id, name),
-        ...(ctx.platform === 'win32' ? { cmdPath: launcherPath(ctx, id, name, 'cmd') } : {}),
-      })),
-      guide: text === null ? undefined : splitGuide(text).body,
-    }),
+    body: renderCliSkill({ toolId: id, launches, guide }),
+    contentKey,
+    // The launchers run this installation's runtime: without it the skill names a tool that cannot start.
+    dependsOn: [...launches.flatMap(launch => [launch.path, ...(launch.cmdPath ? [launch.cmdPath] : [])]), ctx.runtimePath],
   }
 }
 
@@ -318,7 +353,7 @@ export async function pruneSkills(ctx: CliToolContext, state: CliToolState): Pro
   }
 }
 
-async function describeSkill(ctx: CliToolContext, id: string, record: CliToolVersionRecord, installId = ''): Promise<CliToolSkillSummary> {
+async function describeSkill(ctx: CliToolContext, id: string, record: CliToolVersionRecord): Promise<CliToolSkillSummary> {
   let bundled: string | undefined
   if (record.skill) {
     const head = await readGuideHead(ctx.path('skills', record.skill.sha256, 'SKILL.md'))
@@ -330,7 +365,7 @@ async function describeSkill(ctx: CliToolContext, id: string, record: CliToolVer
   const head = packagePath && !bundled ? await readGuideHead(packagePath) : null
   if (packagePath && !bundled && !head) ctx.log.error('[CliTools] Package guide unreadable; using the manifest description', { tool: id })
   return {
-    name: cliSkillName(record.commands[0]?.name ?? id, id, installId),
+    name: cliSkillName(record.commands[0]?.name ?? id, id),
     ...resolveSkillDescription({
       admin: fromPackageGuide ? undefined : bundled,
       package: fromPackageGuide ? bundled : head ? splitGuide(head.text).description : undefined,
@@ -345,7 +380,7 @@ export async function describeToolSkills(ctx: CliToolContext, state: CliToolStat
   const result: Record<string, CliToolSkillSummary> = {}
   for (const [id, tool] of Object.entries(state.tools)) {
     const record = tool.current ? tool.versions[tool.current] : undefined
-    if (record?.commands.length) result[id] = await describeSkill(ctx, id, record, tool.installId)
+    if (record?.commands.length) result[id] = await describeSkill(ctx, id, record)
   }
   return result
 }

@@ -47,7 +47,8 @@ describe('static CLI skill sync', () => {
       await vi.waitFor(() => expect(managed.get(firstTool)?.description).toBe(described('Updated first tool')))
       expect(readSnapshot).toHaveBeenCalledTimes(2)
       expect(upsert).toHaveBeenCalledTimes(3)
-      expect(managed.get(firstTool)).toEqual({ ...original, description: described('Updated first tool') })
+      expect(managed.get(firstTool)).toEqual({ ...original, description: described('Updated first tool'), contentKey: expect.any(String) })
+      expect(managed.get(firstTool)!.contentKey).not.toBe(original.contentKey)
       expect(remove.mock.calls).toEqual([[secondTool]])
       await store.removeTool(firstTool)
       await vi.waitFor(() => expect(managed.has(firstTool)).toBe(false))
@@ -125,7 +126,7 @@ describe('static CLI skill sync', () => {
       onDidChange: changed.event,
       readSnapshot: async () => ({ revision, skills: [{
         toolId: firstTool, fingerprint: revision,
-        describe: async () => ({ toolId: firstTool, installId: 'a1b2c3', name: 'cli-example', description: revision, body: '', attachments: [] }),
+        describe: async () => ({ toolId: firstTool, installId: 'a1b2c3', name: 'cli-example', displayName: 'Example', description: revision, body: '', attachments: [], contentKey: revision, dependsOn: [] }),
       }] }),
       upsert, remove: async () => {}, listManagedIds: () => [firstTool],
     })
@@ -141,5 +142,54 @@ describe('static CLI skill sync', () => {
       release?.()
       await sync.dispose()
     }
+  })
+
+  it('clears what an earlier installation left on a pass without a stamp, and only then', async () => {
+    const changed = new Emitter<string>()
+    const sweepStray = vi.fn(async () => {})
+    let revision = 'first'
+    const sync = subscribeToolSkillSync({
+      stampPath: join(dir, 'sweep-stamp'),
+      onDidChange: changed.event,
+      readSnapshot: async () => ({ revision, skills: [{
+        toolId: firstTool, fingerprint: revision,
+        describe: async () => ({ toolId: firstTool, installId: 'a1b2c3', name: 'cli-example', displayName: 'Example', description: revision, body: '', attachments: [], contentKey: revision, dependsOn: [] }),
+      }] }),
+      upsert: async () => {}, remove: async () => {}, listManagedIds: () => [], sweepStray,
+    })
+    try {
+      await sync.afterPrepare(revision)
+      expect(sweepStray).toHaveBeenCalledTimes(1)
+      revision = 'second'
+      changed.fire(revision)
+      await vi.waitFor(async () => expect(await readFile(join(dir, 'sweep-stamp'), 'utf8')).toContain('second'))
+      expect(sweepStray).toHaveBeenCalledTimes(1)
+    } finally {
+      await sync.dispose()
+    }
+  })
+
+  it('writes a tool\'s skill again when its shared folder names launchers that are gone, though nothing changed here', async () => {
+    const changed = new Emitter<string>()
+    const upsert = vi.fn(async () => {})
+    let stale: string[] = []
+    const snapshot = async () => ({ revision: 'same', skills: [{
+      toolId: firstTool, fingerprint: 'same',
+      describe: async () => ({ toolId: firstTool, installId: 'a1b2c3', name: 'cli-example', displayName: 'Example', description: 'd', body: '', attachments: [], contentKey: 'k', dependsOn: [] }),
+    }] })
+    const deps = { stampPath: join(dir, 'stale-stamp'), onDidChange: changed.event, readSnapshot: snapshot, upsert, remove: async () => {}, listManagedIds: () => [firstTool], staleToolIds: () => stale }
+    const first = subscribeToolSkillSync(deps)
+    await first.afterPrepare('same')
+    await first.dispose()
+    expect(upsert).toHaveBeenCalledTimes(1)
+    const quiet = subscribeToolSkillSync(deps)
+    await quiet.afterPrepare('same')
+    await quiet.dispose()
+    expect(upsert).toHaveBeenCalledTimes(1)
+    stale = [firstTool]
+    const restarted = subscribeToolSkillSync(deps)
+    await restarted.afterPrepare('same')
+    await restarted.dispose()
+    expect(upsert).toHaveBeenCalledTimes(2)
   })
 })

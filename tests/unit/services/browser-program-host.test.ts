@@ -6,9 +6,17 @@ import { join } from 'node:path'
 const mocks = vi.hoisted(() => ({
   browser: vi.fn(async (_ctx: unknown, command: string, _args?: unknown, _signal?: AbortSignal) => ({ command })),
   fetch: vi.fn(async (_grant: unknown, _request: unknown, _signal: AbortSignal) => ({ ok: true })),
+  hostTools: ['example.web-tool'] as string[],
+  usable: new Set(['example.web-tool']),
+  prepared: true,
 }))
 vi.mock('electron', () => ({}))
 vi.mock('../../../src/main/foundation/config.service', () => ({ getHaloDir: () => globalThis.__HALO_TEST_DIR__ }))
+vi.mock('../../../src/main/foundation/product-config', () => ({ getBrowserHostToolIds: () => mocks.hostTools }))
+vi.mock('../../../src/main/services/cli-tools', () => ({
+  isCliToolUsable: (id: string) => mocks.usable.has(id),
+  isCliToolSnapshotPrepared: () => mocks.prepared,
+}))
 vi.mock('../../../src/main/services/ai-browser', () => ({
   browserContextOfServer: (server: any) => server?.ctx,
 }))
@@ -61,7 +69,12 @@ function call(host: { endpoint: string; token: string }, payload: object, option
 const prepare = { operation: 'adapter.prepare', name: 'example.com', commandId: 'read', hosts: ['example.com'], write: false, confirmed: false }
 const keepAlive = () => new Agent({ keepAlive: true })
 
-beforeEach(() => { vi.clearAllMocks() })
+beforeEach(() => {
+  vi.clearAllMocks()
+  mocks.hostTools = ['example.web-tool']
+  mocks.usable = new Set(['example.web-tool'])
+  mocks.prepared = true
+})
 afterEach(async () => { await closeServer() })
 
 describe('browser program host environment', () => {
@@ -87,6 +100,37 @@ describe('browser program host environment', () => {
     const released: Record<string, string | number | undefined> = {}
     await applyProgramHostEnvironment(released, { 'ai-browser': { ctx: { ...context(), isReleased: true } } })
     expect(released).toEqual({})
+  })
+
+  it('lends nothing, starts nothing and creates nothing unless a tool that needs the host is usable', async () => {
+    const programs = join(globalThis.__HALO_TEST_DIR__, 'browser-program-host')
+    for (const [hostTools, usable] of [[[], ['example.web-tool']], [['example.web-tool'], []], [['example.web-tool'], ['other.tool']]] as const) {
+      mocks.hostTools = [...hostTools]
+      mocks.usable = new Set(usable)
+      const env: Record<string, string | number | undefined> = { WEBCLI_HOST_ENDPOINT: 'inherited', WEBCLI_HOST_TOKEN: 'inherited', KEEP: '1' }
+      expect(await applyProgramHostEnvironment(env, { 'ai-browser': { ctx: context() } })).toEqual({})
+      expect(env).toEqual({ KEEP: '1' })
+    }
+    expect(existsSync(programs)).toBe(false)
+  })
+
+  it('lends to a session that starts before the tools are prepared, whose tools are not known yet', async () => {
+    mocks.prepared = false
+    mocks.usable = new Set()
+    const early: Record<string, string | number | undefined> = {}
+    await applyProgramHostEnvironment(early, { 'ai-browser': { ctx: context() } })
+    expect(early.WEBCLI_HOST_ENDPOINT).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/webcli\/v1$/)
+
+    // Once preparation settles, its result decides, a failed one included.
+    mocks.prepared = true
+    const later: Record<string, string | number | undefined> = {}
+    expect(await applyProgramHostEnvironment(later, { 'ai-browser': { ctx: context() } })).toEqual({})
+
+    // A build that names no such tool lends nothing, prepared or not.
+    mocks.prepared = false
+    mocks.hostTools = []
+    const unnamed: Record<string, string | number | undefined> = {}
+    expect(await applyProgramHostEnvironment(unnamed, { 'ai-browser': { ctx: context() } })).toEqual({})
   })
 })
 

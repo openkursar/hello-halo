@@ -238,6 +238,13 @@ transactionally. Preset, catalog and user-import packages share this rule;
 registered external programs are not changed. Archive and payload integrity
 checks are unchanged.
 
+A deployment may also list in `cliTools.browserHost` the tools whose programs
+drive the session's built-in browser through the browser program host
+(`services/browser-program-host`). The host is lent to a session only while one
+of them is usable (`isCliToolUsable`, from the in-memory snapshot the store
+refreshes with the organization tools on preparation and on every change of
+the usable set).
+
 The first install uses the staged package as its runtime root, so it copies no
 payload. If a later product deployment changes or removes the support files,
 identical re-import or the next launcher write publishes a runtime root at
@@ -396,24 +403,41 @@ variable, sets the binding's fixed variables, and sets the variable from the
 credential file only when the file holds an unexpired token. The binding is
 part of the `launchKey`, so only the bound tool's launchers change when a
 binding appears. How to sign in reaches the agent through the organization
-status reminder (`services/agent/org-context.ts`), not the skill.
+status reminder (`services/agent/org-context.ts`), not the skill. That reminder
+names every organization tool (current version from a preset or the catalog),
+bound or not: they all reach the organization's systems through the sign-in.
 
 ### Tool skills (`skills.ts`)
 
 `readCurrentToolSkills` describes the skill of each usable tool with an
-installation id. Its name is `<command>-<tool id>-<install id>`, folded to
-lowercase letters, digits and dashes within 64 characters (a tool id cut to fit
-gets a digest), so two Halo installations sharing the personal skill folder
-never write or remove each other's skill. Its description says which command
+installation id. Its name is `halo-<command>-<tool id>`, folded to lowercase
+letters, digits and dashes within 64 characters (a tool id cut to fit gets a
+digest): the same on every Halo installation, which share one folder for the
+tool in the personal skill folder (apps/manager keeps who uses it in the
+folder's mark). Its description says which command
 it belongs to, followed by the bundle skill's `description`, the package
 guide's, the manifest description, or a generated line, as one line of at most
-300 characters. Its body is a Halo header — a comment with the tool id and
-install id, then each command and its absolute launcher path (plus the `.cmd`
+300 characters. Its body is a Halo header — a comment with the tool id, then
+each command and its absolute launcher path (plus the `.cmd`
 path on Windows) — followed by the bundle's SKILL.md without its frontmatter,
 else the package guide (at most 64 KiB), or a pointer to `--help` when there is
 none. The bundle skill's other files travel with it as `attachments` and are
 installed beside SKILL.md. The skill names no Halo variable, index or
-session concept: reading it is enough to run the tool.
+session concept: reading it is enough to run the tool. It also carries the
+tool's own name (`displayName`), which the library shows instead of the folder
+name, a `contentKey` (the skill with its launcher paths left out, so the same
+tool content hashes alike on every installation) and `dependsOn`, the files the
+content needs: its launcher paths and the Halo runtime those launchers run.
+Another installation's copy with the same key whose `dependsOn` files all exist
+is kept, so two running installations never rewrite each other's paths, and a
+copy whose writer was removed or moved counts as gone. An installation whose
+own runtime moved records its new `dependsOn` in the mark at the next sync.
+`isLegacyCliSkillOfStore` recognizes only a skill this store wrote before
+skills were shared: the header names the installation, the folder name ends
+with it (apps/manager also requires the SKILL.md to name that folder), and
+every launcher is inside this store's `tools/`. An earlier per-installation
+copy left behind by this data folder can be cleared; a copy the user made under
+another name is never taken.
 
 Per-tool fingerprints cover the installation id, integrity, bundle skill sha256,
 names, description and commands, so Apps reads guides only for tools whose
@@ -432,7 +456,10 @@ summaries, not skill files.
   first management call) runs it: delete directories left in
   `pendingCleanup`, import bundled packages, then `syncLaunchers`. Sessions
   never wait for it; on a first start a session opened in the first moments
-  may not list a bundled tool's skill yet.
+  may not list a bundled tool's skill yet. Once it settles (prepared, nothing
+  to prepare, or failed, when the tools of the last state are read back)
+  `isCliToolSnapshotPrepared()` turns true, so callers can tell "not usable"
+  from "not known yet".
 - **Skills.** `bootstrap/cli-tool-skills.ts` subscribes Apps to
   `onDidChangeCurrentTools`: each changed tool's skill is reconciled through
   the App Manager, and the file Halo now manages (or none) is recorded in the
@@ -663,9 +690,17 @@ hashed in 4 MiB slices, so a large delivery never stalls windows or IPC.
   change or start.
 - Windows behavior has unit-test coverage only, until it is verified on a real
   machine.
-- Several Halo installations on one computer share the personal skill folder:
-  each sees the others' tool skills, which name launchers of the installation
-  that wrote them. Run from another installation, such a tool lacks that
-  installation's organization access.
+- Several Halo installations on one computer share one skill folder per tool,
+  which names the launchers of the installation that last wrote it. Run from
+  another installation, such a tool lacks that installation's organization
+  access. Two installations changing the folder's mark at the same moment can
+  lose one registration, and nothing restores it by itself: if the installation
+  still in the mark then removes the tool, it moves the folder to the trash
+  while the other one still has the tool. The installation that lost its
+  registration takes the missing folder as the user's deletion and does not
+  write that skill again, not even when the tool changes, unless another
+  installation writes the tool's skill folder again or its own data folder is
+  reset. This needs two installations writing at once on one computer (for
+  example a development build beside an installed one).
 - A session that started before a tool was installed lists its skill only once
   the session is rebuilt, like any other new skill.

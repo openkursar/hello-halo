@@ -28,7 +28,7 @@ const MARKER = /CLI_PROBE\[(chat|dh|auto|collab-lead|collab|team):([A-Za-z0-9_-]
 export function probeCommand(commands: string[]): string {
   return [
     ...commands.map(name => [
-      `p=$(sed -n 's/^- \`${name}\`: \`\\(.*\\)\`$/\\1/p' "$HOME"/.agents/skills/${name}-*/SKILL.md 2>/dev/null | head -1)`,
+      `p=$(sed -n 's/^- \`${name}\`: \`\\(.*\\)\`$/\\1/p' "$HOME"/.agents/skills/halo-${name}-*/SKILL.md 2>/dev/null | head -1)`,
       `if [ -n "$p" ] && [ -x "$p" ]; then printf 'CMD ${name}='; "$p" --version 2>&1 | head -1; printf 'BIN ${name}=%s\\n' "$p"; else printf 'CMD ${name}=MISSING\\n'; fi`,
     ].join('; ')),
     `printf 'PROBE_%s\\n' END`,

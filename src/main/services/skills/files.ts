@@ -12,6 +12,14 @@ const LOG_TAG = '[Skills]'
 
 type SkillAssets = Record<string, { encoding: 'base64'; content: string }>
 
+/**
+ * Halo's mark in a skill folder it manages for a command-line tool
+ * (apps/manager owns its content). It is bookkeeping, not part of the skill:
+ * a package as read leaves it out, so the library never shows, exports or
+ * shares it, and rewriting the whole package drops it.
+ */
+export const HALO_SKILL_MARK = '.halo-tool-skill.json'
+
 export interface SkillPackage {
   files: Record<string, string>
   assets: SkillAssets
@@ -344,7 +352,7 @@ export function readSkillPackage(filePath: string): SkillPackage {
   const modes: Record<string, number> = Object.create(null)
   const entries: SkillPackage['entries'] = []
   for (const entry of tree.entries) {
-    if (!entry.stat.isFile()) continue
+    if (!entry.stat.isFile() || entry.path === HALO_SKILL_MARK) continue
     const bytes = readBytes(entryPath(tree, entry), entry.stat)
     const text = decodeText(bytes)
     if (text === undefined) assets[entry.path] = { encoding: 'base64', content: bytes.toString('base64') }

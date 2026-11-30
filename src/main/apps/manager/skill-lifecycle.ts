@@ -98,7 +98,9 @@ export function readPersonalSkill(app: InstalledApp): InstalledApp {
 export function createSkillLifecycle(deps: AppManagerDeps) {
   const { store, getSpacePath, getGlobalAppDir } = deps
   const removals = new Map<string, Promise<void>>()
-  const managedToolSkills = createManagedToolSkillLifecycle(store, path => (deps.trashItem ?? shell.trashItem)(path))
+  // One data folder is one installation in the shared tool skill folders' marks.
+  const installation = createHash('sha256').update(resolve(getGlobalAppDir())).digest('hex').slice(0, 16)
+  const managedToolSkills = createManagedToolSkillLifecycle(store, path => (deps.trashItem ?? shell.trashItem)(path), installation)
 
   function pathFor(app: Pick<InstalledApp, 'id' | 'spaceId'>, spec: SkillSpec): string {
     const workDir = app.spaceId === null ? null : getSpacePath(app.spaceId)

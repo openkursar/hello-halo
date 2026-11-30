@@ -17,6 +17,8 @@ function fakeManager(managedIds: string[] = []) {
     reconcileManagedToolSkill: vi.fn(async () => '/skills/tool/SKILL.md'),
     removeManagedToolSkill: vi.fn(async () => undefined),
     listManagedToolSkillIds: vi.fn(() => managedIds),
+    sweepStrayToolSkills: vi.fn(async () => undefined),
+    listStaleToolSkills: vi.fn(() => [] as string[]),
   }
 }
 

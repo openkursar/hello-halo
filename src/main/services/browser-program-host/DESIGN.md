@@ -9,10 +9,10 @@ context as the session's AI Browser tools and the same pages, with one
 difference: the cookie helper returns cookie values, HttpOnly ones included,
 which the AI Browser tools never show.
 
-The wire protocol is the open WebCLI host protocol v1 (Apache-2.0). Halo
-implements that existing open protocol rather than defining its
-own, so any program that speaks it works. Nothing here names a site, a tool or
-an organization; the variable names are the protocol's.
+The wire protocol is the WebCLI host protocol v1, as the WebCLI programs
+built for a host speak it; this module and its tests are the description of
+what Halo implements. Nothing here names a site or an organization. Two of the
+state variables (see "State") keep names some programs read, for compatibility.
 
 The module depends on `ai-browser`'s public surface (`BrowserContext`,
 `browserContextOfServer`), `browser-view.service`, `browser-policy.service` and
@@ -27,11 +27,21 @@ MCP server set is final, right before the session starts
 children's environment itself, takes from there. It first removes
 `WEBCLI_HOST_ENDPOINT` and `WEBCLI_HOST_TOKEN`, so a session never inherits
 another one's or Halo's own. It sets them again only when the set includes an
-AI Browser server, pointing at that server's browser context, together with
-the state directories programs built for a host require (see "State"). A session
-without the browser capability, because it was excluded, filtered by a policy
-or never granted to a digital human, gets nothing. Each session gets the
-variables when it is created; a session that is reused keeps the ones it has.
+AI Browser server and a program that needs the host is installed: the build
+lists such command-line tools in `product.json` `cliTools.browserHost`, and at
+least one of them is usable now (`cli-tools` `isCliToolUsable`, read from
+memory). Until this process has prepared its tools (`isCliToolSnapshotPrepared`:
+prepared, nothing to prepare, or failed and read back from the last state)
+which tools are usable is not known, and a session keeps its environment for
+its whole life, so a session created in that time is lent the host whenever
+the build lists such a tool. Then it points them at that
+server's browser context, together with the state directories programs built
+for a host require (see "State"). A build that lists none, or a computer
+without such a tool, starts no endpoint, creates no directory and lends
+nothing. A session without the browser capability, because it was excluded,
+filtered by a policy or never granted to a digital human, gets nothing either.
+Each session gets the variables when it is created; a session that is reused
+keeps the ones it has.
 
 The token is no boundary against the person the session serves. Every
 program runs as the owner's system user: a guest or colleague whose turn may

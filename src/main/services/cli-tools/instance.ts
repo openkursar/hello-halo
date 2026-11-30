@@ -1,4 +1,4 @@
-/** The process's one `CliToolStore`, its current-tool change notifications and the organization tool snapshot. */
+/** The process's one `CliToolStore`, its current-tool change notifications and the in-memory tool snapshot. */
 
 import { Emitter } from '../../platform/event'
 import { CliToolStore } from './store'
@@ -32,6 +32,8 @@ const currentToolsChanged = new Emitter<string>()
 let currentToolBatchDepth = 0
 let batchedRevision: string | undefined
 let organizationTools: readonly OrganizationTool[] = []
+let usableTools: ReadonlySet<string> = new Set()
+let snapshotPrepared = false
 
 /** Fires after a committed change to the current usable tool set. */
 export const onDidChangeCurrentTools = currentToolsChanged.event
@@ -71,7 +73,7 @@ export async function recordCliToolSkill(toolId: string, installId: string, skil
   } catch (err) {
     console.error('[CliTools] Skill location not recorded', { tool: toolId, message: err instanceof Error ? err.message : String(err) })
   }
-  await refreshOrganizationTools()
+  await refreshToolSnapshot()
 }
 
 /** Organization tools with an installed skill, from memory; empty until the store is prepared. */
@@ -79,22 +81,43 @@ export function peekOrganizationTools(): readonly OrganizationTool[] {
   return organizationTools
 }
 
-export async function refreshOrganizationTools(): Promise<void> {
+/** Whether a tool is installed and usable now, from memory; false until the store is prepared. */
+export function isCliToolUsable(toolId: string): boolean {
+  return usableTools.has(toolId)
+}
+
+/**
+ * Whether the usable tools above are known: true once this process's
+ * preparation has settled, whether it prepared, found nothing to prepare or failed.
+ */
+export function isCliToolSnapshotPrepared(): boolean {
+  return snapshotPrepared
+}
+
+export function markCliToolSnapshotPrepared(): void {
+  snapshotPrepared = true
+}
+
+export async function refreshToolSnapshot(): Promise<void> {
   const cliStore = getStore()
   if (!cliStore) return
   try {
     const state = await cliStore.readState()
     const next: OrganizationTool[] = []
+    const usable = new Set<string>()
     for (const [toolId, tool] of Object.entries(state.tools).sort(([a], [b]) => a.localeCompare(b))) {
       const record = tool.current ? tool.versions[tool.current] : undefined
-      if (toolBlock(tool) !== null || !record || (record.source !== 'preset' && record.source !== 'catalog')) continue
+      if (toolBlock(tool) !== null || !record) continue
+      usable.add(toolId)
+      if (record.source !== 'preset' && record.source !== 'catalog') continue
       const install = await cliStore.readInstallRecord(toolId)
       if (!install?.skill || install.installId !== tool.installId) continue
       next.push({ toolId, name: record.name ?? toolId, skillName: install.skill.name })
     }
     organizationTools = next
+    usableTools = usable
   } catch (err) {
-    console.error('[CliTools] Organization tools could not be read', { message: err instanceof Error ? err.message : String(err) })
+    console.error('[CliTools] Tool snapshot could not be read', { message: err instanceof Error ? err.message : String(err) })
   }
 }
 
@@ -117,7 +140,7 @@ export function getStore(): CliToolStore | null {
       supportFiles: options.supportFiles,
     })
     store.onDidChangeCurrentTools(revision => {
-      void refreshOrganizationTools()
+      void refreshToolSnapshot()
       if (currentToolBatchDepth > 0) batchedRevision = revision
       else currentToolsChanged.fire(revision)
     })

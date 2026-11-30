@@ -20,8 +20,8 @@ import { navigateToChat } from '../fixtures/helpers'
 test.setTimeout(300000)
 
 const TOOL_ID = 'npm.cowsay'
-/** `<command>-<tool id>-<install id>`; the install id is chosen on this device. */
-const SKILL = /cowsay-npm-cowsay-[0-9a-f]{6}/
+/** `halo-<command>-<tool id>`: one name for the tool on every Halo installation of the computer. */
+const SKILL = /^halo-cowsay-npm-cowsay$/
 const ENTRIES = { chat: 'CLI_SKILL_CHAT', dh: 'CLI_SKILL_DH' } as const
 type Entry = keyof typeof ENTRIES
 

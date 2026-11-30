@@ -94,7 +94,7 @@ describe('cli-tools host: launchers and skills', () => {
     await host.prepareCliTools()
     expect(host.peekOrganizationTools()).toEqual([])
     const { installId } = (await directStore().readInstallRecord(ID))!
-    const skill = { name: `tool-com-example-tool-${installId}`, path: join(dir, 'skills', 'SKILL.md') }
+    const skill = { name: 'halo-tool-com-example-tool', path: join(dir, 'skills', 'SKILL.md') }
     await host.recordCliToolSkill(ID, installId, skill)
     expect(host.peekOrganizationTools()).toEqual([{ toolId: ID, name: ID, skillName: skill.name }])
     expect((await directStore().readInstallRecord(ID))?.skill).toEqual(skill)
@@ -103,10 +103,37 @@ describe('cli-tools host: launchers and skills', () => {
     const mine = (await directStore().readInstallRecord('com.example.mine'))!
     await host.recordCliToolSkill('com.example.mine', mine.installId, { name: 'mine-x', path: join(dir, 'mine') })
     expect(host.peekOrganizationTools().map(tool => tool.toolId)).toEqual([ID])
+    expect(host.isCliToolUsable(ID)).toBe(true)
+    expect(host.isCliToolUsable('com.example.mine')).toBe(true)
 
     await host.setCliToolDisabled(ID, true)
     await vi.waitFor(() => expect(host.peekOrganizationTools()).toEqual([]))
+    expect(host.isCliToolUsable(ID)).toBe(false)
     expect(existsSync(launcherOf())).toBe(false)
+  })
+
+  it('says when the usable tools are known: after preparing, after finding nothing to prepare, and after a failed preparation, which keeps the last state\'s tools', async () => {
+    preset('1.0.0')
+    await (await startHost()).prepareCliTools()
+
+    const failing = await startHost()
+    expect(failing.isCliToolSnapshotPrepared()).toBe(false)
+    expect(failing.isCliToolUsable(ID)).toBe(false)
+    vi.spyOn(CliToolStore.prototype, 'syncLaunchers').mockRejectedValueOnce(new Error('disk full'))
+    await failing.prepareCliTools()
+    expect(failing.isCliToolSnapshotPrepared()).toBe(true)
+    expect(failing.isCliToolUsable(ID)).toBe(true)
+
+    removeTree(root)
+    const empty = await startHost({ presetDir: null })
+    await empty.prepareCliTools()
+    expect(empty.isCliToolSnapshotPrepared()).toBe(true)
+    expect(existsSync(root)).toBe(false)
+
+    vi.resetModules()
+    const uninitialized = await import('../../../../src/main/services/cli-tools/host')
+    await uninitialized.prepareCliTools()
+    expect(uninitialized.isCliToolSnapshotPrepared()).toBe(true)
   })
 })
 
