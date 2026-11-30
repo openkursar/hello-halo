@@ -396,6 +396,16 @@ describe('OAuth account editor', () => {
     expect(onSaved).not.toHaveBeenCalled()
   })
 
+  it('offers no name for an account that comes with the organization sign-in, and saves only its overrides', async () => {
+    const { render, onSaved } = editor({ ...account(), managedBy: 'organization', name: 'Example Org' })
+    expect(nodes(render()).some(node => node.type === 'input')).toBe(false)
+    expect(text(render())).not.toContain('Display Name')
+    panel(render()).props.onChange({ 'model-1': { contextWindow: 817000 } })
+    await button(render(), 'Save').props.onClick()
+    expect(env.api.aiSourcesUpdateSource).toHaveBeenCalledWith('account-1', { modelOverrides: { 'model-1': { contextWindow: 817000 } } })
+    expect(onSaved).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps credential details out of the failure log while preserving the visible reason', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const source = { ...account(), accessToken: 'fictional-credential' }

@@ -8,7 +8,7 @@ import {
   type OrgSignInAlternative,
   type OrgToolCredential,
 } from '../../../shared/interfaces/enterprise-identity-provider'
-import type { OrgCapabilityView, OrgModelAccountView, OrgSignInResult, OrgSignInState } from '../../../shared/types/enterprise-identity'
+import type { OrgCapabilityView, OrgMailboxRefusalHelp, OrgModelAccountView, OrgSignInResult, OrgSignInState } from '../../../shared/types/enterprise-identity'
 import { Emitter, type IDisposable } from '../../platform/event'
 import type { LoginWindow, LoginWindowOptions } from '../login-window'
 import { credentialFileOf, withdrawCredential, writeCredential } from './credential-slot'
@@ -46,7 +46,7 @@ export interface EnterpriseIdentityServiceOptions {
    * The build offers the person's mailbox under this capability. `refusalFile`
    * keeps a refusal of the sign-in's password between runs (see mailbox-refusal.ts).
    */
-  mail?: { capability: string; refusalFile?: string }
+  mail?: { capability: string; refusalFile?: string; refusal?: OrgMailboxRefusalHelp }
   now?: () => number
   signInTimeoutMs?: number
   refreshMarginMs?: number
@@ -727,6 +727,7 @@ export class EnterpriseIdentityService {
         address: mailbox.address,
         status: !mailbox.ready ? 'expired' as const : mailbox.refused ? 'refused' as const : 'ready' as const,
         capability: this.options.mail.capability,
+        ...(this.options.mail.refusal ? { refusal: this.options.mail.refusal } : {}),
       } } : {}),
     })
   }

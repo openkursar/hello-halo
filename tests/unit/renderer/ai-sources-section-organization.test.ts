@@ -71,6 +71,15 @@ describe('the organization sign-in among the AI model accounts', () => {
     expect(html.indexOf('org-account-card')).toBeLessThan(html.indexOf('data-ai-source-id="own"'))
   })
 
+  it('leads the accounts with its card, wherever its account is in the list and without one', () => {
+    env.offered = true
+    env.state = active
+    for (const sources of [[brought, own], [own, brought], [own]]) {
+      const html = render({ version: 2, currentId: 'own', sources })
+      expect(html.indexOf('org-account-card')).toBeLessThan(html.indexOf('data-ai-source-id="own"'))
+    }
+  })
+
   it('summarises what works when no model account came with it', () => {
     env.state = active
     const html = render({ version: 2, currentId: 'own', sources: [own] })
@@ -81,6 +90,17 @@ describe('the organization sign-in among the AI model accounts', () => {
   it('names what needs signing in again on the card itself', () => {
     env.state = { ...active, capabilities: [active.capabilities[0], { id: 'mail', label: 'Mail', status: 'expired' }] }
     expect(render({ version: 2, currentId: 'own', sources: [own] })).toContain('Mail needs signing in again')
+  })
+
+  it('offers only the sign-in once signed out, never the account or its model, even before the account\'s removal arrives', () => {
+    env.offered = true
+    env.state = { ...active, status: 'signed-out', account: undefined, capabilities: active.capabilities.map(c => ({ ...c, status: 'missing' as const })) }
+    const html = render({ version: 2, currentId: 'org', sources: [own, brought] })
+    expect(html).not.toContain('org-account-card')
+    expect(html).toContain('data-testid="org-sign-in-option"')
+    expect(html).not.toContain('org-model')
+    expect(html).not.toContain('Cloud account')
+    expect(html).not.toContain('Use Example Org for new chats')
   })
 
   it('leaves the list unchanged in a build without the sign-in', () => {

@@ -32,27 +32,24 @@ export type OrgModelAccountStatus = OrgCapabilityStatus | 'not-connected'
 export interface OrgModelAccountRow {
   aiSourceType: string
   label: string
+  /** Only `not-connected` is changed by retrying the account; the card's own actions cover the rest. */
   status: OrgModelAccountStatus
-  /** What retrying does: sign the account in again, or sign in to the organization again (desktop only). */
-  retry?: 'connect' | 'sign-in'
 }
 
 /**
- * The model account that came with the sign-in, listed beside the capabilities
- * when the build names it: connected once it holds its own token, otherwise
- * as its capability stands. Before a first exchange succeeds there is no
- * account yet, and the first named one is listed as not connected.
+ * Each model account the build names for the sign-in, in its order, read
+ * against the accounts that came with the sign-in: connected once its account
+ * holds its own token, not connected while its capability is ready but no
+ * exchange has succeeded (there may be no account yet), and otherwise as its
+ * capability stands.
  */
-export function orgModelAccountRow(state: OrgSignInState | null, account: Pick<AISource, 'provider' | 'accessToken'> | undefined, desktop = false): OrgModelAccountRow | undefined {
-  const entry = account
-    ? state?.modelAccounts?.find(item => item.aiSourceType === account.provider)
-    : state?.modelAccounts?.[0]
-  if (!entry) return undefined
-  const capability = state?.capabilities.find(item => item.id === entry.capability)?.status ?? 'missing'
-  const status = capability !== 'ready' ? capability : account?.accessToken ? 'ready' : 'not-connected'
-  // A capability left out of the sign-in, or no sign-in at all, is not something a retry changes.
-  const retry = status === 'not-connected' ? 'connect' : status === 'expired' && desktop ? 'sign-in' : undefined
-  return { aiSourceType: entry.aiSourceType, label: entry.label, status, ...(retry && { retry }) }
+export function orgModelAccountRows(state: OrgSignInState | null, organizationAccounts: Pick<AISource, 'provider' | 'accessToken'>[]): OrgModelAccountRow[] {
+  return (state?.modelAccounts ?? []).map(entry => {
+    const account = organizationAccounts.find(item => item.provider === entry.aiSourceType)
+    const capability = state?.capabilities.find(item => item.id === entry.capability)?.status ?? 'missing'
+    const status = capability !== 'ready' ? capability : account?.accessToken ? 'ready' : 'not-connected'
+    return { aiSourceType: entry.aiSourceType, label: entry.label, status }
+  })
 }
 
 /**
@@ -73,6 +70,29 @@ export function orgSettingsPlacement(state: OrgSignInState | null, readFailed: b
     default:
       return 'none'
   }
+}
+
+/**
+ * What the organization entry on the first-run model choice offers. It keeps
+ * its place in every state and reads the state as the settings card does;
+ * `direct` offers the login it stands for as itself, since the sign-in cannot
+ * work in this version.
+ */
+export type OrgSetupEntry =
+  | { kind: 'checking' | 'signing-in' | 'sign-in' | 'direct' }
+  | { kind: 'signed-in'; account?: string }
+  | { kind: 'retry'; notice: OrgSignInNotice }
+
+export function orgSetupEntryView(state: OrgSignInState | null, readFailed: boolean): OrgSetupEntry {
+  if (!state && !readFailed) return { kind: 'checking' }
+  if (state?.status === 'unconfigured') return { kind: 'direct' }
+  if (state?.signingIn) return { kind: 'signing-in' }
+  const view = orgSignInCardView(state, readFailed, true)
+  if (view.notice === 'pending') return { kind: 'checking' }
+  if (view.notice === 'incompatible') return { kind: 'direct' }
+  if (view.signedIn && !view.nothingWorks) return { kind: 'signed-in', account: state?.account?.displayName }
+  if (view.offerRetry && view.notice) return { kind: 'retry', notice: view.notice }
+  return { kind: 'sign-in' }
 }
 
 /**

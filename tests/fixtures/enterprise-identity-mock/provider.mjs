@@ -275,7 +275,9 @@ export function createMockIdentity({ env = process.env, controlFile = defaultCon
     }
   }
 
-  if (phase === 'restoring') restoreTimer = setTimeout(() => grant(methods.phone.grants), 800).unref()
+  const requestedRestore = Number(env.HALO_ORG_MOCK_RESTORE_MS)
+  const restoreMs = Number.isSafeInteger(requestedRestore) && requestedRestore > 0 && requestedRestore <= 2 ** 31 - 1 ? requestedRestore : 800
+  if (phase === 'restoring') restoreTimer = setTimeout(() => grant(methods.phone.grants), restoreMs).unref()
 
   return {
     provider,

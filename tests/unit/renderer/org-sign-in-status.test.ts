@@ -12,6 +12,7 @@ const env = vi.hoisted(() => ({ desktop: true, state: null as OrgSignInState | n
 
 vi.mock('../../../src/renderer/i18n', () => ({
   useTranslation: () => ({ t: (text: string, values?: Record<string, unknown>) => text.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name] ?? '')) }),
+  getCurrentLanguage: () => 'en',
 }))
 vi.mock('../../../src/renderer/api/transport', () => ({ isElectron: () => env.desktop }))
 vi.mock('../../../src/renderer/api/enterprise-identity.api', () => ({ orgSignInOffered: () => true }))

@@ -40,6 +40,7 @@ export const MODULE: RouteModuleMeta = {
       impact: 'reversible',
       notes: [
         'Merges field by field, so send only what changes. Leave apiKey out and the stored one is untouched — renaming a source or pointing it at a different model never needs the key.',
+        'A source with managedBy "organization" always carries the organization sign-in\'s name; a name sent for it is ignored.',
         'Do not send apiKey through here. The route would take it, but a key typed into a conversation is a key the user cannot take back; changing one is Settings > AI Model.',
       ].join('\n'),
     },

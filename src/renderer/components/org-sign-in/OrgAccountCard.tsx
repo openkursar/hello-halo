@@ -3,7 +3,7 @@
  * the account, whether each capability works, and the model account that came
  * with the sign-in, which is chosen and edited here like any other account.
  */
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Building2, Check, ChevronRight, Edit2, Loader2, LogOut } from 'lucide-react'
 import type { AISource } from '../../../shared/types/ai-sources'
 import { useTranslation, getCurrentLanguage } from '../../i18n'
@@ -15,14 +15,19 @@ import { Disclosure } from '../ui/Disclosure'
 import { OrgCapabilityList } from './OrgCapabilityList'
 import { OrgSignInNotice } from './OrgSignInNotice'
 import { OrgSignInProgress } from './OrgSignInProgress'
-import { joinLabels, orgModelAccountRow, orgSignInCardView, WORK_MAILBOX_ANCHOR } from './org-sign-in-view'
+import { joinLabels, orgModelAccountRows, orgSignInCardView, WORK_MAILBOX_ANCHOR } from './org-sign-in-view'
 
-/** Where the card is found when no model account came with the sign-in. */
+/**
+ * The card's own identity: where it is found when no model account came with
+ * the sign-in, and what keeps it open while that account comes and goes.
+ */
 export const ORG_CARD_ID = 'organization-sign-in'
 
 interface OrgAccountCardProps {
   /** The model account that came with this sign-in, if any. */
   account?: AISource
+  /** Every account that came with this sign-in, which says whether each listed model account is connected. */
+  organizationSources: AISource[]
   chosen: boolean
   expanded: boolean
   busy: boolean
@@ -35,7 +40,7 @@ interface OrgAccountCardProps {
   mailboxSetup?: string
 }
 
-export function OrgAccountCard({ account, chosen, expanded, busy, editor, onToggle, onChoose, onEdit, mailboxSetup }: OrgAccountCardProps) {
+export function OrgAccountCard({ account, organizationSources, chosen, expanded, busy, editor, onToggle, onChoose, onEdit, mailboxSetup }: OrgAccountCardProps) {
   const { t } = useTranslation()
   const state = useOrgSignInStore(s => s.state)
   const readFailed = useOrgSignInStore(s => s.readFailed)
@@ -46,8 +51,8 @@ export function OrgAccountCard({ account, chosen, expanded, busy, editor, onTogg
   const [forgetDevice, setForgetDevice] = useState(false)
   const [working, setWorking] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [connecting, setConnecting] = useState(false)
-  const [connectError, setConnectError] = useState<string | null>(null)
+  const [connecting, setConnecting] = useState<string | null>(null)
+  const [connectError, setConnectError] = useState<{ aiSourceType: string; message: string } | null>(null)
   const desktop = isElectron()
   const view = orgSignInCardView(state, readFailed, desktop)
   const { signedIn, notice, expired } = view
@@ -68,32 +73,36 @@ export function OrgAccountCard({ account, chosen, expanded, busy, editor, onTogg
     }
   }
 
-  const modelAccount = orgModelAccountRow(state, account, desktop)
-  const retryModelAccount = async () => {
-    if (modelAccount?.retry === 'sign-in') {
-      void signIn()
-      return
-    }
-    if (!modelAccount) return
-    setConnecting(true)
+  const modelAccountRows = orgModelAccountRows(state, organizationSources)
+  // A failure is dropped once its account is no longer not connected, so it never resurfaces later.
+  const failedStatus = connectError && modelAccountRows.find(row => row.aiSourceType === connectError.aiSourceType)?.status
+  useEffect(() => {
+    if (connectError && failedStatus !== 'not-connected') setConnectError(null)
+  }, [connectError, failedStatus])
+
+  const connectModelAccount = async (aiSourceType: string) => {
+    const row = modelAccountRows.find(item => item.aiSourceType === aiSourceType)
+    if (!row || connecting) return
+    setConnecting(aiSourceType)
     setConnectError(null)
     try {
-      const result = await api.aiSourcesConnectOrganizationAccount(modelAccount.aiSourceType)
-      // The saved account reaches this card through the sources-changed event.
-      if (!result.success) throw new Error(result.error || 'Sign-in failed')
+      const result = await api.aiSourcesConnectOrganizationAccount(aiSourceType)
+      // A connected account reaches this card through the catalog-changed event.
+      if (result.success) return
+      console.warn(`[OrgSignIn] Organization model account not connected: provider=${aiSourceType} ${result.error ?? ''}`)
     } catch (failure) {
-      console.warn('[OrgSignIn] Could not connect the organization model account', failure)
-      setConnectError(t('Could not connect {{label}}. Please try again later.', { label: modelAccount.label }))
+      console.warn(`[OrgSignIn] Organization model account not connected: provider=${aiSourceType}`, failure)
     } finally {
-      setConnecting(false)
+      setConnecting(null)
     }
+    setConnectError({ aiSourceType, message: t('Could not connect {{label}}. Please try again later.', { label: row.label }) })
   }
 
   const consequences = () => {
     const reachable = view.working.map(capability => capability.label)
     return [
       reachable.length ? t('{{list}} will stop working until you sign in again.', { list: joinLabels(reachable, language) }) : null,
-      account && chosen ? t('New messages that use {{model}} will fail.', { model: account.model || name }) : null,
+      account ? t('{{model}} is removed from your models.', { model: account.model || name }) : null,
     ].filter(Boolean).join('\n\n')
   }
   const askSignOut = () => {
@@ -173,11 +182,11 @@ export function OrgAccountCard({ account, chosen, expanded, busy, editor, onTogg
           {notice && <OrgSignInNotice notice={notice} />}
           {state && (!notice || notice === 'issue-failed') && <OrgCapabilityList
             capabilities={state.capabilities}
-            modelAccount={modelAccount && {
-              ...modelAccount,
-              onRetry: () => void retryModelAccount(),
+            modelAccounts={{
+              rows: modelAccountRows,
+              onRetry: aiSourceType => void connectModelAccount(aiSourceType),
               retrying: connecting,
-              disabled: disabled || connecting || state?.signingIn,
+              disabled: disabled || state.signingIn,
               error: connectError,
             }}
             setup={mailboxSetup ? {

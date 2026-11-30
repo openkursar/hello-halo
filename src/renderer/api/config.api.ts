@@ -170,9 +170,9 @@ export const configApi = {
 
   aiSourcesConnectOrganizationAccount: async (providerType: string): Promise<ApiResponse> => {
     if (isElectron()) {
-      return window.halo.aiSourcesConnectOrganizationAccount(providerType)
+      return reportIfNotSaved(await window.halo.aiSourcesConnectOrganizationAccount(providerType))
     }
-    return httpRequest('POST', '/api/ai-sources/connect-organization-account', { providerType })
+    return reportIfNotSaved(await httpRequest('POST', '/api/ai-sources/connect-organization-account', { providerType }))
   },
 
   // ===== CLI Config (desktop-only) =====

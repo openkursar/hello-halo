@@ -715,6 +715,15 @@ describe('the mailbox that comes with the sign-in', () => {
     expect(existsSync(credentialPath('mailbox'))).toBe(false)
   })
 
+  it('carries the build\'s refusal explanation to the settings row, and nothing without one', async () => {
+    withMailbox(() => mailbox())
+    provider.current = active()
+    const refusal = { description: { en: 'Enter the client password.' }, docs: { url: 'https://help.example.com/mail' } }
+    const service = newService({ mail: { capability: 'mail', refusal } })
+    await service.resolveMailbox()
+    expect(service.getState().mailbox).toEqual({ address: 'zhangsan@example.com', status: 'ready', capability: 'mail', refusal })
+  })
+
   it('stays listed as expired while the mail capability lapses, and leaves with the sign-in', async () => {
     withMailbox(() => mailbox())
     provider.current = active()

@@ -13,11 +13,12 @@
  * Entries flagged `setupHidden` in product.json are filtered out here so they
  * stay out of onboarding while remaining available in the in-app AI settings.
  * On the desktop, a login whose account comes with the organization sign-in is
- * offered as that sign-in instead, while it can still be started here.
+ * offered as that sign-in instead, in the same place whatever its state: one
+ * already signed in, or being restored, shows as such rather than vanishing.
  */
 
 import { useState, useEffect, useMemo } from 'react'
-import { Building2, Globe, ChevronDown, ChevronRight } from 'lucide-react'
+import { Building2, Globe, ChevronDown, ChevronRight, Loader2 } from 'lucide-react'
 import { useTranslation, getCurrentLanguage, SUPPORTED_LOCALES, type LocaleCode } from '../../i18n'
 import { useLanguagePicker } from '../../hooks/useLanguagePicker'
 import { api } from '../../api'
@@ -29,8 +30,9 @@ import brandMarkAnimated from '../../assets/brand/halo-mark-animated.svg'
 import { isElectron } from '../../api/transport'
 import { orgSignInOffered } from '../../api/enterprise-identity.api'
 import { useOrgSignInStore } from '../../stores/org-sign-in.store'
-import { joinLabels } from '../org-sign-in/org-sign-in-view'
+import { joinLabels, orgSetupEntryView } from '../org-sign-in/org-sign-in-view'
 import { OrgSignInProgress } from '../org-sign-in/OrgSignInProgress'
+import { orgSignInNoticeText } from '../org-sign-in/OrgSignInNotice'
 
 // Re-export so existing renderer imports (`from './LoginSelector'`) continue
 // to work without churn. The canonical definition lives in shared/types.
@@ -59,6 +61,8 @@ interface LoginSelectorProps {
   onSkip?: () => void
   /** Invoked when the user chooses the organization sign-in */
   onSelectOrganization?: () => void
+  /** Invoked when the user chooses the organization entry while already signed in */
+  onContinueSignedIn?: () => void
 }
 
 /** Default fallback providers when the product.json fetch fails. */
@@ -77,7 +81,7 @@ const FALLBACK_PROVIDERS: AuthProviderConfig[] = [
 /** Number of provider-name chips previewed under the collapsed Custom API row. */
 const CUSTOM_CHIP_COUNT = 5
 
-export function LoginSelector({ onSelectProvider, onSelectPreset, onSelectCustom, onSkip, onSelectOrganization }: LoginSelectorProps) {
+export function LoginSelector({ onSelectProvider, onSelectPreset, onSelectCustom, onSkip, onSelectOrganization, onContinueSignedIn }: LoginSelectorProps) {
   const { t } = useTranslation()
 
   // Language selector state
@@ -86,7 +90,9 @@ export function LoginSelector({ onSelectProvider, onSelectPreset, onSelectCustom
 
   const organization = !!onSelectOrganization && isElectron() && orgSignInOffered()
   const orgState = useOrgSignInStore(s => s.state)
+  const orgReadFailed = useOrgSignInStore(s => s.readFailed)
   const startOrgSignIn = useOrgSignInStore(s => s.start)
+  const retryOrgSignIn = useOrgSignInStore(s => s.retry)
   useEffect(() => { if (organization) startOrgSignIn() }, [organization, startOrgSignIn])
 
   // Providers state
@@ -139,25 +145,47 @@ export function LoginSelector({ onSelectProvider, onSelectPreset, onSelectCustom
   // The first login the organization sign-in stands for becomes that sign-in; the rest go.
   const orgName = orgState?.name || t('Organization')
   const orgLabels = orgState?.capabilities.map(capability => capability.label) ?? []
-  const offerOrganization = organization && orgState?.status === 'signed-out' && !orgState.withdrawalPending
+  const orgEntry = orgSetupEntryView(orgState, orgReadFailed)
+  const orgDescription = (() => {
+    switch (orgEntry.kind) {
+      case 'checking': return orgSignInNoticeText('pending', t)
+      case 'signing-in': return t('Waiting for sign-in…')
+      case 'signed-in': return orgEntry.account ? t('Signed in as {{name}}', { name: orgEntry.account }) : t('Signed in')
+      case 'retry': return orgSignInNoticeText(orgEntry.notice, t)
+      default: return orgLabels.length
+        ? t('One sign-in for {{list}}', { list: joinLabels(orgLabels, getCurrentLanguage()) })
+        : t('Sign in with your organization account')
+    }
+  })()
   const replaced = fetchedProviders.find(p => p.organizationSignIn)
   const providers = fetchedProviders.flatMap(p => {
+    if (!p.organizationSignIn) return [p]
     // Where the organization option is not offered (a remote client), its logins stay as they are.
-    if (!p.organizationSignIn || !organization) return [p]
-    if (p !== replaced || !offerOrganization) return []
-    return [{
-      ...p, docs: undefined, preset: undefined,
-      displayName: orgName,
-      description: orgState?.signingIn ? t('Waiting for sign-in…') : orgLabels.length
-        ? t('One sign-in for {{list}}', { list: joinLabels(orgLabels, getCurrentLanguage()) })
-        : t('Sign in with your organization account'),
-    }]
+    if (!organization) return [{ ...p, organizationSignIn: undefined }]
+    if (p !== replaced) return []
+    if (orgEntry.kind === 'direct') return [{ ...p, organizationSignIn: undefined }]
+    return [{ ...p, docs: undefined, preset: undefined, displayName: orgName, description: orgDescription }]
   })
+  const [orgRetrying, setOrgRetrying] = useState(false)
+  const orgBusy = orgEntry.kind === 'checking' || orgRetrying
+  const orgWaiting = orgBusy || orgEntry.kind === 'signing-in'
+  // The store reports a failed read itself; this only shows the retry running.
+  const retryOrganization = async () => {
+    setOrgRetrying(true)
+    try {
+      await retryOrgSignIn()
+    } finally {
+      setOrgRetrying(false)
+    }
+  }
 
   // Preset entries open the locked preset form; everything else is an OAuth provider.
   const handleProviderSelect = (provider: AuthProviderConfig) => {
     if (provider.organizationSignIn) {
-      if (!orgState?.signingIn) onSelectOrganization?.()
+      if (orgWaiting) return
+      if (orgEntry.kind === 'signed-in') onContinueSignedIn?.()
+      else if (orgEntry.kind === 'retry') void retryOrganization()
+      else if (orgEntry.kind === 'sign-in') onSelectOrganization?.()
       return
     }
     if (provider.preset) {
@@ -183,11 +211,14 @@ export function LoginSelector({ onSelectProvider, onSelectPreset, onSelectCustom
       <div>
         <button
           onClick={() => handleProviderSelect(provider)}
-          className="login-hero w-full flex flex-col items-start gap-1 p-4 rounded-xl text-left"
+          disabled={provider.organizationSignIn && orgWaiting}
+          aria-busy={provider.organizationSignIn && orgBusy}
+          className="login-hero w-full flex flex-col items-start gap-1 p-4 rounded-xl text-left disabled:cursor-default"
         >
           <span className="flex items-center gap-2 text-[15px] font-semibold">
             <Icon className="w-5 h-5" />
             {getLocalizedText(provider.displayName)}
+            {provider.organizationSignIn && orgBusy && <Loader2 className="w-4 h-4 animate-spin" />}
           </span>
           <span className="login-hero-sub text-xs">
             {getLocalizedText(provider.description)}
@@ -218,7 +249,9 @@ export function LoginSelector({ onSelectProvider, onSelectPreset, onSelectCustom
       <div key={provider.type}>
         <button
           onClick={() => handleProviderSelect(provider)}
-          className="w-full flex items-center gap-3 p-3 bg-card rounded-xl border border-border hover:border-primary/50 hover:bg-card/80 transition-all duration-200 group text-left"
+          disabled={provider.organizationSignIn && orgWaiting}
+          aria-busy={provider.organizationSignIn && orgBusy}
+          className="w-full flex items-center gap-3 p-3 bg-card rounded-xl border border-border enabled:hover:border-primary/50 enabled:hover:bg-card/80 transition-all duration-200 group text-left disabled:cursor-default"
         >
           {provider.organizationSignIn
             ? <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-secondary"><Building2 size={20} className="text-muted-foreground" /></div>
@@ -227,7 +260,13 @@ export function LoginSelector({ onSelectProvider, onSelectPreset, onSelectCustom
             <div className="text-sm font-medium">{getLocalizedText(provider.displayName)}</div>
             <div className="text-xs text-muted-foreground mt-0.5">{getLocalizedText(provider.description)}</div>
           </div>
-          <ChevronRight className="w-4 h-4 text-muted-foreground group-hover:text-primary transition-colors shrink-0" />
+          {provider.organizationSignIn && orgBusy
+            ? <Loader2 className="w-4 h-4 text-muted-foreground animate-spin shrink-0" />
+            : provider.organizationSignIn && orgEntry.kind === 'retry'
+              ? <span className="text-xs font-medium text-primary shrink-0">{t('Retry')}</span>
+              : provider.organizationSignIn && orgWaiting
+                ? null
+                : <ChevronRight className="w-4 h-4 text-muted-foreground group-hover:text-primary transition-colors shrink-0" />}
         </button>
         {docs && (
           <p className="mt-1 pl-1 text-xs text-muted-foreground">

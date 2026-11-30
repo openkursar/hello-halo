@@ -373,13 +373,17 @@
         },
         "modelAccounts": {
           "type": "array",
-          "description": "Model accounts that come with this sign-in. Halo offers the sign-in in place of each listed provider's own login and shows the account as part of the sign-in.",
+          "description": "Model accounts that come with this sign-in. Halo offers the sign-in in place of each listed provider's own login and shows the account as part of the sign-in, under the sign-in's `name`, which is then required. Declare one: the organization card presents the first account only.",
           "items": {
             "type": "object",
             "properties": {
               "aiSourceType": { "type": "string", "minLength": 1, "description": "authProviders[].type whose account this sign-in provides." },
               "capability": { "type": "string", "minLength": 1, "description": "Session capability that grants the account, e.g. model." },
               "audience": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "description": "Audience the provider issues the account credential for." },
+              "label": {
+                "description": "Name the organization card lists this account under, after the capabilities, with whether it is connected. Omit to leave the account off that list.",
+                "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }]
+              },
               "directSignIn": {
                 "type": "object",
                 "description": "Lets people without the organization identity sign in to this account directly. The sign-in page offers it as another way in.",
@@ -421,13 +425,32 @@
               "additionalProperties": false
             },
             "caldavUrl": { "type": "string", "pattern": "^https://", "description": "CalDAV URL; {host} (the SMTP host), {email} and {username} are filled in. Without it the calendar tools say no calendar is set up." },
-            "tlsCiphers": { "type": "string", "maxLength": 1024 }
+            "tlsCiphers": { "type": "string", "maxLength": 1024 },
+            "refusal": {
+              "type": "object",
+              "description": "What the mailbox row in Settings and the AI say when the mail server does not accept the sign-in, in place of Halo's generic sentence (\"The mail server did not accept your organization sign-in. If your mailbox has a separate password for mail clients, enter it here.\"), with an optional help link. Omit to use the generic sentence. An invalid block is ignored on its own.",
+              "properties": {
+                "description": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }] },
+                "docs": {
+                  "type": "object",
+                  "properties": {
+                    "url": { "type": "string", "pattern": "^https://\\S+$" },
+                    "label": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }] }
+                  },
+                  "required": ["url"],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["description"],
+              "additionalProperties": false
+            }
           },
           "required": ["capability", "imap", "smtp"],
           "additionalProperties": false
         }
       },
       "required": ["provider"],
+      "dependencies": { "modelAccounts": ["name"] },
       "additionalProperties": false
     },
     "cliTools": {
@@ -446,6 +469,13 @@
             "required": ["source", "target"],
             "additionalProperties": false
           }
+        },
+        "browserHost": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "description": "Ids of command-line tools whose programs use the session's built-in browser through the browser program host. A session gets the host's endpoint, token and state directories only while one of these tools is installed and usable; omit it and no session gets them.",
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 }
         }
       },
       "additionalProperties": false

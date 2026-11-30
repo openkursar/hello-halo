@@ -1,9 +1,9 @@
 /**
  * The mailbox that comes with the organization sign-in, shown inside the
- * Email card in Settings. When the mailbox has its own client password the
- * sign-in's cannot open it; the row then offers both ways out in place:
- * enter that client password (checked with the mail server before it is
- * kept), or remove it in the web mailbox and reconnect.
+ * Email card in Settings. When the mail server does not accept the sign-in,
+ * the row says so (the build may give its own explanation and link) and
+ * offers the ways out in place: enter the mailbox's password for mail clients
+ * (checked with the mail server before it is kept), or try again.
  */
 import { useEffect, useId, useRef, useState } from 'react'
 import { BadgeCheck, CircleAlert, ExternalLink, Loader2 } from 'lucide-react'
@@ -88,13 +88,19 @@ export function OrgMailboxRow({ mailbox, source, usesClientPassword, desktop, do
       t('The mail server did not accept this password. Check it and try again.'))
   }
 
-  const guide = docs && (
+  const language = getCurrentLanguage()
+  // The sentence the AI is told as well (DEFAULT_MAIL_REFUSAL_TEXT), unless the build gives its own.
+  const explanation = mailbox.refusal
+    ? resolveLocalizedText(mailbox.refusal.description, language)
+    : t('The mail server did not accept your organization sign-in. If your mailbox has a separate password for mail clients, enter it here.')
+  const help = mailbox.refusal?.docs ?? docs
+  const guide = help && (
     <button
       type="button"
-      onClick={() => { void api.openExternal(docs.url) }}
+      onClick={() => { void api.openExternal(help.url) }}
       className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
     >
-      {docs.label ? resolveLocalizedText(docs.label, getCurrentLanguage()) : t('How to get it? View guide')}
+      {help.label ? resolveLocalizedText(help.label, language) : t('How to get it? View guide')}
       <ExternalLink className="w-3 h-3" />
     </button>
   )
@@ -133,13 +139,12 @@ export function OrgMailboxRow({ mailbox, source, usesClientPassword, desktop, do
 
           {needsSetup && (
             <div className="mt-1 space-y-2">
-              <p className="text-foreground">
-                {t('This mailbox has a client password turned on, so your sign-in cannot open it. Do either of these:')}
-              </p>
+              <p className="text-foreground whitespace-pre-line">{explanation}</p>
+              {guide}
               {desktop ? (
                 <>
                   <div className="space-y-1">
-                    <label htmlFor={inputId} className="block">{t('1. Enter the client password you use for this mailbox')}</label>
+                    <label htmlFor={inputId} className="block">{t('Password for mail clients')}</label>
                     <form
                       className="flex flex-col gap-2 sm:flex-row"
                       onSubmit={event => { event.preventDefault(); save() }}
@@ -164,20 +169,18 @@ export function OrgMailboxRow({ mailbox, source, usesClientPassword, desktop, do
                       </button>
                     </form>
                   </div>
-                  <div className="space-y-1">
-                    <p>{t('2. Or remove the client password in the web mailbox, then reconnect here')}</p>
+                  <div>
                     <button
                       type="button"
                       disabled={busy !== null}
                       onClick={() => void run('reconnect', () => api.enterpriseIdentityMailboxReconnect(),
-                        t('The mailbox still asks for its client password. Remove it in the web mailbox first, or enter it above.'))}
+                        t('The mail server still did not accept your organization sign-in.'))}
                       className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-secondary px-3 text-sm text-foreground hover:bg-muted disabled:opacity-60"
                     >
                       {busy === 'reconnect' && <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" />}
-                      {t('I removed it, reconnect')}
+                      {t('Try again')}
                     </button>
                   </div>
-                  {guide}
                 </>
               ) : (
                 <p>{t('Set this up in the Halo desktop app.')}</p>

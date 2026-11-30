@@ -105,7 +105,7 @@ export function modelAccountViews(accounts: EnterpriseModelAccountConfig[] | und
   const seen = new Set<string>()
   return accounts.flatMap(account => {
     const aiSourceType = account?.aiSourceType
-    if (typeof aiSourceType !== 'string' || !aiSourceType || typeof account.capability !== 'string' || !account.label || seen.has(aiSourceType)) return []
+    if (typeof aiSourceType !== 'string' || !aiSourceType || typeof account.capability !== 'string' || !account.capability || !account.label || seen.has(aiSourceType)) return []
     seen.add(aiSourceType)
     const label = resolveLocalizedText(account.label, locale)
     return label ? [{ aiSourceType, label, capability: account.capability }] : []
@@ -137,7 +137,11 @@ function getService(): EnterpriseIdentityService | undefined {
     loadProvider: () => loadProvider(config.provider),
     openWindow: openLoginWindow,
     ...(hostOptions.browserCookies ? { browserCookies: hostOptions.browserCookies } : {}),
-    ...(mail ? { mail: { capability: mail.capability, ...(hostOptions.mailboxRefusalFile ? { refusalFile: hostOptions.mailboxRefusalFile } : {}) } } : {}),
+    ...(mail ? { mail: {
+      capability: mail.capability,
+      ...(hostOptions.mailboxRefusalFile ? { refusalFile: hostOptions.mailboxRefusalFile } : {}),
+      ...(mail.refusal ? { refusal: mail.refusal } : {}),
+    } } : {}),
     prepareCredentials: () => {
       const cleanup = leftovers ?? clearLeftoverCredentials(identityCredentialDir)
       leftovers = undefined
@@ -162,6 +166,17 @@ function getService(): EnterpriseIdentityService | undefined {
 
 export function getEnterpriseIdentityState(): OrgSignInState {
   return getService()?.getState() ?? peekEnterpriseIdentityState()
+}
+
+/**
+ * The build's explanation for a mail server that does not accept the sign-in,
+ * in the app's language, or undefined for Halo's generic one. Reads the
+ * product configuration only.
+ */
+export function orgMailboxRefusalText(): { description: string; url?: string } | undefined {
+  const refusal = getEnterpriseMailConfig()?.refusal
+  if (!refusal) return undefined
+  return { description: resolveLocalizedText(refusal.description, app.getLocale()), ...(refusal.docs ? { url: refusal.docs.url } : {}) }
 }
 
 export function peekEnterpriseIdentityState(): OrgSignInState {

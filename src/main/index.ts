@@ -147,7 +147,7 @@ app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled')
 // Must be called before app.whenReady() and requestSingleInstanceLock() so that
 // each build variant (e.g. Halo vs Halo-Enterprise) uses its own userData directory.
 // This isolates cookies, sessions, localStorage, Claude SDK config, etc.
-import { getDataFolderName, DEFAULT_DATA_FOLDER_NAME, getMacIconPath, getUpdateChannel, loadProductConfig, getAppUserModelId } from './foundation/product-config'
+import { getDataFolderName, DEFAULT_DATA_FOLDER_NAME, getMacIconPath, getUpdateChannel, loadProductConfig, getAppUserModelId, offersOrgSignIn } from './foundation/product-config'
 import {
   clearRunningInstance,
   explainLostSingleInstanceLock,
@@ -488,7 +488,7 @@ function createWindow(): void {
   const colors = startupWindowColors(theme, nativeTheme.shouldUseDarkColors)
   const product = loadProductConfig()
   const additionalArguments = [`--halo-display-scale=${currentDisplayScale()}`, `--halo-boot-theme=${theme}`]
-  if (product.enterpriseIdentity) additionalArguments.push('--halo-org-sign-in=1')
+  if (offersOrgSignIn()) additionalArguments.push('--halo-org-sign-in=1')
 
   // Create the browser window
   mainWindow = new BrowserWindow({

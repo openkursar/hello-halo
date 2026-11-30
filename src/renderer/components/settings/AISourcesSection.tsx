@@ -178,10 +178,15 @@ export function AISourcesSection({ config, setConfig }: AISourcesSectionProps) {
   const orgState = useOrgSignInStore(s => s.state)
   const orgReadFailed = useOrgSignInStore(s => s.readFailed)
   const startOrgSignIn = useOrgSignInStore(s => s.start)
-  const orgAccount = organization ? aiSources.sources.find(source => source.managedBy === 'organization') : undefined
+  const organizationSources = organization ? aiSources.sources.filter(source => source.managedBy === 'organization') : []
+  const orgSource = organizationSources[0]
+  // Signed out, the sign-in has no account, even before its logout's removal reaches this view.
+  const orgAccount = orgState?.status === 'signed-out' ? undefined : orgSource
   const orgPlacement = organization ? orgSettingsPlacement(orgState, orgReadFailed, isElectron(), !!orgAccount) : 'none'
   const orgCardId = orgAccount?.id ?? ORG_CARD_ID
-  const listedSources = orgAccount ? aiSources.sources.filter(source => source !== orgAccount) : aiSources.sources
+  const listedSources = orgSource ? aiSources.sources.filter(source => source !== orgSource) : aiSources.sources
+  // The organization card stays open while its account comes and goes.
+  const expansionKey = (sourceId: string) => sourceId === orgSource?.id ? ORG_CARD_ID : sourceId
 
   useEffect(() => { if (organization) startOrgSignIn() }, [organization, startOrgSignIn])
 
@@ -287,7 +292,7 @@ export function AISourcesSection({ config, setConfig }: AISourcesSectionProps) {
     if (operationRef.current || assignmentDraftOpen.current) return
     prepareView(editorLocation(next), intent, intent === 'open')
     savedSourceRef.current = null
-    if (next.kind === 'provider' && next.sourceId) setExpandedSourceId(next.sourceId)
+    if (next.kind === 'provider' && next.sourceId) setExpandedSourceId(expansionKey(next.sourceId))
     if (next.kind === 'group' && next.groupId) setExpandedGroupId(next.groupId)
     setEditor(next)
   }
@@ -295,7 +300,7 @@ export function AISourcesSection({ config, setConfig }: AISourcesSectionProps) {
   const closeEditor = () => {
     if (operationRef.current || !editor) return
     prepareView(editorLocation(editor), editor.kind === 'assignments' ? 'return-menu' : 'return', true)
-    if (editor.kind === 'provider' && editor.sourceId) setExpandedSourceId(editor.sourceId)
+    if (editor.kind === 'provider' && editor.sourceId) setExpandedSourceId(expansionKey(editor.sourceId))
     if (editor.kind === 'group' && editor.groupId) setExpandedGroupId(editor.groupId)
     setEditor(null)
   }
@@ -622,14 +627,15 @@ export function AISourcesSection({ config, setConfig }: AISourcesSectionProps) {
           <div className="space-y-2">
             {orgPlacement === 'card' && <OrgAccountCard
               account={orgAccount}
+              organizationSources={organizationSources}
               chosen={!!orgAccount && !chosenGroupId && orgAccount.id === aiSources.currentId}
-              expanded={expandedSourceId === orgCardId}
+              expanded={expandedSourceId === ORG_CARD_ID}
               busy={saving}
               editor={orgAccount && providerEditor?.sourceId === orgAccount.id ? providerContent : undefined}
               onToggle={() => {
                 if (operationRef.current) return
                 prepareView({ kind: 'source', id: orgCardId }, 'anchor', true)
-                setExpandedSourceId(current => current === orgCardId ? null : orgCardId)
+                setExpandedSourceId(current => current === ORG_CARD_ID ? null : ORG_CARD_ID)
               }}
               onChoose={() => { if (orgAccount) void handleSwitchSource(orgAccount.id) }}
               onEdit={() => { if (orgAccount) openEditor({ kind: 'provider', sourceId: orgAccount.id }) }}

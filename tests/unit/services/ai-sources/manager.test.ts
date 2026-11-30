@@ -50,11 +50,9 @@ vi.mock('../../../../src/main/services/ai-sources/auth-loader', () => ({
 }))
 
 const organizationTypes = vi.hoisted(() => ({ value: [] as string[] }))
-const enterpriseIdentity = vi.hoisted(() => ({ value: undefined as { name: string | Record<string, string> } | undefined }))
 vi.mock('../../../../src/main/foundation/product-config', () => ({
   loadProductConfig: vi.fn(() => ({ name: 'test', version: '0.0.0', authProviders: [] })),
-  getOrganizationModelProviderTypes: vi.fn(() => organizationTypes.value),
-  getEnterpriseIdentityConfig: vi.fn(() => enterpriseIdentity.value)
+  getOrganizationModelProviderTypes: vi.fn(() => organizationTypes.value)
 }))
 
 vi.mock('uuid', () => ({ v4: () => `uuid-${++uuidCounter.n}` }))
@@ -64,7 +62,6 @@ vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
   analytics: { track }
 }))
 
-import { app } from 'electron'
 import { AISourceManager } from '../../../../src/main/services/ai-sources/manager'
 import { getConfig } from '../../../../src/main/foundation/config.service'
 import type { AISource, AISourcesConfig, OAuthSourceConfig, OAuthStartResult } from '../../../../src/shared/types'
@@ -2105,6 +2102,33 @@ describe('an account that comes with the organization sign-in', () => {
     expect(stored()).toHaveLength(0)
   })
 
+  it('is named after the sign-in, and takes that name again whenever it signs in', async () => {
+    seed({ sources: [] })
+    const mgr = new AISourceManager()
+    mgr.setOrganizationSignIn(vi.fn(async () => proof), () => 'Example Org')
+    provider(mgr, 'alice')
+    await mgr.signInOrganizationAccounts()
+    expect(stored()[0]).toMatchObject({ managedBy: 'organization', name: 'Example Org' })
+    seed({ sources: [{ ...stored()[0], name: 'Work models' }] })
+    await mgr.signInOrganizationAccounts(true)
+    expect(stored()[0].name).toBe('Example Org')
+  })
+
+  it('takes the sign-in\'s name when it is already signed in, without signing in again', async () => {
+    seed({ sources: [oauthSource({ id: 'org', provider: 'test-oauth', managedBy: 'organization', name: 'Test OAuth', accessToken: 'tok' })] })
+    const mgr = new AISourceManager()
+    mgr.setOrganizationSignIn(vi.fn(async () => proof), () => 'Example Org')
+    const stub = provider(mgr, 'alice')
+    saveConfig.mockClear()
+    await mgr.signInOrganizationAccounts()
+    expect(stub.signInWithOrganization).not.toHaveBeenCalled()
+    expect(stored()[0]).toMatchObject({ id: 'org', name: 'Example Org', accessToken: 'tok' })
+    // Nothing is written when the name already matches.
+    saveConfig.mockClear()
+    await mgr.signInOrganizationAccounts()
+    expect(saveConfig).not.toHaveBeenCalled()
+  })
+
   it('keeps the account the person already selected', async () => {
     seed({ currentId: 'other', sources: [apiKeySource({ id: 'other' })] })
     const mgr = manager()
@@ -2156,17 +2180,52 @@ describe('an account that comes with the organization sign-in', () => {
     expect(revokedTokens(stub)).toEqual(['token-alice'])
   })
 
-  it('clears and revokes the token at sign-out and keeps the account listed', async () => {
-    seed({ currentId: 'org', sources: [oauthSource({
-      id: 'org', provider: 'test-oauth', managedBy: 'organization', accessToken: 'token-alice', refreshToken: '', tokenExpires: 5_000
-    })] })
+  it('logs the account out at sign-out like any account: removed, the selection moved on, the token revoked', async () => {
+    seed({ currentId: 'org', sources: [
+      oauthSource({ id: 'org', provider: 'test-oauth', managedBy: 'organization', accessToken: 'token-alice', refreshToken: '', tokenExpires: 5_000 }),
+      apiKeySource({ id: 'own' }),
+    ] })
     const mgr = manager()
     const stub = provider(mgr, 'alice')
     await mgr.signOutOrganizationAccounts()
+    expect(stored().map(source => source.id)).toEqual(['own'])
+    expect(current()).toBe('own')
+    expect(revokedTokens(stub)).toEqual(['token-alice'])
+  })
+
+  it('removes the account before the provider confirms the sign-out', async () => {
+    seed({ currentId: 'org', sources: [oauthSource({ id: 'org', provider: 'test-oauth', managedBy: 'organization', accessToken: 'token-alice' })] })
+    const mgr = manager()
+    const stub = provider(mgr, 'alice')
+    stub.logout.mockImplementation(() => new Promise(() => {}))
+    void mgr.signOutOrganizationAccounts()
+    expect(stored()).toHaveLength(0)
+    expect(current()).toBeNull()
+  })
+
+  it('adds the account again when signed in again after a sign-out', async () => {
+    seed({ currentId: 'own', sources: [apiKeySource({ id: 'own' })] })
+    const mgr = manager()
+    provider(mgr, 'alice')
+    await mgr.signInOrganizationAccounts()
+    const first = stored().find(source => source.managedBy === 'organization')!
+    await mgr.signOutOrganizationAccounts()
+    expect(stored().map(source => source.id)).toEqual(['own'])
+    await mgr.signInOrganizationAccounts(true)
+    const again = stored().find(source => source.managedBy === 'organization')
+    expect(again).toMatchObject({ accessToken: 'token-alice' })
+    expect(again!.id).not.toBe(first.id)
+    expect(current()).toBe('own')
+  })
+
+  it('replaces the previous person\'s account with the next person\'s', async () => {
+    seed({ sources: [oauthSource({ id: 'org', provider: 'test-oauth', managedBy: 'organization', accessToken: 'token-alice', user: { uid: 'alice', name: 'alice' } })] })
+    const mgr = manager()
+    const stub = provider(mgr, 'bob')
+    await mgr.signOutOrganizationAccounts()
+    await mgr.signInOrganizationAccounts(true)
     expect(stored()).toHaveLength(1)
-    expect(stored()[0]).toMatchObject({ id: 'org', accessToken: '', managedBy: 'organization' })
-    expect(stored()[0].tokenExpires).toBeUndefined()
-    expect(current()).toBe('org')
+    expect(stored()[0]).toMatchObject({ managedBy: 'organization', accessToken: 'token-bob', user: { uid: 'bob' } })
     expect(revokedTokens(stub)).toEqual(['token-alice'])
   })
 
@@ -2233,7 +2292,7 @@ describe('an account that comes with the organization sign-in', () => {
     expect(mgr.getOAuthSource('test-oauth')?.id).toBe('mine')
   })
 
-  it('signs a signed-out account in again when it is used, and refuses without the organization', async () => {
+  it('exchanges for an account that has no token when it is used, and refuses without the organization', async () => {
     seed({ sources: [oauthSource({ id: 'org', provider: 'test-oauth', managedBy: 'organization', accessToken: '', refreshToken: '' })] })
     let signedIn = false
     const mgr = manager(async () => signedIn ? proof : undefined)
@@ -2260,27 +2319,11 @@ describe('an account that comes with the organization sign-in', () => {
     expect(stored()[1].managedBy).toBeUndefined()
   })
 
-  it('is named after the sign-in, replacing any earlier name when it renews', async () => {
-    enterpriseIdentity.value = { name: { en: 'Company sign-in', 'zh-CN': '公司登录' } }
-    ;(app as unknown as { getLocale: () => string }).getLocale = () => 'zh-CN'
-    try {
-      seed({ sources: [oauthSource({
-        id: 'org', provider: 'test-oauth', managedBy: 'organization', name: 'Provider name', user: { uid: 'alice', name: 'alice' }
-      })] })
-      const mgr = manager()
-      provider(mgr, 'alice')
-      await mgr.signInOrganizationAccounts(true)
-      expect(stored()[0]).toMatchObject({ id: 'org', name: '公司登录' })
-    } finally {
-      enterpriseIdentity.value = undefined
-    }
-  })
-
   it('keeps the sign-in\'s name when its settings are saved', () => {
-    seed({ sources: [oauthSource({ id: 'org', provider: 'test-oauth', managedBy: 'organization', name: 'Company sign-in' })] })
+    seed({ sources: [oauthSource({ id: 'org', provider: 'test-oauth', managedBy: 'organization', name: 'Example Org' })] })
     const mgr = new AISourceManager()
-    mgr.updateSource('org', { name: 'Renamed', modelOverrides: { m1: { vision: true } } })
-    expect(stored()[0]).toMatchObject({ name: 'Company sign-in', modelOverrides: { m1: { vision: true } } })
+    mgr.updateSource('org', { name: 'Work models', modelOverrides: { m1: { vision: true } } })
+    expect(stored()[0]).toMatchObject({ name: 'Example Org', managedBy: 'organization', modelOverrides: { m1: { vision: true } } })
   })
 
   it('does nothing for a type the build does not declare', async () => {

@@ -32,12 +32,13 @@ const signInOption = (page: Page) => page.getByTestId('org-sign-in-option')
 const rows = (list: Locator, status: string) => list.getByTestId('org-capability').and(list.locator(`[data-status="${status}"]`))
 const orgCase = (name: string) => ({ annotation: { type: 'acceptance', description: JSON.stringify({ caseId: `settings.organization-sign-in.${name}`, evidence: 'app-e2e', mode: 'none', variant: {} }) } })
 
-function mockEnvironment(restore: boolean) {
+function mockEnvironment(restore: boolean, restoreMs?: number) {
   return {
     forProfile: (profile: string) => ({
       HALO_ORG_MOCK_AUTO: 'never',
       HALO_ORG_MOCK_TTL_MS: '1800000',
       HALO_ORG_MOCK_RESTORE: restore ? '1' : '0',
+      ...(restoreMs ? { HALO_ORG_MOCK_RESTORE_MS: String(restoreMs) } : {}),
       HALO_ORG_MOCK_CONTROL_FILE: join(profile, 'org-mock-control.json'),
     }),
   }
@@ -219,6 +220,10 @@ test.describe('configured organization', () => {
     await expect(invitation(window)).toHaveCount(0)
     await expect(indicator(window)).toHaveAttribute('data-tone', 'attention')
     await screenshotSizes(window, 'composer-signed-out-conversation', indicator(window), info)
+    await indicator(window).hover()
+    // What the sign-in brings comes from the build's capabilities, not an assumed intranet.
+    await expect(window.getByTestId('org-sign-in-popover')).toContainText('One sign-in for Models, Internal systems, and Mail')
+    await expect(window.getByTestId('org-sign-in-popover')).not.toContainText('internal systems and more')
     await screenshotSizes(window, 'composer-popover-signed-out-conversation', window.getByTestId('org-sign-in-popover'), info, async () => {
       await window.keyboard.press('Escape')
       await window.mouse.move(0, 0)
@@ -252,9 +257,10 @@ test.describe('configured organization', () => {
     // No model account can be exchanged for in this profile, so a retry says it could not connect.
     const modelAccount = details.getByTestId('org-model-account')
     await expect(modelAccount).toHaveText('Example trial modelsNot connectedRetry')
-    await modelAccount.getByRole('button', { name: 'Retry', exact: true }).click()
+    await modelAccount.getByRole('button', { name: 'Retry Example trial models', exact: true }).click()
     await expect(modelAccount.getByRole('alert')).toHaveText('Could not connect Example trial models. Please try again later.')
     await expect(modelAccount).toHaveAttribute('data-status', 'not-connected')
+    await expect(details).toBeVisible()
     await screenshotSizes(window, 'settings-model-account-retry-failed', details, info)
 
     // With every capability ready, only the IPC entry point can start a redundant sign-in.
@@ -335,6 +341,8 @@ test.describe('model account that comes with the sign-in', () => {
     await expect(card).toContainText('example-model')
     await expect(window.locator('[data-ai-source-id="org-account"]')).toHaveCount(1)
     await expect(window.getByText('Example Cloud', { exact: true })).toHaveCount(0)
+    // Whatever name it was saved under, the account carries the sign-in's.
+    await expect.poll(() => readConfig().aiSources.sources.find((source: { id: string }) => source.id === 'org-account')?.name).toBe('Example Org')
     await expect(signInOption(window)).toHaveCount(0)
     await card.getByRole('button', { name: 'Use Example Org for new chats' }).click()
     await expect.poll(() => readConfig().aiSources.currentId).toBe('org-account')
@@ -360,10 +368,45 @@ test.describe('model account that comes with the sign-in', () => {
     await opened.getByRole('button', { name: 'Sign out', exact: true }).click()
     const dialog = window.getByRole('alertdialog')
     await expect(dialog).toContainText('Models, Internal systems, and Mail will stop working until you sign in again.')
-    await expect(dialog).toContainText('New messages that use example-model will fail.')
+    await expect(dialog).toContainText('example-model is removed from your models.')
     await screenshotSizes(window, 'sign-out-confirmation', dialog, info)
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
     expect(await readState(window)).toMatchObject({ status: 'active' })
+
+    // Signing out logs the account out like any platform's: it leaves the list and the selection moves on.
+    await signOutFromCard(window)
+    await expect.poll(() => readConfig().aiSources.sources.map((source: { id: string }) => source.id)).not.toContain('org-account')
+    expect(readConfig().aiSources.currentId).toBe('acceptance-local')
+    await expect(settingsCard(window)).toHaveCount(0)
+    await expect(signInOption(window)).toBeVisible()
+    await expect(window.getByText('example-model')).toHaveCount(0)
+    await screenshotSizes(window, 'settings-signed-out', signInOption(window), info)
+
+    await navigateToChat(window)
+    const picker = window.getByRole('button', { name: 'gpt-4o', exact: true }).first()
+    const openModelList = async () => {
+      await window.keyboard.press('Escape')
+      await picker.click()
+      // Wide screens open on the current model's card first; its name leads into the list.
+      const switchModel = window.getByTitle('Switch model')
+      if (await switchModel.isVisible()) await switchModel.click()
+    }
+    await openModelList()
+    const listedAccount = window.getByText('Local acceptance model', { exact: true }).last()
+    await expect(listedAccount).toBeVisible()
+    await expect(window.getByText('Example model', { exact: true })).toHaveCount(0)
+    await expect(window.getByText('Example Org', { exact: true })).toHaveCount(0)
+    await screenshotSizes(window, 'model-picker-signed-out', listedAccount, info, openModelList)
+    await window.keyboard.press('Escape')
+
+    await indicator(window).hover()
+    await expect(popover).toContainText('You can keep chatting without it.')
+    await screenshotSizes(window, 'composer-popover-signed-out', popover, info, async () => {
+      await window.keyboard.press('Escape')
+      await window.mouse.move(0, 0)
+      await indicator(window).hover()
+    })
+    await window.keyboard.press('Escape')
   })
 })
 
@@ -442,18 +485,58 @@ test.describe('silent organization restoration', () => {
   })
 })
 
+test.describe('first run with an earlier sign-in', () => {
+  test.use({ productConfigPath: mockProduct, firstLaunch: 'with-model', electronEnvironment: mockEnvironment(true, 25000) })
+
+  test('the model choice shows the sign-in being restored, then who is signed in, and one click enters the app', orgCase('first-run-restored'), async ({ acceptanceApp }, info) => {
+    test.setTimeout(120000)
+    const { window, profile } = acceptanceApp
+    const readConfig = () => JSON.parse(readFileSync(join(profile, '.halo/config.json'), 'utf8'))
+    const selection = () => {
+      const { aiSources } = readConfig()
+      return { id: aiSources.currentId, model: aiSources.sources.find((s: { id: string }) => s.id === aiSources.currentId)?.model }
+    }
+    const before = selection()
+    await continuePastPreferences(window)
+    const entry = window.getByRole('button', { name: /^Example Org/ })
+    const top = async (name: RegExp) => (await window.getByRole('button', { name }).boundingBox())?.y ?? Number.NaN
+    const order = async () => [await top(/^I have a coding plan/), await top(/^Example Org/), await top(/^Custom API/)]
+
+    await expect(entry).toContainText('Checking your sign-in…')
+    await expect(entry).toBeDisabled()
+    const [plan, organization, custom] = await order()
+    expect(plan).toBeLessThan(organization)
+    expect(organization).toBeLessThan(custom)
+    await screenshotSizes(window, 'organization-first-run-restoring', entry, info)
+
+    await expect(entry).toContainText('Signed in as Example Member', { timeout: 40000 })
+    await expect(entry).toBeEnabled()
+    await screenshotSizes(window, 'organization-first-run-signed-in', entry, info)
+    await entry.click()
+    await expect(indicator(window)).toHaveAttribute('data-tone', 'ok')
+    await expect(window.locator('textarea').first()).toBeVisible()
+    expect(readConfig().isFirstLaunch).toBe(false)
+    expect(selection()).toEqual(before)
+  })
+})
+
 test.describe('no organization configured', () => {
   test.use({ productConfigPath: unconfiguredProduct, startupObserver: fileURLToPath(new URL('../fixtures/org-request-count.cjs', import.meta.url)), firstLaunch: 'without-model' })
 
-  test('unconfigured builds omit organization sign-in', orgCase('unconfigured'), async ({ acceptanceApp, window }) => {
-    await expect(window.getByRole('button', { name: 'Continue', exact: true })).toBeVisible()
-    await expect(window.getByRole('button', { name: 'Skip organization sign-in' })).toHaveCount(0)
+  test('unconfigured builds omit organization sign-in', orgCase('unconfigured'), async ({ acceptanceApp, window }, info) => {
     await window.getByRole('button', { name: 'Continue', exact: true }).click()
+    // The model choice offers the build's own logins as they are, and nothing of an organization.
+    const copilot = window.getByRole('button', { name: /^GitHub Copilot/ })
+    await expect(copilot).toBeVisible()
+    await expect(copilot).toBeEnabled()
+    await expect(window.getByRole('button', { name: /organization|Example Org/i })).toHaveCount(0)
+    await screenshotSizes(window, 'first-run-model-unconfigured', copilot, info)
     await navigateToChat(window)
     await expect(indicator(window)).toHaveCount(0)
     await navigateToSettings(window)
     await expect(settingsCard(window)).toHaveCount(0)
     await expect(signInOption(window)).toHaveCount(0)
+    await screenshotSizes(window, 'settings-ai-model-unconfigured', window.locator('#ai-model').getByRole('heading', { name: 'AI Model', exact: true }), info)
     expect(await acceptanceApp.app.evaluate(() => (globalThis as unknown as { orgIdentityRequests: number }).orgIdentityRequests)).toBe(0)
   })
 })

@@ -33,7 +33,7 @@ Open Halo's Organization sign-in in Settings. In the sign-in window, choose **Ph
 
 The example product binding is illustrative: the fixture does not install `example-org.mock-tool` or attach tokens to any real tool. The Models capability is mock sign-in state, not a model endpoint.
 
-The product also declares **Example Cloud** as a model account that comes with the sign-in, so Settings offers Example Org in its place. `model-account-provider.mjs` never logs in or contacts a server; it only reports a fixed quota for an account a test places in the profile.
+The product also declares **Example Cloud** as a model account that comes with the sign-in, so Settings and the first-run model choice offer Example Org in its place, after a recommended preset entry the way a real build lists its own plan first. `model-account-provider.mjs` never logs in or contacts a server; it only reports a fixed quota for an account a test places in the profile.
 
 ## Exercise specific states
 
@@ -42,6 +42,7 @@ Set these variables on the `npm run dev` command; restart Halo to apply them:
 - `HALO_ORG_MOCK_AUTO=succeed|cancel|fail|never`: after about 700 ms, automatically sign in as **Phone app**, cancel, fail, or wait for input (the default). A flow that receives no input still expires at its deadline.
 - `HALO_ORG_MOCK_TTL_MS`: positive integer in milliseconds. Defaults to 30 minutes; controls flow timeout and the lifetime of each granted capability.
 - `HALO_ORG_MOCK_RESTORE=1`: show `restoring` when Halo first loads the provider, then silently grant all three capabilities after about 800 ms. No earlier sign-in is needed or persisted.
+- `HALO_ORG_MOCK_RESTORE_MS`: positive integer in milliseconds; how long `restoring` lasts with `HALO_ORG_MOCK_RESTORE=1`. Defaults to 800.
 
 The provider writes `halo-org-mock-control.json` in Node's `os.tmpdir()` when it loads (normally when the sign-in state is first opened). The file contains `{port, token}` and is rewritten for each new flow. It points to the most recently loaded or used mock instance; run only one app mock per OS user when using this default control file. It may outlive the app, but its token will not work on a new instance. Do not share the control file while an instance is running. Set `HALO_ORG_MOCK_CONTROL_FILE` to a private absolute path to run independent instances.
 

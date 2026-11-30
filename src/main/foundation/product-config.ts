@@ -18,6 +18,7 @@ import { app } from 'electron'
 import { type AuthProviderConfig } from '../../shared/types'
 import type { CategoryTaxonomy, RegistrySource } from '../../shared/store/store-types'
 import type { NotifyChannelsProductConfig } from '../../shared/types/notification-channels'
+import type { OrgMailboxRefusalHelp } from '../../shared/types/enterprise-identity'
 import type { UpdaterChannel } from '../../shared/types/updater'
 
 // AuthProviderConfig is defined in src/shared/types/ai-sources.ts so the main
@@ -277,6 +278,11 @@ export interface EnterpriseMailConfig {
   /** CalDAV URL with optional {host} (the SMTP host), {email} and {username}; calendar tools stay off without it. */
   caldavUrl?: string
   tlsCiphers?: string
+  /**
+   * What the mailbox row and the AI say when the mail server does not accept
+   * the sign-in, in place of Halo's generic sentence, and an optional link.
+   */
+  refusal?: OrgMailboxRefusalHelp
 }
 
 /** A model account that comes with the sign-in instead of the provider's own login. */
@@ -435,8 +441,16 @@ export interface ProductConfig {
    */
   enterpriseIdentity?: EnterpriseIdentityProductConfig
 
-  /** Non-secret files shipped with the product and placed alongside managed CLI payloads. */
-  cliTools?: { supportFiles?: Array<{ source: string; target: string }> }
+  cliTools?: {
+    /** Non-secret files shipped with the product and placed alongside managed CLI payloads. */
+    supportFiles?: Array<{ source: string; target: string }>
+    /**
+     * Ids of command-line tools whose programs drive the session's built-in
+     * browser through the browser program host. A session gets the host only
+     * while one of them is usable; omitted → no session gets it.
+     */
+    browserHost?: string[]
+  }
 
   /**
    * Identity source for telemetry (optional).
@@ -817,6 +831,17 @@ export function getEnterpriseIdentityConfig(): EnterpriseIdentityProductConfig |
   return value && typeof value.provider === 'string' && value.provider ? value : undefined
 }
 
+/** Whether this build offers the organization sign-in; the one answer for the desktop window, remote clients and the main process. */
+export function offersOrgSignIn(): boolean {
+  return !!getEnterpriseIdentityConfig()
+}
+
+/** Command-line tools that need the browser program host (`cliTools.browserHost`); empty when none. */
+export function getBrowserHostToolIds(): string[] {
+  const ids = loadProductConfig().cliTools?.browserHost
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string' && id !== '') : []
+}
+
 /** Provider types whose accounts come with the organization sign-in; empty without one. */
 export function getOrganizationModelProviderTypes(): string[] {
   const accounts = getEnterpriseIdentityConfig()?.modelAccounts
@@ -830,6 +855,19 @@ const isPort = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value > 0 && value < 65536
 
 let invalidMailReported = false
+let invalidRefusalReported = false
+
+const isLocalized = (value: unknown): boolean =>
+  (typeof value === 'string' && value.trim() !== '') ||
+  (!!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0 &&
+    Object.values(value).every(text => typeof text === 'string' && text.trim() !== ''))
+
+function validRefusal(refusal: OrgMailboxRefusalHelp): boolean {
+  if (!refusal || typeof refusal !== 'object' || !isLocalized(refusal.description)) return false
+  if (refusal.docs === undefined) return true
+  return typeof refusal.docs?.url === 'string' && /^https:\/\/\S+$/.test(refusal.docs.url) &&
+    (refusal.docs.label === undefined || isLocalized(refusal.docs.label))
+}
 
 /** The organization's mail servers when the build declares a well-formed `enterpriseIdentity.mail`. */
 export function getEnterpriseMailConfig(): EnterpriseMailConfig | undefined {
@@ -844,6 +882,12 @@ export function getEnterpriseMailConfig(): EnterpriseMailConfig | undefined {
     if (!invalidMailReported) console.warn('[ProductConfig] Ignored an invalid enterpriseIdentity.mail block')
     invalidMailReported = true
     return undefined
+  }
+  if (mail.refusal !== undefined && !validRefusal(mail.refusal)) {
+    if (!invalidRefusalReported) console.warn('[ProductConfig] Ignored an invalid enterpriseIdentity.mail.refusal; the generic text is used')
+    invalidRefusalReported = true
+    const { refusal: _invalid, ...rest } = mail
+    return rest
   }
   return mail
 }

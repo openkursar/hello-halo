@@ -79,16 +79,19 @@ subscribe to changes; remote clients reconcile once per authenticated socket.
 Login lists receive those providers marked `organizationSignIn` and offer the
 sign-in in their place. In Settings the sign-in sits among the AI model
 accounts: a login option while signed out, then one card that also presents
-the account marked `managedBy: 'organization'`. An account declared with a
-`label` is listed on that card after the capabilities: connected once it holds
-its own token, not connected before an exchange succeeds, and otherwise as its
-capability stands. Only a status a retry can change offers one: not connected
-asks the AI sources manager to exchange once more and names a failure there,
-and an expired capability starts the sign-in again on the desktop. Nothing
-retries on a timer. Model pickers show that
-account under the sign-in's name. The composer shows one indicator for the sign-in and
-the selected model's quota. The AI sources manager signs those accounts in
-and out as the sign-in changes; for each it asks `issueModelAccountCredential`,
+the account marked `managedBy: 'organization'`, first among the accounts. Each
+account declared with a `label` is listed on that card after the capabilities,
+in the declared order: connected once it holds its own token, not connected
+while its capability is ready but no exchange has succeeded, and otherwise as
+its capability stands. Only not connected offers a retry, which asks the AI
+sources manager to exchange once more and names a failure there; an expired
+capability is signed in again from the card's own action. Nothing retries on a
+timer. The account is the organization's and always carries the sign-in's
+name from the build's configuration; its editor offers no name. The composer shows one
+indicator for the sign-in and the selected model's quota. The AI sources
+manager adds those accounts as their capabilities become ready and logs them
+out (removes them, like any account's logout) when the sign-in ends; for each
+it asks `issueModelAccountCredential`,
 which issues a credential for the account's `audience` while its `capability`
 is ready. That credential is returned to the caller only, never written to the
 credential directory, and is capped at the capability's expiry; a restore in
@@ -112,11 +115,16 @@ keeps them while the capability is merely expired, so a lapsed mailbox answers
 is not, until the person or capability changes. Each mail connection asks the
 provider again for the password and passes it to that connection only; the
 password is never written to the email settings or to disk. When the mail
-server refuses that password (the mailbox has its own client password), the
-mailbox is marked `refused` and its password is not handed out again until the
-person signs in interactively or says they removed the client password
-("reconnect"), so a failed login is not repeated on their domain account. The
-refusal survives a restart: `enterprise-identity-mailbox.json`, outside the
+server refuses that password, the mailbox is marked `refused` and its password
+is not handed out again until the person signs in interactively or asks to try
+again ("reconnect"), so a failed login is not repeated on their account; they
+can instead save the password their mail client uses for the mailbox. What
+they are told then is one text for the settings row and the AI: the build's
+`mail.refusal` (localized `description`, optional https `docs` link, carried to
+the renderer in the state's `mailbox.refusal`, and to the AI through
+`orgMailboxRefusalText()` in the app's language), or else Halo's generic
+`DEFAULT_MAIL_REFUSAL_TEXT` (shared/types). An invalid `refusal` is dropped on
+its own, keeping the mailbox. The refusal survives a restart: `enterprise-identity-mailbox.json`, outside the
 credential directory, holds a digest of the person and the address (no
 secret), and is dropped when another person signs in.
 `apps/runtime/mail-accounts.ts` joins it with the person's own email settings

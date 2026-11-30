@@ -11,8 +11,8 @@ references:
 promises:
   optional: Organization sign-in is not required to chat with an already configured model, and controls are absent when the build has no organization configured.
   window: The sign-in window stays open across unrelated capability changes. Closing it cancels the attempt without discarding existing access.
-  capabilities: The composer and Settings reflect whether access is missing, connected or expired. Expiry affects only the relevant capability; signing out clears access.
-  first-run: First run is the same as without the sign-in. The preferences screen offers only Continue; the model choice keeps the build's order, with the sign-in in place of the login it stands for, and signing in there enters the app.
+  capabilities: The composer and Settings reflect whether access is missing, connected or expired. Expiry affects only the relevant capability; signing out clears access and removes the model account that came with the sign-in, as signing out of any platform does.
+  first-run: First run is the same as without the sign-in. The preferences screen offers only Continue; the model choice keeps the build's order, with the sign-in in place of the login it stands for whatever its state, and signing in there, or choosing a sign-in already there, enters the app.
   one-place: In Settings the sign-in sits among the AI model accounts, offered as a login while signed out and shown as one card once signed in. A model account that comes with it is chosen and edited in that card, and a login it stands for is not offered separately.
   one-indicator: The composer shows one account indicator that also carries the selected model's quota.
   tool-access: Only the bound command receives organization access, and it stops receiving it after sign-out.
@@ -56,6 +56,19 @@ scenarios:
     requirements: *engine
     steps: [Continue past the preferences screen. Sign in from the model choice.]
     expected: [The preferences screen offers only Continue. The model choice offers the sign-in in place of the login it stands for, and signing in opens home with the same model and no second account sign-in.]
+  - id: settings.organization-sign-in.first-run-restored
+    title: Find an earlier sign-in on the model choice
+    verifies: [first-run, restoration]
+    platforms: *desktop
+    profiles: *regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: *engine
+    preconditions:
+      - First run on a computer that still holds an earlier organization sign-in, which Halo restores quietly.
+    steps: [Continue past the preferences screen and wait on the model choice. Choose the organization entry once it shows who is signed in.]
+    expected: [The entry keeps its place after the recommended plan while the sign-in is checked and cannot be chosen until then; it then names the person signed in, and choosing it opens home with the same model and no second sign-in.]
   - id: settings.organization-sign-in.no-model
     title: Defer organization access and model setup independently
     verifies: [optional, first-run, window]
@@ -84,7 +97,7 @@ scenarios:
       - Check the composer and the organization card among the AI model accounts, retry the model account the card lists, then sign out from the card.
     expected:
       - Confirmation closes the window and connects every capability, and the card replaces the login option.
-      - The model account no account server exchanges for is listed as not connected with a retry; retrying says it could not connect and leaves it not connected.
+      - The model account that no account server can exchange for is listed as not connected with a retry; retrying says it could not connect and leaves it not connected.
       - A capability update leaves the sign-in window open. Closing it cancels that attempt without signing me out or changing the remaining access.
       - The composer and the card draw attention to expired Mail; Models and Internal systems remain connected. Signing out names what stops working, resets access and offers the login again.
   - id: settings.organization-sign-in.restore
@@ -143,7 +156,7 @@ scenarios:
       - Settings warns that earlier access may still work, and confirms sign-out only after Retry completes.
   - id: settings.organization-sign-in.model-account
     title: Use the model account that came with the sign-in
-    verifies: [one-place, one-indicator]
+    verifies: [one-place, one-indicator, capabilities]
     platforms: *desktop
     profiles: *regression
     evidence: app-e2e
@@ -154,6 +167,6 @@ scenarios:
     preconditions:
       - The build declares a model account that comes with the organization sign-in, existing access is restored, and that account is in the profile.
     steps:
-      - Open the AI model settings and choose the account in the organization card. Hover the composer indicator. Start signing out from the card, then cancel.
+      - Open the AI model settings and choose the account in the organization card. Hover the composer indicator. Start signing out from the card, cancel, then sign out.
     expected:
-      - The account appears only inside the organization card, which lists it after the capabilities as connected with no retry, and becomes the one used for new chats. The single composer indicator shows its quota with the capabilities. Signing out first warns that messages using that model will fail, and cancelling keeps me signed in.
+      - The account appears only inside the organization card, which lists it after the capabilities as connected with no retry, and becomes the one used for new chats. The single composer indicator shows its quota with the capabilities. Signing out first warns that its model leaves my models, and cancelling keeps me signed in. Signing out removes the account as any platform's logout does; its model leaves the model picker, my other account is used for new chats, and Settings offers the sign-in again without showing a model.

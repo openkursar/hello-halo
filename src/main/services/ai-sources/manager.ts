@@ -63,7 +63,7 @@ import { getZhipuCodingOAuthProvider } from './providers/zhipu-coding-oauth.prov
 import { getChatGPTProvider } from './providers/chatgpt.provider'
 import { getCliDelegatedProvider } from './providers/cli-delegated.provider'
 import { loadAuthProvidersAsync } from './auth-loader'
-import { loadProductConfig, getOrganizationModelProviderTypes, getEnterpriseIdentityConfig } from '../../foundation/product-config'
+import { loadProductConfig, getOrganizationModelProviderTypes } from '../../foundation/product-config'
 import { decryptString } from '../../foundation/secure-storage.service'
 import { MASK_SENTINEL } from '../../foundation/config-encryption'
 import { normalizeApiUrl, resetGroupSource, type RequestCredentials } from '../../openai-compat-router'
@@ -179,12 +179,6 @@ function findOrganizationSource(sources: AISource[], providerType: ProviderId): 
   return sources.find(source => source.provider === providerType && source.managedBy === 'organization')
 }
 
-/** The organization account is known by the sign-in it comes with, not by its provider. */
-function organizationSignInName(): string | undefined {
-  const name = getEnterpriseIdentityConfig()?.name
-  return name ? resolveLocalizedText(name, app.getLocale()) || undefined : undefined
-}
-
 /**
  * Get display name for a provider type from product.json config
  */
@@ -205,6 +199,7 @@ class AISourceManager {
   private logins = new Map<ProviderId, ManagedOAuthLogin>()
   private tokenRefreshes = new Map<string, { source: AISource; model: string; promise: Promise<ProviderResult<void>> }>()
   private organizationProof?: (providerType: ProviderId) => Promise<OrganizationSignInProof | undefined>
+  private organizationName?: () => string | undefined
   private organizationSignIns = new Map<ProviderId, { task: Promise<ProviderResult<void>>; epoch: number }>()
   /** Bumped by every organization sign-out, so an exchange it overtook is dropped. */
   private organizationEpoch = 0
@@ -651,7 +646,7 @@ class AISourceManager {
     delete metadata.createdAt
     delete metadata.managedBy
     if (source.managedBy === 'server-env') delete metadata.provider
-    // Named after the sign-in it comes with.
+    // The organization's account carries the sign-in's name, set by its sign-ins.
     if (source.managedBy === 'organization') delete metadata.name
     delete metadata.authType
     // Written only by catalog refreshes and sign-ins; a client's copy may be stale.
@@ -1131,7 +1126,7 @@ class AISourceManager {
         ...existing?.availableModels.find(model => model.id === modelId),
         ...catalogModel(modelId, offlineData)
       })) ?? (models.length ? models : existing?.availableModels || [])
-      const name = (organization ? organizationSignInName() : undefined) || existing?.name || (data._accounts?.length
+      const name = (organization && this.organizationName?.()) || existing?.name || (data._accounts?.length
         ? account.label : getBuiltinProvider(providerType)?.name || getProviderDisplayName(providerType))
       const signedIn: AISource = {
         ...existing,
@@ -1188,6 +1183,8 @@ class AISourceManager {
     // the account or delete credentials obtained by a subsequent login.
     this.deleteSource(sourceId)
     if (source.authType === 'oauth') {
+      // Providers may still be loading at startup; the account is already gone here.
+      await this.ensureInitialized()
       const provider = this.providers.get(source.provider)
       if (provider && this.isOAuthProvider(provider)) {
         try {
@@ -1205,21 +1202,36 @@ class AISourceManager {
 
   // ========== Organization Accounts ==========
 
-  /** The host's proof of the organization sign-in for a model account type. */
-  setOrganizationSignIn(issue: (providerType: ProviderId) => Promise<OrganizationSignInProof | undefined>): void {
+  /**
+   * The host's proof of the organization sign-in for a model account type, and
+   * the sign-in's name, which the organization accounts always carry.
+   */
+  setOrganizationSignIn(
+    issue: (providerType: ProviderId) => Promise<OrganizationSignInProof | undefined>,
+    name?: () => string | undefined,
+  ): void {
     this.organizationProof = issue
+    this.organizationName = name
   }
 
   /**
    * Signs in each account that comes with the organization sign-in, of the
    * given types when named, and is missing or signed out; `renew` signs in the
-   * signed-in ones again too.
+   * signed-in ones again too. One kept signed in takes the sign-in's name.
    */
   async signInOrganizationAccounts(renew = false, providerTypes?: readonly string[]): Promise<void> {
     await this.ensureInitialized()
     for (const providerType of getOrganizationModelProviderTypes() as ProviderId[]) {
       if (providerTypes && !providerTypes.includes(providerType)) continue
-      if (!renew && findOrganizationSource(this.getAiSourcesConfig().sources, providerType)?.accessToken) continue
+      const kept = findOrganizationSource(this.getAiSourcesConfig().sources, providerType)
+      if (!renew && kept?.accessToken) {
+        const name = this.organizationName?.()
+        if (name && kept.name !== name) {
+          this.writeSource(kept.id, { name })
+          console.log(`[AISourceManager] Organization account takes the sign-in's name: source=${kept.id}`)
+        }
+        continue
+      }
       const result = await this.signInOrganizationAccount(providerType)
       if (!result.success) console.warn(`[AISourceManager] Organization account not signed in: provider=${providerType} ${result.error}`)
     }
@@ -1234,21 +1246,15 @@ class AISourceManager {
   }
 
   /**
-   * Ends the organization accounts' use at once when the organization sign-in
-   * ends: their tokens are cleared and revoked, the accounts stay listed.
+   * Logs the organization accounts out when the organization sign-in ends, as
+   * any account is logged out: each is removed at once and revoked after.
    */
   async signOutOrganizationAccounts(): Promise<void> {
     this.organizationEpoch++
-    const signedIn = this.getDecryptedAiSources().sources.filter(source => source.managedBy === 'organization' && source.accessToken)
-    for (const source of signedIn) {
-      this.tokenRefreshes.delete(source.id)
-      this.writeSource(source.id, { accessToken: '', tokenExpires: undefined })
-      console.log(`[AISourceManager] Organization account signed out: source=${source.id}`)
-    }
-    if (!signedIn.length) return
-    // Providers may still be loading at startup; the tokens are already unusable here.
-    await this.ensureInitialized()
-    await Promise.all(signedIn.map(source => this.revoke(source)))
+    const accounts = this.getAiSourcesConfig().sources.filter(source => source.managedBy === 'organization')
+    if (accounts.length) console.log(`[AISourceManager] Organization sign-in ended; logging out sources=${accounts.map(source => source.id).join(',')}`)
+    // Every removal happens before the first revocation is awaited.
+    await Promise.all(accounts.map(source => this.logout(source.id)))
   }
 
   private async ensureOrganizationToken(source: AISource): Promise<ProviderResult<void>> {

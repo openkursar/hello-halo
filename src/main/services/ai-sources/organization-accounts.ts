@@ -14,8 +14,8 @@ let last: OrganizationAccountsState | undefined
 
 /**
  * Keeps the accounts that come with the organization sign-in in step with it:
- * each signed in in the background once its own capability is ready, all of
- * them signed out once the sign-in ends or another person signs in.
+ * each added in the background once its own capability is ready, all of them
+ * logged out (removed) once the sign-in ends or another person signs in.
  */
 export function followOrganizationSignIn(state: OrganizationAccountsState): void {
   if (state.status === 'unsettled') return
@@ -23,7 +23,7 @@ export function followOrganizationSignIn(state: OrganizationAccountsState): void
   last = state
   const manager = getAISourceManager()
   if (state.status === 'signed-out') {
-    // The first settled state also clears accounts left signed in by an earlier run.
+    // The first settled state also removes accounts an earlier run left behind.
     if (previous?.status !== 'signed-out') signOut()
     return
   }

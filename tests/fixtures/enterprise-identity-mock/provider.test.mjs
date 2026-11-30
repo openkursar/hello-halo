@@ -126,6 +126,14 @@ test('starts restoring with no principal, then notifies when signed in', async t
   assert.deepEqual(Object.keys(provider.snapshot().capabilities).sort(), phoneCapabilities)
 })
 
+test('restores after the configured delay', async t => {
+  const { provider } = await fixture(t, { HALO_ORG_MOCK_RESTORE: '1', HALO_ORG_MOCK_RESTORE_MS: '1500' })
+  await new Promise(resolve => setTimeout(resolve, 1000))
+  assert.equal(provider.snapshot().phase, 'restoring')
+  await new Promise(resolve => setTimeout(resolve, 1000))
+  assert.equal(provider.snapshot().phase, 'settled')
+})
+
 test('replaces a pending flow and grants only the chosen method without removing earlier grants', async t => {
   const { provider, control, connection, request } = await fixture(t)
   const previous = await provider.beginSignIn()

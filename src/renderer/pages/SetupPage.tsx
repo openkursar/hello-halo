@@ -76,9 +76,10 @@ export function SetupPage() {
     }
   }
 
-  // Signing in from the model choice enters the app. A model account that
-  // comes with the sign-in is saved after it returns, so none yet counts as
-  // "configure later"; only the flags are written, never overwriting it.
+  // Signing in from the model choice, or choosing a sign-in that is already
+  // there, enters the app. A model account that comes with the sign-in is
+  // saved after it returns, so none yet counts as "configure later"; only the
+  // flags are written, never overwriting it.
   const enterAfterOrganizationSignIn = async () => {
     setError(null)
     try {
@@ -229,6 +230,7 @@ export function SetupPage() {
           onSelectCustom={handleSelectCustom}
           onSkip={handleSkipModelConfig}
           onSelectOrganization={() => void handleSelectOrganization()}
+          onContinueSignedIn={() => void enterAfterOrganizationSignIn()}
         />
         {error && (
           <div role="alert" className="fixed bottom-8 left-4 right-4 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:max-w-md p-4 bg-destructive/10 border border-destructive/20 rounded-lg z-50 break-words">

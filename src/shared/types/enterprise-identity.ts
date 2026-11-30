@@ -64,7 +64,25 @@ export interface OrgSignInState {
    * sign in again; `refused` when its server wants the mailbox's own client
    * password, until they sign in again or set the mailbox up themselves.
    */
-  mailbox?: { address: string; status: 'ready' | 'expired' | 'refused'; capability: string }
+  mailbox?: { address: string; status: 'ready' | 'expired' | 'refused'; capability: string; refusal?: OrgMailboxRefusalHelp }
+}
+
+/**
+ * What the settings row and the AI say when the mail server does not accept
+ * the sign-in and the build gives no explanation of its own. The row shows it
+ * through `t()` with this exact text.
+ */
+export const DEFAULT_MAIL_REFUSAL_TEXT =
+  'The mail server did not accept your organization sign-in. If your mailbox has a separate password for mail clients, enter it here.'
+
+/**
+ * The build's own explanation for a mail server that does not accept the
+ * sign-in (`enterpriseIdentity.mail.refusal`), localized like other product
+ * texts; Halo's generic sentence is used without it.
+ */
+export interface OrgMailboxRefusalHelp {
+  description: string | Record<string, string>
+  docs?: { url: string; label?: string | Record<string, string> }
 }
 
 /**

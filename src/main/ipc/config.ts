@@ -273,9 +273,14 @@ export function registerConfigHandlers(): void {
 
     aiSourcesConnectOrganizationAccount: async (providerType: unknown) => {
       if (typeof providerType !== 'string' || !providerType) return { success: false, error: 'Invalid account type' }
+      // A token issued while nothing can be saved would be dropped.
+      const unreadable = notSavedWhileConfigUnreadable()
+      if (unreadable) return unreadable
       try {
         const result = await getAISourceManager().connectOrganizationAccount(providerType)
         if (!result.success) return { success: false, error: result.error }
+        const notSaved = notSavedWhileConfigUnreadable()
+        if (notSaved) return notSaved
         emitConfigChange(['aiSources.sources'])
         return { success: true }
       } catch (error: unknown) {

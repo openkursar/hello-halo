@@ -7,6 +7,21 @@
   "updateConfig": { "provider": "disabled" },
   "authProviders": [
     {
+      "type": "example-plan",
+      "displayName": { "en": "I have a coding plan" },
+      "description": { "en": "Enter the API key your organization issued" },
+      "icon": "key-round",
+      "iconBgColor": "#6366f1",
+      "recommended": true,
+      "enabled": true,
+      "preset": {
+        "baseUrl": "https://plan.example.invalid",
+        "apiType": "chat_completions",
+        "modelsPath": "/v1/models",
+        "fallbackModels": [{ "id": "example-plan-model", "name": "Example plan model" }]
+      }
+    },
+    {
       "type": "custom",
       "displayName": { "en": "Custom API" },
       "description": { "en": "Configure a compatible API" },

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { joinLabels, orgIndicatorView, orgMailboxSetupCapability, orgMailboxUsesClientPassword, orgModelAccountRow, organizationOptionIndex, orgSettingsPlacement, orgSignInCardView } from '../../../src/renderer/components/org-sign-in/org-sign-in-view'
+import { joinLabels, orgIndicatorView, orgMailboxSetupCapability, orgMailboxUsesClientPassword, orgModelAccountRows, organizationOptionIndex, orgSettingsPlacement, orgSetupEntryView, orgSignInCardView } from '../../../src/renderer/components/org-sign-in/org-sign-in-view'
 import type { OrgSignInState } from '../../../src/shared/types/enterprise-identity'
 
 const base: OrgSignInState = {
@@ -34,6 +34,30 @@ describe('orgSignInCardView', () => {
     expect(orgSignInCardView({ ...base, status: 'unavailable', unavailableReason: 'temporary' }, false, true)).toMatchObject({ notice: 'temporary', offerRetry: true })
     expect(orgSignInCardView({ ...base, status: 'unavailable', unavailableReason: 'incompatible' }, false, true)).toMatchObject({ notice: 'incompatible', offerRetry: false })
     expect(orgSignInCardView({ ...base, capabilities: ready, credentialFailed: true }, false, true)).toMatchObject({ notice: 'issue-failed', offerRetry: true, offerSignIn: false })
+  })
+})
+
+describe('orgSetupEntryView', () => {
+  const ready = base.capabilities.map(c => ({ ...c, status: 'ready' as const }))
+  const expired = base.capabilities.map(c => ({ ...c, status: 'expired' as const }))
+
+  it('keeps the first-run entry in every state, reading it as the settings card does', () => {
+    expect(orgSetupEntryView(null, false)).toEqual({ kind: 'checking' })
+    expect(orgSetupEntryView({ ...base, status: 'loading' }, false)).toEqual({ kind: 'checking' })
+    expect(orgSetupEntryView({ ...base, status: 'restoring' }, false)).toEqual({ kind: 'checking' })
+    expect(orgSetupEntryView({ ...base, status: 'signed-out' }, false)).toEqual({ kind: 'sign-in' })
+    expect(orgSetupEntryView({ ...base, status: 'signed-out', signingIn: true }, false)).toEqual({ kind: 'signing-in' })
+    expect(orgSetupEntryView({ ...base, capabilities: ready, account: { displayName: 'Example Member' } }, false)).toEqual({ kind: 'signed-in', account: 'Example Member' })
+    expect(orgSetupEntryView({ ...base, capabilities: ready, credentialFailed: true }, false)).toEqual({ kind: 'signed-in', account: undefined })
+    expect(orgSetupEntryView({ ...base, capabilities: expired }, false)).toEqual({ kind: 'sign-in' })
+  })
+
+  it('offers Retry where the card does, and the login itself where the sign-in cannot work', () => {
+    expect(orgSetupEntryView(null, true)).toEqual({ kind: 'retry', notice: 'read-failed' })
+    expect(orgSetupEntryView({ ...base, status: 'signed-out', withdrawalPending: true }, false)).toEqual({ kind: 'retry', notice: 'withdrawal' })
+    expect(orgSetupEntryView({ ...base, status: 'unavailable', unavailableReason: 'temporary' }, false)).toEqual({ kind: 'retry', notice: 'temporary' })
+    expect(orgSetupEntryView({ ...base, status: 'unavailable', unavailableReason: 'incompatible' }, false)).toEqual({ kind: 'direct' })
+    expect(orgSetupEntryView({ ...base, status: 'unconfigured' }, false)).toEqual({ kind: 'direct' })
   })
 })
 
@@ -154,33 +178,33 @@ describe('the work mailbox that asks for its own client password', () => {
   })
 })
 
-describe('orgModelAccountRow', () => {
-  const state: OrgSignInState = { ...base, modelAccounts: [{ aiSourceType: 'halo-cloud', label: 'Trial models', capability: 'intranet' }] }
+describe('the model accounts the sign-in lists', () => {
+  const state: OrgSignInState = { ...base, modelAccounts: [
+    { aiSourceType: 'example-cloud', label: 'Trial models', capability: 'intranet' },
+    { aiSourceType: 'other-cloud', label: 'Other models', capability: 'mail' },
+  ] }
+  const statuses = (value: OrgSignInState, accounts: { provider: string; accessToken: string }[]) =>
+    orgModelAccountRows(value, accounts).map(row => [row.aiSourceType, row.status])
 
-  it('lists only a model account the build names, connected once it holds a token', () => {
-    expect(orgModelAccountRow(state, { provider: 'halo-cloud', accessToken: 'tok' })).toEqual({ aiSourceType: 'halo-cloud', label: 'Trial models', status: 'ready' })
-    expect(orgModelAccountRow(state, { provider: 'halo-cloud', accessToken: '' })).toEqual({ aiSourceType: 'halo-cloud', label: 'Trial models', status: 'not-connected', retry: 'connect' })
-    expect(orgModelAccountRow(state, { provider: 'other', accessToken: 'tok' })).toBeUndefined()
-    expect(orgModelAccountRow(base, { provider: 'halo-cloud', accessToken: 'tok' })).toBeUndefined()
-    expect(orgModelAccountRow(base, undefined)).toBeUndefined()
+  it('lists every account the build names, in its order, each by its own account', () => {
+    expect(orgModelAccountRows(state, [{ provider: 'example-cloud', accessToken: 'tok' }])).toEqual([
+      { aiSourceType: 'example-cloud', label: 'Trial models', status: 'ready' },
+      { aiSourceType: 'other-cloud', label: 'Other models', status: 'expired' },
+    ])
+    // An account of the second type does not stand in for the first.
+    const bothReady = { ...state, capabilities: base.capabilities.map(c => ({ ...c, status: 'ready' as const })) }
+    expect(statuses(bothReady, [{ provider: 'other-cloud', accessToken: 'tok' }])).toEqual([['example-cloud', 'not-connected'], ['other-cloud', 'ready']])
+    expect(orgModelAccountRows(base, [{ provider: 'example-cloud', accessToken: 'tok' }])).toEqual([])
+    expect(orgModelAccountRows(null, [])).toEqual([])
   })
 
-  it('lists the named account as not connected before a first exchange succeeds', () => {
-    expect(orgModelAccountRow(state, undefined)).toEqual({ aiSourceType: 'halo-cloud', label: 'Trial models', status: 'not-connected', retry: 'connect' })
+  it('is not connected while its capability is ready and it holds no token yet, with or without an account', () => {
+    expect(statuses(state, [])[0]).toEqual(['example-cloud', 'not-connected'])
+    expect(statuses(state, [{ provider: 'example-cloud', accessToken: '' }])[0]).toEqual(['example-cloud', 'not-connected'])
   })
 
-  it('offers a retry only where one can change the status', () => {
+  it('follows its capability while that is not ready, whatever token it holds', () => {
     const expired: OrgSignInState = { ...state, capabilities: [{ id: 'intranet', label: 'Internal systems', status: 'expired' }] }
-    expect(orgModelAccountRow(state, { provider: 'halo-cloud', accessToken: 'tok' }, true)?.retry).toBeUndefined()
-    expect(orgModelAccountRow(state, undefined, false)?.retry).toBe('connect')
-    expect(orgModelAccountRow(expired, { provider: 'halo-cloud', accessToken: 'tok' }, true)?.retry).toBe('sign-in')
-    expect(orgModelAccountRow(expired, { provider: 'halo-cloud', accessToken: 'tok' }, false)?.retry).toBeUndefined()
-    expect(orgModelAccountRow({ ...state, capabilities: [] }, { provider: 'halo-cloud', accessToken: 'tok' }, true)?.retry).toBeUndefined()
-  })
-
-  it('follows its capability while that is not ready', () => {
-    const expired: OrgSignInState = { ...state, capabilities: [{ id: 'intranet', label: 'Internal systems', status: 'expired' }] }
-    expect(orgModelAccountRow(expired, { provider: 'halo-cloud', accessToken: 'tok' })?.status).toBe('expired')
-    expect(orgModelAccountRow({ ...state, capabilities: [] }, { provider: 'halo-cloud', accessToken: 'tok' })?.status).toBe('missing')
+    expect(statuses(expired, [{ provider: 'example-cloud', accessToken: 'tok' }])).toEqual([['example-cloud', 'expired'], ['other-cloud', 'missing']])
   })
 })

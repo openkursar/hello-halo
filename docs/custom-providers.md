@@ -97,6 +97,34 @@ token; a renewal may leave out the model list. The account must not outlive
 `managedBy: 'organization'`) so its token can be revoked. `startLogin` stays
 the provider's own login and is never redirected to the organization.
 
+Declare one model account per build: the organization card presents the first
+one. The account carries the sign-in's `enterpriseIdentity.name`, which is then
+required, and people cannot rename it. With a `label`, the card also lists the
+account after the sign-in's capabilities, with whether it is connected and a
+retry while it is not. The organization sign-in takes the place and prominence
+of the login it stands for, including `recommended`, so a build that wants
+another login to lead (an API-key preset, for example) keeps that one marked
+`recommended`.
+
+When the organization sign-in also brings a mailbox (`enterpriseIdentity.mail`),
+the build may say in its own words why a mail server refuses the sign-in and
+what to do about it. Halo shows `enterpriseIdentity.mail.refusal` in the
+mailbox's row in Settings and gives the same text to the AI; without it both
+use a generic sentence. `description` and `docs.label` are a string or a map of
+locale to string, like other product texts; `docs.url` must be `https://`.
+
+```json
+"mail": {
+  "capability": "mail",
+  "imap": { "host": "mail.example.com", "port": 993 },
+  "smtp": { "host": "mail.example.com", "port": 465, "secure": true },
+  "refusal": {
+    "description": { "en": "Your mailbox uses a password for mail clients. Enter it here.", "zh-CN": "你的邮箱使用客户端密码，请在这里填写。" },
+    "docs": { "url": "https://help.example.com/mail-client-password", "label": { "en": "How to get it" } }
+  }
+}
+```
+
 ## Required Types Reference
 
 ### `ProviderResult<T>`

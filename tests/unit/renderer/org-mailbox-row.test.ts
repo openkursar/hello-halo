@@ -36,6 +36,8 @@ vi.mock('../../../src/renderer/i18n', () => ({
 }))
 
 const { OrgMailboxRow } = await import('../../../src/renderer/components/org-sign-in/OrgMailboxRow')
+// The row and the AI say the same sentence.
+const { DEFAULT_MAIL_REFUSAL_TEXT } = await import('../../../src/shared/types/enterprise-identity')
 
 type Mailbox = NonNullable<OrgSignInState['mailbox']>
 const mailbox = (status: Mailbox['status']): Mailbox => ({ address: 'person@example.com', capability: 'mail', status } as Mailbox)
@@ -72,6 +74,29 @@ describe('the work mailbox row', () => {
     expect(html).toContain('data-status="needs-setup"')
     expect(html).toContain('type="password"')
     expect(html).not.toContain('The AI can read and send email')
+  })
+
+  it('says what the AI is told when the mail server does not accept the sign-in, and offers the password and a retry', () => {
+    const html = renderToStaticMarkup(render({ status: 'refused', usesClientPassword: false }) as never)
+    expect(html).toContain(DEFAULT_MAIL_REFUSAL_TEXT)
+    expect(html).toContain('Password for mail clients')
+    expect(html).toContain('Try again')
+    expect(html).not.toMatch(/client password turned on|web mailbox|I removed it/)
+  })
+
+  it('shows the build\'s own explanation and link in place of the generic sentence', () => {
+    const refusal = {
+      description: { en: 'Your mailbox uses a client-only password. Enter it here.', 'zh-CN': '你的邮箱开启了客户端专用密码，请在这里填写。' },
+      docs: { url: 'https://help.example.com/client-password', label: { en: 'How to get it' } },
+    }
+    env.index = 0
+    const tree = OrgMailboxRow({ mailbox: { ...mailbox('refused'), refusal }, source: 'Example', usesClientPassword: false, desktop: true, onChanged: vi.fn() })
+    const html = renderToStaticMarkup(tree as never)
+    expect(html).toContain('Your mailbox uses a client-only password. Enter it here.')
+    expect(html).not.toContain(DEFAULT_MAIL_REFUSAL_TEXT)
+    const link = nodes(tree).find(node => node.type === 'button' && text(node).includes('How to get it'))
+    link.props.onClick()
+    expect(api.openExternal).toHaveBeenCalledWith('https://help.example.com/client-password')
   })
 
   it('says a ready mailbox is for the AI and notifications keep the account above', () => {

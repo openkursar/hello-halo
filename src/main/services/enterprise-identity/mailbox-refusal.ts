@@ -1,7 +1,7 @@
 /**
  * That a person's mailbox refused the sign-in's password, kept between runs so
  * a restart does not hand that password to the mail server once more: each
- * refused try counts toward locking the person's domain account. Holds a
+ * refused try may count toward locking the person's account. Holds a
  * digest of the person and the address, never a secret, in a file outside the
  * credential directory (which every run clears).
  */

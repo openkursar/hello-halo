@@ -9,14 +9,15 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertTriangle, Building2, CircleAlert, Loader2 } from 'lucide-react'
-import { useTranslation } from '../../i18n'
+import { getCurrentLanguage, useTranslation } from '../../i18n'
 import { isElectron } from '../../api/transport'
 import { orgSignInOffered } from '../../api/enterprise-identity.api'
 import { useOrgSignInStore } from '../../stores/org-sign-in.store'
 import { QuotaRing, useComposerQuota } from '../ai-config/QuotaPill'
 import { QuotaDetails } from '../ai-config/QuotaPopover'
 import { useAppStore } from '../../stores/app.store'
-import { orgIndicatorView, orgMailboxSetupCapability } from './org-sign-in-view'
+import { hasAnyAISource } from '../../types'
+import { joinLabels, orgIndicatorView, orgMailboxSetupCapability } from './org-sign-in-view'
 import { OrgCapabilityList } from './OrgCapabilityList'
 import { OrgSignInNotice } from './OrgSignInNotice'
 import { OrgSignInProgress } from './OrgSignInProgress'
@@ -63,6 +64,10 @@ function OrgSignInIndicator({ invitation, quotaSourceId }: { invitation: boolean
   if (view.tone === 'hidden') return null
 
   const name = state?.name || t('Organization')
+  const labels = state?.capabilities.map(capability => capability.label) ?? []
+  const offer = labels.length
+    ? t('One sign-in for {{list}}', { list: joinLabels(labels, getCurrentLanguage()) })
+    : t('Sign in with your organization account')
   const show = () => {
     if (closeTimer.current) clearTimeout(closeTimer.current)
     closeTimer.current = null
@@ -147,7 +152,10 @@ function OrgSignInIndicator({ invitation, quotaSourceId }: { invitation: boolean
 
             {notice && <OrgSignInNotice notice={notice} />}
             {!notice && nothingWorks && (
-              <p className="text-sm text-muted-foreground">{t('Sign in to {{name}} to reach internal systems and more. You can keep chatting without it.', { name })}</p>
+              <p className="text-sm text-muted-foreground">
+                <span className="block">{offer}</span>
+                {config?.aiSources && hasAnyAISource(config.aiSources) && <span className="block">{t('You can keep chatting without it.')}</span>}
+              </p>
             )}
             {state?.status === 'active' && !nothingWorks && (!notice || notice === 'issue-failed') && (
               <OrgCapabilityList

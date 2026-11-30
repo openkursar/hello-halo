@@ -88,10 +88,19 @@ export function registerAiSourcesRoutes(app: Express): void {
       res.status(400).json({ success: false, error: 'Invalid account type' })
       return
     }
+    // A token issued while nothing can be saved would be dropped.
+    const unreadable = configController.notSavedWhileConfigUnreadable()
+    if (unreadable) {
+      res.json(unreadable)
+      return
+    }
     try {
       const result = await getAISourceManager().connectOrganizationAccount(providerType)
-      res.json(result.success ? { success: true } : { success: false, error: result.error })
+      res.json(result.success
+        ? configController.notSavedWhileConfigUnreadable() ?? { success: true }
+        : { success: false, error: result.error })
     } catch (error) {
+      console.error('[HTTP] POST /api/ai-sources/connect-organization-account failed:', (error as Error).message)
       res.json({ success: false, error: (error as Error).message })
     }
   })

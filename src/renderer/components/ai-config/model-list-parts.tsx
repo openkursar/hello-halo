@@ -15,7 +15,6 @@ import {
   type ModelOption
 } from '../../types'
 import { useTranslation } from '../../i18n'
-import { useSourceDisplayName } from '../../hooks/useSourceDisplayName'
 
 export interface ModelSection {
   /** Absent for the vendor's own models. */
@@ -141,7 +140,6 @@ export function ModelAvailabilityNotice({ source, modelId, withReplacement = tru
   className?: string
 }) {
   const { t } = useTranslation()
-  const account = useSourceDisplayName()(source)
   const withdrawn = findWithdrawnModel(source, modelId)
   if (withdrawn) {
     // The vendor re-issued it under a new id: the same name is still in the list.
@@ -149,8 +147,8 @@ export function ModelAvailabilityNotice({ source, modelId, withReplacement = tru
     return (
       <ModelNotice tone="warning" className={className}>
         {reissued
-          ? t('{{account}} updated {{model}}. Choose it again to use the current version.', { model: withdrawn.name, account })
-          : t('{{model}} is no longer offered by {{account}}. Choose another model.', { model: withdrawn.name, account })}
+          ? t('{{account}} updated {{model}}. Choose it again to use the current version.', { model: withdrawn.name, account: source.name })
+          : t('{{model}} is no longer offered by {{account}}. Choose another model.', { model: withdrawn.name, account: source.name })}
       </ModelNotice>
     )
   }
