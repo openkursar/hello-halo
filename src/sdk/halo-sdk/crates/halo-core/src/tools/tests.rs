@@ -1888,7 +1888,7 @@ async fn explicit_read_budget_keeps_body_on_small_and_large_paths() {
 }
 
 #[tokio::test]
-async fn only_loaded_skill_instructions_are_marked_for_full_delivery() {
+async fn skill_listings_and_loaded_instructions_carry_distinct_delivery_markers() {
     let fixture = Fixture::new();
     let path = fixture.path.join("SKILL.md");
     std::fs::write(&path, "---\ndescription: A local fixture\n---\nBody.").unwrap();
@@ -1905,7 +1905,7 @@ async fn only_loaded_skill_instructions_are_marked_for_full_delivery() {
         .unwrap();
     assert_eq!(listed["isError"], false);
     assert!(listed.get("metadata").is_none());
-    assert!(listed.get("__haloSdkNativeOutput").is_none());
+    assert_eq!(listed["__haloSdkNativeOutput"], "skill_listing");
     let loaded = runtime
         .execute("Skill", json!({"skill":"fixture"}), fixture.context())
         .await

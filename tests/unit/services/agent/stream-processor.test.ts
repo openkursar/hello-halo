@@ -41,6 +41,7 @@ import { processStream, type StreamResult } from '../../../../src/main/services/
 import { computeContextUsed } from '../../../../src/main/services/agent/context-usage'
 import type { SessionState, Thought, TokenUsage } from '../../../../src/main/services/agent/types'
 import { convertEventsToMessages, type StoredEvent } from '../../../../src/main/apps/runtime/session-transcript'
+import { turnEndingOf } from '../../../../src/main/apps/runtime/turn-ending'
 
 // ============================================
 // Helpers
@@ -326,6 +327,57 @@ describe('processStream interruption and retirement', () => {
     expect(result).toMatchObject({ stopReason: reason, wasAborted: true, hasErrorThought: true, errorThought: { content: failure } })
     expect(errorEvents()).toEqual([expect.objectContaining({ error: failure })])
     expect(recorded).toContainEqual(expect.objectContaining({ type: 'result', is_error: true, result: failure }))
+    expect(convertEventsToMessages(recorded).some(message => message.error === failure)).toBe(true)
+  })
+
+  /** Claude Code 2.1.310's answer to an interrupt: flagged an error, the abort named only in `terminal_reason`. */
+  const claudeCodeStopAck = (terminalReason = 'aborted_streaming') => ({ type: 'result', subtype: 'error_during_execution',
+    is_error: true, terminal_reason: terminalReason, errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null'],
+    session_id: 'sess-1' })
+
+  it.each(['internal', 'user', 'controller'] as const)('takes Claude Code acknowledging a %s stop as that stop, never a failure', async reason => {
+    const abortController = new AbortController()
+    const recorded: StoredEvent[] = []
+    const result = await processStream(baseParams({ abortController, messageContent: undefined,
+      callbacks: { onRawMessage: message => recorded.push(message as StoredEvent) },
+      v2Session: { async *stream() {
+        yield systemInit()
+        abortController.abort(reason)
+        yield claudeCodeStopAck()
+      } } }))
+    expect(result).toMatchObject({ stopReason: reason, wasAborted: true, hasErrorThought: false })
+    expect(result.thoughts.filter(thought => thought.type === 'error')).toEqual([])
+    expect(turnEndingOf(result)).toBeUndefined()
+    expect(errorEvents()).toEqual([])
+    expect(emitAgentEvent.mock.calls.filter(([channel, , , data]) => channel === 'agent:thought' && data.thought.type === 'error')).toEqual([])
+    expect(JSON.stringify(convertEventsToMessages(recorded))).not.toContain('ede_diagnostic')
+  })
+
+  it.each([['user', 'Stopped by user.'], ['controller', 'Stopped by the collaborator that assigned this work.']] as const)(
+    'says a %s stop of a Claude Code reply stopped, as it does for any engine', async (reason, notice) => {
+      const abortController = new AbortController()
+      const result = await processStream(baseParams({ abortController, messageContent: undefined, v2Session: { async *stream() {
+        yield systemInit()
+        yield assistantText('m1', 'Partial answer.')
+        abortController.abort(reason)
+        yield claudeCodeStopAck('aborted_tools')
+      } } }))
+      expect(result).toMatchObject({ finalContent: 'Partial answer.', stopReason: reason, hasErrorThought: false })
+      expect(errorEvents()).toEqual([expect.objectContaining({ errorType: 'interrupted', error: notice })])
+    })
+
+  it('still counts a failure Claude Code reports while a stop is pending', async () => {
+    const abortController = new AbortController()
+    const recorded: StoredEvent[] = []
+    const failure = 'API Error: 529 overloaded'
+    const result = await processStream(baseParams({ abortController, messageContent: undefined,
+      callbacks: { onRawMessage: message => recorded.push(message as StoredEvent) },
+      v2Session: { async *stream() {
+        yield systemInit()
+        abortController.abort('user')
+        yield { type: 'result', subtype: 'error_during_execution', is_error: true, terminal_reason: 'api_error', errors: [failure] }
+      } } }))
+    expect(result).toMatchObject({ stopReason: 'user', hasErrorThought: true })
     expect(convertEventsToMessages(recorded).some(message => message.error === failure)).toBe(true)
   })
 

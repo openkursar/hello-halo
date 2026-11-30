@@ -210,6 +210,14 @@ export interface AuthorityStore {
   getMinSeq(officeId: string): number
   /** Drop entries with seq <= beforeSeq (retention trim). Returns rows removed. */
   pruneLogBefore(officeId: string, beforeSeq: number): number
+  /**
+   * Drop entries with seq > afterSeq. Only an office's first host uses it, to
+   * replace its uncommitted tail with the log of a tenure elected while it was
+   * gone. Returns rows removed.
+   */
+  truncateLogAfter(officeId: string, afterSeq: number): number
+  /** Lowest seq written in a term above `term`, or null when there is none. */
+  getFirstSeqAboveTerm(officeId: string, term: number): number | null
   /** Count log entries carrying a given task id (duplicate-task-id probe). */
   countByTaskId(officeId: string, taskId: string): number
   /** Size of an office's replication log (row count, payload bytes), for the health line. */

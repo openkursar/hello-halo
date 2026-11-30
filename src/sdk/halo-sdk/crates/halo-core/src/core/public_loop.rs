@@ -250,6 +250,7 @@ impl PublicLoop {
             crate::prompt::probe_environment(&config).await
         };
         environment["tools"] = json!(tools.definitions());
+        let window = self.budget.lock().unwrap().context_window;
         let mut context = LoopContext {
             environment,
             memory: Default::default(),
@@ -260,6 +261,7 @@ impl PublicLoop {
             {
                 crate::prompt::skill_context::build_with_harness(
                     &tools.skill_catalog_with_harness(&resolved),
+                    window,
                     &resolved,
                 )
             } else {

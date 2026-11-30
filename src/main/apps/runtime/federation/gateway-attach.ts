@@ -41,7 +41,22 @@ const BACKOFF_MAX_MS = 30_000
 /** Directory entry TTL is 90s (§9.3); refresh comfortably inside it. */
 const ANNOUNCE_INTERVAL_MS = 60_000
 
-export type GatewayAttachState = 'connecting' | 'open' | 'attached' | 'closed'
+export type GatewayAttachState = 'connecting' | 'open' | 'attached' | 'refused' | 'closed'
+
+/** Another node holds the room this client tried to claim. */
+export interface AttachRefusal {
+  /** `HOST_CONFLICT` or `STALE_TERM`. */
+  code: string
+  /** The term the room is pinned at; null from a gateway that does not report it. */
+  pinnedTerm: number | null
+}
+
+const ATTACH_REFUSAL_CODES: ReadonlySet<string> = new Set(['HOST_CONFLICT', 'STALE_TERM'])
+
+function parsePinnedTerm(payload: { term?: unknown } | undefined): number | null {
+  const term = payload?.term
+  return typeof term === 'number' && Number.isFinite(term) ? term : null
+}
 
 /**
  * Signature payload for `gw:announce` (§9.3). Exact byte layout is part of the
@@ -88,6 +103,15 @@ export interface GatewayAttachDeps {
    * reconnect (the room may free up, e.g. a stale HOST_CONFLICT).
    */
   onGatewayError?: (code: string, detail?: string) => void
+  /**
+   * Another node holds the room. Returning true keeps the refused session open
+   * instead of reconnecting: the gateway leaves it in the room as a pending
+   * member, so `sendToRoomHost` reaches whoever holds the room and its
+   * addressed answers come back here, and the client attaches again as soon as
+   * the room frees up. Absent or false: the session closes and the attach is
+   * retried with backoff.
+   */
+  onAttachRefused?: (refusal: AttachRefusal) => boolean
   // ── Announce (§9.3, all-or-nothing: omit any of these to disable) ──
   /** Ed25519 device-key signature over the UTF-8 payload, base64. Injected. */
   signAnnounce?: (payload: string) => string
@@ -123,6 +147,12 @@ export class GatewayAttachClient {
   private announceTimer: ReturnType<typeof setInterval> | null = null
   // Frames waiting for the room, by plane (see PlaneQueue for the bounds).
   private readonly outbound = new PlaneQueue<{ to: NodeId | null; frame: FederationMessage }>()
+  // The latest refusal of this session's attach, while the session is kept open.
+  private refusal: AttachRefusal | null = null
+  // A gateway that predates refusal terms refuses every termed attach to a room
+  // pinned higher, even long after its holder left; a term-less attach is
+  // admitted there once the retention window has passed.
+  private nextAttachTermless = false
 
   constructor(private readonly deps: GatewayAttachDeps) {
     const base = deps.gatewayUrl.replace(/\/+$/, '').replace(/^http/, 'ws')
@@ -156,6 +186,39 @@ export class GatewayAttachClient {
     this.socket!.send(JSON.stringify({ type: 'gw:evict', payload: { nodeId } }))
   }
 
+  /** The refusal holding this client out of the room, while its session is kept open. */
+  getRefusal(): AttachRefusal | null {
+    return this.isRefusedOpen() ? this.refusal : null
+  }
+
+  /**
+   * Send a frame to whoever holds the room, over a refused session that was
+   * kept open. The gateway routes a pending member's frames to the room's host
+   * and stamps this node as their origin. False when no such session is open.
+   */
+  sendToRoomHost(frame: FederationMessage): boolean {
+    if (!this.isRefusedOpen()) return false
+    this.socket!.send(JSON.stringify({ type: 'federation', payload: frame }))
+    return true
+  }
+
+  /**
+   * Claim the room again on the open session with the current term: after the
+   * term was raised while refused, or to move an attached room's pin to it so a
+   * node with an intermediate term can no longer take the room. `minTerm`
+   * claims at least that term: a room whose holder is gone is taken over at
+   * once by any term above its pinned one.
+   */
+  reattach(minTerm = 0): void {
+    if (this.socket?.readyState !== WebSocket.OPEN || (!this.attachedFlag && !this.refusal)) return
+    this.sendHostAttach(minTerm)
+  }
+
+  /** Drop the frames queued for the room; returns how many were dropped. */
+  discardQueued(): number {
+    return this.outbound.clear()
+  }
+
   /** Stop reconnecting and close the socket. Idempotent. */
   close(): void {
     this.stopped = true
@@ -184,9 +247,48 @@ export class GatewayAttachClient {
     this.deps.onStateChange?.(state)
   }
 
+  private isRefusedOpen(): boolean {
+    return this.refusal !== null && !this.attachedFlag && this.socket?.readyState === WebSocket.OPEN
+  }
+
+  private sendHostAttach(minTerm = 0): void {
+    const own = this.deps.getTerm?.() ?? 0
+    const term = this.nextAttachTermless && minTerm === 0 ? 0 : Math.max(own, minTerm)
+    this.nextAttachTermless = false
+    this.socket?.send(
+      JSON.stringify({
+        type: 'gw:host-attach',
+        payload: { officeId: this.deps.officeId, ...(term > 0 ? { term } : {}) },
+      })
+    )
+  }
+
+  /** Returns true when the refused session stays open. */
+  private handleAttachRefusal(code: string, payload: { term?: unknown } | undefined): boolean {
+    if (!this.deps.onAttachRefused || !ATTACH_REFUSAL_CODES.has(code)) return false
+    const refusal: AttachRefusal = { code, pinnedTerm: parsePinnedTerm(payload) }
+    if (code === 'STALE_TERM' && refusal.pinnedTerm === null) this.nextAttachTermless = true
+    const previous = this.refusal
+    // Set before asking: the consumer sends through the session from inside the callback.
+    this.refusal = refusal
+    if (!this.deps.onAttachRefused(refusal)) {
+      this.refusal = previous
+      return false
+    }
+    if (previous === null) {
+      // Frames queued for a room this node does not hold describe a state the
+      // room's holder never had; they must not flush into it later.
+      const dropped = this.outbound.clear()
+      if (dropped > 0) console.warn(`${LOG_TAG} dropped ${dropped} frame(s) queued for a room held by another node office=${this.deps.officeId}`)
+      this.setState('refused')
+    }
+    return true
+  }
+
   private connect(): void {
     if (this.stopped) return
     this.attachedFlag = false
+    this.refusal = null
     this.setState('connecting')
     console.log(
       `${LOG_TAG} connecting office=${this.deps.officeId} url=${this.wsUrl} attempt=${this.reconnectAttempt}`
@@ -274,13 +376,7 @@ export class GatewayAttachClient {
         }
         console.log(`${LOG_TAG} authenticated url=${this.wsUrl}; attaching office=${this.deps.officeId}`)
         this.setState('open')
-        const term = this.deps.getTerm?.() ?? 0
-        this.socket?.send(
-          JSON.stringify({
-            type: 'gw:host-attach',
-            payload: { officeId: this.deps.officeId, ...(term > 0 ? { term } : {}) },
-          })
-        )
+        this.sendHostAttach()
         break
       }
       case 'auth:failed':
@@ -288,21 +384,31 @@ export class GatewayAttachClient {
         console.warn(`${LOG_TAG} auth failed url=${this.wsUrl} error=${message.error ?? 'unknown'}`)
         this.close()
         break
-      case 'gw:attached':
+      case 'gw:attached': {
+        // The gateway answers a re-sent attach on an attached session too; only
+        // a newly claimed room is a state change.
+        const claimed = !this.attachedFlag
         this.attachedFlag = true
+        this.refusal = null
         this.reconnectAttempt = 0
+        if (!claimed) break
         this.setState('attached')
         console.log(`${LOG_TAG} attached as host office=${this.deps.officeId} url=${this.wsUrl}`)
         this.flushOutbound()
         this.startAnnounce()
         break
+      }
       case 'gw:error': {
-        const { code, detail } = (message.payload as { code?: string; detail?: string } | undefined) ?? {}
+        const payload = message.payload as { code?: string; detail?: string; term?: unknown } | undefined
+        const code = payload?.code ?? 'unknown'
+        const detail = payload?.detail
+        const pinned = parsePinnedTerm(payload)
         console.warn(
-          `${LOG_TAG} gateway error office=${this.deps.officeId} code=${code ?? 'unknown'}${detail ? ` detail=${detail}` : ''}`
+          `${LOG_TAG} gateway error office=${this.deps.officeId} code=${code}${detail ? ` detail=${detail}` : ''}` +
+            (pinned !== null ? ` pinnedTerm=${pinned}` : '')
         )
-        this.deps.onGatewayError?.(code ?? 'unknown', detail)
-        if (!this.attachedFlag) {
+        this.deps.onGatewayError?.(code, detail)
+        if (!this.attachedFlag && !this.handleAttachRefusal(code, payload)) {
           // Attach was refused (e.g. HOST_CONFLICT with a live holder). Retry
           // with backoff — the room frees up when the stale host drops.
           try {
@@ -313,10 +419,17 @@ export class GatewayAttachClient {
         }
         break
       }
+      case 'gw:host-lost':
+        // Reaches only a refused session kept open: the node holding the room
+        // left it, so claim it now instead of at the next reconnect.
+        if (this.isRefusedOpen()) {
+          console.log(`${LOG_TAG} room freed; attaching again office=${this.deps.officeId}`)
+          this.sendHostAttach()
+        }
+        break
       case 'federation':
         this.deps.onFrame(message.payload as FederationMessage, message.from)
         break
-      // gw:host-lost is a member-facing notice; a host session never receives it.
     }
   }
 

@@ -65,6 +65,12 @@
       "services"
     ]
   },
+  "context.discovery.summary_truncated": {
+    "text": "{summary}... [truncated]",
+    "slots": [
+      "summary"
+    ]
+  },
   "context.discovery.recovery": {
     "text": "{directory}\nPreviously discovered tool definitions:\n{definitions}",
     "slots": [

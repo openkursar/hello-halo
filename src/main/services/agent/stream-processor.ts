@@ -49,7 +49,7 @@ import {
   handleTaskNotification,
   type ToolMessageContext
 } from './tool-message-handler'
-import { isTransparentTool } from './constants'
+import { isStopAcknowledgement, isTransparentTool } from './constants'
 import { isAppChatKey, isSpaceConversationId, parseAppChatKey } from '../../../shared/apps/im-keys'
 import { hasInlineToolImages } from './tool-result-images'
 import { noteThoughtChanged } from './live-thought-changes'
@@ -737,12 +737,8 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
         hadErrorDuringExecution = sdkMessage.subtype === 'error_during_execution'
         // Extract session ID for persistence
         const msg = sdkMessage as Record<string, unknown>
-        // Halo's cancellation result is flagged as an error. Only this exact
-        // acknowledgement is expected; a racing provider failure still matters.
-        const expectedAbort = msg.subtype === 'error_during_execution'
-          && msg.result === 'Operation was aborted'
-          && Array.isArray(msg.errors) && msg.errors.length === 1 && msg.errors[0] === 'Operation was aborted'
-        if (!expectedAbort) {
+        // A racing provider failure still matters; the stop's own acknowledgement does not.
+        if (!isStopAcknowledgement(msg)) {
           const failure = parseSDKMessage(sdkMessage, displayModel)
           if (failure?.type === 'error') {
             failure.content = explainEngineError(failure.content, params.engineId)

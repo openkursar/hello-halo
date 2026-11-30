@@ -20,6 +20,18 @@
       "description"
     ]
   },
+  "context.skills.catalog_name_entry": {
+    "text": "- {name}",
+    "slots": [
+      "name"
+    ]
+  },
+  "context.skills.catalog_names_only": {
+    "text": "Name-only entries above: {count}. Their descriptions did not fit here; to read one, use Skill with skill=\"list\" and args set to its name.",
+    "slots": [
+      "count"
+    ]
+  },
   "context.skills.catalog_omitted": {
     "text": "{count} more skills are available through Skill with skill=\"list\".",
     "slots": [

@@ -2,6 +2,60 @@ import type { ModelRequest, ModelReply, ModelToolCall } from './acceptance-model
 
 export type ModelToolPlan = { call: ModelToolCall } | { error: string }
 
+export type DiscoveredTool = Record<string, unknown> & { name?: unknown; description?: unknown; input_schema?: unknown; usage_guide?: unknown }
+
+/** The definitions and notice in a ToolSearch result, whichever result shape the SDK uses. */
+export function readDiscovery(payload: unknown): { tools: DiscoveredTool[]; notice?: string } | undefined {
+  if (!payload || typeof payload !== 'object') return undefined
+  const value = payload as { tools?: unknown; targets?: unknown; notice?: unknown }
+  const notice = typeof value.notice === 'string' ? value.notice : undefined
+  if (Array.isArray(value.tools)) return { tools: value.tools as DiscoveredTool[], notice }
+  if (!Array.isArray(value.targets)) return undefined
+  const tools = value.targets.map(entry => {
+    if (!entry || typeof entry !== 'object') return entry as DiscoveredTool
+    const target = entry as Record<string, unknown>
+    return { ...target, name: target.name ?? target.tool, input_schema: target.input_schema ?? target.arguments_schema }
+  })
+  return { tools, notice }
+}
+
+function sameJson(actual: unknown, expected: unknown): boolean {
+  if (Array.isArray(expected)) return Array.isArray(actual) && actual.length === expected.length && expected.every((item, index) => sameJson(actual[index], item))
+  if (expected && typeof expected === 'object') {
+    if (!actual || typeof actual !== 'object' || Array.isArray(actual)) return false
+    const keys = Object.keys(expected)
+    return keys.length === Object.keys(actual).length && keys.every(key => sameJson((actual as Record<string, unknown>)[key], (expected as Record<string, unknown>)[key]))
+  }
+  return actual === expected
+}
+
+function holdsJson(value: unknown, expected: unknown): boolean {
+  if (sameJson(value, expected)) return true
+  if (Array.isArray(value)) return value.some(item => holdsJson(item, expected))
+  return !!value && typeof value === 'object' && Object.values(value).some(item => holdsJson(item, expected))
+}
+
+/** Whether text carries a JSON value equal to `expected` (key order free), however it is wrapped. */
+export function carriesJson(text: string, expected: unknown): boolean {
+  for (let start = text.indexOf('{'); start >= 0; start = text.indexOf('{', start + 1)) {
+    let depth = 0
+    let quoted = false
+    for (let index = start; index < text.length; index++) {
+      const character = text[index]
+      if (quoted) {
+        if (character === '\\') index++
+        else if (character === '"') quoted = false
+      } else if (character === '"') quoted = true
+      else if (character === '{') depth++
+      else if (character === '}' && --depth === 0) {
+        try { if (holdsJson(JSON.parse(text.slice(start, index + 1)), expected)) return true } catch { /* not JSON */ }
+        break
+      }
+    }
+  }
+  return false
+}
+
 function matches(actual: string, requested: string): boolean {
   return actual === requested || actual.endsWith(`__${requested}`)
 }
@@ -31,24 +85,12 @@ export function planModelTool(request: ModelRequest, name: string, input: Record
   const latest = new Map<string, Record<string, unknown>>()
   for (const receipt of request.toolResults) {
     if (!searchCalls.has(receipt.id) || receipt.error) continue
-    let payload: { tools?: unknown[]; targets?: unknown[] }
+    let payload: unknown
     try { payload = JSON.parse(receipt.text) } catch {
       if (receipt === current) return { error: `ToolSearch did not return JSON definitions for ${name}` }
       continue
     }
-    const entries = Array.isArray(payload?.tools)
-      ? payload.tools
-      : Array.isArray(payload?.targets)
-        ? payload.targets.map(entry => {
-          if (!entry || typeof entry !== 'object') return entry
-          const target = entry as Record<string, unknown>
-          return {
-            ...target,
-            name: target.name ?? target.tool,
-            input_schema: target.input_schema ?? target.arguments_schema,
-          }
-        })
-        : undefined
+    const entries = readDiscovery(payload)?.tools
     if (!entries) {
       if (receipt === current) return { error: `ToolSearch did not return definitions for ${name}` }
       continue

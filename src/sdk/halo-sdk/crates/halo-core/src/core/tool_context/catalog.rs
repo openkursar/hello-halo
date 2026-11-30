@@ -12,6 +12,7 @@ pub const SEARCH_BYTES: usize = 32 * 1024;
 pub const QUERY_CHARACTERS: usize = 4096;
 pub const STATE_BYTES: usize = 4 * 1024 * 1024;
 pub const CATALOG_BYTES: usize = 16 * 1024 * 1024;
+const SUMMARY_CHARACTERS: usize = 512;
 
 pub fn stable_json(value: &Value) -> String {
     fn sort(value: &Value) -> Value {
@@ -38,17 +39,18 @@ pub fn fingerprint(value: &Value) -> String {
 pub fn definition(tool: &Value) -> Value {
     json!({"name":tool["name"],"description":tool["description"],"input_schema":tool["input_schema"]})
 }
-fn bounded_summary(text: &str) -> String {
-    trim_js(
-        &text
-            .split(is_whitespace)
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
-    .chars()
-    .take(512)
-    .collect()
+/// The whitespace-collapsed summary, cut to its bound, and whether it was cut.
+fn bounded_summary(text: &str) -> (String, bool) {
+    let joined = text
+        .split(is_whitespace)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let summary = trim_js(&joined);
+    match summary.char_indices().nth(SUMMARY_CHARACTERS) {
+        Some((end, _)) => (summary[..end].to_owned(), true),
+        None => (summary.to_owned(), false),
+    }
 }
 fn normalize(text: &str) -> String {
     text.nfkc().collect::<String>().to_lowercase()
@@ -213,9 +215,10 @@ impl Catalog {
                 .find(|v| truthy(v))
                 .and_then(Value::as_str)
                 .unwrap_or("");
+                let (summary, truncated) = bounded_summary(summary);
                 services.insert(
                     server.into(),
-                    json!({"identity":policy["identity"],"summary":bounded_summary(summary)}),
+                    json!({"identity":policy["identity"],"summary":summary,"truncated":truncated}),
                 );
             }
         }
@@ -266,12 +269,13 @@ impl Catalog {
                     })
                     .collect::<Vec<_>>()
                     .join(" ");
-                let summary = bounded_summary(&combined);
+                let (summary, truncated) = bounded_summary(&combined);
                 service["summary"] = json!(if summary.is_empty() {
                     server.clone()
                 } else {
                     summary
                 });
+                service["truncated"] = json!(truncated);
             }
         }
         let mut service_keys: Vec<_> = services.keys().cloned().collect();
@@ -279,7 +283,15 @@ impl Catalog {
         let directory = if services.is_empty() {
             String::new()
         } else {
-            harness.render(TextId::ContextDiscoveryDirectory,&[("services",&stringify(&json!(service_keys.iter().map(|server|json!({"server":server,"summary":services[server]["summary"]})).collect::<Vec<_>>())))])
+            let shown = |service: &Value| {
+                let summary = service["summary"].as_str().unwrap_or("");
+                if service["truncated"] == true {
+                    harness.render(TextId::ContextDiscoverySummaryTruncated, &[("summary", summary)])
+                } else {
+                    summary.to_owned()
+                }
+            };
+            harness.render(TextId::ContextDiscoveryDirectory,&[("services",&stringify(&json!(service_keys.iter().map(|server|json!({"server":server,"summary":shown(&services[server])})).collect::<Vec<_>>())))])
         };
         let generation = fingerprint(
             &json!({"directory":directory,"definitions":entries.iter().map(|e|e["version"].clone()).collect::<Vec<_>>(),"eager":eager.iter().map(|tool|{
