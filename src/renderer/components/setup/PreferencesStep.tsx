@@ -23,17 +23,11 @@ import { useLanguagePicker } from '../../hooks/useLanguagePicker'
 import { api } from '../../api'
 import { useAppStore } from '../../stores/app.store'
 import type { HaloConfig, ThemeMode } from '../../types'
-import { OrganizationSetupActions } from './OrganizationSetupActions'
 import { HaloLogo } from '../brand/HaloLogo'
 
 interface PreferencesStepProps {
   /** Invoked once preferences are persisted, hands off to LoginSelector. */
-  onContinue: () => void | Promise<void>
-  organizationSetup?: {
-    hasModel: boolean
-    /** Where a successful organization sign-in leads, once preferences are saved. */
-    onSignedIn: () => Promise<void>
-  }
+  onContinue: () => void
 }
 
 // Theme button option metadata, keyed for stable iteration order.
@@ -43,7 +37,7 @@ const THEME_OPTIONS: ReadonlyArray<{ value: ThemeMode; labelKey: string; Icon: t
   { value: 'system', labelKey: 'Follow System', Icon: Monitor }
 ]
 
-export function PreferencesStep({ onContinue, organizationSetup }: PreferencesStepProps) {
+export function PreferencesStep({ onContinue }: PreferencesStepProps) {
   const { t } = useTranslation()
   const { config, setConfig } = useAppStore()
 
@@ -70,7 +64,7 @@ export function PreferencesStep({ onContinue, organizationSetup }: PreferencesSt
     }
   }
 
-  const savePreferencesThen = async (next: () => void | Promise<void>) => {
+  const handleContinue = async () => {
     if (isSubmitting) return
     setIsSubmitting(true)
     try {
@@ -83,10 +77,9 @@ export function PreferencesStep({ onContinue, organizationSetup }: PreferencesSt
       console.error('[PreferencesStep] Failed to persist theme:', err)
     } finally {
       setIsSubmitting(false)
-      await next()
+      onContinue()
     }
   }
-  const handleContinue = () => savePreferencesThen(onContinue)
 
   return (
     <div className="h-full w-full flex flex-col items-center justify-center bg-background p-4 sm:p-8">
@@ -173,11 +166,7 @@ export function PreferencesStep({ onContinue, organizationSetup }: PreferencesSt
           </div>
         </div>
 
-        {organizationSetup ? <OrganizationSetupActions
-          hasModel={organizationSetup.hasModel}
-          onSkip={handleContinue}
-          onSignedIn={() => savePreferencesThen(organizationSetup.onSignedIn)}
-        /> : <>
+        {/* Continue button */}
         <button
           type="button"
           onClick={handleContinue}
@@ -202,7 +191,6 @@ export function PreferencesStep({ onContinue, organizationSetup }: PreferencesSt
             {t('Step {{current}} of {{total}}', { current: 1, total: 2 })}
           </span>
         </div>
-        </>}
       </div>
     </div>
   )

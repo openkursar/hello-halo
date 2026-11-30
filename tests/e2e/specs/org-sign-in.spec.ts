@@ -122,6 +122,15 @@ async function screenshotSizes(page: Page, name: string, target: Locator, info: 
   }
 }
 
+/** The first screen stays as in a build without the sign-in: preferences and Continue only. */
+async function continuePastPreferences(page: Page, info?: TestInfo) {
+  const next = page.getByRole('button', { name: 'Continue', exact: true })
+  await expect(next).toBeVisible()
+  await expect(page.getByRole('button', { name: /Example Org|organization/i })).toHaveCount(0)
+  if (info) await screenshotSizes(page, 'organization-first-run-preferences', next, info)
+  await next.click()
+}
+
 test.describe('configured organization', () => {
   test.use({ productConfigPath: mockProduct, electronEnvironment: mockEnvironment(false) })
 
@@ -130,7 +139,8 @@ test.describe('configured organization', () => {
     test.use({ firstLaunch: 'with-model', selectedModel: expectedModel })
     for (const choice of ['skip', 'confirm'] as const) {
       test(`first conversation uses the selected model after ${choice}`, async ({ acceptanceApp, window, model }, info) => {
-        const signIn = window.getByRole('button', { name: 'Sign in to Example Org', exact: true })
+        const signIn = window.getByRole('button', { name: /^Example Org/ })
+        await continuePastPreferences(window)
         await expect(signIn).toBeVisible()
         const selected = () => {
           const { aiSources, api } = JSON.parse(readFileSync(join(acceptanceApp.profile, '.halo/config.json'), 'utf8'))
@@ -138,7 +148,7 @@ test.describe('configured organization', () => {
         }
         const before = selected()
         expect(before).toMatchObject({ current: 'acceptance-selected', selected: expectedModel, first: 'gpt-4o' })
-        if (choice === 'skip') await window.getByRole('button', { name: 'Skip organization sign-in' }).click()
+        if (choice === 'skip') await window.getByRole('button', { name: 'Skip for now' }).click()
         else {
           await openLogin(acceptanceApp.app, () => signIn.click())
           expect((await control(acceptanceApp.profile, { action: 'confirm', method: 'phone' })).outcome).toBe('succeeded')
@@ -169,20 +179,23 @@ test.describe('configured organization', () => {
       }
       const before = selection()
       if (entry !== 'no-model') expect(before).toMatchObject({ id: 'acceptance-local', model: 'gpt-4o' })
-      const action = window.getByRole('button', { name: 'Sign in to Example Org', exact: true })
+      const homeAction = window.getByRole('button', { name: 'Sign in to Example Org', exact: true })
+      const action = entry === 'home' ? homeAction : window.getByRole('button', { name: /^Example Org/ })
+      if (entry !== 'home') await continuePastPreferences(window, entry === 'first-run' ? info : undefined)
       await expect(action).toBeVisible()
-      if (entry !== 'no-model') await screenshotSizes(window, `organization-${entry}`, action, info)
+      if (entry !== 'home') {
+        await expect(window.getByText('Select a method to start')).toBeVisible()
+        await expect(action).toContainText('One sign-in for Models, Internal systems, and Mail')
+        await expect(window.getByText('Example Cloud', { exact: true })).toHaveCount(0)
+      }
+      await screenshotSizes(window, `organization-${entry}`, action, info)
       const cancelled = await openLogin(app, () => action.click())
       await (await app.browserWindow(cancelled)).evaluate(win => win.close())
       await expect(action).toBeEnabled()
       expect(selection()).toEqual(before)
       if (entry === 'no-model') {
-        await window.getByRole('button', { name: 'Skip organization sign-in' }).click()
-        await expect(window.getByText('Select a method to start')).toBeVisible()
-        await expect(window.getByRole('button', { name: /^Example Org/ })).toContainText('One sign-in for Models, Internal systems, and Mail')
-        await expect(window.getByText('Example Cloud', { exact: true })).toHaveCount(0)
         await window.getByRole('button', { name: 'Skip for now' }).click()
-        await expect(action).toBeVisible()
+        await expect(homeAction).toBeVisible()
       } else {
         await openLogin(app, () => action.click())
         expect((await control(profile, { action: 'confirm', method: 'phone' })).outcome).toBe('succeeded')

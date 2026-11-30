@@ -16,8 +16,6 @@ import { proxyRequiredText } from '../utils/proxy-required-text'
 import { useTranslation } from '../i18n'
 import { Loader2 } from 'lucide-react'
 import { hasAnyAISource, type HaloConfig } from '../types'
-import { isElectron } from '../api/transport'
-import { orgSignInOffered } from '../api/enterprise-identity.api'
 import { HaloLogo } from '../components/brand/HaloLogo'
 import { useOrgSignInStore } from '../stores/org-sign-in.store'
 
@@ -78,9 +76,9 @@ export function SetupPage() {
     }
   }
 
-  // Signing in from either first-run screen enters the app. A model account
-  // that comes with the sign-in is saved after it returns, so none yet counts
-  // as "configure later"; only the flags are written, never overwriting it.
+  // Signing in from the model choice enters the app. A model account that
+  // comes with the sign-in is saved after it returns, so none yet counts as
+  // "configure later"; only the flags are written, never overwriting it.
   const enterAfterOrganizationSignIn = async () => {
     setError(null)
     try {
@@ -126,21 +124,7 @@ export function SetupPage() {
 
   // Render based on derived step (see hasPassedPreferences comment above)
   if (effectiveStep === 'preferences') {
-    const organizationSetup = isElectron() && orgSignInOffered()
-      ? { hasModel: !!config && hasAnyAISource(config.aiSources), onSignedIn: enterAfterOrganizationSignIn }
-      : undefined
-    return <>
-      <PreferencesStep organizationSetup={organizationSetup} onContinue={async () => {
-        if (!organizationSetup?.hasModel) { setHasPassedPreferences(true); return }
-        try {
-          const saved = await api.setConfig({ isFirstLaunch: false })
-          if (!saved.success) throw new Error(saved.error || t('Failed to save settings'))
-          await useAppStore.getState().refreshConfig()
-          await enterApp()
-        } catch (err) { setError(err instanceof Error ? err.message : t('Failed to save settings')) }
-      }} />
-      {error && <p role="alert" className="fixed bottom-4 inset-x-4 text-center text-sm text-destructive">{error}</p>}
-    </>
+    return <PreferencesStep onContinue={() => setHasPassedPreferences(true)} />
   }
 
   if (oauth.login?.redirect) {

@@ -12,6 +12,7 @@ promises:
   optional: Organization sign-in is not required to chat with an already configured model, and controls are absent when the build has no organization configured.
   window: The sign-in window stays open across unrelated capability changes. Closing it cancels the attempt without discarding existing access.
   capabilities: The composer and Settings reflect whether access is missing, connected or expired. Expiry affects only the relevant capability; signing out clears access.
+  first-run: First run is the same as without the sign-in. The preferences screen offers only Continue; the model choice keeps the build's order, with the sign-in in place of the login it stands for, and signing in there enters the app.
   one-place: In Settings the sign-in sits among the AI model accounts, offered as a login while signed out and shown as one card once signed in. A model account that comes with it is chosen and edited in that card, and a login it stands for is not offered separately.
   one-indicator: The composer shows one account indicator that also carries the selected model's quota.
   tool-access: Only the bound command receives organization access, and it stops receiving it after sign-out.
@@ -45,26 +46,26 @@ scenarios:
     steps: [Open the named organization action on the home composer. Cancel and try again.]
     expected: [The organization window opens directly and signing in leaves the selected model unchanged.]
   - id: settings.organization-sign-in.first-run
-    title: Sign in on the first screen with a preconfigured model
-    verifies: [optional, window]
+    title: Sign in from the model choice with a preconfigured model
+    verifies: [optional, first-run, window]
     platforms: *desktop
     profiles: *regression
     evidence: app-e2e
     mode: none
     automation: automated
     requirements: *engine
-    steps: [Sign in on the first preferences screen.]
-    expected: [Halo opens home with the same model and no second account sign-in.]
+    steps: [Continue past the preferences screen. Sign in from the model choice.]
+    expected: [The preferences screen offers only Continue. The model choice offers the sign-in in place of the login it stands for, and signing in opens home with the same model and no second account sign-in.]
   - id: settings.organization-sign-in.no-model
     title: Defer organization access and model setup independently
-    verifies: [optional, window]
+    verifies: [optional, first-run, window]
     platforms: *desktop
     profiles: *regression
     evidence: app-e2e
     mode: none
     automation: automated
     requirements: *engine
-    steps: [Cancel sign-in and skip it on a first-run profile without a model. Defer model setup.]
+    steps: [Continue past the preferences screen on a first-run profile without a model. Cancel the sign-in on the model choice, then defer model setup.]
     expected: [Model setup stays available and skipping it does not select a model.]
   - id: settings.organization-sign-in.lifecycle
     title: Sign in, cancel a renewal, inspect one expiry, and sign out
