@@ -1,0 +1,118 @@
+version: 1
+id: teams.stop-and-wake
+module: teams
+title:
+  en: Stop work without locking anyone out
+  zh: 停止工作而不把成员锁住
+story:
+  en: I can stop what a team member or the lead is doing, and afterwards anyone can still give them new work.
+  zh: 我能停止某位成员或负责人正在做的事，之后任何人仍能给他们派新的工作。
+basis: documented
+references:
+  - src/main/apps/team/DESIGN.md
+  - src/main/apps/runtime/team/DESIGN.md
+  - tests/unit/apps/team/participant-lifecycle.test.ts
+  - tests/unit/apps/runtime/team/orchestration.test.ts
+  - tests/unit/apps/runtime/app-chat-member-surfaces.test.ts
+  - tests/unit/apps/runtime/team/pending-work.test.ts
+promises:
+  ends-work:
+    en: Stopping a member or the lead ends the work running in that conversation, and replies and messages that this work still had on the way do not start it again. When the lead stops a member, the work that member handed out ends too. When a person stops a conversation whose turn started from that person's message in this session, the work that turn handed out ends as well. Where a stop could not record the end of the work, its late messages are refused only until the conversation takes new work or Halo restarts.
+    zh: 停止某位成员或负责人，会结束该对话中正在运行的工作，这份工作仍在途中的回复和消息不会让它重新开始。负责人停止某位成员时，该成员派出去的工作也随之结束。人停止一个对话时，如果这一轮是由此人在本次运行期间的消息发起的，这一轮派出去的工作也会结束。停止未能记下工作已结束时，这份工作迟到的消息只在该对话接到新工作或 Halo 重启之前被拒收。
+  no-lock:
+    en: A stop leaves no lock. The next new message from anyone, whether the person, the lead, any teammate, a periodic check, an answered question or another AI through Halo's interface, reaches the stopped member or lead and starts new work. Nobody needs the stopped work's original assigner.
+    zh: 停止不留锁。之后任何人发来的新消息，无论来自本人、负责人、任一队友、定时检查、已回答的问题，还是其他 AI 通过 Halo 接口发来的，都能送达被停止的成员或负责人并开始新的工作，不需要原派活人出面。
+  no-loss:
+    en: A teammate's message, a check or an answer that arrives while a member's turn is being stopped is not lost; it starts the member's next turn. A person's own message, or one sent through Halo's interface, ends the stopped state as soon as it is sent and starts new work, as it did before.
+    zh: 成员的一轮正被停止时，到达的队友消息、巡检或回答不会丢失，会作为该成员下一轮的开始。人本人的消息，或通过 Halo 接口发来的消息，在发送时就结束停止状态并开始新工作，这与以前一致。
+  respect:
+    en: A member or lead woken after a person's stop acts on the new message and does not resume the stopped work on its own.
+    zh: 在人工停止之后被唤醒的成员或负责人，只处理新消息的内容，不会自行恢复被停止的工作。
+questions:
+  - en: When the stopped turn did not start from a person's message in this session (for example a lead woken by a check after a restart), a person's stop ends only that turn and not the work it handed out. Should it also end the handed-out work?
+    zh: 当被停止的这一轮不是由本次运行期间人的消息发起的（例如重启后由巡检唤醒的负责人），人按停止只结束这一轮，不结束它派出去的工作。是否也应该结束派出去的工作？
+scenarios:
+  - id: teams.stop-and-wake.peer-hand-off
+    title:
+      en: Wake a member stopped in the middle of work a teammate handed it
+      zh: 唤醒在执行队友转交工作时被停止的成员
+    verifies: [ends-work, no-lock]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: planned
+    variants:
+      waker: [person, lead, teammate, halo-api]
+    preconditions:
+      - en: A standing team on one computer; the lead assigned the coder, and the coder handed a review to the reviewer.
+        zh: 同一台电脑上的持久团队；负责人给编码派了活，编码又把评审转给了评审成员。
+    steps:
+      - en: The lead stops the coder while the review is running, then the coder's late reply to the reviewer arrives.
+        zh: 在评审进行中由负责人停止编码，然后编码迟到的回复送达评审成员。
+      - en: After the stop, the waker of this variant sends the reviewer a new message.
+        zh: 停止之后，由本变体的唤醒者给评审成员发一条新消息。
+    expected:
+      - en: The review stops with the coder, and the late reply neither appears as new work nor restarts the review.
+        zh: 评审随编码一起停止；迟到的回复既不作为新工作出现，也不会重新启动评审。
+      - en: The new message is delivered and the reviewer works on it, and the sender is not told the reviewer needs a new assignment from its controller.
+        zh: 新消息送达，评审成员处理它，发送者也不会收到“需要控制者重新派活”的拒绝。
+    notes:
+      en: Not yet bound to an application journey. The participant service and message bus are covered by unit tests with a real store. They do not prove the person or Halo-interface variants end to end.
+      zh: 尚未绑定应用旅程。参与者服务与消息总线已由使用真实存储的单元测试覆盖；这些不能端到端证明“本人”和“Halo 接口”两个变体。
+
+  - id: teams.stop-and-wake.message-during-stop
+    title:
+      en: Keep a message that arrives while a member's turn is being stopped
+      zh: 保住成员一轮正被停止时到达的消息
+    verifies: [no-loss]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: planned
+    variants:
+      sender: [teammate, check, answer, person, halo-api]
+    preconditions:
+      - en: The lead is stopping the reviewer, and the reviewer's turn has not ended yet.
+        zh: 负责人正在停止评审成员，评审成员的这一轮还没有结束。
+    steps:
+      - en: The sender of this variant sends the reviewer a message before that turn has ended.
+        zh: 在这一轮结束之前，由本变体的发送方给评审成员发一条消息。
+    expected:
+      - en: A teammate's message, a check or an answer is not reported as joining the running turn; it starts the reviewer's next turn as new work once the stopped turn has ended.
+        zh: 队友消息、巡检或回答不会被报告为已进入正在运行的那一轮；被停止的一轮结束后，它作为评审成员下一轮的新工作开始。
+      - en: A person's message, or one sent through Halo's interface, starts new work when it is sent, as before.
+        zh: 人本人的消息，或通过 Halo 接口发来的消息，在发送时就开始新工作，与以前一致。
+      - en: In every variant the message is handled; none disappears with the ending turn.
+        zh: 每个变体中消息都得到处理，没有一条随正在结束的那一轮消失。
+    notes:
+      en: Not yet bound to an application journey. Unit tests cover a teammate's message with the real message bus, the team runtime asking the participant service whether the turn is being stopped, and that service's real answer before and after a restart. Checks, answers and the person and Halo-interface paths are not covered while a stop is in progress.
+      zh: 尚未绑定应用旅程。单元测试覆盖了：用真实消息总线投递的队友消息、团队运行时向参与者服务询问这一轮是否正被停止，以及该服务在重启前后给出的真实判断。停止进行中的巡检、回答以及人本人和 Halo 接口路径都没有覆盖。
+
+  - id: teams.stop-and-wake.check-after-stop
+    title:
+      en: Let a periodic check and an answered question wake a stopped lead
+      zh: 让定时检查和已回答的问题唤醒被停止的负责人
+    verifies: [ends-work, no-lock, respect]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: planned
+    preconditions:
+      - en: The lead runs a fifteen-minute progress check in a task and has an open question to the person.
+        zh: 负责人在某个任务中设置了 15 分钟巡检，并有一个待人回答的问题。
+    steps:
+      - en: Press stop in the lead's task conversation, wait for the next check, then answer the open question.
+        zh: 在负责人的任务对话中按停止，等待下一次巡检，然后回答待决问题。
+      - en: Restart Halo and wait for a later check.
+        zh: 重启 Halo，等待之后的一次巡检。
+    expected:
+      - en: Each check and the answer start a new turn that can message teammates, before and after the restart.
+        zh: 重启前后，每次巡检和这次回答都会开启新的一轮，且能给队友发消息。
+      - en: Reports from the work that was stopped do not reach the lead, and the lead does not resume the stopped work without being asked.
+        zh: 被停止工作的回报不会送达负责人，负责人也不会在未经要求时自行恢复被停止的工作。
+    notes:
+      en: Not yet bound to an application journey. Unit tests cover the participant service, the check and answer wake paths, and the chat entry that lets a check wake a stopped lead while a turn-end notice does not, with a scripted session layer and no engine. The lead-after-restart path is covered only at the participant-service level, and the model's behavior after waking is not covered.
+      zh: 尚未绑定应用旅程。单元测试覆盖了参与者服务、巡检与回答的唤醒路径，以及聊天入口“巡检能唤醒被停止的负责人、回合结束通知不能”的接线（会话层为替身，无引擎）。重启后的负责人只在参与者服务层有覆盖，模型被唤醒后的行为没有覆盖。

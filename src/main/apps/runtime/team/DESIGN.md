@@ -1746,8 +1746,34 @@ current runtime team prompt supplies the live-delivery contract.
 for genuine human-input and user-stop events; the agent layer owns the binding. Endpoint registration is memory-only; unused chats do not
 write request records. Source stop invalidates cached tool generations before
 awaiting member cancellation, discards queued mail, and prevents cancelled turn
-reports from waking the source. Only explicit controller continuation unlocks a
-stopped member. Idle resource disposal does not imply task completion.
+reports from waking the source. Idle resource disposal does not imply task completion.
+
+A stop ends the work that was running, not the conversation. New work addressed
+to a stopped member or lead (a teammate's message, a check, an answered
+question, a person's input) runs under a request of its own, while the stopped
+request stays cancelled, so whatever that work still had in flight is refused.
+No one needs the stopped work's controller to wake it. New work keeps the
+controller recorded before the stop and records a sender only when it controls
+the member, so the same controller can stop it again. A teammate's own message
+sent before the stop and delivered after it is new work; messages that belong to
+the stopped work are still dropped.
+
+For a teammate's message, a check or an answer, sending only reopens delivery
+(`continueTarget`; `admitWake` for checks and answers). The member's work changes
+hands when that turn starts: `adoptRequest` for a message that carries a request,
+`beginWake` for a turn without one (a local or relayed check, an answered question,
+`run_start`). So a stop still being applied keeps recognizing the turn it ends by
+its assignment. Until that turn has ended, such input waits in the mailbox instead
+of joining the dying turn (`turnStopped`, read by `deliverMidTurn`), and starts the
+next turn. A person's input, typed in Halo or sent through its interface, and a
+teammate's message relayed from another machine to a standing team start their
+own request as soon as they reach the member (`beginRequest`), as before, without
+waiting for the stopped turn to end. A relayed turn-end
+notice (`member_stopped`) never renews stopped work: it reports that work.
+A helper woken this way is also bound to each ancestor's conversation, so stopping
+any of them stops it. A person's stop of a conversation whose current turn did not
+start from that person's input in this session still stops only that turn, not
+what it handed out; that gap predates this rule.
 
 Turn-report quiescence includes batches awaiting handoff. `hasPendingEpoch` remains
 true until an accepted handoff or final discard settles; orchestration uses that

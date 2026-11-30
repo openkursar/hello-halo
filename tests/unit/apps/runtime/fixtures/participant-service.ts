@@ -42,6 +42,11 @@ export function createScopedParticipantService() {
         sourceRequests.set(conversationId, id)
         requests.add(id)
       },
+      beginWake(target: { teamId: string; epochId: string; appId: string }) {
+        if (!valid(target)) throw new Error('This fixture has no authority for the requested work.')
+      },
+      admitWake(_target: { teamId: string; epochId: string; appId: string }) {},
+      isWorkStopped(_target: { teamId: string; epochId: string; appId: string }) { return false },
       sourceState(conversationId: string) { return { requestId: sourceRequests.get(conversationId), stopped: false } },
       releaseRunSource(conversationId: string, id: string) { if (sourceRequests.get(conversationId) === id) sourceRequests.delete(conversationId) },
       async stopSource(conversationId: string) {

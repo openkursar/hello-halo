@@ -633,6 +633,32 @@ describe('TeamOrchestration', () => {
       expect(pendings[1].teamContext.origin).toBeUndefined()
     })
 
+    it('lets a check and an answered question reach a member whose work was stopped', async () => {
+      seedTeam(store, { collabMode: 'free' })
+      const epoch = makeEpoch(store)
+      const { deps, pendings } = makeSession()
+      const researcherKey = buildTeamSessionKey(RESEARCHER_APP, TEAM_ID, epoch.id)
+      let orch: ReturnType<typeof createOrchestration>
+      const channel = createMessageBus({ store, hooks: { wakeTarget: (p) => orch.wakeTarget(p), isBusy: (k) => orch.isBusy(k) } })
+      const admitWake = vi.fn(() => channel.continueSession(researcherKey))
+      orch = createOrchestration({ store, bus: channel, session: deps, hasPendingEscalation: () => false, admitWake })
+
+      channel.cancelSession(researcherKey)
+      await orch.wakeForCheck({ teamId: TEAM_ID, epochId: epoch.id, appId: RESEARCHER_APP, body: '[Periodic check] look', onBusy: 'buffer' })
+      await flush()
+      expect(admitWake).toHaveBeenCalledWith({ teamId: TEAM_ID, epochId: epoch.id, appId: RESEARCHER_APP })
+      expect(pendings.at(-1)?.teamContext.kind).toBe('periodic_check')
+      pendings.at(-1)!.resolve('Checked.')
+      await flush()
+
+      channel.cancelSession(researcherKey)
+      expect(await orch.resumeFromEscalation({ teamId: TEAM_ID, epochId: epoch.id, appId: RESEARCHER_APP, response: 'Go ahead.' })).toBe(true)
+      await flush()
+      expect(admitWake).toHaveBeenCalledTimes(2)
+      expect(pendings.at(-1)?.conversationId).toBe(researcherKey)
+      expect(vi.mocked(deps.sendAppChatMessage).mock.calls.at(-1)?.[0].message).toContain('Go ahead.')
+    })
+
     it('a check that serves an outside request wakes with that request\u2019s origin', async () => {
       seedTeam(store, { collabMode: 'free' })
       const epoch = makeEpoch(store)
@@ -1069,6 +1095,43 @@ describe('TeamOrchestration', () => {
       expect(original.recordedMessages?.[0].provenance?.source).toBe('team-message')
 
       pendings[0].resolve('done')
+      await flush()
+    })
+
+    it('keeps a message out of a turn being stopped and starts the member’s next turn with it', async () => {
+      seedTeam(store, { collabMode: 'free' })
+      const epoch = makeEpoch(store)
+      const { deps, pendings, injected } = makeSession({ acceptMidTurn: true })
+      const stoppedWork = new Set<string>()
+      bus = createMessageBus({
+        store,
+        hooks: {
+          wakeTarget: (p) => orch.wakeTarget(p),
+          getTurnIdentity: (k) => deps.getTurnIdentity?.(k),
+          isBusy: (k) => orch.isBusy(k),
+          deliverMidTurn: (p) => orch.deliverMidTurn(p),
+        },
+      })
+      const orch = createOrchestration({
+        store, bus, session: deps, hasPendingEscalation: () => false,
+        turnStopped: (target) => stoppedWork.has(target.appId),
+      })
+
+      await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: LEAD_APP, to: 'researcher', message: 'do T1', wait: false })
+      await flush()
+      expect(deps.sendAppChatMessage).toHaveBeenCalledTimes(1)
+
+      stoppedWork.add(RESEARCHER_APP)
+      const late = await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: TESTER_APP, to: 'researcher', message: 'my data is ready', wait: false })
+      expect('messageId' in late && late.delivery).not.toBe('mid_turn')
+      expect(injected).toHaveLength(0)
+      expect(bus.hasBufferedMessages(epoch.id)).toBe(true)
+
+      pendings[0].resolve('stopped')
+      await flush()
+      expect(deps.sendAppChatMessage).toHaveBeenCalledTimes(2)
+      expect(vi.mocked(deps.sendAppChatMessage).mock.calls[1][0].message).toContain('my data is ready')
+      pendings[1].resolve('done')
       await flush()
     })
 

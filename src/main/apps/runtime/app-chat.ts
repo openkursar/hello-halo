@@ -735,6 +735,10 @@ async function runAppChatTurn(
     }
     const fromHuman = !!request.collaborationRequestId || teamContext.personalChat || (teamContext.kind ?? 'human_message') === 'human_message'
     if (getActiveTeamRuntime()?.noteEpochTurn(teamContext.teamId, teamContext.epochId, fromHuman) === false) throw new Error('This task is closed; a human must resume it.')
+    // A relayed turn-end notice arrives without its request; it reports the stopped work, not new work.
+    if (!caller.requestId && teamContext.kind !== 'member_stopped') {
+      participants.beginWake({ teamId: teamContext.teamId, epochId: teamContext.epochId, appId })
+    }
     teamRequestId = participants.requestId(caller)
     participants.capture({ ...caller, requestId: teamRequestId })()
     reportAllowed = participants.reportGuard(teamContext.teamId, teamContext.epochId, teamRequestId)

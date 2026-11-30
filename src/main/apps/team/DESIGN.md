@@ -476,6 +476,14 @@ is private to its host and never enters public participant records or snapshots.
 `participant-service.ts` admits allocation and continuation against those records.
 A controller may interrupt only its current assignment. Sending a reply does not
 transfer control, and queued model input does not seize an active human turn.
+A stop leaves no lock: the next new request from anyone (person, lead, teammate,
+check) becomes the member's work, while the stopped request and its descendants
+stay refused. When the stop could not record a cancellation, a message from the
+stopped work's request tree is refused only until the member takes new work or
+Halo restarts; after that only recorded cancellations count. New work keeps the
+controller recorded before the stop, so a member woken after a stop can be stopped
+by the same controller as one that was never stopped; a sender becomes controller
+only when it controls the member, and a person's own input clears the record.
 An allocated identity survives uncertain publication or dispatch, so callers can
 retry the same handle without creating duplicate collaborators. Local execution
 profiles and workspace ownership stay separate from portable participant identity.

@@ -106,6 +106,8 @@ const { buildPromptContext, getDelegatedPolicy } = vi.hoisted(() => ({
 const teamRuntimeReady = vi.hoisted(() => ({ current: true }))
 const teamAuthority = vi.hoisted(() => ({ ready: true,
   current: null as ReturnType<typeof import('./fixtures/participant-service').createScopedParticipantService> | null,
+  // The real participant service, for turns whose admission depends on how a stop left the conversation.
+  real: null as import('../../../../src/main/apps/team/participant-service').ParticipantService | null,
 }))
 const participantFixture = vi.hoisted(() => ({ current: null as import('../../../../src/main/apps/runtime/team/participant-execution').ResolvedParticipant | null }))
 vi.mock('../../../../src/main/apps/runtime/team/participant-execution', () => ({
@@ -117,7 +119,7 @@ vi.mock('../../../../src/main/apps/team', async importOriginal => {
   teamAuthority.current = createScopedParticipantService()
   return { ...actual, getTeamStore: () => participantFixture.current ? { getTeamById: () => ({ ephemeral: true }) } : null,
     getTeamService: () => teamAuthority.ready
-      ? { participants: teamAuthority.current!.service, getCollaborationScope: () => null, getCollabForConversation: () => null } : null }
+      ? { participants: teamAuthority.real ?? teamAuthority.current!.service, getCollaborationScope: () => null, getCollabForConversation: () => null } : null }
 })
 vi.mock('../../../../src/main/apps/runtime/team', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -387,6 +389,16 @@ import { buildLocalSessionKey, getAppChatConversationId } from '../../../../src/
 import * as conversationMcp from '../../../../src/main/apps/conversation-mcp'
 import { registerExecutionHost } from './fixtures/execution-host'
 import { getActiveTeamRuntime } from '../../../../src/main/apps/runtime/team'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createMessageBus } from '@hello-halo/agent-sdk/collaboration'
+import { createDatabaseManager } from '../../../../src/main/platform/store/database-manager'
+import { TeamStore } from '../../../../src/main/apps/team/store'
+import { MIGRATION_NAMESPACE, migrations } from '../../../../src/main/apps/team/migrations'
+import { createParticipantService } from '../../../../src/main/apps/team/participant-service'
+import { createWorkMembership } from '../../../../src/main/apps/runtime/team/membership'
+import type { TeamTriggerContext } from '../../../../src/shared/apps/team-types'
 
 beforeEach(() => {
   registerExecutionHost(getActiveTeamRuntime as any)
@@ -1350,5 +1362,62 @@ describe('a person asking about team work is told which standing teams it serves
     } finally {
       clearImPermissionContext(conversationId)
     }
+  })
+})
+
+describe('a lead that a person stopped', () => {
+  const STOP_TEAM = 'stop-team'
+  const STOP_WORK = 'stop-work'
+  const leadKey = buildTeamSessionKey(app.id, STOP_TEAM, STOP_WORK)
+  const lead = { teamId: STOP_TEAM, epochId: STOP_WORK, callerAppId: app.id }
+  let directory: string
+  let database: ReturnType<typeof createDatabaseManager>
+  let participants: ReturnType<typeof createParticipantService>
+
+  beforeEach(async () => {
+    keptMemberContext()
+    directory = await mkdtemp(join(tmpdir(), 'halo-stopped-lead-'))
+    database = createDatabaseManager(join(directory, 'state.db'))
+    database.runMigrations(database.getAppDatabase(), MIGRATION_NAMESPACE, migrations)
+    const store = new TeamStore(database.getAppDatabase())
+    store.insertTeam({ id: STOP_TEAM, name: 'Team', owningSpaceId: 'space-1', goal: '', leadAppId: app.id, memberSourcing: 'manual',
+      collabMode: 'free', escalationRouting: 'user', status: 'idle', currentEpochId: null, createdAt: 1, updatedAt: 1 })
+    store.insertEpoch({ id: STOP_WORK, teamId: STOP_TEAM, startedAt: 1, endedAt: null, endReason: null, summary: null, lifecycle: 'conversation' })
+    for (const appId of [app.id, 'app-peer']) store.addMember({ teamId: STOP_TEAM, appId, memberName: appId, role: appId,
+      isLead: appId === app.id, aiProvisioned: false, addedAt: 1 })
+    const bus = createMessageBus({ store: createWorkMembership(store), hooks: { isBusy: () => false, wakeTarget: async () => {} } })
+    participants = createParticipantService({ store, getRuntime: () => ({ bus, stopMemberTurn: vi.fn(async () => false), discardReports: vi.fn() }) })
+    teamAuthority.real = participants
+    participants.beginRequest(leadKey, 'person-request')
+    await participants.stopSource(leadKey)
+    expect(() => participants.capture(lead)).toThrow(/stopped/)
+    send.mockClear()
+  })
+
+  afterEach(async () => {
+    teamAuthority.real = null
+    database.closeAll()
+    await rm(directory, { recursive: true, force: true })
+  })
+
+  function wake(kind: TeamTriggerContext['kind']): Parameters<typeof sendAppChatMessage>[0] {
+    return {
+      appId: app.id, spaceId: 'space-1', message: 'Scheduled follow-up', conversationId: leadKey,
+      teamContext: { teamId: STOP_TEAM, epochId: STOP_WORK, kind, fromAppId: null, wait: false, correlationId: `wake-${kind}` },
+    }
+  }
+
+  it('runs a periodic check as new work that can message teammates', async () => {
+    await sendAppChatMessage(wake('periodic_check'))
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(() => participants.capture(lead)()).not.toThrow()
+    expect(participants.requestAllowed(participants.continueTarget(lead, 'app-peer'))).toBe(true)
+  })
+
+  it('does not let a notice that a member’s turn ended wake it', async () => {
+    const outcome = await sendAppChatMessage(wake('member_stopped')).then(() => 'ran', (error: Error) => error.message)
+    expect(outcome).toMatch(/stopped/)
+    expect(send).not.toHaveBeenCalled()
+    expect(() => participants.capture(lead)).toThrow(/stopped/)
   })
 })
