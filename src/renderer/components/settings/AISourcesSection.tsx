@@ -29,7 +29,7 @@ import { orgSignInOffered } from '../../api/enterprise-identity.api'
 import { useOrgSignInStore } from '../../stores/org-sign-in.store'
 import { OrgAccountCard, ORG_CARD_ID } from '../org-sign-in/OrgAccountCard'
 import { OrgSignInOption } from '../org-sign-in/OrgSignInOption'
-import { organizationOptionIndex, orgMailboxSetupCapability, orgSettingsPlacement } from '../org-sign-in/org-sign-in-view'
+import { organizationOptionIndex, orgCardAccount, orgMailboxSetupCapability, orgSettingsPlacement } from '../org-sign-in/org-sign-in-view'
 
 const SubagentModelsManager = lazy(() => import('../subagent-models/SubagentModelsManager'))
 
@@ -180,8 +180,7 @@ export function AISourcesSection({ config, setConfig }: AISourcesSectionProps) {
   const startOrgSignIn = useOrgSignInStore(s => s.start)
   const organizationSources = organization ? aiSources.sources.filter(source => source.managedBy === 'organization') : []
   const orgSource = organizationSources[0]
-  // Signed out, the sign-in has no account, even before its logout's removal reaches this view.
-  const orgAccount = orgState?.status === 'signed-out' ? undefined : orgSource
+  const orgAccount = orgCardAccount(orgState, orgSource)
   const orgPlacement = organization ? orgSettingsPlacement(orgState, orgReadFailed, isElectron(), !!orgAccount) : 'none'
   const orgCardId = orgAccount?.id ?? ORG_CARD_ID
   const listedSources = orgSource ? aiSources.sources.filter(source => source !== orgSource) : aiSources.sources

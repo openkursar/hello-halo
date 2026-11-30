@@ -278,10 +278,16 @@ export interface AISource {
   id: string
   /**
    * Who maintains this account instead of the user: `server-env` — the server
-   * deployment environment; `organization` — it comes and goes with the
-   * organization sign-in, which presents it.
+   * deployment environment; `organization` — the one account of its type, which
+   * the organization sign-in presents and signs in.
    */
   managedBy?: 'server-env' | 'organization'
+  /**
+   * The organization's account signed in through the account's own login
+   * instead of the organization sign-in: it renews and signs out like any
+   * account and outlasts the organization sign-in. Set only by sign-ins.
+   */
+  signedInWith?: 'direct'
   /** Display name, user-defined */
   name: string
   /** Provider ID (e.g., 'anthropic', 'deepseek', 'custom') */
@@ -643,6 +649,15 @@ export function createEmptyAISourcesConfig(): AISourcesConfig {
 export function getCurrentSource(config: AISourcesConfig): AISource | null {
   if (!config.currentId) return null
   return config.sources.find(s => s.id === config.currentId) || null
+}
+
+/**
+ * The organization's account holding a credential the organization sign-in
+ * issued, as opposed to one from the account's own login, which renews and
+ * signs out like any account's.
+ */
+export function isOrganizationIssued(source: Pick<AISource, 'managedBy' | 'signedInWith'>): boolean {
+  return source.managedBy === 'organization' && !source.signedInWith
 }
 
 /**

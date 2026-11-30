@@ -180,7 +180,12 @@ baseline in for an hour.
 A build resolves one identity token from the provider declared in
 `product.json.identityProvider`: its selected signed-in account when current,
 otherwise its first configured signed-in account. Failed token renewal never
-substitutes another account, and forced sign-in targets that same source.
+substitutes another account, and forced sign-in targets that same source. When
+the provider's account comes with the organization sign-in, that account is the
+identity: one the sign-in issued signs in again through it (joining an exchange
+under way), one signed in with the account's own login logs in again like any
+account, and with no token the status reads `organization` and the renderer
+opens the organization sign-in, as for any signed-out identity.
 "My publications" reads and unpublishes against the primary store source —
 reads included.
 

@@ -353,6 +353,7 @@ test.describe('model account that comes with the sign-in', () => {
     await indicator(window).hover()
     const popover = window.getByTestId('org-sign-in-popover')
     await expect(rows(popover, 'ready')).toHaveText(capabilityLabels.map(label => `${label}Connected`))
+    await expect(popover.getByTestId('org-model-account')).toHaveText('Example trial modelsConnected')
     await expect(popover.getByTestId('org-sign-in-quota')).toContainText('680')
     await screenshotSizes(window, 'composer-popover-quota', popover, info, async () => {
       await window.keyboard.press('Escape')
@@ -407,6 +408,65 @@ test.describe('model account that comes with the sign-in', () => {
       await indicator(window).hover()
     })
     await window.keyboard.press('Escape')
+  })
+})
+
+test.describe('model account signed in with its own login', () => {
+  test.use({ productConfigPath: mockProduct, electronEnvironment: mockEnvironment(false) })
+
+  test('outlasts a start without the organization sign-in and signs out like any account', orgCase('direct-account-restart'), async ({ acceptanceApp }, info) => {
+    const configFile = join(acceptanceApp.profile, '.halo/config.json')
+    const readConfig = () => JSON.parse(readFileSync(configFile, 'utf8'))
+    const window = await acceptanceApp.restart(() => {
+      const config = readConfig()
+      const now = new Date().toISOString()
+      config.aiSources.sources.push({
+        id: 'org-account', name: 'Example Org', provider: 'example-cloud', authType: 'oauth', managedBy: 'organization', signedInWith: 'direct',
+        accessToken: 'contractor-token', refreshToken: 'contractor-refresh', tokenExpires: Date.now() + 3_600_000, model: 'example-model',
+        availableModels: [{ id: 'example-model', name: 'Example model' }], user: { name: 'Contractor Member', uid: 'contractor' }, createdAt: now, updatedAt: now,
+      })
+      config.aiSources.currentId = 'org-account'
+      writeFileSync(configFile, JSON.stringify(config, null, 2))
+    })
+    await expect.poll(async () => (await readState(window)).status).toBe('signed-out')
+    // The start settled signed out, which logs out only what the sign-in issued.
+    expect(readConfig().aiSources.sources.map((source: { id: string }) => source.id)).toContain('org-account')
+    expect(readConfig().aiSources.currentId).toBe('org-account')
+
+    await navigateToChat(window)
+    await expect(indicator(window)).toHaveAttribute('data-tone', 'ok')
+    await expect(invitation(window)).toHaveCount(0)
+    await indicator(window).hover()
+    const popover = window.getByTestId('org-sign-in-popover')
+    await expect(popover).toContainText('Contractor Member')
+    await expect(popover.getByTestId('org-model-account')).toHaveText('Example trial modelsConnected')
+    await screenshotSizes(window, 'composer-popover-direct', popover, info, async () => {
+      await window.keyboard.press('Escape')
+      await window.mouse.move(0, 0)
+      await indicator(window).hover()
+    })
+    await window.keyboard.press('Escape')
+
+    await navigateToSettings(window)
+    const card = settingsCard(window)
+    await expect(card).toHaveAttribute('data-ai-source-id', 'org-account')
+    await expect(card).toContainText('example-model')
+    await expect(card).toContainText('Contractor Member')
+    await expect(signInOption(window)).toHaveCount(0)
+    const opened = await openCard(window)
+    // The organization's own sign-in is offered beside Sign out; it lands on this same account.
+    await expect(opened.getByTestId('org-account-sign-in')).toHaveText('Sign in')
+    await expect(opened.getByTestId('org-capability')).toHaveCount(0)
+    await expect(opened.getByText('Tools that use this sign-in')).toHaveCount(0)
+    await screenshotSizes(window, 'settings-card-direct', card, info, async () => { await openCard(window) })
+    await opened.getByRole('button', { name: 'Sign out', exact: true }).click()
+    const dialog = window.getByRole('alertdialog')
+    await expect(dialog).toContainText('example-model is removed from your models.')
+    await expect(dialog.getByRole('checkbox')).toHaveCount(0)
+    await dialog.getByRole('button', { name: 'Sign out', exact: true }).click()
+    await expect.poll(() => readConfig().aiSources.sources.map((source: { id: string }) => source.id)).not.toContain('org-account')
+    await expect(settingsCard(window)).toHaveCount(0)
+    await expect(signInOption(window)).toBeVisible()
   })
 })
 

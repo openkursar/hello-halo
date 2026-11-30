@@ -8,7 +8,10 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { OrgSignInState } from '../../../src/shared/types/enterprise-identity'
 
-const env = vi.hoisted(() => ({ desktop: true, state: null as OrgSignInState | null, quota: null as null | { total: number; remaining: number } }))
+const env = vi.hoisted(() => ({
+  desktop: true, state: null as OrgSignInState | null, quota: null as null | { total: number; remaining: number },
+  config: null as null | { aiSources: { sources: unknown[] } },
+}))
 
 vi.mock('../../../src/renderer/i18n', () => ({
   useTranslation: () => ({ t: (text: string, values?: Record<string, unknown>) => text.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name] ?? '')) }),
@@ -16,13 +19,14 @@ vi.mock('../../../src/renderer/i18n', () => ({
 }))
 vi.mock('../../../src/renderer/api/transport', () => ({ isElectron: () => env.desktop }))
 vi.mock('../../../src/renderer/api/enterprise-identity.api', () => ({ orgSignInOffered: () => true }))
+vi.mock('../../../src/renderer/api', () => ({ api: {} }))
 vi.mock('../../../src/renderer/stores/org-sign-in.store', () => {
   const store = () => ({ state: env.state, readFailed: false, lastResult: null, start: () => {}, retry: vi.fn(), signIn: vi.fn() })
   return { useOrgSignInStore: (select: (value: ReturnType<typeof store>) => unknown) => select(store()) }
 })
 vi.mock('../../../src/renderer/stores/app.store', () => {
-  const store = { config: null, openWorkMailboxSettings: vi.fn() }
-  return { useAppStore: (select: (value: typeof store) => unknown) => select(store) }
+  const store = () => ({ config: env.config, openWorkMailboxSettings: vi.fn() })
+  return { useAppStore: (select: (value: ReturnType<typeof store>) => unknown) => select(store()) }
 })
 vi.mock('../../../src/renderer/components/ai-config/QuotaPill', () => ({
   QuotaRing: () => createElement('span', { 'data-ring': true }),
@@ -52,6 +56,7 @@ describe('the composer organization indicator', () => {
     env.desktop = true
     env.state = signedOut
     env.quota = null
+    env.config = null
   })
 
   it('stays beside send while signed out, as the amber mark', () => {
@@ -77,5 +82,13 @@ describe('the composer organization indicator', () => {
     env.desktop = false
     expect(render({ invitation: true })).toBe('')
     expect(render({ quotaSourceId: 'cloud' })).toContain('data-tone="attention"')
+  })
+
+  it('stays calm with no invitation for the model account signed in with its own login', () => {
+    env.config = { aiSources: { sources: [{
+      id: 'org', provider: 'cloud', authType: 'oauth', managedBy: 'organization', signedInWith: 'direct', accessToken: 'tok', user: { name: 'Contractor' },
+    }] } }
+    expect(render({ quotaSourceId: 'org' })).toContain('data-tone="ok"')
+    expect(render({ invitation: true })).toBe('')
   })
 })

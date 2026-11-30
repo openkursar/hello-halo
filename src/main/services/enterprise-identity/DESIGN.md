@@ -89,8 +89,9 @@ capability is signed in again from the card's own action. Nothing retries on a
 timer. The account is the organization's and always carries the sign-in's
 name from the build's configuration; its editor offers no name. The composer shows one
 indicator for the sign-in and the selected model's quota. The AI sources
-manager adds those accounts as their capabilities become ready and logs them
-out (removes them, like any account's logout) when the sign-in ends; for each
+manager adds those accounts as their capabilities become ready, in place of
+the personal accounts of their types, and logs the ones it issued out (removes
+them, like any account's logout) when the sign-in ends; for each
 it asks `issueModelAccountCredential`,
 which issues a credential for the account's `audience` while its `capability`
 is ready. That credential is returned to the caller only, never written to the
@@ -101,7 +102,12 @@ passed to `beginSignIn` as an alternative; when the person picks it, the
 attempt ends with `{ alternative }` (only an id the host offered), which is not
 an organization sign-in. The renderer's sign-in store then runs that account's
 own login in Halo's login window and reloads settings, as one in-flight run
-shared by every caller.
+shared by every caller. That login signs in the organization's model account
+on its own (see the AI sources design), which outlasts the organization
+sign-in's end, so the card counts it as signed in and offers Sign out, which
+logs that account out like any account; while the organization is signed out it
+also offers Sign in, whose either way of signing in lands on that same account,
+its references kept and the credential it replaces revoked.
 
 `enterpriseIdentity.mail` names the organization's mail servers and the
 capability that brings the person's own mailbox. The provider's optional

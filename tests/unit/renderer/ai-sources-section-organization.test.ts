@@ -103,6 +103,19 @@ describe('the organization sign-in among the AI model accounts', () => {
     expect(html).not.toContain('Use Example Org for new chats')
   })
 
+  it('keeps an account signed in with its own login on the card, signed in, after the sign-in ended', () => {
+    env.offered = true
+    env.state = { ...active, status: 'signed-out', account: undefined, capabilities: active.capabilities.map(c => ({ ...c, status: 'missing' as const })) }
+    const direct: AISource = { ...brought, accessToken: 'tok', signedInWith: 'direct', user: { name: 'Contractor', uid: 'c1' } }
+    const html = render({ version: 2, currentId: 'org', sources: [own, direct] })
+    expect(html.match(/data-testid="org-account-card"/g)).toHaveLength(1)
+    expect(html).not.toContain('data-testid="org-sign-in-option"')
+    expect(html).toContain('org-model')
+    expect(html).toContain('Contractor')
+    expect(html).toContain('aria-label="Use Example Org for new chats"')
+    expect(html).not.toContain('Cloud account')
+  })
+
   it('leaves the list unchanged in a build without the sign-in', () => {
     env.offered = false
     env.state = active

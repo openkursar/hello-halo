@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { joinLabels, orgIndicatorView, orgMailboxSetupCapability, orgMailboxUsesClientPassword, orgModelAccountRows, organizationOptionIndex, orgSettingsPlacement, orgSetupEntryView, orgSignInCardView } from '../../../src/renderer/components/org-sign-in/org-sign-in-view'
+import { joinLabels, orgAccountSignedInDirectly, orgCardAccount, orgIndicatorView, orgMailboxSetupCapability, orgMailboxUsesClientPassword, orgModelAccountRows, organizationOptionIndex, orgSettingsPlacement, orgSetupEntryView, orgSignInCardView } from '../../../src/renderer/components/org-sign-in/org-sign-in-view'
 import type { OrgSignInState } from '../../../src/shared/types/enterprise-identity'
 
 const base: OrgSignInState = {
@@ -206,5 +206,50 @@ describe('the model accounts the sign-in lists', () => {
   it('follows its capability while that is not ready, whatever token it holds', () => {
     const expired: OrgSignInState = { ...state, capabilities: [{ id: 'intranet', label: 'Internal systems', status: 'expired' }] }
     expect(statuses(expired, [{ provider: 'example-cloud', accessToken: 'tok' }])).toEqual([['example-cloud', 'expired'], ['other-cloud', 'missing']])
+  })
+})
+
+describe('the model account signed in through its own login', () => {
+  const signedOut: OrgSignInState = {
+    ...base, status: 'signed-out',
+    capabilities: base.capabilities.map(c => ({ ...c, status: 'missing' as const })),
+    modelAccounts: [{ aiSourceType: 'cloud', label: 'Trial models', capability: 'intranet' }],
+  }
+  const direct = { provider: 'cloud' as const, accessToken: 'tok', signedInWith: 'direct' as const }
+
+  it('counts only while it holds a token', () => {
+    expect(orgAccountSignedInDirectly(direct)).toBe(true)
+    expect(orgAccountSignedInDirectly({ ...direct, accessToken: '' })).toBe(false)
+    expect(orgAccountSignedInDirectly({ accessToken: 'tok' })).toBe(false)
+  })
+
+  it('shows the card signed in and still offers the organization\'s sign-in while it is signed out', () => {
+    expect(orgSignInCardView(signedOut, false, true, true)).toMatchObject({ signedIn: true, signedInDirectly: true, offerSignIn: true })
+    expect(orgSignInCardView(signedOut, false, true, false)).toMatchObject({ signedIn: false, signedInDirectly: false, offerSignIn: true })
+    expect(orgSignInCardView({ ...signedOut, status: 'active' }, false, true, true).signedInDirectly).toBe(false)
+  })
+
+  it('still signs out only the account while the organization sign-in is unavailable', () => {
+    const unavailable: OrgSignInState = { ...signedOut, status: 'unavailable', unavailableReason: 'temporary' }
+    expect(orgSignInCardView(unavailable, false, true, true)).toMatchObject({ signedIn: true, signedInDirectly: true, notice: 'temporary' })
+  })
+
+  it('keeps the composer indicator quiet and never signs in on click', () => {
+    const view = orgIndicatorView(signedOut, true, false, undefined, true)
+    expect(view.tone).toBe('ok')
+    expect(view.clickSignsIn).toBe(false)
+    expect(orgIndicatorView(signedOut, true).tone).toBe('attention')
+  })
+
+  it('lists its model account as connected whatever the organization\'s capabilities', () => {
+    expect(orgModelAccountRows(signedOut, [direct])).toEqual([{ aiSourceType: 'cloud', label: 'Trial models', status: 'ready' }])
+    expect(orgModelAccountRows(signedOut, [{ ...direct, accessToken: '' }])[0]?.status).toBe('missing')
+  })
+
+  it('stays on the card once the organization sign-in has ended, unlike one the sign-in issued', () => {
+    const account = { id: 'org', name: 'Example Org', provider: 'cloud', authType: 'oauth' as const, apiUrl: '', model: 'm', availableModels: [], managedBy: 'organization' as const }
+    expect(orgCardAccount(signedOut, { ...account, ...direct })).toMatchObject({ id: 'org' })
+    expect(orgCardAccount(signedOut, { ...account, accessToken: 'tok' })).toBeUndefined()
+    expect(orgCardAccount({ ...signedOut, status: 'active' }, { ...account, accessToken: 'tok' })).toMatchObject({ id: 'org' })
   })
 })

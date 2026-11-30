@@ -513,10 +513,12 @@ export const STORE_NOT_SIGNED_IN = 'NOT_SIGNED_IN'
  * button that can never succeed.
  *   - `signed-in`     — a token is held.
  *   - `available`     — an identity provider is configured but not signed in.
+ *   - `organization`  — not signed in; its account comes with the organization
+ *                       sign-in, so signing in happens there.
  *   - `unavailable`   — store requires identity but no provider is configured.
  *   - `not-required`  — the store does not bind identity.
  */
-export type StoreSignInStatus = 'signed-in' | 'available' | 'unavailable' | 'not-required'
+export type StoreSignInStatus = 'signed-in' | 'available' | 'organization' | 'unavailable' | 'not-required'
 
 /** A creator's own published version and its current store status. */
 export interface MyPublication {

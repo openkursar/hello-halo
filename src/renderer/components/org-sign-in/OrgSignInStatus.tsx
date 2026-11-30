@@ -17,10 +17,11 @@ import { QuotaRing, useComposerQuota } from '../ai-config/QuotaPill'
 import { QuotaDetails } from '../ai-config/QuotaPopover'
 import { useAppStore } from '../../stores/app.store'
 import { hasAnyAISource } from '../../types'
-import { joinLabels, orgIndicatorView, orgMailboxSetupCapability } from './org-sign-in-view'
+import { joinLabels, orgAccountSignedInDirectly, orgIndicatorView, orgMailboxSetupCapability } from './org-sign-in-view'
 import { OrgCapabilityList } from './OrgCapabilityList'
 import { OrgSignInNotice } from './OrgSignInNotice'
 import { OrgSignInProgress } from './OrgSignInProgress'
+import { useOrgModelAccountList } from './useOrgModelAccountList'
 
 interface OrgSignInStatusProps {
   /** The sign-in button above the home page's empty conversation, shown only while signed out; otherwise the indicator. */
@@ -60,7 +61,10 @@ function OrgSignInIndicator({ invitation, quotaSourceId }: { invitation: boolean
 
   const config = useAppStore(s => s.config)
   const openWorkMailboxSettings = useAppStore(s => s.openWorkMailboxSettings)
-  const view = orgIndicatorView(state, desktop, readFailed, orgMailboxSetupCapability(state, config))
+  const organizationSources = config?.aiSources?.sources?.filter(source => source.managedBy === 'organization') ?? []
+  const directAccount = organizationSources.find(orgAccountSignedInDirectly)
+  const modelAccounts = useOrgModelAccountList(organizationSources)
+  const view = orgIndicatorView(state, desktop, readFailed, orgMailboxSetupCapability(state, config), !!directAccount)
   if (view.tone === 'hidden') return null
 
   const name = state?.name || t('Organization')
@@ -111,9 +115,10 @@ function OrgSignInIndicator({ invitation, quotaSourceId }: { invitation: boolean
       : <QuotaRing ratio={quota.ratio} low={quota.low} filled={quota.hasBar} />
 
   const canAct = desktop && !state?.signingIn
+  const accountName = state?.account?.displayName || (view.signedInDirectly ? directAccount?.user?.name : undefined)
 
   if (invitation) {
-    if (!desktop || state?.status !== 'signed-out' || notice) return null
+    if (!desktop || state?.status !== 'signed-out' || notice || view.signedInDirectly) return null
     return (
       <div className="mx-auto mb-3 w-full max-w-chat px-3 text-center">
         <button type="button" data-testid="org-sign-in-invitation" disabled={state?.signingIn} onClick={() => void signIn()} className="inline-flex min-h-11 max-w-full items-center gap-2 rounded-lg bg-primary/10 px-4 py-2 text-sm font-medium text-primary hover:bg-primary/20 disabled:opacity-60">
@@ -147,11 +152,12 @@ function OrgSignInIndicator({ invitation, quotaSourceId }: { invitation: boolean
             <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
               <Building2 className="w-4 h-4 shrink-0 text-muted-foreground" />
               <span className="truncate">{name}</span>
-              {state?.account && <span className="ml-auto truncate text-xs font-normal text-muted-foreground">{state.account.displayName}</span>}
+              {accountName && <span className="ml-auto truncate text-xs font-normal text-muted-foreground">{accountName}</span>}
             </div>
 
             {notice && <OrgSignInNotice notice={notice} />}
-            {!notice && nothingWorks && (
+            {!notice && view.signedInDirectly && <OrgCapabilityList capabilities={[]} compact modelAccounts={modelAccounts} />}
+            {!notice && nothingWorks && !view.signedInDirectly && (
               <p className="text-sm text-muted-foreground">
                 <span className="block">{offer}</span>
                 {config?.aiSources && hasAnyAISource(config.aiSources) && <span className="block">{t('You can keep chatting without it.')}</span>}
@@ -161,6 +167,7 @@ function OrgSignInIndicator({ invitation, quotaSourceId }: { invitation: boolean
               <OrgCapabilityList
                 capabilities={state.capabilities}
                 compact
+                modelAccounts={modelAccounts}
                 setup={view.mailboxSetup ? { capability: view.mailboxSetup, open: () => { setOpen(false); openWorkMailboxSettings() } } : undefined}
               />
             )}

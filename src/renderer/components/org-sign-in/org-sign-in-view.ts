@@ -4,9 +4,28 @@ import type { AISource, HaloConfig } from '../../types'
 export type OrgIndicatorTone = 'hidden' | 'pending' | 'muted' | 'attention' | 'ok'
 export type OrgSignInNotice = 'pending' | 'withdrawal' | 'incompatible' | 'temporary' | 'issue-failed' | 'read-failed'
 
-export function orgSignInCardView(state: OrgSignInState | null, readFailed: boolean, desktop: boolean) {
+/** The organization's model account signed in through the account's own login, which holds its own token. */
+export function orgAccountSignedInDirectly(account: Pick<AISource, 'signedInWith' | 'accessToken'> | undefined): boolean {
+  return account?.signedInWith === 'direct' && !!account.accessToken
+}
+
+/**
+ * The model account the organization card presents: once the sign-in has ended
+ * only one signed in with its own login, even before the sign-out's removal of
+ * the others reaches this view.
+ */
+export function orgCardAccount<T extends Pick<AISource, 'signedInWith' | 'accessToken'>>(state: OrgSignInState | null, account: T | undefined): T | undefined {
+  return state?.status === 'signed-out' && !orgAccountSignedInDirectly(account) ? undefined : account
+}
+
+/**
+ * `direct`: the model account is signed in through its own login, which counts
+ * as signed in while the organization itself is not.
+ */
+export function orgSignInCardView(state: OrgSignInState | null, readFailed: boolean, desktop: boolean, direct = false) {
   const available = state ? state.status !== 'unconfigured' : readFailed
-  const signedIn = state?.status === 'active'
+  const organizationSignedIn = state?.status === 'active'
+  const signedIn = organizationSignedIn || direct
   const working = state?.capabilities.filter(c => c.status === 'ready') ?? []
   const expired = state?.capabilities.filter(c => c.status === 'expired') ?? []
   const nothingWorks = state?.status === 'signed-out' || working.length === 0
@@ -18,10 +37,12 @@ export function orgSignInCardView(state: OrgSignInState | null, readFailed: bool
   const offerRetry = available && (notice === 'read-failed' || (desktop &&
     (notice === 'withdrawal' || notice === 'temporary' || notice === 'issue-failed')))
   // A capability missing while others work is not part of this sign-in; signing in again would not add it.
-  const offerSignIn = available && !notice && (signedIn || state?.status === 'signed-out') &&
+  const offerSignIn = available && !notice && (organizationSignedIn || state?.status === 'signed-out') &&
     (nothingWorks || expired.length > 0)
+  // Signed in through the account alone; the organization's sign-in still lands on the same account.
+  const signedInDirectly = direct && !organizationSignedIn
   return {
-    available, signedIn, working, expired, nothingWorks, notice, offerRetry, offerSignIn,
+    available, signedIn, signedInDirectly, working, expired, nothingWorks, notice, offerRetry, offerSignIn,
     status: notice === 'withdrawal' ? 'withdrawal-pending' : state?.status ?? 'unavailable',
     tools: state?.boundTools ?? [],
   }
@@ -39,15 +60,19 @@ export interface OrgModelAccountRow {
 /**
  * Each model account the build names for the sign-in, in its order, read
  * against the accounts that came with the sign-in: connected once its account
- * holds its own token, not connected while its capability is ready but no
- * exchange has succeeded (there may be no account yet), and otherwise as its
- * capability stands.
+ * holds its own token or is signed in with its own login, not connected while
+ * its capability is ready but no exchange has succeeded (there may be no
+ * account yet), and otherwise as its capability stands.
  */
-export function orgModelAccountRows(state: OrgSignInState | null, organizationAccounts: Pick<AISource, 'provider' | 'accessToken'>[]): OrgModelAccountRow[] {
+export function orgModelAccountRows(
+  state: OrgSignInState | null,
+  organizationAccounts: Pick<AISource, 'provider' | 'accessToken' | 'signedInWith'>[]
+): OrgModelAccountRow[] {
   return (state?.modelAccounts ?? []).map(entry => {
     const account = organizationAccounts.find(item => item.provider === entry.aiSourceType)
     const capability = state?.capabilities.find(item => item.id === entry.capability)?.status ?? 'missing'
-    const status = capability !== 'ready' ? capability : account?.accessToken ? 'ready' : 'not-connected'
+    const status = orgAccountSignedInDirectly(account) ? 'ready'
+      : capability !== 'ready' ? capability : account?.accessToken ? 'ready' : 'not-connected'
     return { aiSourceType: entry.aiSourceType, label: entry.label, status }
   })
 }
@@ -130,11 +155,11 @@ export function orgMailboxSetupCapability(state: OrgSignInState | null, config: 
     : undefined
 }
 
-export function orgIndicatorView(state: OrgSignInState | null, desktop: boolean, readFailed = false, mailboxSetup?: string) {
-  const view = orgSignInCardView(state, readFailed, desktop)
+export function orgIndicatorView(state: OrgSignInState | null, desktop: boolean, readFailed = false, mailboxSetup?: string, direct = false) {
+  const view = orgSignInCardView(state, readFailed, desktop, direct)
   const { working, expired, notice, nothingWorks } = view
   const tone: OrgIndicatorTone = !view.available ? 'hidden' : notice === 'pending' ? 'pending' :
-    notice === 'withdrawal' || notice === 'issue-failed' ? 'attention' : notice ? 'muted' :
+    notice === 'withdrawal' || notice === 'issue-failed' ? 'attention' : notice ? 'muted' : view.signedInDirectly ? 'ok' :
       nothingWorks || expired.length > 0 || mailboxSetup ? 'attention' : 'ok'
   const clickSignsIn = tone === 'attention' && !notice && nothingWorks && desktop && !state?.signingIn
   return { ...view, tone, clickSignsIn, mailboxSetup }

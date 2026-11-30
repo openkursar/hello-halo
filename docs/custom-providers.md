@@ -95,7 +95,10 @@ the provider exchanges it at its own server and returns the same result as
 token; a renewal may leave out the model list. The account must not outlive
 `proof.expiresAt`, and `logout` receives the account's config (with
 `managedBy: 'organization'`) so its token can be revoked. `startLogin` stays
-the provider's own login and is never redirected to the organization.
+the provider's own login and is never redirected to the organization; in such a
+build it signs in the organization's account too, whose config then comes
+without `managedBy`, like any account's. The type has only that one account:
+its sign-in takes the place of the personal accounts of the type.
 
 Declare one model account per build: the organization card presents the first
 one. The account carries the sign-in's `enterpriseIdentity.name`, which is then
