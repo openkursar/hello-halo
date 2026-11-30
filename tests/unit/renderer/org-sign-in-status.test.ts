@@ -15,6 +15,7 @@ vi.mock('../../../src/renderer/i18n', () => ({
 }))
 vi.mock('../../../src/renderer/api/transport', () => ({ isElectron: () => env.desktop }))
 vi.mock('../../../src/renderer/api/enterprise-identity.api', () => ({ orgSignInOffered: () => true }))
+vi.mock('../../../src/renderer/api', () => ({ api: {} }))
 vi.mock('../../../src/renderer/stores/org-sign-in.store', () => {
   const store = () => ({ state: env.state, readFailed: false, lastResult: null, start: () => {}, retry: vi.fn(), signIn: vi.fn() })
   return { useOrgSignInStore: (select: (value: ReturnType<typeof store>) => unknown) => select(store()) }

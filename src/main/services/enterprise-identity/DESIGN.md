@@ -98,7 +98,11 @@ passed to `beginSignIn` as an alternative; when the person picks it, the
 attempt ends with `{ alternative }` (only an id the host offered), which is not
 an organization sign-in. The renderer's sign-in store then runs that account's
 own login in Halo's login window and reloads settings, as one in-flight run
-shared by every caller.
+shared by every caller. That login signs in the organization's model account
+on its own (see the AI sources design), so the card counts it as signed in and
+offers only Sign out, which signs out that account and keeps it listed; the
+organization's own way of signing in is chosen by signing out and signing in
+again.
 
 `enterpriseIdentity.mail` names the organization's mail servers and the
 capability that brings the person's own mailbox. The provider's optional

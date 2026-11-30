@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { joinLabels, orgIndicatorView, orgMailboxSetupCapability, orgMailboxUsesClientPassword, orgModelAccountRow, organizationOptionIndex, orgSettingsPlacement, orgSignInCardView } from '../../../src/renderer/components/org-sign-in/org-sign-in-view'
+import { joinLabels, orgAccountSignedInDirectly, orgIndicatorView, orgMailboxSetupCapability, orgMailboxUsesClientPassword, orgModelAccountRow, organizationOptionIndex, orgSettingsPlacement, orgSignInCardView } from '../../../src/renderer/components/org-sign-in/org-sign-in-view'
 import type { OrgSignInState } from '../../../src/shared/types/enterprise-identity'
 
 const base: OrgSignInState = {
@@ -182,5 +182,43 @@ describe('orgModelAccountRow', () => {
     const expired: OrgSignInState = { ...state, capabilities: [{ id: 'intranet', label: 'Internal systems', status: 'expired' }] }
     expect(orgModelAccountRow(expired, { provider: 'halo-cloud', accessToken: 'tok' })?.status).toBe('expired')
     expect(orgModelAccountRow({ ...state, capabilities: [] }, { provider: 'halo-cloud', accessToken: 'tok' })?.status).toBe('missing')
+  })
+})
+
+describe('the model account signed in through its own login', () => {
+  const signedOut: OrgSignInState = {
+    ...base, status: 'signed-out',
+    capabilities: base.capabilities.map(c => ({ ...c, status: 'missing' as const })),
+    modelAccounts: [{ aiSourceType: 'halo-cloud', label: 'Trial models', capability: 'intranet' }],
+  }
+  const direct = { provider: 'halo-cloud' as const, accessToken: 'tok', signedInWith: 'direct' as const }
+
+  it('counts only while it holds a token', () => {
+    expect(orgAccountSignedInDirectly(direct)).toBe(true)
+    expect(orgAccountSignedInDirectly({ ...direct, accessToken: '' })).toBe(false)
+    expect(orgAccountSignedInDirectly({ accessToken: 'tok' })).toBe(false)
+  })
+
+  it('shows the card signed in without offering the organization\'s sign-in', () => {
+    expect(orgSignInCardView(signedOut, false, true, true)).toMatchObject({ signedIn: true, signedInDirectly: true, offerSignIn: false })
+    expect(orgSignInCardView(signedOut, false, true, false)).toMatchObject({ signedIn: false, signedInDirectly: false, offerSignIn: true })
+    expect(orgSignInCardView({ ...signedOut, status: 'active' }, false, true, true).signedInDirectly).toBe(false)
+  })
+
+  it('still signs out only the account while the organization sign-in is unavailable', () => {
+    const unavailable: OrgSignInState = { ...signedOut, status: 'unavailable', unavailableReason: 'temporary' }
+    expect(orgSignInCardView(unavailable, false, true, true)).toMatchObject({ signedIn: true, signedInDirectly: true, notice: 'temporary' })
+  })
+
+  it('keeps the composer indicator quiet and never signs in on click', () => {
+    const view = orgIndicatorView(signedOut, true, false, undefined, true)
+    expect(view.tone).toBe('ok')
+    expect(view.clickSignsIn).toBe(false)
+    expect(orgIndicatorView(signedOut, true).tone).toBe('attention')
+  })
+
+  it('lists its model account as connected whatever the organization\'s capabilities', () => {
+    expect(orgModelAccountRow(signedOut, direct, true)).toEqual({ aiSourceType: 'halo-cloud', label: 'Trial models', status: 'ready' })
+    expect(orgModelAccountRow(signedOut, { ...direct, accessToken: '' }, true)?.status).toBe('missing')
   })
 })

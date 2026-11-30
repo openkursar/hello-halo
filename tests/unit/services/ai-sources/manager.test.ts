@@ -2114,17 +2114,89 @@ describe('an account that comes with the organization sign-in', () => {
     expect(current()).toBe('other')
   })
 
-  it('never takes over the person\'s own account of the same type', async () => {
+  it('takes over an account an earlier version marked as the person\'s own, dropping the mark', async () => {
     seed({ currentId: 'mine', sources: [
-      oauthSource({ id: 'mine', provider: 'test-oauth', user: { uid: 'alice', name: 'alice' }, refreshToken: 'browser-refresh' })
+      oauthSource({ id: 'mine', provider: 'test-oauth', ownSignIn: true, user: { uid: 'alice', name: 'alice' } } as Partial<AISource>)
     ] })
     const mgr = manager()
     provider(mgr, 'alice')
     await mgr.signInOrganizationAccounts()
-    expect(stored()).toHaveLength(2)
-    expect(stored()[0]).toMatchObject({ id: 'mine', accessToken: 'tok', refreshToken: 'browser-refresh' })
-    expect(stored()[0].managedBy).toBeUndefined()
-    expect(stored()[1]).toMatchObject({ managedBy: 'organization', accessToken: 'token-alice' })
+    expect(stored()).toHaveLength(1)
+    expect(stored()[0]).toMatchObject({ id: 'mine', managedBy: 'organization', accessToken: 'token-alice', refreshToken: '' })
+    expect(stored()[0]).not.toHaveProperty('ownSignIn')
+    expect(current()).toBe('mine')
+  })
+
+  it('takes over a carried-over personal account in place, keeping its id and model', async () => {
+    seed({ currentId: 'old', sources: [
+      oauthSource({
+        id: 'old', provider: 'test-oauth', name: 'Personal', user: { uid: 'alice', name: 'alice' },
+        refreshToken: 'browser-refresh', model: 'm1', availableModels: [{ id: 'm1', name: 'M1' }], createdAt: 'then'
+      })
+    ] })
+    const mgr = manager()
+    provider(mgr, 'alice')
+    await mgr.signInOrganizationAccounts()
+    expect(stored()).toHaveLength(1)
+    expect(stored()[0]).toMatchObject({
+      id: 'old', managedBy: 'organization', accessToken: 'token-alice', refreshToken: '', tokenExpires: 5_000,
+      model: 'm1', createdAt: 'then', user: { uid: 'alice' }
+    })
+    expect(stored()[0].signedInWith).toBeUndefined()
+    expect(current()).toBe('old')
+
+    await mgr.signOutOrganizationAccounts()
+    expect(stored()).toHaveLength(1)
+    expect(stored()[0]).toMatchObject({ id: 'old', managedBy: 'organization', accessToken: '' })
+  })
+
+  it('keeps one candidate, the selected one first, then the same person\'s, and removes the rest', async () => {
+    const members = [{ sourceId: 'carol', modelId: 'm1' }, { sourceId: 'alice', modelId: 'm1' }]
+    seed({
+      currentId: 'org',
+      groups: [{ id: 'g', name: 'G', strategy: 'round-robin', members, createdAt: 't', updatedAt: 't' }] as never,
+      sources: [
+        oauthSource({ id: 'carol', provider: 'test-oauth', user: { uid: 'carol', name: 'carol' } }),
+        oauthSource({ id: 'alice', provider: 'test-oauth', user: { uid: 'alice', name: 'alice' }, model: 'm1' }),
+        oauthSource({ id: 'org', provider: 'test-oauth', managedBy: 'organization', accessToken: 'token-old', refreshToken: '', user: { uid: 'alice', name: 'alice' } }),
+        apiKeySource({ id: 'key' })
+      ]
+    })
+    const mgr = manager()
+    const stub = provider(mgr, 'alice')
+    // A signed-in organization account is exchanged again while something is left to take over.
+    await mgr.signInOrganizationAccounts()
+    expect(stub.signInWithOrganization).toHaveBeenCalledWith(proof, 'token-old')
+    expect(stored().map(source => source.id)).toEqual(['alice', 'key'])
+    expect(stored()[0]).toMatchObject({ managedBy: 'organization', accessToken: 'token-alice', model: 'm1' })
+    expect(current()).toBe('alice')
+    expect((store.value.aiSources as AISourcesConfig).groups?.[0].members).toEqual([{ sourceId: 'alice', modelId: 'm1' }])
+
+    await mgr.signInOrganizationAccounts()
+    expect(stub.signInWithOrganization).toHaveBeenCalledTimes(1)
+
+    seed({ currentId: 'key', sources: [
+      oauthSource({ id: 'carol', provider: 'test-oauth', user: { uid: 'carol', name: 'carol' } }),
+      oauthSource({ id: 'bob', provider: 'test-oauth', user: { uid: 'bob', name: 'bob' } }),
+      apiKeySource({ id: 'key' })
+    ] })
+    await mgr.signInOrganizationAccounts()
+    expect(stored().map(source => source.id)).toEqual(['carol', 'key'])
+    expect(stored()[0]).toMatchObject({ managedBy: 'organization', user: { uid: 'alice' } })
+    expect(current()).toBe('key')
+  })
+
+  it('a login of its own takes over a carried-over account in place and keeps renewing on its own', async () => {
+    seed({ currentId: 'old', sources: [oauthSource({ id: 'old', provider: 'test-oauth', user: { uid: 'alice', name: 'alice' }, model: 'm1' })] })
+    const mgr = manager()
+    provider(mgr, 'alice')
+    const started = await mgr.startOAuthLogin('test-oauth')
+    expect((await mgr.completeOAuthLogin('test-oauth', 'state', started.data!.loginId)).success).toBe(true)
+    expect(stored()).toHaveLength(1)
+    expect(stored()[0]).toMatchObject({
+      id: 'old', managedBy: 'organization', signedInWith: 'direct', accessToken: 'personal-alice', refreshToken: 'browser-refresh', model: 'm1'
+    })
+    expect(current()).toBe('old')
   })
 
   it('leaves a signed-in account alone unless asked to renew, and renews with its token', async () => {
@@ -2144,15 +2216,13 @@ describe('an account that comes with the organization sign-in', () => {
 
   it('follows a different person and revokes the previous person\'s token', async () => {
     seed({ sources: [
-      oauthSource({ id: 'org', provider: 'test-oauth', managedBy: 'organization', accessToken: 'token-alice', user: { uid: 'alice', name: 'alice' } }),
-      oauthSource({ id: 'mine', provider: 'test-oauth', user: { uid: 'bob', name: 'bob' } })
+      oauthSource({ id: 'org', provider: 'test-oauth', managedBy: 'organization', accessToken: 'token-alice', user: { uid: 'alice', name: 'alice' } })
     ] })
     const mgr = manager()
     const stub = provider(mgr, 'bob')
     await mgr.signInOrganizationAccounts(true)
-    expect(stored().map(source => source.id)).toEqual(['org', 'mine'])
+    expect(stored().map(source => source.id)).toEqual(['org'])
     expect(stored()[0]).toMatchObject({ managedBy: 'organization', accessToken: 'token-bob', user: { uid: 'bob' } })
-    expect(stored()[1]).toMatchObject({ accessToken: 'tok', refreshToken: 'ref' })
     expect(revokedTokens(stub)).toEqual(['token-alice'])
   })
 
@@ -2218,19 +2288,22 @@ describe('an account that comes with the organization sign-in', () => {
     expect(stub.signInWithOrganization).toHaveBeenCalledWith(proof, 'token-old')
   })
 
-  it('is never the store identity', async () => {
-    seed({ currentId: 'org', sources: [oauthSource({
-      id: 'org', provider: 'test-oauth', managedBy: 'organization', accessToken: 'token-alice', user: { uid: 'alice', name: 'alice' }
-    })] })
+  it('is the store identity when selected or when no personal account is signed in', async () => {
+    const org = oauthSource({
+      id: 'org', provider: 'test-oauth', managedBy: 'organization', accessToken: 'token-alice', refreshToken: '',
+      tokenExpires: Date.now() + 3_600_000, user: { uid: 'alice', name: 'alice' }
+    })
+    seed({ currentId: 'org', sources: [org] })
     const mgr = manager()
-    provider(mgr, 'alice')
-    expect(mgr.getOAuthSource('test-oauth')).toBeNull()
-    expect(await mgr.getOAuthAccessToken('test-oauth')).toBeNull()
-    seed({ currentId: 'org', sources: [
-      oauthSource({ id: 'org', provider: 'test-oauth', managedBy: 'organization', accessToken: 'token-alice' }),
-      oauthSource({ id: 'mine', provider: 'test-oauth', user: { uid: 'alice', name: 'alice' } })
-    ] })
+    const stub = provider(mgr, 'alice')
+    expect(mgr.getOAuthSource('test-oauth')?.id).toBe('org')
+    expect(await mgr.getOAuthAccessToken('test-oauth')).toBe('token-alice')
+    expect(stub.signInWithOrganization).not.toHaveBeenCalled()
+
+    seed({ currentId: 'key', sources: [apiKeySource({ id: 'key' }), org, oauthSource({ id: 'mine', provider: 'test-oauth' })] })
     expect(mgr.getOAuthSource('test-oauth')?.id).toBe('mine')
+    seed({ currentId: 'key', sources: [apiKeySource({ id: 'key' }), org, oauthSource({ id: 'mine', provider: 'test-oauth', accessToken: '' })] })
+    expect(mgr.getOAuthSource('test-oauth')?.id).toBe('org')
   })
 
   it('signs a signed-out account in again when it is used, and refuses without the organization', async () => {
@@ -2245,8 +2318,8 @@ describe('an account that comes with the organization sign-in', () => {
     expect(stored()[0]).toMatchObject({ id: 'org', accessToken: 'token-alice' })
   })
 
-  it('a browser login adds a personal account and cannot target the organization\'s', async () => {
-    seed({ sources: [oauthSource({ id: 'org', provider: 'test-oauth', managedBy: 'organization', user: { uid: 'alice', name: 'alice' } })] })
+  it('a login of its own signs in the organization\'s account, adds no other, and revokes the token it replaces', async () => {
+    seed({ sources: [oauthSource({ id: 'org', provider: 'test-oauth', managedBy: 'organization', refreshToken: '', user: { uid: 'alice', name: 'alice' } })] })
     const mgr = manager()
     const stub = provider(mgr, 'alice')
     const refused = await mgr.startOAuthLogin('test-oauth', 'org')
@@ -2254,10 +2327,66 @@ describe('an account that comes with the organization sign-in', () => {
     expect(stub.startLogin).not.toHaveBeenCalled()
     const started = await mgr.startOAuthLogin('test-oauth')
     expect((await mgr.completeOAuthLogin('test-oauth', 'state', started.data!.loginId)).success).toBe(true)
-    expect(stored()).toHaveLength(2)
-    expect(stored()[0]).toMatchObject({ id: 'org', accessToken: 'tok' })
-    expect(stored()[1]).toMatchObject({ accessToken: 'personal-alice', refreshToken: 'browser-refresh' })
-    expect(stored()[1].managedBy).toBeUndefined()
+    expect(stored()).toHaveLength(1)
+    expect(stored()[0]).toMatchObject({
+      id: 'org', managedBy: 'organization', signedInWith: 'direct', accessToken: 'personal-alice', refreshToken: 'browser-refresh'
+    })
+    await vi.waitFor(() => expect(revokedTokens(stub)).toEqual(['tok']))
+  })
+
+  it('the organization\'s token replaces one from the account\'s own login, which stays when the exchange fails', async () => {
+    const direct = () => oauthSource({
+      id: 'org', provider: 'test-oauth', managedBy: 'organization', signedInWith: 'direct',
+      accessToken: 'personal-alice', refreshToken: 'browser-refresh', user: { uid: 'alice', name: 'alice' }
+    })
+    seed({ sources: [direct()] })
+    const refused = manager()
+    const failing = provider(refused, 'alice')
+    failing.signInWithOrganization.mockResolvedValueOnce({ success: false, error: 'denied' } as never)
+    await refused.signInOrganizationAccounts()
+    expect(stored()[0]).toMatchObject({ signedInWith: 'direct', accessToken: 'personal-alice' })
+    expect(failing.logout).not.toHaveBeenCalled()
+
+    seed({ sources: [direct()] })
+    const mgr = manager()
+    const stub = provider(mgr, 'alice')
+    await mgr.signInOrganizationAccounts()
+    expect(stub.signInWithOrganization).toHaveBeenCalledWith(proof, undefined)
+    expect(stored()).toHaveLength(1)
+    expect(stored()[0]).toMatchObject({ id: 'org', accessToken: 'token-alice', refreshToken: '' })
+    expect(stored()[0].signedInWith).toBeUndefined()
+    await vi.waitFor(() => expect(revokedTokens(stub)).toEqual(['personal-alice']))
+  })
+
+  it('an account signed in with its own login outlasts the organization sign-in and renews without it', async () => {
+    seed({ sources: [oauthSource({
+      id: 'org', provider: 'test-oauth', managedBy: 'organization', signedInWith: 'direct',
+      accessToken: 'personal-alice', refreshToken: 'browser-refresh', tokenExpires: Date.now() + 3_600_000
+    })] })
+    const issue = vi.fn(async () => undefined)
+    const mgr = manager(issue)
+    const stub = provider(mgr, 'alice')
+    await mgr.signOutOrganizationAccounts()
+    expect(stored()[0]).toMatchObject({ accessToken: 'personal-alice', signedInWith: 'direct' })
+    expect(stub.logout).not.toHaveBeenCalled()
+    expect((await mgr.ensureValidToken('org')).success).toBe(true)
+    expect(issue).not.toHaveBeenCalled()
+  })
+
+  it('signing out of the account keeps it listed, clears how it was signed in and revokes its token', async () => {
+    seed({ currentId: 'org', sources: [oauthSource({
+      id: 'org', provider: 'test-oauth', managedBy: 'organization', signedInWith: 'direct',
+      accessToken: 'personal-alice', refreshToken: 'browser-refresh', tokenExpires: 100
+    })] })
+    const mgr = manager()
+    const stub = provider(mgr, 'alice')
+    expect((await mgr.logout('org')).success).toBe(true)
+    expect(stored()).toHaveLength(1)
+    expect(stored()[0]).toMatchObject({ id: 'org', managedBy: 'organization', accessToken: '', refreshToken: '' })
+    expect(stored()[0].signedInWith).toBeUndefined()
+    expect(stored()[0].tokenExpires).toBeUndefined()
+    expect(current()).toBe('org')
+    expect(revokedTokens(stub)).toEqual(['personal-alice'])
   })
 
   it('is named after the sign-in, replacing any earlier name when it renews', async () => {
@@ -2274,6 +2403,18 @@ describe('an account that comes with the organization sign-in', () => {
     } finally {
       enterpriseIdentity.value = undefined
     }
+  })
+
+  it('keeps how an account was signed in when its settings are saved', () => {
+    seed({ sources: [
+      oauthSource({ id: 'org', provider: 'test-oauth', managedBy: 'organization' }),
+      oauthSource({ id: 'direct', provider: 'test-oauth', managedBy: 'organization', signedInWith: 'direct' })
+    ] })
+    const mgr = new AISourceManager()
+    mgr.updateSource('org', { signedInWith: 'direct' })
+    mgr.updateSource('direct', { signedInWith: undefined })
+    expect(stored()[0].signedInWith).toBeUndefined()
+    expect(stored()[1].signedInWith).toBe('direct')
   })
 
   it('keeps the sign-in\'s name when its settings are saved', () => {

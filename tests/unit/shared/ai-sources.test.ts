@@ -8,7 +8,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   resolveLocalizedText, getModelDisplayName, resolveModelSelection, getSourceAccountName,
-  findWithdrawnModel, activeModelReplacement, MODEL_REPLACEMENT_NOTICE_MS,
+  findWithdrawnModel, activeModelReplacement, getSourceModelName, MODEL_REPLACEMENT_NOTICE_MS,
   getGroupById, removeSourceFromGroups, deleteSource, GROUP_MODEL_ID,
   type AIGroup, type AISource, type AISourcesConfig,
 } from '../../../src/shared/types/ai-sources'
@@ -112,6 +112,13 @@ describe('models the vendor withdrew', () => {
   it('names a pinned withdrawn model by its last known name', () => {
     expect(getModelDisplayName(config, 't', 'gone')).toBe('Gone model')
     expect(getModelDisplayName(config, 't', 'never-listed')).toBe('never-listed')
+  })
+
+  it('names an account\'s model as listed, as last listed once withdrawn, else by its id', () => {
+    expect(getSourceModelName(account)).toBe('Auto')
+    expect(getSourceModelName({ ...account, model: 'gone' })).toBe('Gone model')
+    expect(getSourceModelName({ ...account, model: 'never-listed' })).toBe('never-listed')
+    expect(getSourceModelName({ ...account, model: '' })).toBeUndefined()
   })
 
   it('reports a model as withdrawn only while the catalog does not list it', () => {

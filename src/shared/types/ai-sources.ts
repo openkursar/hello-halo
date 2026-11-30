@@ -282,6 +282,12 @@ export interface AISource {
    * organization sign-in, which presents it.
    */
   managedBy?: 'server-env' | 'organization'
+  /**
+   * An organization account signed in through the account's own login rather
+   * than the organization's: it keeps and renews its own token, independent of
+   * the organization sign-in. Host-only.
+   */
+  signedInWith?: 'direct'
   /** Display name, user-defined */
   name: string
   /** Provider ID (e.g., 'anthropic', 'deepseek', 'custom') */
@@ -674,8 +680,13 @@ export function getCurrentModelName(config: AISourcesConfig): string {
   const source = getCurrentSource(config)
   if (!source) return 'No model'
 
-  const modelOption = source.availableModels.find(m => m.id === source.model)
-  return modelOption?.name || source.model
+  return getSourceModelName(source) || source.model
+}
+
+/** A model's name as the account lists it (or listed it before withdrawing it), else its id. */
+export function getSourceModelName(source: AISource, modelId: string | undefined = source.model): string | undefined {
+  if (!modelId) return undefined
+  return source.availableModels?.find(m => m.id === modelId)?.name || findWithdrawnModel(source, modelId)?.name || modelId
 }
 
 /** A stored model selection: a conversation's pin or a digital human's override. */
@@ -723,8 +734,7 @@ export function getModelDisplayName(
   if (selected.group) return selected.group.name
   if (!selected.source) return 'No model'
 
-  const modelOption = selected.source.availableModels.find(m => m.id === selected.modelId)
-  return modelOption?.name || findWithdrawnModel(selected.source, selected.modelId)?.name || selected.modelId
+  return getSourceModelName(selected.source, selected.modelId) || selected.modelId
 }
 
 /** The withdrawn entry for a model the account's catalog no longer lists, if it was ever listed. */

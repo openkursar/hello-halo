@@ -1,7 +1,7 @@
 import type { AnimationEvent, ReactNode } from 'react'
 import { Check, ChevronRight, Edit2, Globe, Key, Loader2, LogOut, Trash2 } from 'lucide-react'
 import type { AISource } from '../../types'
-import { getBuiltinProvider } from '../../types'
+import { getBuiltinProvider, getSourceModelName } from '../../types'
 import { useTranslation } from '../../i18n'
 import { getBrandIcon } from '../icons/BrandIcons'
 
@@ -55,7 +55,7 @@ export function AISourceCard({ source, chosen, expanded, editor, busy, signingOu
         </div>
         <div className="min-w-0 flex-1">
           <div className={`${editor ? 'break-words sm:truncate' : 'truncate'} font-medium text-foreground`} title={name}>{name}</div>
-          <div className="truncate text-xs text-muted-foreground">{source.model || t('No model selected')}</div>
+          <div className="truncate text-xs text-muted-foreground">{getSourceModelName(source) || t('No model selected')}</div>
           {editor && <span className="text-xs text-muted-foreground sm:hidden">{t('Editing')}</span>}
           {credentialless && source.user?.name && <div className="truncate text-xs text-muted-foreground" title={source.user.name}>{source.user.name}</div>}
         </div>

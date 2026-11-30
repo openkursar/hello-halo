@@ -5,7 +5,7 @@
  */
 import { useState, type ReactNode } from 'react'
 import { Building2, Check, ChevronRight, Edit2, Loader2, LogOut } from 'lucide-react'
-import type { AISource } from '../../../shared/types/ai-sources'
+import { getSourceModelName, type AISource } from '../../../shared/types/ai-sources'
 import { useTranslation, getCurrentLanguage } from '../../i18n'
 import { api } from '../../api'
 import { isElectron } from '../../api/transport'
@@ -15,7 +15,8 @@ import { Disclosure } from '../ui/Disclosure'
 import { OrgCapabilityList } from './OrgCapabilityList'
 import { OrgSignInNotice } from './OrgSignInNotice'
 import { OrgSignInProgress } from './OrgSignInProgress'
-import { joinLabels, orgModelAccountRow, orgSignInCardView, WORK_MAILBOX_ANCHOR } from './org-sign-in-view'
+import { joinLabels, orgAccountSignedInDirectly, orgSignInCardView, WORK_MAILBOX_ANCHOR } from './org-sign-in-view'
+import { useOrgModelAccountRow } from './useOrgModelAccountRow'
 
 /** Where the card is found when no model account came with the sign-in. */
 export const ORG_CARD_ID = 'organization-sign-in'
@@ -46,14 +47,13 @@ export function OrgAccountCard({ account, chosen, expanded, busy, editor, onTogg
   const [forgetDevice, setForgetDevice] = useState(false)
   const [working, setWorking] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [connecting, setConnecting] = useState(false)
-  const [connectError, setConnectError] = useState<string | null>(null)
   const desktop = isElectron()
-  const view = orgSignInCardView(state, readFailed, desktop)
-  const { signedIn, notice, expired } = view
+  const view = orgSignInCardView(state, readFailed, desktop, orgAccountSignedInDirectly(account))
+  const { signedIn, signedInDirectly, notice, expired } = view
   const name = state?.name || t('Organization')
   const language = getCurrentLanguage()
   const disabled = busy || working
+  const modelAccount = useOrgModelAccountRow(account, disabled)
 
   const run = async (action: () => Promise<unknown>) => {
     setWorking(true)
@@ -68,32 +68,12 @@ export function OrgAccountCard({ account, chosen, expanded, busy, editor, onTogg
     }
   }
 
-  const modelAccount = orgModelAccountRow(state, account, desktop)
-  const retryModelAccount = async () => {
-    if (modelAccount?.retry === 'sign-in') {
-      void signIn()
-      return
-    }
-    if (!modelAccount) return
-    setConnecting(true)
-    setConnectError(null)
-    try {
-      const result = await api.aiSourcesConnectOrganizationAccount(modelAccount.aiSourceType)
-      // The saved account reaches this card through the sources-changed event.
-      if (!result.success) throw new Error(result.error || 'Sign-in failed')
-    } catch (failure) {
-      console.warn('[OrgSignIn] Could not connect the organization model account', failure)
-      setConnectError(t('Could not connect {{label}}. Please try again later.', { label: modelAccount.label }))
-    } finally {
-      setConnecting(false)
-    }
-  }
 
   const consequences = () => {
     const reachable = view.working.map(capability => capability.label)
     return [
       reachable.length ? t('{{list}} will stop working until you sign in again.', { list: joinLabels(reachable, language) }) : null,
-      account && chosen ? t('New messages that use {{model}} will fail.', { model: account.model || name }) : null,
+      account && chosen ? t('New messages that use {{model}} will fail.', { model: getSourceModelName(account) || name }) : null,
     ].filter(Boolean).join('\n\n')
   }
   const askSignOut = () => {
@@ -102,7 +82,12 @@ export function OrgAccountCard({ account, chosen, expanded, busy, editor, onTogg
   }
   const confirmSignOut = () => {
     setConfirming(false)
-    void run(() => signOut(forgetDevice ? 'device' : 'session'))
+    // Signed in through the account alone, only the account signs out; it stays listed.
+    void run(async () => {
+      if (!signedInDirectly || !account) return signOut(forgetDevice ? 'device' : 'session')
+      const result = await api.authLogout(account.id)
+      if (!result.success) throw new Error(result.error || 'Sign-out failed')
+    })
   }
 
   const pending = state?.signingIn || notice === 'pending'
@@ -110,7 +95,7 @@ export function OrgAccountCard({ account, chosen, expanded, busy, editor, onTogg
     ? t('Some access needs your attention')
     : signedIn && expired.length ? t('{{capability}} needs signing in again', { capability: joinLabels(expired.map(c => c.label), language) }) : null
   const summary = account
-    ? account.model || t('No model selected')
+    ? getSourceModelName(account) || t('No model selected')
     : pending ? t('Checking your sign-in…')
       : view.working.length ? t('{{list}} connected', { list: joinLabels(view.working.map(c => c.label), language) }) : null
   const signInLabel = state?.signingIn ? t('Waiting for sign-in…') : view.nothingWorks ? t('Sign in') : t('Sign in again')
@@ -146,7 +131,8 @@ export function OrgAccountCard({ account, chosen, expanded, busy, editor, onTogg
         <div className="min-w-0 flex-1">
           <div className={`${editor ? 'break-words sm:truncate' : 'truncate'} font-medium text-foreground`} title={name}>{name}</div>
           {summary && <div className="truncate text-xs text-muted-foreground">{summary}</div>}
-          {state?.account && <div className="truncate text-xs text-muted-foreground" title={state.account.displayName}>{state.account.displayName}</div>}
+          {state?.account ? <div className="truncate text-xs text-muted-foreground" title={state.account.displayName}>{state.account.displayName}</div>
+            : signedInDirectly && account?.user?.name && <div className="truncate text-xs text-muted-foreground" title={account.user.name}>{account.user.name}</div>}
           {attention && <div className="text-xs text-halo-warning">{attention}</div>}
           {editor && <span className="text-xs text-muted-foreground sm:hidden">{t('Editing')}</span>}
         </div>
@@ -173,13 +159,7 @@ export function OrgAccountCard({ account, chosen, expanded, busy, editor, onTogg
           {notice && <OrgSignInNotice notice={notice} />}
           {state && (!notice || notice === 'issue-failed') && <OrgCapabilityList
             capabilities={state.capabilities}
-            modelAccount={modelAccount && {
-              ...modelAccount,
-              onRetry: () => void retryModelAccount(),
-              retrying: connecting,
-              disabled: disabled || connecting || state?.signingIn,
-              error: connectError,
-            }}
+            modelAccount={modelAccount}
             setup={mailboxSetup ? {
               capability: mailboxSetup,
               open: () => document.getElementById(WORK_MAILBOX_ANCHOR)?.scrollIntoView({ behavior: 'smooth', block: 'center' }),
@@ -232,7 +212,7 @@ export function OrgAccountCard({ account, chosen, expanded, busy, editor, onTogg
         <ConfirmDialog
           title={t('Sign out of {{name}}?', { name })}
           message={consequences() || t('You can sign in again at any time.')}
-          details={state?.canUnbindDevice ? (
+          details={state?.canUnbindDevice && !signedInDirectly ? (
             <label className="flex cursor-pointer items-start gap-2 pt-2 text-xs text-foreground">
               <input type="checkbox" checked={forgetDevice} onChange={event => setForgetDevice(event.target.checked)} className="mt-0.5 accent-primary" />
               <span>

@@ -7,7 +7,7 @@
  * core names no specific provider — it forwards whatever product.json declares.
  */
 
-import { getStoreIdentityProvider } from '../../foundation/product-config'
+import { getOrganizationModelProviderTypes, getStoreIdentityProvider } from '../../foundation/product-config'
 import { getAISourceManager } from '../../services/ai-sources'
 import { serverRequiresIdentity } from './capabilities'
 import type { ProviderId } from '../../../shared/types/ai-sources'
@@ -40,10 +40,18 @@ export function getStoreIdentity(): StoreIdentity | null {
   return { uid: user.uid ?? '', name: user.name ?? '' }
 }
 
+/** The identity's account comes with the organization sign-in, which is where it is signed in. */
+function signsInWithOrganization(providerType: string): boolean {
+  return getOrganizationModelProviderTypes().includes(providerType)
+}
+
 /**
  * Ensure the identity provider is signed in, launching its OAuth flow (system
  * browser) when no token is held yet. Returns true once a token is available,
- * false if login could not be started or the user did not complete it.
+ * false if login could not be started or the user did not complete it. An
+ * account that comes with the organization sign-in never opens a login here:
+ * its token is exchanged again or renewed, and otherwise the renderer opens the
+ * organization sign-in.
  *
  * A build with no identity provider is only cleared to publish when the store
  * does not enforce strong identity; if the store requires an account, a
@@ -59,6 +67,9 @@ export async function ensureStoreIdentity(force = false): Promise<boolean> {
   // when the store rejected the current token (server 401), so the button
   // actually mints a fresh token instead of silently returning the stale one.
   if (!force && await manager.getOAuthAccessToken(providerType)) return true
+  if (signsInWithOrganization(providerType)) {
+    return force && (await manager.connectOrganizationAccount(providerType)).success
+  }
 
   const sourceId = manager.getOAuthSource(providerType)?.id
   const start = await manager.startOAuthLogin(providerType, sourceId)
@@ -76,7 +87,7 @@ export async function getStoreSignInStatus(): Promise<StoreSignInStatus> {
   const providerType = getStoreIdentityProvider() as ProviderId | undefined
   if (providerType) {
     const token = await getAISourceManager().getOAuthAccessToken(providerType)
-    return token ? 'signed-in' : 'available'
+    return token ? 'signed-in' : signsInWithOrganization(providerType) ? 'organization' : 'available'
   }
   return (await serverRequiresIdentity()) ? 'unavailable' : 'not-required'
 }

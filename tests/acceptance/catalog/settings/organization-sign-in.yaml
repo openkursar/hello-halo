@@ -17,6 +17,9 @@ promises:
   tool-access: Only the bound command receives organization access, and it stops receiving it after sign-out.
   withdrawal: If earlier access could not be withdrawn, Halo warns that it may still work and offers Retry rather than claiming sign-out succeeded.
   restoration: Halo shows that it is checking existing access rather than asking me to sign in before the check finishes.
+  takeover: A personal account of the same model service left from before the organization sign-in becomes the organization's account once it connects, keeping my selected model and the conversations that use it, and does not come back after signing out.
+  direct-account: Signing in through the sign-in window's direct account option signs in the organization's model account itself, never a separate personal one. The card shows it signed in with the signed-in person and offers only Sign out; choosing another way of signing in starts from signing out, and signing in again never adds another account.
+  store-identity: Sharing to the store uses the organization's model account when no personal account of that service is signed in, whichever way it was signed in, and asks me to sign in through the organization sign-in window rather than a separate browser login.
 scenarios:
   - id: settings.organization-sign-in.signed-out
     title: Chat with an existing model while signed out
@@ -155,4 +158,43 @@ scenarios:
     steps:
       - Open the AI model settings and choose the account in the organization card. Hover the composer indicator. Start signing out from the card, then cancel.
     expected:
-      - The account appears only inside the organization card, which lists it after the capabilities as connected with no retry, and becomes the one used for new chats. The single composer indicator shows its quota with the capabilities. Signing out first warns that messages using that model will fail, and cancelling keeps me signed in.
+      - The account appears only inside the organization card, which lists it after the capabilities as connected with no retry, and becomes the one used for new chats. The single composer indicator shows its quota with the capabilities and lists the account after them just as the card does. Signing out first warns that messages using that model will fail, and cancelling keeps me signed in.
+  - id: settings.organization-sign-in.personal-takeover
+    title: Keep my model when the organization takes over my earlier personal account
+    verifies: [takeover, one-place]
+    platforms: *desktop
+    profiles: *regression
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    requirements: *engine
+    notes: The loopback fixture cannot yet issue a model account through the sign-in, so the exchange that triggers the takeover is not reachable end to end.
+    preconditions:
+      - The profile holds a personal account of the declared model account type from an earlier version, selected with a model, and a conversation that uses it. Organization sign-in is configured.
+    steps:
+      - Sign in to the organization and open the AI model settings, the model picker and that conversation. Sign out of the organization and open the AI model settings again.
+    expected:
+      - The personal account is no longer listed; the organization card presents its model account, which is still selected with the same model, and the conversation keeps that model.
+      - After sign-out the organization card shows the account as not connected and no personal account of that service reappears.
+  - id: settings.organization-sign-in.direct-account
+    title: Sign in the organization's model account through its own login, then sign out and sign in the organization's way
+    verifies: [direct-account, one-place, store-identity]
+    platforms: *desktop
+    profiles: *regression
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    requirements: *engine
+    notes: The loopback fixture offers no direct account option and cannot issue a model account through the sign-in, so neither login is reachable end to end.
+    preconditions:
+      - The build declares a model account that comes with the organization sign-in and offers its own login as an alternative. The profile may hold a personal account of that service from an earlier version.
+    steps:
+      - Open the sign-in window and choose the direct account option, then open the AI model settings and the composer indicator.
+      - Open sharing to the store.
+      - Select Sign out on the card.
+      - Sign in again through the organization's own sign-in.
+    expected:
+      - After the direct login only the organization card lists that service, signed in with the model account connected and no separate personal account of that service; the card names the signed-in person and offers Sign out with no other way of signing in, and the composer indicator stays calm.
+      - Sharing to the store does not ask for another login.
+      - After sign-out the card keeps the account listed as not connected.
+      - After the organization sign-in, internal systems are connected and the model account is still one account in the card.

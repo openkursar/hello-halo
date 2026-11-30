@@ -16,6 +16,7 @@ import { StoreUpdatable } from './StoreUpdatable'
 import { StoreNotice } from './StoreNotice'
 import { AppTypeIcon } from './AppTypeIcon'
 import { AppTypeTag } from './AppTypeTag'
+import { signInToStore } from './store-sign-in'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { useNotificationStore } from '../../stores/notification.store'
 
@@ -81,14 +82,12 @@ export function StoreMine() {
     setLoading(false)
   }, [])
 
-  // Launch the identity provider's sign-in (system-browser OAuth) from the
-  // not-signed-in notice, then reload once a token is available.
+  // Launch the identity's sign-in from the not-signed-in notice, then reload once a token is available.
   const handleSignIn = useCallback(async (force = false) => {
     if (signingIn) return
     setSigningIn(true)
     try {
-      const res = await api.storeEnsureSignedIn(force)
-      if (res.success && res.data) await load()
+      if (await signInToStore(force)) await load()
     } finally {
       setSigningIn(false)
     }

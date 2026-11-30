@@ -179,6 +179,11 @@ function findOrganizationSource(sources: AISource[], providerType: ProviderId): 
   return sources.find(source => source.provider === providerType && source.managedBy === 'organization')
 }
 
+/** Personal accounts left from before the organization sign-in, which its account takes over. */
+function carriedOverSources(sources: AISource[], providerType: ProviderId): AISource[] {
+  return sources.filter(source => source.provider === providerType && source.authType === 'oauth' && !source.managedBy)
+}
+
 /** The organization account is known by the sign-in it comes with, not by its provider. */
 function organizationSignInName(): string | undefined {
   const name = getEnterpriseIdentityConfig()?.name
@@ -318,16 +323,18 @@ class AISourceManager {
   }
 
   /**
-   * Store identity follows the selected account, otherwise the first configured
-   * one; an organization account is never a person's own identity.
+   * Store identity follows the selected account, otherwise the first signed-in
+   * personal one, otherwise the organization's: either way of signing in to it
+   * holds a token of the person's own account with the provider.
    */
   getOAuthSource(providerType: ProviderId): AISource | null {
     const config = this.getDecryptedAiSources()
-    const personal = (source: AISource | null): source is AISource => !!source &&
-      source.provider === providerType && source.authType === 'oauth' && source.managedBy !== 'organization'
+    const ofType = (source: AISource | null): source is AISource => !!source &&
+      source.provider === providerType && source.authType === 'oauth'
     const current = getCurrentSource(config)
-    if (personal(current)) return current
-    return config.sources.find(source => personal(source) && !!source.accessToken) ?? null
+    if (ofType(current)) return current
+    return config.sources.find(source => ofType(source) && source.managedBy !== 'organization' && !!source.accessToken) ??
+      findOrganizationSource(config.sources, providerType) ?? null
   }
 
   /**
@@ -650,6 +657,7 @@ class AISourceManager {
     delete metadata.id
     delete metadata.createdAt
     delete metadata.managedBy
+    delete metadata.signedInWith
     if (source.managedBy === 'server-env') delete metadata.provider
     // Named after the sign-in it comes with.
     if (source.managedBy === 'organization') delete metadata.name
@@ -703,13 +711,7 @@ class AISourceManager {
   deleteSource(sourceId: string): AISourcesConfig {
     const aiSources = this.getAiSourcesConfig()
 
-    this.tokenRefreshes.delete(sourceId)
-    this.catalogRefreshes.delete(sourceId)
-    this.dropRequestCredentials([sourceId])
-    resetGroupSource(sourceId)
-    for (const [providerType, login] of this.logins) {
-      if (login.sourceId === sourceId) void this.abandonLogin(providerType, login)
-    }
+    this.forgetSource(sourceId)
     const newSources = aiSources.sources.filter(s => s.id !== sourceId)
     let newCurrentId = aiSources.currentId
 
@@ -731,6 +733,17 @@ class AISourceManager {
     console.log(`[AISourceManager] Deleted source: ${sourceId}`)
 
     return newConfig
+  }
+
+  /** Ends in-memory work for a source that is going away. */
+  private forgetSource(sourceId: string): void {
+    this.tokenRefreshes.delete(sourceId)
+    this.catalogRefreshes.delete(sourceId)
+    this.dropRequestCredentials([sourceId])
+    resetGroupSource(sourceId)
+    for (const [providerType, login] of this.logins) {
+      if (login.sourceId === sourceId) void this.abandonLogin(providerType, login)
+    }
   }
 
   /**
@@ -1076,7 +1089,7 @@ class AISourceManager {
     data: OAuthLoginPayload,
     targetId: string | undefined,
     storedMatches: Map<string, string>,
-    organization = false
+    exchange = false
   ): string[] {
     const tokenData = data._tokenData
     const defaultModel = data._defaultModel || ''
@@ -1091,6 +1104,9 @@ class AISourceManager {
     const aiSources = this.getAiSourcesConfig()
     const target = targetId ? aiSources.sources.find(source => source.id === targetId) : undefined
     if (targetId && !target) throw new Error('Source was removed during login')
+    // Any login to an account type that comes with the organization sign-in signs in its account.
+    const organization = exchange || getOrganizationModelProviderTypes().includes(providerType)
+    const direct = organization && !exchange
     if (target?.managedBy === 'organization' && !organization) {
       throw new Error('This account comes with the organization sign-in. Sign in with the organization instead.')
     }
@@ -1109,8 +1125,20 @@ class AISourceManager {
     const sameProvider = (source: AISource) => source.provider === providerType && source.authType === 'oauth' &&
       source.managedBy !== 'organization'
     const organizationSource = organization ? findOrganizationSource(sources, providerType) : undefined
+    // The organization account takes over a carried-over personal account in place, so every
+    // reference to it and its model stay; the other candidates go.
+    const carriedOver = organization ? carriedOverSources(sources, providerType) : []
+    const signedInUid = selectedAccounts[0]?.id
+    const takenOver = carriedOver.find(source => source.id === targetId) ??
+      carriedOver.find(source => source.id === aiSources.currentId) ??
+      carriedOver.find(source => !!signedInUid && source.user?.uid === signedInUid) ?? carriedOver[0]
+    // The account's own login replaces whatever token the organization account held.
+    const replaced = direct ? findOrganizationSource(this.getDecryptedAiSources().sources, providerType) : undefined
+    const retiredIds = takenOver
+      ? [...carriedOver, ...(organizationSource ? [organizationSource] : [])].map(source => source.id).filter(id => id !== takenOver.id)
+      : []
     for (const account of selectedAccounts) {
-      let existing = organization ? organizationSource : target
+      let existing = organization ? takenOver ?? organizationSource : target
       if (!existing && !organization && account.id) {
         const storedId = storedMatches.get(account.id)
         existing = sources.find(source => sameProvider(source) && source.user?.uid === account.id) ??
@@ -1133,22 +1161,24 @@ class AISourceManager {
       })) ?? (models.length ? models : existing?.availableModels || [])
       const name = (organization ? organizationSignInName() : undefined) || existing?.name || (data._accounts?.length
         ? account.label : getBuiltinProvider(providerType)?.name || getProviderDisplayName(providerType))
+      const { ownSignIn: _retired, signedInWith: _previousWay, ...kept } = (existing ?? {}) as Partial<AISource> & { ownSignIn?: true }
       const signedIn: AISource = {
-        ...existing,
+        ...kept,
         id, name, provider: providerType, authType: 'oauth',
         apiUrl: data._apiUrl ?? existing?.apiUrl ?? '',
         accountId: data._accountId ?? existing?.accountId,
         profileArn: data._profileArn ?? existing?.profileArn,
         accessToken: account.key,
-        // An organization account renews through the sign-in only.
-        refreshToken: data._accounts?.length || organization ? '' : tokenData?.refreshToken || existing?.refreshToken || '',
+        // An exchanged token renews through the organization sign-in only.
+        refreshToken: data._accounts?.length || exchange ? '' : tokenData?.refreshToken || (direct ? '' : existing?.refreshToken) || '',
         tokenExpires: tokenData?.expiresAt,
         user: { ...data.user, name: account.label, uid: account.id || existing?.user?.uid || '' },
         model: existing?.model || defaultModel,
         availableModels: loginModels,
         modelCatalogCache: data._modelCatalogCache ?? existing?.modelCatalogCache,
         createdAt: existing?.createdAt || now, updatedAt: now,
-        ...(organization ? { managedBy: 'organization' as const } : {})
+        ...(organization ? { managedBy: 'organization' as const } : {}),
+        ...(direct ? { signedInWith: 'direct' as const } : {})
       }
       // Only a list the provider sent; `models` may hold just the default Halo filled in.
       const source = existing && !data._catalogDegraded && data._availableModels?.length
@@ -1162,13 +1192,24 @@ class AISourceManager {
       ids.push(id)
       if (!existing) addedIds.push(id)
     }
+    let groups = aiSources.groups
+    for (const id of retiredIds) {
+      sources = sources.filter(source => source.id !== id)
+      groups = removeSourceFromGroups(groups, id)
+      this.forgetSource(id)
+    }
+    if (takenOver) {
+      console.log(`[AISourceManager] Organization account took over a personal account: provider=${providerType} source=${takenOver.id} removed=${retiredIds.join(',') || 'none'}`)
+    }
+    if (direct) console.log(`[AISourceManager] Organization account signed in with its own login: provider=${providerType} source=${ids.join(',')}`)
     // Adding an account means the user wants to use it now; signing in again to
     // a listed account (expired token, reauthentication) keeps their selection.
     // The organization's account arrives unasked, so it never replaces a selection.
-    const selected = aiSources.sources.some(source => source.id === aiSources.currentId) ? aiSources.currentId : null
+    const selected = sources.some(source => source.id === aiSources.currentId) ? aiSources.currentId : null
     const currentId = (organization ? selected || ids[0] : addedIds[0] || aiSources.currentId || ids[0]) || null
-    saveConfig({ aiSources: { ...aiSources, currentId, sources }, isFirstLaunch: false } as any)
+    saveConfig({ aiSources: { ...aiSources, currentId, sources, ...(groups ? { groups } : {}) }, isFirstLaunch: false } as any)
     console.log(`[AISourceManager] OAuth account credentials saved: provider=${providerType} sources=${ids.join(',')} current=${currentId}`)
+    if (replaced?.accessToken) void this.revoke(replaced)
     return ids
   }
 
@@ -1184,6 +1225,7 @@ class AISourceManager {
     }
 
     const decrypted = this.getSourceConfig(sourceId) || source
+    if (source.managedBy === 'organization') return this.signOutOrganizationAccount(decrypted)
     // Remove locally before awaiting revocation so late refreshes cannot revive
     // the account or delete credentials obtained by a subsequent login.
     this.deleteSource(sourceId)
@@ -1219,7 +1261,11 @@ class AISourceManager {
     await this.ensureInitialized()
     for (const providerType of getOrganizationModelProviderTypes() as ProviderId[]) {
       if (providerTypes && !providerTypes.includes(providerType)) continue
-      if (!renew && findOrganizationSource(this.getAiSourcesConfig().sources, providerType)?.accessToken) continue
+      const sources = this.getAiSourcesConfig().sources
+      const account = findOrganizationSource(sources, providerType)
+      // The organization's token replaces one from the account's own login.
+      if (!renew && account?.accessToken && !account.signedInWith &&
+          !carriedOverSources(sources, providerType).length) continue
       const result = await this.signInOrganizationAccount(providerType)
       if (!result.success) console.warn(`[AISourceManager] Organization account not signed in: provider=${providerType} ${result.error}`)
     }
@@ -1235,11 +1281,13 @@ class AISourceManager {
 
   /**
    * Ends the organization accounts' use at once when the organization sign-in
-   * ends: their tokens are cleared and revoked, the accounts stay listed.
+   * ends: their tokens are cleared and revoked, the accounts stay listed. One
+   * signed in with its own login does not depend on the sign-in and stays.
    */
   async signOutOrganizationAccounts(): Promise<void> {
     this.organizationEpoch++
-    const signedIn = this.getDecryptedAiSources().sources.filter(source => source.managedBy === 'organization' && source.accessToken)
+    const signedIn = this.getDecryptedAiSources().sources
+      .filter(source => source.managedBy === 'organization' && source.accessToken && !source.signedInWith)
     for (const source of signedIn) {
       this.tokenRefreshes.delete(source.id)
       this.writeSource(source.id, { accessToken: '', tokenExpires: undefined })
@@ -1249,6 +1297,18 @@ class AISourceManager {
     // Providers may still be loading at startup; the tokens are already unusable here.
     await this.ensureInitialized()
     await Promise.all(signedIn.map(source => this.revoke(source)))
+  }
+
+  /** Signing out of one organization account keeps it listed, ready to sign in again. */
+  private async signOutOrganizationAccount(source: AISource): Promise<ProviderResult<void>> {
+    this.tokenRefreshes.delete(source.id)
+    this.writeSource(source.id, { accessToken: '', refreshToken: '', tokenExpires: undefined, signedInWith: undefined })
+    console.log(`[AISourceManager] Organization account signed out: source=${source.id}`)
+    if (source.accessToken) {
+      await this.ensureInitialized()
+      await this.revoke(source)
+    }
+    return { success: true }
   }
 
   private async ensureOrganizationToken(source: AISource): Promise<ProviderResult<void>> {
@@ -1289,7 +1349,7 @@ class AISourceManager {
     const proof = await this.organizationProof?.(providerType)
     if (!proof) return { success: false, error: 'Sign in with your organization to use this account.' }
     const before = findOrganizationSource(this.getDecryptedAiSources().sources, providerType)
-    const result = await provider.signInWithOrganization(proof, before?.accessToken || undefined)
+    const result = await provider.signInWithOrganization(proof, before?.signedInWith ? undefined : before?.accessToken || undefined)
     const data = result.data as OAuthLoginPayload | undefined
     if (!result.success || !data?._tokenData?.accessToken) {
       return { success: false, error: result.error || 'Organization sign-in returned no access token' }
@@ -1302,8 +1362,8 @@ class AISourceManager {
     const expiresAt = Math.min(data._tokenData.expiresAt ?? proof.expiresAt, proof.expiresAt)
     this.handleOAuthLoginSuccess(providerType, { ...data, _tokenData: { ...data._tokenData, expiresAt } }, undefined, new Map(), true)
     const uid = data._tokenData.uid || data.user?.uid
-    // The account follows whoever is signed in; the previous person's token goes.
-    if (before?.accessToken && before.user?.uid && uid !== before.user.uid) void this.revoke(before)
+    // The account follows whoever is signed in; the previous person's token, or one from its own login, goes.
+    if (before?.accessToken && (before.signedInWith || before.user?.uid && uid !== before.user.uid)) void this.revoke(before)
     return { success: true }
   }
 
@@ -1332,7 +1392,7 @@ class AISourceManager {
       return { success: false, error: 'Source not found' }
     }
     if (source.authType !== 'oauth') return { success: true }
-    if (source.managedBy === 'organization') return this.ensureOrganizationToken(source)
+    if (source.managedBy === 'organization' && !source.signedInWith) return this.ensureOrganizationToken(source)
     if (!source.accessToken) {
       console.warn(`[AISourceManager] Token preparation refused: source=${sourceId} account is not signed in`)
       return { success: false, error: 'Account is not signed in. Please sign in again.' }

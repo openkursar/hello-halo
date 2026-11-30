@@ -82,6 +82,7 @@ export {
   getGroupById,
   GROUP_MODEL_ID,
   getSourceAccountName,
+  getSourceModelName,
   isSourceConfigured,
   createSource,
   addSource,
