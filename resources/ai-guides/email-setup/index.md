@@ -50,12 +50,13 @@ the user's own settings, and the email tools list it beside the user's own mailb
 - The user's own settings and the work mailbox coexist. If both are the same address, the user's
   own settings win.
 - It is the owner's own: a turn serving a guest or a colleague never gets it.
-- Some work mailboxes have a **client password** turned on and refuse the sign-in's password.
-  The tools then say so; the user either enters that client password next to the mailbox in
-  **Settings → Message Channels → Email** (in the Halo desktop app), or removes it in the web
-  mailbox and presses **I removed it, reconnect** there. A saved client password that later stops
+- The mail server may not accept the organization sign-in for the work mailbox. The tools then
+  say so; the user enters the password their mail client uses for this mailbox next to it in
+  **Settings → Message Channels → Email** (in the Halo desktop app), or, once whatever the mail
+  server needed has changed, presses **Try again** there. A saved password that later stops
   working: click **Remove** next to the mailbox, then enter the current one. Halo does not retry
-  the sign-in's password on its own after a refusal, so it never locks the person's account.
+  the sign-in's password on its own after a refusal, so repeated failed logins never lock the
+  person's account.
 - With several mailboxes, sending needs the mailbox named (`account`); message ids already carry
   their mailbox and folder, so read/reply/forward/move/mark/delete need no folder and a reply goes
   out from the mailbox the original is in. An id from an older listing (a bare number) is refused
@@ -67,11 +68,12 @@ this section.
 ### 1b. Where the mailbox tools are offered
 
 Always in a digital human's own conversation and its automation runs, when its **Email**
-capability is on (§3) and a mailbox exists. In **space conversations** it depends on the version:
-newer versions offer the email tools there too once the user has set up a mailbox (or signed in
-to an organization that brings one); older versions never offer them in a space conversation, and
-there the right move is a digital human's own conversation, or WeCom/IM if one is bound
-(`message-channels/index.md`). Do not guess the version — §0: check whether you have the tools.
+capability is on (§3) and a mailbox exists. In **space conversations** it depends on the build
+and version: newer versions of a build whose organization sign-in brings a work mailbox (§1a) offer
+the email tools there, for every mailbox the user has; other builds and older versions never offer
+them in a space conversation, and there the right move is a digital human's own conversation, or
+WeCom/IM if one is bound (`message-channels/index.md`). Do not guess — §0: check whether you have
+the tools.
 
 ### Transport details worth knowing before you touch config
 
@@ -183,10 +185,10 @@ code. What the UI shows is a raw pass-through of whatever `nodemailer` (SMTP) or
 |---|---|---|
 | `Invalid login`, `Authentication failed`, `535` | Wrong username/password, or provider requires an app password instead of the account password | Regenerate an app password from the provider; confirm Username is the full email address |
 | `ETIMEDOUT`, `ECONNREFUSED` | Wrong host or port, or the port is firewalled | Re-check SMTP Host/Port against the provider's documented values; note IMAP is fixed at port 993 and is not user-configurable (§1) |
-| `self signed certificate`, `unable to verify the first certificate` | For the user's own settings Halo does not validate the certificate chain (`rejectUnauthorized: false`), so the error does not come from Halo's trust store. The work mailbox of an organization sign-in (§1a) is the exception: it only connects to a server whose certificate verifies, because it carries the person's domain password | For the user's own settings, most likely a `secure`/port mismatch (a TLS handshake sent to a plaintext or STARTTLS-only port). For the work mailbox, the computer does not trust the mail server's certificate — an IT matter, not a setting |
+| `self signed certificate`, `unable to verify the first certificate` | For the user's own settings Halo does not validate the certificate chain (`rejectUnauthorized: false`), so the error does not come from Halo's trust store. The work mailbox of an organization sign-in (§1a) is the exception: it only connects to a server whose certificate verifies, because it carries the sign-in's password | For the user's own settings, most likely a `secure`/port mismatch (a TLS handshake sent to a plaintext or STARTTLS-only port). For the work mailbox, the computer does not trust the mail server's certificate — an IT matter, not a setting |
 | Test passes but `email_list` fails or times out | IMAP-specific issue (Test never checks IMAP, §3) | Confirm the provider has IMAP access enabled for the account (many providers disable IMAP by default even when SMTP works) |
 | Calendar tools (`calendar_*`) don't appear at all | No mailbox has a CalDAV URL | Expected, not a bug — they are registered only when the Advanced `caldavUrl` field has a value (or a work mailbox brings a calendar). Note the converse too: a build shipping `serviceDefaults.email.caldavUrl` may have pre-filled it (§2), so "the calendar tools are there" does not prove the user configured them |
-| "does not accept the password from <sign-in>" / "client password … was refused" | The work mailbox (§1a) has its own client password, or the saved one was changed | Follow the two ways out in §1a; do not keep calling the tools in the meantime |
+| "did not accept the <sign-in> sign-in" / "password saved for … was refused" | The mail server does not accept the organization sign-in for the work mailbox (§1a), or the saved password was changed | Follow the ways out in §1a; do not keep calling the tools in the meantime |
 | `CalDAV <method> failed: HTTP ...` | Wrong CalDAV URL or the provider's CalDAV path doesn't match the `{host}`/`{email}` template | Confirm the exact CalDAV base path with the provider; the `{host}`/`{email}` placeholders are substituted literally, not guessed |
 | Test card shows "Not enabled" but the send path (`notify_channel`) fails with a differently-worded error | Cosmetic inconsistency in Halo itself — both mean the same thing (`enabled` is false) | `notify-channels/index.ts:108` uses `'Not enabled'` for Test, line 40 uses `'Email channel not enabled'` for Send — don't treat these as two different problems |
 
@@ -204,8 +206,8 @@ code. What the UI shows is a raw pass-through of whatever `nodemailer` (SMTP) or
   `notificationChannels.email` credential set (plus, in some builds, the work mailbox of their
   sign-in, §1a); every app that has the `email` permission shares them (§1). If isolation between
   apps is required, that is not something this feature supports.
-- **Don't ask for the user's domain/sign-in password for the work mailbox.** Halo takes it from
-  the sign-in; only a mailbox's own client password is ever entered, in Settings (§1a).
+- **Don't ask for the user's sign-in password for the work mailbox.** Halo takes it from the
+  sign-in; only the password a mail client uses for that mailbox is ever entered, in Settings (§1a).
 - **Don't put the email password (or any credential) in an automation app's `config_schema`.**
   It is configured once, globally, in Settings — never per app.
 - **Don't ask "should I test IMAP too?"** — there is no separate IMAP test; only SMTP is checked

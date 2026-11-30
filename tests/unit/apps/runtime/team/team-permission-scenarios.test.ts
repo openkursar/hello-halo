@@ -353,6 +353,7 @@ vi.mock('../../../../../src/main/services/api-ref', () => ({
 }))
 // The mailbox from settings (see getConfig below) is listed for every turn.
 vi.mock('../../../../../src/main/apps/runtime/mail-accounts', () => ({
+  organizationMailboxSignIn: () => undefined,
   calendarOffered: () => false,
   listMailAccounts: async () => [{ address: 'owner@example.com' }],
   mailAccountSource: () => ({ list: async () => [{ address: 'owner@example.com' }], setupHint: '' }),

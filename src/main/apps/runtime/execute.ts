@@ -71,7 +71,7 @@ import { createOcrMcpServer } from '../../services/ocr'
 import { createApiRefMcpServer } from '../../services/api-ref'
 import { buildBaseToolset } from '../../services/agent/toolsets/base'
 import { createEmailMcpServer } from '../../services/email-mcp'
-import { calendarOffered, listMailAccounts, mailAccountSource } from './mail-accounts'
+import { calendarOffered, listMailAccounts, mailAccountSource, organizationMailboxSignIn } from './mail-accounts'
 import { createConversationCollabMcpServer, resolveConversationCollab } from './conversation-collab'
 import { withheldWebSearch, withholdWebSearchBuiltins } from './web-search-switch'
 import { buildRunSenderKey } from '../../../shared/apps/im-keys'
@@ -465,6 +465,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       disabledCapabilities: buildDisabledCapabilitiesGuidance(app) ?? undefined,
       unconfiguredCapabilities: buildUnconfiguredCapabilitiesGuidance(app, {
         mailboxAvailable,
+        organizationMailboxSignIn: organizationMailboxSignIn(mailScope),
         imContactsAvailable: notifyAvail.imContactsAvailable,
       }) ?? undefined,
       notifyToolsAvailable: notifyAvail.anyNotifyToolAvailable,

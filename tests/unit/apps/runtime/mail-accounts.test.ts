@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
   saveConfig: vi.fn(),
   verify: vi.fn(),
   docs: undefined as { url: string } | undefined,
+  refusalText: undefined as { description: string; url?: string } | undefined,
 }))
 
 vi.mock('../../../../src/main/foundation/config.service', () => ({
@@ -47,6 +48,7 @@ vi.mock('../../../../src/main/services/enterprise-identity', () => {
     getOrgMailboxCredential: state.credential,
     reportOrgMailboxRefused: state.refused,
     retryOrgMailbox: state.retried,
+    orgMailboxRefusalText: () => state.refusalText,
   }
 })
 vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({ tool: vi.fn(), createSdkMcpServer: vi.fn() }))
@@ -57,10 +59,10 @@ import {
   calendarOfferedNow,
   listMailAccounts,
   mailAccountSource,
-  offersMailbox,
   reconnectOrgMailbox,
   saveOrgMailboxClientPassword,
 } from '../../../../src/main/apps/runtime/mail-accounts'
+import { DEFAULT_MAIL_REFUSAL_TEXT } from '../../../../src/shared/types/enterprise-identity'
 import { OrgMailboxError } from '../../../../src/main/services/enterprise-identity'
 
 const own = (user: string) => ({
@@ -71,6 +73,7 @@ const own = (user: string) => ({
 
 beforeEach(() => {
   state.email = undefined
+  state.refusalText = undefined
   state.mail = {
     capability: 'mail',
     imap: { host: 'mail.example.com', port: 993 },
@@ -127,7 +130,7 @@ describe('mailboxes for a turn', () => {
       caldavUrl: 'https://{host}/dav/{username}/', verifyCertificate: true,
     })
     // A mailbox with its own client password: the model is told how the person can still use it.
-    expect(connection.refusedPasswordHint).toContain('enter that client password next to zhangsan@example.com under Settings → Message Channels → Email')
+    expect(connection.refusedPasswordHint).toContain('what the settings screen says next to zhangsan@example.com under Settings → Message Channels → Email')
     expect(account.revision).not.toContain('ad-secret')
   })
 
@@ -147,19 +150,7 @@ describe('mailboxes for a turn', () => {
     connection.onPasswordRefused?.()
     expect(state.refused).toHaveBeenCalledWith('zhangsan@example.com')
     state.credential.mockRejectedValue(new OrgMailboxError('refused'))
-    await expect(account.connection()).rejects.toThrow(/client-only password turned on/)
-  })
-
-  it('offers the email tools only to someone with a mailbox, or in a build whose sign-in brings one', () => {
-    state.mail = undefined
-    expect(offersMailbox()).toBe(false)
-    state.email = { ...own('me@qq.com'), enabled: false }
-    expect(offersMailbox()).toBe(false)
-    state.email = own('me@qq.com')
-    expect(offersMailbox()).toBe(true)
-    state.email = undefined
-    state.mail = { capability: 'mail', imap: { host: 'mail.example.com', port: 993 }, smtp: { host: 'mail.example.com', port: 465, secure: true } }
-    expect(offersMailbox()).toBe(true)
+    await expect(account.connection()).rejects.toThrow(/did not accept the Company sign-in sign-in/)
   })
 
   it('offers the calendar tools by one rule: some mailbox the turn may use has a calendar', async () => {
@@ -209,7 +200,7 @@ describe('the first use of the sign-in\'s password', () => {
     const calls = [chat.connection(), automation.connection(), chat.connection()]
     await vi.waitFor(() => expect(state.verify).toHaveBeenCalledTimes(1))
     answer('refused')
-    for (const call of calls) await expect(call).rejects.toThrow(/client-only password/)
+    for (const call of calls) await expect(call).rejects.toThrow(/did not accept the Company sign-in sign-in/)
     expect(state.verify).toHaveBeenCalledTimes(1)
     expect(state.refused).toHaveBeenCalledTimes(1)
   })
@@ -224,8 +215,8 @@ describe('the first use of the sign-in\'s password', () => {
     })
     state.verify.mockResolvedValue('refused')
     const [account] = await listMailAccounts({ organization: true })
-    await expect(account.connection()).rejects.toThrow(/client-only password/)
-    await expect(account.connection()).rejects.toThrow(/client-only password/)
+    await expect(account.connection()).rejects.toThrow(/did not accept the Company sign-in sign-in/)
+    await expect(account.connection()).rejects.toThrow(/did not accept the Company sign-in sign-in/)
     expect(state.verify).toHaveBeenCalledTimes(1)
     expect(state.refused).toHaveBeenCalledTimes(1)
   })
@@ -254,15 +245,28 @@ describe('the first use of the sign-in\'s password', () => {
 })
 
 describe('a work mailbox with its own client password', () => {
-  it('tells the model why, both ways out, and the build\'s guide', async () => {
+  it('tells the model what the settings row says, the ways out, and the build\'s guide', async () => {
     state.docs = { url: 'https://docs.example.com/mail' }
     state.credential.mockRejectedValue(new OrgMailboxError('refused'))
     const [account] = await listMailAccounts({ organization: true })
     const message = await account.connection().catch((error: Error) => error.message)
-    expect(message).toContain('client-only password')
-    expect(message).toContain('(1) enter that client password')
-    expect(message).toContain('(2) remove the client password')
+    expect(message).toContain('The mail server for zhangsan@example.com did not accept the Company sign-in sign-in.')
+    expect(message).toContain(`"${DEFAULT_MAIL_REFUSAL_TEXT}"`)
+    expect(message).toContain('press "Try again"')
     expect(message).toContain('https://docs.example.com/mail')
+    expect(message).not.toMatch(/most likely|client-only|web mailbox|domain/)
+  })
+
+  it('tells the model the build\'s own explanation and link instead, when the build has one', async () => {
+    state.docs = { url: 'https://docs.example.com/mail' }
+    state.refusalText = { description: 'Your mailbox uses a client-only password. Enter it here.', url: 'https://help.example.com/client-password' }
+    state.credential.mockRejectedValue(new OrgMailboxError('refused'))
+    const [account] = await listMailAccounts({ organization: true })
+    const message = await account.connection().catch((error: Error) => error.message)
+    expect(message).toContain('"Your mailbox uses a client-only password. Enter it here."')
+    expect(message).toContain('https://help.example.com/client-password')
+    expect(message).not.toContain(DEFAULT_MAIL_REFUSAL_TEXT)
+    expect(message).not.toContain('https://docs.example.com/mail')
   })
 
   it('saves the client password only after the server accepts it, trying the sign-in\'s name, the address and then its name', async () => {
@@ -293,8 +297,8 @@ describe('a work mailbox with its own client password', () => {
     const [account] = await listMailAccounts({ organization: true })
     const connection = await account.connection()
     connection.onPasswordRefused?.()
-    await expect(account.connection()).rejects.toThrow(/client password saved for zhangsan@example.com was refused/)
-    await expect(account.connection()).rejects.toThrow(/click "Remove" next to zhangsan@example.com .* then enter their current client password/)
+    await expect(account.connection()).rejects.toThrow(/The password saved for zhangsan@example.com was refused/)
+    await expect(account.connection()).rejects.toThrow(/click "Remove" next to zhangsan@example.com .* then enter the password their mail client uses for this mailbox/)
     expect(forgetOrgMailboxClientPassword()).toEqual({ ok: true })
     expect(state.saved).toBeUndefined()
   })

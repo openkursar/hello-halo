@@ -111,6 +111,16 @@ describe('buildUnconfiguredCapabilitiesGuidance', () => {
     expect(out).not.toContain('IM Push')
   })
 
+  it('names a sign-in as a way to a mailbox only where the build brings one', () => {
+    const plain = buildUnconfiguredCapabilitiesGuidance(makeApp([]), { mailboxAvailable: false, imContactsAvailable: true })!
+    expect(plain).not.toMatch(/sign in/i)
+    expect(plain).toContain('Settings → Message Channels → Email.')
+    const withSignIn = buildUnconfiguredCapabilitiesGuidance(makeApp([]), {
+      mailboxAvailable: false, organizationMailboxSignIn: 'Example Org', imContactsAvailable: true,
+    })!
+    expect(withSignIn).toContain('or sign in with Example Org to use their work mailbox.')
+  })
+
   it('flags IM Push when the toggle is ON but no contact is connected', () => {
     const out = buildUnconfiguredCapabilitiesGuidance(makeApp([]), {
       mailboxAvailable: true,

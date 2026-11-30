@@ -226,6 +226,7 @@ vi.mock('../../../../src/main/services/api-ref', () => ({
   HALO_API_TOOLSET_ID: 'halo-api-ref',
 }))
 vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  organizationMailboxSignIn: () => undefined,
   calendarOffered: () => false,
   listMailAccounts: async () => [],
   mailAccountSource: () => ({ list: async () => [], setupHint: '' }),

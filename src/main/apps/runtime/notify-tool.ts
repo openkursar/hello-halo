@@ -64,13 +64,6 @@ export interface RelaySourceContext {
   quote?: string
 }
 
-/** Who sends a channel notification: a digital human's run, or a space conversation (no app). */
-interface NotifyChannelSource {
-  appId?: string
-  appName?: string
-  runId: string
-}
-
 /** Context for the notify tool (passed when creating the server) */
 export interface NotifyToolContext {
   appId: string
@@ -127,7 +120,7 @@ function buildContactDirectory(sessions: ImSessionRecord[]): string {
  * Build the notify_channel tool if any channels are configured and enabled.
  * Returns null when no channels are available.
  */
-function buildNotifyChannelTool(context: NotifyChannelSource) {
+function buildNotifyChannelTool(context: NotifyToolContext) {
   let enabledChannels: NotificationChannelType[]
   try {
     const config = getConfig()
@@ -499,20 +492,6 @@ function buildNotifyBotTool(context: NotifyToolContext) {
 // ============================================
 // Tool Factory
 // ============================================
-
-/**
- * notify_channel alone, for a space conversation: it has no digital human and
- * no IM contacts, so notify_bot never applies. Without an enabled channel the
- * server has no tools.
- */
-export function createChannelNotifyServer(conversationId: string): SdkMcpServer {
-  const notifyChannel = buildNotifyChannelTool({ runId: conversationId })
-  return createSdkMcpServer({
-    name: 'halo-notify',
-    version: '2.0.0',
-    tools: notifyChannel ? [notifyChannel] : [],
-  })
-}
 
 /**
  * Create the halo-notify MCP server with AI-driven notification tools.

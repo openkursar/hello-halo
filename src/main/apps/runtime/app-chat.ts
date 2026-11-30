@@ -151,7 +151,7 @@ import { createOcrMcpServer } from '../../services/ocr'
 import { createApiRefMcpServer } from '../../services/api-ref'
 import { createEmailMcpServer } from '../../services/email-mcp'
 import { getToolCredentialBindings } from '../../services/enterprise-identity'
-import { calendarOffered, listMailAccounts, mailAccountSource } from './mail-accounts'
+import { calendarOffered, listMailAccounts, mailAccountSource, organizationMailboxSignIn } from './mail-accounts'
 import { createConversationCollabMcpServer, resolveConversationCollab } from './conversation-collab'
 import { withheldWebSearch, withholdWebSearchBuiltins } from './web-search-switch'
 import { getSpace, getSpaceDir, isSpaceMemoryEnabled } from '../../services/space.service'
@@ -1347,6 +1347,7 @@ async function runAppChatTurn(
     disabledCapabilities: buildDisabledCapabilitiesGuidance(app) ?? undefined,
     unconfiguredCapabilities: buildUnconfiguredCapabilitiesGuidance(app, {
       mailboxAvailable,
+      organizationMailboxSignIn: organizationMailboxSignIn(mailScope),
       imContactsAvailable: notifyAvail.imContactsAvailable,
     }) ?? undefined,
     standingTeams: haloApiAvailable ? listStandingTeams(appId) : undefined,

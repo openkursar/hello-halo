@@ -230,6 +230,7 @@ vi.mock('../../../../src/main/services/conversation-interop', () => ({
   createConversationInteropMcpServer: vi.fn((_scope: { spaceId: string; conversationId: string }) => ({ _isMcpServer: true, name: 'halo-conversations' })),
 }))
 vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  organizationMailboxSignIn: () => undefined,
   calendarOffered: () => false,
   listMailAccounts: async () => [],
   mailAccountSource: () => ({ list: async () => [], setupHint: '' }),

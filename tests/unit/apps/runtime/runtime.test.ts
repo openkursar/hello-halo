@@ -143,6 +143,7 @@ vi.mock('../../../../src/main/services/web-search', () => ({
 
 // Mock email-mcp
 vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  organizationMailboxSignIn: () => undefined,
   calendarOffered: () => false,
   listMailAccounts: async () => [],
   mailAccountSource: () => ({ list: async () => [], setupHint: '' }),

@@ -28,8 +28,9 @@ use has a CalDAV URL (`opts.calendar`), by one rule for every entry: space
 chat, digital humans and automations (`calendarOffered` / `calendarOfferedNow`
 in mail-accounts.ts). A digital human or automation marks the server with that
 bit, and a space conversation reports it as its toolset's `variant`, so in
-either a calendar that appears or goes rebuilds the session at the next turn,
-as does a mailbox newly set up in an open space conversation. With several
+either a calendar that appears or goes rebuilds the session at the next turn.
+A space conversation has email only in a build whose organization sign-in
+brings a mailbox. With several
 mailboxes, one without a calendar answers calendar calls with what to set up.
 
 ## Passwords
@@ -39,7 +40,7 @@ kept: the IMAP client drops a closed connection. A server refusal goes through
 `refusedPassword`, which tells the account (`onPasswordRefused`) so it is not
 tried again. For IMAP every failed login counts as a refusal except one whose
 reason code says the server is only busy or down for now (`UNAVAILABLE`,
-`INUSE`; `isPasswordRefusal`): another try of a refused domain password can
+`INUSE`; `isPasswordRefusal`): another try of a refused sign-in password can
 lock the account, so an unknown reason is taken as a refusal. `verifyMailSignIn`
 logs in and out with a 15 s connect limit; settings use it before saving a
 password, and the organization mailbox before its first real connection in a

@@ -12,11 +12,11 @@
  * - Its password is read from the sign-in for each connection and not kept.
  *   While the sign-in is lapsed it is still listed and answers "sign in
  *   again", so another mailbox is never used in its place without a word.
- * - A mailbox with its own client password refuses the sign-in's. The person
- *   can save that client password for it, or remove it from the mailbox and
- *   reconnect; until then the sign-in's password is not tried again.
- * - Each failed try of the sign-in's password counts toward locking the
- *   person's domain account, so until its server has accepted it once in this
+ * - A mail server may refuse the sign-in's password. The person can save the
+ *   password their mail client uses for the mailbox, or try again once the
+ *   server is ready for it; until then the sign-in's password is not tried again.
+ * - Each failed try of the sign-in's password may count toward locking the
+ *   person's account, so until its server has accepted it once in this
  *   run, one connection at a time checks it, across every conversation and
  *   automation, the others wait for that answer, and a password the check did
  *   not confirm is never used for a real connection.
@@ -27,6 +27,7 @@ import { getEnterpriseMailConfig, getNotifyChannelsConfig, getServiceDefaults, t
 import {
   getOrgMailboxCredential,
   OrgMailboxError,
+  orgMailboxRefusalText,
   peekEnterpriseIdentityState,
   reportOrgMailboxRefused,
   resolveOrgMailbox,
@@ -41,7 +42,7 @@ import {
   type EmailAccountSource,
   type MailConnection,
 } from '../../services/email-mcp'
-import type { OrgMailboxActionResult, OrgMailboxClientPassword } from '../../../shared/types/enterprise-identity'
+import { DEFAULT_MAIL_REFUSAL_TEXT, type OrgMailboxActionResult, type OrgMailboxClientPassword } from '../../../shared/types/enterprise-identity'
 import type { NotificationChannelsConfig } from '../../../shared/types/notification-channels'
 
 export interface MailAccountScope {
@@ -114,7 +115,7 @@ function serverSettings(servers: EnterpriseMailConfig): ServerSettings {
   return {
     imap: servers.imap,
     smtp: servers.smtp,
-    // The sign-in's password is the person's domain password: it goes only to a server that proves who it is.
+    // The sign-in's password may open more than this mailbox: it goes only to a server that proves who it is.
     verifyCertificate: true,
     ...(servers.caldavUrl ? { caldavUrl: servers.caldavUrl } : {}),
     ...(servers.tlsCiphers ? { tlsCiphers: servers.tlsCiphers } : {}),
@@ -129,16 +130,16 @@ function savedClientPassword(address: string): OrgMailboxClientPassword | undefi
 const SETTINGS_PLACE = 'under Settings → Message Channels → Email in the Halo desktop app'
 
 function signInRefusedHint(address: string, name: string): string {
-  return `${address} does not accept the password from ${name}, most likely because this mailbox has a client-only password turned on ` +
-    '(people often turn it on to read work mail on their phone, or IT set it up for them). Explain this in plain words and offer the two ways out: ' +
-    `(1) enter that client password next to ${address} ${SETTINGS_PLACE}; or ` +
-    '(2) remove the client password in the web mailbox\'s settings, then press "I removed it, reconnect" in the same place.' +
-    guide() + ' Do not try this mailbox again until the user has done one of these.'
+  const help = orgMailboxRefusalText()
+  const link = help?.url ? ` Share this link with them: ${help.url}` : guide()
+  return `The mail server for ${address} did not accept the ${name} sign-in. Tell the user what the settings screen says next to ${address} ` +
+    `${SETTINGS_PLACE}: "${help?.description ?? DEFAULT_MAIL_REFUSAL_TEXT}" The password is entered there, or they press "Try again" ` +
+    'there once whatever the mail server needed has changed.' + link + ' Do not try this mailbox again until the user has done one of these.'
 }
 
 function clientRefusedHint(address: string): string {
-  return `The client password saved for ${address} was refused; it may have been changed. ` +
-    `Ask the user to click "Remove" next to ${address} ${SETTINGS_PLACE}, then enter their current client password there.` + guide()
+  return `The password saved for ${address} was refused; it may have been changed. ` +
+    `Ask the user to click "Remove" next to ${address} ${SETTINGS_PLACE}, then enter the password their mail client uses for this mailbox.` + guide()
 }
 
 /** A client password saved for an earlier person's mailbox is of no use to anyone now. */
@@ -254,15 +255,6 @@ export function ownMailSettings(channels: NotificationChannelsConfig | undefined
   return { mailbox: !!own, calendar: !!own?.hasCalendar }
 }
 
-/**
- * Whether the person has a mailbox the email tools could use: their own email
- * settings, or a build whose organization sign-in brings one. Reads settings
- * only; nothing is loaded or signed in to.
- */
-export function offersMailbox(own: OwnMailSettings = ownMailSettings(getConfig().notificationChannels)): boolean {
-  return !!getEnterpriseMailConfig() || own.mailbox
-}
-
 function ownAccount(): EmailAccount | undefined {
   return accountFromChannel(getConfig().notificationChannels?.email, getServiceDefaults()?.email, 'set up in Halo settings')
 }
@@ -282,13 +274,18 @@ export function calendarOfferedNow(scope: MailAccountScope, own: OwnMailSettings
   return scope.organization && !!getEnterpriseMailConfig()?.caldavUrl && !!peekEnterpriseIdentityState().mailbox
 }
 
+/** The sign-in to name as a way to a mailbox, only where the build brings one and the turn may use it. */
+export function organizationMailboxSignIn(scope: MailAccountScope): string | undefined {
+  return scope.organization && getEnterpriseMailConfig() ? signInName() : undefined
+}
+
 export function mailAccountSource(scope: MailAccountScope): EmailAccountSource {
-  const offersOrganization = scope.organization && !!getEnterpriseMailConfig()
+  const signIn = organizationMailboxSignIn(scope)
   return {
     list: () => listMailAccounts(scope),
     setupHint:
       'No mailbox is set up. Tell the user they can add their email account under Settings → Message Channels → Email' +
-      (offersOrganization ? `, or sign in with ${signInName()} to use their work mailbox.` : '.'),
+      (signIn ? `, or sign in with ${signIn} to use their work mailbox.` : '.'),
   }
 }
 
@@ -326,9 +323,9 @@ export async function saveOrgMailboxClientPassword(password: unknown): Promise<O
 }
 
 /**
- * Removes the saved client password. A mailbox that had one does not take the
- * sign-in's, so it asks for the current client password at once instead of
- * spending a failed login on the person's domain account first.
+ * Removes the saved client password. A mailbox that needed one does not take
+ * the sign-in's, so it asks for the current one at once instead of spending a
+ * failed login on the person's account first.
  */
 export function forgetOrgMailboxClientPassword(): OrgMailboxActionResult {
   const saved = getConfig().organizationMailbox

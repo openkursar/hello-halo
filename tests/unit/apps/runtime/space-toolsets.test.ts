@@ -1,7 +1,8 @@
 /**
- * Email and notifications in a space conversation are offered by the person's
- * settings as they stand at each turn, and the settings file is read again
- * only after it changed: every turn asks.
+ * Email in a space conversation comes only with a build whose organization
+ * sign-in brings a mailbox, and there it serves every mailbox the person has;
+ * a space conversation never gets notifications. The person's own settings
+ * are read again only after the settings file changed.
  */
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -12,6 +13,7 @@ import { join } from 'path'
 const state = vi.hoisted(() => ({
   file: '',
   channels: undefined as Record<string, unknown> | undefined,
+  mail: undefined as Record<string, unknown> | undefined,
   reads: 0,
   definitions: [] as Array<{ id: string; isAvailable: () => boolean; variant?: () => string }>,
 }))
@@ -27,7 +29,7 @@ vi.mock('../../../../src/main/foundation/config.service', async importOriginal =
 }))
 vi.mock('../../../../src/main/foundation/product-config', () => ({
   getServiceDefaults: () => undefined,
-  getEnterpriseMailConfig: () => undefined,
+  getEnterpriseMailConfig: () => state.mail,
   getNotifyChannelsConfig: () => undefined,
 }))
 vi.mock('../../../../src/main/services/enterprise-identity', () => ({
@@ -42,7 +44,6 @@ vi.mock('../../../../src/main/services/agent/toolsets/registry', () => ({
   registerToolset: (definition: (typeof state.definitions)[number]) => { state.definitions.push(definition) },
 }))
 vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({ tool: vi.fn(), createSdkMcpServer: vi.fn() }))
-vi.mock('../../../../src/main/apps/runtime/notify-tool', () => ({ createChannelNotifyServer: vi.fn() }))
 
 import { registerSpaceChatToolsets } from '../../../../src/main/apps/runtime/space-toolsets'
 
@@ -63,40 +64,49 @@ const email = (overrides: Record<string, unknown> = {}) => ({
   defaultTo: '',
   ...overrides,
 })
-const toolset = (id: string) => state.definitions.find(definition => definition.id === id)!
+const organizationMail = { capability: 'mail', imap: { host: 'mail.example.com', port: 993 }, smtp: { host: 'mail.example.com', port: 465, secure: true } }
+const toolset = (id: string) => state.definitions.find(definition => definition.id === id)
 
 registerSpaceChatToolsets()
 
 beforeEach(() => {
   state.file = join(dir, 'config.json')
+  state.mail = undefined
   save(undefined)
   state.reads = 0
 })
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
-describe('email and notifications in a space conversation', () => {
-  it('are offered once a mailbox or channel is set up, and email brings the calendar once it has one', () => {
-    expect(toolset('halo-email').isAvailable()).toBe(false)
-    expect(toolset('halo-notify').isAvailable()).toBe(false)
-
-    save({ email: email() })
-    expect(toolset('halo-email').isAvailable()).toBe(true)
-    expect(toolset('halo-notify').isAvailable()).toBe(true)
-    expect(toolset('halo-email').variant?.()).toBe('')
-
-    save({ email: email({ caldavUrl: 'https://dav.qq.com/{email}/' }) })
-    expect(toolset('halo-email').variant?.()).toBe('calendar')
+describe('email in a space conversation', () => {
+  it('is not offered in a build without an organization mailbox, whatever the person set up, and reads nothing', () => {
+    save({ email: email({ caldavUrl: 'https://dav.qq.com/{email}/' }), wecom: { enabled: true, webhook: 'https://example.invalid' } })
+    state.reads = 0
+    expect(toolset('halo-email')!.isAvailable()).toBe(false)
+    expect(state.reads).toBe(0)
   })
 
-  it('read the settings again only after the file changed', () => {
+  it('is offered in a build whose sign-in brings a mailbox, and brings the calendar once one of the person\'s mailboxes has one', () => {
+    state.mail = organizationMail
+    expect(toolset('halo-email')!.isAvailable()).toBe(true)
+    expect(toolset('halo-email')!.variant?.()).toBe('')
+    save({ email: email({ caldavUrl: 'https://dav.qq.com/{email}/' }) })
+    expect(toolset('halo-email')!.variant?.()).toBe('calendar')
+  })
+
+  it('reads the person\'s settings again only after the file changed', () => {
+    state.mail = organizationMail
     save({ email: email() })
     state.reads = 0
-    for (let turn = 0; turn < 5; turn++) {
-      toolset('halo-email').isAvailable()
-      toolset('halo-email').variant?.()
-      toolset('halo-notify').isAvailable()
-    }
+    for (let turn = 0; turn < 5; turn++) toolset('halo-email')!.variant?.()
     expect(state.reads).toBe(1)
+  })
+})
+
+describe('notifications in a space conversation', () => {
+  it('are never offered: only a digital human sends notifications', () => {
+    state.mail = organizationMail
+    save({ wecom: { enabled: true, webhook: 'https://example.invalid' } })
+    expect(state.definitions.map(definition => definition.id)).toEqual(['halo-email'])
   })
 })

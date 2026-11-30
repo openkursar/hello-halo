@@ -67,14 +67,14 @@ digital human's own chat in Halo mounts it from `apps/runtime/app-chat.ts`;
 IM, HTTP, team and automation entries have no screen and do not.
 
 Feature modules may register toolsets too, keeping the broker's dependencies
-downward: `apps/runtime` registers team collaboration, and email (`halo-email`,
-offered once a mailbox is set up or the sign-in brings one, deferred; its
-mailboxes are read on each call) and notifications (`halo-notify`,
-`notify_channel` only, while a channel is enabled) through `space-toolsets.ts`,
-built by the same code a digital human's switches use. `halo-notify` is not
-deferred anywhere: discovery classifies by server name, and a digital human's
-own `halo-notify` carries `notify_bot`, whose definition lists the contacts it
-can reach.
+downward: `apps/runtime` registers team collaboration, and, through
+`space-toolsets.ts`, email (`halo-email`, deferred, built by the same code a
+digital human's switch uses). Email is offered only in a build whose
+organization sign-in brings a mailbox (`enterpriseIdentity.mail`); there it
+serves every mailbox the person has, read on each call. A space conversation
+never gets notifications: `halo-notify` belongs to digital humans, where it is
+not deferred (discovery classifies by server name, and `notify_bot`'s
+definition lists the contacts it can reach).
 
 ## 4) Seeding & rebuild
 
