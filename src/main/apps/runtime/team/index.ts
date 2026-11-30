@@ -523,6 +523,8 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     hasPendingTurnReports: (_teamId, epochId) => turnReport.hasPendingEpoch(epochId),
     onTaskClosed: deps.onTaskClosed,
     closePrivateCollaborations: (teamId, epochId) => getTeamService()?.disposePrivateCollaborations(teamId, epochId) ?? Promise.resolve(),
+    admitWake: target => getTeamService()?.participants.admitWake(target),
+    turnStopped: target => getTeamService()?.participants.isWorkStopped(target) === true,
     describeChatKey: deps.describeChatKey,
     getMemberDescription: deps.getMemberDescription,
     teamFolders,

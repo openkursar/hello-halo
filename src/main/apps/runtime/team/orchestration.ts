@@ -389,6 +389,18 @@ export interface OrchestrationDeps {
    */
   onTaskClosed?: (teamId: string, epochId: string) => void
   closePrivateCollaborations?: (teamId: string, epochId: string) => Promise<void>
+  /**
+   * Called before a runtime wake (a check, an answered question) is delivered,
+   * so a member whose last work was stopped is reached instead of refused; its
+   * turn then starts as new work. Absent → wakes are delivered as is.
+   */
+  admitWake?: (target: { teamId: string; epochId: string; appId: string }) => void
+  /**
+   * True while a member's turn is being stopped and nothing new has started. Input
+   * then waits for the next turn instead of joining the one that is ending, which
+   * would drop it after the sender was told it arrived. Absent → never stopped.
+   */
+  turnStopped?: (target: { teamId: string; epochId: string; appId: string }) => boolean
   onEpochArchived?: (teamId: string, epochId: string, endReason: EpochEndReason) => void
   /**
    * Report an ending the woken member itself cannot: a wake that never became a
@@ -976,6 +988,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
   }): boolean {
     const { sessionKey, teamId, envelope, trigger } = params
     if (!canDeliverTurn(teamId, envelope.epochId, trigger.kind)) return false
+    if (deps.turnStopped?.({ teamId, epochId: envelope.epochId, appId: params.appId })) return false
     const deliveries = params.deliveries ?? [{ envelope, trigger }]
     const messages = deliveries.map((delivery) => renderMidTurnEnvelope(delivery.envelope, delivery.trigger))
     const delivered = session.injectIntoSession(
@@ -1046,6 +1059,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
   }): Promise<WakeDisposition> {
     const { teamId, epochId, appId, body, kind, onBusy } = params
     const correlationId = randomUUID()
+    deps.admitWake?.({ teamId, epochId, appId })
     return bus.deliverRuntimeWake({
       envelope: {
         id: randomUUID(),
@@ -1323,6 +1337,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     // The persisted answer stays recoverable while the mailbox owns delivery.
     let disposition
     try {
+      deps.admitWake?.({ teamId, epochId, appId })
       disposition = await bus.deliverRuntimeWake({ envelope, trigger, onBusy: 'buffer' })
     } catch (error) {
       decisionCompletions.delete(correlationId)

@@ -250,6 +250,7 @@ describe('collaboration request lifecycle', () => {
     expect(f.stop.mock.calls.some(([input]) => input.appId === 'lead')).toBe(false)
     expect(() => leadCheck()).not.toThrow()
     const id = f.service.continueTarget(caller, member.appId)
+    expect(f.service.adoptRequest({ ...caller, callerAppId: member.appId }, id, { appId: 'lead' })).toBe(id)
     await expect(f.service.spawn({ ...caller, callerAppId: member.appId, requestId: id }, { prompt: 'No extra quota.' }, f.source)).rejects.toThrow(/creation limit/)
   })
 
@@ -304,14 +305,18 @@ describe('collaboration request lifecycle', () => {
     expect(f.service.requestAllowed('resumed-request')).toBe(true)
   })
 
-  it('permits ordinary peer replies while preventing a peer from unlocking a stopped recipient', async () => {
+  it('permits ordinary peer replies and lets a peer wake a stopped recipient as new work', async () => {
     const f = fixture()
     const member = await f.spawn('worker')
     const child = { ...caller, callerAppId: member.appId }
     expect(f.service.continueTarget(child, 'lead')).toMatch(/^request-one\//)
     expect(f.service.continueTarget(child, 'peer')).toMatch(/^request-one\//)
     f.service.markStopped({ ...caller, callerAppId: 'peer' })
-    await expect(Promise.resolve().then(() => f.service.continueTarget(child, 'peer'))).rejects.toThrow(/controller/)
+    const next = f.service.continueTarget(child, 'peer')
+    expect(next).toMatch(/^request-one\//)
+    expect(f.service.adoptRequest({ ...caller, callerAppId: 'peer' }, next, { appId: member.appId })).toBe(next)
+    expect(f.service.sourceState(buildTeamSessionKey('peer', 'team', 'work'))).toEqual({ requestId: next, stopped: false })
+    expect(store.requests.assignment(buildTeamSessionKey('peer', 'team', 'work'))).toEqual({ requestId: next })
   })
 
   it('a member stop cancels its branch without cancelling a sibling sharing the same request budget', async () => {
@@ -490,7 +495,7 @@ describe('collaboration request lifecycle', () => {
   })
 
 
-  it('an owner admits a fresh remote controller assignment after stop without reviving old deliveries', async () => {
+  it('a stopped collaborator takes a fresh remote message as new work without reviving old deliveries', async () => {
     const f = fixture()
     const member = await f.spawn('worker')
     const targetCaller = { ...caller, callerAppId: member.appId }
@@ -498,10 +503,240 @@ describe('collaboration request lifecycle', () => {
     f.service.markStopped(targetCaller)
     const fence = f.service.recipientFence({ teamId: 'team', epochId: 'work', appId: member.appId })
     expect(f.service.adoptRequest(targetCaller, previous, { appId: 'lead' })).toBe(false)
-    expect(f.service.adoptRequest(targetCaller, 'fresh-remote/branch', { appId: 'peer' })).toBe(false)
-    expect(f.service.adoptRequest(targetCaller, 'fresh-remote/branch', { appId: 'lead' })).toBe('fresh-remote/branch')
-    expect(store.participants.getExecution('team', 'work', member.appId)?.stopped).toBe(false)
+    expect(f.service.adoptRequest(targetCaller, 'fresh-remote/branch', { appId: 'peer' })).toBe('fresh-remote/branch')
+    expect(store.requests.assignment(buildTeamSessionKey(member.appId, 'team', 'work'))).toEqual({ requestId: 'fresh-remote/branch', controller: { appId: 'lead' } })
+    expect(store.participants.getExecution('team', 'work', member.appId)).toMatchObject({ requestId: 'fresh-remote/branch', stopped: false })
+    expect(f.service.adoptRequest(targetCaller, previous, { appId: 'lead' })).toBe(false)
     expect(f.service.recipientFence({ teamId: 'team', epochId: 'work', appId: member.appId })).toBe(fence)
   })
 
+})
+
+describe('a stop ends the running work without locking the conversation', () => {
+  const reviewerKey = buildTeamSessionKey('reviewer', 'team', 'work')
+  const peer = { ...caller, callerAppId: 'peer' }
+  const reviewer = { ...caller, callerAppId: 'reviewer' }
+  const tester = { ...caller, callerAppId: 'tester' }
+
+  /** The lead assigns the peer, the peer hands a review to the reviewer, then the lead stops the peer. */
+  async function stoppedHandOff() {
+    for (const appId of ['reviewer', 'tester']) {
+      store.addMember({ teamId: 'team', appId, memberName: appId, role: appId, isLead: false, aiProvisioned: false, addedAt: 1 })
+    }
+    const f = fixture()
+    const assignment = f.service.continueTarget(caller, 'peer')
+    expect(f.service.adoptRequest(peer, assignment, { appId: 'lead' })).toBe(assignment)
+    const review = f.service.continueTarget({ ...peer, requestId: assignment }, 'reviewer')
+    expect(f.service.adoptRequest(reviewer, review, { appId: 'peer' })).toBe(review)
+    expect(store.requests.assignment(reviewerKey)).toEqual({ requestId: review })
+    await f.service.stop(caller, 'peer')
+    expect(f.service.requestAllowed(review)).toBe(false)
+    return { f, assignment, review }
+  }
+
+  it('lets the lead wake a member stopped in the middle of work a peer handed it', async () => {
+    const { f } = await stoppedHandOff()
+    const next = f.service.continueTarget(caller, 'reviewer')
+    await f.bus.send({ teamId: 'team', epochId: 'work', fromAppId: 'lead', to: 'reviewer', message: 'Review it again.', requestId: next })
+    expect(f.deliveries.at(-1)?.key).toBe(reviewerKey)
+    expect(f.service.adoptRequest(reviewer, next, { appId: 'lead' })).toBe(next)
+    expect(store.requests.assignment(reviewerKey)).toEqual({ requestId: next, controller: { appId: 'lead' } })
+    expect(() => f.service.capture({ ...reviewer, requestId: next })()).not.toThrow()
+  })
+
+  it('lets any teammate wake that member, without making the teammate its controller', async () => {
+    const { f } = await stoppedHandOff()
+    const next = f.service.continueTarget(tester, 'reviewer')
+    await f.bus.send({ teamId: 'team', epochId: 'work', fromAppId: 'tester', to: 'reviewer', message: 'Please review the fix.', requestId: next })
+    expect(f.deliveries.at(-1)?.key).toBe(reviewerKey)
+    expect(f.service.adoptRequest(reviewer, next, { appId: 'tester' })).toBe(next)
+    expect(store.requests.assignment(reviewerKey)).toEqual({ requestId: next })
+    expect(() => f.service.capture({ ...reviewer, requestId: next })()).not.toThrow()
+    await expect(f.service.stop(tester, 'reviewer')).rejects.toMatchObject({ code: 'stop_forbidden' })
+  })
+
+  it('reports a member as stopped from the stop until its next work starts, before and after a restart', async () => {
+    store.addMember({ teamId: 'team', appId: 'tester', memberName: 'tester', role: 'tester', isLead: false, aiProvisioned: false, addedAt: 1 })
+    const f = fixture()
+    const target = { teamId: 'team', epochId: 'work', appId: 'peer' }
+    const assignment = f.service.continueTarget(caller, 'peer')
+    expect(f.service.adoptRequest(peer, assignment, { appId: 'lead' })).toBe(assignment)
+    expect(f.service.isWorkStopped(target)).toBe(false)
+    await f.service.stop(caller, 'peer')
+    expect(f.service.isWorkStopped(target)).toBe(true)
+    const next = f.service.continueTarget(tester, 'peer')
+    expect(f.service.isWorkStopped(target)).toBe(true)
+    expect(f.service.adoptRequest(peer, next, { appId: 'tester' })).toBe(next)
+    expect(f.service.isWorkStopped(target)).toBe(false)
+    await f.service.stop(caller, 'peer')
+    const restored = createParticipantService({ store: new TeamStore(db.getAppDatabase()), getRuntime: () => f.runtime })
+    expect(restored.isWorkStopped(target)).toBe(true)
+    restored.beginWake(target)
+    expect(restored.isWorkStopped(target)).toBe(false)
+  })
+
+  it('keeps a stop that is still being applied aimed at the turn it ends when a teammate messages the member', async () => {
+    store.addMember({ teamId: 'team', appId: 'tester', memberName: 'tester', role: 'tester', isLead: false, aiProvisioned: false, addedAt: 1 })
+    const f = fixture()
+    const member = await f.spawn('worker')
+    const target = { teamId: 'team', epochId: 'work', appId: member.appId }
+    const running = store.requests.current(buildTeamSessionKey(member.appId, 'team', 'work'))!
+    const prepared = f.service.prepareControlledStop(target, { appId: 'lead', requestId: running })
+    const next = f.service.continueTarget(tester, member.appId)
+    expect(prepared.isCurrent(member.appId)).toBe(true)
+    await f.bus.send({ teamId: 'team', epochId: 'work', fromAppId: 'tester', to: member.appId, message: 'New request.', requestId: next })
+    expect(prepared.isCurrent(member.appId)).toBe(true)
+    expect(f.service.adoptRequest({ ...caller, callerAppId: member.appId }, next, { appId: 'tester' })).toBe(next)
+    expect(prepared.isCurrent(member.appId)).toBe(false)
+  })
+
+  it('still discards what the stopped work had in flight, before and after the member wakes again', async () => {
+    const { f, assignment, review } = await stoppedHandOff()
+    expect(f.service.adoptRequest(reviewer, review, { appId: 'peer' })).toBe(false)
+    expect(f.service.adoptRequest(reviewer, `${review}/late-reply`, { appId: 'peer' })).toBe(false)
+    expect(() => f.service.continueTarget({ ...peer, requestId: assignment }, 'reviewer')).toThrow(/stopped/)
+    const next = f.service.continueTarget(tester, 'reviewer')
+    expect(f.service.adoptRequest(reviewer, next, { appId: 'tester' })).toBe(next)
+    expect(f.service.adoptRequest(reviewer, review, { appId: 'peer' })).toBe(false)
+    expect(f.service.adoptRequest(reviewer, `${review}/late-reply`, { appId: 'peer' })).toBe(false)
+  })
+
+  it('refuses a late reply to stopped work even when the stop could not cancel its request', async () => {
+    store.addMember({ teamId: 'team', appId: 'reviewer', memberName: 'reviewer', role: 'reviewer', isLead: false, aiProvisioned: false, addedAt: 1 })
+    const f = fixture()
+    store.requests.begin(reviewerKey, 'owner-work')
+    const restored = createParticipantService({ store: new TeamStore(db.getAppDatabase()), getRuntime: () => f.runtime })
+    await restored.stopSource(reviewerKey)
+    expect(restored.requestAllowed('owner-work')).toBe(true)
+    expect(restored.adoptRequest(reviewer, 'owner-work/late-reply', { appId: 'peer' })).toBe(false)
+    expect(restored.adoptRequest(reviewer, 'owner-work', { appId: 'lead' })).toBe(false)
+    expect(restored.adoptRequest(reviewer, 'new-work/branch', { appId: 'peer' })).toBe('new-work/branch')
+  })
+
+  it('starts new work when a check wakes a lead whose conversation a person stopped', async () => {
+    const f = fixture()
+    const member = await f.spawn('worker')
+    const killed = f.service.capture(caller)
+    await f.service.stopSource(sourceId)
+    expect(() => f.service.capture(caller)).toThrow(/stopped/)
+    f.service.beginWake({ teamId: 'team', epochId: 'work', appId: 'lead' })
+    expect(() => killed()).toThrow(/stopped/)
+    expect(() => f.service.capture(caller)()).not.toThrow()
+    const next = f.service.continueTarget(caller, member.appId)
+    expect(f.service.requestAllowed(next)).toBe(true)
+    await f.bus.send({ teamId: 'team', epochId: 'work', fromAppId: 'lead', to: member.appId, message: 'Pick up the next item.', requestId: next })
+    expect(f.deliveries.at(-1)?.deliveries[0].envelope.body).toBe('Pick up the next item.')
+  })
+
+  it('starts new work when a check wakes a member whose stopped work outlived a restart', async () => {
+    store.addMember({ teamId: 'team', appId: 'reviewer', memberName: 'reviewer', role: 'reviewer', isLead: false, aiProvisioned: false, addedAt: 1 })
+    const f = fixture()
+    const assignment = f.service.continueTarget(caller, 'reviewer')
+    expect(f.service.adoptRequest(reviewer, assignment, { appId: 'lead' })).toBe(assignment)
+    await f.service.stop(caller, 'reviewer')
+    const restored = createParticipantService({ store: new TeamStore(db.getAppDatabase()), getRuntime: () => f.runtime })
+    expect(() => restored.capture(reviewer)).toThrow(/stopped/)
+    restored.beginWake({ teamId: 'team', epochId: 'work', appId: 'reviewer' })
+    expect(() => restored.capture(reviewer)()).not.toThrow()
+    expect(restored.requestAllowed(assignment)).toBe(false)
+  })
+
+  it('leaves running work alone when a check wakes a conversation that was never stopped', async () => {
+    const f = fixture()
+    await f.spawn('worker')
+    const running = f.service.capture(caller)
+    const before = f.service.requestId(caller)
+    f.service.beginWake({ teamId: 'team', epochId: 'work', appId: 'lead' })
+    expect(f.service.requestId(caller)).toBe(before)
+    expect(() => running()).not.toThrow()
+  })
+
+  it('starts new work when a check wakes a lead that a person stopped before a restart', async () => {
+    const f = fixture()
+    await f.service.stopSource(sourceId)
+    const restored = createParticipantService({ store: new TeamStore(db.getAppDatabase()), getRuntime: () => f.runtime })
+    expect(() => restored.capture(caller)).toThrow(/stopped/)
+    restored.beginWake({ teamId: 'team', epochId: 'work', appId: 'lead' })
+    expect(() => restored.capture(caller)()).not.toThrow()
+    expect(restored.requestAllowed('request-one')).toBe(false)
+  })
+
+  it.each(['a teammate', 'a check'] as const)('releases the private collaboration of a member that %s wakes after a stop', async (waker) => {
+    const peerKey = buildTeamSessionKey('peer', 'team', 'work')
+    const privateLead = spaceCoordinatorAppId(peerKey)
+    store.insertTeam({ ...store.getTeamById('team')!, id: 'private', name: 'Private', leadAppId: privateLead, ephemeral: true, coordinatorConversationId: peerKey })
+    store.insertEpoch({ ...store.getEpochById('work')!, id: 'private-work', teamId: 'private' })
+    store.addMember({ teamId: 'private', appId: privateLead, memberName: 'lead', role: '', isLead: true, isSystemCoordinator: true, aiProvisioned: false, addedAt: 1 })
+    const coordinator = { teamId: 'private', epochId: 'private-work', callerAppId: privateLead }
+    const f = fixture()
+    const assignment = f.service.continueTarget(caller, 'peer')
+    expect(f.service.adoptRequest(peer, assignment, { appId: 'lead' })).toBe(assignment)
+    expect(() => f.service.capture(coordinator)()).not.toThrow()
+    await f.service.stop(caller, 'peer')
+    expect(() => f.service.capture(coordinator)).toThrow(/stopped/)
+    if (waker === 'a teammate') {
+      store.addMember({ teamId: 'team', appId: 'tester', memberName: 'tester', role: 'tester', isLead: false, aiProvisioned: false, addedAt: 1 })
+      const next = f.service.continueTarget(tester, 'peer')
+      expect(f.service.adoptRequest(peer, next, { appId: 'tester' })).toBe(next)
+    } else f.service.beginWake({ teamId: 'team', epochId: 'work', appId: 'peer' })
+    expect(() => f.service.capture(coordinator)()).not.toThrow()
+  })
+
+  it('keeps the lead able to stop a member it assigned after a teammate woke it from a stop', async () => {
+    store.addMember({ teamId: 'team', appId: 'tester', memberName: 'tester', role: 'tester', isLead: false, aiProvisioned: false, addedAt: 1 })
+    const f = fixture()
+    const assignment = f.service.continueTarget(caller, 'peer')
+    expect(f.service.adoptRequest(peer, assignment, { appId: 'lead' })).toBe(assignment)
+    await f.service.stop(caller, 'peer')
+    const next = f.service.continueTarget(tester, 'peer')
+    expect(f.service.adoptRequest(peer, next, { appId: 'tester' })).toBe(next)
+    expect(store.requests.assignment(buildTeamSessionKey('peer', 'team', 'work'))).toEqual({ requestId: next, controller: { appId: 'lead' } })
+    await expect(f.service.stop(tester, 'peer')).rejects.toMatchObject({ code: 'stop_forbidden' })
+    await expect(f.service.stop(caller, 'peer')).resolves.toHaveLength(1)
+    expect(f.service.requestAllowed(next)).toBe(false)
+  })
+
+  it('lets a person stop a space helper that a check woke after an earlier stop', async () => {
+    const f = spaceFixture()
+    const helper = await f.spawn('helper')
+    await f.service.stop(spaceCaller, helper.appId)
+    f.service.beginWake({ teamId: spaceCaller.teamId, epochId: spaceCaller.epochId, appId: helper.appId })
+    const renewed = f.service.requestId({ ...spaceCaller, callerAppId: helper.appId })
+    expect(f.service.requestAllowed(renewed)).toBe(true)
+    f.stop.mockClear()
+    await f.service.stopSource(spaceConversation)
+    expect(f.service.requestAllowed(renewed)).toBe(false)
+    expect(f.stop.mock.calls.map(([input]) => input.appId)).toEqual([helper.appId])
+  })
+
+  it.each(['its own helper', 'a helper of its helper'] as const)('lets a person stopping the lead also stop %s that a check woke after an earlier stop', async (depth) => {
+    const f = fixture()
+    const first = await f.spawn('first')
+    const firstCaller = { ...caller, callerAppId: first.appId }
+    const helper = depth === 'its own helper' ? first
+      : await f.service.spawn({ ...firstCaller, requestId: f.service.requestId(firstCaller) }, { name: 'nested', prompt: 'Nested work.' }, f.source)
+    const parentCaller = depth === 'its own helper' ? caller : { ...firstCaller, requestId: f.service.requestId(firstCaller) }
+    await f.service.stop(parentCaller, helper.appId)
+    f.service.beginWake({ teamId: 'team', epochId: 'work', appId: helper.appId })
+    const renewed = f.service.requestId({ ...caller, callerAppId: helper.appId })
+    expect(f.service.requestAllowed(renewed)).toBe(true)
+    f.stop.mockClear()
+    await f.service.stopSource(sourceId)
+    expect(f.service.requestAllowed(renewed)).toBe(false)
+    expect(f.stop.mock.calls.map(([input]) => input.appId)).toContain(helper.appId)
+  })
+
+  it('records the lead’s new assignment for a remote member that a stop of the lead’s work had marked', async () => {
+    store.addMember({ teamId: 'team', appId: 'remote', memberName: 'remote', role: '', isLead: false,
+      aiProvisioned: false, addedAt: 1, origin: 'remote', ownerNodeId: 'other-machine' })
+    const remoteKey = buildTeamSessionKey('remote', 'team', 'work')
+    const f = fixture()
+    f.service.continueTarget(caller, 'remote')
+    await f.service.stopSource(sourceId)
+    expect(f.service.sourceState(remoteKey).stopped).toBe(true)
+    f.service.beginRequest(sourceId, 'request-two')
+    const next = f.service.continueTarget(caller, 'remote')
+    expect(store.requests.assignment(remoteKey)).toEqual({ requestId: next, controller: { appId: 'lead' } })
+    expect(f.service.sourceState(remoteKey).stopped).toBe(false)
+  })
 })

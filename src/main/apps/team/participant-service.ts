@@ -54,6 +54,12 @@ export interface ParticipantService {
   /** Release the run key's source state once its execution has ended; other sources keep theirs with the conversation. */
   releaseRunSource(conversationId: string, requestId: string): void
   beginRequest(conversationId: string, requestId: string): void
+  /** Lets a wake that brings no request of its own (a check, an answer) reach a member whose last work was stopped. */
+  admitWake(target: { teamId: string; epochId: string; appId: string }): void
+  /** Starting that wake's turn: it runs as new work if the member's last work was stopped. */
+  beginWake(target: { teamId: string; epochId: string; appId: string }): void
+  /** Whether the work this member last ran under was stopped and nothing new has started since. */
+  isWorkStopped(target: { teamId: string; epochId: string; appId: string }): boolean
   requestAllowed(requestId: string): boolean
   sourceRequestId(conversationId: string): string
   captureSource(conversationId: string, signal?: AbortSignal): () => void
@@ -151,15 +157,17 @@ export function createParticipantService(deps: {
       }
       runtime().bus.continueSession(conversationId)
     }
-    {
-      const team = store.getCollabTeamByConversation(conversationId)
-      if (team?.leadAppId) {
-        for (const epoch of store.listOpenEpochs(team.id)) {
-          const leadKey = buildTeamSessionKey(team.leadAppId, team.id, epoch.id)
-          stopped.delete(leadKey)
-          runtime().bus.continueSession(leadKey)
-        }
-      }
+    reopenPrivateCollaboration(conversationId)
+  }
+
+  /** New work in a conversation lets its own private collaboration take part again. */
+  function reopenPrivateCollaboration(conversationId: string): void {
+    const team = store.getCollabTeamByConversation(conversationId)
+    if (!team?.leadAppId) return
+    for (const epoch of store.listOpenEpochs(team.id)) {
+      const leadKey = buildTeamSessionKey(team.leadAppId, team.id, epoch.id)
+      stopped.delete(leadKey)
+      runtime().bus.continueSession(leadKey)
     }
   }
 
@@ -330,6 +338,67 @@ export function createParticipantService(deps: {
     if (!assignment?.controller || assignment.controller.appId !== caller.callerAppId) return false
     if (assignment.controller.origin !== caller.origin) return false
     return true
+  }
+
+  /** The work this conversation last ran under, which a stop leaves cancelled or marked. */
+  function lastWork(caller: CollaborationCaller, execution = store.participants.getExecution(caller.teamId, caller.epochId, caller.callerAppId)): string[] {
+    return [execution?.requestId, inputs.get(key(caller)), store.requests.current(key(caller))]
+      .filter((id): id is string => !!id)
+  }
+
+  function workStopped(caller: CollaborationCaller): boolean {
+    const execution = store.participants.getExecution(caller.teamId, caller.epochId, caller.callerAppId)
+    return stopped.has(key(caller)) || !!execution?.stopped
+      || lastWork(caller, execution).some(id => store.requests.cancelled(id))
+  }
+
+  function wakeable(caller: CollaborationCaller): boolean {
+    const member = getWorkMember(store, caller.teamId, caller.epochId, caller.callerAppId)
+    // The owning machine decides for a remote member; a coordinator resumes through its own conversation.
+    if (!member || isRemoteMember(member) || parseSpaceCoordinatorAppId(caller.callerAppId)) return false
+    return !isMaintaining(caller.callerAppId, key(caller)) && workStopped(caller)
+  }
+
+  /**
+   * A stop ends the running work, not the conversation. New work runs under its
+   * own request while the stopped one stays cancelled, so that work's leftovers
+   * stay refused. The previously recorded controller is kept, as for a member
+   * that was never stopped; a sender is recorded only if it controls the target.
+   * Runs when the new turn starts, not at send time: a stop still being applied
+   * finds the turn it ends by the unchanged assignment.
+   */
+  function renewWork(target: CollaborationCaller, id: string, via: 'message' | 'wake', controller?: Omit<TeamStopController, 'requestId'>): void {
+    const targetKey = key(target)
+    store.requests.track(targetKey, id, controller)
+    if (inputs.has(targetKey)) inputs.set(targetKey, id)
+    stopped.delete(targetKey)
+    const execution = store.participants.getExecution(target.teamId, target.epochId, target.callerAppId)
+    if (execution) store.participants.updateExecution(target.teamId, target.epochId, target.callerAppId, { ...execution, requestId: id, stopped: false })
+    runtime().bus.continueSession(targetKey)
+    reopenPrivateCollaboration(targetKey)
+    console.log(`[TeamParticipants] Stopped conversation takes new work: team=${target.teamId} epoch=${target.epochId} app=${target.callerAppId} via=${via}`)
+  }
+
+  function admitWake(target: { teamId: string; epochId: string; appId: string }): void {
+    const caller = { teamId: target.teamId, epochId: target.epochId, callerAppId: target.appId }
+    if (wakeable(caller)) runtime().bus.continueSession(key(caller))
+  }
+
+  function beginWake(target: { teamId: string; epochId: string; appId: string }): void {
+    const caller = { teamId: target.teamId, epochId: target.epochId, callerAppId: target.appId }
+    if (!wakeable(caller)) return
+    const id = randomUUID()
+    renewWork(caller, id, 'wake')
+    // A wake brings no sender request to hang from, so the new work is bound to every
+    // ancestor's conversation; stopping any of them still reaches this helper.
+    const seen = new Set<string>()
+    let member = store.participants.get(caller.teamId, caller.epochId, caller.callerAppId)
+    while (member && !seen.has(member.appId)) {
+      seen.add(member.appId)
+      const source = sourceOf({ ...caller, callerAppId: member.parentAppId })
+      if (source !== key(caller)) store.requests.associate(source, id)
+      member = store.participants.get(caller.teamId, caller.epochId, member.parentAppId)
+    }
   }
 
   function prepareAssignmentStop(target: { teamId: string; epochId: string; appId: string }, expectedRequestId: string, controller?: TeamStopController) {
@@ -531,7 +600,8 @@ export function createParticipantService(deps: {
       stopped.delete(conversationId)
       sourceGenerations.delete(conversationId)
     },
-    capture, spawn, stop, markStopped, beginRequest, requestId, sourceRequestId, captureSource, stopSource,
+    capture, spawn, stop, markStopped, beginRequest, admitWake, beginWake, requestId, sourceRequestId, captureSource, stopSource,
+    isWorkStopped: target => workStopped({ teamId: target.teamId, epochId: target.epochId, callerAppId: target.appId }),
     requestAllowed: id => !store.requests.cancelled(id),
     sourceGeneration: conversationId => sourceGenerations.get(conversationId) ?? 0,
     generation: caller => `${generations.get(key(caller)) ?? 0}:${sourceGenerations.get(sourceOf(caller)) ?? 0}`,
@@ -543,26 +613,22 @@ export function createParticipantService(deps: {
     },
     adoptRequest(caller, id, controller) {
       if (isMaintaining(caller.callerAppId, sourceOf(caller))) return false
-      const execution = store.participants.getExecution(caller.teamId, caller.epochId, caller.callerAppId)
       if (store.requests.cancelled(id)) return false
-      if (stopped.has(key(caller)) || execution?.stopped) {
-        const assignment = store.requests.assignment(key(caller))
-        const controllerCaller = controller ? { ...caller, callerAppId: controller.appId, origin: controller.origin } : undefined
-        if (!controllerCaller || !assignment || id === assignment.requestId
-          || !assignmentMatches(controllerCaller, caller.callerAppId) || !controls(controllerCaller, caller.callerAppId)) return false
-        stopped.delete(key(caller))
-        runtime().bus.continueSession(key(caller))
-        if (execution) store.participants.updateExecution(caller.teamId, caller.epochId, caller.callerAppId, { ...execution, requestId: id, stopped: false })
-      }
+      const mayAssign = !!controller && controls({ ...caller, callerAppId: controller.appId, origin: controller.origin }, caller.callerAppId)
       usedSources.add(sourceOf(caller))
+      if (workStopped(caller)) {
+        if (lastWork(caller).some(work => id === work || id.startsWith(`${work}/`))) return false
+        renewWork(caller, id, 'message', mayAssign ? controller : undefined)
+        return id
+      }
       const current = store.requests.current(key(caller)) ?? store.requests.current(sourceOf(caller))
       if (current && (id === current || id.startsWith(`${current}/`))) return current
-      const mayAssign = !!controller && controls({ ...caller, callerAppId: controller.appId, origin: controller.origin }, caller.callerAppId)
       if (current && controller && !mayAssign) {
         store.requests.associate(key(caller), id)
         return current
       }
       store.requests.track(key(caller), id, mayAssign ? controller : undefined)
+      const execution = store.participants.getExecution(caller.teamId, caller.epochId, caller.callerAppId)
       if (execution) store.participants.updateExecution(caller.teamId, caller.epochId, caller.callerAppId, { ...execution, requestId: id, stopped: false })
       return id
     },
@@ -586,27 +652,19 @@ export function createParticipantService(deps: {
       const previous = execution?.requestId ?? store.requests.current(assignmentKey)
       const parent = requestId(caller)
       const assignment = store.requests.assignment(assignmentKey)
-      const wasStopped = !!execution?.stopped || stopped.has(targetKey) || (!!previous && store.requests.cancelled(previous))
+      // A coordinator resumes only through input to its own conversation.
+      const wasStopped = !parseSpaceCoordinatorAppId(targetId)
+        && workStopped({ teamId: caller.teamId, epochId: caller.epochId, callerAppId: targetId })
       const needsNew = !previous || wasStopped || assignment?.controller?.appId !== caller.callerAppId
         || previous.split('/')[0] !== parent.split('/')[0]
       const controlled = controls(caller, targetId)
-      if ((execution?.stopped || stopped.has(targetKey) || (previous && store.requests.cancelled(previous))) && (!controlled || !assignmentMatches(caller, targetId))) {
-        fail('target_stopped', 'This collaborator needs a new assignment from its controller.', caller)
-      }
-      if (!controlled) {
-        const id = `${parent}/${randomUUID()}`
-        store.requests.associate(targetKey, id)
-        return id
-      }
-      const id = proposed ?? (needsNew ? `${parent}/${randomUUID()}` : previous!)
+      const id = controlled ? proposed ?? (needsNew ? `${parent}/${randomUUID()}` : previous!) : `${parent}/${randomUUID()}`
       if (store.requests.cancelled(id)) fail('request_stopped', 'This assignment belongs to a cancelled request.', caller)
-      if (wasStopped) {
+      if (wasStopped) runtime().bus.continueSession(targetKey)
+      // The owning machine starts a remote member's turn, so this record is all that changes here.
+      if (controlled && isRemoteMember(getWorkMember(store, caller.teamId, caller.epochId, targetId)!)) {
         store.requests.track(targetKey, id, { appId: caller.callerAppId, origin: caller.origin })
-        if (execution) store.participants.updateExecution(caller.teamId, caller.epochId, targetId, { ...execution, requestId: id, stopped: false })
         stopped.delete(targetKey)
-        runtime().bus.continueSession(targetKey)
-      } else if (isRemoteMember(getWorkMember(store, caller.teamId, caller.epochId, targetId)!)) {
-        store.requests.track(targetKey, id, { appId: caller.callerAppId, origin: caller.origin })
       } else store.requests.associate(targetKey, id)
       return id
     },

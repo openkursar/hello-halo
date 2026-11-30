@@ -42,6 +42,7 @@ import {
   selfApiErrorHandler,
 } from '../../../../src/main/http/self-api/middleware'
 import { redactResponses } from '../../../../src/main/http/self-api/redact'
+import { createSelfApiJsonParser, rejectNonUtf8Body } from '../../../../src/main/http/self-api/json-body'
 import { issueSelfApiToken, resetSelfApiTokens } from '../../../../src/main/http/self-api/token-store'
 import { resetScopeCache } from '../../../../src/main/http/self-api/scope'
 
@@ -56,7 +57,8 @@ beforeAll(async () => {
   token = issueSelfApiToken(SESSION_SPACE)
 
   const app = express()
-  app.use(express.json())
+  app.use(createSelfApiJsonParser())
+  app.use(rejectNonUtf8Body)
   app.use(rejectNonApi)
   app.use(redactResponses)
   app.use('/api', selfApiAuthMiddleware)
@@ -145,6 +147,26 @@ describe('self-API gate, assembled', () => {
     const body = await res.json()
     expect(body.code).toBe('halo.self_api.handler_failed')
     expect(JSON.stringify(body)).not.toMatch(/self-api|\.ts:|at Object|node_modules/)
+  })
+
+  it('refuses Chinese text that a command line re-encoded as GBK, naming the fix, and keeps the UTF-8 original', async () => {
+    const send = (body: BodyInit) => fetch(`${base}/api/apps/ap/boom`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body,
+    })
+    // {"nothing":"直送"} with the text in GBK, as Windows curl sends an inline argument.
+    const gbk = Buffer.concat([Buffer.from('{"nothing":"'), Buffer.from([0xd6, 0xb1, 0xcb, 0xcd]), Buffer.from('"}')])
+    const refused = await send(gbk)
+    expect(refused.status).toBe(400)
+    const refusal = await refused.json()
+    expect(refusal.code).toBe('halo.self_api.body_not_utf8')
+    expect(refusal.error).toContain('--data-binary "@')
+    expect(refusal.error).toContain('Nothing was changed')
+
+    const accepted = await send(JSON.stringify({ nothing: '直送' }))
+    expect(accepted.status).toBe(200)
+    expect((await accepted.json()).data).toBe('直送')
   })
 
   it('passes a request through with no space of its own added', async () => {
