@@ -1,5 +1,5 @@
-import type { OrgSignInState } from '../../../shared/types/enterprise-identity'
-import type { HaloConfig } from '../../types'
+import type { OrgCapabilityStatus, OrgSignInState } from '../../../shared/types/enterprise-identity'
+import type { AISource, HaloConfig } from '../../types'
 
 export type OrgIndicatorTone = 'hidden' | 'pending' | 'muted' | 'attention' | 'ok'
 export type OrgSignInNotice = 'pending' | 'withdrawal' | 'incompatible' | 'temporary' | 'issue-failed' | 'read-failed'
@@ -25,6 +25,34 @@ export function orgSignInCardView(state: OrgSignInState | null, readFailed: bool
     status: notice === 'withdrawal' ? 'withdrawal-pending' : state?.status ?? 'unavailable',
     tools: state?.boundTools ?? [],
   }
+}
+
+export type OrgModelAccountStatus = OrgCapabilityStatus | 'not-connected'
+
+export interface OrgModelAccountRow {
+  aiSourceType: string
+  label: string
+  status: OrgModelAccountStatus
+  /** What retrying does: sign the account in again, or sign in to the organization again (desktop only). */
+  retry?: 'connect' | 'sign-in'
+}
+
+/**
+ * The model account that came with the sign-in, listed beside the capabilities
+ * when the build names it: connected once it holds its own token, otherwise
+ * as its capability stands. Before a first exchange succeeds there is no
+ * account yet, and the first named one is listed as not connected.
+ */
+export function orgModelAccountRow(state: OrgSignInState | null, account: Pick<AISource, 'provider' | 'accessToken'> | undefined, desktop = false): OrgModelAccountRow | undefined {
+  const entry = account
+    ? state?.modelAccounts?.find(item => item.aiSourceType === account.provider)
+    : state?.modelAccounts?.[0]
+  if (!entry) return undefined
+  const capability = state?.capabilities.find(item => item.id === entry.capability)?.status ?? 'missing'
+  const status = capability !== 'ready' ? capability : account?.accessToken ? 'ready' : 'not-connected'
+  // A capability left out of the sign-in, or no sign-in at all, is not something a retry changes.
+  const retry = status === 'not-connected' ? 'connect' : status === 'expired' && desktop ? 'sign-in' : undefined
+  return { aiSourceType: entry.aiSourceType, label: entry.label, status, ...(retry && { retry }) }
 }
 
 /**

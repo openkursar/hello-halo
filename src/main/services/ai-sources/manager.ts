@@ -63,7 +63,7 @@ import { getZhipuCodingOAuthProvider } from './providers/zhipu-coding-oauth.prov
 import { getChatGPTProvider } from './providers/chatgpt.provider'
 import { getCliDelegatedProvider } from './providers/cli-delegated.provider'
 import { loadAuthProvidersAsync } from './auth-loader'
-import { loadProductConfig, getOrganizationModelProviderTypes } from '../../foundation/product-config'
+import { loadProductConfig, getOrganizationModelProviderTypes, getEnterpriseIdentityConfig } from '../../foundation/product-config'
 import { decryptString } from '../../foundation/secure-storage.service'
 import { MASK_SENTINEL } from '../../foundation/config-encryption'
 import { normalizeApiUrl, resetGroupSource, type RequestCredentials } from '../../openai-compat-router'
@@ -177,6 +177,12 @@ function loginAccounts(data: OAuthLoginPayload): OAuthLoginAccount[] {
 
 function findOrganizationSource(sources: AISource[], providerType: ProviderId): AISource | undefined {
   return sources.find(source => source.provider === providerType && source.managedBy === 'organization')
+}
+
+/** The organization account is known by the sign-in it comes with, not by its provider. */
+function organizationSignInName(): string | undefined {
+  const name = getEnterpriseIdentityConfig()?.name
+  return name ? resolveLocalizedText(name, app.getLocale()) || undefined : undefined
 }
 
 /**
@@ -645,6 +651,8 @@ class AISourceManager {
     delete metadata.createdAt
     delete metadata.managedBy
     if (source.managedBy === 'server-env') delete metadata.provider
+    // Named after the sign-in it comes with.
+    if (source.managedBy === 'organization') delete metadata.name
     delete metadata.authType
     // Written only by catalog refreshes and sign-ins; a client's copy may be stale.
     delete metadata.withdrawnModels
@@ -1123,7 +1131,7 @@ class AISourceManager {
         ...existing?.availableModels.find(model => model.id === modelId),
         ...catalogModel(modelId, offlineData)
       })) ?? (models.length ? models : existing?.availableModels || [])
-      const name = existing?.name || (data._accounts?.length
+      const name = (organization ? organizationSignInName() : undefined) || existing?.name || (data._accounts?.length
         ? account.label : getBuiltinProvider(providerType)?.name || getProviderDisplayName(providerType))
       const signedIn: AISource = {
         ...existing,
@@ -1215,6 +1223,14 @@ class AISourceManager {
       const result = await this.signInOrganizationAccount(providerType)
       if (!result.success) console.warn(`[AISourceManager] Organization account not signed in: provider=${providerType} ${result.error}`)
     }
+  }
+
+  /** Signs in one account that comes with the organization sign-in now, when the person asks to. */
+  async connectOrganizationAccount(providerType: ProviderId): Promise<ProviderResult<void>> {
+    await this.ensureInitialized()
+    const result = await this.signInOrganizationAccount(providerType)
+    if (!result.success) console.warn(`[AISourceManager] Organization account not connected: provider=${providerType} ${result.error}`)
+    return result
   }
 
   /**

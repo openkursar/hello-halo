@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { joinLabels, orgIndicatorView, orgMailboxSetupCapability, orgMailboxUsesClientPassword, organizationOptionIndex, orgSettingsPlacement, orgSignInCardView } from '../../../src/renderer/components/org-sign-in/org-sign-in-view'
+import { joinLabels, orgIndicatorView, orgMailboxSetupCapability, orgMailboxUsesClientPassword, orgModelAccountRow, organizationOptionIndex, orgSettingsPlacement, orgSignInCardView } from '../../../src/renderer/components/org-sign-in/org-sign-in-view'
 import type { OrgSignInState } from '../../../src/shared/types/enterprise-identity'
 
 const base: OrgSignInState = {
@@ -151,5 +151,36 @@ describe('the work mailbox that asks for its own client password', () => {
     expect(view.tone).toBe('attention')
     expect(view.clickSignsIn).toBe(false)
     expect(orgIndicatorView(signedIn, true, false).tone).toBe('ok')
+  })
+})
+
+describe('orgModelAccountRow', () => {
+  const state: OrgSignInState = { ...base, modelAccounts: [{ aiSourceType: 'halo-cloud', label: 'Trial models', capability: 'intranet' }] }
+
+  it('lists only a model account the build names, connected once it holds a token', () => {
+    expect(orgModelAccountRow(state, { provider: 'halo-cloud', accessToken: 'tok' })).toEqual({ aiSourceType: 'halo-cloud', label: 'Trial models', status: 'ready' })
+    expect(orgModelAccountRow(state, { provider: 'halo-cloud', accessToken: '' })).toEqual({ aiSourceType: 'halo-cloud', label: 'Trial models', status: 'not-connected', retry: 'connect' })
+    expect(orgModelAccountRow(state, { provider: 'other', accessToken: 'tok' })).toBeUndefined()
+    expect(orgModelAccountRow(base, { provider: 'halo-cloud', accessToken: 'tok' })).toBeUndefined()
+    expect(orgModelAccountRow(base, undefined)).toBeUndefined()
+  })
+
+  it('lists the named account as not connected before a first exchange succeeds', () => {
+    expect(orgModelAccountRow(state, undefined)).toEqual({ aiSourceType: 'halo-cloud', label: 'Trial models', status: 'not-connected', retry: 'connect' })
+  })
+
+  it('offers a retry only where one can change the status', () => {
+    const expired: OrgSignInState = { ...state, capabilities: [{ id: 'intranet', label: 'Internal systems', status: 'expired' }] }
+    expect(orgModelAccountRow(state, { provider: 'halo-cloud', accessToken: 'tok' }, true)?.retry).toBeUndefined()
+    expect(orgModelAccountRow(state, undefined, false)?.retry).toBe('connect')
+    expect(orgModelAccountRow(expired, { provider: 'halo-cloud', accessToken: 'tok' }, true)?.retry).toBe('sign-in')
+    expect(orgModelAccountRow(expired, { provider: 'halo-cloud', accessToken: 'tok' }, false)?.retry).toBeUndefined()
+    expect(orgModelAccountRow({ ...state, capabilities: [] }, { provider: 'halo-cloud', accessToken: 'tok' }, true)?.retry).toBeUndefined()
+  })
+
+  it('follows its capability while that is not ready', () => {
+    const expired: OrgSignInState = { ...state, capabilities: [{ id: 'intranet', label: 'Internal systems', status: 'expired' }] }
+    expect(orgModelAccountRow(expired, { provider: 'halo-cloud', accessToken: 'tok' })?.status).toBe('expired')
+    expect(orgModelAccountRow({ ...state, capabilities: [] }, { provider: 'halo-cloud', accessToken: 'tok' })?.status).toBe('missing')
   })
 })

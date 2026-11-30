@@ -270,6 +270,20 @@ export function registerConfigHandlers(): void {
         return { success: false, error: err.message }
       }
     },
+
+    aiSourcesConnectOrganizationAccount: async (providerType: unknown) => {
+      if (typeof providerType !== 'string' || !providerType) return { success: false, error: 'Invalid account type' }
+      try {
+        const result = await getAISourceManager().connectOrganizationAccount(providerType)
+        if (!result.success) return { success: false, error: result.error }
+        emitConfigChange(['aiSources.sources'])
+        return { success: true }
+      } catch (error: unknown) {
+        const err = error as Error
+        console.error('[Settings] ai-sources:connect-organization-account - Failed:', err.message)
+        return { success: false, error: err.message }
+      }
+    },
   })
 
   console.log('[Settings] Config handlers registered')

@@ -36,7 +36,7 @@ vi.mock('../../../src/main/foundation/product-config', () => ({
 vi.mock('../../../src/main/services/login-window', () => ({ openLoginWindow: mocks.openWindow }))
 
 import {
-  getEnterpriseIdentityState, getToolCredentialBindings, initEnterpriseIdentity, modelAccountsState, peekEnterpriseIdentityState,
+  getEnterpriseIdentityState, getToolCredentialBindings, initEnterpriseIdentity, modelAccountsState, modelAccountViews, peekEnterpriseIdentityState,
   retryEnterpriseIdentity, shutdownEnterpriseIdentity, signInEnterpriseIdentity, signOutEnterpriseIdentity,
 } from '../../../src/main/services/enterprise-identity'
 import { registerEnterpriseIdentityRoutes } from '../../../src/main/http/routes/enterprise-identity.routes'
@@ -237,5 +237,20 @@ describe('what the model accounts follow', () => {
     expect(modelAccountsState({ status: 'signed-out', ready: [] }, accounts))
       .toEqual({ status: 'signed-out', modelReady: { 'halo-cloud': false, 'other-cloud': false } })
     expect(modelAccountsState({ status: 'unsettled', ready: [] }, undefined)).toEqual({ status: 'unsettled', modelReady: {} })
+  })
+})
+
+describe('how the sign-in lists its model accounts', () => {
+  it('lists each named account once, in order, in the person\'s language', () => {
+    expect(modelAccountViews([
+      { aiSourceType: 'halo-cloud', audience: 'model', capability: 'intranet', label: { en: 'Trial models', 'zh-CN': '体验模型' } },
+      { aiSourceType: 'halo-cloud', audience: 'model', capability: 'mail', label: 'Duplicate' },
+      { aiSourceType: 'unnamed', audience: 'other', capability: 'intranet' },
+      { aiSourceType: 'other-cloud', audience: 'other', capability: 'mail', label: 'Other models' },
+    ], 'zh-CN')).toEqual([
+      { aiSourceType: 'halo-cloud', label: '体验模型', capability: 'intranet' },
+      { aiSourceType: 'other-cloud', label: 'Other models', capability: 'mail' },
+    ])
+    expect(modelAccountViews(undefined, 'en')).toEqual([])
   })
 })

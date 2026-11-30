@@ -8,7 +8,7 @@ import {
   type OrgSignInAlternative,
   type OrgToolCredential,
 } from '../../../shared/interfaces/enterprise-identity-provider'
-import type { OrgCapabilityView, OrgSignInResult, OrgSignInState } from '../../../shared/types/enterprise-identity'
+import type { OrgCapabilityView, OrgModelAccountView, OrgSignInResult, OrgSignInState } from '../../../shared/types/enterprise-identity'
 import { Emitter, type IDisposable } from '../../platform/event'
 import type { LoginWindow, LoginWindowOptions } from '../login-window'
 import { credentialFileOf, withdrawCredential, writeCredential } from './credential-slot'
@@ -33,6 +33,7 @@ export interface ToolCredentialBinding {
 export interface EnterpriseIdentityServiceOptions {
   name?: string
   bindings: EnterpriseToolBindingConfig[]
+  modelAccounts?: OrgModelAccountView[]
   /** Sign-ins offered instead of the organization's, such as a model account people can sign in to directly. */
   alternatives?: OrgSignInAlternative[]
   credentialDir: string
@@ -611,6 +612,7 @@ export class EnterpriseIdentityService {
     return {
       status,
       ...(this.options.name ? { name: this.options.name } : {}),
+      ...(this.options.modelAccounts?.length ? { modelAccounts: this.options.modelAccounts } : {}),
       ...(unavailableReason ? { unavailableReason } : {}),
       capabilities: [],
       boundTools,

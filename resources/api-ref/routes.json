@@ -61,6 +61,10 @@
   },
   {
     "method": "POST",
+    "path": "/api/ai-sources/connect-organization-account"
+  },
+  {
+    "method": "POST",
     "path": "/api/ai-sources/refresh-stale-catalogs"
   },
   {

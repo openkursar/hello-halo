@@ -287,6 +287,8 @@ export interface EnterpriseModelAccountConfig {
   capability: string
   /** Audience the provider issues the account credential for. */
   audience: string
+  /** How the sign-in lists the account among what it brings; unlisted without it. */
+  label?: string | Record<string, string>
   /**
    * People without the organization identity may sign in to this account
    * directly; the sign-in page offers it as another way in.

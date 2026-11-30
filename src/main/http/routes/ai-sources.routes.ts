@@ -82,6 +82,20 @@ export function registerAiSourcesRoutes(app: Express): void {
     }
   })
 
+  app.post('/api/ai-sources/connect-organization-account', async (req: Request, res: Response) => {
+    const providerType = req.body?.providerType
+    if (typeof providerType !== 'string' || !providerType) {
+      res.status(400).json({ success: false, error: 'Invalid account type' })
+      return
+    }
+    try {
+      const result = await getAISourceManager().connectOrganizationAccount(providerType)
+      res.json(result.success ? { success: true } : { success: false, error: result.error })
+    } catch (error) {
+      res.json({ success: false, error: (error as Error).message })
+    }
+  })
+
   app.post('/api/ai-sources/refresh-stale-catalogs', (_req: Request, res: Response) => {
     void getAISourceManager().refreshStaleCatalogs('picker')
     res.json({ success: true })

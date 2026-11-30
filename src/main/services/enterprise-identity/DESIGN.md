@@ -79,8 +79,14 @@ subscribe to changes; remote clients reconcile once per authenticated socket.
 Login lists receive those providers marked `organizationSignIn` and offer the
 sign-in in their place. In Settings the sign-in sits among the AI model
 accounts: a login option while signed out, then one card that also presents
-the account marked `managedBy: 'organization'`. Model pickers show that account
-under the sign-in's name. The composer shows one indicator for the sign-in and
+the account marked `managedBy: 'organization'`. An account declared with a
+`label` is listed on that card after the capabilities: connected once it holds
+its own token, not connected before an exchange succeeds, and otherwise as its
+capability stands. Only a status a retry can change offers one: not connected
+asks the AI sources manager to exchange once more and names a failure there,
+and an expired capability starts the sign-in again on the desktop. Nothing
+retries on a timer. Model pickers show that
+account under the sign-in's name. The composer shows one indicator for the sign-in and
 the selected model's quota. The AI sources manager signs those accounts in
 and out as the sign-in changes; for each it asks `issueModelAccountCredential`,
 which issues a credential for the account's `audience` while its `capability`

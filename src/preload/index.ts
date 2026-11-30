@@ -176,6 +176,7 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   aiSourcesAddSource: (source: unknown) => Promise<IpcResponse>
   aiSourcesUpdateSource: (sourceId: string, updates: unknown) => Promise<IpcResponse>
   aiSourcesDeleteSource: (sourceId: string) => Promise<IpcResponse>
+  aiSourcesConnectOrganizationAccount: (providerType: string) => Promise<IpcResponse>
 
   listSubagentModels: RpcClient<typeof subagentModelsRpc>['listSubagentModels']
   createSubagentModel: RpcClient<typeof subagentModelsRpc>['createSubagentModel']

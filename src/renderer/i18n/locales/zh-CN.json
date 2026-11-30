@@ -1040,6 +1040,7 @@
   "Could not confirm receipt of your answer. Your draft is preserved. Check the current status and retry.": "无法确认已收到您的答复。草稿已保留。请检查当前状态后重试。",
   "Could not confirm sign-out. Please try again.": "无法确认退出登录。请重试。",
   "Could not confirm this change. Check the setting and try again.": "无法确认此更改。请检查设置后重试。",
+  "Could not connect {{label}}. Please try again later.": "暂时无法连接 {{label}}，请稍后重试。",
   "Could not continue this execution. Please refresh and try again.": "无法继续此执行。请刷新后重试。",
   "Could not copy the link. Select and copy it manually.": "无法复制链接。请手动选择并复制。",
   "Could not copy the link. Select it and copy manually.": "无法复制链接。请选择链接并手动复制。",
