@@ -27,7 +27,8 @@ const active: OrgSignInState = {
   canUnbindDevice: false,
 }
 const ready: OrgSignInState = { ...active, capabilities: [active.capabilities[0]] }
-const tickets: OrganizationTool = { toolId: 'com.example.tickets', name: 'Tickets', skillName: 'tickets-com-example-tickets-7f3a9c' }
+const tickets: OrganizationTool = { toolId: 'com.example.tickets', name: 'Tickets', skillName: 'halo-tickets-com-example-tickets' }
+const browserHelper: OrganizationTool = { toolId: 'npm.example.browser-helper', name: 'Browser helper', skillName: 'halo-browse-npm-example-browser-helper' }
 
 let conversation = 0
 const freshKey = () => orgConversationKey('space', `c${++conversation}`)
@@ -45,11 +46,10 @@ describe('formatOrgStatus', () => {
     expect(formatOrgStatus(null, [tickets])).toBe('')
   })
 
-  it('names the organization tools that are ready and asks for them first, without the account', () => {
+  it('names the organization tools that are ready and asks for them first for the tasks they cover, without the account', () => {
     const text = formatOrgStatus(ready, [tickets])
     expect(text).toContain('Example Org sign-in: signed in.')
-    expect(text).toContain('Organization tools ready to use: tickets-com-example-tickets-7f3a9c (Tickets).')
-    expect(text).toContain('use their skills first')
+    expect(text).toContain('Organization tools ready to use: halo-tickets-com-example-tickets (Tickets). For tasks these tools cover, use their skills first, unless the user names another tool.')
     expect(text).not.toMatch(/Alice|sign in to/)
   })
 
@@ -63,8 +63,13 @@ describe('formatOrgStatus', () => {
   it('names the tools that need sign-in when signed out', () => {
     const text = formatOrgStatus({ ...active, status: 'signed-out' }, [tickets])
     expect(text).toContain('not signed in.')
-    expect(text).toContain('Organization tools that need it: tickets-com-example-tickets-7f3a9c (Tickets). Before using them, ask the user to sign in')
+    expect(text).toContain('Organization tools that need it: halo-tickets-com-example-tickets (Tickets). Before using them, ask the user to sign in')
     expect(formatOrgStatus({ ...active, status: 'signed-out' }, [])).toContain('If a task needs organization access')
+  })
+
+  it('names every tool the organization delivered as needing the sign-in when signed out, credential or not', () => {
+    const text = formatOrgStatus({ ...active, status: 'signed-out' }, [tickets, browserHelper])
+    expect(text).toContain('Organization tools that need it: halo-tickets-com-example-tickets (Tickets), halo-browse-npm-example-browser-helper (Browser helper). Before using them')
   })
 
   it('neutralizes markup in provider and tool names and bounds the tool list', () => {

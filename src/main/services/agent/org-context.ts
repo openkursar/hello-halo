@@ -61,7 +61,7 @@ export function formatOrgStatus(state: OrgSignInState | null, tools: readonly Or
     .map(capability => `${clean(capability.label || capability.id, MAX_NAME)} ${capability.status === 'expired' ? 'expired' : 'not signed in'}`)
   const lines = [`${name} sign-in: signed in${lacking.length > 0 ? `; ${lacking.join('; ')}` : ''}.`]
   if (tools.length > 0) {
-    lines.push(`Organization tools ready to use: ${toolList(tools)}.`, 'For these tasks use their skills first, unless the user names another tool.')
+    lines.push(`Organization tools ready to use: ${toolList(tools)}. For tasks these tools cover, use their skills first, unless the user names another tool.`)
   }
   if (lacking.length > 0) lines.push(`If a task needs one of the missing ones, ${signInHint(name)}`)
   return lines.join('\n')
