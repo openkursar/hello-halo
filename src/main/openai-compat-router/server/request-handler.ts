@@ -41,6 +41,8 @@ export interface RequestHandlerOptions {
   timeoutMs?: number
   /** A group's connect/header deadline, separate from a provider's full-response timeout. */
   headersTimeoutMs?: number
+  /** A repaired stream can still be collecting usage after the account has answered with a refusal. */
+  onRefusal?: () => void
   /** Anthropic SDK headers from the incoming request (anthropic-version, anthropic-beta, etc.) */
   sdkHeaders?: Record<string, string>
   /** Raw query string from the incoming request URL (e.g., "beta=true") */
@@ -410,7 +412,8 @@ async function handleAnthropicPassthrough(
           res,
           anthropicRequest.model,
           debug,
-          deferInputTokensEstimate(anthropicRequest)
+          deferInputTokensEstimate(anthropicRequest),
+          options.onRefusal
         )
       }
       console.log(`[RequestHandler] stream_end wire=anthropic pipe=${pipeMode} status=${upstreamResp.status} duration_ms=${Date.now() - anthUpstreamStartTs} client_aborted=${clientAbort.signal.aborted} url=${targetUrl}`)

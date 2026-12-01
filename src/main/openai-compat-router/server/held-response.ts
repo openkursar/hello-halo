@@ -225,7 +225,8 @@ export class HeldResponse {
     else this.fail({ cause: 'empty' })
   }
 
-  private commit(): void {
+  /** Release the held reply when the handler has already recognized a refusal upstream. */
+  commit(): void {
     if (this.state !== 'holding') return
     this.state = 'committed'
     this.finishHolding()

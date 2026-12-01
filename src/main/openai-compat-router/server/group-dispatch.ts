@@ -167,7 +167,7 @@ export async function handleGroupMessagesRequest(
         { ...request },
         { ...memberConfig, pickedReasoningEffort: sessionConfig.pickedReasoningEffort },
         attemptHeld.response,
-        { ...options, headersTimeoutMs }
+        { ...options, headersTimeoutMs, onRefusal: () => attemptHeld.commit() }
       )
       handled.catch(error => attemptHeld.fail({ cause: 'error', message: errorMessage(error) }))
       const outcome = await attemptHeld.outcome
