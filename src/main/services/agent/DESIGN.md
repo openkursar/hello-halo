@@ -300,9 +300,10 @@ The selected model is the captured `apiCredentials.model`, the plain wire id
 every entry already carries. Session preparation, the session-input fingerprint,
 the restricted-turn `ToolSearch` allowance and preference-change rebuilds all
 read that one predicate; a model change already rebuilds at the existing safe
-boundary, and an in-flight creation is never shared with a request for another
-model. The predicate is the requested mode. The resumed SDK session keeps its
-recorded history valid rather than switching outright: history recorded on
+boundary. An in-flight Halo creation is shared only when both the selected model
+and the organization environment digest (`orgSessionEnv`) match. The predicate
+is the requested mode. The resumed SDK session keeps its recorded history valid
+rather than switching outright: history recorded on
 demand keeps `ToolSearch`/`CallTool` beside the now-direct declarations when the
 option is omitted, and history recorded with every tool declared stays fully
 declared when the option appears (such a session may still be rebuilt by a
