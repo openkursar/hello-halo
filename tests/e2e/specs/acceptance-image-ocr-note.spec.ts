@@ -15,7 +15,8 @@ const GROUP: Pick<AIGroup, 'id' | 'name'> = { id: 'opus-group', name: 'Opus grou
 function account(id: string, name: string, model: string, label: string, url: string): AISource {
   return {
     id, name, provider: 'openai', authType: 'api-key', apiUrl: `${url}/v1`, apiKey: 'local-scripted-endpoint',
-    model, availableModels: [{ id: model, name: label }],
+    // The scripted endpoint lists only its default model; typed models survive the startup list refresh.
+    model, availableModels: [{ id: model, name: label, userAdded: true }],
     createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z',
   }
 }
