@@ -4,6 +4,7 @@ import type { Locator, Page } from '@playwright/test'
 import { test, expect } from '../fixtures/acceptance-app'
 import { navigateToSettings } from '../fixtures/helpers'
 import { startRuntimeRegistry } from '../fixtures/runtime-registry'
+import { openRuntimeDownload } from '../fixtures/engine-setup'
 
 const output = resolve(process.env.HALO_DISTRIBUTION_VISUAL_OUTPUT || 'tests/acceptance/output/distribution-visual/v2')
 const names = { anthropic: 'Claude Code', codex: 'Codex' }
@@ -32,7 +33,7 @@ async function capture(page: Page, panel: Locator, prefix: string) {
       expect(overflow, `${prefix}/${theme}/${viewport.width} panel horizontal overflow`).toBe(false)
       await page.screenshot({ path: resolve(output, `${prefix}-${theme}-${viewport.width}x${viewport.height}.png`) })
       if (viewport.width < 640) {
-        await panel.getByText('Connect local installation', { exact: true }).evaluate(element => element.scrollIntoView({ block: 'center' }))
+        await panel.locator('summary').last().evaluate(element => element.scrollIntoView({ block: 'center' }))
         await page.screenshot({ path: resolve(output, `${prefix}-${theme}-${viewport.width}x${viewport.height}-bottom.png`) })
       }
     }
@@ -47,8 +48,9 @@ for (const engine of ['anthropic', 'codex'] as const) {
       await window.locator('#advanced').scrollIntoViewIfNeeded()
       await window.getByRole('button', { name: `Set up ${names[engine]}`, exact: true }).click()
       const panel = window.getByRole('region', { name: `${names[engine]} setup`, exact: true })
-      await expect(panel.getByText(`No ${names[engine]} installations added yet.`, { exact: true })).toBeVisible()
+      await expect(panel.getByRole('button', { name: 'Scan for installations', exact: true })).toBeVisible()
       await capture(window, panel, `${engine}-uninstalled`)
+      await openRuntimeDownload(panel)
       await panel.getByText(/^Source settings/).click()
       await panel.getByLabel('Download source', { exact: true }).selectOption('custom')
       await panel.getByLabel('Mirror base URL', { exact: true }).fill(registry.baseUrl)

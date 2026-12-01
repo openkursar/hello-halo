@@ -12,6 +12,10 @@ references:
   - src/main/services/agent/resolved-sdk.ts
   - src/main/services/agent/engine-availability.ts
   - src/renderer/components/settings/AdvancedSection.tsx
+  - src/renderer/components/settings/external-runtime/RuntimeSection.tsx
+  - src/renderer/components/ai-config/engine-choices.ts
+  - src/renderer/components/ai-config/ConversationEngineSelector.tsx
+  - src/renderer/components/apps/AppEngineSelector.tsx
 promises:
   selection:
     en: The default engine for new conversations changes without restarting the application, and each existing conversation keeps the engine it runs on until it is moved explicitly.
@@ -20,8 +24,11 @@ promises:
     en: A missing explicitly selected Claude Code or Codex installation fails without selecting another installation or engine, preserving the saved preference, input and history; other engine fallback retains the saved choice.
     zh: 明确选择的 Claude Code 或 Codex 安装不可用时失败，不选择其他安装或引擎，保留偏好、输入与历史；其他引擎的回退保留保存的选择。
   external-setup:
-    en: Claude Code and Codex use the same in-place setup flow for explicit installation, download sources, local discovery and selection, cancellation, offline reuse and recovery. Closing the panel does not cancel installation; the latest explicit engine or installation choice wins.
-    zh: Claude Code 与 Codex 使用相同的就地设置流程，支持显式安装、下载来源、本机发现与选用、取消、离线复用和恢复。关闭面板不取消安装，最近一次明确的引擎或安装选择优先。
+    en: Claude Code and Codex use the same in-place setup flow for explicit installation, download sources, local discovery and selection, cancellation, offline reuse and recovery. Using an installation already on this computer comes first; downloading is folded last, and this computer is searched only when the person asks. Closing the panel does not cancel installation; the latest explicit engine or installation choice wins.
+    zh: Claude Code 与 Codex 使用相同的就地设置流程，支持显式安装、下载来源、本机发现与选用、取消、离线复用和恢复。使用本机已有的安装排在最前，下载收在最后的折叠项里；只有用户主动要求时才搜索本机。关闭面板不取消安装，最近一次明确的引擎或安装选择优先。
+  setup-entry:
+    en: An engine picker in a conversation or a digital human's settings lists the engines that can run, offers Claude Code or Codex that is not yet set up on this computer as an entry that opens its setup card in Settings, and leaves out engines that cannot be set up from there. Opening setup this way does not change the conversation's or the digital human's engine.
+    zh: 对话或数字人设置里的引擎下拉列出能运行的引擎；本机尚未设置的 Claude Code 或 Codex 显示为“去设置”条目，点了打开设置里它的卡片；在这里设置不了的引擎不列出。这样打开设置不改变该对话或数字人的引擎。
   task-tracking:
     en: Claude Code conversations retain the task checklist on non-Claude models when the tool is allowed; an explicitly disabled checklist tool remains unavailable.
     zh: Claude Code 对话在非 Claude 模型上仍保留待办清单能力；用户明确禁用清单工具时，它保持不可用。
@@ -43,8 +50,33 @@ scenarios:
     steps:
       - Start Halo, open Advanced settings, then expand the Claude Code and Codex setup panels without requesting installation or discovery.
     expected:
-      - Both panels show the setup actions without inspecting runtime candidate paths, traversing discovery directories or spawning either runtime. A bounded listing of each private managed-runtime root is allowed to initialize known state. No model request occurs.
+      - Both panels open with the actions for using an installation on this computer first and downloading folded last, without inspecting runtime candidate paths, traversing discovery directories or spawning either runtime. A bounded listing of each private managed-runtime root is allowed to initialize known state. No model request occurs.
     notes: The source-build observer delegates filesystem and child-process calls unchanged and records bounded vendor-candidate operations. It does not establish absence of all networking, synchronous filesystem calls, arbitrary user layouts or data-size-dependent startup work.
+  - id: models.engines.setup-entry
+    title:
+      en: Open an engine's setup from an engine picker without changing the engine in use
+      zh: 从引擎下拉直接打开引擎设置，不改变正在使用的引擎
+    verifies: [setup-entry, external-setup]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      entry: [conversation, digital-human]
+    preconditions:
+      - en: An isolated fresh profile has neither Claude Code nor Codex set up; the conversation and the digital human use the default engine.
+        zh: 隔离的全新资料里 Claude Code 与 Codex 都未设置；对话和数字人都使用默认引擎。
+    steps:
+      - en: Open the engine picker of a conversation (model menu, Advanced) or of a digital human's settings, read the entries, and pick the one for Claude Code or Codex.
+        zh: 打开对话（模型菜单 → 高级）或数字人设置里的引擎下拉，查看条目，然后选 Claude Code 或 Codex 的条目。
+    expected:
+      - en: Claude Code and Codex are offered as set-up entries, not as unavailable ones. Picking one opens Settings with that engine's setup card expanded and its local-installation actions in view, still in view after the rest of Settings finishes loading, with no confirmation and no scan. The conversation's or digital human's saved engine and the default engine are unchanged, and no model request occurs.
+        zh: Claude Code 与 Codex 显示为“去设置”条目，而不是“不可用”。选中后打开设置，该引擎的设置卡片已展开，本机安装的操作在可见范围内，设置页其余部分加载完后仍在可见范围内；不弹确认、不扫描。对话或数字人保存的引擎以及默认引擎都不变，没有模型请求。
+    notes:
+      en: The absence of a scan is proven by the conversation variant, which reuses the idle-settings observer of external runtime file and process operations; only listing Halo's own runtime folders is allowed. The digital-human variant uses another fixture without that observer and reaches the same Settings code. The entry hides engines that cannot be set up from a remote client and engines missing from the build; those paths are covered by unit tests, not by this application journey.
+      zh: “不扫描”由对话变体证明，它复用空闲设置场景对外部运行时文件和进程操作的观察器，只允许列出 Halo 自己的运行时目录。数字人变体使用另一套夹具、没有该观察器，进入的是同一段设置页代码。远程客户端和版本未包含的引擎不列出，这两条由单元测试覆盖，不在本应用流程内。
   - id: models.engines.codex-missing
     title: Keep the Codex choice, original history and unsent input when its external installation is missing
     verifies: [fallback]

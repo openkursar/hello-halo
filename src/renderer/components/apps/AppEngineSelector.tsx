@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Cpu, Loader2 } from 'lucide-react'
 import type { InstalledApp } from '../../../shared/apps/app-types'
-import { ENGINE_IDS, isEngineId, type EngineId } from '../../../shared/types/engine'
+import { ENGINE_IDS, type EngineId } from '../../../shared/types/engine'
 import { engineSourceOf, getEngineSourceCompatibility } from '../../../shared/engine-source'
+import { listEngineChoices, resolveEnginePick } from '../ai-config/engine-choices'
+import { AppEngineUnavailableNotice } from './AppEngineUnavailableNotice'
 import { api } from '../../api'
 import { useTranslation } from '../../i18n'
 import { useAppStore } from '../../stores/app.store'
@@ -17,6 +19,7 @@ interface Props {
 export function AppEngineSelector({ app, onChange }: Props) {
   const { t } = useTranslation()
   const aiSources = useAppStore(state => state.config?.aiSources)
+  const openExternalRuntimeSettings = useAppStore(state => state.openExternalRuntimeSettings)
   const { showConfirm, DialogComponent } = useConfirmDialog()
   const [availability, setAvailability] = useState<EngineAvailabilityReport | null>(null)
   const [capabilities, setCapabilities] = useState<Partial<Record<EngineId, EngineCapabilities>>>({})
@@ -60,6 +63,7 @@ export function AppEngineSelector({ app, onChange }: Props) {
   const source = aiSources?.version === 2 ? engineSourceOf(resolveModelSelection(aiSources, app.userOverrides)) : undefined
   const defaultEngine = availability?.defaultEngine ?? availability?.activeEngine ?? 'halo'
   const chosen = app.userOverrides.engineId ?? defaultEngine
+  const choices = listEngineChoices({ report: availability, remote: api.isRemoteMode(), saved: app.userOverrides.engineId })
   const descriptor = capabilities[chosen]
   const unavailable = availability && !availability.engines.find(item => item.engineId === chosen)?.available
   const compatibility = getEngineSourceCompatibility(chosen, source)
@@ -71,7 +75,12 @@ export function AppEngineSelector({ app, onChange }: Props) {
 
   const change = async (value: string) => {
     if (pending.current || loading) return
-    const engineId = isEngineId(value) ? value : undefined
+    const pick = resolveEnginePick(choices, value)
+    if (pick.action === 'set-up') {
+      openExternalRuntimeSettings(pick.runtimeId)
+      return
+    }
+    const engineId = pick.engineId
     if (engineId === app.userOverrides.engineId) return
     const effective = engineId ?? defaultEngine
     if (!availability?.engines.find(item => item.engineId === effective)?.available) return
@@ -112,13 +121,16 @@ export function AppEngineSelector({ app, onChange }: Props) {
       className="w-full min-w-0 rounded-lg border border-border bg-secondary px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
     >
       <option value="" disabled={incompatibleLabel(defaultEngine) !== null}>{t('Default for new sessions')} · {labels[defaultEngine]}{incompatibleLabel(defaultEngine) ? ` · ${incompatibleLabel(defaultEngine)}` : ''}</option>
-      {ENGINE_IDS.map(engineId => <option key={engineId} value={engineId} disabled={!availability?.engines.find(item => item.engineId === engineId)?.available || incompatibleLabel(engineId) !== null}>
-        {labels[engineId]}{availability && !availability.engines.find(item => item.engineId === engineId)?.available ? ` · ${t('Unavailable')}` : incompatibleLabel(engineId) ? ` · ${incompatibleLabel(engineId)}` : ''}
-      </option>)}
+      {choices.map(({ engineId, kind }) => {
+        const incompatible = incompatibleLabel(engineId)
+        return <option key={engineId} value={engineId} disabled={kind === 'unavailable' || incompatible !== null}>
+          {labels[engineId]}{incompatible ? ` · ${incompatible}` : kind === 'set-up' ? ` · ${t('Set up…')}` : ''}
+        </option>
+      })}
     </select>
     {loading && <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground"><Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />{t('Checking…')}</p>}
     {saving && <p role="status" className="text-xs text-muted-foreground">{t('Saving…')}</p>}
-    {unavailable && <p role="alert" className="text-xs text-destructive">{t('This engine is unavailable. Set it up in Settings or choose another engine. Your selection is kept; Halo will not silently use another engine.')}</p>}
+    {unavailable && <AppEngineUnavailableNotice engineId={chosen} label={labels[chosen]} />}
     {!compatibility.compatible && <p role="alert" className="text-xs text-destructive">{compatibility.code === 'codex-unsupported-group' ? t('Codex cannot use a load-balancing group. Choose a single model account or another engine.') : t(compatibility.message)}</p>}
     {restrictedTeamSupport && <p className="flex items-start gap-1.5 text-xs text-halo-warning"><AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span>{t('This engine cannot enforce all team and guest permissions. Requests requiring those protections will be refused; permissions will not be relaxed.')}</span></p>}
     {!app.userOverrides.engineId && <p className="text-xs text-muted-foreground">{t('Existing conversations keep their engine. The default applies when a new conversation or task starts.')}</p>}

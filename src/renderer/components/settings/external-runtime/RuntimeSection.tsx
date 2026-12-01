@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Loader2, X } from 'lucide-react'
 import type { RuntimeId } from '../../../../shared/types/external-runtime'
 import { isElectron } from '../../../api/transport'
@@ -16,6 +16,8 @@ export interface RuntimeSectionProps {
   onUse: () => Promise<boolean>
   onClose: () => void
   configured: boolean
+  /** Called once, after the setup's known state (or its load failure) is on screen. */
+  onReady?: () => void
 }
 
 export function RuntimeSection(props: RuntimeSectionProps) {
@@ -24,12 +26,19 @@ export function RuntimeSection(props: RuntimeSectionProps) {
   return <DesktopRuntimeSection key={props.runtimeId} {...props} />
 }
 
-function DesktopRuntimeSection({ runtimeId, id, onUse, onClose, configured }: RuntimeSectionProps) {
+function DesktopRuntimeSection({ runtimeId, id, onUse, onClose, configured, onReady }: RuntimeSectionProps) {
   const { t } = useTranslation()
   const messages = useRuntimeMessages(runtimeId)
   const runtime = useRuntime(runtimeId, onUse)
   const { status, operation, installing } = runtime
   const [localScanRequest, setLocalScanRequest] = useState(0)
+  const ready = Boolean(status) || runtime.loadFailed
+  const reported = useRef(false)
+  useEffect(() => {
+    if (!ready || reported.current) return
+    reported.current = true
+    onReady?.()
+  }, [ready, onReady])
   const title = runtimeId === 'codex' ? t('Codex setup') : t('Claude Code setup')
   const progress = status?.install
   const percent = progress?.totalBytes ? Math.min(100, Math.round(progress.downloadedBytes / progress.totalBytes * 100)) : undefined
@@ -50,11 +59,11 @@ function DesktopRuntimeSection({ runtimeId, id, onUse, onClose, configured }: Ru
       <RuntimeButton disabled={runtime.loading} onClick={() => void runtime.reload()}>{t('Try again')}</RuntimeButton>
     </div>}
     {status && <>
-      {status.installations.length > 0 ? <div className="space-y-2">
+      {status.installations.length > 0 && <div className="space-y-2">
         <h4 className="text-xs font-medium text-muted-foreground">{t('Installed versions')}</h4>
         <RuntimeInstallationList runtimeId={runtimeId} installations={status.installations} selectedPath={status.selectedPath} busyPath={operation?.path} disabled={Boolean(operation)} onSelect={item => void runtime.select(item)} onCheck={item => void runtime.probe(item.path)} />
         {status.catalogTruncated && <p className="text-xs text-muted-foreground">{t('More installations may exist. Scan or choose a path to add one.')}</p>}
-      </div> : <p className="text-sm text-muted-foreground">{runtimeId === 'codex' ? t('No Codex installations added yet.') : t('No Claude Code installations added yet.')}</p>}
+      </div>}
       {installing && <div className="space-y-2 rounded-lg border border-border p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p role="status" className="flex items-center gap-2 text-sm"><Loader2 className="h-4 w-4 animate-spin" />{progressText}</p>
@@ -67,8 +76,8 @@ function DesktopRuntimeSection({ runtimeId, id, onUse, onClose, configured }: Ru
       {runtime.notice && <p role="status" className="text-xs text-muted-foreground">{runtime.notice === 'preserved'
         ? t('The installation is ready. Your newer engine selection has been kept.')
         : t('The engine is ready for new conversations. Existing conversations and running work keep their engine.')}</p>}
+      <RuntimeLocalPanel runtimeId={runtimeId} defaultOpen={status.installations.length === 0} busy={Boolean(operation)} busyPath={operation?.path} selectedPath={status.selectedPath} knownPaths={status.installations.map(item => item.path)} onScan={runtime.scan} onProbe={runtime.probe} onSelect={item => void runtime.select(item)} scanRequest={localScanRequest} />
       <RuntimeDownloadPanel runtimeId={runtimeId} status={status} installing={installing} busy={Boolean(operation)} onInstall={runtime.install} onSelect={item => void runtime.select(item)} onRefresh={runtime.refresh} onFindLocal={() => setLocalScanRequest(count => count + 1)} />
-      <RuntimeLocalPanel runtimeId={runtimeId} busy={Boolean(operation)} busyPath={operation?.path} selectedPath={status.selectedPath} knownPaths={status.installations.map(item => item.path)} onScan={runtime.scan} onProbe={runtime.probe} onSelect={item => void runtime.select(item)} scanRequest={localScanRequest} />
     </>}
   </section>
 }

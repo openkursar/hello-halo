@@ -10,6 +10,7 @@
 import type { HaloAPI } from '../../../src/preload'
 import { test, expect } from '../fixtures/people'
 import { navigateToApps, navigateToSettings } from '../fixtures/helpers'
+import { captureEngineSetup, engineSetupVisualOutput, expectSetupCardInView, listOptionsInline } from '../fixtures/engine-setup'
 import type { Page } from '@playwright/test'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -110,6 +111,47 @@ test('digital human engine rejects an incompatible Codex account without changin
   expect(result.error).toContain('Codex supports OpenAI-compatible')
   expect(await digitalHumanEngine(window)).toBeUndefined()
   await expect(engine).toHaveValue('')
+})
+
+test('an engine that is not set up opens its setup from the digital human engine picker', { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: 'models.engines.setup-entry', evidence: 'app-e2e', mode: 'none', variant: { entry: 'digital-human' } }) } }, async ({ window }, testInfo) => {
+  // Phone width, where Settings pins its section bar; the conversation variant runs at desktop width.
+  await window.setViewportSize({ width: 390, height: 844 })
+  await openSettings(window)
+  const advanced = window.locator('#settings-group-advanced')
+  await advanced.getByRole('button', { name: 'Advanced', exact: true }).click()
+  const engine = advanced.getByRole('combobox', { name: 'Digital human engine', exact: true })
+  await expect(engine).toBeEnabled()
+  for (const [id, label] of [['anthropic', 'Claude Code'], ['codex', 'Codex SDK']] as const) {
+    await expect(engine.locator(`option[value="${id}"]`)).toHaveText(`${label} · Set up…`)
+    await expect(engine.locator(`option[value="${id}"]`)).toBeEnabled()
+  }
+  await expect(engine.locator('option', { hasText: 'Unavailable' })).toHaveCount(0)
+  await engine.selectOption('anthropic')
+  const panel = window.getByRole('region', { name: 'Claude Code setup', exact: true })
+  await expectSetupCardInView(window, panel)
+  await expect(window.getByRole('alertdialog')).toHaveCount(0)
+  await window.screenshot({ path: testInfo.outputPath('claude-code-setup-from-digital-human.png') })
+  expect(await digitalHumanEngine(window)).toBeUndefined()
+  const saved = await window.evaluate(async () => {
+    const result = await (globalThis.window as unknown as { halo: HaloAPI }).halo.getConfig()
+    return (result.data as { agent?: { sdkEngine?: string } }).agent?.sdkEngine
+  })
+  expect(saved ?? 'halo').toBe('halo')
+})
+
+test('digital human engine picker diagnostic screenshots', async ({ window }) => {
+  test.skip(!engineSetupVisualOutput, 'Set HALO_ENGINE_SETUP_VISUAL_OUTPUT to take engine setup screenshots')
+  await openSettings(window)
+  const advanced = window.locator('#settings-group-advanced')
+  await captureEngineSetup(window, 'digital-human-engine-picker', async () => {
+    if (!await advanced.isVisible()) await openSettings(window)
+    const toggle = advanced.getByRole('button', { name: 'Advanced', exact: true })
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
+    const engine = advanced.getByRole('combobox', { name: 'Digital human engine', exact: true })
+    await expect(engine).toBeEnabled()
+    await listOptionsInline(engine)
+    return engine
+  })
 })
 
 test('nav entries address the groups they render, and a jump brings its group into view', { annotation: { type: 'acceptance', description: "{\"caseId\":\"people.settings.group-navigation\",\"evidence\":\"app-e2e\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ window }) => {

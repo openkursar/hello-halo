@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test, expect, acceptance } from '../fixtures/acceptance-app'
 import { navigateToSettings } from '../fixtures/helpers'
+import { openRuntimeDownload } from '../fixtures/engine-setup'
 
 test.use({ startupObserver: fileURLToPath(new URL('../fixtures/runtime-idle-observer.cjs', import.meta.url)) })
 
@@ -19,8 +20,13 @@ test('unused external runtimes do no discovery or child probing at startup and i
   for (const name of ['Claude Code', 'Codex']) {
     await window.getByRole('button', { name: `Set up ${name}`, exact: true }).click()
     const panel = window.getByRole('region', { name: `${name} setup`, exact: true })
+    const local = panel.getByRole('button', { name: 'Scan for installations', exact: true })
+    const download = panel.getByText(/^Not installed\? Download recommended version /)
+    await expect(local).toBeVisible()
+    expect((await local.boundingBox())!.y).toBeLessThan((await download.boundingBox())!.y)
+    await expect(panel.getByRole('button', { name: 'Install recommended version', exact: true })).toBeHidden()
+    await openRuntimeDownload(panel)
     await expect(panel.getByRole('button', { name: 'Install recommended version', exact: true })).toBeEnabled()
-    await expect(panel.getByText(`No ${name} installations added yet.`, { exact: true })).toBeVisible()
   }
   const settings = read()
   expect(settings.pid).toBe(acceptanceApp.app.process().pid)

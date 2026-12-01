@@ -5,6 +5,7 @@ import { test, expect, acceptance, sendAcceptanceMessage, waitForAcceptanceIdle 
 import { navigateToSettings, navigateToChat } from '../fixtures/helpers'
 import { openManagedConversation } from '../fixtures/acceptance-management'
 import { startRuntimeRegistry } from '../fixtures/runtime-registry'
+import { openRuntimeDownload } from '../fixtures/engine-setup'
 
 test.use({ isolatedPath: true })
 
@@ -27,7 +28,8 @@ for (const engine of ['anthropic', 'codex'] as const) {
       await window.locator('#advanced').scrollIntoViewIfNeeded()
       await window.getByRole('button', { name: `Set up ${name}`, exact: true }).click()
       const panel = window.getByRole('region', { name: `${name} setup`, exact: true })
-      await expect(panel.getByText(`No ${name} installations added yet.`, { exact: true })).toBeVisible()
+      await expect(panel.getByRole('button', { name: 'Scan for installations', exact: true })).toBeVisible()
+      await openRuntimeDownload(panel)
       await panel.getByText(/^Source settings/).click()
       await panel.getByLabel('Download source', { exact: true }).selectOption('custom')
       await panel.getByLabel('Mirror base URL', { exact: true }).fill(registry.baseUrl)

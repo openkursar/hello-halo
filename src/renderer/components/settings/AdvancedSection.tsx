@@ -162,14 +162,26 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
   )
   const [capsPanelOpen, setCapsPanelOpen] = useState(false)
   const [engineAvailability, setEngineAvailability] = useState<EngineAvailabilityReport | null>(null)
-  const [runtimeOpen, setRuntimeOpen] = useState<RuntimeId | null>(() => {
+  const [focusedRuntime] = useState<RuntimeId | null>(() => {
     const focus = useAppStore.getState().settingsFocus
-    return focus === 'codex' ? 'codex' : focus === 'claude-code' ? 'anthropic'
-      : configuredEngine === 'anthropic' || configuredEngine === 'codex' ? configuredEngine : null
+    return focus === 'codex' ? 'codex' : focus === 'claude-code' ? 'anthropic' : null
   })
+  const [runtimeOpen, setRuntimeOpen] = useState<RuntimeId | null>(() => focusedRuntime
+    ?? (configuredEngine === 'anthropic' || configuredEngine === 'codex' ? configuredEngine : null))
   const engineChoice = useRef(0)
   const runtimePanelId = useId()
   const runtimeDisclosure = useRef<Partial<Record<RuntimeId, HTMLButtonElement | null>>>({})
+  const engineCards = useRef<Partial<Record<EngineId, HTMLDivElement | null>>>({})
+  const pendingReveal = useRef(focusedRuntime)
+
+  // Waits until the card's setup is laid out. An instant scroll replaces the
+  // page's smooth scroll to this section, and scroll anchoring then keeps the
+  // card in place while sections above finish loading.
+  const revealFocusedCard = (runtimeId: RuntimeId) => {
+    if (pendingReveal.current !== runtimeId) return
+    pendingReveal.current = null
+    engineCards.current[runtimeId]?.scrollIntoView({ block: 'start' })
+  }
   const [engineError, setEngineError] = useState<string | null>(null)
 
   // Engines absent from this build must not be selectable — picking one used to
@@ -459,9 +471,10 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
               return (
                 <div
                   key={engineId}
+                  ref={element => { engineCards.current[engineId] = element }}
                   role="group"
                   aria-label={copy.title}
-                  className={`min-w-0 overflow-hidden rounded-lg border transition-colors ${sdkEngine === engineId || (external && runtimeOpen === engineId) ? 'border-primary bg-primary/5' : 'border-border'}`}
+                  className={`min-w-0 scroll-mt-20 sm:scroll-mt-4 overflow-hidden rounded-lg border transition-colors ${sdkEngine === engineId || (external && runtimeOpen === engineId) ? 'border-primary bg-primary/5' : 'border-border'}`}
                 >
                   <div className="flex items-start">
                     <label className={`flex min-w-0 flex-1 items-start gap-3 p-3 ${available ? 'cursor-pointer hover:bg-muted/50' : 'cursor-not-allowed opacity-60'}`}>
@@ -489,7 +502,7 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
                       {runtimeOpen === engineId ? <ChevronDown aria-hidden="true" className="h-4 w-4" /> : <ChevronRight aria-hidden="true" className="h-4 w-4" />}
                     </button>}
                   </div>
-                  {external && runtimeOpen === engineId && <RuntimeSection key={engineId} runtimeId={engineId} id={`${runtimePanelId}-${engineId}`} onUse={() => handleRuntimeReady(engineId)} onClose={() => { setRuntimeOpen(null); runtimeDisclosure.current[engineId]?.focus() }} configured={isEngineAvailable(engineId)} />}
+                  {external && runtimeOpen === engineId && <RuntimeSection key={engineId} runtimeId={engineId} id={`${runtimePanelId}-${engineId}`} onUse={() => handleRuntimeReady(engineId)} onClose={() => { setRuntimeOpen(null); runtimeDisclosure.current[engineId]?.focus() }} configured={isEngineAvailable(engineId)} onReady={() => revealFocusedCard(engineId)} />}
                 </div>
               )
             })}

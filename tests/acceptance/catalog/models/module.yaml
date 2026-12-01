@@ -28,6 +28,8 @@ paths:
   - src/main/services/ai-sources/**
   - src/main/openai-compat-router/**
   - src/renderer/components/settings/AdvancedSection.tsx
+  - src/renderer/components/settings/external-runtime/**
+  - src/renderer/components/apps/AppEngineSelector.tsx
   - src/renderer/components/settings/ProviderSelector.tsx
   - src/main/services/api-validator.service.ts
   - src/renderer/utils/model-fetch-error.ts
