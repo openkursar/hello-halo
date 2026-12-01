@@ -19,6 +19,8 @@ function isPrunedNativeEntry(relative, target) {
   if (canvas) return canvas[1] !== selected.canvas
   const pty = /^(?:resources\/dsh-runtime\/)?node_modules\/node-pty\/prebuilds\/(darwin-arm64|darwin-x64|win32-arm64|win32-x64|linux-arm64|linux-x64)\//.exec(relative)
   if (pty) return pty[1] !== selected.pty || relative.endsWith('.pdb')
+  const haloSdk = /^node_modules\/@hello-halo\/agent-sdk\/dist\/native\/halo-sdk\.([a-z0-9]+-[a-z0-9]+)\.node$/.exec(relative)
+  if (haloSdk) return haloSdk[1] !== target
   // Host-built binaries that afterPack drops from packages for another platform or chip.
   if (/^node_modules\/node-pty\/(?:build|bin)\//.test(relative)) return target !== `${process.platform}-${process.arch}`
   const conpty = /^node_modules\/node-pty\/third_party\/conpty\/[^/]+\/win10-(x64|arm64)\//.exec(relative)

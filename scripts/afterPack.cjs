@@ -172,6 +172,30 @@ function cleanNonTargetCanvasPackages(context) {
   }
 }
 
+/**
+ * Remove Halo SDK native libraries built for other platforms. The SDK build
+ * always adds the host's library so a development checkout still loads, which
+ * puts a macOS library into a Windows package built on a Mac; the runtime only
+ * ever loads `halo-sdk.<platform>-<arch>.node` for the platform it runs on.
+ */
+function cleanNonTargetHaloSdkNatives(context) {
+  const archStr = ARCH_NAMES[context.arch] || String(context.arch);
+  const key = `${context.electronPlatformName}-${archStr}`;
+  const nativeDir = path.join(getUnpackedDir(context), 'node_modules', '@hello-halo', 'agent-sdk', 'dist', 'native');
+  if (!fs.existsSync(nativeDir)) return;
+
+  const keep = `halo-sdk.${key}.node`;
+  const removed = [];
+  for (const name of fs.readdirSync(nativeDir)) {
+    if (!/^halo-sdk\..+\.node$/.test(name) || name === keep) continue;
+    fs.rmSync(path.join(nativeDir, name), { force: true });
+    removed.push(name);
+  }
+  if (removed.length > 0) {
+    console.log(`[afterPack] ${key}: removed non-target Halo SDK native(s): ${removed.join(', ')}`);
+  }
+}
+
 /** Keep the target's bundled N-API binary, which is independent of Electron ABI. */
 async function cleanAndValidateBetterSqlite3Prebuilds(context) {
   const platform = context.electronPlatformName;
@@ -893,6 +917,7 @@ module.exports = async function(context) {
   // Clean non-target watcher packages from unpacked output
   cleanNonTargetWatchers(context);
   cleanNonTargetCanvasPackages(context);
+  cleanNonTargetHaloSdkNatives(context);
 
   await cleanAndValidateBetterSqlite3Prebuilds(context);
 
