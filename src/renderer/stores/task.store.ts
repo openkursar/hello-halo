@@ -87,11 +87,11 @@ export function teamTaskToTaskItem({ task, status }: TeamTaskNeed): TaskItem {
 }
 
 // Urgency order within the flat list: things needing the user outrank
-// things merely running, and among those needing the user, an error or an
-// explicit wait outranks a completion the user hasn't looked at yet.
+// things merely running. Among those, an error (red) comes first, then an
+// explicit wait, then a completion the user hasn't looked at yet.
 const STATUS_PRIORITY: Record<TaskItemStatus, number> = {
-  waiting: 0,
-  error: 1,
+  error: 0,
+  waiting: 1,
   'completed-unseen': 2,
   running: 3,
   idle: 4,
