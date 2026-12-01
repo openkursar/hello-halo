@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { InstalledApp } from '../../../../src/shared/apps/app-types'
-import { buildToolDiscoveryOptions, getMcpContextAppIds, markInstalledMcpContext } from '../../../../src/main/services/agent/tool-discovery'
+import {
+  buildToolDiscoveryOptions, getMcpContextAppIds, markInstalledMcpContext, toolDiscoveryFingerprint, usesOnDemandToolLoading,
+} from '../../../../src/main/services/agent/tool-discovery'
 
 function app(overrides: Record<string, unknown> = {}, id = 'installed-1', description = 'Customer orders'): InstalledApp {
   return { id, spec: { type: 'mcp', description }, userOverrides: overrides } as InstalledApp
@@ -62,7 +64,7 @@ describe('Halo tool discovery policy', () => {
   it('defers browser and terminal while retaining core and unknown services eagerly', () => {
     const policies = buildToolDiscoveryOptions({
       canvas: { type: 'sdk' },
-      'halo-apps': { type: 'sdk' }, 'halo-email': { type: 'sdk' },
+      'halo-apps': { type: 'sdk' }, 'halo-email': { type: 'sdk' }, 'halo-notify': { type: 'sdk' },
       'ai-browser': { type: 'sdk' }, 'ai-terminal': { type: 'sdk' },
       'halo-docs': { type: 'sdk' }, 'halo-api-ref': { type: 'sdk' },
       'halo-team': { type: 'sdk' }, 'halo-report': { type: 'sdk' },
@@ -77,6 +79,12 @@ describe('Halo tool discovery policy', () => {
     expect(buildToolDiscoveryOptions({ 'halo-email': { type: 'http' }, 'ai-browser': { type: 'http' }, toString: { type: 'sdk' } })).toEqual({ services: {} })
   })
 
+  it('keeps notifications in every request of a digital human\'s chat and automation run', () => {
+    // notify_bot's definition is where the model reads whom it can reach; deferring it would hide that list.
+    const policies = buildToolDiscoveryOptions({ 'halo-notify': { type: 'sdk' }, 'halo-report': { type: 'sdk' } })!
+    expect(policies.services).not.toHaveProperty('halo-notify')
+  })
+
   it('uses installed provenance even when a service name matches a built-in', () => {
     const server = markInstalledMcpContext({ type: 'sdk' }, app({ mcpContext: { loading: 'eager' } }))
     expect(buildToolDiscoveryOptions({ 'halo-apps': server })?.services['halo-apps']).toMatchObject({
@@ -89,5 +97,36 @@ describe('Halo tool discovery policy', () => {
     const policies = buildToolDiscoveryOptions(Object.fromEntries([['__proto__', server]]))!
     expect(Object.keys(policies.services)).toEqual(['__proto__'])
     expect(JSON.parse(JSON.stringify(policies)).services.__proto__.identity).toBe('app:installed-1')
+  })
+})
+
+describe('Whether a session loads tools on demand', () => {
+  const onList = { apiCredentials: { model: 'claude-sonnet-4-6' } }
+
+  it('requires the Halo engine, native tool calling and a model on the on-demand list', () => {
+    expect(usesOnDemandToolLoading('halo', onList)).toBe(true)
+    expect(usesOnDemandToolLoading('halo', { ...onList, toolCallingMode: 'native' })).toBe(true)
+    expect(usesOnDemandToolLoading('halo', { apiCredentials: { model: 'glm-5.3-flash' } })).toBe(false)
+    expect(usesOnDemandToolLoading('halo', {})).toBe(false)
+    for (const toolCallingMode of ['xml', 'json']) expect(usesOnDemandToolLoading('halo', { ...onList, toolCallingMode })).toBe(false)
+    for (const engineId of ['anthropic', 'codex', 'dsh', undefined]) expect(usesOnDemandToolLoading(engineId, onList)).toBe(false)
+  })
+
+  it('reads the captured credential model, not the engine-facing or display id', () => {
+    const decoratedOnly: Record<string, any> = { model: 'claude-sonnet-4-6[1m]', displayModel: 'Claude Sonnet 4.6' }
+    const captured: Record<string, any> = { model: 'glm-5.3-flash', apiCredentials: { model: 'deepseek-v4.1-flash' } }
+    expect(usesOnDemandToolLoading('halo', decoratedOnly)).toBe(false)
+    expect(usesOnDemandToolLoading('halo', captured)).toBe(true)
+  })
+
+  it('changes the session fingerprint when a model crosses the list, and ignores preferences off the list', () => {
+    const servers = (loading: 'eager' | 'deferred') => ({ customer: markInstalledMcpContext({}, app({ mcpContext: { loading } })) })
+    const on = (loading: 'eager' | 'deferred') => toolDiscoveryFingerprint({ engineId: 'halo', ...onList, mcpServers: servers(loading) })
+    const off = (loading: 'eager' | 'deferred') => toolDiscoveryFingerprint({ engineId: 'halo', apiCredentials: { model: 'glm-5.3-flash' }, mcpServers: servers(loading) })
+    expect(on('deferred')).not.toBe(off('deferred'))
+    expect(on('deferred')).not.toBe(on('eager'))
+    expect(off('deferred')).toBe(off('eager'))
+    expect(off('deferred')).toBe('')
+    expect(toolDiscoveryFingerprint({ engineId: 'halo', ...onList })).not.toBe('')
   })
 })

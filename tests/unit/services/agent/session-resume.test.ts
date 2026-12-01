@@ -31,7 +31,7 @@ vi.mock('../../../../src/main/services/agent/knowledge-context', () => ({
   resolveConversationKnowledgeBases: vi.fn(() => []),
   resolveConversationKnowledgeBaseIds: vi.fn(() => []),
 }))
-vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({ publishToolsetContextMode, setSessionInvalidator: vi.fn(), buildCreationTimeServers: vi.fn(() => ({})) }))
+vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({ automaticToolsetsKey: () => '', publishToolsetContextMode, setSessionInvalidator: vi.fn(), buildCreationTimeServers: vi.fn(() => ({})) }))
 vi.mock('../../../../src/main/services/agent/toolsets/capability-index', () => ({ buildToolsetSection: vi.fn(() => '') }))
 vi.mock('../../../../src/main/services/agent/toolsets/state', () => ({ getExcludedToolsets: () => new Set(), dropConversationState: vi.fn(), getOpenToolsets: vi.fn(() => []) }))
 vi.mock('../../../../src/main/services/api-ref', () => ({ HALO_API_TOOLSET_ID: 'halo-api-ref' }))

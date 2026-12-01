@@ -207,6 +207,7 @@ vi.mock('../../../../../src/main/services/agent/session-manager', () => ({
 vi.mock('../../../../../src/main/services/agent/control', () => ({
   stopGeneration: vi.fn(async () => {}),
   getSessionState: () => ({ isActive: false, thoughts: [] }),
+  onUserStop: () => ({ dispose: () => {} }),
 }))
 
 // A round settles as soon as its message reaches the engine: these tests ask
@@ -351,6 +352,13 @@ vi.mock('../../../../../src/main/services/api-ref', () => ({
   HALO_API_USAGE_GUIDE: 'Halo API usage',
   HALO_API_TOOLSET_ID: 'halo-api-ref',
 }))
+// The mailbox from settings (see getConfig below) is listed for every turn.
+vi.mock('../../../../../src/main/apps/runtime/mail-accounts', () => ({
+  organizationMailboxSignIn: () => undefined,
+  calendarOffered: () => false,
+  listMailAccounts: async () => [{ address: 'owner@example.com' }],
+  mailAccountSource: () => ({ list: async () => [{ address: 'owner@example.com' }], setupHint: '' }),
+}))
 vi.mock('../../../../../src/main/services/email-mcp', () => ({
   createEmailMcpServer: () => ({ _isMcpServer: true, name: 'halo-email' }),
 }))
@@ -438,7 +446,7 @@ const { apps, environment, activityStore } = vi.hoisted(() => {
   }
 })
 vi.mock('../../../../../src/main/apps/manager', () => ({
-  getAppManager: () => ({ getApp: (id: string) => apps.get(id) }),
+  getAppManager: () => ({ getApp: (id: string) => apps.get(id), listManagedToolSkillFolders: () => [] }),
 }))
 vi.mock('../../../../../src/main/apps/runtime/execution-environment', () => ({
   resolveChatEnvironment: () => environment,
@@ -852,13 +860,13 @@ function recordOf(appId: string) {
  * Exactly the owner's own reach — nothing withheld, nothing re-asked, no file
  * boundary, every server, the session the engine builds for the owner.
  */
-function expectOwnersReach(turn: TurnCapture, servers: readonly string[] = OWNER_SERVERS): void {
+function expectOwnersReach(turn: TurnCapture, servers: readonly string[] = OWNER_SERVERS, preToolHooks: readonly unknown[] = []): void {
   expect(turn.options.permissionMode).toBe('bypassPermissions')
   expect(turn.options.extraArgs).toHaveProperty('dangerously-skip-permissions')
   expect(turn.options.disallowedTools).toBeUndefined()
   expect(turn.options.allowedTools).toEqual(h.ownerAutoAllowed)
   expect(serversOf(turn)).toEqual(servers)
-  expect(hookMatchers(turn, 'PreToolUse')).toEqual([])
+  expect(hookMatchers(turn, 'PreToolUse')).toEqual(preToolHooks)
   expect(turn.delegation?.files).toBeUndefined()
   expect(turn.delegation?.skills).toBeUndefined()
   expect(gateAllows(turn, 'Bash', { command: 'npm test' })).toBe(true)
@@ -883,7 +891,9 @@ async function expectTheOwnersOwn(turn: TurnCapture): Promise<void> {
  * has, yet on the owner's record and never merged into the owner's own turn.
  */
 async function expectEverythingOnTheRecord(turn: TurnCapture): Promise<void> {
-  expectOwnersReach(turn, COLLEAGUE_FULL_SERVERS)
+  // The skill gate keeps the owner's organization sign-in out of it; it allows every other skill.
+  expectOwnersReach(turn, COLLEAGUE_FULL_SERVERS, ['Skill'])
+  expect(gateAllows(turn, 'Skill', { skill: 'weekly-report' })).toBe(true)
   expect(hookMatchers(turn, 'PostToolUse')).toEqual([undefined])
   expect(turn.identity).toBe('colleague')
   expect(turn.delegation?.audit).toMatchObject({ appId: turn.appId, external: true })

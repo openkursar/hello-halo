@@ -16,6 +16,7 @@
 import { CAPABILITY_PRESET_IDS } from '../../../shared/apps/capability-policy'
 import type { CapabilityPresetId } from '../../../shared/apps/capability-policy'
 import { useTranslation } from '../../i18n'
+import { orgSignInOffered } from '../../api/enterprise-identity.api'
 
 interface DelegationPresetPickerProps {
   /** Null when what is saved now matches none of the answers. */
@@ -49,7 +50,9 @@ export function DelegationPresetPicker({
     },
     full: {
       label: t('Everything it can normally do'),
-      description: t('The same reach it has when you work with it yourself, including running commands. Operating Halo itself stays yours.'),
+      description: orgSignInOffered()
+        ? t('The same reach it has when you work with it yourself, including running commands. Operating Halo itself, and your organization\'s tools and mailbox, stay yours; with the browser on, it can still open organization pages you are signed in to, as you.')
+        : t('The same reach it has when you work with it yourself, including running commands. Operating Halo itself stays yours.'),
     },
   }
 

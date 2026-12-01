@@ -5,16 +5,23 @@ title:
   en: Discover tools without rebuilding the model context
   zh: 发现工具而不重建模型上下文
 story:
-  en: Halo SDK can find the tool instructions a task needs, keep them across long work and still enforce the real tool's permissions.
-  zh: Halo SDK 能找到任务所需的工具说明，在长任务中保留这些说明，并始终执行真实工具的权限检查。
+  en: On models that use tool search reliably, Halo SDK can find the tool instructions a task needs, keep them across long work and still enforce the real tool's permissions; other models get every tool directly.
+  zh: 在能可靠使用工具搜索的模型上，Halo SDK 能找到任务所需的工具说明，在长任务中保留这些说明，并始终执行真实工具的权限检查；其他模型直接获得全部工具。
 basis: documented
 references:
   - src/main/services/agent/DESIGN.md
+  - src/shared/constants/model-tool-loading.ts
+  - tests/unit/shared/model-tool-loading.test.ts
+  - tests/unit/services/agent/tool-discovery.test.ts
   - tests/e2e/specs/acceptance-tool-discovery.spec.ts
   - tests/e2e/specs/acceptance-tool-discovery-app-chat.spec.ts
   - tests/e2e/specs/acceptance-tool-discovery-hosted.spec.ts
   - tests/e2e/specs/acceptance-tool-discovery-wire.spec.ts
+  - tests/e2e/specs/acceptance-tool-discovery-all-declared.spec.ts
 promises:
+  models:
+    en: Tool discovery applies only to models on Halo's on-demand list, the models verified to search for and call tools reliably. Every other model, including custom and unrecognized ones, receives every available tool declared directly, and installed services' loading preferences do not apply to it; there is no setting to change this. A new conversation on such a model has no service directory, search step or call wrapper. Changing a conversation's model takes effect at its next safe boundary and keeps its history and completed calls. So that earlier calls stay valid, a conversation keeps how it started in two cases. One that has already loaded tools on demand and moves to a model off the list receives every tool directly but also keeps tool search and the call wrapper. One that started with every tool declared keeps every tool declared after moving to a model on the list; a change to a service's loading preference can still restart it at a safe boundary, with no change to its tools.
+    zh: 工具按需发现只用于 Halo 按需名单中的模型，即经验证能可靠搜索和调用工具的模型。其他模型（包括自定义和未识别的模型）每次直接获得全部可用工具声明，已安装服务的加载偏好对其不生效；没有开关可改。这类模型上的新对话没有服务目录、搜索步骤或封装调用。对话更换模型后，从下一个安全边界生效，历史和已完成的调用保持不变。为让此前的调用继续有效，以下两种情况保留对话开始时的方式：已按需加载过工具的对话换到名单外模型后，直接获得全部工具，同时仍保留工具搜索和封装调用；一开始就声明全部工具的对话换到名单内模型后，仍声明全部工具，此时修改服务的加载偏好仍可能让它在安全边界重启，但工具不变。
   request:
     en: Native tool discovery keeps the declared tool names, order and schemas fixed. A service directory precedes work, and complete discovered definitions are appended without rewriting earlier messages or system instructions.
     zh: 原生工具发现保持工具名称、顺序和 schema 固定；服务目录先于工作输入，发现后的完整定义追加到历史，不重写此前消息或系统指令。
@@ -143,4 +150,45 @@ scenarios:
     expected:
       - Work proceeds without asking the person to turn on a switch merely to load instructions, and real business tools appear in progress and approval UI.
       - Unauthorized or disabled tools remain unavailable; recovery preserves usable instructions without restoring revoked access.
-    notes: All seven entries use the real application with local model and MCP services. Space, automation and IM cases inspect rendered replies; digital-human and team-member cases exercise the real chat IPC and persisted transcripts. The collaborator case uses the host collaboration runtime, verifies independent discovery, restores the source after application restart, and refuses the disabled dependency in the retained collaborator. Child compaction and journal reopening are separately covered by the SDK integration tests. These scripted cases do not establish natural-model decision quality.
+    notes: All seven entries use the real application with local model and MCP services; the scripted account uses a model id on the on-demand list. Space, automation and IM cases inspect rendered replies; digital-human and team-member cases exercise the real chat IPC and persisted transcripts. The collaborator case uses the host collaboration runtime, verifies independent discovery, restores the source after application restart, and refuses the disabled dependency in the retained collaborator. Child compaction and journal reopening are separately covered by the SDK integration tests. These scripted cases do not establish natural-model decision quality.
+  - id: capabilities.tool-discovery.all-declared
+    title:
+      en: Give a model off the on-demand list every tool directly
+      zh: 名单外模型直接获得全部工具
+    verifies: [models, journey]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - The isolated application's scripted account uses a model id off the on-demand list, and an installed MCP service keeps its default on-demand preference.
+    steps:
+      - In a new space conversation, ask for a local page to be opened and read, then for a value to be echoed through the installed service.
+      - Inspect every provider request, the model's calls and the service's receipts.
+    expected:
+      - The first request already declares the browser tools, the terminal tools where AI Terminal is available, and the installed service's tool; it carries no service directory, ToolSearch or CallTool.
+      - Each tool is called by its own name and succeeds; the declared tools stay the same across the turn and the service receives exactly the requested call.
+    notes: Unit tests, not this application journey, cover the list itself (model-tool-loading), the requested mode on every entry (entry-capability-matrix) and the omitted discovery option off the list (halo/adapter). They also cover the session-input fingerprint changing when a model crosses the list (tool-discovery, session-inputs-fingerprint), a preference change leaving sessions off the list alone (session-manager-mcp-retry), and a session still being prepared for another model not being shared (session-manager-inflight). No test yet shows an existing session being rebuilt when its model crosses the list; that is planned under capabilities.tool-discovery.model-switch. The list is maintained in src/shared/data/model-capabilities.json.
+  - id: capabilities.tool-discovery.model-switch
+    title:
+      en: Change a conversation's model across the on-demand list
+      zh: 对话在名单内外模型之间更换
+    verifies: [models]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: planned
+    requirements: [halo-sdk]
+    variants:
+      direction: [leave-list, join-list]
+    steps:
+      - For leave-list, discover and call a deferred tool on a model on the list, change the conversation to a model off the list and continue it.
+      - For join-list, start the conversation on a model off the list with a direct tool call, change it to a model on the list and continue it.
+    expected:
+      - The change takes effect at the next safe boundary; earlier messages and completed calls are unchanged and are not repeated.
+      - Leave-list receives every tool declared directly and still has tool search and the call wrapper, and its earlier wrapper calls remain valid.
+      - Join-list keeps every tool declared and gets no service directory, search step or call wrapper.
+    notes: No application evidence yet. Join-list matches the Halo SDK test "retains full declarations for a legacy transcript" (bindings/node/tests/core/tool-context-runtime.test.ts); leave-list follows the SDK's restore of recorded tool context (core/tool_context). Neither runs the application or changes a model through its settings.

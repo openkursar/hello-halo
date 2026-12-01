@@ -27,8 +27,9 @@ import { markInstalledMcpContext } from '../../../../src/main/services/agent/too
 import type { InstalledApp } from '../../../../src/shared/apps/app-types'
 
 describe('computeSessionInputsFingerprint', () => {
-  const withDiscovery = (engineId: string, summary: string, loading: 'eager' | 'deferred' = 'deferred') => ({
+  const withDiscovery = (engineId: string, summary: string, loading: 'eager' | 'deferred' = 'deferred', model = 'claude-sonnet-4-6') => ({
     engineId,
+    apiCredentials: { model },
     mcpServers: { customer: markInstalledMcpContext({}, {
       id: 'customer', spec: { type: 'mcp', description: 'Customers' },
       userOverrides: { mcpContext: { loading, summary } },
@@ -45,6 +46,13 @@ describe('computeSessionInputsFingerprint', () => {
   it.each(['anthropic', 'codex', 'dsh'])('does not change %s inputs for Halo-only preferences', engineId => {
     expect(computeSessionInputsFingerprint(withDiscovery(engineId, 'Orders')))
       .toBe(computeSessionInputsFingerprint(withDiscovery(engineId, 'Invoices', 'eager')))
+  })
+
+  it('rebuilds a Halo session whose model crosses the on-demand list, and ignores preferences off it', () => {
+    expect(computeSessionInputsFingerprint(withDiscovery('halo', 'Orders')))
+      .not.toBe(computeSessionInputsFingerprint(withDiscovery('halo', 'Orders', 'deferred', 'glm-5.3-flash')))
+    expect(computeSessionInputsFingerprint(withDiscovery('halo', 'Orders', 'deferred', 'glm-5.3-flash')))
+      .toBe(computeSessionInputsFingerprint(withDiscovery('halo', 'Invoices', 'eager', 'kimi-k2.5')))
   })
 
   it.each(['xml', 'json'])('does not apply discovery preferences to explicit %s tool calling', toolCallingMode => {

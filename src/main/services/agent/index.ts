@@ -125,6 +125,8 @@ export { getConversationGoal, setConversationGoal } from './goal'
 export { initializeSdkRuntime, closeSdkRuntime, getSdkDiagnostics, getActiveEngine, getDefaultEngine, resolveDefaultEngine, ensureEngineAvailable, getEngineCapabilities, createSession, query, tool, createSdkMcpServer } from './resolved-sdk'
 export { getSessionEngineId } from './session-manager'
 export { resolveCredentialsForSdk, buildUserSessionSdkOptions, buildInternalTaskSdkOptions } from './sdk-config'
+// Whether built session options load tools on demand; per-call gates must agree with the session.
+export { usesOnDemandToolLoading } from './tool-discovery'
 export { buildSystemPrompt, buildSystemPromptWithAIBrowser, toEngineSystemPrompt } from './system-prompt'
 
 // ============================================
@@ -173,6 +175,8 @@ export { markMcpServerSettings } from './sdk-config'
  */
 export { explainEngineError, isRefusedLocalConnection, checkChildLocalConnection } from './local-connection'
 export { parseSDKMessage, buildMessageContent, formatCanvasContext } from './message-utils'
+// Organization sign-in status as a system reminder ahead of an owner's turn, only when it changed.
+export { orgConversationKey, prepareOrgReminder } from './org-context'
 /**
  * What a user turn carries besides its text, as the model reads it (references
  * and built-in task blocks), and the brief form a cross-conversation reader sees.

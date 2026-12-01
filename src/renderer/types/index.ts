@@ -338,6 +338,8 @@ export interface HaloConfig {
   mcpServers: McpServersConfig;  // MCP servers configuration
   notifications?: NotificationConfig;  // Notification preferences
   notificationChannels?: NotificationChannelsConfig;  // External notification channels
+  /** Client password saved for the mailbox an organization sign-in brings; masked when read. */
+  organizationMailbox?: import('../../shared/types/enterprise-identity').OrgMailboxClientPassword
   /** @deprecated Migrated to imChannels.instances[] */
   wecomBot?: import('../../shared/types/notification-channels').WecomBotConfig;
   imChannels?: import('../../shared/types/notification-channels').ImChannelsConfig;  // IM channels (multi-instance)

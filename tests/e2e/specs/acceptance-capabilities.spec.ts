@@ -6,6 +6,9 @@ import { seedManagedSpace } from '../fixtures/acceptance-management'
 import { navigateToChat } from '../fixtures/helpers'
 import { initialUserInput, type ModelRequest, type ModelReply } from '../fixtures/acceptance-model'
 import { test as browserTest, snapshotUid } from '../fixtures/acceptance-browser-work'
+import { ON_DEMAND_SCRIPTED_MODEL } from '../fixtures/acceptance-scripted-model'
+
+test.use({ scriptedModel: ON_DEMAND_SCRIPTED_MODEL })
 
 const menuButton = 'Add files, context and capabilities'
 

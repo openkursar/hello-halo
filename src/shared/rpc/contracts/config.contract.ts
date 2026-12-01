@@ -8,6 +8,8 @@ import { rawRpcMethod, type RpcResponse } from '../define'
 /** Read-only build defaults stay outside the persisted user configuration. */
 export interface ConfigReadMetadata {
   configEpoch?: number
+  /** Remote bootstrap capability; desktop reads its preload flag instead. */
+  orgSignIn?: boolean
   productDefaults?: {
     federation: {
       gatewayUrl: string | null
@@ -44,4 +46,6 @@ export const configRpc = {
   aiSourcesAddSource: rawRpcMethod('ai-sources:add-source'),
   aiSourcesUpdateSource: rawRpcMethod('ai-sources:update-source'),
   aiSourcesDeleteSource: rawRpcMethod('ai-sources:delete-source'),
+  /** Signs in now the model account of this type that comes with the organization sign-in. */
+  aiSourcesConnectOrganizationAccount: rawRpcMethod('ai-sources:connect-organization-account'),
 }

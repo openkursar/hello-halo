@@ -20,6 +20,15 @@
       "solar", "mercury", "lfm", "palmyra", "internlm", "baichuan"
     ]
   },
+  "onDemandToolLoading": {
+    "families": [
+      { "pattern": "claude-(?:opus|sonnet|haiku|fable)-(?<major>\\d+)(?:[-.](?<minor>\\d{1,2}))?(?=$|[-@])", "minVersion": [4] },
+      { "pattern": "gpt-(?<major>\\d+)(?:\\.(?<minor>\\d+))?(?=$|-)", "minVersion": [5] },
+      { "pattern": "o(?<major>[34])(?=$|-)", "minVersion": [3] },
+      { "pattern": "gemini-(?<major>\\d)(?:\\.(?<minor>\\d+))?(?=$|-)", "minVersion": [2, 5] },
+      { "pattern": "deepseek-v(?<major>\\d+)(?:\\.(?<minor>\\d+))?(?=$|-)", "minVersion": [4, 1] }
+    ]
+  },
   "patterns": {
     "claude-": {
       "displayName": "Claude",

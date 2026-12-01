@@ -2,6 +2,9 @@ import { test, expect, acceptance, sendAcceptanceMessage, waitForAcceptanceIdle 
 import { startAcceptanceMcp } from '../fixtures/acceptance-mcp'
 import { replyWithModelTool } from '../fixtures/acceptance-tool-discovery'
 import { navigateToApps, navigateToChat } from '../fixtures/helpers'
+import { ON_DEMAND_SCRIPTED_MODEL } from '../fixtures/acceptance-scripted-model'
+
+test.use({ scriptedModel: ON_DEMAND_SCRIPTED_MODEL })
 
 test('an MCP connection installed through the UI executes real tools and reports operation and connection failures', acceptance('capabilities.connections.tool-call'), async ({ model, window }, testInfo) => {
   test.setTimeout(150000)

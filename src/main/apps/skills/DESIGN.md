@@ -78,6 +78,27 @@ Old uninstalled-only content stays recoverable, not reenabled or pruned. Legacy
 disk modifications are preserved; conflicts and unreadable sources remain local
 to the affected skill. Successful preservation is not a library-wide warning.
 
+### Installed CLI tools
+
+Bootstrap subscribes to the usable CLI set once the tool store is prepared
+and App Manager is ready; no session or terminal waits for it. Each tool's skill
+is installed with the tool, names its launchers by absolute path and carries
+its guide (see `services/cli-tools/DESIGN.md`). After each reconciliation the
+file App Manager manages for the tool, or none, is recorded in the tool's
+installation. The first check in a process reads only
+a fixed-size stamp header for an unchanged revision; later requests for a
+reconciled revision do not read it again. A changed revision compares per-tool
+fingerprints before updating managed skills. An interrupted pass leaves the
+stamp pending; the next pass reconciles actual managed records. The stamp is
+bookkeeping, not a second skill store.
+
+Tool skills live in the ordinary global `.agents/skills` root, with every file
+the delivery bundle carried beside SKILL.md. They receive no special catalog
+priority. A restricted turn may load an unchanged one without listing it, as
+long as it may run commands (see `apps/runtime/DESIGN.md`). App Manager can
+replace or remove only its own unchanged copy when the CLI is its sole owner;
+shared, customized and colliding personal files are preserved.
+
 ## Verification
 
 The acceptance catalog is the product contract. Tests must check actual files and

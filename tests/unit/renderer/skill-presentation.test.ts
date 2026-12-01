@@ -58,6 +58,11 @@ describe('skill presentation', () => {
     expect(t).toHaveBeenCalledWith(label)
   })
 
+  it('marks the skill of a command-line tool as such, not as a store skill', () => {
+    const t = vi.fn((key: string) => key)
+    expect(skillSourceLabel(copy({ source: 'store', owners: [{ id: 'npm.example', name: 'Example Tool', kind: 'cli-tool' }] }), t)).toBe('Command-line tool')
+  })
+
   it('shows true digital-human owners instead of inventing a source label', () => {
     const t = vi.fn((key: string) => key)
     expect(skillSourceLabel(copy({ source: 'digital-human', owners: [{ id: 'alice', name: 'Alice' }, { id: 'bob', name: 'Bob' }] }), t)).toBe('Alice, Bob')

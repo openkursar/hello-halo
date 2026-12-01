@@ -129,6 +129,9 @@ export async function resolveDshOptions(
   }
 
   const { mcpServers, bridge } = await resolveMcpServers(sdkOptions.mcpServers)
+  // The runtime builds its children's environment itself, so what Halo lent
+  // the session (session-host-env) reaches its commands only through the launch spec.
+  const sessionEnv = sdkOptions.sessionHostEnv as Record<string, string> | undefined
 
   try {
     const launch = buildDshLaunchSpec({
@@ -141,6 +144,7 @@ export async function resolveDshOptions(
       disallowedTools,
       mcpServers,
       ...(limits.contextWindow ? { contextWindow: limits.contextWindow } : {}),
+      ...(sessionEnv && Object.keys(sessionEnv).length > 0 ? { sessionEnv } : {}),
     })
 
     return {

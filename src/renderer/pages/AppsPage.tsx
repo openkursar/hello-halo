@@ -32,6 +32,7 @@ import { SkillDetailSwitcher } from '../components/apps/SkillDetailSwitcher'
 import { PersonTeams } from '../components/apps/PersonTeams'
 import { SkillCardWall } from '../components/apps/SkillCardWall'
 import { McpCardWall } from '../components/apps/McpCardWall'
+import { CliToolsWall } from '../components/apps/CliToolsWall'
 import { usePeopleViewStore } from '../stores/people-view.store'
 import { AutomationHeader } from '../components/apps/AutomationHeader'
 import { AppBotSessionsView } from '../components/apps/AppBotSessionsView'
@@ -333,7 +334,7 @@ export function AppsPage() {
           onClick={() => setCurrentTab('team')}
         />
         <TabButton
-          active={currentTab === 'my-skills' || currentTab === 'my-mcp'}
+          active={currentTab === 'my-skills' || currentTab === 'my-mcp' || currentTab === 'my-cli'}
           label={t('Capability library')}
           onClick={() => setCurrentTab('my-skills')}
         />
@@ -358,7 +359,7 @@ export function AppsPage() {
             <div className={`min-h-0 flex-1 ${isFullBleedDetail ? 'overflow-hidden' : 'overflow-y-auto'}`}>{renderDetail()}</div>
           </div>
         </div> : <PeopleDirectory spaceMap={spaceMap} onCreate={() => setShowInstallDialog(true)} />
-      ) : (currentTab === 'my-skills' || currentTab === 'my-mcp') ? (
+      ) : (currentTab === 'my-skills' || currentTab === 'my-mcp' || currentTab === 'my-cli') ? (
         selectedSkill && currentTab === 'my-skills' ? (
           <div className="flex min-h-0 flex-1">
             <div className="hidden md:flex">
@@ -424,21 +425,22 @@ export function AppsPage() {
                 two views of one library, while the row above navigates the
                 page. Stacking two tab bars made them compete. */}
             <div className="px-6 sm:px-10 pt-4">
-              {/* Equal-width segments: the grid's 1fr tracks both resolve to
-                  the widest label, so switching doesn't shift the control. */}
-              <div className="inline-grid grid-cols-2 gap-1 rounded-lg bg-secondary p-0.5">
-                {(['my-skills', 'my-mcp'] as const).map(tab => (
+              {/* Equal-width segments: the 1fr tracks resolve to the widest
+                  label, so switching doesn't shift the control; on a narrow
+                  screen they shrink and a long label wraps instead. */}
+              <div className="inline-grid max-w-full grid-cols-[repeat(3,minmax(0,1fr))] gap-1 rounded-lg bg-secondary p-0.5">
+                {(['my-skills', 'my-mcp', 'my-cli'] as const).map(tab => (
                   <button
                     key={tab}
                     onClick={() => setCurrentTab(tab)}
                     aria-pressed={currentTab === tab}
-                    className={`rounded-md px-3 py-1.5 text-[13px] transition-colors ease-halo ${
+                    className={`min-w-0 rounded-md px-2 py-1.5 text-[13px] leading-snug transition-colors ease-halo sm:px-3 ${
                       currentTab === tab
                         ? 'bg-background font-medium text-foreground shadow-sm'
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
-                    {tab === 'my-skills' ? t('Skills') : t('MCP connections')}
+                    {tab === 'my-skills' ? t('Skills') : tab === 'my-mcp' ? t('MCP connections') : t('Command-line tools')}
                   </button>
                 ))}
               </div>
@@ -453,6 +455,8 @@ export function AppsPage() {
                   onOpen={(group, spaceId) => { clearSelection(); setSelectedSkill({ group, spaceId }) }}
                   onOpenLegacy={skill => setLegacySkills([skill])}
                 />
+              ) : currentTab === 'my-cli' ? (
+                <CliToolsWall />
               ) : (
                 <McpCardWall
                   spaceMap={spaceMap}

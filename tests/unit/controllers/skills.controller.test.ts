@@ -80,12 +80,17 @@ describe('skills controller', () => {
     expect(getLibrary).not.toHaveBeenCalled()
   })
 
-  it('accepts only discovered file IDs or UUID-based legacy app navigation', () => {
+  it('accepts only discovered file IDs, UUID-based legacy app navigation or a command-line tool\'s skill record', () => {
     controller.readSkill({ id: `app:${APP_ID}`, spaceId: null })
     expect(library.read).toHaveBeenCalledWith({ id: `app:${APP_ID}`, spaceId: null })
+    for (const id of [`app:managed-tool-skill:shared:${'c'.repeat(64)}`, `app:managed-tool-skill:${'d'.repeat(64)}`]) {
+      controller.readSkill({ id, spaceId: null })
+      expect(library.read).toHaveBeenLastCalledWith({ id, spaceId: null })
+    }
     getLibrary.mockClear()
 
-    for (const id of ['/outside/SKILL.md', '../escape', 'file:abc', `file:${'A'.repeat(64)}`, 'app:app-1', `app:${APP_ID}/../escape`, APP_ID, '', null, 1]) {
+    for (const id of ['/outside/SKILL.md', '../escape', 'file:abc', `file:${'A'.repeat(64)}`, 'app:app-1', `app:${APP_ID}/../escape`, APP_ID, '', null, 1,
+      `app:managed-tool-skill:shared:${'c'.repeat(63)}`, `app:managed-tool-skill:other:${'c'.repeat(64)}`, `managed-tool-skill:shared:${'c'.repeat(64)}`]) {
       expect(() => controller.readSkill({ ...REF, id })).toThrow()
       expect(() => controller.deleteSkill({ ref: { ...REF, id }, revision: REVISION })).toThrow()
     }

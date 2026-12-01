@@ -37,14 +37,15 @@ import { onMcpServerRecovered } from './mcp-manager'
 import { emitAgentEvent } from './events'
 import { registerProcess, unregisterProcess, getCurrentInstanceId } from '../health'
 import { captureToolsetExecutionOptions, resolveCredentialsForSdk, buildUserSessionSdkOptions, computeCredentialsFingerprint, computeSessionInputsFingerprint, delegatedModelPolicyFingerprint, getSdkSourceId } from './sdk-config'
+import { applySessionHostEnvironment } from './session-host-env'
 import { captureDelegatedModelContext, getSessionDelegatedModelContext } from './delegated-model'
 import { resolveSpaceMemorySession } from './space-memory'
 import { applySessionReasoningEffort, pickReasoningEffort } from './reasoning-effort'
 import { startConsumer, type ConsumerHandle, type ConsumerContext } from './session-consumer'
 import { createConversationSink } from './conversation-sink'
-import { setSessionInvalidator, buildCreationTimeServers, publishToolsetContextMode } from './toolsets/broker'
+import { setSessionInvalidator, buildCreationTimeServers, publishToolsetContextMode, automaticToolsetsKey } from './toolsets/broker'
 import type { ToolsetContextMode } from './toolsets/types'
-import { getMcpContextAppIds } from './tool-discovery'
+import { getMcpContextAppIds, usesOnDemandToolLoading } from './tool-discovery'
 import { buildToolsetSection } from './toolsets/capability-index'
 import { dropConversationState } from './toolsets/state'
 import { applyGoalDraft } from './goal/draft'
@@ -977,6 +978,8 @@ async function getOrCreateSessionResult(
   // settle and be re-evaluated before a newly arriving sender acquires it.
   //
   // Account switches never share; a request must not inherit another source.
+  // On Halo SDK neither do model switches: the model also decides how its tools
+  // are loaded.
   // Also, when the latecomer's options are a restriction (requireFreshInputs):
   // "reconciles on the next call" is exactly the deferral that gate exists to
   // refuse — the shared session would run this request with whatever the
@@ -986,8 +989,9 @@ async function getOrCreateSessionResult(
   const inFlight = inFlightSessionCreations.get(conversationId)
   if (inFlight) {
     const sameSource = inFlight.sourceId === getSdkSourceId(sdkOptions)
+    const sameModel = engineId !== 'halo' || inFlight.selectedModel === sdkOptions.apiCredentials?.model
     const invalidated = isRebuildPending(conversationId)
-    const shareable = !invalidated && sameSource && inFlight.engineId === engineId &&
+    const shareable = !invalidated && sameSource && sameModel && inFlight.engineId === engineId &&
       inFlight.modelPolicyFingerprint === delegatedModelPolicyFingerprint() && (
       !gates?.requireFreshInputs ||
       (inFlight.inputsFingerprint !== undefined &&
@@ -1002,7 +1006,7 @@ async function getOrCreateSessionResult(
       return inFlight.promise
     }
     console.warn(
-      `[Agent][${conversationId}] Session creation in flight ${invalidated ? 'was invalidated' : 'has a different source or restricted inputs'}; ` +
+      `[Agent][${conversationId}] Session creation in flight ${invalidated ? 'was invalidated' : 'has a different source, model or restricted inputs'}; ` +
       `waiting it out instead of sharing`
     )
     await inFlight.promise.catch(() => undefined)
@@ -1030,7 +1034,7 @@ async function getOrCreateSessionResult(
   const record: InFlightSessionCreation = {
     engineId,
     spaceId,
-    nativeToolCalling: !sdkOptions.toolCallingMode || sdkOptions.toolCallingMode === 'native',
+    onDemandToolLoading: usesOnDemandToolLoading(engineId, sdkOptions),
     mcpContextAppIds: buildMcpServers ? undefined : getMcpContextAppIds(sdkOptions.mcpServers),
     promise,
     leaseRequests,
@@ -1039,6 +1043,7 @@ async function getOrCreateSessionResult(
     inputsFingerprint: buildMcpServers ? undefined : computeSessionInputsFingerprint(sdkOptions),
     modelPolicyFingerprint,
     sourceId: getSdkSourceId(sdkOptions),
+    selectedModel: sdkOptions.apiCredentials?.model,
   }
   inFlightSessionCreations.set(conversationId, record)
   try {
@@ -1060,13 +1065,15 @@ async function getOrCreateSessionResult(
 interface InFlightSessionCreation {
   engineId: EngineId
   spaceId: string
-  nativeToolCalling: boolean
+  onDemandToolLoading: boolean
   /** Undefined until a lazy builder has materialized its final server set. */
   mcpContextAppIds?: ReadonlySet<string>
   promise: Promise<V2SessionInfo['session']>
   leaseRequests: Set<SessionLeaseRequest>
   session?: V2SDKSession
   sourceId?: string
+  /** The captured credential's selected wire id; it also decides Halo SDK tool loading. */
+  selectedModel?: string
   modelPolicyFingerprint?: string
   /** Inputs the creation was invoked with; undefined for lazy-MCP callers. */
   inputsFingerprint: string | undefined
@@ -1208,10 +1215,11 @@ async function getOrCreateV2SessionInner(
     computeKnowledgeFingerprint(resolvedKbIds, workDir) + (gates?.creationContext ? `::${gates.creationContext}` : '')
   // Tool set + system prompt baked in eagerly by app chat / automation runs.
   // Main chat builds MCP servers lazily (buildMcpServers) and drives toolset
-  // changes via requestSessionRebuild, so it opts out to avoid double-handling.
+  // toggles via requestSessionRebuild; what it compares is which automatic
+  // toolsets are available, so one that became available arrives next turn.
   const modelPolicyFingerprint = delegatedModelPolicyFingerprint()
   const currentInputsFingerprint = buildMcpServers
-    ? modelPolicyFingerprint
+    ? `${modelPolicyFingerprint}|${automaticToolsetsKey()}`
     : computeSessionInputsFingerprint(sdkOptions)
 
   // Check if we have an existing session for this conversation
@@ -1421,12 +1429,15 @@ async function getOrCreateV2SessionInner(
       if (record && Object.keys(record).length > 0) sdkOptions.mcpServers = record
       else delete sdkOptions.mcpServers
     }
+    // Programs the session runs share its browser exactly when its tools do,
+    // so this follows the final server set.
+    await applySessionHostEnvironment(sdkOptions)
     if (gates?.toolsetInstructions && creationToolsetMode) {
       sdkOptions.systemPrompt = appendToSystemPrompt(baseSystemPrompt, gates.toolsetInstructions(creationToolsetMode))
     }
     const creation = inFlightSessionCreations.get(conversationId)
     if (creation) {
-      creation.nativeToolCalling = !sdkOptions.toolCallingMode || sdkOptions.toolCallingMode === 'native'
+      creation.onDemandToolLoading = usesOnDemandToolLoading(engineId, sdkOptions)
       creation.mcpContextAppIds = getMcpContextAppIds(sdkOptions.mcpServers)
     }
     assertMcpInstancesUnbound(conversationId, sdkOptions.mcpServers)
@@ -1497,7 +1508,7 @@ async function getOrCreateV2SessionInner(
   // Keep the credential snapshot's version, even if config changed during creation.
   v2Sessions.set(conversationId, {
     engineId,
-    nativeToolCalling: !sdkOptions.toolCallingMode || sdkOptions.toolCallingMode === 'native',
+    onDemandToolLoading: usesOnDemandToolLoading(engineId, sdkOptions),
     mcpContextAppIds: getMcpContextAppIds(sdkOptions.mcpServers),
     session,
     spaceId,
@@ -1631,6 +1642,7 @@ async function ensureSessionWarmInner(spaceId: string, conversationId: string, m
     // turn, so deriving this differently there would hand that turn a process
     // whose credentials disagree with its tools.
     selfApiAccess: true,
+    organizationAccess: true,
     credentials: resolvedCredentials,
     workDir,
     electronPath,
@@ -2343,7 +2355,7 @@ onApiConfigChange((change?: ApiConfigChange) => {
  * Invalidate sessions in response to an MCP-apps change.
  * Global changes (`spaceId === null`) invalidate all sessions; space-scoped
  * changes invalidate only that space's sessions. Context-only changes instead
- * select native Halo sessions by the exact installed service they mounted.
+ * select on-demand Halo sessions by the exact installed service they mounted.
  *
  * The Apps layer owns the `onMcpAppsChange` event and wires this handler to
  * it at startup (see `apps/runtime`), keeping the services→apps dependency
@@ -2353,13 +2365,13 @@ export function handleMcpAppsChange(spaceId: string | null, change?: McpAppChang
   if (change?.action === 'context') {
     const affected = new Set<string>()
     for (const [conversationId, creation] of inFlightSessionCreations) {
-      if (creation.engineId === 'halo' && creation.nativeToolCalling && (spaceId === null || creation.spaceId === spaceId)
+      if (creation.onDemandToolLoading && (spaceId === null || creation.spaceId === spaceId)
           && (creation.mcpContextAppIds === undefined || creation.mcpContextAppIds.has(change.appId))) {
         affected.add(conversationId)
       }
     }
     for (const [conversationId, info] of v2Sessions) {
-      if (info.engineId === 'halo' && info.nativeToolCalling === true && (spaceId === null || info.spaceId === spaceId)
+      if (info.onDemandToolLoading === true && (spaceId === null || info.spaceId === spaceId)
           && info.mcpContextAppIds?.has(change.appId)) {
         affected.add(conversationId)
       }

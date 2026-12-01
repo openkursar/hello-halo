@@ -145,7 +145,7 @@ vi.mock('../../../../src/main/apps/runtime/team/team-tools', () => ({
 vi.mock('../../../../src/main/services/app-bridge', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   createHaloAppsMcpServer,
-  getAppManager: () => ({ getApp: () => app, listEffectiveMcpApps }),
+  getAppManager: () => ({ getApp: () => app, listEffectiveMcpApps, listManagedToolSkillFolders: () => [] }),
 }))
 const { buildUserSessionSdkOptions } = vi.hoisted(() => ({ buildUserSessionSdkOptions: vi.fn((_options: Record<string, unknown>) => ({})) }))
 const { getEngineCapabilities } = vi.hoisted(() => ({ getEngineCapabilities: vi.fn((): unknown => null) }))
@@ -223,6 +223,12 @@ vi.mock('../../../../src/main/services/api-ref', () => ({
   HALO_API_DESCRIPTION: 'Operate Halo',
   HALO_API_USAGE_GUIDE: 'Halo API usage',
   HALO_API_TOOLSET_ID: 'halo-api-ref',
+}))
+vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  organizationMailboxSignIn: () => undefined,
+  calendarOffered: () => false,
+  listMailAccounts: async () => [],
+  mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
 }))
 vi.mock('../../../../src/main/services/email-mcp', () => ({
   createEmailMcpServer: () => ({ _isMcpServer: true, name: 'halo-email' }),
@@ -325,8 +331,17 @@ const { app, environment, activityStore, listEffectiveMcpApps } = vi.hoisted(() 
     activityStore: { getSessionEnvironment: vi.fn(), deleteSessionEnvironment: vi.fn(), pinSessionEnvironment: vi.fn(), registerParticipantActor: vi.fn() },
   }
 })
+const toolSkills = vi.hoisted(() => ({ folders: {} as Record<string, string>, bound: [] as string[] }))
 vi.mock('../../../../src/main/apps/manager', () => ({
-  getAppManager: () => ({ getApp: (id: string) => participantFixture.current?.app.id === id ? null : app, listEffectiveMcpApps }),
+  getAppManager: () => ({
+    getApp: (id: string) => participantFixture.current?.app.id === id ? null : app, listEffectiveMcpApps,
+    listManagedToolSkillFolders: (include?: (toolId: string) => boolean) =>
+      Object.entries(toolSkills.folders).filter(([toolId]) => !include || include(toolId)).map(([, folder]) => folder),
+  }),
+}))
+vi.mock('../../../../src/main/services/enterprise-identity', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getToolCredentialBindings: () => toolSkills.bound.map(toolId => ({ toolId })),
 }))
 vi.mock('../../../../src/main/apps/runtime/execution-environment', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../../src/main/apps/runtime/execution-environment')>()),
@@ -904,13 +919,43 @@ describe('a restricted borrowed turn keeps every tool-call watcher', () => {
       disallowedTools?: string[]
       permissionMode?: string
     }
-    expect(options.hooks.PreToolUse).toEqual([guardSentinel])
+    expect(options.hooks.PreToolUse).toEqual([guardSentinel, expect.objectContaining({ matcher: 'Skill' })])
     expect(options.hooks.PostToolUse).toHaveLength(1)
     expect(options.hooks.PostToolUse[0].matcher).toBeUndefined()
     expect(options.disallowedTools ?? []).not.toContain('Bash')
     expect(options.permissionMode).toBeUndefined()
     // A session records calls only if it was built to.
     expect(vi.mocked(acquireV2Session).mock.calls.at(-1)?.[9]).toEqual({ requireFreshInputs: true, creationContext: 'delegation-audit', maintenanceSignal: expect.any(AbortSignal) })
+  })
+
+  it('a colleague whose member grants everything never loads the skill of a tool that runs with the owner\u2019s organization sign-in', async () => {
+    getDelegatedPolicy.mockReturnValue(null as never)
+    const skill = (dirName: string, path: string) => ({ dirName, name: dirName, path, content: '---\nname: x\n---\n' })
+    toolSkills.folders = { 'com.example.tickets': '/skills/tickets-x', 'com.example.notes': '/skills/notes-x' }
+    toolSkills.bound = ['com.example.tickets']
+    listLoadableSkillCopies.mockReturnValue([skill('tickets-x', '/skills/tickets-x'), skill('notes-x', '/skills/notes-x'), skill('weekly-report', '/skills/weekly')])
+    listLoadableSkillCopies.mockClear()
+    try {
+      const turn = memberTurn({ origin: 'colleague' })
+      await sendAppChatMessage(turn)
+      // Known from Halo's own records: no skill file is read for it.
+      expect(listLoadableSkillCopies).not.toHaveBeenCalled()
+      const options = buildUserSessionSdkOptions.mock.results.at(-1)!.value as { hooks: Record<string, Array<{ matcher?: string; hooks: Array<(input: unknown) => Promise<any>> }>> }
+      const gate = options.hooks.PreToolUse.find(hook => hook.matcher === 'Skill')!
+      const ask = (name: string) => gate.hooks[0]({ tool_name: 'Skill', tool_input: { skill: name } })
+      expect((await ask('tickets-x')).hookSpecificOutput).toMatchObject({ permissionDecision: 'deny' })
+      expect((await ask('/tickets-x')).hookSpecificOutput.permissionDecisionReason).toContain('organization sign-in')
+      expect(await ask('notes-x')).toEqual({})
+      expect(await ask('weekly-report')).toEqual({})
+
+      // The owner's own turn on the same chat loads it again.
+      await sendAppChatMessage(memberTurn())
+      expect(await ask('tickets-x')).toEqual({})
+    } finally {
+      toolSkills.folders = {}
+      toolSkills.bound = []
+      listLoadableSkillCopies.mockReturnValue([])
+    }
   })
 
   it('reads what is installed only when the switches leave the answer to it', async () => {

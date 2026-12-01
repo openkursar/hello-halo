@@ -134,6 +134,31 @@ describe('creation-time skill availability', () => {
   })
 })
 
+describe('static command-line tool skill delivery', () => {
+  it('reads tool skills only from the ordinary catalog, not from an earlier launcher view', async () => {
+    const view = mkdtempSync(join(tmpdir(), 'legacy-tool-view-'))
+    try {
+      mkdirSync(join(view, 'bin'))
+      mkdirSync(join(view, 'skills', 'cli-tickets'), { recursive: true })
+      writeFileSync(join(view, 'skills', 'cli-tickets', 'SKILL.md'), '---\nname: cli-tickets\ndescription: Tickets.\n---\n')
+      writeFileSync(join(view, 'view.json'), JSON.stringify({ skills: [{ name: 'cli-tickets', description: 'Tickets.' }] }))
+      const env = { HALO_CLI_TOOLS_BIN: join(view, 'bin') }
+      const options = { workerGroup: 'space', env }
+      const name = 'cli-com-example-tickets-0123456789ab'
+      const staticEntry: SkillCatalogEntry = {
+        name, description: 'Tickets.', source: { kind: 'file', path: join('/home', '.agents', 'skills', name, 'SKILL.md') },
+      }
+      expect(skills.readReadySessionSkills(options)).toBeUndefined()
+      expect(await skills.prepareSessionSkills({ env })).toEqual({ catalog: [] })
+      register(() => [...catalog, staticEntry])
+      expect(await skills.prepareSessionSkills(options)).toEqual({ catalog: [...catalog, staticEntry] })
+      expect(skills.readReadySessionSkills(options)).toEqual([...catalog, staticEntry])
+    } finally {
+      rmSync(view, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('Claude Code skill visibility', () => {
   const ccOptions = { cwd: '/work', env: { CLAUDE_CONFIG_DIR: '/cc-user' }, settingSources: ['user', 'project'] }
   const entry = (name: string, path: string): SkillCatalogEntry => ({ name, description: name, source: { kind: 'file', path } })

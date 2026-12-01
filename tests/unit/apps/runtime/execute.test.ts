@@ -130,6 +130,12 @@ vi.mock('../../../../src/main/services/official-docs-mcp', () => ({
   })),
 }))
 
+vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  organizationMailboxSignIn: () => undefined,
+  calendarOffered: () => false,
+  listMailAccounts: async () => [],
+  mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
+}))
 vi.mock('../../../../src/main/services/email-mcp', () => ({
   createEmailMcpServer: vi.fn().mockReturnValue(null),
 }))
@@ -173,6 +179,8 @@ vi.mock('../../../../src/main/services/agent', async () => ({
   )).explainEngineError,
   ...(await import('../../../../src/main/services/agent/session-manager')),
   getSessionEngineId: () => undefined,
+  orgConversationKey: (spaceId: string, id: string) => `${spaceId}:${id}`,
+  prepareOrgReminder: () => ({ context: '', delivered: () => undefined }),
 }))
 
 // Every run holds Operate Halo; its server is built by its own module and tested there.
@@ -231,7 +239,6 @@ vi.mock('../../../../src/main/apps/runtime/notify-tool', () => ({
 vi.mock('../../../../src/main/apps/runtime/notify-availability', () => ({
   resolveNotifyAvailability: vi.fn().mockReturnValue({
     channelsConfigured: false,
-    emailChannelConfigured: false,
     imContactsAvailable: false,
     notifyBotAvailable: false,
     anyNotifyToolAvailable: false,

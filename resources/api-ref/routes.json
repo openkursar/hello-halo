@@ -61,6 +61,10 @@
   },
   {
     "method": "POST",
+    "path": "/api/ai-sources/connect-organization-account"
+  },
+  {
+    "method": "POST",
     "path": "/api/ai-sources/refresh-stale-catalogs"
   },
   {
@@ -1265,6 +1269,19 @@
     "group": "store"
   },
   {
+    "method": "GET",
+    "path": "/api/store/cli-catalog",
+    "group": "store"
+  },
+  {
+    "method": "POST",
+    "path": "/api/store/cli-install"
+  },
+  {
+    "method": "POST",
+    "path": "/api/store/cli-sync"
+  },
+  {
     "method": "POST",
     "path": "/api/store/ignore-version",
     "group": "store"
@@ -1607,5 +1624,77 @@
   {
     "method": "GET",
     "path": "/api/ai-browser/live-pages"
+  },
+  {
+    "method": "POST",
+    "path": "/api/cli-tools/overview"
+  },
+  {
+    "method": "POST",
+    "path": "/api/cli-tools/set-current"
+  },
+  {
+    "method": "POST",
+    "path": "/api/cli-tools/set-disabled"
+  },
+  {
+    "method": "POST",
+    "path": "/api/cli-tools/remove-version"
+  },
+  {
+    "method": "POST",
+    "path": "/api/cli-tools/remove-tool"
+  },
+  {
+    "method": "POST",
+    "path": "/api/cli-tools/reconfirm-external"
+  },
+  {
+    "method": "POST",
+    "path": "/api/cli-tools/pick-package"
+  },
+  {
+    "method": "POST",
+    "path": "/api/cli-tools/confirm-import"
+  },
+  {
+    "method": "POST",
+    "path": "/api/cli-tools/cancel-import"
+  },
+  {
+    "method": "POST",
+    "path": "/api/cli-tools/pick-external"
+  },
+  {
+    "method": "POST",
+    "path": "/api/cli-tools/register-external"
+  },
+  {
+    "method": "POST",
+    "path": "/api/enterprise-identity/state"
+  },
+  {
+    "method": "POST",
+    "path": "/api/enterprise-identity/sign-in"
+  },
+  {
+    "method": "POST",
+    "path": "/api/enterprise-identity/retry"
+  },
+  {
+    "method": "POST",
+    "path": "/api/enterprise-identity/sign-out"
+  },
+  {
+    "method": "POST",
+    "path": "/api/enterprise-identity/mailbox-save-password"
+  },
+  {
+    "method": "POST",
+    "path": "/api/enterprise-identity/mailbox-forget-password"
+  },
+  {
+    "method": "POST",
+    "path": "/api/enterprise-identity/mailbox-reconnect"
   }
 ]

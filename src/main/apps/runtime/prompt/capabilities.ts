@@ -75,8 +75,10 @@ export function buildDisabledCapabilitiesGuidance(
  * be switched ON yet still be tool-less until its channel/contact exists.
  */
 export interface CapabilitySetupContext {
-  /** A usable email notification channel is configured & enabled globally. */
-  emailChannelConfigured: boolean
+  /** At least one mailbox, of the person's own or from a sign-in, is usable. */
+  mailboxAvailable: boolean
+  /** The sign-in that would bring a mailbox, when the build has one and the turn may use it. */
+  organizationMailboxSignIn?: string
   /** At least one pushable IM contact exists for this digital human. */
   imContactsAvailable: boolean
 }
@@ -99,11 +101,12 @@ export function buildUnconfiguredCapabilitiesGuidance(
 ): string | null {
   const pending: string[] = []
 
-  if (resolvePermission(app, 'email') && !ctx.emailChannelConfigured) {
+  if (resolvePermission(app, 'email') && !ctx.mailboxAvailable) {
     pending.push(
-      '- Email — enabled, but no email channel is configured, so its tools are ' +
-      'not loaded. To use it, the user must configure an email channel in ' +
-      'Settings → Message Channels.'
+      '- Email — enabled, but no mailbox is set up, so its tools are not ' +
+      'loaded. To use it, the user must add an email account in Settings → ' +
+      'Message Channels → Email' +
+      (ctx.organizationMailboxSignIn ? `, or sign in with ${ctx.organizationMailboxSignIn} to use their work mailbox.` : '.')
     )
   }
   if (resolvePermission(app, 'im-push') && !ctx.imContactsAvailable) {

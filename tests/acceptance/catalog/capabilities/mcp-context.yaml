@@ -5,8 +5,8 @@ title:
   en: Choose how Halo SDK loads an MCP service
   zh: 选择 Halo SDK 如何加载 MCP 服务
 story:
-  en: I can choose on-demand or always-loaded tools and describe a service without changing its connection or permissions.
-  zh: 我能选择按需或始终加载工具，并描述服务用途，而不改变连接或权限。
+  en: I can choose on-demand or always-loaded tools and describe a service without changing its connection or permissions; the choice takes effect on models that load tools on demand.
+  zh: 我能选择按需或始终加载工具，并描述服务用途，而不改变连接或权限；这一选择在按需加载工具的模型上生效。
 basis: documented
 references:
   - src/main/apps/manager/DESIGN.md
@@ -19,8 +19,8 @@ promises:
     en: A service without a loading override defaults to on demand. Preferences remain editable without an active conversation or healthy connection.
     zh: 没有加载覆盖设置的服务默认按需加载；没有活动会话或健康连接也能编辑偏好。
   scope:
-    en: These preferences affect Halo SDK only. Connection enablement, authentication and disabled tools remain independent; older conversations keep their original context.
-    zh: 这些偏好仅影响 Halo SDK；连接启用、认证和禁用工具保持独立，旧会话保留原上下文。
+    en: These preferences affect only Halo SDK conversations that load tools on demand, which only models from the on-demand list start. Other models receive every tool directly whatever the preference says, without a separate notice, and a conversation that started with every tool declared keeps that after moving to a model on the list (a preference change may still restart it at a safe boundary without changing its tools). Connection enablement, authentication and disabled tools remain independent; older conversations keep their original context.
+    zh: 这些偏好仅影响按需加载工具的 Halo SDK 对话，而只有按需名单内的模型会以这种方式开始对话。其他模型无论偏好如何都直接获得全部工具，不另行提示；一开始就声明全部工具的对话换到名单内模型后仍保持这种方式（修改偏好仍可能让它在安全边界重启，但工具不变）。连接启用、认证和禁用工具保持独立，旧会话保留原上下文。
   save:
     en: Saving identifies the shared impact and preserves unrelated fields. Cancelling writes nothing; a failed save retains the draft.
     zh: 保存时说明共享影响并保留其他字段；取消不写入，保存失败保留草稿。
@@ -143,7 +143,7 @@ scenarios:
     expected:
       - Current work is retained; later supported Halo work applies the new preference without a redundant connection probe.
       - External-engine inputs and sessions do not change because of this preference.
-    notes: The Halo binding holds an actual MCP call while saving eager loading and a description through the UI, verifies that the pending call and its fixed declarations are preserved without an additional connection probe, then exercises eager and deferred later turns. External engines that are unavailable remain explicitly unverified, not passing variants.
+    notes: The Halo binding runs on a scripted model id from the on-demand list. It holds an actual MCP call while saving eager loading and a description through the UI, verifies that the pending call and its fixed declarations are preserved without an additional connection probe, then exercises eager and deferred later turns. External engines that are unavailable remain explicitly unverified, not passing variants. Models off the list are covered by capabilities.tool-discovery.all-declared and unit tests.
   - id: capabilities.mcp-context.legacy
     title: Preserve the original tool context of an older conversation
     verifies: [scope]
@@ -154,7 +154,7 @@ scenarios:
     automation: automated
     requirements: [halo-sdk]
     preconditions:
-      - An isolated Halo conversation has a valid transcript predating tool discovery state.
+      - An isolated Halo conversation has a valid transcript predating tool discovery state, and the scripted account uses a model id from the on-demand list.
     steps:
       - Edit the MCP loading preference and continue the existing conversation, then start a new conversation with the same service.
     expected:

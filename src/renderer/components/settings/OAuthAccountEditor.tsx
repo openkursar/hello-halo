@@ -2,8 +2,10 @@
  * OAuthAccountEditor - edit a signed-in (OAuth) account's own settings.
  *
  * Only what Halo owns is editable here: the display name and per-model
- * capability overrides. Credentials, endpoint and the model catalog belong to
- * the provider and are refreshed by it, so they are never sent from this form.
+ * capability overrides; an account that comes with the organization sign-in
+ * carries the sign-in's name instead. Credentials, endpoint and the model
+ * catalog belong to the provider and are refreshed by it, so they are never
+ * sent from this form.
  * Choosing a model only selects which model's settings to edit; the model in
  * use is changed from the model picker.
  */
@@ -30,6 +32,7 @@ export function OAuthAccountEditor({ source, onSaved, onCancel, onSavingChange }
   const { t } = useTranslation()
   const groupLabel = useModelGroupLabel()
   const models = source.availableModels ?? []
+  const named = source.managedBy !== 'organization'
   const [name, setName] = useState(source.name)
   const [modelId, setModelId] = useState(source.model || models[0]?.id || '')
   const [modelOverrides, setModelOverrides] = useState<Record<string, ModelCapabilityOverride>>(
@@ -43,7 +46,7 @@ export function OAuthAccountEditor({ source, onSaved, onCancel, onSavingChange }
   const trimmedName = name.trim()
 
   const handleSave = async () => {
-    if (!trimmedName || savingRef.current) return
+    if ((named && !trimmedName) || savingRef.current) return
     savingRef.current = true
     setSaving(true)
     onSavingChange?.(true)
@@ -51,7 +54,7 @@ export function OAuthAccountEditor({ source, onSaved, onCancel, onSavingChange }
     try {
       // An empty map is sent rather than omitted: an absent field would leave
       // the stored overrides in place, so a full reset could never be saved.
-      const result = await api.aiSourcesUpdateSource(source.id, { name: trimmedName, modelOverrides })
+      const result = await api.aiSourcesUpdateSource(source.id, named ? { name: trimmedName, modelOverrides } : { modelOverrides })
       if (!result.success) throw new Error(result.error || t('Failed to save account'))
       await onSaved()
     } catch (failure) {
@@ -67,7 +70,7 @@ export function OAuthAccountEditor({ source, onSaved, onCancel, onSavingChange }
 
   return (
     <div className="space-y-4">
-      <div>
+      {named && <div>
         <label htmlFor="oauthAccountName" className="block text-sm font-medium text-muted-foreground mb-1">
           {t('Display Name')}
         </label>
@@ -82,7 +85,7 @@ export function OAuthAccountEditor({ source, onSaved, onCancel, onSavingChange }
           className="w-full px-3 py-2 bg-input border border-border rounded-lg
                    text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
         />
-      </div>
+      </div>}
 
       <div>
         <label htmlFor="oauthAccountModel" className="block text-sm font-medium text-muted-foreground mb-1">
@@ -148,7 +151,7 @@ export function OAuthAccountEditor({ source, onSaved, onCancel, onSavingChange }
         </button>
         <button
           onClick={handleSave}
-          disabled={saving || !trimmedName}
+          disabled={saving || (named && !trimmedName)}
           className="flex min-h-11 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:opacity-50 sm:min-h-9"
         >
           {saving && <Loader2 size={16} className="animate-spin" />}

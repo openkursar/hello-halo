@@ -112,7 +112,7 @@ vi.mock('../../../../src/main/services/agent/mcp-manager', () => ({
   onMcpServerRecovered: vi.fn(() => () => {}),
 }))
 vi.mock('../../../../src/main/services/agent/mcp-probe', () => ({ probeMcpApp: vi.fn(), probeUnhealthyServers: vi.fn() }))
-vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({ publishToolsetContextMode: vi.fn(),
+vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({ automaticToolsetsKey: () => '', publishToolsetContextMode: vi.fn(),
   setSessionInvalidator: vi.fn(), buildCreationTimeServers: () => ({}), openToolset: () => ({ ok: true }),
 }))
 vi.mock('../../../../src/main/services/agent/toolsets/capability-index', () => ({ buildToolsetSection: () => '' }))
@@ -193,11 +193,18 @@ vi.mock('../../../../src/main/services/memory-consolidation', () => ({ requestCo
 vi.mock('../../../../src/main/platform/task-state', () => ({ getTaskStateService: () => null }))
 vi.mock('../../../../src/main/services/ai-browser', () => ({
   AI_BROWSER_SYSTEM_PROMPT: '', createAIBrowserMcpServer: vi.fn(), createScopedBrowserContext: vi.fn(),
+  browserContextOfServer: () => undefined,
 }))
 vi.mock('../../../../src/main/services/ai-terminal', () => ({
   AI_TERMINAL_SYSTEM_PROMPT: '', isTerminalAvailable: () => false, createTerminalMcpServer: vi.fn(), getGlobalTerminalContext: vi.fn(),
 }))
 vi.mock('../../../../src/main/services/ocr', () => ({ createOcrMcpServer: () => ({}) }))
+vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  organizationMailboxSignIn: () => undefined,
+  calendarOffered: () => false,
+  listMailAccounts: async () => [],
+  mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
+}))
 vi.mock('../../../../src/main/services/email-mcp', () => ({ createEmailMcpServer: vi.fn() }))
 vi.mock('../../../../src/main/services/api-ref', () => ({
   HALO_API_TOOLSET_ID: 'halo-api-ref', HALO_API_USAGE_GUIDE: '', createApiRefMcpServer: vi.fn(),

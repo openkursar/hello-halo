@@ -63,6 +63,10 @@ Platform Layer (src/main/platform)
                   flushes startup arrivals on readiness; see its DESIGN.md)
   - file-cache  : caches of values derived from files, valid while the file's
                   stamp (size + mtime + inode) is unchanged (`createStampedLru`)
+  - refresh     : the one background-refresh mechanism — RefreshSchedule
+                  (freshness, backoff, one run at a time), app signals (window
+                  focus, wake) and a jittered backstop timer; callers own the
+                  request (model catalogs, CLI catalog). See its DESIGN.md
 
 Foundation Layer (src/main/foundation)  ← bedrock, zero upward deps
   - config.service, config-encryption, crypto-envelope, credential-safety
@@ -144,7 +148,7 @@ src/
 │   │                                  #   (cross-node offices: coordinator, manager, feed
 │   │                                  #   substrate log/, ctrl-feed, session-feed, authority/),
 │   │                                  #   runtime/im-channels (IM providers)
-│   ├── platform/                      # Platform Layer (store, scheduler, event, memory, background)
+│   ├── platform/                      # Platform Layer (store, scheduler, event, memory, background, refresh, ...)
 │   ├── openai-compat-router/          # Anthropic <-> OpenAI bridge; identity.ts is its pure Node identity surface
 │   └── services/                      # Domain services — grouped by role:
 │       ├── agent/                     # Agent engine — largest subsystem. See agent/DESIGN.md
@@ -155,6 +159,18 @@ src/
 │       ├── ai-terminal/              # AI Terminal (pty + xterm headless + MCP tools). See ai-terminal/DESIGN.md
 │       ├── ai-sources/                # Multi-provider auth + providers/
 │       ├── browser-live/              # Live AI browser for remote owners. See browser-live/DESIGN.md
+│       ├── cli-tools/                 # Pure-JS command-line tools on the bundled runtime: `.hcli`
+│       │                              #   import transaction, immutable content-addressed versions,
+│       │                              #   launchers at a fixed path and a skill per usable tool. Pure
+│       │                              #   Node. host.ts imports bundled tools (resources/cli-preset) in
+│       │                              #   an idle task; sessions and terminals get no PATH change.
+│       │                              #   Catalog delivery lives in store/backend. See cli-tools/DESIGN.md
+│       ├── enterprise-identity/       # Optional company sign-in (QR or browser) from a build-supplied provider;
+│       │                              #   hands short-lived per-audience credentials to bound
+│       │                              #   CLI tools' processes only, and optional browser
+│       │                              #   cookies to the built-in browser. See enterprise-identity/DESIGN.md
+│       ├── browser-program-host/      # Loopback WebCLI host protocol v1: programs a session runs
+│       │                              #   use that session's AI Browser context. See its DESIGN.md
 │       ├── analytics/                 # Usage analytics
 │       ├── api-ref/                   # `halo_api_ref` toolset — the manual for Halo's own
 │       │                              #   HTTP API, generated at build time into
@@ -168,7 +184,9 @@ src/
 │       ├── code-review/               # The changes view's review buttons: snapshot, background review
 │       │                              #   conversation, built-in review task, latest review per
 │       │                              #   repository. See code-review/DESIGN.md
-│       ├── email-mcp/                 # Email-as-MCP tool server
+│       ├── email-mcp/                 # Email-as-MCP tool server over the mailboxes the caller lists per call
+│       │                              #   (own settings + a sign-in's mailbox, composed in apps/runtime/mail-accounts);
+│       │                              #   message ids name mailbox, folder and UID
 │       ├── git/                       # git CLI for a space's repositories (remembered paths + shallow/opened-file discovery):
 │       │                              #   status, change lists for four compare scopes, file sides,
 │       │                              #   working-tree snapshots, stage/discard/commit/sync. Reads take
@@ -1243,6 +1261,9 @@ When touching a module, read its design doc first:
 - `src/main/services/ai-terminal/DESIGN.md` — AI Terminal (pty + xterm headless, MCP tools, xterm.js viewer; the AI's terminals as canvas tabs, closing them, "operating" and "a person typed")
 - `src/main/services/browser-live/DESIGN.md` — Remote AI browser on desktop and Server: owner-only access, on-demand streaming, frame pacing, and stop reasons
 - `src/main/services/git/DESIGN.md` — Git for the changes view: how git is run and located (Windows included), the request gate, compare scopes, snapshots, writes, measured costs
+- `src/main/services/cli-tools/DESIGN.md` — CLI tools: the `halo.cli/1` package contract, the pure-JS rule, the import transaction, launchers and skills per usable tool, delivery bundles, and how bundled tools and sessions are wired
+- `src/main/services/enterprise-identity/DESIGN.md` — Enterprise identity: the provider contract, the QR flow, the in-memory session, per-audience tool credentials on disk and how bound tools receive them, and the provider's browser cookies in the built-in browser
+- `src/main/services/browser-program-host/DESIGN.md` — Browser program host: which sessions' programs may use the session's browser, the loopback endpoint and token, one call at a time without a call id, what the person sees
 - `src/main/services/code-review/DESIGN.md` — Starting an AI review of a repository's changes as a background conversation, its built-in task, and the latest review per repository
 - `src/main/services/conversation-interop/DESIGN.md` — Cross-conversation read/send/wait: delivery rules, circuit breaker, and the `ConversationSource` contract (space conversations built in, digital-human chats registered by `apps/runtime`)
 - `src/main/apps/spec/DESIGN.md`
@@ -1254,6 +1275,7 @@ When touching a module, read its design doc first:
 - `src/main/platform/scheduler/DESIGN.md`
 - `src/main/platform/memory/DESIGN.md`
 - `src/main/platform/background/DESIGN.md`
+- `src/main/platform/refresh/DESIGN.md` — Background refresh: when a refresh is due, one at a time, focus/wake signals, the backstop timer
 - `src/main/apps/runtime/federation/DESIGN.md` — cross-node office federation (read before any team/federation change)
 - `src/main/apps/runtime/federation/log/DESIGN.md` — unified feed substrate (durable outbox / replication)
 - `src/renderer/stores/chat/DESIGN.md` — chat store: one page over space and digital-human conversations (conversation sources, active conversation, turn settle, cache)

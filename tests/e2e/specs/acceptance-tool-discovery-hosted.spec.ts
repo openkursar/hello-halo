@@ -10,9 +10,11 @@ import { echoAcceptanceSchema, startAcceptanceMcp } from '../fixtures/acceptance
 import { collaboratorReceipt, type CollaboratorReceipt } from '../fixtures/acceptance-collaboration'
 import { carriesJson, createToolDiscoveryScenario, planModelTool } from '../fixtures/acceptance-tool-discovery'
 import { initialUserInput, modelTool, type ModelRequest } from '../fixtures/acceptance-model'
+import { ON_DEMAND_SCRIPTED_MODEL } from '../fixtures/acceptance-scripted-model'
 
 test.setTimeout(150000)
 automationTest.setTimeout(150000)
+test.use({ scriptedModel: ON_DEMAND_SCRIPTED_MODEL })
 
 const phases = ['discover', 'continue', 'restored', 'disabled'] as const
 

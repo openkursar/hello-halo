@@ -40,6 +40,7 @@ export const MODULE: RouteModuleMeta = {
       impact: 'reversible',
       notes: [
         'Merges field by field, so send only what changes. Leave apiKey out and the stored one is untouched — renaming a source or pointing it at a different model never needs the key.',
+        'A source with managedBy "organization" always carries the organization sign-in\'s name; a name sent for it is ignored.',
         'Do not send apiKey through here. The route would take it, but a key typed into a conversation is a key the user cannot take back; changing one is Settings > AI Model.',
       ].join('\n'),
     },
@@ -53,6 +54,9 @@ export const MODULE: RouteModuleMeta = {
       narrowerAlternative: 'POST /api/ai-sources/switch-source',
       notes: 'The stored API key goes with it, and no endpoint here can put one back — only the user can, in Settings > AI Model. Confirm before deleting.',
     },
+
+    // The person's retry from the organization sign-in card.
+    'POST /api/ai-sources/connect-organization-account': { expose: 'internal' },
 
     // A model picker opening; the result arrives as an event, never in the reply.
     'POST /api/ai-sources/refresh-stale-catalogs': { expose: 'internal' },

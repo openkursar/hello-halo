@@ -1,5 +1,7 @@
 import type { ToolDiscoveryOptions } from '@hello-halo/agent-sdk'
 import type { InstalledApp } from '../../../shared/apps/app-types'
+import { supportsOnDemandToolLoading } from '../../../shared/constants/model-tool-loading'
+import type { ApiCredentials } from './types'
 
 type ServiceContext = ToolDiscoveryOptions['services'][string]
 
@@ -13,6 +15,7 @@ const deferredBuiltins = new Map([
   ['halo-apps', 'Create and manage digital humans, their settings and installed capabilities.'],
   ['halo-email', 'Read, search and send email through the configured email account.'],
 ])
+// `halo-notify` stays eager: a digital human's notify_bot carries in its definition the contacts it can reach.
 
 // The SDK bounds the summary line and marks a cut; cutting here as well would hide that it is partial.
 function summaryText(value: string | undefined): string | undefined {
@@ -69,7 +72,26 @@ export function getMcpContextAppIds(servers: Record<string, unknown> | null | un
   return ids
 }
 
+/** What the tool-loading decision reads from session options. */
+export interface ToolLoadingOptions {
+  toolCallingMode?: string
+  /** The captured credential holds the plain selected wire id; `model` may carry `[1m]`. */
+  apiCredentials?: Pick<ApiCredentials, 'model'>
+}
+
+/**
+ * The one answer to whether a session requests on-demand tool loading; any
+ * other session has every tool declared and installed preferences do not
+ * apply. `engineId` is passed because the engine router removes it from the
+ * options.
+ */
+export function usesOnDemandToolLoading(engineId: string | undefined, options: ToolLoadingOptions): boolean {
+  return engineId === 'halo'
+    && (!options.toolCallingMode || options.toolCallingMode === 'native')
+    && supportsOnDemandToolLoading(options.apiCredentials?.model)
+}
+
 export function toolDiscoveryFingerprint(options: Record<string, any>): string {
-  if (options.engineId !== 'halo' || (options.toolCallingMode && options.toolCallingMode !== 'native')) return ''
+  if (!usesOnDemandToolLoading(options.engineId, options)) return ''
   return JSON.stringify(buildToolDiscoveryOptions(options.mcpServers) ?? null)
 }

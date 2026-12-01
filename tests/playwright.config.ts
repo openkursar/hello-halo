@@ -149,6 +149,30 @@ export default defineConfig({
       use: { actionTimeout: 10000 }
     },
     {
+      // Needs a package built with the preset .hcli files in resources/cli-preset.
+      name: 'cli-tools-preset-packaged',
+      testMatch: '**/cli-tools-preset-packaged.spec.ts',
+      use: { actionTimeout: 10000 }
+    },
+    {
+      // Needs a package built with the cowsay preset in resources/cli-preset.
+      name: 'cli-tools-skill-packaged',
+      testMatch: '**/cli-tools-skill-packaged.spec.ts',
+      use: { actionTimeout: 10000 }
+    },
+    {
+      // Needs the preset package plus the local registry stack; see the spec header.
+      name: 'cli-tools-lifecycle-packaged',
+      testMatch: '**/cli-tools-lifecycle-packaged.spec.ts',
+      use: { actionTimeout: 10000 }
+    },
+    {
+      name: 'org-sign-in',
+      testMatch: '**/org-sign-in.spec.ts',
+      timeout: 90000,
+      use: { actionTimeout: 10000 }
+    },
+    {
       name: 'settings',
       testMatch: '**/settings.spec.ts',
       use: {

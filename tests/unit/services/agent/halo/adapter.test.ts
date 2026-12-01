@@ -71,7 +71,8 @@ describe('Halo host native adapter', () => {
     const customer = markInstalledMcpContext({ type: 'http', url: 'https://example.test/mcp' }, {
       id: 'customer', spec: { type: 'mcp', description: 'Customer orders' }, userOverrides: {},
     } as InstalledApp)
-    const options = { mcpServers: { customer, 'halo-email': { type: 'sdk', instance: {} } } }
+    const mcpServers = { customer, 'halo-email': { type: 'sdk', instance: {} } }
+    const options = { mcpServers, apiCredentials: { model: 'claude-sonnet-4-6' } }
     await module.createSession(options)
     for await (const _frame of module.query({ prompt: 'task', options })) { /* drain */ }
     const discovery = runtime.createSession.mock.calls[0][0].toolDiscovery
@@ -83,9 +84,28 @@ describe('Halo host native adapter', () => {
     expect(options).not.toHaveProperty('toolDiscovery')
   })
 
+  it.each(['glm-5.3-flash', 'deepseek-v4-flash', undefined])('declares every tool for a model off the on-demand list (%s)', async model => {
+    const { runtime, module } = fixture()
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const customer = markInstalledMcpContext({ type: 'http', url: 'https://example.test/mcp' }, {
+        id: 'customer', spec: { type: 'mcp', description: 'Customer orders' }, userOverrides: { mcpContext: { loading: 'deferred' } },
+      } as InstalledApp)
+      const options = { mcpServers: { customer, 'ai-browser': { type: 'sdk', instance: {} } }, apiCredentials: { model },
+        haloRequestIdentity: { sessionId: 'conversation' }, toolDiscovery: { services: {} } }
+      await module.createSession(options)
+      for await (const _frame of module.query({ prompt: 'task', options })) { /* drain */ }
+      for (const prepared of [runtime.createSession.mock.calls[0][0], (runtime.query.mock.calls[0] as any[])[0].options]) {
+        expect(prepared).not.toHaveProperty('toolDiscovery')
+        expect(prepared.mcpServers).toBe(options.mcpServers)
+      }
+      expect(log).toHaveBeenCalledWith(`[Agent][Halo] Tool loading requested: all (model ${model ?? '(unknown)'} is not on the on-demand list) conv=conversation`)
+    } finally { log.mockRestore() }
+  })
+
   it.each(['xml', 'json'])('keeps explicit %s calling free of discovery configuration', async toolCallingMode => {
     const { runtime, module } = fixture()
-    await module.createSession({ toolCallingMode, mcpServers: { 'halo-email': { type: 'sdk' } }, toolDiscovery: { services: {} } })
+    await module.createSession({ toolCallingMode, apiCredentials: { model: 'claude-sonnet-4-6' }, mcpServers: { 'halo-email': { type: 'sdk' } }, toolDiscovery: { services: {} } })
     expect(runtime.createSession.mock.calls[0][0]).not.toHaveProperty('toolDiscovery')
   })
 
@@ -117,9 +137,10 @@ describe('Halo host native adapter', () => {
     const canUseTool = vi.fn()
     const hooks = { SessionStart: [{ hooks: [vi.fn()] }] }
     const mcpServers = { host: { type: 'sdk', instance: {} } }
-    await module.createSession({ workerGroup: 'space', haloRequestIdentity: { sessionId: 'conversation' },
+    const apiCredentials = { model: 'gpt-5.4' }
+    await module.createSession({ workerGroup: 'space', haloRequestIdentity: { sessionId: 'conversation' }, apiCredentials,
       requestIdentity: { systemPrefix: vi.fn() }, canUseTool, hooks, mcpServers, model: 'model' })
-    expect(runtime.createSession).toHaveBeenCalledWith({ canUseTool, hooks, mcpServers, model: 'model', skillCatalog: [], collaboration: { mode: 'hosted' }, toolDiscovery: { services: {} } }, {
+    expect(runtime.createSession).toHaveBeenCalledWith({ canUseTool, hooks, mcpServers, model: 'model', apiCredentials, skillCatalog: [], collaboration: { mode: 'hosted' }, toolDiscovery: { services: {} } }, {
       group: 'space', setup: { module: 'file:///application/out/main/worker/halo-setup.cjs', data: { sessionId: 'conversation' } },
     })
   })

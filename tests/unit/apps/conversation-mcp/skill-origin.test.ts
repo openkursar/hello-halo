@@ -31,8 +31,11 @@ vi.mock('../../../../src/main/services/agent', async () => ({
   resolveCredentialsForSdk: async () => ({ displayModel: 'fixture', capabilities: {} }),
   buildUserSessionSdkOptions: async (options: Record<string, unknown>) => ({ mcpServers: options.mcpServers }),
   toEngineSystemPrompt: (prompt: string) => prompt,
+  orgConversationKey: (spaceId: string, id: string) => `${spaceId}:${id}`,
+  prepareOrgReminder: () => ({ context: '', delivered: () => undefined }),
   getEngineCapabilities: () => ({ features: { permissionRules: true, hooks: true } }),
   createDelegatedModelEndpoint: () => undefined,
+  usesOnDemandToolLoading: () => false,
 }))
 vi.mock('../../../../src/main/services/agent/session-manager', () => ({
   closeV2Session: vi.fn(), getConsumerHandle: () => null, getRunningConsumerIds: () => [],
@@ -67,9 +70,15 @@ vi.mock('../../../../src/main/services/official-docs-mcp', () => ({
 }))
 vi.mock('../../../../src/main/services/api-ref', () => ({ createApiRefMcpServer: () => ({ name: 'halo-api-ref' }) }))
 vi.mock('../../../../src/main/services/ocr', () => ({ createOcrMcpServer: () => ({ name: 'ocr' }) }))
+vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  organizationMailboxSignIn: () => undefined,
+  calendarOffered: () => false,
+  listMailAccounts: async () => [],
+  mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
+}))
 vi.mock('../../../../src/main/services/email-mcp', () => ({ createEmailMcpServer: vi.fn() }))
 vi.mock('../../../../src/main/services/conversation-interop', () => ({ getPendingConversationInputIds: () => [], holdConversationAfterStop: vi.fn() }))
-vi.mock('../../../../src/main/apps/manager', () => ({ getAppManager: () => ({ getApp: () => app }) }))
+vi.mock('../../../../src/main/apps/manager', () => ({ getAppManager: () => ({ getApp: () => app, listManagedToolSkillFolders: () => [] }) }))
 vi.mock('../../../../src/main/apps/skills', () => ({ getSkillLibrary: () => library }))
 vi.mock('../../../../src/main/store', () => ({ installFromStore: vi.fn() }))
 vi.mock('../../../../src/main/store/registry.service', () => ({ installRequiredSkills: vi.fn() }))

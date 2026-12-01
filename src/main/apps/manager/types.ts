@@ -10,6 +10,26 @@ import type { SkillInstallationState } from '../../../shared/types/skills'
 import { isBuiltinApp } from '../../../shared/apps/app-types'
 import type { SpecUpgradeOutcome } from '../../../shared/apps/app-types'
 
+export interface ManagedToolSkillInput {
+  toolId: string
+  /** One installation of the tool; a new one replaces the skill of the previous. */
+  installId: string
+  name: string
+  /** What people see for the skill: the tool's own name. */
+  displayName?: string
+  description: string
+  body: string
+  /**
+   * Fingerprint of the content apart from the files it names. Another
+   * installation's copy with the same key, naming files that exist, is kept.
+   */
+  contentKey?: string
+  /** Files the content names (the tool's launchers); a copy naming missing ones is rewritten. */
+  dependsOn?: readonly string[]
+  /** Files placed beside SKILL.md, paths relative to the skill folder. */
+  attachments?: ReadonlyArray<{ path: string; bytes: Uint8Array }>
+}
+
 // ============================================
 // App Status
 // ============================================
@@ -431,6 +451,20 @@ export interface AppManagerService {
 
   /** Stored package for migration; never hydrates or rewrites personal files. */
   getSkillRecord(appId: string): InstalledApp | null
+
+  /** Resolves to the skill file Halo now manages for the tool, or null when it manages none. */
+  reconcileManagedToolSkill(input: ManagedToolSkillInput): Promise<string | null>
+  removeManagedToolSkill(toolId: string): Promise<void>
+  listManagedToolSkillIds(): string[]
+  /** Trash tool skills an earlier installation of this Halo left behind; `isStray` recognizes them by SKILL.md and folder name. */
+  sweepStrayToolSkills(isStray: (skillText: string, folderName: string) => boolean): Promise<void>
+  /** Tools whose shared skill folder names files that are gone, so this installation writes its own copy. */
+  listStaleToolSkills(): string[]
+  /**
+   * Folders of the tool skills Halo installed whose files are unchanged, of the
+   * tools `include` accepts when given; see the runtime's skill gate.
+   */
+  listManagedToolSkillFolders(include?: (toolId: string) => boolean): string[]
 
   /**
    * Apply an author's new version — a store or bundled upgrade — without

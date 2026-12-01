@@ -1,12 +1,15 @@
 import { z } from 'zod'
 import { getSkillLibrary } from '../apps/skills'
 import { AppSpecValidationError, validateAppSpec } from '../apps/spec'
+import { isManagedToolSkillRecordId } from '../apps/manager'
 
 const spaceIdSchema = z.string().min(1).max(128).refine(value => value.trim().length > 0).nullable()
 const appIdSchema = z.string().uuid()
 const skillIdSchema = z.union([
   z.string().regex(/^file:[a-f0-9]{64}$/),
   z.string().max(40).refine(value => value.startsWith('app:') && appIdSchema.safeParse(value.slice(4)).success),
+  // A command-line tool's skill is recorded under an id derived from the tool.
+  z.string().max(100).refine(value => value.startsWith('app:') && isManagedToolSkillRecordId(value.slice(4))),
 ])
 const refSchema = z.object({ id: skillIdSchema, spaceId: spaceIdSchema }).strict()
 const revisionSchema = z.string().min(1).max(512).refine(value => value.trim().length > 0)

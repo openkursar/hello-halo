@@ -14,6 +14,7 @@ import { launchElectronApp } from './electron'
 import { closeManagementApp, trackManagementApp, type OwnedManagementApp } from './acceptance-management-process'
 import { waitForHomePage } from './helpers'
 import { startAcceptanceModel, type AcceptanceModel } from './acceptance-model'
+import { SCRIPTED_MODEL } from './acceptance-scripted-model'
 import type { SeededLegacySkill, LegacySkillRow } from './seed-legacy-skills-worker'
 import type { RpcResponse } from '../../../src/shared/rpc/define'
 import type { SkillDetail, SkillInventory, SkillRef } from '../../../src/shared/types/skills'
@@ -110,10 +111,11 @@ import(${JSON.stringify(pathToFileURL(entry).href)});
   return file
 }
 
-export const test = base.extend<{ skillServer: SkillServer; useScriptedModel: boolean; skillRegistries: RegistrySource[] }>({
+export const test = base.extend<{ skillServer: SkillServer; useScriptedModel: boolean; scriptedModel: string; skillRegistries: RegistrySource[] }>({
   useScriptedModel: [false, { option: true }],
+  scriptedModel: [SCRIPTED_MODEL, { option: true }],
   skillRegistries: [],
-  skillServer: async ({ useScriptedModel, skillRegistries }, use, info) => {
+  skillServer: async ({ useScriptedModel, scriptedModel, skillRegistries }, use, info) => {
     if (!process.env.HALO_ACCEPTANCE_MODE) throw new Error('Run this isolated fixture with HALO_ACCEPTANCE_MODE=deterministic so .env.local is never loaded')
     if (process.env.HALO_E2E_PACKAGED_APP) throw new Error('This source-build fixture does not claim packaged-app evidence')
     const bundled = chromium.executablePath()
@@ -143,7 +145,7 @@ export const test = base.extend<{ skillServer: SkillServer; useScriptedModel: bo
     try {
       if (useScriptedModel) model = await startAcceptanceModel()
       const now = new Date().toISOString()
-      const source = model ? { id: 'acceptance-local', name: 'Local acceptance model', authType: 'api-key', provider: 'openai', apiKey: 'local-scripted-endpoint', apiUrl: model.url, model: 'gpt-4o', availableModels: [{ id: 'gpt-4o', name: 'gpt-4o' }], createdAt: now, updatedAt: now } : undefined
+      const source = model ? { id: 'acceptance-local', name: 'Local acceptance model', authType: 'api-key', provider: 'openai', apiKey: 'local-scripted-endpoint', apiUrl: model.url, model: scriptedModel, availableModels: [{ id: scriptedModel, name: scriptedModel }], createdAt: now, updatedAt: now } : undefined
       writeFileSync(join(haloDir, 'config.json'), JSON.stringify({
         api: source ? { provider: source.provider, apiKey: source.apiKey, apiUrl: source.apiUrl, model: source.model } : { provider: 'openai', apiKey: '', apiUrl: 'http://127.0.0.1:9', model: 'not-configured' },
         aiSources: { version: 2, currentId: source?.id ?? null, sources: source ? [source] : [] }, modelConfigSkipped: true,

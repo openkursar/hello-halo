@@ -51,6 +51,7 @@ import {
   buildMessageContent,
 } from './message-utils'
 import { formatTurnAttachments } from './references'
+import { orgConversationKey, prepareOrgReminder } from './org-context'
 import { opensWithSlashCommand } from './opening-context'
 import { prepareNonVisionImageFallback, OCR_TOOLSET_ID } from './image-attachments'
 import { captureToolsetExecutionOptions, resolveCredentialsForSdk, buildUserSessionSdkOptions } from './sdk-config'
@@ -352,6 +353,7 @@ async function sendMessageInner(request: AgentRequest, maintenanceSignal: AbortS
       // manual has no way to discover the API, so the credentials would only
       // widen what an injected instruction can reach.
       selfApiAccess: true,
+      organizationAccess: true,
       credentials: resolvedCredentials,
       workDir,
       electronPath,
@@ -441,7 +443,8 @@ async function sendMessageInner(request: AgentRequest, maintenanceSignal: AbortS
     // The space's memory opens a new conversation only: a resumed one carries
     // it forward in its own transcript.
     const attachments = formatTurnAttachments({ references, task, taskInstructions: request.taskInstructions, workDir })
-    const turnMessage = canvasPrefix + attachments + (imageFallback?.contextBlock ?? '') + message
+    const orgReminder = prepareOrgReminder(orgConversationKey(spaceId, conversationId), message, true)
+    const turnMessage = canvasPrefix + orgReminder.context + attachments + (imageFallback?.contextBlock ?? '') + message
     const memoryPreamble = spaceMemory && !sessionId && !opensWithSlashCommand(turnMessage)
       ? await buildSpaceMemoryPreamble(spaceMemory.layout, conversationId)
       : ''
@@ -460,6 +463,7 @@ async function sendMessageInner(request: AgentRequest, maintenanceSignal: AbortS
       }
       await sessionLease.send(userMessage as any, reportFailure)
     }
+    orgReminder.delivered()
 
     console.log(`[Agent][${conversationId}] Message sent to REPL (${typeof messageContent === 'string' ? messageContent.length : 'multi-modal'} chars). Consumer handles response.`)
 

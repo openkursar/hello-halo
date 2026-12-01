@@ -1869,6 +1869,8 @@ src/main/apps/runtime/
   escalation-cut.ts          -- when a turn that asked the user may be ended (§2.3); applied by execute.ts and app-chat-sink.ts
   notify-tool.ts             -- halo-notify SDK MCP tool (notify_channel + notify_bot)
   notify-availability.ts     -- resolveNotifyAvailability() — single source of truth for whether notify tools are actually loaded (mirrors notify-tool injection rules; consumed by chat + automation prompts)
+  mail-accounts.ts           -- The mailboxes the email tools may use: the person's own settings and the mailbox an organization sign-in brings (owner turns only), whether the calendar tools come along, and the client-password actions of the settings screen (exported from index.ts for IPC). The sign-in's password is tried one connection at a time until its server accepts it
+  space-toolsets.ts          -- Registers email as a space-chat toolset with the agent's toolset broker, offered only in a build whose organization sign-in brings a mailbox, so the broker keeps depending downward
   concurrency.ts              -- Counting semaphore
   execute.ts                 -- executeRun() core logic for automation runs
   engine-stop.ts             -- makes a stop reach a run's engine: interrupt, then close after a grace period (§2.22)
@@ -2497,6 +2499,25 @@ itself has no switch: it exists for a caller exactly when some skill does.
   every skill it could mean must be allowed. A skill Halo does not list (built
   into the engine, from a plugin) has no switch, so no restricted caller may load
   one.
+- **Halo's command-line tool skills follow the shell, not the skill list.**
+  A skill Halo installed for a command-line tool only tells how to run a
+  command, so it loads whenever the turn may run commands (Bash not withheld),
+  listed or not; the skill tool stays mounted for it alone when the policy
+  grants no skill. Only a folder App Manager still manages with exactly the
+  files it wrote counts (`listManagedToolSkillFolders`); a customized or
+  moved copy is an ordinary skill. A name that an ungranted skill also
+  answers to does not load. Granting the skill grants nothing else: every
+  command and file access is judged as usual.
+- **The owner's organization identity is never lent.** A delegation lends
+  Halo's capabilities; the organization sign-in (its tool credentials, its
+  mailbox, its session variables) stays with turns serving the owner, however
+  wide the delegation. On a turn serving anyone else — a restricted one or a
+  colleague with full reach — the skill of a tool bound to the sign-in's
+  credential (`getToolCredentialBindings`) never loads (`withheldSkills`,
+  checked first by the skill gate), and a message opening with its name is not
+  run as a command. Every recorded session carries the skill gate for this,
+  full reach included. A turn that may run any command still runs as the
+  owner's system user, which the guest command setting says.
 - **A skill grants nothing beyond itself.** Each tool call it makes is judged by
   the policy like any other. What the engine lets a loaded skill do without
   asking — run the tools its `allowed-tools` pre-approve for the rest of the

@@ -62,6 +62,11 @@ export interface DshLaunchOptions {
    * in-process servers arrive here as loopback URLs; see `../options.ts`.
    */
   mcpServers?: Record<string, ExternalMcpServer>
+  /**
+   * Variables the session's commands need from the host, such as organization
+   * sign-in access; every other engine finds them in its options' env.
+   */
+  sessionEnv?: Record<string, string>
 }
 
 /**
@@ -135,6 +140,8 @@ export function buildDshLaunchSpec(options: DshLaunchOptions): DshRuntimeLaunchS
         'Install Git Bash from Halo settings to run shell commands.'
     )
   }
+
+  if (options.sessionEnv) Object.assign(env, options.sessionEnv)
 
   console.log(
     `[Dsh][runtime] launch spec entry=${runtime.entryPath} config=${config.path} ` +

@@ -18,6 +18,7 @@ import { app } from 'electron'
 import { type AuthProviderConfig } from '../../shared/types'
 import type { CategoryTaxonomy, RegistrySource } from '../../shared/store/store-types'
 import type { NotifyChannelsProductConfig } from '../../shared/types/notification-channels'
+import type { OrgMailboxRefusalHelp } from '../../shared/types/enterprise-identity'
 import type { UpdaterChannel } from '../../shared/types/updater'
 
 // AuthProviderConfig is defined in src/shared/types/ai-sources.ts so the main
@@ -242,6 +243,68 @@ export interface StoreProductConfig {
   categories?: CategoryTaxonomy
 }
 
+/** One tool that receives a credential while the user is signed in. */
+export interface EnterpriseToolCredentialConfig {
+  /** CLI tool id; only versions shipped with the build or from the enterprise catalog are bound. */
+  toolId: string
+  /** Session capability the tool needs, e.g. "intranet". */
+  capability: string
+  /** Audience the provider issues the credential for. */
+  audience: string
+  /** Variable the tool reads the credential from. */
+  env: string
+  /** Fixed variables set for the tool, such as its server address. No secrets. */
+  staticEnv?: Record<string, string>
+}
+
+export interface EnterpriseIdentityProductConfig {
+  /** Provider module path, relative to product.json (same rule as `authProviders[].path`). */
+  provider: string
+  /** Display name of the sign-in; string or `{ "en": …, "zh-CN": … }`. */
+  name?: string | Record<string, string>
+  toolCredentials?: EnterpriseToolCredentialConfig[]
+  modelAccounts?: EnterpriseModelAccountConfig[]
+  /** The person's mailbox that comes with the sign-in; the provider supplies its address and password. */
+  mail?: EnterpriseMailConfig
+}
+
+/** The organization's mail servers. No credentials. */
+export interface EnterpriseMailConfig {
+  /** Session capability that grants the mailbox, e.g. "mail". */
+  capability: string
+  /** Always TLS. */
+  imap: { host: string; port: number }
+  smtp: { host: string; port: number; secure: boolean }
+  /** CalDAV URL with optional {host} (the SMTP host), {email} and {username}; calendar tools stay off without it. */
+  caldavUrl?: string
+  tlsCiphers?: string
+  /**
+   * What the mailbox row and the AI say when the mail server does not accept
+   * the sign-in, in place of Halo's generic sentence, and an optional link.
+   */
+  refusal?: OrgMailboxRefusalHelp
+}
+
+/** A model account that comes with the sign-in instead of the provider's own login. */
+export interface EnterpriseModelAccountConfig {
+  /** `authProviders[].type` whose account the sign-in provides. */
+  aiSourceType: string
+  /** Session capability that grants the account, e.g. "model". */
+  capability: string
+  /** Audience the provider issues the account credential for. */
+  audience: string
+  /** How the sign-in lists the account among what it brings; unlisted without it. */
+  label?: string | Record<string, string>
+  /**
+   * People without the organization identity may sign in to this account
+   * directly; the sign-in page offers it as another way in.
+   */
+  directSignIn?: {
+    label: string | Record<string, string>
+    description?: string | Record<string, string>
+  }
+}
+
 // ============================================
 // Product Configuration
 // ============================================
@@ -367,6 +430,27 @@ export interface ProductConfig {
    * provider.
    */
   identityProvider?: string
+
+  /**
+   * Organization sign-in (optional, enterprise builds only): credentials for
+   * bound command-line tools, and when configured the built-in browser's
+   * sign-in, model accounts and the person's mailbox.
+   * Unrelated to `identityProvider` above, which names the store's account.
+   * See services/enterprise-identity/DESIGN.md; omitted → no such sign-in and
+   * no Settings entry.
+   */
+  enterpriseIdentity?: EnterpriseIdentityProductConfig
+
+  cliTools?: {
+    /** Non-secret files shipped with the product and placed alongside managed CLI payloads. */
+    supportFiles?: Array<{ source: string; target: string }>
+    /**
+     * Ids of command-line tools whose programs drive the session's built-in
+     * browser through the browser program host. A session gets the host only
+     * while one of them is usable; omitted → no session gets it.
+     */
+    browserHost?: string[]
+  }
 
   /**
    * Identity source for telemetry (optional).
@@ -739,6 +823,73 @@ export function getStoreCategoriesConfig(): CategoryTaxonomy | undefined {
  */
 export function getStoreIdentityProvider(): string | undefined {
   return loadProductConfig().identityProvider
+}
+
+/** The enterprise identity block from product.json, or undefined when the build has none. */
+export function getEnterpriseIdentityConfig(): EnterpriseIdentityProductConfig | undefined {
+  const value = loadProductConfig().enterpriseIdentity
+  return value && typeof value.provider === 'string' && value.provider ? value : undefined
+}
+
+/** Whether this build offers the organization sign-in; the one answer for the desktop window, remote clients and the main process. */
+export function offersOrgSignIn(): boolean {
+  return !!getEnterpriseIdentityConfig()
+}
+
+/** Command-line tools that need the browser program host (`cliTools.browserHost`); empty when none. */
+export function getBrowserHostToolIds(): string[] {
+  const ids = loadProductConfig().cliTools?.browserHost
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string' && id !== '') : []
+}
+
+/** Provider types whose accounts come with the organization sign-in; empty without one. */
+export function getOrganizationModelProviderTypes(): string[] {
+  const accounts = getEnterpriseIdentityConfig()?.modelAccounts
+  if (!Array.isArray(accounts)) return []
+  return [...new Set(accounts.flatMap(account => typeof account?.aiSourceType === 'string' && account.aiSourceType ? [account.aiSourceType] : []))]
+}
+
+const isServerHost = (value: unknown): value is string =>
+  typeof value === 'string' && /^[A-Za-z0-9.-]{1,253}$/.test(value)
+const isPort = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value > 0 && value < 65536
+
+let invalidMailReported = false
+let invalidRefusalReported = false
+
+const isLocalized = (value: unknown): boolean =>
+  (typeof value === 'string' && value.trim() !== '') ||
+  (!!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0 &&
+    Object.values(value).every(text => typeof text === 'string' && text.trim() !== ''))
+
+function validRefusal(refusal: OrgMailboxRefusalHelp): boolean {
+  if (!refusal || typeof refusal !== 'object' || !isLocalized(refusal.description)) return false
+  if (refusal.docs === undefined) return true
+  return typeof refusal.docs?.url === 'string' && /^https:\/\/\S+$/.test(refusal.docs.url) &&
+    (refusal.docs.label === undefined || isLocalized(refusal.docs.label))
+}
+
+/** The organization's mail servers when the build declares a well-formed `enterpriseIdentity.mail`. */
+export function getEnterpriseMailConfig(): EnterpriseMailConfig | undefined {
+  const mail = getEnterpriseIdentityConfig()?.mail
+  if (!mail) return undefined
+  const valid = typeof mail.capability === 'string' && mail.capability !== '' &&
+    isServerHost(mail.imap?.host) && isPort(mail.imap?.port) &&
+    isServerHost(mail.smtp?.host) && isPort(mail.smtp?.port) && typeof mail.smtp?.secure === 'boolean' &&
+    (mail.caldavUrl === undefined || (typeof mail.caldavUrl === 'string' && /^https:\/\//.test(mail.caldavUrl))) &&
+    (mail.tlsCiphers === undefined || (typeof mail.tlsCiphers === 'string' && mail.tlsCiphers.length <= 1024))
+  if (!valid) {
+    if (!invalidMailReported) console.warn('[ProductConfig] Ignored an invalid enterpriseIdentity.mail block')
+    invalidMailReported = true
+    return undefined
+  }
+  if (mail.refusal !== undefined && !validRefusal(mail.refusal)) {
+    if (!invalidRefusalReported) console.warn('[ProductConfig] Ignored an invalid enterpriseIdentity.mail.refusal; the generic text is used')
+    invalidRefusalReported = true
+    const { refusal: _invalid, ...rest } = mail
+    return rest
+  }
+  return mail
 }
 
 /**
