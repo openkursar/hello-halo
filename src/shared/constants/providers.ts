@@ -465,6 +465,25 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     icon: 'route'
   },
   {
+    id: 'morse',
+    name: 'Morse',
+    authType: 'api-key',
+    apiUrl: 'https://inference.trymorse.ai/v1',
+    modelsUrl: 'https://inference.trymorse.ai/v1/models',
+    models: [
+      { id: 'z-ai/glm-5.3-flash-uncensored', name: 'GLM 5.3 Flash Uncensored' },
+      { id: 'deepseek-ai/deepseek-v4.1-flash-uncensored', name: 'DeepSeek V4.1 Flash Uncensored' },
+      { id: 'google/gemma-4-26b-a4b-uncensored', name: 'Gemma 4 26B A4B Uncensored' },
+      { id: 'moonshotai/kimi-k3.1-pro-uncensored', name: 'Kimi K3.1 Pro Uncensored' },
+      { id: 'z-ai/glm-5.3-flash', name: 'GLM 5.3 Flash' },
+      { id: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' }
+    ],
+    description: 'Morse private OpenAI-compatible API with uncensored open-weight models',
+    website: 'https://trymorse.ai/inference',
+    region: 'global',
+    icon: 'shield'
+  },
+  {
     id: 'requesty',
     name: 'Requesty',
     authType: 'api-key',
