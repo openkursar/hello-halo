@@ -11,10 +11,11 @@
  *     specific model and generation entries may retain known lower limits.
  *   - Users can override any field per-model inside their AISource config
  *   - Priority, highest first: user override > `[1m]` id suffix (contextWindow
- *     only) > exact preset entry > provider catalog data > family pattern
- *     entry > built-in defaults. A pattern is a family guess and ranks below
- *     the provider's live catalog; an exact entry is curated and ranks above
- *     it. Resolved in src/main/services/model-capabilities.service.ts.
+ *     only) > provider catalog data > preset entry (the complete id, a known
+ *     name followed by a `-` channel suffix, then a family pattern) > built-in
+ *     defaults. The account's server knows its own deployment, so its catalog
+ *     data outranks every preset guess. Resolved in
+ *     src/main/services/model-capabilities.service.ts.
  *   - Vision has its own resolution chain implemented in
  *     src/shared/constants/model-capabilities.ts — every consumer
  *     (renderer hint, backend config, image fallback) resolves through it.
@@ -135,9 +136,10 @@ export interface ModelCapabilitiesPreset {
   onDemandToolLoading?: OnDemandToolLoadingLists
   /**
    * Prefix-based fallback patterns.
-   * When no exact match exists in `models`, the service tries the longest
-   * matching prefix from this map. Useful for model families where all
-   * variants share the same capabilities (e.g. all Claude Opus → 200K).
+   * When no exact match exists in `models` — neither the complete id nor a
+   * known name followed by a `-` channel suffix — the service tries the
+   * longest matching prefix from this map. Useful for model families where
+   * all variants share the same capabilities (e.g. all Claude Opus → 200K).
    */
   patterns?: Record<string, ModelCapability>
   /** Map of model ID → capability data */

@@ -30,6 +30,12 @@ export interface BuiltinProvider {
   authType: AuthType
   /** Default API endpoint URL (base URL) */
   apiUrl: string
+  /**
+   * `apiUrl` is only a starting value, not where this entry's keys belong (a
+   * protocol entry fronting any compatible gateway, a self-hosted proxy). A new
+   * account's key is sent nowhere on its own until the person names the address.
+   */
+  apiUrlIsDefault?: true
   /** API type (default: chat_completions). Use 'anthropic_passthrough' for Anthropic-compatible endpoints */
   apiType?: 'chat_completions' | 'responses' | 'anthropic_passthrough'
   /** Models list endpoint (for dynamic fetching) */
@@ -87,6 +93,7 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     name: 'OpenAI API',
     authType: 'api-key',
     apiUrl: 'https://api.openai.com/v1',
+    apiUrlIsDefault: true,
     modelsUrl: 'https://api.openai.com/v1/models',
     // No vendor defaults: this entry also fronts every compatible gateway, so
     // the model must come from that endpoint or from the user.
@@ -101,6 +108,7 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     name: 'Claude (Anthropic) API',
     authType: 'api-key',
     apiUrl: 'https://api.anthropic.com',
+    apiUrlIsDefault: true,
     // Same rule for the Anthropic wire format: a compatible proxy serves its
     // own model namespace, never the official Claude list.
     description: 'Official and compatible proxies',
@@ -581,6 +589,7 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     name: 'LiteLLM',
     authType: 'api-key',
     apiUrl: 'http://localhost:4000',
+    apiUrlIsDefault: true,
     modelsUrl: 'http://localhost:4000/v1/models',
     models: [],
     description: 'AI gateway proxy for 100+ LLM providers',

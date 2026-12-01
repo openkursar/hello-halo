@@ -3,11 +3,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
   controllerFetchModelsMock,
-  fetchModelsFromApiMock,
+  fetchModelListMock,
   registerRawRpcHandlersMock
 } = vi.hoisted(() => ({
   controllerFetchModelsMock: vi.fn(),
-  fetchModelsFromApiMock: vi.fn(),
+  fetchModelListMock: vi.fn(),
   registerRawRpcHandlersMock: vi.fn()
 }))
 
@@ -30,7 +30,8 @@ vi.mock('../../../src/main/foundation/product-config', () => ({
 }))
 
 vi.mock('../../../src/main/services/ai-sources', () => ({
-  getAISourceManager: vi.fn()
+  getAISourceManager: vi.fn(),
+  fetchModelList: fetchModelListMock
 }))
 
 vi.mock('../../../src/main/foundation/secure-storage.service', () => ({
@@ -38,8 +39,7 @@ vi.mock('../../../src/main/foundation/secure-storage.service', () => ({
 }))
 
 vi.mock('../../../src/main/services/api-validator.service', () => ({
-  validateApiConnection: vi.fn(),
-  fetchModelsFromApi: fetchModelsFromApiMock
+  validateApiConnection: vi.fn()
 }))
 
 vi.mock('../../../src/main/services/analytics/analytics.service', () => ({
@@ -71,12 +71,13 @@ import {
   saveConfig
 } from '../../../src/main/foundation/config.service'
 import { getAISourceManager } from '../../../src/main/services/ai-sources'
+import { validateApiConnection as validateApiConnectionMock } from '../../../src/main/services/api-validator.service'
 import { getProductFederationGatewayUrl } from '../../../src/main/foundation/product-config'
 
 describe('config IPC model fetching', () => {
   beforeEach(() => {
     controllerFetchModelsMock.mockReset()
-    fetchModelsFromApiMock.mockReset()
+    fetchModelListMock.mockReset()
     registerRawRpcHandlersMock.mockReset()
   })
 
@@ -262,11 +263,11 @@ describe('config IPC model fetching', () => {
       error: 'Invalid Authentication'
     }
     controllerFetchModelsMock.mockResolvedValue(result)
-    fetchModelsFromApiMock.mockRejectedValue(new Error('service called directly'))
+    fetchModelListMock.mockRejectedValue(new Error('service called directly'))
 
     registerConfigHandlers()
     const handlers = registerRawRpcHandlersMock.mock.calls[0][1] as {
-      fetchModels: (apiKey: string, apiUrl: string) => Promise<unknown>
+      fetchModels: (apiKey: string, apiUrl: string, modelsPath?: string) => Promise<unknown>
     }
 
     await expect(handlers.fetchModels(
@@ -275,8 +276,50 @@ describe('config IPC model fetching', () => {
     )).resolves.toEqual(result)
     expect(controllerFetchModelsMock).toHaveBeenCalledWith(
       'sk-test-placeholder',
-      'https://example.com/v1'
+      'https://example.com/v1',
+      undefined
     )
+
+    await handlers.fetchModels('sk-test-placeholder', 'https://example.com', '/models')
+    expect(controllerFetchModelsMock).toHaveBeenLastCalledWith('sk-test-placeholder', 'https://example.com', '/models')
+  })
+
+  it('logs the host of an address it is asked about, never the address itself', async () => {
+    const logged: unknown[][] = []
+    for (const method of ['log', 'warn', 'error'] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => { logged.push(args) })
+    }
+    controllerFetchModelsMock.mockResolvedValue({ success: true, data: { models: [] } })
+    vi.mocked(validateApiConnectionMock).mockResolvedValue({ valid: true, normalizedUrl: '' })
+    registerConfigHandlers()
+    const handlers = registerRawRpcHandlersMock.mock.calls[0][1] as {
+      fetchModels: (apiKey: string, apiUrl: string) => Promise<unknown>
+      validateApi: (apiKey: string, apiUrl: string, provider: string, model?: string) => Promise<unknown>
+    }
+
+    await handlers.fetchModels('sk-test-placeholder', 'https://user:pw@gateway.example:8443/private/v1?key=abc')
+    await handlers.validateApi('sk-test-placeholder', 'https://user:pw@gateway.example:8443/private/v1?key=abc', 'openai', 'm1')
+
+    const lines = JSON.stringify(logged)
+    expect(lines).toContain('gateway.example:8443')
+    expect(lines).not.toMatch(/user:pw|private|key=abc/)
+    vi.restoreAllMocks()
+  })
+
+  it('logs only the gateway host on the first whole-config save', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      vi.mocked(getConfig).mockReturnValue({ aiSources: { version: 2, sources: [] } } as any)
+      registerConfigHandlers()
+      const handlers = registerRawRpcHandlersMock.mock.calls[0][1]
+      const source = { id: 'a', name: 'Example', authType: 'api-key', provider: 'openai', apiUrl: 'https://user:pw@gateway.example:8443/private/path?signature=signed-fixture' }
+      await handlers.setConfig({ aiSources: { version: 2, currentId: 'a', sources: [source] } })
+      const lines = JSON.stringify(log.mock.calls)
+      expect(lines).toContain('gateway.example:8443')
+      expect(lines).not.toMatch(/user:pw|private\/path|signature|signed-fixture/)
+    } finally {
+      log.mockRestore()
+    }
   })
 
   it('records an explicit engine choice even when the saved value stays Halo', async () => {

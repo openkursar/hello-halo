@@ -17,7 +17,8 @@ import {
 } from '../foundation/config.service'
 import { maskConfigFields, unmaskSentinels } from '../foundation/config-encryption'
 import { getProductFederationGatewayUrl } from '../foundation/product-config'
-import { validateApiConnection, fetchModelsFromApi } from '../services/api-validator.service'
+import { validateApiConnection } from '../services/api-validator.service'
+import { fetchModelList, noteModelListRead, withBackendMarks } from '../services/ai-sources'
 import { ModelFetchError } from '../../shared/model-fetch-error'
 import { CONFIG_RELOAD_REQUIRED_CODE, CONFIG_UNREADABLE_CODE, type ConfigReadMetadata } from '../../shared/rpc/contracts/config.contract'
 import type { AISourcesConfig } from '../../shared/types/ai-sources'
@@ -130,12 +131,13 @@ export function preserveManagedSources(updates: Record<string, unknown>, existin
   }
   const managed = (current?.version === 2 ? current.sources : []).filter(source => source.authType === 'oauth' || source.authType === 'delegated' || source.managedBy === 'server-env')
   const byId = new Map(managed.map(source => [source.id, source]))
+  const saved = new Map((current?.version === 2 ? current.sources : []).map(source => [source.id, source]))
   const sources = incoming.sources.flatMap(source => {
     const live = byId.get(source.id)
     if (live) return [live]
     if (source.authType === 'oauth' || source.authType === 'delegated') return []
     const { managedBy: _clientMarker, ...editable } = source
-    return [editable]
+    return [withBackendMarks(editable, saved.get(source.id))]
   })
   const includedIds = new Set(sources.map(source => source.id))
   for (const source of managed) {
@@ -231,7 +233,8 @@ export async function validateApi(
       success: result.valid,
       data: {
         model: result.model,
-        normalizedUrl: result.normalizedUrl
+        normalizedUrl: result.normalizedUrl,
+        detail: result.detail
       },
       error: result.message
     }
@@ -246,11 +249,13 @@ export async function validateApi(
  */
 export async function fetchModels(
   apiKey: string,
-  apiUrl: string
+  apiUrl: string,
+  modelsPath?: string
 ): Promise<ControllerResponse> {
   try {
-    const result = await fetchModelsFromApi({ apiKey, apiUrl })
-    return { success: true, data: result }
+    const models = await fetchModelList({ apiKey, apiUrl, modelsPath })
+    noteModelListRead(apiKey, apiUrl, models)
+    return { success: true, data: { models } }
   } catch (error: unknown) {
     if (error instanceof ModelFetchError) {
       return {

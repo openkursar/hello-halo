@@ -41,7 +41,7 @@ export function ProxyBypassField({ config, setConfig }: ProxyBypassFieldProps) {
         {t('Separate entries with commas. .example.com covers its subdomains only; add example.com for the domain itself. IP ranges such as 10.0.0.0/8 work too.')}
       </p>
       <p className="text-xs text-muted-foreground">
-        {t('Local addresses never use the proxy. A changed list applies to conversations started afterwards.')}
+        {t('Local addresses skip the proxy. Private-network addresses (10.x, 172.16–31.x, 192.168.x) also skip it, unless the proxy is entered as an IP address on this computer or your private network. A changed list applies to conversations started afterwards.')}
       </p>
       <div className="flex flex-col sm:flex-row gap-2 mt-2">
         <input

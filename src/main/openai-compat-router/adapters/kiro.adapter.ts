@@ -22,6 +22,8 @@ import type {
   AnthropicImageBlock
 } from '../types/anthropic'
 import type { BackendConfig } from '../types'
+import { readGatewayError } from '../../../shared/gateway-error-text'
+import { logHost } from '../../../shared/log-fields'
 import { estimateTokensByChars, countTokens } from '../utils/token-counter'
 import { AwsEventStreamParser, type KiroStreamEvent } from './kiro-event-stream'
 
@@ -1452,6 +1454,12 @@ export interface KiroRequestHandlerOptions {
 // Main Handler
 // ============================================================================
 
+/** The access token a Kiro account sends as `Authorization: Bearer …`, or '' when it sends none. */
+function bearerToken(headers: Record<string, string> | undefined): string {
+  const name = Object.keys(headers ?? {}).find(key => key.toLowerCase() === 'authorization')
+  return (name && headers?.[name]?.replace(/^Bearer\s+/i, '').trim()) || ''
+}
+
 /**
  * Handle a Kiro API request.
  *
@@ -1484,7 +1492,7 @@ export async function handleKiroRequest(
   const wantStream = anthropicRequest.stream !== false
 
   console.log(
-    `[KiroAdapter] POST ${backendUrl} ` +
+    `[KiroAdapter] POST host=${logHost(backendUrl)} ` +
     `stream=${wantStream} ` +
     `tools=${anthropicRequest.tools?.length ?? 0} ` +
     `model=${anthropicRequest.model}`
@@ -1532,8 +1540,10 @@ export async function handleKiroRequest(
     console.log(`[KiroAdapter] Upstream HTTP ${upstreamResp.status}`)
 
     if (!upstreamResp.ok) {
-      const errorText = await upstreamResp.text().catch(() => '')
-      console.error(`[KiroAdapter] Kiro error ${upstreamResp.status}: ${errorText.slice(0, 500)}`)
+      // The credential here is the bearer token in the headers, not an API key.
+      const body = await upstreamResp.text().catch(() => '')
+      const message = readGatewayError(body, bearerToken(configHeaders)).message ?? `HTTP ${upstreamResp.status}`
+      console.error(`[KiroAdapter] Kiro error ${upstreamResp.status}: ${message}`)
 
       const httpErrorMap: Record<number, string> = {
         400: 'invalid_request_error',
@@ -1545,7 +1555,7 @@ export async function handleKiroRequest(
         503: 'api_error'
       }
       const errorType = httpErrorMap[upstreamResp.status] ?? 'api_error'
-      return sendKiroError(res, errorType, errorText || `HTTP ${upstreamResp.status}`)
+      return sendKiroError(res, errorType, message)
     }
 
     const inputTokens = estimateInputTokens(anthropicRequest)

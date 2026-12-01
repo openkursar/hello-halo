@@ -279,6 +279,121 @@ describe('proxyFetch — hosts listed to bypass the proxy', () => {
   })
 })
 
+describe('proxyFetch — private IPv4 addresses', () => {
+  // A proxy on the internet cannot reach a private network; a request routed
+  // through it would hang, so a direct route is what the tests observe.
+  const publicProxy = 'http://203.0.113.9:3128'
+  // Nothing listens here: a request routed through it would fail.
+  const deadProxy = 'http://127.0.0.1:9'
+
+  beforeEach(() => {
+    delete process.env.NO_PROXY
+    delete process.env.no_proxy
+    resolveProxy.mockClear()
+    originalFetchMock.mockClear()
+    setProxy.mockClear()
+    clearProxyCache()
+  })
+  afterEach(() => {
+    networkChangeHandler?.({ proxy: '', browserUseProxy: false, noProxy: '' })
+  })
+
+  it.each([
+    'http://10.0.0.5:8080/llm-gw/v1/models',
+    'http://172.16.5.4:8080/v1/chat/completions',
+    'http://192.168.1.10/status',
+  ])('sends %s direct while the Settings proxy is on the internet', async (url) => {
+    networkChangeHandler?.({ proxy: publicProxy, browserUseProxy: false, noProxy: '' })
+
+    const res = await proxyFetch(url)
+
+    expect(await res.text()).toBe('direct-body')
+    expect(originalFetchMock).toHaveBeenCalledTimes(1)
+    expect(resolveProxy).not.toHaveBeenCalled()
+    expect(await resolveProxyAgent(url)).toBeUndefined()
+  })
+
+  // Where the Settings proxy sits decides whether private addresses skip it;
+  // app requests and the AI Browser follow the same rule.
+  it.each([
+    ['a public IP address', 'http://203.0.113.9:3128', true],
+    ['a corporate hostname', 'http://proxy.corp.example:3128', true],
+    ['a single-label hostname', 'http://proxy:3128', true],
+    ['localhost', 'socks5://localhost:1080', false],
+    ['127.0.0.1', 'http://127.0.0.1:7890', false],
+    ['another 127.x address', 'socks5://127.0.0.2:1080', false],
+    ['::1', 'http://[::1]:7890', false],
+    ['a 10.x address', 'http://10.0.0.8:3128', false],
+    ['a 172.16-31.x address', 'http://172.16.0.9:3128', false],
+    ['a 192.168.x address', 'http://192.168.1.2:3128', false],
+    ['a link-local address', 'http://169.254.10.10:3128', false],
+    ['a link-local IPv6 address', 'http://[fe80::1]:3128', false],
+    ['a unique-local IPv6 address', 'http://[fd12:3456::1]:3128', false],
+  ])('private addresses go direct, for app requests and the AI Browser, only when the proxy is %s: %s', async (_name, proxy, direct) => {
+    networkChangeHandler?.({ proxy, browserUseProxy: true, noProxy: '' })
+
+    expect(await resolveProxyAgent('http://10.0.0.5:8080/v1/models') === undefined).toBe(direct)
+    expect(await resolveProxyAgent('http://192.168.1.10/status') === undefined).toBe(direct)
+    expect(await resolveProxyAgent('https://api.example.com/') === undefined).toBe(false)
+    const [config] = setProxy.mock.calls[setProxy.mock.calls.length - 1] as unknown as [{ proxyBypassRules: string }]
+    expect(config.proxyBypassRules.includes('10.0.0.0/8,172.16.0.0/12,192.168.0.0/16')).toBe(direct)
+  })
+
+  it('keeps a public address next to a private range on the proxy', async () => {
+    networkChangeHandler?.({ proxy: publicProxy, browserUseProxy: false, noProxy: '' })
+
+    expect(await resolveProxyAgent('http://172.32.0.1/')).toBeDefined()
+    expect(await resolveProxyAgent('http://11.0.0.1/')).toBeDefined()
+  })
+
+  it('leaves a private address to the system proxy when no Settings proxy is set', async () => {
+    resolveProxy.mockResolvedValueOnce('PROXY 127.0.0.1:9')
+    networkChangeHandler?.({ proxy: '', browserUseProxy: false, noProxy: '' })
+
+    expect(await resolveProxyAgent('http://10.1.2.3:8080/status')).toBeDefined()
+    expect(resolveProxy).toHaveBeenCalledWith('http://10.1.2.3:8080/status')
+  })
+
+  it('gives the AI Browser the same rule as app requests while it follows the Settings proxy', () => {
+    networkChangeHandler?.({ proxy: publicProxy, browserUseProxy: true, noProxy: '' })
+    expect(setProxy).toHaveBeenLastCalledWith({
+      proxyRules: publicProxy,
+      proxyBypassRules: 'localhost,127.0.0.1,[::1],10.0.0.0/8,172.16.0.0/12,192.168.0.0/16',
+    })
+
+    networkChangeHandler?.({ proxy: deadProxy, browserUseProxy: true, noProxy: '' })
+    expect(setProxy).toHaveBeenLastCalledWith({
+      proxyRules: deadProxy,
+      proxyBypassRules: 'localhost,127.0.0.1,[::1]',
+    })
+
+    networkChangeHandler?.({ proxy: publicProxy, browserUseProxy: false, noProxy: '' })
+    expect(setProxy).toHaveBeenLastCalledWith({ mode: 'system' })
+  })
+
+  it('reports in the log where the private ranges go', () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+
+    networkChangeHandler?.({ proxy: publicProxy, browserUseProxy: false, noProxy: '' })
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining('private ranges: direct, bypass rules: 3,'))
+
+    networkChangeHandler?.({ proxy: deadProxy, browserUseProxy: false, noProxy: '' })
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining('private ranges: via proxy, bypass rules: 3,'))
+
+    networkChangeHandler?.({ proxy: '', browserUseProxy: false, noProxy: '' })
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining('private ranges: per system, bypass rules: 3,'))
+
+    log.mockRestore()
+  })
+
+  it('judges a hostname by its name, without resolving it', async () => {
+    networkChangeHandler?.({ proxy: publicProxy, browserUseProxy: false, noProxy: '' })
+
+    expect(await resolveProxyAgent('http://intranet-gateway.corp.example/v1')).toBeDefined()
+    expect(await resolveProxyAgent('http://10.0.0.1.example.com/v1')).toBeDefined()
+  })
+})
+
 describe('proxyFetch — redirects and bounded downloads', () => {
   let server: http.Server
 

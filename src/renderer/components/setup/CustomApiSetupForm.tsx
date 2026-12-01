@@ -26,12 +26,16 @@ import { getBuiltinProvider, type AISource, type ModelOption, type ProviderId } 
 import { useTranslation, getCurrentLanguage } from '../../i18n'
 import { resolveLocalizedText, type ProviderDocsLink } from '../../../shared/types'
 import { trimPastedValue } from '../../../shared/pasted-value'
+import { normalizeApiKey } from '../../../shared/api-key'
+import { describeConnectionFailure } from '../../utils/connection-test'
 import { formatModelFetchError } from '../../utils/model-fetch-error'
 import { createRequestGate } from '../../utils/request-gate'
 import { ProviderCatalogDropdown } from '../ai-config/ProviderCatalogDropdown'
+import { modelsToSave } from '../settings/model-list'
 import {
   EMPTY_MODEL_FIELD,
   canBackfillTestedModel,
+  isTypedByUser,
   onModelTyped,
   onTestSelected,
   withoutTestSelection,
@@ -58,14 +62,16 @@ export function CustomApiSetupForm({ docs, onSave }: CustomApiSetupFormProps) {
   const [isSaving, setIsSaving] = useState(false)
   const [isTesting, setIsTesting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [validationResult, setValidationResult] = useState<{ valid: boolean; message?: string } | null>(null)
+  const [validationResult, setValidationResult] = useState<{ valid: boolean; message?: string; detail?: string } | null>(null)
   /** A resolve/validate result may only land while its inputs are still current. */
   const requestGate = useRef(createRequestGate())
 
   const builtin = providerId ? getBuiltinProvider(providerId) : undefined
   const isAnthropic = providerId === 'anthropic' || builtin?.apiType === 'anthropic_passthrough'
   const staticModels = builtin?.models ?? []
-  const canSubmit = Boolean(apiKey.trim() && providerId)
+  // The key as every request and the saved account carry it.
+  const enteredKey = normalizeApiKey(apiKey)
+  const canSubmit = Boolean(enteredKey && providerId)
 
   const handleProviderChange = (id: ProviderId) => {
     requestGate.current.invalidate()
@@ -101,9 +107,10 @@ export function CustomApiSetupForm({ docs, onSave }: CustomApiSetupFormProps) {
     setValidationResult(null)
   }
 
-  // Resolve the model at save time. A typed model ID is an explicit statement
-  // about the endpoint and wins. Otherwise an OpenAI-compatible gateway is
-  // asked for its list; a vendor preset falls back to its curated catalog.
+  // Resolve the model at save time. A named model ID (typed, or filled in by a
+  // connection test) wins; only a typed one is saved as the user's own.
+  // Otherwise an OpenAI-compatible gateway is asked for its list; a vendor
+  // preset falls back to its curated catalog.
   //
   // A credential rejection is always returned as `fetchError` so the user
   // cannot enter the app with a broken key (#249). Other fetch failures are
@@ -114,22 +121,22 @@ export function CustomApiSetupForm({ docs, onSave }: CustomApiSetupFormProps) {
     availableModels: ModelOption[]
     fetchError?: string
   }> => {
-    const typedModel = modelId.trim()
+    const namedModel = modelId.trim()
     let fetched: ModelOption[] = []
 
-    if (!isAnthropic && apiKey.trim() && requestUrl) {
+    if (!isAnthropic && enteredKey && requestUrl) {
       try {
-        const res = await api.fetchModels(apiKey.trim(), requestUrl)
+        const res = await api.fetchModels(enteredKey, requestUrl)
         if (!res.success) {
           const message = formatModelFetchError(t, res.code, res.error)
-          if (!typedModel || res.code === 'MODEL_FETCH_UNAUTHORIZED') {
+          if (!namedModel || res.code === 'MODEL_FETCH_UNAUTHORIZED') {
             return { model: '', availableModels: staticModels, fetchError: message }
           }
         } else if (res.data) {
           fetched = (res.data as { models: ModelOption[] }).models
         }
       } catch {
-        if (!typedModel) {
+        if (!namedModel) {
           return {
             model: '',
             availableModels: staticModels,
@@ -139,12 +146,10 @@ export function CustomApiSetupForm({ docs, onSave }: CustomApiSetupFormProps) {
       }
     }
 
-    if (typedModel) {
+    if (namedModel) {
       return {
-        model: typedModel,
-        availableModels: fetched.some(model => model.id === typedModel)
-          ? fetched
-          : [{ id: typedModel, name: typedModel }, ...fetched]
+        model: namedModel,
+        availableModels: modelsToSave({ shown: fetched, builtin: [], modelId: namedModel, typed: isTypedByUser(modelField) })
       }
     }
 
@@ -166,7 +171,7 @@ export function CustomApiSetupForm({ docs, onSave }: CustomApiSetupFormProps) {
   }
 
   const handleSave = async () => {
-    if (!apiKey.trim()) {
+    if (!enteredKey) {
       setError(t('Please enter API Key'))
       return
     }
@@ -203,7 +208,7 @@ export function CustomApiSetupForm({ docs, onSave }: CustomApiSetupFormProps) {
         authType: 'api-key',
         apiUrl: requestUrl,
         apiType: builtin.apiType,
-        apiKey: apiKey.trim(),
+        apiKey: enteredKey,
         model,
         availableModels,
         createdAt: now,
@@ -219,7 +224,7 @@ export function CustomApiSetupForm({ docs, onSave }: CustomApiSetupFormProps) {
   }
 
   const handleTestConnection = async () => {
-    if (!apiKey.trim()) {
+    if (!enteredKey) {
       setError(t('Please enter API Key'))
       return
     }
@@ -251,11 +256,11 @@ export function CustomApiSetupForm({ docs, onSave }: CustomApiSetupFormProps) {
       if (canBackfillTestedModel(staticModels.length > 0, modelField)) {
         setModelField(onTestSelected(model))
       }
-      const result = await api.validateApi(apiKey.trim(), requestUrl, isAnthropic ? 'anthropic' : 'openai', model)
+      const result = await api.validateApi(enteredKey, requestUrl, isAnthropic ? 'anthropic' : 'openai', model)
       if (!requestGate.current.isCurrent(token)) return
 
       if (!result.success || !result.data?.valid) {
-        setValidationResult({ valid: false, message: result.data?.message || result.error || t('Connection failed') })
+        setValidationResult({ valid: false, ...describeConnectionFailure(result, t) })
       } else {
         const normalizedUrl = result.data.normalizedUrl || apiUrl
         if (normalizedUrl !== apiUrl) setApiUrl(normalizedUrl)
@@ -284,6 +289,8 @@ export function CustomApiSetupForm({ docs, onSave }: CustomApiSetupFormProps) {
           />
           <button
             type="button"
+            aria-label={showApiKey ? t('Hide API key') : t('Show API key')}
+            aria-pressed={showApiKey}
             onClick={() => setShowApiKey(!showApiKey)}
             className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground transition-colors"
           >
@@ -358,6 +365,9 @@ export function CustomApiSetupForm({ docs, onSave }: CustomApiSetupFormProps) {
             {validationResult.valid ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <XCircle className="w-4 h-4 shrink-0" />}
             <span>{validationResult.message}</span>
           </p>
+          {validationResult.detail && (
+            <p className="mt-1 pl-6 text-xs text-red-500/80 break-words select-text">{validationResult.detail}</p>
+          )}
         </div>
       )}
 

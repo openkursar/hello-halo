@@ -74,6 +74,7 @@ export function failureReason(evidence: FailureEvidence): string {
 export interface FinalError {
   type: string
   message: string
+  refuseRetry?: boolean
   /** The status the failing upstream used, when it used one. */
   status?: number
 }
@@ -85,8 +86,9 @@ export function lastFailureAsError(
 ): FinalError {
   switch (failure.cause) {
     case 'http': {
+      // The held reply is what the member's own handler wrote, with that member's key already redacted.
       const parsed = getUpstreamError(failure.status, reply?.body ?? '')
-      return { type: parsed.type, message: parsed.message, status: failure.status }
+      return { type: parsed.type, message: parsed.message, status: failure.status, refuseRetry: reply?.refuseRetry }
     }
     case 'stream-error':
       return { type: failure.errorType || 'api_error', message: failure.message }

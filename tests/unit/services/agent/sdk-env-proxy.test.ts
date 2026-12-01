@@ -1,9 +1,10 @@
 /**
  * The engine process gets the proxy policy every route shares: the NO_PROXY the
  * app inherited is kept and joined by the local addresses and the hosts listed
- * in Settings, instead of being replaced by the local addresses alone. On a
- * server whose proxy is limited to some hosts, the model and remote MCP
- * endpoints the list leaves out go direct.
+ * in Settings, instead of being replaced by the local addresses alone, and by
+ * the private ranges while the Settings proxy is on the internet. On a server whose proxy is
+ * limited to some hosts, the model and remote MCP endpoints the list leaves
+ * out go direct.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -56,8 +57,20 @@ describe('proxy environment of the engine process', () => {
     expect(env().NO_PROXY).toBe('localhost,127.0.0.1,[::1],10.0.0.0/8,192.168.0.0/16')
   })
 
-  it('sends only the local addresses direct when nothing is listed', () => {
+  it('sends the local addresses direct under a Settings proxy on this machine when nothing is listed', () => {
     network.value = { proxy: 'http://127.0.0.1:7890' }
+
+    expect(env().NO_PROXY).toBe('localhost,127.0.0.1,[::1]')
+  })
+
+  it('sends the private ranges direct too under a Settings proxy on the internet', () => {
+    network.value = { proxy: 'http://203.0.113.9:3128' }
+
+    expect(env().NO_PROXY).toBe('localhost,127.0.0.1,[::1],10.0.0.0/8,172.16.0.0/12,192.168.0.0/16')
+  })
+
+  it('leaves the private ranges to the environment\'s own proxy when no Settings proxy is set', () => {
+    process.env.HTTPS_PROXY = 'http://10.0.0.1:3128'
 
     expect(env().NO_PROXY).toBe('localhost,127.0.0.1,[::1]')
   })

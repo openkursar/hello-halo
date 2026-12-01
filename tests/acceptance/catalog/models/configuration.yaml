@@ -69,8 +69,8 @@ scenarios:
       source: [legacy-model, legacy-generation, provider-catalog]
       engine: [halo, anthropic]
     preconditions:
-      - en: Use an isolated provider and the requested installed engine, with no user overrides. Test deepseek-chat (128000/8192), claude-3-opus-20240229 (200000/4096), or deepseek-future whose catalog declares 128000/8192, according to the variant.
-        zh: 使用隔离服务和已安装的所测引擎，不设用户覆盖值。按变体分别测试 deepseek-chat（128000/8192）、claude-3-opus-20240229（200000/4096），或目录声明 128000/8192 的 deepseek-future。
+      - en: Use an isolated provider and the requested installed engine, with no user overrides. Test qwen-turbo (131072/8192), claude-3-opus-20240229 (200000/4096), or deepseek-future whose catalog declares 128000/8192, according to the variant.
+        zh: 使用隔离服务和已安装的所测引擎，不设用户覆盖值。按变体分别测试 qwen-turbo（131072/8192）、claude-3-opus-20240229（200000/4096），或目录声明 128000/8192 的 deepseek-future。
     steps:
       - en: Select the model through Settings, inspect its configuration, save and send a conversation message.
         zh: 在设置中选择模型、检查配置、保存并发送对话消息。

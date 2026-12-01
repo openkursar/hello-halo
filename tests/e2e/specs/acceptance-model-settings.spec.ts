@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import {
   test, expect, modelSettingsAcceptance, aiSection, providerField,
-  readProviderConfiguration, sourceCard,
+  readProviderConfiguration, sourceCard, type ProviderGatewayRequest,
 } from '../fixtures/acceptance-model-settings'
 import { listManagedConversations, readManagedConversation } from '../fixtures/acceptance-management'
 import { navigateToChat, navigateToSettings } from '../fixtures/helpers'
@@ -69,7 +69,13 @@ async function successfulConnection(page: Page) {
 function accountSettings(profile: string) {
   const configuration = readProviderConfiguration(profile)
   // Encryption may rewrite ciphertext; the editor separately verifies the retained credential.
-  return { ...configuration, sources: configuration.sources.map(({ apiKey, ...source }) => ({ ...source, hasApiKey: Boolean(apiKey) })) }
+  // A model refresh may rewrite the list it read and stamps it; neither is something the person configured.
+  return { ...configuration, sources: configuration.sources.map(({ apiKey, liveCatalog: _refreshMark, updatedAt: _refreshedAt, ...source }) => ({ ...source, hasApiKey: Boolean(apiKey) })) }
+}
+
+// Entering a key reads the endpoint's model list. Nothing else, no model call, may reach the provider.
+function beyondModelList(requests: ProviderGatewayRequest[]) {
+  return requests.filter(request => !(request.method === 'GET' && request.path.endsWith('/models')))
 }
 
 test('a custom provider saved through settings supplies the connection check and a real chat after restart', modelSettingsAcceptance('models.accounts.custom'), async ({ providerGateway, managementApp, window }) => {
@@ -167,14 +173,14 @@ test('credentials are concealed by default and reopening the editor restores con
   await expect(providerField(reopened, 'API Key')).toHaveAttribute('type', 'password')
   await expect(providerField(reopened, 'API Key')).toHaveValue(key)
   expect(await aiSection(reopened).innerText()).not.toContain(key)
-  expect(providerGateway.requests).toEqual([])
+  expect(beyondModelList(providerGateway.requests)).toEqual([])
 })
 
 test('a rejected key shows errors for model fetching and connection testing and can be corrected in place', modelSettingsAcceptance('models.accounts.rejected-key'), async ({ providerGateway, managementApp, window }) => {
   await openAdd(window)
   await fillProvider(window, { name: 'Recoverable account', url: providerGateway.url('primary'), key: 'invalid-local-fixture-key' })
   await aiSection(window).getByRole('button', { name: 'Fetch Models', exact: true }).click()
-  await expect(aiSection(window).getByText('Invalid API Key or no permission', { exact: false })).toBeVisible()
+  await expect(aiSection(window).getByText('The gateway refused this key', { exact: false })).toBeVisible()
   await setCustomModel(window, 'gpt-4o')
   await aiSection(window).getByRole('button', { name: 'Test connection', exact: true }).click()
   await expect(aiSection(window).getByText('Invalid API key', { exact: true })).toBeVisible({ timeout: 30000 })
@@ -227,7 +233,7 @@ test('cancelling account creation, editing and deletion preserves the stored con
   expect(accountSettings(managementApp.profile)).toEqual(previous)
   await editProvider(reopened, 'Retained account')
   await expect(providerField(reopened, 'API Key')).toHaveValue(providerGateway.key('primary'))
-  expect(providerGateway.requests).toEqual([])
+  expect(beyondModelList(providerGateway.requests)).toEqual([])
 })
 
 const shutdownTest = test.extend({ diagnoseShutdown: true })

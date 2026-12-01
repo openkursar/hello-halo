@@ -8,6 +8,7 @@ import { OAuthAccountEditor } from './OAuthAccountEditor'
 import { accountSaveFailureReason } from './account-save-error'
 import { AISourceCard } from './AISourceCard'
 import { AISourceInlinePanel } from './AISourceInlinePanel'
+import { isAccountOfPreset, presetEntryFor } from './preset-entry'
 import { DelegatedLoginDialog } from './DelegatedLoginDialog'
 import { ProviderIconTile } from '../icons/ProviderIconTile'
 import { OAuthRedirectLogin } from '../ai-config/OAuthRedirectLogin'
@@ -526,7 +527,7 @@ export function AISourcesSection({ config, setConfig }: AISourcesSectionProps) {
           onSave={handleSaveSource}
           onCancel={closeEditor}
           editingSourceId={providerEditor.sourceId}
-          presetProvider={providerEditor.preset}
+          presetProvider={providerEditor.preset ?? presetEntryFor(oauthProviders, editingSource)}
         />
       ))
   }
@@ -593,7 +594,7 @@ export function AISourcesSection({ config, setConfig }: AISourcesSectionProps) {
     </div>
   ) : null
 
-  const availablePresetProviders = oauthProviders.filter(provider => provider.preset && (providerEditor?.preset?.type === provider.type || !aiSources.sources.some(source => source.isPreset === true && source.apiUrl === provider.preset!.baseUrl)))
+  const availablePresetProviders = oauthProviders.filter(provider => provider.preset && (providerEditor?.preset?.type === provider.type || !aiSources.sources.some(source => isAccountOfPreset(source, provider))))
   const loginProviders = oauthProviders.filter(provider => !provider.preset)
   // A remote client cannot sign in to the organization, so a login it stands for stays until its card is here.
   const organizationStandsIn = organization && (isElectron() || orgPlacement !== 'none')

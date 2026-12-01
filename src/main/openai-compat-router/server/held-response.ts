@@ -21,6 +21,8 @@ export interface HeldReply {
   status: number
   /** Every header the handler or the upstream set at any time, even one later removed. */
   headers: Record<string, string>
+  /** The member handler's decision, not a retry hint sent by its upstream. */
+  refuseRetry?: boolean
   body: string
 }
 
@@ -53,6 +55,7 @@ export class HeldResponse {
   private state: 'holding' | 'committed' | 'failed' | 'abandoned' = 'holding'
   private settle!: (outcome: HeldOutcome) => void
   private statusCode = 200
+  private refuseRetry?: boolean
   private readonly headers = new Map<string, string>()
   private readonly seen = new Map<string, string>()
   private chunks: Buffer[] = []
@@ -87,6 +90,7 @@ export class HeldResponse {
     const reply: HeldReply = {
       status: this.statusCode,
       headers: Object.fromEntries(this.seen),
+      refuseRetry: this.refuseRetry,
       body: Buffer.concat(this.chunks).toString('utf8').slice(0, REPLY_BODY_CAP),
     }
     this.finishHolding()
@@ -136,6 +140,7 @@ export class HeldResponse {
       noteUpstreamHeaders(headers: Headers) {
         headers.forEach((value, name) => { self.seen.set(name.toLowerCase(), value) })
       },
+      noteRetryDecision(refused: boolean) { self.refuseRetry = refused },
       write(chunk: unknown) { return self.write(chunk) },
       end(chunk?: unknown) { self.end(chunk); return standIn },
       json(body: unknown) {

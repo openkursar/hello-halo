@@ -29,7 +29,25 @@ import {
   createCodexStreamBridgeForTest
 } from '../../../src/main/openai-compat-router/server/codex-responses-handler'
 
+import { accountReason, gatewayRefusal, privateDiagnostics } from './gateway-refusal.fixture'
+
 describe('Codex Responses compatibility', () => {
+  it('returns the gateway account reason without credentials or stack frames', async () => {
+    const key = 'fixture-account-key'
+    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() }
+    proxyFetch.mockReset().mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: `${gatewayRefusal} ${key}` } }), { status: 403 }))
+    try {
+      await handleResponsesRequest({ model: 'm', input: 'test' }, {
+        url: 'https://gateway.example/v1/responses', key, model: 'm', apiType: 'responses',
+      }, res as any)
+      expect(res.status).toHaveBeenCalledWith(403)
+      const message = res.json.mock.calls[0][0].error.message
+      expect(message).toContain(accountReason)
+      expect(message).not.toMatch(privateDiagnostics)
+      expect(message).not.toContain(key)
+    } finally { proxyFetch.mockReset() }
+  })
+
   it.each(['anthropic_passthrough', 'kiro', 'future-protocol'])('refuses %s before forwarding or logging request content', async apiType => {
     proxyFetch.mockReset()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})

@@ -156,6 +156,14 @@
                   }
                 }
               },
+              "preferredModels": {
+                "type": "array",
+                "description": "Model ids in order of preference. Before any list has been read, a new account offers these ids and starts on the first; once the key's live model list arrives it starts on the first one the list contains, and the list shows them first. Ids the list does not contain are ignored.",
+                "items": { "type": "string" }
+              },
+              "accountName": {
+                "description": "Localized name a new account gets (string or { \"en\": ..., \"zh-CN\": ... }). Defaults to the entry's displayName; set it when that title reads badly as an account name."
+              },
               "docs": {
                 "type": "object",
                 "description": "Optional documentation link shown in the form.",

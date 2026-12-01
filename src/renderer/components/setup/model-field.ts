@@ -33,3 +33,8 @@ export function withoutTestSelection(field: ModelIdField): ModelIdField {
 export function canBackfillTestedModel(hasStaticModels: boolean, field: ModelIdField): boolean {
   return !hasStaticModels && field.source !== 'user'
 }
+
+/** Whether the field holds a model ID the user typed, as opposed to one a test filled in. */
+export function isTypedByUser(field: ModelIdField): boolean {
+  return field.source === 'user' && field.value.trim() !== ''
+}

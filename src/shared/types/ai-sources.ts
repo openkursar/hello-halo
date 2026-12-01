@@ -158,6 +158,8 @@ export interface ModelOption extends ModelPresentation {
   supportsVision?: boolean
   /** Numeric limits reported by the provider's model catalog. */
   capabilities?: CatalogModelCapability
+  /** The person typed this id; a refresh never withdraws or replaces it. */
+  userAdded?: true
 }
 
 /** A model the account's catalog stopped listing, kept so a selection still naming it can say so. */
@@ -332,6 +334,21 @@ export interface AISource {
   withdrawnModels?: WithdrawnModel[]
   /** Set when a refresh replaced `model`; cleared when the user next sets this account's model. */
   modelReplacement?: ModelReplacement
+  /**
+   * The endpoint refused this account's key (401/403) at the last background
+   * model refresh, with the gateway's own text. Written only by refreshes;
+   * cleared by the next successful read or when the key or endpoint changes.
+   */
+  keyRejected?: { detail?: string; at: string }
+  /**
+   * A refresh has read this API-key account's model list from its endpoint, so
+   * every entry without `userAdded` is one the endpoint listed. Without it a
+   * client wrote the list and any entry may have been typed. Written only by
+   * the main process: by a refresh, or when a saved list holds only models a
+   * read of its endpoint returned. Cleared when a saved list holds one that no
+   * read vouches for, or the endpoint changes.
+   */
+  liveCatalog?: true
 
   // ===== Metadata (Required) =====
   /** Creation timestamp (ISO 8601) */
@@ -1052,6 +1069,15 @@ export interface PresetApiConfig {
   modelsPath?: string
   /** Used when the live /models call fails or returns an empty list */
   fallbackModels?: ModelOption[]
+  /**
+   * Model ids in order of preference. A new account starts on the first one the
+   * endpoint's live list contains and the list shows them first; ids the list
+   * lacks are ignored. Before any list has been read, a new account offers
+   * these ids and starts on the first.
+   */
+  preferredModels?: string[]
+  /** The name a new account gets, where the entry's own title would read badly as one. Defaults to the entry's `displayName`. */
+  accountName?: LocalizedText
   /** Optional documentation link rendered next to the API Key input */
   docs?: ProviderDocsLink
 }

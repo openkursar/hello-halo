@@ -46,6 +46,8 @@ let snapshotEpoch: number | undefined
 export interface ValidateApiResult {
   valid: boolean
   message?: string
+  /** The gateway's own words about a refusal, already sanitized. */
+  detail?: string
   /** Server-canonicalized base URL; callers adopt it when it differs. */
   normalizedUrl?: string
 }
@@ -105,14 +107,16 @@ export const configApi = {
     return httpRequest('POST', '/api/config/validate', { apiKey, apiUrl, provider, model })
   },
 
+  /** `modelsPath` (a preset's) replaces the model-list path derived from `apiUrl`. */
   fetchModels: async (
     apiKey: string,
-    apiUrl: string
+    apiUrl: string,
+    modelsPath?: string
   ): Promise<ApiResponse<FetchModelsResult>> => {
     if (isElectron()) {
-      return window.halo.fetchModels(apiKey, apiUrl) as Promise<ApiResponse<FetchModelsResult>>
+      return window.halo.fetchModels(apiKey, apiUrl, modelsPath) as Promise<ApiResponse<FetchModelsResult>>
     }
-    return httpRequest('POST', '/api/config/fetch-models', { apiKey, apiUrl })
+    return httpRequest('POST', '/api/config/fetch-models', { apiKey, apiUrl, modelsPath })
   },
 
   refreshAISourcesConfig: async (): Promise<ApiResponse & { modelRefresh?: ModelRefreshSummary }> => {

@@ -33,7 +33,8 @@ import { Readable } from 'node:stream'
 import { ProxyAgent } from 'proxy-agent'
 import { getConfig, onNetworkConfigChange } from '../foundation/config.service'
 import { isHttpLoggingEnabled, logHttpRequest, logHttpResponse, logHttpResponseBody } from '../foundation/logging'
-import { chromiumBypassRules, compileBypassList, effectiveProxyOnly, proxyBypassList, serverProxyUrl, type ProxySettings } from './proxy-policy'
+import { PRIVATE_IPV4_RANGES, chromiumBypassRules, compileBypassList, effectiveProxyOnly, proxyBypassList, proxyIsOnInternet, serverProxyUrl, type ProxySettings } from './proxy-policy'
+import { ORIGIN_BOUND_HEADERS } from '../../shared/credential-headers'
 import { proxyRequiredMessage, type ProxyRequiredReason } from '../../shared/constants/proxy-required'
 import type { ProxyRouteInfo } from '../../shared/rpc/contracts/system.contract'
 
@@ -171,8 +172,14 @@ function getOrCreateAgent(proxyUrl: string): ProxyAgent {
 /** The Settings proxy (null = use the system proxy) and the hosts that bypass any proxy. */
 interface ProxyState {
   proxy: string | null
+  /** The local addresses, the inherited NO_PROXY and the Settings list — always direct. */
   bypass: string[]
   goesDirect: (url: string) => boolean
+  /** What the browser session gets while it follows the Settings proxy: `bypass`, plus the private ranges when `privateDefault`. */
+  browserBypass: string[]
+  /** The Settings proxy is on the internet, so it cannot reach the private ranges (see proxyIsOnInternet). */
+  privateDefault: boolean
+  privateDirect: (url: string) => boolean
   /** The only hosts that take the proxy (server mode, see effectiveProxyOnly); empty = every host. */
   proxyOnly: string[]
   /** Whether a host is on `proxyOnly`; null when the list is empty. */
@@ -188,12 +195,18 @@ interface ProxyState {
 let _proxyState: ProxyState | undefined
 
 function proxyStateFrom(network: (ProxySettings & { requireProxyForOAuth?: boolean }) | undefined): ProxyState {
-  const bypass = proxyBypassList(network, [process.env.NO_PROXY, process.env.no_proxy])
+  const inherited = [process.env.NO_PROXY, process.env.no_proxy]
+  const bypass = proxyBypassList(network, inherited, { privateRanges: false })
   const proxyOnly = effectiveProxyOnly(network?.proxyOnly)
+  const proxy = serverProxyUrl() || network?.proxy?.trim() || null
+  const privateDefault = proxyIsOnInternet(proxy)
   return {
-    proxy: serverProxyUrl() || network?.proxy?.trim() || null,
+    proxy,
     bypass,
     goesDirect: compileBypassList(bypass),
+    browserBypass: proxyBypassList(network, inherited, { privateRanges: privateDefault }),
+    privateDefault,
+    privateDirect: compileBypassList(PRIVATE_IPV4_RANGES),
     proxyOnly,
     proxied: proxyOnly.length > 0 ? compileBypassList(proxyOnly) : null,
     requireProxyForOAuth: network?.requireProxyForOAuth === true,
@@ -210,8 +223,10 @@ function proxyStateFrom(network: (ProxySettings & { requireProxyForOAuth?: boole
 // China where dedicated Claude API proxies don't handle general web).
 //
 // When `network.browserUseProxy` is true, the Settings proxy is applied
-// to the browser session via session.setProxy(). Otherwise the session
-// is reset to system proxy mode.
+// to the browser session via session.setProxy(), with the same bypass rules
+// app requests use (private ranges included while the proxy is on the
+// internet). Otherwise the session follows the system proxy, whose own bypass
+// rules apply.
 // ============================================================================
 
 const BROWSER_PARTITION = 'persist:browser'
@@ -252,8 +267,8 @@ onNetworkConfigChange(({ proxy, browserUseProxy, noProxy, proxyOnly, requireProx
   _proxyState = proxyStateFrom({ proxy, noProxy, proxyOnly, requireProxyForOAuth })
   // AI Browser only follows Settings proxy when explicitly opted-in;
   // otherwise it uses the system proxy (Electron default behavior).
-  applyProxyToBrowserSession(browserUseProxy ? _proxyState.proxy : null, _proxyState.bypass)
-  console.log(`[ProxyFetch] App proxy: ${_proxyState.proxy ? 'configured' : 'system'}, browser: ${browserUseProxy ? 'follows settings' : 'system'}, bypass rules: ${_proxyState.bypass.length}, proxy-only rules: ${_proxyState.proxyOnly.length}`)
+  applyProxyToBrowserSession(browserUseProxy ? _proxyState.proxy : null, _proxyState.browserBypass)
+  console.log(`[ProxyFetch] App proxy: ${_proxyState.proxy ? 'configured' : 'system'}, browser: ${browserUseProxy ? 'follows settings' : 'system'}, private ranges: ${_proxyState.privateDefault ? 'direct' : _proxyState.proxy ? 'via proxy' : 'per system'}, bypass rules: ${_proxyState.bypass.length}, proxy-only rules: ${_proxyState.proxyOnly.length}`)
 })
 
 function getProxyState(): ProxyState {
@@ -265,7 +280,7 @@ function getProxyState(): ProxyState {
     // Only apply Settings proxy when browserUseProxy is explicitly true;
     // otherwise let the browser use the system proxy (Electron default).
     const browserUseProxy = network?.browserUseProxy === true
-    applyProxyToBrowserSession(browserUseProxy ? _proxyState.proxy : null, _proxyState.bypass)
+    applyProxyToBrowserSession(browserUseProxy ? _proxyState.proxy : null, _proxyState.browserBypass)
   }
   return _proxyState
 }
@@ -280,14 +295,22 @@ function excludedByProxyOnly(state: ProxyState, url: string, guarded: boolean): 
 }
 
 /**
- * The proxy a request takes: none for a bypassed host or one `proxyOnly`
- * excludes, else the Settings proxy, else the system's.
+ * Whether the route is direct. The bypass list always wins. The private ranges
+ * are a default for a Settings proxy on the internet only: the system proxy
+ * keeps its own rules, a proxy on a local or private address may be the way
+ * into those ranges, a `proxyOnly` host still takes the proxy, and a guarded
+ * request still uses it rather than leaving directly.
  */
-async function resolveProxyUrl(url: string, guarded = false): Promise<string | null> {
-  const state = getProxyState()
-  if (state.goesDirect(url) || excludedByProxyOnly(state, url, guarded)) return null
-  return state.proxy ?? await resolveSystemProxy(url)
+function directReason(state: ProxyState, url: string, guarded: boolean): 'listed' | 'private-default' | undefined {
+  if (state.goesDirect(url) || excludedByProxyOnly(state, url, guarded)) return 'listed'
+  if (!state.proxied && state.privateDefault && !(guarded && state.requireProxyForOAuth) && state.privateDirect(url)) {
+    return 'private-default'
+  }
 }
+
+interface FetchRoute { proxy: string | null; privateBypass: boolean }
+const DIRECT: FetchRoute = { proxy: null, privateBypass: false }
+const PRIVATE_BYPASS: FetchRoute = { proxy: null, privateBypass: true }
 
 // ============================================================================
 // Guarded requests
@@ -317,17 +340,17 @@ export interface ProxyFetchOptions {
   guarded?: boolean
 }
 
-/** The proxy a guarded request takes, or throws; null when Settings does not require one. */
-async function resolveGuardedProxyUrlFor(url: string, guarded: boolean): Promise<string | null> {
+async function resolveFetchRoute(url: string, guarded = false): Promise<FetchRoute> {
   const state = getProxyState()
-  if (!guarded || !state.requireProxyForOAuth) return resolveProxyUrl(url)
-  const proxyUrl = await resolveProxyUrl(url, true)
-  if (!proxyUrl) {
-    const reason = state.goesDirect(url) ? 'bypassed' : 'none'
+  const direct = directReason(state, url, guarded)
+  const proxy = direct ? null : state.proxy ?? await resolveSystemProxy(url)
+  if (proxy) return { proxy, privateBypass: false }
+  if (guarded && state.requireProxyForOAuth) {
+    const reason = direct ? 'bypassed' : 'none'
     console.warn(`[ProxyFetch] Guarded request refused: reason=${reason} host=${URL.canParse(url) ? new URL(url).host : ''}`)
     throw new ProxyRequiredError(reason)
   }
-  return proxyUrl
+  return direct === 'private-default' ? PRIVATE_BYPASS : DIRECT
 }
 
 /**
@@ -339,7 +362,7 @@ async function resolveGuardedProxyUrlFor(url: string, guarded: boolean): Promise
 export async function resolveGuardedProxyUrl(url: string): Promise<string | null> {
   const state = getProxyState()
   if (!state.requireProxyForOAuth) return null
-  return resolveGuardedProxyUrlFor(url, true)
+  return (await resolveFetchRoute(url, true)).proxy
 }
 
 const PROXY_DIAL_ERROR_CODES = new Set(['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT', 'ENOTFOUND', 'ECONNRESET'])
@@ -387,6 +410,59 @@ async function bodyToBuffer(body: BodyInit | null | undefined): Promise<Buffer |
   return undefined
 }
 
+// ----------------------------------------------------------------------------
+// Redirects
+//
+// A credential belongs to the origin it was sent to. A redirect that changes
+// origin never takes it along, and a request that carries one is followed hop
+// by hop (`sendFollowingRedirects`) so every hop is routed by the user's proxy
+// settings afresh: a private gateway that redirects to a public service is no
+// more "direct" than any other public service.
+// ----------------------------------------------------------------------------
+
+const BODY_HEADERS = ['content-type', 'content-length', 'content-encoding', 'content-language']
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
+const MAX_REDIRECTS = 10
+
+function withoutHeaders(headers: Record<string, string>, names: readonly string[]): Record<string, string> {
+  return Object.fromEntries(Object.entries(headers).filter(([name]) => !names.includes(name.toLowerCase())))
+}
+
+function carriesCredential(init: RequestInit | undefined): boolean {
+  return Object.keys(headersToRecord(init?.headers)).some(name => ORIGIN_BOUND_HEADERS.includes(name.toLowerCase()))
+}
+
+/**
+ * The request a redirect asks for, or null when the response is no usable
+ * redirect. As in a browser: 303 (and 301/302 after a POST) turns into a GET
+ * without a body; a hop to another origin sheds the credentials.
+ */
+function redirectedRequest(
+  status: number | undefined,
+  location: string | null | undefined,
+  url: string,
+  init: RequestInit | undefined
+): { url: string; init: RequestInit } | null {
+  if (!status || !REDIRECT_STATUSES.has(status) || !location) return null
+  let target: URL
+  try {
+    target = new URL(location, url)
+  } catch {
+    return null
+  }
+  const method = (init?.method || 'GET').toUpperCase()
+  const becomesGet = status === 303
+    ? method !== 'GET' && method !== 'HEAD'
+    : (status === 301 || status === 302) && method === 'POST'
+  let headers = headersToRecord(init?.headers)
+  if (new URL(url).origin !== target.origin) headers = withoutHeaders(headers, ORIGIN_BOUND_HEADERS)
+  if (becomesGet) headers = withoutHeaders(headers, BODY_HEADERS)
+  return {
+    url: target.toString(),
+    init: { ...init, headers, ...(becomesGet && { method: 'GET', body: undefined }) }
+  }
+}
+
 function makeRequest(
   url: string,
   init: RequestInit | undefined,
@@ -419,16 +495,10 @@ function makeRequest(
           reject(new TypeError('[ProxyFetch] Redirect refused by request policy'))
           return
         }
-        const location = res.headers['location']
-        if (location) {
+        const next = redirectedRequest(res.statusCode, res.headers['location'], url, init)
+        if (next) {
           res.resume() // drain and discard body
-          const redirectUrl = new URL(location, url).toString()
-          // 303 always converts to GET; 307/308 preserve method
-          const redirectInit =
-            res.statusCode === 303 && options.method !== 'GET'
-              ? { ...init, method: 'GET', body: undefined }
-              : init
-          makeRequest(redirectUrl, redirectInit, agent, redirectCount + 1).then(resolve, reject)
+          makeRequest(next.url, next.init, agent, redirectCount + 1).then(resolve, reject)
           return
         }
       }
@@ -567,6 +637,63 @@ async function logResponsePreview(response: Response, method: string, url: strin
 // Public API
 // ============================================================================
 
+/** One request over the route chosen for it; a redirect is the caller's to follow. */
+async function sendHop(
+  url: string | URL,
+  init: RequestInit | undefined,
+  proxyUrl: string | null,
+  guarded: boolean,
+  quiet: boolean
+): Promise<Response> {
+  const method = (init?.method || 'GET').toUpperCase()
+  if (!proxyUrl) {
+    // Per-request line is high-volume (every outbound fetch, incl. telemetry/analytics).
+    // Keep it at debug so it is suppressed in normal production (file level=info) and
+    // only surfaces when Developer Mode raises the level to debug. Important requests
+    // (LLM/upstream) are already traced at info by their own handlers.
+    if (!quiet) console.debug(`[ProxyFetch] DIRECT ${method} ${url}`)
+    return _originalFetch(url, init)
+  }
+  if (!quiet) console.debug(`[ProxyFetch] PROXIED ${method} ${url}`)
+  try {
+    return await makeRequest(typeof url === 'string' ? url : url.toString(), init, getOrCreateAgent(proxyUrl))
+  } catch (error) {
+    const unreachable = guarded && getProxyState().requireProxyForOAuth ? unreachableProxy(error, proxyUrl) : null
+    if (unreachable) throw new ProxyRequiredError('unreachable', unreachable)
+    throw error
+  }
+}
+
+/**
+ * Credentialed requests and private-range bypasses are followed hop by hop. Each hop takes the
+ * route the user's settings give its own address (a guarded request still
+ * never leaves directly), and the credential stays with the origin it was
+ * sent to. Bodies are never read here: a streaming reply passes through whole.
+ */
+async function sendFollowingRedirects(
+  url: string,
+  init: RequestInit,
+  firstRoute: string | null,
+  guarded: boolean,
+  quiet: boolean
+): Promise<Response> {
+  const mode = init.redirect ?? 'follow'
+  let hopUrl = url
+  let hopInit = init
+  let route = firstRoute
+  for (let hops = 0; ; hops++) {
+    const response = await sendHop(hopUrl, { ...hopInit, redirect: 'manual' }, route, guarded, quiet)
+    const next = redirectedRequest(response.status, response.headers.get('location'), hopUrl, hopInit)
+    if (!next) return response
+    await response.body?.cancel().catch(() => undefined)
+    if (mode === 'error') throw new TypeError('[ProxyFetch] Redirect refused by request policy')
+    if (hops >= MAX_REDIRECTS) throw new Error('[ProxyFetch] Too many redirects')
+    hopUrl = next.url
+    hopInit = next.init
+    route = (await resolveFetchRoute(hopUrl, guarded)).proxy
+  }
+}
+
 /**
  * Proxy-aware fetch — same signature as global `fetch()`.
  *
@@ -590,7 +717,7 @@ export async function proxyFetch(
 ): Promise<Response> {
   const urlStr = typeof url === 'string' ? url : url.toString()
   const guarded = options?.guarded === true
-  const proxyUrl = await resolveGuardedProxyUrlFor(urlStr, guarded)
+  const { proxy: proxyUrl, privateBypass } = await resolveFetchRoute(urlStr, guarded)
 
   const method = (init?.method || 'GET').toUpperCase()
   const logging = !options?.privateDiagnostics && isHttpLoggingEnabled()
@@ -606,26 +733,11 @@ export async function proxyFetch(
   }
 
   const startTime = logging ? Date.now() : 0
-  let response: Response
-
-  if (!proxyUrl) {
-    // Per-request line is high-volume (every outbound fetch, incl. telemetry/analytics).
-    // Keep it at debug so it is suppressed in normal production (file level=info) and
-    // only surfaces when Developer Mode raises the level to debug. Important requests
-    // (LLM/upstream) are already traced at info by their own handlers.
-    if (!options?.privateDiagnostics) console.debug(`[ProxyFetch] DIRECT ${method} ${urlStr}`)
-    response = await _originalFetch(url, init)
-  } else {
-    if (!options?.privateDiagnostics) console.debug(`[ProxyFetch] PROXIED ${method} ${urlStr}`)
-    const agent = getOrCreateAgent(proxyUrl)
-    try {
-      response = await makeRequest(urlStr, init, agent)
-    } catch (error) {
-      const unreachable = guarded && getProxyState().requireProxyForOAuth ? unreachableProxy(error, proxyUrl) : null
-      if (unreachable) throw new ProxyRequiredError('unreachable', unreachable)
-      throw error
-    }
-  }
+  const quiet = options?.privateDiagnostics === true
+  const followed = init?.redirect !== 'manual' && (privateBypass || carriesCredential(init))
+  const response = followed
+    ? await sendFollowingRedirects(urlStr, init ?? {}, proxyUrl, guarded, quiet)
+    : await sendHop(url, init, proxyUrl, guarded, quiet)
 
   // Log response summary (status, duration)
   if (logging) {
@@ -667,7 +779,7 @@ export async function proxyFetch(
  * expects to mean "use the default".
  */
 export async function resolveProxyAgent(url: string): Promise<ProxyAgent | undefined> {
-  const proxyUrl = await resolveProxyUrl(url)
+  const { proxy: proxyUrl } = await resolveFetchRoute(url)
   return proxyUrl ? getOrCreateAgent(proxyUrl) : undefined
 }
 
@@ -681,7 +793,7 @@ export async function resolveProxyAgent(url: string): Promise<ProxyAgent | undef
  * SOCKS proxies ignore the signal; their sockets close the ordinary way.
  */
 export async function resolveProxyDialAgent(url: string, signal: AbortSignal): Promise<ProxyAgent | undefined> {
-  const proxyUrl = await resolveProxyUrl(url)
+  const { proxy: proxyUrl } = await resolveFetchRoute(url)
   if (!proxyUrl) return undefined
   return new ProxyAgent({
     getProxyForUrl: () => proxyUrl,
@@ -697,9 +809,9 @@ export async function resolveProxyDialAgent(url: string, signal: AbortSignal): P
  */
 export async function describeProxyRoute(url: string): Promise<ProxyRouteInfo> {
   const state = getProxyState()
-  const { proxy, goesDirect } = state
+  const { proxy } = state
   // The accounts this describes are the guarded ones.
-  if (goesDirect(url) || excludedByProxyOnly(state, url, true)) return { kind: 'direct', listed: true }
+  if (directReason(state, url, true)) return { kind: 'direct', listed: true }
   const via = proxy ? 'settings' : 'system'
   const proxyUrl = proxy ?? await resolveSystemProxy(url)
   if (!proxyUrl) return { kind: 'direct', listed: false }

@@ -4,7 +4,7 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import type { Socket } from 'node:net'
 import { join } from 'node:path'
 import type { Locator, Page } from '@playwright/test'
-import type { AISourcesConfig } from '../../../src/shared/types/ai-sources'
+import type { AISource, AISourcesConfig } from '../../../src/shared/types/ai-sources'
 import { test as base, expect } from './acceptance-management'
 import { startAcceptanceModel, type AcceptanceModel } from './acceptance-model'
 
@@ -241,6 +241,20 @@ export function providerField(page: Page, label: string): Locator {
 export function readProviderConfiguration(profile: string): AISourcesConfig {
   const configuration = JSON.parse(readFileSync(join(profile, '.halo/config.json'), 'utf8'))
   return configuration.aiSources as AISourcesConfig
+}
+
+/**
+ * The accounts as the person configured them. A background model refresh may
+ * rewrite a list it read and stamps it; neither is the person's doing.
+ */
+export function configuredAccounts(profile: string): Omit<AISourcesConfig, 'sources'> & { sources: Array<Omit<AISource, 'liveCatalog' | 'updatedAt'>> } {
+  const configuration = readProviderConfiguration(profile)
+  return { ...configuration, sources: configuration.sources.map(({ liveCatalog: _refreshMark, updatedAt: _refreshedAt, ...source }) => source) }
+}
+
+/** Requests other than model-list reads, which API-key accounts make in the background. */
+export function beyondModelListReads(requests: readonly ProviderGatewayRequest[]): ProviderGatewayRequest[] {
+  return requests.filter(request => !(request.method === 'GET' && request.path.endsWith('/models')))
 }
 
 export function sourceCard(page: Page, name: string): Locator {
