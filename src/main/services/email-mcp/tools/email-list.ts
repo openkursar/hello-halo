@@ -4,10 +4,10 @@
 
 import { z } from 'zod'
 import { tool } from '../../agent/resolved-sdk'
-import type { ImapClient } from '../imap-client'
-import { textResult } from '../helpers'
+import type { Mailboxes } from '../mailboxes'
+import { accountParam, failureResult, textResult } from '../helpers'
 
-export function createEmailListTool(imap: ImapClient) {
+export function createEmailListTool(mail: Mailboxes) {
   return tool(
     'email_list',
     'List emails in a mailbox folder. Returns email summaries (subject, sender, date, read status) sorted newest-first.\n\n' +
@@ -16,6 +16,7 @@ export function createEmailListTool(imap: ImapClient) {
     'Common folders: "INBOX" (default), "Sent", "Drafts", "Trash", "Junk".\n' +
     'Use email_folders to discover all available folders.',
     {
+      account: accountParam(),
       folder: z.string().default('INBOX').describe(
         'Mailbox folder name. Common values: "INBOX", "Sent", "Drafts", "Trash", "Junk". Use email_folders to discover all available folders.'
       ),
@@ -28,15 +29,17 @@ export function createEmailListTool(imap: ImapClient) {
     },
     async (input) => {
       try {
+        const { account, imap } = await mail.select(input.account)
         const result = await imap.listEmails(input.folder, input.limit, input.unread_only)
         return textResult(JSON.stringify({
+          account: account.address,
           total_in_folder: result.total,
           unread_count: result.unread,
           returned: result.emails.length,
           emails: result.emails,
         }, null, 2))
       } catch (err) {
-        return textResult(`Failed to list emails: ${err instanceof Error ? err.message : String(err)}`, true)
+        return failureResult('Failed to list emails', err)
       }
     }
   )

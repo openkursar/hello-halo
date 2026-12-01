@@ -41,7 +41,10 @@ vi.mock('../../../../../src/main/services/agent/toolsets/meta-server', () => ({
 const ALL = ['ai-browser', 'ai-terminal', 'ocr', 'halo-team', 'halo-api-ref']
 const contextManaged = (id: string) => id !== 'optional-fixture'
 vi.mock('../../../../../src/main/services/agent/toolsets/registry', () => ({
-  getAvailableToolsets: vi.fn(() => [...ALL, ...(config.value.optional ? ['optional-fixture'] : [])].map(id => ({ id, contextManaged: contextManaged(id) }))),
+  getAvailableToolsets: vi.fn(() => [
+    ...[...ALL, ...(config.value.optional ? ['optional-fixture'] : [])].map(id => ({ id, contextManaged: contextManaged(id) })),
+    ...(config.value.mail !== undefined ? [{ id: 'halo-email', contextManaged: true, variant: () => String(config.value.mail) }] : []),
+  ]),
   getToolset: vi.fn((id: string) =>
     [...ALL, 'optional-fixture'].includes(id) ? { id, contextManaged: contextManaged(id), createServer: vi.fn(() => ({ tag: `toolset-${id}` })) } : undefined
   )
@@ -60,7 +63,7 @@ vi.mock('../../../../../src/main/services/agent/toolsets/state', () => ({
   markClosed: vi.fn()
 }))
 
-import { buildMcpServerRecord, listToolsetStatuses, requestToolset } from '../../../../../src/main/services/agent/toolsets/broker'
+import { automaticToolsetsKey, buildMcpServerRecord, listToolsetStatuses, requestToolset } from '../../../../../src/main/services/agent/toolsets/broker'
 import { TEAM_MCP_SERVER_NAME } from '../../../../../src/shared/apps/team-types'
 import type { ToolsetScope } from '../../../../../src/main/services/agent/toolsets/types'
 
@@ -75,6 +78,19 @@ beforeEach(() => {
   openSets.clear()
   metaCalls.n = 0
   vi.clearAllMocks()
+})
+
+describe('automaticToolsetsKey — what an open space conversation is compared on', () => {
+  it('names the available context-managed toolsets with their variants, and nothing optional', () => {
+    const none = automaticToolsetsKey()
+    expect(none).toBe('ai-browser,ai-terminal,halo-api-ref,halo-team,ocr')
+    config.value = { optional: true }
+    expect(automaticToolsetsKey()).toBe(none)
+    config.value = { mail: '' }
+    expect(automaticToolsetsKey()).toBe(`${none.replace('halo-api-ref', 'halo-api-ref,halo-email:')}`)
+    config.value = { mail: 'calendar' }
+    expect(automaticToolsetsKey()).toContain('halo-email:calendar')
+  })
 })
 
 describe('buildMcpServerRecord — capabilities meta server', () => {

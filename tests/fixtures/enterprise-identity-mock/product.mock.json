@@ -1,0 +1,60 @@
+{
+  "name": "Halo",
+  "appId": "com.halo.orgmock",
+  "dataFolderName": "halo-org-mock",
+  "deepLinkScheme": "halo-org-mock",
+  "version": "1.0.0",
+  "updateConfig": { "provider": "disabled" },
+  "authProviders": [
+    {
+      "type": "example-plan",
+      "displayName": { "en": "I have a coding plan" },
+      "description": { "en": "Enter the API key your organization issued" },
+      "icon": "key-round",
+      "iconBgColor": "#6366f1",
+      "recommended": true,
+      "enabled": true,
+      "preset": {
+        "baseUrl": "https://plan.example.invalid",
+        "apiType": "chat_completions",
+        "modelsPath": "/v1/models",
+        "fallbackModels": [{ "id": "example-plan-model", "name": "Example plan model" }]
+      }
+    },
+    {
+      "type": "custom",
+      "displayName": { "en": "Custom API" },
+      "description": { "en": "Configure a compatible API" },
+      "icon": "key",
+      "iconBgColor": "#da7756",
+      "recommended": true,
+      "builtin": true,
+      "enabled": true
+    },
+    {
+      "type": "example-cloud",
+      "displayName": { "en": "Example Cloud" },
+      "description": { "en": "Models for members of Example Org" },
+      "icon": "cloud",
+      "iconBgColor": "#0ea5e9",
+      "recommended": false,
+      "enabled": true,
+      "path": "./model-account-provider.mjs"
+    }
+  ],
+  "enterpriseIdentity": {
+    "provider": "./provider.mjs",
+    "name": "Example Org",
+    "toolCredentials": [
+      {
+        "toolId": "example-org.mock-tool",
+        "capability": "mail",
+        "audience": "mail-example",
+        "env": "EXAMPLE_ORG_MOCK_TOKEN"
+      }
+    ],
+    "modelAccounts": [
+      { "aiSourceType": "example-cloud", "capability": "model", "audience": "example-cloud-model", "label": "Example trial models" }
+    ]
+  }
+}

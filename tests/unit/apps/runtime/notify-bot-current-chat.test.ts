@@ -136,6 +136,16 @@ afterEach(() => {
 })
 
 describe('notify_bot and the chat a turn is answering', () => {
+  it('names in its own definition every contact it can reach, with the id to send to', () => {
+    const server = createNotifyToolServer({
+      appId: 'dh', appName: 'Desk', runId: 'run-1', imSessions: [...sessions], usesImPush: true, exportGate: new FileExportGate([]),
+      relay: { sessionKey: 'app-chat:dh:wecom-bot:direct:boss', contact: 'inst-1:boss', isOwner: true },
+    }) as unknown as { tools: Array<{ name: string; description: string }> }
+    const description = server.tools.find(tool => tool.name === 'notify_bot')!.description
+    expect(description).toContain('Available contacts:')
+    for (const s of sessions) expect(description).toContain(`ID: ${s.instanceId}:${s.chatId}`)
+  })
+
   it('does not send to that chat, and says to write it as the reply', async () => {
     const result = await notifyBot()({ to: 'inst-1:ops-group', message: 'Here is the answer' })
 

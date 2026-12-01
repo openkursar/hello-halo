@@ -4,26 +4,21 @@
 
 import { z } from 'zod'
 import { tool } from '../../agent/resolved-sdk'
-import type { ImapClient } from '../imap-client'
-import type { SmtpClient } from '../smtp-client'
-import { textResult } from '../helpers'
+import type { Mailboxes } from '../mailboxes'
+import { failureResult, messageIdParam, textResult } from '../helpers'
 
-export function createEmailForwardTool(imap: ImapClient, smtp: SmtpClient) {
+export function createEmailForwardTool(mail: Mailboxes) {
   return tool(
     'email_forward',
     'Forward an existing email to new recipients. The original email content and attachments are included.\n\n' +
     'IMPORTANT: This is a destructive action — the forwarded email will be sent immediately.\n' +
+    'It is sent from the mailbox the original email is in.\n' +
     'Optionally prepend your own message before the forwarded content.\n\n' +
-    'Example: { "email_id": "10841", "to": "colleague@example.com", "body": "FYI — see below." }',
+    'Example: { "email_id": "<id from email_list>", "to": "colleague@example.com", "body": "FYI — see below." }',
     {
-      email_id: z.string().describe(
-        'ID of the email to forward (from email_list or email_search results).'
-      ),
+      email_id: messageIdParam('email to forward'),
       to: z.string().describe(
         'Recipient(s) to forward to. Multiple addresses separated by commas.'
-      ),
-      folder: z.string().default('INBOX').describe(
-        'Folder containing the original email.'
       ),
       body: z.string().default('').describe(
         'Optional message to prepend before the forwarded content.'
@@ -34,7 +29,8 @@ export function createEmailForwardTool(imap: ImapClient, smtp: SmtpClient) {
     },
     async (input) => {
       try {
-        const raw = await imap.getRawMessage(input.email_id, input.folder)
+        const { mailbox, ref } = await mail.locate(input.email_id)
+        const raw = await mailbox.imap.getRawMessage(ref)
         const { simpleParser } = await import('mailparser')
         const parsed = await simpleParser(raw.source)
 
@@ -71,7 +67,7 @@ export function createEmailForwardTool(imap: ImapClient, smtp: SmtpClient) {
           contentType: att.contentType || 'application/octet-stream',
         }))
 
-        const result = await smtp.forward({
+        const result = await mailbox.smtp.forward({
           to: input.to,
           subject,
           body: input.body || '',
@@ -82,12 +78,13 @@ export function createEmailForwardTool(imap: ImapClient, smtp: SmtpClient) {
 
         return textResult(JSON.stringify({
           success: true,
+          sent_from: mailbox.account.address,
           forwarded_to: result.sentTo,
           original_subject: subject,
           message_id: result.messageId,
         }, null, 2))
       } catch (err) {
-        return textResult(`Failed to forward email: ${err instanceof Error ? err.message : String(err)}`, true)
+        return failureResult('Failed to forward email', err)
       }
     }
   )

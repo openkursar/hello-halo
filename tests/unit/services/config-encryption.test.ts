@@ -284,6 +284,13 @@ describe('config-encryption', () => {
       expect((masked.notificationChannels as any).webhook.url).toBe('https://hook.example.com')
     })
 
+    it('masks the work mailbox client password and keeps its address', () => {
+      setProfile(false)
+      const config = { organizationMailbox: { address: 'zhangsan@example.com', username: 'zhangsan', password: 'fixture-client-password' } }
+      const masked = maskConfigFields(config) as typeof config
+      expect(masked.organizationMailbox).toEqual({ address: 'zhangsan@example.com', username: 'zhangsan', password: MASK_SENTINEL })
+    })
+
     it('does not mutate the original config object', () => {
       setProfile(false)
       const config = makeConfig()
@@ -319,6 +326,15 @@ describe('config-encryption', () => {
       expect((incoming.aiSources as any).sources[0].apiKey).toBe('sk-source-key')
       expect((incoming.notificationChannels as any).email.password).toBe('email-pass')
       expect((incoming.mcpServers as any).myServer.env.API_KEY).toBe('mcp-secret')
+    })
+
+    it('restores the work mailbox client password when a whole-settings save sends it back masked', () => {
+      const existing = { organizationMailbox: { address: 'zhangsan@example.com', username: 'zhangsan', password: 'fixture-client-password' } }
+      const incoming = { organizationMailbox: { address: 'zhangsan@example.com', username: 'zhangsan', password: MASK_SENTINEL } }
+
+      unmaskSentinels(incoming, existing)
+
+      expect(incoming.organizationMailbox.password).toBe('fixture-client-password')
     })
 
     it('preserves explicitly-changed values (not ***)', () => {

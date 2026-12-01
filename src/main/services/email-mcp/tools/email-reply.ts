@@ -4,26 +4,21 @@
 
 import { z } from 'zod'
 import { tool } from '../../agent/resolved-sdk'
-import type { ImapClient } from '../imap-client'
-import type { SmtpClient } from '../smtp-client'
-import { textResult } from '../helpers'
+import type { Mailboxes } from '../mailboxes'
+import { failureResult, messageIdParam, textResult } from '../helpers'
 
-export function createEmailReplyTool(imap: ImapClient, smtp: SmtpClient, userEmail: string) {
+export function createEmailReplyTool(mail: Mailboxes) {
   return tool(
     'email_reply',
     'Reply to an existing email. The reply includes the original message quoted below your response.\n\n' +
     'IMPORTANT: This is a destructive action — the reply will be sent immediately.\n' +
+    'It is sent from the mailbox the original email is in.\n' +
     'Use reply_all=true to reply to all original recipients (Reply All).\n' +
-    'Example: { "email_id": "10841", "body": "Thank you for the update. I will review this." }',
+    'Example: { "email_id": "<id from email_list>", "body": "Thank you for the update. I will review this." }',
     {
-      email_id: z.string().describe(
-        'ID of the email to reply to (from email_list or email_search results).'
-      ),
+      email_id: messageIdParam('email to reply to'),
       body: z.string().describe(
         'Reply content in plain text.'
-      ),
-      folder: z.string().default('INBOX').describe(
-        'Folder containing the original email.'
       ),
       reply_all: z.boolean().default(false).describe(
         'If true, reply to all recipients (Reply All). If false, reply only to sender.'
@@ -35,7 +30,10 @@ export function createEmailReplyTool(imap: ImapClient, smtp: SmtpClient, userEma
     async (input) => {
       try {
         // Fetch original email for reply context
-        const raw = await imap.getRawMessage(input.email_id, input.folder)
+        const { mailbox, ref } = await mail.locate(input.email_id)
+        const { imap, smtp } = mailbox
+        const userEmail = mailbox.account.address
+        const raw = await imap.getRawMessage(ref)
         const { simpleParser } = await import('mailparser')
         const parsed = await simpleParser(raw.source)
 
@@ -94,12 +92,13 @@ export function createEmailReplyTool(imap: ImapClient, smtp: SmtpClient, userEma
 
         return textResult(JSON.stringify({
           success: true,
+          sent_from: userEmail,
           replied_to: replyTo,
           subject,
           message_id: result.messageId,
         }, null, 2))
       } catch (err) {
-        return textResult(`Failed to reply: ${err instanceof Error ? err.message : String(err)}`, true)
+        return failureResult('Failed to reply', err)
       }
     }
   )

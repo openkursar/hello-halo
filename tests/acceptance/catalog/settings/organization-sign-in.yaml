@@ -1,0 +1,234 @@
+version: 1
+id: settings.organization-sign-in
+module: settings
+title: Sign in to my organization from Halo
+story: I can connect organization capabilities without interrupting ordinary chat or losing working access when one capability expires.
+basis: documented
+references:
+  - src/main/services/enterprise-identity/DESIGN.md
+  - tests/fixtures/enterprise-identity-mock/README.md
+  - tests/e2e/specs/org-sign-in.spec.ts
+promises:
+  optional: Organization sign-in is not required to chat with an already configured model, and controls are absent when the build has no organization configured.
+  window: The sign-in window stays open across unrelated capability changes. Closing it cancels the attempt without discarding existing access.
+  capabilities: The composer and Settings reflect whether access is missing, connected or expired. Expiry affects only the relevant capability; signing out clears access and removes the model account that came with the sign-in, as signing out of any platform does.
+  first-run: First run is the same as without the sign-in. The preferences screen offers only Continue; the model choice keeps the build's order, with the sign-in in place of the login it stands for whatever its state, and signing in there, or choosing a sign-in already there, enters the app.
+  one-place: In Settings the sign-in sits among the AI model accounts, offered as a login while signed out and shown as one card once signed in. A model account that comes with it is chosen and edited in that card, and a login it stands for is not offered separately.
+  one-indicator: The composer shows one account indicator that also carries the selected model's quota.
+  tool-access: Only the bound command receives organization access, and it stops receiving it after sign-out.
+  withdrawal: If earlier access could not be withdrawn, Halo warns that it may still work and offers Retry rather than claiming sign-out succeeded.
+  restoration: Halo shows that it is checking existing access rather than asking me to sign in before the check finishes.
+  takeover: A personal account of the same model service left from before the organization sign-in becomes the organization's account once it connects, keeping my selected model and the conversations that use it; any other personal account of that service is removed, and none comes back after signing out.
+  direct-account: Signing in through the sign-in window's direct account option signs in the organization's model account itself, never a separate personal one, and it keeps working when the organization sign-in ends or expires. The card shows it signed in with the signed-in person and offers Sign out, which removes it as signing out of any platform does, and the organization's Sign in, which lands on the same account; signing in again never adds another account.
+  store-identity: Sharing to the store uses the organization's model account, whichever way it was signed in, and asks me to sign in through the organization sign-in window rather than a separate browser login; signed out, the store treats me as signed out.
+scenarios:
+  - id: settings.organization-sign-in.signed-out
+    title: Chat with an existing model while signed out
+    verifies: [optional, capabilities, one-place]
+    platforms: &desktop [darwin, win32, linux]
+    profiles: &regression [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: &engine [halo-sdk]
+    preconditions:
+      - Organization sign-in is configured and no access has been granted. A local scripted model is configured separately.
+    steps:
+      - Open a conversation and send a message. Open the AI model settings.
+    expected:
+      - The composer invites me to sign in, my chat gets a reply, and the AI model logins offer the organization sign-in, naming all three capabilities.
+  - id: settings.organization-sign-in.home
+    title: Sign in directly from the launch home without changing my model
+    verifies: [optional, window]
+    platforms: *desktop
+    profiles: *regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: *engine
+    steps: [Open the named organization action on the home composer. Cancel and try again.]
+    expected: [The organization window opens directly and signing in leaves the selected model unchanged.]
+  - id: settings.organization-sign-in.first-run
+    title: Sign in from the model choice with a preconfigured model
+    verifies: [optional, first-run, window]
+    platforms: *desktop
+    profiles: *regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: *engine
+    steps: [Continue past the preferences screen. Sign in from the model choice.]
+    expected: [The preferences screen offers only Continue. The model choice offers the sign-in in place of the login it stands for, and signing in opens home with the same model and no second account sign-in.]
+  - id: settings.organization-sign-in.first-run-restored
+    title: Find an earlier sign-in on the model choice
+    verifies: [first-run, restoration]
+    platforms: *desktop
+    profiles: *regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: *engine
+    preconditions:
+      - First run on a computer that still holds an earlier organization sign-in, which Halo restores quietly.
+    steps: [Continue past the preferences screen and wait on the model choice. Choose the organization entry once it shows who is signed in.]
+    expected: [The entry keeps its place after the recommended plan while the sign-in is checked and cannot be chosen until then; it then names the person signed in, and choosing it opens home with the same model and no second sign-in.]
+  - id: settings.organization-sign-in.no-model
+    title: Defer organization access and model setup independently
+    verifies: [optional, first-run, window]
+    platforms: *desktop
+    profiles: *regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: *engine
+    steps: [Continue past the preferences screen on a first-run profile without a model. Cancel the sign-in on the model choice, then defer model setup.]
+    expected: [Model setup stays available and skipping it does not select a model.]
+  - id: settings.organization-sign-in.lifecycle
+    title: Sign in, cancel a renewal, inspect one expiry, and sign out
+    verifies: [window, capabilities, one-place]
+    platforms: *desktop
+    profiles: *regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: *engine
+    preconditions:
+      - The unpackaged desktop app is configured with the loopback organization sign-in fixture.
+    steps:
+      - Open sign-in from the composer and confirm using the mock phone method.
+      - Start another sign-in and expire only Mail while the window is open. Close the window without confirming.
+      - Check the composer and the organization card among the AI model accounts, retry the model account the card lists, then sign out from the card.
+    expected:
+      - Confirmation closes the window and connects every capability, and the card replaces the login option.
+      - The model account that no account server can exchange for is listed as not connected with a retry; retrying says it could not connect and leaves it not connected.
+      - A capability update leaves the sign-in window open. Closing it cancels that attempt without signing me out or changing the remaining access.
+      - The composer and the card draw attention to expired Mail; Models and Internal systems remain connected. Signing out names what stops working, resets access and offers the login again.
+  - id: settings.organization-sign-in.restore
+    title: Wait for existing access to be restored
+    verifies: [restoration]
+    platforms: *desktop
+    profiles: *regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: *engine
+    steps:
+      - Launch with the mock configured to restore access silently and observe the composer indicator until it settles.
+    expected:
+      - The indicator shows a pending check and then connected access, with no sign-in warning in between.
+  - id: settings.organization-sign-in.unconfigured
+    title: Omit organization sign-in from an unconfigured build
+    verifies: [optional]
+    platforms: *desktop
+    profiles: *regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: *engine
+    steps:
+      - Launch the unpackaged app without organization sign-in and open the composer and Settings.
+    expected:
+      - Neither the composer indicator nor the Settings card appears.
+  - id: settings.organization-sign-in.bound-tool
+    title: Use a bound tool only while signed in
+    verifies: [tool-access]
+    platforms: [darwin, linux]
+    profiles: *regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: *engine
+    steps:
+      - Sign in and run the bundled probe commands from a Halo terminal. Sign out and run the same commands again.
+    expected:
+      - Only the bound command sees the mock credential while signed in. Neither command sees it after sign-out.
+  - id: settings.organization-sign-in.withdrawal-pending
+    title: See and recover from incomplete credential withdrawal
+    verifies: [withdrawal]
+    platforms: [darwin, linux]
+    profiles: *regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: *engine
+    preconditions:
+      - The test application runs without elevated privileges so it cannot withdraw credentials from a non-writable directory.
+    steps:
+      - Sign out while the credential directory is non-writable. Restore its permissions and select Retry.
+    expected:
+      - Settings warns that earlier access may still work, and confirms sign-out only after Retry completes.
+  - id: settings.organization-sign-in.model-account
+    title: Use the model account that came with the sign-in
+    verifies: [one-place, one-indicator, capabilities]
+    platforms: *desktop
+    profiles: *regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: *engine
+    notes: The fixture places the account in the profile and its provider reports a fixed quota; obtaining a real account through the sign-in is outside this case.
+    preconditions:
+      - The build declares a model account that comes with the organization sign-in, existing access is restored, and that account is in the profile.
+    steps:
+      - Open the AI model settings and choose the account in the organization card. Hover the composer indicator. Start signing out from the card, cancel, then sign out.
+    expected:
+      - The account appears only inside the organization card, which lists it after the capabilities as connected with no retry, and becomes the one used for new chats. The single composer indicator shows its quota with the capabilities and lists the account after them just as the card does. Signing out first warns that its model leaves my models, and cancelling keeps me signed in. Signing out removes the account as any platform's logout does; its model leaves the model picker, my other account is used for new chats, and Settings offers the sign-in again without showing a model.
+  - id: settings.organization-sign-in.personal-takeover
+    title: Keep my model when the organization takes over my earlier personal account
+    verifies: [takeover, one-place]
+    platforms: *desktop
+    profiles: *regression
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    requirements: *engine
+    notes: The loopback fixture cannot yet issue a model account through the sign-in, so the exchange that triggers the takeover is not reachable end to end.
+    preconditions:
+      - The profile holds a personal account of the declared model account type from an earlier version, selected with a model, and a conversation that uses it. Organization sign-in is configured.
+    steps:
+      - Sign in to the organization and open the AI model settings, the model picker and that conversation. Sign out of the organization and open the AI model settings again.
+    expected:
+      - The personal account is no longer listed; the organization card presents its model account, which is still selected with the same model, and the conversation keeps that model.
+      - After sign-out the account is removed as any platform's logout does, the conversation falls back to the model selected for new chats, and no personal account of that service reappears.
+  - id: settings.organization-sign-in.direct-account-restart
+    title: Keep the model account signed in with its own login when Halo starts without the organization sign-in
+    verifies: [direct-account, one-place]
+    platforms: *desktop
+    profiles: *regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: *engine
+    notes: The fixture places an account signed in with its own login in the profile; the login itself is covered by the planned direct-account case.
+    preconditions:
+      - The build declares a model account that comes with the organization sign-in, no organization access is restored, and the profile holds that account signed in with its own login and selected.
+    steps:
+      - Start Halo and hover the composer indicator. Open the AI model settings and the organization card. Sign out from the card.
+    expected:
+      - After the start the account is still there and still the one used for new chats; the indicator is calm with no invitation, and its panel names the person and lists the model account as connected.
+      - The card shows the model and the person, lists only the model account and no tools, offers Sign in beside Sign out, and its confirmation names the model leaving my models without offering to remove this computer's authorization.
+      - Signing out removes the account as any platform's logout does, and the card's place offers the sign-in again.
+  - id: settings.organization-sign-in.direct-account
+    title: Sign in the organization's model account through its own login, then sign in the organization's way from the card
+    verifies: [direct-account, one-place, store-identity]
+    platforms: *desktop
+    profiles: *regression
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    requirements: *engine
+    notes: The loopback fixture offers no direct account option and cannot issue a model account through the sign-in, so neither login is reachable end to end.
+    preconditions:
+      - The build declares a model account that comes with the organization sign-in and offers its own login as an alternative. The profile may hold a personal account of that service from an earlier version.
+    steps:
+      - Open the sign-in window and choose the direct account option, then open the AI model settings and the composer indicator.
+      - Open sharing to the store.
+      - Restart Halo without the organization sign-in, then open the AI model settings.
+      - Select Sign in on the card and sign in through the organization's own sign-in.
+      - Select Sign out on the card.
+    expected:
+      - After the direct login only the organization card lists that service, signed in with the model account connected and no separate personal account of that service; the card names the signed-in person and offers Sign out and the organization's Sign in, and the composer indicator stays calm.
+      - Sharing to the store does not ask for another login.
+      - After the restart the account is still signed in and selectable.
+      - After the organization sign-in, internal systems are connected, the model account is still the same one account in the card, and conversations that used it keep their model.
+      - After sign-out the account is removed as any platform's logout does, and the card offers the sign-in again.

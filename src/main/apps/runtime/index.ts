@@ -76,6 +76,7 @@ import { TEAM_MCP_SERVER_NAME } from '../../../shared/apps/team-types'
 import { registerAppBridge } from '../../services/app-bridge'
 import { getSkillLibrary } from '../skills'
 import { registerToolset } from '../../services/agent/toolsets/registry'
+import { registerSpaceChatToolsets } from './space-toolsets'
 import { handleMcpAppsChange } from '../../services/agent/session-manager'
 import { handleMcpAppsChangeForStatus } from '../../services/agent/mcp-probe'
 import type { AppRuntimeService } from './types'
@@ -161,6 +162,9 @@ export { mutateWorkspace } from './workspace-mutations'
 
 // Re-export inbound dispatch
 export { dispatchInboundMessage } from './dispatch-inbound'
+
+// What the settings screen does with the mailbox an organization sign-in brings
+export { forgetOrgMailboxClientPassword, reconnectOrgMailbox, saveOrgMailboxClientPassword } from './mail-accounts'
 
 // Re-export intentional-stop marker (called by IPC/HTTP stop handlers, read by app-chat.ts)
 export { markIntentionalStop } from './intentional-stop'
@@ -324,6 +328,7 @@ async function initializeAppRuntime(deps: InitAppRuntimeDeps): Promise<AppRuntim
     isAvailable: () => true,
     createServer: (scope) => createSpaceTeamMcpServer(scope),
   })
+  registerSpaceChatToolsets()
   // Keep the shared MCP status cache honest: probe on enable/install/update,
   // drop stale entries on pause/uninstall.
   onMcpAppsChange(handleMcpAppsChangeForStatus)

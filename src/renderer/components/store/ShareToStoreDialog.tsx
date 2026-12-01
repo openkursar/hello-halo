@@ -71,6 +71,7 @@ import { readDirectoryEntryToMap, readFileListToMap } from '../apps/file-read-ut
 import { FileImportZone } from '../apps/FileImportZone'
 import { AppTypeIcon } from './AppTypeIcon'
 import { AuthorField } from './AuthorField'
+import { signInToStore } from './store-sign-in'
 import { loadStoredAuthor, saveAuthor } from './publish-author'
 import { publishDraftKey, loadPublishDraft, savePublishDraft, clearPublishDraft } from './publish-draft'
 import { useStoreCategories, categoryDisplay } from '../../hooks/useStoreCategories'
@@ -297,13 +298,12 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, initial
     return () => { cancelled = true }
   }, [isAccountIdentity])
 
-  // Sign in from inside the dialog (system-browser OAuth), then reveal the form.
+  // Sign in from inside the dialog, then reveal the form.
   const handleSignIn = useCallback(async () => {
     if (signingIn) return
     setSigningIn(true)
     try {
-      const res = await api.storeEnsureSignedIn()
-      if (res.success && res.data) {
+      if (await signInToStore()) {
         const idRes = await api.storeGetIdentity()
         const uid = idRes.success ? idRes.data?.uid : undefined
         if (uid) setAuthor(uid)
@@ -937,10 +937,9 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, initial
     if (signingIn) return
     setSigningIn(true)
     try {
-      // force: the current token was just rejected (401), so re-run OAuth to mint
-      // a fresh one instead of getting the stale token handed back.
-      const res = await api.storeEnsureSignedIn(true)
-      if (res.success && res.data) {
+      // force: the current token was just rejected (401), so a fresh one is
+      // minted instead of getting the stale token handed back.
+      if (await signInToStore(true)) {
         setAuthExpired(false)
         void handleSubmit()
       }

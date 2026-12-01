@@ -118,6 +118,18 @@ describe('buildDshLaunchSpec', () => {
     expect(env.PATH).toBe('/opt/homebrew/bin:/usr/bin')
   })
 
+  it('gives the runtime the session variables it was handed, without touching PATH', () => {
+    setPlatform('darwin')
+    process.env.PATH = '/usr/bin'
+    detectGitBash.mockReturnValue({ found: true, path: '/bin/bash', source: 'system' })
+
+    const env = build({ sessionEnv: { EC_BROKER_COMMAND: '["broker"]' } })
+
+    expect(env.PATH).toBe('/usr/bin')
+    expect(env.EC_BROKER_COMMAND).toBe('["broker"]')
+    expect(build().EC_BROKER_COMMAND).toBeUndefined()
+  })
+
   it('omits the shell variable when none was found, leaving the config to fall back', () => {
     setPlatform('win32')
     detectGitBash.mockReturnValue({ found: false, path: null, source: null })

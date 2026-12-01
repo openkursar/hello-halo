@@ -42,6 +42,8 @@ import { assertDelegatedAuthReady } from './cli-auth'
 import { waitForSdkInitialization } from './initialization'
 import { getDeviceIdentity } from '../../foundation/device-identity'
 import { applyOfficeRuntimeEnv } from '../office-runtime'
+import { applyOrganizationEnvironment } from './session-host-env'
+import { orgConversationKey, orgReminderHooks } from './org-context'
 import { applyProxyEnv, mcpServerUrls } from '../proxy-policy'
 import { WorkingDirectoryUnavailableError } from './working-dir'
 import { createMemoryWriteHooks, type MemoryWriteGuardConfig } from '../../platform/memory'
@@ -269,7 +271,13 @@ export interface SessionSdkOptionsParams {
 }
 
 /** A session the user is, in effect, running: chat, automation, a team member's turn. */
-export type UserSessionSdkOptionsParams = SessionSdkOptionsParams
+export interface UserSessionSdkOptionsParams extends SessionSdkOptionsParams {
+  /**
+   * Whether the session's programs get the organization sign-in's variables:
+   * only a session serving the owner, never one built for someone else's turn.
+   */
+  organizationAccess: boolean
+}
 
 /** A background task nobody asked for by name. It carries no session-shaped extras. */
 export type InternalTaskSdkOptionsParams = Pick<
@@ -469,6 +477,9 @@ export function computeCredentialsFingerprint(sdkOptions: Record<string, any>): 
     // So is the picked level baked into the router key. It can change while
     // the level above does not: picking the value Model Config already has.
     String(sdkOptions.pickedReasoningEffort ?? ''),
+    // Organization sign-in variables are fixed at spawn too: signing in or out
+    // rebuilds an idle session so its programs see the current access point.
+    ...(sdkOptions.orgSessionEnv ? [`org:${String(sdkOptions.orgSessionEnv)}`] : []),
   ].join('|')
   return createHash('sha256').update(material).digest('hex').slice(0, 16)
 }
@@ -967,7 +978,14 @@ const unpricedModelsLogged = new Set<string>()
 export async function buildUserSessionSdkOptions(
   params: UserSessionSdkOptionsParams
 ): Promise<Record<string, any>> {
-  return assembleSdkOptions(params, readUserAgentSettings())
+  const sdkOptions = await assembleSdkOptions(params, readUserAgentSettings())
+  if (params.organizationAccess) applyOrganizationEnvironment(sdkOptions)
+  const engineId = sdkOptions.engineId as EngineId
+  const orgHooks = getEngineCapabilities(engineId)?.features.hooks
+    ? orgReminderHooks(orgConversationKey(params.spaceId, params.conversationId), engineId)
+    : undefined
+  if (orgHooks) addSdkHooks(sdkOptions, orgHooks)
+  return sdkOptions
 }
 
 /**

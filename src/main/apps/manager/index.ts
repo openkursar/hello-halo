@@ -32,11 +32,12 @@ import { getHaloDir } from '../../foundation/config.service'
 import { AppManagerStore } from './store'
 import { createAppManagerService } from './service'
 import { MIGRATION_NAMESPACE, migrations } from './migrations'
-import type { AppManagerService } from './types'
+import type { AppManagerService, ManagedToolSkillInput } from './types'
 
 // Re-export types for consumers
 export type {
   AppManagerService,
+  ManagedToolSkillInput,
   InstalledApp,
   AppStatus,
   RunOutcome,
@@ -51,6 +52,7 @@ export type {
 // Re-export helpers
 export { isBuiltinApp } from './types'
 export { getCapabilityInventory, getPersonConnectionAccess } from './capability-inventory'
+export { isManagedToolSkillRecordId } from './managed-tool-skill'
 
 // Re-export error types
 export {
@@ -77,6 +79,27 @@ let managerInstance: AppManagerService | null = null
  */
 export function getAppManager(): AppManagerService | null {
   return managerInstance
+}
+
+function requireManager(): AppManagerService {
+  if (!managerInstance) throw new Error('App Manager is not initialized')
+  return managerInstance
+}
+
+export async function reconcileManagedToolSkill(input: ManagedToolSkillInput): Promise<string | null> {
+  return requireManager().reconcileManagedToolSkill(input)
+}
+
+export async function removeManagedToolSkill(toolId: string): Promise<void> {
+  await requireManager().removeManagedToolSkill(toolId)
+}
+
+export function listManagedToolSkillIds(): string[] {
+  return requireManager().listManagedToolSkillIds()
+}
+
+export function listManagedToolSkillFolders(include?: (toolId: string) => boolean): string[] {
+  return requireManager().listManagedToolSkillFolders(include)
 }
 
 // ============================================

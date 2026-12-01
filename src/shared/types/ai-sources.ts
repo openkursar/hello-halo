@@ -276,8 +276,18 @@ export interface AISource {
   // ===== Basic Info (Required) =====
   /** Unique identifier, UUID format */
   id: string
-  /** This account is maintained from the server deployment environment. */
-  managedBy?: 'server-env'
+  /**
+   * Who maintains this account instead of the user: `server-env` — the server
+   * deployment environment; `organization` — the one account of its type, which
+   * the organization sign-in presents and signs in.
+   */
+  managedBy?: 'server-env' | 'organization'
+  /**
+   * The organization's account signed in through the account's own login
+   * instead of the organization sign-in: it renews and signs out like any
+   * account and outlasts the organization sign-in. Set only by sign-ins.
+   */
+  signedInWith?: 'direct'
   /** Display name, user-defined */
   name: string
   /** Provider ID (e.g., 'anthropic', 'deepseek', 'custom') */
@@ -642,6 +652,15 @@ export function getCurrentSource(config: AISourcesConfig): AISource | null {
 }
 
 /**
+ * The organization's account holding a credential the organization sign-in
+ * issued, as opposed to one from the account's own login, which renews and
+ * signs out like any account's.
+ */
+export function isOrganizationIssued(source: Pick<AISource, 'managedBy' | 'signedInWith'>): boolean {
+  return source.managedBy === 'organization' && !source.signedInWith
+}
+
+/**
  * Get source by ID
  */
 export function getSourceById(config: AISourcesConfig, id: string): AISource | null {
@@ -998,6 +1017,12 @@ export interface AuthProviderConfig {
    * API-key form via `preset.docs`.
    */
   docs?: ProviderDocsLink
+  /**
+   * Set by the host from `enterpriseIdentity.modelAccounts`, never by
+   * product.json here: this account comes with the organization sign-in, which
+   * is offered in place of the provider's own login.
+   */
+  organizationSignIn?: true
 }
 
 // ============================================================================

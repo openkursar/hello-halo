@@ -28,7 +28,7 @@
  */
 
 import { writeFile } from 'fs/promises'
-import { join } from 'path'
+import { basename, join } from 'path'
 import { randomUUID } from 'crypto'
 import { getAppManager } from '../manager'
 import { analytics } from '../../services/analytics/analytics.service'
@@ -46,7 +46,7 @@ import {
 import { emitAgentEvent } from '../../services/agent/events'
 import { addSdkHooks } from '../../services/agent/sdk-config'
 import { applyReasoningEffort, applyEffectiveReasoning, pickReasoningEffort } from '../../services/agent/reasoning-effort'
-import { captureDelegatedModelContext } from '../../services/agent'
+import { captureDelegatedModelContext, markMcpServerSettings, orgConversationKey, prepareOrgReminder } from '../../services/agent'
 import { validateModelSelectionRestore } from '@hello-halo/agent-sdk/collaboration'
 import { prepareSubagentModelMetadata } from '../../services/agent'
 import type { ReasoningEffortLevel } from '../../../shared/constants/reasoning-effort'
@@ -123,7 +123,7 @@ import {
   decideDelegatedTool,
   turnFileExportRefusal,
 } from './delegation-gate'
-import { grantedSkillFolders, inertCommandText, turnSkillAccess, type TurnSkillAccess } from './turn-skills'
+import { allowsToolSkills, grantedSkillFolders, inertCommandText, opensWithWithheldSkill, turnSkillAccess, type TurnSkill, type TurnSkillAccess } from './turn-skills'
 import { listLoadableSkillCopies } from '../skill-discovery'
 import { allowsCollaboration, allowsBuiltin, allowsCapability, colleagueReach, intersectPolicies, SKILL_TOOL } from '../../../shared/apps/capability-policy'
 import type { CapabilityMode, CapabilityPolicy } from '../../../shared/apps/capability-policy'
@@ -150,6 +150,8 @@ import { buildBaseToolset } from '../../services/agent/toolsets/base'
 import { createOcrMcpServer } from '../../services/ocr'
 import { createApiRefMcpServer } from '../../services/api-ref'
 import { createEmailMcpServer } from '../../services/email-mcp'
+import { getToolCredentialBindings } from '../../services/enterprise-identity'
+import { calendarOffered, listMailAccounts, mailAccountSource, organizationMailboxSignIn } from './mail-accounts'
 import { createConversationCollabMcpServer, resolveConversationCollab } from './conversation-collab'
 import { withheldWebSearch, withholdWebSearchBuiltins } from './web-search-switch'
 import { getSpace, getSpaceDir, isSpaceMemoryEnabled } from '../../services/space.service'
@@ -865,7 +867,7 @@ async function runAppChatTurn(
       })
   const usesAIBrowser = resolvePermission(app, 'ai-browser')
   const usesTerminal = resolvePermission(app, 'ai-terminal') && isTerminalAvailable()
-  const usesEmail = resolvePermission(app, 'email') // gated on channel config downstream
+  const usesEmail = resolvePermission(app, 'email') // gated on a usable mailbox downstream
   const usesImPush = resolvePermission(app, 'im-push') // AI-driven IM push
 
   // Runtime facts a capability toggle cannot convey: a capability can be ON yet
@@ -980,6 +982,16 @@ async function runAppChatTurn(
   // nothing on.
   const servedOrigin: TeamRequestOrigin | undefined = permCtx?.isOwner === false ? 'guest' : origin ?? participant?.execution.origin
   const relayedOrigin = delegation ? servedOrigin : undefined
+  // The organization sign-in is the owner's own identity: its mailbox, its
+  // session variables, its bound tools and what the model is told about it go
+  // to a turn serving the owner only, whatever the policy grants anyone else.
+  const servesOwner = servedOrigin === undefined
+  // The mailbox tools read the mailboxes on each call, so only this scope is
+  // marked on the server: a session reused across owner and colleague turns is rebuilt.
+  const mailScope = { organization: servesOwner }
+  const mailboxes = usesEmail ? await listMailAccounts(mailScope) : []
+  const mailboxAvailable = mailboxes.length > 0
+  const mailCalendar = calendarOffered(mailboxes)
 
   // The chat's own browser context (native chats keep it between turns; see
   // app-chat-browser). Losing the permission ends it: a context nobody may use
@@ -1102,11 +1114,12 @@ async function runAppChatTurn(
     ...(conversationCollab
       ? { 'halo-conversations': await createConversationCollabMcpServer({ spaceId, conversationId }, conversationCollab) }
       : {}),
-    ...(usesEmail && config.notificationChannels?.email?.enabled
+    ...(mailboxAvailable
       ? {
-          'halo-email': createEmailMcpServer(config.notificationChannels.email, {
+          'halo-email': markMcpServerSettings(createEmailMcpServer(mailAccountSource(mailScope), {
+            calendar: mailCalendar,
             refuseAttachment: filePath => turnFileExportRefusal(conversationId, filePath),
-          }),
+          }), { ...mailScope, calendar: mailCalendar }),
         }
       : {}),
     // Inject file-send tool when the originating IM channel supports file delivery
@@ -1167,6 +1180,7 @@ async function runAppChatTurn(
   const sdkOptions = await buildUserSessionSdkOptions({
     engineId,
     selfApiAccess: usesHaloApi,
+    organizationAccess: servesOwner,
     credentials: resolvedCreds,
     workDir,
     electronPath,
@@ -1237,7 +1251,22 @@ async function runAppChatTurn(
 
   let applied: ReturnType<typeof applyCapabilityPolicy> | null = null
   let turnSkills: TurnSkillAccess | undefined
+  // A delegation lends Halo's capabilities; the owner's organization identity is
+  // never among them, however wide it is. The skills of tools that run with the
+  // owner's sign-in therefore never load for someone else's request.
+  const boundTools = new Set(getToolCredentialBindings().map(binding => binding.toolId))
+  const withheldToolFolders = !servesOwner && boundTools.size > 0
+    ? getAppManager()?.listManagedToolSkillFolders(toolId => boundTools.has(toolId)) ?? []
+    : []
+  // Halo writes these skills itself and lists only untouched ones, so each
+  // folder bears the skill's name; no skill file needs reading to know it.
+  const withheldSkills: TurnSkill[] = [...new Map(withheldToolFolders.map(folder => [basename(folder), folder])).entries()]
+    .map(([name, path]) => ({ dirName: name, name, path, granted: false, refusal: null, tool: true }))
   if (delegation) {
+    // Halo's command-line tool skills load with the shell, not with the skill list (turn-skills).
+    const toolSkillFolders = getAppManager()?.listManagedToolSkillFolders(toolId => !boundTools.has(toolId)) ?? []
+    const keepSkillTool = toolSkillFolders.length > 0
+      && allowsToolSkills(delegation.policy, delegation.mode, sdkOptions.disallowedTools ?? [])
     applied = applyCapabilityPolicy(sdkOptions, {
       policy: delegation.policy,
       mode: delegation.mode,
@@ -1250,6 +1279,7 @@ async function runAppChatTurn(
       // human's own IM guest has no such channel.
       alwaysKeep: teamContext || teamToolset ? TEAM_CHANNEL_MCP : undefined,
       keepFileTools: strictFiles,
+      keepSkillTool,
     })
     if (applied.enforced) {
       // A restriction the engine would accept and ignore is worse than one the
@@ -1272,12 +1302,12 @@ async function runAppChatTurn(
       }
       // Which skills this turn may load, measured against what the engine now
       // settles without asking — only where the skill tool exists for it at all.
-      if (allowsBuiltin(delegation.policy, SKILL_TOOL, delegation.mode)) {
+      if (allowsBuiltin(delegation.policy, SKILL_TOOL, delegation.mode) || keepSkillTool) {
         turnSkills = turnSkillAccess(loadableSkills(), delegation.policy, delegation.mode, {
           allowedRules: sdkOptions.allowedTools ?? [],
           disallowed: sdkOptions.disallowedTools ?? [],
           hooked: strictFiles ? [SKILL_TOOL, ...FILE_TOOLS] : [SKILL_TOOL],
-        })
+        }, toolSkillFolders, withheldToolFolders)
       }
     }
     console.log(
@@ -1298,6 +1328,9 @@ async function runAppChatTurn(
       )
     }
     addSdkHooks(sdkOptions, createDelegationAuditHooks(conversationId))
+    // Every recorded session carries the skill gate, so one reused for a later
+    // full-reach turn still keeps that turn from the owner's sign-in skills.
+    addSdkHooks(sdkOptions, createSkillGateHooks(conversationId))
     console.log(`[AppChat][${appId}] Borrowed turn (teammate=${teamContext?.fromAppId ?? 'person'}, origin=${origin}): full reach, recorded`)
   }
   const mounted = sdkOptions.mcpServers ?? mcpServers
@@ -1317,7 +1350,8 @@ async function runAppChatTurn(
     modelInfo: resolvedCreds.displayModel,
     disabledCapabilities: buildDisabledCapabilitiesGuidance(app) ?? undefined,
     unconfiguredCapabilities: buildUnconfiguredCapabilitiesGuidance(app, {
-      emailChannelConfigured: notifyAvail.emailChannelConfigured,
+      mailboxAvailable,
+      organizationMailboxSignIn: organizationMailboxSignIn(mailScope),
       imContactsAvailable: notifyAvail.imContactsAvailable,
     }) ?? undefined,
     standingTeams: haloApiAvailable ? listStandingTeams(appId) : undefined,
@@ -1404,7 +1438,7 @@ async function runAppChatTurn(
     })
     if (applied?.enforced && fallback?.filePaths.length) return false
     const input = (fallback?.contextBlock ?? '') + text
-    return { text: applied?.enforced ? inertCommandText(input) : input, images: fallback ? undefined : liveImages }
+    return { text: applied?.enforced || opensWithWithheldSkill(input, withheldSkills) ? inertCommandText(input) : input, images: fallback ? undefined : liveImages }
   })
   stampTurnIdentity()
 
@@ -1425,6 +1459,7 @@ async function runAppChatTurn(
         ? { files: { ...turnFileAccess, skillFolders: grantedSkillFolders(turnSkills) } }
         : {}),
       ...(applied?.enforced && turnSkills ? { skills: turnSkills } : {}),
+      ...(withheldSkills.length > 0 ? { withheldSkills } : {}),
       ...(recordsCalls && borrowedTeamTurn && teamContext
         ? {
             audit: {
@@ -1658,7 +1693,9 @@ async function runAppChatTurn(
     // goes without it: the engine routes a command only while it opens the text.
     // With the non-vision fallback active, image blocks are replaced by the
     // injected attachment-paths block.
+    const orgReminder = prepareOrgReminder(orgConversationKey(spaceId, conversationId), message, servesOwner)
     const turnText = formatCanvasContext(request.canvasContext)
+      + orgReminder.context
       + formatTurnAttachments({ references: request.references, workDir })
       + (imageFallback?.contextBlock ?? '') + (restrictionNotice ? `${restrictionNotice}\n\n` : '')
       + (workspaceNotice.context && !opensWithSlashCommand(message) ? `${workspaceNotice.context}\n\n` : '') + message
@@ -1673,9 +1710,9 @@ async function runAppChatTurn(
         )
 
     const messageText = memoryPreamble + turnText
-    // A borrowed turn's message never runs as a command (turn-skills).
+    // A borrowed turn's message never runs as a command, nor runs a skill the turn may not load (turn-skills).
     const messageContent = buildMessageContent(
-      applied?.enforced ? inertCommandText(messageText) : messageText,
+      applied?.enforced || opensWithWithheldSkill(messageText, withheldSkills) ? inertCommandText(messageText) : messageText,
       imageFallback ? undefined : images
     )
 
@@ -1723,6 +1760,7 @@ async function runAppChatTurn(
         await sessionLease.send({ type: 'user', message: { role: 'user', content: messageContent } } as any, error => reportPreInitFailure(error as Error))
       }
       dispatchAccepted = true
+      orgReminder.delivered()
       if (!opensWithSlashCommand(message)) workspaceNotice.delivered()
     } catch (sendErr) {
       // Nothing reached CC, so no turn will arrive to settle this round.

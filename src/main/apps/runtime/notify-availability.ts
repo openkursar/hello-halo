@@ -21,8 +21,6 @@ import type { ImSessionRecord } from '../../../shared/types/im-channel'
 export interface NotifyAvailability {
   /** notify_channel is loaded: at least one external channel is enabled. */
   channelsConfigured: boolean
-  /** The email channel specifically is configured & enabled (maps to the Email capability). */
-  emailChannelConfigured: boolean
   /** At least one pushable IM contact exists for this digital human. */
   imContactsAvailable: boolean
   /** notify_bot is loaded: im-push is granted AND a pushable contact exists. */
@@ -46,13 +44,11 @@ export function resolveNotifyAvailability(
   imSessions: ImSessionRecord[]
 ): NotifyAvailability {
   const channelsConfigured = getEnabledChannels(channels).length > 0
-  const emailChannelConfigured = !!channels?.email?.enabled
   const imContactsAvailable = imSessions.length > 0
   const notifyBotAvailable = resolvePermission(app, 'im-push') && imContactsAvailable
 
   return {
     channelsConfigured,
-    emailChannelConfigured,
     imContactsAvailable,
     notifyBotAvailable,
     anyNotifyToolAvailable: channelsConfigured || notifyBotAvailable,

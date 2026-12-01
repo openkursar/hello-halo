@@ -157,14 +157,16 @@ export interface RegistryAdapter {
 
   /**
    * Handshake: which store surfaces this backend advertises. Returns null
-   * when the source has no such endpoint.
+   * when the source has no such endpoint, and undefined when it could not be
+   * read just now with nothing known from before (a transient fault: ask
+   * again later).
    *
    * The result gates UI surfaces ONLY. It must never gate whether another driver
    * method is invoked — the endpoints mount on independent server-side
    * conditions, so a reachable ledger can coexist with an absent handshake.
    * See DESIGN.md §3.1.
    */
-  serverFeatures?(source: RegistrySource): Promise<ServerFeatures | null>
+  serverFeatures?(source: RegistrySource): Promise<ServerFeatures | null | undefined>
 
   /**
    * Open an install order against the source's ledger and receive the bundle
@@ -185,6 +187,25 @@ export interface RegistryAdapter {
 
   /** Take down one of the caller's own published apps. */
   unpublish?(source: RegistrySource, slug: string, auth: RegistryAuth): Promise<void>
+
+  /**
+   * The administrator-reviewed CLI tool catalog, read without an account so
+   * every device stays in step; `absent` when the source serves none. With
+   * `validator` (an earlier ETag) an unchanged catalog answers `unchanged`
+   * without a body. Payload validated by the caller.
+   */
+  fetchCliCatalog?(source: RegistrySource, validator?: string): Promise<PageDocumentResult>
+
+  /**
+   * Download one CLI bundle named by a catalog `downloadUrl`, without an
+   * account. The driver resolves it against the source itself, refuses any
+   * other origin and refuses bodies larger than `maxBytes`.
+   */
+  downloadCliPackage?(
+    source: RegistrySource,
+    downloadUrl: string,
+    maxBytes: number,
+  ): Promise<Uint8Array>
 
   // ── Page-level documents (optional) ──────────────────────────────────────
   // One chip row, one discover page: merging N answers has no meaning, so only

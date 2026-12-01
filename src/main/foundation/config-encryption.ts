@@ -109,6 +109,9 @@ function visitSensitiveFields(config: Record<string, unknown>, fn: Visitor): voi
     }
   }
 
+  const orgMailbox = config.organizationMailbox as Record<string, unknown> | undefined
+  if (orgMailbox && typeof orgMailbox.password === 'string') fn(orgMailbox, 'password', 'organizationMailbox.password', 'Work mailbox client password')
+
   // Notification channels
   const nc = config.notificationChannels as Record<string, Record<string, unknown>> | undefined
   if (nc) {
@@ -368,6 +371,8 @@ export function unmaskSentinels(
       restoreMap(iMcp[name]?.headers, eMcp[name]?.headers)
     }
   }
+
+  restore(incoming.organizationMailbox, existing.organizationMailbox, 'password')
 
   // Notification channels
   const iNc = incoming.notificationChannels as Record<string, Record<string, unknown>> | undefined

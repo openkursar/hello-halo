@@ -5,8 +5,8 @@ export {
 export { discoverPersonalSkills, inspectSkill, readSkillMetadata, parseSkillMetadata } from './discovery'
 export type { DiscoveredSkill, SkillMetadata } from './discovery'
 export {
-  insideAsar, readSkillPackage, writeSkillPackage, writeSkillContent, moveSkillFiles,
-  skillRevision, skillPackageDigest, withoutIncidentalFiles, assertSkillRevision, skillRemovalPath, prepareSkillPackage, prepareSkillRemoval,
+  HALO_SKILL_MARK, insideAsar, readSkillPackage, writeSkillPackage, writeSkillContent, moveSkillFiles,
+  skillRevision, skillPackageDigest, skillPackageFromBytes, withoutIncidentalFiles, assertSkillRevision, skillRemovalPath, prepareSkillPackage, prepareSkillRemoval,
 } from './files'
 export type { SkillPackage } from './files'
 export { readSkillPreference, writeSkillPreference, removeSkillPreference } from './preferences'

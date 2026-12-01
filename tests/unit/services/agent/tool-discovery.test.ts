@@ -64,7 +64,7 @@ describe('Halo tool discovery policy', () => {
   it('defers browser and terminal while retaining core and unknown services eagerly', () => {
     const policies = buildToolDiscoveryOptions({
       canvas: { type: 'sdk' },
-      'halo-apps': { type: 'sdk' }, 'halo-email': { type: 'sdk' },
+      'halo-apps': { type: 'sdk' }, 'halo-email': { type: 'sdk' }, 'halo-notify': { type: 'sdk' },
       'ai-browser': { type: 'sdk' }, 'ai-terminal': { type: 'sdk' },
       'halo-docs': { type: 'sdk' }, 'halo-api-ref': { type: 'sdk' },
       'halo-team': { type: 'sdk' }, 'halo-report': { type: 'sdk' },
@@ -77,6 +77,12 @@ describe('Halo tool discovery policy', () => {
     expect(policies.services['ai-browser']).toEqual({ identity: 'builtin:ai-browser', loading: 'deferred' })
     expect(policies.services['ai-terminal']).not.toHaveProperty('summary')
     expect(buildToolDiscoveryOptions({ 'halo-email': { type: 'http' }, 'ai-browser': { type: 'http' }, toString: { type: 'sdk' } })).toEqual({ services: {} })
+  })
+
+  it('keeps notifications in every request of a digital human\'s chat and automation run', () => {
+    // notify_bot's definition is where the model reads whom it can reach; deferring it would hide that list.
+    const policies = buildToolDiscoveryOptions({ 'halo-notify': { type: 'sdk' }, 'halo-report': { type: 'sdk' } })!
+    expect(policies.services).not.toHaveProperty('halo-notify')
   })
 
   it('uses installed provenance even when a service name matches a built-in', () => {

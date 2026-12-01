@@ -26,6 +26,10 @@ path. The file layer checks a revision before writing. Replacing a package stage
 the complete replacement, checks the old source again, and rolls back on failure.
 Editing instructions alone preserves all supporting resources. Imports retain
 binary bytes; archive traversal and unsafe links are rejected rather than omitted.
+A package as read leaves out Halo's mark in a tool skill folder
+(`HALO_SKILL_MARK`; apps/manager owns its content), so no copy, export, share
+or digest carries it, and replacing the whole package drops it; the revision
+still covers it.
 Deletion moves the selected directory or link to the OS trash, never its resolved
 link target. A failed trash operation does not become permanent deletion.
 

@@ -15,6 +15,7 @@ const deferredBuiltins = new Map([
   ['halo-apps', 'Create and manage digital humans, their settings and installed capabilities.'],
   ['halo-email', 'Read, search and send email through the configured email account.'],
 ])
+// `halo-notify` stays eager: a digital human's notify_bot carries in its definition the contacts it can reach.
 
 // The SDK bounds the summary line and marks a cut; cutting here as well would hide that it is partial.
 function summaryText(value: string | undefined): string | undefined {

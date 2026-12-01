@@ -15,6 +15,7 @@
 
 import { useState } from 'react'
 import { AlertTriangle, Plus, X } from 'lucide-react'
+import { orgSignInOffered } from '../../api/enterprise-identity.api'
 import {
   CAPABILITY_MCP_TOGGLES,
   CAPABILITY_TOOL_GROUPS,
@@ -93,6 +94,11 @@ function CommandAccessFields({
     if (scope === 'full' && access.scope !== 'full') setConfirmingFull(true)
     else onScopeChange(scope)
   }
+  // Commands run as the owner's own system user, so they act with whatever the
+  // owner is signed in to on this computer.
+  const signIns = orgSignInOffered()
+    ? t('Halo does not hand them your organization sign-in, but commands that run as you can still reach it, and with the browser, the sites you are signed in to in Halo\'s browser. Choose "Only these" to keep them to what you allow.')
+    : t('With the browser, they also act on the sites you are signed in to in Halo\'s browser. Choose "Only these" to keep them to what you allow.')
 
   const scopes: { id: BashAccess['scope']; label: string }[] = [
     { id: 'none', label: t('No commands') },
@@ -139,8 +145,9 @@ function CommandAccessFields({
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-destructive" />
           <p className="text-xs text-destructive">
             {audience === 'guest'
-              ? t('Guests can run any command on your computer, including reading, changing or deleting any file — not limited to this workspace.')
-              : t('People on other computers can run any command on your computer, including reading, changing or deleting any file — not limited to this workspace.')}
+              ? t('Guests can run any command on your computer as you, including reading, changing or deleting any file — not limited to this workspace.')
+              : t('People on other computers can run any command on your computer as you, including reading, changing or deleting any file — not limited to this workspace.')}
+            {' '}{signIns}
           </p>
         </div>
       )}
@@ -149,8 +156,8 @@ function CommandAccessFields({
         <ConfirmDialog
           title={t('Allow any command?')}
           message={audience === 'guest'
-            ? t('Guests will be able to run any command on your computer, including reading, changing or deleting any file, without the workspace limit.')
-            : t('People on other computers will be able to run any command on your computer, including reading, changing or deleting any file, without the workspace limit.')}
+            ? `${t('Guests will be able to run any command on your computer as you, including reading, changing or deleting any file, without the workspace limit.')} ${signIns}`
+            : `${t('People on other computers will be able to run any command on your computer as you, including reading, changing or deleting any file, without the workspace limit.')} ${signIns}`}
           confirmLabel={t('Allow any command')}
           cancelLabel={t('Cancel')}
           variant="danger"

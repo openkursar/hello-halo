@@ -32,7 +32,7 @@ vi.mock('../../../../src/main/services/agent/knowledge-context', () => ({
   resolveConversationKnowledgeBaseIds: vi.fn(() => []),
 }))
 const { toolsetRebuild } = vi.hoisted(() => ({ toolsetRebuild: { listener: null as ((id: string) => void) | null } }))
-vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({
+vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({ automaticToolsetsKey: () => '',
   setSessionInvalidator: (listener: (id: string) => void) => { toolsetRebuild.listener = listener },
   buildCreationTimeServers: vi.fn(() => ({})),
   publishToolsetContextMode: vi.fn(),

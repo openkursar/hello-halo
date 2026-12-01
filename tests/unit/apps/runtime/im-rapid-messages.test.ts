@@ -225,6 +225,12 @@ vi.mock('../../../../src/main/services/api-ref', () => ({
   HALO_API_USAGE_GUIDE: 'Halo API usage',
   HALO_API_TOOLSET_ID: 'halo-api-ref',
 }))
+vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  organizationMailboxSignIn: () => undefined,
+  calendarOffered: () => false,
+  listMailAccounts: async () => [],
+  mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
+}))
 vi.mock('../../../../src/main/services/email-mcp', () => ({
   createEmailMcpServer: () => ({ _isMcpServer: true, name: 'halo-email' }),
 }))
@@ -322,7 +328,7 @@ const { app, environment, activityStore } = vi.hoisted(() => ({
   },
   activityStore: { getSessionEnvironment: vi.fn(), deleteSessionEnvironment: vi.fn(), pinSessionEnvironment: vi.fn() },
 }))
-vi.mock('../../../../src/main/apps/manager', () => ({ getAppManager: () => ({ getApp: () => app }) }))
+vi.mock('../../../../src/main/apps/manager', () => ({ getAppManager: () => ({ getApp: () => app, listManagedToolSkillFolders: () => [] }) }))
 vi.mock('../../../../src/main/apps/runtime/execution-environment', () => ({
   resolveChatEnvironment: () => environment,
   resolveChatRecordEnvironment: () => environment,

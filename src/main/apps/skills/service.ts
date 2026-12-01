@@ -14,6 +14,7 @@ import {
 } from '../../services/skills'
 import { withSkillMdName } from '../../../shared/skill-frontmatter'
 import { validateAppSpec } from '../spec'
+import { isManagedToolSkillRecordId } from '../manager'
 import { buildSkillCatalog, listSkillInventory, effectiveSkillCatalog, type SkillCandidate, type SkillLibraryContext } from './catalog'
 import { readSkillPreference, removeSkillPreference, writeSkillPreference } from '../../services/skills'
 
@@ -24,7 +25,9 @@ export interface SkillLibraryDependencies {
 }
 
 function checkRef(ref: SkillRef): void {
-  if (!ref || typeof ref.id !== 'string' || !/^(file:[a-f0-9]{64}|app:[a-zA-Z0-9-]{1,128})$/.test(ref.id)) throw new Error('Invalid skill reference.')
+  // A command-line tool's skill is recorded under an id derived from the tool.
+  if (!ref || typeof ref.id !== 'string' || !(/^(file:[a-f0-9]{64}|app:[a-zA-Z0-9-]{1,128})$/.test(ref.id)
+    || (ref.id.startsWith('app:') && isManagedToolSkillRecordId(ref.id.slice(4))))) throw new Error('Invalid skill reference.')
   if (ref.spaceId !== null && (typeof ref.spaceId !== 'string' || ref.spaceId.length > 128)) throw new Error('Invalid workspace reference.')
 }
 

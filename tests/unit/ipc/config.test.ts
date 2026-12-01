@@ -184,8 +184,10 @@ describe('config IPC model fetching', () => {
 
   it('answers "not saved" while the config file cannot be read, for settings and model sources alike', async () => {
     vi.mocked(getConfig).mockReturnValue({} as any)
+    const connectOrganizationAccount = vi.fn(async () => ({ success: true }))
     vi.mocked(getAISourceManager).mockReturnValue({
       updateSource: vi.fn(() => ({ version: 2, currentId: null, sources: [] })),
+      connectOrganizationAccount,
     } as any)
     vi.mocked(isConfigUnreadable).mockReturnValue(true)
     try {
@@ -196,6 +198,18 @@ describe('config IPC model fetching', () => {
       await expect(handlers.setConfig({ appearance: { theme: 'dark' } }))
         .resolves.toMatchObject({ success: false, code: 'CONFIG_UNREADABLE' })
       await expect(handlers.aiSourcesUpdateSource('a', { name: 'Renamed' }))
+        .resolves.toMatchObject({ success: false, code: 'CONFIG_UNREADABLE' })
+      // No account token is issued that could not be kept.
+      await expect(handlers.aiSourcesConnectOrganizationAccount('cloud'))
+        .resolves.toMatchObject({ success: false, code: 'CONFIG_UNREADABLE' })
+      expect(connectOrganizationAccount).not.toHaveBeenCalled()
+
+      vi.mocked(isConfigUnreadable).mockReturnValue(false)
+      connectOrganizationAccount.mockImplementationOnce(async () => {
+        vi.mocked(isConfigUnreadable).mockReturnValue(true)
+        return { success: true }
+      })
+      await expect(handlers.aiSourcesConnectOrganizationAccount('cloud'))
         .resolves.toMatchObject({ success: false, code: 'CONFIG_UNREADABLE' })
     } finally {
       vi.mocked(isConfigUnreadable).mockReturnValue(false)

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement } from 'react'
 
-const env = vi.hoisted(() => ({ runner: null as any, remote: false, api: {} as any, app: {} as any }))
+const env = vi.hoisted(() => ({ runner: null as any, remote: false, api: {} as any, app: {} as any, orgOffered: false, orgState: null as any }))
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
   useState: (initial: any) => env.runner.state(initial),
@@ -9,6 +9,12 @@ vi.mock('react', async original => ({
   useEffect: (effect: () => void | (() => void), deps: unknown[]) => env.runner.effect(effect, deps),
   useLayoutEffect: () => {},
 }))
+// Without an organization sign-in in this build, its store is never started.
+vi.mock('../../../src/renderer/stores/org-sign-in.store', () => {
+  const store = () => ({ state: env.orgState, readFailed: false, lastResult: null, deviceCode: null, start: () => {}, signIn: async () => 'cancelled', signOut: async () => {}, retry: async () => {} })
+  return { useOrgSignInStore: Object.assign((select: (value: ReturnType<typeof store>) => unknown) => select(store()), { getState: store }) }
+})
+vi.mock('../../../src/renderer/api/enterprise-identity.api', () => ({ orgSignInOffered: () => env.orgOffered }))
 vi.mock('../../../src/renderer/api', () => ({ api: env.api }))
 vi.mock('../../../src/renderer/i18n', () => ({ useTranslation: () => ({ t: (text: string) => text }), getCurrentLanguage: () => 'en' }))
 vi.mock('../../../src/renderer/stores/app.store', () => ({ useAppStore: () => env.app }))
@@ -98,6 +104,8 @@ function deferred<T>() {
 
 beforeEach(() => {
   env.remote = false
+  env.orgOffered = false
+  env.orgState = null
   Object.assign(env.api, {
     isRemoteMode: () => env.remote,
     authGetProviders: vi.fn().mockResolvedValue({ success: true, data: [provider('external-pkce'), provider('device-provider'), provider(CLI_DELEGATED_PROVIDER_ID), provider('preset', { baseUrl: 'https://preset.example' })] }),
@@ -222,6 +230,17 @@ describe('AI sources OAuth UI', () => {
     expect(env.api.authCompleteLogin).toHaveBeenCalledWith('external-pkce', 'code#csrf', 'owned-login')
   })
 
+  it('keeps a login the organization stands for on a remote client, which cannot sign in to the organization', async () => {
+    env.orgOffered = true
+    env.orgState = { status: 'signed-out', name: 'Example Org', capabilities: [], boundTools: [], signingIn: false, canUnbindDevice: false }
+    env.api.authGetProviders.mockResolvedValue({ success: true, data: [provider('external-pkce'), { ...provider('org-cloud'), organizationSignIn: true }] })
+    const { render } = await settings()
+    expect(button(render(), 'org-cloud description')).toBeDefined()
+
+    env.orgState = { ...env.orgState, status: 'active' }
+    expect(button(render(), 'org-cloud description')).toBeUndefined()
+  })
+
   it.each([false, true])('automatically waits for provider-owned login before reloading config (remote=%s)', async remote => {
     env.remote = remote
     env.api.authStartLogin.mockResolvedValue(providerOwnedStart())
@@ -302,7 +321,7 @@ describe('AI sources OAuth UI', () => {
     resolveStart(start('late-login'))
     await flush()
     expect(warn).toHaveBeenCalledTimes(1)
-    expect(warn).toHaveBeenCalledWith('[OAuthLogin] Could not cancel login for external-pkce')
+    expect(warn).toHaveBeenCalledWith('[AccountLogin] Could not cancel login for external-pkce')
     expect(env.api.authCancelLogin).toHaveBeenCalledWith('external-pkce', 'late-login')
     expect(env.api.authCompleteLogin).not.toHaveBeenCalled()
     expect(setConfig).not.toHaveBeenCalled()
@@ -377,6 +396,16 @@ describe('OAuth account editor', () => {
     expect(onSaved).not.toHaveBeenCalled()
   })
 
+  it('offers no name for an account that comes with the organization sign-in, and saves only its overrides', async () => {
+    const { render, onSaved } = editor({ ...account(), managedBy: 'organization', name: 'Example Org' })
+    expect(nodes(render()).some(node => node.type === 'input')).toBe(false)
+    expect(text(render())).not.toContain('Display Name')
+    panel(render()).props.onChange({ 'model-1': { contextWindow: 817000 } })
+    await button(render(), 'Save').props.onClick()
+    expect(env.api.aiSourcesUpdateSource).toHaveBeenCalledWith('account-1', { modelOverrides: { 'model-1': { contextWindow: 817000 } } })
+    expect(onSaved).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps credential details out of the failure log while preserving the visible reason', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const source = { ...account(), accessToken: 'fictional-credential' }
@@ -416,8 +445,9 @@ describe('first-run setup OAuth ownership', () => {
     env.app.config.isFirstLaunch = true
     const runner = new ComponentRunner()
     const render = () => runner.render(SetupPage)
-    expect(render()!.type).toBe(PreferencesStep)
-    render()!.props.onContinue()
+    const preferences = () => nodes(render()).find(node => node.type === PreferencesStep)
+    expect(preferences()).toBeDefined()
+    preferences().props.onContinue()
     expect(nodes(render()).some(node => node.type === LoginSelector)).toBe(true)
   })
 
@@ -502,7 +532,7 @@ describe('first-run setup OAuth ownership', () => {
     resolveStart(start('late-login'))
     await pending
     expect(warn).toHaveBeenCalledTimes(1)
-    expect(warn).toHaveBeenCalledWith('[OAuthLogin] Could not cancel login for external-pkce')
+    expect(warn).toHaveBeenCalledWith('[AccountLogin] Could not cancel login for external-pkce')
     expect(env.api.authCancelLogin).toHaveBeenCalledWith('external-pkce', 'late-login')
     expect(env.api.authCompleteLogin).not.toHaveBeenCalled()
     expect(env.app.enterApp).not.toHaveBeenCalled()

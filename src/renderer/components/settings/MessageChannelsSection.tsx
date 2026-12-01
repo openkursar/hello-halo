@@ -26,6 +26,11 @@ import { api } from '../../api'
 import type { ApiResponse } from '../../api/_shared'
 import { useAppsStore } from '../../stores/apps.store'
 import { useTeamStore } from '../../stores/team.store'
+import { useOrgSignInStore } from '../../stores/org-sign-in.store'
+import { isElectron } from '../../api/transport'
+import { orgSignInOffered } from '../../api/enterprise-identity.api'
+import { OrgMailboxRow } from '../org-sign-in/OrgMailboxRow'
+import { orgMailboxUsesClientPassword } from '../org-sign-in/org-sign-in-view'
 import type { HaloConfig } from '../../types'
 import { resolveLocalizedText } from '../../../shared/types'
 import { NOTIFICATION_CHANNEL_META } from '../../../shared/types/notification-channels'
@@ -925,6 +930,8 @@ interface NotifyChannelCardProps {
   onSave: (type: NotificationChannelType, config: Record<string, unknown>) => Promise<boolean>
   /** Help link this build declares for the channel, if any */
   docs?: ChannelDocsLink
+  /** The mailbox the organization sign-in brings, shown beside the person's own settings. */
+  signedInMailbox?: ReactNode
 }
 
 function NotifyChannelCard({
@@ -934,6 +941,7 @@ function NotifyChannelCard({
   onToggleExpand,
   onSave,
   docs,
+  signedInMailbox,
 }: NotifyChannelCardProps) {
   const { t } = useTranslation()
   const Icon = def.icon
@@ -1084,6 +1092,8 @@ function NotifyChannelCard({
         </div>
       </button>
 
+      {signedInMailbox}
+
       {isExpanded && (
         <div className="px-4 pb-4 pt-2 border-t border-border space-y-4 animate-in slide-in-from-top-1 duration-150">
           <div className={`flex items-center justify-between py-1.5 ${switchRowHover}`}>
@@ -1168,6 +1178,29 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
   const [notifyProductConfig, setNotifyProductConfig] = useState<NotifyChannelsProductConfig | null>(null)
   const [scanDialogOpen, setScanDialogOpen] = useState(false)
   const [feishuScanDialogOpen, setFeishuScanDialogOpen] = useState(false)
+
+  const organization = orgSignInOffered()
+  const orgState = useOrgSignInStore(s => s.state)
+  const startOrgSignIn = useOrgSignInStore(s => s.start)
+  useEffect(() => { if (organization) startOrgSignIn() }, [organization, startOrgSignIn])
+  // Opened from the composer's "needs setup": the Email card shows the work mailbox's row in view.
+  const [focusWorkMailbox] = useState(() => useAppStore.getState().settingsFocus === 'work-mailbox')
+  const reloadConfig = useCallback(() => {
+    api.getConfig()
+      .then((res) => { if (res.success && res.data) setConfig(res.data as HaloConfig) })
+      .catch((error) => console.warn('[MessageChannelsSection] Settings could not be reloaded', { error }))
+  }, [setConfig])
+  const signedInMailbox = organization && orgState?.mailbox ? (
+    <OrgMailboxRow
+      mailbox={orgState.mailbox}
+      source={orgState.name || t('organization sign-in')}
+      usesClientPassword={orgMailboxUsesClientPassword(orgState, config)}
+      desktop={isElectron()}
+      docs={notifyProductConfig?.email?.docs}
+      focus={focusWorkMailbox}
+      onChanged={reloadConfig}
+    />
+  ) : undefined
 
   // Load automation apps for the digital human selector
   const { apps, loadApps } = useAppsStore()
@@ -1817,6 +1850,7 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
             onToggleExpand={() => toggleExpanded(def.id)}
             onSave={handleSaveNotifyChannel}
             docs={notifyProductConfig?.[def.notifyType]?.docs}
+            signedInMailbox={def.notifyType === 'email' ? signedInMailbox : undefined}
           />
         ))}
       </div>

@@ -43,7 +43,7 @@ export function SettingsPage() {
 
   // Active navigation section (click-only, no scroll spy - standard settings page behavior)
   const settingsFocus = useAppStore(state => state.settingsFocus)
-  const focusSection = settingsFocus === 'proxy' ? 'system' : 'advanced'
+  const focusSection = settingsFocus === 'proxy' ? 'system' : settingsFocus === 'work-mailbox' ? 'message-channels' : 'advanced'
   const [activeSection, setActiveSection] = useState(settingsFocus && !isRemoteMode ? focusSection : 'ai-model')
   useEffect(() => {
     if (!settingsFocus) return

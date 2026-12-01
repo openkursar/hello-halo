@@ -12,6 +12,14 @@ const LOG_TAG = '[Skills]'
 
 type SkillAssets = Record<string, { encoding: 'base64'; content: string }>
 
+/**
+ * Halo's mark in a skill folder it manages for a command-line tool
+ * (apps/manager owns its content). It is bookkeeping, not part of the skill:
+ * a package as read leaves it out, so the library never shows, exports or
+ * shares it, and rewriting the whole package drops it.
+ */
+export const HALO_SKILL_MARK = '.halo-tool-skill.json'
+
 export interface SkillPackage {
   files: Record<string, string>
   assets: SkillAssets
@@ -309,6 +317,19 @@ export function withoutIncidentalFiles<T extends Pick<SkillPackage, 'files' | 'a
   return { ...pkg, files: keep(pkg.files), assets: keep(pkg.assets) }
 }
 
+/** Split raw package files into text files and binary assets the way `readSkillPackage` reads them back. */
+export function skillPackageFromBytes(entries: Iterable<[string, Uint8Array]>): Pick<SkillPackage, 'files' | 'assets'> {
+  const files: Record<string, string> = Object.create(null)
+  const assets: SkillAssets = Object.create(null)
+  for (const [path, raw] of entries) {
+    const bytes = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength)
+    const text = decodeText(bytes)
+    if (text === undefined) assets[path] = { encoding: 'base64', content: bytes.toString('base64') }
+    else files[path] = text
+  }
+  return { files, assets }
+}
+
 /** Content fingerprint of a package as read from disk; unlike a revision it ignores timestamps, permissions and incidental files. */
 export function skillPackageDigest(pkg: Pick<SkillPackage, 'files' | 'assets'>): string {
   const { files, assets } = withoutIncidentalFiles(pkg)
@@ -331,7 +352,7 @@ export function readSkillPackage(filePath: string): SkillPackage {
   const modes: Record<string, number> = Object.create(null)
   const entries: SkillPackage['entries'] = []
   for (const entry of tree.entries) {
-    if (!entry.stat.isFile()) continue
+    if (!entry.stat.isFile() || entry.path === HALO_SKILL_MARK) continue
     const bytes = readBytes(entryPath(tree, entry), entry.stat)
     const text = decodeText(bytes)
     if (text === undefined) assets[entry.path] = { encoding: 'base64', content: bytes.toString('base64') }
