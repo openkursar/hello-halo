@@ -141,3 +141,31 @@ describe('Standard Compute built-in provider', () => {
     ])
   })
 })
+
+describe('Morse built-in provider', () => {
+  it('registers an OpenAI-compatible provider with dynamic model discovery', () => {
+    const provider = getBuiltinProvider('morse')
+
+    expect(provider).toMatchObject({
+      id: 'morse',
+      authType: 'api-key',
+      apiUrl: 'https://inference.trymorse.ai/v1',
+      modelsUrl: 'https://inference.trymorse.ai/v1/models',
+      region: 'global'
+    })
+    expect(provider?.recommended).toBeUndefined()
+    expect(getAllProviderIds()).toContain('morse')
+  })
+
+  it('defaults to GLM 5.3 Flash Uncensored, with vendor-prefixed model ids', () => {
+    expect(getDefaultModel('morse')).toBe('z-ai/glm-5.3-flash-uncensored')
+    expect(getBuiltinProvider('morse')?.models.map(model => model.id)).toEqual([
+      'z-ai/glm-5.3-flash-uncensored',
+      'deepseek-ai/deepseek-v4.1-flash-uncensored',
+      'google/gemma-4-26b-a4b-uncensored',
+      'moonshotai/kimi-k3.1-pro-uncensored',
+      'z-ai/glm-5.3-flash',
+      'deepseek/deepseek-v4.1-flash'
+    ])
+  })
+})
