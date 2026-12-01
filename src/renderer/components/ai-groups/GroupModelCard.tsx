@@ -7,7 +7,7 @@ import type { ReactNode } from 'react'
 import { ChevronRight, Settings2 } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import type { AIGroup, AISource } from '../../types'
-import { combineCapabilityFacts, describeMemberFacts } from '../../../shared/ai-groups'
+import { combineCapabilityFacts, describeMemberFacts, usableGroupMembers } from '../../../shared/ai-groups'
 import type { GroupRouteInfo } from '../../../shared/types/ai-groups-runtime'
 import { AutoTag } from './group-parts'
 import { GroupRouteStatus } from './GroupRouteStatus'
@@ -32,6 +32,11 @@ export function GroupModelCard({ group, sources, route, live, onSwitch, onEdit, 
     const source = sources.find(item => item.id === member.sourceId)
     return source ? describeMemberFacts(source, member.modelId) : {}
   }))
+  // Counts only members that can answer, as sending does.
+  const vision = combineCapabilityFacts(
+    usableGroupMembers(group, id => sources.find(item => item.id === id))
+      .map(({ source, modelId }) => describeMemberFacts(source, modelId))
+  ).vision
   // One model's facts are shown as for any account; with several, what is not known is said so.
   const mixed = group.members.length > 1
 
@@ -67,11 +72,11 @@ export function GroupModelCard({ group, sources, route, live, onSwitch, onEdit, 
             </dd>
           </div>
         ) : null}
-        {(envelope.vision !== undefined || mixed) && (
+        {(vision !== undefined || mixed) && (
           <div className="flex justify-between gap-3">
             <dt className="text-muted-foreground">{t('Image input')}</dt>
             <dd className="text-foreground">
-              {envelope.vision === undefined ? t('Not confirmed') : envelope.vision ? t('Supported') : t('Not supported')}
+              {vision === undefined ? t('Not confirmed') : vision ? t('Supported') : t('Not supported')}
             </dd>
           </div>
         )}

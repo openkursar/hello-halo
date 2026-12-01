@@ -3,8 +3,9 @@
  *
  * Provides unified query functions for capability inference from a model id
  * string. Currently covers:
- *   - Vision support: used by InputArea to block image input for non-vision
- *     models, and by the OpenAI-compat router to strip image blocks.
+ *   - Vision support: whether images reach a model as they are or as text
+ *     read with on-device OCR, and whether the OpenAI-compat router strips
+ *     image blocks.
  *   - Reasoning model detection: used by the OpenAI-compat router to pick the
  *     correct output-length parameter (`max_completion_tokens` for reasoning
  *     models, `max_tokens` otherwise). OpenAI rejects `max_tokens` on the
@@ -101,10 +102,10 @@ export function findModelPresetMatch(modelId: string): ModelPresetMatch | null {
 }
 
 /**
- * Infer vision support from a model ID (see the file header for the full
- * resolution order).
+ * What the preset data says about a model id's vision support (file header
+ * steps 1–4); undefined when nothing in it names the id.
  */
-function inferVisionSupport(modelId: string): boolean {
+function statedVisionById(modelId: string): boolean | undefined {
   const lower = modelId.toLowerCase()
 
   // Exact variants override their family's blocklist, including same-family
@@ -124,7 +125,11 @@ function inferVisionSupport(modelId: string): boolean {
   if (lists?.allowlist.some(kw => lower.includes(kw))) return true
   if (lists?.blocklist.some(p => lower.includes(p))) return false
 
-  return findModelPresetCapability(modelId)?.vision ?? true
+  return findModelPresetCapability(modelId)?.vision
+}
+
+function inferVisionSupport(modelId: string): boolean {
+  return statedVisionById(modelId) ?? true
 }
 
 /**
@@ -186,13 +191,28 @@ export function resolveModelVision(
   source: VisionCapabilitySource | null | undefined,
   modelId: string | undefined | null
 ): boolean {
-  if (!source || !modelId) return supportsVisionById(modelId)
+  return describeModelVision(source, modelId) ?? true
+}
 
-  const override = source.modelOverrides?.[modelId]?.vision
+/**
+ * The same chain as {@link resolveModelVision}, stopping before its final
+ * default: undefined when neither the user, the provider nor the preset data
+ * says whether the model accepts images. For display, where an unknown model
+ * must read as unconfirmed rather than supported.
+ */
+export function describeModelVision(
+  source: VisionCapabilitySource | null | undefined,
+  modelId: string | undefined | null
+): boolean | undefined {
+  if (!modelId) return undefined
+
+  const override = source?.modelOverrides?.[modelId]?.vision
   if (typeof override === 'boolean') return override
 
-  const model = source.availableModels?.find(m => m.id === modelId)
-  return model ? supportsVision(model) : supportsVisionById(modelId)
+  const declared = source?.availableModels?.find(m => m.id === modelId)?.supportsVision
+  if (typeof declared === 'boolean') return declared
+
+  return statedVisionById(modelId)
 }
 
 /**

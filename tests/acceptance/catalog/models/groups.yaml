@@ -217,8 +217,8 @@ scenarios:
       - en: Add a model of each account to a new group.
         zh: 把两个账户的模型各一个加入新组。
     expected:
-      - en: The editor names the smaller context size and the model that sets it, and says image input is off because of that model; limits the catalogs do not state are called unconfirmed, never supported.
-        zh: 编辑页给出较小的上下文长度及造成该限制的模型，并说明因该模型而无法使用图片输入；目录未给出的能力写作“未确认”，不会写成支持。
+      - en: The editor names the smaller context size and the model that sets it, and says image input is off because of that model. Image input that Halo's own model list states counts as known even when the account's list is silent; what neither states is called unconfirmed, never supported.
+        zh: 编辑页给出较小的上下文长度及造成该限制的模型，并说明因该模型而无法使用图片输入。Halo 内置模型表写明的图片输入能力，即使账户的模型列表未写，也算已知；两者都未给出的写作“未确认”，不会写成支持。
     notes:
       en: The wording and the rules are covered by unit tests of the editor model and screens; there is no acceptance binding yet.
       zh: 文案与规则由编辑器模型和界面的单元测试覆盖；尚无验收绑定。

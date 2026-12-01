@@ -20,6 +20,7 @@
 
 import { describe, it, expect } from 'vitest'
 import {
+  describeModelVision,
   resolveModelVision,
   supportsVisionById
 } from '../../../src/shared/constants/model-capabilities'
@@ -74,6 +75,40 @@ describe('resolveModelVision', () => {
   it('degrades to the id heuristic without a source', () => {
     expect(resolveModelVision(null, 'deepseek-chat')).toBe(false)
     expect(resolveModelVision(undefined, 'unknown-model')).toBe(true)
+  })
+
+  it('treats a stored null flag as undeclared and falls back to the id heuristic', () => {
+    const source = { availableModels: [{ id: 'deepseek-chat', name: 'DeepSeek', supportsVision: null as unknown as boolean }] }
+    expect(resolveModelVision(source, 'deepseek-chat')).toBe(false)
+    expect(describeModelVision(source, 'deepseek-chat')).toBe(false)
+    const unknown = { availableModels: [{ id: 'house-model', name: 'House', supportsVision: null as unknown as boolean }] }
+    expect(describeModelVision(unknown, 'house-model')).toBeUndefined()
+  })
+})
+
+describe('describeModelVision — what is stated, for display', () => {
+  it('answers like resolveModelVision wherever the user, the provider or the preset data says something', () => {
+    const source = {
+      modelOverrides: { 'claude-opus-5-5': { vision: false } },
+      availableModels: [
+        { id: 'claude-opus-5-5', name: 'Opus' },
+        { id: 'claude-opus-5-5[1m]', name: 'Opus 1M' },
+        { id: 'gateway-alias', name: 'Alias', supportsVision: true },
+      ]
+    }
+    for (const id of ['claude-opus-5-5', 'claude-opus-5-5[1m]', 'gateway-alias', 'deepseek-chat']) {
+      expect(describeModelVision(source, id)).toBe(resolveModelVision(source, id))
+    }
+    expect(describeModelVision(source, 'claude-opus-5-5')).toBe(false)
+    expect(describeModelVision(source, 'claude-opus-5-5[1m]')).toBe(true)
+    expect(describeModelVision(null, 'deepseek-chat')).toBe(false)
+  })
+
+  it('stays unknown where the sender would only assume images work', () => {
+    const source = { availableModels: [{ id: 'house-model', name: 'House' }] }
+    expect(describeModelVision(source, 'house-model')).toBeUndefined()
+    expect(resolveModelVision(source, 'house-model')).toBe(true)
+    expect(describeModelVision(source, undefined)).toBeUndefined()
   })
 })
 

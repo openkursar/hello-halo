@@ -11,12 +11,15 @@ import { invalidateTeamSessionHistory, loadTeamSessionHistory, matchesTeamHistor
  */
 
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { Loader2, LockKeyhole, MessageSquareMore } from 'lucide-react'
 import { api } from '../../api'
 import { injectTeamSessionMessage } from './session-input'
 import { mergeArrivingMessages, withoutLiveInputs, withStoppedInputs } from '../../utils/live-inputs'
 import { usePeopleViewStore } from '../../stores/people-view.store'
 import { useChatStore } from '../../stores/chat.store'
+import { useAppsStore } from '../../stores/apps.store'
+import { useSelectionAcceptsImages } from '../../hooks/useSelectionAcceptsImages'
 import { MessageRow } from '../chat/MessageRow'
 import { useStickToBottom, transcriptRowClass, captureTranscriptPosition, restoreTranscriptPosition } from '../chat/transcript'
 import { CompactNotice } from '../chat/CompactNotice'
@@ -88,6 +91,14 @@ export function TeamSessionChat({
   const conversationId = buildTeamSessionKey(appId, teamId, epochId ?? 'none')
 
   useConversationDetail(conversationId)
+
+  // Null when this machine does not know the teammate's model: it runs on
+  // another machine, or has no app record here.
+  const memberModel = useAppsStore(useShallow(s => {
+    const app = isRemote ? undefined : s.apps.find(item => item.id === appId)
+    return app ? { modelSourceId: app.userOverrides.modelSourceId, modelId: app.userOverrides.modelId } : null
+  }))
+  const acceptsImages = useSelectionAcceptsImages(memberModel)
 
   // Seeded from the transcript this session last showed (the member panel is
   // remounted per member, so a switch would otherwise always start from blank).
@@ -672,6 +683,7 @@ export function TeamSessionChat({
             isGenerating={isGenerating}
             placeholder={placeholder ?? t('Type a message…')}
             isCompact
+            imagesViaOcr={!!memberModel && !acceptsImages}
           />
         </div>
       )}

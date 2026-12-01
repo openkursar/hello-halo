@@ -18,6 +18,8 @@ vi.mock('../../../src/renderer/stores/people-view.store', () => ({
   usePeopleViewStore: { getState: () => ({ transcriptPositions: {} }) },
 }))
 vi.mock('../../../src/renderer/hooks/useConversationDetail', () => ({ useConversationDetail: () => {} }))
+vi.mock('../../../src/renderer/stores/apps.store', () => ({ useAppsStore: (selector: (state: any) => unknown) => selector({ apps: [] }) }))
+vi.mock('../../../src/renderer/hooks/useSelectionAcceptsImages', () => ({ useSelectionAcceptsImages: () => true }))
 vi.mock('../../../src/renderer/components/team/session-history', () => ({
   peekTeamSessionHistory: () => [{ id: 'initial', role: 'user', content: 'background check', timestamp: 'now' }],
   invalidateTeamSessionHistory: () => {}, loadTeamSessionHistory: async () => ({}),

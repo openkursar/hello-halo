@@ -150,6 +150,26 @@ describe('where the conversation is, in the dropdown', () => {
     expect(html).toContain('Not supported')
   })
 
+  it('judges image input only by the models that can answer, as sending does', () => {
+    const withSignedOut = [
+      account('main', { availableModels: [{ id: 'main-m1', name: 'sees', supportsVision: true }] }),
+      account('backup', { apiKey: '', availableModels: [{ id: 'backup-m2', name: 'text only', supportsVision: false }] }),
+    ]
+    const html = render(GroupModelCard, { ...base, sources: withSignedOut })
+    expect(html).toContain('Supported')
+    expect(html).not.toContain('Not supported')
+  })
+
+  it('says image input is not confirmed when no model can answer', () => {
+    const signedOut = [
+      account('main', { apiKey: '', availableModels: [{ id: 'main-m1', name: 'sees', supportsVision: true }] }),
+      account('backup', { apiKey: '', availableModels: [{ id: 'backup-m2', name: 'text only', supportsVision: false }] }),
+    ]
+    const html = render(GroupModelCard, { ...base, sources: signedOut })
+    expect(html).toContain('Not confirmed')
+    expect(html).not.toContain('Supported')
+  })
+
   it('leaves out the limits of a lone model that the catalog does not state, as for any account', () => {
     const html = render(GroupModelCard, { ...base, group: group({ members: [{ sourceId: 'main', modelId: 'main-m1' }] }) })
     expect(html).not.toContain('Context window')
@@ -162,6 +182,15 @@ describe('where the conversation is, in the dropdown', () => {
     expect(html).toContain('Not confirmed')
     expect(html).not.toContain('Supported')
     expect(html).not.toContain('Context window')
+  })
+
+  it('says image input is supported when Halo knows every model takes images, though the account lists do not say', () => {
+    const opus = (id: string) => account(id, { availableModels: [{ id: 'claude-opus-5-5[1m]', name: 'Opus 1M' }] })
+    const members = [{ sourceId: 'one', modelId: 'claude-opus-5-5[1m]' }, { sourceId: 'two', modelId: 'claude-opus-5-5[1m]' }]
+    const html = render(GroupModelCard, { ...base, group: group({ members }), sources: [opus('one'), opus('two')] })
+    expect(html).toContain('Image input')
+    expect(html).toContain('Supported')
+    expect(html).not.toContain('Not confirmed')
   })
 
   it('says when the context size is not known for every model of a mixed group', () => {

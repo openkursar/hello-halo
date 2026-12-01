@@ -4,8 +4,7 @@
  * never sent; the router recognizes the group by id and supplies each member's own.
  */
 
-import { isSourceGroupEligible } from '../../../shared/ai-groups'
-import { resolveModelVision } from '../../../shared/constants'
+import { membersAcceptImages, usableGroupMembers } from '../../../shared/ai-groups'
 import { GROUP_MODEL_ID, type AIGroup, type AISource } from '../../../shared/types/ai-sources'
 import type { ApiCredentials, ResolvedModelCapabilities } from './types'
 
@@ -19,17 +18,14 @@ export interface GroupCredentialDeps {
 }
 
 export function resolveGroupCredentials(group: AIGroup, deps: GroupCredentialDeps): ApiCredentials {
-  const usable = group.members.flatMap(member => {
-    const source = deps.readSource(member.sourceId)
-    return source && isSourceGroupEligible(source) ? [{ source, modelId: member.modelId }] : []
-  })
+  const usable = usableGroupMembers(group, deps.readSource)
   if (usable.length === 0) {
     console.warn(`[AgentService] Credential resolution refused: group ${group.id} has no usable model`)
     throw new Error(`None of the models in "${group.name}" can be used. Add a model to the group or sign in to its accounts again.`)
   }
 
   const capabilities = usable.map(({ source, modelId }) => deps.capabilitiesOf(source, modelId))
-  const vision = usable.every(({ source, modelId }) => resolveModelVision(source, modelId))
+  const vision = membersAcceptImages(usable)
   return {
     sourceId: group.id,
     credentialsGeneration: deps.credentialsGeneration(group.id),

@@ -9,11 +9,14 @@ import {
   groupMemberKey,
   isSourceGroupEligible,
   listSourceModels,
+  membersAcceptImages,
   normalizeGroups,
+  selectionAcceptsImages,
   suggestGroupName,
+  usableGroupMembers,
   validateGroupInput,
 } from '../../../src/shared/ai-groups'
-import type { AIGroup, AISource } from '../../../src/shared/types/ai-sources'
+import { GROUP_MODEL_ID, type AIGroup, type AISource, type AISourcesConfig } from '../../../src/shared/types/ai-sources'
 
 function source(id: string, extra: Partial<AISource> = {}): AISource {
   return {
@@ -48,6 +51,54 @@ describe('isSourceGroupEligible', () => {
     expect(isSourceGroupEligible(source('k', { apiKey: '' }))).toBe(false)
     expect(isSourceGroupEligible(source('o', { authType: 'oauth', accessToken: 'test-token' }))).toBe(true)
     expect(isSourceGroupEligible(source('o2', { authType: 'oauth', accessToken: '' }))).toBe(false)
+  })
+})
+
+describe('usableGroupMembers', () => {
+  it('keeps the members whose account exists and can serve, in order', () => {
+    const byId = new Map([source('a'), source('cli', { authType: 'delegated' }), source('b')].map(s => [s.id, s]))
+    const members = usableGroupMembers(group('g', 'G', [['a', 'a-m1'], ['gone', 'x'], ['cli', 'cli-m1'], ['b', 'b-m2']]), id => byId.get(id))
+    expect(members.map(({ source, modelId }) => [source.id, modelId])).toEqual([['a', 'a-m1'], ['b', 'b-m2']])
+  })
+})
+
+describe('which images a selection takes as they are', () => {
+  const opus = (id: string) => source(id, { model: 'claude-opus-5-5[1m]', availableModels: [{ id: 'claude-opus-5-5[1m]', name: 'Opus 1M' }] })
+  const textOnly = source('ds', { model: 'glm-5.3', availableModels: [{ id: 'glm-5.3', name: 'GLM' }] })
+  const opusGroup = group('g-opus', 'Opus', [['o1', 'claude-opus-5-5[1m]'], ['o2', 'claude-opus-5-5[1m]']])
+  // The global choice last pointed at a text-only account, then the group was chosen.
+  const config: AISourcesConfig = {
+    version: 2, currentId: 'ds', currentGroupId: 'g-opus',
+    sources: [opus('o1'), opus('o2'), textOnly],
+    groups: [opusGroup, group('g-mixed', 'Mixed', [['o1', 'claude-opus-5-5[1m]'], ['ds', 'glm-5.3']])],
+  }
+
+  it('follows the group a conversation is on, not the account chosen last', () => {
+    expect(selectionAcceptsImages(config, { modelSourceId: 'g-opus', modelId: GROUP_MODEL_ID })).toBe(true)
+  })
+
+  it('follows the account a conversation is on, not the account chosen last', () => {
+    expect(selectionAcceptsImages(config, { modelSourceId: 'ds', modelId: 'glm-5.3' })).toBe(false)
+    expect(selectionAcceptsImages({ ...config, currentId: 'o1' }, { modelSourceId: 'ds', modelId: 'glm-5.3' })).toBe(false)
+    expect(selectionAcceptsImages(config, { modelSourceId: 'o1', modelId: 'claude-opus-5-5[1m]' })).toBe(true)
+  })
+
+  it('turns images off for a group as soon as one usable member cannot read them', () => {
+    expect(selectionAcceptsImages(config, { modelSourceId: 'g-mixed', modelId: GROUP_MODEL_ID })).toBe(false)
+    const signedOut = { ...config, sources: [opus('o1'), source('ds', { ...textOnly, apiKey: '' })] }
+    expect(selectionAcceptsImages(signedOut, { modelSourceId: 'g-mixed', modelId: GROUP_MODEL_ID })).toBe(true)
+  })
+
+  it('uses the global account for a selection that is missing or names something removed', () => {
+    expect(selectionAcceptsImages(config, null)).toBe(false)
+    expect(selectionAcceptsImages(config, { modelSourceId: 'removed', modelId: 'x' })).toBe(false)
+    expect(selectionAcceptsImages({ ...config, currentId: 'o2' }, undefined)).toBe(true)
+  })
+
+  it('decides a group by the same rule the sender uses', () => {
+    const members = usableGroupMembers(opusGroup, id => config.sources.find(s => s.id === id))
+    expect(membersAcceptImages(members)).toBe(true)
+    expect(membersAcceptImages([...members, { source: textOnly, modelId: 'glm-5.3' }])).toBe(false)
   })
 })
 
@@ -213,6 +264,12 @@ describe('describeMemberFacts', () => {
     })
     expect(describeMemberFacts(s, 'a-m1')).toEqual({ contextWindow: 100_000, maxOutputTokens: 8_000, vision: false })
     expect(describeMemberFacts(s, 'other')).toEqual({ contextWindow: undefined, maxOutputTokens: undefined, vision: undefined })
+  })
+
+  it('knows image input for a model the preset data names, even when the account list does not say', () => {
+    const s = source('claude', { availableModels: [{ id: 'claude-opus-5-5[1m]', name: 'Opus 1M' }, { id: 'deepseek-chat', name: 'DeepSeek' }] })
+    expect(describeMemberFacts(s, 'claude-opus-5-5[1m]').vision).toBe(true)
+    expect(describeMemberFacts(s, 'deepseek-chat').vision).toBe(false)
   })
 })
 
