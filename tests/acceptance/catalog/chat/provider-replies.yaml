@@ -13,6 +13,7 @@ references:
   - src/main/openai-compat-router/adapters/kiro-event-stream.ts
   - tests/unit/openai-compat-router/kiro-adapter-stream.test.ts
   - tests/e2e/specs/acceptance-kiro-replies.spec.ts
+  - tests/e2e/specs/acceptance-anthropic-refusal.spec.ts
 promises:
   reason:
     en: A refusal or an empty answer from the model is shown as a failure that carries the provider's reason; no answer is invented.
@@ -67,3 +68,27 @@ scenarios:
     notes:
       en: Same boundary as the refusal scenario. A stream with no events at all is deliberately still retryable and is not covered here. Reported in https://github.com/openkursar/hello-halo/issues/416 (comments of 2026-10-23 and 2026-11-02).
       zh: 边界同拒绝场景。完全没有事件的流仍按设计可重试，不在此覆盖。用户报告见 https://github.com/openkursar/hello-halo/issues/416（2026-10-23 与 2026-11-02 的评论）。
+
+  - id: chat.provider-replies.anthropic-refusal
+    title:
+      en: An Anthropic account declines the request
+      zh: Anthropic 账号拒绝了请求
+    verifies: [reason, no-retry]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: The only model account speaks the Anthropic protocol, and its endpoint answers with a refusal that carries a policy category and an explanation.
+        zh: 唯一的模型账号使用 Anthropic 协议，其端点返回带策略类别与说明的拒绝。
+    steps:
+      - en: Send a message, wait for the turn to end, then send another message that the endpoint answers normally.
+        zh: 发送消息，等待本轮结束，再发送一条端点会正常回答的消息。
+    expected:
+      - en: The explanation appears in the chat, no assistant answer is stored, exactly one request reaches the endpoint for the turn, and the next message gets its answer.
+        zh: 聊天中显示说明，不保存助手回答，本轮只有一次请求到达端点，下一条消息正常得到回答。
+    notes:
+      en: The real app runs on the Halo SDK engine; only the Anthropic endpoint is a local scripted server, and the request goes through Halo's own model routing. Before the fix the refusal arrived with no content and was reported as an empty reply, losing the provider's explanation. Choosing another account of a model group after a refusal is covered by router unit tests, not this single-account journey.
+      zh: 真实应用运行在 Halo SDK 引擎上，只有 Anthropic 端点是本地脚本服务，请求经过 Halo 自己的模型路由。修复前拒绝到达时没有内容，被当作空回复，服务端给出的说明丢失。模型组在拒绝后是否换账号由路由单测覆盖，不在这条单账号路径内。

@@ -165,7 +165,8 @@ for (const protocol of ['anthropic', 'openai']) {
         assert.equal(endpoint.requests.length, 1);
         const result = events.findLast(event => event.type === 'result');
         assert.equal(result.is_error, true);
-        assert.ok(result.result.includes(protocol === 'openai' ? 'content_filtered' : stopReason));
+        if (stopReason === 'refusal') assert.equal(result.result, 'The model declined this request under its usage policy and gave no explanation.');
+        else assert.ok(result.result.includes(protocol === 'openai' ? 'content_filtered' : stopReason));
         assert.equal(result.num_turns, 1);
         assert.equal(result.usage.input_tokens, 17);
         assert.equal(result.usage.output_tokens, 3);

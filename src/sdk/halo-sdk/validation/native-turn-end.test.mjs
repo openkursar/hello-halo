@@ -385,7 +385,8 @@ for (const [reason, count] of [['refusal', 1], ['stop_sequence', 1], ['max_token
     assert.equal(result.num_turns, count);
     assert.equal(result.usage.input_tokens, count);
     assert.equal(result.usage.output_tokens, count);
-    assert.match(result.result, reason === 'unreadable' ? /tool call/i : new RegExp(reason));
+    if (reason === 'refusal') assert.equal(result.result, 'The model declined this request under its usage policy and gave no explanation.');
+    else assert.match(result.result, reason === 'unreadable' ? /tool call/i : new RegExp(reason));
   });
 
 for (const blocks of [[], [text(' \t\n')], [{ type: 'thinking', thinking: 'Considering the fixture.' }]])

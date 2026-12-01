@@ -216,11 +216,15 @@ The balancer only advises; the dispatch sends. What it guarantees the engine:
 - **Hold until content.** Each member runs the router's ordinary handler behind a
   stand-in response (`server/held-response.ts`) that buffers what is written
   until the reply carries something the engine would act on (`server/commit-detector.ts`):
-  non-blank text or reasoning, a tool call starting, or tool input. Start-of-message
-  frames, pings, empty blocks and the single space the router pads an empty reply
-  with are not content. A member that fails before that — an error status, an
-  error event, an empty reply, a stream that ends or stalls — is passed over and
-  the engine never sees it.
+  non-blank text or reasoning, a tool call starting, tool input, or a terminal
+  `refusal` stop reason. Start-of-message frames, pings, empty blocks and the
+  single space the router pads an empty reply with are not content. A refusal is
+  an answer, not a failure: the model declined on purpose, so the reply is sent
+  as-is (its `stop_details` intact) and the member is not rested or asked again.
+  At EOF only a refusal can commit without the SSE event's closing blank line.
+  A member that fails before any content — an error status, an error event, an
+  empty reply, a stream that ends or stalls — is passed over and the engine never
+  sees it.
 - **Never replay.** Once a member's reply has begun it is the engine's. A stream
   cut short afterwards is not retried on another member (a tool call must never
   run twice) and is not counted against the member.

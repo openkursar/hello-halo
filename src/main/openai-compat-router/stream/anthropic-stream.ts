@@ -93,6 +93,7 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
         if (event.delta?.stop_reason) {
           this.setStopReason(event.delta.stop_reason as AnthropicStopReason)
         }
+        if (event.delta?.stop_details !== undefined) this.setStopDetails(event.delta.stop_details)
         if (event.usage) {
           this.updateUsage({ outputTokens: event.usage.output_tokens })
         }

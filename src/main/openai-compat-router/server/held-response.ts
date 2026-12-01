@@ -181,7 +181,7 @@ export class HeldResponse {
       this.chunks.push(buffer)
       this.detector ??= new StreamCommitDetector()
       const verdict = this.detector.push(buffer)
-      if (verdict.kind === 'content') this.commit()
+      if (verdict.kind === 'content' || verdict.kind === 'refused') this.commit()
       else if (verdict.kind === 'error') this.fail({ cause: 'stream-error', errorType: verdict.errorType, message: verdict.message })
       else if (this.heldBytes > this.maxHeldBytes) this.commit()
     } else {
@@ -210,12 +210,17 @@ export class HeldResponse {
       return
     }
     if (this.isStream()) {
+      // A missing SSE separator must not send a refusal to another member.
+      if (this.detector?.push('\n\n').kind === 'refused') {
+        this.commit()
+        return
+      }
       // The stream finished and never said anything.
       this.fail({ cause: 'empty' })
       return
     }
     const verdict = judgeMessageReply(Buffer.concat(this.chunks).toString('utf8'))
-    if (verdict.kind === 'content') this.commit()
+    if (verdict.kind === 'content' || verdict.kind === 'refused') this.commit()
     else if (verdict.kind === 'error') this.fail({ cause: 'stream-error', errorType: verdict.errorType, message: verdict.message })
     else this.fail({ cause: 'empty' })
   }

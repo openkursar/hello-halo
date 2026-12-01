@@ -23,6 +23,8 @@ export interface ModelReply {
   tools?: ModelToolCall[]
   /** Ends the reply without text or a tool call, as a model with nothing to say does. */
   silent?: true
+  /** The provider declines the request: an Anthropic refusal, which carries no content. */
+  refusal?: { category?: string | null; explanation?: string | null }
   /** Deliberate provider rejection; script failures remain unexpected errors. */
   failure?: { status: number; type: string; message: string }
   /** Keeps the stream open until the test releases it or the client cancels. */
@@ -32,7 +34,7 @@ export interface ModelReply {
 export interface ModelExchange {
   request: ModelRequest
   startedAt: string
-  reply?: Pick<ModelReply, 'text' | 'tools' | 'silent' | 'failure'>
+  reply?: Pick<ModelReply, 'text' | 'tools' | 'silent' | 'refusal' | 'failure'>
   completed: boolean
   cancelled: boolean
   error?: string
@@ -165,7 +167,7 @@ export async function startAcceptanceModel() {
     const exchange: ModelExchange = { request: normalized, startedAt: new Date().toISOString(), completed: false, cancelled: false }
     exchanges.push(exchange)
     const reply = await handler(normalized)
-    exchange.reply = { text: reply.text, tools: reply.tools, silent: reply.silent, failure: reply.failure }
+    exchange.reply = { text: reply.text, tools: reply.tools, silent: reply.silent, refusal: reply.refusal, failure: reply.failure }
     if (reply.failure) {
       const { status, type, message } = reply.failure
       if (!Number.isInteger(status) || status < 400 || status > 599 || !type || !message || reply.text || reply.tools?.length || reply.silent || reply.hold) throw new Error('A scripted provider rejection requires an error status and cannot also contain a successful response')
@@ -181,11 +183,16 @@ export async function startAcceptanceModel() {
       ...(reply.text ? [{ type: 'text', text: reply.text }] : []),
       ...calls.map(call => ({ type: 'tool_use', id: call.id, name: call.name, input: call.input })),
     ]
-    if (reply.silent ? content.length : !content.length) throw new Error(`Script for request ${normalized.sequence} ${reply.silent ? 'is silent but returned content' : 'returned no content'}`)
+    if (reply.refusal && (content.length || reply.silent || reply.hold || reply.failure)) throw new Error(`Script for request ${normalized.sequence} returns a refusal together with another outcome`)
+    if (reply.refusal && normalized.protocol !== 'anthropic') throw new Error(`Script for request ${normalized.sequence} uses a refusal, which only the Anthropic protocol can carry`)
+    if (reply.silent ? content.length : !content.length && !reply.refusal) throw new Error(`Script for request ${normalized.sequence} ${reply.silent ? 'is silent but returned content' : 'returned no content'}`)
+    const refusalDetails = reply.refusal
+      ? { type: 'refusal', category: reply.refusal.category ?? null, explanation: reply.refusal.explanation ?? null }
+      : null
     if (body.stream === false) {
       if (reply.hold) throw new Error('A held response requires streaming')
       const message = normalized.protocol === 'anthropic'
-        ? { id, type: 'message', role: 'assistant', model, content, stop_reason: calls.length ? 'tool_use' : 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } }
+        ? { id, type: 'message', role: 'assistant', model, content, stop_reason: reply.refusal ? 'refusal' : calls.length ? 'tool_use' : 'end_turn', stop_sequence: null, ...(refusalDetails ? { stop_details: refusalDetails } : {}), usage: { input_tokens: 100, output_tokens: 20 } }
         : { id, object: 'chat.completion', created: 0, model, choices: [{ index: 0, message: { role: 'assistant', content: reply.text ?? null, ...(calls.length ? { tool_calls: calls.map(call => ({ id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.input) } })) } : {}) }, finish_reason: calls.length ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } }
       exchange.completed = true
       response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(message))
@@ -221,7 +228,7 @@ export async function startAcceptanceModel() {
     if (reply.hold) await Promise.race([reply.hold, closed])
     if (response.destroyed) return
     if (normalized.protocol === 'anthropic') {
-      event('message_delta', { type: 'message_delta', delta: { stop_reason: calls.length ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 20 } })
+      event('message_delta', { type: 'message_delta', delta: { stop_reason: reply.refusal ? 'refusal' : calls.length ? 'tool_use' : 'end_turn', stop_sequence: null, ...(refusalDetails ? { stop_details: refusalDetails } : {}) }, usage: { output_tokens: 20 } })
       event('message_stop', { type: 'message_stop' })
     } else {
       chunk({}, calls.length ? 'tool_calls' : 'stop')

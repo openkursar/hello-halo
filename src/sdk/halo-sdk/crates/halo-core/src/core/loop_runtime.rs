@@ -565,6 +565,7 @@ pub(crate) async fn turn(
         }
         empty_response_retries = 0;
         let no_answer = accumulated.has_no_answer_or_call();
+        let stop_details = accumulated.stop_details.take();
         let stop=accumulated.stop;
         if calls.is_empty(){
             if discovery.as_ref().is_some_and(|state| state.lock().unwrap().enabled()) && matches!(crate::js::trim_js(&text), "<CallTool>" | "<CallTool></CallTool>") {
@@ -585,6 +586,15 @@ pub(crate) async fn turn(
                 return Err(Error::template("TOOL_FORMAT_RECOVERY", TextId::ContextExecutionUnreadableExhausted, &[]));
             }
             if stop.as_deref()==Some("max_tokens")&&max_tokens_recovery<crate::prompt::constants()["MAX_TOKENS_RECOVERY_LIMIT"].as_u64().unwrap_or(3){max_tokens_recovery+=1;push_transient(messages,&mut transient,json!({"role":"user","content":context.harness.text(crate::harness::TextId::ContextRecoveryMaxTokens),"isMeta":true}));continue;}
+            if stop.as_deref() == Some("refusal") && no_answer && answer_before_check.is_empty() {
+                tracing::warn!(session_id=%session.session_id,model,"Model declined the request under its usage policy");
+                return Err(refusal_error(stop_details.as_ref()));
+            }
+            if stop.as_deref() == Some("refusal") {
+                // The answer already delivered stays as it is; this line only
+                // says why the turn did not continue.
+                tracing::warn!(session_id=%session.session_id,model,"Model declined to continue after part of the answer");
+            }
             if no_answer && answer_before_check.is_empty() && stop.as_deref() != Some("end_turn") {
                 tracing::warn!(session_id=%session.session_id,model,unreadable_retries,max_tokens_recovery,"Model stopped without a usable answer or tool call");
                 let reason: String = stop.as_deref().unwrap_or("unknown").chars().take(64).collect();
@@ -856,6 +866,40 @@ pub(crate) fn result_event(
     }
     result
 }
+/// The error a refusal becomes. The provider's explanation is what a person
+/// needs; without it the stop reason alone says nothing actionable.
+fn refusal_error(details: Option<&Value>) -> Error {
+    let explanation = details
+        .and_then(|details| details["explanation"].as_str())
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let category = details
+        .and_then(|details| details["category"].as_str())
+        .filter(|text| !text.is_empty());
+    match (explanation, category) {
+        (Some(explanation), Some(category)) => Error::template(
+            "MODEL_RESPONSE_REFUSED",
+            TextId::ContextExecutionRefused,
+            &[("category", category.into()), ("explanation", explanation.into())],
+        ),
+        (Some(explanation), None) => Error::template(
+            "MODEL_RESPONSE_REFUSED",
+            TextId::ContextExecutionRefusedWithoutCategory,
+            &[("explanation", explanation.into())],
+        ),
+        (None, Some(category)) => Error::template(
+            "MODEL_RESPONSE_REFUSED",
+            TextId::ContextExecutionRefusedWithoutExplanation,
+            &[("category", category.into())],
+        ),
+        (None, None) => Error::template(
+            "MODEL_RESPONSE_REFUSED",
+            TextId::ContextExecutionRefusedUndetailed,
+            &[],
+        ),
+    }
+}
+
 fn wire_event(event: &Value) -> Value {
     let kind = event["type"].as_str().unwrap_or("");
     if [
@@ -880,7 +924,11 @@ fn wire_event(event: &Value) -> Value {
     } else if kind == "message_start" {
         json!({"type":kind,"message":{"id":event["id"],"type":"message","role":"assistant","model":event["model"],"content":[],"usage":event["usage"],"stop_reason":event["stopReason"],"stop_sequence":null}})
     } else if kind == "message_delta" {
-        json!({"type":kind,"delta":{"type":"message_delta","stop_reason":event["stopReason"],"stop_sequence":null},"usage":event.get("usage").cloned().unwrap_or(json!({"output_tokens":0}))})
+        let mut delta = json!({"type":"message_delta","stop_reason":event["stopReason"],"stop_sequence":null});
+        if event.get("stopDetails").is_some_and(|value| value.is_object()) {
+            delta["stop_details"] = event["stopDetails"].clone();
+        }
+        json!({"type":kind,"delta":delta,"usage":event.get("usage").cloned().unwrap_or(json!({"output_tokens":0}))})
     } else {
         event.clone()
     }
@@ -1297,5 +1345,40 @@ mod tool_message_tests {
         assert!(!producer.is_finished());
         session.close();
         assert!(tokio::time::timeout(std::time::Duration::from_secs(3), producer).await.unwrap().unwrap().is_err());
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_reports_the_providers_explanation() {
+        let error = refusal_error(Some(&json!({
+            "type": "refusal",
+            "category": "cyber",
+            "explanation": "This request could enable cyber harm."
+        })));
+        assert_eq!(error.code, "MODEL_RESPONSE_REFUSED");
+        assert_eq!(
+            error.message,
+            "The model declined this request under its usage policy (cyber): This request could enable cyber harm."
+        );
+    }
+
+    #[test]
+    fn a_refusal_without_details_still_says_what_happened() {
+        for details in [None, Some(json!({"type": "refusal", "category": null, "explanation": null})), Some(json!({"type": "refusal", "explanation": "   "}))] {
+            let error = refusal_error(details.as_ref());
+            assert_eq!(error.message, "The model declined this request under its usage policy and gave no explanation.");
+        }
+    }
+
+    #[test]
+    fn a_refusal_keeps_whichever_part_the_provider_sent() {
+        let explained = refusal_error(Some(&json!({"explanation": "Benign security work can also trigger this."})));
+        assert_eq!(explained.message, "The model declined this request under its usage policy: Benign security work can also trigger this.");
+        let categorised = refusal_error(Some(&json!({"category": "bio"})));
+        assert_eq!(categorised.message, "The model declined this request under its usage policy (bio) and gave no explanation.");
     }
 }

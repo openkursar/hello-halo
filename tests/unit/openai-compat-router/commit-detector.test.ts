@@ -62,6 +62,21 @@ describe('StreamCommitDetector', () => {
       .toEqual({ kind: 'error', errorType: 'overloaded_error', message: 'Overloaded' })
   })
 
+  it('commits a refusal, which is an answer even with no content', () => {
+    const detector = new StreamCommitDetector()
+    detector.push(messageStart)
+    expect(detector.push(event('message_delta', {
+      delta: { stop_reason: 'refusal', stop_sequence: null, stop_details: { type: 'refusal', category: 'cyber', explanation: 'Why.' } },
+      usage: { output_tokens: 12 }
+    })).kind).toBe('refused')
+    expect(detector.verdict.kind).toBe('refused')
+  })
+
+  it('does not commit on an ordinary stop without content', () => {
+    const detector = new StreamCommitDetector()
+    expect(detector.push(messageStart + event('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 0 } })).kind).toBe('pending')
+  })
+
   it('keeps its first verdict, however much follows', () => {
     const detector = new StreamCommitDetector()
     detector.push(messageStart + textStart + textDelta('Hi'))
@@ -104,6 +119,13 @@ describe('judgeMessageReply', () => {
     expect(judgeMessageReply(message([])).kind).toBe('empty')
     expect(judgeMessageReply(message([{ type: 'text', text: '' }])).kind).toBe('empty')
     expect(judgeMessageReply(message([{ type: 'text', text: ' ' }])).kind).toBe('empty')
+  })
+
+  it('accepts a refusal with no content', () => {
+    expect(judgeMessageReply(JSON.stringify({
+      type: 'message', role: 'assistant', content: [], stop_reason: 'refusal',
+      stop_details: { type: 'refusal', category: 'cyber', explanation: 'Why.' }
+    })).kind).toBe('refused')
   })
 
   it('treats an error object delivered with a success status as an error', () => {

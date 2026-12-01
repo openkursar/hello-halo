@@ -26,6 +26,8 @@ pub struct Accumulator {
     pub response_id: String,
     pub usage: Value,
     pub stop: Option<String>,
+    /// What the provider said about why it stopped, when it said anything.
+    pub stop_details: Option<Value>,
     pub unreadable_tool_call: Option<String>,
     initial_stop: Option<String>,
     message_started: bool,
@@ -55,6 +57,7 @@ impl Accumulator {
             response_id: uuid::Uuid::new_v4().to_string(),
             usage: json!({"input_tokens":0,"output_tokens":0}),
             stop: Some("end_turn".into()),
+            stop_details: None,
             unreadable_tool_call: None,
             initial_stop: None,
             message_started: false,
@@ -220,6 +223,9 @@ impl Accumulator {
                 if let Some(reason) = event["stopReason"].as_str().filter(|s| !s.is_empty()) {
                     self.stop = Some(reason.into());
                     self.response_completed = true;
+                }
+                if let Some(details) = event.get("stopDetails").filter(|value| value.is_object()) {
+                    self.stop_details = Some(details.clone());
                 }
                 if let Some(usage) = event["usage"].as_object() {
                     for key in [
@@ -492,6 +498,21 @@ mod tests {
         next.accept(&json!({"type":"message_start","id":"reused-provider-id","model":"fixture"})).unwrap();
         assert_eq!(stream.id,next.id);
         assert_ne!(stream.response_id,next.response_id);
+    }
+
+    #[test]
+    fn a_refusal_keeps_the_providers_explanation() {
+        let mut stream = Accumulator::new("session", "fixture");
+        stream.accept(&json!({"type":"message_start","id":"refused","model":"fixture"})).unwrap();
+        stream.accept(&json!({
+            "type":"message_delta",
+            "stopReason":"refusal",
+            "stopDetails":{"type":"refusal","category":"cyber","explanation":"Benign security work can also trigger this."}
+        })).unwrap();
+        stream.finish().unwrap();
+        assert_eq!(stream.stop.as_deref(), Some("refusal"));
+        assert_eq!(stream.stop_details.as_ref().unwrap()["category"], "cyber");
+        assert_eq!(stream.stop_details.as_ref().unwrap()["explanation"], "Benign security work can also trigger this.");
     }
 
     #[test]

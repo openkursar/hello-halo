@@ -209,6 +209,16 @@ export interface AnthropicUsage {
   cache_read_input_tokens?: number
 }
 
+/**
+ * Why a model stopped, when the provider explains a refusal. A refusal carries
+ * no content block, so this is the only thing a person could be shown.
+ */
+export interface AnthropicRefusalDetails {
+  type: 'refusal'
+  category: 'cyber' | 'bio' | 'frontier_llm' | 'reasoning_extraction' | 'general_harms' | null
+  explanation: string | null
+}
+
 export interface AnthropicMessageResponse {
   id: string
   type: 'message'
@@ -217,6 +227,7 @@ export interface AnthropicMessageResponse {
   model: string
   stop_reason: AnthropicStopReason
   stop_sequence: string | null
+  stop_details?: AnthropicRefusalDetails | null
   usage: AnthropicUsage
 }
 
@@ -293,6 +304,7 @@ export interface AnthropicMessageDeltaEvent {
   delta: {
     stop_reason: AnthropicStopReason | null
     stop_sequence?: string | null
+    stop_details?: AnthropicRefusalDetails | null
   }
   usage: {
     output_tokens: number

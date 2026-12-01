@@ -77,6 +77,22 @@ function parseSSEEvents(chunks: string[]): Array<{ event: string; data: any }> {
 }
 
 describe('AnthropicStreamHandler', () => {
+  it('keeps a refusal explanation when a later delta only updates usage', async () => {
+    const { res, chunks } = createMockRes()
+    const details = { type: 'refusal', category: 'cyber', explanation: 'The provider declined this request.' }
+    const upstream = [
+      { type: 'message_start', message: { id: 'm', model: 'fixture', usage: { input_tokens: 10 } } },
+      { type: 'message_delta', delta: { stop_reason: 'refusal', stop_details: details } },
+      { type: 'message_delta', delta: {}, usage: { output_tokens: 7 } },
+      { type: 'message_stop' }
+    ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
+
+    await streamAnthropicPassthrough(sseToStream(upstream), res, 'fixture')
+    const deltas = parseSSEEvents(chunks).filter(event => event.event === 'message_delta')
+    expect(deltas).toHaveLength(1)
+    expect(deltas[0].data).toMatchObject({ delta: { stop_reason: 'refusal', stop_details: details }, usage: { output_tokens: 7 } })
+  })
+
   it('passes through a normal thinking + text response', async () => {
     const { res, chunks } = createMockRes()
     const upstream = [

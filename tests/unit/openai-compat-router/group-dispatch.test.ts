@@ -69,6 +69,14 @@ const streamErrors = (type: string): Script => res => {
   res.write(start + frame('error', { error: { type, message: `stream ${type}` } }))
   res.end()
 }
+const refuses = (explanation: string | null = 'This request could enable cyber harm.'): Script => res => {
+  res.setHeader('Content-Type', 'text/event-stream')
+  res.write(start + frame('message_delta', {
+    delta: { stop_reason: 'refusal', stop_sequence: null, stop_details: { type: 'refusal', category: 'cyber', explanation } },
+    usage: { output_tokens: 62 }
+  }) + frame('message_stop', {}))
+  res.end()
+}
 const saysNothing: Script = res => {
   res.setHeader('Content-Type', 'text/event-stream')
   res.write(start + textBlock + stop)
@@ -169,6 +177,27 @@ describe('a request that the first member answers', () => {
     const res = await dispatch(planOf(['a', 'b']))
     expect(res.statusCode).toBe(200)
     expect(res.body).not.toContain('HTTP 503')
+  })
+})
+
+describe('a member that declines the request', () => {
+  it('answers with the refusal and leaves the other accounts alone', async () => {
+    scripts = { a: refuses(), b: answers('from b') }
+    const res = await dispatch(planOf(['a', 'b']))
+    expect(res.statusCode).toBe(200)
+    expect(res.body).toContain('"stop_reason":"refusal"')
+    expect(res.body).toContain('This request could enable cyber harm.')
+    expect(calls).toEqual(['a'])
+    expect(facts.map(f => [f.phase, f.member?.sourceId, f.attempt])).toEqual([['trying', 'a', 1], ['served', 'a', 1]])
+  })
+
+  it('does not count the refusal against the account', async () => {
+    scripts = { a: refuses(null), b: answers('from b') }
+    await dispatch(planOf(['a', 'b']))
+    calls = []
+    scripts.a = answers('from a')
+    await dispatch(planOf(['a', 'b']))
+    expect(calls).toEqual(['a'])
   })
 })
 
