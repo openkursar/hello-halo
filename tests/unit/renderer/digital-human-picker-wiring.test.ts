@@ -16,7 +16,7 @@ const source = (file: string) =>
 describe('digital-human pickers use the shared rule', () => {
   it.each([
     ['team/TeamCreateDialog.tsx', /const availableApps = useMemo\(\(\) => teamMemberCandidates\(apps, teams\)/, /pickableApps\.map\(/],
-    ['team/TeamJoinDialog.tsx', /const bringable = useMemo\(\(\) => teamMemberCandidates\(apps, teams\)/, /bringable\.map\(/],
+    ['team/TeamJoinDialog.tsx', /const bringable = useMemo\(\(\) => teamMemberCandidates\(apps, teams\)/, /bringable\.filter\([\s\S]*shown\.map\(/],
     ['team/SettingsTab.tsx', /const candidates = useMemo\(\(\) =>\s+teamMemberCandidates\(allApps, teams\)/, /candidates\.map\(/],
   ])('%s offers members from teamMemberCandidates', (file, rule, rendered) => {
     const code = source(file)
@@ -28,7 +28,7 @@ describe('digital-human pickers use the shared rule', () => {
 
   it('store sharing offers installed digital humans through pickableDigitalHumans', () => {
     const code = source('store/ShareToStoreDialog.tsx')
-    expect(code).toMatch(/pickableDigitalHumans\(installedOfType, teams\)/)
+    expect(code).toMatch(/pickableDigitalHumans\(installedOfType\)/)
     expect(code).toMatch(/<InstalledPicker\s+apps=\{offeredInstalled\}/)
   })
 })

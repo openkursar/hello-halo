@@ -27,7 +27,7 @@ const automationApps = [
   app('own', 'Own Assistant'),
   app('saved-lead', 'Saved · lead'),
   app('saved-member', 'Saved · writer'),
-  app('reviewer', 'Release review · reviewer'),
+  { ...app('reviewer', 'Release review · reviewer'), collaborationOnly: true as const },
   app('removed', 'Removed Helper', 'uninstalled'),
 ]
 

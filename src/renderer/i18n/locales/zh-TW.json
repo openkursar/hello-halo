@@ -2540,6 +2540,7 @@
   "Paste config from Cursor or Claude Desktop directly.": "直接貼上來自 Cursor 或 Claude Desktop 的設定。",
   "Paste the authorization code from the login page": "貼上登入頁面的授權碼",
   "Paste the invite link": "貼上邀請連結",
+  "Paste the invite link you were sent.": "請貼上你收到的邀請連結。",
   "Patch and minor versions install automatically. Major upgrades will ask first.": "修補程式與次要版本會自動安裝。主要版本升級會先詢問。",
   "Pause": "暫停",
   "Pause automatic tasks": "暫停自動任務",

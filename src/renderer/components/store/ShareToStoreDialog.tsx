@@ -42,7 +42,6 @@ import { Popover, PopoverTrigger, PopoverContent } from '../ui/Popover'
 import { parse as parseYaml } from 'yaml'
 import { useAppStore } from '../../stores/app.store'
 import { useAppsStore } from '../../stores/apps.store'
-import { useTeamStore } from '../../stores/team.store'
 import { pickableDigitalHumans } from '../../utils/people-model'
 import { useAppsPageStore } from '../../stores/apps-page.store'
 import { useNotificationStore } from '../../stores/notification.store'
@@ -220,7 +219,6 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, initial
   const targetCommandName = republishTarget?.commandName
   const { t } = useTranslation()
   const apps = useAppsStore(s => s.apps)
-  const teams = useTeamStore(s => s.teams)
   const updateAppSpec = useAppsStore(s => s.updateAppSpec)
   const showToast = useNotificationStore(s => s.show)
   // Post-publish "View" jumps to My Publications so the creator can see the
@@ -413,9 +411,9 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, initial
   // it is already chosen or is the one an update of this listing lands on.
   const offeredInstalled = useMemo(() => {
     if (type !== 'automation') return installedOfType
-    const pickable = new Set(pickableDigitalHumans(installedOfType, teams).map(a => a.id))
+    const pickable = new Set(pickableDigitalHumans(installedOfType).map(a => a.id))
     return installedOfType.filter(a => pickable.has(a.id) || a.id === selectedInstalledId || a.id === pinnedAppId)
-  }, [installedOfType, teams, type, selectedInstalledId, pinnedAppId])
+  }, [installedOfType, type, selectedInstalledId, pinnedAppId])
 
   // Store version of the target slug — the base the suggested version increments
   // from, and what the pre-flight monotonicity check compares against. Null

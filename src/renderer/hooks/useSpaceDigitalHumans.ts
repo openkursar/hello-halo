@@ -9,7 +9,7 @@
 import { useEffect, useMemo } from 'react'
 import { useAppsStore } from '../stores/apps.store'
 import { useTeamStore } from '../stores/team.store'
-import { coordinatorIds, ephemeralMemberIds } from '../utils/people-model'
+import { coordinatorIds, visibleDigitalHumans } from '../utils/people-model'
 import type { InstalledApp } from '../../shared/apps/app-types'
 
 interface Options {
@@ -26,20 +26,19 @@ export function useSpaceDigitalHumans(spaceId: string | null, { includeUninstall
 
   // A surface can mount without the digital-humans page ever having run.
   useEffect(() => { loadApps() }, [loadApps])
-  // …and without the Teams page ever having run, which is where the hidden-
-  // member knowledge comes from.
+  // …and without the Teams page ever having run, which is where the
+  // coordinator knowledge comes from.
   useEffect(() => { void useTeamStore.getState().loadTeams() }, [])
 
   return useMemo(() => {
     if (!spaceId) return []
-    // Coordinators and ephemeral-collaboration members are team-internal — a
+    // Coordinators and temporary-collaboration members are team-internal — a
     // person never addresses them directly.
-    const hidden = new Set([...ephemeralMemberIds(teams), ...(includeCoordinators ? [] : coordinatorIds(teams))])
-    return apps.filter(a =>
-      a.spec.type === 'automation'
-      && a.spaceId === spaceId
+    const coordinators = includeCoordinators ? new Set<string>() : coordinatorIds(teams)
+    return visibleDigitalHumans(apps).filter(a =>
+      a.spaceId === spaceId
       && (includeUninstalled || a.status !== 'uninstalled')
-      && !hidden.has(a.id)
+      && !coordinators.has(a.id)
     )
   }, [apps, teams, spaceId, includeUninstalled, includeCoordinators])
 }

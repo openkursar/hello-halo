@@ -57,6 +57,8 @@ import {
   getAppRuntime,
   getAppSpaceChangePreview,
   getAppCapabilityInventory,
+  flagListedApps,
+  flagAppDetail,
   listPeopleDirectory,
   getStudioSummary,
   moveAppDefaultSpace,
@@ -315,7 +317,7 @@ export function registerAppHandlers(): void {
       try {
         const r = requireManager()
         if (!r.success) return r
-        const apps = r.manager.listApps(filter)
+        const apps = flagListedApps(r.manager.listApps(filter))
         return { success: true, data: apps }
       } catch (error: unknown) {
         const err = error as Error
@@ -330,7 +332,7 @@ export function registerAppHandlers(): void {
         const r = requireManager()
         if (!r.success) return r
         const app = r.manager.getApp(appId)
-        return { success: true, data: app }
+        return { success: true, data: flagAppDetail(app) }
       } catch (error: unknown) {
         const err = error as Error
         console.error('[AppIPC] app:get error:', err.message)

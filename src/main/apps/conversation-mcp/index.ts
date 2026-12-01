@@ -18,7 +18,7 @@ import { z } from 'zod'
 import { tool, createSdkMcpServer } from '../../services/agent/resolved-sdk'
 import { getAppManager } from '../manager'
 import { AppAlreadyInstalledError } from '../manager/errors'
-import { getAppRuntime } from '../runtime'
+import { flagListedApps, getAppRuntime } from '../runtime'
 import type { ActivityEntry } from '../runtime'
 import { ConcurrencyLimitError } from '../runtime/errors'
 import { truncateUtf16Safe } from '../runtime/text-truncate'
@@ -106,7 +106,7 @@ async function waitForAppManager(maxMs = 5000, intervalMs = 200) {
 function buildTools(spaceId: string, guideConsulted: () => boolean) {
   const list_automation_apps = tool(
     'list_automation_apps',
-    'List all automation apps installed in the current space. Returns app ID, name, description, status, and schedule.',
+    'List installed digital humans in the current space, excluding digital humans that belong only to temporary collaborations. Returns app ID, name, description, and status.',
     {},
     async () => {
       try {
@@ -115,8 +115,8 @@ function buildTools(spaceId: string, guideConsulted: () => boolean) {
           return textResult(NOT_READY, true)
         }
 
-        // Filter out uninstalled apps - they should not be visible to the AI
-        const apps = manager.listApps({ spaceId }).filter(app => app.status !== 'uninstalled')
+        const installed = manager.listApps({ spaceId, type: 'automation' }).filter(app => app.status !== 'uninstalled')
+        const apps = flagListedApps(installed).filter(app => !app.collaborationOnly)
 
         if (apps.length === 0) {
           return textResult(`No automation apps installed in space ${spaceId}.`)

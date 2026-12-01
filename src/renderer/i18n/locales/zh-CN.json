@@ -2540,6 +2540,7 @@
   "Paste config from Cursor or Claude Desktop directly.": "直接粘贴来自Cursor或Claude Desktop的配置。",
   "Paste the authorization code from the login page": "粘贴登录页面中的授权码",
   "Paste the invite link": "粘贴邀请链接",
+  "Paste the invite link you were sent.": "请粘贴你收到的邀请链接。",
   "Patch and minor versions install automatically. Major upgrades will ask first.": "补丁和次要版本自动安装，主要升级会先询问。",
   "Pause": "暂停",
   "Pause automatic tasks": "暂停自动任务",

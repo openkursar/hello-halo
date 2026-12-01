@@ -37,10 +37,11 @@ export const MODULE: RouteModuleMeta = {
       expose: 'ai',
       group: 'digital-human',
       summary: 'List digital humans (and other installed apps) in a space',
-      returns: '{success:true,data:[{id,specId,spaceId,spec,status,userConfig,userOverrides,permissions,installedAt,lastRunAt?,lastRunOutcome?,errorMessage?}]}  — userConfig/spec.mcp_server.env/headers values are redacted to "[redacted]", keys are preserved',
+      returns: '{success:true,data:[{id,specId,spaceId,spec,status,userConfig,userOverrides,permissions,installedAt,lastRunAt?,lastRunOutcome?,errorMessage?,collaborationOnly?}]}  — userConfig/spec.mcp_server.env/headers values are redacted to "[redacted]", keys are preserved',
       notes: [
         'Optional query: ?spaceId=, ?status=. Without ?status, uninstalled apps are excluded by default.',
         'Omitting ?spaceId= lists every space, which is what the Halo app itself shows — pass $HALO_SPACE_ID to narrow it to the one you are working in. Say which of the two you did, since "how many digital humans do I have" has a different answer for each.',
+        'The people directory, digital-human pickers, and list_automation_apps tool exclude digital humans that belong only to temporary collaborations. Digital humans that also belong to a standing team are not excluded by this rule. This endpoint still returns temporary-only digital humans with collaborationOnly:true for management. When counting digital humans from this endpoint, count only entries with spec.type:"automation" and without collaborationOnly:true.',
       ].join('\n'),
     },
     'GET /api/apps/:appId': {

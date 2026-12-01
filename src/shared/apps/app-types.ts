@@ -146,6 +146,13 @@ export interface InstalledApp {
 
   /** Whether the one-time knowledge-base seed has already run for this App. */
   knowledgeSeeded: boolean
+
+  /**
+   * Set by list and detail reads when this digital human belongs only to
+   * temporary collaborations. Lists a person picks from leave it out, as the
+   * people directory does.
+   */
+  collaborationOnly?: true
 }
 
 /** User-controlled per-app upgrade strategy. */

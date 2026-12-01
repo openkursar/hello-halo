@@ -2540,6 +2540,7 @@
   "Paste config from Cursor or Claude Desktop directly.": "CursorまたはClaude Desktopの設定を直接貼り付けてください。",
   "Paste the authorization code from the login page": "ログインページの認可コードを貼り付けてください",
   "Paste the invite link": "招待リンクを貼り付け",
+  "Paste the invite link you were sent.": "受け取った招待リンクを貼り付けてください。",
   "Patch and minor versions install automatically. Major upgrades will ask first.": "パッチとマイナーバージョンは自動的にインストールされます。メジャーアップグレードは最初に確認します。",
   "Pause": "一時停止",
   "Pause automatic tasks": "自動タスクを一時停止",

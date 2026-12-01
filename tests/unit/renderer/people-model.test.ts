@@ -1,42 +1,27 @@
 import { describe, expect, it } from 'vitest'
-import { activitySourceKind, coordinatorIds, ephemeralMemberIds, isPendingDecision, mergeActivityEntries, pickableDigitalHumans, teamMemberCandidates, visibleDigitalHumans } from '../../../src/renderer/utils/people-model'
+import { activitySourceKind, coordinatorIds, isPendingDecision, mergeActivityEntries, pickableDigitalHumans, teamMemberCandidates, visibleDigitalHumans } from '../../../src/renderer/utils/people-model'
 import type { ActivityEntry, InstalledApp } from '../../../src/shared/apps/app-types'
 import type { TeamListItem } from '../../../src/shared/apps/team-types'
 
 const decision = (id: string, patch: Partial<ActivityEntry> = {}): ActivityEntry => ({ id, appId: 'person', runId: `run-${id}`, type: 'escalation', ts: 1, content: { summary: 'Question' }, ...patch })
 
 describe('digital human work projection', () => {
-  it('lists every team leader, and withholds only what an ephemeral collaboration built', () => {
-    const apps = ['system', 'owner', 'Lead researcher', 'throwaway'].map(id => ({ id, spec: { type: 'automation' } }) as InstalledApp)
-    const teams = [
-      { localMembers: [{ appId: 'system', isLead: true, isSystemCoordinator: true }, { appId: 'owner', isLead: true, isSystemCoordinator: false }] },
-      { ephemeral: true, localMembers: [{ appId: 'throwaway', isLead: false, isSystemCoordinator: false }] },
-    ] as TeamListItem[]
-    expect(visibleDigitalHumans(apps, teams).map(app => app.id)).toEqual(['system', 'owner', 'Lead researcher'])
+  it('lists every team leader, and withholds only what a temporary collaboration built', () => {
+    const apps = ['system', 'owner', 'Lead researcher', 'throwaway'].map(id => ({ id, spec: { type: 'automation' }, ...(id === 'throwaway' ? { collaborationOnly: true } : {}) }) as InstalledApp)
+    expect(visibleDigitalHumans(apps).map(app => app.id)).toEqual(['system', 'owner', 'Lead researcher'])
   })
   it('keeps coordinators out of the recipients a person addresses directly', () => {
     const teams = [
       { localMembers: [{ appId: 'system', isLead: true, isSystemCoordinator: true }, { appId: 'owner', isLead: true, isSystemCoordinator: false }] },
-      { ephemeral: true, localMembers: [{ appId: 'throwaway', isLead: false, isSystemCoordinator: false }] },
     ] as TeamListItem[]
     expect([...coordinatorIds(teams)]).toEqual(['system'])
-    expect([...ephemeralMemberIds(teams)]).toEqual(['throwaway'])
-  })
-  it('keeps listing a collaboration member once the collaboration is saved as a team', () => {
-    const teams = [
-      { ephemeral: true, localMembers: [{ appId: 'kept', isLead: false }, { appId: 'throwaway', isLead: false }] },
-      { localMembers: [{ appId: 'saved-lead', isLead: true }, { appId: 'kept', isLead: false }] },
-    ] as TeamListItem[]
-    expect([...ephemeralMemberIds(teams)]).toEqual(['throwaway'])
   })
   it('offers for new work only listed, installed digital humans, and never a lead as a team member', () => {
     const app = (id: string, status: InstalledApp['status'] = 'active', type = 'automation') => ({ id, status, spec: { type } }) as InstalledApp
-    const apps = [app('own'), app('paused', 'paused'), app('removed', 'uninstalled'), app('throwaway'), app('lead'), app('skill', 'active', 'skill')]
-    const teams = [
-      { leadAppId: 'lead', localMembers: [{ appId: 'lead', isLead: true }] },
-      { ephemeral: true, localMembers: [{ appId: 'throwaway', isLead: false }] },
-    ] as TeamListItem[]
-    expect(pickableDigitalHumans(apps, teams).map(a => a.id)).toEqual(['own', 'paused', 'lead'])
+    const apps = [app('own'), app('paused', 'paused'), app('removed', 'uninstalled'), { ...app('throwaway'), collaborationOnly: true as const }, app('lead'), app('skill', 'active', 'skill')]
+    // The team list carries saved teams only, so it says nothing about temporary collaborations.
+    const teams = [{ leadAppId: 'lead', localMembers: [{ appId: 'lead', isLead: true }] }] as TeamListItem[]
+    expect(pickableDigitalHumans(apps).map(a => a.id)).toEqual(['own', 'paused', 'lead'])
     expect(teamMemberCandidates(apps, teams).map(a => a.id)).toEqual(['own', 'paused'])
   })
   it('never infers an unknown historical source from its text or available team', () => {

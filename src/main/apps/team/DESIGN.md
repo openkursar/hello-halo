@@ -283,10 +283,13 @@ logged), written through on every change.
   - the sentinel has no app record, so anything keyed on "the app's space"
     reads the team's `owning_space_id` for it instead (`listArtifacts`, and the
     runtime's `createMemberWorkDirResolver`).
-  - hidden everywhere person-facing: `listDirectoryMemberships` carries the
-    flag (directory exclusion), `listTeamItems` carries it (Teams page and
-    picker filtering), and one collaboration exists per conversation
-    (`getCollabTeamByConversation`).
+  - `listTeamItems` selects standing teams only. The exclusion rule in
+    `shared/apps/people-directory.ts` hides people who belong only to temporary
+    collaborations from the people directory, digital-human pickers and the
+    conversation tool that lists digital humans. App list and detail APIs keep
+    those records with `collaborationOnly: true`. Local membership edits reuse
+    `app:list_changed` only when a digital human crosses that visibility boundary.
+    One collaboration exists per conversation (`getCollabTeamByConversation`).
   - Saving snapshots configuration into a separate ordinary team with a real
     lead. Temporary participants become newly installed members; existing installed
     members are reused. It copies configuration and duties, never epochs,
@@ -460,9 +463,10 @@ updates do not move cards under the pointer.
 Rendering, navigation and audience rules are owned by
 [`components/team/workbench/DESIGN.md`](../../../renderer/components/team/workbench/DESIGN.md).
 
-The public store exposes a single lightweight directory-membership projection for
-cross-team people filtering. It returns local app/team IDs, names and coordinator
-flags without loading every team's tasks, transcripts or full member specs.
+The directory and app lists batch-read a membership projection with app and team
+IDs, team names, and coordinator and temporary-membership flags. App details and
+local membership edits use a targeted projection of only the app IDs and flags
+they need for the visibility rule.
 
 
 ### Collaboration request ownership

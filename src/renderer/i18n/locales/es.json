@@ -2666,6 +2666,7 @@
   "Paste config from Cursor or Claude Desktop directly.": "Pega la configuración de Cursor o Claude Desktop directamente.",
   "Paste the authorization code from the login page": "Pega el código de autorización de la página de inicio de sesión",
   "Paste the invite link": "Pega el enlace de invitación",
+  "Paste the invite link you were sent.": "Pega el enlace de invitación que te enviaron.",
   "Patch and minor versions install automatically. Major upgrades will ask first.": "Las versiones de parche y menores se instalan automáticamente. Las actualizaciones mayores preguntarán primero.",
   "Pause": "Pausar",
   "Pause automatic tasks": "Pausar tareas automáticas",

@@ -72,6 +72,7 @@ import type {
   TeamParticipant,
 } from '../../../shared/apps/team-types'
 import { isRemoteMember, toLocalMembers } from '../../../shared/apps/team-types'
+import { directoryExcludedIds } from '../../../shared/apps/people-directory'
 import { capabilityPolicyFromPreset } from '../../../shared/apps/capability-policy'
 import { parseSpaceCollabChatKey, parseTeamSessionKey } from '../../../shared/apps/im-keys'
 
@@ -420,6 +421,27 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     sendToRenderer(TEAM_EVENTS.updated, event)
   }
 
+  function collaborationOnlyIds(appIds: readonly string[]): Set<string> {
+    return directoryExcludedIds(store.listDirectoryMembershipsByAppIds(appIds))
+  }
+
+  function emitAppListChangeIfNeeded(teamId: string, appIds: readonly string[], before: ReadonlySet<string>): void {
+    try {
+      const after = collaborationOnlyIds(appIds)
+      const appId = appIds.find(id => {
+        if (before.has(id) === after.has(id)) return false
+        const app = appManager.getApp(id)
+        return app?.spec.type === 'automation' && app.status !== 'uninstalled'
+      })
+      if (!appId) return
+      const event = { appId, change: 'updated' }
+      broadcastToAll('app:list_changed', event)
+      sendToRenderer('app:list_changed', event)
+    } catch (error) {
+      console.warn(`${LOG_TAG} App list invalidation failed after membership change: team=${teamId}`, error)
+    }
+  }
+
   // ── Member-name uniqueness ──
 
   function uniqueMemberName(teamId: string, preferred: string, selfAppId?: string): string {
@@ -640,6 +662,9 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       createdAt: now,
       updatedAt: now,
     }
+    const existingAppIds = new Set(input.memberSourcing === 'manual' ? (input.members ?? []).map(member => member.appId) : [])
+    if (team.leadAppId) existingAppIds.add(team.leadAppId)
+    const before = collaborationOnlyIds([...existingAppIds])
     store.insertTeam(team)
     console.log(`${LOG_TAG} createTeam: id=${team.id} name="${team.name}" sourcing=${team.memberSourcing}`)
 
@@ -685,6 +710,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     const finalTeam = requireTeam(team.id)
     // A snapshot is published only after its source link commits.
     if (!snapshot) emitUpdated(finalTeam.id, { team: finalTeam })
+    if (before.size) emitAppListChangeIfNeeded(finalTeam.id, [...before], before)
     return finalTeam
   }
 
@@ -1275,7 +1301,10 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
 
   async function addMember(teamId: string, input: TeamMemberInput): Promise<TeamMember> {
     const team = requireTeam(teamId)
+    const appIds = [input.appId]
+    const before = collaborationOnlyIds(appIds)
     const member = addManualMember(team, input)
+    emitAppListChangeIfNeeded(teamId, appIds, before)
     if (team.collabMode === 'structured') {
       regenerateStructuredEdges(team)
     }
@@ -1368,11 +1397,13 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     if (!target) throw new Error(`Member not found: ${appId}`)
 
     const cleanup = canRemoveMemberApp(target, team.owningSpaceId)
+    const appIds = isRemoteMember(target) ? [] : [appId]
+    const before = collaborationOnlyIds(appIds)
     store.removeMember(teamId, appId)
-
     if (cleanup) {
       await cleanupOrphanApp(appId, team.owningSpaceId)
     }
+    emitAppListChangeIfNeeded(teamId, appIds, before)
 
     // If the removed member was the lead, reassign so the next run does not
     // resolve a phantom lead (which would wedge orchestration).
@@ -1575,6 +1606,8 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     // Read before the team row goes: the folders are named after its epochs.
     const epochIds = store.listEpochsByTeam(teamId).map((e) => e.id)
 
+    const appIds = members.filter(member => !isRemoteMember(member)).map(member => member.appId)
+    const before = collaborationOnlyIds(appIds)
     // Remove rows before orphan checks so reference counts reflect post-removal state.
     for (const m of members) {
       store.removeMember(teamId, m.appId)
@@ -1595,6 +1628,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       }
     }
 
+    emitAppListChangeIfNeeded(teamId, appIds, before)
     console.log(`${LOG_TAG} dissolveTeam: team=${teamId} members=${members.length}`)
     if (!opts.silent) {
       emitUpdated(teamId, { removed: true })

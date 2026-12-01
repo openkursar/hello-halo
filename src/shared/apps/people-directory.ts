@@ -49,8 +49,14 @@ export interface DirectoryMembership {
   teamId: string
   teamName: string
   isSystemCoordinator: boolean
-  /** Member of a temporary space collaboration — hidden from the directory. */
+  /** Whether this membership is in a temporary space collaboration. */
   ephemeral: boolean
+}
+
+/** People the directory leaves out: members of temporary collaborations only. */
+export function directoryExcludedIds(memberships: ReadonlyArray<Pick<DirectoryMembership, 'appId' | 'ephemeral'>>): Set<string> {
+  const retained = new Set(memberships.filter(member => !member.ephemeral).map(member => member.appId))
+  return new Set(memberships.filter(member => member.ephemeral && !retained.has(member.appId)).map(member => member.appId))
 }
 
 export interface DirectoryRuntimeSnapshot {

@@ -38,7 +38,9 @@ import { previewWorkspaceDeletion, deleteWorkspacePreservingPeople } from './wor
 import { readSessionMessages, readSessionUpdate } from './session-store'
 import { RunProcessClearedError } from './errors'
 import { buildAppCapabilityInventory } from './capability-inventory'
-import { buildPeopleDirectory, directoryExcludedIds } from './people-directory'
+import { buildPeopleDirectory, flagCollaborationOnly, flagCollaborationOnlyDetail } from './people-directory'
+import { directoryExcludedIds } from '../../../shared/apps/people-directory'
+import type { InstalledApp } from '../../../shared/apps/app-types'
 import { getTeamStore } from '../team'
 import { getActiveTeamRuntime } from './team'
 import { createExecutionWorkHost } from './team/execution-work'
@@ -582,6 +584,19 @@ export function listAppTags(type: import('../../../shared/apps/app-tags').Taggab
   // The directory's own exclusion, so the counts match the people it lists.
   const excluded = type === 'automation' ? [...directoryExcludedIds(getTeamStore()?.listDirectoryMemberships() ?? [])] : []
   return manager.listTagCounts(type, excluded)
+}
+
+/**
+ * Installed apps as clients read them: whoever the directory leaves out is
+ * flagged, so every list a person picks from hides the same people.
+ */
+export function flagListedApps<T extends Pick<InstalledApp, 'id' | 'spec'>>(apps: T[]): Array<T & { collaborationOnly?: true }> {
+  return flagCollaborationOnly(apps, getTeamStore())
+}
+
+/** Marks a single app detail without reading unrelated memberships. */
+export function flagAppDetail(app: InstalledApp | null): InstalledApp | null {
+  return app ? flagCollaborationOnlyDetail(app, getTeamStore()) : app
 }
 
 export function listPeopleDirectory(query: import('../../../shared/apps/people-directory').PeopleDirectoryQuery = {}) {

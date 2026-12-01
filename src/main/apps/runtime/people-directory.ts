@@ -3,12 +3,28 @@ import type { ActivityStore } from './store'
 import type { AppRuntimeService } from './types'
 import { getActiveTeamRuntime } from './team'
 import { BLOCKED_STATUSES, automaticEnabled, blockedReason, deriveRuntimeStatus } from './app-state'
-import type { DirectoryMembership, PeopleDirectoryPage, PeopleDirectoryQuery } from '../../../shared/apps/people-directory'
+import type { TeamStore } from '../team'
+import { directoryExcludedIds, type DirectoryMembership, type PeopleDirectoryPage, type PeopleDirectoryQuery } from '../../../shared/apps/people-directory'
+import type { AppType } from '../../../shared/apps/spec-types'
 
-/** People the directory leaves out: members of temporary collaborations only. */
-export function directoryExcludedIds(memberships: DirectoryMembership[]): Set<string> {
-  const retained = new Set(memberships.filter(member => !member.ephemeral).map(member => member.appId))
-  return new Set(memberships.filter(member => member.ephemeral && !retained.has(member.appId)).map(member => member.appId))
+/** Flags the people the directory leaves out, for reads that return the full installed list. */
+export function flagCollaborationOnly<T extends { id: string; spec: { type: AppType } }>(
+  apps: T[],
+  store: Pick<TeamStore, 'listDirectoryMemberships'> | null,
+): Array<T & { collaborationOnly?: true }> {
+  if (!store || !apps.some(app => app.spec.type === 'automation')) return apps
+  const excluded = directoryExcludedIds(store.listDirectoryMemberships())
+  if (excluded.size === 0) return apps
+  return apps.map(app => app.spec.type === 'automation' && excluded.has(app.id) ? { ...app, collaborationOnly: true as const } : app)
+}
+
+export function flagCollaborationOnlyDetail<T extends { id: string; spec: { type: AppType } }>(
+  app: T,
+  store: Pick<TeamStore, 'listDirectoryMembershipsByAppIds'> | null,
+): T & { collaborationOnly?: true } {
+  if (!store || app.spec.type !== 'automation') return app
+  const excluded = directoryExcludedIds(store.listDirectoryMembershipsByAppIds([app.id]))
+  return excluded.has(app.id) ? { ...app, collaborationOnly: true } : app
 }
 
 export function buildPeopleDirectory(

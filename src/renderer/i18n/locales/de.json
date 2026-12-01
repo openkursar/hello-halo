@@ -2540,6 +2540,7 @@
   "Paste config from Cursor or Claude Desktop directly.": "Konfiguration direkt aus Cursor oder Claude Desktop einfügen.",
   "Paste the authorization code from the login page": "Fügen Sie den Autorisierungscode von der Anmeldeseite ein",
   "Paste the invite link": "Einladungslink einfügen",
+  "Paste the invite link you were sent.": "Bitte fügen Sie den Einladungslink ein, den Sie erhalten haben.",
   "Patch and minor versions install automatically. Major upgrades will ask first.": "Patch- und Minor-Versionen werden automatisch installiert. Bei Major-Upgrades wird zuerst nachgefragt.",
   "Pause": "Pausieren",
   "Pause automatic tasks": "Automatische Aufgaben pausieren",
