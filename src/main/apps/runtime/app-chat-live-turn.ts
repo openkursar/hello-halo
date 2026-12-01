@@ -99,7 +99,7 @@ export interface AppChatTurnStart {
   readonly signal: AbortSignal
   /** Stopped on the way: the turn must send nothing to the engine. */
   readonly cancelled: boolean
-  /** Who stopped it on the way: a person's stop voids a person's message. */
+  /** Who stopped preparation, or the person who stopped the round after submission. */
   readonly stoppedBy: StopReason | undefined
   /**
    * The conversation was reset under the message (cleared, restarted, its team
@@ -173,6 +173,14 @@ export function beginAppChatTurnStart(conversationId: string, originalSignal?: A
       entry.finish()
       notifyConversationChange(conversationId)
     },
+  }
+}
+
+/** A submitted round can still be draining after the person stopped it. Its deadline must not interrupt it again. */
+export function noteSubmittedAppChatStop(conversationId: string): void {
+  const preparing = startingTurns.get(conversationId)
+  for (const entry of boundSessions.get(conversationId) ?? []) {
+    if (!preparing?.has(entry)) entry.stoppedBy = 'user'
   }
 }
 

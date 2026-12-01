@@ -73,7 +73,7 @@ import {
   updateConsumerDisplayModel,
   v2Sessions
 } from '../../services/agent/session-manager'
-import { stopGeneration, emitUserStop, getSessionState, onUserStop, type StopReason } from '../../services/agent/control'
+import { stopGeneration, emitUserStop, getSessionState, type StopReason } from '../../services/agent/control'
 import {
   getAppChatSink,
   bindAppChatEngine,
@@ -1504,8 +1504,6 @@ async function runAppChatTurn(
   let round: AppChatRoundHandle | undefined
   let sessionLease: V2SessionLease | undefined
   let stopObservingRetirement: (() => void) | undefined
-  let userStopObserver: ReturnType<typeof onUserStop> | undefined
-  let personStopped = false
   let sessionRetired = false
   const retireSession = () => {
     if (sessionRetired) return
@@ -1779,11 +1777,8 @@ async function runAppChatTurn(
         return onReply ? (ending ? onReply(content, ending) : onReply(content)) : false
       },
     })
-    if (request.onTeamTurnSubmitted) {
-      userStopObserver = onUserStop(id => { if (id === conversationId) personStopped = true })
-      request.onTeamTurnSubmitted(() => sessionLease?.isCurrent === true && round?.settled === false && !personStopped
-        && (!!request.readTeamTurnTimeoutMs?.() || !getConsumerHandle(conversationId)?.getActiveSessionState()?.abortController.signal.aborted))
-    }
+    request.onTeamTurnSubmitted?.(() => sessionLease?.isCurrent === true && round?.settled === false && turnContext.start.stoppedBy !== 'user'
+      && (!!request.readTeamTurnTimeoutMs?.() || !getConsumerHandle(conversationId)?.getActiveSessionState()?.abortController.signal.aborted))
     turnContext.start.end()
 
     dispatchAttempted = true
@@ -1831,7 +1826,6 @@ async function runAppChatTurn(
     // Let the caller close out its transport (IM stream, HTTP client).
     throw err
   } finally {
-    userStopObserver?.dispose()
     stopObservingRetirement?.()
     turnContext.start.releaseSession()
     sessionLease?.release()

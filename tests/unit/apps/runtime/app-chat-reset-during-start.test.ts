@@ -139,9 +139,7 @@ vi.mock('../../../../src/main/services/agent/session-manager', () => ({
   updateConsumerDisplayModel: vi.fn(),
 }))
 
-const personStops = vi.hoisted(() => new Set<(key: string) => void>())
 vi.mock('../../../../src/main/services/agent/control', () => ({
-  onUserStop: (listener: (key: string) => void) => { personStops.add(listener); return { dispose: () => personStops.delete(listener) } },
   emitUserStop: vi.fn(),
   stopGeneration: vi.fn(async () => {}),
   getSessionState: () => ({ isActive: false, thoughts: [] }),
@@ -607,20 +605,28 @@ describe('a chat reset while a message is on its way to the engine', () => {
     } finally { clear() }
   })
 
-  it('the submitted team round sees the person’s stop before asynchronous input withdrawal and removes its observer', async () => {
-    let finish!: () => void
+  it('the conversation stop disarms only its submitted round before asynchronous cleanup', async () => {
+    const { createConversationWorkHost } = await import('../../../../src/main/apps/runtime/team/conversation-work')
+    const host = createConversationWorkHost()
     let current: (() => boolean) | undefined
+    const submit = () => sendAppChatMessage({ ...teamTurn(), turnStart: beginAppChatTurnStart(TEAM_KEY), onTeamTurnSubmitted: check => { current = check } })
+    let finish!: () => void
     sink.beginRound.mockReturnValueOnce({ ...sink.beginRound(), settled: false,
       done: new Promise<void>(resolve => { finish = resolve }) } as ReturnType<typeof sink.beginRound>)
-    const turn = sendAppChatMessage({ ...teamTurn(), turnStart: beginAppChatTurnStart(TEAM_KEY), onTeamTurnSubmitted: check => { current = check } })
+    const turn = submit()
     await vi.waitFor(() => expect(current?.()).toBe(true))
-    for (const listener of personStops) listener(IM_KEY)
+    await host.stop(IM_KEY)
     expect(current?.()).toBe(true)
-    for (const listener of personStops) listener(TEAM_KEY)
-    expect(current?.()).toBe(false)
-    finish()
-    await turn
-    expect(personStops.size).toBe(0)
+    let finishStop!: () => void
+    vi.spyOn(authority.current!.service, 'stopSource').mockImplementationOnce(() => new Promise<void>(resolve => { finishStop = resolve }))
+    const stopping = host.stop(TEAM_KEY)
+    try { expect(current?.()).toBe(false) }
+    finally { finishStop(); finish(); await Promise.all([stopping, turn]) }
+
+    sink.beginRound.mockReturnValueOnce({ ...sink.beginRound(), settled: false } as ReturnType<typeof sink.beginRound>)
+    let successorCurrent: boolean | undefined
+    await sendAppChatMessage({ ...teamTurn(), onTeamTurnSubmitted: check => { successorCurrent = check() } })
+    expect(successorCurrent).toBe(true)
   })
 
   it('does not run a withdrawn maintenance retry beside a separately queued message', async () => {

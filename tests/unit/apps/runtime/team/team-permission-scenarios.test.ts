@@ -207,7 +207,6 @@ vi.mock('../../../../../src/main/services/agent/session-manager', () => ({
 vi.mock('../../../../../src/main/services/agent/control', () => ({
   stopGeneration: vi.fn(async () => {}),
   getSessionState: () => ({ isActive: false, thoughts: [] }),
-  onUserStop: () => ({ dispose: () => {} }),
 }))
 
 // A round settles as soon as its message reaches the engine: these tests ask

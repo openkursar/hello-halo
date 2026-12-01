@@ -1,5 +1,6 @@
 import type { ConversationWorkHost } from '../../../services/agent'
 import { getTeamService } from '../../team'
+import { noteSubmittedAppChatStop } from '../app-chat-live-turn'
 
 /**
  * The team runtime's answer for a conversation's collaborators. The agent service
@@ -10,6 +11,9 @@ export function createConversationWorkHost(): ConversationWorkHost {
   return {
     beginRequest: (conversationId, requestId) => participants()?.beginRequest(conversationId, requestId),
     hasWork: conversationId => participants()?.hasSource(conversationId) === true,
-    async stop(conversationId) { await participants()?.stopSource(conversationId) },
+    async stop(conversationId) {
+      noteSubmittedAppChatStop(conversationId)
+      await participants()?.stopSource(conversationId)
+    },
   }
 }
