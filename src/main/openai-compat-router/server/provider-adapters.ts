@@ -12,6 +12,7 @@
  *   opt-in to extensions. No provider-specific fields leak into the shared interface.
  */
 
+import { randomUUID } from 'node:crypto'
 import type { AnthropicRequest } from '../types'
 import { inlineToolSchemaRefs } from '../utils/json-schema'
 import { stripClaudeCodeIdentity } from '../utils/claude-code-identity'
@@ -514,6 +515,24 @@ const openAICodexAdapter: ProviderAdapter = {
   }
 }
 
+let openCodeFallbackSessionId: string | undefined
+
+const openCodeGoAdapter: ProviderAdapter = {
+  id: 'opencode-go',
+  name: 'OpenCode Go',
+
+  match(url: string): boolean {
+    const endpoint = URL.parse(url)
+    return endpoint?.origin === 'https://opencode.ai' && /^\/(?:inference|zen)\/go\//.test(endpoint.pathname)
+  },
+
+  getExtraHeaders(context?: AdapterContext): Record<string, string> {
+    return {
+      'x-opencode-session': context?.sessionId || (openCodeFallbackSessionId ??= randomUUID())
+    }
+  }
+}
+
 // ============================================================================
 // Registry
 // ============================================================================
@@ -531,18 +550,19 @@ const adapters: readonly ProviderAdapter[] = [
   moonshotAdapter,
   zhipuAdapter,
   tencentAdapter,
-  openAICodexAdapter
+  openAICodexAdapter,
+  openCodeGoAdapter
 ]
 
 /**
  * Find the adapter matching the given URL or adapterId
  *
  * Resolution order:
- * 1. Explicit adapterId (from BackendRequestConfig) — exact match on adapter.id
+ * 1. Explicit adapterId (from BackendRequestConfig), except URL-only OpenCode Go
  * 2. URL pattern matching — adapter.match(url)
  */
 export function findAdapter(url: string, adapterId?: string): ProviderAdapter | undefined {
-  if (adapterId) {
+  if (adapterId && adapterId !== openCodeGoAdapter.id) {
     const byId = adapters.find(a => a.id === adapterId)
     if (byId) return byId
   }
