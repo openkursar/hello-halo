@@ -444,6 +444,16 @@ function teamTurn(): AppChatRequest {
   }
 }
 
+async function blockAccountCredentials() {
+  const { getApiCredentialsForSelection } = await import('../../../../src/main/services/agent/helpers')
+  const credentials = await getApiCredentialsForSelection(undefined)
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const lookup = vi.fn(async () => { await gate; return credentials })
+  vi.mocked(getApiCredentialsForSelection).mockImplementationOnce(lookup)
+  return { lookup, release }
+}
+
 /** Start a message and wait until its turn is inside the engine's (held) session acquisition. */
 async function startHeldInAcquire(request: AppChatRequest): Promise<{ turn: Promise<void> }> {
   engine.hold()
@@ -555,11 +565,9 @@ describe('a chat reset while a message is on its way to the engine', () => {
     expect(engine.send).toHaveBeenCalledOnce()
   })
 
-  it('withdraws the maintenance wait before release and returns the only team permit to another workspace', async () => {
+  async function singlePermitTeam() {
     const { createOrchestration } = await import('../../../../src/main/apps/runtime/team/orchestration')
     type Deps = Parameters<typeof createOrchestration>[0]
-    const release = await acquireAppWorkspaceChange([app.id])
-    vi.useFakeTimers()
     const sent: string[] = [], settled: string[] = []
     const completed = vi.fn()
     const store = { getEpochById: () => ({ id: EPOCH_ID, teamId: TEAM_ID, endedAt: null }),
@@ -579,16 +587,67 @@ describe('a chat reset while a message is on its way to the engine', () => {
       sessionKey: buildTeamSessionKey(id, TEAM_ID, EPOCH_ID),
       trigger: { ...teamTurn().teamContext!, kind: 'human_message', correlationId: id },
       envelope: { id, teamId: TEAM_ID, epochId: EPOCH_ID, fromAppId: app.id, toAppId: id, correlationId: id, body: 'work', createdAt: Date.now() } })
+    return { wake, completed, sent, settled }
+  }
+
+  it.each(['maintenance', 'account credentials'] as const)('withdraws the %s wait before release and returns the only team permit to another workspace', async stage => {
+    const { wake, completed, sent, settled } = await singlePermitTeam()
+    const credentials = stage === 'account credentials' ? await blockAccountCredentials() : undefined
+    const release = credentials?.release ?? await acquireAppWorkspaceChange([app.id])
+    vi.useFakeTimers()
     try {
       await wake(app.id)
       await vi.advanceTimersByTimeAsync(50)
+      if (credentials) expect(credentials.lookup).toHaveBeenCalledOnce()
       await wake('other')
       expect(sent).toEqual(['space-1'])
       expect(settled).toEqual([])
       await vi.advanceTimersByTimeAsync(51)
-      expect(completed).toHaveBeenCalledWith(expect.objectContaining({ outcome: expect.objectContaining({ kind: 'undelivered' }) }))
-      expect(settled).toEqual(['space-1', 'space-2'])
+      expect(completed).toHaveBeenCalledWith(expect.objectContaining({ sessionKey: TEAM_KEY, outcome: expect.objectContaining({ kind: 'undelivered' }) }))
+      expect.soft(sent).toEqual(['space-1', 'space-2'])
+      expect.soft(settled).toEqual(['space-1', 'space-2'])
       expect(engine.acquireV2Session).not.toHaveBeenCalled()
+    } finally { release(); await vi.advanceTimersByTimeAsync(0); vi.useRealTimers() }
+    expect(engine.acquireV2Session).not.toHaveBeenCalled()
+    expect(engine.send).not.toHaveBeenCalled()
+  })
+
+  it('starts the original turn normally when account credentials return before withdrawal', async () => {
+    const credentials = await blockAccountCredentials()
+    const turn = sendAppChatMessage({ ...teamTurn(), turnStart: beginAppChatTurnStart(TEAM_KEY) })
+    try {
+      await vi.waitFor(() => expect(credentials.lookup).toHaveBeenCalledOnce())
+      expect(engine.acquireV2Session).not.toHaveBeenCalled()
+    } finally { credentials.release(); await turn }
+    expect(engine.acquireV2Session).toHaveBeenCalledOnce()
+    expect(engine.send).toHaveBeenCalledOnce()
+    expect(engine.send.mock.calls[0][0]).toContain(teamTurn().message)
+  })
+
+  it('keeps the only team permit until preparation on a borrowed engine lease finishes', async () => {
+    const { wake, completed, sent, settled } = await singlePermitTeam()
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const prepare = vi.fn(() => gate)
+    engine.acquireV2Session.mockImplementationOnce(async (_spaceId, conversationId) => {
+      const lease = await engine.acquire(conversationId)
+      lease.session.setMaxThinkingTokens.mockImplementation(prepare)
+      return lease
+    })
+    vi.useFakeTimers()
+    try {
+      await wake(app.id)
+      await vi.advanceTimersByTimeAsync(50)
+      expect(prepare).toHaveBeenCalledOnce()
+      await wake('other')
+      await vi.advanceTimersByTimeAsync(51)
+      expect(completed).toHaveBeenCalledWith(expect.objectContaining({ sessionKey: TEAM_KEY, outcome: expect.objectContaining({ kind: 'undelivered' }) }))
+      expect(sent).toEqual(['space-1'])
+      expect(settled).toEqual([])
+      release()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(settled).toEqual(['space-1', 'space-2'])
+      expect(engine.send).not.toHaveBeenCalled()
     } finally { release(); await vi.advanceTimersByTimeAsync(0); vi.useRealTimers() }
   })
 

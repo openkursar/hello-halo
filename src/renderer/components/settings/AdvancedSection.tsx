@@ -607,15 +607,7 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
         {/* Team Turn Timeout */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-4 border-t border-border">
           <div className="flex-1">
-            <div className="flex items-center gap-2">
-              <label htmlFor="team-turn-timeout" className="font-medium">{t('Digital Team Turn Timeout')}</label>
-              <span
-                className="inline-flex items-center justify-center w-4 h-4 text-xs rounded-full bg-muted text-muted-foreground cursor-help"
-                title={t('Maximum time a digital team member may spend on one turn before it is stopped, in minutes')}
-              >
-                ?
-              </span>
-            </div>
+            <label htmlFor="team-turn-timeout" className="font-medium">{t('Team member turn time limit')}</label>
             <p id="team-turn-timeout-description" className="text-sm text-muted-foreground">
               {t('Time limit in minutes for one team member’s turn. Changes take effect after Halo restarts.')}
             </p>

@@ -6,7 +6,7 @@ import { TaskActivityTimeline } from '../../../src/renderer/components/team/work
 import { taskReportMessages } from '../../../src/renderer/components/team/workbench/model'
 import { TaskConversation } from '../../../src/renderer/components/team/workbench/TaskConversation'
 import { MemberRail } from '../../../src/renderer/components/team/workbench/MemberRail'
-import { formatTeamReceipt, formatTeamTurnTimeout } from '../../../src/renderer/utils/team-turn-timeout'
+import { formatTeamReceipt, formatTeamTimeoutNotice, formatTeamTurnTimeout } from '../../../src/renderer/utils/team-turn-timeout'
 
 vi.mock('../../../src/renderer/i18n', () => ({ useTranslation: () => ({ t }) }))
 vi.mock('../../../src/renderer/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: ({ content }: { content: string }) => content }))
@@ -25,6 +25,13 @@ describe('a reply that did not arrive in time', () => {
   it('attributes a confirmed turn limit to the member, not the sender waiting for a reply', () => {
     expect(formatTeamReceipt(t, { ...receipt, teamTurnTimeoutMs: 5 * 60_000 }, memberName))
       .toBe('Scout reached the 5-minute time limit and stopped work for this turn.')
+  })
+
+  it.each([[1, 1], [89_999, 1], [90_000, 2], [197_000, 3]])('shows %s ms as %s whole minutes for both the member limit and the remote wait', (duration, minutes) => {
+    expect(formatTeamTurnTimeout(t, 'Scout', duration)).toContain(`the ${minutes}-minute time limit`)
+    const notice = formatTeamTimeoutNotice(t, { id: 'wait', role: 'system', source: 'team-message', content: '', timestamp: new Date(0).toISOString(),
+      metadata: { teamTriggerKind: 'member_stopped', fromMemberName: null, teamTurnReceiptWaits: [{ memberName: 'Scout', receiptWaitMs: duration }] } })
+    expect(notice).toBe(`No reply arrived from Scout within ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}. They may still be working.`)
   })
 
   it.each([undefined, 0, -1, NaN, Infinity])('does not claim the member stopped for an unconfirmed receipt (%s)', duration => {

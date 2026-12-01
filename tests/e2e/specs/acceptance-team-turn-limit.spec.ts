@@ -12,7 +12,7 @@ import { openTeamWorkbench } from '../fixtures/team-workbench'
 const minute = 60_000
 const timeoutSentence = '{{name}} reached the {{minutes}}-minute time limit and stopped work for this turn.'
 const adjust = 'Adjust turn time limit'
-const label = 'Digital Team Turn Timeout'
+const label = 'Team member turn time limit'
 const restartExplanation = 'Time limit in minutes for one team member’s turn. Changes take effect after Halo restarts.'
 const retired = 'Chat session ended before the reply completed.'
 const timeoutError = 'This team member reached the time limit for one turn.'

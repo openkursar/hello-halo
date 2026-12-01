@@ -5,11 +5,15 @@ import type { Message } from '../types'
 
 type Translate = (key: string, options?: Record<string, unknown>) => string
 
+function displayedMinutes(durationMs: number): number {
+  return Math.max(1, Math.round(durationMs / 60_000))
+}
+
 export function formatTeamTurnTimeout(t: Translate, name: string, timeoutMs?: number): string {
   const duration = readTeamTurnTimeoutMs(timeoutMs)
   return duration === undefined
     ? t('{{name}} reached the time limit and stopped work for this turn.', { name })
-    : t('{{name}} reached the {{minutes}}-minute time limit and stopped work for this turn.', { name, minutes: duration / 60_000 })
+    : t('{{name}} reached the {{minutes}}-minute time limit and stopped work for this turn.', { name, minutes: displayedMinutes(duration) })
 }
 
 export function formatTeamReceipt(t: Translate, activity: TeamActivity, memberName: (id: string) => string): string | undefined {
@@ -33,7 +37,10 @@ export function formatTeamTimeoutNotice(t: Translate, message: Message): string 
   if (!facts) return
   const lines = (facts.teamTurnTimeouts ?? []).map(({ memberName, timeoutMs }) => formatTeamTurnTimeout(t, memberName, timeoutMs))
   for (const { memberName: name, receiptWaitMs } of facts.teamTurnReceiptWaits ?? []) {
-    lines.push(t('No reply arrived from {{name}} within {{minutes}} minutes. They may still be working.', { name, minutes: receiptWaitMs / 60_000 }))
+    const minutes = displayedMinutes(receiptWaitMs)
+    lines.push(minutes === 1
+      ? t('No reply arrived from {{name}} within 1 minute. They may still be working.', { name })
+      : t('No reply arrived from {{name}} within {{minutes}} minutes. They may still be working.', { name, minutes }))
   }
   for (const { memberName: name, kind } of facts.teamTurnOtherEndings ?? []) {
     switch (kind) {

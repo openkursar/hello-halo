@@ -602,20 +602,25 @@ function assertCollaborationDelivery(request: AppChatRequest): void {
   }
 }
 
-// The outstanding maintenance promise must not retain a withdrawn request or its caller.
-async function waitForPreparation(maintenance: Promise<void>, signal: AbortSignal): Promise<void> {
+// Only abandon a wait for setup data. A session acquisition can still own an engine that must be released.
+async function waitForPreparation<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
   let withdraw!: () => void
-  const withdrawn = new Promise<void>(resolve => { withdraw = () => resolve() })
+  const withdrawn = new Promise<never>((_resolve, reject) => { withdraw = () => reject(signal.reason) })
   if (signal.aborted) withdraw()
   else signal.addEventListener('abort', withdraw, { once: true })
-  try { await Promise.race([maintenance, withdrawn]) }
-  finally { signal.removeEventListener('abort', withdraw) }
+  try {
+    const value = await Promise.race([pending, withdrawn])
+    signal.throwIfAborted()
+    return value
+  } finally { signal.removeEventListener('abort', withdraw) }
 }
 
 async function afterWorkspaceMaintenance(request: AppChatRequest, maintenance: Promise<void>, resume: (request: AppChatRequest) => Promise<void>): Promise<void> {
   const signal = request.preparationSignal ?? request.turnStart?.signal
-  if (signal) await waitForPreparation(maintenance, signal)
-  else await maintenance
+  if (signal) {
+    try { await waitForPreparation(maintenance, signal) }
+    catch (error) { if (!signal.aborted || error !== signal.reason) throw error }
+  } else await maintenance
   if (signal?.aborted) {
     console.warn(`[AppChat][${request.appId}] Withdrew original input while waiting for workspace maintenance: conversation=${request.conversationId}`)
     return
@@ -819,23 +824,29 @@ async function runAppChatTurn(
   const memory = getAppMemoryService()
   if (!memory) throw new Error('Memory service not initialized')
 
-  const engineId = await resolveAppSessionEngine({
+  const preparationSignal = request.onTeamTurnSubmitted ? turnContext.start.signal : undefined
+  const prepare = <T>(load: () => Promise<T>): Promise<T> => {
+    preparationSignal?.throwIfAborted()
+    const pending = load()
+    return preparationSignal ? waitForPreparation(pending, preparationSignal) : pending
+  }
+  const engineId = await prepare(() => resolveAppSessionEngine({
     engineId: app.userOverrides?.engineId,
     conversationId,
     binding: engineState.binding,
     routingEngine: engineState.routingEngine,
     legacySessionId: engineState.sessionId ?? forkResumeSessionId,
-  })
+  }))
   engineState = saveChatEngineRouting(spacePath, appId, chatRunId, engineId, engineState)
   const config = getConfig()
   // Its own account and model, or the global selection when it has none or
   // its account was removed.
   const restoredModel = participant?.execution.modelBinding
-    ? await prepareSubagentModelMetadata(participant.execution.modelSelection, engineId, participant.execution.reasoningLevel) : undefined
+    ? await prepare(() => prepareSubagentModelMetadata(participant.execution.modelSelection, engineId, participant.execution.reasoningLevel)) : undefined
   if (restoredModel && participant?.execution.modelBinding) validateModelSelectionRestore({
     snapshot: participant.execution.modelBinding, binding: restoredModel.metadata,
   })
-  const credentials = restoredModel?.credentials ?? await getApiCredentialsForSelection(app.userOverrides)
+  const credentials = restoredModel?.credentials ?? await prepare(() => getApiCredentialsForSelection(app.userOverrides))
   // The digital human's own level, on every entry (its Halo chat, IM, HTTP,
   // team turns, reminders), wins over one the send carries.
   const inheritedReasoning = participant?.execution.inheritedReasoning
@@ -847,7 +858,7 @@ async function runAppChatTurn(
   const credentialsForSdk = inheritedEffort && !pickedEffort && credentials.capabilities
     ? { ...credentials, capabilities: { ...credentials.capabilities, reasoningEffort: inheritedEffort } }
     : credentials
-  const resolvedCreds = await resolveCredentialsForSdk(credentialsForSdk, pickedEffort, engineId)
+  const resolvedCreds = await prepare(() => resolveCredentialsForSdk(credentialsForSdk, pickedEffort, engineId))
   const electronPath = getHeadlessElectronPath()
   const workDir = environment.workDir
 
@@ -1015,7 +1026,7 @@ async function runAppChatTurn(
   // The mailbox tools read the mailboxes on each call, so only this scope is
   // marked on the server: a session reused across owner and colleague turns is rebuilt.
   const mailScope = { organization: servesOwner }
-  const mailboxes = usesEmail ? await listMailAccounts(mailScope) : []
+  const mailboxes = usesEmail ? await prepare(() => listMailAccounts(mailScope)) : []
   const mailboxAvailable = mailboxes.length > 0
   const mailCalendar = calendarOffered(mailboxes)
 
@@ -1138,7 +1149,7 @@ async function runAppChatTurn(
     ...(parseNativeChatKey(conversationId)?.appId === appId ? { 'canvas': createCanvasMcpServer({ spaceId, conversationId, workDir }) } : {}),
     ...(usesHaloApi ? { 'halo-api-ref': createApiRefMcpServer() } : {}),
     ...(conversationCollab
-      ? { 'halo-conversations': await createConversationCollabMcpServer({ spaceId, conversationId }, conversationCollab) }
+      ? { 'halo-conversations': await prepare(() => createConversationCollabMcpServer({ spaceId, conversationId }, conversationCollab)) }
       : {}),
     ...(mailboxAvailable
       ? {
@@ -1203,7 +1214,7 @@ async function runAppChatTurn(
   )
 
   // ── 5. Build SDK options ─────────────────────────────
-  const sdkOptions = await buildUserSessionSdkOptions({
+  const sdkOptions = await prepare(() => buildUserSessionSdkOptions({
     engineId,
     selfApiAccess: usesHaloApi,
     organizationAccess: servesOwner,
@@ -1217,7 +1228,8 @@ async function runAppChatTurn(
     },
     mcpServers,
     memoryGuard: appMemoryGuard(memoryScope, `chat:${conversationId.slice(0, 8)}`, memorySettings),
-  })
+  }))
+  preparationSignal?.throwIfAborted()
 
   const thinkingBudget = participant?.execution.inheritedReasoning
     ? applyEffectiveReasoning(sdkOptions, participant.execution.inheritedReasoning, resolvedCreds.capabilities, engineId)
