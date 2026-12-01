@@ -106,6 +106,15 @@ function distanceToEnd(el: HTMLElement): number {
   return el.scrollHeight - el.clientHeight - el.scrollTop
 }
 
+/**
+ * Whether the view was moved up off the end since the last position this hook
+ * saw: a scroll whose event has not been delivered yet. Content shrinking under
+ * the end also lowers scrollTop, but leaves the view at the end, so it is not one.
+ */
+export function movedUpUnseen(scrollTop: number, lastTop: number, toEnd: number): boolean {
+  return toEnd > REATTACH_PX && scrollTop < lastTop - 1
+}
+
 function isEditable(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
   return target.isContentEditable || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT'
@@ -227,6 +236,13 @@ export function useStickToBottom({ nearEndThreshold = 100, onAtBottomChange, liv
   useEffect(() => {
     if (!scroller) return
     const observer = new ResizeObserver((entries) => {
+      // A scroll made inside a frame callback (a reveal jumping to an older card) reaches
+      // onScroll only next frame, after this. Read it here as onScroll would, or the
+      // pin below pulls the view straight back to the end.
+      if (following.current && movedUpUnseen(scroller.scrollTop, lastTop.current, distanceToEnd(scroller))) {
+        following.current = false
+        lastTop.current = scroller.scrollTop
+      }
       if (following.current) {
         const viewportChanged = entries.some(e => e.target === scroller)
         const readerCaused = !liveRef.current && performance.now() < interactedUntil.current
