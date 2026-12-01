@@ -17,11 +17,13 @@ import 'streamdown/styles.css'
 import 'katex/dist/katex.min.css'
 import { useCodePlugin, useMathPlugin } from '../../lib/streamdown-plugins'
 import { createStreamingMarkdown } from '../../lib/streaming-markdown'
-import { MARKDOWN_REHYPE_PLUGINS, markdownRaw, markdownSanitize, rehypeLinkPolicy } from '../../lib/markdown-link-policy'
+import { markdownRaw, markdownSanitize, rehypeLinkPolicy } from '../../lib/markdown-link-policy'
+import { rehypeKeepLocalImages, rehypeRestoreLocalImages } from '../../lib/markdown-images'
 import { useTranslation } from '../../i18n'
 import { parseConversationReference } from '../../../shared/conversation-reference'
 import { OpenTableContext } from './open-table-context'
 import { ConversationReferenceLink } from './cross-conversation'
+import { MarkdownImage } from './MarkdownImage'
 import { fileLinkHandlers, rehypeFileMentions, rehypeLocalFileLinks, rehypeRestoreFileLinks, useFileLinkOptions, useFileMentionLinks } from '../references'
 
 function tableToCsv(table: HTMLTableElement): string {
@@ -146,6 +148,8 @@ const components = {
     <del className="text-muted-foreground line-through">{children}</del>
   ),
 
+  img: MarkdownImage,
+
   // Task list items (GFM)
   input: ({ checked, ...props }: React.InputHTMLAttributes<HTMLInputElement>) => (
     <input
@@ -162,12 +166,22 @@ const components = {
 // re-render every code block, link and table on each parent render.
 const CONTROLS = { code: true } as const
 const LINK_SAFETY = { enabled: true } as const
-// File targets are set aside before sanitizing and restored as file mentions after it.
+// Local image sources are set aside before sanitizing and restored after it.
+const REHYPE_PLUGINS = [
+  markdownRaw,
+  rehypeKeepLocalImages,
+  markdownSanitize,
+  rehypeRestoreLocalImages,
+  rehypeLinkPolicy,
+]
+// File targets likewise, restored as file mentions.
 const FILE_LINK_REHYPE_PLUGINS = [
   markdownRaw,
   rehypeLocalFileLinks,
+  rehypeKeepLocalImages,
   markdownSanitize,
   rehypeRestoreFileLinks,
+  rehypeRestoreLocalImages,
   rehypeLinkPolicy,
 ]
 const FILE_MENTION_REHYPE_PLUGINS = [...FILE_LINK_REHYPE_PLUGINS, rehypeFileMentions]
@@ -216,7 +230,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
         controls={CONTROLS}
         linkSafety={LINK_SAFETY}
         plugins={plugins}
-        rehypePlugins={providedFileLinks ? (streaming ? FILE_LINK_REHYPE_PLUGINS : FILE_MENTION_REHYPE_PLUGINS) : MARKDOWN_REHYPE_PLUGINS}
+        rehypePlugins={providedFileLinks ? (streaming ? FILE_LINK_REHYPE_PLUGINS : FILE_MENTION_REHYPE_PLUGINS) : REHYPE_PLUGINS}
       >
         {markdown}
       </Streamdown>

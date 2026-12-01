@@ -1,0 +1,100 @@
+version: 1
+id: chat.reply-images
+module: chat
+title:
+  en: See the images the AI puts in its reply
+  zh: 看 AI 放进回复里的图片
+story:
+  en: When the AI shows an image in its reply, including a file on my computer, I see it in place and can open it full screen.
+  zh: AI 在回复里放了图片（包括我电脑上的文件）时，我能在原处看到，并能点开全屏查看。
+basis: proposed
+references:
+  - src/renderer/components/chat/MarkdownImage.tsx
+  - src/renderer/lib/markdown-images.ts
+  - src/renderer/components/chat/MarkdownRenderer.tsx
+  - tests/unit/renderer/reply-images.test.ts
+  - tests/unit/renderer/reply-image-viewer.test.ts
+  - tests/e2e/specs/acceptance-reply-images.spec.ts
+promises:
+  local:
+    en: On the desktop, an image the reply names by an image file on this computer — an absolute path as this computer writes it (a Windows drive path on Windows) or a local file URL, ending in an image extension — is shown in the reply.
+    zh: 在电脑上，回复中以本机图片文件给出的图片——本机写法的绝对路径（Windows 上为盘符路径）或本机 file 地址，且以图片扩展名结尾——直接显示在回复里。
+  open:
+    en: Clicking an image in a reply opens it full screen in the same viewer as images people send; Esc closes it and the reply stays as it was.
+    zh: 点击回复里的图片，用与发送的图片相同的查看器全屏打开；按 Esc 关闭，回复保持原样。
+  hover:
+    en: Hovering an image offers one action in the interface language — for a web image, download it, or open it in the browser when the site does not allow saving; for a file on this computer, show it in its folder — and using it does not open the viewer. Where there is no hover (touch screens), the action stays visible.
+    zh: 悬停图片时提供一个按界面语言显示的操作——网络图片为下载，站点不允许时在浏览器打开；本机文件为在文件夹中显示——使用它不会打开查看器。没有悬停的设备（触屏）上该操作一直可见。
+  fallback:
+    en: An image that cannot be shown appears as its description text, never as a broken image — a missing file, a relative path, a network share, a local path that is not plainly an image file (no image extension, or carrying ? or #), an image the window does not load (plain http), and a file on this computer seen from remote web or the mobile app.
+    zh: 无法显示的图片以其说明文字出现，绝不显示破图——文件不存在、相对路径、网络共享、不明确是图片文件的本机路径（没有图片扩展名，或含 ? 或 #）、窗口不加载的图片（明文 http），以及在远程网页或手机 App 中查看的本机文件。
+scenarios:
+  - id: chat.reply-images.open-local
+    title:
+      en: Open a local image from a reply full screen
+      zh: 全屏打开回复里的本机图片
+    verifies: [local, open, hover]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      source: [absolute-path, file-url]
+      viewport: ['390', '1280']
+    preconditions:
+      - en: A PNG whose name contains a space lies in a folder of the isolated profile outside any workspace; a scripted model replies with that image written as the chosen source.
+        zh: 隔离配置目录中、任何工作区之外的文件夹里有一张文件名含空格的 PNG；脚本模型在回复中以所选写法给出这张图片。
+    steps:
+      - en: Send the request and wait for the reply, then click the image, press Esc, hover the image and use its action.
+        zh: 发送请求并等待回复，点击图片，按 Esc，再悬停图片并使用它的操作。
+    expected:
+      - en: The reply shows the image loaded from that file; the click opens it full screen and Esc closes it; the hover action reads "Show in folder" and asks the system to show exactly that file, without opening the viewer.
+        zh: 回复显示从该文件加载的图片；点击后全屏打开，Esc 关闭；悬停操作为“在文件夹中显示”，并请系统显示的正是该文件，且不打开查看器。
+    notes:
+      en: Real app with a scripted model. The system hand-off is observed by replacing Electron's shell entry points with recorders, so nothing reaches the host's file manager. A Windows drive path is exercised only by the win32 run of the absolute-path variant; on other platforms it relies on the unit tests. Saving a web image needs network access and is covered by unit tests only.
+      zh: 真实应用、脚本模型。系统交接通过把 Electron 的 shell 入口替换为记录器来观察，不会打开宿主机的文件管理器。Windows 盘符路径只在 absolute-path 变体的 win32 运行中覆盖，其他平台依赖单元测试。保存网络图片需要联网，仅由单元测试覆盖。
+  - id: chat.reply-images.fallback
+    title:
+      en: Images a reply cannot show appear as their text
+      zh: 无法显示的回复图片以文字出现
+    verifies: [fallback]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: A scripted model replies with five images that cannot be shown — a missing local file, an existing PNG saved without an image extension, a relative path, a network share and a plain-http address on this computer — and one local image that exists.
+        zh: 脚本模型的回复含五张无法显示的图片——不存在的本机文件、一张存在但没有图片扩展名的 PNG、相对路径、网络共享、本机明文 http 地址——以及一张存在的本机图片。
+    steps:
+      - en: Send the request and wait for the reply.
+        zh: 发送请求并等待回复。
+    expected:
+      - en: Each of the five appears as its description text with no image element left in its place, while the existing image is shown.
+        zh: 五张各以说明文字出现，原处不留图片元素；存在的那张正常显示。
+  - id: chat.reply-images.remote
+    title:
+      en: A local image in a reply, seen from remote web
+      zh: 在远程网页中查看回复里的本机图片
+    verifies: [fallback]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: Remote access is on and a reply shows a local image on the desktop.
+        zh: 已开启远程访问，有一条回复在电脑上显示了一张本机图片。
+    steps:
+      - en: Open the same conversation in a remote web client.
+        zh: 在远程网页中打开同一会话。
+    expected:
+      - en: The remote client shows the image's description text and requests no file from the desktop; the desktop still shows the image.
+        zh: 远程网页显示图片的说明文字，不向电脑请求该文件；电脑上仍显示图片。
+    notes:
+      en: The mobile app shares this rendering path and is covered by the unit tests only.
+      zh: 手机 App 与此共用同一渲染路径，仅由单元测试覆盖。
