@@ -8,7 +8,7 @@ import { useTranslation } from '../../../i18n'
 
 export function TeamViewer({ tab }: { tab: TabState }) {
   const { t } = useTranslation()
-  const { closeTab } = useCanvasActions()
+  const { closeTab, openFile } = useCanvasActions()
   const teamId = tab.teamId
   // Its own view of the tab's team: never moves the Teams page selection. The page
   // lists every member's work, so it keeps the team-wide roster live.
@@ -21,7 +21,8 @@ export function TeamViewer({ tab }: { tab: TabState }) {
   if (detail) {
     return (
       <TeamViewContext.Provider value={teamId}>
-        <TeamView key={detail.team.id} detail={detail} onBack={() => closeTab(tab.id)} spaceEntry />
+        {/* Already in the canvas, so its outputs open as canvas tabs rather than in another application. */}
+        <TeamView key={detail.team.id} detail={detail} onBack={() => closeTab(tab.id)} spaceEntry openFile={openFile} />
       </TeamViewContext.Provider>
     )
   }

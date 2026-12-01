@@ -15,10 +15,9 @@ import { activeBriefHead, BriefCard, BriefItem, CompletedMark, FinishedBrief, fi
 import { latestActs, newestOutputs, type TaskOutput } from '../workbench/task-record'
 import { formatSpan, taskTime } from '../workbench/time'
 import type { TaskActivityData } from '../workbench/useTaskActivity'
-import { isExchange } from './crew'
 import { DecisionCard, type HeldDecisions } from './DecisionCard'
 import { isLive, isTeamWork, taskState, type TaskStateKey } from './status'
-import { CollaborationRecordLink, endedText, MoreToggle, sourceLabel, taskOrigin, taskSource } from './task-ui'
+import { endedText, MoreToggle, sourceLabel, taskOrigin, taskSource } from './task-ui'
 import { DECISION_ANCHOR, STEPS_HIDDEN_KEY, stepsHidden, TaskSteps } from './TaskSteps'
 import { TeamScene } from './TeamScene'
 
@@ -79,10 +78,6 @@ export function TaskBody({ detail, task, taskSpaceId, data, overview, held, open
   }
   // A plain question has no steps or exchanges to show; empty sections would only suggest missing work.
   const plainChat = !isTeamWork(task) && !data.tasks.length && !data.activities.length && !data.reports.reports.length
-  // Who is on it and who is free stays in view on every team task, worked on or not: a
-  // question to the lead alone still shows the lead waiting and the rest free. An IM
-  // chat has no team in the room, so it has none.
-  const scene = task.kind !== 'im'
   const linked = useLinkedHover()
 
   return <div ref={linked.ref} onMouseOver={linked.onMouseOver} onMouseLeave={linked.onMouseLeave}>
@@ -102,16 +97,16 @@ export function TaskBody({ detail, task, taskSpaceId, data, overview, held, open
       </div>}
     </div>
 
-    {scene && <TeamScene detail={detail} epochId={task.epochId} progress={progress} ended={!!task.endedManually} data={data} onOpenMember={onOpenMember} onOpenAll={onOpenAll} onOpenExchange={onOpenExchange} />}
+    {/* Who is on it and who is free stays in view on every task, IM ones included, worked on
+        or not: a question to the lead alone still shows the lead and the rest free, which is
+        how a person reads that no teamwork happened. */}
+    <TeamScene detail={detail} epochId={task.epochId} progress={progress} ended={!!task.endedManually} data={data} onOpenMember={onOpenMember} onOpenAll={onOpenAll} onOpenExchange={onOpenExchange} />
 
-    {!plainChat && <div ref={stepsRef} className={decisions.length && !scene ? SECTION : 'mt-6'}>
+    {!plainChat && <div ref={stepsRef} className="mt-6">
       <TaskSteps detail={detail} data={data} progress={progress} stateKey={stateKey} lastActs={lastActs} open={open} onToggle={key => setOpen(current => ({ ...current, [key]: key === STEPS_HIDDEN_KEY ? !stepsHidden(current, progress.finished) : !current[key] }))} onOpenMember={onOpenMember} />
     </div>}
 
     <Outputs data={data} outputs={outputs} />
-
-    {/* Without a scene, nothing above leads to the exchanges. */}
-    {!plainChat && !scene && <section className={SECTION}><CollaborationRecordLink count={data.activities.filter(isExchange).length} onOpen={onOpenAll} /></section>}
   </div>
 }
 
@@ -307,7 +302,7 @@ function OutputCard({ output, onOpen }: { output: TaskOutput; onOpen: () => void
   const meta = [by, at !== null ? formatTimeAgo(at, t) : null].filter(Boolean).join(' · ')
   const dot = entry.name.lastIndexOf('.')
   return <button onClick={onOpen} title={[entry.name, meta].filter(Boolean).join(' · ')}
-    className="flex min-w-0 items-start gap-2.5 rounded-lg border border-border-soft bg-card px-3 py-2.5 text-left transition-colors hover:bg-secondary/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+    className="flex min-w-0 items-start gap-2.5 rounded-lg border border-border-soft bg-transparent px-3 py-2.5 text-left transition-colors hover:bg-secondary/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
     <FileIcon extension={dot > 0 ? entry.name.slice(dot + 1) : ''} size={18} className="mt-px shrink-0" />
     <span className="flex min-w-0 flex-col gap-0.5">
       <span className="truncate text-[13px] font-medium leading-5">{entry.name}</span>

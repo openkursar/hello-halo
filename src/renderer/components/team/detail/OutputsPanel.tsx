@@ -10,7 +10,7 @@ import { formatRunStart } from '../../../utils/format-time'
 import { FileIcon } from '../../icons/ToolIcons'
 import { ContextMenu } from '../../ui/ContextMenu'
 import { Popover, PopoverContent, PopoverTrigger } from '../../ui/Popover'
-import { useOpenTeamArtifact, useRevealTeamArtifact } from '../TeamArtifacts'
+import { useOpenTeamArtifact, useRevealTeamArtifact, type OpenOutput } from '../TeamArtifacts'
 import { mergeOutputs, OUTPUT_RANGES, outputGroups, outputKey, rangeStart, type OutputPeriod, type OutputRange } from './outputs'
 import { PanelBar } from './PanelBar'
 import { SectionHeading, taskTitle } from './task-ui'
@@ -20,12 +20,14 @@ const PAGE_SIZE = 30
 type Status = 'loading' | 'ready' | 'failed'
 
 /** Every file the team produced, newest first, read a page at a time as the reader scrolls; narrowed by time and text on the server. */
-export function OutputsPanel({ detail, tasks, docked, onOpenTask, onClose }: {
+export function OutputsPanel({ detail, tasks, docked, onOpenTask, onClose, openFile }: {
   detail: TeamDetail
   tasks: readonly TeamConversation[]
   docked: boolean
   onOpenTask: (epochId: string) => void
   onClose: () => void
+  /** Opens outputs there (the canvas) instead of in the system application. */
+  openFile?: OpenOutput
 }) {
   const { t } = useTranslation()
   const teamId = detail.team.id
@@ -46,7 +48,7 @@ export function OutputsPanel({ detail, tasks, docked, onOpenTask, onClose }: {
   const stale = useRef(true)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const endRef = useRef<HTMLDivElement | null>(null)
-  const open = useOpenTeamArtifact(teamId)
+  const open = useOpenTeamArtifact(teamId, openFile)
   const reveal = useRevealTeamArtifact(teamId)
   // Remote clients download on click and have no file manager to show.
   const desktop = !api.isRemoteMode()

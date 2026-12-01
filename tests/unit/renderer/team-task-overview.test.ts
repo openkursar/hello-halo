@@ -67,10 +67,11 @@ describe('team task overview', () => {
     expect(inPlace).toContain('>Reply</button>')
     expect(inPlace).not.toContain('Reply in conversation')
   })
-  it('keeps the team scene on every team task, worked on or not, but not on an IM chat', () => {
+  it('keeps the team scene on every task, worked on or not, IM chats included', () => {
     expect(render({ tasks: [subtask('1', 'in_progress')], finished: false, roster: [{ appId: 'a', memberName: 'Ann' }] })).toContain('aria-label="Team scene"')
     expect(render({ tasks: [], task: { kind: 'native' } })).toContain('aria-label="Team scene"')
-    expect(render({ tasks: [], task: { kind: 'im' } })).not.toContain('aria-label="Team scene"')
+    expect(render({ tasks: [], task: { kind: 'im' } })).toContain('aria-label="Team scene"')
+    expect(render({ tasks: [subtask('1', 'done')], task: { kind: 'im' } })).toContain('aria-label="Team scene"')
   })
   it('drops the brief when a finished task has nothing beyond its status line', () => {
     const html = render({ tasks: [subtask('1', 'done'), subtask('2', 'done')] })

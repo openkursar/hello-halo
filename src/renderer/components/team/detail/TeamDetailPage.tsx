@@ -14,6 +14,7 @@ import { AutomationAvatar } from '../../apps/AutomationAvatar'
 import { Popover, PopoverContent, PopoverTrigger } from '../../ui/Popover'
 import { Tooltip } from '../../ui/Tooltip'
 import { SettingsTab } from '../SettingsTab'
+import type { OpenOutput } from '../TeamArtifacts'
 import { TeamAvatar } from '../TeamAvatar'
 import { TeamInviteDialog } from '../TeamInviteDialog'
 import { ownedTaskMembers } from '../workbench/members'
@@ -44,7 +45,8 @@ const ICON_ACTION = 'inline-flex h-9 w-9 shrink-0 items-center justify-center ro
 const SECONDARY_ACTION = 'inline-flex h-9 min-w-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-border-soft px-2.5 text-xs text-foreground transition-colors hover:bg-secondary sm:px-3 disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary'
 const PRIMARY_ACTION = 'inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-primary bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2'
 
-export function TeamDetailPage({ detail, onBack }: { detail: TeamDetail; onBack?: () => void }) {
+/** `openFile` opens outputs there (the canvas) instead of in the system application. */
+export function TeamDetailPage({ detail, onBack, openFile }: { detail: TeamDetail; onBack?: () => void; openFile?: OpenOutput }) {
   const { t } = useTranslation()
   const conversations = useTeamView(view => view.conversations)
   const loading = useTeamView(view => view.isLoadingConversations)
@@ -214,12 +216,12 @@ export function TeamDetailPage({ detail, onBack }: { detail: TeamDetail; onBack?
   </div>
   const renderPanel = (isDocked: boolean) => panelTask
     ? <TaskPanel key={panelTask.epochId} detail={detail} task={panelTask} taskSpaceId={taskSpaceId} docked={isDocked} memory={memoryFor(panelTask.epochId)} reveal={reveal}
-      onRevealHandled={seq => setReveal(current => current?.seq === seq ? undefined : current)} onClose={closePanel} />
+      onRevealHandled={seq => setReveal(current => current?.seq === seq ? undefined : current)} onClose={closePanel} openFile={openFile} />
     : panelMember
       ? <MemberPanel key={panelMember.appId} detail={detail} member={panelMember} tasks={tasks} taskSpaceId={taskSpaceId} docked={isDocked} owned={ownedIds.includes(panelMember.appId)}
         onOpenTask={epochId => openTask(epochId)} onOpenProfile={() => openProfile(panelMember.appId)} onClose={closePanel} />
       : outputsOpen
-        ? <OutputsPanel detail={detail} tasks={tasks} docked={isDocked} onOpenTask={id => openTask(id)} onClose={closePanel} />
+        ? <OutputsPanel detail={detail} tasks={tasks} docked={isDocked} onOpenTask={id => openTask(id)} onClose={closePanel} openFile={openFile} />
         : null
   const panelLabel = panelMember ? t('Member details') : outputsOpen ? t('Outputs') : t('Task details')
   const backButton = 'shrink-0 rounded-full p-1.5 text-subtle-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary'

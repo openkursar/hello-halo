@@ -23,6 +23,7 @@ import { canvasLifecycle, type TeamTaskViewMemory } from '../../services/canvas-
 import { navigateToConversation } from '../../utils/conversation-navigation'
 import { openPersonTeam } from '../../utils/people-navigation'
 import { TeamTaskProgress } from './TeamTaskProgress'
+import type { OpenOutput } from './TeamArtifacts'
 
 const TeamCreateDialog = lazy(() => import('./TeamCreateDialog').then(module => ({ default: module.TeamCreateDialog })))
 // The team page is a screen of its own; it loads when a team is first opened, not with the canvas.
@@ -34,19 +35,21 @@ const TeamDetailPage = lazy(() => import('./detail/TeamDetailPage').then(module 
  * to in that conversation); every other team is its team page. Only a team left
  * over from the old space coordinator, waiting to be repaired, keeps the old
  * workbench, which carries its repair notice.
+ *
+ * `openFile` opens outputs there (the canvas) instead of in the system application.
  */
-export function TeamView({ detail: teamDetail, onBack, spaceEntry = false }: { detail: TeamDetail; onBack?: () => void; spaceEntry?: boolean }) {
+export function TeamView({ detail: teamDetail, onBack, spaceEntry = false, openFile }: { detail: TeamDetail; onBack?: () => void; spaceEntry?: boolean; openFile?: OpenOutput }) {
   if (teamDetail.legacyCoordinator) return <LegacyTeamView detail={teamDetail} onBack={onBack} spaceEntry={spaceEntry} />
-  if (teamDetail.team.ephemeral) return <CollabTeamView detail={teamDetail} onBack={spaceEntry ? undefined : onBack ?? (() => useTeamStore.getState().selectTeam(null))} />
+  if (teamDetail.team.ephemeral) return <CollabTeamView detail={teamDetail} onBack={spaceEntry ? undefined : onBack ?? (() => useTeamStore.getState().selectTeam(null))} openFile={openFile} />
   return <Suspense fallback={<TeamPageLoading />}>
-    <TeamDetailPage detail={teamDetail} onBack={onBack} />
+    <TeamDetailPage detail={teamDetail} onBack={onBack} openFile={openFile} />
   </Suspense>
 }
 
 const NO_REVEAL = () => {}
 
 /** A temporary collaboration: the team progress of its one task, keep-as-team included. */
-function CollabTeamView({ detail, onBack }: { detail: TeamDetail; onBack?: () => void }) {
+function CollabTeamView({ detail, onBack, openFile }: { detail: TeamDetail; onBack?: () => void; openFile?: OpenOutput }) {
   const { t } = useTranslation()
   const conversations = useTeamView(view => view.conversations)
   const loading = useTeamView(view => view.isLoadingConversations)
@@ -57,7 +60,7 @@ function CollabTeamView({ detail, onBack }: { detail: TeamDetail; onBack?: () =>
       <button onClick={onBack} aria-label={t('Back to teams')} className="rounded-lg p-2 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><ArrowLeft size={18} /></button>
     </div>}
     <div className="min-h-0 flex-1">
-      {task ? <TeamTaskProgress spaceId={detail.team.owningSpaceId} epochId={task.epochId} teamDetail={detail} memory={memory} onRevealHandled={NO_REVEAL} />
+      {task ? <TeamTaskProgress spaceId={detail.team.owningSpaceId} epochId={task.epochId} teamDetail={detail} memory={memory} onRevealHandled={NO_REVEAL} openFile={openFile} />
         : loading ? <TeamPageLoading />
           : <p role="status" className="p-6 text-sm text-muted-foreground">{t('This collaboration’s conversation is unavailable.')}</p>}
     </div>

@@ -9,6 +9,7 @@ import { useTeamStore } from '../../../stores/team.store'
 import { useTeamViewPrefsStore } from '../../../stores/team-view-prefs.store'
 import { navigateToConversation } from '../../../utils/conversation-navigation'
 import { openTeamConversation } from '../../../utils/team-conversation-navigation'
+import type { OpenOutput } from '../TeamArtifacts'
 import { KeepTeam } from '../TeamTaskOverview'
 import { detailForTask } from '../workbench/members'
 import type { TaskActivityKind } from '../workbench/model'
@@ -51,7 +52,7 @@ export function taskMemberDestination(detail: TeamDetail, task: TeamConversation
 }
 
 /** One task, read like an AI client's answer: the lead's brief, the plan as steps, and what came out. */
-export function TaskPanel({ detail: teamDetail, task, taskSpaceId, docked, memory, reveal, onRevealHandled, onClose }: {
+export function TaskPanel({ detail: teamDetail, task, taskSpaceId, docked, memory, reveal, onRevealHandled, onClose, openFile }: {
   detail: TeamDetail
   task: TeamConversation
   taskSpaceId: string | null
@@ -60,6 +61,8 @@ export function TaskPanel({ detail: teamDetail, task, taskSpaceId, docked, memor
   reveal?: TaskPanelReveal
   onRevealHandled: (seq: number) => void
   onClose: () => void
+  /** Opens outputs there (the canvas) instead of in the system application. */
+  openFile?: OpenOutput
 }) {
   const { t } = useTranslation()
   const baseDetail = useMemo(() => detailForTask(teamDetail, task), [teamDetail, task])
@@ -78,7 +81,7 @@ export function TaskPanel({ detail: teamDetail, task, taskSpaceId, docked, memor
     memory.memberAppId = record?.member ?? undefined
     memory.allMembers = record ? true : undefined
   }, [memory, open, record])
-  const data = useTaskActivity(detail, task, boardState)
+  const data = useTaskActivity(detail, task, boardState, true, openFile)
   const held = useHeldDecisions(data.pending)
 
   const talkTo = taskMemberDestination(detail, task, taskSpaceId)
