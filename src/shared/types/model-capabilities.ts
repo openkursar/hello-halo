@@ -18,11 +18,16 @@
  *   - Vision has its own resolution chain implemented in
  *     src/shared/constants/model-capabilities.ts — every consumer
  *     (renderer hint, backend config, image fallback) resolves through it.
+ *   - `onDemandToolLoading` names, by model family and minimum version, the
+ *     models whose Halo SDK sessions load tools on demand; anything else gets
+ *     every tool declared. Matched in
+ *     src/shared/constants/model-tool-loading.ts.
  *
- * TODO(shared/models): this concern is spread across six files in four
+ * TODO(shared/models): this concern is spread across seven files in four
  * directories — types/model-capabilities.ts, constants/model-capabilities.ts,
- * constants/model-runtime-limits.ts, data/model-capabilities.json,
- * model-catalog.ts and model-capability-overrides.ts. Nothing in the paths
+ * constants/model-runtime-limits.ts, constants/model-tool-loading.ts,
+ * data/model-capabilities.json, model-catalog.ts and
+ * model-capability-overrides.ts. Nothing in the paths
  * tells a newcomer where capability resolution lives. Fold them into
  * `src/shared/models/` (preset-lookup / runtime-limits / catalog / overrides /
  * types). Deferred deliberately: it is an import-only move touching many
@@ -98,6 +103,26 @@ export interface VisionKeywordLists {
   blocklist: string[]
 }
 
+/** A model family whose versions from `minVersion` load tools on demand. */
+export interface OnDemandToolLoadingFamily {
+  /**
+   * Regular expression matched from the start of the normalised id. Captures
+   * the version as `major` and optional `minor`, and must end at a token
+   * boundary so a lookalike id does not match.
+   */
+  pattern: string
+  /** `[major]` or `[major, minor]`; an absent minor counts as 0. */
+  minVersion: number[]
+}
+
+/**
+ * Models that receive Halo SDK tools on demand rather than all declared up
+ * front (see shared/constants/model-tool-loading.ts).
+ */
+export interface OnDemandToolLoadingLists {
+  families: OnDemandToolLoadingFamily[]
+}
+
 /** Top-level structure of model-capabilities.json */
 export interface ModelCapabilitiesPreset {
   /** Schema version for future migration support */
@@ -106,6 +131,8 @@ export interface ModelCapabilitiesPreset {
   updatedAt: string
   /** Substring lists for the vision id-heuristic */
   vision?: VisionKeywordLists
+  /** Not a per-model capability: Model Config neither shows nor overrides it. */
+  onDemandToolLoading?: OnDemandToolLoadingLists
   /**
    * Prefix-based fallback patterns.
    * When no exact match exists in `models`, the service tries the longest

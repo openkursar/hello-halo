@@ -289,9 +289,27 @@ compaction; ordinary messages and the other engine inputs retain canvas context.
 `tool-discovery.ts` owns Halo's MCP context-loading policy. The installed-app
 conversion tags each server object with its stable installation identity and
 effective context preference in a WeakMap; transport records, process environment
-and external-engine inputs carry none of that policy. The Halo adapter prepares
-the public SDK `toolDiscovery` option from the final mounted server set, after
-entry permissions and lazy server creation. Installed MCP defaults to deferred;
+and external-engine inputs carry none of that policy. On-demand loading applies
+only when `usesOnDemandToolLoading` holds: Halo engine, native tool calling and a
+selected model on the on-demand list (`onDemandToolLoading` families with a
+minimum version in `shared/data/model-capabilities.json`, matched fail-closed by
+`shared/constants/model-tool-loading.ts`). Models not proven to use the search
+and call wrapper reliably get every tool declared directly, and installed
+services' loading preferences do not apply to them; there is no user setting.
+The selected model is the captured `apiCredentials.model`, the plain wire id
+every entry already carries. Session preparation, the session-input fingerprint,
+the restricted-turn `ToolSearch` allowance and preference-change rebuilds all
+read that one predicate; a model change already rebuilds at the existing safe
+boundary, and an in-flight creation is never shared with a request for another
+model. The predicate is the requested mode. The resumed SDK session keeps its
+recorded history valid rather than switching outright: history recorded on
+demand keeps `ToolSearch`/`CallTool` beside the now-direct declarations when the
+option is omitted, and history recorded with every tool declared stays fully
+declared when the option appears (such a session may still be rebuilt by a
+preference change it does not apply). When the predicate
+holds, the Halo adapter prepares the public SDK `toolDiscovery` option from the
+final mounted server set, after entry permissions and lazy server creation; when
+it does not, the option is omitted. Installed MCP defaults to deferred;
 the in-process `ai-browser`, `ai-terminal`, `halo-apps` and `halo-email` servers are
 deferred; core documentation, Halo API, collaboration and other services retain
 the SDK's eager default. Browser/terminal summaries and cross-tool instructions
@@ -304,15 +322,15 @@ The SDK owns discovery, request representation and retained tool definitions.
 
 Effective preferences participate in Halo's eager session-input fingerprint.
 Space chat's lazy assembly instead follows the MCP `context` change event: only
-native Halo sessions that mounted the exact changed installation rebuild at the
+on-demand Halo sessions that mounted the exact changed installation rebuild at the
 existing safe boundary. Installed dependency IDs come from the final server
 objects' provenance, after permission filtering and space overrides, not from
 normalized server names. Eager in-flight preparation knows that set immediately;
 lazy preparation publishes it synchronously before starting the native session.
 Only a not-yet-materialized lazy native creation may conservatively defer a
-rebuild. Explicit XML/JSON, unrelated installations and external engines are
-unaffected. These changes do not retry MCP connections. Context preferences never
-add a server to the caller's allowed set.
+rebuild. Explicit XML/JSON, models off the list, unrelated installations and
+external engines are unaffected. These changes do not retry MCP connections.
+Context preferences never add a server to the caller's allowed set.
 
 Space toolset assembly and its guides are prepared together. Supported core
 capabilities, including Operate Halo and its scoped runtime credentials, are

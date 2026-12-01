@@ -49,6 +49,7 @@ import { modelCapabilitiesService } from '../../../../src/main/services/model-ca
 import { DEFAULT_MAX_TURNS } from '../../../../src/shared/constants/agent-limits'
 import { isCollaborationEnabled, readUserAgentSettings } from '../../../../src/main/services/agent/user-agent-settings'
 import { hostSystemPromptText } from '../../../../src/main/services/agent/system-prompt'
+import { usesOnDemandToolLoading } from '../../../../src/main/services/agent/tool-discovery'
 import { DEFAULT_DISABLED_TOOLS, TEAM_TOOLS } from '../../../../src/shared/constants/disabled-tools'
 
 const credentials: ResolvedSdkCredentials = {
@@ -253,6 +254,22 @@ describe('the halo engine', () => {
   it('leaves the window to the engine when the model declares none', async () => {
     state.engine = 'halo'
     expect(await buildUserSessionSdkOptions(params())).not.toHaveProperty('contextWindow')
+  })
+
+  // Tool loading follows the selected model; `sdkModel` can carry a `[1m]` decoration.
+  it('decides tool loading by the plain captured model through both entries', async () => {
+    const apiCredentials = { baseUrl: 'https://example.invalid', apiKey: 'key', model: 'Pro/deepseek-ai/DeepSeek-V4.1', provider: 'openai' as const }
+    const selected = { ...credentials, sdkModel: 'Pro/deepseek-ai/DeepSeek-V4.1[1m]', displayModel: 'DeepSeek V4.1', apiCredentials }
+    const glm = { ...credentials, sdkModel: 'glm-5.3-flash', apiCredentials: { ...apiCredentials, model: 'glm-5.3-flash' } }
+    for (const build of [buildUserSessionSdkOptions, buildInternalTaskSdkOptions]) {
+      const halo = await build({ ...params(), engineId: 'halo', credentials: selected })
+      expect(halo.apiCredentials).toBe(apiCredentials)
+      expect(usesOnDemandToolLoading(halo.engineId, halo)).toBe(true)
+      expect(usesOnDemandToolLoading('halo', await build({ ...params(), engineId: 'halo', credentials: glm }))).toBe(false)
+      const external = await build({ ...params(), engineId: 'anthropic', credentials: selected })
+      expect(usesOnDemandToolLoading(external.engineId, external)).toBe(false)
+      expect(usesOnDemandToolLoading('halo', await build({ ...params(), engineId: 'halo' }))).toBe(false)
+    }
   })
 })
 

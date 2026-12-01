@@ -131,7 +131,8 @@ afterAll(() => {
 
 describe('MCP context preference changes', () => {
   const server = (appId: string) => markInstalledMcpContext({ command: 'fixture' }, { id: appId, spec: { type: 'mcp' }, userOverrides: {} } as InstalledApp)
-  const contextOptions = () => ({ mcpServers: { customer: server('installed') } })
+  const onList = { apiCredentials: { model: 'claude-sonnet-4-6' } }
+  const contextOptions = () => ({ ...onList, mcpServers: { customer: server('installed') } })
   const change = { appId: 'installed', specId: 'customer', action: 'context' as const }
 
   it('rebuilds only Halo sessions in the changed scope', async () => {
@@ -177,8 +178,8 @@ describe('MCP context preference changes', () => {
 
   it('matches exact installations, including a space override, and excludes explicit XML/JSON sessions', async () => {
     const native = await open('native', undefined, 'halo', 'space', contextOptions())
-    const overridden = await open('overridden', undefined, 'halo', 'space', { mcpServers: { customer: server('space-override') } })
-    const unrelated = await open('unrelated', undefined, 'halo', 'space', { mcpServers: { records: server('other-installation') } })
+    const overridden = await open('overridden', undefined, 'halo', 'space', { ...onList, mcpServers: { customer: server('space-override') } })
+    const unrelated = await open('unrelated', undefined, 'halo', 'space', { ...onList, mcpServers: { records: server('other-installation') } })
     const xml = await open('xml', undefined, 'halo', 'space', { ...contextOptions(), toolCallingMode: 'xml' })
     const json = await open('json', undefined, 'halo', 'space', { ...contextOptions(), toolCallingMode: 'json' })
     handleMcpAppsChange(null, change)
@@ -189,9 +190,17 @@ describe('MCP context preference changes', () => {
     expect(unrelated.close).not.toHaveBeenCalled()
   })
 
+  it.each(['glm-5.3-flash', undefined])('leaves a Halo session that declares every tool alone (model %s)', async model => {
+    const session = await open('all-declared', undefined, 'halo', 'space', { ...contextOptions(), apiCredentials: { model } })
+    expect(v2Sessions.get('all-declared')!.onDemandToolLoading).toBe(false)
+    handleMcpAppsChange(null, change)
+    expect(session.close).not.toHaveBeenCalled()
+    expect(consumePendingRebuild('all-declared')).toBe(false)
+  })
+
   it('tracks the final MCP pool after a borrowed app-chat policy removes a service', async () => {
     const offered = { allowed: server('installed'), withheld: server('not-granted') }
-    const options: Record<string, any> = { mcpServers: offered }
+    const options: Record<string, any> = { ...onList, mcpServers: offered }
     applyCapabilityPolicy(options, { policy: { allowedTools: [], allowedUserMcp: ['allowed'] }, mode: 'strict', mcpServers: offered, dbMcpServers: offered })
     const session = await open('borrowed', undefined, 'halo', 'space', options)
     expect([...v2Sessions.get('borrowed')!.mcpContextAppIds!]).toEqual(['installed'])
@@ -230,7 +239,7 @@ describe('MCP context preference changes', () => {
       await prepare({ signal: options.abortController.signal })
       return session
     })
-    const pending = getOrCreateV2Session('space', 'unmaterialized', { engineId: 'halo' }, undefined, undefined, undefined, undefined,
+    const pending = getOrCreateV2Session('space', 'unmaterialized', { engineId: 'halo', ...onList }, undefined, undefined, undefined, undefined,
       () => ({ customer: server('installed') }), undefined, { toolsetInstructions: () => '' })
     await started
     handleMcpAppsChange('space', change)

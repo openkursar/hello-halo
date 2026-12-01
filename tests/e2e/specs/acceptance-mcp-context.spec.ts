@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
@@ -8,14 +9,37 @@ import { AnthropicProvider, createSession, readSessionToolContextMode } from '@h
 import { test, expect, sendAcceptanceMessage, waitForAcceptanceIdle } from '../fixtures/acceptance-app'
 import { test as remoteTest } from '../fixtures/acceptance-remote'
 import { startAcceptanceMcp } from '../fixtures/acceptance-mcp'
-import { openMcpLibrary, scriptMcpTurn, assertMcpModelResult, isMcpTurnActive } from '../fixtures/acceptance-mcp-recovery'
+import { openMcpLibrary, scriptMcpTurn, assertMcpModelResult, isMcpTurnActive, type McpTurn } from '../fixtures/acceptance-mcp-recovery'
+import type { AcceptanceModel } from '../fixtures/acceptance-model'
+import { replyWithModelTool } from '../fixtures/acceptance-tool-discovery'
 import { test as registryTest, registryMcp } from '../fixtures/acceptance-registry'
 import { seedManagedSpace, seedManagedConversation, openManagedConversation } from '../fixtures/acceptance-management'
 import { withRejectedMcpPreferenceWrites } from '../fixtures/acceptance-mcp-context'
 import { navigateToChat } from '../fixtures/helpers'
+import { ON_DEMAND_SCRIPTED_MODEL } from '../fixtures/acceptance-scripted-model'
+
+test.use({ scriptedModel: ON_DEMAND_SCRIPTED_MODEL })
 
 const name = 'Context preference fixture'
 const description = 'Find customer orders and their delivery status.'
+
+/**
+ * scriptMcpTurn for a rebuilt session: search receipts from earlier turns stay in
+ * the transcript but grant nothing, so this turn searches again before calling.
+ */
+function scriptRediscoveredMcpTurn(model: AcceptanceModel, label: string): McpTurn {
+  const token = randomUUID()
+  const value = `${label}-${token}`
+  const id = `mcp-${token}`
+  const turn: McpTurn = { id, question: `Use the connection for ${value}.`, answer: `Connection turn finished: ${value}.`, value, requests: [], missingTools: [] }
+  model.respond(request => {
+    turn.requests.push(request)
+    if (request.toolResults.some(result => result.id === id)) return { text: turn.answer }
+    const ownReceipts = { ...request, toolResults: request.toolResults.filter(result => result.id.startsWith(`${id}-`)) }
+    return replyWithModelTool(ownReceipts, 'echo_acceptance', { value }, id, turn.missingTools)
+  })
+  return turn
+}
 
 function binding(caseId: string, variant: Record<string, string> = {}, mode: 'none' | 'scripted' = 'none') {
   return { annotation: { type: 'acceptance', description: JSON.stringify({ caseId, evidence: 'app-e2e', mode, variant }) } }
@@ -467,7 +491,7 @@ test('Halo applies loading preferences after the current real tool finishes with
       await restoredSettings.getByRole('button', { name: 'Save', exact: true }).click()
       await confirmSave(window)
       await navigateToChat(window)
-      const deferred = scriptMcpTurn(model, 'after-return-to-deferred')
+      const deferred = scriptRediscoveredMcpTurn(model, 'after-return-to-deferred')
       expect((await sendAcceptanceMessage(window, deferred.question)).conversationId).toBe(turn.conversationId)
       await expect(window.locator('.message-assistant').last()).toContainText(deferred.answer)
       await waitForAcceptanceIdle(window, turn.conversationId)
