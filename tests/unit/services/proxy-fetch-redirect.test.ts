@@ -230,6 +230,17 @@ describe('a request with a credential, through the Settings proxy', () => {
     ])
   })
 
+  it.each(['x-claude-code-session-id', 'session_id'])('carries the %s session id only as far as the original origin', async header => {
+    answer = target => target.endsWith('/start') ? { status: 307, location: '/next' }
+      : target.endsWith('/next') ? { status: 307, location: 'http://other.example/final' } : { status: 200 }
+    await (await proxyFetch('http://gateway.example/start', { headers: { Authorization: 'Bearer fixture', [header]: 'conversation-fixture' } })).text()
+    expect(seen.map(({ target, headers }) => [target, headers[header]])).toEqual([
+      ['http://gateway.example/start', 'conversation-fixture'],
+      ['http://gateway.example/next', 'conversation-fixture'],
+      ['http://other.example/final', undefined],
+    ])
+  })
+
   it('keeps it through a redirect that stays on the origin', async () => {
     answer = target => target.endsWith('/start') ? { status: 307, location: '/next' } : { status: 200, body: 'second' }
 

@@ -2,6 +2,7 @@
 export const ORIGIN_BOUND_HEADERS: readonly string[] = [
   'authorization', 'proxy-authorization', 'cookie', 'api-key', 'apikey', 'x-api-key',
   'x-goog-api-key', 'x-auth-token', 'copilot-session-token', 'x-opencode-session',
+  'x-claude-code-session-id', 'session_id',
 ]
 
 /** Diagnostic fields and URL parameters use the same names, including camelCase and underscore variants. */
