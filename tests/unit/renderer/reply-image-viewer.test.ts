@@ -52,6 +52,11 @@ function mount(src: string, alt = 'Chart') {
 const image = (tree: any) => nodes(tree).find(node => node.type === 'img')
 const action = (tree: any) => nodes(tree).find(node => node.type === 'button')
 const viewer = (tree: any) => nodes(tree).find(node => node.type === ImageViewer)
+/** The image finishes loading at the size it is shown. */
+function load(view: { draw: () => any }, width = 96, height = 64) {
+  image(view.draw()).props.onLoad({ currentTarget: { offsetWidth: width, offsetHeight: height } })
+  return view.draw()
+}
 const click = (insideLink = false) => ({
   currentTarget: { parentElement: { closest: () => (insideLink ? {} : null) } },
   preventDefault: vi.fn(),
@@ -88,10 +93,30 @@ describe('clicking an image in a reply', () => {
 })
 
 describe('the hover action', () => {
+  it('is named for what it does: download for a web image, show in folder for a local one', () => {
+    expect(action(load(mount('https://example.com/web.png'))).props.title).toBe('Download image')
+    expect(action(load(mount('/tmp/shots/chart.png'))).props.title).toBe('Show in folder')
+  })
+
+  it('stays visible where there is no hover (touch screens)', () => {
+    expect(action(load(mount('https://example.com/web.png'))).props.className).toContain('[@media(hover:none)]:opacity-100')
+  })
+
+  it('appears only once the image has loaded, so nothing floats over an image not yet shown', () => {
+    expect(action(mount('https://example.com/web.png').draw())).toBeUndefined()
+  })
+
+  it('is left off an image too small to hold it, such as a 20px badge, either way round', () => {
+    for (const [width, height] of [[90, 20], [20, 90], [63, 200], [200, 63]]) {
+      expect([width, height, action(load(mount('https://example.com/badge.png'), width, height))]).toEqual([width, height, undefined])
+    }
+    expect(action(load(mount('https://example.com/web.png'), 64, 64))).toBeDefined()
+  })
+
   it('shows a local image in its folder without opening the viewer', () => {
     const view = mount('file:///tmp/shots/chart.png')
     const event = click()
-    action(view.draw()).props.onClick(event)
+    action(load(view)).props.onClick(event)
     expect(env.showInFolder).toHaveBeenCalledWith('/tmp/shots/chart.png')
     expect(event.stopPropagation).toHaveBeenCalled()
     expect(viewer(view.draw())).toBeUndefined()
@@ -108,7 +133,7 @@ describe('the hover action', () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, blob: async () => ({ type: 'image/webp' }) })))
 
     const view = mount('https://example.com/assets/chart')
-    action(view.draw()).props.onClick(click())
+    action(load(view)).props.onClick(click())
     await vi.waitFor(() => expect(created[0]?.click).toHaveBeenCalled())
     expect(created[0].download).toBe('chart.webp')
 

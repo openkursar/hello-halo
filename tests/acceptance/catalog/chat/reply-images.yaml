@@ -26,8 +26,8 @@ promises:
     en: Hovering an image offers one action in the interface language — for a web image, download it, or open it in the browser when the site does not allow saving; for a file on this computer, show it in its folder — and using it does not open the viewer. Where there is no hover (touch screens), the action stays visible.
     zh: 悬停图片时提供一个按界面语言显示的操作——网络图片为下载，站点不允许时在浏览器打开；本机文件为在文件夹中显示——使用它不会打开查看器。没有悬停的设备（触屏）上该操作一直可见。
   fallback:
-    en: An image that cannot be shown appears as its description text, never as a broken image — a missing file, a relative path, a network share, a local path that is not plainly an image file (no image extension, or carrying ? or #), an image the window does not load (plain http), and a file on this computer seen from remote web or the mobile app.
-    zh: 无法显示的图片以其说明文字出现，绝不显示破图——文件不存在、相对路径、网络共享、不明确是图片文件的本机路径（没有图片扩展名，或含 ? 或 #）、窗口不加载的图片（明文 http），以及在远程网页或手机 App 中查看的本机文件。
+    en: An image that cannot be shown appears as its description text, never as a broken image — a missing file, a relative path, a network share, a local path that is not plainly an image file (no image extension, or carrying ? or #), a local image whose file name contains %, an image the window does not load (plain http), and a file on this computer seen from remote web or the mobile app.
+    zh: 无法显示的图片以其说明文字出现，绝不显示破图——文件不存在、相对路径、网络共享、不明确是图片文件的本机路径（没有图片扩展名，或含 ? 或 #）、文件名含 % 的本机图片、窗口不加载的图片（明文 http），以及在远程网页或手机 App 中查看的本机文件。
 scenarios:
   - id: chat.reply-images.open-local
     title:

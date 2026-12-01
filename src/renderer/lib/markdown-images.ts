@@ -29,7 +29,7 @@ const LOCAL_IMAGE_DATA = 'haloLocalImage'
  * Absolute path of an image file on this computer named by an image source: a
  * POSIX path, a Windows drive path or a local `file://` URL, ending in an
  * image extension. Relative paths, `~`, URLs of other schemes, network shares
- * and anything carrying a query, fragment or still-encoded slash are not.
+ * and anything carrying a query, fragment or a `%` in the name are not.
  */
 export function localImagePath(src: string): string | null {
   // The file is read up to a `?` or `#`, so `/dev/zero#.png` would read `/dev/zero`.
@@ -51,7 +51,9 @@ export function localImagePath(src: string): string | null {
   } catch {
     return null
   }
-  if (!decoded || decoded.length > MAX_PATH_CHARS || /[\u0000-\u001f\u007f?#]|%(?:2f|5c)/i.test(decoded)) return null
+  // The file is opened from its path pasted into a URL unencoded, so a `%` left
+  // in the name is decoded again: `chart%20one.png` would open `chart one.png`.
+  if (!decoded || decoded.length > MAX_PATH_CHARS || /[\u0000-\u001f\u007f?#%]/.test(decoded)) return null
   // `\\host\share` or `//host/share` would make Windows connect to that host.
   if (/^[\\/]{2}/.test(decoded) || !IMAGE_FILE.test(decoded)) return null
   return decoded.startsWith('/') || /^[A-Za-z]:[\\/]/.test(decoded) ? decoded : null

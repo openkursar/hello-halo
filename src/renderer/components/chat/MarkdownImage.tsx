@@ -13,6 +13,9 @@ import { replyImageSource } from '../../lib/markdown-images'
 import type { ImageAttachment } from '../../types'
 import { ImageViewer } from './ImageViewer'
 
+/** Below this shown size on either side the action button would cover the image (a badge, an icon). */
+const MIN_ACTION_SIDE = 64
+
 interface MarkdownImageProps {
   src?: unknown
   alt?: unknown
@@ -65,6 +68,7 @@ export function MarkdownImage({ src, alt, width, height, title }: MarkdownImageP
   const { t } = useTranslation()
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
   const [viewing, setViewing] = useState(false)
+  const [roomy, setRoomy] = useState(false)
 
   const label = typeof alt === 'string' ? alt : ''
   const source = typeof src === 'string' ? replyImageSource(src, isElectron()) : null
@@ -101,21 +105,27 @@ export function MarkdownImage({ src, alt, width, height, title }: MarkdownImageP
         height={size(height)}
         title={typeof title === 'string' ? title : undefined}
         onClick={open}
+        onLoad={event => {
+          const shown = event.currentTarget
+          setRoomy(shown.offsetWidth >= MIN_ACTION_SIDE && shown.offsetHeight >= MIN_ACTION_SIDE)
+        }}
         onError={() => {
           console.warn('[MarkdownImage] A reply image could not be loaded; showing its text', { local: !!source.path })
           setFailedUrl(source.url)
         }}
         className="block max-w-full cursor-pointer rounded-lg transition-opacity hover:opacity-95"
       />
-      <button
-        type="button"
-        onClick={save}
-        title={action}
-        aria-label={action}
-        className="absolute bottom-2 right-2 flex h-8 w-8 items-center justify-center rounded-md border border-border bg-background/90 text-muted-foreground opacity-0 shadow-sm transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover/image:opacity-100 [@media(hover:none)]:opacity-100"
-      >
-        {source.path ? <FolderOpen size={14} /> : <Download size={14} />}
-      </button>
+      {roomy && (
+        <button
+          type="button"
+          onClick={save}
+          title={action}
+          aria-label={action}
+          className="absolute bottom-2 right-2 flex h-8 w-8 items-center justify-center rounded-md border border-border bg-background/90 text-muted-foreground opacity-0 shadow-sm transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover/image:opacity-100 [@media(hover:none)]:opacity-100"
+        >
+          {source.path ? <FolderOpen size={14} /> : <Download size={14} />}
+        </button>
+      )}
       {viewing && <ImageViewer images={[attachment]} onClose={() => setViewing(false)} />}
     </span>
   )

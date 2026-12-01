@@ -100,6 +100,18 @@ describe('where a reply image loads from', () => {
     expect(localImagePath(`/${'a'.repeat(390)}.png`)).not.toBeNull()
   })
 
+  it('shows a local image whose file name holds a literal % as its text, since another file would be opened', () => {
+    // `chart%20one.png` on disk, written correctly in every form a reply may use.
+    for (const src of ['file:///tmp/chart%2520one.png', '/tmp/chart%2520one.png', '/tmp/100%25.png', 'C:%5Ctmp%5Cchart%2520one.png']) {
+      expect([src, localImagePath(src)]).toEqual([src, null])
+      expect(replyImageSource(src, true)).toBeNull()
+    }
+    // A plain space, encoded, is an ordinary file name.
+    expect(localImagePath('file:///tmp/chart%20one.png')).toBe('/tmp/chart one.png')
+    expect(replyImageSource('/tmp/chart%20one.png', true)).toEqual({ url: 'halo-file:///tmp/chart%20one.png', path: '/tmp/chart one.png' })
+    expect(localImagePath('/tmp/chart one.png')).toBe('/tmp/chart one.png')
+  })
+
   it('keeps the file path of a local image for showing it in its folder', () => {
     expect(replyImageSource('C:\\Users\\me\\shot.png', true)).toEqual({ url: 'halo-file:///C%3A/Users/me/shot.png', path: 'C:\\Users\\me\\shot.png' })
     expect(localImagePath('file:///tmp/a%20b.png')).toBe('/tmp/a b.png')
@@ -159,17 +171,9 @@ describe('reply images in chat Markdown', () => {
     expect(imageSources(render(reply, 'streaming'))).toHaveLength(5)
   })
 
-  it('names the hover action: download for a web image, show in folder for a local one', () => {
-    const web = render('![Web](https://example.com/web.png)')
-    expect(web).toContain('title="Download image"')
-    expect(web).not.toContain('Show in folder')
-    const local = render('![Chart](/tmp/shots/chart.png)')
-    expect(local).toContain('title="Show in folder"')
-    expect(local).not.toContain('Download image')
-  })
-
-  it('keeps the button reachable where there is no hover (touch screens)', () => {
-    expect(render('![Web](https://example.com/web.png)')).toContain('[@media(hover:none)]:opacity-100')
+  it('adds no action button before an image has loaded (its label and size rules are in reply-image-viewer)', () => {
+    const html = render('![Web](https://example.com/web.png)\n\n![Chart](/tmp/shots/chart.png)')
+    expect(html).not.toContain('<button')
   })
 
   it('keeps the size and title a reply gives an image, as before', () => {
@@ -182,8 +186,9 @@ describe('reply images in chat Markdown', () => {
   })
 
   it('shows a local file that is not plainly an image as its text', () => {
-    const html = render('![Zero](/dev/zero#.png)\n\n![Device](/dev/zero)\n\n![Doc](/tmp/report.pdf)')
+    const html = render('![Zero](/dev/zero#.png)\n\n![Device](/dev/zero)\n\n![Doc](/tmp/report.pdf)\n\n![Percent](file:///tmp/chart%2520one.png)')
     expect(imageSources(html)).toEqual([])
-    for (const text of ['Zero', 'Device', 'Doc']) expect(html).toContain(text)
+    for (const text of ['Zero', 'Device', 'Doc', 'Percent']) expect(html).toContain(text)
+    expect(imageSources(render('![Space](file:///tmp/chart%20one.png)'))).toEqual(['halo-file:///tmp/chart%20one.png'])
   })
 })
