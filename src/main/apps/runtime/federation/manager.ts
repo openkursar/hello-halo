@@ -28,7 +28,8 @@ import { LanMeshLink, type WsSender } from './lan-mesh-provider'
 import { WsFederationClient, type FederationAuthProof } from './ws-federation-client'
 import { createStreamReplay, type StreamReplay } from './relay'
 import { createStreamRecipients, createStreamWatch, fanOutStream, type StreamRecipients, type StreamRoute, type StreamWatch } from './stream-subscriptions'
-import type { NodeBoundMember } from './coordinator'
+import type { NodeBoundMember, WakeReceiptSink } from './coordinator'
+import { createTurnReceipts, RELAY_WAKE_TIMEOUT_MS, type ReceiptSubscription } from './turn-receipts'
 import { GatewayAttachClient } from './gateway-attach'
 import { createRemoteBusyOverlay } from './remote-busy-overlay'
 import type { FederationStore, OfficeCredentialLike } from './deps'
@@ -95,15 +96,6 @@ const REFUSED_JOIN_RETRY_MS = { version: 5 * 60_000, other: 30_000, max: 10 * 60
 
 /** However often something prompts it, a refused join is asked again early at most this often. */
 const REFUSED_JOIN_EARLY_RETRY_GAP_MS = 60_000
-
-/**
- * Backstop for a host-relayed cross-joiner wake: if the owning joiner never
- * refluxes a turn-complete (e.g. it died mid-turn before presence confirmed it
- * offline), resolve empty and drop the waiter rather than leaking it until the
- * hours-long bus sync timeout. Generous so a legitimately long member turn is
- * never cut off.
- */
-const RELAY_WAKE_TIMEOUT_MS = 10 * 60_000
 
 /**
  * Coalescing window for the throttled run-state roster refresh. A run flips
@@ -522,7 +514,8 @@ export interface FederationManager {
    * Authority role: register a one-shot callback fired when the matching
    * turn-complete frame arrives. Returns an unsubscribe to drop a stale waiter.
    */
-  registerTurnComplete(correlationId: string, cb: (outcome: TurnCompletion) => void): () => void
+  registerTurnComplete(correlationId: string, cb: (outcome: TurnCompletion) => void): ReceiptSubscription
+  forgetLateReceipts(officeId: string, epochId: string, appId: string): void
   /**
    * Authority role: whether a member's turn is currently in flight on a REMOTE
    * owner (wake sent, turn-complete pending). The team runtime folds this into
@@ -854,8 +847,6 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
   const joined = new Map<string, JoinedOffice>()
   // Remote member appId → spaceId, cached at join for later wake addressing.
   const remoteMemberSpaceIds = new Map<string, string>()
-  // Authority role: correlationId → one-shot turn-complete callback.
-  const turnCompleteWaiters = new Map<string, { callback: (outcome: TurnCompletion) => void; officeId?: string; peerId?: NodeId }>()
   const wakeScope = createScopeGate({ store: deps.teamStore })
   // Viewer-side replay: re-fires received activity frames as local agent events
   // (renderer zero-change). Shared across offices; dedup is keyed per-sessionKey.
@@ -1074,6 +1065,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
   // mutation schedules a throttled roster refresh so viewers animate the
   // working/idle transition (see remote-busy-overlay.ts).
   const remoteBusy = createRemoteBusyOverlay((officeId) => scheduleRosterRefresh(officeId))
+  const receipts = createTurnReceipts(remoteBusy.clear)
 
   // ── Self-healing status renewal ────────────────────────────────────────────
   //
@@ -1293,6 +1285,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
    * down, peer not acknowledging.
    */
   function linkHealthTick(): void {
+    receipts.sweep()
     healthTicks += 1
     for (const [officeId, entry] of joined) {
       try {
@@ -1306,7 +1299,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
             (entry.refusal ? ` refused=${entry.refusal.reason}x${entry.refusal.refusals}` : '') +
             (link.withheld > 0 ? ` withheld=${link.withheld}` : '') +
             ` shed=${link.dropped.control}/${link.dropped.stream}/${link.dropped.feed}/${link.dropped.artifact}` +
-            ` acked[${describeDelivery(officeId, entry.ctrlFeed)}] nodePendingReceipts=${turnCompleteWaiters.size} pendingAdmission=${entry.federation.coordinator.pendingWakeAdmissions()}` +
+            ` acked[${describeDelivery(officeId, entry.ctrlFeed)}] nodePendingReceipts=${receipts.size} lateReceipts=${receipts.detached} pendingAdmission=${entry.federation.coordinator.pendingWakeAdmissions()}` +
             ` rx=${describeReceived(link.received)}` +
             ` rxKinds=${describeReceived(link.receivedByKind)}` +
             describeReplicationLog(officeId)
@@ -1333,7 +1326,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
             (tenure ? ` ${tenure}` : '') +
             ` lanClients=${entry.nodeToClient.size} relayed=${entry.nodeToGateway.size} lanShed=${entry.lanShed}` +
             (entry.refusedDropped > 0 ? ` refusedDropped=${entry.refusedDropped}` : '') +
-            ` acked[${describeDelivery(officeId, entry.ctrlFeed)}] nodePendingReceipts=${turnCompleteWaiters.size} pendingAdmission=${entry.federation.coordinator.pendingWakeAdmissions()}` +
+            ` acked[${describeDelivery(officeId, entry.ctrlFeed)}] nodePendingReceipts=${receipts.size} lateReceipts=${receipts.detached} pendingAdmission=${entry.federation.coordinator.pendingWakeAdmissions()}` +
             describeReplicationLog(officeId)
         )
       } catch (err) {
@@ -1354,31 +1347,8 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
   if (typeof livenessTimer.unref === 'function') livenessTimer.unref()
 
   function dispatchTurnComplete(correlationId: string, outcome: TurnCompletion, from?: NodeId, officeId?: string): void {
-    const pending = turnCompleteWaiters.get(correlationId)
-    if (from !== undefined && pending && (pending.peerId !== from || pending.officeId !== officeId)) {
-      console.warn(`${LOG_TAG} turn-complete refused office=${officeId} peer=${from} reason=receipt owner mismatch`)
-      return
-    }
-    remoteBusy.clear(correlationId)
-    if (!pending) {
-      console.warn(`${LOG_TAG} turn-complete with no waiter corr=${correlationId}; dropping`)
-      return
-    }
-    turnCompleteWaiters.delete(correlationId)
-    pending.callback(outcome)
-  }
-
-  function registerTurnComplete(
-    correlationId: string,
-    cb: (outcome: TurnCompletion) => void
-  ): () => void {
-    turnCompleteWaiters.set(correlationId, { callback: cb })
-    return () => {
-      turnCompleteWaiters.delete(correlationId)
-      // Caller gave up on this wake (timeout/teardown) → its member is no longer
-      // "working" from this node's point of view.
-      remoteBusy.clear(correlationId)
-    }
+    if (from && remoteBusy.ownerNodeId(correlationId) === from && !receipts.peer(correlationId)) remoteBusy.clear(correlationId)
+    receipts.complete(correlationId, outcome, from, officeId)
   }
 
   /**
@@ -1529,6 +1499,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       onWake: ({ correlationId, request, from }) =>
         link.deliver(from, { kind: 'wake', officeId, correlationId, request, fromNode: from }),
       onTurnComplete: ({ correlationId, outcome, from }) => dispatchTurnComplete(correlationId, outcome, from, officeId),
+      onReceiptWait: (id, ms, from) => receipts.wait(id, officeId, from, ms),
       // An undelivered wake (target gone before ack) resolves the sender's
       // completion waiter as `undelivered` — the sender learns "never arrived" in
       // bounded time instead of hanging on the long completion backstop.
@@ -1536,7 +1507,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
         console.warn(
           `${LOG_TAG} wake undeliverable office=${officeId} target=${target} corr=${correlationId} reason=${reason}`
         )
-        dispatchTurnComplete(correlationId, { kind: 'undelivered', reason })
+        dispatchTurnComplete(correlationId, { kind: 'undelivered', reason }, target, officeId)
       },
       ...(deps.ctrlGiveUpMs !== undefined ? { giveUpMs: deps.ctrlGiveUpMs } : {}),
       ...(deps.ctrlRetransmitMs !== undefined ? { retransmitIntervalMs: deps.ctrlRetransmitMs } : {}),
@@ -1693,6 +1664,10 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       ctrlFeed.publishWake(to, frame.correlationId, frame.request)
       return true
     }
+    if (frame.kind === 'turn-wait') {
+      ctrlFeed.publishReceiptWait(to, frame.correlationId, frame.waitMs)
+      return true
+    }
     if (frame.kind === 'turn-complete') {
       ctrlFeed.publishTurnComplete(to, frame.correlationId, frame.outcome)
       return true
@@ -1823,7 +1798,8 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       // owner role). Absent → a wake for a host-owned member would log+drop.
       getWakeAuthority: () => believedAuthorityNode(officeId) ?? deps.getLocalNodeId(),
       canDispatchWake: (from, request) => canDispatchWake(officeId, from, request),
-      onWake: deps.runLocalTurn ? (request) => runOrForwardWakeOnHost(officeId, request) : undefined,
+      onWake: deps.runLocalTurn ? (request, sink) => runOrForwardWakeOnHost(officeId, request, sink) : undefined,
+      onReceiptWait: (id, ms, from) => receipts.wait(id, officeId, from, ms),
       onTurnComplete: (correlationId, outcome, from) => dispatchTurnComplete(correlationId, outcome, from, officeId),
       // Host role: a joiner left → drop the members it brought and re-converge.
       onMemberLeave: (from, appIds) => handleMemberLeaveOnHost(officeId, from, appIds),
@@ -1989,19 +1965,21 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
         }
         return
       }
-      if (frame.kind === 'turn-complete') {
+      if (frame.kind === 'turn-complete' || frame.kind === 'turn-wait') {
         // Origin assertion: only the node the wake was sent TO may complete its
         // correlation — a peer must not be able to forge another member's turn
         // outcome. An unknown correlation passes through (the dispatcher warns
         // and drops it as a no-waiter completion).
-        const expected = turnCompleteWaiters.get(frame.correlationId)?.peerId ?? remoteBusy.ownerNodeId(frame.correlationId)
+        const expected = receipts.peer(frame.correlationId) ?? remoteBusy.ownerNodeId(frame.correlationId)
         if (sessionIdentity !== null && expected !== undefined && expected !== sessionIdentity) {
           console.warn(
             `${LOG_TAG} turn-complete origin mismatch office=${ctx.officeId} corr=${frame.correlationId} session=${sessionIdentity} expected=${expected}; dropping`
           )
           return
         }
-        ;(entry.federation.link as LanMeshLink).deliver(sessionIdentity ?? expected ?? ctx.clientId, frame)
+        const peer = sessionIdentity ?? (expected && entry.nodeToClient.get(expected) === ctx.clientId ? expected : null)
+        if (peer) (entry.federation.link as LanMeshLink).deliver(peer, frame)
+        else console.warn(`${LOG_TAG} receipt refused office=${ctx.officeId} reason=unbound connection`)
         return
       }
       console.warn(`${LOG_TAG} inbound frame without source node office=${ctx.officeId}; dropping`)
@@ -2231,8 +2209,8 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
   }): boolean {
     const selfNode = deps.getLocalNodeId()
     const expectReceipt = (peerId: NodeId): void => {
-      const pending = turnCompleteWaiters.get(params.correlationId)
-      if (pending) { pending.officeId = params.officeId; pending.peerId = peerId }
+      receipts.bind(params.correlationId, { officeId: params.officeId, peerId, ownerId: params.ownerNodeId,
+        appId: params.request.appId, epochId: params.request.teamContext?.epochId })
     }
     // HOST role: the office is hosted here and the owner is a joiner → resolve its
     // per-node client and send down the host link (host → owner wake).
@@ -2453,15 +2431,13 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
    *                    locally, so a joiner→joiner dispatch produced an empty
    *                    reply and the real owner never executed.
    */
-  async function runOrForwardWakeOnHost(
-    officeId: string,
-    request: SerializedWakeRequest
-  ): Promise<{ finalMessage: string | null; undelivered?: { reason: string } }> {
+  function runOrForwardWakeOnHost(officeId: string, request: SerializedWakeRequest, sink: WakeReceiptSink) {
     const self = deps.getLocalNodeId()
     const member = deps.teamStore.getMember(officeId, request.appId)
     if (!member) {
       console.warn(`${LOG_TAG} relay wake refused office=${officeId} app=${request.appId} reason=recipient-not-member`)
-      return { finalMessage: null, undelivered: { reason: 'recipient-not-member' } }
+      sink.complete({ kind: 'undelivered', reason: 'recipient-not-member' })
+      return
     }
     const owner = member.ownerNodeId
     // A host-owned member is stored SELF-relative (SELF sentinel), not under the
@@ -2471,52 +2447,25 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
     const correlationId = randomUUID()
     const forwardedRequest = { ...request, teamContext: { ...request.teamContext, correlationId } }
     console.log(`${LOG_TAG} relay wake app=${request.appId} → owner=${owner} office=${officeId} corr=${correlationId}`)
-    return await new Promise<{ finalMessage: string | null; undelivered?: { reason: string } }>((resolve, reject) => {
-      let done = false
-      let timer: ReturnType<typeof setTimeout>
-      const finish = (finalMessage: string | null) => {
-        if (done) return
-        done = true
-        clearTimeout(timer)
-        unregister()
-        resolve({ finalMessage })
-      }
-      // Every ending here that means "no turn ran on the owner" travels as
-      // `undelivered`. Collapsed into an empty reply it reaches the original
-      // sender as an answer, and the failure leaves no trace on any machine.
-      const finishUndelivered = (reason: string) => {
-        if (done) return
-        done = true
-        clearTimeout(timer)
-        unregister()
-        resolve({ finalMessage: null, undelivered: { reason } })
-      }
-      const unregister = registerTurnComplete(correlationId, (outcome) => {
-        if (outcome.kind === 'undelivered') {
-          finishUndelivered(outcome.reason)
-          return
-        }
-        if (outcome.kind === 'error') {
-          if (done) return
-          done = true
-          clearTimeout(timer)
-          unregister()
-          reject(new Error(outcome.message))
-          return
-        }
-        if (outcome.kind === 'timeout') { finishUndelivered('owner-turn-timeout'); return }
-        finish(outcome.kind === 'result' || outcome.kind === 'escalation' ? outcome.content : null)
-      })
-      timer = setTimeout(() => {
-        console.warn(`${LOG_TAG} relay wake timed out app=${request.appId} owner=${owner} corr=${correlationId}`)
-        finishUndelivered('relay-wake-timeout')
-      }, RELAY_WAKE_TIMEOUT_MS)
-      const sent = sendWakeToMember({ officeId, ownerNodeId: owner, request: forwardedRequest, correlationId })
-      if (!sent) {
-        console.warn(`${LOG_TAG} relay wake unsent app=${request.appId} owner=${owner}; reporting undelivered`)
-        finishUndelivered('owner-unreachable')
-      }
+    const subscription = receipts.register(correlationId, outcome => {
+      clearTimeout(timer)
+      if (outcome.kind === 'undelivered' && outcome.reason === REMOTE_WAIT_ABANDONED_REASON) sink.discard()
+      else sink.complete(outcome)
     })
+    const timer = setTimeout(() => {
+      subscription.detach(sink.complete, sink.discard)
+      console.warn(`${LOG_TAG} Relay still awaiting owner office=${officeId} corr=${correlationId} waitMs=${RELAY_WAKE_TIMEOUT_MS}`)
+      sink.waiting(RELAY_WAKE_TIMEOUT_MS)
+    }, RELAY_WAKE_TIMEOUT_MS)
+    timer.unref?.()
+    try {
+      if (sendWakeToMember({ officeId, ownerNodeId: owner, request: forwardedRequest, correlationId })) return
+    } catch (error) {
+      console.error(`${LOG_TAG} Relay send failed office=${officeId} corr=${correlationId}`, error)
+      receipts.complete(correlationId, { kind: 'error', message: 'The office could not forward this request.' })
+      return
+    }
+    receipts.complete(correlationId, { kind: 'undelivered', reason: 'owner-unreachable' })
   }
 
   /**
@@ -2742,7 +2691,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
           // every successor frame. Read it as the shipped client does instead.
           const unstampedRelay = stampedFrom === undefined && client.isGatewaySession
           const from = stampedFrom ?? (unstampedRelay ? unstampedRelayOrigin(officeId, frame) ?? upstreamNodeId : upstreamNodeId)
-          if (!from && (frame.kind === 'wake' || frame.kind === 'turn-complete' || isFeedSyncFrame(frame))) {
+          if (!from && (frame.kind === 'wake' || frame.kind === 'turn-complete' || frame.kind === 'turn-wait' || isFeedSyncFrame(frame))) {
             if (!unboundFrameLogged) {
               unboundFrameLogged = true
               console.warn(`${LOG_TAG} upstream identity pending office=${officeId}; control feeds await roster and retransmit`)
@@ -2889,13 +2838,14 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
         ...(deps.getMemberBusy ? { getMemberBusy: (appId: string) => deps.getMemberBusy!(appId, officeId) } : {}),
         canDispatchWake: (from, request) => canDispatchWake(officeId, from, request),
         onWake: deps.runLocalTurn
-          ? (request) => runOrForwardWakeOnHost(officeId, request)
+          ? (request, sink) => runOrForwardWakeOnHost(officeId, request, sink)
           : undefined,
         // JOINED office: the joiner woke a HOST-owned member over its upstream link;
         // the host ran it and refluxed turn-complete back here. Dispatch it to the
         // one-shot waiter registered by the joiner's session-deps (the manager-level
         // waiter map is shared across host/joined roles). Without this a joiner →
         // host-member reply would log "turn-complete for non-authority; dropping".
+        onReceiptWait: (id, ms, from) => receipts.wait(id, officeId, from, ms),
         onTurnComplete: (correlationId, outcome, from) => dispatchTurnComplete(correlationId, outcome, from, officeId),
         // JOINED office: stream-frames from the host (another node's member,
         // relayed via the host) → replay so this joiner's renderer sees it.
@@ -3107,6 +3057,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
   // persisted re-join record. Used by the re-join replace and full shutdown,
   // where the node still intends to stay in the office across the restart/replace.
   function teardownOffice(officeId: string): void {
+    receipts.close(officeId, REMOTE_WAIT_ABANDONED_REASON)
     const pendingRefresh = rosterRefreshTimers.get(officeId)
     if (pendingRefresh) {
       clearTimeout(pendingRefresh)
@@ -4014,14 +3965,9 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       // Shutdown, not an exit: keep every re-join record for next-start recovery.
       teardownOffice(officeId)
     }
-    const pendingCompletions = [...turnCompleteWaiters.entries()]
-    for (const [correlationId] of pendingCompletions) {
-      try { dispatchTurnComplete(correlationId, { kind: 'undelivered', reason: REMOTE_WAIT_ABANDONED_REASON }) } catch (error) {
-        console.error(`${LOG_TAG} completion cleanup failed corr=${correlationId}`, error)
-      }
-    }
+    receipts.close(undefined, REMOTE_WAIT_ABANDONED_REASON)
     remoteMemberSpaceIds.clear()
-    console.log(`${LOG_TAG} stopped all offices; settledReceipts=${pendingCompletions.length}`)
+    console.log(`${LOG_TAG} stopped all offices`)
   }
 
   return {
@@ -4037,7 +3983,8 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
     signalLeave,
     withdrawMembers,
     servesOffice: (officeId: string) => !!servedFederation(officeId),
-    registerTurnComplete,
+    registerTurnComplete: receipts.register,
+    forgetLateReceipts: receipts.forgetWork,
     isMemberRemoteBusy: (appId) => remoteBusy.isBusy(appId),
     isMemberReachable,
     isMemberStopReachable,

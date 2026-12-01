@@ -10,6 +10,7 @@ import { useTaskReports } from './useTaskReports'
 import { reportGaps, taskParticipants } from './model'
 import type { TaskBoardState } from './useTaskBoard'
 import { TaskExecutionView } from './TaskExecutionView'
+import { TeamTurnView } from '../../chat/TeamTurnNotice'
 import { TaskActivityTimeline } from './TaskActivityTimeline'
 
 export function TeamActivityDrawer({ detail, task, onClose, onDecision, boardState, activityTarget, executionTarget }: {
@@ -52,7 +53,9 @@ export function TeamActivityDrawer({ detail, task, onClose, onDecision, boardSta
   if (inspected) return <WorkbenchDrawer title={t('Task execution')} onClose={onClose}>
     <div className="space-y-4 p-3 sm:p-5"><button onClick={() => setExecutionMember(null)} className="min-h-9 rounded px-2 text-xs text-primary hover:bg-secondary">← {t('Back to task activity')}</button>
       <div><h2 className="text-base font-semibold">{inspected.memberName}</h2><p className="mt-1 text-xs text-muted-foreground">{task.label}</p></div>
-      <TaskExecutionView key={inspected.appId} teamId={detail.team.id} epochId={task.epochId} appId={inspected.appId} spaceId={inspected.spaceId ?? ''} remote={inspected.sameMachine === false} />
+      <TeamTurnView.Provider value={{ name: inspected.memberName, local: inspected.sameMachine === true }}>
+        <TaskExecutionView key={inspected.appId} teamId={detail.team.id} epochId={task.epochId} appId={inspected.appId} spaceId={inspected.spaceId ?? ''} remote={inspected.sameMachine === false} />
+      </TeamTurnView.Provider>
     </div>
   </WorkbenchDrawer>
   return <WorkbenchDrawer title={t('Task activity')} onClose={onClose}>

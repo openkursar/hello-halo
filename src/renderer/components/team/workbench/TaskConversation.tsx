@@ -6,6 +6,7 @@ import type { Message } from '../../../types'
 import type { ActivityEntry } from '../../../../shared/apps/app-types'
 import { EscalationCard } from '../../apps/EscalationCard'
 import { useTranslation } from '../../../i18n'
+import { formatTeamReceipt } from '../../../utils/team-turn-timeout'
 import { AutomationAvatar } from '../../apps/AutomationAvatar'
 import { MessageRow } from '../../chat/MessageRow'
 import { InjectionAnnotation } from '../../chat/InjectionAnnotation'
@@ -103,7 +104,7 @@ export function TaskConversation({ messages, activities, epochId, appId, detail,
         const undelivered = undeliveredParties(latest)
         return <article key={row.id} className="rounded-lg border border-halo-warning/30 bg-halo-warning/10 p-3 text-xs">
           <p className="font-medium text-halo-warning">{name(undelivered ? undelivered.senderAppId : latest.actorAppId)} → {name(undelivered ? undelivered.recipientAppId : latest.targetAppId)}</p>
-          {(!undelivered || latest.kind === 'message') && <p className="mt-1 whitespace-pre-wrap break-words">{latest.subject || latest.body}</p>}
+          {(!undelivered || latest.kind === 'message') && <p className="mt-1 whitespace-pre-wrap break-words">{formatTeamReceipt(t, latest, name) ?? (latest.subject || latest.body)}</p>}
           {undelivered && <UndeliveredNote recipient={detail.roster.find(member => member.appId === undelivered.recipientAppId)} taskCompleted={taskCompleted} className="mt-1 break-words" />}
           <button onClick={() => onActivity(latest.id)} className="mt-2 rounded px-1 py-1 text-primary hover:bg-secondary">{t('View more in task activity')}</button>
         </article>
@@ -117,7 +118,7 @@ export function TaskConversation({ messages, activities, epochId, appId, detail,
               <span className="font-medium text-foreground">{t('{{count}} collaboration messages', { count: updates.length })}</span>
               <span className="min-w-0 truncate">{name(latest.actorAppId)} → {name(latest.targetAppId)}</span>
             </span>
-            <span className="mt-1 block truncate group-open:hidden">{(latest.subject || latest.body || '').replace(/\s+/g, ' ')}</span>
+            <span className="mt-1 block truncate group-open:hidden">{formatTeamReceipt(t, latest, name) ?? (latest.subject || latest.body || '').replace(/\s+/g, ' ')}</span>
           </span>
           <TaskTimestamp value={latest.createdAt} recordId={latest.id} format="datetime" className="shrink-0 text-[11px] tabular-nums" />
         </summary>
@@ -137,7 +138,7 @@ export function TaskConversation({ messages, activities, epochId, appId, detail,
                 </span>
                 <ChevronRight size={14} className="mt-1 shrink-0 text-muted-foreground/50 transition-colors group-hover/update:text-primary" aria-hidden="true" />
               </span>
-              <span className="mt-2 line-clamp-3 break-words text-xs leading-5 text-foreground/80 sm:ml-[34px]">{(activity.body || activity.subject).replace(/\s+/g, ' ').trim()}</span>
+              <span className="mt-2 line-clamp-3 break-words text-xs leading-5 text-foreground/80 sm:ml-[34px]">{formatTeamReceipt(t, activity, name) ?? (activity.body || activity.subject).replace(/\s+/g, ' ').trim()}</span>
             </button>
           </li>)}</ol>
           <button onClick={() => onActivity(latest.id)} className="mt-3 flex min-h-9 w-full items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-primary transition-colors hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{t('View more in task activity')}<ArrowRight size={13} aria-hidden="true" /></button>

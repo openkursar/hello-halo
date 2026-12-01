@@ -26,6 +26,7 @@ import { readSkillNotice, SKILL_NOTICE_TEXT } from '../../../shared/skill-notice
 import { TOOL_IMAGE_FILE_BLOCK } from '../../../shared/tool-result-images'
 import { COMPACTION_STEP_TEXT, readCompaction } from '../../../shared/compaction-step'
 import { readReplyEnding } from '../../../shared/reply-ending'
+import { TEAM_TURN_TIMEOUT_ERROR, readTeamTimeoutNotice, validTimeoutMs } from '../../../shared/apps/team-turn-timeout'
 
 // ============================================
 // Types
@@ -404,13 +405,20 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
         if (!lastTextThought || hadSubstantiveTool) appendText(shown, ts)
         else if (!sameWords(lastTextThought.content, shown)) lastTextThought.content = shown
       }
+      const timeoutMs = validTimeoutMs(event.teamTurnTimeoutMs) ? event.teamTurnTimeoutMs : undefined
+      if (timeoutMs && !turnReply) {
+        pendingError = TEAM_TURN_TIMEOUT_ERROR
+        pendingErrorTs = ts
+        turnFirstLine ??= lineOf(index)
+      }
       flush()
       const at = turnReply ? messages.lastIndexOf(turnReply) : -1
       if (at >= 0) {
         const before = turnReply!
         let reply = shown && !sameWords(before.content, shown) ? withShownWords(before, shown, ts, generateThoughtId) : before
         const ending = readReplyEnding(event.ending)
-        if (ending) reply = { ...reply, metadata: { ...reply.metadata, ending } }
+        if (timeoutMs) reply = { ...reply, error: TEAM_TURN_TIMEOUT_ERROR, metadata: { ...reply.metadata, teamTurnTimeoutMs: timeoutMs } }
+        else if (ending) reply = { ...reply, metadata: { ...reply.metadata, ending } }
         if (reply !== before) {
           // The words it replaced joined its steps as a new one.
           for (const thought of reply.thoughts ?? []) if (!before.thoughts?.includes(thought)) touch(thought)
@@ -481,9 +489,11 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
       // The checkpoint's text is the bubble, not one of its thoughts.
       lastTextThought = { id: generateThoughtId(), type: 'text', content: typeof event.content === 'string' ? event.content : '', timestamp: ts }
       pendingResultText = ''
-      pendingError = typeof event.error === 'string' ? event.error : undefined
+      const timeoutMs = validTimeoutMs(event.teamTurnTimeoutMs) ? event.teamTurnTimeoutMs : undefined
+      pendingError = timeoutMs ? TEAM_TURN_TIMEOUT_ERROR : typeof event.error === 'string' ? event.error : undefined
       snapshotUsage = event.tokenUsage as TokenUsage | undefined
       flush()
+      if (timeoutMs && turnReply) turnReply.metadata = { ...turnReply.metadata, teamTurnTimeoutMs: timeoutMs }
       for (const addition of additions) touch(addition)
       messages.push(...additions)
       closeNativeTurn()
@@ -539,7 +549,7 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
       } else {
         // Normal user message (trigger or escalation response).
         const source = parseSource(event._source)
-        const provenance = source ? pickProvenanceMetadata(event._metadata) : {}
+        const provenance = source ? pickProvenanceMetadata(event._metadata, source) : {}
         const live = event._isTrigger === true && provenance.inputMode === 'live'
           && (source === 'team-message' || source === 'cross-conversation')
         const origin = event._teamOrigin ? { teamTriggerKind: event._teamOrigin.kind ?? 'human_message', correlationId: event._teamOrigin.correlationId } : undefined
@@ -925,7 +935,7 @@ const PROVENANCE_STRING_KEYS = [
 ] as const
 
 /** Copy only the provenance fields we know, with the types we expect. */
-function pickProvenanceMetadata(raw: unknown): TranscriptProvenanceMetadata {
+function pickProvenanceMetadata(raw: unknown, recordSource: TranscriptSource): TranscriptProvenanceMetadata {
   if (!raw || typeof raw !== 'object') return {}
   const source = raw as Record<string, unknown>
   const picked: TranscriptProvenanceMetadata = {}
@@ -936,6 +946,7 @@ function pickProvenanceMetadata(raw: unknown): TranscriptProvenanceMetadata {
   if (source.fromMemberName === null || typeof source.fromMemberName === 'string') {
     picked.fromMemberName = source.fromMemberName as string | null
   }
+  Object.assign(picked, readTeamTimeoutNotice(recordSource, raw))
   if (source.inputMode === 'live' || source.inputMode === 'turn') picked.inputMode = source.inputMode
   return picked
 }

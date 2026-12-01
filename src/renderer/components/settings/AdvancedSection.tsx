@@ -146,6 +146,7 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
     return flags
   })
   const [developerMode, setDeveloperModeState] = useState(config?.agent?.developerMode ?? false)
+  const [timeoutSaveFailed, setTimeoutSaveFailed] = useState(false)
   const [teamTurnTimeoutMinutes, setTeamTurnTimeoutMinutesState] = useState(
     Math.round((config?.agent?.teamTurnTimeoutMs ?? TEAM_DEFAULT_TURN_TIMEOUT_MS) / 60000)
   )
@@ -329,10 +330,13 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
   const handleTeamTurnTimeoutChange = async (minutes: number) => {
     const clamped = Math.max(5, Math.min(1440, minutes))
     setTeamTurnTimeoutMinutesState(clamped)
+    if (clamped * 60000 === (config?.agent?.teamTurnTimeoutMs ?? TEAM_DEFAULT_TURN_TIMEOUT_MS)) return
+    setTimeoutSaveFailed(false)
     try {
       await saveAgentConfig({ teamTurnTimeoutMs: clamped * 60000 })
     } catch (error) {
       console.error('[AdvancedSection] Failed to update teamTurnTimeoutMs:', error)
+      setTimeoutSaveFailed(true)
       setTeamTurnTimeoutMinutesState(
         Math.round((config?.agent?.teamTurnTimeoutMs ?? TEAM_DEFAULT_TURN_TIMEOUT_MS) / 60000)
       )
@@ -604,7 +608,7 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-4 border-t border-border">
           <div className="flex-1">
             <div className="flex items-center gap-2">
-              <p className="font-medium">{t('Digital Team Turn Timeout')}</p>
+              <label htmlFor="team-turn-timeout" className="font-medium">{t('Digital Team Turn Timeout')}</label>
               <span
                 className="inline-flex items-center justify-center w-4 h-4 text-xs rounded-full bg-muted text-muted-foreground cursor-help"
                 title={t('Maximum time a digital team member may spend on one turn before it is stopped, in minutes')}
@@ -612,11 +616,14 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
                 ?
               </span>
             </div>
-            <p className="text-sm text-muted-foreground">
-              {t('Maximum time a digital team member may spend on one turn before it is stopped, in minutes')}
+            <p id="team-turn-timeout-description" className="text-sm text-muted-foreground">
+              {t('Time limit in minutes for one team member’s turn. Changes take effect after Halo restarts.')}
             </p>
+            {timeoutSaveFailed && <p role="alert" className="mt-1 text-sm text-destructive">{t('Could not save the change. Please try again.')}</p>}
           </div>
           <input
+            id="team-turn-timeout"
+            aria-describedby="team-turn-timeout-description"
             type="number"
             min={5}
             max={1440}
@@ -633,7 +640,7 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
                 handleTeamTurnTimeoutChange(val)
               }
             }}
-            className="w-24 self-end sm:self-auto px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg text-right focus:outline-none focus:border-primary/50"
+            className="w-24 self-end sm:self-auto px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg text-right focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/40"
           />
         </div>
 

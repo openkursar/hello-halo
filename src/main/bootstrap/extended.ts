@@ -27,6 +27,7 @@ import { registerRemoteHandlers } from '../ipc/remote'
 import { registerAiGroupsHandlers } from '../ipc/ai-groups'
 import { registerSubagentModelsHandlers } from '../ipc/subagent-models'
 import { GROUP_ROUTE_EVENT } from '../../shared/types/ai-groups-runtime'
+import { serializeTeamTimeoutNotice } from '../../shared/apps/team-turn-timeout'
 import { powerMonitor } from 'electron'
 import { registerSecurityHandlers } from '../ipc/security'
 import { enableRemoteAccess, enableTunnel } from '../services/remote'
@@ -573,6 +574,8 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
           ...(m.thoughtsSummary ? { thoughtsSummary: m.thoughtsSummary } : {}),
           ...(m.timestamp ? { ts: Date.parse(m.timestamp) || undefined } : {}),
           ...(m.metadata?.ending ? { ending: m.metadata.ending } : {}),
+          ...(m.metadata?.teamTurnTimeoutMs ? { teamTurnTimeoutMs: m.metadata.teamTurnTimeoutMs } : {}),
+          ...(m.source === 'team-message' && (m.metadata?.teamTurnTimeouts || m.metadata?.teamTurnReceiptWaits) ? { teamTurnNotice: serializeTeamTimeoutNotice(m.source, m.metadata) } : {}),
         }))
       }
 
@@ -955,6 +958,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
           // undefined → `unregister()` threw → the remote wake promise never
           // resolved → 30-min hang + "no waiter; dropping").
           registerTurnComplete: (corr, cb) => fedManager.registerTurnComplete(corr, cb),
+          forgetLateReceipts: (office, epoch, app) => fedManager.forgetLateReceipts(office, epoch, app),
           sendStop: (p) =>
             fedManager.stopMemberTurn({
               officeId: p.officeId,

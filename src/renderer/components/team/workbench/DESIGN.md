@@ -18,6 +18,20 @@ transport and streaming surface. `TaskExecutionView` reuses the chat thought/too
 components; it does not implement another tool renderer. The task activity drawer
 contains the selected task's team record, not a cross-task notification feed.
 
+A member deadline belongs to one reply, not the whole task. The transcript and
+lead notice use the deadline recorded by the team timer, never the viewer's
+current preference. Only the desktop running that member offers its time-limit
+setting, even in an office hosted elsewhere; Remote Access never offers it.
+Changes take effect on restart. A missing reply establishes neither a member
+timeout nor a failed assignment: the lead can see how long it waited, and a
+later reply is a separate fact.
+
+The open workbench can receive an activity update with the member’s confirmed
+deadline. A cold read of the stored activity has only the timeout receipt: it
+says the wait expired, without claiming the member stopped or naming a duration.
+Closing the drawer alone does not discard a live update the workbench still
+holds. Activity never scans member transcripts or settings to fill in a limit.
+
 ## Interaction contract
 
 A source conversation's coordinator is never a selectable digital human. Its

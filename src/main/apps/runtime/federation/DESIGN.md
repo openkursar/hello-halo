@@ -520,6 +520,19 @@ Shared per-node state (all keyed by officeId): `hosted`, `joined`,
   they are not reported to the lead. The sending AI need not wait for
   that receipt. Relaying through an authority preserves failures instead of
   converting them into an empty successful answer.
+  A sender's two-hour receipt deadline and the authority's ten-minute relay wait
+  say only that a reply has not arrived. The direct-wake caller can end its own
+  wait earlier; none of these deadlines stops the owner's session. A relay sends
+  a separate directed `turn-wait` only when the originating request opted in
+  (`acceptsReceiptWait`); without that flag it sends only the real final receipt.
+  Control entries and raw frames have the same authenticated source and office
+  checks. Both sender and authority keep the original route for a late outcome,
+  once, without settling or waking the caller again. Detached observations hold
+  only IDs and the audit destination, at most 1024 per node for 24 hours after
+  detachment; the existing health tick, work closure and office teardown release
+  them. They are not persisted. An older authority can discard its downstream
+  route: its specific relay deadline is read as a wait by an updated sender,
+  but a final receipt that authority never forwards cannot be recovered there.
   Live delivery keeps protocol version 4. Coalescing keys and original transcript
   records are optional request fields: an owner on an earlier build ignores them
   and runs each message as its own turn, as it always did, and an earlier sender's

@@ -835,7 +835,9 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       .filter((m) => !parseSpaceCoordinatorAppId(m.appId))
       .map((m) => {
         const task = openTasks.filter((tk) => tk.assigneeAppId === m.appId).at(-1)
+        const lastTurnTimeout = runtime?.getLastTurnTimeout?.(team.id, epoch.id, m.appId)
         return {
+          ...(lastTurnTimeout ? { lastTurnTimeout: { timeoutMs: lastTurnTimeout.timeoutMs } } : {}),
           appId: m.appId,
           memberName: m.memberName,
           role: m.role,
@@ -1769,7 +1771,9 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       const status = member.awaitingDecision ? 'waiting_user'
         : localStatus && localStatus !== 'idle' ? localStatus : store.getParticipantStatus(teamId, member.appId) ?? projected.get(member.appId) ?? 'idle'
       const busy = runtime?.getMemberBusy(member.appId, teamId) ?? store.getJoinedMemberBusy(teamId, member.appId) ?? []
+      const lastTurnTimeout = runtime?.getLastTurnTimeout?.(teamId, epochId, member.appId)
       return {
+        ...(lastTurnTimeout ? { lastTurnTimeout: { timeoutMs: lastTurnTimeout.timeoutMs } } : {}),
         appId: member.appId, memberName: member.memberName, role: member.role, duty: member.duty,
         isLead: member.isLead, status, ...projectOwnership(member),
         spaceId: remote ? null : appManager.getApp(member.appId)?.spaceId

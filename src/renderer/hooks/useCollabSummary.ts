@@ -28,6 +28,7 @@ function sameMember(a: CollabMemberSummary, b: CollabMemberSummary): boolean {
     && a.role === b.role
     && a.status === b.status
     && a.currentTaskTitle === b.currentTaskTitle
+    && a.lastTurnTimeout?.timeoutMs === b.lastTurnTimeout?.timeoutMs
 }
 
 function sameCollab(a: CollabSummary | null | undefined, b: CollabSummary | null): boolean {

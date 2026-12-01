@@ -11,6 +11,7 @@ import { sendToRenderer } from '../../../foundation/window.service'
 import { Semaphore } from '../concurrency'
 import { oneLineExcerpt } from '../text-truncate'
 import { inertCommandText } from '../turn-skills'
+import { teamTimeoutNotice } from '../../../../shared/apps/team-turn-timeout'
 import {
   buildTeamSessionKey,
   isRemoteMember,
@@ -47,6 +48,8 @@ import type {
   BusyDisposition,
   WakeDisposition,
 } from './message-bus'
+import { createLateReceiptObserver } from './late-receipt'
+import type { PostActivityInput } from './blackboard'
 import type { TeamPromptContext } from './team-prompt'
 import type { TeamFolders } from './team-folder'
 import type { NoteTurnEndedInput } from './turn-report'
@@ -83,6 +86,13 @@ export interface OrchestrationSessionDeps {
     recordedInputIds?: readonly string[]
     conversationId: string
     teamContext: TeamTriggerContext
+    /** Ends this machine's wait, never the owner's work. */
+    receiptWaitSignal?: AbortSignal
+    onRemoteDispatch?: () => void
+    onLateReceipt?: (outcome: TurnCompletion) => void
+    /** Owner-local evidence for this exact wake; never serialized to another machine. */
+    readTeamTurnTimeoutMs?: () => number | undefined
+    onTeamTurnSubmitted?: (isCurrent: () => boolean) => void
     /** The hold `holdTurn` gave this turn; the turn takes it over as its own. */
     turnStart?: AppChatTurnStart
   }): Promise<{
@@ -94,6 +104,8 @@ export interface OrchestrationSessionDeps {
      * type so "not delivered" is never confused with an empty reply.
      */
     undelivered?: { reason: string }
+    receiptWaitMs?: number
+    remoteOutcome?: TurnCompletion
     /**
      * A person's stop held the turn back before the member read it, so no turn
      * ran; `recorded` says its input records were written meanwhile. The local
@@ -101,7 +113,7 @@ export interface OrchestrationSessionDeps {
      */
     heldBack?: { recorded: boolean; recordedInputIds?: readonly (string | undefined)[] }
   }>
-  deliverRemoteMessage?(request: { appId: string; spaceId: string; message: string; conversationId: string; teamContext: TeamTriggerContext; coalescingKey?: string; recordedMessages?: TeamInputRecord[]; onCompletion: (outcome: TurnCompletion) => void }): boolean | undefined
+  deliverRemoteMessage?(request: { appId: string; spaceId: string; message: string; conversationId: string; teamContext: TeamTriggerContext; coalescingKey?: string; recordedMessages?: TeamInputRecord[]; onReceiptWait?: (ms: number) => void; onLateReceipt?: (outcome: TurnCompletion) => void; onCompletion: (outcome: TurnCompletion, receiptWaitMs?: number) => void }): boolean | undefined
   getTurnIdentity?(sessionKey: string): string | undefined
   isSessionActive(sessionKey: string): boolean
   /**
@@ -134,7 +146,7 @@ export interface OrchestrationSessionDeps {
    * Tear down the live V2 process but preserve the JSONL transcript + saved
    * sessionId so the run stays a retrievable, resumable history record.
    */
-  closeTeamSession(appId: string, teamId: string, epochId: string): Promise<void>
+  closeTeamSession(appId: string, teamId: string, epochId: string, ownsTurn?: () => boolean): Promise<void>
   /**
    * Abort the turn this member is running right now, as a person pressing stop
    * means it. Distinct from `closeTeamSession`, which reclaims a session the
@@ -251,6 +263,7 @@ export interface Orchestration {
    */
   getMemberBusy(appId: string, teamId: string): RosterBusyEntry[]
   getActiveEpochIds(teamId: string): ReadonlySet<string>
+  getLastTurnTimeout(teamId: string, epochId: string, appId: string): { correlationId: string; timeoutMs: number } | undefined
   /**
    * Announce that a member's live status may have moved, for a turn this
    * orchestration did not run. Status is DERIVED from the session ledger, so a
@@ -294,6 +307,7 @@ export interface Orchestration {
 }
 
 export interface OrchestrationDeps {
+  recordLateActivity?: (input: PostActivityInput) => void
   onWorkChanged?: (teamId: string, epochId: string) => void
   hasPendingTurnReports?: (teamId: string, epochId: string) => boolean
   store: TeamStore
@@ -500,6 +514,20 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     })
   }
 
+  function reportReceiptWait(envelope: TeamEnvelope, trigger: TeamTriggerContext, receiptWaitMs: number): void {
+    reportTurnEnded({ appId: envelope.toAppId, teamId: envelope.teamId, epochId: envelope.epochId,
+      fate: { kind: 'error', message: 'No reply arrived from the member’s machine. They may still be working.', receiptWaitMs },
+      requestId: trigger.requestId, correlationId: trigger.correlationId, triggerKind: trigger.kind,
+      requestSummary: envelope.body, requestFromAppId: envelope.fromAppId, origin: trigger.origin })
+  }
+
+  function lateReceipt(teamId: string, epochId: string, actorAppId: string, trigger: TeamTriggerContext) {
+    if (trigger.personalChat || (trigger.kind ?? 'human_message') === 'human_message' || !deps.recordLateActivity) return
+    const { fromAppId: targetAppId, correlationId, requestId } = trigger
+    return createLateReceiptObserver(store, deps.recordLateActivity, closingEpochs,
+      { teamId, epochId, actorAppId, targetAppId, correlationId, requestId })
+  }
+
   const memberWorkTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const workingMembers = new Set<string>()
 
@@ -581,6 +609,11 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
 
   const capturedEscalations = new Map<string, TurnCompletion>()
 
+  const lastTimeouts = new Map<string, { correlationId: string; timeoutMs: number }>()
+  function rememberTimeout(sessionKey: string, correlationId: string): void {
+    if (lastTimeouts.size >= 512) lastTimeouts.delete(lastTimeouts.keys().next().value!)
+    lastTimeouts.set(sessionKey, { correlationId, timeoutMs: turnTimeoutMs })
+  }
   const busTurns = new Set<string>()
   const observedTurns = new Map<string, string | undefined>()
   const closingEpochs = new Map<string, Promise<void>>()
@@ -720,25 +753,22 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     return session.isSessionActive(sessionKey)
   }
 
-  /**
-   * Runs the agent-loop call once a concurrency slot is free; queues otherwise.
-   * `abandoned` is polled right after acquiring the slot so a turn that already
-   * timed out out while queued does not go on to start the real call on a
-   * session the timeout handler may already be tearing down (the double-
-   * execution risk timeouts guard against — see wakeTarget below).
-   */
   async function runGatedTurn(
     request: Parameters<OrchestrationSessionDeps['sendAppChatMessage']>[0],
-    abandoned: () => boolean
+    waiting: AbortSignal,
+    onDispatch: (releasePermit: () => void) => void
   ): ReturnType<OrchestrationSessionDeps['sendAppChatMessage']> {
-    // Held while the turn waits for its slot, so a message reaching the same
-    // session another way (an IM chat the member fronts) finds it busy rather
-    // than starting a turn beside it.
-    const turnStart = session.holdTurn?.(request.conversationId)
+    // A wake waiting for a slot already owns its conversation, but no engine turn.
+    const turnStart = request.turnStart
     try {
-      await turnSemaphore.acquire()
+      await turnSemaphore.acquire(waiting)
+      let held = true
+      const release = () => {
+        if (!held) return
+        held = false
+        turnSemaphore.release()
+      }
       try {
-        if (abandoned()) return { finalMessage: null, undelivered: { reason: 'Timed out waiting for a concurrency slot' } }
         if (!canDeliverTurn(request.teamContext.teamId, request.teamContext.epochId, request.teamContext.kind)) {
           return { finalMessage: null, undelivered: { reason: 'Task ended before its notice could run' } }
         }
@@ -753,9 +783,10 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
           const correlationId = record.teamOrigin?.correlationId
           if (correlationId) { decisionStarts.get(correlationId)?.(); decisionStarts.delete(correlationId) }
         }
-        return await session.sendAppChatMessage(turnStart ? { ...request, turnStart } : request)
+        onDispatch(release)
+        return await session.sendAppChatMessage(request)
       } finally {
-        turnSemaphore.release()
+        release()
       }
     } finally {
       // A turn that never started gives the hold back; one that did took it
@@ -814,10 +845,16 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     )
 
     capturedEscalations.delete(trigger.correlationId)
+    lastTimeouts.delete(sessionKey)
     busTurns.add(sessionKey)
     notifyWorkChanged(teamId, epochId)
 
     const inputs = deliveries.map((delivery) => renderEnvelope(delivery.envelope, delivery.trigger))
+    const turnStart = session.holdTurn?.(sessionKey)
+    const waiting = new AbortController()
+    let dispatchedRemotely = false
+    let releasePermit: (() => void) | undefined
+    let ownsSubmittedTurn: (() => boolean) | undefined
     let timedOut = false
     const turnPromise = withTimeout(
       runGatedTurn(
@@ -829,10 +866,18 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
           recordedInputIds: deliveries.flatMap(delivery => delivery.recordedInputIds ?? []),
           conversationId: sessionKey,
           teamContext: trigger,
+          turnStart,
+          receiptWaitSignal: waiting.signal,
+          onRemoteDispatch: () => { dispatchedRemotely = true },
+          onLateReceipt: lateReceipt(teamId, epochId, appId, trigger),
+          readTeamTurnTimeoutMs: () => timedOut ? turnTimeoutMs : undefined,
+          onTeamTurnSubmitted: isCurrent => { ownsSubmittedTurn = isCurrent },
         },
-        () => timedOut
+        waiting.signal,
+        release => { releasePermit = release }
       ),
-      turnTimeoutMs
+      turnTimeoutMs,
+      () => !ownsSubmittedTurn || ownsSubmittedTurn()
     )
     // The member just went working → push the pulse to viewers.
     notifyMemberStatusChanged(teamId, appId)
@@ -840,8 +885,13 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     // Detached: not awaited so the bus stays non-blocking.
     void turnPromise
       .then(
-        (res): TurnCompletion | HeldBackWake =>
-          res.heldBack ? { kind: 'held_back', recorded: res.heldBack.recorded, recordedInputIds: res.heldBack.recordedInputIds } :
+        (res): TurnCompletion | HeldBackWake => {
+          if (res.receiptWaitMs) {
+            reportReceiptWait(envelope, trigger, res.receiptWaitMs)
+            return { kind: 'timeout' }
+          }
+          if (res.remoteOutcome) return res.remoteOutcome
+          return res.heldBack ? { kind: 'held_back', recorded: res.heldBack.recorded, recordedInputIds: res.heldBack.recordedInputIds } :
           capturedEscalations.get(trigger.correlationId) ??
           // A wake that never reached the owner (or whose completion never returned)
           // is NOT a result — surface it as 'undelivered' so the sender learns the
@@ -852,10 +902,40 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
                 kind: 'result',
                 content: res.finalMessage ?? '',
                 ...(trigger.taskId ? { taskId: trigger.taskId } : {}),
-              }),
-        async (err): Promise<TurnCompletion> => {
+              })
+        },
+        async (err): Promise<TurnCompletion | HeldBackWake> => {
           if (err instanceof TurnTimeoutError) {
+            if (!releasePermit) {
+              waiting.abort()
+              if (turnStart?.stoppedBy === 'user') return { kind: 'held_back', recorded: false }
+              console.warn(`${LOG_TAG} Member did not start before its deadline: team=${teamId} epoch=${epochId} app=${appId} corr=${trigger.correlationId}`)
+              return { kind: 'undelivered', reason: 'The member could not start in time while other team members were working.' }
+            }
+            const member = getWorkMember(store, teamId, epochId, appId)
+            if (dispatchedRemotely || member && isRemoteMember(member) && !turnStart) {
+              console.warn(`${LOG_TAG} Completion wait expired; start unknown: team=${teamId} epoch=${epochId} app=${appId} corr=${trigger.correlationId} waitMs=${turnTimeoutMs}`)
+              releasePermit()
+              waiting.abort({ receiptWaitMs: turnTimeoutMs })
+              if (member && isRemoteMember(member)) reportReceiptWait(envelope, trigger, turnTimeoutMs)
+              return { kind: 'timeout' }
+            }
+            if (!member || turnStart?.cancelled || (observedTurns.has(sessionKey) && observedTurns.get(sessionKey) !== trigger.correlationId)) {
+              console.warn(`${LOG_TAG} Deadline ignored for removed, stopped or replaced turn: team=${teamId} epoch=${epochId} app=${appId} corr=${trigger.correlationId}`)
+              return { kind: 'error', message: 'The original turn is no longer active.' }
+            }
+            if (!ownsSubmittedTurn) {
+              turnStart?.cancelPreparation?.()
+              console.warn(`${LOG_TAG} Preparation expired before engine submission: team=${teamId} epoch=${epochId} app=${appId} corr=${trigger.correlationId}`)
+              return { kind: 'undelivered', reason: 'The member could not finish getting ready before the time limit.' }
+            }
+            if (!ownsSubmittedTurn()) {
+              console.warn(`${LOG_TAG} Deadline ignored for retired or interrupted engine: team=${teamId} epoch=${epochId} app=${appId} corr=${trigger.correlationId}`)
+              return { kind: 'error', message: 'The original turn is no longer active.' }
+            }
             timedOut = true
+            console.warn(`${LOG_TAG} Member turn deadline expired: team=${teamId} epoch=${epochId} app=${appId} corr=${trigger.correlationId} limitMs=${turnTimeoutMs}`)
+            rememberTimeout(sessionKey, trigger.correlationId)
             // Reported BEFORE the teardown below, which is what makes the
             // session layer's own turn-end fire: whoever reports first wins, and
             // "cut off at the time limit" is the truer of the two descriptions.
@@ -863,7 +943,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
               appId,
               teamId,
               epochId,
-              fate: { kind: 'timeout' },
+              fate: { kind: 'timeout', timeoutMs: turnTimeoutMs },
               requestId: trigger.requestId,
               correlationId: trigger.correlationId,
               triggerKind: trigger.kind ?? 'human_message',
@@ -876,7 +956,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
             // occupied by the timed-out generation while the sender may
             // re-dispatch, risking two turns executing on the same session.
             try {
-              await session.closeTeamSession(appId, teamId, epochId)
+              await session.closeTeamSession(appId, teamId, epochId, ownsSubmittedTurn)
             } catch (closeErr) {
               console.error(`${LOG_TAG} closeTeamSession after timeout failed:`, closeErr)
             }
@@ -969,6 +1049,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
           teamName: store.getTeamById(envelope.teamId)?.name ?? envelope.teamId,
           fromMemberName: trigger.fromAppId ? memberName(envelope.teamId, trigger.fromAppId, envelope.epochId) : null,
           teamTriggerKind: trigger.kind,
+          ...(trigger.kind === 'member_stopped' && trigger.fromAppId === null ? teamTimeoutNotice(trigger.turnEnded) : undefined),
           // The content carries the framing the member read; the card shows the sender's own words.
           ...(summary ? { summary: oneLineExcerpt(summary, RECORD_SUMMARY_LIMIT) } : {}),
         },
@@ -1599,6 +1680,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     knownEpochs.get(teamId)?.delete(epochId)
     for (const key of remoteTurns.keys()) if (key.endsWith(`:${epochId}`)) remoteTurns.delete(key)
     for (const key of observedTurns.keys()) if (key.endsWith(`:${epochId}`)) observedTurns.delete(key)
+    if (options?.disposing) for (const key of lastTimeouts.keys()) if (key.endsWith(`:${epochId}`)) lastTimeouts.delete(key)
     forgetRun(teamId, epochId)
     const pending = closingEpochs.get(epochId)
     if (pending) return pending
@@ -1791,7 +1873,9 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
 
   function noteMemberTurnStarted({ appId, teamId, epochId, correlationId }: { appId: string; teamId: string; epochId: string; correlationId?: string }): void {
     observeEpoch(teamId, epochId)
-    observedTurns.set(buildTeamSessionKey(appId, teamId, epochId), correlationId)
+    const key = buildTeamSessionKey(appId, teamId, epochId)
+    if (lastTimeouts.get(key)?.correlationId !== correlationId) lastTimeouts.delete(key)
+    observedTurns.set(key, correlationId)
     notifyWorkChanged(teamId, epochId)
   }
 
@@ -2019,6 +2103,22 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
       const message = renderEnvelope(envelope, trigger)
       let completed = false
       const ticket = Symbol()
+      const settle = (outcome: TurnCompletion, receiptWaitMs?: number) => {
+        if (completed) {
+          console.warn(`${LOG_TAG} Duplicate remote completion ignored: session=${sessionKey}`)
+          return
+        }
+        completed = true
+        const pending = remoteTurns.get(sessionKey)
+        pending?.delete(ticket)
+        if (!pending?.size) remoteTurns.delete(sessionKey)
+        if (receiptWaitMs) reportReceiptWait(envelope, trigger, receiptWaitMs)
+        else if (outcome.kind === 'undelivered') {
+          reportNeverRan({ sessionKey, appId: envelope.toAppId, teamId: envelope.teamId, epochId: envelope.epochId, envelope, trigger, reason: outcome.reason })
+        }
+        onCompletion(receiptWaitMs ? { kind: 'timeout' } : outcome)
+        settleEpochActivity(envelope.teamId, envelope.epochId)
+      }
       const accepted = session.deliverRemoteMessage?.({
         appId: envelope.toAppId,
         spaceId: session.getMemberSpaceId(envelope.toAppId, envelope.teamId, envelope.epochId) ?? envelope.toAppId,
@@ -2027,24 +2127,9 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
         conversationId: sessionKey,
         teamContext: trigger,
         coalescingKey,
-        onCompletion: (outcome) => {
-          if (completed) {
-            console.warn(`${LOG_TAG} Duplicate remote completion ignored: session=${sessionKey}`)
-            return
-          }
-          completed = true
-          const pending = remoteTurns.get(sessionKey)
-          pending?.delete(ticket)
-          if (!pending?.size) remoteTurns.delete(sessionKey)
-          if (outcome.kind === 'undelivered') {
-            reportNeverRan({
-              sessionKey, appId: envelope.toAppId, teamId: envelope.teamId, epochId: envelope.epochId,
-              envelope, trigger, reason: outcome.reason,
-            })
-          }
-          onCompletion(outcome)
-          settleEpochActivity(envelope.teamId, envelope.epochId)
-        },
+        onCompletion: settle,
+        onReceiptWait: ms => settle({ kind: 'timeout' }, ms),
+        onLateReceipt: lateReceipt(envelope.teamId, envelope.epochId, envelope.toAppId, trigger),
       })
       if (accepted && !completed) {
         let pending = remoteTurns.get(sessionKey)
@@ -2080,6 +2165,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     isMemberWorking: (appId: string) => workingMembers.has(appId),
     getObservableStatus: observableStatus,
     getMemberBusy,
+    getLastTurnTimeout: (teamId, epochId, appId) => lastTimeouts.get(buildTeamSessionKey(appId, teamId, epochId)),
     getActiveEpochIds,
     noteMemberStatusChanged: notifyMemberStatusChanged,
     reconcileAwaitingDecision,
@@ -2101,9 +2187,10 @@ class TurnTimeoutError extends Error {
  * The caller (wakeTarget) is responsible for tearing down the underlying
  * turn on timeout — this wrapper only stops waiting for it.
  */
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+function withTimeout<T>(promise: Promise<T>, ms: number, mayExpire: () => boolean): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new TurnTimeoutError()), ms)
+    // A drain after a person's stop or an already-settled round owes its original outcome.
+    const timer = setTimeout(() => { if (mayExpire()) reject(new TurnTimeoutError()) }, ms)
     if (typeof timer.unref === 'function') timer.unref()
     promise.then(
       (v) => {
@@ -2123,7 +2210,7 @@ function describeBreach(reason: CircuitBreachEvent['reason']): string {
     case 'maxMessages':
       return 'it reached the message limit for one run'
     case 'maxForwardDepth':
-      return 'a message-forwarding loop was detected'
+      return 'it reached the limit for consecutive replies between teammates'
     case 'turnReportFlood':
       return 'it woke the lead with turn-end reports far more than normal'
     default:

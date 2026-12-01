@@ -74,7 +74,7 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
     if (temporaryParticipants) Object.assign(detail, { pendingEscalations: [{ entryId: temporaryDecision.id, appId: 'temporary', epochId: 'epoch-0', memberName: 'Investigator', question: temporaryDecision.content.question, entry: temporaryDecision }] })
     if (legacyRecovery) Object.assign(detail, { legacyCoordinator: legacyRecovery })
     if (legacyRecovery?.repairDeferred) Object.assign(team, { coordinatorConversationId: 'source-conversation' })
-    const apps = roster.filter(member => member.sameMachine).map(member => ({ id: member.appId, spaceId: 'halo-temp', status: 'active', permissions: { granted: [], denied: [] }, installedAt: now, userConfig: {}, spec: { name: member.memberName, type: 'automation', version: '1.0.0', description: 'Renderer fixture', system_prompt: 'Fixture', subscription: [], config_schema: [] } }))
+    const apps = roster.filter(member => member.sameMachine).map(member => ({ id: member.appId, spaceId: 'halo-temp', status: 'active', permissions: { granted: [], denied: [] }, installedAt: now, userConfig: {}, userOverrides: {}, spec: { name: member.memberName, type: 'automation', version: '1.0.0', description: 'Renderer fixture', system_prompt: 'Fixture', subscription: [], config_schema: [] } }))
     const bind = (channel: string, handler: (...args: any[]) => unknown) => {
       ipcMain.removeHandler(channel)
       ipcMain.handle(channel, (_event, ...args) => handler(...args))

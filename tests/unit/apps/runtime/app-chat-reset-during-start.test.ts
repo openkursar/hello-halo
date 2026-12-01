@@ -139,7 +139,9 @@ vi.mock('../../../../src/main/services/agent/session-manager', () => ({
   updateConsumerDisplayModel: vi.fn(),
 }))
 
+const personStops = vi.hoisted(() => new Set<(key: string) => void>())
 vi.mock('../../../../src/main/services/agent/control', () => ({
+  onUserStop: (listener: (key: string) => void) => { personStops.add(listener); return { dispose: () => personStops.delete(listener) } },
   emitUserStop: vi.fn(),
   stopGeneration: vi.fn(async () => {}),
   getSessionState: () => ({ isActive: false, thoughts: [] }),
@@ -529,6 +531,110 @@ describe('a chat reset while a message is on its way to the engine', () => {
     finish()
     await turn
     expect(engine.send).toHaveBeenCalledOnce()
+  })
+
+  it.each(['during maintenance', 'after maintenance'] as const)('retains a team wake’s own cancellation %s without stopping its successor', async when => {
+    const release = await acquireAppWorkspaceChange([app.id])
+    const start = beginAppChatTurnStart(TEAM_KEY)
+    engine.hold()
+    const pending = sendAppChatMessage({ ...teamTurn(), turnStart: start })
+    if (when === 'during maintenance') start.cancelPreparation?.()
+    release()
+    if (when === 'after maintenance') {
+      await vi.waitFor(() => expect(engine.acquireV2Session).toHaveBeenCalled())
+      start.cancelPreparation?.()
+    }
+    engine.open()
+    await pending
+    expect(engine.send).not.toHaveBeenCalled()
+    await sendAppChatMessage({ ...teamTurn(), message: 'next', turnStart: beginAppChatTurnStart(TEAM_KEY) })
+    expect(engine.send).toHaveBeenCalledOnce()
+  })
+
+  it('withdraws the maintenance wait before release and returns the only team permit to another workspace', async () => {
+    const { createOrchestration } = await import('../../../../src/main/apps/runtime/team/orchestration')
+    type Deps = Parameters<typeof createOrchestration>[0]
+    const release = await acquireAppWorkspaceChange([app.id])
+    vi.useFakeTimers()
+    const sent: string[] = [], settled: string[] = []
+    const completed = vi.fn()
+    const store = { getEpochById: () => ({ id: EPOCH_ID, teamId: TEAM_ID, endedAt: null }),
+      getMember: (_team: string, id: string) => ({ appId: id, memberName: id, origin: 'local' }),
+      listMembersByTeam: () => [], listMembersByAppId: () => [], getTeamById: () => null } as unknown as Deps['store']
+    const bus = { onBreach: vi.fn(), completeTurn: completed, hasBufferedMessages: () => false } as unknown as Deps['bus']
+    const runtime = createOrchestration({ store, bus, maxConcurrentTurns: 1, turnTimeoutMs: 100,
+      session: { holdTurn: beginAppChatTurnStart, getMemberSpaceId: id => id === app.id ? 'space-1' : 'space-2',
+        isSessionActive: () => false, injectIntoSession: () => false, closeTeamSession: vi.fn(), stopTeamSession: async () => false,
+        sendAppChatMessage: async input => {
+          sent.push(input.spaceId)
+          if (input.appId === app.id) await sendAppChatMessage(input)
+          settled.push(input.spaceId)
+          return { finalMessage: null }
+        } } })
+    const wake = (id: string) => runtime.wakeTarget({ teamId: TEAM_ID, epochId: EPOCH_ID, appId: id,
+      sessionKey: buildTeamSessionKey(id, TEAM_ID, EPOCH_ID),
+      trigger: { ...teamTurn().teamContext!, kind: 'human_message', correlationId: id },
+      envelope: { id, teamId: TEAM_ID, epochId: EPOCH_ID, fromAppId: app.id, toAppId: id, correlationId: id, body: 'work', createdAt: Date.now() } })
+    try {
+      await wake(app.id)
+      await vi.advanceTimersByTimeAsync(50)
+      await wake('other')
+      expect(sent).toEqual(['space-1'])
+      expect(settled).toEqual([])
+      await vi.advanceTimersByTimeAsync(51)
+      expect(completed).toHaveBeenCalledWith(expect.objectContaining({ outcome: expect.objectContaining({ kind: 'undelivered' }) }))
+      expect(settled).toEqual(['space-1', 'space-2'])
+      expect(engine.acquireV2Session).not.toHaveBeenCalled()
+    } finally { release(); await vi.advanceTimersByTimeAsync(0); vi.useRealTimers() }
+  })
+
+  it('propagates maintenance rejection without admitting or retrying the waiting input', async () => {
+    let fail!: (error: Error) => void
+    const clear = setWorkspaceRecovery(new Promise<void>((_resolve, reject) => { fail = reject }))
+    const error = new Error('Workspace repair failed')
+    const start = beginAppChatTurnStart(TEAM_KEY)
+    const sent = sendAppChatMessage({ ...teamTurn(), turnStart: start })
+    try {
+      fail(error)
+      await expect(sent).rejects.toBe(error)
+      expect(engine.acquireV2Session).not.toHaveBeenCalled()
+    } finally { clear() }
+  })
+
+  it('the submitted team round sees the person’s stop before asynchronous input withdrawal and removes its observer', async () => {
+    let finish!: () => void
+    let current: (() => boolean) | undefined
+    sink.beginRound.mockReturnValueOnce({ ...sink.beginRound(), settled: false,
+      done: new Promise<void>(resolve => { finish = resolve }) } as ReturnType<typeof sink.beginRound>)
+    const turn = sendAppChatMessage({ ...teamTurn(), turnStart: beginAppChatTurnStart(TEAM_KEY), onTeamTurnSubmitted: check => { current = check } })
+    await vi.waitFor(() => expect(current?.()).toBe(true))
+    for (const listener of personStops) listener(IM_KEY)
+    expect(current?.()).toBe(true)
+    for (const listener of personStops) listener(TEAM_KEY)
+    expect(current?.()).toBe(false)
+    finish()
+    await turn
+    expect(personStops.size).toBe(0)
+  })
+
+  it('does not run a withdrawn maintenance retry beside a separately queued message', async () => {
+    const release = await acquireAppWorkspaceChange([app.id])
+    const original = beginAppChatTurnStart(TEAM_KEY)
+    const busy = beginAppChatTurnStart(TEAM_KEY)
+    const admitted = vi.fn()
+    const other = sendAppChatMessage({ ...teamTurn(), message: 'keep working', onAdmitted: admitted })
+    const expired = sendAppChatMessage({ ...teamTurn(), message: 'withdraw this instruction', turnStart: original, onTeamTurnSubmitted: vi.fn(), onAdmitted: admitted })
+    engine.hold()
+    release()
+    await vi.waitFor(() => expect(admitted).toHaveBeenCalledTimes(2))
+    busy.end()
+    await vi.waitFor(() => expect(engine.acquireV2Session).toHaveBeenCalled())
+    original.cancelPreparation?.()
+    engine.open()
+    await Promise.all([other, expired])
+    const sent = JSON.stringify(engine.send.mock.calls)
+    expect(sent).toContain('keep working')
+    expect(sent).not.toContain('withdraw this instruction')
   })
 
   it('new messages wait before adopting a turn-start hold and start only after release', async () => {

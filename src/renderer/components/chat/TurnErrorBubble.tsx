@@ -5,7 +5,7 @@
  * stays behind a toggle, formatted and copyable. Callers own the placement.
  */
 
-import { useCallback, useId, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useId, useMemo, useState, type ReactNode } from 'react'
 import { AlertCircle, Check, ChevronDown, ChevronRight, Copy } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { api } from '../../api'
@@ -13,6 +13,7 @@ import { openProxySettings } from '../../utils/proxy-navigation'
 import { copyToClipboard } from '../../utils/clipboard'
 import { parseProxyRequired } from '../../../shared/constants/proxy-required'
 import { describeAgentError, formatAgentErrorDetail } from './agent-error-text'
+import { isUnfinishedReply, TeamTurnNotice, TeamTurnView } from './TeamTurnNotice'
 
 interface TurnErrorBubbleProps {
   error: string
@@ -43,6 +44,9 @@ export function TurnErrorBubble({ error, inline = false, children }: TurnErrorBu
       console.warn('[TurnErrorBubble] Copy failed:', err)
     }
   }, [error])
+
+  const member = useContext(TeamTurnView)
+  if (member && isUnfinishedReply(error)) return <TeamTurnNotice />
 
   return (
     <div

@@ -103,11 +103,17 @@ describe('bus routing to a space coordinator', () => {
 
   it('tells a runtime notice how the conversation took it, but tells a sender only that it was handed over', async () => {
     const { bus, hooks } = makeBus()
-    vi.mocked(hooks.deliverToCoordinator!).mockResolvedValue('mid_turn')
+    vi.mocked(hooks.deliverToCoordinator!).mockResolvedValue('mid_turn').mockImplementationOnce(async input => {
+      const delivered = vi.fn(async (_request: CoordinatorDeliveryRequest) => 'mid_turn' as const)
+      const disposition = await createCoordinatorDelivery({ store, deliver: delivered })(input)
+      expect(delivered.mock.calls[0][0].persist.metadata).toMatchObject({ fromMemberName: null, teamTurnTimeouts: [{ memberName: 'researcher', timeoutMs: 300000 }] })
+      return disposition
+    })
     const notice = await bus.deliverRuntimeWake({
       envelope: { id: 'n1', teamId: TEAM_ID, epochId: EPOCH_ID, fromAppId: COORD_APP, toAppId: COORD_APP,
         body: 'report', correlationId: 'n1', createdAt: Date.now() },
-      trigger: { teamId: TEAM_ID, epochId: EPOCH_ID, correlationId: 'n1', fromAppId: null, wait: false, kind: 'member_stopped' },
+      trigger: { teamId: TEAM_ID, epochId: EPOCH_ID, correlationId: 'n1', fromAppId: null, wait: false, kind: 'member_stopped',
+        turnEnded: { dropped: 0, endings: [{ memberName: 'researcher', did: null, fate: { kind: 'timeout', timeoutMs: 300000 } }] } } as import('../../../../../src/shared/apps/team-types').TeamTriggerContext,
       onBusy: 'buffer',
     })
     expect(notice).toBe('mid_turn')

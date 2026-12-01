@@ -1,6 +1,7 @@
 import { api } from '../../api'
 import type { Message } from '../../types'
-import { readReplyEnding } from '../../../shared/reply-ending'
+import { readReplyEnding, readTeamTurnTimeoutMs } from '../../../shared/reply-ending'
+import { readTeamTimeoutNotice, type SerializedTeamTimeoutNotice } from '../../../shared/apps/team-turn-timeout'
 
 type HistoryResult = Awaited<ReturnType<typeof api.teamChatMessages>>
 type HistorySource = { readers: number; messages: Message[] | null; cursor: number; dirty: boolean; pending?: Promise<HistoryResult> }
@@ -69,13 +70,19 @@ const SEQ_WIDTH = String(Number.MAX_SAFE_INTEGER).length
  * a row takes one derived from its seq: the same on every read, and never an id
  * the owner itself assigns. These rows carry no `timestamp` either, so lists
  * order them by comparing ids as text, hence the padding. Of the owner's
- * metadata only how a reply ended crosses, and only as a value this build knows.
+ * metadata only the ending and validated team notices are reconstructed here.
  */
-function withRowId(row: HistoryRow & { ending?: unknown }): HistoryRow {
+function withRowId(row: HistoryRow & { ending?: unknown; teamTurnTimeoutMs?: unknown; teamTurnNotice?: SerializedTeamTimeoutNotice }, teamId: string, epochId: string): HistoryRow {
   if (row.id) return row
-  const { ending: sent, metadata: _metadata, ...rest } = row
+  const { ending: sent, teamTurnTimeoutMs: limit, teamTurnNotice, metadata: _metadata, ...rest } = row
+  const id = `${REMOTE_ROW_ID}${String(row.seq).padStart(SEQ_WIDTH, '0')}`
+  if (row.role === 'system' && teamTurnNotice) {
+    const facts = readTeamTimeoutNotice(teamTurnNotice.source, teamTurnNotice)
+    if (facts) return { ...rest, id, source: 'team-message', metadata: { teamId, epochId, teamTriggerKind: 'member_stopped', fromMemberName: null, ...facts } }
+  }
   const ending = readReplyEnding(sent)
-  return { ...rest, id: `${REMOTE_ROW_ID}${String(row.seq).padStart(SEQ_WIDTH, '0')}`, ...(ending ? { metadata: { ending } } : {}) }
+  const teamTurnTimeoutMs = row.role === 'assistant' ? readTeamTurnTimeoutMs(limit) : undefined
+  return { ...rest, id, ...(ending || teamTurnTimeoutMs ? { metadata: { ending, teamTurnTimeoutMs } } : {}) }
 }
 
 const seqOf = (message: Message) => (message as HistoryRow).seq
@@ -145,7 +152,7 @@ export function loadTeamSessionHistory(...args: Parameters<typeof api.teamChatMe
       const since = source.messages && source.cursor > 1 ? source.cursor - 1 : undefined
       result = await api.teamChatMessages(appId, spaceId, teamId, epochId, since)
       if (!result.success) return result
-      const batch = ((result.data ?? []) as HistoryRow[]).map(withRowId)
+      const batch = ((result.data ?? []) as HistoryRow[]).map(row => withRowId(row, teamId, epochId))
       if (since !== undefined && source.messages) {
         const rows = new Map(source.messages.map(message => [seqOf(message) ?? message.id, message]))
         for (const message of batch) rows.set(seqOf(message) ?? message.id, message)

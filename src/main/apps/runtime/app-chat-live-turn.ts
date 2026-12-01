@@ -111,6 +111,8 @@ export interface AppChatTurnStart {
   bindSession(lease: Pick<V2SessionLease, 'isUsable'>, retire: () => void): void
   /** Stops tracking the acquired instance when this caller finishes or retires. */
   releaseSession(): void
+  /** A deadline during setup withdraws only this wake, not the next holder of the conversation. */
+  cancelPreparation?(): void
   /** The round is queued, or the turn gave up. Idempotent. */
   end(): void
 }
@@ -127,7 +129,7 @@ export interface AppChatTurnStart {
  *
  * Called synchronously where the turn is decided, before any await.
  */
-export function beginAppChatTurnStart(conversationId: string): AppChatTurnStart {
+export function beginAppChatTurnStart(conversationId: string, originalSignal?: AbortSignal): AppChatTurnStart {
   let finish!: () => void
   const done = new Promise<void>(resolve => { finish = resolve })
   const entry: StartEntry = { controller: new AbortController(), done, finish, cancelled: false, reset: false }
@@ -135,12 +137,12 @@ export function beginAppChatTurnStart(conversationId: string): AppChatTurnStart 
   entries.add(entry)
   startingTurns.set(conversationId, entries)
   return {
-    signal: entry.controller.signal,
+    signal: originalSignal ? AbortSignal.any([entry.controller.signal, originalSignal]) : entry.controller.signal,
     get cancelled() {
-      return entry.cancelled
+      return entry.cancelled || originalSignal?.aborted === true
     },
     get stoppedBy() {
-      return entry.stoppedBy
+      return entry.stoppedBy ?? (originalSignal?.aborted ? 'internal' : undefined)
     },
     get reset() {
       return entry.reset
@@ -157,6 +159,12 @@ export function beginAppChatTurnStart(conversationId: string): AppChatTurnStart 
       const bound = boundSessions.get(conversationId)
       if (!bound?.delete(entry)) return
       if (bound.size === 0) boundSessions.delete(conversationId)
+    },
+    cancelPreparation: () => {
+      entry.cancelled = true
+      entry.stoppedBy ??= 'internal'
+      entry.controller.abort('Team turn preparation expired')
+      notifyConversationChange(conversationId)
     },
     end: () => {
       const current = startingTurns.get(conversationId)

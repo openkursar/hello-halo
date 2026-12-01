@@ -73,7 +73,7 @@ import {
   updateConsumerDisplayModel,
   v2Sessions
 } from '../../services/agent/session-manager'
-import { stopGeneration, emitUserStop, getSessionState, type StopReason } from '../../services/agent/control'
+import { stopGeneration, emitUserStop, getSessionState, onUserStop, type StopReason } from '../../services/agent/control'
 import {
   getAppChatSink,
   bindAppChatEngine,
@@ -293,6 +293,8 @@ export interface AppChatRequest {
    * whose reply another caller delivers.
    */
   onResult?: (finalContent: string, ending?: AppChatTurnEnding) => void
+  readTeamTurnTimeoutMs?: () => number | undefined
+  onTeamTurnSubmitted?: (isCurrent: () => boolean) => void
   /**
    * Optional override for the conversation/session ID.
    * When provided, this is used instead of the default "app-chat:{appId}".
@@ -338,6 +340,8 @@ export interface AppChatRequest {
    * the conversation read busy through that wait. Adopted as the turn's own.
    */
   turnStart?: AppChatTurnStart
+  /** Cancellation belongs to the original input, even when workspace maintenance releases its hold. */
+  preparationSignal?: AbortSignal
   /**
    * Origin facts recorded against any notify_bot push this run makes, so the
    * target session can later attribute the push and report an outcome back.
@@ -554,7 +558,7 @@ export function sendAppChatMessage(request: AppChatRequest): Promise<void> {
       emitAgentEvent('agent:complete', request.spaceId, conversationId, { type: 'complete', duration: 0 })
       return Promise.resolve()
     }
-    return changing.then(() => sendAppChatMessage({ ...request, turnStart: undefined }))
+    return afterWorkspaceMaintenance(request, changing, sendAppChatMessage)
   }
   try { assertCollaborationDelivery(request) } catch (error) { return Promise.reject(error) }
   const human = request.humanInput === true || ((!request.teamContext || request.teamContext.personalChat || (request.teamContext.kind ?? 'human_message') === 'human_message')
@@ -596,6 +600,28 @@ function assertCollaborationDelivery(request: AppChatRequest): void {
   }
 }
 
+// The outstanding maintenance promise must not retain a withdrawn request or its caller.
+async function waitForPreparation(maintenance: Promise<void>, signal: AbortSignal): Promise<void> {
+  let withdraw!: () => void
+  const withdrawn = new Promise<void>(resolve => { withdraw = () => resolve() })
+  if (signal.aborted) withdraw()
+  else signal.addEventListener('abort', withdraw, { once: true })
+  try { await Promise.race([maintenance, withdrawn]) }
+  finally { signal.removeEventListener('abort', withdraw) }
+}
+
+async function afterWorkspaceMaintenance(request: AppChatRequest, maintenance: Promise<void>, resume: (request: AppChatRequest) => Promise<void>): Promise<void> {
+  const signal = request.preparationSignal ?? request.turnStart?.signal
+  if (signal) await waitForPreparation(maintenance, signal)
+  else await maintenance
+  if (signal?.aborted) {
+    console.warn(`[AppChat][${request.appId}] Withdrew original input while waiting for workspace maintenance: conversation=${request.conversationId}`)
+    return
+  }
+  return resume({ ...request, turnStart: undefined, preparationSignal: signal,
+    ...(signal ? { canStart: () => !signal.aborted && (request.canStart?.() ?? true) } : {}) })
+}
+
 const chatSettlements = new Map<string, Map<Promise<void>, string>>()
 
 function startAppChatMessage(request: AppChatRequest): Promise<void> {
@@ -603,7 +629,7 @@ function startAppChatMessage(request: AppChatRequest): Promise<void> {
   if (changing) {
     request.turnStart?.end()
     request.turnStart?.releaseSession()
-    return changing.then(() => startAppChatMessage({ ...request, turnStart: undefined }))
+    return afterWorkspaceMaintenance(request, changing, startAppChatMessage)
   }
   const settled = chatSettlements.get(request.appId) ?? new Map<Promise<void>, string>()
   chatSettlements.set(request.appId, settled)
@@ -622,7 +648,7 @@ async function runStartedAppChatMessage(request: AppChatRequest): Promise<void> 
   const turnContext: ChatTurnContext = {
     browserHeld: false,
     failureHandled: false,
-    start: request.turnStart ?? beginAppChatTurnStart(conversationId),
+    start: request.turnStart ?? beginAppChatTurnStart(conversationId, request.preparationSignal),
   }
   try {
     await runAppChatTurn(request, turnContext)
@@ -1443,6 +1469,8 @@ async function runAppChatTurn(
   let round: AppChatRoundHandle | undefined
   let sessionLease: V2SessionLease | undefined
   let stopObservingRetirement: (() => void) | undefined
+  let userStopObserver: ReturnType<typeof onUserStop> | undefined
+  let personStopped = false
   let sessionRetired = false
   const retireSession = () => {
     if (sessionRetired) return
@@ -1534,7 +1562,7 @@ async function runAppChatTurn(
     reportFailure(error)
     try {
       recordUserMessage()
-      sink.writePreInitFailure(error)
+      sink.writePreInitFailure(error, request.readTeamTurnTimeoutMs?.())
     } finally {
       emitAgentEvent('agent:complete', spaceId, conversationId, { type: 'complete', duration: 0 })
     }
@@ -1706,6 +1734,7 @@ async function runAppChatTurn(
     // round, not the start, is what holds the conversation.
     round = sink.beginRound({
       onProgress, onWorkProgress: request.onWorkProgress, onMessageAccepted, onResult: request.onResult,
+      readTeamTurnTimeoutMs: request.readTeamTurnTimeoutMs,
       onReply: (content, ending) => {
         finalReply = content
         // Answered with what was written, but its team hears of a failure.
@@ -1713,6 +1742,11 @@ async function runAppChatTurn(
         return onReply ? (ending ? onReply(content, ending) : onReply(content)) : false
       },
     })
+    if (request.onTeamTurnSubmitted) {
+      userStopObserver = onUserStop(id => { if (id === conversationId) personStopped = true })
+      request.onTeamTurnSubmitted(() => sessionLease?.isCurrent === true && round?.settled === false && !personStopped
+        && (!!request.readTeamTurnTimeoutMs?.() || !getConsumerHandle(conversationId)?.getActiveSessionState()?.abortController.signal.aborted))
+    }
     turnContext.start.end()
 
     dispatchAttempted = true
@@ -1759,6 +1793,7 @@ async function runAppChatTurn(
     // Let the caller close out its transport (IM stream, HTTP client).
     throw err
   } finally {
+    userStopObserver?.dispose()
     stopObservingRetirement?.()
     turnContext.start.releaseSession()
     sessionLease?.release()
@@ -2508,13 +2543,21 @@ export async function clearImSession(
 export async function closeTeamSession(
   appId: string,
   teamId: string,
-  epochId: string
+  epochId: string,
+  ownsTurn?: () => boolean
 ): Promise<void> {
   const conversationId = buildTeamSessionKey(appId, teamId, epochId)
-
-  // Abort any in-flight generation before tearing down the underlying session.
+  if (ownsTurn && !ownsTurn()) {
+    console.warn(`[AppChat][${appId}] Deadline teardown skipped for a settled or replaced turn: ${conversationId}`)
+    return
+  }
   if (isAppChatConversationGenerating(conversationId)) {
-    try { await abortAppChatTurn(conversationId, 'internal') } catch { /* best-effort */ }
+    try { await abortAppChatTurn(conversationId, 'internal', ownsTurn) }
+    catch (error) { console.warn(`[AppChat][${appId}] Interrupt before team session close failed: ${conversationId}`, error) }
+  }
+  if (ownsTurn && !ownsTurn()) {
+    console.log(`[AppChat][${appId}] Deadline interrupt settled its turn; no further close: ${conversationId}`)
+    return
   }
   // Close the V2 process; the saved sessionId on disk allows SDK resume later.
   closeV2Session(conversationId)

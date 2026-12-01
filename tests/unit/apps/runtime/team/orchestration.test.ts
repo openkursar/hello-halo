@@ -35,7 +35,7 @@ import { createMessageBus } from '../../../../../src/main/apps/runtime/team/mess
 import type { MessageBus, TurnCompletion } from '../../../../../src/main/apps/runtime/team/message-bus'
 import { createOrchestration } from '../../../../../src/main/apps/runtime/team/orchestration'
 import type { OrchestrationSessionDeps } from '../../../../../src/main/apps/runtime/team/orchestration'
-import type { NoteTurnEndedInput } from '../../../../../src/main/apps/runtime/team/turn-report'
+import { createTurnReport, type NoteTurnEndedInput } from '../../../../../src/main/apps/runtime/team/turn-report'
 import { buildTeamEntry } from '../../../../../src/main/apps/runtime/team/team-prompt'
 import { buildTeamSessionKey, REMOTE_WAIT_ABANDONED_REASON } from '../../../../../src/shared/apps/team-types'
 import type { TeamTriggerContext } from '../../../../../src/shared/apps/team-types'
@@ -128,6 +128,7 @@ function makeSession(options: { acceptMidTurn?: boolean } = {}) {
   const deps: OrchestrationSessionDeps = {
     sendAppChatMessage: vi.fn((req) => {
       active.add(req.conversationId)
+      req.onTeamTurnSubmitted?.(() => active.has(req.conversationId))
       return new Promise<{ finalMessage: string | null }>((resolve, reject) => {
         pendings.push({
           conversationId: req.conversationId,
@@ -1326,6 +1327,81 @@ describe('TeamOrchestration', () => {
       expect((outcome as any).message).toContain('session blew up')
     })
 
+    it('keeps the startup limit for running and subsequent turns until the runtime is rebuilt', async () => {
+      vi.useFakeTimers()
+      try {
+        seedTeam(store, { collabMode: 'free' })
+        const epoch = makeEpoch(store)
+        const { deps } = makeSession()
+        const noteTurnEnded = vi.fn()
+        let runtime: ReturnType<typeof createOrchestration>
+        bus = createMessageBus({ store, hooks: { wakeTarget: input => runtime.wakeTarget(input), isBusy: () => false } })
+        const options = { store, session: deps, bus, turnTimeoutMs: 300000, noteTurnEnded }
+        runtime = createOrchestration(options)
+        const send = (to: string) => bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: LEAD_APP, to, message: 'go' })
+        await send('researcher')
+        options.turnTimeoutMs = 600000
+        await vi.advanceTimersByTimeAsync(300000)
+        expect(noteTurnEnded.mock.lastCall?.[0].fate).toEqual({ kind: 'timeout', timeoutMs: 300000 })
+        await send('tester')
+        await vi.advanceTimersByTimeAsync(300000)
+        expect(noteTurnEnded).toHaveBeenCalledTimes(2)
+        expect(noteTurnEnded.mock.lastCall?.[0].fate).toEqual({ kind: 'timeout', timeoutMs: 300000 })
+        runtime = createOrchestration(options)
+        await send('researcher')
+        await vi.advanceTimersByTimeAsync(599999)
+        expect(noteTurnEnded).toHaveBeenCalledTimes(2)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(noteTurnEnded.mock.lastCall?.[0].fate).toEqual({ kind: 'timeout', timeoutMs: 600000 })
+      } finally { vi.useRealTimers() }
+    })
+
+    it.each(['person stops', 'reply settles'] as const)('does not manufacture a timeout when the %s first', async winner => {
+      vi.useFakeTimers()
+      try {
+        seedTeam(store, { collabMode: 'free' })
+        const epoch = makeEpoch(store)
+        const { deps, pendings, active } = makeSession()
+        const note = vi.fn()
+        const orch = build(deps, 1000, undefined, undefined, note)
+        const complete = spyCompleteTurn(bus)
+        await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: LEAD_APP, to: 'researcher', message: 'go' })
+        await vi.advanceTimersByTimeAsync(999)
+        if (winner === 'person stops') active.delete(pendings[0].conversationId)
+        else pendings[0].resolve('final reply')
+        await vi.advanceTimersByTimeAsync(2)
+        if (winner === 'person stops') pendings[0].resolve()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(deps.closeTeamSession).not.toHaveBeenCalled()
+        expect(note).not.toHaveBeenCalled()
+        expect(complete).toHaveBeenCalledTimes(1)
+        expect(lastOutcome(complete, pendings[0].conversationId)?.kind).toBe('result')
+        expect(orch.getLastTurnTimeout(TEAM_ID, epoch.id, RESEARCHER_APP)).toBeUndefined()
+      } finally { vi.useRealTimers() }
+    })
+
+    it('a deadline before engine submission cancels only the original preparation', async () => {
+      vi.useFakeTimers()
+      try {
+        seedTeam(store, { collabMode: 'free' })
+        const epoch = makeEpoch(store)
+        const { deps } = makeSession()
+        const hold = { cancelPreparation: vi.fn(), end: vi.fn() }
+        deps.holdTurn = () => hold as unknown as ReturnType<NonNullable<typeof deps.holdTurn>>
+        deps.sendAppChatMessage = vi.fn(() => new Promise<never>(() => {}))
+        const note = vi.fn()
+        const orch = build(deps, 1000, undefined, undefined, note)
+        const complete = spyCompleteTurn(bus)
+        await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: LEAD_APP, to: 'researcher', message: 'go' })
+        await vi.advanceTimersByTimeAsync(1001)
+        expect(hold.cancelPreparation).toHaveBeenCalledOnce()
+        expect(deps.closeTeamSession).not.toHaveBeenCalled()
+        expect(orch.getLastTurnTimeout(TEAM_ID, epoch.id, RESEARCHER_APP)).toBeUndefined()
+        expect(lastOutcome(complete, buildTeamSessionKey(RESEARCHER_APP, TEAM_ID, epoch.id))?.kind).toBe('undelivered')
+        expect(note).toHaveBeenCalledWith(expect.objectContaining({ fate: { kind: 'never_ran', reason: expect.stringContaining('getting ready') } }))
+      } finally { vi.useRealTimers() }
+    })
+
     it('timeout → timeout completion', async () => {
       vi.useFakeTimers()
       try {
@@ -1341,6 +1417,10 @@ describe('TeamOrchestration', () => {
 
         const outcome = lastOutcome(completeTurn, buildTeamSessionKey(RESEARCHER_APP, TEAM_ID, epoch.id))
         expect(outcome?.kind).toBe('timeout')
+        expect(orch.getLastTurnTimeout(TEAM_ID, epoch.id, RESEARCHER_APP)?.timeoutMs).toBe(1000)
+        expect(orch.getLastTurnTimeout(TEAM_ID, 'another-epoch', RESEARCHER_APP)).toBeUndefined()
+        orch.noteMemberTurnStarted({ appId: RESEARCHER_APP, teamId: TEAM_ID, epochId: epoch.id })
+        expect(orch.getLastTurnTimeout(TEAM_ID, epoch.id, RESEARCHER_APP)).toBeUndefined()
       } finally {
         vi.useRealTimers()
       }
@@ -1361,7 +1441,7 @@ describe('TeamOrchestration', () => {
         })
         await vi.advanceTimersByTimeAsync(1001)
 
-        expect(noteTurnEnded).toHaveBeenCalledWith(expect.objectContaining({ fate: { kind: 'timeout' } }))
+        expect(noteTurnEnded).toHaveBeenCalledWith(expect.objectContaining({ fate: { kind: 'timeout', timeoutMs: 1000 } }))
         expect(noteTurnEnded.mock.calls[0][0].origin).toBe(origin)
       } finally {
         vi.useRealTimers()
@@ -1396,9 +1476,91 @@ describe('TeamOrchestration', () => {
           deliverRemote: (p) => orchestration.deliverRemote(p),
         },
       })
-      const orchestration = createOrchestration({ store, bus, session: deps, hasPendingEscalation: () => false, noteTurnEnded })
-      return { epoch, deps, completions, acts }
+      const orchestration = createOrchestration({ store, bus, session: deps, hasPendingEscalation: () => false, noteTurnEnded, recordLateActivity: act => { acts.push(act) } })
+      return { epoch, deps, completions, acts, orchestration }
     }
+
+    it('keeps a person’s late remote reply off the shared activity record', async () => {
+      const { epoch, deps, acts } = buildRemote(vi.fn())
+      const sent = bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: null, to: 'remote-analyst', message: 'How is it going?', wait: true })
+      await vi.waitFor(() => expect(deps.deliverRemoteMessage).toHaveBeenCalledOnce())
+      const [remote] = vi.mocked(deps.deliverRemoteMessage!).mock.calls[0]
+      expect(remote.teamContext.kind).toBe('human_message')
+      remote.onReceiptWait!(600000)
+      await sent
+      expect(acts).toHaveLength(0)
+      remote.onLateReceipt?.({ kind: 'result', content: 'Private answer' })
+      expect(acts).toHaveLength(0)
+    })
+
+    it.each([
+      { kind: 'message', personalChat: true, shared: false },
+      { kind: undefined, personalChat: undefined, shared: false },
+      { kind: 'run_start', personalChat: undefined, shared: true },
+    ] as const)('uses the original direct trigger for a late remote reply ($kind, personalChat=$personalChat)', async ({ kind, personalChat, shared }) => {
+      const { epoch, deps, acts, orchestration } = buildRemote(vi.fn())
+      deps.getMemberSpaceId = () => SPACE
+      vi.mocked(deps.sendAppChatMessage).mockResolvedValue({ finalMessage: null, receiptWaitMs: 600000 })
+      const trigger = { teamId: TEAM_ID, epochId: epoch.id, correlationId: 'direct-receipt', fromAppId: null, wait: false, kind, personalChat }
+      await orchestration.wakeTarget({ teamId: TEAM_ID, epochId: epoch.id, appId: REMOTE_APP, trigger,
+        sessionKey: buildTeamSessionKey(REMOTE_APP, TEAM_ID, epoch.id),
+        envelope: { id: 'direct-input', teamId: TEAM_ID, epochId: epoch.id, correlationId: trigger.correlationId, fromAppId: null, toAppId: REMOTE_APP, body: 'Hello', createdAt: Date.now() } })
+      await flush()
+      const [remote] = vi.mocked(deps.sendAppChatMessage).mock.calls[0]
+      const before = acts.length
+      remote.onLateReceipt?.({ kind: 'result', content: 'Answer' })
+      expect(acts.slice(before)).toEqual(shared ? [expect.objectContaining({ kind: 'reply', status: 'ok', targetAppId: null })] : [])
+    })
+
+    it.each<TurnCompletion>([{ kind: 'error', message: 'owner failed' }, { kind: 'timeout' }, { kind: 'escalation', content: 'decision' }])('preserves a direct owner $kind across the location adapter and bus', async outcome => {
+      const { makeLocationAwareSessionDeps } = await import('../../../../../src/main/apps/runtime/federation/session-deps')
+      seedTeam(store, { collabMode: 'free' })
+      const epoch = makeEpoch(store)
+      const local = makeSession().deps
+      let receive!: (outcome: TurnCompletion) => void
+      const adapter = makeLocationAwareSessionDeps({ local, resolveOwnerNode: () => 'another-node', selfNodeId: 'here',
+        sendWake: () => true, sendStop: async () => false, getRemoteSpaceId: () => SPACE,
+        registerTurnComplete: (_id, complete) => { receive = complete; return () => {} } })
+      build(adapter)
+      const completed = spyCompleteTurn(bus)
+      await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: LEAD_APP, to: 'researcher', message: 'go' })
+      receive(outcome)
+      await flush()
+      expect(lastOutcome(completed, buildTeamSessionKey(RESEARCHER_APP, TEAM_ID, epoch.id))).toEqual(outcome)
+    })
+
+    it('a missing remote receipt tells the lead how long it waited without claiming the member stopped', async () => {
+      const { epoch, deps, acts } = buildRemote(input => report.noteTurnEnded(input))
+      const report = createTurnReport({ store, bus })
+      const notices = vi.spyOn(bus, 'deliverRuntimeWake')
+      await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: RESEARCHER_APP, to: 'remote-analyst', message: 'go' })
+      const [remote] = vi.mocked(deps.deliverRemoteMessage!).mock.calls[0]
+      remote.onCompletion({ kind: 'error', message: 'No completion signal' }, 120 * 60000)
+      await flush()
+      const notice = notices.mock.calls[0]?.[0]
+      expect(notice?.envelope.toAppId).toBe(LEAD_APP)
+      expect(notice?.envelope.body).toContain('remote-analyst within 120 minutes. They may still be working')
+      expect(acts).toContainEqual(expect.objectContaining({ kind: 'reply', status: 'timeout' }))
+      expect(acts).not.toContainEqual(expect.objectContaining({ kind: 'reply', status: 'error' }))
+      expect(notice?.trigger.turnEnded).toMatchObject({ endings: [], receiptWaits: [{ memberName: 'remote-analyst', receiptWaitMs: 7200000 }] })
+      expect(deps.closeTeamSession).not.toHaveBeenCalled()
+    })
+
+    it.each([true, false])('records a late receipt only for the original open work, not as another wake (open=%s)', async open => {
+      const note = vi.fn()
+      const { epoch, deps, acts } = buildRemote(note)
+      await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: RESEARCHER_APP, to: 'remote-analyst', message: 'go' })
+      const [remote] = vi.mocked(deps.deliverRemoteMessage!).mock.calls[0]
+      remote.onReceiptWait!(600000)
+      if (!open) store.updateWorkItem(epoch.id, { status: 'completed' })
+      remote.onLateReceipt!({ kind: 'result', content: 'private final answer' })
+      remote.onLateReceipt!({ kind: 'result', content: 'duplicate' })
+      expect(note).toHaveBeenCalledTimes(1)
+      expect(acts.filter((row: any) => row.kind === 'reply' && row.status === 'ok')).toHaveLength(open ? 1 : 0)
+      if (open) expect(acts).toContainEqual(expect.objectContaining({ kind: 'reply', status: 'ok', teamId: TEAM_ID, epochId: epoch.id,
+        actorAppId: REMOTE_APP, targetAppId: RESEARCHER_APP, correlationId: remote.teamContext.correlationId }))
+      expect(JSON.stringify(acts)).not.toContain('private final answer')
+    })
 
     it('reports a message that never became a turn there to the lead, with the reason, and still records it', async () => {
       const noteTurnEnded = vi.fn()
@@ -1532,9 +1694,16 @@ describe('TeamOrchestration', () => {
         await vi.advanceTimersByTimeAsync(1001)
 
         const outcome = lastOutcome(completeTurn, buildTeamSessionKey(TESTER_APP, TEAM_ID, epoch.id))
-        expect(outcome?.kind).toBe('timeout')
-        // Still queued behind the held slot — never actually dispatched.
+        expect(outcome).toEqual({ kind: 'undelivered', reason: expect.stringContaining('could not start in time') })
+        expect(vi.mocked(deps.closeTeamSession).mock.calls.some(([app]) => app === TESTER_APP)).toBe(false)
+        expect(orch.getLastTurnTimeout(TEAM_ID, epoch.id, TESTER_APP)).toBeUndefined()
+        pendings[0].resolve('done')
+        await vi.advanceTimersByTimeAsync(0)
         expect(deps.sendAppChatMessage).toHaveBeenCalledTimes(1)
+        await wakeMember(orch, epoch.id, TESTER_APP, 'successor')
+        pendings[1].resolve('received by successor')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(lastOutcome(completeTurn, buildTeamSessionKey(TESTER_APP, TEAM_ID, epoch.id))).toEqual({ kind: 'result', content: 'received by successor' })
       } finally {
         vi.useRealTimers()
       }
@@ -1582,6 +1751,34 @@ describe('TeamOrchestration', () => {
       })
     }
 
+    it.each(['retained', 'removed'] as const)('releases a direct remote wait permit exactly once, including a member since %s', async membership => {
+      vi.useFakeTimers()
+      try {
+        seedTeam(store, { collabMode: 'free' })
+        store.addMember({ teamId: TEAM_ID, appId: 'remote', memberName: 'remote', role: 'remote', isLead: false, aiProvisioned: false, addedAt: Date.now(), ownerNodeId: 'peer', origin: 'remote' })
+        const epoch = makeEpoch(store)
+        const { deps, pendings } = makeSession()
+        deps.getMemberSpaceId = () => SPACE
+        const orch = build(deps, 1000, 1)
+        await wakeMember(orch, epoch.id, 'remote', 'receipt')
+        const request = vi.mocked(deps.sendAppChatMessage).mock.calls[0][0]
+        request.onRemoteDispatch?.()
+        if (membership === 'removed') store.removeMember(TEAM_ID, 'remote')
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(request.receiptWaitSignal?.reason).toEqual({ receiptWaitMs: 1000 })
+        await wakeMember(orch, epoch.id, TESTER_APP, 'local')
+        await wakeMember(orch, epoch.id, RESEARCHER_APP, 'queued')
+        expect(pendings.map(p => p.teamContext.correlationId)).toEqual(['receipt', 'local'])
+        pendings[0].resolve('late')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(pendings).toHaveLength(2)
+        expect(deps.closeTeamSession).not.toHaveBeenCalled()
+        pendings[1].resolve('done')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(pendings[2].teamContext.correlationId).toBe('queued')
+      } finally { vi.useRealTimers() }
+    })
+
     it('holds a session while its turn waits for a slot, and hands that hold to the turn', async () => {
       seedTeam(store, { collabMode: 'free' })
       const epoch = makeEpoch(store)
@@ -1609,7 +1806,7 @@ describe('TeamOrchestration', () => {
       expect(isHeld(testerKey)).toBe(false)
     })
 
-    it('a turn given up while queued lets go of the session once it reaches a slot', async () => {
+    it('a turn that expires while queued releases its session without waiting for a slot', async () => {
       vi.useFakeTimers()
       try {
         seedTeam(store, { collabMode: 'free' })
@@ -1622,7 +1819,7 @@ describe('TeamOrchestration', () => {
         await wakeMember(orch, epoch.id, RESEARCHER_APP, 'c1')
         await wakeMember(orch, epoch.id, TESTER_APP, 'c2')
         await vi.advanceTimersByTimeAsync(1001)
-        expect(isHeld(testerKey)).toBe(true)
+        expect(isHeld(testerKey)).toBe(false)
 
         pendings[0].resolve('done')
         await vi.advanceTimersByTimeAsync(0)

@@ -439,6 +439,8 @@ export interface SerializedHistoryMessage {
    * otherwise and from older owners; a viewer accepts only values it knows.
    */
   ending?: string
+  teamTurnTimeoutMs?: number
+  teamTurnNotice?: import('../../../../shared/apps/team-turn-timeout').SerializedTeamTimeoutNotice
 }
 
 /** Viewer → owner: request a member's run history for an epoch. */

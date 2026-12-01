@@ -53,6 +53,18 @@ describe('team summary in the chat', () => {
     expect(render()).toContain('13 members, finished')
   })
 
+  it('keeps current work visible beside confirmed timeouts and never guesses a historical limit', () => {
+    summary = { ...summary!, members: [
+      { ...member('Ada', 'idle'), lastTurnTimeout: { timeoutMs: 75 * 60_000 } },
+      member('Lee', 'idle'), member('Kim', 'working'), member('Ren', 'error'),
+    ] }
+    const html = render()
+    expect(html).toContain('4 members, 1 working')
+    expect(html).toContain('Ada reached the 75-minute time limit and stopped work for this turn.')
+    expect(html).not.toMatch(/Lee reached|Kim reached|Ren reached|Settings/)
+    expect(html.match(/<button/g)).toHaveLength(1)
+  })
+
   it('shows nothing without a team', () => {
     summary = null
     expect(render()).toBe('')

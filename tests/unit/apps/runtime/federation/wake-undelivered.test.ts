@@ -76,6 +76,13 @@ describe('remote wake — an ending that means "no turn ran"', () => {
     await expect(pending).resolves.toEqual({ finalMessage: null, undelivered: { reason: 'timeout' } })
   })
 
+  it.each([{ kind: 'timeout' }, { kind: 'error', message: 'Owner operation failed' }, { kind: 'escalation', content: 'Owner needs a decision' }] as const)('preserves an actual owner terminal $kind rather than inventing a result', async outcome => {
+    const h = makeDeps()
+    const pending = h.wake()
+    h.settle(outcome)
+    expect((await pending).remoteOutcome).toEqual(outcome)
+  })
+
   it('still reports a genuine empty reply as a completion', async () => {
     const h = makeDeps()
     const pending = h.wake()

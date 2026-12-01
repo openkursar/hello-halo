@@ -47,9 +47,14 @@ export function SettingsPage() {
   const [activeSection, setActiveSection] = useState(settingsFocus && !isRemoteMode ? focusSection : 'ai-model')
   useEffect(() => {
     if (!settingsFocus) return
-    if (!isRemoteMode) scrollToSection(focusSection)
+    if (settingsFocus === 'team-turn-timeout' && showNodeSettings) {
+      setActiveSection('advanced')
+      const input = document.getElementById('team-turn-timeout')
+      input?.focus({ preventScroll: true })
+      input?.scrollIntoView({ block: 'center' })
+    } else if (!isRemoteMode) scrollToSection(focusSection)
     useAppStore.getState().clearSettingsFocus()
-  }, [settingsFocus, focusSection, isRemoteMode])
+  }, [settingsFocus, focusSection, isRemoteMode, showNodeSettings])
 
   // Handle navigation click
   const handleNavClick = useCallback((sectionId: string) => {

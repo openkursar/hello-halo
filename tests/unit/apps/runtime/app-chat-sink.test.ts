@@ -128,6 +128,42 @@ describe('disposed chat writers', () => {
 describe('how a turn ended, as its record keeps it', () => {
   afterEach(() => disposeAppChatSink(IM_KEY))
 
+  it.each(['retirement', 'interrupt', 'empty interrupt'] as const)('reads a confirmed team deadline on its own round only (%s)', async mode => {
+    writeEvent.mockClear()
+    const sink = makeSink()
+    let expired = false
+    const round = sink.beginRound({ readTeamTurnTimeoutMs: () => expired ? 300_000 : undefined })
+    sink.onTurnStart()
+    sink.onRawMessage({ type: 'system', subtype: 'init' })
+    expired = true
+    const content = mode === 'empty interrupt' ? '' : 'partial answer'
+    const result = makeResult({ finalContent: content, hasMeaningfulContent: !!content, wasAborted: true, stopReason: 'internal' })
+    if (mode === 'retirement') { sink.onConsumerStopped(result); await expect(round.done).rejects.toThrow() }
+    else { sink.onTurnComplete(result); await round.done }
+    const next = sink.beginRound({})
+    sink.onTurnStart()
+    sink.onRawMessage({ type: 'system', subtype: 'init' })
+    sink.onConsumerStopped(makeResult({ finalContent: 'another reply' }))
+    await expect(next.done).rejects.toThrow()
+    const rows = convertEventsToMessages(writeEvent.mock.calls.map(([event]) => event as StoredEvent))
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatchObject({ content, error: 'This team member reached the time limit for one turn.', metadata: { teamTurnTimeoutMs: 300_000 } })
+    expect(rows[1].metadata?.teamTurnTimeoutMs).toBeUndefined()
+    expect(rows[1].error).toContain('session ended')
+  })
+
+  it('keeps one deadline for a submitted input even when the retired consumer never received init', async () => {
+    writeEvent.mockClear()
+    const sink = makeSink()
+    const round = sink.beginRound({ readTeamTurnTimeoutMs: () => 300_000 })
+    sink.onConsumerStopped()
+    await expect(round.done).rejects.toThrow()
+    sink.onConsumerStopped()
+    expect(writeEvent).toHaveBeenCalledTimes(1)
+    const rows = convertEventsToMessages(writeEvent.mock.calls.map(([event]) => event as StoredEvent))
+    expect(rows).toMatchObject([{ content: '', metadata: { teamTurnTimeoutMs: 300_000 } }])
+  })
+
   it('writes the ending of a reply that was stopped with the words it had shown, and nothing for one that finished', () => {
     const sink = makeSink()
     writeEvent.mockClear()

@@ -13,6 +13,8 @@
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
+import { createBlackboardWriter } from '@hello-halo/agent-sdk/collaboration'
+import { isOwnerReceiptActivityId } from '../../../../../../src/shared/apps/team-turn-timeout'
 import { createDatabaseManager } from '../../../../../../src/main/platform/store/database-manager'
 import type { DatabaseManager } from '../../../../../../src/main/platform/store/types'
 import { FederationStore } from '../../../../../../src/main/apps/federation/store'
@@ -31,6 +33,7 @@ import {
   type OfficeAuthority,
 } from '../../../../../../src/main/apps/runtime/federation/authority/office-authority'
 import type { MemberWriteRecord } from '../../../../../../src/main/apps/runtime/federation/authority/replication'
+import { createLateReceiptObserver } from '../../../../../../src/main/apps/runtime/team/late-receipt'
 import type { FederationMessage } from '../../../../../../src/main/apps/runtime/federation/types'
 import type { TeamMember } from '../../../../../../src/main/apps/team'
 import type { BlackboardTask, TeamActivity } from '../../../../../../src/shared/apps/team-types'
@@ -253,6 +256,31 @@ describe('office-authority (3-node resilience integration)', () => {
 
     expect(nodes.A.applied.map((r) => r.op)).toEqual(['post_activity'])
     expect(sent.some((s) => s.frame.kind === 'reject')).toBe(false)
+  })
+
+  it('admits and stores one late receipt from its original recipient node, without its private body', () => {
+    const { nodes, sent } = build()
+    for (const { team } of Object.values(nodes)) {
+      team.addMember(member('reply-author', 'C'))
+      team.addMember(member('reply-recipient', 'B'))
+      team.insertEpoch({ id: EPOCH, teamId: OFFICE, startedAt: 1, endedAt: null, endReason: null, summary: null, lifecycle: 'run' }, 'manual')
+    }
+    const writer = createBlackboardWriter({ store: nodes.B.team, onWrite: record => {
+      nodes.A.office.handle('B', { kind: 'blackboard-write', officeId: OFFICE, fromNode: 'B', term: nodes.A.office.getTerm(),
+        op: record.op, payload: record.payload, fid: 'late-final' } as never)
+    } })
+    const observer = createLateReceiptObserver(nodes.B.team, writer.postActivity, new Map(), { teamId: OFFICE, epochId: EPOCH, actorAppId: 'reply-author', targetAppId: 'reply-recipient', correlationId: 'original-corr' })
+    observer({ kind: 'result', content: 'private response' })
+    observer({ kind: 'result', content: 'duplicate' })
+    expect(sent.some(s => s.frame.kind === 'reject')).toBe(false)
+    expect(nodes.A.applied).toHaveLength(1)
+    expect(nodes.A.applied[0].payload).toMatchObject({ actorAppId: 'reply-author', targetAppId: 'reply-recipient', correlationId: 'original-corr', kind: 'reply', status: 'ok', body: null })
+    const saved = nodes.B.team.listActivityByEpoch(OFFICE, EPOCH)
+    expect(saved).toHaveLength(1)
+    expect(isOwnerReceiptActivityId(saved[0].id)).toBe(true)
+    expect(nodes.A.applied[0].payload.id).toBe(saved[0].id)
+    expect(JSON.stringify(saved)).not.toContain('private response')
+    expect(JSON.stringify(nodes.A.applied)).not.toContain('private response')
   })
 
   it('refuses a write that names only members the sending node does not own', () => {

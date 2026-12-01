@@ -380,6 +380,8 @@ export function createSessionFeed(deps: SessionFeedDeps): SessionFeed {
       thoughtsSummary: msg.thoughtsSummary ?? null,
       // Only when present, so messages without one keep the fingerprints already published.
       ...(msg.ending ? { ending: msg.ending } : {}),
+      ...(msg.teamTurnTimeoutMs ? { teamTurnTimeoutMs: msg.teamTurnTimeoutMs } : {}),
+      ...(msg.teamTurnNotice ? { teamTurnNotice: msg.teamTurnNotice } : {}),
     })
   }
 

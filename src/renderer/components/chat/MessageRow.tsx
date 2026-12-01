@@ -204,7 +204,7 @@ export const MessageRow = memo(function MessageRow({
 
           {afterThoughts && <div className="my-3 space-y-3">{afterThoughts}</div>}
           {/* Empty tool/thinking output has no bubble; a persisted error still needs its existing error block. */}
-          {(message.content || message.error) ? (
+          {(message.content || message.error || message.metadata?.teamTurnTimeoutMs) ? (
             <MessageItem
               message={message}
               previousCost={previousCost}

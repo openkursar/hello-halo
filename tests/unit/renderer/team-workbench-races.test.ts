@@ -108,6 +108,32 @@ it('retains task A live records when a later detail response contains task B', a
   expect(runner.result.board?.tasks[0].status).toBe('done')
   expect(runner.result.board?.findings[0].id).toBe('output-a')
 })
+it('retains a witnessed deadline in the open workbench but does not infer one from the stored wait receipt on a cold open', async () => {
+  prepare()
+  const teamId = 'review', epochId = 'task'
+  const receipt = { id: 'receipt', teamId, epochId, actorAppId: 'worker', targetAppId: 'lead', kind: 'reply' as const, status: 'timeout' as const,
+    subject: 'Timed out', body: null, refId: null, correlationId: 'request', createdAt: 100 }
+  const detail: any = { team: { id: teamId }, roster: [], members: [], tasks: [], findings: [], activities: [] }
+  const board = { epoch: { id: epochId, teamId }, tasks: [], findings: [], members: [], roster: [], activities: [] }
+  const mountBoard = () => mount(() => useTaskBoard(useTeamStore.getState().detail!, epochId))
+  useTeamStore.setState({ currentTeamId: teamId, detail })
+  env.api.teamEpochBoard = vi.fn().mockResolvedValue({ success: true, data: board })
+  const open = mountBoard(); await open.settle()
+  useTeamStore.getState().applyTeamBlackboard({ teamId, epochId, kind: 'activity', activity: { ...receipt, teamTurnTimeoutMs: 720_000 } })
+  open.render(); await open.settle()
+  expect(open.result.activities).toEqual([{ ...receipt, teamTurnTimeoutMs: 720_000 }])
+  expect(env.api.teamEpochBoard).toHaveBeenCalledTimes(1)
+  open.close()
+
+  // No viewer retained the detail buffer: reopening reads only the stored receipt.
+  useTeamStore.setState({ currentTeamId: teamId, detail })
+  env.api.teamEpochBoard.mockResolvedValue({ success: true, data: { ...board, activities: [receipt] } })
+  const reopened = mountBoard(); await reopened.settle()
+  expect(reopened.result.activities).toEqual([receipt])
+  expect(env.api.teamEpochBoard).toHaveBeenCalledTimes(2)
+  expect(env.api.teamChatMessages).not.toHaveBeenCalled()
+})
+
 it('a successful team update with the activity drawer mounted stays within three IPCs', async () => {
   prepare()
   const detail: any = { team: { id: 't', name: 'Team' }, members: [], roster: [{ appId: 'a', memberName: 'A', spaceId: 's' }], activities: [], tasks: [], findings: [] }
