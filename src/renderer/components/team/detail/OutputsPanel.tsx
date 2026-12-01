@@ -116,9 +116,9 @@ export function OutputsPanel({ detail, tasks, docked, onOpenTask, onClose }: {
           </span>}
         </h2>
         {(filtering || query !== '' || (total ?? 0) > 0) && <div className="mb-5 flex items-center gap-2">
-          <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full bg-secondary px-3.5 focus-within:ring-2 focus-within:ring-primary">
-            <Search size={15} className="shrink-0 text-faint-foreground" aria-hidden="true" />
-            <input value={query} onChange={event => setQuery(event.target.value)} type="search" placeholder={t('Search outputs')} aria-label={t('Search outputs')} className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-faint-foreground [&::-webkit-search-cancel-button]:hidden" />
+          <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border border-border-soft bg-card px-3 focus-within:ring-1 focus-within:ring-primary">
+            <Search size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+            <input value={query} onChange={event => setQuery(event.target.value)} type="search" placeholder={t('Search outputs')} aria-label={t('Search outputs')} className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-muted-foreground/50 [&::-webkit-search-cancel-button]:hidden" />
             {query && <button onClick={() => setQuery('')} aria-label={t('Clear search')} className="rounded-full p-0.5 text-faint-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><X size={14} /></button>}
           </label>
           <div className="shrink-0">

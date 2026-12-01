@@ -64,10 +64,25 @@ describe('task detail status projection', () => {
     const rows = [task({ epochId: 'done', completed: true, lastActivityAt: 9 }), task({ epochId: 'old', lastActivityAt: 1 }), task({ epochId: 'ask', waitingForMe: true, lastActivityAt: 0 }), task({ epochId: 'new', lastActivityAt: 5 })]
     expect(sortByState(detail, rows).map(row => row.epochId)).toEqual(['ask', 'new', 'old', 'done'])
   })
+  it('puts a failure ahead of a question for the person', () => {
+    const rows = [task({ epochId: 'ask', waitingForMe: true, lastActivityAt: 9 }), task({ epochId: 'failed', failure: { appId: 'a', activityId: 'lost' }, lastActivityAt: 0 })]
+    expect(sortByState(detail, rows).map(row => row.epochId)).toEqual(['failed', 'ask'])
+  })
+  it('shows a failure over a question on the same task, but not on finished work', () => {
+    const failure = { appId: 'a', activityId: 'lost' }
+    expect(taskState(detail, task({ failure, waitingForMe: true })).key).toBe('error')
+    expect(taskState(detail, task({ failure, completed: true })).key).toBe('done')
+  })
   it('lets offline outrank any stale member status', () => {
     expect(memberState(detail, member({ presence: 'offline', status: 'error' }))).toBe('offline')
     expect(memberState(detail, member({ busy: [{ epochId: 'task', label: 'Draft', kind: 'conversation' }] }))).toBe('working')
     expect(memberState(detail, member())).toBe('idle')
+  })
+  it('only says a member waits for you when this user can answer it', () => {
+    expect(memberState(detail, member({ status: 'waiting_user', sameMachine: false, owner: 'harper' }))).toBe('waiting_owner')
+    expect(memberState(detail, member({ status: 'waiting_user' }))).toBe('waiting_user')
+    const asked = { ...detail, pendingEscalations: [{ entryId: 'e', appId: 'a', memberName: 'Ana', question: 'Ship?', epochId: 'task' }] } as never
+    expect(memberState(asked, member({ status: 'waiting_user', sameMachine: false, owner: 'harper' }))).toBe('waiting_user')
   })
   it('counts each live task once, however many members are on it, and ignores work outside the listed tasks', () => {
     const busy = (...ids: string[]) => ids.map(epochId => ({ epochId, label: '', kind: 'conversation' as const }))

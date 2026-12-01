@@ -85,27 +85,18 @@ export function TeamScene({ detail, epochId, progress, ended = false, data, onOp
   const offStage = roster.filter(member => !onStage.has(member.appId))
   const idle = offStage.filter(member => member.presence !== 'offline')
   const offline = offStage.filter(member => member.presence === 'offline')
-  const talking = new Set(links.flatMap(link => [link.a, link.b]))
   const state = new Map(cast.map(entry => [entry.appId, entry.state]))
   const nameOf = (appId: string) => progressMemberName(roster, appId, t)
   const describe = (appId: string) => `${nameOf(appId)} · ${crewStateText(state.get(appId)!, partnersOf(appId, links).map(nameOf), t)}`
 
   const count = (match: CrewState) => crew.filter(entry => entry.state === match).length
-  // Only a question this user can answer waits for "you"; the rest wait for their own owners.
-  const answerable = new Set(progress.members.filter(row => row.state === 'waiting' && row.decisionId).map(row => row.appId))
-  const waitingForMe = crew.filter(entry => entry.state === 'waiting' && answerable.has(entry.appId)).length
-  const waitingForOwner = count('waiting') - waitingForMe
+  // The faces, their labels and the pile's own headings already tell who is in what state and how many
+  // stand by; counts here only repeated them. A resting stage alone says why its faces stand there.
   const chips: { text: string; tone?: string; dot?: string }[] = []
-  if (crew.length) {
-    if (count('working')) chips.push({ text: t('{{count}} working', { count: count('working') }), dot: 'bg-primary' })
-    if (waitingForMe) chips.push({ text: t('{{count}} waiting for you', { count: waitingForMe }), tone: 'text-halo-warning', dot: 'bg-halo-warning' })
-    if (waitingForOwner) chips.push({ text: t('{{count}} waiting for a decision', { count: waitingForOwner }), dot: 'bg-halo-warning' })
-    if (count('failed')) chips.push({ text: t('{{count}} ran into a problem', { count: count('failed') }), tone: 'text-destructive', dot: 'bg-destructive' })
-    if (talking.size) chips.push({ text: t('{{count}} talking', { count: talking.size }), dot: 'border-2 border-primary bg-transparent' })
-    chips.push({ text: t('{{count}} on standby', { count: idle.length }), dot: 'bg-faint-foreground' })
-    if (offline.length) chips.push({ text: t('{{count}} offline', { count: offline.length }), dot: 'border-[1.5px] border-faint-foreground bg-transparent' })
-  } else {
-    chips.push({ text: t('No one is working on it right now · {{count}} took part', { count: cast.length || roster.filter(member => tookPart.has(member.appId)).length }) })
+  if (!crew.length) {
+    const took = cast.length || roster.filter(member => tookPart.has(member.appId)).length
+    // With nobody having taken part, the stage's own line already says nothing is running.
+    if (took) chips.push({ text: t('No one is working on it right now · {{count}} took part', { count: took }) })
   }
 
   const exchanges = useMemo(() => data.activities.filter(isExchange), [data.activities])
@@ -134,7 +125,7 @@ export function TeamScene({ detail, epochId, progress, ended = false, data, onOp
           {layout.faces.map(face => {
             const faceState = state.get(face.appId)!
             const blink = face.talking && faceState === 'working'
-            return <button key={face.appId} type="button" onClick={() => onOpenMember(face.appId)} aria-label={describe(face.appId)} title={describe(face.appId)}
+            return <button key={face.appId} type="button" data-link-app={face.appId} onClick={() => onOpenMember(face.appId)} aria-label={describe(face.appId)} title={describe(face.appId)}
               style={{ transform: `translate(${face.x - r}px, ${face.y - r}px)`, ...(blink ? { ['--blink-delay' as string]: blinkDelay(face.appId) } : {}) }}
               className={`team-scene-move team-scene-in absolute left-0 top-0 flex rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${face.talking ? 'ring-2 ring-[color:var(--scene-bg)]' : ''} ${blink ? 'avatar-blink' : ''} ${faceState === 'offline' ? 'opacity-50 grayscale-[.5]' : ''}`}>
               <AutomationAvatar name={nameOf(face.appId)} size={r * 2} />

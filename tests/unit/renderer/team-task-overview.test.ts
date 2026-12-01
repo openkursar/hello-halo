@@ -21,9 +21,10 @@ import type { TaskActivityData } from '../../../src/renderer/components/team/wor
 const subtask = (id: string, status: BlackboardTask['status']) => ({ id, title: `task ${id}`, status, assigneeAppId: 'a', createdByAppId: 'lead', createdAt: 1, updatedAt: 2 } as BlackboardTask)
 const output = (name: string): TaskOutput => ({ entry: { name, path: `/out/${name}`, ref: name, epochId: 'e' }, at: null })
 
-function render({ tasks, outputs = [], status = 'ready', finished = true, task = {}, roster = [], open = {}, finals = new Map(), decisions = [], onTalkTo = vi.fn(), replyHere = false }: {
+function render({ tasks, outputs = [], status = 'ready', finished = true, task = {}, roster = [], open = {}, finals = new Map(), decisions = [], onTalkTo = vi.fn(), replyHere = false, members = [], stateKey }: {
   tasks: BlackboardTask[]; outputs?: TaskOutput[]; status?: 'loading' | 'ready' | 'failed'; finished?: boolean; task?: Partial<TeamConversation>; roster?: unknown[]; open?: Record<string, boolean>
   finals?: Map<string, string>; decisions?: TeamPendingEscalation[]; onTalkTo?: (appId: string) => void; replyHere?: boolean
+  members?: TaskOverview['progress']['members']; stateKey?: TaskOverview['stateKey']
 }) {
   const data = {
     tasks, activities: [], pending: decisions, participants: [], busy: [], loaded: true, failed: false, retry: vi.fn(),
@@ -31,8 +32,8 @@ function render({ tasks, outputs = [], status = 'ready', finished = true, task =
     artifacts: { status, list: outputs.map(row => row.entry), openEntry: vi.fn(), has: () => false, open: vi.fn() },
   } as unknown as TaskActivityData
   const overview: TaskOverview = {
-    progress: { members: [], counts: { done: 0, in_progress: 0, blocked: 0, pending: 0, rejected: 0 }, total: tasks.length, finished },
-    stateKey: finished ? 'done' : 'running',
+    progress: { members, counts: { done: 0, in_progress: 0, blocked: 0, pending: 0, rejected: 0 }, total: tasks.length, finished },
+    stateKey: stateKey ?? (finished ? 'done' : 'running'),
     lastActs: new Map(),
     outputs,
   }
@@ -112,16 +113,37 @@ describe('team task overview', () => {
   })
   it('tints a running brief by whether anything needs attention', () => {
     expect(render({ tasks: [subtask('1', 'in_progress')], finished: false })).toContain('data-tone="calm"')
-    expect(render({ tasks: [subtask('1', 'blocked')], finished: false })).toContain('data-tone="error"')
+    const failed = render({ tasks: [subtask('1', 'blocked')], finished: false })
+    expect(failed).toContain('data-attention=""')
+    expect(failed).not.toContain('data-tone="calm"')
   })
-  it('puts the face of whoever an error is about before their name, leading to their work in the team', () => {
-    const brief = render({ tasks: [subtask('1', 'blocked')], finished: false, roster: [{ appId: 'a', memberName: 'Ann' }] }).match(/<section data-tone="error".*?<\/section>/)?.[0] ?? ''
-    expect(brief).toMatch(/<button[^>]*><span data-avatar="Ann"><\/span><b>Ann<\/b><\/button> ran into an error: task 1<\/p>/)
+  it('reads a note as one plain line, its markdown marks and list bullets gone', async () => {
+    const { plainLine } = await import('../../../src/renderer/components/team/detail/AttentionCard')
+    expect(plainLine('**v1.4 撰写被阻塞**\n\n**已完成的进展**:\n- ✅ R2 `done`')).toBe('v1.4 撰写被阻塞 已完成的进展: ✅ R2 done')
+  })
+  it('lays trouble out as a table line: the face and name leading to their work, its state, and what it says', () => {
+    const brief = render({ tasks: [subtask('1', 'blocked')], finished: false, roster: [{ appId: 'a', memberName: 'Ann' }] }).match(/<section[^>]*data-attention="".*?<\/section>/)?.[0] ?? ''
+    expect(brief).toMatch(/<div role="row" data-link-app="a" class="attention-row"><span role="cell" class="attention-member"><button[^>]*><span data-avatar="Ann"><\/span><b[^>]*>Ann<\/b><\/button><\/span>/)
+    expect(brief).toMatch(/<span role="cell" class="attention-state"><span[^>]*>Errored<\/span><\/span>/)
+    expect(brief).toMatch(/<span[^>]*class="min-w-0 truncate">task 1<\/span>/)
+  })
+  it('says in words who has to act on each line, with no column heads', () => {
+    const roster = [{ appId: 'lead', memberName: 'Lin', isLead: true }, { appId: 'a', memberName: 'Ann' }]
+    const cell = (html: string) => html.match(/class="attention-on[^"]*">([^<]*)</)?.[1]
+    const running = render({ tasks: [subtask('1', 'blocked')], finished: false, roster })
+    expect(running).not.toContain('columnheader')
+    expect(cell(running)).toBe('Needs Lin to handle it')
+    // A timeout is not retried: once the task has stopped, only the user can set it going again.
+    const timedOut = [{ appId: 'a', state: 'failed' as const, timedOut: true }]
+    const stopped = render({ tasks: [], finished: false, roster, members: timedOut, stateKey: 'idle' })
+    expect(cell(stopped)).toBe('Needs you to handle it')
+    expect(stopped).toContain('It didn’t finish in time')
+    expect(cell(render({ tasks: [], finished: false, roster, members: timedOut }))).toBe('Needs Lin to handle it')
   })
   it('lays the subtasks out as the same timeline the team page shows', () => {
     const html = render({ tasks: [subtask('1', 'done'), subtask('2', 'in_progress')], finished: false, roster: [{ appId: 'a', memberName: 'Ann' }] })
     expect(html).toMatch(/Work process<span[^>]*>Subtasks 1\/2<\/span>/)
-    expect(html).toContain('<ol class="pl-3">')
+    expect(html).toContain('<ol class="pl-3 [container-type:inline-size]">')
     expect(html).toContain('View Ann’s work')
   })
   it('keeps unknown outputs from reading as none', () => {

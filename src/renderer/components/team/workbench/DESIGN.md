@@ -66,13 +66,19 @@ what all of them share, as work merely left quiet sits there too; each row says 
 stopped), "Completed"
 (newest finished first, its rows dimmed so finished work stays quieter than live work) and
 plain chats under "Q&A", folded by default with a blue dot on its heading while one runs.
+A row is two lines: its title (a short release prefix before "——" drawn as a quiet tag,
+so the work's own name leads) with when it last moved at the right; then its one fact,
+in grey (only a question for the user is coloured; a failure is told by its red dot, so a
+stopped group never reads as a wall of red). Rows count neither subtasks nor outputs;
+those are told inside the task.
 "Not in progress" and "Completed" show ten rows and open twenty more a step ("View N more",
 "View N earlier") until "Show less"; folds are kept per team for the session. A search
 lists every match in one run without groups. The source menu groups its choices: all; mine,
 involved, others; scheduled, IM. Scrolling
 past the team name, or opening a panel that fits beside the list, collapses the header to
-one bar across the page: the team avatar, opening its members; the name with where it
-stands over the goal; the actions. With a panel the bar spans the list and the panel,
+one bar across the page: the team avatar, opening its members; the name, with where it
+stands right after it; under it the goal in one quiet labelled line, cut to fit and
+folded with the bar (the whole text on hover, never opened in place); the actions. With a panel the bar spans the list and the panel,
 which scroll apart, and puts every team action, "Start task" first, behind one menu so
 the panel's own action leads; too
 narrow, the panel covers the list instead. Docked, a task panel's action and close sit
@@ -95,16 +101,19 @@ posted), its status updates, and its closing note and result file. Exchanges bet
 members live in the collaboration record. Steps form one
 timeline with no time column, done first, then failed, waiting, running and not
 started. The brief card above already tells what went wrong or waits, so such a step
-is only its colored node and a word beside its member (the reason on hover); waiting
-ones carry Answer. Each step opens with a row level with its node, its
+is only its colored node and a word beside its member (the reason on hover); a waiting
+one carries no Answer of its own, as "Needs attention" above is where it is answered. Each step opens with a row level with its node, its
 member with an avatar (turning to that member, as below) and, at the right, when
 it started and how long it took (running: so far); the title follows, since delegated
 titles are long message openings; then one line of what it did: a running step's latest
 progress, a finished step's closing note (its first line that is not the title) and its
 result file, which opens without unfolding the step.
 Answered questions sit on the same timeline at the time they were asked, as one quiet
-row marked by a chat bubble rather than a status dot so they never read as pending: who
-asked whom and what, that the answer came, and how long it was waited for. They unfold
+row marked by a chat bubble rather than a status dot so they never read as pending, laid
+out in columns so a run of them lines up: who asked, what, whom (a green check once
+answered), the date only where the day changes, the time, and how long it was waited
+for, an hour or more a step darker so the long waits show down the column. Narrow, whom,
+date and wait step back to the row's hover text. They unfold
 into the question and the reply. A step's duration leaves out waits someone else asked for and keeps its
 assignee's own, named. A finished task's status line adds how much of its time went
 on waiting for answers (overlaps counted once; whom it waited on when one person,
@@ -125,7 +134,21 @@ panel; the panel adds no
 buttons, its decision cards sit right below. A footer past a
 hairline names who is working on which subtask (not those failed or waiting, told above), leading to their work (else how many
 subtasks run). It names only what the status line does not.
-Outputs are borderless file rows that fill on hover.
+Outputs are small tiles in a grid that fills the width (columns of at least 240px): the
+file, then who wrote it · when in faint text beneath, so name and facts sit together.
+
+When anything needs attention, the brief is a small table (`AttentionCard`) with no column
+heads: member, state (a tinted chip: errored, awaiting your answer, awaiting confirmation),
+who has to act, said in full so no head is needed ("Needs you to answer", "Needs Ann to
+handle it", "Needs Ann to confirm", "Needs Ann to resend"; never blank: a timeout, service
+hiccup or blocked subtask is not retried by the runtime, so it falls to the lead while the
+task runs and to you, with "Continue in conversation", once it has stopped), and what it says in one
+cut line of plain text, markdown marks dropped (the whole text on hover), ending in when it was asked and, for a question for
+the user, a quiet amber link to answer it, never a solid button; failures first; the
+heading counts them all once, as each line already names its kind. The card itself stays untinted, a faint grey
+heading strip over hairline rows; colour sits only in the dot and the chips. Narrow, each
+line folds to two rows with the note under the rest. Pointing at a member in either place lights it in the other (a
+DOM attribute, `data-linked`, never React state).
 A finished task reads as a status board, not a report: the status line opens with a
 green check and "Completed"; the result under it is the same card, read like a document card: the summary's
 opening paragraph in up to three plain lines, an "In this summary" label over a plain list
@@ -144,7 +167,9 @@ Panels go one level deep. The collaboration record (`detail/CollaborationRecord`
 board at the homepage conversation's width: its title, with the type filter as text at the
 end of the same row, sits under the panel bar outside the record's scroll, on its column,
 above a full-width rule the record scrolls under, so it stays put while reading. It is
-every exchange and report in the task on one timeline, newest first; it is the only place
+every exchange and report in the task on one timeline, newest first, put on the page 20 at
+a time as the reader scrolls (a task can hold thousands; a jump to an older one puts on the
+batches down to it first); it is the only place
 members on other computers show what they said when their transcripts cannot be read.
 It has no member rail and no composer. The Teams page never shows a member's conversation
 as a chat, not even locked: a chat that cannot be answered only confuses, and talking is
@@ -161,8 +186,8 @@ beside the conversation. Its record cards' avatars lead nowhere. The scene's rec
 opens the record; a link to one exchange opens it at that exchange. Opening a task, from
 its list or a member panel's tasks, always starts at the overview. An IM chat's panel
 says it is answered in its app instead of offering the conversation. Task rows say
-where work nobody here started came from (the run's trigger, the IM app), then on the
-same line under the title what it produced, its subtasks and when it last moved;
+where work nobody here started came from (the run's trigger, the IM app) on
+the line under the title;
 finished or quiet work leaves its state to the leading icon and its group: a blue dot
 while it runs, a green check once done, a dot when waiting, failed or quiet. Nothing in
 the list moves on its own: with rendering on the CPU (Windows runs without GPU
@@ -186,10 +211,14 @@ talking members overlap in a ring (pair, triangle, square, then circle), each st
 dot staying at its own face's bottom-right and layered with that face, so a face in
 front may cover a neighbour's dot but no dot floats on another face, the lead marked by a bold name, everyone else standing alone with its state under its name when
 it is waiting, failed or offline (working and done say it by their dot or check alone); at most the lead and six others, never splitting a pair, then "+N".
+The scene's heading is its name alone: the faces, their labels and the pile's own group
+headings already say who is in what state and how many stand by, so counts beside the
+name only repeated them. Only a resting stage adds why its faces stand there ("No one
+is working on it right now · N took part").
 Beside it (below when narrow), parted by space rather than a rule, the members not on the task stand in their own colours (only offline faces are greyed, so
 standing by never reads as offline), a green check on those who did their part. Those whose owner's computer is offline are not free for work, so
 they leave the standby group for an "Offline · N" group of greyed faces under it (beside it
-when narrow) and the header counts them apart ("N offline", a hollow dot); the pile keeps the
+when narrow); the pile keeps the
 stage's height, so names stay only while each group fits one row, and faces cap at two rows
 free and one offline before "+N". Once the task is finished the scene shows no live state (a failure or wait along the way stays in the steps): the stage keeps
 those who did the work (the lead first, each with a green check) and the pile holds

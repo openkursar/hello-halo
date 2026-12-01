@@ -8,6 +8,7 @@ const DOT_TONE: Partial<Record<MemberStateKey, string>> = { error: 'failed', wai
 export const MEMBER_FACT_TONE: Record<MemberStateKey, string> = {
   error: 'text-destructive',
   waiting_user: 'text-halo-warning',
+  waiting_owner: 'text-subtle-foreground',
   working: 'text-subtle-foreground',
   idle: 'text-faint-foreground',
   offline: 'text-faint-foreground',
@@ -34,6 +35,8 @@ export function memberFact(detail: TeamDetail, member: RosterMember, state: Memb
     const question = (detail.pendingEscalations ?? []).find(item => item.appId === member.appId)?.question
     return question ? t('Asks: {{question}}', { question }) : t('Waiting for your decision')
   }
+  // Not this user's to answer, so it reads as a plain fact, not a call to act.
+  if (state === 'waiting_owner') return member.owner ? t('Waiting for {{owner}} to confirm', { owner: member.owner }) : t('Waiting for its owner’s decision')
   if (state === 'working') {
     const label = member.busy?.[0]?.label || member.currentTaskTitle
     return label ? t('Working on {{task}}', { task: label }) : t('Working')

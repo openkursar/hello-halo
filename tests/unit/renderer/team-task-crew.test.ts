@@ -84,6 +84,7 @@ describe('scene layout', () => {
     const lines = (state: CrewEntry['state']) => layoutScene([{ appId: 'a', state }], 0, [], null, 300).labels[0].lines
     expect([lines('working'), lines('done'), lines('waiting'), lines('failed'), lines('offline')]).toEqual([1, 1, 2, 2, 2])
   })
+
 })
 
 describe('addressed member', () => {

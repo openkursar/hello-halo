@@ -5,6 +5,9 @@ import { useTeamStore } from '../../../stores/team.store'
 import { formatTimeAgo } from '../../../utils/format-time'
 import { openTeamConversation } from '../../../utils/team-conversation-navigation'
 import { EscalationCard } from '../../apps/EscalationCard'
+import { markdownPreview } from '../../../utils/markdown-preview'
+import { ArrowUpRight } from 'lucide-react'
+import { ATTENTION_ACTION, AttentionDot, plainLine } from './AttentionCard'
 import { toneSurface } from '../workbench/task-brief'
 import { PILL_ON_TINT, PILL_PRIMARY, PILL_SECONDARY, StateIcon } from './task-ui'
 import { replyTarget, useReplyGoesToConversation } from '../team-page-host'
@@ -46,8 +49,8 @@ export function DecisionCard({ detail, decision, task, taskSpaceId, open, onOpen
   onOpenTask?: (epochId: string) => void
   /** Tint only, for a stack where a border on every card would be noise. */
   flat?: boolean
-  /** Inside a brief, under the line naming who asks: no surface or dot of its own, indented past the face. */
-  embedded?: boolean
+  /** Inside a brief, under the line naming who asks: no surface or dot of its own, indented past the face; `cell` sits in a column of its own, flush. */
+  embedded?: boolean | 'cell'
 }) {
   const { t } = useTranslation()
   const reply = () => {
@@ -56,6 +59,32 @@ export function DecisionCard({ detail, decision, task, taskSpaceId, open, onOpen
   }
   const inConversation = useReplyInConversation(detail, taskSpaceId)(decision, task)
   const meta = [decision.memberName, onOpenTask ? task?.label : null, decision.entry?.ts ? t('Asked {{time}}', { time: formatTimeAgo(decision.entry.ts, t) }) : null].filter(Boolean).join(' · ')
+  // In a table's note column the way to answer is a quiet link at the end of the "asked" line:
+  // a solid button there was the loudest thing on the panel and doubled the row's height.
+  if (embedded === 'cell') {
+    // Same as every other line's way to deal with it; ↗ only where it leaves for the conversation, not where it opens in place.
+    const action = inConversation
+      ? <button onClick={inConversation} className={ATTENTION_ACTION}>{t('Reply in conversation')}<ArrowUpRight size={11} aria-hidden="true" /></button>
+      : decision.entry
+        ? <button onClick={() => onOpen(!open)} aria-expanded={open} className={ATTENTION_ACTION}>{open ? t('Collapse') : t('Reply')}</button>
+        : <button onClick={reply} disabled={!taskSpaceId} className={ATTENTION_ACTION}>{t('Go to reply')}<ArrowUpRight size={11} aria-hidden="true" /></button>
+    // One line: the question run together and cut, then when it was asked and the way to answer; the whole question on hover and on Reply.
+    return <div>
+      <p className="flex min-w-0 items-baseline gap-1.5 text-[12.5px]">
+        <span title={markdownPreview(decision.question)} className="min-w-0 truncate text-subtle-foreground">{plainLine(decision.question)}</span>
+        {/* Its parts dotted apart like every other line's: question · when asked · the way to answer. */}
+        <span className="flex shrink-0 items-baseline gap-1.5 text-[12px] text-faint-foreground">
+          <AttentionDot />
+          {decision.entry?.ts && <><span>{formatTimeAgo(decision.entry.ts, t)}</span><AttentionDot /></>}
+          {action}
+        </span>
+      </p>
+      {open && decision.entry && <div className="mt-3"><EscalationCard entry={decision.entry} appId={decision.appId} onResolved={() => {
+        void useTeamStore.getState().loadDetail(detail.team.id)
+        void useTeamStore.getState().loadConversations(detail.team.id)
+      }} /></div>}
+    </div>
+  }
   if (embedded) return <div className="mt-1 pl-6">
     <p title={decision.question} className="line-clamp-3 whitespace-pre-wrap break-words text-[13px] text-subtle-foreground">{decision.question}</p>
     {decision.entry?.ts && <p className="mt-0.5 text-[12px] text-faint-foreground">{t('Asked {{time}}', { time: formatTimeAgo(decision.entry.ts, t) })}</p>}

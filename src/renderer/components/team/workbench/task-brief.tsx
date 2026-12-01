@@ -78,10 +78,6 @@ export function FailedBriefItem({ row, roster, who }: {
   </span>} />
 }
 
-export function BriefButton({ primary, onClick, children }: { primary?: boolean; onClick: () => void; children: ReactNode }) {
-  return <button onClick={onClick} className={`h-7 rounded-full px-3 text-[12.5px] transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 ${primary ? 'bg-foreground text-background hover:opacity-90' : 'bg-background ring-1 ring-inset ring-border hover:bg-secondary'}`}>{children}</button>
-}
-
 /** The card's footer while work runs: who is on which subtask, opening their conversation. */
 export function WorkingFooter({ working, roster, onOpenMember }: {
   working: readonly BlackboardTask[]; roster: readonly RosterMember[]; onOpenMember: (appId: string) => void
@@ -265,6 +261,13 @@ export function memberAnsweredText(roster: readonly RosterMember[], appId: strin
     return { asked: t('asked {{owner}}', { owner }), replied: t('{{owner}} replied', { owner }) }
   }
   return { asked: t('asked its owner'), replied: t('Replied') }
+}
+
+/** Whom a member's questions go to, as a name: you, its owner named, or its owner unnamed. */
+export function memberAnswererName(roster: readonly RosterMember[], appId: string, t: TFunction): string {
+  const answerer = answererOf(roster, appId)
+  if (!answerer) return t('You')
+  return answerer.startsWith('owner:') ? answerer.slice(6) : t('Its owner')
 }
 
 /** Who answers a member's questions: '' for you, else its owner or, unnamed, the member. */

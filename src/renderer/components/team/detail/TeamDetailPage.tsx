@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeft, ChevronRight, Loader2, MoreHorizontal, Pause, Play, Plus, Settings, UserPlus } from 'lucide-react'
+import { ArrowLeft, ChevronRight, Loader2, MessageSquare, MoreHorizontal, Pause, Play, Settings, UserPlus } from 'lucide-react'
 import type { TeamConversation, TeamDetail } from '../../../../shared/apps/team-types'
 import type { TeamTaskViewMemory } from '../../../services/canvas-lifecycle'
 import { useTranslation } from '../../../i18n'
@@ -39,8 +39,10 @@ const WIDE_CONTENT = 860
 /** Header, task list and the members page share this cap (1120px of content inside sm:px-10) so the actions line up with the list's right edge; the split view stays uncapped. */
 const PAGE_MAX = 'max-w-[1200px]'
 const STACK_FACES = 5
-const ICON_ACTION = 'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-subtle-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary'
-const SECONDARY_ACTION = 'inline-flex h-8 min-w-[32px] shrink-0 items-center justify-center gap-1.5 rounded-full bg-secondary px-2.5 text-[13px] sm:px-3.5 text-foreground transition-colors hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary'
+// Same button family as the digital human header (AutomationHeader): blue primary, outlined secondary, square-cornered icon buttons.
+const ICON_ACTION = 'inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary'
+const SECONDARY_ACTION = 'inline-flex h-9 min-w-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-border-soft px-2.5 text-xs text-foreground transition-colors hover:bg-secondary sm:px-3 disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary'
+const PRIMARY_ACTION = 'inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-primary bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2'
 
 export function TeamDetailPage({ detail, onBack }: { detail: TeamDetail; onBack?: () => void }) {
   const { t } = useTranslation()
@@ -64,8 +66,23 @@ export function TeamDetailPage({ detail, onBack }: { detail: TeamDetail; onBack?
   const memories = useRef(new Map<string, TeamTaskViewMemory>())
   const mainRef = useRef<HTMLElement | null>(null)
   const titleRef = useRef<HTMLHeadingElement | null>(null)
+  const closeRef = useRef<() => void>(() => undefined)
   const [measureMain, mainWidth] = useElementWidth<HTMLElement>()
   const attachMain = useCallback((node: HTMLElement | null) => { mainRef.current = node; measureMain(node) }, [measureMain])
+  // The folded header overhangs its 48px sticky slot; the list's search bar pins just under it. Its height goes
+  // straight to a CSS variable on the scroller, observed rather than read, so neither a render nor a forced layout.
+  const teamBarObserver = useRef<ResizeObserver | null>(null)
+  const measureTeamBar = useCallback((node: HTMLDivElement | null) => {
+    teamBarObserver.current?.disconnect()
+    teamBarObserver.current = null
+    if (!node) return
+    const observer = new ResizeObserver(([entry]) => {
+      const height = entry.borderBoxSize?.[0]?.blockSize ?? node.offsetHeight
+      node.closest('main')?.style.setProperty('--team-bar-h', `${Math.ceil(height)}px`)
+    })
+    observer.observe(node)
+    teamBarObserver.current = observer
+  }, [])
 
   const team = detail.team
   const taskSpaceId = localTeamSpace(detail) ?? team.owningSpaceId
@@ -108,6 +125,7 @@ export function TeamDetailPage({ detail, onBack }: { detail: TeamDetail; onBack?
   const openMember = (appId: string) => setPanel({ kind: 'member', appId })
   const openOutputs = () => setPanel({ kind: 'outputs' })
   const closePanel = () => setPanel(null)
+  closeRef.current = closePanel
   const onScroll = (top: number) => {
     const title = titleRef.current
     setCondensed(!!title && top + 48 >= title.offsetTop + title.offsetHeight)
@@ -157,10 +175,12 @@ export function TeamDetailPage({ detail, onBack }: { detail: TeamDetail; onBack?
     try { await useTeamStore.getState().pauseTeam(team.id) } finally { setPausing(false) }
   }
 
-  const startButton = <button onClick={startTask} disabled={!taskSpaceId} className="inline-flex h-8 items-center justify-center gap-1 whitespace-nowrap rounded-full bg-foreground px-3.5 text-[13px] font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
-    {t('Start task')}<span aria-hidden="true">↗</span>
+  // Leads the row like "Chat" on a digital human's header: same icon, same place.
+  const startButton = <button onClick={startTask} disabled={!taskSpaceId} className={PRIMARY_ACTION}>
+    <MessageSquare size={14} aria-hidden="true" />{t('Start task')}
   </button>
-  const actions = <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+  const actions = <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+    {startButton}
     {ownerOnly(<button onClick={() => setInviteOpen(true)} disabled={joined} aria-label={compact ? t('Invite') : undefined} title={joined ? undefined : t('Invite members')} className={SECONDARY_ACTION}>
       <UserPlus size={14} aria-hidden="true" />{!compact && t('Invite')}
     </button>, hostOwner ? t('Only {{owner}}, the team owner, can invite members', { owner: hostOwner }) : t('Only the team owner can invite members'))}
@@ -171,7 +191,6 @@ export function TeamDetailPage({ detail, onBack }: { detail: TeamDetail; onBack?
       : showRun && ownerOnly(<button onClick={() => void run()} disabled={joined || starting} aria-label={compact ? t('Run') : undefined} title={joined ? undefined : t('Run toward the team goal now')} className={SECONDARY_ACTION}>
         {starting ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}{!compact && t('Run')}
       </button>, hostOwner ? t('Only {{owner}}, the team owner, can run the team', { owner: hostOwner }) : t('Only the team owner can run the team'))}
-    {startButton}
     <button onClick={() => showPage('settings')} aria-label={t('Team settings')} title={t('Team settings')} className={ICON_ACTION}><Settings size={16} aria-hidden="true" /></button>
   </div>
   const menuItem = (onClick: () => void, icon: ReactNode, label: ReactNode, disabled = false) => <button onClick={() => { setMoreOpen(false); onClick() }} disabled={disabled}
@@ -183,7 +202,7 @@ export function TeamDetailPage({ detail, onBack }: { detail: TeamDetail; onBack?
     <Popover open={moreOpen} onOpenChange={setMoreOpen}>
       <PopoverTrigger title={t('More')} className={`${ICON_ACTION} cursor-pointer`}><MoreHorizontal size={16} aria-hidden="true" /></PopoverTrigger>
       <PopoverContent align="end" sideOffset={6} className="w-44 p-1">
-        {menuItem(startTask, <Plus size={14} />, <>{t('Start task')}<span aria-hidden="true"> ↗</span></>, !taskSpaceId)}
+        {menuItem(startTask, <MessageSquare size={14} />, t('Start task'), !taskSpaceId)}
         {menuItem(() => setInviteOpen(true), <UserPlus size={14} />, t('Invite'), joined)}
         {stoppable
           ? menuItem(() => void pause(), pausing ? <Loader2 size={14} className="animate-spin" /> : <Pause size={13} />, t('Pause team'), pausing)
@@ -205,31 +224,50 @@ export function TeamDetailPage({ detail, onBack }: { detail: TeamDetail; onBack?
   const panelLabel = panelMember ? t('Member details') : outputsOpen ? t('Outputs') : t('Task details')
   const backButton = 'shrink-0 rounded-full p-1.5 text-subtle-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary'
 
-  // Back to where the page was opened from: the homepage conversation, or the team list.
-  const origin = !onBack && returnConversation?.teamId === team.id ? returnConversation : null
-  const backLabel = origin ? t('Back to conversation') : t('Back to teams')
-  const goBack = () => onBack ? onBack() : origin ? returnToConversation(origin) : useTeamStore.getState().selectTeam(null)
-  const back = <button onClick={goBack} aria-label={backLabel} title={backLabel} className={backButton}><ArrowLeft size={18} /></button>
-  const pulse = (!loading || tasks.length > 0) && <TeamPulse detail={detail} tasks={tasks} outputsOpen={outputsOpen} onOpenOutputs={openOutputs} onOpenTask={id => openTask(id)} className="min-w-0 overflow-hidden whitespace-nowrap" />
   // Side by side, the team collapses to one bar over both columns so the list and the panel each scroll on their own.
   const split = panelOpen && docked && !page
+  // Opening a task reads as a step into the team, so the arrow first steps back out to the full list;
+  // from there it goes back to where the page was opened from: the homepage conversation, or the team list.
+  const origin = !onBack && returnConversation?.teamId === team.id ? returnConversation : null
+  const backLabel = split ? t('Back to task list') : origin ? t('Back to conversation') : t('Back to teams')
+  const goBack = () => split ? closePanel() : onBack ? onBack() : origin ? returnToConversation(origin) : useTeamStore.getState().selectTeam(null)
+  const back = <button onClick={goBack} aria-label={backLabel} title={split ? `${backLabel} · Esc` : backLabel} className={backButton}><ArrowLeft size={18} /></button>
+  const pulse = (!loading || tasks.length > 0) && <TeamPulse detail={detail} tasks={tasks} outputsOpen={outputsOpen} onOpenOutputs={outputsOpen ? closePanel : openOutputs} onOpenTask={id => openTask(id)} className="min-w-0 overflow-hidden whitespace-nowrap" />
   useEffect(() => {
     if (mainRef.current) onScroll(mainRef.current.scrollTop)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [split])
+  // Esc folds the panel away like its Collapse button, unless a menu or dialog over the page, or a field being
+  // typed in, wants the key. Captured, so the canvas holding this page does not collapse on the same press.
+  useEffect(() => {
+    if (!panelOpen) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (!mainRef.current?.getClientRects().length) return
+      if ((event.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]')) return
+      const overlays = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')
+      if (Array.from(overlays).some(node => node.getClientRects().length > 0)) return
+      event.preventDefault()
+      closeRef.current()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [panelOpen])
 
   // The collapsed header, the same whether scrolled past the title or sitting over the list and a panel.
-  const teamBar = (className: string, tools: ReactNode) => <div className={`flex items-center gap-2.5 border-b border-border-soft bg-background px-3 py-2.5 sm:px-4 ${className}`}>
+  const teamBar = (className: string, tools: ReactNode, ref?: (node: HTMLDivElement | null) => void) => <div ref={ref} className={`flex items-center gap-2.5 border-b border-border-soft bg-background px-3 py-2.5 sm:px-4 ${className}`}>
     {back}
     <button onClick={openMembers} aria-label={t('View team members')} title={t('View team members')} className="shrink-0 rounded-full p-0.5 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
       <TeamAvatar mark={mark} size={36} />
     </button>
     <div className="min-w-0 flex-1 text-left">
+      {/* Where the team stands follows its name, read as one line; at the far end it sat apart from
+          the name, out of line with the bar's actions and crowding the menu beside it. */}
       <div className="flex min-w-0 items-center gap-2">
         <p className="max-w-[60%] shrink-0 truncate text-[15px] font-semibold leading-6">{team.name}</p>
         {pulse}
       </div>
-      {team.goal.trim() && <p title={team.goal} className="truncate text-[12.5px] leading-5 text-subtle-foreground">{team.goal}</p>}
+      {team.goal.trim() && <TeamGoal goal={team.goal} />}
     </div>
     {tools}
   </div>
@@ -241,11 +279,11 @@ export function TeamDetailPage({ detail, onBack }: { detail: TeamDetail; onBack?
         {page
           ? <>
             <div className={`sticky top-0 z-20 flex h-12 items-center gap-2 bg-background px-3 sm:px-4 ${condensed ? 'shadow-[0_1px_0_hsl(var(--border)/0.5)]' : ''}`}>
-              <button onClick={() => showPage(null)} className="inline-flex h-8 min-w-0 items-center gap-1.5 rounded-full px-2 text-[13px] text-subtle-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+              <button onClick={() => showPage(null)} className="inline-flex h-8 min-w-0 items-center gap-1.5 rounded-md px-2 text-[13px] text-subtle-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
                 <ArrowLeft size={16} className="shrink-0" aria-hidden="true" /><span className="truncate">{team.name}</span>
               </button>
             </div>
-            <div className={`mx-auto w-full ${page === 'settings' ? 'max-w-2xl px-5 sm:px-6' : `${PAGE_MAX} px-6 sm:px-10`} pb-16 pt-2`}>
+            <div className={`mx-auto w-full ${PAGE_MAX} px-6 pb-16 pt-2 sm:px-10`}>
               {page === 'settings'
                 ? <>
                   <h1 ref={titleRef} className="mb-5 text-[22px] font-semibold leading-8 tracking-tight">{t('Team settings')}</h1>
@@ -266,7 +304,7 @@ export function TeamDetailPage({ detail, onBack }: { detail: TeamDetail; onBack?
                   {back}
                   {!wide && actions}
                 </div>
-                {teamBar(`absolute inset-x-0 top-0 transition-[opacity,transform,visibility] duration-200 ${condensed ? 'visible translate-y-0 opacity-100' : 'invisible -translate-y-1 opacity-0'}`, actions)}
+                {teamBar(`absolute inset-x-0 top-0 transition-[opacity,transform,visibility] duration-200 ${condensed ? 'visible translate-y-0 opacity-100' : 'invisible -translate-y-1 opacity-0'}`, actions, measureTeamBar)}
               </div>
 
               <section className={`mx-auto flex w-full ${PAGE_MAX} flex-col items-center px-6 pb-1 pt-3 text-center sm:px-10`}>
@@ -284,8 +322,9 @@ export function TeamDetailPage({ detail, onBack }: { detail: TeamDetail; onBack?
             </>}
 
             <div className={split ? 'px-5 pb-16 pt-4 sm:px-6' : `mx-auto w-full ${PAGE_MAX} px-6 pb-16 pt-8 sm:px-10`}>
-              <TaskList wide={wide} detail={detail} tasks={tasks} filters={filters} onFilters={setFilters} selectedId={panelTask?.epochId ?? null} loading={loading} error={error}
-                onOpenTask={id => openTask(id)} onOpenSettings={() => showPage('settings')} />
+              {/* The open row clicked again folds its panel away. */}
+              <TaskList wide={wide} compact={split} detail={detail} tasks={tasks} filters={filters} onFilters={setFilters} selectedId={panelTask?.epochId ?? null} loading={loading} error={error}
+                onOpenTask={id => panelTask?.epochId === id ? closePanel() : openTask(id)} onStartTask={taskSpaceId ? startTask : undefined} />
             </div>
           </>}
       </main>
@@ -299,6 +338,19 @@ export function TeamDetailPage({ detail, onBack }: { detail: TeamDetail; onBack?
     </section>}
     {inviteOpen && <TeamInviteDialog teamId={team.id} onClose={() => setInviteOpen(false)} />}
   </div>
+}
+
+/**
+ * The goal in the collapsed header: one quiet line under the name, labelled, cut to fit.
+ * This bar is the folded header (beside a task panel, or scrolled past the title), so the goal
+ * stays folded with it and never opens in place; the whole text is on hover and on the team's home.
+ */
+function TeamGoal({ goal }: { goal: string }) {
+  const { t } = useTranslation()
+  return <p title={goal} className="mt-px flex min-w-0 gap-2 text-[12px] leading-5 text-faint-foreground">
+    <span className="shrink-0 text-subtle-foreground">{t('Goal')}</span>
+    <span className="min-w-0 flex-1 truncate">{goal}</span>
+  </p>
 }
 
 /** Where the team stands in one line: its most pressing state (a failure, a decision for the user, live tasks), then what it finished this month. */

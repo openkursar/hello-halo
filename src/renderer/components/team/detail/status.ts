@@ -21,7 +21,8 @@ export interface TaskState {
   priority: number
 }
 
-const PRIORITY: Record<TaskStateKey, number> = { waiting_user: 0, error: 1, waiting_member: 2, running: 3, idle: 4, done: 5 }
+/** A failure (red) outranks everything, then a question for the person (orange). */
+const PRIORITY: Record<TaskStateKey, number> = { error: 0, waiting_user: 1, waiting_member: 2, running: 3, idle: 4, done: 5 }
 
 /** Decisions on this machine waiting for the user, oldest first. */
 export function taskDecisions(detail: TeamDetail, epochId: string): TeamPendingEscalation[] {
@@ -48,19 +49,27 @@ export function settingsFailure(detail: TeamDetail, task: TeamConversation): { m
   return cause && isSettingsCause(cause) && member && ownsModelSettings(member) ? { member, cause } : null
 }
 
+/** A question on the task waits for the user, even when a failure is what its row shows. */
+export function asksUser(detail: TeamDetail, task: TeamConversation): boolean {
+  return !!task.waitingForMe || taskDecisions(detail, task.epochId).length > 0
+}
+
 export function taskState(detail: TeamDetail, task: TeamConversation): TaskState {
+  const finished = !!task.completed || task.finishedAt !== undefined
+  // A failure on open work outranks a question for the person: the task may not get past it either way.
+  if (!finished) {
+    const failedMember = detail.roster.find(member => member.status === 'error' && busyOn(member, task.epochId))
+    if (failedMember) return state('error', { kind: 'error', memberName: failedMember.memberName })
+    const failure = task.failure
+    if (failure && !task.active) {
+      return state('error', { kind: 'error', memberName: detail.roster.find(member => member.appId === failure.appId)?.memberName, failure })
+    }
+  }
+
   const decision = taskDecisions(detail, task.epochId)[0]
   if (decision || task.waitingForMe) return state('waiting_user', { kind: 'decision', memberName: decision?.memberName, question: decision?.question })
 
-  const finished = !!task.completed || task.finishedAt !== undefined
   if (finished) return state('done', task.endedManually ? { kind: 'ended', by: task.endedBy, byMe: task.endedByMe } : task.summary ? { kind: 'summary', text: task.summary } : { kind: 'none' })
-
-  const failedMember = detail.roster.find(member => member.status === 'error' && busyOn(member, task.epochId))
-  if (failedMember) return state('error', { kind: 'error', memberName: failedMember.memberName })
-  const failure = task.failure
-  if (failure && !task.active) {
-    return state('error', { kind: 'error', memberName: detail.roster.find(member => member.appId === failure.appId)?.memberName, failure })
-  }
 
   const waitingId = task.waitingMemberAppIds?.[0]
   if (waitingId) {
@@ -129,14 +138,17 @@ export function sortByState(detail: TeamDetail, tasks: readonly TeamConversation
   return [...tasks].sort((a, b) => priority.get(a.epochId)! - priority.get(b.epochId)! || b.lastActivityAt - a.lastActivityAt)
 }
 
-export type MemberStateKey = 'error' | 'waiting_user' | 'working' | 'idle' | 'offline'
+/** `waiting_user` is a question this user can answer; `waiting_owner` waits on a teammate's own person and asks nothing of this user. */
+export type MemberStateKey = 'error' | 'waiting_user' | 'waiting_owner' | 'working' | 'idle' | 'offline'
 
-const MEMBER_PRIORITY: Record<MemberStateKey, number> = { error: 0, waiting_user: 1, working: 2, idle: 3, offline: 4 }
+const MEMBER_PRIORITY: Record<MemberStateKey, number> = { error: 0, waiting_user: 1, working: 2, waiting_owner: 2, idle: 3, offline: 4 }
 
 export function memberState(detail: TeamDetail, member: RosterMember): MemberStateKey {
   if (member.presence === 'offline') return 'offline'
   if (member.status === 'error') return 'error'
-  if (member.status === 'waiting_user' || (detail.pendingEscalations ?? []).some(item => item.appId === member.appId)) return 'waiting_user'
+  if ((detail.pendingEscalations ?? []).some(item => item.appId === member.appId)) return 'waiting_user'
+  // A teammate's digital human asks its own owner, who answers on their own machine.
+  if (member.status === 'waiting_user') return member.sameMachine === false ? 'waiting_owner' : 'waiting_user'
   if (member.status === 'working' || member.busy?.length) return 'working'
   return 'idle'
 }

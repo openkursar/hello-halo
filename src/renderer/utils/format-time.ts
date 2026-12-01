@@ -12,8 +12,8 @@
  * office are never exactly aligned, so a member's event can legitimately carry
  * a stamp ahead of this one.
  */
-export function formatTimeAgo(timestamp: number, t: (s: string, opts?: Record<string, unknown>) => string): string {
-  const diff = Date.now() - timestamp
+export function formatTimeAgo(timestamp: number, t: (s: string, opts?: Record<string, unknown>) => string, now = Date.now()): string {
+  const diff = now - timestamp
   if (diff <= 0) return t('just now')
   const mins = Math.floor(diff / 60_000)
   if (mins < 1) return t('just now')
@@ -71,6 +71,61 @@ export function formatRunStart(timestamp: number, now = Date.now(), locale?: str
   const time = format ? format.time.format(date) : date.toLocaleTimeString(locale, TIME_OPTIONS)
   if (new Date(now).toDateString() === date.toDateString()) return time
   return `${format ? format.day.format(date) : date.toLocaleDateString(locale, DAY_OPTIONS)} ${time}`
+}
+
+const DAY_MS = 24 * 3600e3
+/** Up to this many days back, how long ago reads at a glance; past it, a date does. */
+const RECENT_DAYS = 7
+type DateKind = 'date' | 'dateYear' | 'dateTime'
+const DATE_KIND_OPTIONS: Record<DateKind, Intl.DateTimeFormatOptions> = {
+  date: { month: 'short', day: 'numeric' },
+  dateYear: { year: 'numeric', month: 'short', day: 'numeric' },
+  dateTime: { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' },
+}
+const datesByLocale = new Map<string, Intl.DateTimeFormat>()
+let datesForZone: string | undefined
+
+/** Built only when a list first needs one, and rebuilt with the others when the time zone changes. */
+function dateFormat(locale: string | undefined, kind: DateKind): Intl.DateTimeFormat {
+  dayTimeFormat(locale)
+  if (datesForZone !== builtForZone) {
+    datesByLocale.clear()
+    datesForZone = builtForZone
+  }
+  const key = `${kind}|${locale ?? ''}`
+  let format = datesByLocale.get(key)
+  if (!format) {
+    format = new Intl.DateTimeFormat(locale, DATE_KIND_OPTIONS[kind])
+    datesByLocale.set(key, format)
+  }
+  return format
+}
+
+function startOfDay(timestamp: number): number {
+  const date = new Date(timestamp)
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
+}
+
+/**
+ * When a list's item last moved: how long ago while that is recent ("3h ago",
+ * "Yesterday", "5d ago"), the date once it is not ("Nov 11"), with the year
+ * once it is another year's. Sorted by time, old items' "days ago" would only count up.
+ */
+export function formatListTime(timestamp: number, t: (s: string, opts?: Record<string, unknown>) => string, now = Date.now(), locale?: string): string {
+  const date = new Date(timestamp)
+  if (Number.isNaN(date.getTime())) return ''
+  if (now - timestamp < DAY_MS) return formatTimeAgo(timestamp, t, now)
+  // Calendar days, so 23:00 yesterday reads "Yesterday" at 09:00, and a clock change never makes a day 23 or 25 hours.
+  const days = Math.round((startOfDay(now) - startOfDay(timestamp)) / DAY_MS)
+  if (days <= 1) return t('Yesterday')
+  if (days <= RECENT_DAYS) return t('{{count}}d ago', { count: days })
+  return dateFormat(locale, date.getFullYear() === new Date(now).getFullYear() ? 'date' : 'dateYear').format(date)
+}
+
+/** The whole moment, for a hover that backs up a short list time. */
+export function formatFullTime(timestamp: number, locale?: string): string {
+  const date = new Date(timestamp)
+  return Number.isNaN(date.getTime()) ? '' : dateFormat(locale, 'dateTime').format(date)
 }
 
 /** mm:ss for under an hour, h:mm:ss past that — running tasks rarely run long. */

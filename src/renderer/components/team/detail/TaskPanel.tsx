@@ -17,7 +17,7 @@ import { useTaskBoard } from '../workbench/useTaskBoard'
 import { CollaborationRecord } from './CollaborationRecord'
 import { useHeldDecisions } from './DecisionCard'
 import { PanelBar, PanelClose } from './PanelBar'
-import { isTeamWork } from './status'
+import { asksUser, isTeamWork } from './status'
 import { imChannelName, PANEL_ACTION, taskTitle } from './task-ui'
 import { TaskBody, useTaskOverview } from './TaskBody'
 
@@ -118,7 +118,7 @@ export function TaskPanel({ detail: teamDetail, task, taskSpaceId, docked, memor
     if (!taskSpaceId) return
     openTeamConversation(taskSpaceId, { teamId: detail.team.id, epochId: task.epochId, teamName: detail.team.name, label: task.label })
   }
-  const endTask = useEndTask(detail.team.id, task.epochId, task.createdByMe ? undefined : task.startedBy, overview.stateKey === 'waiting_member' || overview.stateKey === 'waiting_user')
+  const endTask = useEndTask(detail.team.id, task.epochId, task.createdByMe ? undefined : task.startedBy, overview.stateKey === 'waiting_member' || overview.stateKey === 'waiting_user' || asksUser(detail, task))
   // Team work that is not running, waiting on others included, can be closed by hand, on the team's host only.
   // A plain chat has nothing to stop, and an IM chat cannot be picked up again after ending: its next message
   // starts a new session.

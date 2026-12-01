@@ -748,6 +748,70 @@ html.platform-desktop body::after {
   background: var(--scene-bg);
 }
 
+/* "Needs attention" as a small table without column heads: member, state, who has to
+   act (in words), what it says. Narrow, each line folds to two rows, the note under the rest. */
+.attention-table { container-type: inline-size; }
+.attention-row {
+  display: grid;
+  grid-template-columns: 8.5rem 4.75rem 10rem minmax(0, 1fr);
+  grid-template-areas: "member state on note";
+  column-gap: 14px;
+  align-items: start;
+  padding: 9px 16px;
+  font-size: 13px;
+  line-height: 20px;
+  transition: background-color .15s;
+}
+.attention-row + .attention-row { border-top: 1px solid var(--border-soft); }
+.attention-member { grid-area: member; min-width: 0; }
+.attention-state { grid-area: state; }
+.attention-on { grid-area: on; min-width: 0; }
+.attention-note { grid-area: note; }
+@container (max-width: 520px) {
+  .attention-row { grid-template-columns: minmax(0, max-content) max-content minmax(0, 1fr); grid-template-areas: "member state on" "note note note"; row-gap: 2px; }
+}
+
+/* An answered question in the work process, in columns: who, what, who replied,
+   how long it waited, when asked. The time, all one width, keeps the right edge straight.
+   Narrow, the reply and wait step back to the line's title. */
+.step-ask {
+  display: grid;
+  grid-template-columns: minmax(0, 7.5rem) minmax(0, 1fr) minmax(0, 9rem) minmax(0, 9rem) 5.5rem 14px;
+  column-gap: 10px;
+  align-items: center;
+  min-height: 20px;
+}
+.step-ask-member > * { max-width: 100%; }
+/* A subtask on the same columns: its title and how it went take "what" and "who replied"
+   together, so the whole timeline reads down one set of columns. */
+.step-ask.step-row { align-items: start; }
+.step-row-main { grid-column: span 2; }
+/* What an unfolded line holds: a quiet block as wide as the line, its text level with the
+   line's own; its last part (the reply, the result) set off by a rule. Paragraphs sit
+   closer than in a conversation. */
+.step-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 4px 0 10px;
+  padding: 10px 12px 12px 10px;
+  border-radius: 10px;
+  background: hsl(var(--secondary) / 0.35);
+}
+.step-detail > section + .step-detail-last { border-top: 1px solid var(--border-faint); padding-top: 12px; }
+.step-detail .markdown-content :is(p, ul, ol) { margin-bottom: 6px; }
+.step-detail .markdown-content :is(p, ul, ol):last-child { margin-bottom: 0; }
+@container (max-width: 560px) {
+  .step-ask { grid-template-columns: minmax(0, max-content) minmax(0, 1fr) max-content 14px; }
+  .step-ask-whom, .step-ask-wait { display: none; }
+  .step-row-main { grid-column: span 1; }
+}
+
+/* One member, two places on a task (its line under "Needs attention" and its face on
+   the scene): pointing at either lights both. Set by the task body, never by React state. */
+.attention-row[data-linked] { background: hsl(var(--secondary) / 0.6); }
+[data-team-scene] [data-link-app][data-linked] { box-shadow: 0 0 0 2px var(--scene-bg), 0 0 0 4px hsl(var(--foreground) / 0.25); }
+
 .member-rail-item[aria-pressed="true"],
 [data-member-panel] {
   --avatar-dot-ring: hsl(var(--popover));

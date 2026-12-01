@@ -159,9 +159,10 @@ function TaskProgress({ spaceId, task, teamDetail, memory, reveal, onRevealHandl
 
   const pageKey = inspected ? `member:${inspected.appId}` : profiled ? `profile:${profiled.appId}` : section
   return <div ref={scroller} key={pageKey} className="h-full overflow-y-auto">
-    {/* Members are single-line lists that use extra width; the rest keep a reading width.
+    {/* The overview and members are laid out in columns and use extra width; the collaboration
+        record and a member's run read like a conversation and keep a reading width.
         The sticky back bar's height, so sticky content below it stops underneath instead of behind it. */}
-    <div className={`mx-auto ${!inspected && !profiled && section === 'members' ? 'max-w-5xl' : 'max-w-3xl'} px-4 pb-8 pt-[18px] [--page-sticky-top:2.75rem] sm:px-6 sm:pb-10 sm:pt-[22px]`}>
+    <div className={`mx-auto ${!inspected && !profiled && section !== 'history' ? 'max-w-5xl' : 'max-w-3xl'} px-4 pb-8 pt-[18px] [--page-sticky-top:2.75rem] sm:px-6 sm:pb-10 sm:pt-[22px]`}>
       {data.failed && <div role="alert" className="mb-3 flex items-start gap-2 rounded-xl bg-destructive/5 p-3 text-xs text-destructive"><AlertCircle size={15} className="shrink-0" /><span className="flex-1">{t('Could not load conversation history.')}</span><button onClick={data.retry} className="inline-flex shrink-0 items-center gap-1 rounded hover:underline"><RefreshCw size={12} />{t('Retry')}</button></div>}
       {inspected ? <>
         {back(() => setExecutionMember(null))}

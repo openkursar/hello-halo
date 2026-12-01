@@ -17,13 +17,34 @@ function recordIds(rows: TaskActivityRow[]): string[] {
   return rows.flatMap(row => row.activities ? row.activities.map(item => `activity:${item.id}`) : [row.id])
 }
 
+/** Records put on the page at a time; the next ones follow as the reader nears the end. */
+export const TIMELINE_BATCH = 20
+/** How far ahead of the end the next records are put on, so scrolling rarely meets it. */
+const TIMELINE_AHEAD = '0px 0px 480px 0px'
+
+/** Rows that end in a whole batch and hold the one at `index`. */
+function batchesThrough(index: number): number {
+  return Math.ceil((index + 1) / TIMELINE_BATCH) * TIMELINE_BATCH
+}
+
+function scrollParent(node: HTMLElement): HTMLElement | null {
+  for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+    const { overflowY } = getComputedStyle(parent)
+    if (overflowY === 'auto' || overflowY === 'scroll') return parent
+  }
+  return null
+}
+
 const CONTENT_TEXT = 'text-[13px] leading-relaxed text-foreground/85 [overflow-wrap:anywhere]'
+/** Text one step below a line it sits under, so the line stays the heading. */
+const QUIET_TEXT = 'text-[12.5px] leading-[1.65] text-foreground/75 [overflow-wrap:anywhere]'
 
 /**
  * A record's text: short text in full; longer text as its first lines, opening in place
- * into the rendered whole, which is only rendered once opened. `full` always shows it whole.
+ * into the rendered whole, which is only rendered once opened. `full` always shows it whole,
+ * `quiet` a step smaller and closer to its label.
  */
-export function ActivityContent({ content, attention = false, full = false }: { content: string; attention?: boolean; full?: boolean }) {
+export function ActivityContent({ content, attention = false, full = false, quiet = false }: { content: string; attention?: boolean; full?: boolean; quiet?: boolean }) {
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const details = useRef<HTMLDetailsElement>(null)
@@ -31,8 +52,9 @@ export function ActivityContent({ content, attention = false, full = false }: { 
   const text = content.trim()
   const preview = markdownPreview(text)
   if (full || (preview.length <= 160 && preview.split('\n').length <= 3)) {
-    return preview === text ? <p className={`mt-2 whitespace-pre-line ${CONTENT_TEXT}`}>{text}</p>
-      : <div className={`mt-2 ${CONTENT_TEXT}`}><MarkdownRenderer content={text} /></div>
+    const style = quiet ? `mt-1 ${QUIET_TEXT}` : `mt-2 ${CONTENT_TEXT}`
+    return preview === text ? <p className={`whitespace-pre-line ${style}`}>{text}</p>
+      : <div className={style}><MarkdownRenderer content={text} /></div>
   }
   const collapse = () => {
     const element = details.current
@@ -86,6 +108,23 @@ export function TaskActivityTimeline({ messages, activities, detail, showEmpty =
   const kind = kindProp !== undefined ? kindProp : kindState
   const setKind = onKindChange ?? setKindState
   const rows = useMemo(() => filterTaskActivityRows(readingRows ?? liveRows, kind), [readingRows, liveRows, kind])
+  // A task can hold thousands of records, which take seconds to put on the page: the newest
+  // go on first and the rest a batch at a time as the reader nears the end. A new filter starts over.
+  const [shown, setShown] = useState({ kind, count: TIMELINE_BATCH })
+  const count = shown.kind === kind ? shown.count : TIMELINE_BATCH
+  const showThrough = (next: number) => setShown(current => ({ kind, count: Math.max(current.kind === kind ? current.count : TIMELINE_BATCH, next) }))
+  const visible = useMemo(() => rows.slice(0, count), [rows, count])
+  const more = count < rows.length
+  const end = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const node = end.current
+    if (!more || !node) return
+    if (typeof IntersectionObserver === 'undefined') { showThrough(rows.length); return }
+    // Observed anew after each batch, so a batch that leaves the end still in reach brings the next.
+    const observer = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) showThrough(count + TIMELINE_BATCH) }, { root: scrollParent(node), rootMargin: TIMELINE_AHEAD })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [more, count, kind, rows.length])
   const pendingCount = useMemo(() => {
     if (!readingRows) return 0
     const visible = new Set(recordIds(readingRows))
@@ -98,6 +137,9 @@ export function TaskActivityTimeline({ messages, activities, detail, showEmpty =
     if (!focusActivityId || focused.current === focusActivityId) return
     const target = Array.from(container.current?.querySelectorAll<HTMLElement>('[data-activity-id]') ?? []).find(node => node.dataset.activityId === focusActivityId)
     if (!target) {
+      // Not put on yet: the batches down to it go on first.
+      const at = rows.findIndex(row => row.activities?.some(activity => activity.id === focusActivityId))
+      if (at >= count) { showThrough(batchesThrough(at)); return }
       const holds = (list: TaskActivityRow[]) => list.some(row => row.activities?.some(activity => activity.id === focusActivityId))
       if (readingRows && holds(liveRows)) setReadingRows(liveRows)
       if (kind && !holds(rows) && holds(liveRows)) setKind(null)
@@ -117,7 +159,7 @@ export function TaskActivityTimeline({ messages, activities, detail, showEmpty =
       focused.current = focusActivityId
     })
     return () => cancelAnimationFrame(frame)
-  }, [focusActivityId, rows, liveRows, readingRows, kind])
+  }, [focusActivityId, rows, liveRows, readingRows, kind, count])
   const members = useMemo(() => new Map(detail.roster.map(member => [member.appId, member])), [detail.roster])
   const names = useMemo(() => new Map(detail.roster.map(member => [member.appId, member.memberName])), [detail.roster])
   const name = (id: string) => parseSpaceCoordinatorAppId(id) ? t('Main chat') : names.get(id) ?? t('Former member')
@@ -161,6 +203,8 @@ export function TaskActivityTimeline({ messages, activities, detail, showEmpty =
     {pendingCount > 0 && <div className="sticky top-[var(--page-sticky-top,0px)] z-10 -mb-3 h-0">
       <button onClick={() => {
         setReadingRows(liveRows)
+        // The new ones arrive above; what was already on the page stays on.
+        showThrough(count + pendingCount)
         container.current?.scrollIntoView({ block: 'start' })
       }} className="absolute left-1/2 top-1 flex min-h-9 -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full border border-primary/20 bg-background px-4 py-2 text-xs font-medium text-primary shadow-md hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><ArrowUp size={14} aria-hidden="true" /><span role="status">{t('Show {{count}} new updates', { count: pendingCount })}</span></button>
     </div>}
@@ -168,7 +212,7 @@ export function TaskActivityTimeline({ messages, activities, detail, showEmpty =
     {rows.length === 0 && kind && liveRows.length > 0
       ? <p className="py-10 text-center text-sm text-muted-foreground">{t('No matching records')} <button type="button" onClick={() => setKind(null)} className="text-primary hover:underline">{t('Clear filters')}</button></p>
       : showEmpty && rows.length === 0 && <p className="py-10 text-center text-sm text-muted-foreground">{t('No activity yet')}</p>}
-    {rows.map((row, index) => {
+    {visible.map((row, index) => {
       const acts = row.activities
       const date = row.at === null ? t('Time unknown') : new Date(row.at).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })
       const day = row.at === null ? 'unknown' : new Date(row.at).toDateString()
@@ -190,5 +234,6 @@ export function TaskActivityTimeline({ messages, activities, detail, showEmpty =
         </article> : acts?.map(activityCard)}
       </div>
     })}
+    {more && <div ref={end} aria-hidden="true" className="h-px" />}
   </div>
 }

@@ -1,8 +1,9 @@
 import { useMemo, useRef, type ReactNode } from 'react'
 import type { TFunction } from 'i18next'
-import { ChevronRight, Loader2, MessageCircle } from 'lucide-react'
+import { ChevronRight, Loader2, MessageSquare, MessagesSquare } from 'lucide-react'
 import type { BlackboardTask, RosterMember, TeamActivity, TeamDetail } from '../../../../shared/apps/team-types'
-import { useTranslation } from '../../../i18n'
+import { getCurrentLanguage, useTranslation } from '../../../i18n'
+import { formatRunStart } from '../../../utils/format-time'
 import { markdownPreview } from '../../../utils/markdown-preview'
 import { AutomationAvatar } from '../../apps/AutomationAvatar'
 import { FileIcon } from '../../icons/ToolIcons'
@@ -10,8 +11,8 @@ import { isDelegatedTask } from '../../../../shared/apps/team-delegations'
 import { ActivityContent } from '../workbench/TaskActivityTimeline'
 import type { MemberProgress, TaskProgress } from '../workbench/progress'
 import { memberProgressText, progressMemberName } from '../workbench/progress-labels'
-import { answeredDecisions, subtaskBoard, subtaskDurations, subtaskRecord, type AnsweredDecision, type SubtaskDuration, type SubtaskRecord } from '../workbench/subtasks'
-import { memberAnsweredText, memberWaitText } from '../workbench/task-brief'
+import { answeredDecisions, subtaskBoard, subtaskDurations, subtaskRecord, unionLength, type AnsweredDecision, type SubtaskDuration, type SubtaskRecord } from '../workbench/subtasks'
+import { memberAnsweredText, memberAnswererName, memberWaitText } from '../workbench/task-brief'
 import { formatSpan, taskTime } from '../workbench/time'
 import type { TaskActivityData } from '../workbench/useTaskActivity'
 import type { TaskStateKey } from './status'
@@ -19,10 +20,13 @@ import type { TaskStateKey } from './status'
 /** `stalled`: taken up on the board, but the task is idle and nobody is on it. */
 type StepState = 'done' | 'rejected' | 'waiting' | 'failed' | 'running' | 'stalled' | 'todo'
 
-interface Step { row: BlackboardTask; state: StepState }
+export interface Step { row: BlackboardTask; state: StepState }
 
 /** A line on the timeline: a step, or a question someone had to answer. */
-type Entry = { key: string; at: number | null; state: StepState } & ({ step: Step; decision?: undefined } | { decision: AnsweredDecision; step?: undefined })
+export type Entry = { key: string; at: number | null; state: StepState } & ({ step: Step; decision?: undefined } | { decision: AnsweredDecision; step?: undefined })
+
+/** Questions this many in a row fold into one line until asked for. */
+const RUN_FROM = 3
 
 /** Plans this long fold their earlier done steps while work goes on. */
 const FOLD_FROM = 10
@@ -38,7 +42,7 @@ export function stepsHidden(open: Readonly<Record<string, boolean>>, finished: b
 export const DECISION_ANCHOR = 'decision'
 
 /** The lead's plan as a timeline: what is done, the questions it waited on, what is under way, and what comes next. Trouble is told by the brief card above, so here it is only a node and a word. */
-export function TaskSteps({ detail, data, progress, stateKey, lastActs, open, onToggle, onAnswer, onOpenMember }: {
+export function TaskSteps({ detail, data, progress, stateKey, lastActs, open, onToggle, onOpenMember }: {
   detail: TeamDetail
   stateKey: TaskStateKey
   data: TaskActivityData
@@ -46,17 +50,14 @@ export function TaskSteps({ detail, data, progress, stateKey, lastActs, open, on
   lastActs: ReadonlyMap<string, TeamActivity>
   open: Readonly<Record<string, boolean>>
   onToggle: (key: string) => void
-  onAnswer: (decisionId: string) => void
   onOpenMember: (appId: string) => void
 }) {
   const { t } = useTranslation()
-  const steps = useMemo(() => {
-    const inOrder = data.tasks.some(isDelegatedTask)
-    const board = subtaskBoard(data.tasks, progress.members, inOrder)
+  const listed = useMemo(() => {
+    const board = subtaskBoard(data.tasks, progress.members, data.tasks.some(isDelegatedTask))
     const group = (id: string) => board.groups.find(item => item.id === id)?.tasks ?? []
-    const done = inOrder ? group('done') : [...group('done')].reverse()
     return [
-      ...done.map(row => ({ row, state: row.status === 'rejected' ? 'rejected' : 'done' }) as Step),
+      ...group('done').map(row => ({ row, state: row.status === 'rejected' ? 'rejected' : 'done' }) as Step),
       ...group('failed').map(row => ({ row, state: 'failed' }) as Step),
       ...group('waiting').map(row => ({ row, state: 'waiting' }) as Step),
       ...group('working').map(row => ({ row, state: stateKey === 'idle' ? 'stalled' : 'running' }) as Step),
@@ -64,7 +65,8 @@ export function TaskSteps({ detail, data, progress, stateKey, lastActs, open, on
     ]
   }, [data.tasks, progress.members, stateKey])
   const durations = useMemo(() => subtaskDurations(data.tasks, data.activities), [data.tasks, data.activities])
-  const records = useMemo(() => new Map(steps.map(step => [step.row.id, subtaskRecord(step.row, data.activities)])), [steps, data.activities])
+  const records = useMemo(() => new Map(listed.map(step => [step.row.id, subtaskRecord(step.row, data.activities)])), [listed, data.activities])
+  const steps = useMemo(() => settledByStart(listed, records), [listed, records])
   const decisions = useMemo(() => answeredDecisions(data.activities), [data.activities])
   const entries = useMemo(() => timeline(steps, records, decisions), [steps, records, decisions])
   const stateOf = useMemo(() => new Map(progress.members.map(row => [row.appId, row])), [progress.members])
@@ -77,11 +79,19 @@ export function TaskSteps({ detail, data, progress, stateKey, lastActs, open, on
   const stepItem = (step: Step, at: number | null, next: StepState | undefined) => {
     const key = `step:${step.row.id}`
     const member = stateOf.get(step.row.assigneeAppId ?? '')
-    const decisionId = step.state === 'waiting' ? member?.decisionId : undefined
     return <StepItem key={key} step={step} next={next} at={at} detail={detail} member={member}
       took={durations.get(step.row.id)} latest={step.row.assigneeAppId ? lastActs.get(step.row.assigneeAppId)?.subject : undefined}
-      record={records.get(step.row.id)!} data={data} open={!!open[key]} onToggle={() => onToggle(key)} onAnswer={decisionId ? () => onAnswer(decisionId) : undefined} onOpenMember={onOpenMember} />
+      record={records.get(step.row.id)!} data={data} open={!!open[key]} onToggle={() => onToggle(key)} onOpenMember={onOpenMember} />
   }
+
+  const decisionItem = (entry: Entry, next: StepState | undefined) =>
+    <DecisionItem key={entry.key} decision={entry.decision!} next={next} detail={detail} open={!!open[entry.key]} onToggle={() => onToggle(entry.key)} onOpenMember={onOpenMember} />
+
+  const lines = timelineLines(shown, open).map(line => {
+    if (line.kind === 'step') return stepItem(line.entry.step!, line.entry.at, line.next)
+    if (line.kind === 'decision') return decisionItem(line.entry, line.next)
+    return <DecisionRun key={line.key} decisions={line.decisions} next={line.next} detail={detail} open={line.open} onToggle={() => onToggle(line.key)} />
+  })
 
   const counts = [
     steps.length ? t('Subtasks {{done}}/{{total}}', { done: settled, total: steps.length }) : null,
@@ -99,15 +109,43 @@ export function TaskSteps({ detail, data, progress, stateKey, lastActs, open, on
     {!hidden && !steps.length && !decisions.length && (!data.loaded && !data.failed
       ? <p role="status" className="flex items-center gap-2 text-xs text-faint-foreground"><Loader2 size={14} className="animate-spin" />{t('Loading conversation…')}</p>
       : <p className="mb-2 text-[13px] text-faint-foreground">{progress.finished || stateKey === 'idle' ? t('This task was not split into subtasks.') : t('The lead has not split this into subtasks yet.')}</p>)}
-    {!hidden && shown.length > 0 && <ol className="pl-3">
+    {!hidden && shown.length > 0 && <ol className="pl-3 [container-type:inline-size]">
       {foldable > 0 && <FoldItem count={foldable} open={!!open[FOLD_KEY]} onToggle={() => onToggle(FOLD_KEY)} />}
-      {shown.map((entry, index) => {
-        const next = shown[index + 1]?.state
-        if (entry.decision) return <DecisionItem key={entry.key} decision={entry.decision} next={next} detail={detail} open={!!open[entry.key]} onToggle={() => onToggle(entry.key)} onOpenMember={onOpenMember} />
-        return stepItem(entry.step, entry.at, next)
-      })}
+      {lines}
     </ol>}
   </section>
+}
+
+type Line =
+  | { kind: 'step'; entry: Entry; next: StepState | undefined }
+  | { kind: 'decision'; entry: Entry; next: StepState | undefined }
+  | { kind: 'run'; key: string; decisions: AnsweredDecision[]; open: boolean; next: StepState | undefined }
+
+/**
+ * The timeline's lines, each with the state of the line after it: questions asked back
+ * to back fold into one line from RUN_FROM, so the steps read as the main line; an
+ * unfolded run lists its questions after it.
+ */
+export function timelineLines(entries: readonly Entry[], open: Readonly<Record<string, boolean>>): Line[] {
+  const lines: Line[] = []
+  for (let index = 0; index < entries.length;) {
+    const entry = entries[index]
+    if (!entry.decision) {
+      lines.push({ kind: 'step', entry, next: entries[index + 1]?.state })
+      index++
+      continue
+    }
+    let end = index
+    while (entries[end + 1]?.decision) end++
+    const run = entries.slice(index, end + 1)
+    const after = entries[end + 1]?.state
+    const key = `decisions:${entry.decision.id}`
+    const folds = run.length >= RUN_FROM
+    if (folds) lines.push({ kind: 'run', key, decisions: run.map(item => item.decision!), open: !!open[key], next: open[key] ? 'done' : after })
+    if (!folds || open[key]) run.forEach((item, at) => lines.push({ kind: 'decision', entry: item, next: run[at + 1]?.state ?? after }))
+    index = end + 1
+  }
+  return lines
 }
 
 /** Answered questions go among the finished steps by when they were asked; later ones come before the work still open. */
@@ -122,6 +160,13 @@ function timeline(steps: readonly Step[], records: ReadonlyMap<string, SubtaskRe
     entries.push({ key: `step:${step.row.id}`, at, state: step.state, step })
   })
   return [...entries, ...queue.map(asked)]
+}
+
+/** Finished steps (leading the list) in the order they were taken up, so their times read forward; the rest keep the board's order. */
+export function settledByStart(steps: readonly Step[], records: ReadonlyMap<string, SubtaskRecord>): Step[] {
+  const settled = steps.filter(step => step.state === 'done' || step.state === 'rejected')
+  const start = new Map(settled.map(step => [step, stepStart(step, records.get(step.row.id)!) ?? 0]))
+  return [...settled.sort((a, b) => start.get(a)! - start.get(b)!), ...steps.filter(step => !start.has(step))]
 }
 
 /** When the step was taken up, else posted; a step not started yet has no place on the clock. */
@@ -147,10 +192,10 @@ function FoldItem({ count, open, onToggle }: { count: number; open: boolean; onT
 const LINE_WALKED = 'border-subtle-foreground/35'
 
 /** A step unfolds in place into what it was asked, how it went and what it produced. */
-function StepItem({ step, next, at, detail, member, took, latest, record, data, open, onToggle, onAnswer, onOpenMember }: {
+function StepItem({ step, next, at, detail, member, took, latest, record, data, open, onToggle, onOpenMember }: {
   step: Step; next: StepState | undefined; at: number | null; detail: TeamDetail; member: MemberProgress | undefined
   took: SubtaskDuration | undefined; latest: string | undefined; record: SubtaskRecord; data: TaskActivityData; open: boolean; onToggle: () => void
-  onAnswer: (() => void) | undefined; onOpenMember: (appId: string) => void
+  onOpenMember: (appId: string) => void
 }) {
   const { t } = useTranslation()
   const { row, state } = step
@@ -162,31 +207,31 @@ function StepItem({ step, next, at, detail, member, took, latest, record, data, 
   const updates = result && record.updates.at(-1)?.status === row.status ? record.updates.slice(0, -1) : record.updates
   const opens = state !== 'todo' && !!(record.brief || updates.length || result || row.resultRef)
   const expanded = opens && open
-  // Trouble says where it stands beside its member; other steps say what they did under the title.
+  // Under the title: where a step in trouble stands, else what it did.
   const summary = trouble ? null : state === 'running' || state === 'stalled' ? note : result ? { text: headline(result, row.title), tone: '' } : null
   const file = state === 'done' || state === 'rejected' ? row.resultRef : null
   const span = state === 'done' && took !== undefined ? t('Took {{time}}', { time: formatSpan(took.ms, t) })
-    : state === 'running' && at !== null && Date.now() > at ? t('{{time}} so far', { time: formatSpan(Date.now() - at, t) }) : null
-  const head = <>
-    <span className="min-w-0 flex-1">
-      <span className={BYLINE}>
-        <MemberTag roster={detail.roster} appId={row.assigneeAppId} onOpen={onOpenMember} />
-        <span title={trouble ? note?.full ?? note?.text : waited ?? undefined} className="min-w-0 truncate">{waited && <> · {waited}</>}{trouble && note && <> · <span className={note.tone}>{note.text}</span></>}</span>
-      </span>
-      <span className={`mt-0.5 line-clamp-2 break-words text-[13.5px] ${state === 'rejected' ? 'text-subtle-foreground line-through decoration-faint-foreground' : state === 'todo' ? 'text-subtle-foreground' : 'font-medium text-foreground'}`}>{row.title}</span>
-      {!expanded && (summary?.text || file) && <span className="mt-1 flex min-w-0 items-center gap-2 text-[12.5px] text-subtle-foreground">
+    : state === 'running' && at !== null && Date.now() > at ? t('{{time}} so far', { time: formatSpan(Date.now() - at, t) })
+    // A dropped or unstarted step has no time worth counting, but a blank cell reads as missing: say where it stands.
+    : state === 'rejected' ? t('Rejected') : state === 'todo' ? t('Not started yet') : null
+  // The same columns as a question's line: who, what (title over how it went), how long, when.
+  const head = <span className="step-ask step-row min-w-0 flex-1 text-[12px] leading-5 text-faint-foreground">
+    <span className="step-ask-member flex h-5 min-w-0 items-center"><MemberTag roster={detail.roster} appId={row.assigneeAppId} onOpen={onOpenMember} /></span>
+    <span className="step-row-main min-w-0">
+      <span className={`line-clamp-2 break-words text-[13.5px] ${state === 'rejected' ? 'text-subtle-foreground line-through decoration-faint-foreground' : state === 'todo' ? 'text-subtle-foreground' : 'font-medium text-foreground'}`}>{row.title}</span>
+      {trouble && note && <span title={note.full ?? note.text} className={`mt-0.5 block truncate text-[12.5px] ${note.tone}`}>{note.text}</span>}
+      {!expanded && (summary?.text || file) && <span className="mt-0.5 flex min-w-0 items-center gap-2 text-[12.5px] text-subtle-foreground">
         {summary?.text && <span title={summary.full ?? summary.text} className="min-w-0 truncate">{summary.text}</span>}
         {file && <FileTag resultRef={file} data={data} alone={!summary?.text} />}
       </span>}
     </span>
-    {(opens || at !== null) && <span className="flex h-5 shrink-0 items-center gap-1.5 self-start">
-      {at !== null && <span className="whitespace-nowrap text-xs tabular-nums text-faint-foreground"><AxisTime at={at} />{span && <> · {span}</>}</span>}
-      {opens && <ChevronRight size={14} aria-hidden="true" className={`text-faint-foreground transition-transform ${expanded ? 'rotate-90' : ''}`} />}
-    </span>}
-  </>
+    <span title={waited ?? span ?? undefined} className="step-ask-wait truncate text-right tabular-nums">{span}</span>
+    <span className="whitespace-nowrap text-right tabular-nums">{at !== null && <AxisTime at={at} />}</span>
+    <span className="flex h-5 items-center">{opens && <RowChevron open={expanded} />}</span>
+  </span>
 
-  return <TimelineRow next={next} node={<StepNode state={state} />} head={head} opens={opens} expanded={expanded} onToggle={onToggle}
-    action={onAnswer && <button onClick={onAnswer} className="mt-[5px] inline-flex h-[26px] shrink-0 items-center rounded-full border border-halo-warning/45 px-2.5 text-xs text-halo-warning transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{t('Answer')}</button>}>
+  // A waiting step is answered from "Needs attention" at the top, never from here too.
+  return <TimelineRow next={next} node={<StepNode state={state} />} head={head} opens={opens} expanded={expanded} onToggle={onToggle}>
     <StepDetail brief={record.brief} updates={updates} result={result} resultRef={row.resultRef} data={data} />
   </TimelineRow>
 }
@@ -208,7 +253,11 @@ function FileTag({ resultRef, data, alone }: { resultRef: string; data: TaskActi
   </span>
 }
 
-/** A question someone had to answer before the work went on, as one quiet line: who asked whom, the reply, how long it waited. */
+/**
+ * A question someone had to answer before the work went on, as one quiet line in
+ * columns: who asked, what, who replied, when it was asked, and how long it waited.
+ * Lines in a run line up, so the waits read down the last column.
+ */
 function DecisionItem({ decision, next, detail, open, onToggle, onOpenMember }: {
   decision: AnsweredDecision; next: StepState | undefined; detail: TeamDetail; open: boolean; onToggle: () => void
   onOpenMember: (appId: string) => void
@@ -218,34 +267,59 @@ function DecisionItem({ decision, next, detail, open, onToggle, onOpenMember }: 
   const question = markdownPreview(decision.ask.subject.trim() || decision.ask.body?.trim() || '').replace(/\n/g, ' ')
   const asked = decision.ask.body?.trim()
   const reply = decision.answer.body?.trim() || decision.answer.subject.trim()
-  const head = <>
-    <span className="flex h-5 min-w-0 flex-1 items-center text-[12px] text-faint-foreground">
-      <MemberTag roster={detail.roster} appId={decision.appId} onOpen={onOpenMember} />
-      <span title={question} className="min-w-0 truncate">&nbsp;{askedWhom} <span className="text-subtle-foreground">{question}</span></span>
-      <span className="shrink-0 whitespace-nowrap">&nbsp;· <span className="text-halo-success">{replied}</span></span>
-    </span>
-    <span className="flex h-5 shrink-0 items-center gap-1.5">
-      <span className="whitespace-nowrap text-xs tabular-nums text-faint-foreground"><AxisTime at={decision.askedAt} /><span className="hidden sm:inline"> · {t('Waited {{time}}', { time: formatSpan(decision.answeredAt - decision.askedAt, t) })}</span></span>
-      <ChevronRight size={14} aria-hidden="true" className={`text-faint-foreground transition-transform ${open ? 'rotate-90' : ''}`} />
-    </span>
-  </>
+  const waited = t('Waited {{time}}', { time: formatSpan(decision.answeredAt - decision.askedAt, t) })
+  const head = <span className="step-ask min-w-0 flex-1 text-[12px] text-faint-foreground">
+    <span className="step-ask-member flex min-w-0"><MemberTag roster={detail.roster} appId={decision.appId} onOpen={onOpenMember} /></span>
+    <span title={`${askedWhom}: ${question}`} className="min-w-0 truncate text-subtle-foreground">{question}</span>
+    <span title={replied} className="step-ask-whom min-w-0 truncate">{replied}</span>
+    <span className="step-ask-wait truncate text-right tabular-nums">{waited}</span>
+    <span className="step-ask-time whitespace-nowrap text-right tabular-nums"><AxisTime at={decision.askedAt} /></span>
+    <RowChevron open={open} />
+  </span>
   return <TimelineRow anchor={DECISION_ANCHOR} compact next={next} head={head}
-    node={<span role="img" aria-label={t('Decision')} className="-mx-[3px] -mt-[2px] flex h-[15px] w-[15px] items-center justify-center bg-background text-faint-foreground"><MessageCircle size={12} strokeWidth={2} aria-hidden="true" /></span>} opens expanded={open} onToggle={onToggle}>
-    <div className="mb-2 mt-0.5 space-y-3.5 pl-2.5 pr-1">
-      {asked && markdownPreview(asked).replace(/\n/g, ' ') !== question && <div>
+    node={<span role="img" aria-label={t('Decision')} className="-mx-[2px] -mt-[2px] flex h-[13px] w-[13px] items-center justify-center bg-background text-faint-foreground"><MessageSquare size={10} strokeWidth={2.25} aria-hidden="true" /></span>} opens expanded={open} onToggle={onToggle}>
+    <div className="step-detail">
+      {asked && markdownPreview(asked).replace(/\n/g, ' ') !== question && <section>
         <p className={DETAIL_LABEL}>{t('Question')}</p>
-        <ActivityContent content={asked} full />
-      </div>}
-      <div>
+        <ActivityContent content={asked} full quiet />
+      </section>}
+      <section className="step-detail-last">
         <p className={DETAIL_LABEL}>{t('Reply')} · <AxisTime at={decision.answeredAt} /></p>
-        <ActivityContent content={reply} full />
-      </div>
+        <ActivityContent content={reply} full quiet />
+      </section>
     </div>
   </TimelineRow>
 }
 
-/** A line's first row, level with its node: who it belongs to and where it stands. */
-const BYLINE = 'flex h-5 min-w-0 items-center text-[12px] text-faint-foreground'
+/**
+ * Questions asked back to back, folded into one line on the same columns: how many, who
+ * replied, when the first was asked, and how long the work waited on them in all. Unfolded,
+ * each question follows as its own line.
+ */
+function DecisionRun({ decisions, next, detail, open, onToggle }: {
+  decisions: readonly AnsweredDecision[]; next: StepState | undefined; detail: TeamDetail; open: boolean; onToggle: () => void
+}) {
+  const { t } = useTranslation()
+  const names = [...new Set(decisions.map(decision => memberAnswererName(detail.roster, decision.appId, t)))]
+  const replied = names.length === 1 && names[0] === t('You') ? t('You replied')
+    : t('{{owner}} replied', { owner: new Intl.ListFormat(getCurrentLanguage(), { style: 'narrow', type: 'conjunction' }).format(names) })
+  const waited = t('Waited {{time}} in all', { time: formatSpan(unionLength(decisions.map(decision => [decision.askedAt, decision.answeredAt])), t) })
+  const count = t('{{count}} confirmations', { count: decisions.length })
+  const head = <span className="step-ask min-w-0 flex-1 text-[12px] text-faint-foreground">
+    <span className="step-ask-member min-w-0 truncate font-medium text-subtle-foreground">{count}</span>
+    <span title={replied} className="step-row-main min-w-0 truncate">{replied}</span>
+    <span title={waited} className="step-ask-wait truncate text-right tabular-nums">{waited}</span>
+    <span className="whitespace-nowrap text-right tabular-nums"><AxisTime at={decisions[0].askedAt} /></span>
+    <RowChevron open={open} />
+  </span>
+  return <TimelineRow anchor={DECISION_ANCHOR} compact next={next} head={head} pinned={false}
+    node={<span role="img" aria-label={count} className="-mx-[2px] -mt-[2px] flex h-[13px] w-[13px] items-center justify-center bg-background text-faint-foreground"><MessagesSquare size={10} strokeWidth={2.25} aria-hidden="true" /></span>} opens expanded={open} onToggle={onToggle} />
+}
+
+/** A line's unfold mark: nearly every line has one, so it shows only on the line pointed at, focused or unfolded. */
+function RowChevron({ open }: { open: boolean }) {
+  return <ChevronRight size={14} aria-hidden="true" className={`text-faint-foreground transition-transform ${open ? 'rotate-90' : 'opacity-0 group-hover/row:opacity-100 group-focus-visible/row:opacity-100'}`} />
+}
 
 /** Who a line belongs to; a member of this work leads to what it did here without unfolding the line. */
 function MemberTag({ roster, appId, onOpen }: { roster: readonly RosterMember[]; appId: string | null; onOpen: (appId: string) => void }) {
@@ -259,10 +333,13 @@ function MemberTag({ roster, appId, onOpen }: { roster: readonly RosterMember[];
   </span>
 }
 
-/** One line of the timeline: a node on the axis and a head that may unfold in place. `compact` is a quiet one-row line. */
-function TimelineRow({ next, node, head, opens, expanded, onToggle, action, anchor, compact, children }: {
+/**
+ * One line of the timeline: a node on the axis and a head that may unfold in place. `compact` is a quiet one-row line.
+ * An unfolded head stays pinned while its detail scrolls by, unless `pinned` is off (its detail is the lines after it).
+ */
+function TimelineRow({ next, node, head, opens, expanded, onToggle, anchor, compact, pinned = expanded, children }: {
   next: StepState | undefined; node: ReactNode; head: ReactNode
-  opens: boolean; expanded: boolean; onToggle: () => void; action?: ReactNode; anchor?: string; compact?: boolean; children: ReactNode
+  opens: boolean; expanded: boolean; onToggle: () => void; anchor?: string; compact?: boolean; pinned?: boolean; children?: ReactNode
 }) {
   const headRef = useRef<HTMLDivElement>(null)
   // Collapsing from the pinned header would leave it far above; bring it back into view.
@@ -270,7 +347,7 @@ function TimelineRow({ next, node, head, opens, expanded, onToggle, action, anch
     onToggle()
     if (expanded) requestAnimationFrame(() => headRef.current?.scrollIntoView({ block: 'nearest' }))
   }
-  const pin = expanded ? 'sticky top-[var(--page-sticky-top,0px)] z-[2]' : ''
+  const pin = pinned ? 'sticky top-[var(--page-sticky-top,0px)] z-[2]' : ''
   const line = `flex min-w-0 flex-1 items-center gap-2 rounded-[10px] px-2.5 text-left ${compact ? 'py-1' : 'py-2'}`
   return <li data-step-anchor={anchor} className="relative grid grid-cols-[9px_1fr] gap-x-2.5">
     {next && <span aria-hidden="true" className={`absolute bottom-[-11px] left-[4px] w-0 border-l ${compact ? 'top-[23px]' : 'top-[25px]'} ${next === 'todo' ? 'border-dashed border-faint-foreground/40' : LINE_WALKED}`} />}
@@ -278,16 +355,15 @@ function TimelineRow({ next, node, head, opens, expanded, onToggle, action, anch
     <div className="min-w-0 pb-1">
       <div ref={headRef} className={`flex scroll-mt-[var(--page-sticky-top,0px)] items-start gap-1.5 ${expanded ? `${pin} rounded-[10px] bg-background` : ''}`}>
         {opens
-          ? <button onClick={toggle} aria-expanded={expanded} className={`${line} transition-colors hover:bg-secondary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${expanded ? 'bg-secondary/60' : ''}`}>{head}</button>
+          ? <button onClick={toggle} aria-expanded={expanded} className={`group/row ${line} transition-colors hover:bg-secondary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${expanded ? 'bg-secondary/60' : ''}`}>{head}</button>
           : <div className={line}>{head}</div>}
-        {action}
       </div>
       {expanded && children}
     </div>
   </li>
 }
 
-const DETAIL_LABEL = 'text-[11.5px] font-medium text-faint-foreground'
+const DETAIL_LABEL = 'text-[12px] font-medium leading-5 text-subtle-foreground'
 
 function StepDetail({ brief, updates, result, resultRef, data }: {
   brief: TeamActivity | null; updates: TeamActivity[]; result: string | null; resultRef: string | null; data: TaskActivityData
@@ -297,29 +373,29 @@ function StepDetail({ brief, updates, result, resultRef, data }: {
   const fileName = resultRef ? resultRef.split(/[\\/]/).pop() || resultRef : null
   const dot = fileName ? fileName.lastIndexOf('.') : -1
   const canOpen = !!resultRef && data.artifacts.has(resultRef)
-  return <div className="mb-2 mt-0.5 space-y-3.5 pl-2.5 pr-1">
-    {brief && <div>
+  return <div className="step-detail">
+    {brief && <section>
       <p className={DETAIL_LABEL}>{t('Assignment')}</p>
-      <ActivityContent content={brief.body || brief.subject} full />
-    </div>}
-    {updates.length > 0 && <div>
+      <ActivityContent content={brief.body || brief.subject} full quiet />
+    </section>}
+    {updates.length > 0 && <section>
       <p className={DETAIL_LABEL}>{t('Progress')}</p>
-      <ol className="mt-1.5 space-y-1">
+      <ol className="mt-1 space-y-1">
         {updates.map((update, index) => <li key={update.id} className="flex gap-3 text-[12.5px] leading-5">
           <span className="shrink-0 whitespace-nowrap tabular-nums text-faint-foreground">{taskTime(update.createdAt) !== null && <AxisTime at={taskTime(update.createdAt)!} />}</span>
           <span className="min-w-0 break-words text-foreground/85">{[update.status && update.status !== updates[index - 1]?.status ? statusLabels[update.status] : null, update.subject.trim() || null].filter(Boolean).join(' · ')}</span>
         </li>)}
       </ol>
-    </div>}
-    {(result || fileName) && <div>
+    </section>}
+    {(result || fileName) && <section className="step-detail-last">
       <p className={DETAIL_LABEL}>{t('Result')}</p>
-      {result && <ActivityContent content={result} full />}
+      {result && <ActivityContent content={result} full quiet />}
       {fileName && (canOpen
         ? <button onClick={() => data.artifacts.open(resultRef!)} title={fileName} className="mt-2 inline-flex max-w-full items-center gap-2 rounded-lg border border-border-soft bg-card px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-secondary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
           <FileIcon extension={dot > 0 ? fileName.slice(dot + 1) : ''} size={16} className="shrink-0" /><span className="min-w-0 truncate">{fileName}</span>
         </button>
         : <p title={resultRef!} className="mt-2 flex min-w-0 items-center gap-2 text-[12.5px] text-subtle-foreground"><FileIcon extension={dot > 0 ? fileName.slice(dot + 1) : ''} size={16} className="shrink-0" /><span className="min-w-0 truncate">{fileName}</span></p>)}
-    </div>}
+    </section>}
   </div>
 }
 
@@ -356,12 +432,8 @@ function StepNode({ state }: { state: StepState }) {
   </span>
 }
 
-const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-const shortDate = (at: number) => new Date(at).toLocaleDateString([], { month: 'numeric', day: 'numeric' })
-
 /** Clock time, with the date before it when it is not today. */
 function AxisTime({ at }: { at: number }) {
   const date = new Date(at)
-  const today = date.toDateString() === new Date().toDateString()
-  return <time dateTime={date.toISOString()} title={date.toLocaleString()}>{today ? clock(at) : `${shortDate(at)} ${clock(at)}`}</time>
+  return <time dateTime={date.toISOString()} title={date.toLocaleString()}>{formatRunStart(at)}</time>
 }
