@@ -1,8 +1,6 @@
 /**
  * Unit tests for parseCatalogModelCapabilities — the provider-neutral
- * capability extractor shared by the main-process model fetch
- * (api-validator.service.ts) and the renderer preset-gateway hook
- * (usePresetModels.ts).
+ * capability extractor behind every model-list fetch.
  *
  * Fixtures mirror real shapes rather than invented ones:
  *   - The OpenRouter fixture is the exact field set OpenRouter's

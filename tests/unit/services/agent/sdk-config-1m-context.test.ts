@@ -129,15 +129,15 @@ describe('applyCC1mContextUnlock', () => {
     ).toBe('custom-large[1m]')
   })
 
-  it('matches DeepSeek-Chat preset (131K) — no unlock needed', () => {
+  it('matches the qwen3-72b preset (131K) — no unlock needed', () => {
     // Real-world preset from model-capabilities.json; CC's default already
     // covers it, so no [1m] decoration.
     expect(
-      applyCC1mContextUnlock('deepseek-chat', caps({
-        maxOutputTokens: 64_000,
+      applyCC1mContextUnlock('qwen3-72b', caps({
+        maxOutputTokens: 16_384,
         contextWindow: 131_072,
       }))
-    ).toBe('deepseek-chat')
+    ).toBe('qwen3-72b')
   })
 
   it('matches a 1M custom model — unlock fires', () => {

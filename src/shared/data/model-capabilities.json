@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updatedAt": "2026-11-02",
+  "updatedAt": "2026-12-01",
   "vision": {
     "allowlist": [
       "vision", "-vl", "pixtral", "paligemma", "cogvlm",
@@ -187,7 +187,7 @@
       "contextWindow": 200000,
       "maxOutputTokens": 64000,
       "vision": false,
-      "thinking": false
+      "thinking": true
     },
     "kimi-": {
       "displayName": "Kimi",
@@ -268,22 +268,6 @@
       "provider": "deepseek",
       "contextWindow": 200000,
       "maxOutputTokens": 64000,
-      "vision": false,
-      "thinking": true
-    },
-    "deepseek-chat": {
-      "displayName": "DeepSeek V3 (Legacy)",
-      "provider": "deepseek",
-      "contextWindow": 128000,
-      "maxOutputTokens": 8192,
-      "vision": false,
-      "thinking": false
-    },
-    "deepseek-reasoner": {
-      "displayName": "DeepSeek R1 (Legacy)",
-      "provider": "deepseek",
-      "contextWindow": 128000,
-      "maxOutputTokens": 65536,
       "vision": false,
       "thinking": true
     },
@@ -484,6 +468,54 @@
       "provider": "moonshot",
       "contextWindow": 200000,
       "maxOutputTokens": 65536,
+      "vision": true,
+      "thinking": true
+    },
+    "kimi-k2-thinking": {
+      "displayName": "Kimi K2 Thinking",
+      "provider": "moonshot",
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
+      "vision": true,
+      "thinking": true
+    },
+    "kimi-k2-thinking-turbo": {
+      "displayName": "Kimi K2 Thinking Turbo",
+      "provider": "moonshot",
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
+      "vision": true,
+      "thinking": true
+    },
+    "kimi-k2-turbo-preview": {
+      "displayName": "Kimi K2 Turbo",
+      "provider": "moonshot",
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
+      "vision": true,
+      "thinking": true
+    },
+    "kimi-k2-0905-preview": {
+      "displayName": "Kimi K2 0905",
+      "provider": "moonshot",
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
+      "vision": true,
+      "thinking": true
+    },
+    "kimi-k2-0905": {
+      "displayName": "Kimi K2 0905",
+      "provider": "moonshot",
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
+      "vision": true,
+      "thinking": true
+    },
+    "kimi-k2-instruct-0905": {
+      "displayName": "Kimi K2 Instruct 0905",
+      "provider": "moonshot",
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
       "vision": true,
       "thinking": true
     },

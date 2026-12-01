@@ -11,10 +11,21 @@
  * bypass rules mean: "*" every host; ".example.com" and "*.example.com" the
  * subdomains, not example.com itself; any other host only itself; "host:port"
  * that port only; "10.0.0.0/8" an IP range. The main process matches requests
- * that way and the AI Browser gets the same rules. A child process gets the
- * entries as written and reads them by its own rules, some of which also count
- * example.com for ".example.com" — so ".example.com" plus "example.com" means
- * the same everywhere.
+ * that way and the AI Browser gets the same rules while it follows the
+ * Settings proxy. A child process gets the entries as written and reads them
+ * by its own rules, some of which also count example.com for ".example.com" —
+ * so ".example.com" plus "example.com" means the same everywhere.
+ *
+ * While the Settings proxy is on the internet, the private IPv4 ranges (10/8,
+ * 172.16/12, 192.168/16) join that list: such a proxy cannot reach an intranet
+ * gateway (see proxyIsOnInternet). A proxy on this computer (127.0.0.0/8, ::1,
+ * localhost: a local client that applies its own rules, or an SSH tunnel into
+ * the intranet) or at a private, link-local or shared 100.64/10 address (it
+ * may be the intranet's own proxy, or a node of an overlay network such as
+ * Tailscale) keeps receiving them. Names are never resolved, so any
+ * other hostname counts as being on the internet. Where the system proxy is the
+ * route its own rules decide, and a `proxyOnly` host inside a range still takes
+ * the proxy.
  *
  * A server deployment on a split network (an intranet reached directly, a few
  * public services reachable only through an egress proxy) can also name the
@@ -30,6 +41,23 @@ import { isServerMode } from '../foundation/runtime-mode'
 
 /** Reached directly by every route: the loopback router and other local services. */
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]']
+
+/** Private IPv4 ranges a proxy on the internet cannot route. */
+export const PRIVATE_IPV4_RANGES: readonly string[] = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']
+
+/**
+ * Addresses on this computer or a private, link-local or shared (100.64/10:
+ * carrier-grade NAT, overlay networks such as Tailscale) network, where a
+ * proxy may be the way into a private network.
+ */
+const NON_PUBLIC_ADDRESSES = new BlockList()
+for (const range of [...PRIVATE_IPV4_RANGES, '127.0.0.0/8', '169.254.0.0/16', '0.0.0.0/8', '100.64.0.0/10']) {
+  const [address, bits] = range.split('/')
+  NON_PUBLIC_ADDRESSES.addSubnet(address, Number(bits), 'ipv4')
+}
+for (const [address, bits] of [['::', 128], ['::1', 128], ['fe80::', 10], ['fc00::', 7]] as const) {
+  NON_PUBLIC_ADDRESSES.addSubnet(address, bits, 'ipv6')
+}
 
 const PROXY_URL_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'] as const
 
@@ -82,12 +110,40 @@ function endpointHostPort(url: string): string {
   }
 }
 
-/** Local addresses, then the inherited NO_PROXY, then the hosts listed in Settings. */
+/**
+ * Whether a proxy is on the internet, so that it cannot reach a private
+ * network: a public IP address or any hostname except `localhost`, which is
+ * never resolved. Not a proxy on this computer or at a private or link-local
+ * address, nor a missing or unreadable one: those keep every host on the proxy.
+ */
+export function proxyIsOnInternet(proxy: string | null | undefined): boolean {
+  if (!proxy) return false
+  let hostname: string
+  try {
+    // Read under http: so a socks5://127.1 host is normalised like any URL host.
+    hostname = new URL(`http://${proxy.replace(SCHEME, '')}`).hostname.toLowerCase().replace(/\.$/, '')
+  } catch {
+    return false
+  }
+  const address = hostname.replace(/^\[(.*)\]$/, '$1')
+  const family = isIP(address)
+  if (family !== 0) return !NON_PUBLIC_ADDRESSES.check(address, family === 4 ? 'ipv4' : 'ipv6')
+  return hostname !== 'localhost'
+}
+
+export interface ProxyBypassOptions {
+  /** Include the private IPv4 ranges (default true). */
+  privateRanges?: boolean
+}
+
+/** Local addresses, the private ranges unless left out, the inherited NO_PROXY, then the hosts listed in Settings. */
 export function proxyBypassList(
   settings: ProxySettings | undefined,
-  inherited: ReadonlyArray<string | undefined> = []
+  inherited: ReadonlyArray<string | undefined> = [],
+  options: ProxyBypassOptions = {}
 ): string[] {
-  return parseBypassList([...LOCAL_HOSTS, ...inherited, settings?.noProxy].filter(Boolean).join(','))
+  const builtIn = options.privateRanges === false ? LOCAL_HOSTS : [...LOCAL_HOSTS, ...PRIVATE_IPV4_RANGES]
+  return parseBypassList([...builtIn, ...inherited, settings?.noProxy].filter(Boolean).join(','))
 }
 
 type BypassRule =
@@ -196,7 +252,10 @@ export function mcpServerUrls(servers: Record<string, unknown> | null | undefine
  *
  * `sessionUrls` are the endpoints the process is known to reach (model API,
  * remote MCP servers). Under `proxyOnly`, the hosts of those it excludes are
- * added to NO_PROXY; without `proxyOnly` they change nothing.
+ * added to NO_PROXY; without `proxyOnly` they change nothing. The private
+ * ranges join NO_PROXY only when the Settings or deployment proxy is on the
+ * internet and `proxyOnly` is not set, so a proxied private host still takes
+ * the proxy.
  */
 export function applyProxyEnv(
   env: Record<string, string | number | undefined>,
@@ -217,7 +276,8 @@ export function applyProxyEnv(
 
   const noProxy = proxyBypassList(
     { noProxy: [settings?.noProxy, ...excluded].filter(Boolean).join(',') },
-    [env.NO_PROXY, env.no_proxy].map(value => value?.toString())
+    [env.NO_PROXY, env.no_proxy].map(value => value?.toString()),
+    { privateRanges: proxyIsOnInternet(proxy) && proxyOnly.length === 0 }
   ).join(',')
   env.NO_PROXY = noProxy
   env.no_proxy = noProxy

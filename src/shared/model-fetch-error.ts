@@ -1,3 +1,5 @@
+import { readGatewayError } from './gateway-error-text'
+
 export type ModelFetchErrorCode =
   | 'MODEL_FETCH_UNAUTHORIZED'
   | 'MODEL_FETCH_NOT_FOUND'
@@ -11,8 +13,6 @@ export interface ModelFetchFailure {
   detail?: string
 }
 
-const MAX_DETAIL_LENGTH = 200
-
 export class ModelFetchError extends Error {
   readonly code: ModelFetchErrorCode
   readonly detail?: string
@@ -23,25 +23,6 @@ export class ModelFetchError extends Error {
     this.code = failure.code
     this.detail = failure.detail
   }
-}
-
-function sanitizeDetail(value: unknown, apiKey: string): string | undefined {
-  if (typeof value !== 'string') return undefined
-
-  let detail = apiKey ? value.split(apiKey).join('[REDACTED]') : value
-  detail = detail
-    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-
-  if (!detail) return undefined
-
-  const characters = Array.from(detail)
-  if (characters.length > MAX_DETAIL_LENGTH) {
-    return `${characters.slice(0, MAX_DETAIL_LENGTH - 1).join('')}…`
-  }
-
-  return detail
 }
 
 function codeForStatus(status: number): ModelFetchErrorCode {
@@ -56,23 +37,7 @@ export function modelFetchFailureFromResponse(
   body: string,
   apiKey: string
 ): ModelFetchFailure {
-  let detail: string | undefined
-
-  try {
-    const parsed = JSON.parse(body) as {
-      error?: { message?: unknown }
-      message?: unknown
-    }
-    const nestedMessage = parsed.error?.message
-    detail = sanitizeDetail(
-      typeof nestedMessage === 'string' ? nestedMessage : parsed.message,
-      apiKey
-    )
-  } catch {
-    detail = undefined
-  }
-
-  return { code: codeForStatus(status), detail }
+  return { code: codeForStatus(status), detail: readGatewayError(body, apiKey).message }
 }
 
 export function modelFetchFailureFromError(error: unknown): ModelFetchFailure {

@@ -5,7 +5,12 @@
  */
 import { rawRpcMethod, type RpcResponse } from '../define'
 
-/** The route the app's requests to Claude and ChatGPT take now; `address` is host:port only. */
+/**
+ * The route the app's requests to Claude and ChatGPT take now; `address` is
+ * host:port only. `listed` is a skip rule matching the address (the Settings
+ * list, a built-in local or private address, a server's proxy-only list)
+ * rather than no proxy being found.
+ */
 export type ProxyRouteInfo =
   | { kind: 'proxy'; via: 'settings' | 'system'; address: string }
   | { kind: 'direct'; listed: boolean }

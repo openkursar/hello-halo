@@ -1,0 +1,232 @@
+version: 1
+id: models.key-model-list
+module: models
+title:
+  en: See an API-key account's own models when its key is entered
+  zh: 输入 API Key 后自动看到该 Key 的模型
+story:
+  en: I paste an API key and the models that key can use appear for me to pick from; I never have to ask for the list or type a model name, and when the gateway refuses, it tells me in its own words and I can try again.
+  zh: 我粘贴 API Key 后，该 Key 可用的模型会自动出现供我选择；无需自己获取列表或输入模型名，网关拒绝时会用它自己的话告诉我，并可重试。
+basis: proposed
+references:
+  - src/renderer/components/settings/ProviderSelector.tsx
+  - src/renderer/components/settings/ApiKeyField.tsx
+  - src/renderer/components/settings/ModelDropdown.tsx
+  - src/renderer/components/settings/model-list.ts
+  - src/renderer/components/settings/preset-entry.ts
+  - src/renderer/components/settings/AISourceCard.tsx
+  - src/renderer/hooks/useModelListFetch.ts
+  - src/renderer/utils/model-list-fetcher.ts
+  - src/renderer/utils/model-list-failure.ts
+  - tests/e2e/specs/acceptance-model-list-on-entry.spec.ts
+promises:
+  on-entry:
+    en: Entering an API key (pasting it, leaving the field or pressing Enter) reads the models that key can use from its gateway and lists them, preferred models first, in a searchable list. Typing alone asks nothing, and a key (with its address) that was already read is not asked again.
+    zh: 输入 API Key（粘贴、离开输入框或按回车）后，会从其网关读取该 Key 可用的模型，并在可搜索的列表中显示，优先模型排在最前。仅输入字符不会发起请求，已读取过的 Key（及地址）不会重复请求。
+  start:
+    en: A new account starts on the first preferred model the list contains, and offers the preferred models before any list has been read. Add pressed while the list is still loading waits for it, and the account is saved with the key as it was read, without stray spaces.
+    zh: 新账户从列表中第一个优先模型开始，在读取到列表之前提供优先模型。列表加载期间点击添加会等待列表返回，账户保存的是读取列表时所用的 Key（不含多余空白）。
+  refusal:
+    en: When the gateway refuses the key, its own words appear under the key with a Retry; the key stays, a custom model ID can still be used, and a new account is not saved while the gateway refuses its key unless the person gives the model ID themselves; a saved account may take such a key, and its card then says the gateway refused it. The reason saving waits shows with the refusal, or by Add when Add was pressed while the list was loading.
+    zh: 网关拒绝该 Key 时，网关自己的说明显示在 Key 输入框下方并可重试；Key 保留，仍可使用自定义模型 ID；网关拒绝新账户的 Key 时，除非本人给出模型 ID，否则不会保存该账户；已保存的账户可以改用这样的 Key，账户卡片随后会说明网关拒绝了它。保存需等待的原因显示在拒绝说明旁；如果是在列表加载期间点击了添加，则显示在添加按钮旁。
+  unreachable:
+    en: A gateway that cannot be reached says nothing about the key, so the account can still be added with the model it offers; the account's own refresh settles the list later.
+    zh: 网关无法连接时无法判断 Key 是否有效，仍可用所提供的模型添加账户；账户自身的刷新稍后会更新列表。
+  new-key:
+    en: A new account's list belongs to the key it was read with; entering another key goes back to what a new account offers, and entering a key again reads its list again. A saved account keeps its saved list until the new key's list arrives.
+    zh: 新账户的列表属于读取它时所用的 Key；改用另一个 Key 会回到新账户的初始状态，再次输入某个 Key 时会重新读取它的列表。已保存账户在新 Key 的列表到达之前保留原有列表。
+  typed:
+    en: A model ID the person typed is saved as their own, even one the gateway lists (keeping the gateway's name for it), and stays in the account's list when the list is read again; a model picked from the list is not marked. The first-run Custom API form does the same, and a model a connection test filled in there is not the person's own.
+    zh: 本人输入的模型 ID 作为其自己的模型保存，即使网关已列出该模型（保留网关给出的名称），再次读取列表后仍保留在账户列表中；从列表中选择的模型不会被标记。首次引导的自定义 API 表单同样如此，连接测试自动填入的模型不算本人输入。
+  chosen:
+    en: Opening a saved account's editor and leaving its fields asks nothing, and reading the list again keeps the model the person chose while the gateway still lists it.
+    zh: 打开已保存账户的编辑器并离开输入框不会发起请求，再次读取列表时，只要网关仍列出该模型，就保留本人选择的模型。
+  address:
+    en: A form whose address can be edited asks only once both the address and the key are entered, and does not ask again when the address is left unchanged. In a new account whose address is only the entry's prefilled default (the OpenAI-compatible or Claude-protocol entry, a self-hosted proxy), the key is sent nowhere on its own until the person enters the address; a vendor's own endpoint and a preset's fixed gateway count as entered, and Fetch Models always asks.
+    zh: 可编辑地址的表单只在地址和 Key 都已输入时才请求；地址未改变时不会重复请求。新账户的地址若只是入口预填的默认值（OpenAI 兼容或 Claude 协议入口、自建代理），在本人填写地址之前 Key 不会被自动发往任何地方；厂商自己的端点和预设的固定网关视为已填写，“获取模型”始终会请求。
+  refused-account:
+    en: An account whose gateway refused its requests says so on its card, with the gateway's own words and a way to edit the account.
+    zh: 网关拒绝其请求的账户会在卡片上说明，并显示网关自己的说明和编辑入口。
+questions:
+  - en: The first-run Custom API form does not read the list when the key is entered; it reads it when the account is saved. Should it follow the same entry rule?
+    zh: 首次引导的自定义 API 表单不会在输入 Key 时读取列表，而是在保存时读取。是否应遵循同样的输入规则？
+  - en: Claude-protocol (Anthropic) endpoints are only asked when the person presses Fetch Models, because a bearer-key model list is not what they answer. Is that the intended scope?
+    zh: Claude 协议（Anthropic）端点仅在点击“获取模型”时才请求，因为它们不按 Bearer Key 方式返回模型列表。这是否符合预期范围？
+scenarios:
+  - id: models.key-model-list.entry-loads-list
+    title:
+      en: Enter a key and pick from its models
+      zh: 输入 Key 后从其模型中选择
+    verifies: [on-entry]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: A preset gateway that lists several models and prefers two of them; a local stub serves the list and counts requests.
+        zh: 预设网关列出多个模型并有两个优先模型；本地桩服务返回列表并统计请求。
+    steps:
+      - en: Open the preset in Settings, type the key one character at a time, then leave the field; return to the field and leave it again; open the list and search it.
+        zh: 在设置中打开该预设，逐字输入 Key，然后离开输入框；再次进入并离开；打开列表并搜索。
+    expected:
+      - en: Typing sends no request. Leaving the field sends exactly one, the list shows every model with the preferred ones first, and leaving the unchanged field again sends none. The search narrows the list and a pick is selected.
+        zh: 输入过程不发送请求；离开输入框恰好发送一次请求，列表显示所有模型且优先模型在前；再次离开未改变的输入框不再请求。搜索可缩小列表，所选模型被选中。
+    notes:
+      en: The real app runs against a local stub gateway; no vendor service is contacted.
+      zh: 真实应用对接本地桩网关，不访问任何厂商服务。
+  - id: models.key-model-list.paste-and-enter
+    title:
+      en: Paste a key, or press Enter in the key field
+      zh: 粘贴 Key 或在 Key 输入框按回车
+    verifies: [on-entry]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - en: Paste the key from the clipboard into the field; then replace it with another key and press Enter.
+        zh: 从剪贴板粘贴 Key；再换成另一个 Key 并按回车。
+    expected:
+      - en: Each of the two entries sends exactly one request, and the second key, which the gateway does not know, shows the gateway's refusal while the field keeps what was typed.
+        zh: 两次输入各恰好发送一次请求；网关不认识的第二个 Key 显示网关的拒绝说明，输入框保留所输入内容。
+  - id: models.key-model-list.refusal
+    title:
+      en: The gateway refuses the key
+      zh: 网关拒绝该 Key
+    verifies: [refusal]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: The stub answers the model request with a plain-text 403 that names the network.
+        zh: 桩服务对模型请求返回指明网络问题的纯文本 403。
+    steps:
+      - en: Enter the key and leave the field; try Add; choose a custom model ID; leave the field again; let the stub answer normally and press Retry; then enter another key the stub refuses after a delay and press Add before it answers.
+        zh: 输入 Key 并离开输入框；尝试添加；选择自定义模型 ID；再次离开输入框；让桩服务恢复正常并点击重试；再输入另一个会被桩服务延迟拒绝的 Key，并在其返回前点击添加。
+    expected:
+      - en: The gateway's words appear under the key with a Retry and a note that saving waits; the key stays. Add is unavailable until a custom model ID is given. Leaving the field again sends no request, and Retry reads the list and clears the refusal. Add pressed before the second refusal saves nothing; the refusal shows under the key and the reason saving waits shows by Add.
+        zh: 网关的说明显示在 Key 下方，并带有重试和“保存需等待”的提示；Key 保留。给出自定义模型 ID 之前无法添加。再次离开输入框不再请求，重试后读取到列表并清除拒绝提示。在第二次拒绝返回前点击添加不会保存；拒绝说明显示在 Key 下方，保存需等待的原因显示在添加按钮旁。
+  - id: models.key-model-list.key-change-and-unreachable
+    title:
+      en: Another key starts over; an unreachable gateway still lets the account be added
+      zh: 换一个 Key 重新开始；网关无法连接时仍可添加账户
+    verifies: [new-key, unreachable]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - en: Read a list with one key, then enter a different key that the gateway refuses; then make the gateway unreachable, enter the right key and add the account.
+        zh: 先用一个 Key 读取列表，再输入网关拒绝的另一个 Key；然后让网关无法连接，输入正确的 Key 并添加账户。
+    expected:
+      - en: The different key shows only the models a new account offers, before and after it is refused, and cannot be added. With the gateway unreachable the account is added with the offered preferred model, and nothing else is saved in its list.
+        zh: 另一个 Key 在被拒绝前后都只显示新账户提供的模型，且无法添加。网关无法连接时，账户以所提供的优先模型添加，其列表中不保存其他模型。
+  - id: models.key-model-list.add-while-loading
+    title:
+      en: Add while the list is still loading
+      zh: 列表加载期间点击添加
+    verifies: [start]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: The stub delays its answer; the preset names its own default account name.
+        zh: 桩服务延迟返回；预设带有自己的默认账户名称。
+    steps:
+      - en: Enter a key with stray spaces and a line break around it and press Add before the list arrives.
+        zh: 输入前后带多余空格和换行的 Key，在列表返回之前点击添加。
+    expected:
+      - en: The model picker shows that the models are loading and Add waits, then one account is saved, named as the preset names it, on the first preferred model, with the key trimmed and the whole list the gateway returned, after a single request.
+        zh: 模型选择器显示正在加载模型，添加按钮等待，随后保存一个按预设命名的账户，使用第一个优先模型，Key 已去除空白，列表为网关返回的完整列表，且只发出一次请求。
+  - id: models.key-model-list.typed-model
+    title:
+      en: A model ID typed by hand
+      zh: 手动输入的模型 ID
+    verifies: [typed]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - en: Read the list, switch to a custom model ID the gateway does not list, apply it and add the account; then open the account, read the list again and save.
+        zh: 读取列表，切换为网关未列出的自定义模型 ID，应用并添加账户；然后打开账户，再次读取列表并保存。
+    expected:
+      - en: The account is saved on the typed model, which is marked as the person's own, and it is still in the list, marked, after the list is read again.
+        zh: 账户以该手动输入的模型保存，并标记为本人所有；再次读取列表后它仍在列表中且保持标记。
+    notes:
+      en: A typed ID the gateway already lists, a pick from the list, and the first-run form (typed versus filled in by a connection test) are pinned by tests/unit/renderer/provider-selector-key-list.test.ts, model-list-presentation.test.ts and custom-api-setup-form.test.ts.
+      zh: 网关已列出的手输 ID、从列表中选择的模型，以及首次引导表单（手输与连接测试自动填入的区别）由 tests/unit/renderer/provider-selector-key-list.test.ts、model-list-presentation.test.ts 和 custom-api-setup-form.test.ts 固定。
+  - id: models.key-model-list.edit-keeps-choice
+    title:
+      en: Edit a saved account
+      zh: 编辑已保存账户
+    verifies: [chosen, new-key]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - en: Open a saved account's editor, leave the key field untouched, then with surrounding spaces; enter a key the gateway refuses and then the right key again; press Fetch Models and save.
+        zh: 打开已保存账户的编辑器，不改动并离开 Key 输入框，再加上前后空格；输入网关拒绝的 Key，再改回正确的 Key；点击“获取模型”并保存。
+    expected:
+      - en: Nothing is asked for the unchanged key, with or without spaces. The refused key leaves the saved list and model in place and does not hold the saved account back; entering the right key again reads its list once. Fetch Models sends one request and keeps the chosen model while it is listed.
+        zh: 未改变的 Key（含或不含空格）不会发起请求。被拒绝的 Key 保留原列表和模型，且不会阻止保存已有账户；重新输入正确的 Key 时读取一次列表。获取模型发送一次请求，只要仍被列出就保留所选模型。
+  - id: models.key-model-list.generic-address
+    title:
+      en: A form with an editable address
+      zh: 可编辑地址的表单
+    verifies: [address, start]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - en: "Add an OpenAI-compatible account in Settings: enter the key with the prefilled official address and leave the field, then enter the gateway's address and leave it, then leave the unchanged address again; then change the key and back and press Save straight from the key field."
+        zh: 在设置中添加 OpenAI 兼容账户：在预填官方地址的情况下输入 Key 并离开，再输入网关地址并离开，然后再次离开未改变的地址；再修改 Key 后改回，并直接从 Key 输入框点击保存。
+    expected:
+      - en: With only the prefilled address the key is sent nowhere (no loading, no answer, no request at the gateway); entering the address asks once and shows the list; leaving the unchanged address asks nothing. Save waits for the list that leaving the key starts and saves the account on its first model with the whole list.
+        zh: 只有预填地址时 Key 不会被发往任何地方（无加载、无答复、网关无请求）；填写地址后请求一次并显示列表；离开未改变的地址不再请求。点击保存会等待离开 Key 输入框时发起的列表请求，并以第一个模型和完整列表保存账户。
+    notes:
+      en: No request leaving for the real official address is shown by the absence of any loading state or answer under the key; unit tests pin that the form sends nothing (tests/unit/renderer/provider-selector-key-requests.test.ts).
+      zh: 未向真实官方地址发出请求，由 Key 下方没有任何加载状态或答复来体现；表单不发送请求由单元测试固定（tests/unit/renderer/provider-selector-key-requests.test.ts）。
+  - id: models.key-model-list.refused-card
+    title:
+      en: The card of an account the gateway refused
+      zh: 被网关拒绝的账户卡片
+    verifies: [refused-account]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: A saved account carries the refusal its last model refresh recorded, with the gateway's words.
+        zh: 已保存账户带有其最近一次模型刷新记录的拒绝信息及网关的说明。
+    steps:
+      - en: Open Settings, open the account's card and press Edit.
+        zh: 打开设置，展开该账户卡片并点击编辑。
+    expected:
+      - en: The card says the gateway refused the account's requests without claiming the key is invalid; opened, it shows the gateway's words as plain text and Edit leads to the account's key.
+        zh: 卡片说明网关拒绝了该账户的请求，但不断言 Key 无效；展开后以纯文本显示网关的说明，点击编辑可进入该账户的 Key。
+    notes:
+      en: The refusal is seeded in the profile; recording it from a refresh is covered by the background-refresh stories.
+      zh: 拒绝信息预置在资料中；由刷新记录该信息的过程由后台刷新相关场景覆盖。

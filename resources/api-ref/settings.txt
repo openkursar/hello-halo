@@ -72,9 +72,9 @@ POST   /api/ai-sources/set-model                                   Switch the mo
      curl -sX POST "$HALO_API_URL/api/ai-sources/set-model" \
           -H "Authorization: Bearer $HALO_API_TOKEN" \
           -H "Content-Type: application/json" \
-          -d '{"modelId":"deepseek-chat"}'
-     # body: {"modelId":"deepseek-chat"}
-     # out: {"success":true,"data":{"currentId":"<uuid>","currentModel":"deepseek-chat"}}
+          -d '{"modelId":"deepseek-flash"}'
+     # body: {"modelId":"deepseek-flash"}
+     # out: {"success":true,"data":{"currentId":"<uuid>","currentModel":"deepseek-flash"}}
      # note: Applies to what Halo runs next, including this assistant. Switch back the same way.
 
 PUT    /api/ai-sources/sources/<sourceId>                          Edit a configured model source
@@ -143,9 +143,9 @@ POST   /api/model-capabilities/resolve                             Resolve a mod
      curl -sX POST "$HALO_API_URL/api/model-capabilities/resolve" \
           -H "Authorization: Bearer $HALO_API_TOKEN" \
           -H "Content-Type: application/json" \
-          -d '{"modelId":"deepseek-chat","overrides":{"deepseek-chat":{"contextWindow":128000}},"catalogCapability":{"contextWindow":128000,"maxOutputTokens":8192},"catalogSupportsVision":true}'
-     # body: {"modelId":"deepseek-chat","overrides":{"deepseek-chat":{"contextWindow":128000}},"catalogCapability":{"contextWindow":128000,"maxOutputTokens":8192},"catalogSupportsVision":true}
-     # out: {"success":true,"data":{"displayName":"...","provider":"...","contextWindow":128000,"maxOutputTokens":8192,"vision":false,"thinking":false}}
+          -d '{"modelId":"deepseek-flash","overrides":{"deepseek-flash":{"contextWindow":128000}},"catalogCapability":{"contextWindow":128000,"maxOutputTokens":8192},"catalogSupportsVision":true}'
+     # body: {"modelId":"deepseek-flash","overrides":{"deepseek-flash":{"contextWindow":128000}},"catalogCapability":{"contextWindow":128000,"maxOutputTokens":8192},"catalogSupportsVision":true}
+     # out: {"success":true,"data":{"displayName":"...","provider":"...","contextWindow":128000,"maxOutputTokens":8192,"vision":true,"thinking":true}}
      # note: All optional inputs are validated. Catalog data accepts only positive integer contextWindow and maxOutputTokens values within Halo runtime limits; catalogSupportsVision must be a boolean.
      # note: Priority, highest first: user override, then a [1m] model-id suffix (contextWindow only), then catalog data reported by the account server, then a preset entry (exact or model-family), then built-in defaults.
      # note: A context window above 200K is what opts the SDK into extended context — there is no separate switch. A model id ending in [1m] does the same.

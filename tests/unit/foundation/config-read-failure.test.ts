@@ -15,7 +15,6 @@ vi.mock('../../../src/main/foundation/credential-safety', () => ({
 }))
 vi.mock('../../../src/main/services/api-validator.service', () => ({
   validateApiConnection: vi.fn(),
-  fetchModelsFromApi: vi.fn(),
 }))
 
 import {

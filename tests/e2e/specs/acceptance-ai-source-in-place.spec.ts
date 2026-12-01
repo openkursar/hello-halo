@@ -1,7 +1,7 @@
 import type { Locator, Page } from '@playwright/test'
 import type { HaloAPI } from '../../../src/preload'
 import type { HaloConfig } from '../../../src/renderer/types'
-import { test, expect, aiSection, providerField, sourceCard, readProviderConfiguration, modelSettingsAcceptance } from '../fixtures/acceptance-model-settings'
+import { test, expect, aiSection, providerField, sourceCard, readProviderConfiguration, configuredAccounts, beyondModelListReads, modelSettingsAcceptance } from '../fixtures/acceptance-model-settings'
 import { navigateToSettings, navigateToChat, waitForHomePage, setTheme } from '../fixtures/helpers'
 
 test.setTimeout(120000)
@@ -11,18 +11,32 @@ async function seedAccounts(page: Page, url: string, key: string) {
   const results = await page.evaluate(async ({ url, key }) => {
     const halo = (window as unknown as { halo: HaloAPI }).halo
     const results = []
+    // The gateway's own list, so a background model refresh finds nothing to change.
     for (let index = 0; index < 24; index++) results.push(await halo.aiSourcesAddSource({
       id: `inline-account-${index}`, name: `Inline account ${index}`, provider: 'openai', authType: 'api-key',
-      apiUrl: url, apiKey: key, model: 'gpt-4o', availableModels: [{ id: 'gpt-4o', name: 'gpt-4o' }],
+      apiUrl: url, apiKey: key, model: 'gpt-4o', availableModels: [{ id: 'gpt-4o', name: 'gpt-4o' }, { id: 'gpt-4o-mini', name: 'gpt-4o-mini' }],
     }))
     return results.map(result => ({ success: result.success, error: result.error }))
   }, { url, key })
   expect(results.every(result => result.success), JSON.stringify(results)).toBe(true)
+  // Settle the background model reads first, so none lands while a test measures the layout.
+  await expect.poll(() => page.evaluate(async () => {
+    const halo = (window as unknown as { halo: HaloAPI }).halo
+    await halo.refreshStaleModelCatalogs()
+    const config = await halo.getConfig()
+    const sources = (config.data as HaloConfig).aiSources.sources.filter(source => source.id.startsWith('inline-account-'))
+    return sources.length === 24 && sources.every(source => source.liveCatalog === true)
+  }), { timeout: 30000 }).toBe(true)
   await page.reload()
   await waitForHomePage(page)
 }
 
 async function positionEntry(entry: Locator, top = 140) {
+  // Measure only once running transitions (a panel collapsing, an editor closing) have finished.
+  await entry.evaluate(async element => {
+    const finite = element.ownerDocument.getAnimations().filter(animation => animation.effect?.getTiming().iterations !== Infinity)
+    await Promise.allSettled(finite.map(animation => animation.finished))
+  })
   await entry.evaluate((element, top) => {
     let parent = element.parentElement
     while (parent && parent.scrollHeight <= parent.clientHeight + 1) parent = parent.parentElement
@@ -137,7 +151,7 @@ for (const width of [1280, 390]) {
     await window.setViewportSize({ width, height: 844 })
     await seedAccounts(window, providerGateway.url('primary'), providerGateway.key('primary'))
     await navigateToSettings(window)
-    const original = readProviderConfiguration(managementApp.profile)
+    const original = configuredAccounts(managementApp.profile)
     expect(original.sources).toHaveLength(25)
     const addRow = window.locator('[data-ai-add-row]')
     const add = addRow.getByRole('button', { name: 'Add AI Provider', exact: true })
@@ -163,8 +177,8 @@ for (const width of [1280, 390]) {
       await expect(editor).toBeVisible()
       await cancelEditor(card, editor, edit, top)
     }
-    expect(readProviderConfiguration(managementApp.profile)).toEqual(original)
-    expect(providerGateway.requests).toEqual([])
+    expect(configuredAccounts(managementApp.profile)).toEqual(original)
+    expect(beyondModelListReads(providerGateway.requests)).toEqual([])
     const card = sourceCard(window, 'Inline account 23')
     const edit = card.getByRole('button', { name: 'Edit', exact: true })
     if (!await edit.isVisible()) await card.locator('[data-ai-source-header]').click()
@@ -174,14 +188,14 @@ for (const width of [1280, 390]) {
     await expect(editor).toHaveCount(0)
     await expect(card.locator('[data-ai-source-header]')).toBeInViewport()
     await expect(edit).toBeFocused()
-    expect(readProviderConfiguration(managementApp.profile)).toEqual(original)
+    expect(configuredAccounts(managementApp.profile)).toEqual(original)
   })
 
   test(`switching from a partially visible upper editor never moves the target at ${width}px`, modelSettingsAcceptance('models.accounts.in-place-switch', 'none', { width: String(width) }), async ({ window, managementApp, providerGateway }) => {
     await window.setViewportSize({ width, height: 844 })
     await seedAccounts(window, providerGateway.url('primary'), providerGateway.key('primary'))
     await navigateToSettings(window)
-    const original = readProviderConfiguration(managementApp.profile)
+    const original = configuredAccounts(managementApp.profile)
     const upper = sourceCard(window, 'Inline account 20')
     const target = sourceCard(window, 'Inline account 21')
     await upper.locator('[data-ai-source-header]').click()
@@ -229,8 +243,8 @@ for (const width of [1280, 390]) {
     expect(steps.every(step => step.top <= 1 && (Math.abs(step.top) <= 1 || Math.abs(step.top + step.scroll) <= 1)), JSON.stringify(result)).toBe(true)
     await test.info().attach('target-position-frames', { body: JSON.stringify(result), contentType: 'application/json' })
     await expect(upper.getByRole('region')).toHaveCount(0)
-    expect(readProviderConfiguration(managementApp.profile)).toEqual(original)
-    expect(providerGateway.requests).toEqual([])
+    expect(configuredAccounts(managementApp.profile)).toEqual(original)
+    expect(beyondModelListReads(providerGateway.requests)).toEqual([])
   })
 
   test(`a bottom-edge edit scrolls up just enough to reveal its editor at ${width}px`, modelSettingsAcceptance('models.accounts.in-place-bottom', 'none', { width: String(width) }), async ({ window, providerGateway }) => {
@@ -311,7 +325,7 @@ for (const width of [1280, 390]) {
     await window.setViewportSize({ width, height: 844 })
     await seedAccounts(window, providerGateway.url('primary'), providerGateway.key('primary'))
     await navigateToSettings(window)
-    const before = readProviderConfiguration(managementApp.profile)
+    const before = configuredAccounts(managementApp.profile)
     const card = sourceCard(window, 'Inline account 22')
     await card.locator('[data-ai-source-header]').click()
     const remove = card.getByRole('button', { name: 'Delete', exact: true })
@@ -323,7 +337,7 @@ for (const width of [1280, 390]) {
       if (action === 'Escape') await window.keyboard.press('Escape')
       else await confirm.getByRole('button', { name: 'Cancel', exact: true }).click()
       await expect(confirm).toHaveCount(0)
-      expect(readProviderConfiguration(managementApp.profile)).toEqual(before)
+      expect(configuredAccounts(managementApp.profile)).toEqual(before)
     }
     await remove.click()
     await window.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click()
@@ -405,7 +419,7 @@ for (const flow of ['device', 'redirect']) {
     }, flow)
     await installPreset(managementApp.app, providerGateway.url('primary'))
     await navigateToSettings(window)
-    const original = readProviderConfiguration(managementApp.profile)
+    const original = configuredAccounts(managementApp.profile)
     const row = window.locator('[data-ai-provider-row="chatgpt"]')
     const entry = row.getByRole('button').first()
     await positionEntry(row)
@@ -437,15 +451,15 @@ for (const flow of ['device', 'redirect']) {
     await expect(entry).toBeFocused()
     await cancelEditor(account, editing.editor, accountEdit, editing.top)
     expect(await managementApp.app.evaluate(() => (globalThis as unknown as { inlineLoginState: { cancelled: unknown[] } }).inlineLoginState.cancelled)).toEqual([{ provider: 'chatgpt', loginId: `isolated-${flow}-login` }, { provider: 'chatgpt', loginId: `isolated-${flow}-login` }])
-    expect(readProviderConfiguration(managementApp.profile)).toEqual(original)
-    expect(providerGateway.requests).toEqual([])
+    expect(configuredAccounts(managementApp.profile)).toEqual(original)
+    expect(beyondModelListReads(providerGateway.requests)).toEqual([])
   })
 }
 
 test('a refused or pending save keeps the draft and gates other entry points', uiAcceptance('models.accounts.in-place-failure'), async ({ window, managementApp, providerGateway }) => {
   await seedAccounts(window, providerGateway.url('primary'), providerGateway.key('primary'))
   await navigateToSettings(window)
-  const original = readProviderConfiguration(managementApp.profile)
+  const original = configuredAccounts(managementApp.profile)
   const card = sourceCard(window, 'Inline account 23')
   await card.locator('[data-ai-source-header]').click()
   const edit = card.getByRole('button', { name: 'Edit', exact: true })
@@ -473,7 +487,7 @@ test('a refused or pending save keeps the draft and gates other entry points', u
   await managementApp.app.evaluate(() => (globalThis as unknown as { inlineSaveGate: { finish: () => void } }).inlineSaveGate.finish())
   await expect(editor.getByRole('alert')).toHaveText('Save failed')
   await expect(providerField(window, 'Display Name')).toHaveValue('Retained after save refusal')
-  expect(readProviderConfiguration(managementApp.profile)).toEqual(original)
+  expect(configuredAccounts(managementApp.profile)).toEqual(original)
   await cancelEditor(card, editor, edit, top)
 
   const oauth = sourceCard(window, 'Inline OAuth account')
@@ -489,7 +503,7 @@ test('a refused or pending save keeps the draft and gates other entry points', u
   await expect(providerField(window, 'Display Name')).toHaveValue('Retained OAuth draft')
   await expect(opened.editor.getByRole('button', { name: 'Save', exact: true })).toBeEnabled()
   expect(await managementApp.app.evaluate(() => (globalThis as unknown as { inlineSaveGate: { calls: number } }).inlineSaveGate.calls)).toBe(3)
-  expect(readProviderConfiguration(managementApp.profile)).toEqual(original)
+  expect(configuredAccounts(managementApp.profile)).toEqual(original)
   await test.info().attach('oauth-save-failure-reason', { body: JSON.stringify({ reason: await opened.editor.getByRole('alert').innerText(), draft: await providerField(window, 'Display Name').inputValue() }), contentType: 'application/json' })
   await cancelEditor(oauth, opened.editor, oauthEdit, opened.top)
 })
@@ -625,6 +639,7 @@ for (const width of [1280, 390]) for (const theme of ['dark', 'light'] as const)
     await expect(loginRow.getByText('TEST-CODE', { exact: true })).toBeVisible()
     await capture('device')
     await loginRow.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(loginRow.getByText('TEST-CODE', { exact: true })).toHaveCount(0)
     await positionEntry(card)
     await card.getByRole('button', { name: 'Delete', exact: true }).click()
     await expect(window.getByRole('alertdialog', { name: 'Delete this account?', exact: true })).toBeVisible()
@@ -708,7 +723,7 @@ test('synthetic login completion reveals a newly reported OAuth account', uiAcce
   await seedAccounts(window, providerGateway.url('primary'), providerGateway.key('primary'))
   const snapshot = await window.evaluate(async () => (window as unknown as { halo: HaloAPI }).halo.getConfig())
   expect(snapshot.success).toBe(true)
-  const original = readProviderConfiguration(managementApp.profile)
+  const original = configuredAccounts(managementApp.profile)
   await managementApp.app.evaluate(({ ipcMain }, config) => {
     const state = { complete: false, finish: null as null | (() => void) }
     ;(globalThis as unknown as { syntheticLoginSuccess: typeof state }).syntheticLoginSuccess = state
@@ -730,7 +745,7 @@ test('synthetic login completion reveals a newly reported OAuth account', uiAcce
   await expect(card).toBeInViewport()
   await expect(card).toBeFocused()
   await expect(card).toHaveClass(/pulse-highlight/)
-  expect(readProviderConfiguration(managementApp.profile)).toEqual(original)
+  expect(configuredAccounts(managementApp.profile)).toEqual(original)
 })
 
 test('a refused account deletion reports at the retained card', uiAcceptance('models.accounts.in-place-delete-failure'), async ({ window, managementApp, providerGateway }) => {

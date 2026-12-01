@@ -84,7 +84,9 @@ export function getAppEntryPath({ copyProductConfig = true } = {}): string {
   }
   const projectRoot = path.resolve(__dirname, '../../..')
   const main = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf-8')).main as string
-  const appEntryPath = path.resolve(projectRoot, main)
+  // Another build's main entry (for instance one built into a separate folder
+  // while `out` is in use) can be tested without touching `out`.
+  const appEntryPath = process.env.HALO_E2E_APP_ENTRY ? path.resolve(process.env.HALO_E2E_APP_ENTRY) : path.resolve(projectRoot, main)
 
   if (!fs.existsSync(appEntryPath)) {
     throw new Error(`Built app not found at ${appEntryPath}. Run "npm run build" first.`)
@@ -92,7 +94,8 @@ export function getAppEntryPath({ copyProductConfig = true } = {}): string {
 
   // Ensure product.json exists in out/main/ so auth-loader can find providers.
   // In E2E, app.getAppPath() returns out/main/, not project root.
-  if (copyProductConfig) ensureProductJson(projectRoot)
+  // A build named by HALO_E2E_APP_ENTRY gets its own copy; `out` is never written for it.
+  if (copyProductConfig) ensureProductJson(projectRoot, process.env.HALO_E2E_APP_ENTRY ? path.dirname(appEntryPath) : undefined)
 
   return appEntryPath
 }
@@ -116,16 +119,15 @@ function writeProductConfig(source: string, destination: string): void {
   fs.writeFileSync(destination, JSON.stringify(product, null, 2))
 }
 
-function ensureProductJson(projectRoot: string): void {
+function ensureProductJson(projectRoot: string, destDir = path.join(projectRoot, 'out/main')): void {
   const srcProductJson = path.join(projectRoot, 'product.json')
-  const destDir = path.join(projectRoot, 'out/main')
   const destProductJson = path.join(destDir, 'product.json')
 
   if (!fs.existsSync(srcProductJson)) return
 
   try {
     writeProductConfig(srcProductJson, destProductJson)
-    console.log(`[E2E] Wrote product.json to out/main/ with adjusted provider paths`)
+    console.log(`[E2E] Wrote product.json to ${destDir} with adjusted provider paths`)
   } catch (err) {
     console.warn('[E2E] Failed to copy product.json:', err)
   }

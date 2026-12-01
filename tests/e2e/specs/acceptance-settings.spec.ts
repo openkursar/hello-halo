@@ -1,5 +1,6 @@
-import { createServer } from 'node:http'
-import type { Socket } from 'node:net'
+import { createServer, type RequestListener } from 'node:http'
+import type { AddressInfo, Socket } from 'node:net'
+import { networkInterfaces } from 'node:os'
 import { writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
@@ -227,4 +228,113 @@ test('browser cleanup cancels safely and then clears shared login data while pre
   expect(await cookies()).toEqual(cleared)
   expect((await readManagedConversation(reopened, 'halo-temp', conversation.id)).messages).toEqual(conversation.messages)
   expect(readFileSync(file, 'utf8')).toBe('Unrelated workspace file.\n')
+})
+
+/** A private-range IPv4 address of this machine, where the gateway under test listens. */
+function privateNetworkAddress(): string | undefined {
+  for (const entries of Object.values(networkInterfaces())) {
+    for (const entry of entries ?? []) {
+      if (entry.family === 'IPv4' && !entry.internal && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(entry.address)) return entry.address
+    }
+  }
+  return undefined
+}
+
+async function listeningStub(handler: RequestListener) {
+  const sockets = new Set<Socket>()
+  const server = createServer(handler)
+  server.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)) })
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '0.0.0.0', resolve) })
+  return {
+    port: (server.address() as AddressInfo).port,
+    async close() {
+      for (const socket of sockets) socket.destroy()
+      server.closeAllConnections()
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+    },
+  }
+}
+
+const GATEWAY_KEY = 'acceptance-private-range-key'
+const GATEWAY_MODELS = JSON.stringify({ object: 'list', data: [{ id: 'acceptance-model', object: 'model', owned_by: 'local' }] })
+
+/** Enters the Settings proxy the way a person does and opens the group that explains the skip list. */
+async function enterSettingsProxy(window: Page, proxyUrl: string, address: string) {
+  await navigateToSettings(window)
+  const system = window.locator('#system')
+  await system.scrollIntoViewIfNeeded()
+  const proxyInput = system.getByPlaceholder('http://127.0.0.1:1087', { exact: true })
+  await proxyInput.fill(proxyUrl)
+  await proxyInput.press('Enter')
+  await expect(system.getByRole('status').filter({ hasText: `Connecting through your proxy ${address}` })).toBeVisible()
+  await system.getByRole('button', { name: /^More proxy settings/ }).click()
+  return system
+}
+
+/** The model-list request the account form makes, through the application's own route. */
+function fetchGatewayModels(window: Page, address: string, port: number) {
+  return window.evaluate(async ([key, url]) => {
+    const result = await (window as unknown as { halo: HaloAPI }).halo.fetchModels(key, url)
+    return result as { success: boolean; data?: { models: Array<{ id: string }> } }
+  }, [GATEWAY_KEY, `http://${address}:${port}/v1`])
+}
+
+test.describe('private-network addresses and the Settings proxy', () => {
+  const lan = privateNetworkAddress()
+  test.skip(!lan, 'This machine has no private-range network address to host the gateway')
+
+  for (const kind of ['public-address', 'hostname'] as const) {
+    test(`a gateway on a private address is reached directly while the proxy is a ${kind}`, managementAcceptance('settings.network.private-ranges.internet-proxy', { proxy: kind }), async ({ window }) => {
+      const seen: Array<{ url?: string; authorization?: string }> = []
+      const gateway = await listeningStub((request, response) => {
+        seen.push({ url: request.url, authorization: request.headers.authorization })
+        response.writeHead(200, { 'content-type': 'application/json' }).end(GATEWAY_MODELS)
+      })
+      try {
+        // Nothing answers at either address; a request routed through it would fail.
+        const proxy = kind === 'public-address'
+          ? { url: 'http://203.0.113.9:3128', address: '203.0.113.9:3128' }
+          : { url: 'http://proxy.acceptance.invalid:3128', address: 'proxy.acceptance.invalid:3128' }
+        const system = await enterSettingsProxy(window, proxy.url, proxy.address)
+        await expect(system.getByText('Private-network addresses (10.x, 172.16–31.x, 192.168.x) also skip it, unless the proxy is entered as an IP address on this computer or your private network.')).toBeVisible()
+
+        const result = await fetchGatewayModels(window, lan!, gateway.port)
+
+        expect(result.success).toBe(true)
+        expect(result.data?.models.map(model => model.id)).toEqual(['acceptance-model'])
+        expect(seen).toEqual([{ url: '/v1/models', authorization: `Bearer ${GATEWAY_KEY}` }])
+      } finally {
+        await gateway.close()
+      }
+    })
+  }
+
+  for (const kind of ['loopback', 'private-address'] as const) {
+    test(`a gateway on a private address is still sent to a ${kind} proxy`, managementAcceptance('settings.network.private-ranges.local-proxy', { proxy: kind }), async ({ window }) => {
+      const direct: string[] = []
+      const proxied: string[] = []
+      const gateway = await listeningStub((request, response) => {
+        direct.push(request.url ?? '')
+        response.writeHead(200, { 'content-type': 'application/json' }).end(GATEWAY_MODELS)
+      })
+      // The proxy answers for the gateway itself, so what it saw is what the application sent it.
+      const proxy = await listeningStub((request, response) => {
+        proxied.push(request.url ?? '')
+        response.writeHead(200, { 'content-type': 'application/json' }).end(GATEWAY_MODELS)
+      })
+      try {
+        const host = kind === 'loopback' ? '127.0.0.1' : lan!
+        await enterSettingsProxy(window, `http://${host}:${proxy.port}`, `${host}:${proxy.port}`)
+
+        const result = await fetchGatewayModels(window, lan!, gateway.port)
+
+        expect(result.success).toBe(true)
+        expect(proxied).toEqual([`http://${lan}:${gateway.port}/v1/models`])
+        expect(direct).toEqual([])
+      } finally {
+        await proxy.close()
+        await gateway.close()
+      }
+    })
+  }
 })

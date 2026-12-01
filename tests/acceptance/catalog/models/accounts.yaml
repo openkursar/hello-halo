@@ -15,6 +15,10 @@ references:
   - src/renderer/components/settings/ProviderSelector.tsx
   - src/main/services/api-validator.service.ts
   - tests/e2e/specs/acceptance-model-settings.spec.ts
+  - src/main/services/ai-sources/api-key-catalog.ts
+  - src/main/services/ai-sources/model-list.ts
+  - src/main/services/ai-sources/catalog-schedule.ts
+  - tests/e2e/specs/acceptance-model-catalog.spec.ts
 promises:
   save:
     en: Saved endpoint, model and authentication settings are used by the account’s requests.
@@ -46,6 +50,15 @@ promises:
   settings:
     en: A model's settings show only what the user changed; the user's values survive every model-list refresh, the account server's values apply where the user set nothing, and a value equal to the server's counts as the server's.
     zh: 模型配置只把用户改过的值视为自定义；用户的值在每次刷新模型列表后保留，用户未设置之处采用账户服务端的值，与服务端相同的值视为服务端的值。
+  catalog:
+    en: An OpenAI-compatible API-key account's model list follows its gateway without any action. Accounts that speak the Claude protocol, accounts the organization manages and a built-in vendor account still holding Halo's own list for that vendor are not included; the vendor account keeps that list until the person fetches the vendor's models. Models the gateway starts listing appear. A model it stops listing is withdrawn, and when it was the account's own model the account moves to another listed model, with a notice; an account made from a product preset moves to that preset's preferred model first. A model the person typed is never withdrawn or replaced. An account saved by an earlier version cannot tell typed models from listed ones, so on its first read a stored model whose name is just its ID is kept and treated as typed, even if the gateway once listed it, while a model with a display name came from a catalog and is withdrawn like any listed model, and so is a preset's preferred model that was saved before the gateway answered. A read that fails changes nothing.
+    zh: OpenAI 兼容的 API Key 账户的模型列表无需操作即跟随其网关。使用 Claude 协议的账户、由组织管理的账户，以及仍使用 Halo 自带列表的内置厂商账户不在此列；厂商账户保留该列表，直到用户获取该厂商的模型。网关新增的模型会出现；网关不再列出的模型被撤下，若它是账户当前使用的模型，账户会改用另一个已列出的模型并给出提示，由产品预设创建的账户优先改用该预设的首选模型。用户亲手输入的模型不会被撤下或替换。更早版本保存的账户无法区分手输模型与列表模型，因此首次读取时，名称与 ID 相同的已存模型会被保留并视为手输，即使网关曾列出过；带显示名称的模型来自目录，与其他列表模型一样被撤下；在网关应答前保存的预设首选模型同样如此。读取失败不改动任何内容。
+  refusal:
+    en: When a gateway answers an account's key with 401 or 403 as Halo reads its model list, the account's card says the gateway refused its requests, in the gateway's own words, and offers Edit. A refused chat request does not set this notice. Nothing is deleted, and the notice clears at the next read the gateway accepts or when the account's key or address changes.
+    zh: 网关在 Halo 读取模型列表时以 401 或 403 回应某账户的密钥，账户卡片会用网关自己的话说明网关拒绝了它的请求，并提供编辑入口；聊天请求被拒绝不会触发该提示。不删除任何内容；网关在下一次读取时接受该账户，或账户的密钥或地址变更后，提示消失。
+  quiet:
+    en: In the background, a gateway's model list is read only at startup, when a window gains focus, after wake from sleep, or when the model picker opens. After a read that worked, or a refused key, it is not read again for 15 minutes; after any other failure the wait starts at 2 minutes and doubles up to 15; a gateway that answers 404, with no model list, is not asked again until the account's address or key changes. Entering a key in an account form and the person's own refresh ask at once. This waiting is kept while Halo runs, not across restarts, so after a restart each account is asked at most once more.
+    zh: 在后台，网关的模型列表只在启动、窗口获得焦点、从睡眠唤醒或打开模型选择器时读取。读取成功或密钥被拒绝后，15 分钟内不再读取；其他失败后，等待从 2 分钟开始翻倍，最长 15 分钟；返回 404（没有模型列表）的网关，在账户地址或密钥变更前不再询问。在账户表单中输入密钥以及用户自己发起的刷新会立即询问。这些等待只在 Halo 运行期间保留，不跨重启：重启后每个账户最多再被询问一次。
 scenarios:
   - id: models.accounts.in-place
     title: Open and dismiss account editors from a long scrolled settings list
@@ -532,3 +545,165 @@ scenarios:
     expected:
       - en: The first account becomes current again, retaining its own selected model; the deleted account is absent after restart.
         zh: 第一个账户重新成为当前账户，保留自己的模型；被删账户在重启后不再出现。
+  - id: models.accounts.catalog-new
+    title:
+      en: Models a gateway starts listing appear without any action
+      zh: 网关新增的模型无需操作即出现
+    verifies: [catalog, quiet]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: An isolated profile holds one API-key account whose stored list is out of date; a local gateway serves a longer list for its key.
+        zh: 隔离资料中有一个 API Key 账户，其已存列表已过时；本地网关为该密钥提供更长的列表。
+    steps:
+      - en: Open the app and wait for its startup read, then open the model picker and its list, then trigger the refresh the model picker triggers.
+        zh: 打开应用并等待启动时的读取，再打开模型选择器及其列表，最后触发模型选择器会触发的刷新。
+    expected:
+      - en: The account lists every model the gateway serves, keeps its own model, and shows no notice; the picker offers the new models. The gateway received exactly one authorized model-list request; the second trigger reaches it no more.
+        zh: 账户列出网关提供的全部模型，保留自己的模型，且没有提示；模型选择器提供新增的模型。网关只收到一次带授权的模型列表请求，第二次触发不再到达网关。
+    notes:
+      en: The real app runs against a local stub gateway that only serves model lists. The result is read from the application's own interface and the picker.
+      zh: 真实应用连接只提供模型列表的本地桩网关；结果从应用自身接口与模型选择器读取。
+  - id: models.accounts.catalog-withdrawn
+    title:
+      en: A model the gateway stopped listing is withdrawn and the account moves on with a notice
+      zh: 网关不再列出的模型被撤下，账户改用其他模型并给出提示
+    verifies: [catalog]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: An API-key account was already read from its gateway and uses a model that the gateway has since stopped listing.
+        zh: 一个 API Key 账户已从网关读取过列表，所用的模型随后不再被网关列出。
+    steps:
+      - en: Open the app, wait for its startup read and open the model picker.
+        zh: 打开应用，等待启动时的读取，并打开模型选择器。
+    expected:
+      - en: The account now uses another listed model, the withdrawn model leaves the list and is recorded as withdrawn, and the picker says the old model is no longer offered and which one the account now uses.
+        zh: 账户改用另一个已列出的模型，被撤下的模型从列表中移除并记为已撤下，模型选择器说明旧模型不再提供以及账户现在使用哪一个。
+    notes:
+      en: This account comes from no product preset, so it moves to the first listed model. The preferred-model choice of a preset account is a separate scenario.
+      zh: 该账户不来自任何产品预设，因此改用列表中的第一个模型；预设账户的首选模型另见独立场景。
+  - id: models.accounts.catalog-preferred
+    title:
+      en: An account made from a preset moves to the preset's preferred model
+      zh: 由预设创建的账户改用该预设的首选模型
+    verifies: [catalog]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    requirements: [halo-sdk]
+    preconditions:
+      - en: The build declares an API-key preset with preferred models whose address is the local gateway's, and an account made from it uses a model the gateway has stopped listing; the account may be stored under the preset's address or under the chat endpoint a connection test normalised it to.
+        zh: 构建声明了一个带首选模型、地址为本地网关的 API Key 预设；由它创建的账户所用的模型已不被网关列出。账户保存的可以是预设地址，也可以是连接测试规范化后的聊天端点地址。
+    steps:
+      - en: Open the app, wait for its startup read and open the model picker.
+        zh: 打开应用，等待启动时的读取，并打开模型选择器。
+    expected:
+      - en: The account uses the first preferred model the gateway lists, not the first model alphabetically, and the picker explains the change.
+        zh: 账户使用网关列出的第一个首选模型，而不是字母序第一的模型，模型选择器说明了这一变化。
+    notes:
+      en: Not bound yet, because the harness cannot give a launched build a product preset that points at a local gateway. The same rules are covered by the unit tests of the account manager and of the catalog rules, including an account stored under the chat endpoint address.
+      zh: 暂未绑定：测试框架无法让已启动的构建拥有指向本地网关的产品预设。相同规则由账户管理器与目录规则的单元测试覆盖，包括按聊天端点地址保存的账户。
+  - id: models.accounts.catalog-typed
+    title:
+      en: A model the person typed stays, even as the account's own model
+      zh: 用户亲手输入的模型会保留，即使它是账户当前使用的模型
+    verifies: [catalog]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      history: [typed-now, saved-before]
+    preconditions:
+      - en: An API-key account uses a model ID the person typed, which its gateway does not list. In one variant the account was saved by this version, which marks the typed model; in the other an earlier version saved it without any mark.
+        zh: 一个 API Key 账户使用用户输入的模型 ID，其网关并未列出该模型。一个变体由本版本保存，会标记手输模型；另一个变体由更早版本保存，没有任何标记。
+    steps:
+      - en: Open the app and wait for its startup read, which also lists a model the account did not have.
+        zh: 打开应用并等待启动时的读取，该读取还会带来账户原本没有的模型。
+    expected:
+      - en: The account keeps the typed model as its own model and in its list, marked as typed; the new model appears; no notice and no withdrawn model are recorded.
+        zh: 账户保留手输模型作为当前模型并留在列表中，且标记为手输；新增模型出现；没有提示，也没有被撤下的模型。
+    notes:
+      en: An account saved by an earlier version cannot tell a typed model from a listed one, so it keeps every stored model whose name is just its ID. Models with a display name were supplied by a catalog and follow the withdrawal rule; that part is covered by unit tests.
+      zh: 更早版本保存的账户无法区分手输模型与列表模型，因此保留所有名称与 ID 相同的已存模型；带显示名称的模型来自目录，按撤下规则处理，该部分由单元测试覆盖。
+  - id: models.accounts.catalog-failing
+    title:
+      en: A failing gateway changes nothing and is not asked at every event
+      zh: 出错的网关不改变任何内容，也不会每次事件都被询问
+    verifies: [catalog, quiet]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: A local gateway answers the model-list request of an API-key account with a server error.
+        zh: 本地网关对某 API Key 账户的模型列表请求返回服务器错误。
+    steps:
+      - en: Open the app and wait for its startup read, trigger the model picker's refresh twice, then refresh models as the person does; let the gateway recover and refresh again.
+        zh: 打开应用并等待启动时的读取，两次触发模型选择器的刷新，再以用户方式刷新模型；让网关恢复后再次刷新。
+    expected:
+      - en: The account's list and model stay as they were and no refusal is recorded; the two triggers reach the gateway no more, the person's refresh asks at once and reports the account as failed, and after recovery the list is updated.
+        zh: 账户的列表与模型保持原样，不记录拒绝；两次触发不再到达网关，用户的刷新立即询问并报告该账户失败，网关恢复后列表更新。
+    notes:
+      en: The doubling of the wait up to 15 minutes, its reset on success and on a changed key or address are covered by unit tests with a controlled clock; this journey shows that the wait exists and that a manual refresh skips it.
+      zh: 等待时间翻倍直至 15 分钟，以及成功或密钥、地址变更后的重置，由使用受控时钟的单元测试覆盖；本旅程展示等待确实存在，且手动刷新会跳过它。
+  - id: models.accounts.catalog-refused
+    title:
+      en: A refused account says so on its card in the gateway's words
+      zh: 被拒绝的账户在卡片上用网关的话说明
+    verifies: [refusal]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: A local gateway refuses an API-key account's model-list request with a plain-text 403.
+        zh: 本地网关以纯文本 403 拒绝某 API Key 账户的模型列表请求。
+    steps:
+      - en: Open the app, wait for its startup read, open Settings and expand the account's card; then let the gateway accept the account and refresh models.
+        zh: 打开应用，等待启动时的读取，进入设置并展开该账户卡片；随后让网关接受该账户并刷新模型。
+    expected:
+      - en: The card says the gateway refused the account's requests and, expanded, shows the gateway's text; the account, its key and its list are unchanged. After the gateway accepts the account, the notice is gone and the list is updated.
+        zh: 卡片说明网关拒绝了该账户的请求，展开后显示网关的原文；账户、密钥与列表均不变。网关重新接受该账户后，提示消失，列表更新。
+  - id: models.accounts.catalog-no-list
+    title:
+      en: A gateway with no model list is not asked again until its key or address changes
+      zh: 没有模型列表的网关在密钥或地址变更前不再被询问
+    verifies: [quiet]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      changed: [key, address]
+    preconditions:
+      - en: A local gateway answers the model-list request of an API-key account with an HTML 404 page.
+        zh: 本地网关以 HTML 404 页面回应某 API Key 账户的模型列表请求。
+    steps:
+      - en: Open the app and wait for its startup read, trigger the model picker's refresh twice, change the account's key or address through the account interface and trigger it again, then twice more.
+        zh: 打开应用并等待启动时的读取，两次触发模型选择器的刷新，通过账户接口更改账户的密钥或地址后再次触发，然后再触发两次。
+    expected:
+      - en: The two triggers after the startup read reach the gateway no more and no refusal is recorded; after the change the next trigger asks once more, and the later ones do not. The account's list is unchanged throughout.
+        zh: 启动读取之后的两次触发不再到达网关，也不记录拒绝；变更后的下一次触发再询问一次，之后的触发不再询问；账户列表始终不变。
+    notes:
+      en: The address variant points the account at the same local stub under a second path prefix, which is a different address.
+      zh: 地址变体把账户指向同一个本地桩服务的另一个路径前缀，即不同的地址。

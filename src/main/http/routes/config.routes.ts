@@ -54,8 +54,8 @@ export function registerConfigRoutes(app: Express): void {
   })
 
   app.post('/api/config/fetch-models', async (req: Request, res: Response) => {
-    const { apiKey, apiUrl } = req.body
-    const result = await configController.fetchModels(apiKey, apiUrl)
+    const { apiKey, apiUrl, modelsPath } = req.body
+    const result = await configController.fetchModels(apiKey, apiUrl, modelsPath)
     res.json(result)
   })
 

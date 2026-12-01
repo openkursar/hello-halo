@@ -4,6 +4,7 @@ import type { AISource } from '../../types'
 import { getBuiltinProvider } from '../../types'
 import { useTranslation } from '../../i18n'
 import { getBrandIcon } from '../icons/BrandIcons'
+import { ModelNotice } from '../ai-config/model-list-parts'
 
 interface AISourceCardProps {
   source: AISource
@@ -28,6 +29,7 @@ export function AISourceCard({ source, chosen, expanded, editor, busy, signingOu
   const delegated = source.authType === 'delegated'
   const credentialless = source.authType === 'oauth' || delegated
   const Brand = getBrandIcon(source.provider)
+  const refusal = credentialless ? undefined : source.keyRejected
 
   return (
     <div
@@ -36,30 +38,35 @@ export function AISourceCard({ source, chosen, expanded, editor, busy, signingOu
       onAnimationEnd={onHighlightEnd}
       className={`scroll-mt-4 rounded-lg border transition-colors ${chosen ? 'border-primary/50 bg-primary/[0.04] theme-dark:bg-primary/10' : 'border-border bg-card'} ${editor ? 'shadow-soft' : ''} ${highlighted ? 'animate-[pulse-highlight_600ms_ease-in-out_1] motion-reduce:animate-none' : ''}`}
     >
-      <div data-ai-source-header className={`flex items-center gap-3 p-3 ${editor ? '' : 'cursor-pointer'}`} onClick={editor ? undefined : onToggle}>
-        <button
-          type="button"
-          aria-pressed={chosen}
-          aria-label={t('Use {{name}} for new chats', { name })}
-          disabled={busy}
-          onClick={event => {
-            event.stopPropagation()
-            if (!chosen) onChoose()
-          }}
-          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors ${chosen ? 'border-primary bg-primary' : 'border-border hover:border-primary'}`}
-        >
-          {chosen && <Check size={12} className="text-primary-foreground" />}
-        </button>
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary">
-          {Brand ? <Brand size={18} className="text-muted-foreground" /> : credentialless ? <Globe size={18} className="text-muted-foreground" /> : <Key size={18} className="text-muted-foreground" />}
+      <div data-ai-source-header className={editor ? '' : 'cursor-pointer'} onClick={editor ? undefined : onToggle}>
+        <div className="flex items-center gap-3 p-3">
+          <button
+            type="button"
+            aria-pressed={chosen}
+            aria-label={t('Use {{name}} for new chats', { name })}
+            disabled={busy}
+            onClick={event => {
+              event.stopPropagation()
+              if (!chosen) onChoose()
+            }}
+            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors ${chosen ? 'border-primary bg-primary' : 'border-border hover:border-primary'}`}
+          >
+            {chosen && <Check size={12} className="text-primary-foreground" />}
+          </button>
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary">
+            {Brand ? <Brand size={18} className="text-muted-foreground" /> : credentialless ? <Globe size={18} className="text-muted-foreground" /> : <Key size={18} className="text-muted-foreground" />}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className={`${editor ? 'break-words sm:truncate' : 'truncate'} font-medium text-foreground`} title={name}>{name}</div>
+            <div className="truncate text-xs text-muted-foreground">{source.model || t('No model selected')}</div>
+            {refusal && <ModelNotice tone="warning" className="mt-0.5 hidden sm:flex">{t('The gateway refused this account’s requests')}</ModelNotice>}
+            {editor && <span className="text-xs text-muted-foreground sm:hidden">{t('Editing')}</span>}
+            {credentialless && source.user?.name && <div className="truncate text-xs text-muted-foreground" title={source.user.name}>{source.user.name}</div>}
+          </div>
+          {editor ? <span className="hidden text-xs text-muted-foreground sm:inline">{t('Editing')}</span> : <ChevronRight size={18} aria-hidden className={`shrink-0 text-muted-foreground transition-transform ${expanded ? 'rotate-90' : ''}`} />}
         </div>
-        <div className="min-w-0 flex-1">
-          <div className={`${editor ? 'break-words sm:truncate' : 'truncate'} font-medium text-foreground`} title={name}>{name}</div>
-          <div className="truncate text-xs text-muted-foreground">{source.model || t('No model selected')}</div>
-          {editor && <span className="text-xs text-muted-foreground sm:hidden">{t('Editing')}</span>}
-          {credentialless && source.user?.name && <div className="truncate text-xs text-muted-foreground" title={source.user.name}>{source.user.name}</div>}
-        </div>
-        {editor ? <span className="hidden text-xs text-muted-foreground sm:inline">{t('Editing')}</span> : <ChevronRight size={18} aria-hidden className={`shrink-0 text-muted-foreground transition-transform ${expanded ? 'rotate-90' : ''}`} />}
+        {/* Narrow screens give the title column too little room: the notice takes the card's full width instead. */}
+        {refusal && <div className="-mt-1 px-3 pb-3 sm:hidden"><ModelNotice tone="warning">{t('The gateway refused this account’s requests')}</ModelNotice></div>}
       </div>
       {editor ? (
         <div className="border-t border-border p-3 sm:p-4 animate-slide-down motion-reduce:animate-none">{editor}</div>
@@ -79,9 +86,12 @@ export function AISourceCard({ source, chosen, expanded, editor, busy, signingOu
               <span className="max-w-[200px] truncate text-foreground">{source.apiUrl}</span>
             </div>
           )}
+          {refusal?.detail && (
+            <p className="break-words rounded-md border border-halo-warning/20 bg-halo-warning/10 p-2 text-xs text-foreground select-text">{refusal.detail}</p>
+          )}
           <div className="flex flex-wrap gap-2 pt-2">
             {!delegated && (
-              <button type="button" data-ai-source-edit onClick={onEdit} disabled={busy} className="flex min-h-11 items-center gap-1 rounded-md bg-secondary px-3 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-surface-hover disabled:opacity-50 sm:min-h-0">
+              <button type="button" data-ai-source-edit onClick={onEdit} disabled={busy} className={`flex min-h-11 items-center gap-1 rounded-md px-3 py-1.5 text-sm transition-colors disabled:opacity-50 sm:min-h-0 ${refusal ? 'bg-primary text-primary-foreground hover:bg-primary-hover' : 'bg-secondary text-muted-foreground hover:bg-surface-hover'}`}>
                 <Edit2 size={14} />{t('Edit')}
               </button>
             )}

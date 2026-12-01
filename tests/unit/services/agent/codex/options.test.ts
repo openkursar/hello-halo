@@ -220,6 +220,15 @@ describe('Codex proxy environment', () => {
     state.network = {}
   })
 
+  it('adds the private ranges when the Settings proxy is on the internet', async () => {
+    state.network = { proxy: 'http://203.0.113.9:3128' }
+
+    const resolved = await resolveCodexOptions({ cwd: '/work', env: {}, apiCredentials: credentials() })
+
+    expect(resolved.env.NO_PROXY).toBe('localhost,127.0.0.1,[::1],10.0.0.0/8,172.16.0.0/12,192.168.0.0/16')
+    state.network = {}
+  })
+
   it('sends the remote MCP servers a server\'s proxyOnly leaves out direct', async () => {
     vi.stubEnv('HALO_SERVER_MODE', '1')
     state.network = { proxy: 'http://127.0.0.1:7890', proxyOnly: ['*.weixin.qq.com'] }

@@ -9,12 +9,14 @@ function readComponent(relativePath: string): string {
 }
 
 describe('model-fetch error UI wiring', () => {
-  it('shows the structured service error in provider settings', () => {
+  it('shows the structured service error under the key in provider settings', () => {
+    const hook = readComponent('../hooks/useModelListFetch.ts')
+    const failure = readComponent('../utils/model-list-failure.ts')
     const source = readComponent('settings/ProviderSelector.tsx')
 
-    expect(source).toContain(
-      'formatModelFetchError(t, response.code, response.error)'
-    )
+    expect(hook).toContain('describeModelListFailure(view.failure, t)')
+    expect(failure).toContain('formatModelFetchError(t, failure.code, failure.detail)')
+    expect(source).toContain('failureMessage={modelList.failureMessage}')
     expect(source).not.toContain(
       "throw new Error(response.error || 'Failed to fetch models')"
     )
@@ -23,7 +25,7 @@ describe('model-fetch error UI wiring', () => {
   it('surfaces the structured service error in onboarding', () => {
     const source = readComponent('setup/CustomApiSetupForm.tsx')
 
-    expect(source).toContain('await api.fetchModels(apiKey.trim(), requestUrl)')
+    expect(source).toContain('await api.fetchModels(enteredKey, requestUrl)')
     expect(source).toContain('formatModelFetchError(t, res.code, res.error)')
     expect(source).not.toContain('const response = await fetch(url')
   })

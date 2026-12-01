@@ -12,6 +12,11 @@ export { getAISourceManager, AISourceManager } from './manager'
 export { followOrganizationSignIn, type OrganizationAccountsState } from './organization-accounts'
 export { watchListedSources } from './listed-sources'
 
+// Model list of an OpenAI-compatible endpoint (settings forms and background refresh)
+export { fetchModelList, modelsUrlFor, type FetchedModel, type FetchModelListParams } from './model-list'
+export { noteModelListRead } from './model-list-reads'
+export { withBackendMarks } from './api-key-catalog'
+
 // Load-balancing groups
 export { GroupError, listGroups, getGroup, createGroup, updateGroup, deleteGroup, selectGroup } from './groups'
 export { startGroupRouting, getGroupRoutes, getHealthOfGroup, releaseGroupRest } from './group-routing'

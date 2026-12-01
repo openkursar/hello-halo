@@ -2,8 +2,9 @@ vi.mock('../../../src/main/services/agent', () => ({ getDefaultEngine: () => 'ha
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ModelFetchError } from '../../../src/shared/model-fetch-error'
 
-const { fetchModelsFromApiMock } = vi.hoisted(() => ({
-  fetchModelsFromApiMock: vi.fn()
+const { fetchModelListMock, noteModelListReadMock } = vi.hoisted(() => ({
+  fetchModelListMock: vi.fn(),
+  noteModelListReadMock: vi.fn()
 }))
 
 vi.mock('../../../src/main/foundation/config.service', () => ({
@@ -20,14 +21,20 @@ vi.mock('../../../src/main/foundation/product-config', () => ({
 }))
 
 vi.mock('../../../src/main/services/api-validator.service', () => ({
-  validateApiConnection: vi.fn(),
-  fetchModelsFromApi: fetchModelsFromApiMock
+  validateApiConnection: vi.fn()
+}))
+
+vi.mock('../../../src/main/services/ai-sources', async () => ({
+  fetchModelList: fetchModelListMock,
+  noteModelListRead: noteModelListReadMock,
+  withBackendMarks: (await import('../../../src/main/services/ai-sources/api-key-catalog')).withBackendMarks
 }))
 
 import {
   configSnapshotEpoch,
   getConfig as readConfig,
   fetchModels,
+  validateApi,
   preserveManagedSources,
   reloadRequiredBeforeSave,
   setConfig
@@ -40,6 +47,7 @@ import {
 } from '../../../src/main/foundation/config.service'
 
 import { getProductFederationGatewayUrl } from '../../../src/main/foundation/product-config'
+import { validateApiConnection } from '../../../src/main/services/api-validator.service'
 import { MASK_SENTINEL } from '../../../src/main/foundation/config-encryption'
 
 describe('read-only build defaults', () => {
@@ -140,6 +148,35 @@ describe('managed account configuration writes', () => {
     const incoming = { aiSources: { version: 2, currentId: 'custom', sources: [custom] } }
     preserveManagedSources(incoming, { aiSources: { version: 2, currentId: 'a', sources: [live] } })
     expect(incoming.aiSources.sources).toEqual([custom, live])
+  })
+
+  it('takes the marks only refreshes write from the saved account, never from the client\'s copy', () => {
+    const saved = {
+      id: 'k', authType: 'api-key', provider: 'custom', apiKey: 'sk-a', apiUrl: 'http://gateway.example/v1', model: 'm1',
+      availableModels: [{ id: 'm1', name: 'm1' }, { id: 'm2', name: 'm2' }], liveCatalog: true, keyRejected: { detail: 'denied', at: 't' }
+    }
+    const incoming = { aiSources: { version: 2, currentId: 'k', sources: [{ ...saved, keyRejected: { detail: 'forged', at: 'now' }, availableModels: [{ id: 'm1', name: 'm1' }] }] } }
+    preserveManagedSources(incoming, { aiSources: { version: 2, currentId: 'k', sources: [saved] } })
+    expect(incoming.aiSources.sources[0]).toMatchObject({ liveCatalog: true, keyRejected: { detail: 'denied' } })
+  })
+
+  it('does not let a client claim the marks for an account that has none, or keep them for another key or a list it typed', () => {
+    const saved = { id: 'k', authType: 'api-key', provider: 'custom', apiKey: 'sk-a', apiUrl: 'http://gateway.example/v1', availableModels: [{ id: 'm1', name: 'm1' }] }
+    const claim = { aiSources: { version: 2, currentId: 'k', sources: [{ ...saved, liveCatalog: true, keyRejected: { at: 'now' } }] } }
+    preserveManagedSources(claim, { aiSources: { version: 2, currentId: 'k', sources: [saved] } })
+    expect(claim.aiSources.sources[0]).not.toHaveProperty('liveCatalog')
+    expect(claim.aiSources.sources[0]).not.toHaveProperty('keyRejected')
+
+    const marked = { ...saved, liveCatalog: true, keyRejected: { detail: 'denied', at: 't' } }
+    const moved = { aiSources: { version: 2, currentId: 'k', sources: [{ ...marked, apiKey: 'sk-b' }] } }
+    preserveManagedSources(moved, { aiSources: { version: 2, currentId: 'k', sources: [marked] } })
+    expect(moved.aiSources.sources[0]).not.toHaveProperty('keyRejected')
+    expect(moved.aiSources.sources[0]).not.toHaveProperty('liveCatalog')
+
+    const typed = { aiSources: { version: 2, currentId: 'k', sources: [{ ...marked, availableModels: [{ id: 'm1', name: 'm1' }, { id: 'typed', name: 'typed' }] }] } }
+    preserveManagedSources(typed, { aiSources: { version: 2, currentId: 'k', sources: [marked] } })
+    expect(typed.aiSources.sources[0]).not.toHaveProperty('liveCatalog')
+    expect(typed.aiSources.sources[0]).toHaveProperty('keyRejected')
   })
 
   it('cannot roll back live account selection or model overrides from an unrelated settings save', () => {
@@ -255,11 +292,35 @@ describe('managed subagent model settings', () => {
 
 describe('config controller model fetching', () => {
   beforeEach(() => {
-    fetchModelsFromApiMock.mockReset()
+    fetchModelListMock.mockReset()
+  })
+
+  it('remembers which models an endpoint listed, for the list a person then saves', async () => {
+    fetchModelListMock.mockResolvedValue([{ id: 'model-a', name: 'model-a' }])
+    await fetchModels('sk-test-placeholder', 'http://gateway.example/public')
+    expect(noteModelListReadMock).toHaveBeenCalledWith('sk-test-placeholder', 'http://gateway.example/public', [{ id: 'model-a', name: 'model-a' }])
+    noteModelListReadMock.mockClear()
+    fetchModelListMock.mockRejectedValue(new ModelFetchError({ code: 'MODEL_FETCH_UNAUTHORIZED' }))
+    await fetchModels('sk-test-placeholder', 'http://gateway.example/public')
+    expect(noteModelListReadMock).not.toHaveBeenCalled()
+  })
+
+  it('reads the list the account\'s endpoint serves, with a preset\'s own models path', async () => {
+    fetchModelListMock.mockResolvedValue([{ id: 'model-a', name: 'model-a' }])
+
+    await expect(fetchModels('sk-test-placeholder', 'http://gateway.example/public', '/v1/models')).resolves.toEqual({
+      success: true,
+      data: { models: [{ id: 'model-a', name: 'model-a' }] }
+    })
+    expect(fetchModelListMock).toHaveBeenCalledWith({
+      apiKey: 'sk-test-placeholder',
+      apiUrl: 'http://gateway.example/public',
+      modelsPath: '/v1/models'
+    })
   })
 
   it('preserves a stable model-fetch error code and safe detail', async () => {
-    fetchModelsFromApiMock.mockRejectedValue(new ModelFetchError({
+    fetchModelListMock.mockRejectedValue(new ModelFetchError({
       code: 'MODEL_FETCH_UNAUTHORIZED',
       detail: 'Invalid Authentication'
     }))
@@ -272,7 +333,7 @@ describe('config controller model fetching', () => {
   })
 
   it('omits a generic duplicate detail when the provider did not send one', async () => {
-    fetchModelsFromApiMock.mockRejectedValue(new ModelFetchError({
+    fetchModelListMock.mockRejectedValue(new ModelFetchError({
       code: 'MODEL_FETCH_NOT_FOUND'
     }))
 
@@ -283,13 +344,30 @@ describe('config controller model fetching', () => {
   })
 
   it('omits unexpected exception messages from the response', async () => {
-    fetchModelsFromApiMock.mockRejectedValue(new Error(
+    fetchModelListMock.mockRejectedValue(new Error(
       'proxy credentials at /Users/private/config'
     ))
 
     await expect(fetchModels('sk-test-placeholder', 'https://example.com/v1')).resolves.toEqual({
       success: false,
       code: 'MODEL_FETCH_FAILED'
+    })
+  })
+})
+
+describe('validateApi', () => {
+  it('hands a remote client the failure category as the error and the gateway text beside the result', async () => {
+    vi.mocked(validateApiConnection).mockResolvedValue({
+      valid: false,
+      message: 'Access denied - check API key permissions',
+      detail: 'ip blacklist denied',
+      normalizedUrl: 'https://gateway.example/v1/chat/completions'
+    })
+
+    await expect(validateApi('sk-test-placeholder', 'https://gateway.example/v1', 'openai', 'm1')).resolves.toEqual({
+      success: false,
+      data: { model: undefined, normalizedUrl: 'https://gateway.example/v1/chat/completions', detail: 'ip blacklist denied' },
+      error: 'Access denied - check API key permissions'
     })
   })
 })

@@ -38,7 +38,8 @@ vi.mock('../../../src/main/foundation/product-config', () => ({
   getNetworkPolicy: () => product.networkPolicy,
 }))
 
-const PROXY = 'http://127.0.0.1:7890'
+// On the internet, so the private ranges are a default direct route.
+const PROXY = 'http://203.0.113.9:7890'
 const WECOM = 'wss://openws.work.weixin.qq.com'
 const MODEL = 'https://llm.corp.example/v1/messages'
 const INTRANET = 'http://10.0.0.8:8080/api'
@@ -90,14 +91,32 @@ describe('proxyOnly on a server', () => {
       .toEqual({ wecom: true, model: false, intranet: true })
   })
 
+  it('keeps a private host the list names on the proxy and sends another one direct', async () => {
+    const { resolveProxyAgent } = await load({ proxy: PROXY, proxyOnly: ['10.0.0.0/24'] })
+    expect(await resolveProxyAgent('http://10.0.0.8:8080/api')).toBeDefined()
+    expect(await resolveProxyAgent('http://10.9.9.9:8080/api')).toBeUndefined()
+  })
+
+  it('sends a private host direct under a deployment proxy', async () => {
+    vi.stubEnv('HALO_PROXY', PROXY)
+    const { resolveProxyAgent } = await load({})
+    expect(await resolveProxyAgent(INTRANET)).toBeUndefined()
+    expect(await resolveProxyAgent(MODEL)).toBeDefined()
+  })
+
   it('falls back to the product default when the config names none', async () => {
     product.networkPolicy = { proxyOnly: ['*.weixin.qq.com'] }
     expect(await routes({ proxy: PROXY })).toEqual({ wecom: true, model: false, intranet: false })
   })
 
-  it('proxies every host when the config clears the list', async () => {
+  it('proxies every public host when the config clears the list', async () => {
     product.networkPolicy = { proxyOnly: ['*.weixin.qq.com'] }
-    expect(await routes({ proxy: PROXY, proxyOnly: [] })).toEqual({ wecom: true, model: true, intranet: true })
+    // The private ranges are a default direct route, not part of proxyOnly.
+    expect(await routes({ proxy: PROXY, proxyOnly: [] })).toEqual({ wecom: true, model: true, intranet: false })
+  })
+
+  it('keeps a private host on a local proxy, which may be the way into that network', async () => {
+    expect(await routes({ proxy: 'http://127.0.0.1:7890', proxyOnly: [] })).toEqual({ wecom: true, model: true, intranet: true })
   })
 
   it('still lets the bypass list send a listed host direct', async () => {
@@ -115,7 +134,7 @@ describe('proxyOnly on a server', () => {
   it('keeps an account that must not go direct on the proxy, the list notwithstanding', async () => {
     const guarded = await load({ proxy: PROXY, proxyOnly: ['*.weixin.qq.com'], requireProxyForOAuth: true })
     await expect(guarded.resolveGuardedProxyUrl(OAUTH)).resolves.toBe(PROXY)
-    expect(await guarded.describeProxyRoute(OAUTH)).toEqual({ kind: 'proxy', via: 'settings', address: '127.0.0.1:7890' })
+    expect(await guarded.describeProxyRoute(OAUTH)).toEqual({ kind: 'proxy', via: 'settings', address: '203.0.113.9:7890' })
     // An ordinary request to the same host still follows the list.
     expect(await guarded.resolveProxyAgent(OAUTH)).toBeUndefined()
   })
@@ -129,6 +148,7 @@ describe('proxyOnly on a server', () => {
 describe('proxyOnly on the desktop', () => {
   it('is ignored, from the config and the product alike', async () => {
     product.networkPolicy = { proxyOnly: ['*.weixin.qq.com'] }
-    expect(await routes({ proxy: PROXY, proxyOnly: ['*.weixin.qq.com'] })).toEqual({ wecom: true, model: true, intranet: true })
+    // Private addresses still take their default direct route.
+    expect(await routes({ proxy: PROXY, proxyOnly: ['*.weixin.qq.com'] })).toEqual({ wecom: true, model: true, intranet: false })
   })
 })

@@ -225,6 +225,21 @@ describe('Kiro group deadlines through the real handler', () => {
 })
 
 describe('a group on the wire', () => {
+  describe.each(['openai', 'claude'])('retry policy of a single %s member', member => {
+    it.each([
+      { name: 'quota code', body: { code: 'insufficient_quota', message: 'Request refused' }, stop: true },
+      { name: 'balance reason beyond the preview', body: { error: { type: 'rate_limit_error', message: `${'Please try again. '.repeat(40)}Insufficient balance` } }, stop: true },
+      { name: 'transient limit despite an upstream retry veto', body: { error: { type: 'rate_limit_error', message: 'Too many requests' } }, stop: false },
+    ])('keeps the router decision for $name', async ({ body, stop }) => {
+      upstreams.set(`${member}.test`, () => json(429, body, { 'x-should-retry': 'false' }))
+      const { response, text } = await ask(planOf(member), { stream: false })
+      expect(hosts()).toEqual([member])
+      expect(response.status).toBe(429)
+      expect(response.headers.get('x-should-retry')).toBe(stop ? 'false' : null)
+      expect(JSON.parse(text).error.message.length).toBeLessThanOrEqual(400)
+    })
+  })
+
   it('sends the first member\'s reply, translated for the engine', async () => {
     upstreams.set('openai.test', () => openAiText('hello from openai'))
     const { response, text } = await ask(planOf('openai', 'claude'))

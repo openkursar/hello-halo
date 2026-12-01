@@ -18,22 +18,12 @@ import { streamOpenAIChatToAnthropic } from '../stream'
 import { proxyFetch } from '../../services/proxy-fetch'
 import { parseProxyRequired } from '../../../shared/constants/proxy-required'
 import { getEndpointUrlError, isValidEndpointUrl } from './api-type'
+import { getUpstreamError } from './error-response'
 import { applyProviderAdapter, type AdapterContext } from './provider-adapters'
 import { deferInputTokensEstimate, fillResponseUsageFallback } from '../utils/usage-estimator'
 import { pickSessionAffinityHeaders, pickSessionId } from '../utils'
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000
-
-const STATUS_ERROR_MAP: Record<number, string> = {
-  400: 'invalid_request_error',
-  401: 'authentication_error',
-  403: 'permission_error',
-  404: 'not_found_error',
-  413: 'request_too_large',
-  429: 'rate_limit_error',
-  500: 'api_error',
-  529: 'overloaded_error'
-}
 
 export interface CodexResponsesRequest {
   model?: string
@@ -83,28 +73,6 @@ async function fetchUpstream(
     }, { guarded })
   } finally {
     clearTimeout(timeout)
-  }
-}
-
-function getErrorTypeFromStatus(status: number): string {
-  return STATUS_ERROR_MAP[status] || 'api_error'
-}
-
-function getUpstreamError(status: number, errorText: string): { type: string; message: string } {
-  try {
-    const json = JSON.parse(errorText)
-    if (json?.error?.type) {
-      return { type: json.error.type, message: json.error.message || '' }
-    }
-    if (json?.error?.message) {
-      return { type: json.error.type || getErrorTypeFromStatus(status), message: json.error.message }
-    }
-  } catch {
-    // Not JSON, ignore.
-  }
-  return {
-    type: getErrorTypeFromStatus(status),
-    message: errorText || `HTTP ${status}`
   }
 }
 
@@ -797,7 +765,7 @@ export async function handleResponsesRequest(
     const upstreamResp = await fetchUpstream(backendUrl, apiKey, openaiRequest, timeoutMs, undefined, requestHeaders, config.proxyGuard === true)
     if (!upstreamResp.ok) {
       const errorText = await upstreamResp.text().catch(() => '')
-      const { type, message } = getUpstreamError(upstreamResp.status, errorText)
+      const { type, message } = getUpstreamError(upstreamResp.status, errorText, apiKey)
       return sendResponsesError(res, upstreamResp.status, type, message)
     }
 

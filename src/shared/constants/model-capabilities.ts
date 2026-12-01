@@ -12,16 +12,18 @@
  *
  * Vision resolution order, from a model id alone (data lives in
  * src/shared/data/model-capabilities.json):
- *   1. Exact `models` entry naming the complete id — a deliberate per-model
- *      statement (e.g. glm-5.3-flash is multimodal while the rest of the
- *      glm-5 family is not). Proxy-prefixed ids fall through.
+ *   1. Exact `models` entry naming the complete id, or a known entry followed
+ *      by a `-` channel suffix (e.g. `deepseek-v4.1-flash-acme`) — a deliberate
+ *      per-model statement (e.g. glm-5.3-flash is multimodal while the rest of
+ *      the glm-5 family is not). A suffix that itself names a vision variant
+ *      (`-vl`, `-vision`) is step 2's call. Proxy-prefixed ids fall through.
  *   2. `vision.allowlist` substring hit anywhere in the full id, proxy
  *      prefixes included (e.g. "-vl", "vision", "omni")
  *   3. `vision.blocklist` substring hit anywhere in the full id
  *      (e.g. "deepseek", "glm-4")
- *   4. Normalised-id preset entry — exact match, then longest-prefix
- *      `patterns` family default; consulted only when no substring signal
- *      fired
+ *   4. Normalised-id preset entry — exact match, known name at a dash
+ *      boundary, then longest-prefix `patterns` family default; consulted
+ *      only when no substring signal fired
  *   5. Default: true (unknown models pass through, no false blocking)
  *
  * Callers holding an AI source use {@link resolveModelVision} instead: it adds
@@ -61,6 +63,29 @@ const normalisedModels = new Map<string, ModelCapability>(
   Object.entries(preset.models).map(([key, cap]) => [key.toLowerCase(), cap])
 )
 
+interface StatedModel {
+  /** Normalised table key the id matched, the whole id for an exact hit */
+  name: string
+  capability: ModelCapability
+}
+
+/**
+ * The entry for a normalised id: the complete id, else the longest known model
+ * name it extends at a dash boundary. A gateway channel suffix (`-acme`,
+ * `-aliyun`) names the same model, so it carries the same per-model statement.
+ */
+function findStatedModel(normalized: string): StatedModel | null {
+  const exact = normalisedModels.get(normalized)
+  if (exact) return { name: normalized, capability: exact }
+  // Right to left, so the longest known name wins
+  for (let i = normalized.lastIndexOf('-'); i > 0; i = normalized.lastIndexOf('-', i - 1)) {
+    const name = normalized.slice(0, i)
+    const capability = normalisedModels.get(name)
+    if (capability) return { name, capability }
+  }
+  return null
+}
+
 /** Pattern prefixes sorted longest-first so the most specific family wins */
 const sortedPatterns: ReadonlyArray<{ prefix: string; cap: ModelCapability }> =
   Object.entries(preset.patterns ?? {})
@@ -68,8 +93,8 @@ const sortedPatterns: ReadonlyArray<{ prefix: string; cap: ModelCapability }> =
     .sort((a, b) => b.prefix.length - a.prefix.length)
 
 /**
- * Preset lookup for a wire model id: normalised exact match, then
- * longest-prefix pattern match, else null.
+ * Preset lookup for a wire model id: normalised exact match, known name at a
+ * dash boundary, then longest-prefix pattern match, else null.
  *
  * Shared with ModelCapabilitiesService so the vision heuristic below and the
  * capability service always walk the same preset data.
@@ -79,13 +104,13 @@ export function findModelPresetCapability(modelId: string): ModelCapability | nu
 }
 
 /**
- * How the preset was reached, for callers that rank it against other sources.
+ * How the preset was reached, for callers that tell a deliberate per-model
+ * statement from a family guess.
  *
- * An `exact` entry names one model deliberately. A `pattern` entry is only a
- * family default — Codex slugs like `gpt-5.6-sol` have no entry of their own
- * and land on `gpt-5`, whose window is not theirs. A provider's live catalog
- * is the better answer than a family default, and the worse answer than a
- * deliberate per-model statement.
+ * An `exact` entry names one model deliberately, including a known name with
+ * a gateway's `-` channel suffix. A `pattern` entry is only a family default —
+ * Codex slugs like `gpt-5.6-sol` have no entry of their own and land on
+ * `gpt-5`, whose window is not theirs.
  */
 export interface ModelPresetMatch {
   kind: 'exact' | 'pattern'
@@ -94,8 +119,8 @@ export interface ModelPresetMatch {
 
 export function findModelPresetMatch(modelId: string): ModelPresetMatch | null {
   const normalized = normalizeModelId(modelId)
-  const exact = normalisedModels.get(normalized)
-  if (exact) return { kind: 'exact', capability: exact }
+  const stated = findStatedModel(normalized)
+  if (stated) return { kind: 'exact', capability: stated.capability }
   const pattern = sortedPatterns.find(p => normalized.startsWith(p.prefix))
   return pattern ? { kind: 'pattern', capability: pattern.cap } : null
 }
@@ -108,16 +133,20 @@ function inferVisionSupport(modelId: string): boolean {
   const lower = modelId.toLowerCase()
 
   // Exact variants override their family's blocklist, including same-family
-  // routing prefixes (deepseek-ai/deepseek-flash). An unrelated family signal
-  // in the prefix (deepseek-proxy/gpt-4o) still takes precedence.
+  // routing prefixes (deepseek-ai/deepseek-flash) and a gateway channel
+  // suffix (deepseek-v4.1-flash-acme). An unrelated family signal in the
+  // prefix (deepseek-proxy/gpt-4o) still takes precedence, and so does a
+  // suffix that names a vision variant (deepseek-v4-pro-vision-exp).
   const normalized = normalizeModelId(modelId)
-  const full = normalisedModels.get(normalized)
-  if (full) {
+  const stated = findStatedModel(normalized)
+  if (stated) {
     const prefix = lower.slice(0, lower.length - normalized.length)
+    const suffix = normalized.slice(stated.name.length)
     const prefixCarriesBlocklistSignal = preset.vision?.blocklist.some(
       p => prefix.includes(p) && !normalized.includes(p)
     )
-    if (!prefixCarriesBlocklistSignal) return full.vision
+    const suffixNamesVisionVariant = preset.vision?.allowlist.some(kw => suffix.includes(kw))
+    if (!prefixCarriesBlocklistSignal && !suffixNamesVisionVariant) return stated.capability.vision
   }
 
   const lists = preset.vision
