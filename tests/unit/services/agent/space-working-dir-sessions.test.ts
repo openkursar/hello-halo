@@ -31,7 +31,7 @@ vi.mock('../../../../src/main/services/agent/knowledge-context', () => ({
   resolveConversationKnowledgeBases: vi.fn(() => []),
   resolveConversationKnowledgeBaseIds: vi.fn(() => []),
 }))
-vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({
+vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({ automaticToolsetsKey: () => '',
   setSessionInvalidator: vi.fn(),
   buildCreationTimeServers: vi.fn(() => ({})),
 }))

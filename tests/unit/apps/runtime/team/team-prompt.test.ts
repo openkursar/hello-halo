@@ -232,6 +232,15 @@ describe('buildTeamConstraints — dispatch + side-effect discipline', () => {
     const memberOut = buildTeamConstraints(makeCtx({ selfIsLead: false })).join('\n')
     expect(memberOut).not.toContain('Dispatch to who is available')
   })
+
+  it('tells every member and the lead that a manual stop is not to be undone on their own', () => {
+    const memberOut = buildTeamConstraints(makeCtx({ selfIsLead: false })).join('\n')
+    expect(memberOut).toContain('A manual stop is intentional')
+    expect(memberOut).toContain('do not resume the stopped work on your own')
+    const leadOut = buildTeamConstraints(makeCtx({ selfIsLead: true })).join('\n')
+    expect(leadOut).toContain('do not automatically restart or reassign')
+    expect(leadOut.match(/A manual stop is intentional/g)).toHaveLength(1)
+  })
 })
 
 describe('team duty in the prompt', () => {

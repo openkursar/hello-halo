@@ -10,29 +10,30 @@
  * hammering an unreachable server.
  */
 
+import { KeyedRefreshSchedule } from '../../platform/refresh'
+
 export const CATALOG_FRESH_MS = 15 * 60_000
 export const CATALOG_RETRY_MS = 2 * 60_000
 
 export class CatalogSchedule {
-  private readonly dueAt = new Map<string, number>()
+  private readonly sources: KeyedRefreshSchedule
 
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(now: () => number = Date.now) {
+    this.sources = new KeyedRefreshSchedule({ freshMs: CATALOG_FRESH_MS, retryMs: CATALOG_RETRY_MS }, now)
+  }
 
   /** A source never read in this process is due. */
   isDue(sourceId: string): boolean {
-    const due = this.dueAt.get(sourceId)
-    return due === undefined || this.now() >= due
+    return this.sources.isDue(sourceId)
   }
 
   record(sourceId: string, current: boolean): void {
-    this.dueAt.set(sourceId, this.now() + (current ? CATALOG_FRESH_MS : CATALOG_RETRY_MS))
+    if (current) this.sources.succeeded(sourceId)
+    else this.sources.failed(sourceId)
   }
 
   /** Forget sources that no longer exist. */
   retain(sourceIds: readonly string[]): void {
-    const keep = new Set(sourceIds)
-    for (const id of this.dueAt.keys()) {
-      if (!keep.has(id)) this.dueAt.delete(id)
-    }
+    this.sources.retain(sourceIds)
   }
 }

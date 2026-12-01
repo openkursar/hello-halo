@@ -339,6 +339,147 @@
       },
       "additionalProperties": false
     },
+    "enterpriseIdentity": {
+      "type": "object",
+      "description": "Organization sign-in (enterprise builds only): short-lived credentials for bound command-line tools, and when configured the built-in browser's sign-in, model accounts and the person's mailbox. Unrelated to identityProvider. The provider module is loaded on first use; bound tools receive a credential in their own process only while the user is signed in. Omit for no organization sign-in.",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Provider module path relative to product.json; it exports a get...Provider() function implementing EnterpriseIdentityProvider (src/shared/interfaces/enterprise-identity-provider.ts)."
+        },
+        "name": {
+          "description": "Display name of the sign-in, shown in Settings and beside the composer.",
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            { "type": "object", "additionalProperties": { "type": "string" } }
+          ]
+        },
+        "toolCredentials": {
+          "type": "array",
+          "description": "Tools that receive a credential while the user is signed in. Only versions shipped with the build or installed from the enterprise catalog are bound.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "toolId": { "type": "string", "minLength": 1 },
+              "capability": { "type": "string", "minLength": 1, "description": "Session capability required, e.g. intranet." },
+              "audience": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "description": "Audience the provider issues the credential for." },
+              "env": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$", "description": "Variable the tool reads the credential from." },
+              "staticEnv": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Fixed non-secret variables, such as the server address." }
+            },
+            "required": ["toolId", "capability", "audience", "env"],
+            "additionalProperties": false
+          }
+        },
+        "modelAccounts": {
+          "type": "array",
+          "description": "Model accounts that come with this sign-in. Halo offers the sign-in in place of each listed provider's own login and shows the account as part of the sign-in, under the sign-in's `name`, which is then required. Declare one: the organization card presents the first account only.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "aiSourceType": { "type": "string", "minLength": 1, "description": "authProviders[].type whose account this sign-in provides." },
+              "capability": { "type": "string", "minLength": 1, "description": "Session capability that grants the account, e.g. model." },
+              "audience": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "description": "Audience the provider issues the account credential for." },
+              "label": {
+                "description": "Name the organization card lists this account under, after the capabilities, with whether it is connected. Omit to leave the account off that list.",
+                "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }]
+              },
+              "directSignIn": {
+                "type": "object",
+                "description": "Lets people without the organization identity sign in to this account directly. The sign-in page offers it as another way in.",
+                "properties": {
+                  "label": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "additionalProperties": { "type": "string" } }] },
+                  "description": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "additionalProperties": { "type": "string" } }] }
+                },
+                "required": ["label"],
+                "additionalProperties": false
+              }
+            },
+            "required": ["aiSourceType", "capability", "audience"],
+            "additionalProperties": false
+          }
+        },
+        "mail": {
+          "type": "object",
+          "description": "The signed-in person's own mailbox on the organization's mail servers. The provider supplies its address and password through mailbox(); Halo keeps only the address, offers the mailbox to the AI's email tools beside the person's own settings and never writes it into the email settings. Omit when the sign-in brings no mailbox.",
+          "properties": {
+            "capability": { "type": "string", "minLength": 1, "description": "Session capability that grants the mailbox, e.g. mail." },
+            "imap": {
+              "type": "object",
+              "description": "IMAP server, always TLS.",
+              "properties": {
+                "host": { "type": "string", "pattern": "^[A-Za-z0-9.-]{1,253}$" },
+                "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+              },
+              "required": ["host", "port"],
+              "additionalProperties": false
+            },
+            "smtp": {
+              "type": "object",
+              "properties": {
+                "host": { "type": "string", "pattern": "^[A-Za-z0-9.-]{1,253}$" },
+                "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                "secure": { "type": "boolean" }
+              },
+              "required": ["host", "port", "secure"],
+              "additionalProperties": false
+            },
+            "caldavUrl": { "type": "string", "pattern": "^https://", "description": "CalDAV URL; {host} (the SMTP host), {email} and {username} are filled in. Without it the calendar tools say no calendar is set up." },
+            "tlsCiphers": { "type": "string", "maxLength": 1024 },
+            "refusal": {
+              "type": "object",
+              "description": "What the mailbox row in Settings and the AI say when the mail server does not accept the sign-in, in place of Halo's generic sentence (\"The mail server did not accept your organization sign-in. If your mailbox has a separate password for mail clients, enter it here.\"), with an optional help link. Omit to use the generic sentence. An invalid block is ignored on its own.",
+              "properties": {
+                "description": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }] },
+                "docs": {
+                  "type": "object",
+                  "properties": {
+                    "url": { "type": "string", "pattern": "^https://\\S+$" },
+                    "label": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }] }
+                  },
+                  "required": ["url"],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["description"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["capability", "imap", "smtp"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["provider"],
+      "dependencies": { "modelAccounts": ["name"] },
+      "additionalProperties": false
+    },
+    "cliTools": {
+      "type": "object",
+      "properties": {
+        "supportFiles": {
+          "type": "array",
+          "maxItems": 32,
+          "description": "Non-secret deployment files copied beside the payload of every managed CLI package. Registered external programs are not affected.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "source": { "type": "string", "minLength": 1, "maxLength": 512, "description": "Regular file (at most 1 MiB), relative to product.json, with no symlink segments." },
+              "target": { "type": "string", "minLength": 1, "maxLength": 512, "description": "Normalized path relative to the tool version root, using forward slashes; package paths are reserved." }
+            },
+            "required": ["source", "target"],
+            "additionalProperties": false
+          }
+        },
+        "browserHost": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "description": "Ids of command-line tools whose programs use the session's built-in browser through the browser program host. A session gets the host's endpoint, token and state directories only while one of these tools is installed and usable; omit it and no session gets them.",
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+        }
+      },
+      "additionalProperties": false
+    },
     "registryOverrides": {
       "type": "object",
       "description": "Per-built-in-registry override map (enterprise/custom builds only). Keys are built-in registry IDs ('official', 'mcp-official', 'smithery', 'claude-skills', 'skillhub'). Each entry is merged on top of the built-in defaults during ensureBuiltinRegistries() on every startup. Omit any field to keep the built-in default. Open-source builds omit this entirely.",

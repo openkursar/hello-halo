@@ -50,7 +50,7 @@ describe('halo_api_ref', () => {
     const response = await server.tools[0].handler({ group: 'workspace' })
     const text = response.content[0].text
     expect(text.indexOf('## Execution rules')).toBeLessThan(text.indexOf('GET /api/spaces'))
-    for (const marker of ['HTTP 200 alone is not success', "body's success value", 'HTTP 403', 'never bypass a denial', '$HALO_API_TOKEN', 'never print their values', 'started job is not completion', 'credential-write route', 'read_halo_doc', '/fixture/api-ref/index.txt']) expect(text).toContain(marker)
+    for (const marker of ['HTTP 200 alone is not success', "body's success value", 'HTTP 403', 'never bypass a denial', '$HALO_API_TOKEN', 'never print their values', 'started job is not completion', 'credential-write route', 'read_halo_doc', '/fixture/api-ref/index.txt', 'On Windows, send a JSON body', '--data-binary "@file"']) expect(text).toContain(marker)
   })
 
   it('substitutes the index-path template with the real resolved directory', async () => {

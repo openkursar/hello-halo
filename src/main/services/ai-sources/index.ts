@@ -9,7 +9,7 @@ export { SubagentModelError, getSubagentModelConfigurationSnapshot, type Subagen
 
 // Manager
 export { getAISourceManager, AISourceManager } from './manager'
-export { watchCatalogSignals, type CatalogSignal } from './catalog-signals'
+export { followOrganizationSignIn, type OrganizationAccountsState } from './organization-accounts'
 export { watchListedSources } from './listed-sources'
 
 // Load-balancing groups

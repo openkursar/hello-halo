@@ -55,8 +55,15 @@ export interface ToolsetDefinition {
   usageGuide: string
   /** The host supplies this capability without manual enablement; the engine manages its tool context. */
   contextManaged?: boolean
-  /** Platform/capability gate. Unavailable toolsets are hidden everywhere. */
+  /** Platform/capability gate. Unavailable toolsets are hidden everywhere. Asked at every space-conversation turn, so it must be cheap. */
   isAvailable: () => boolean
+  /**
+   * What the server it builds depends on besides being available, such as
+   * which of its tools it includes. Asked like `isAvailable`; for a
+   * context-managed toolset a change rebuilds a space conversation's session at
+   * its next turn.
+   */
+  variant?: () => string
   /** Build the in-process SDK MCP server instance for a session scope */
   createServer: (scope: ToolsetScope) => unknown
 }

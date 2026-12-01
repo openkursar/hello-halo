@@ -310,7 +310,12 @@ function buildTeamRules(ctx: TeamPromptContext, reportToUserAvailable: boolean):
     '  signal to redo an action that may have already taken effect.'
   )
 
-  if (ctx.selfIsLead) {
+  if (!ctx.selfIsLead) {
+    lines.push(
+      '- A manual stop is intentional: when a later message or check wakes you, do what',
+      '  it asks; do not resume the stopped work on your own.'
+    )
+  } else {
     lines.push(
       '- Dispatch to who is available: before assigning or messaging a teammate,',
       '  check their `presence` on `team_read_board()`. If a teammate is `offline`,',

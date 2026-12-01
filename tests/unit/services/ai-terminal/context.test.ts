@@ -34,7 +34,12 @@ vi.mock('../../../../src/main/services/ai-terminal/host', () => ({
 }))
 
 vi.mock('../../../../src/main/services/ai-terminal/shell', () => ({
-  resolveShell: () => ({ file: '/bin/zsh', args: [], family: 'posix' })
+  resolveShell: () => ({ file: '/bin/zsh', args: [], env: { PATH: '/usr/bin' }, family: 'posix' })
+}))
+
+const org = vi.hoisted(() => ({ env: {} as Record<string, string> }))
+vi.mock('../../../../src/main/services/enterprise-identity', () => ({
+  applyOrgSessionEnv: (env: Record<string, string | undefined>) => { Object.assign(env, org.env); return '' }
 }))
 
 import { TerminalContext } from '../../../../src/main/services/ai-terminal/context'
@@ -288,5 +293,19 @@ describe('TerminalContext ending a removed space\'s sessions', () => {
     expect(hostMock.ptyHostNotify).toHaveBeenCalledWith({ type: 'kill', sessionId: 'mine' })
     expect(hostMock.ptyHostNotify).not.toHaveBeenCalledWith({ type: 'kill', sessionId: 'other' })
     expect(ctx.killSpaceSessions('space-none')).toBe(0)
+  })
+})
+
+describe('TerminalContext organization access', () => {
+  it('opens a shell with organization access and nothing added to PATH', async () => {
+    org.env = { EC_BROKER_COMMAND: '["broker"]' }
+    await createSession('t1')
+    expect(hostMock.ptyHostRequest.mock.calls[0][0].spec.shell.env).toEqual({ PATH: '/usr/bin', EC_BROKER_COMMAND: '["broker"]' })
+  })
+
+  it('opens a plain shell without organization access', async () => {
+    org.env = {}
+    await createSession('t1')
+    expect(hostMock.ptyHostRequest.mock.calls[0][0].spec.shell.env).toEqual({ PATH: '/usr/bin' })
   })
 })

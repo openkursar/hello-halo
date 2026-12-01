@@ -37,12 +37,13 @@ import { onMcpServerRecovered } from './mcp-manager'
 import { emitAgentEvent } from './events'
 import { registerProcess, unregisterProcess, getCurrentInstanceId } from '../health'
 import { captureToolsetExecutionOptions, resolveCredentialsForSdk, buildUserSessionSdkOptions, computeCredentialsFingerprint, computeSessionInputsFingerprint, delegatedModelPolicyFingerprint, getSdkSourceId } from './sdk-config'
+import { applySessionHostEnvironment } from './session-host-env'
 import { captureDelegatedModelContext, getSessionDelegatedModelContext } from './delegated-model'
 import { resolveSpaceMemorySession } from './space-memory'
 import { applySessionReasoningEffort, pickReasoningEffort } from './reasoning-effort'
 import { startConsumer, type ConsumerHandle, type ConsumerContext } from './session-consumer'
 import { createConversationSink } from './conversation-sink'
-import { setSessionInvalidator, buildCreationTimeServers, publishToolsetContextMode } from './toolsets/broker'
+import { setSessionInvalidator, buildCreationTimeServers, publishToolsetContextMode, automaticToolsetsKey } from './toolsets/broker'
 import type { ToolsetContextMode } from './toolsets/types'
 import { getMcpContextAppIds } from './tool-discovery'
 import { buildToolsetSection } from './toolsets/capability-index'
@@ -1208,10 +1209,11 @@ async function getOrCreateV2SessionInner(
     computeKnowledgeFingerprint(resolvedKbIds, workDir) + (gates?.creationContext ? `::${gates.creationContext}` : '')
   // Tool set + system prompt baked in eagerly by app chat / automation runs.
   // Main chat builds MCP servers lazily (buildMcpServers) and drives toolset
-  // changes via requestSessionRebuild, so it opts out to avoid double-handling.
+  // toggles via requestSessionRebuild; what it compares is which automatic
+  // toolsets are available, so one that became available arrives next turn.
   const modelPolicyFingerprint = delegatedModelPolicyFingerprint()
   const currentInputsFingerprint = buildMcpServers
-    ? modelPolicyFingerprint
+    ? `${modelPolicyFingerprint}|${automaticToolsetsKey()}`
     : computeSessionInputsFingerprint(sdkOptions)
 
   // Check if we have an existing session for this conversation
@@ -1421,6 +1423,9 @@ async function getOrCreateV2SessionInner(
       if (record && Object.keys(record).length > 0) sdkOptions.mcpServers = record
       else delete sdkOptions.mcpServers
     }
+    // Programs the session runs share its browser exactly when its tools do,
+    // so this follows the final server set.
+    await applySessionHostEnvironment(sdkOptions)
     if (gates?.toolsetInstructions && creationToolsetMode) {
       sdkOptions.systemPrompt = appendToSystemPrompt(baseSystemPrompt, gates.toolsetInstructions(creationToolsetMode))
     }
@@ -1637,6 +1642,7 @@ async function ensureSessionWarmInner(spaceId: string, conversationId: string, m
     // turn, so deriving this differently there would hand that turn a process
     // whose credentials disagree with its tools.
     selfApiAccess: true,
+    organizationAccess: true,
     credentials: resolvedCredentials,
     workDir,
     electronPath,

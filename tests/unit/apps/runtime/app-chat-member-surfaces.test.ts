@@ -106,6 +106,8 @@ const { buildPromptContext, getDelegatedPolicy } = vi.hoisted(() => ({
 const teamRuntimeReady = vi.hoisted(() => ({ current: true }))
 const teamAuthority = vi.hoisted(() => ({ ready: true,
   current: null as ReturnType<typeof import('./fixtures/participant-service').createScopedParticipantService> | null,
+  // The real participant service, for turns whose admission depends on how a stop left the conversation.
+  real: null as import('../../../../src/main/apps/team/participant-service').ParticipantService | null,
 }))
 const participantFixture = vi.hoisted(() => ({ current: null as import('../../../../src/main/apps/runtime/team/participant-execution').ResolvedParticipant | null }))
 vi.mock('../../../../src/main/apps/runtime/team/participant-execution', () => ({
@@ -117,7 +119,7 @@ vi.mock('../../../../src/main/apps/team', async importOriginal => {
   teamAuthority.current = createScopedParticipantService()
   return { ...actual, getTeamStore: () => participantFixture.current ? { getTeamById: () => ({ ephemeral: true }) } : null,
     getTeamService: () => teamAuthority.ready
-      ? { participants: teamAuthority.current!.service, getCollaborationScope: () => null, getCollabForConversation: () => null } : null }
+      ? { participants: teamAuthority.real ?? teamAuthority.current!.service, getCollaborationScope: () => null, getCollabForConversation: () => null } : null }
 })
 vi.mock('../../../../src/main/apps/runtime/team', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -143,7 +145,7 @@ vi.mock('../../../../src/main/apps/runtime/team/team-tools', () => ({
 vi.mock('../../../../src/main/services/app-bridge', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   createHaloAppsMcpServer,
-  getAppManager: () => ({ getApp: () => app, listEffectiveMcpApps }),
+  getAppManager: () => ({ getApp: () => app, listEffectiveMcpApps, listManagedToolSkillFolders: () => [] }),
 }))
 const { buildUserSessionSdkOptions } = vi.hoisted(() => ({ buildUserSessionSdkOptions: vi.fn((_options: Record<string, unknown>) => ({})) }))
 const { getEngineCapabilities } = vi.hoisted(() => ({ getEngineCapabilities: vi.fn((): unknown => null) }))
@@ -221,6 +223,12 @@ vi.mock('../../../../src/main/services/api-ref', () => ({
   HALO_API_DESCRIPTION: 'Operate Halo',
   HALO_API_USAGE_GUIDE: 'Halo API usage',
   HALO_API_TOOLSET_ID: 'halo-api-ref',
+}))
+vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  organizationMailboxSignIn: () => undefined,
+  calendarOffered: () => false,
+  listMailAccounts: async () => [],
+  mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
 }))
 vi.mock('../../../../src/main/services/email-mcp', () => ({
   createEmailMcpServer: () => ({ _isMcpServer: true, name: 'halo-email' }),
@@ -323,8 +331,17 @@ const { app, environment, activityStore, listEffectiveMcpApps } = vi.hoisted(() 
     activityStore: { getSessionEnvironment: vi.fn(), deleteSessionEnvironment: vi.fn(), pinSessionEnvironment: vi.fn(), registerParticipantActor: vi.fn() },
   }
 })
+const toolSkills = vi.hoisted(() => ({ folders: {} as Record<string, string>, bound: [] as string[] }))
 vi.mock('../../../../src/main/apps/manager', () => ({
-  getAppManager: () => ({ getApp: (id: string) => participantFixture.current?.app.id === id ? null : app, listEffectiveMcpApps }),
+  getAppManager: () => ({
+    getApp: (id: string) => participantFixture.current?.app.id === id ? null : app, listEffectiveMcpApps,
+    listManagedToolSkillFolders: (include?: (toolId: string) => boolean) =>
+      Object.entries(toolSkills.folders).filter(([toolId]) => !include || include(toolId)).map(([, folder]) => folder),
+  }),
+}))
+vi.mock('../../../../src/main/services/enterprise-identity', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getToolCredentialBindings: () => toolSkills.bound.map(toolId => ({ toolId })),
 }))
 vi.mock('../../../../src/main/apps/runtime/execution-environment', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../../src/main/apps/runtime/execution-environment')>()),
@@ -387,6 +404,16 @@ import { buildLocalSessionKey, getAppChatConversationId } from '../../../../src/
 import * as conversationMcp from '../../../../src/main/apps/conversation-mcp'
 import { registerExecutionHost } from './fixtures/execution-host'
 import { getActiveTeamRuntime } from '../../../../src/main/apps/runtime/team'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createMessageBus } from '@hello-halo/agent-sdk/collaboration'
+import { createDatabaseManager } from '../../../../src/main/platform/store/database-manager'
+import { TeamStore } from '../../../../src/main/apps/team/store'
+import { MIGRATION_NAMESPACE, migrations } from '../../../../src/main/apps/team/migrations'
+import { createParticipantService } from '../../../../src/main/apps/team/participant-service'
+import { createWorkMembership } from '../../../../src/main/apps/runtime/team/membership'
+import type { TeamTriggerContext } from '../../../../src/shared/apps/team-types'
 
 beforeEach(() => {
   registerExecutionHost(getActiveTeamRuntime as any)
@@ -892,13 +919,43 @@ describe('a restricted borrowed turn keeps every tool-call watcher', () => {
       disallowedTools?: string[]
       permissionMode?: string
     }
-    expect(options.hooks.PreToolUse).toEqual([guardSentinel])
+    expect(options.hooks.PreToolUse).toEqual([guardSentinel, expect.objectContaining({ matcher: 'Skill' })])
     expect(options.hooks.PostToolUse).toHaveLength(1)
     expect(options.hooks.PostToolUse[0].matcher).toBeUndefined()
     expect(options.disallowedTools ?? []).not.toContain('Bash')
     expect(options.permissionMode).toBeUndefined()
     // A session records calls only if it was built to.
     expect(vi.mocked(acquireV2Session).mock.calls.at(-1)?.[9]).toEqual({ requireFreshInputs: true, creationContext: 'delegation-audit', maintenanceSignal: expect.any(AbortSignal) })
+  })
+
+  it('a colleague whose member grants everything never loads the skill of a tool that runs with the owner\u2019s organization sign-in', async () => {
+    getDelegatedPolicy.mockReturnValue(null as never)
+    const skill = (dirName: string, path: string) => ({ dirName, name: dirName, path, content: '---\nname: x\n---\n' })
+    toolSkills.folders = { 'com.example.tickets': '/skills/tickets-x', 'com.example.notes': '/skills/notes-x' }
+    toolSkills.bound = ['com.example.tickets']
+    listLoadableSkillCopies.mockReturnValue([skill('tickets-x', '/skills/tickets-x'), skill('notes-x', '/skills/notes-x'), skill('weekly-report', '/skills/weekly')])
+    listLoadableSkillCopies.mockClear()
+    try {
+      const turn = memberTurn({ origin: 'colleague' })
+      await sendAppChatMessage(turn)
+      // Known from Halo's own records: no skill file is read for it.
+      expect(listLoadableSkillCopies).not.toHaveBeenCalled()
+      const options = buildUserSessionSdkOptions.mock.results.at(-1)!.value as { hooks: Record<string, Array<{ matcher?: string; hooks: Array<(input: unknown) => Promise<any>> }>> }
+      const gate = options.hooks.PreToolUse.find(hook => hook.matcher === 'Skill')!
+      const ask = (name: string) => gate.hooks[0]({ tool_name: 'Skill', tool_input: { skill: name } })
+      expect((await ask('tickets-x')).hookSpecificOutput).toMatchObject({ permissionDecision: 'deny' })
+      expect((await ask('/tickets-x')).hookSpecificOutput.permissionDecisionReason).toContain('organization sign-in')
+      expect(await ask('notes-x')).toEqual({})
+      expect(await ask('weekly-report')).toEqual({})
+
+      // The owner's own turn on the same chat loads it again.
+      await sendAppChatMessage(memberTurn())
+      expect(await ask('tickets-x')).toEqual({})
+    } finally {
+      toolSkills.folders = {}
+      toolSkills.bound = []
+      listLoadableSkillCopies.mockReturnValue([])
+    }
   })
 
   it('reads what is installed only when the switches leave the answer to it', async () => {
@@ -1377,5 +1434,62 @@ describe('a person asking about team work is told which standing teams it serves
     } finally {
       clearImPermissionContext(conversationId)
     }
+  })
+})
+
+describe('a lead that a person stopped', () => {
+  const STOP_TEAM = 'stop-team'
+  const STOP_WORK = 'stop-work'
+  const leadKey = buildTeamSessionKey(app.id, STOP_TEAM, STOP_WORK)
+  const lead = { teamId: STOP_TEAM, epochId: STOP_WORK, callerAppId: app.id }
+  let directory: string
+  let database: ReturnType<typeof createDatabaseManager>
+  let participants: ReturnType<typeof createParticipantService>
+
+  beforeEach(async () => {
+    keptMemberContext()
+    directory = await mkdtemp(join(tmpdir(), 'halo-stopped-lead-'))
+    database = createDatabaseManager(join(directory, 'state.db'))
+    database.runMigrations(database.getAppDatabase(), MIGRATION_NAMESPACE, migrations)
+    const store = new TeamStore(database.getAppDatabase())
+    store.insertTeam({ id: STOP_TEAM, name: 'Team', owningSpaceId: 'space-1', goal: '', leadAppId: app.id, memberSourcing: 'manual',
+      collabMode: 'free', escalationRouting: 'user', status: 'idle', currentEpochId: null, createdAt: 1, updatedAt: 1 })
+    store.insertEpoch({ id: STOP_WORK, teamId: STOP_TEAM, startedAt: 1, endedAt: null, endReason: null, summary: null, lifecycle: 'conversation' })
+    for (const appId of [app.id, 'app-peer']) store.addMember({ teamId: STOP_TEAM, appId, memberName: appId, role: appId,
+      isLead: appId === app.id, aiProvisioned: false, addedAt: 1 })
+    const bus = createMessageBus({ store: createWorkMembership(store), hooks: { isBusy: () => false, wakeTarget: async () => {} } })
+    participants = createParticipantService({ store, getRuntime: () => ({ bus, stopMemberTurn: vi.fn(async () => false), discardReports: vi.fn() }) })
+    teamAuthority.real = participants
+    participants.beginRequest(leadKey, 'person-request')
+    await participants.stopSource(leadKey)
+    expect(() => participants.capture(lead)).toThrow(/stopped/)
+    send.mockClear()
+  })
+
+  afterEach(async () => {
+    teamAuthority.real = null
+    database.closeAll()
+    await rm(directory, { recursive: true, force: true })
+  })
+
+  function wake(kind: TeamTriggerContext['kind']): Parameters<typeof sendAppChatMessage>[0] {
+    return {
+      appId: app.id, spaceId: 'space-1', message: 'Scheduled follow-up', conversationId: leadKey,
+      teamContext: { teamId: STOP_TEAM, epochId: STOP_WORK, kind, fromAppId: null, wait: false, correlationId: `wake-${kind}` },
+    }
+  }
+
+  it('runs a periodic check as new work that can message teammates', async () => {
+    await sendAppChatMessage(wake('periodic_check'))
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(() => participants.capture(lead)()).not.toThrow()
+    expect(participants.requestAllowed(participants.continueTarget(lead, 'app-peer'))).toBe(true)
+  })
+
+  it('does not let a notice that a member’s turn ended wake it', async () => {
+    const outcome = await sendAppChatMessage(wake('member_stopped')).then(() => 'ran', (error: Error) => error.message)
+    expect(outcome).toMatch(/stopped/)
+    expect(send).not.toHaveBeenCalled()
+    expect(() => participants.capture(lead)).toThrow(/stopped/)
   })
 })

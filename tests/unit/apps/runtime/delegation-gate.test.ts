@@ -22,6 +22,22 @@ beforeEach(() => {
   clearDelegation(CONV)
 })
 
+describe('the owner\u2019s organization sign-in is never lent', () => {
+  const withheld = [{ dirName: 'tickets-com-example-tickets-a1', name: 'tickets', path: '/s/t', granted: false, refusal: null, tool: true }]
+  const ask = (skill: string) => (createSkillGateHooks(CONV).PreToolUse[0] as { hooks: Array<(input: unknown) => Promise<any>> })
+    .hooks[0]({ tool_name: 'Skill', tool_input: { skill } })
+
+  it('refuses a withheld skill by either name even when everything else is granted', async () => {
+    beginDelegatedTurn(CONV, { policy: undefined, mode: 'permissive', withheldSkills: withheld })
+    for (const name of ['tickets', '/tickets-com-example-tickets-a1']) {
+      expect((await ask(name)).hookSpecificOutput).toMatchObject({ permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('organization sign-in') })
+    }
+    expect(await ask('weekly-report')).toEqual({})
+    beginDelegatedTurn(CONV, { policy: undefined, mode: 'permissive' })
+    expect(await ask('tickets')).toEqual({})
+  })
+})
+
 describe('a conversation nobody is borrowing', () => {
   it('decides nothing, so an owner’s own session is untouched', () => {
     expect(decideDelegatedTool(CONV, 'Bash', { command: 'rm -rf /' })).toEqual({ allow: true })
@@ -991,6 +1007,28 @@ describe('a borrowed turn loads only the skills its owner allowed', () => {
     expect(decideDelegatedTool(conv, 'Write', { file_path: join(root, 'skills/weekly-report/reference.md') }).allow).toBe(false)
     expect(decideDelegatedTool(conv, 'Read', { file_path: join(root, 'skills/place-order/reference.md') }).allow).toBe(false)
     expect(decideDelegatedTool(conv, 'Read', { file_path: join(root, 'skills/deploy/reference.md') }).allow).toBe(false)
+  })
+
+  it('does not let Bash permission substitute for a command-line skill grant', async () => {
+    const name = 'cli-com-example-tickets-0123456789ab'
+    skills.push(skillAt(name))
+    guestTurn({ allowedTools: ['Bash'], allowedSkills: [] })
+
+    expect(await hookSays(name)).toBe('deny')
+    expect(decideDelegatedTool(conv, 'Skill', { skill: name }).allow).toBe(false)
+    expect(decideDelegatedTool(conv, 'Bash', { command: 'tickets' }).allow).toBe(true)
+  })
+
+  it('lets a granted command-line skill load without giving it Bash or unrelated file access', async () => {
+    const name = 'cli-com-example-tickets-0123456789ab'
+    skills.push(skillAt(name))
+    guestTurn({ allowedTools: [], allowedSkills: [name] })
+
+    expect(await hookSays(name)).toBe('no objection')
+    expect(await hookSays('weekly-report')).toBe('deny')
+    expect(decideDelegatedTool(conv, 'Skill', { skill: name }).allow).toBe(true)
+    expect(decideDelegatedTool(conv, 'Bash', { command: 'tickets' }).allow).toBe(false)
+    expect(decideDelegatedTool(conv, 'Read', { file_path: join(root, 'cli', 'views', 'v', 'TOOLS.md') }).allow).toBe(false)
   })
 
   it('files a refused skill in the owner\'s record under its name', () => {

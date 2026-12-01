@@ -57,6 +57,7 @@ const API_EXECUTION_RULES = `
 
 - Follow this build's documented methods, paths, inputs and response shapes; do not invent endpoints. Prefer a matching purpose-built tool: raw API calls do not orchestrate multiple steps or roll them back.
 - Run the supplied curl with your command-execution tool. $HALO_API_URL, $HALO_API_TOKEN and $HALO_SPACE_ID are already in its environment. Keep variable references in commands; never print their values, store credentials in files or expose them in replies.
+- On Windows, send a JSON body that contains non-ASCII text (such as Chinese) from a UTF-8 file with \`--data-binary "@file"\`: the command line may re-encode inline text in the system code page, and Halo refuses a body that is not UTF-8.
 - HTTP 200 alone is not success: check the body's success value and operation result. A started job is not completion; use its documented status operation when needed.
 - HTTP 403 means this route is closed to you, not that Halo lacks the feature. Use another tool only when the reference or current permissions authorize the operation; never bypass a denial.
 - If the operation is missing, follow group redirects and search the full index named below before declaring it unavailable. When no authorized route or tool covers it, explain the limit and use read_halo_doc for the user's exact UI steps.

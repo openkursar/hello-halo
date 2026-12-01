@@ -24,6 +24,7 @@ import { useSpaceStore } from '../../stores/space.store'
 import { useAppStore } from '../../stores/app.store'
 import { ModelSelector } from '../ai-config/ModelSelector'
 import { QuotaPill } from '../ai-config/QuotaPill'
+import { OrgSignInStatus } from '../org-sign-in/OrgSignInStatus'
 import { useChatStore, selectActiveConversationId, conversationKind, digitalHumanAppId } from '../../stores/chat.store'
 import { useAppsStore } from '../../stores/apps.store'
 import { useOnboardingStore } from '../../stores/onboarding.store'
@@ -47,6 +48,7 @@ import {
   getOnboardingPrompt,
 } from '../onboarding/onboardingData'
 import { api } from '../../api'
+import { orgSignInOffered } from '../../api/enterprise-identity.api'
 import { useConversationDetail } from '../../hooks/useConversationDetail'
 import { useConversationEngineId } from '../../hooks/useConversationEngine'
 import { useVisibleConversation } from '../../hooks/useVisibleConversation'
@@ -549,7 +551,9 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
   // the digital human's own, read-only).
   const sendControls = (
     <>
-      <QuotaPill sourceId={runsOnGroup ? undefined : currentSourceId} />
+      {orgSignInOffered()
+        ? <OrgSignInStatus quotaSourceId={runsOnGroup ? undefined : currentSourceId} />
+        : <QuotaPill sourceId={runsOnGroup ? undefined : currentSourceId} />}
       <ModelSelector />
     </>
   )
@@ -558,6 +562,7 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
     <>
     <EngineRecoveryNotice engineId={composerEngineId} spaceId={currentSpaceId} failure={errorType === 'engine_unavailable' ? error : null} />
     <GroupSwitchNotice />
+    {isFullTakeoverEmpty && <OrgSignInStatus invitation />}
     <InputArea
       key={activeConversationId ?? 'none'}
       onSend={handleSend}
@@ -585,7 +590,7 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
 
   if (isFullTakeoverEmpty) {
     return (
-      <div className="flex-1 flex flex-col h-full bg-background">
+      <div className="flex-1 flex flex-col h-full bg-background" data-chat-area>
         <EmptyState
           conversationId={activeConversationId}
           // Prototype's chips fill the composer, they don't send — the user
@@ -606,6 +611,7 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
         transition-[padding] duration-300 ease-out
         ${isCompact ? 'bg-background/50' : 'bg-background'}
       `}
+      data-chat-area
     >
       {collabMemberAppId && currentSpaceId && activeConversationId ? (
         <TeamCollabMemberView spaceId={currentSpaceId} conversationId={activeConversationId} appId={collabMemberAppId} focus={collabView?.focus}

@@ -65,6 +65,9 @@ import { feishuBotRpc } from '../shared/rpc/contracts/feishu-bot.contract'
 import { gitBashRpc } from '../shared/rpc/contracts/git-bash.contract'
 import { appRpc } from '../shared/rpc/contracts/app.contract'
 import { skillsRpc } from '../shared/rpc/contracts/skills.contract'
+import { cliToolsRpc } from '../shared/rpc/contracts/cli-tools.contract'
+import { ENTERPRISE_IDENTITY_CHANGED_EVENT, enterpriseIdentityRpc } from '../shared/rpc/contracts/enterprise-identity.contract'
+import type { OrgSignInState } from '../shared/types/enterprise-identity'
 import { TEAM_IPC, TEAM_EVENTS } from '../shared/apps/team-types'
 import type {
   CreateTeamInput,
@@ -91,13 +94,15 @@ import type {
   ImageAttachment
 } from '../shared/types'
 import type { NotifyChannelsProductConfig } from '../shared/types/notification-channels'
-import type { StoreInstallProgress, StoreCapabilities, CategoryTaxonomy, DiscoverLayout, ResolvedDiscover, MyPublication, StoreCollection, StoreSignInStatus, SkillDepInspection } from '../shared/store/store-types'
+import type { StoreInstallProgress, StoreCapabilities, CategoryTaxonomy, DiscoverLayout, ResolvedDiscover, MyPublication, StoreCollection, StoreSignInStatus, SkillDepInspection, CliCatalog, CliCatalogTool, CliCatalogSyncResult } from '../shared/store/store-types'
 import type { AppType, AppSpec } from '../shared/apps/spec-types'
 
 type GitRpcClient = RpcClient<typeof gitRpc>
 type CodeReviewRpcClient = RpcClient<typeof codeReviewRpc>
 type AuthRpcClient = RpcClient<typeof authRpc>
 type SkillsRpcClient = RpcClient<typeof skillsRpc>
+type CliToolsRpcClient = RpcClient<typeof cliToolsRpc>
+type EnterpriseIdentityRpcClient = RpcClient<typeof enterpriseIdentityRpc>
 
 // Seed --display-scale before the renderer's first paint. The main process
 // passes the persisted scale via additionalArguments at window creation;
@@ -125,6 +130,10 @@ type SkillsRpcClient = RpcClient<typeof skillsRpc>
   if (theme === 'light' || theme === 'dark' || theme === 'system') {
     contextBridge.exposeInMainWorld('haloBootTheme', theme)
   }
+}
+
+if (process.argv.includes('--halo-org-sign-in=1')) {
+  contextBridge.exposeInMainWorld('haloOrgSignIn', true)
 }
 
 // Type definitions for exposed API
@@ -169,6 +178,7 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   aiSourcesAddSource: (source: unknown) => Promise<IpcResponse>
   aiSourcesUpdateSource: (sourceId: string, updates: unknown) => Promise<IpcResponse>
   aiSourcesDeleteSource: (sourceId: string) => Promise<IpcResponse>
+  aiSourcesConnectOrganizationAccount: (providerType: string) => Promise<IpcResponse>
 
   listSubagentModels: RpcClient<typeof subagentModelsRpc>['listSubagentModels']
   createSubagentModel: RpcClient<typeof subagentModelsRpc>['createSubagentModel']
@@ -649,6 +659,29 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   skillsRestoreLegacy: SkillsRpcClient['skillsRestoreLegacy']
   skillsDeleteLegacy: SkillsRpcClient['skillsDeleteLegacy']
 
+  // Local command-line tools
+  cliToolsOverview: CliToolsRpcClient['cliToolsOverview']
+  cliToolsSetCurrent: CliToolsRpcClient['cliToolsSetCurrent']
+  cliToolsSetDisabled: CliToolsRpcClient['cliToolsSetDisabled']
+  cliToolsRemoveVersion: CliToolsRpcClient['cliToolsRemoveVersion']
+  cliToolsRemoveTool: CliToolsRpcClient['cliToolsRemoveTool']
+  cliToolsPickPackage: CliToolsRpcClient['cliToolsPickPackage']
+  cliToolsConfirmImport: CliToolsRpcClient['cliToolsConfirmImport']
+  cliToolsCancelImport: CliToolsRpcClient['cliToolsCancelImport']
+  cliToolsPickExternal: CliToolsRpcClient['cliToolsPickExternal']
+  cliToolsRegisterExternal: CliToolsRpcClient['cliToolsRegisterExternal']
+  cliToolsReconfirmExternal: CliToolsRpcClient['cliToolsReconfirmExternal']
+
+  // Enterprise identity (company sign-in for command-line tools)
+  enterpriseIdentityState: EnterpriseIdentityRpcClient['enterpriseIdentityState']
+  enterpriseIdentitySignIn: EnterpriseIdentityRpcClient['enterpriseIdentitySignIn']
+  enterpriseIdentityRetry: EnterpriseIdentityRpcClient['enterpriseIdentityRetry']
+  enterpriseIdentitySignOut: EnterpriseIdentityRpcClient['enterpriseIdentitySignOut']
+  enterpriseIdentityMailboxSavePassword: EnterpriseIdentityRpcClient['enterpriseIdentityMailboxSavePassword']
+  enterpriseIdentityMailboxForgetPassword: EnterpriseIdentityRpcClient['enterpriseIdentityMailboxForgetPassword']
+  enterpriseIdentityMailboxReconnect: EnterpriseIdentityRpcClient['enterpriseIdentityMailboxReconnect']
+  onEnterpriseIdentityChanged: (callback: (state: OrgSignInState) => void) => () => void
+
   // App Import / Export
   appExportSpec: (appId: string) => Promise<IpcResponse<{ yaml: string; filename: string }>>
   appImportSpec: (input: { spaceId: string; yamlContent: string; userConfig?: Record<string, unknown> }) => Promise<IpcResponse>
@@ -835,6 +868,9 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   storeGetSignInStatus: () => Promise<IpcResponse<StoreSignInStatus>>
   storeGetMyPublications: () => Promise<IpcResponse<MyPublication[]>>
   storeUnpublish: (input: { slug: string }) => Promise<IpcResponse<null>>
+  storeGetCliCatalog: () => Promise<IpcResponse<CliCatalog>>
+  storeInstallCliTool: (input: { id: string; version: string }) => Promise<IpcResponse<CliCatalogTool>>
+  storeSyncCliCatalog: (input?: { force?: boolean }) => Promise<IpcResponse<CliCatalogSyncResult | null>>
   storeIgnoreVersion: (input: { appId: string; version: string }) => Promise<IpcResponse<null>>
   onStoreSyncStatusChanged: (callback: (data: { registryId: string; status: string; appCount: number; error?: string }) => void) => () => void
   onStoreUpgradeAvailable: (callback: (data: { appId: string; currentVersion: string; latestVersion: string; strategy: 'auto' | 'notify' | 'manual'; severity: 'patch' | 'minor' | 'major' }) => void) => () => void
@@ -1164,6 +1200,9 @@ const api: HaloAPI = {
   // Apps Management + Import/Export + Chat (all derived from appRpc contract)
   ...bindRpc(appRpc),
   ...bindRpc(skillsRpc),
+  ...bindRpc(cliToolsRpc),
+  ...bindRpc(enterpriseIdentityRpc),
+  onEnterpriseIdentityChanged: (callback) => createEventListener(ENTERPRISE_IDENTITY_CHANGED_EVENT, callback),
 
   // App Event Listeners
   onAppStatusChanged: (callback) => createEventListener('app:status_changed', callback),
@@ -1309,10 +1348,10 @@ const platformInfo = {
 
 contextBridge.exposeInMainWorld('platform', platformInfo)
 
-// TypeScript declaration for window.halo and window.platform
 declare global {
   interface Window {
     halo: HaloAPI
+    haloOrgSignIn?: true
     platform: {
       platform: 'darwin' | 'win32' | 'linux'
       isMac: boolean

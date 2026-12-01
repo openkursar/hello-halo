@@ -9,7 +9,7 @@
  * pattern and avoids connection management complexity.
  */
 
-import type { EmailChannelConfig } from '../../../shared/types/notification-channels'
+import { refusedPassword, type MailConnection } from './accounts'
 
 // Dynamic import for nodemailer
 let nodemailerModule: typeof import('nodemailer') | null = null
@@ -68,37 +68,46 @@ export interface SendResult {
 // ============================================
 
 export class SmtpClient {
-  private config: EmailChannelConfig
-
-  constructor(config: EmailChannelConfig) {
-    this.config = config
-  }
+  /** @param connection - Read for each message; the password is not kept here */
+  constructor(private readonly connection: () => Promise<MailConnection>) {}
 
   /**
-   * Create a nodemailer transporter with the configured TLS settings.
+   * Create a nodemailer transporter with the configured TLS settings, and the
+   * sender every message from it carries.
    */
   private async createTransporter() {
     const nodemailer = await getNodemailer()
-    return nodemailer.createTransport({
-      host: this.config.smtp.host,
-      port: this.config.smtp.port,
-      secure: this.config.smtp.secure,
+    const connection = await this.connection()
+    const transporter = nodemailer.createTransport({
+      host: connection.smtp.host,
+      port: connection.smtp.port,
+      secure: connection.smtp.secure,
       auth: {
-        user: this.config.smtp.user,
-        pass: this.config.smtp.password,
+        user: connection.username,
+        pass: connection.password,
       },
       tls: {
-        rejectUnauthorized: false,
-        ...(this.config.tlsCiphers ? { ciphers: this.config.tlsCiphers } : {}),
+        rejectUnauthorized: connection.verifyCertificate === true,
+        ...(connection.tlsCiphers ? { ciphers: connection.tlsCiphers } : {}),
       },
     })
+    const send = async (message: Parameters<typeof transporter.sendMail>[0]) => {
+      try {
+        return await transporter.sendMail(message)
+      } catch (error) {
+        const { code, response } = error as { code?: string; response?: string }
+        if (code === 'EAUTH') throw refusedPassword(connection, response || 'authentication failed')
+        throw error
+      }
+    }
+    return { send, from: `"${connection.address}" <${connection.address}>` }
   }
 
   /**
    * Send a new email.
    */
   async send(options: SendEmailOptions): Promise<SendResult> {
-    const transporter = await this.createTransporter()
+    const { send, from } = await this.createTransporter()
     const { basename } = await import('path')
     const { readFile } = await import('fs/promises')
 
@@ -117,7 +126,7 @@ export class SmtpClient {
     }
 
     const mailOptions: any = {
-      from: `"${this.config.smtp.user}" <${this.config.smtp.user}>`,
+      from,
       to: options.to,
       subject: options.subject,
     }
@@ -133,7 +142,7 @@ export class SmtpClient {
     if (attachments.length > 0) mailOptions.attachments = attachments
 
     console.log(`[EmailMCP][SMTP] Sending email to=${options.to}, subject="${options.subject}"`)
-    const info = await transporter.sendMail(mailOptions)
+    const info = await send(mailOptions)
 
     const sentTo = parseRecipients(options.to)
     console.log(`[EmailMCP][SMTP] Sent: messageId=${info.messageId}`)
@@ -149,7 +158,7 @@ export class SmtpClient {
    * Send a reply to an existing email.
    */
   async reply(options: ReplyEmailOptions): Promise<SendResult> {
-    const transporter = await this.createTransporter()
+    const { send, from } = await this.createTransporter()
 
     // Build reply body with quoted original
     let htmlBody = ''
@@ -160,7 +169,7 @@ export class SmtpClient {
     }
 
     const mailOptions: any = {
-      from: `"${this.config.smtp.user}" <${this.config.smtp.user}>`,
+      from,
       to: options.to,
       subject: options.subject,
       text: options.body,
@@ -174,7 +183,7 @@ export class SmtpClient {
     if (options.references) mailOptions.references = options.references
 
     console.log(`[EmailMCP][SMTP] Sending reply to=${options.to}, subject="${options.subject}"`)
-    const info = await transporter.sendMail(mailOptions)
+    const info = await send(mailOptions)
     console.log(`[EmailMCP][SMTP] Reply sent: messageId=${info.messageId}`)
 
     return {
@@ -188,7 +197,7 @@ export class SmtpClient {
    * Forward an existing email.
    */
   async forward(options: ForwardEmailOptions): Promise<SendResult> {
-    const transporter = await this.createTransporter()
+    const { send, from } = await this.createTransporter()
 
     // Build forward body
     let htmlBody = ''
@@ -201,7 +210,7 @@ export class SmtpClient {
     }
 
     const mailOptions: any = {
-      from: `"${this.config.smtp.user}" <${this.config.smtp.user}>`,
+      from,
       to: options.to,
       subject: options.subject,
     }
@@ -225,7 +234,7 @@ export class SmtpClient {
     }
 
     console.log(`[EmailMCP][SMTP] Forwarding to=${options.to}, subject="${options.subject}"`)
-    const info = await transporter.sendMail(mailOptions)
+    const info = await send(mailOptions)
     console.log(`[EmailMCP][SMTP] Forward sent: messageId=${info.messageId}`)
 
     return {

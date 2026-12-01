@@ -513,10 +513,12 @@ export const STORE_NOT_SIGNED_IN = 'NOT_SIGNED_IN'
  * button that can never succeed.
  *   - `signed-in`     — a token is held.
  *   - `available`     — an identity provider is configured but not signed in.
+ *   - `organization`  — not signed in; its account comes with the organization
+ *                       sign-in, so signing in happens there.
  *   - `unavailable`   — store requires identity but no provider is configured.
  *   - `not-required`  — the store does not bind identity.
  */
-export type StoreSignInStatus = 'signed-in' | 'available' | 'unavailable' | 'not-required'
+export type StoreSignInStatus = 'signed-in' | 'available' | 'organization' | 'unavailable' | 'not-required'
 
 /** A creator's own published version and its current store status. */
 export interface MyPublication {
@@ -579,6 +581,8 @@ export interface ServerFeatures {
   /** Creator-identity strength this backend can establish. A driver downgrades
    * any value it does not recognise, so this is already the closed vocabulary. */
   identityBinding: StoreIdentityMode
+  /** An administrator-reviewed CLI tool catalog is served (account tokens only). */
+  cliTools: boolean
 }
 
 /** An install the client asks a source to authorise and record. */
@@ -625,7 +629,79 @@ export interface StoreCapabilities {
   reviewWorkflow: boolean
   /** Creator identity strength for publish / my-publications. */
   identity: StoreIdentityMode
+  /** Command-line tool catalog entry point. True when the primary source declares command-line tools. */
+  cliTools: boolean
 }
+
+// ============================================
+// CLI tool catalog
+// ============================================
+
+/** One administrator-approved version of a CLI tool, as offered to this device. */
+export interface CliCatalogVersion {
+  version: string
+  /** Bytes of the package archive. */
+  size: number
+  /** `<platform>-<arch>` values, or `any`. */
+  platforms: string[]
+  /** Whether this device can install it (platform only; the runtime check runs at install). */
+  supported: boolean
+  minNode?: string
+  sideEffects?: 'read-only' | 'writes'
+  /** How the tool signs in: `none`, `env-ref` or `external-login`. */
+  auth?: 'none' | 'env-ref' | 'external-login'
+  commands: string[]
+  publishedAt?: string
+}
+
+/**
+ * A CLI tool in the store's catalog merged with what is installed here.
+ * Nothing in it may carry a URL or credential: install requests name the tool
+ * and version, and the main process resolves the rest.
+ */
+export interface CliCatalogTool {
+  id: string
+  displayName: string
+  /** How the administrator delivered it (`npm`, `upload`, …); informational. */
+  source: string
+  /** Revoked by an administrator: never installed, and excluded from new executions here. */
+  revoked: boolean
+  latest: string
+  /** Newest first. */
+  versions: CliCatalogVersion[]
+  /** Installed state on this device; null when not installed. */
+  installed: { current: string | null; versions: string[]; revoked: boolean } | null
+}
+
+export interface CliCatalog {
+  tools: CliCatalogTool[]
+}
+
+/** What one read of the CLI catalog changed on this device. */
+export interface CliCatalogSyncResult {
+  /** Versions the administrator delivers that this sync installed. */
+  installed: Array<{ id: string; version: string }>
+  /** Delivered versions that could not be installed; the installed ones are unchanged. */
+  failed: Array<{ id: string; version: string }>
+  /** Installed tools whose status, skill or current version changed. */
+  changed: number
+  /** Installed tools with a higher catalog version that waits for the user. */
+  updates: number
+}
+
+/**
+ * Why a command-line tool catalog action failed; the renderer maps it to
+ * localized text. A refused package or bundle carries its CLI tool code
+ * (`CliToolsErrorCode`) instead; `UNEXPECTED` covers network and server faults.
+ */
+export type CliCatalogErrorCode =
+  | 'CLI_NOT_OFFERED' // the store offers no command-line tools
+  | 'CLI_INVALID_REQUEST' // malformed tool id or version
+  | 'CLI_CATALOG_INVALID' // the store's catalog is unreadable or of an unknown schema
+  | 'CLI_NOT_LISTED' // the tool is not in the catalog
+  | 'CLI_REVOKED' // an administrator revoked the tool
+  | 'CLI_VERSION_UNAVAILABLE' // the catalog no longer lists the version
+  | 'CLI_VERSION_UNSUPPORTED' // the version does not run on this device
 
 /** How publishing will handle one skill a digital human depends on. */
 export interface SkillDepInspection {

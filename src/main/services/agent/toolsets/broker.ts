@@ -12,7 +12,7 @@ import { getOpenToolsets, getExcludedToolsets, markOpen, markClosed, setToolsetC
 import { isToolsetIncluded, isToolsetConfigurable } from './selection'
 import { createBrokerMetaServer, CAPABILITIES_SERVER_NAME } from './meta-server'
 import { createCanvasMcpServer } from '../../canvas-show'
-import type { ToolsetOpener, ToolsetScope, ToolsetStatus, ToolsetsChangedEvent, ToolsetContextMode } from './types'
+import type { ToolsetDefinition, ToolsetOpener, ToolsetScope, ToolsetStatus, ToolsetsChangedEvent, ToolsetContextMode } from './types'
 
 /**
  * Complete in-process MCP server set seeded at session creation: always-on
@@ -21,6 +21,28 @@ import type { ToolsetOpener, ToolsetScope, ToolsetStatus, ToolsetsChangedEvent, 
  */
 export function buildCreationTimeServers(scope: ToolsetScope): Record<string, unknown> {
   return buildMcpServerRecord(scope)
+}
+
+/**
+ * The context-managed toolsets a space conversation would be given now, with
+ * their variants. A session built under another answer is rebuilt at its next
+ * turn, so a capability that becomes available (a mailbox set up meanwhile)
+ * reaches an open conversation. Calls only the definitions' own checks.
+ */
+export function automaticToolsetsKey(): string {
+  return getAvailableToolsets()
+    .filter(def => def.contextManaged === true)
+    .map(def => (def.variant ? `${def.id}:${variantOf(def)}` : def.id))
+    .sort()
+    .join(',')
+}
+
+function variantOf(def: ToolsetDefinition): string {
+  try {
+    return def.variant?.() ?? ''
+  } catch {
+    return ''
+  }
 }
 
 // ============================================

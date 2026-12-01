@@ -57,6 +57,9 @@ import {
   buildUserSessionSdkOptions,
   toEngineSystemPrompt,
   waitForSessionCleanup,
+  orgConversationKey,
+  prepareOrgReminder,
+  markMcpServerSettings,
   type AgentExecution,
   type V2SessionLease,
 } from '../../services/agent'
@@ -68,6 +71,7 @@ import { createOcrMcpServer } from '../../services/ocr'
 import { createApiRefMcpServer } from '../../services/api-ref'
 import { buildBaseToolset } from '../../services/agent/toolsets/base'
 import { createEmailMcpServer } from '../../services/email-mcp'
+import { calendarOffered, listMailAccounts, mailAccountSource, organizationMailboxSignIn } from './mail-accounts'
 import { createConversationCollabMcpServer, resolveConversationCollab } from './conversation-collab'
 import { withheldWebSearch, withholdWebSearchBuiltins } from './web-search-switch'
 import { buildRunSenderKey } from '../../../shared/apps/im-keys'
@@ -378,7 +382,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       : ''
     const usesAIBrowser = resolvePermission(app, 'ai-browser')
     const usesTerminal = resolvePermission(app, 'ai-terminal') && isTerminalAvailable()
-    const usesEmail = resolvePermission(app, 'email') // gated on channel config below
+    const usesEmail = resolvePermission(app, 'email') // gated on a usable mailbox below
     const usesImPush = resolvePermission(app, 'im-push') // AI-driven IM push
     // Operating Halo is not a switch for a digital human, and a run is always
     // its owner's own; the tool, its credentials and its guide follow this one value.
@@ -440,6 +444,11 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       ? (getImSessionRegistry()?.getPushableSessions(app.id) ?? [])
       : []
     const notifyAvail = resolveNotifyAvailability(app, config.notificationChannels, imSessions)
+    // A run is always its owner's own, so the mailbox a sign-in brings is theirs to use.
+    const mailScope = { organization: true }
+    const mailboxes = usesEmail ? await listMailAccounts(mailScope) : []
+    const mailboxAvailable = mailboxes.length > 0
+    const mailCalendar = calendarOffered(mailboxes)
 
     const systemPrompt = buildAppSystemPrompt({
       appId: app.id,
@@ -455,7 +464,8 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       autoSyncSessions,
       disabledCapabilities: buildDisabledCapabilitiesGuidance(app) ?? undefined,
       unconfiguredCapabilities: buildUnconfiguredCapabilitiesGuidance(app, {
-        emailChannelConfigured: notifyAvail.emailChannelConfigured,
+        mailboxAvailable,
+        organizationMailboxSignIn: organizationMailboxSignIn(mailScope),
         imContactsAvailable: notifyAvail.imContactsAvailable,
       }) ?? undefined,
       notifyToolsAvailable: notifyAvail.anyNotifyToolAvailable,
@@ -582,6 +592,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     const sdkOptions = await buildUserSessionSdkOptions({
       engineId,
       selfApiAccess: usesHaloApi,
+      organizationAccess: true,
       credentials: resolvedCreds,
       workDir,
       electronPath,
@@ -608,8 +619,13 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
         ...(conversationCollab
           ? { 'halo-conversations': await createConversationCollabMcpServer({ spaceId: app.spaceId!, conversationId: runSender }, conversationCollab) }
           : {}),
-        ...(usesEmail && config.notificationChannels?.email?.enabled
-          ? { 'halo-email': createEmailMcpServer(config.notificationChannels.email) }
+        ...(mailboxAvailable
+          ? {
+              'halo-email': markMcpServerSettings(
+                createEmailMcpServer(mailAccountSource(mailScope), { calendar: mailCalendar }),
+                { ...mailScope, calendar: mailCalendar },
+              ),
+            }
           : {}),
       },
     })
@@ -747,6 +763,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
         store.updateRunSessionId(runId, sessionId)
       }
     }
+    const orgReminder = prepareOrgReminder(orgConversationKey(app.spaceId, sessionKey), initialMessage, true)
     const turnContext = {
       execution: agentExecution,
       abortController,
@@ -758,11 +775,15 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       engineId,
       onSessionId: persistEngineSession,
       reportSaved: () => reportedAt === agentExecution.inputRevision,
-      onSent: () => { if (!opensWithSlashCommand(initialMessage)) workspaceNotice.delivered() },
+      onSent: () => {
+        orgReminder.delivered()
+        if (!opensWithSlashCommand(initialMessage)) workspaceNotice.delivered()
+      },
       spaceId: app.spaceId ?? undefined,
     }
     let streamResult = await processStream(
       formatReferencesBlock(followupReferences, workDir)
+        + orgReminder.context
         + (workspaceNotice.context && !opensWithSlashCommand(initialMessage) ? `${workspaceNotice.context}\n\n` : '') + initialMessage,
       turnContext
     )

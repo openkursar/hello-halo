@@ -20,6 +20,7 @@
 
 import { EventEmitter } from 'events'
 import { resolveShell } from './shell'
+import { applyOrgSessionEnv } from '../enterprise-identity'
 import { TerminalSessionProxy } from './session-proxy'
 import { TerminalFlowController } from './flow-control'
 import {
@@ -72,6 +73,7 @@ export class TerminalContext extends EventEmitter {
   async create(opts: CreateTerminalOptions): Promise<TerminalSessionProxy> {
     // Shell policy is resolved HERE (main): the worker executes specs verbatim.
     const shell = resolveShell(opts.shell)
+    applyOrgSessionEnv(shell.env)
     const { info } = await ptyHostRequest({
       type: 'create',
       spec: {

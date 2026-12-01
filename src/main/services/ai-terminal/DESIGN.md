@@ -108,6 +108,12 @@ into a plain Node process — `npm run dev` in this repo then fails with a missi
 repair. Same rule for any future spawn of a user-visible process: the
 environment is policy, and policy lives in main.
 
+`TerminalContext.create` then adds the organization session variables
+(`enterprise-identity` `applyOrgSessionEnv`), so an organization tool run from
+the terminal reaches the signed-in user's access. Installed CLI tools need
+nothing here: their skills name each launcher by absolute path, and PATH stays
+the user's own.
+
 ## 5) MCP tools (AI-facing)
 
 `terminal_create`, `terminal_list`, `terminal_write`, `terminal_read`,

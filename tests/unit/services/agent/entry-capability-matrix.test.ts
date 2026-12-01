@@ -229,6 +229,12 @@ vi.mock('../../../../src/main/services/api-ref', () => ({
 vi.mock('../../../../src/main/services/conversation-interop', () => ({
   createConversationInteropMcpServer: vi.fn((_scope: { spaceId: string; conversationId: string }) => ({ _isMcpServer: true, name: 'halo-conversations' })),
 }))
+vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  organizationMailboxSignIn: () => undefined,
+  calendarOffered: () => false,
+  listMailAccounts: async () => [],
+  mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
+}))
 vi.mock('../../../../src/main/services/email-mcp', () => ({
   createEmailMcpServer: () => ({ _isMcpServer: true, name: 'halo-email' }),
 }))
@@ -287,7 +293,7 @@ vi.mock('../../../../src/main/apps/runtime/reminders/tool', () => ({
 vi.mock('../../../../src/main/services/canvas-show', () => ({ createCanvasMcpServer: () => ({ _isMcpServer: true, name: 'canvas' }) }))
 vi.mock('../../../../src/main/apps/runtime/notify-availability', () => ({
   resolveNotifyAvailability: () => ({
-    channelsConfigured: false, emailChannelConfigured: false, imContactsAvailable: false,
+    channelsConfigured: false, imContactsAvailable: false,
     notifyBotAvailable: false, anyNotifyToolAvailable: false,
   }),
 }))
@@ -400,7 +406,7 @@ const { app, environment } = vi.hoisted(() => {
 })
 vi.mock('../../../../src/main/apps/manager', () => ({
   // A run reads the installed record, so overrides live there, not only on the caller's copy.
-  getAppManager: () => ({ getApp: () => ({ ...app, userOverrides: { disabledTools: state.appDisabledTools } }), getAppWorkDir: () => '/tmp/halo-matrix/app' }),
+  getAppManager: () => ({ getApp: () => ({ ...app, userOverrides: { disabledTools: state.appDisabledTools } }), getAppWorkDir: () => '/tmp/halo-matrix/app', listManagedToolSkillFolders: () => [] }),
 }))
 vi.mock('../../../../src/main/apps/runtime/execution-environment', () => ({
   resolveChatEnvironment: () => environment,

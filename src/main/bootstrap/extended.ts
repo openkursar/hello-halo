@@ -27,10 +27,12 @@ import { registerRemoteHandlers } from '../ipc/remote'
 import { registerAiGroupsHandlers } from '../ipc/ai-groups'
 import { registerSubagentModelsHandlers } from '../ipc/subagent-models'
 import { GROUP_ROUTE_EVENT } from '../../shared/types/ai-groups-runtime'
-import { powerMonitor } from 'electron'
+import { app, powerMonitor } from 'electron'
+import { dirname, join } from 'path'
 import { registerSecurityHandlers } from '../ipc/security'
 import { enableRemoteAccess, enableTunnel } from '../services/remote'
 import { getConfig, getFederationGatewayUrl, migrateCredentialEncryption, setCredentialFailureNotifier, getTeamFolderRoot } from '../foundation/config.service'
+import { getProductConfigPath, loadProductConfig } from '../foundation/product-config'
 import { isServerMode } from '../foundation/runtime-mode'
 import { registerBrowserHandlers } from '../ipc/browser'
 import { registerBrowserPolicyHandlers } from '../ipc/browser-policy'
@@ -55,14 +57,19 @@ import {
   isNativeConversationBusy,
 } from '../services/conversation-interop'
 import { setConversationInteropFactory } from '../services/agent/toolsets/broker'
-import { getAISourceManager, startGroupRouting, watchCatalogSignals, watchListedSources } from '../services/ai-sources'
+import { followOrganizationSignIn, getAISourceManager, startGroupRouting, watchListedSources } from '../services/ai-sources'
 import { setRequestCredentialResolver } from '../openai-compat-router'
 import { initSpaceMemoryConsolidation, disposeSpaceMemoryConsolidation } from '../services/memory-consolidation'
 import { markExtendedServicesReady } from './state'
 import { getMainWindow, sendToRenderer } from '../foundation/window.service'
 import { notifyAppEvent } from '../services/notification.service'
 import { initializeHealthSystem, setSessionCleanupFn } from '../services/health'
-import { closeAllV2Sessions, initializeSdkRuntime, closeSdkRuntime, requestSessionRebuild } from '../services/agent'
+import { closeAllV2Sessions, initializeSdkRuntime, closeSdkRuntime, requestSessionRebuild, getHeadlessElectronPath } from '../services/agent'
+import { initCliTools } from '../services/cli-tools'
+import { createCliToolSkillStartup } from './cli-tool-skills'
+import { getToolCredentialBindings, initEnterpriseIdentity, issueModelAccountCredential, peekEnterpriseIdentityState, restoreOrgBrowserCookies, shutdownEnterpriseIdentity } from '../services/enterprise-identity'
+import { getBrowserSession, onBrowserDataCleared } from '../services/browser-view.service'
+import { ENTERPRISE_IDENTITY_CHANGED_EVENT } from '../../shared/rpc/contracts/enterprise-identity.contract'
 import { registerHealthHandlers } from '../ipc/health'
 import { initBackground, shutdownBackground, getBackgroundService, setDaemonStealthInjector } from '../platform/background'
 import { injectStealthScripts } from '../services/stealth'
@@ -73,6 +80,7 @@ import { initTaskState } from '../platform/task-state'
 import { initScheduler, shutdownScheduler } from '../platform/scheduler'
 import { combinedDisposable } from '../platform/event'
 import { initMemory } from '../platform/memory'
+import { watchAppSignals } from '../platform/refresh'
 import { initAppManager, shutdownAppManager, getAppManager } from '../apps/manager'
 import { initAppRuntime, shutdownAppRuntime, getEventRouter, getActivityStore, getImSessionRegistry, isNativeChatGone, onNativeChatDeleted, createDigitalHumanConversationSource, createRunConversationSource, deliverRunCollaborationSource, releaseTeamEpochSessions, getAppRuntime, beginWorkspaceRecovery, setWorkspaceInitialization, listTeamAnsweredMembers } from '../apps/runtime'
 import { initTeamStore, shutdownTeamStore, getTeamStore, initTeamService, shutdownTeamService, getTeamService, collabReportOwnership, releaseCollaboration, releaseCollaborationsOfApp } from '../apps/team'
@@ -101,6 +109,8 @@ import { runStartupSnapshot } from '../services/analytics/snapshot'
 import { analytics } from '../services/analytics/analytics.service'
 import { registerAppHandlers } from '../ipc/app'
 import { registerSkillsHandlers } from '../ipc/skills'
+import { registerCliToolsHandlers } from '../ipc/cli-tools'
+import { registerEnterpriseIdentityHandlers } from '../ipc/enterprise-identity'
 import { registerTeamIpc } from '../ipc/team'
 import { registerTaskHandlers } from '../ipc/task'
 import { registerAnalyticsHandlers } from '../ipc/analytics'
@@ -127,6 +137,8 @@ import {
   flushPendingInstallOrders,
   getRegistryById,
   getPrimaryRegistry,
+  startCliCatalogSync,
+  stopCliCatalogSync,
 } from '../store'
 import { startUpgradeScheduler, stopUpgradeScheduler } from '../store/upgrade.service'
 import { startAnnouncementScheduler, stopAnnouncementScheduler } from '../services/announcement.service'
@@ -154,6 +166,7 @@ let stopConversationLifecycle: (() => void) | null = null
 let stopOwnedCollaborationSources: (() => void) | null = null
 let taskStateService: Awaited<ReturnType<typeof initTaskState>> | null = null
 let stopModelCatalogFreshness: (() => void) | null = null
+let cliSkillStartup: ReturnType<typeof createCliToolSkillStartup> | undefined
 let stopGroupRouting: (() => void) | null = null
 
 /**
@@ -174,7 +187,7 @@ function startModelCatalogFreshness(): void {
     sendToRenderer('ai-sources:catalog-changed', event)
     broadcastToAll('ai-sources:catalog-changed', { ...event })
   })
-  const stopSignals = watchCatalogSignals(signal => void manager.refreshStaleCatalogs(signal))
+  const stopSignals = watchAppSignals(signal => void manager.refreshStaleCatalogs(signal))
   stopModelCatalogFreshness = () => {
     stopSignals()
     stopListing()
@@ -247,6 +260,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
 
   // ── Phase 2: App Manager ─────────────────────────────────────────────────
   const appManager = await initAppManager({ db })
+  cliSkillStartup?.attachManager(appManager)
 
   // ── Phase 2.1: Team data layer ───────────────────────────────────────────
   // Peer of the App Manager: owns the six Digital Team tables under the
@@ -1488,6 +1502,11 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
   registerIdleTask('prune-team-folders', () => getActiveTeamRuntime()?.teamFolders.prune())
   registerIdleTask('seed-builtin-skills', () => seedBuiltinSkills(appManager))
   registerIdleTask('verify-office-runtime', () => verifyOfficeRuntime())
+  registerIdleTask('prepare-cli-tools', async () => { await cliSkillStartup?.prepareInBackground() })
+  // Applies the store's CLI catalog and installs the tools it delivers. Only a
+  // store that declares command-line tools is read, and only then are focus,
+  // wake and the backstop watched. Not awaited: downloads must not hold the queue.
+  registerIdleTask('sync-cli-catalog', () => { void startCliCatalogSync() })
   // The knowledge base chat's conversations left by a run that quit mid-chat;
   // only those created before this process started, so none is in use now.
   registerIdleTask('delete-ephemeral-conversations', () => { deleteEphemeralConversations(performance.timeOrigin) })
@@ -1508,6 +1527,39 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
  */
 export function initializeExtendedServices(): void {
   void initializeSdkRuntime().catch(error => console.error('[Bootstrap] SDK worker prewarm failed:', error))
+  initEnterpriseIdentity({
+    credentialDir: join(app.getPath('userData'), 'enterprise-identity'),
+    browserCookies: {
+      store: () => getBrowserSession().cookies,
+      recordFile: join(app.getPath('userData'), 'enterprise-identity-browser-cookies.json'),
+    },
+    mailboxRefusalFile: join(app.getPath('userData'), 'enterprise-identity-mailbox.json'),
+    onDidChange: state => {
+      sendToRenderer(ENTERPRISE_IDENTITY_CHANGED_EVENT, state)
+      broadcastToAll(ENTERPRISE_IDENTITY_CHANGED_EVENT, { ...state })
+    },
+    onDidChangeModelAccounts: followOrganizationSignIn,
+  })
+  getAISourceManager().setOrganizationSignIn(issueModelAccountCredential, () => peekEnterpriseIdentityState().name)
+  // Clearing browser data is clearing a cache, not signing out of the organization.
+  onBrowserDataCleared(restoreOrgBrowserCookies)
+  // Paths only; the idle task prepares the store and writes launchers and skills.
+  const supportFiles = loadProductConfig().cliTools?.supportFiles
+  const cliRoot = join(app.getPath('userData'), 'cli')
+  cliSkillStartup = createCliToolSkillStartup(join(cliRoot, 'skill-sync-stamp'))
+  initCliTools({
+    root: cliRoot,
+    runtimePath: getHeadlessElectronPath(),
+    presetDir: app.isPackaged
+      ? join(process.resourcesPath, 'cli-preset')
+      : join(app.getAppPath(), 'resources', 'cli-preset'),
+    credentialBindings: getToolCredentialBindings(),
+    supportFiles: supportFiles === undefined ? undefined : {
+      // ASAR virtual inodes cannot establish identity across lstat and open.
+      productDir: app.isPackaged ? join(process.resourcesPath, 'app.asar.unpacked') : dirname(getProductConfigPath()),
+      files: supportFiles,
+    },
+  })
   const start = performance.now()
   console.log('[Bootstrap] Extended services starting...')
 
@@ -1662,6 +1714,8 @@ export function initializeExtendedServices(): void {
   // App management IPC handlers (app:install, app:list, etc.)
   registerAppHandlers()
   registerSkillsHandlers()
+  registerCliToolsHandlers()
+  registerEnterpriseIdentityHandlers()
 
   // Digital Team IPC handlers (team:list, team:create, team:run, etc.)
   registerTeamIpc()
@@ -1731,6 +1785,7 @@ export function initializeExtendedServices(): void {
   // Platform + Apps: Store, Scheduler, Memory, AppManager, AppRuntime
   // Runs fully asynchronously -- does not block the UI or extended-ready event.
   initPlatformAndApps().catch((err) => {
+    void cliSkillStartup?.dispose()
     // Data written by a newer build is not a failure to log past — the app
     // must stop before anything writes through a schema it cannot read.
     if (isSchemaAheadError(err)) {
@@ -1763,6 +1818,8 @@ export function initializeExtendedServices(): void {
  */
 export async function cleanupExtendedServices(): Promise<void> {
   let cacheShutdown: Promise<void> | null = null
+  // Withdraw tool credentials first: nothing may use them once quitting starts.
+  shutdownEnterpriseIdentity()
   const runtimeManagerShutdown = shutdownExternalRuntimes().catch(error => console.error('[Bootstrap] External runtime shutdown failed:', error))
   try {
     // Space: Flush any throttled activity timestamps to disk before teardown
@@ -1776,6 +1833,9 @@ export async function cleanupExtendedServices(): Promise<void> {
 
     stopModelCatalogFreshness?.()
     stopModelCatalogFreshness = null
+    stopCliCatalogSync()
+    await cliSkillStartup?.dispose()
+    cliSkillStartup = undefined
     stopGroupRouting?.()
     stopGroupRouting = null
 

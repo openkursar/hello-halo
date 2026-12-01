@@ -9,18 +9,18 @@ vi.mock('electron', async () => {
   return electron
 })
 
-import { watchCatalogSignals } from '../../../../src/main/services/ai-sources/catalog-signals'
+import { watchAppSignals } from '../../../../src/main/platform/refresh/app-signals'
 
 const app = (): EventEmitter => electron.app as EventEmitter
 const powerMonitor = (): EventEmitter => electron.powerMonitor as EventEmitter
 
-describe('watchCatalogSignals', () => {
+describe('watchAppSignals', () => {
   beforeEach(() => { vi.useFakeTimers() })
   afterEach(() => { vi.useRealTimers() })
 
   it('signals at once when a window gains focus', () => {
     const onSignal = vi.fn()
-    const stop = watchCatalogSignals(onSignal)
+    const stop = watchAppSignals(onSignal)
     app().emit('browser-window-focus')
     expect(onSignal).toHaveBeenCalledWith('focus')
     stop()
@@ -28,7 +28,7 @@ describe('watchCatalogSignals', () => {
 
   it('waits for the network after wake and collapses repeated wakes into one signal', () => {
     const onSignal = vi.fn()
-    const stop = watchCatalogSignals(onSignal)
+    const stop = watchAppSignals(onSignal)
     powerMonitor().emit('resume')
     vi.advanceTimersByTime(5_000)
     powerMonitor().emit('resume')
@@ -42,7 +42,7 @@ describe('watchCatalogSignals', () => {
 
   it('stops listening and drops a pending wake signal once stopped', () => {
     const onSignal = vi.fn()
-    const stop = watchCatalogSignals(onSignal)
+    const stop = watchAppSignals(onSignal)
     powerMonitor().emit('resume')
     stop()
     app().emit('browser-window-focus')

@@ -27,7 +27,7 @@ vi.mock('../../../../src/main/services/conversation.service', () => ({
   updateMessageById: m.updateMessageById,
   getConversation: m.getConversation,
 }))
-vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({
+vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({ automaticToolsetsKey: () => '',
   buildCreationTimeServers: vi.fn(() => ({})),
   openToolset: vi.fn(() => ({ ok: true })),
 }))

@@ -3,10 +3,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../../../../../src/main/http/websocket', () => ({ broadcastToAll: vi.fn() }))
 vi.mock('../../../../../src/main/foundation/window.service', () => ({ sendToRenderer: vi.fn() }))
 
-const { privateScopes } = vi.hoisted(() => ({ privateScopes: new Map<string, { team: { id: string }; epochId: string }>() }))
+const { privateScopes, stoppedWork } = vi.hoisted(() => ({
+  privateScopes: new Map<string, { team: { id: string }; epochId: string }>(),
+  stoppedWork: new Set<string>(),
+}))
 vi.mock('../../../../../src/main/apps/team', async importOriginal => ({
   ...await importOriginal<typeof import('../../../../../src/main/apps/team')>(),
-  getTeamService: () => ({ getCollaborationScope: (key: string) => privateScopes.get(key) ?? null }),
+  getTeamService: () => ({
+    getCollaborationScope: (key: string) => privateScopes.get(key) ?? null,
+    participants: {
+      isWorkStopped: (target: { appId: string }) => stoppedWork.has(target.appId),
+      admitWake: () => {},
+      isMaintaining: () => false,
+      requestAllowed: () => true,
+    },
+  }),
 }))
 vi.mock('../../../../../src/main/services/agent', () => ({ onAgentEvent: vi.fn(), evictIdleSession: vi.fn() }))
 vi.mock('../../../../../src/main/services/space.service', () => ({ getSpaceDir: vi.fn() }))
@@ -29,6 +40,7 @@ describe('scoped pending collaboration work', () => {
 
   beforeEach(() => {
     privateScopes.clear()
+    stoppedWork.clear()
     database = createDatabaseManager(':memory:')
     const db = database.getAppDatabase()
     database.runMigrations(db, MIGRATION_NAMESPACE, migrations)
@@ -134,5 +146,35 @@ describe('scoped pending collaboration work', () => {
     orchestration.notePendingWorkChanged('team', epoch.id)
     expect(orchestration.hasPendingWork('team', epoch.id)).toBe(false)
     expect(changed).toHaveBeenCalledWith('team', epoch.id)
+  })
+
+  it('asks the participant service whether a member’s turn is being stopped before joining it', async () => {
+    const active = new Set<string>()
+    const injected: string[] = []
+    const ends: Array<() => void> = []
+    const runtime = createTeamRuntime({ store, teamFolderRoot: '/unused-team-work', session: {
+      isSessionActive: (key: string) => active.has(key),
+      getMemberSpaceId: () => 'space',
+      getTurnIdentity: () => 'owner',
+      sendAppChatMessage: (request: { conversationId: string }) => {
+        active.add(request.conversationId)
+        return new Promise(resolve => ends.push(() => { active.delete(request.conversationId); resolve({ finalMessage: null }) }))
+      },
+      injectIntoSession: (_key: string, message: string) => { injected.push(message); return true },
+    } as unknown as OrchestrationSessionDeps })
+    const epoch = runtime.ensureConversationEpoch('team', 'native:stopping')
+    await runtime.bus.send({ teamId: 'team', epochId: epoch.id, fromAppId: 'lead', to: 'first', message: 'Work' })
+    await vi.waitFor(() => expect(ends).toHaveLength(1))
+
+    stoppedWork.add('first')
+    await runtime.bus.send({ teamId: 'team', epochId: epoch.id, fromAppId: 'second', to: 'first', message: 'Arrived while stopping' })
+    expect(injected).toHaveLength(0)
+
+    stoppedWork.delete('first')
+    await runtime.bus.send({ teamId: 'team', epochId: epoch.id, fromAppId: 'second', to: 'first', message: 'Arrived while running' })
+    expect(injected.join('\n')).toContain('Arrived while running')
+    ends[0]()
+    await vi.waitFor(() => expect(active.size).toBe(0))
+    await new Promise(resolve => setTimeout(resolve, 20))
   })
 })

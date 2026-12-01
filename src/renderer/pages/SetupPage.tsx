@@ -15,8 +15,9 @@ import { useOAuthLogin } from '../hooks/useOAuthLogin'
 import { proxyRequiredText } from '../utils/proxy-required-text'
 import { useTranslation } from '../i18n'
 import { Loader2 } from 'lucide-react'
-import type { HaloConfig } from '../types'
+import { hasAnyAISource, type HaloConfig } from '../types'
 import { HaloLogo } from '../components/brand/HaloLogo'
+import { useOrgSignInStore } from '../stores/org-sign-in.store'
 
 // First step is `preferences` only on the very first launch (gated by
 // config.isFirstLaunch). Old users re-entering Setup (e.g., after clearing
@@ -73,6 +74,35 @@ export function SetupPage() {
       console.error('[SetupPage] skip error:', err)
       setError(err instanceof Error ? err.message : t('Skip failed'))
     }
+  }
+
+  // Signing in from the model choice, or choosing a sign-in that is already
+  // there, enters the app. A model account that comes with the sign-in is
+  // saved after it returns, so none yet counts as "configure later"; only the
+  // flags are written, never overwriting it.
+  const enterAfterOrganizationSignIn = async () => {
+    setError(null)
+    try {
+      const latest = await api.getConfig({ snapshot: true })
+      if (!latest.success || !latest.data) throw new Error(latest.error || t('Failed to load config'))
+      const hasModel = hasAnyAISource((latest.data as HaloConfig).aiSources)
+      const saved = await api.setConfig(hasModel ? { isFirstLaunch: false } : { isFirstLaunch: false, modelConfigSkipped: true })
+      if (!saved.success) throw new Error(saved.error || t('Failed to save settings'))
+      await useAppStore.getState().refreshConfig()
+      await enterApp()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('Failed to save settings'))
+    }
+  }
+
+  const handleSelectOrganization = async () => {
+    setError(null)
+    const result = await useOrgSignInStore.getState().signIn()
+    if (result === 'failed' || result === 'expired') {
+      setError(result === 'failed' ? t('Sign-in did not complete. Please try again.') : t('The sign-in page timed out. Please try again.'))
+      return
+    }
+    if (result === 'succeeded' || typeof result === 'object') await enterAfterOrganizationSignIn()
   }
 
   // Handle preset-API selection (fixed-baseUrl API key form)
@@ -199,6 +229,8 @@ export function SetupPage() {
           onSelectPreset={handleSelectPreset}
           onSelectCustom={handleSelectCustom}
           onSkip={handleSkipModelConfig}
+          onSelectOrganization={() => void handleSelectOrganization()}
+          onContinueSignedIn={() => void enterAfterOrganizationSignIn()}
         />
         {error && (
           <div role="alert" className="fixed bottom-8 left-4 right-4 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:max-w-md p-4 bg-destructive/10 border border-destructive/20 rounded-lg z-50 break-words">
