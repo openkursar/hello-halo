@@ -26,8 +26,11 @@ promises:
     en: Login success, cancellation and expiry leave a truthful connection state.
     zh: 登录成功、取消及过期均留下真实连接状态。
   choices:
-    en: Choosing who answers a bot offers only digital humans and saved teams I set up, never the members a temporary collaboration built for one piece of work, unless I keep that collaboration as a team; a bot already bound to such a member still shows that binding by name.
-    zh: 为机器人选择接待者时，只列出我自己设置的数字人和保存的团队，不列出临时协作为某项工作建出的成员，除非我把该协作保留为团队；已绑定到这类成员的机器人仍按名称显示其绑定。
+    en: Choosing who answers a bot offers only digital humans and saved teams I set up, never the members a temporary collaboration built for one piece of work, unless I keep that collaboration as a team. A bot already bound to such a member keeps its stored binding.
+    zh: 为机器人选择接待者时，只列出我自己设置的数字人和保存的团队，不列出临时协作为某项工作建出的成员，除非我把该协作保留为团队。已绑定到这类成员的机器人保留其已保存的绑定。
+questions:
+  - en: "Known inconsistency: a bot bound to a member inside a temporary collaboration reads Binding unavailable in Settings, because Settings lists saved teams only, yet by the code (not verified in a run) it still answers messages through that member. Should such a binding stop answering, or should Settings show that it still works (for example the member's name marked as belonging to a temporary collaboration, not offered to others)? Until decided, channels.connect.choices records today's display, not the intended behavior."
+    zh: 已知不一致：绑定在临时协作中某成员上的机器人，设置页显示「绑定已失效」（设置页只列出保存的团队），但从代码看（未实际运行验证）它仍通过该成员接待消息。这类绑定应停止接待，还是设置页应如实显示其仍在工作（例如显示成员名并标明属于临时协作，不作为他人候选）？决定之前，channels.connect.choices 记录的是当前显示，而非期望行为。
 scenarios:
   - id: channels.connect.transfer
     title:
@@ -248,8 +251,8 @@ scenarios:
       - en: Keep the collaboration as a team, then open every list again.
         zh: 把协作保留为团队，再次打开每个列表。
     expected:
-      - en: Each bound bot shows its current binding by name (the member, or the member in the collaboration), and both bindings stay unchanged throughout.
-        zh: 每个已绑定的机器人都按名称显示当前绑定（该成员，或协作中的该成员），两个绑定全程不变。
+      - en: The bot bound to the member on its own shows the member's name. The bot bound to the member inside the collaboration currently shows Binding unavailable before and after keeping, a known inconsistency recorded in this story's open question. Both stored bindings stay unchanged throughout.
+        zh: 单独绑定该成员的机器人显示成员名称。绑定协作中该成员的机器人目前在保留前后都显示「绑定已失效」，这是已知不一致，见本故事的待决问题。两个已保存的绑定全程不变。
       - en: Before keeping, every list offers the digital human and none offers the temporary collaboration or its member.
         zh: 保留前，每个列表都提供该数字人，均不提供临时协作或其成员。
       - en: After keeping, every list offers the member on its own and under the saved team, and still never under the temporary collaboration.

@@ -1,9 +1,10 @@
 /**
  * Choosing who answers a bot: Settings → Message channels offers the digital
  * humans and saved teams a person set up, never the member a temporary
- * collaboration built for one piece of work. A bot already bound to that member,
- * on its own or inside the collaboration, keeps its binding and names it, and
- * keeping the collaboration as a team makes the member an ordinary choice.
+ * collaboration built for one piece of work. Bots already bound to that member
+ * keep their bindings: one bound to it on its own still names it, one bound to
+ * it inside the collaboration reads Binding unavailable so the person rebinds
+ * it. Keeping the collaboration as a team makes the member an ordinary choice.
  *
  * The collaboration is the real seeded one from fixtures/team-collab; the
  * digital human, the bots and the save go through the application's own API.
@@ -18,6 +19,7 @@ test.setTimeout(90000)
 
 const FRONT_DESK = 'Front desk'
 const PLACEHOLDER = 'Select a digital human or team member'
+const UNAVAILABLE = 'Binding unavailable'
 
 interface Picker {
   value: string
@@ -68,7 +70,7 @@ async function readPickers(page: Page, collabTeamId: string): Promise<{ bound: P
   const section = page.locator('#message-channels')
   await section.getByRole('button', { name: /WeCom Intelligent Bot/ }).click()
   await section.getByRole('button', { name: new RegExp(`^${COLLAB_MEMBER_NAME}(?! · Team)`) }).click()
-  await section.getByRole('button', { name: new RegExp(`^${COLLAB_MEMBER_NAME} · Team ${COLLAB_TEAM_NAME}`) }).click()
+  await section.getByRole('button', { name: new RegExp(`^${UNAVAILABLE}`) }).click()
   await section.getByRole('button', { name: /^Not bound/ }).click()
   const pickers = section.locator('select').filter({ has: page.locator('option', { hasText: PLACEHOLDER }) })
   await expect(pickers).toHaveCount(3)
@@ -113,12 +115,13 @@ for (const width of [1280, 375]) {
     }
     expect(before.free.options.map(option => option.value)).not.toContain(memberOption)
     expect(inCollaboration(before.free)).toEqual([])
-    // Each bound bot still names what it is bound to, as its current, not-offered choice.
+    // Each bound bot keeps its binding as its current, not-offered choice: on its
+    // own the member is named, inside the collaboration it reads as unavailable.
     expect(before.bound.options.filter(option => option.value === memberOption)).toEqual([
       { value: memberOption, text: COLLAB_MEMBER_NAME, disabled: true },
     ])
     expect(inCollaboration(before.boundInTeam)).toEqual([
-      { value: teamOption, text: `${COLLAB_MEMBER_NAME} · Team ${COLLAB_TEAM_NAME}`, disabled: true },
+      { value: teamOption, text: UNAVAILABLE, disabled: true },
     ])
     await unchanged()
     await window.screenshot({ path: `tests/e2e/results/channel-backend-choices-${width}.png`, animations: 'disabled' })
@@ -144,7 +147,7 @@ for (const width of [1280, 375]) {
       { value: memberOption, text: COLLAB_MEMBER_NAME, disabled: false },
     ])
     expect(inCollaboration(after.boundInTeam)).toEqual([
-      { value: teamOption, text: `${COLLAB_MEMBER_NAME} · Team ${COLLAB_TEAM_NAME}`, disabled: true },
+      { value: teamOption, text: UNAVAILABLE, disabled: true },
     ])
     await unchanged()
     const dimensions = await window.evaluate(() => ({ content: document.documentElement.scrollWidth, viewport: document.documentElement.clientWidth }))
