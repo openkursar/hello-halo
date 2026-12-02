@@ -431,12 +431,9 @@ Another installation's copy with the same key whose `dependsOn` files all exist
 is kept, so two running installations never rewrite each other's paths, and a
 copy whose writer was removed or moved counts as gone. An installation whose
 own runtime moved records its new `dependsOn` in the mark at the next sync.
-`isLegacyCliSkillOfStore` recognizes only a skill this store wrote before
-skills were shared: the header names the installation, the folder name ends
-with it (apps/manager also requires the SKILL.md to name that folder), and
-every launcher is inside this store's `tools/`. An earlier per-installation
-copy left behind by this data folder can be cleared; a copy the user made under
-another name is never taken.
+Earlier per-installation copies can be withdrawn only through their managed
+records. The folder name, generated header and launcher path do not prove that
+the user left the guide and its attachments unchanged.
 
 Per-tool fingerprints cover the installation id, integrity, bundle skill sha256,
 names, description and commands, so Apps reads guides only for tools whose

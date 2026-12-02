@@ -1,10 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import {
   cliSkillDescription,
   cliSkillName,
-  isLegacyCliSkillOfStore,
   renderCliSkill,
   resolveSkillDescription,
   splitGuide,
@@ -66,29 +63,5 @@ describe('CLI tool skills', () => {
     expect(body).not.toContain('(install')
     expect(body).not.toMatch(/HALO_CLI_TOOLS_BIN|TOOLS\.md|PATH/)
     expect(renderCliSkill({ toolId: 'x', launches: [{ command: 'x', path: '/x' }] })).toContain('`--help`')
-  })
-})
-
-describe('a tool skill this store wrote before skills were shared', () => {
-  const root = join(tmpdir(), 'halo-data', 'cli')
-  const folder = 'example-npm-example-5cb167'
-  const launcher = join(root, 'tools', 'npm.example', 'bin', 'example')
-  const current = (path: string) => `---\nname: "${folder}"\ndescription: "y"\n---\n\n` + renderCliSkill({
-    toolId: 'npm.example', launches: [{ command: 'example', path }], guide: '# Guide',
-  })
-  const legacy = (path = launcher) => current(path).replace('Installed by Halo for npm.example.', 'Installed by Halo for npm.example (install 5cb167).')
-
-  it('names its installation in its header and is in the folder named after that installation, with launchers inside the store', () => {
-    expect(legacy()).toContain('(install 5cb167)')
-    expect(isLegacyCliSkillOfStore(legacy(), folder, root)).toBe(true)
-  })
-
-  it('is not a shared skill, a copy under another folder name, one of another store or without Halo\'s header', () => {
-    expect(isLegacyCliSkillOfStore(current(launcher), folder, root)).toBe(false)
-    expect(isLegacyCliSkillOfStore(legacy(), 'my-example', root)).toBe(false)
-    expect(isLegacyCliSkillOfStore(legacy(), 'example-npm-example-5cb168', root)).toBe(false)
-    expect(isLegacyCliSkillOfStore(legacy(join(tmpdir(), 'other-halo', 'cli', 'tools', 'npm.example', 'bin', 'example')), folder, root)).toBe(false)
-    expect(isLegacyCliSkillOfStore(legacy(join(root, 'tools-elsewhere', 'example')), folder, root)).toBe(false)
-    expect(isLegacyCliSkillOfStore(`- \`example\`: \`${launcher}\``, folder, root)).toBe(false)
   })
 })

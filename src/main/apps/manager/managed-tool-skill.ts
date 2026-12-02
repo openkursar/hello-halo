@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import type { SkillInstallationState } from '../../../shared/types/skills'
 import {
@@ -600,12 +600,6 @@ export function createManagedToolSkillLifecycle(store: AppManagerDeps['store'], 
       relinquish(app, state, reason)
       return false
     }
-    // Only the tool turns its skill on and off; a pause set on the skill itself, possible while the library listed it, is lifted.
-    if (app.status === 'paused') {
-      commit(app, state, { status: 'active' })
-      app = store.getById(id)!
-      console.log('[SkillLifecycle] Resumed a CLI skill paused on its own; its tool turns it on and off', { toolId })
-    }
     if (state.managedTool.removalId) {
       await finishRemoval(app, state)
       if (store.getById(id)) return false
@@ -631,6 +625,12 @@ export function createManagedToolSkillLifecycle(store: AppManagerDeps['store'], 
     if (!current || !matches(current, state)) {
       relinquish(app, state, 'files no longer match the package Halo wrote')
       return false
+    }
+    // An independent pause belongs to the user unless the files still belong to the tool.
+    if (app.status === 'paused') {
+      commit(app, state, { status: 'active' })
+      app = store.getById(id)!
+      console.log('[SkillLifecycle] Resumed a CLI skill paused on its own; its tool turns it on and off', { toolId })
     }
     const { managedTool } = state
     const marker = readMarker(filePath)
@@ -670,51 +670,7 @@ export function createManagedToolSkillLifecycle(store: AppManagerDeps['store'], 
     return true
   }
 
-  /** SKILL.md of a folder in the personal skill folder, read only when it is a small regular file. */
-  function readSkillText(filePath: string): string | undefined {
-    const entry = entryOf(filePath)
-    if (!entry?.isFile() || entry.size > 256n * 1024n) return undefined
-    try { return readFileSync(filePath, 'utf-8') } catch { return undefined }
-  }
-
   return {
-    /**
-     * Moves to the trash the tool skills this installation wrote earlier but no
-     * longer has a record of (its data folder was reset or replaced): folders in
-     * the personal skill folder that no skill record names, whose SKILL.md names
-     * the folder itself and that `isStray` recognizes. Anything a record names,
-     * the user's or Halo's, stays, and so does a copy the user renamed.
-     */
-    async sweepStrayToolSkills(isStray: (skillText: string, folderName: string) => boolean): Promise<void> {
-      const root = dirname(dirname(skillFilePath(null, 'skill')))
-      let names: string[]
-      try { names = readdirSync(root) } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code
-        if (code !== 'ENOENT') console.warn('[SkillLifecycle] Could not look for CLI skills an earlier installation left', { code })
-        return
-      }
-      const recorded = new Set<string>()
-      for (const app of store.listSkillRecords(null)) {
-        const filePath = app.userOverrides.skill?.filePath
-        if (!filePath) continue
-        recorded.add(resolve(filePath))
-        try { recorded.add(canonicalSkillPath(filePath)) } catch { /* a missing file is not recorded twice */ }
-      }
-      for (const name of names) {
-        if (name.startsWith('.')) continue
-        const filePath = join(root, name, 'SKILL.md')
-        // A marked folder is a shared tool skill: installations adopt it by name instead.
-        if (recorded.has(resolve(filePath)) || !directoryEntry(filePath)?.isDirectory() || readMarker(filePath)) continue
-        const text = readSkillText(filePath)
-        if (!text || parseSkillMetadata(text, '').name !== name || !isStray(text, name)) continue
-        try {
-          await trash(dirname(filePath))
-          console.log('[SkillLifecycle] Moved a CLI skill left by an earlier installation to the trash', { name })
-        } catch (error) {
-          console.warn('[SkillLifecycle] Could not move a CLI skill left by an earlier installation to the trash', { name, error })
-        }
-      }
-    },
 
     reconcileManagedToolSkill(input: ManagedToolSkillInput): Promise<string | null> {
       return enqueue(input.toolId, async () => {

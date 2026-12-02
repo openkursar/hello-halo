@@ -106,7 +106,8 @@ refuses to enable, disable, move or delete one. The engines still receive it
 through the effective catalog, and reading it by its record id still works. A
 copy the user changed has lost its CLI owner and is an ordinary skill again.
 Each stamp version passes every tool skill through once; version 3 lifts a
-pause set on a tool skill while the library still offered that switch.
+pause set on a tool skill while the library still offered that switch, but only
+if the complete package still matches the managed copy.
 
 ## Verification
 

@@ -22,7 +22,6 @@ import { getHostOptions, getStore, markCliToolSnapshotPrepared, refreshToolSnaps
 import { importPresets, shipsPresets } from './presets'
 import { catalogSignatureMode, importBundleBytes } from './delivery'
 import { buildToolViews, deliveryFailureViews, type UserPackagePreview } from './overview'
-import { isLegacyCliSkillOfStore } from './skills'
 
 export {
   batchCurrentToolChanges,
@@ -76,12 +75,6 @@ async function runPrepare(): Promise<void> {
   } finally {
     markCliToolSnapshotPrepared()
   }
-}
-
-/** Whether a skill folder is one this tool store wrote before skills were shared (see `isLegacyCliSkillOfStore`). */
-export function isLegacySkillOfThisToolStore(skillText: string, folderName: string): boolean {
-  const options = getHostOptions()
-  return !!options && isLegacyCliSkillOfStore(skillText, folderName, options.root)
 }
 
 /** Installed tools once the store is prepared; null when the host has no store. */

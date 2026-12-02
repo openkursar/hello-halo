@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, promises as fsp } from 'fs'
-import { dirname, join, sep } from 'path'
+import { dirname, join } from 'path'
 import { parse as parseYaml } from 'yaml'
 import type { CliToolContext } from './context'
 import { BUNDLE_SKILL_MAIN_MAX_BYTES, skillPackageSha256, type VerifiedBundle } from './contract/bundle'
@@ -137,24 +137,6 @@ export function renderCliSkill(input: { toolId: string; launches: CliSkillLaunch
   const guide = input.guide?.trim()
   lines.push('', guide || 'No usage guide was provided. Run the tool with `--help` to learn its commands.', '')
   return lines.join('\n')
-}
-
-// Skills written before tool skills were shared named their installation, and so did their folders.
-const LEGACY_SKILL_HEADER = /^<!-- Installed by Halo for \S+ \(install ([a-z0-9]+)\)\. Halo rewrites this file/m
-const SKILL_LAUNCHER = /^- `[^`]+`: `([^`]+)`$/gm
-
-/**
- * Whether a skill folder is one this store's tools had before skills were
- * shared, and nothing else: its header names the installation, the folder
- * name ends with that installation, and every launcher it names is in the
- * store at `root`. A copy the user made under another name is never one.
- */
-export function isLegacyCliSkillOfStore(text: string, folderName: string, root: string): boolean {
-  const installId = LEGACY_SKILL_HEADER.exec(text)?.[1]
-  if (!installId || !folderName.endsWith(`-${installId}`)) return false
-  const tools = join(root, 'tools') + sep
-  const paths = [...text.matchAll(SKILL_LAUNCHER)].map(match => match[1])
-  return paths.length > 0 && paths.every(path => path.startsWith(tools))
 }
 
 /** Read only the beginning of a guide to find its frontmatter. */

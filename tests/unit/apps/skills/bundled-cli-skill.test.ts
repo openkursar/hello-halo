@@ -114,13 +114,13 @@ async function checkNoTool(host: Host, cliRoot = toolRoot): Promise<void> {
   expect(existsSync(join(cliRoot, 'tools', id))).toBe(false)
 }
 
-function setupSkillLibrary() {
+function setupSkillLibrary(trashItem: (path: string) => Promise<void> = async () => { throw new Error('Unexpected removal') }) {
   const db = createDatabaseManager(join(root, 'database'))
   const appDb = db.getAppDatabase()
   db.runMigrations(appDb, MIGRATION_NAMESPACE, migrations)
   const manager = createAppManagerService({
     store: new AppManagerStore(appDb), getSpacePath: () => null, getAppDataPath: () => null,
-    getGlobalAppDir: () => join(root, 'halo'), trashItem: async () => { throw new Error('Unexpected removal') },
+    getGlobalAppDir: () => join(root, 'halo'), trashItem,
   })
   const library = createSkillLibrary({ context: spaceId => ({
     manager, spaceId, haloDir: join(root, 'halo'), workDir: null, spaceDataPath: null, legacyGlobalRoots: [],
@@ -190,6 +190,30 @@ it.each(['empty', 'unconfigured'] as const)('adds no tool and no skill on a %s i
     expect((await start()).catalog).toEqual([])
     expect(existsSync(join(toolRoot, 'tools'))).toBe(false)
   } finally { await startup.dispose() }
+})
+
+it.each(['absent', 'pending', 'older'] as const)('keeps unregistered skill folders when the sync stamp is %s', async stamp => {
+  const trash = vi.fn(async (path: string) => { renameSync(path, join(root, 'trashed')) })
+  const { db, manager } = setupSkillLibrary(trash)
+  const { startup } = await coldStart()
+  const name = 'example-offline-a1b2c3'
+  const folder = join(root, '.agents', 'skills', name)
+  mkdirSync(folder, { recursive: true })
+  const text = `---\nname: ${name}\ndescription: Guide\n---\n<!-- Installed by Halo for ${id} (install a1b2c3). Halo rewrites this file when the tool changes. -->\n- \`${launchName}\`: \`${launcherIn(toolRoot)}\`\nMy revised instructions.\n`
+  writeFileSync(join(folder, 'SKILL.md'), text)
+  writeFileSync(join(folder, 'notes.md'), 'My notes')
+  if (stamp !== 'absent') {
+    mkdirSync(toolRoot, { recursive: true })
+    writeFileSync(join(toolRoot, 'skill-sync-stamp'), stamp === 'pending' ? 'pending\n' : '{"version":2}\n[]')
+  }
+  startup.attachManager(manager)
+  try {
+    await startup.prepareInBackground()
+    await vi.waitFor(() => expect(manager.listManagedToolSkillIds()).toContain(id))
+    expect(trash).not.toHaveBeenCalled()
+    expect(readFileSync(join(folder, 'SKILL.md'), 'utf8')).toBe(text)
+    expect(readFileSync(join(folder, 'notes.md'), 'utf8')).toBe('My notes')
+  } finally { await startup.dispose(); db.closeAll() }
 })
 
 it('retries a failed skill write at the next start while the launcher already works', async () => {

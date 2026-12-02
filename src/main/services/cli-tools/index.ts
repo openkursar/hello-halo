@@ -28,7 +28,6 @@ export {
   installCatalogBundle,
   isCliToolSnapshotPrepared,
   isCliToolUsable,
-  isLegacySkillOfThisToolStore,
   prepareCliTools,
   getPreparedCurrentToolsRevision,
   onDidChangeCurrentTools,
