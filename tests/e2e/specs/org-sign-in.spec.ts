@@ -215,7 +215,7 @@ async function expectNoModelGuide(acceptanceApp: AcceptanceApp, info: TestInfo) 
   await openPicker()
   await expect(offer).toContainText('Example trial models')
   await expect(offer).toContainText('Included with Example Org')
-  await expect(offer).toContainText('No setup needed — sign in and start. The same sign-in also opens intranet tools.')
+  await expect(offer).toContainText('No setup needed — sign in and start. The same sign-in also opens Workspace tools.')
   await expect(window.getByRole('button', { name: 'Set up another AI source', exact: true })).toBeVisible()
   await screenshotSizes(window, 'model-picker-no-model', offer, info, openPicker)
   await openPicker()
@@ -285,7 +285,7 @@ test.describe('configured organization', () => {
       const action = entry === 'home' ? toolsCard(window).getByTestId('org-sign-in-action') : window.getByRole('button', { name: /^Example Org/ })
       if (entry !== 'home') await continuePastPreferences(window, entry === 'first-run' ? info : undefined)
       if (entry === 'home') {
-        // With a model there is nothing above the home composer; the sign-in is in Intranet tools.
+        // With a model, the composer entry is the only sign-in prompt on home.
         await expect(indicator(window)).toHaveAttribute('data-tone', 'attention')
         await expect(homeLine(window)).toHaveCount(0)
         await openTools(window)
@@ -326,9 +326,9 @@ test.describe('configured organization', () => {
     const reply = 'Chat still works without organization sign-in.'
     model.respond(() => ({ text: reply }))
     await navigateToChat(window)
-    // A model is configured, so the home page says nothing; Intranet tools carries the amber mark.
+    // A model is configured, so the home page says nothing; the entry carries the amber mark.
     await expect(indicator(window)).toHaveAttribute('data-tone', 'attention')
-    await expect(indicator(window).getByRole('button')).toHaveAccessibleName('Intranet tools. Not signed in to Example Org')
+    await expect(indicator(window).getByRole('button')).toHaveAccessibleName('Workspace tools. Not signed in to Example Org')
     await expect(homeLine(window)).toHaveCount(0)
     const trigger = indicator(window).getByRole('button')
     const knowledge = window.getByRole('button', { name: 'Load knowledge bases into this conversation' })
@@ -443,7 +443,7 @@ test.describe('configured organization', () => {
     expect(await readState(window)).toEqual({ ...whileOpen, signingIn: false })
     await navigateToChat(window)
     await expect(indicator(window)).toHaveAttribute('data-tone', 'attention')
-    await expect(indicator(window).getByRole('button')).toHaveAccessibleName('Intranet tools. Example Org: Mail needs signing in again')
+    await expect(indicator(window).getByRole('button')).toHaveAccessibleName('Workspace tools. Example Org: Mail needs signing in again')
     await screenshotSizes(window, 'composer-tools-mail-expired', indicator(window), info)
     const popover = await openTools(window)
     await expect(rows(popover, 'expired')).toHaveText(['MailExpired, sign in again'])
@@ -469,7 +469,7 @@ test.describe('configured organization', () => {
 test.describe('a phone-width window in Chinese', () => {
   test.use({ productConfigPath: mockProduct, electronEnvironment: mockEnvironment(false), firstLaunch: 'without-model' })
 
-  test('keeps Knowledge, Intranet tools and the model beside send without scrolling', orgCase('phone-width'), async ({ window }, info) => {
+  test('keeps Knowledge, the sign-in entry and the model beside send without scrolling', orgCase('phone-width'), async ({ window }, info) => {
     await continuePastPreferences(window)
     await window.getByRole('button', { name: 'Skip for now' }).click()
     await expect(homeLine(window)).toBeVisible()
@@ -491,7 +491,7 @@ test.describe('a phone-width window in Chinese', () => {
     }
     await screenshotSizes(window, 'zh-home-line-no-model', homeLine(window), info)
     const card = await openTools(window)
-    await expect(card).toContainText('内网工具')
+    await expect(card).toContainText('工作工具')
     await screenshotSizes(window, 'zh-composer-tools-card-signed-out', card, info, () => reopenTools(window))
     await window.keyboard.press('Escape')
     const modelButton = window.getByRole('button', { name: '未配置模型', exact: true })
@@ -504,7 +504,7 @@ test.describe('a phone-width window in Chinese', () => {
     }
     await openPicker()
     await expect(offer).toContainText('Example Org附带')
-    await expect(offer).toContainText('免配置，登录就能用。同一次登录还能查内网系统。')
+    await expect(offer.locator('p')).toHaveText(/登录.*工作工具/)
     await expect(window.getByRole('button', { name: '配置其他 AI 来源', exact: true })).toBeVisible()
     await screenshotSizes(window, 'zh-model-picker-no-model', offer, info, async () => {
       await openPicker()
@@ -550,7 +550,7 @@ test.describe('mail the sign-in does not include', () => {
     await expect(email).toBeInViewport()
     await control(profile, { action: 'expire', capability: 'intranet' })
     await navigateToChat(window)
-    await expect(indicator(window).getByRole('button')).toHaveAccessibleName('Intranet tools. Example Org: Internal systems needs signing in again')
+    await expect(indicator(window).getByRole('button')).toHaveAccessibleName('Example Org. Example Org: Internal systems needs signing in again')
     await openTools(window)
     await expect(rows(card, 'expired')).toHaveText('Internal systemsExpired, sign in again')
     await expect(rows(card, 'by-hand')).toHaveText('MailSet up by hand')
@@ -633,10 +633,10 @@ test.describe('model account that comes with the sign-in', () => {
     await screenshotSizes(window, 'settings-card-model-account', card, info, async () => { await openCard(window) })
 
     await navigateToChat(window)
-    // The quota stays with the model, in the same pill as in any build; Intranet tools carries none.
+    // The quota stays with the model, in the same pill as in any build.
     const quota = window.getByRole('button', { name: /Remaining quota: 680 credits/ })
     await expect(quota).toBeVisible()
-    await expect(indicator(window).getByRole('button')).toHaveAccessibleName('Intranet tools')
+    await expect(indicator(window).getByRole('button')).toHaveAccessibleName('Workspace tools')
     const popover = await openTools(window)
     await expect(rows(popover, 'ready')).toHaveText(capabilityLabels.map(label => `${label}Connected`))
     await expect(popover.getByTestId('org-model-account')).toHaveText('Example trial modelsConnected')
@@ -740,7 +740,7 @@ test.describe('model account signed in with its own login', () => {
     await navigateToChat(window)
     await window.evaluate(() => localStorage.setItem('halo-locale', 'zh-CN'))
     await window.reload()
-    await expect(indicator(window).getByRole('button')).toHaveAccessibleName('内网工具')
+    await expect(indicator(window).getByRole('button')).toHaveAccessibleName('Example Org')
     await screenshotSizes(window, 'zh-composer-tools-card-direct-quota', popover, info, () => reopenTools(window))
     await window.evaluate(() => localStorage.setItem('halo-locale', 'en'))
     await window.reload()
@@ -938,7 +938,7 @@ test.describe('no organization configured', () => {
     await screenshotSizes(window, 'first-run-model-unconfigured', copilot, info)
     await navigateToChat(window)
     await expect(indicator(window)).toHaveCount(0)
-    await expect(window.getByText('Intranet tools', { exact: true })).toHaveCount(0)
+    await expect(window.getByText('Workspace tools', { exact: true })).toHaveCount(0)
     await expect(homeLine(window)).toHaveCount(0)
     await expect(window.getByRole('button', { name: 'No model configured' })).toHaveCount(0)
     // The composer and the model picker look as before the sign-in guide.

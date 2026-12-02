@@ -32,6 +32,7 @@ export interface ToolCredentialBinding {
 
 export interface EnterpriseIdentityServiceOptions {
   name?: string
+  entryLabel?: OrgSignInState['entryLabel']
   bindings: EnterpriseToolBindingConfig[]
   modelAccounts?: OrgModelAccountView[]
   /** Sign-ins offered instead of the organization's, such as a model account people can sign in to directly. */
@@ -612,6 +613,7 @@ export class EnterpriseIdentityService {
     return {
       status,
       ...(this.options.name ? { name: this.options.name } : {}),
+      ...(this.options.entryLabel ? { entryLabel: this.options.entryLabel } : {}),
       ...(this.options.modelAccounts?.length ? { modelAccounts: this.options.modelAccounts } : {}),
       ...(this.options.mail ? { mailCapability: this.options.mail.capability } : {}),
       ...(unavailableReason ? { unavailableReason } : {}),

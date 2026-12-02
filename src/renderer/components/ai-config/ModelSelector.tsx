@@ -620,7 +620,7 @@ function useConversationModel() {
 function useComposerModelLabel() {
   const { t } = useTranslation()
   const { aiSources, name, model, group } = useConversationModel()
-  const unconfigured = aiSources.sources.length === 0 && orgSignInOffered()
+  const unconfigured = aiSources.sources.length === 0 && (group ? canOfferFirstModel() : orgSignInOffered())
   const displayGroup = unconfigured ? null : group
   const displayName = unconfigured ? t('No model configured') : displayGroup ? groupTitle(name, t) : name
   return { name, model, displayName, displayGroup, unconfigured }

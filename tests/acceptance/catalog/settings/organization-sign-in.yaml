@@ -14,8 +14,8 @@ promises:
   capabilities: The composer and Settings reflect whether access is connected or expired, and never name what a sign-in does not include; mail it does not include offers setting mail up by hand, anything else shows no status. Expiry affects only the relevant capability; signing out clears access and removes the model account that came with the sign-in, as signing out of any platform does.
   first-run: First run is the same as without the sign-in. The preferences screen offers only Continue; the model choice keeps the build's order, with the sign-in in place of the login it stands for whatever its state, and signing in there, or choosing a sign-in already there, enters the app.
   one-place: In Settings the sign-in sits among the AI model accounts, offered as a login while signed out and shown as one card once signed in. A model account that comes with it is chosen and edited in that card, and a login it stands for is not offered separately.
-  tools-entry: The composer offers the sign-in as Intranet tools beside Knowledge, always there and marked while something needs me (not signed in, an expiry, a mailbox to set up). Hovering, focusing, clicking or tapping opens its card; Tab reaches the card actions and Escape dismisses it. The card lists what the sign-in opens, with signing in as its one action while signed out, and the person and Switch once signed in. The selected model's quota stays beside the model, as in a build without the sign-in.
-  no-model: With no AI source at all, the home page says so in one line whose link is the sign-in, until I close it for good; the model button says no model is configured, and the model picker offers the model account that comes with the sign-in above the way to set up another AI source.
+  tools-entry: The composer offers a sign-in entry beside Knowledge under the build's entry label in my interface language (the sign-in name when no label is configured), always there and marked while something needs me (not signed in, an expiry, a mailbox to set up). Hovering, focusing, clicking or tapping opens its card; Tab reaches the card actions and Escape dismisses it. The card lists what the sign-in opens, with signing in as its one action while signed out, and the person and Switch once signed in. The selected model's quota stays beside the model, as in a build without the sign-in.
+  no-model: On desktop with no AI source at all, the home page says so in one line whose link is the sign-in, until I close it for good; the model button says no model is configured, and the model picker offers the model account that comes with the sign-in above the way to set up another AI source. On a remote client, a conversation pinned to a group that has lost every account still shows the group name on the model button and in the picker.
   tool-access: Only the bound command receives organization access, and it stops receiving it after sign-out.
   withdrawal: If earlier access could not be withdrawn, Halo warns that it may still work and offers Retry rather than claiming sign-out succeeded.
   restoration: Halo shows that it is checking existing access rather than asking me to sign in before the check finishes.
@@ -37,9 +37,9 @@ scenarios:
     steps:
       - Open a conversation and send a message. Open the AI model settings.
     expected:
-      - Nothing is shown above the home composer because a model is configured. Intranet tools carries the attention mark, its card lists all three capabilities without a status and offers the sign-in as its one action, saying I can keep chatting; my chat gets a reply, and the AI model logins offer the organization sign-in, naming all three capabilities.
+      - Nothing is shown above the home composer because a model is configured. The sign-in entry carries the attention mark, its card lists all three capabilities without a status and offers the sign-in as its one action, saying I can keep chatting; my chat gets a reply, and the AI model logins offer the organization sign-in, naming all three capabilities.
   - id: settings.organization-sign-in.home
-    title: Sign in from Intranet tools on the launch home without changing my model
+    title: Sign in from the home composer without changing my model
     verifies: [optional, window, tools-entry]
     platforms: *desktop
     profiles: *regression
@@ -47,7 +47,7 @@ scenarios:
     mode: none
     automation: automated
     requirements: *engine
-    steps: [With a model configured, open Intranet tools on the home composer and choose the sign-in in its card. Cancel and try again.]
+    steps: [With a model configured, open the sign-in entry on the home composer and choose the sign-in in its card. Cancel and try again.]
     expected: [Nothing is shown above the home composer. The card's action opens the organization window directly and signing in leaves the selected model unchanged.]
   - id: settings.organization-sign-in.first-run
     title: Sign in from the model choice with a preconfigured model
@@ -115,16 +115,16 @@ scenarios:
     preconditions:
       - The unpackaged desktop app is configured with the loopback organization sign-in fixture.
     steps:
-      - Open Intranet tools, sign in from its card and confirm using the mock phone method. Open the card again.
+      - Open the sign-in entry, sign in from its card and confirm using the mock phone method. Open the card again.
       - Start another sign-in and expire only Mail while the window is open. Close the window without confirming.
       - Check the composer and the organization card among the AI model accounts, retry the model account the card lists, then sign out from the card.
     expected:
-      - Confirmation closes the window and connects every capability, Intranet tools turns calm and its card names the person, lists each capability as connected and offers Switch, and in Settings the card replaces the login option.
+      - Confirmation closes the window and connects every capability, the sign-in entry turns calm and its card names the person, lists each capability as connected and offers Switch, and in Settings the card replaces the login option.
       - The model account that no account server can exchange for is listed as not connected with a retry; retrying says it could not connect and leaves it not connected.
       - A capability update leaves the sign-in window open. Closing it cancels that attempt without signing me out or changing the remaining access.
-      - Intranet tools and the card draw attention to expired Mail and offer signing in again; Models and Internal systems remain connected. Signing out names what stops working, resets access and offers the login again.
+      - The sign-in entry and the card draw attention to expired Mail and offer signing in again; Models and Internal systems remain connected. Signing out names what stops working, resets access and offers the login again.
   - id: settings.organization-sign-in.phone-width
-    title: See Intranet tools and the way to a first model on a phone-width window in Chinese
+    title: See the sign-in entry and the way to a first model on a phone-width window in Chinese
     verifies: [tools-entry, no-model]
     platforms: *desktop
     profiles: *regression
@@ -135,9 +135,9 @@ scenarios:
     preconditions:
       - No AI source is configured and the application is shown in Chinese.
     steps:
-      - Narrow the window to phone width on the home page. Open Intranet tools, then the model picker.
+      - Narrow the window to phone width on the home page. Open the sign-in entry, then the model picker.
     expected:
-      - Knowledge, Intranet tools with its mark, the model button saying no model is configured and Send fit the composer's row without scrolling; the home line, the card and the picker read in Chinese.
+      - Knowledge, the sign-in entry with its mark, the model button saying no model is configured and Send fit the composer's row without scrolling; the home line, the card and the picker read in Chinese.
   - id: settings.organization-sign-in.mail-by-hand
     title: Set up mail by hand when my sign-in does not include it
     verifies: [capabilities, tools-entry]
@@ -150,9 +150,9 @@ scenarios:
       - The build offers the person's mailbox under a capability, and the chosen sign-in method opens internal systems only.
     requirements: *engine
     steps:
-      - Sign in from Intranet tools with that method and open its card. Choose to set mail up by hand. Open the organization card in Settings.
+      - Sign in from the sign-in entry with that method and open its card. Choose to set mail up by hand. Open the organization card in Settings.
     expected:
-      - Intranet tools stays calm. Its card shows internal systems connected, offers setting mail up by hand and shows models with no status; nothing says not included.
+      - The sign-in entry stays calm. Its card shows internal systems connected, offers setting mail up by hand and shows models with no status; nothing says not included.
       - Setting mail up by hand opens Settings at the Email card. The Settings card offers the same and says nothing is not included.
       - If the only granted capability expires, the composer still names the signed-in account, shows the expiry, and offers sign-in again, Switch and manual mail setup.
   - id: settings.organization-sign-in.restore
@@ -165,7 +165,7 @@ scenarios:
     automation: automated
     requirements: *engine
     steps:
-      - Launch with the mock configured to restore access silently and observe Intranet tools until it settles.
+      - Launch with the mock configured to restore access silently and observe the sign-in entry until it settles.
     expected:
       - The entry shows a pending check and then connected access, with no sign-in mark in between.
   - id: settings.organization-sign-in.unconfigured
@@ -180,7 +180,7 @@ scenarios:
     steps:
       - Launch the unpackaged app without organization sign-in and open the composer and Settings.
     expected:
-      - Neither Intranet tools, the no-model line, the no-model label on the model button nor the Settings card appears.
+      - Neither the sign-in entry, the no-model line, the no-model label on the model button nor the Settings card appears.
   - id: settings.organization-sign-in.unconfigured-quota
     title: See the model quota without organization sign-in
     verifies: [optional, tools-entry]
@@ -192,7 +192,7 @@ scenarios:
     requirements: *engine
     steps: [Open the chat with a model provider that reports a quota and no organization configured. Hover over the ring with a mouse, click it, then move away.]
     expected:
-      - The selected model's quota stays beside the model. Neither Intranet tools nor a sign-in prompt appears.
+      - The selected model's quota stays beside the model. Neither the sign-in entry nor a sign-in prompt appears.
       - Hovering shows the quota details. A mouse click does not pin them, and moving away closes them after a short delay.
   - id: settings.organization-sign-in.bound-tool
     title: Use a bound tool only while signed in
@@ -235,9 +235,9 @@ scenarios:
     preconditions:
       - The build declares a model account that comes with the organization sign-in, existing access is restored, and that account is in the profile.
     steps:
-      - Open the AI model settings and choose the account in the organization card. Open Intranet tools, then point at the quota beside the model. Start signing out from the card, cancel, then sign out.
+      - Open the AI model settings and choose the account in the organization card. Open the sign-in entry, then point at the quota beside the model. Start signing out from the card, cancel, then sign out.
     expected:
-      - The account appears only inside the organization card, which lists it after the capabilities as connected with no retry, and becomes the one used for new chats. Intranet tools lists the capabilities and the account after them just as the card does, with no quota; the quota beside the model shows its numbers. Signing out first warns that its model leaves my models, and cancelling keeps me signed in. Signing out removes the account as any platform's logout does; its model leaves the model picker, my other account is used for new chats, and Settings offers the sign-in again without showing a model.
+      - The account appears only inside the organization card, which lists it after the capabilities as connected with no retry, and becomes the one used for new chats. The sign-in entry lists the capabilities and the account after them just as the card does, with no quota; the quota beside the model shows its numbers. Signing out first warns that its model leaves my models, and cancelling keeps me signed in. Signing out removes the account as any platform's logout does; its model leaves the model picker, my other account is used for new chats, and Settings offers the sign-in again without showing a model.
   - id: settings.organization-sign-in.personal-takeover
     title: Keep my model when the organization takes over my earlier personal account
     verifies: [takeover, one-place]
@@ -268,9 +268,9 @@ scenarios:
     preconditions:
       - The build declares a model account that comes with the organization sign-in, no organization access is restored, and the profile holds that account signed in with its own login and selected.
     steps:
-      - Start Halo and open Intranet tools. Open the AI model settings and the organization card. Sign out from the card.
+      - Start Halo and open the sign-in entry. Open the AI model settings and the organization card. Sign out from the card.
     expected:
-      - After the start the account is still there and still the one used for new chats; Intranet tools is calm with nothing above the home composer, and its card names the person, lists the model account as connected and offers Switch to open the organization sign-in. When the build provides a mail capability, the card offers to set it up by hand in Email settings.
+      - After the start the account is still there and still the one used for new chats; the sign-in entry is calm with nothing above the home composer, and its card names the person, lists the model account as connected and offers Switch to open the organization sign-in. When the build provides a mail capability, the card offers to set it up by hand in Email settings.
       - The card shows the model and the person, lists only the model account and no tools, offers Sign in beside Sign out, and its confirmation names the model leaving my models without offering to remove this computer's authorization.
       - Signing out removes the account as any platform's logout does, and the card's place offers the sign-in again.
   - id: settings.organization-sign-in.direct-account
@@ -286,13 +286,13 @@ scenarios:
     preconditions:
       - The build declares a model account that comes with the organization sign-in and offers its own login as an alternative. The profile may hold a personal account of that service from an earlier version.
     steps:
-      - Open the sign-in window and choose the direct account option, then open the AI model settings and Intranet tools.
+      - Open the sign-in window and choose the direct account option, then open the AI model settings and the sign-in entry.
       - Open sharing to the store.
       - Restart Halo without the organization sign-in, then open the AI model settings.
       - Select Sign in on the card and sign in through the organization's own sign-in.
       - Select Sign out on the card.
     expected:
-      - After the direct login only the organization card lists that service, signed in with the model account connected and no separate personal account of that service; the card names the signed-in person and offers Sign out and the organization's Sign in, and Intranet tools stays calm.
+      - After the direct login only the organization card lists that service, signed in with the model account connected and no separate personal account of that service; the card names the signed-in person and offers Sign out and the organization's Sign in, and the sign-in entry stays calm.
       - Sharing to the store does not ask for another login.
       - After the restart the account is still signed in and selectable.
       - After the organization sign-in, internal systems are connected, the model account is still the same one account in the card, and conversations that used it keep their model.

@@ -56,7 +56,7 @@ describe('formatOrgStatus', () => {
   it('tells which capability is missing and how the user signs in', () => {
     const text = formatOrgStatus(active, [tickets])
     expect(text).toContain('signed in; Mail expired.')
-    expect(text).toContain('ask the user to sign in to Example Org from "Intranet tools" at the bottom left of the message box in the Halo desktop app.')
+    expect(text).toContain('ask the user to sign in to Example Org using the briefcase button at the bottom left of the message box in the Halo desktop app.')
     expect(text).toContain('Never ask for passwords')
   })
 

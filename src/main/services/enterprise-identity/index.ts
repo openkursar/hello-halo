@@ -130,6 +130,7 @@ function getService(): EnterpriseIdentityService | undefined {
   const mail = getEnterpriseMailConfig()
   const identity = new EnterpriseIdentityService({
     name: config.name ? resolveLocalizedText(config.name, locale) : undefined,
+    entryLabel: config.entryLabel,
     bindings: config.toolCredentials ?? [],
     modelAccounts: modelAccountViews(config.modelAccounts, locale),
     alternatives: directSignInAlternatives(config.modelAccounts, locale),

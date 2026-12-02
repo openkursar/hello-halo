@@ -44,6 +44,8 @@ export interface OrgSignInState {
   status: OrgSignInStatus
   /** Display name of the sign-in, chosen by the build. */
   name?: string
+  /** Each client resolves the composer label in its own interface language. */
+  entryLabel?: string | Record<string, string>
   account?: { displayName: string }
   /** Every capability the provider offers, in its order. */
   capabilities: OrgCapabilityView[]
