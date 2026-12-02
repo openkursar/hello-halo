@@ -2,22 +2,40 @@
  * A phone or remote client switching from one computer to another must not
  * keep showing, or acting on, the first computer's command-line tools: the
  * lists, the reads in flight and the tool picked in the store are dropped,
- * and whatever the first computer still answers is ignored. On one computer
- * concurrent reads still share a single request.
+ * and whatever the first computer still answers is ignored — neither
+ * announced nor followed by another read. On one computer concurrent reads
+ * still share a single request and actions are answered as before.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { CliToolsOverview } from '../../../src/shared/types/cli-tools'
+import type { CliToolsOverview, CliToolView } from '../../../src/shared/types/cli-tools'
 import type { CliCatalogTool } from '../../../src/shared/store/store-types'
 
-const api = vi.hoisted(() => ({ cliToolsOverview: vi.fn(), storeGetCliCatalog: vi.fn() }))
+const api = vi.hoisted(() => ({ cliToolsOverview: vi.fn(), storeGetCliCatalog: vi.fn(), cliToolsRemoveTool: vi.fn(), storeInstallCliTool: vi.fn() }))
+const toast = vi.hoisted(() => vi.fn())
+vi.mock('react', async original => ({
+  ...await original<typeof import('react')>(),
+  useState: (initial: unknown) => [initial, () => {}],
+  useRef: (initial: unknown) => ({ current: initial }),
+  useCallback: (fn: unknown) => fn,
+}))
 vi.mock('../../../src/renderer/api', () => ({ api }))
 vi.mock('../../../src/renderer/i18n', () => ({ default: { on: vi.fn() }, getCurrentLanguage: () => 'en', useTranslation: () => ({ t: (s: string) => s }) }))
 vi.mock('../../../src/renderer/stores/app.store', () => ({ useAppStore: { getState: () => ({ navigate: vi.fn() }) } }))
 vi.mock('../../../src/renderer/stores/apps.store', () => ({ useAppsStore: { getState: () => ({}) } }))
+vi.mock('../../../src/renderer/stores/notification.store', () => ({ useNotificationStore: (select: (s: { show: typeof toast }) => unknown) => select({ show: toast }) }))
+vi.mock('../../../src/renderer/hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ showConfirm: async () => true, DialogComponent: null }) }))
+// The real store and device logic; only the React binding reads the current state directly.
+vi.mock('../../../src/renderer/stores/cli-tools.store', async original => {
+  const real = await original<typeof import('../../../src/renderer/stores/cli-tools.store')>()
+  const bound = Object.assign((select: (state: unknown) => unknown) => select(real.useCliToolsStore.getState()), real.useCliToolsStore)
+  return { ...real, useCliToolsStore: bound }
+})
 
 const { setActiveServerUrl } = await import('../../../src/renderer/api/transport')
 const { useCliToolsStore } = await import('../../../src/renderer/stores/cli-tools.store')
 const { useAppsPageStore } = await import('../../../src/renderer/stores/apps-page.store')
+const { useCliToolActions } = await import('../../../src/renderer/hooks/useCliToolActions')
+const { useCliToolInstall } = await import('../../../src/renderer/hooks/useCliToolInstall')
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -108,5 +126,44 @@ describe('command-line tools across a device switch', () => {
     expect(shownIds()).toEqual(['only-on-A'])
     useCliToolsStore.getState().setOverview(overview('changed-on-A'))
     expect(shownIds()).toEqual(['changed-on-A'])
+  })
+})
+
+describe('an action the first computer answers after the switch', () => {
+  const tool = overview('only-on-A').tools[0] as CliToolView
+
+  it('removing a tool is not announced and changes nothing shown', async () => {
+    const answer = deferred<unknown>()
+    api.cliToolsRemoveTool.mockReturnValueOnce(answer.promise)
+    const removing = useCliToolActions(tool).removeTool()
+    await flush()
+    expect(api.cliToolsRemoveTool).toHaveBeenCalledWith({ id: 'only-on-A' })
+    setActiveServerUrl('https://b.test')
+    answer.resolve({ success: true, data: { ok: true, data: overview('left-on-A') } })
+    expect(await removing).toBe(false)
+    expect(toast).not.toHaveBeenCalled()
+    expect(useCliToolsStore.getState().overview).toBeNull()
+  })
+
+  it('an install reports nothing and reads nothing more', async () => {
+    const answer = deferred<unknown>()
+    api.storeInstallCliTool.mockReturnValueOnce(answer.promise)
+    const onInstalled = vi.fn()
+    const installing = useCliToolInstall(onInstalled).install({ id: 'shared.id', name: 'Shared' }, '1.0.0')
+    setActiveServerUrl('https://b.test')
+    answer.resolve({ success: true, data: catalogTool('shared.id', '1.0.0') })
+    expect(await installing).toBe(false)
+    expect(onInstalled).not.toHaveBeenCalled()
+  })
+
+  it('on one computer, the same removal and install are answered as before', async () => {
+    api.cliToolsRemoveTool.mockResolvedValueOnce({ success: true, data: { ok: true, data: overview('left-on-A') } })
+    expect(await useCliToolActions(tool).removeTool()).toBe(true)
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: '{{name}} removed.', variant: 'success' }))
+    expect(shownIds()).toEqual(['left-on-A'])
+    api.storeInstallCliTool.mockResolvedValueOnce({ success: true, data: catalogTool('shared.id', '1.0.0') })
+    const onInstalled = vi.fn()
+    expect(await useCliToolInstall(onInstalled).install({ id: 'shared.id', name: 'Shared' }, '1.0.0')).toBe(true)
+    expect(onInstalled).toHaveBeenCalledWith(catalogTool('shared.id', '1.0.0'))
   })
 })

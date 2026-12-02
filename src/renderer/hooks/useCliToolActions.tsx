@@ -8,7 +8,7 @@
 import { useRef, useState } from 'react'
 import { api } from '../api'
 import { useTranslation } from '../i18n'
-import { useCliToolsStore } from '../stores/cli-tools.store'
+import { sameDeviceCheck, useCliToolsStore } from '../stores/cli-tools.store'
 import { useNotificationStore } from '../stores/notification.store'
 import { cliToolsErrorText } from '../services/cli-tools-labels'
 import { useConfirmDialog } from './useConfirmDialog'
@@ -31,8 +31,10 @@ export function useCliToolActions(tool: CliToolView) {
     running.current = true
     setBusy(true)
     setError(null)
+    const sameDevice = sameDeviceCheck()
     try {
       const res = await action()
+      if (!sameDevice()) return false
       const result: CliToolsResult<CliToolsOverview> = res.success && res.data
         ? res.data
         : { ok: false, code: 'UNEXPECTED', message: res.error ?? '' }
@@ -45,7 +47,7 @@ export function useCliToolActions(tool: CliToolView) {
       return true
     } catch (failure) {
       console.warn('[CliToolActions] Action failed', { id: tool.id, reason: failure instanceof Error ? failure.message : String(failure) })
-      setError(cliToolsErrorText(t, 'UNEXPECTED', ''))
+      if (sameDevice()) setError(cliToolsErrorText(t, 'UNEXPECTED', ''))
       return false
     } finally {
       running.current = false

@@ -41,6 +41,16 @@ let device = 0
 let readingOverview: Promise<void> | null = null
 let readingCatalog: Promise<void> | null = null
 
+/**
+ * Taken when an action starts: the check says whether the client still shows
+ * the same computer, so an answer arriving after a switch is neither announced
+ * nor followed by another read.
+ */
+export function sameDeviceCheck(): () => boolean {
+  const own = device
+  return () => own === device
+}
+
 function deviceSetters(set: SetState, own: number): Setters {
   return {
     setOverview: overview => { if (own === device) set({ overview, loadFailed: false }) },

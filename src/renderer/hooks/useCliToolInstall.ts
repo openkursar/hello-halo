@@ -9,6 +9,7 @@ import { useCallback, useState } from 'react'
 import { api } from '../api'
 import { useTranslation } from '../i18n'
 import { cliCatalogErrorText } from '../services/cli-tools-labels'
+import { sameDeviceCheck } from '../stores/cli-tools.store'
 import type { CliCatalogTool } from '../../shared/store/store-types'
 
 export interface CliToolInstallResult {
@@ -25,8 +26,10 @@ export function useCliToolInstall(onInstalled?: (tool: CliCatalogTool) => void) 
   const install = useCallback(async (tool: { id: string; name: string }, version: string): Promise<boolean> => {
     setBusyId(tool.id)
     setResult(null)
+    const sameDevice = sameDeviceCheck()
     try {
       const res = await api.storeInstallCliTool({ id: tool.id, version })
+      if (!sameDevice()) return false
       if (res.success && res.data) {
         setResult({ id: tool.id, ok: true, text: t('{{name}} {{version}} installed.', { name: tool.name, version }) })
         onInstalled?.(res.data)
@@ -35,7 +38,7 @@ export function useCliToolInstall(onInstalled?: (tool: CliCatalogTool) => void) 
       setResult({ id: tool.id, ok: false, text: cliCatalogErrorText(t, res.code) })
     } catch (error) {
       console.warn('[CliToolInstall] Install request failed', error)
-      setResult({ id: tool.id, ok: false, text: cliCatalogErrorText(t, 'UNEXPECTED') })
+      if (sameDevice()) setResult({ id: tool.id, ok: false, text: cliCatalogErrorText(t, 'UNEXPECTED') })
     } finally {
       setBusyId(null)
     }
