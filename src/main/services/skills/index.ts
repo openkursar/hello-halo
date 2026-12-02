@@ -1,6 +1,6 @@
 export {
   classifySkillSource, validateSkillName, skillFilePath,
-  skillSearchRoots, canonicalSkillPath, skillFileId, skillDirectoryName, skillSourceIdentity, sameSkillSource,
+  skillSearchRoots, relocatedSkillFile, canonicalSkillPath, skillFileId, skillDirectoryName, skillSourceIdentity, sameSkillSource,
 } from './paths'
 export { discoverPersonalSkills, inspectSkill, readSkillMetadata, parseSkillMetadata } from './discovery'
 export type { DiscoveredSkill, SkillMetadata } from './discovery'

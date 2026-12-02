@@ -19,6 +19,15 @@ The product resolves scope and origin before handing the selected file entries t
 an engine. The same result supplies the library, digital-human availability and
 Halo SDK. A selected source that disappears cannot fall back during invocation.
 
+Skills moved from `.claude/skills` to `.agents/skills` in the same place.
+Published digital humans still name the old folder, and must while they are
+also installed by versions that keep skills there: it is the one path every
+version finds. `relocatedSkillFile` maps such a path to the same file of the
+skill of that name installed in the same place (`skillFilePath`), never to
+another root, so it reaches nothing the old path could not. The AI browser's
+script tool uses it only when the named file is missing. It can be removed once
+digital humans are no longer published for those versions.
+
 ## File operations
 
 A mutation names an already discovered copy, not an arbitrary renderer-supplied

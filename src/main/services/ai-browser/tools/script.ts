@@ -9,6 +9,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { z } from 'zod'
 import { tool } from '../../agent/resolved-sdk'
+import { relocatedSkillFile } from '../../skills'
 import type { BrowserContext } from '../context'
 import { textResult, withTimeout } from './helpers'
 
@@ -18,28 +19,29 @@ const BROWSER_RUN_MAX_TIMEOUT = 120_000
 const BROWSER_RUN_DEFAULT_TIMEOUT = 60_000
 
 /**
- * Check whether `filePath` is inside a `.claude/skills/` directory that is
- * rooted at an ancestor of `workDir` (or at $HOME).
+ * Check whether `filePath` is inside a `.agents/skills/` or `.claude/skills/`
+ * directory that is rooted at an ancestor of `workDir` (or at $HOME).
  *
- * This prevents arbitrary paths like `/tmp/.claude/skills/evil.js` from
- * passing the whitelist while still allowing the standard Claude convention
- * where `.claude/skills/` can live at any ancestor of the project root.
+ * This prevents arbitrary paths like `/tmp/.agents/skills/evil.js` from
+ * passing the whitelist while still allowing skill folders at any ancestor of
+ * the project root.
  */
 function isUnderSkillsDir(filePath: string, workDir: string): boolean {
-  const marker = `${path.sep}.claude${path.sep}skills${path.sep}`
-  const idx = filePath.indexOf(marker)
-  if (idx < 0) return false
+  return ['.agents', '.claude'].some(agentDir => {
+    const idx = filePath.indexOf(`${path.sep}${agentDir}${path.sep}skills${path.sep}`)
+    if (idx < 0) return false
 
-  // The directory that contains `.claude/skills/`
-  const root = filePath.substring(0, idx)
+    // The directory that contains the skills folder
+    const root = filePath.substring(0, idx)
 
-  // Allow if the root is $HOME
-  if (root === os.homedir()) return true
+    // Allow if the root is $HOME
+    if (root === os.homedir()) return true
 
-  // Allow if the root is an ancestor of (or equal to) workDir.
-  // e.g. workDir = /workspace/project, root = /workspace  → allowed
-  //      workDir = /workspace/project, root = /tmp         → denied
-  return workDir === root || workDir.startsWith(root + path.sep)
+    // Allow if the root is an ancestor of (or equal to) workDir.
+    // e.g. workDir = /workspace/project, root = /workspace  → allowed
+    //      workDir = /workspace/project, root = /tmp         → denied
+    return workDir === root || workDir.startsWith(root + path.sep)
+  })
 }
 
 export function buildScriptTools(ctx: BrowserContext) {
@@ -59,7 +61,7 @@ Script file format:
   }
 
 Allowed script locations:
-  - Skill directories: .claude/skills/ at or above the working directory
+  - Skill directories: .agents/skills/ or .claude/skills/ at or above the working directory, or in the home folder
   - Working directory: files within the current space's working directory
 
 Examples:
@@ -88,23 +90,26 @@ Examples:
     //    directory, set at MCP server creation), matching the cwd that the
     //    Claude SDK session itself uses.  Absolute paths are used as-is.
     const baseDir = ctx.workDir ?? process.cwd()
-    const resolved = path.isAbsolute(args.file)
+    const requested = path.isAbsolute(args.file)
       ? path.normalize(args.file)
       : path.resolve(baseDir, args.file)
-    console.log(`[browser_run] file="${args.file}" baseDir="${baseDir}" resolved="${resolved}" timeout=${args.timeout ?? BROWSER_RUN_DEFAULT_TIMEOUT}`)
+    // Instructions written before skills moved to .agents/skills name the old folder.
+    const relocated = fs.existsSync(requested) ? null : relocatedSkillFile(requested)
+    const resolved = relocated ?? requested
+    console.log(`[browser_run] file="${args.file}" baseDir="${baseDir}" resolved="${resolved}"${relocated ? ' (skill folder moved)' : ''} timeout=${args.timeout ?? BROWSER_RUN_DEFAULT_TIMEOUT}`)
 
     if (!resolved.endsWith('.js')) {
       return textResult(`Invalid file type: expected .js file, got "${path.extname(resolved) || '(no extension)'}".`, true)
     }
 
-    // Path whitelist: .claude/skills/ directories (rooted at an ancestor of
-    // baseDir or $HOME) or the space working directory itself.
+    // Path whitelist: skills directories (rooted at an ancestor of baseDir or
+    // $HOME) or the space working directory itself.
     const isInSkills = isUnderSkillsDir(resolved, baseDir)
     const isInWorkDir = resolved.startsWith(baseDir + path.sep) || resolved === baseDir
 
     if (!isInSkills && !isInWorkDir) {
       return textResult(
-        `Path not allowed: "${resolved}". Scripts must be within a .claude/skills/ directory or the space working directory.`,
+        `Path not allowed: "${resolved}". Scripts must be within a .agents/skills/ or .claude/skills/ directory or the space working directory.`,
         true
       )
     }
