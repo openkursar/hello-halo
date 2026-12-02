@@ -59,7 +59,7 @@ async function routes(network: Record<string, unknown>) {
 }
 
 beforeEach(() => {
-  for (const key of ['HALO_PROXY', 'HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']) vi.stubEnv(key, '')
+  for (const key of ['HALO_PROXY', 'HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'NO_PROXY', 'no_proxy']) vi.stubEnv(key, '')
   electron.resolveProxy.mockReset()
   electron.resolveProxy.mockResolvedValue('DIRECT')
   vi.spyOn(console, 'warn').mockImplementation(() => {})
