@@ -301,6 +301,12 @@ async function readBundleSkill(ctx: CliToolContext, id: string, record: CliToolV
   return null
 }
 
+/** Whether `skills/<sha256>/` still holds exactly that skill. */
+export async function hasSkillCopy(ctx: CliToolContext, skill: { sha256: string; files: number }): Promise<boolean> {
+  const current = await readSkillTree(ctx.path('skills', skill.sha256)).catch(() => null)
+  return !!current && current.size === skill.files && skillPackageSha256(current) === skill.sha256
+}
+
 /**
  * Keep a bundle's skill as `skills/<sha256>/`, written once per content
  * through staging and left read-only. An existing copy is re-checked and
@@ -309,8 +315,7 @@ async function readBundleSkill(ctx: CliToolContext, id: string, record: CliToolV
 export async function storeSkillFiles(ctx: CliToolContext, skill: NonNullable<VerifiedBundle['skill']>): Promise<void> {
   const target = ctx.path('skills', skill.sha256)
   if (existsSync(target)) {
-    const current = await readSkillTree(target).catch(() => null)
-    if (current && current.size === skill.files.size && skillPackageSha256(current) === skill.sha256) return
+    if (await hasSkillCopy(ctx, { sha256: skill.sha256, files: skill.files.size })) return
     await setTreeReadOnly(target, false, ctx.platform).catch(() => undefined)
     await fsp.rm(target, { recursive: true, force: true })
   }

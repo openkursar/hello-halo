@@ -11,7 +11,8 @@ import { TRUSTED_KEYS_FILE, loadTrustStore, type TrustMode } from './contract/si
 
 /**
  * Verify a bundle and import its CLI package with the bundle's revision and
- * skill. Identical installed content only takes the new skill.
+ * skill. Identical installed content only takes the new skill; a bundle the
+ * version already took is not extracted again.
  */
 export async function importBundleBytes(
   cliStore: CliToolStore,
@@ -21,6 +22,8 @@ export async function importBundleBytes(
   activate: boolean,
 ): Promise<ImportResult> {
   const bundle = await readBundle(bytes, ref, await loadTrustStore(trustFile()))
+  const unchanged = await cliStore.matchInstalledBundle(bundle, activate)
+  if (unchanged) return unchanged
   const dir = join(getHostOptions()!.root, 'downloads')
   const archive = join(dir, `${randomUUID()}.hcli`)
   await fsp.mkdir(dir, { recursive: true })
