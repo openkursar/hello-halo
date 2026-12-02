@@ -17,6 +17,8 @@ const env = vi.hoisted(() => ({
   electron: true,
   page: { storeSearchQuery: '', setStoreCliSelectedId: (() => {}) as (id: string | null) => void },
   cli: {} as any,
+  /** Which computer the client shows; bumped to stand for a switch. */
+  device: 0,
 }))
 const api = vi.hoisted(() => ({
   storeGetCliCatalog: vi.fn(),
@@ -49,7 +51,10 @@ vi.mock('../../../src/renderer/i18n', () => ({
 vi.mock('../../../src/renderer/hooks/useStoreCapabilities', () => ({ useStoreCapabilities: () => env.capabilities }))
 vi.mock('../../../src/renderer/stores/notification.store', () => ({ useNotificationStore: (select: (s: { show: typeof toast }) => unknown) => select({ show: toast }) }))
 vi.mock('../../../src/renderer/stores/apps-page.store', () => ({ useAppsPageStore: (select: (s: typeof env.page) => unknown) => select(env.page) }))
-vi.mock('../../../src/renderer/stores/cli-tools.store', () => ({ useCliToolsStore: (select: (s: any) => unknown) => select(env.cli) }))
+vi.mock('../../../src/renderer/stores/cli-tools.store', () => ({
+  useCliToolsStore: (select: (s: any) => unknown) => select(env.cli),
+  sameDeviceCheck: () => { const own = env.device; return () => own === env.device },
+}))
 vi.mock('../../../src/renderer/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: function MarkdownRenderer() { return null } }))
 
 const labels = await import('../../../src/renderer/services/cli-tools-labels')
@@ -128,6 +133,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   env.capabilities = { cliTools: false }
   env.electron = true
+  env.device = 0
   env.page = { storeSearchQuery: '', setStoreCliSelectedId: vi.fn() }
   env.cli = {
     overview: overview(), loadFailed: false, load: vi.fn(async () => {}), setOverview: vi.fn((next: CliToolsOverview) => { env.cli.overview = next }),
@@ -315,6 +321,36 @@ describe('the capability library wall', () => {
       expect(api.storeSyncCliCatalog).toHaveBeenCalledWith({ force: true })
       expect(api.storeSyncCliCatalog).toHaveBeenCalledTimes(2)
     }
+  })
+
+  describe('a catalog sync answered after the client switched to another computer', () => {
+    const synced = { success: true, data: { installed: [], changed: 0, failed: [], updates: 0 } }
+    async function syncBoth(switchComputers: boolean) {
+      env.capabilities = { cliTools: true }
+      env.cli.overview = overview({ tools: [] })
+      const answers: Array<(value: unknown) => void> = []
+      api.storeSyncCliCatalog.mockImplementation(() => new Promise(resolve => { answers.push(resolve) }))
+      const runner = new Runner()
+      const render = () => nodes(runner.render(() => CliToolsWall({ onOpen, onBrowseStore })))
+      render()
+      render().find(node => node.type === 'button' && text(node) === 'Refresh').props.onClick()
+      expect(api.storeSyncCliCatalog).toHaveBeenLastCalledWith({ force: true })
+      if (switchComputers) env.device++
+      answers.forEach(answer => answer(synced))
+      await flush()
+    }
+
+    it('is not announced and reads nothing more', async () => {
+      await syncBoth(true)
+      expect(toast).not.toHaveBeenCalled()
+      expect(env.cli.load).toHaveBeenCalledTimes(1)
+    })
+
+    it('on one computer, is announced and reads the list again as before', async () => {
+      await syncBoth(false)
+      expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Command-line tools are up to date.' }))
+      expect(env.cli.load).toHaveBeenCalledTimes(3)
+    })
   })
 
   it('searches like the skill wall, by name, command or purpose, and clears an empty result', async () => {

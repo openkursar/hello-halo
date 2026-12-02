@@ -15,7 +15,7 @@ import { api } from '../../api'
 import { isElectron } from '../../api/transport'
 import { useTranslation } from '../../i18n'
 import { useNotificationStore } from '../../stores/notification.store'
-import { useCliToolsStore } from '../../stores/cli-tools.store'
+import { sameDeviceCheck, useCliToolsStore } from '../../stores/cli-tools.store'
 import { useStoreCapabilities } from '../../hooks/useStoreCapabilities'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/Popover'
 import { CliImportDialog, CliExternalDialog } from './CliToolDialogs'
@@ -76,13 +76,16 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
   useEffect(() => {
     void load()
     // Opening the wall reads the catalog when it is due; reload only if it was read.
-    void api.storeSyncCliCatalog().then(res => { if (res.success && res.data) void load() }, () => {})
+    const sameDevice = sameDeviceCheck()
+    void api.storeSyncCliCatalog().then(res => { if (res.success && res.data && sameDevice()) void load() }, () => {})
   }, [load])
 
   const syncNow = async () => {
+    const sameDevice = sameDeviceCheck()
     setSyncing(true)
     try {
       const res = await api.storeSyncCliCatalog({ force: true })
+      if (!sameDevice()) return
       if (res.success && res.data) {
         showToast({ title: syncSummary(t, res.data), variant: res.data.failed.length ? 'warning' : 'success', duration: 5000 })
       } else {
@@ -90,7 +93,7 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
       }
     } finally {
       setSyncing(false)
-      await load()
+      if (sameDevice()) await load()
     }
   }
 
