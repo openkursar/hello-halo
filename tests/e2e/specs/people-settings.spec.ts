@@ -88,7 +88,7 @@ test('digital human engine can use local CC while the application default stays 
   await window.screenshot({ path: testInfo.outputPath('digital-human-cc-with-halo-default.png') })
 })
 
-test('digital human engine rejects an incompatible Codex account without changing the saved choice', async ({ window }) => {
+test('digital human engine rejects an incompatible Codex account without changing the saved choice', { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: 'models.engines.account-reason', evidence: 'app-e2e', mode: 'none', variant: { entry: 'digital-human' } }) } }, async ({ window }, testInfo) => {
   const configured = await window.evaluate(async () => {
     const halo = (globalThis.window as unknown as { halo: HaloAPI }).halo
     return halo.setConfig({ aiSources: {
@@ -106,11 +106,34 @@ test('digital human engine rejects an incompatible Codex account without changin
   const engine = advanced.getByRole('combobox', { name: 'Digital human engine', exact: true })
   await expect(engine).toBeEnabled()
   await expect(engine.locator('option[value="codex"]')).toBeDisabled()
+  await expect(engine.locator('option[value="codex"]')).toHaveText('Codex SDK · Incompatible account')
+  await expect(advanced.getByText('Codex SDK needs an OpenAI-compatible model account (Chat Completions or Responses).', { exact: true })).toBeVisible()
+  await expect(advanced.getByText(/cannot be used\.$|cannot use a load-balancing group/)).toHaveCount(0)
+  await engine.scrollIntoViewIfNeeded()
+  await window.screenshot({ path: testInfo.outputPath('digital-human-engine-account-reason.png') })
   const result = await window.evaluate(async () => (globalThis.window as unknown as { halo: HaloAPI }).halo.appUpdateOverrides({ appId: 'person-000', overrides: { engineId: 'codex' } }))
   expect(result.success).toBe(false)
   expect(result.error).toContain('Codex supports OpenAI-compatible')
   expect(await digitalHumanEngine(window)).toBeUndefined()
   await expect(engine).toHaveValue('')
+})
+
+test('a digital human whose remembered model account was removed can still change its engine', { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: 'models.engines.removed-account', evidence: 'app-e2e', mode: 'none', variant: { entry: 'digital-human' } }) } }, async ({ window }) => {
+  const account = (id: string, name: string) => ({
+    id, name, provider: 'openai', authType: 'api-key', apiType: 'chat_completions',
+    apiUrl: 'https://example.invalid', apiKey: 'fixture-not-a-real-key', model: `${id}-model`, availableModels: [{ id: `${id}-model`, name: `${id}-model` }], createdAt: '', updatedAt: '',
+  })
+  const outcome = await window.evaluate(async ([current, remembered]) => {
+    const halo = (globalThis.window as unknown as { halo: HaloAPI }).halo
+    const seeded = await halo.setConfig({ aiSources: { version: 2, currentId: current.id, sources: [current, remembered] } })
+    const pinned = await halo.appUpdateOverrides({ appId: 'person-000', overrides: { modelSourceId: remembered.id, modelId: remembered.model } })
+    const removed = await halo.aiSourcesDeleteSource(remembered.id)
+    const changed = await halo.appUpdateOverrides({ appId: 'person-000', overrides: { engineId: 'halo' } })
+    const app = await halo.appGet('person-000')
+    return { seeded: seeded.success, pinned: pinned.success, removed: removed.success, changed, overrides: (app.data as { userOverrides: Record<string, unknown> }).userOverrides }
+  }, [account('kept-account', 'Kept account'), account('removed-account', 'Removed account')] as const)
+  expect(outcome).toMatchObject({ seeded: true, pinned: true, removed: true, changed: { success: true } })
+  expect(outcome.overrides).toMatchObject({ engineId: 'halo', modelSourceId: 'removed-account', modelId: 'removed-account-model' })
 })
 
 test('an engine that is not set up opens its setup from the digital human engine picker', { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: 'models.engines.setup-entry', evidence: 'app-e2e', mode: 'none', variant: { entry: 'digital-human' } }) } }, async ({ window }, testInfo) => {

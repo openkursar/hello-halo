@@ -8,9 +8,16 @@
 
 import { readFileSync } from 'fs'
 import { resolve } from 'path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+
+vi.mock('react', async original => ({
+  ...await original<typeof import('react')>(),
+  useState: (initial: unknown) => [initial, vi.fn()],
+  useRef: (initial: unknown) => ({ current: initial }),
+}))
 
 import { readWholeNumber, settleWholeNumber } from '../../../src/renderer/components/ui/number-draft'
+import { NumberInput } from '../../../src/renderer/components/ui/NumberInput'
 
 const source = (path: string) => readFileSync(resolve(__dirname, '../../../', path), 'utf8')
 
@@ -56,7 +63,22 @@ describe('NumberInput wiring', () => {
     const input = source('src/renderer/components/ui/NumberInput.tsx')
     expect(input).toContain('value={draft ?? String(value)}')
     expect(input).toContain('settleWholeNumber(draft, valueBefore.current, min, max)')
-    expect(input).toContain("if (event.key === 'Enter') event.currentTarget.blur()")
+  })
+
+  it('ends editing on Enter, but not on the Enter that confirms an input method candidate', () => {
+    const onKeyDown = vi.fn()
+    const field = NumberInput({ value: 60, onKeyDown }) as any
+    const press = (patch: { isComposing?: boolean; keyCode?: number; key?: string }) => {
+      const blur = vi.fn()
+      field.props.onKeyDown({ key: patch.key ?? 'Enter', keyCode: patch.keyCode ?? 13, nativeEvent: { isComposing: patch.isComposing ?? false }, currentTarget: { blur } })
+      return blur
+    }
+    expect(press({})).toHaveBeenCalledTimes(1)
+    expect(press({ isComposing: true, keyCode: 229 })).not.toHaveBeenCalled()
+    expect(press({ isComposing: true })).not.toHaveBeenCalled()
+    expect(press({ keyCode: 229 })).not.toHaveBeenCalled()
+    expect(press({ key: 'Tab', keyCode: 9 })).not.toHaveBeenCalled()
+    expect(onKeyDown).toHaveBeenCalledTimes(5)
   })
 
   it('backs both Model Config number fields within the limits the app accepts', () => {

@@ -28,7 +28,7 @@ import { buildNavigationTools } from './navigation'
 import { buildInputTools } from './input'
 import { textResult } from './helpers'
 import { buildSnapshotTools } from './snapshot'
-import { buildScriptTools } from './script'
+import { buildScriptTools, type ScriptReadRefusal } from './script'
 import { buildTabTools } from './tab'
 import { buildInspectTools } from './inspect'
 import { buildDownloadTools } from './download'
@@ -38,12 +38,12 @@ import { buildDownloadTools } from './download'
  * This allows each MCP server instance to operate on its own context
  * (scoped activeViewId) while sharing the same browserViewManager session.
  */
-export function buildAllTools(ctx: BrowserContext) {
+export function buildAllTools(ctx: BrowserContext, scriptReadRefusal?: ScriptReadRefusal) {
   const tools = [
     ...buildNavigationTools(ctx),  // 2 tools: navigate, wait_for
     ...buildInputTools(ctx),       // 5 tools: click, fill, hover, press_key, upload_file (+ fill_secret on a server)
     ...buildSnapshotTools(ctx),    // 3 tools: snapshot, screenshot, evaluate
-    ...buildScriptTools(ctx),      // 1 tool:  run
+    ...buildScriptTools(ctx, scriptReadRefusal), // 1 tool: run
     ...buildTabTools(ctx),         // 1 tool:  tab
     ...buildInspectTools(ctx),     // 1 tool:  inspect
     ...buildDownloadTools(ctx),    // 1 tool:  download

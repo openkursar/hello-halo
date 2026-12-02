@@ -17,12 +17,11 @@ import type { BundleReference } from './contract/bundle'
 import type { ImportResult } from './importer'
 import type { RegisterExternalOptions } from './externals'
 import type { CatalogToolStatus } from './catalog-status'
-import type { CliToolsOverview } from '../../../shared/types/cli-tools'
+import type { CliToolGuide, CliToolsOverview } from '../../../shared/types/cli-tools'
 import { getHostOptions, getStore, markCliToolSnapshotPrepared, refreshToolSnapshot, requireStore } from './instance'
 import { importPresets, shipsPresets } from './presets'
 import { catalogSignatureMode, importBundleBytes } from './delivery'
 import { buildToolViews, deliveryFailureViews, type UserPackagePreview } from './overview'
-import { isLegacyCliSkillOfStore } from './skills'
 
 export {
   batchCurrentToolChanges,
@@ -76,12 +75,6 @@ async function runPrepare(): Promise<void> {
   } finally {
     markCliToolSnapshotPrepared()
   }
-}
-
-/** Whether a skill folder is one this tool store wrote before skills were shared (see `isLegacyCliSkillOfStore`). */
-export function isLegacySkillOfThisToolStore(skillText: string, folderName: string): boolean {
-  const options = getHostOptions()
-  return !!options && isLegacyCliSkillOfStore(skillText, folderName, options.root)
 }
 
 /** Installed tools once the store is prepared; null when the host has no store. */
@@ -144,7 +137,7 @@ export async function applyCatalogStatus(catalog: CatalogToolStatus[]): Promise<
 export async function getCliToolsOverview(): Promise<CliToolsOverview> {
   const cliStore = getStore()
   const signature = await catalogSignatureMode()
-  if (!cliStore) return { available: false, tools: [], signature, pendingCleanup: 0, deliveryFailures: [] }
+  if (!cliStore) return { available: false, tools: [], signature, deliveryFailures: [] }
   await prepareCliTools()
   const state = await cliStore.readState()
   const skills = await cliStore.describeToolSkills(state)
@@ -152,9 +145,18 @@ export async function getCliToolsOverview(): Promise<CliToolsOverview> {
     available: true,
     tools: buildToolViews(state, cliStore.launchedDirs(), skills),
     signature,
-    pendingCleanup: state.pendingCleanup?.length ?? 0,
     deliveryFailures: deliveryFailureViews(state),
   }
+}
+
+/** The usage guide of an installed tool's current version; null when it has none. */
+export async function readCliToolGuide(id: string): Promise<CliToolGuide> {
+  const cliStore = requireStore()
+  await prepareCliTools()
+  const state = await cliStore.readState()
+  if (!state.tools[id]) throw new CliToolError('NOT_FOUND', `tool ${id} is not installed`)
+  const guide = await cliStore.readToolGuide(state, id)
+  return guide ? { guide: guide.text, truncated: guide.truncated } : { guide: null, truncated: false }
 }
 
 /**

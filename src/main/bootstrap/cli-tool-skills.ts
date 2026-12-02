@@ -1,10 +1,10 @@
 import { subscribeToolSkillSync } from '../apps/skills'
 import type { AppManagerService } from '../apps/manager'
 import {
-  getPreparedCurrentToolsRevision, isLegacySkillOfThisToolStore, onDidChangeCurrentTools, prepareCliTools, readCurrentToolSkills, recordCliToolSkill,
+  getPreparedCurrentToolsRevision, onDidChangeCurrentTools, prepareCliTools, readCurrentToolSkills, recordCliToolSkill,
 } from '../services/cli-tools'
 
-type SkillManager = Pick<AppManagerService, 'reconcileManagedToolSkill' | 'removeManagedToolSkill' | 'listManagedToolSkillIds' | 'sweepStrayToolSkills' | 'listStaleToolSkills'>
+type SkillManager = Pick<AppManagerService, 'reconcileManagedToolSkill' | 'removeManagedToolSkill' | 'listManagedToolSkillIds' | 'listStaleToolSkills'>
 
 /**
  * Keep each usable CLI tool's skill installed beside its launchers, and record
@@ -32,7 +32,6 @@ export function createCliToolSkillStartup(stampPath: string) {
         },
         remove: toolId => manager.removeManagedToolSkill(toolId),
         listManagedIds: () => manager.listManagedToolSkillIds(),
-        sweepStray: () => manager.sweepStrayToolSkills(isLegacySkillOfThisToolStore),
         staleToolIds: () => manager.listStaleToolSkills(),
       })
       managerFinished = true

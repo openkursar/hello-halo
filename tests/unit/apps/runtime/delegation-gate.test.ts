@@ -856,6 +856,23 @@ describe('a restricted turn holds the AI browser to the same file boundary', () 
     expect(await hookSays('browser_run', { file: join(space, 'scripts', 'scrape.js') })).toBe('no objection')
   })
 
+  it('judges the destination of a missing legacy script, not a grant on its old folder', async () => {
+    const oldFolder = join(outside, '.claude', 'skills', 'demo')
+    const newFolder = join(outside, '.agents', 'skills', 'demo')
+    mkdirSync(newFolder, { recursive: true })
+    writeFileSync(join(newFolder, 'page.js'), 'fixture')
+    const input = { file: join(oldFolder, 'page.js') }
+    const access = appTurnFileAccess(
+      { type: 'app', spaceId: 's', spacePath: space, appId: 'dh' },
+      { memoryActive: false, spaceMemoryOffered: false, workDir: space, attachedFiles: [] },
+    )
+    for (const folder of [oldFolder, newFolder]) {
+      beginDelegatedTurn(conv, { policy: { allowedTools: [] }, mode: 'strict', files: { ...access, skillFolders: [folder] } })
+      expect(allow('browser_run', input)).toBe(folder === newFolder)
+      expect(await hookSays('browser_run', input)).toBe(folder === newFolder ? 'no objection' : 'deny')
+    }
+  })
+
   it('opens web addresses only', async () => {
     restrict()
     for (const url of [

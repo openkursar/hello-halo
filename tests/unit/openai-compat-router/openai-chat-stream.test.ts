@@ -1,6 +1,6 @@
 /**
  * Tests for OpenAIChatStreamHandler — Chat Completions SSE to Anthropic
- * stream conversion, focused on empty-response repair.
+ * stream conversion.
  */
 
 import { describe, expect, it, vi } from 'vitest'
@@ -73,8 +73,8 @@ function textDeltasOf(events: Array<{ event: string; data: any }>) {
   )
 }
 
-describe('OpenAIChatStreamHandler empty-response repair', () => {
-  it('repairs a truly empty response (role delta + finish_reason stop only)', async () => {
+describe('OpenAIChatStreamHandler replies without text', () => {
+  it('ends a reply that said nothing without adding text', async () => {
     // Observed from GLM-5.1: HTTP 200, no content/reasoning/tool_calls deltas,
     // straight to finish_reason "stop".
     const { res, chunks } = createMockRes()
@@ -86,16 +86,12 @@ describe('OpenAIChatStreamHandler empty-response repair', () => {
     await streamOpenAIChatToAnthropic(stream, res, 'glm-5.1')
 
     const events = parseSSEEvents(chunks)
-    const textDeltas = textDeltasOf(events)
-    expect(textDeltas).toHaveLength(1)
-    expect(textDeltas[0].data.delta.text).toBe(' ')
-
-    const msgDelta = events.find(e => e.event === 'message_delta')
-    expect(msgDelta?.data.delta.stop_reason).toBe('end_turn')
-    expect(events.some(e => e.event === 'message_stop')).toBe(true)
+    expect(blockStarts(events)).toEqual([])
+    expect(events.map(e => e.event)).toEqual(['message_start', 'message_delta', 'message_stop'])
+    expect(events[1].data.delta.stop_reason).toBe('end_turn')
   })
 
-  it('repairs a reasoning-only response (GLM-5.1 thinking without text)', async () => {
+  it('forwards a reasoning-only reply without adding text', async () => {
     const { res, chunks } = createMockRes()
     const stream = chatSSE([
       { id: 'c1', model: 'glm-5.1', choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: 'thinking hard' }, finish_reason: null }] },
@@ -113,14 +109,11 @@ describe('OpenAIChatStreamHandler empty-response repair', () => {
     )
     expect(thinkingDeltas.length).toBeGreaterThanOrEqual(1)
 
-    // Placeholder text block is injected so the SDK accepts the turn and the
-    // assistant message round-trips as non-null content on the next request
-    const textDeltas = textDeltasOf(events)
-    expect(textDeltas).toHaveLength(1)
-    expect(textDeltas[0].data.delta.text).toBe(' ')
+    expect(textDeltasOf(events)).toHaveLength(0)
+    expect(events.find(e => e.event === 'message_delta')?.data.delta.stop_reason).toBe('end_turn')
   })
 
-  it('preserves the empty-response fallback on a clean EOF without finish_reason', async () => {
+  it('ends a clean EOF without finish_reason as a reply that said nothing', async () => {
     const { res, chunks } = createMockRes()
     const stream = chatSSE([
       { id: 'c1', model: 'glm-5.1', choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }] }
@@ -129,13 +122,12 @@ describe('OpenAIChatStreamHandler empty-response repair', () => {
     await streamOpenAIChatToAnthropic(stream, res, 'glm-5.1')
 
     const events = parseSSEEvents(chunks)
-    const textDeltas = textDeltasOf(events)
-    expect(textDeltas).toHaveLength(1)
-    expect(textDeltas[0].data.delta.text).toBe(' ')
+    expect(textDeltasOf(events)).toHaveLength(0)
+    expect(events.find(e => e.event === 'message_delta')?.data.delta.stop_reason).toBe('end_turn')
     expect(events.some(event => event.event === 'message_stop')).toBe(true)
   })
 
-  it('does not inject placeholder when text content is present', async () => {
+  it('forwards text content as it came', async () => {
     const { res, chunks } = createMockRes()
     const stream = chatSSE([
       { id: 'c1', model: 'glm-5.1', choices: [{ index: 0, delta: { role: 'assistant', content: 'hello' }, finish_reason: null }] },
@@ -207,7 +199,7 @@ describe('OpenAIChatStreamHandler empty-response repair', () => {
     expect(msgDelta?.data.usage.input_tokens).toBe(1000)
   })
 
-  it('does not inject placeholder when the response is tool calls', async () => {
+  it('adds no text beside tool calls', async () => {
     const { res, chunks } = createMockRes()
     const stream = chatSSE([
       {
@@ -277,7 +269,7 @@ describe('OpenAIChatStreamHandler block lifecycle', () => {
     expect(blockLifecycleViolations(events)).toEqual([])
   })
 
-  it('puts the reasoning-only placeholder after the thinking block', async () => {
+  it('closes a reasoning-only reply after its thinking block', async () => {
     const { res, chunks } = createMockRes()
     const stream = chatSSE([
       { id: 'c1', model: 'glm-5.1', choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: 'thinking hard' }, finish_reason: null }] },
@@ -287,7 +279,7 @@ describe('OpenAIChatStreamHandler block lifecycle', () => {
     await streamOpenAIChatToAnthropic(stream, res, 'glm-5.1')
 
     const events = parseSSEEvents(chunks)
-    expect(blockStarts(events)).toEqual(['thinking@0', 'text@1'])
+    expect(blockStarts(events)).toEqual(['thinking@0'])
     expect(blockLifecycleViolations(events)).toEqual([])
   })
 

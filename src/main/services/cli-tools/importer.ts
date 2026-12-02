@@ -10,7 +10,7 @@ import { assertManifestSupported, parseCliManifest, type CliManifest } from './c
 import { inspectPayload, integrityShortHex } from './contract/payload'
 import type { VerifiedBundle } from './contract/bundle'
 import { orderSemver } from '../../../shared/semver'
-import { setTreeReadOnly, type CliToolRecord, type CliToolSource, type CliToolState, type CliToolVersionRecord } from './state'
+import { removeTree, setTreeReadOnly, type CliToolRecord, type CliToolSource, type CliToolState, type CliToolVersionRecord } from './state'
 import {
   assertRealDirectories, assertSupportFiles, BASE_SUPPORT_FILE, placeSupportFiles, supportDigest, supportError,
   supportExpectations, supportPathExists,
@@ -163,8 +163,7 @@ export async function previewPackage(ctx: CliToolContext, archivePath: string): 
       skill,
     }
   } finally {
-    await setTreeReadOnly(staging, false, ctx.platform).catch(() => undefined)
-    await fsp.rm(staging, { recursive: true, force: true }).catch(() => undefined)
+    await removeTree(staging, ctx.platform).catch(() => undefined)
   }
 }
 
@@ -179,7 +178,7 @@ export async function importLocked(ctx: CliToolContext, archivePath: string, opt
   let label = '(unknown)'
   try {
     // No other import runs in this process, so anything left here is from a crash.
-    await clock.time('cleanup', () => fsp.rm(stagingRoot, { recursive: true, force: true }))
+    await clock.time('cleanup', () => removeTree(stagingRoot, ctx.platform))
     await fsp.mkdir(staging, { recursive: true })
 
     const { archive, manifest, inspection } = await stagePackage(ctx, archivePath, staging, options, s => {
@@ -305,13 +304,9 @@ export async function importLocked(ctx: CliToolContext, archivePath: string, opt
     const err = stage === 'support' ? supportError() : error
     if (published) {
       // State was not updated, so nothing references the new directory.
-      await setTreeReadOnly(published, false, ctx.platform).catch(() => undefined)
-      await fsp.rm(published, { recursive: true, force: true }).catch(() => undefined)
+      await removeTree(published, ctx.platform).catch(() => undefined)
     }
-    if (existsSync(staging)) {
-      await setTreeReadOnly(staging, false, ctx.platform).catch(() => undefined)
-      await fsp.rm(staging, { recursive: true, force: true }).catch(() => undefined)
-    }
+    if (existsSync(staging)) await removeTree(staging, ctx.platform).catch(() => undefined)
     ctx.log.error('[CliTools] Import failed; installed versions unchanged', {
       tool: label,
       stage,

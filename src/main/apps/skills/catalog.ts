@@ -5,7 +5,7 @@ import type { SkillSpec } from '../../../shared/apps/spec-types'
 import type { SkillCopy, SkillGroup, SkillInventory, SkillListQuery, SkillCatalogEntry } from '../../../shared/types/skills'
 import {
   canonicalSkillPath, classifySkillSource, discoverPersonalSkills, inspectSkill,
-  readSkillMetadata, skillFileId, skillSearchRoots,
+  readSkillMetadata, readToolSkillMetadata, skillFileId, skillSearchRoots,
 } from '../../services/skills'
 import { readSkillPreference } from '../../services/skills'
 import { migrateSkillRecord, migrateUnregisteredGlobalSkills, type SkillMigrationContext } from './migration'
@@ -149,7 +149,7 @@ export function buildSkillCatalog(context: SkillLibraryContext): SkillCatalog {
     let description = app.spec.description
     try {
       if (!filePath) throw new Error('This legacy skill could not be migrated.')
-      const item = readSkillMetadata(filePath)
+      const item = state?.managedTool ? readToolSkillMetadata(filePath) : readSkillMetadata(filePath)
       error = item.error
       name = item.name
       description = item.description
@@ -175,13 +175,34 @@ export function buildSkillCatalog(context: SkillLibraryContext): SkillCatalog {
   }
 }
 
+/**
+ * A command-line tool's own skill: it comes and goes with the tool and is
+ * switched with it in the tool's management, never as a library skill. A copy
+ * the user changed has lost its tool owner and is an ordinary skill.
+ */
+export function isCliToolSkill(copy: Pick<SkillCopy, 'owners'>): boolean {
+  return copy.owners.some(owner => owner.kind === 'cli-tool')
+}
+
+/** The library's groups without tool skills; a group left with none is dropped. */
+function libraryGroups(groups: SkillGroup[]): SkillGroup[] {
+  return groups.flatMap(group => {
+    if (!group.copies.some(isCliToolSkill)) return [group]
+    const copies = group.copies.filter(copy => !isCliToolSkill(copy))
+    if (!copies.length) return []
+    const effectiveId = copies.some(copy => copy.id === group.effectiveId) ? group.effectiveId : undefined
+    const display = copies.find(copy => copy.id === effectiveId) ?? copies[0]
+    return [{ ...group, copies, effectiveId, source: sourceGroup(copies), displayName: display.displayName, description: display.description }]
+  })
+}
+
 export function listSkillInventory(context: SkillLibraryContext, query: SkillListQuery): SkillInventory {
   const catalog = buildSkillCatalog(context)
   const offset = Math.max(0, Math.floor(query.offset ?? 0))
   const limit = Math.min(100, Math.max(1, Math.floor(query.limit ?? 50)))
   if (!Number.isFinite(offset) || !Number.isFinite(limit)) throw new Error('Invalid skill list pagination.')
   const q = (query.q ?? '').trim().toLocaleLowerCase()
-  const groups = catalog.groups.filter(group =>
+  const groups = libraryGroups(catalog.groups).filter(group =>
     (!query.source || query.source === 'all' || group.source === query.source) &&
     (!q || group.copies.some(copy => `${copy.name} ${copy.displayName} ${copy.description}`.toLocaleLowerCase().includes(q))),
   )
@@ -196,7 +217,7 @@ export function effectiveSkillCatalog(context: SkillLibraryContext): SkillCatalo
   const catalog = buildSkillCatalog(context)
   const effective = new Set(catalog.groups.flatMap(group => group.effectiveId ? [group.effectiveId] : []))
   return catalog.candidates.filter(item => effective.has(item.copy.id)).map(item => {
-    const metadata = readSkillMetadata(item.filePath)
+    const metadata = item.app?.userOverrides.skill?.managedTool ? readToolSkillMetadata(item.filePath) : readSkillMetadata(item.filePath)
     return { name: item.copy.name, description: item.copy.description, argumentHint: metadata.argumentHint, whenToUse: metadata.whenToUse, source: { kind: 'file', path: item.filePath } }
   })
 }

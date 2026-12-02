@@ -28,11 +28,11 @@ export {
   installCatalogBundle,
   isCliToolSnapshotPrepared,
   isCliToolUsable,
-  isLegacySkillOfThisToolStore,
   prepareCliTools,
   getPreparedCurrentToolsRevision,
   onDidChangeCurrentTools,
   readCurrentToolSkills,
+  readCliToolGuide,
   readCliToolState,
   recordCliDeliveryFailure,
 } from './host'
@@ -55,7 +55,7 @@ export type { CatalogToolStatus } from './catalog-status'
 export type { RegisterExternalOptions } from './externals'
 export type { PackagePreview, ImportOptions, ImportResult } from './importer'
 export type { CliToolSkillSummary } from './skills'
-export { cliSkillName, CLI_SKILL_DESCRIPTION_MAX } from './skills'
+export { cliSkillName } from './skills'
 export type { CliSkillSource, CliToolSkill } from './skills'
 export { CliToolError, isCliToolError } from './contract/errors'
 export { validateCredentialBinding } from './launchers/credentials'

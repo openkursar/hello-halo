@@ -46,6 +46,7 @@ async function load(network: Record<string, unknown>) {
 }
 
 beforeEach(() => {
+  for (const key of ['NO_PROXY', 'no_proxy']) vi.stubEnv(key, '')
   directFetch.mockClear()
   electron.resolveProxy.mockReset()
   electron.resolveProxy.mockResolvedValue('DIRECT')
@@ -55,6 +56,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
   vi.restoreAllMocks()
 })
 

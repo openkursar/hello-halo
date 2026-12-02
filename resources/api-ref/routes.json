@@ -1631,6 +1631,10 @@
   },
   {
     "method": "POST",
+    "path": "/api/cli-tools/guide"
+  },
+  {
+    "method": "POST",
     "path": "/api/cli-tools/set-current"
   },
   {

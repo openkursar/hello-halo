@@ -16,6 +16,8 @@ references:
   - src/renderer/components/ai-config/engine-choices.ts
   - src/renderer/components/ai-config/ConversationEngineSelector.tsx
   - src/renderer/components/apps/AppEngineSelector.tsx
+  - src/renderer/components/ai-config/EngineAccountNotes.tsx
+  - src/main/services/agent/source-compatibility.ts
 promises:
   selection:
     en: The default engine for new conversations changes without restarting the application, and each existing conversation keeps the engine it runs on until it is moved explicitly.
@@ -29,6 +31,9 @@ promises:
   setup-entry:
     en: An engine picker in a conversation or a digital human's settings lists the engines that can run, offers Claude Code or Codex that is not yet set up on this computer as an entry that opens its setup card in Settings, and leaves out engines that cannot be set up from there. Opening setup this way does not change the conversation's or the digital human's engine.
     zh: 对话或数字人设置里的引擎下拉列出能运行的引擎；本机尚未设置的 Claude Code 或 Codex 显示为“去设置”条目，点了打开设置里它的卡片；在这里设置不了的引擎不列出。这样打开设置不改变该对话或数字人的引擎。
+  account-compatibility:
+    en: An engine is checked against the model account the conversation or digital human actually runs on. When a remembered account has been removed, that is the current account shown in the model menu, and changing the engine is not refused because of the removed one. An engine that cannot use the account stays greyed out in the picker, and a line under the picker says in plain words why, such as needing an OpenAI-compatible account or the account working only with Claude Code.
+    zh: 引擎按对话或数字人实际在用的模型账号检查。记住的账号已被删除时，实际在用的就是模型菜单里显示的当前账号，切换引擎不会因为那个已删除的账号被拒绝。用不了该账号的引擎在下拉里保持灰色，下拉下方用一句话说明原因，例如需要兼容 OpenAI 的账号，或该账号只能配 Claude Code。
   task-tracking:
     en: Claude Code conversations retain the task checklist on non-Claude models when the tool is allowed; an explicitly disabled checklist tool remains unavailable.
     zh: Claude Code 对话在非 Claude 模型上仍保留待办清单能力；用户明确禁用清单工具时，它保持不可用。
@@ -345,3 +350,53 @@ scenarios:
     expected:
       - en: Startup and continuation discover no external installation and perform no bulk rewrite. Compatible history reaches Halo without a migration notice or tool replay. Bounded fallback is disclosed; unrecoverable history remains intact and the turn fails. Conversation rows have no historical engine badge.
         zh: 启动与续聊不发现外部安装、不批量改写。兼容历史进入 Halo，不显示迁移提示、不重放工具。有损回退如实说明；不可恢复时历史保留且本轮失败。对话列表不显示历史引擎标签。
+  - id: models.engines.removed-account
+    title:
+      en: Change the engine after the remembered model account was removed
+      zh: 记住的模型账号被删除后仍能切换引擎
+    verifies: [account-compatibility]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      entry: [conversation, digital-human]
+    preconditions:
+      - en: An isolated profile has two model accounts. A conversation, or a digital human, remembers the second one, which is then removed, so the first becomes the current account.
+        zh: 隔离资料里有两个模型账号。一个对话或一个数字人记住了第二个账号，随后该账号被删除，第一个成为当前账号。
+    steps:
+      - en: In the conversation's model menu, open Advanced, pick another engine entry and choose Change engine. For the digital human, save another engine.
+        zh: 在对话的模型菜单里打开“高级”，选另一个引擎条目并点“切换引擎”；数字人则保存另一个引擎。
+    expected:
+      - en: The model menu shows the current account. The engine change is saved without an account error, the remembered account and model are left as stored, and no model request occurs.
+        zh: 模型菜单显示当前账号。引擎更改直接保存，不出现账号错误；记住的账号和模型保持原样，没有模型请求。
+    notes:
+      en: Choosing an account that no longer exists in the same save is still refused; that race is covered by unit tests, not by this journey. The digital-human variant saves through the same application interface the settings screen calls.
+      zh: 在同一次保存里选中一个已不存在的账号仍会被拒绝；这种竞态由单元测试覆盖，不在本流程内。数字人变体通过设置页调用的同一应用接口保存。
+  - id: models.engines.account-reason
+    title:
+      en: See why an engine cannot use the selected model account
+      zh: 看到引擎为什么用不了当前模型账号
+    verifies: [account-compatibility]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      entry: [conversation, digital-human]
+    preconditions:
+      - en: An isolated profile's only model account speaks the Anthropic protocol, which Codex cannot use.
+        zh: 隔离资料里唯一的模型账号走 Anthropic 协议，Codex 用不了。
+    steps:
+      - en: Open the engine picker of a conversation (model menu, Advanced) or of a digital human's settings.
+        zh: 打开对话（模型菜单 → 高级）或数字人设置里的引擎下拉。
+    expected:
+      - en: Codex is greyed out as an incompatible account, and a line under the picker says that Codex needs an OpenAI-compatible model account. Engines that can use the account get no such line, and the saved engine is unchanged.
+        zh: Codex 灰显为“账户不兼容”，下拉下方一句话说明 Codex 需要兼容 OpenAI 的模型账号。能用该账号的引擎不出现说明，保存的引擎不变。
+    notes:
+      en: The other reasons (an account that works only with Claude Code, a load-balancing group with Codex) use the same line and are covered by unit tests.
+      zh: 其他原因（只能配 Claude Code 的账号、Codex 配负载均衡组）用同一行说明，由单元测试覆盖。

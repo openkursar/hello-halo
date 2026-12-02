@@ -6,6 +6,7 @@ export const MODULE: RouteModuleMeta = {
   file: 'cli-tools',
   routes: {
     'POST /api/cli-tools/overview': { expose: 'internal' },
+    'POST /api/cli-tools/guide': { expose: 'internal' },
     'POST /api/cli-tools/set-current': { expose: 'internal' },
     'POST /api/cli-tools/set-disabled': { expose: 'internal' },
     'POST /api/cli-tools/remove-version': { expose: 'internal' },

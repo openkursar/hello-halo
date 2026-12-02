@@ -89,7 +89,9 @@ process creation. Model identifiers are preserved, including Claude-named models
 behind an OpenAI-compatible gateway. Every Codex request uses the selected
 router descriptor; inherited vendor credentials and endpoint overrides are
 removed. `source-compatibility.ts` reads source/provider descriptors for save-time
-checks without refreshing credentials. API-key connection validation explicitly
+checks without refreshing credentials. A stored selection whose account was removed
+is checked as the current account it runs on (the per-conversation selection rule
+below); only an account chosen in the same save must still exist. API-key connection validation explicitly
 uses Halo, independently of the default conversation engine.
 For an explicitly declared Chat Completions or Responses backend, source capture
 preserves its model identifier even if Anthropic has retired a model by that

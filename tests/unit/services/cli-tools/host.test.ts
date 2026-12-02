@@ -453,8 +453,54 @@ describe('cli-tools host: local management', () => {
     const same = await next.previewUserPackage(file)
     expect(same.sameVersion).toBe('identical')
     const overview = await next.getCliToolsOverview()
-    expect(overview).toMatchObject({ available: true, signature: 'off', pendingCleanup: 0 })
+    expect(overview).toMatchObject({ available: true, signature: 'off' })
     expect(overview.tools[0].versions.map(v => v.source)).toEqual(['user-import', 'preset', 'preset'])
+  })
+
+  it('reads the guide of the current version for its detail: the bundle skill, else the package guide, without frontmatter or launcher paths', async () => {
+    const host = await startHost({ presetDir: null })
+    const plain = writePackage(pkgs, { version: '1.0.0' })
+    let preview = await host.previewUserPackage(plain)
+    await host.importUserPackage(plain, { archiveSha256: preview.archiveSha256, makeCurrent: true })
+    expect(await host.readCliToolGuide(ID)).toEqual({ guide: null, truncated: false })
+
+    const guided = writePackage(pkgs, {
+      version: '1.1.0', manifest: { guide: 'guide/README.md' },
+      extra: { 'guide/README.md': '---\ndescription: Use for example tickets.\n---\n# Example\nRun `tool --check` first.\n' },
+    })
+    preview = await host.previewUserPackage(guided)
+    await host.importUserPackage(guided, { archiveSha256: preview.archiveSha256, makeCurrent: true })
+    expect(await host.readCliToolGuide(ID)).toEqual({ guide: '# Example\nRun `tool --check` first.', truncated: false })
+
+    const { bytes, ref } = buildBundle({ hcli: writePackage(pkgs, { version: '1.2.0' }), skill: { 'SKILL.md': '---\ndescription: From the bundle.\n---\nBundle usage.\n' } })
+    await host.installCatalogBundle(bytes, ref)
+    const guide = await host.readCliToolGuide(ID)
+    expect(guide).toEqual({ guide: 'Bundle usage.', truncated: false })
+    expect(guide.guide).not.toContain(join(root, 'tools'))
+    await expect(host.readCliToolGuide('com.example.missing')).rejects.toMatchObject({ code: 'NOT_FOUND' })
+  })
+
+  it('uses the package guide when the declared bundle guide is missing', async () => {
+    const host = await startHost({ presetDir: null })
+    const hcli = writePackage(pkgs, { manifest: { guide: 'guide/usage.md' }, extra: { 'guide/usage.md': 'Package usage' } })
+    const { bytes, ref } = buildBundle({ hcli, skill: { 'SKILL.md': 'Bundle usage' } })
+    await host.installCatalogBundle(bytes, ref)
+    const record = (await host.readCliToolState())!.tools[ID].versions['1.0.0']
+    removeTree(join(root, 'skills', record.skill!.sha256))
+    expect(await host.readCliToolGuide(ID)).toEqual({ guide: 'Package usage', truncated: false })
+  })
+
+  it('reports a declared guide that cannot be read and retries from disk', async () => {
+    const host = await startHost({ presetDir: null })
+    const { bytes, ref } = buildBundle({ hcli: writePackage(pkgs), skill: { 'SKILL.md': 'Bundle usage' } })
+    await host.installCatalogBundle(bytes, ref)
+    const record = (await host.readCliToolState())!.tools[ID].versions['1.0.0']
+    const folder = join(root, 'skills', record.skill!.sha256)
+    removeTree(folder)
+    await expect(host.readCliToolGuide(ID)).rejects.toThrow(/guide/i)
+    mkdirSync(folder)
+    writeFileSync(join(folder, 'SKILL.md'), 'Bundle usage')
+    expect(await host.readCliToolGuide(ID)).toEqual({ guide: 'Bundle usage', truncated: false })
   })
 
   it('reclaims files deferred by an earlier process at the next start', async () => {
@@ -469,6 +515,6 @@ describe('cli-tools host: local management', () => {
     const next = await startHost({ presetDir: null })
     await next.prepareCliTools()
     expect(existsSync(join(root, 'store', ID)) ? readdirSync(join(root, 'store', ID)) : []).toEqual([])
-    expect((await next.getCliToolsOverview()).pendingCleanup).toBe(0)
+    expect((await next.readCliToolState())?.pendingCleanup).toBeUndefined()
   })
 })

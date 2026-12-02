@@ -11,13 +11,25 @@ skills; installed packages remain authoritative for store and bundled skills.
 
 Only the requested workspace and user roots are checked. Discovery reads metadata
 on demand through a bounded file-stamp cache, follows root aliases for identity,
-and never watches files. A whole package is read only for editing, copying,
+and never watches files. Personal files keep a 16 KiB metadata window. A recorded
+CLI skill whose header crosses that window is read to its closing delimiter,
+bounded by the installed SKILL.md limit including any quotes and command prefix.
+A whole package is read only for editing, copying,
 exporting, replacing or migrating it. Private installation roots are not scanned:
 only explicit installation records authorize those files as skills.
 
 The product resolves scope and origin before handing the selected file entries to
 an engine. The same result supplies the library, digital-human availability and
 Halo SDK. A selected source that disappears cannot fall back during invocation.
+
+Skills moved from `.claude/skills` to `.agents/skills` in the same place.
+Published digital humans still name the old folder, and must while they are
+also installed by versions that keep skills there: it is the one path every
+version finds. Only if the old path is missing does `relocatedSkillFile` try
+the same relative filename under the new skill folder (`skillFilePath`).
+That mapping is not permission: both the turn and the browser script tool
+must still allow the destination. It can be removed once
+digital humans are no longer published for those versions.
 
 ## File operations
 

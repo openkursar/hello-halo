@@ -1024,7 +1024,6 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
 
     reconcileManagedToolSkill: skills.reconcileManagedToolSkill,
     removeManagedToolSkill: skills.removeManagedToolSkill,
-    sweepStrayToolSkills: skills.sweepStrayToolSkills,
     listStaleToolSkills: skills.listStaleToolSkills,
     listManagedToolSkillIds: () => store.listManagedToolSkillIds(),
     listManagedToolSkillFolders: skills.listManagedToolSkillFolders,
