@@ -53,11 +53,11 @@ importer.ts               import transaction, preview, bundle records
 externals.ts              registered existing programs
 catalog-status.ts         catalog status and delivery failures
 store.ts                  CliToolStore: serialized mutations, writeState, launcher sync
-instance.ts               the process's store, change batching, organization tools
+instance.ts               the process's store, change batching, organization tools, preparation progress
 delivery.ts               bundle install from bytes, trust file
 presets.ts                bundled tools
 overview.ts               management view projection
-host.ts                   prepare and every host call that waits for it (the host surface)
+host.ts                   prepare and the host calls around it (the host surface)
 index.ts                  public surface
 ```
 
@@ -460,6 +460,16 @@ summaries, not skill files.
   to prepare, or failed, when the tools of the last state are read back)
   `isCliToolSnapshotPrepared()` turns true, so callers can tell "not usable"
   from "not known yet".
+- **Progress for the pages.** Until preparation settles,
+  `peekCliToolPreparation()` gives, from memory, each bundled tool the build
+  catalog names as `waiting` or `installing`; it is null once settled.
+  `onDidChangePreparation` fires when tools are queued, on each tool's start
+  and end, and when preparation settles; bootstrap forwards it to the main
+  window and the remote clients as the payload-less `cli-tools:changed`, and
+  the pages read again, one read at a time. `peekCliToolState()` and
+  `getCliToolsOverview()` start preparation but answer from `state.json`
+  without waiting for it (writes are atomic), carrying `preparation` while it
+  runs; management actions still wait.
 - **Skills.** `bootstrap/cli-tool-skills.ts` subscribes Apps to
   `onDidChangeCurrentTools`: each changed tool's skill is reconciled through
   the App Manager, and the file Halo now manages (or none) is recorded in the
@@ -487,7 +497,10 @@ summaries, not skill files.
   (`autoInstall`) takes a preset higher than its current catalog version, so
   a newer installer is not held back by an older delivery. `preset-stamp.json` records the file names, sizes and mtimes;
   an unchanged directory is skipped. Any failure leaves the stamp unwritten so
-  the next launch retries.
+  the next launch retries. A changed stamp (a reinstalled build has new mtimes)
+  still verifies every bundle in memory, but a bundle the version already took
+  (same digest and revision, its store directory and an intact skill copy in
+  place, no change of current version) is not extracted again.
 - **Catalog bundles.** `installCatalogBundle(bytes, reference)` installs a
   bundle the store downloaded with source `catalog` and makes it current, or
   only takes its skill when that CLI content is installed. Any refusal leaves
@@ -498,7 +511,8 @@ summaries, not skill files.
   source; tools the catalog does not list are untouched. The catalog is the
   only revocation authority today, so clearing a flag it no longer sets is
   safe. `readCliToolState` gives callers the installed state to compare with
-  a catalog. All three wait for prepare.
+  a catalog. All three wait for prepare; the store's catalog list does not
+  (`peekCliToolState`).
 
 ## Local management (F03–F05, F08, F09)
 
@@ -664,7 +678,8 @@ hashed in 4 MiB slices, so a large delivery never stalls windows or IPC.
   tested tools) and yields between slices; extraction inflates off the main
   thread, bounded by the limits above. A bundle is read into memory once (its size is checked
   first); a skill-only revision of installed content costs that read and the
-  skill write, no package extraction.
+  skill write, no package extraction, and a bundle already taken costs only the
+  read and its checks. Import log lines carry per-stage milliseconds.
 - **A change to the usable set:** one `install.json` read per usable tool and
   a launcher write for each changed tool; Apps then reads the skill (the
   stored bundle skill, re-hashed, or the package guide up to 64 KiB) of each

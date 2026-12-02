@@ -11,6 +11,7 @@ import { PRESET_CATALOG_FILE, readPresetCatalog, type PresetCatalog } from './co
 import { BUNDLE_MAX_BYTES } from './contract/bundle'
 import { TRUSTED_KEYS_FILE } from './contract/signature'
 import { importBundleBytes } from './delivery'
+import type { CliToolPreparationStep } from '../../../shared/types/cli-tools'
 
 export async function shipsPresets(presetDir: string | null): Promise<boolean> {
   if (!presetDir || !existsSync(presetDir)) return false
@@ -34,9 +35,15 @@ interface PresetStamp {
  * needs to be newly installed and above the current version, so an older
  * build never takes back a version a newer one or the catalog set. An
  * unchanged preset directory is skipped by its stamp, so later launches
- * re-hash nothing.
+ * re-hash nothing. `onStep` follows each bundle the build catalog names
+ * (a plain package's id is unknown until it is read).
  */
-export async function importPresets(cliStore: CliToolStore, presetDir: string, root: string): Promise<void> {
+export async function importPresets(
+  cliStore: CliToolStore,
+  presetDir: string,
+  root: string,
+  onStep: (toolIds: readonly string[], step: CliToolPreparationStep | null) => void = () => undefined,
+): Promise<void> {
   if (!existsSync(presetDir)) return
   const entries = await fsp.readdir(presetDir)
   const names = entries.filter(isPresetPackage).sort()
@@ -52,6 +59,7 @@ export async function importPresets(cliStore: CliToolStore, presetDir: string, r
   const previous = await fsp.readFile(stampFile, 'utf-8').catch(() => '')
   if (previous === stamp) return
 
+  const started = Date.now()
   let failures = 0
   let catalog: PresetCatalog | undefined
   if (entries.includes(PRESET_CATALOG_FILE)) {
@@ -64,7 +72,11 @@ export async function importPresets(cliStore: CliToolStore, presetDir: string, r
       })
     }
   }
+  const toolOf = (name: string) => name.endsWith('.zip') ? catalog?.bundle(name)?.id : undefined
+  onStep(names.flatMap(name => toolOf(name) ?? []), 'waiting')
   for (const name of names) {
+    const id = toolOf(name)
+    if (id) onStep([id], 'installing')
     try {
       const state = await cliStore.readState()
       const bundled = name.endsWith('.zip')
@@ -85,6 +97,8 @@ export async function importPresets(cliStore: CliToolStore, presetDir: string, r
         code: isCliToolError(err) ? err.code : 'UNEXPECTED',
         message: err instanceof Error ? err.message : String(err),
       })
+    } finally {
+      if (id) onStep([id], null)
     }
   }
   // A failed preset is retried on the next launch.
@@ -92,7 +106,7 @@ export async function importPresets(cliStore: CliToolStore, presetDir: string, r
     await fsp.mkdir(root, { recursive: true })
     await fsp.writeFile(stampFile, stamp, 'utf-8')
   }
-  console.log('[CliTools] Bundled tools checked', { packages: names.length, failures })
+  console.log('[CliTools] Bundled tools checked', { packages: names.length, failures, ms: Date.now() - started })
 }
 
 async function importPresetBundle(

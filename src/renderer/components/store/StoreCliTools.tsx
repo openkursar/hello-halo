@@ -7,10 +7,14 @@
  * A revoked tool offers no action.
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Loader2, AlertCircle, SquareTerminal } from 'lucide-react'
 import { api } from '../../api'
 import type { CliCatalogTool, CliCatalogVersion } from '../../../shared/store/store-types'
+import type { CliToolPreparationStep } from '../../../shared/types/cli-tools'
+import {
+  PreparationBadge, PreparationNotice, preparingTools, useCliToolsChangedReload, useRetryWhilePreparing,
+} from '../apps/CliToolPreparation'
 import { useAppsPageStore } from '../../stores/apps-page.store'
 import { useTranslation } from '../../i18n'
 import { useCliToolInstall, type CliToolInstallResult } from '../../hooks/useCliToolInstall'
@@ -37,24 +41,40 @@ export function StoreCliTools({ reloadKey = 0 }: { reloadKey?: number }) {
   const [tools, setTools] = useState<CliCatalogTool[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const [preparing, setPreparing] = useState<Record<string, CliToolPreparationStep> | null>(null)
+  const [failedReloads, setFailedReloads] = useState(0)
+  const latestLoad = useRef(0)
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  // A quiet reload keeps the current list on screen, also when it fails; only the latest request's answer is shown.
+  const load = useCallback(async (quiet = false) => {
+    const request = ++latestLoad.current
+    if (!quiet) setLoading(true)
+    const fail = (message: string) => {
+      if (quiet) {
+        setFailedReloads(n => n + 1)
+        return
+      }
+      setError(message)
+      setTools(null)
+      setPreparing(null)
+    }
     try {
       const res = await api.storeGetCliCatalog()
+      if (request !== latestLoad.current) return
       if (res.success) {
         setTools(res.data?.tools ?? [])
+        setPreparing(preparingTools(res.data?.preparation))
         setError(null)
+        setFailedReloads(0)
       } else {
-        setError(cliCatalogErrorText(t, res.code))
-        setTools(null)
+        fail(cliCatalogErrorText(t, res.code))
       }
     } catch (err) {
+      if (request !== latestLoad.current) return
       console.warn('[StoreCliTools] Could not read the command-line tool list', err)
-      setError(cliCatalogErrorText(t, 'UNEXPECTED'))
-      setTools(null)
+      fail(cliCatalogErrorText(t, 'UNEXPECTED'))
     } finally {
-      setLoading(false)
+      if (request === latestLoad.current) setLoading(false)
     }
   }, [t])
 
@@ -62,6 +82,10 @@ export function StoreCliTools({ reloadKey = 0 }: { reloadKey?: number }) {
     setTools(prev => prev?.map(item => (item.id === updated.id ? updated : item)) ?? prev)
   }, [])
   const { busyId, result, install } = useCliToolInstall(onInstalled)
+
+  const reload = useCallback(() => load(true), [load])
+  useCliToolsChangedReload(reload)
+  useRetryWhilePreparing(failedReloads, preparing !== null, reload)
 
   useEffect(() => {
     void load()
@@ -82,7 +106,7 @@ export function StoreCliTools({ reloadKey = 0 }: { reloadKey?: number }) {
           desc={error}
           action={
             <button
-              onClick={load}
+              onClick={() => void load()}
               className="px-3 py-1.5 text-sm bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 transition-colors"
             >
               {t('Retry')}
@@ -94,6 +118,7 @@ export function StoreCliTools({ reloadKey = 0 }: { reloadKey?: number }) {
           <p className="text-xs text-muted-foreground mb-3">
             {t('Approved by your administrator. Install the ones you need; the AI can run them right away.')}
           </p>
+          {preparing && <PreparationNotice className="mb-3" />}
           {!tools || tools.length === 0 ? (
             <div className="rounded-[10px] border border-border-soft bg-card py-12 text-center text-[13px] text-muted-foreground">
               {t('No command-line tools are available yet')}
@@ -111,6 +136,7 @@ export function StoreCliTools({ reloadKey = 0 }: { reloadKey?: number }) {
                   busy={busyId === tool.id}
                   disabled={busyId !== null}
                   result={result?.id === tool.id ? result : null}
+                  step={preparing?.[tool.id] ?? null}
                   onInstall={version => void install({ id: tool.id, name: tool.displayName }, version)}
                 />
               ))}
@@ -127,10 +153,11 @@ interface CliToolRowProps {
   busy: boolean
   disabled: boolean
   result: CliToolInstallResult | null
+  step: CliToolPreparationStep | null
   onInstall: (version: string) => void
 }
 
-function CliToolRow({ tool, busy, disabled, result, onInstall }: CliToolRowProps) {
+function CliToolRow({ tool, busy, disabled, result, step, onInstall }: CliToolRowProps) {
   const { t } = useTranslation()
   const target = installTarget(tool)
   const current = tool.installed?.current ?? null
@@ -142,7 +169,7 @@ function CliToolRow({ tool, busy, disabled, result, onInstall }: CliToolRowProps
   ].filter((fact): fact is string => fact !== null)
 
   // An up-to-date tool needs no action; its badge already says it is installed.
-  const action: React.ReactNode = !tool.revoked && target && current !== target.version ? (
+  const action: React.ReactNode = !step && !tool.revoked && target && current !== target.version ? (
     <button
       onClick={() => onInstall(target.version)}
       disabled={disabled}
@@ -162,7 +189,9 @@ function CliToolRow({ tool, busy, disabled, result, onInstall }: CliToolRowProps
         <div className="flex-1 min-w-0">
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
             <span className="text-sm font-semibold text-foreground break-words min-w-0" title={tool.id}>{tool.displayName}</span>
-            {tool.revoked ? (
+            {step ? (
+              <PreparationBadge step={step} />
+            ) : tool.revoked ? (
               <span className="flex-shrink-0 px-1.5 py-px rounded text-[10.5px] leading-4 bg-destructive/10 text-destructive">
                 {t('Revoked')}
               </span>

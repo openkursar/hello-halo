@@ -17,8 +17,11 @@ import type { BundleReference } from './contract/bundle'
 import type { ImportResult } from './importer'
 import type { RegisterExternalOptions } from './externals'
 import type { CatalogToolStatus } from './catalog-status'
-import type { CliToolsOverview } from '../../../shared/types/cli-tools'
-import { getHostOptions, getStore, markCliToolSnapshotPrepared, refreshToolSnapshot, requireStore } from './instance'
+import type { CliToolsOverview, CliToolsPreparation } from '../../../shared/types/cli-tools'
+import {
+  getHostOptions, getStore, markCliToolSnapshotPrepared, peekCliToolPreparation, refreshToolSnapshot, requireStore,
+  setPreparationStep,
+} from './instance'
 import { importPresets, shipsPresets } from './presets'
 import { catalogSignatureMode, importBundleBytes } from './delivery'
 import { buildToolViews, deliveryFailureViews, type UserPackagePreview } from './overview'
@@ -31,6 +34,8 @@ export {
   isCliToolSnapshotPrepared,
   isCliToolUsable,
   onDidChangeCurrentTools,
+  onDidChangePreparation,
+  peekCliToolPreparation,
   peekOrganizationTools,
   readCurrentToolSkills,
   recordCliToolSkill,
@@ -63,7 +68,7 @@ async function runPrepare(): Promise<void> {
     if (!existsSync(join(options.root, 'state.json')) && !(await shipsPresets(options.presetDir))) return
     await cliStore.collectPendingCleanup()
     await fsp.rm(join(options.root, 'downloads'), { recursive: true, force: true })
-    if (options.presetDir) await importPresets(cliStore, options.presetDir, options.root)
+    if (options.presetDir) await importPresets(cliStore, options.presetDir, options.root, setPreparationStep)
     await cliStore.syncLaunchers()
     await refreshToolSnapshot()
   } catch (err) {
@@ -82,6 +87,20 @@ async function runPrepare(): Promise<void> {
 export function isLegacySkillOfThisToolStore(skillText: string, folderName: string): boolean {
   const options = getHostOptions()
   return !!options && isLegacyCliSkillOfStore(skillText, folderName, options.root)
+}
+
+/**
+ * Installed tools for display, without waiting for preparation (which this
+ * starts if it has not begun); `preparation` is set while it runs. State is
+ * written atomically, so a read during preparation sees a whole earlier state.
+ * Null when the host has no store.
+ */
+export async function peekCliToolState(): Promise<{ state: CliToolState; preparation: CliToolsPreparation | null } | null> {
+  const cliStore = getStore()
+  if (!cliStore) return null
+  void prepareCliTools()
+  const preparation = peekCliToolPreparation()
+  return { state: await cliStore.readState(), preparation }
 }
 
 /** Installed tools once the store is prepared; null when the host has no store. */
@@ -140,13 +159,13 @@ export async function applyCatalogStatus(catalog: CatalogToolStatus[]): Promise<
   return cliStore.applyCatalogStatus(catalog)
 }
 
-/** The installed tools as the management view shows them. */
+/** The installed tools as the management view shows them; does not wait for preparation (see `peekCliToolState`). */
 export async function getCliToolsOverview(): Promise<CliToolsOverview> {
   const cliStore = getStore()
   const signature = await catalogSignatureMode()
-  if (!cliStore) return { available: false, tools: [], signature, pendingCleanup: 0, deliveryFailures: [] }
-  await prepareCliTools()
-  const state = await cliStore.readState()
+  const peeked = await peekCliToolState()
+  if (!cliStore || !peeked) return { available: false, tools: [], signature, pendingCleanup: 0, deliveryFailures: [] }
+  const { state, preparation } = peeked
   const skills = await cliStore.describeToolSkills(state)
   return {
     available: true,
@@ -154,6 +173,7 @@ export async function getCliToolsOverview(): Promise<CliToolsOverview> {
     signature,
     pendingCleanup: state.pendingCleanup?.length ?? 0,
     deliveryFailures: deliveryFailureViews(state),
+    ...(preparation ? { preparation } : {}),
   }
 }
 

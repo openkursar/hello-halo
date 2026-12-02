@@ -208,6 +208,29 @@ describe('cli catalog: listing', () => {
   })
 })
 
+describe('cli catalog: while bundled tools are set up', () => {
+  it('lists at once without applying the catalog status, and applies it on the read after', async () => {
+    const presetDir = join(dir, 'preset')
+    mkdirSync(presetDir)
+    const shipped = bundleOf('1.0.0')
+    writeFileSync(join(presetDir, `${ID}-1.0.0-r1.zip`), shipped.bytes)
+    writeFileSync(join(presetDir, 'catalog.json'), JSON.stringify(catalogBody([
+      { id: ID, source: 'builtin', revoked: false, latest: '1.0.0', versions: [{ version: '1.0.0', bundle: { ...shipped.ref, url: '/x' } }] },
+    ])))
+    const fetchCliCatalog = vi.fn(async () => served([tool([versionEntry('1.0.0', shipped)], { revoked: true })]))
+    const { catalog, host } = await load({ fetchCliCatalog }, presetDir)
+
+    const early = await catalog.fetchCliCatalog()
+    expect(early.preparation).toBeDefined()
+    expect(early.tools.map(t => t.id)).toEqual([ID])
+    expect((await host.readCliToolState())!.tools[ID].revoked).toBeFalsy()
+
+    const settled = await catalog.fetchCliCatalog()
+    expect(settled.preparation).toBeUndefined()
+    expect((await host.readCliToolState())!.tools[ID].revoked).toBe(true)
+  })
+})
+
 describe('cli catalog: install and revocation', () => {
   it('installs only the bundle the user asked for, with its skill, and keeps no download', async () => {
     const shipped = bundleOf('1.0.0', { skill: { 'SKILL.md': '---\ndescription: Example.\n---\nRun `tool --check`.\n', 'refs/a.md': 'a' } })

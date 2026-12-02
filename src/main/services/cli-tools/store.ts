@@ -32,7 +32,10 @@ import {
   assignInstallIds, currentToolRecords, currentToolsRevision, dropLegacyGuideFields, readStateFile, writeFileAtomic,
   type CliDeliveryFailure, type CliToolInstallRecord, type CliToolState,
 } from './state'
-import { importLocked, previewPackage, type ImportOptions, type ImportResult, type PackagePreview } from './importer'
+import {
+  importLocked, matchInstalledBundle, previewPackage, type ImportOptions, type ImportResult, type PackagePreview,
+} from './importer'
+import type { VerifiedBundle } from './contract/bundle'
 import {
   activateVersion, collectPendingCleanup, removeTool, removeVersion, setDisabled, setRevoked,
 } from './lifecycle'
@@ -159,6 +162,14 @@ export class CliToolStore {
    */
   importPackage(archivePath: string, options: ImportOptions): Promise<ImportResult> {
     return this.serialize(() => importLocked(this.ctx, archivePath, options))
+  }
+
+  /**
+   * The result importing this verified bundle would have when it changes
+   * nothing (see `matchInstalledBundle`); null when it must be imported.
+   */
+  matchInstalledBundle(bundle: VerifiedBundle, activate: boolean): Promise<ImportResult | null> {
+    return this.serialize(() => matchInstalledBundle(this.ctx, bundle, activate))
   }
 
   /**

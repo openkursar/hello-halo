@@ -31,6 +31,7 @@ import {
   BUNDLE_MAX_BYTES,
   applyCatalogStatus,
   installCatalogBundle,
+  peekCliToolState,
   readCliToolState,
 } from '../../services/cli-tools'
 import type { BundleReference, CatalogToolStatus, CliToolState } from '../../services/cli-tools'
@@ -270,13 +271,22 @@ export async function applyStatus(tools: CatalogToolRecord[]): Promise<string[]>
   return changed
 }
 
-/** The catalog merged with installed state; empty when the store serves none. */
+/**
+ * The catalog merged with installed state; empty when the store serves none.
+ * While the tool store is being prepared this neither waits for it nor applies
+ * the catalog's status (installing needs a prepared store); the view then
+ * carries `preparation`, and the read after preparation applies the status.
+ */
 export async function fetchCliCatalog(): Promise<CliCatalog> {
-  const tools = (await loadCatalog())?.tools
+  if ((await cliCatalogOffered()) !== 'offered') return { tools: [] }
+  const peeked = await peekCliToolState()
+  const preparation = peeked?.preparation
+  const tools = preparation ? await readCatalog() : (await loadCatalog())?.tools
   if (!tools) return { tools: [] }
-  const state = await readCliToolState()
+  const state = preparation ? peeked.state : await readCliToolState()
   // Status-only entries (no approved version) have nothing to offer here.
-  return { tools: tools.filter(tool => tool.versions.length > 0).map(tool => toView(tool, state)) }
+  const listed = tools.filter(tool => tool.versions.length > 0).map(tool => toView(tool, state))
+  return preparation ? { tools: listed, preparation } : { tools: listed }
 }
 
 /**
