@@ -37,6 +37,8 @@ import { EngineRecoveryNotice } from '../settings/EngineRecoveryNotice'
 import { GroupSwitchNotice } from '../ai-groups/GroupSwitchNotice'
 import { TokenCostContext } from './token-cost-context'
 import { useActiveGroup } from '../../hooks/useActiveGroup'
+import { useActiveModelTarget } from '../../hooks/useActiveModelTarget'
+import { useSelectionAcceptsImages } from '../../hooks/useSelectionAcceptsImages'
 import { useConversationMentionCandidates } from './cross-conversation'
 import { TeamCollabBar, TeamCollabMemberView } from '../team'
 import { ScrollToBottomButton } from './ScrollToBottomButton'
@@ -117,6 +119,8 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
   const activeConversationTitle = useActiveConversationTitle()
   // A group has no single account whose quota the pill could show.
   const runsOnGroup = useActiveGroup() !== null
+  const modelTarget = useActiveModelTarget()
+  const acceptsImages = useSelectionAcceptsImages(modelTarget.kind === 'conversation' ? modelTarget.conversation : modelTarget)
   // String identity, so this only re-renders when the selection changes.
   const currentSourceId = useAppStore(state => {
     const src = state.config?.aiSources
@@ -584,6 +588,7 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
       goal={goalComposer}
       sendSlot={sendControls}
       leadingSlot={isDigitalHuman && activeAppId && activeConversationId ? <ConversationRemindersMark appId={activeAppId} conversationId={activeConversationId} /> : undefined}
+      imagesViaOcr={!acceptsImages}
     />
     </>
   )

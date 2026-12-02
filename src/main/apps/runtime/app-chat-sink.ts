@@ -27,6 +27,7 @@
  */
 
 import type { TeamTriggerContext } from '../../../shared/apps/team-types'
+import { TEAM_TURN_TIMEOUT_ERROR } from '../../../shared/apps/team-turn-timeout'
 import type { StreamResult } from '../../services/agent/stream-processor'
 import type { TurnSink } from '../../services/agent/turn-sink'
 import type { ImageAttachment } from '../../services/agent/types'
@@ -64,6 +65,7 @@ export type PrepareAppChatInput = (text: string, images?: ImageAttachment[]) => 
 
 /** Per-round callbacks supplied by whoever sent the message. */
 export interface AppChatRoundHooks {
+  readTeamTurnTimeoutMs?: () => number | undefined
   onProgress?(event: ProgressEvent): void
   onWorkProgress?(event: WorkProgressEvent): void
   /**
@@ -86,6 +88,7 @@ export interface AppChatRoundHooks {
  * {@link AppChatSink.observeLiveTurn}.
  */
 export interface AppChatRoundHandle {
+  readonly settled: boolean
   /** Settles when the claimed turn finishes; rejects when it fails. */
   readonly done: Promise<void>
   /**
@@ -250,6 +253,7 @@ class AppChatSink implements TurnSink {
     emitRoundChange(this.conversationId)
     return {
       done,
+      get settled() { return observer.settled },
       cancel: () => {
         if (observer.settled) return
         observer.settled = true
@@ -286,6 +290,7 @@ class AppChatSink implements TurnSink {
 
     return {
       done,
+      get settled() { return round.settled },
       cancel: () => {
         if (round.settled) return
         round.settled = true
@@ -382,8 +387,8 @@ class AppChatSink implements TurnSink {
   }
 
   /** A message failed before the engine created a turn to checkpoint. */
-  writePreInitFailure(error: Error): void {
-    this.getWriter()?.writeEvent({ type: 'turn_snapshot', content: '', thoughts: [], error: error.message })
+  writePreInitFailure(error: Error, teamTurnTimeoutMs?: number): void {
+    this.getWriter()?.writeEvent({ type: 'turn_snapshot', content: '', thoughts: [], error: error.message, ...(teamTurnTimeoutMs ? { teamTurnTimeoutMs } : {}) })
   }
 
   /**
@@ -503,9 +508,10 @@ class AppChatSink implements TurnSink {
   private completeTurn(reported: StreamResult): void {
     this.persistSessionId(reported)
     const result = this.treatOwnCutAsFinished(reported)
+    const timeoutMs = this.current?.hooks.readTeamTurnTimeoutMs?.()
     const replyEnding = replyEndingOf(result)
     // Text streamed but cut off reaches no complete block line; the ending keeps what the reply had shown.
-    if (replyEnding) this.getWriter()?.writeEvent({ type: 'reply_ending', ending: replyEnding, ...(result.hasMeaningfulContent ? { content: result.finalContent } : {}) })
+    if (timeoutMs || replyEnding) this.getWriter()?.writeEvent({ type: 'reply_ending', ...(timeoutMs ? { teamTurnTimeoutMs: timeoutMs } : { ending: replyEnding }), ...(result.hasMeaningfulContent ? { content: result.finalContent } : {}) })
 
     // Raw aggregates define delivery independently of the live UI's streaming state.
     const accumulated = this.turn.accumulator.getReply()
@@ -590,6 +596,10 @@ class AppChatSink implements TurnSink {
     if (this.disposed) return
     try {
       if (partial) this.persistPartial(partial, 'Chat session ended before the reply completed.')
+      else {
+        const timeoutMs = (this.current ?? this.queue[0])?.hooks.readTeamTurnTimeoutMs?.()
+        if (timeoutMs) this.writePreInitFailure(new Error(TEAM_TURN_TIMEOUT_ERROR), timeoutMs)
+      }
     } finally {
       this.permissionIdentity = undefined
       this.hasCurrentConfiguration = undefined
@@ -739,6 +749,7 @@ class AppChatSink implements TurnSink {
       thoughts: partial.thoughts,
       tokenUsage: partial.tokenUsage,
       error,
+      teamTurnTimeoutMs: this.current?.hooks.readTeamTurnTimeoutMs?.(),
     })
   }
 

@@ -100,7 +100,7 @@ export interface AppChatTurnStart {
   readonly signal: AbortSignal
   /** Stopped on the way: the turn must send nothing to the engine. */
   readonly cancelled: boolean
-  /** Who stopped it on the way: a person's stop voids a person's message. */
+  /** Who stopped preparation, or the person who stopped the round after submission. */
   readonly stoppedBy: StopReason | undefined
   /**
    * The conversation was reset under the message (cleared, restarted, its team
@@ -112,6 +112,8 @@ export interface AppChatTurnStart {
   bindSession(lease: Pick<V2SessionLease, 'isUsable'>, retire: () => void): void
   /** Stops tracking the acquired instance when this caller finishes or retires. */
   releaseSession(): void
+  /** A deadline during setup withdraws only this wake, not the next holder of the conversation. */
+  cancelPreparation?(): void
   /** The round is queued, or the turn gave up. Idempotent. */
   end(): void
 }
@@ -128,7 +130,7 @@ export interface AppChatTurnStart {
  *
  * Called synchronously where the turn is decided, before any await.
  */
-export function beginAppChatTurnStart(conversationId: string): AppChatTurnStart {
+export function beginAppChatTurnStart(conversationId: string, originalSignal?: AbortSignal): AppChatTurnStart {
   let finish!: () => void
   const done = new Promise<void>(resolve => { finish = resolve })
   const entry: StartEntry = { controller: new AbortController(), done, finish, cancelled: false, reset: false }
@@ -136,12 +138,12 @@ export function beginAppChatTurnStart(conversationId: string): AppChatTurnStart 
   entries.add(entry)
   startingTurns.set(conversationId, entries)
   return {
-    signal: entry.controller.signal,
+    signal: originalSignal ? AbortSignal.any([entry.controller.signal, originalSignal]) : entry.controller.signal,
     get cancelled() {
-      return entry.cancelled
+      return entry.cancelled || originalSignal?.aborted === true
     },
     get stoppedBy() {
-      return entry.stoppedBy
+      return entry.stoppedBy ?? (originalSignal?.aborted ? 'internal' : undefined)
     },
     get reset() {
       return entry.reset
@@ -159,6 +161,12 @@ export function beginAppChatTurnStart(conversationId: string): AppChatTurnStart 
       if (!bound?.delete(entry)) return
       if (bound.size === 0) boundSessions.delete(conversationId)
     },
+    cancelPreparation: () => {
+      entry.cancelled = true
+      entry.stoppedBy ??= 'internal'
+      entry.controller.abort('Team turn preparation expired')
+      notifyConversationChange(conversationId)
+    },
     end: () => {
       const current = startingTurns.get(conversationId)
       if (!current?.delete(entry)) return
@@ -166,6 +174,14 @@ export function beginAppChatTurnStart(conversationId: string): AppChatTurnStart 
       entry.finish()
       notifyConversationChange(conversationId)
     },
+  }
+}
+
+/** A submitted round can still be draining after the person stopped it. Its deadline must not interrupt it again. */
+export function noteSubmittedAppChatStop(conversationId: string): void {
+  const preparing = startingTurns.get(conversationId)
+  for (const entry of boundSessions.get(conversationId) ?? []) {
+    if (!preparing?.has(entry)) entry.stoppedBy = 'user'
   }
 }
 

@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import type * as NativeSdk from '@hello-halo/agent-sdk/native'
 import type { Options } from '@hello-halo/agent-sdk'
 import { prepareSessionSkills, withSkillNotice } from '../skill-availability'
-import { buildToolDiscoveryOptions } from '../tool-discovery'
+import { buildToolDiscoveryOptions, usesOnDemandToolLoading } from '../tool-discovery'
 import { compactionContextHook, getCompactionContextReader } from '../compaction-context'
 import { getBundledRipgrepPath } from './ripgrep'
 import { updateEnvPath } from '../../child-env'
@@ -32,13 +32,17 @@ export function createHaloSdkModule(sdk: typeof NativeSdk) {
       const hooks = sessionOptions.hooks ?? {}
       sessionOptions.hooks = { ...hooks, PreCompact: [...(hooks.PreCompact ?? []), compactionContextHook(compactionContext)] }
     }
-    if (!sessionOptions.toolCallingMode || sessionOptions.toolCallingMode === 'native') {
-      const toolDiscovery = buildToolDiscoveryOptions(sessionOptions.mcpServers)
-      if (toolDiscovery) sessionOptions.toolDiscovery = toolDiscovery
-      else delete sessionOptions.toolDiscovery
-    } else {
-      delete sessionOptions.toolDiscovery
-    }
+    const onDemand = usesOnDemandToolLoading('halo', options)
+    const toolDiscovery = onDemand ? buildToolDiscoveryOptions(sessionOptions.mcpServers) : undefined
+    if (toolDiscovery) sessionOptions.toolDiscovery = toolDiscovery
+    else delete sessionOptions.toolDiscovery
+    // The requested mode; a resumed conversation may keep the one it recorded.
+    const model = options.apiCredentials?.model || '(unknown)'
+    const callingMode = sessionOptions.toolCallingMode
+    const loading = onDemand ? `on-demand (model ${model})`
+      : callingMode && callingMode !== 'native' ? `all (${callingMode} tool calling)`
+        : `all (model ${model} is not on the on-demand list)`
+    console.log(`[Agent][Halo] Tool loading requested: ${loading}${haloRequestIdentity?.sessionId ? ` conv=${haloRequestIdentity.sessionId}` : ''}`)
     const skills = await prepareSessionSkills(options)
     sessionOptions.skillCatalog = skills.catalog
     if (haloRequestIdentity) delete sessionOptions.requestIdentity

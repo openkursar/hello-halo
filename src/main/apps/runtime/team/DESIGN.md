@@ -451,7 +451,20 @@ hand-stopped turn surfaces at all. Orchestration reports the two endings no turn
 can report about itself: a wake that never became a turn, and a turn cut off at
 the time limit. They overlap on purpose and de-duplicate on the wake's
 correlation id, first one through winning — the timeout is reported *before* the
-session is torn down precisely so the truer description wins that race.
+session is torn down precisely so the truer description wins that race. The deadline
+and the mailbox reservation are configured together at startup. Only the local
+wake submitted to the engine carries that deadline into its own round's transcript
+and its lead's notice. An expired concurrency wait never closes a session, and
+an expired preparation withdraws only its own not-yet-submitted input. A
+missing remote completion is not evidence that the owner's turn stopped. A
+receipt deadline releases the sender's permit and tells the lead how long it
+waited. These notices carry waits, not member endings: a peer that predates
+waits reads the original notice as a message from another machine. A later
+owner receipt records only its kind and parties on the original open work,
+never its private contents; it cannot settle the original turn or wake the
+lead again. The roster's last timeout is a bounded, process-local observation for that member
+and epoch, superseded when its next turn starts. History retains the original
+fact even when the roster no longer does.
 
 **A turn is described only by the machine that ran it.** Otherwise a remote
 member's ending is announced twice, once by its owner and once by whoever was

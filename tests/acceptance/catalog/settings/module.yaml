@@ -21,6 +21,7 @@ paths:
   - src/main/foundation/config-encryption.ts
   - src/main/foundation/credential-safety.ts
   - src/main/services/proxy-fetch.ts
+  - src/main/services/proxy-policy.ts
   - src/main/services/notify-channels/email.ts
   - src/main/services/notify-channels/index.ts
   - src/main/controllers/config.controller.ts

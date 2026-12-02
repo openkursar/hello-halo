@@ -6,8 +6,10 @@ import {
   test, expect, mailAcceptance, mailRecipients, prepareMailPerson, performMailTool, assertMailHistory,
 } from '../fixtures/acceptance-mail'
 import { parseFixtureCalendar } from '../fixtures/acceptance-mail-caldav'
+import { ON_DEMAND_SCRIPTED_MODEL } from '../fixtures/acceptance-scripted-model'
 
 test.setTimeout(180000)
+test.use({ scriptedModel: ON_DEMAND_SCRIPTED_MODEL })
 
 interface ParsedMail {
   messageId?: string

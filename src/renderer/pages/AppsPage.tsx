@@ -96,7 +96,6 @@ export function AppsPage() {
 
   const selectedTeamId = useTeamStore(s => s.currentTeamId)
   const inTeamWorkbench = currentTab === 'team' && selectedTeamId !== null
-  const teams = useTeamStore(s => s.teams)
 
   // How many teams have a decision waiting on the user — surfaced on the Teams
   // tab itself so it's visible without having to switch away and back.
@@ -105,8 +104,8 @@ export function AppsPage() {
   /** Filter apps visible in the current tab (excludes store tab) */
   const appsForCurrentTab = useMemo(() => {
     if (!appTypeForCurrentTab) return []
-    return appTypeForCurrentTab === 'automation' ? visibleDigitalHumans(apps, teams) : apps.filter(app => app.spec.type === appTypeForCurrentTab)
-  }, [apps, appTypeForCurrentTab, teams])
+    return appTypeForCurrentTab === 'automation' ? visibleDigitalHumans(apps) : apps.filter(app => app.spec.type === appTypeForCurrentTab)
+  }, [apps, appTypeForCurrentTab])
 
   /**
    * Open the marketplace pre-filtered by the target type. Delegates to the

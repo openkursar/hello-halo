@@ -10,7 +10,9 @@
  * entry's payload.target is the authority node.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { makeLocationAwareSessionDeps } from '../../../../../src/main/apps/runtime/federation/session-deps'
+import type { OrchestrationSessionDeps } from '../../../../../src/main/apps/runtime/team'
 import { createDatabaseManager } from '../../../../../src/main/platform/store/database-manager'
 import type { DatabaseManager } from '../../../../../src/main/platform/store/types'
 import {
@@ -100,6 +102,22 @@ describe('joiner wake relay addressing', () => {
     manager.stopAll()
     shutdownFederationStore()
     dbManager.closeAll()
+  })
+
+  it('treats only the original authority’s old relay deadline as a wait, not a failed delivery', () => {
+    const adapter = makeLocationAwareSessionDeps({ local: {} as OrchestrationSessionDeps, selfNodeId: NODE_SELF, resolveOwnerNode: () => NODE_OWNER,
+      getRemoteSpaceId: () => 'remote', sendStop: async () => false, sendWake: manager.sendWakeToMember, registerTurnComplete: manager.registerTurnComplete })
+    const onCompletion = vi.fn(), onReceiptWait = vi.fn(), onLateReceipt = vi.fn()
+    const correlationId = 'legacy-relay'
+    expect(adapter.deliverRemoteMessage!({ appId: MEMBER, spaceId: 'remote', message: 'review', conversationId: 'team-session',
+      teamContext: { teamId: OFFICE, epochId: 'work', fromAppId: 'mine', correlationId, kind: 'message', wait: false }, onCompletion, onReceiptWait, onLateReceipt })).toBe(true)
+    const old = { kind: 'turn-complete' as const, officeId: OFFICE, correlationId, outcome: { kind: 'undelivered' as const, reason: 'relay-wake-timeout' } }
+    manager.deliverInbound(OFFICE, old, NODE_OWNER)
+    expect(onReceiptWait).not.toHaveBeenCalled()
+    manager.deliverInbound(OFFICE, old, NODE_HOST)
+    expect(onReceiptWait.mock.calls).toEqual([[600000]])
+    expect(onCompletion).not.toHaveBeenCalled()
+    expect(onLateReceipt).not.toHaveBeenCalled()
   })
 
   it('credits an upstream ack to its authenticated authority (delivery accounting)', () => {

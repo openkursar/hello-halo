@@ -21,6 +21,8 @@ export interface HeldReply {
   status: number
   /** Every header the handler or the upstream set at any time, even one later removed. */
   headers: Record<string, string>
+  /** The member handler's decision, not a retry hint sent by its upstream. */
+  refuseRetry?: boolean
   body: string
 }
 
@@ -53,6 +55,7 @@ export class HeldResponse {
   private state: 'holding' | 'committed' | 'failed' | 'abandoned' = 'holding'
   private settle!: (outcome: HeldOutcome) => void
   private statusCode = 200
+  private refuseRetry?: boolean
   private readonly headers = new Map<string, string>()
   private readonly seen = new Map<string, string>()
   private chunks: Buffer[] = []
@@ -87,6 +90,7 @@ export class HeldResponse {
     const reply: HeldReply = {
       status: this.statusCode,
       headers: Object.fromEntries(this.seen),
+      refuseRetry: this.refuseRetry,
       body: Buffer.concat(this.chunks).toString('utf8').slice(0, REPLY_BODY_CAP),
     }
     this.finishHolding()
@@ -136,6 +140,7 @@ export class HeldResponse {
       noteUpstreamHeaders(headers: Headers) {
         headers.forEach((value, name) => { self.seen.set(name.toLowerCase(), value) })
       },
+      noteRetryDecision(refused: boolean) { self.refuseRetry = refused },
       write(chunk: unknown) { return self.write(chunk) },
       end(chunk?: unknown) { self.end(chunk); return standIn },
       json(body: unknown) {
@@ -181,7 +186,7 @@ export class HeldResponse {
       this.chunks.push(buffer)
       this.detector ??= new StreamCommitDetector()
       const verdict = this.detector.push(buffer)
-      if (verdict.kind === 'content') this.commit()
+      if (verdict.kind === 'content' || verdict.kind === 'refused') this.commit()
       else if (verdict.kind === 'error') this.fail({ cause: 'stream-error', errorType: verdict.errorType, message: verdict.message })
       else if (this.heldBytes > this.maxHeldBytes) this.commit()
     } else {
@@ -210,17 +215,23 @@ export class HeldResponse {
       return
     }
     if (this.isStream()) {
+      // A missing SSE separator must not send a refusal to another member.
+      if (this.detector?.push('\n\n').kind === 'refused') {
+        this.commit()
+        return
+      }
       // The stream finished and never said anything.
       this.fail({ cause: 'empty' })
       return
     }
     const verdict = judgeMessageReply(Buffer.concat(this.chunks).toString('utf8'))
-    if (verdict.kind === 'content') this.commit()
+    if (verdict.kind === 'content' || verdict.kind === 'refused') this.commit()
     else if (verdict.kind === 'error') this.fail({ cause: 'stream-error', errorType: verdict.errorType, message: verdict.message })
     else this.fail({ cause: 'empty' })
   }
 
-  private commit(): void {
+  /** Release the held reply when the handler has already recognized a refusal upstream. */
+  commit(): void {
     if (this.state !== 'holding') return
     this.state = 'committed'
     this.finishHolding()

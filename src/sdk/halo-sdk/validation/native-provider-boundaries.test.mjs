@@ -42,6 +42,21 @@ function ended(protocol, content, reason) {
   return events;
 }
 
+for (const mode of ['xml', 'json']) test(`Anthropic refusal keeps its explanation in ${mode} tool mode`, deadline, async t => {
+  const details = { type: 'refusal', category: 'cyber', explanation: 'The provider declined this request.' };
+  const f = await sessionFixture(t, 'anthropic', response => {
+    const frames = ended('anthropic', [], 'refusal');
+    frames.at(-2).delta.stop_details = details;
+    sendSse(response, frames);
+  }, { tools: ['Read'], toolCallingMode: mode });
+  const { result } = await f.send();
+  assert.equal(f.endpoint.requests.length, 1);
+  assert.equal(f.endpoint.requests[0].body.tools, undefined);
+  assert.match(JSON.stringify(f.endpoint.requests[0].body.system), /Read/);
+  assert.equal(result.is_error, true);
+  assert.equal(result.result, `The model declined this request under its usage policy (cyber): ${details.explanation}`);
+});
+
 for (const protocol of ['anthropic', 'openai']) {
   for (const text of ['', 'I will call a tool.']) test(`${protocol} recovers a tool-call finish without an actual tool call and text=${Boolean(text)}`, deadline, async t => {
     const f = await sessionFixture(t, protocol, (response, _body, count) => {
@@ -62,7 +77,8 @@ for (const protocol of ['anthropic', 'openai']) {
       const { result } = await f.send();
       assert.equal(f.endpoint.requests.length, 1);
       assert.equal(result.is_error, true);
-      assert.match(result.result, /response|answer/i);
+      if (reason === 'refusal') assert.equal(result.result, 'The model declined this request under its usage policy and gave no explanation.');
+      else assert.match(result.result, /response|answer/i);
     });
   }
 

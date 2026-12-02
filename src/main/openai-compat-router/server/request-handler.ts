@@ -34,13 +34,16 @@ import { applyProviderAdapter, type AdapterContext } from './provider-adapters'
 import { handleKiroRequest } from '../adapters/kiro.adapter'
 import { countTokens } from '../utils/token-counter'
 import { deferInputTokensEstimate, fillResponseUsageFallback } from '../utils/usage-estimator'
-import { applyRetryPolicy, getUpstreamError, sendError } from './error-response'
+import { applyRetryPolicy, getUpstreamError, sendError, sendUpstreamError } from './error-response'
+import { logChallenge, logHost } from '../../../shared/log-fields'
 
 export interface RequestHandlerOptions {
   debug?: boolean
   timeoutMs?: number
   /** A group's connect/header deadline, separate from a provider's full-response timeout. */
   headersTimeoutMs?: number
+  /** A repaired stream can still be collecting usage after the account has answered with a refusal. */
+  onRefusal?: () => void
   /** Anthropic SDK headers from the incoming request (anthropic-version, anthropic-beta, etc.) */
   sdkHeaders?: Record<string, string>
   /** Raw query string from the incoming request URL (e.g., "beta=true") */
@@ -52,6 +55,10 @@ export interface RequestHandlerOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000 // 10 minutes
+
+function logUpstreamFailure(context: string, response: Response, started: number, url: string, reason: string): void {
+  console.error(`[RequestHandler] upstream_error_detail ${context} status=${response.status} duration_ms=${Date.now() - started} auth_challenge=${logChallenge(response.headers.get('www-authenticate'))} host=${logHost(url)} reason=${reason}`)
+}
 
 // ============================================================================
 // Upstream Fetch
@@ -371,20 +378,18 @@ async function handleAnthropicPassthrough(
     const upstreamResp = await fetchAnthropicUpstream(
       targetUrl, apiKey, fetchBody, Math.min(timeoutMs, options.headersTimeoutMs ?? timeoutMs), sdkHeaders, customHeaders, clientAbort.signal, config.proxyGuard === true
     )
-    console.log(`[RequestHandler] upstream_ok wire=anthropic status=${upstreamResp.status} duration_ms=${Date.now() - anthUpstreamStartTs} stream=${anthropicRequest.stream ?? false} tools=${toolCount} url=${targetUrl}`)
+    console.log(`[RequestHandler] upstream_ok wire=anthropic status=${upstreamResp.status} duration_ms=${Date.now() - anthUpstreamStartTs} stream=${anthropicRequest.stream ?? false} tools=${toolCount} host=${logHost(targetUrl)}`)
 
-    // Errors are forwarded as the upstream sent them (status, headers, body),
-    // apart from the retry headers.
     if (!upstreamResp.ok) {
       const errorText = await upstreamResp.text().catch(() => '')
-      console.error(`[RequestHandler] Anthropic error ${upstreamResp.status}: ${errorText.slice(0, 200)}`)
-      console.log(`[RequestHandler] upstream_error_detail wire=anthropic status=${upstreamResp.status} duration_ms=${Date.now() - anthUpstreamStartTs} content_type=${upstreamResp.headers.get('content-type') || ''} www_authenticate=${upstreamResp.headers.get('www-authenticate') || ''} url=${targetUrl} body_head="${errorText.slice(0, 500).replace(/"/g, "'")}"`)
+      const failure = getUpstreamError(upstreamResp.status, errorText, apiKey, { passthrough: true })
+      logUpstreamFailure('wire=anthropic', upstreamResp, anthUpstreamStartTs, targetUrl, failure.message)
+      if (failure.body === undefined) return sendUpstreamError(res, failure, upstreamResp, upstreamResp.status)
 
       res.status(upstreamResp.status)
       forwardResponseHeaders(upstreamResp, res)
-      const { type: errorType, message: errorMessage } = getUpstreamError(upstreamResp.status, errorText)
-      applyRetryPolicy(res, upstreamResp.status, errorType, errorMessage)
-      res.end(errorText)
+      applyRetryPolicy(res, upstreamResp.status, failure.quotaExhausted)
+      res.end(failure.body)
       return
     }
 
@@ -410,10 +415,11 @@ async function handleAnthropicPassthrough(
           res,
           anthropicRequest.model,
           debug,
-          deferInputTokensEstimate(anthropicRequest)
+          deferInputTokensEstimate(anthropicRequest),
+          options.onRefusal
         )
       }
-      console.log(`[RequestHandler] stream_end wire=anthropic pipe=${pipeMode} status=${upstreamResp.status} duration_ms=${Date.now() - anthUpstreamStartTs} client_aborted=${clientAbort.signal.aborted} url=${targetUrl}`)
+      console.log(`[RequestHandler] stream_end wire=anthropic pipe=${pipeMode} status=${upstreamResp.status} duration_ms=${Date.now() - anthUpstreamStartTs} client_aborted=${clientAbort.signal.aborted} host=${logHost(targetUrl)}`)
       return
     }
 
@@ -428,14 +434,13 @@ async function handleAnthropicPassthrough(
   } catch (error: any) {
     if (error?.name === 'AbortError') {
       if (clientAbort.signal.aborted) {
-        console.log(`[RequestHandler] client_disconnected wire=anthropic duration_ms=${Date.now() - anthUpstreamStartTs} url=${targetUrl} — upstream aborted`)
+        console.log(`[RequestHandler] client_disconnected wire=anthropic duration_ms=${Date.now() - anthUpstreamStartTs} host=${logHost(targetUrl)} — upstream aborted`)
         return
       }
       console.error('[RequestHandler] Anthropic passthrough AbortError (timeout)')
       return sendError(res, 'timeout_error', 'Request timed out')
     }
-    console.error('[RequestHandler] Anthropic passthrough error:', error?.message || error)
-    return sendError(res, 'api_error', error?.message || 'Internal error')
+    return sendError(res, 'api_error', error?.message || 'Internal error', undefined, { apiKey })
   }
 }
 // ============================================================================
@@ -459,7 +464,7 @@ async function handleOpenAIConversion(
 
   // Validate URL has valid endpoint suffix
   if (!isValidEndpointUrl(backendUrl)) {
-    return sendError(res, 'invalid_request_error', getEndpointUrlError(backendUrl))
+    return sendError(res, 'invalid_request_error', getEndpointUrlError(backendUrl), undefined, { apiKey })
   }
 
   // Get API type from URL suffix, or use config override (guaranteed non-null after validation)
@@ -524,14 +529,13 @@ async function handleOpenAIConversion(
     )
     // Make upstream request - URL is used directly, no modification
     let upstreamResp = await fetchUpstream(backendUrl, apiKey, openaiRequest, timeoutMs, clientAbort.signal, requestHeaders, config.proxyGuard === true)
-    console.log(`[RequestHandler] upstream_ok wire=openai api_type=${apiType} status=${upstreamResp.status} duration_ms=${Date.now() - oaiUpstreamStartTs} model=${anthropicRequest.model} stream=${wantStream ?? false} tools=${toolCount} adapter=${adapter?.name ?? adapterId ?? 'none'} url=${backendUrl}`)
+    console.log(`[RequestHandler] upstream_ok wire=openai api_type=${apiType} status=${upstreamResp.status} duration_ms=${Date.now() - oaiUpstreamStartTs} model=${anthropicRequest.model} stream=${wantStream ?? false} tools=${toolCount} adapter=${adapter?.name ?? adapterId ?? 'none'} host=${logHost(backendUrl)}`)
 
     // Handle errors - use upstream error type if available, else map from status
     if (!upstreamResp.ok) {
       const errorText = await upstreamResp.text().catch(() => '')
-      const { type: errorType, message: errorMessage } = getUpstreamError(upstreamResp.status, errorText)
-      console.error(`[RequestHandler] Provider error ${upstreamResp.status}: ${errorText.slice(0, 200)}`)
-      console.log(`[RequestHandler] upstream_error_detail wire=openai api_type=${apiType} status=${upstreamResp.status} duration_ms=${Date.now() - oaiUpstreamStartTs} content_type=${upstreamResp.headers.get('content-type') || ''} www_authenticate=${upstreamResp.headers.get('www-authenticate') || ''} url=${backendUrl} body_head="${errorText.slice(0, 500).replace(/"/g, "'")}"`)
+      const failure = getUpstreamError(upstreamResp.status, errorText, apiKey)
+      logUpstreamFailure(`wire=openai api_type=${apiType}`, upstreamResp, oaiUpstreamStartTs, backendUrl, failure.message)
 
       // Check if upstream requires stream=true, retry if needed
       const errorLower = errorText?.toLowerCase() || ''
@@ -545,20 +549,20 @@ async function handleOpenAIConversion(
       if (rejectsSchemaRefs) {
         const rewritten = inlineToolSchemaRefs(openaiRequest as unknown as Record<string, unknown>)
         if (rewritten > 0) {
-          console.warn(`[RequestHandler] Upstream rejected $ref, retrying with ${rewritten} tool schema(s) inlined — consider a provider adapter for ${backendUrl}`)
+          console.warn(`[RequestHandler] Upstream rejected $ref, retrying with ${rewritten} tool schema(s) inlined — consider a provider adapter for ${logHost(backendUrl)}`)
 
           const oaiRetryStartTs = Date.now()
           upstreamResp = await fetchUpstream(backendUrl, apiKey, openaiRequest, timeoutMs, clientAbort.signal, requestHeaders, config.proxyGuard === true)
-          console.log(`[RequestHandler] upstream_ok wire=openai api_type=${apiType} retry=inline_schema_refs status=${upstreamResp.status} duration_ms=${Date.now() - oaiRetryStartTs} url=${backendUrl}`)
+          console.log(`[RequestHandler] upstream_ok wire=openai api_type=${apiType} retry=inline_schema_refs status=${upstreamResp.status} duration_ms=${Date.now() - oaiRetryStartTs} host=${logHost(backendUrl)}`)
 
           if (!upstreamResp.ok) {
             const retryErrorText = await upstreamResp.text().catch(() => '')
-            const { type: retryErrorType, message: retryErrorMessage } = getUpstreamError(upstreamResp.status, retryErrorText)
-            console.error(`[RequestHandler] Provider error ${upstreamResp.status}: ${retryErrorText.slice(0, 200)}`)
-            return sendError(res, retryErrorType, retryErrorMessage, upstreamResp)
+            const retryFailure = getUpstreamError(upstreamResp.status, retryErrorText, apiKey)
+            logUpstreamFailure(`wire=openai api_type=${apiType} retry=inline_schema_refs`, upstreamResp, oaiRetryStartTs, backendUrl, retryFailure.message)
+            return sendUpstreamError(res, retryFailure, upstreamResp)
           }
         } else {
-          return sendError(res, errorType, errorMessage, upstreamResp)
+          return sendUpstreamError(res, failure, upstreamResp)
         }
       } else if (requiresStream && !wantStream) {
         console.warn('[RequestHandler] Upstream requires stream=true, retrying...')
@@ -574,17 +578,16 @@ async function handleOpenAIConversion(
 
         const oaiRetryStartTs = Date.now()
         upstreamResp = await fetchUpstream(backendUrl, apiKey, retryRequest, timeoutMs, clientAbort.signal, requestHeaders, config.proxyGuard === true)
-        console.log(`[RequestHandler] upstream_ok wire=openai api_type=${apiType} retry=true status=${upstreamResp.status} duration_ms=${Date.now() - oaiRetryStartTs} url=${backendUrl}`)
+        console.log(`[RequestHandler] upstream_ok wire=openai api_type=${apiType} retry=true status=${upstreamResp.status} duration_ms=${Date.now() - oaiRetryStartTs} host=${logHost(backendUrl)}`)
 
         if (!upstreamResp.ok) {
           const retryErrorText = await upstreamResp.text().catch(() => '')
-          const { type: retryErrorType, message: retryErrorMessage } = getUpstreamError(upstreamResp.status, retryErrorText)
-          console.error(`[RequestHandler] Provider error ${upstreamResp.status}: ${retryErrorText.slice(0, 200)}`)
-          console.log(`[RequestHandler] upstream_error_detail wire=openai api_type=${apiType} retry=true status=${upstreamResp.status} duration_ms=${Date.now() - oaiRetryStartTs} content_type=${upstreamResp.headers.get('content-type') || ''} www_authenticate=${upstreamResp.headers.get('www-authenticate') || ''} url=${backendUrl} body_head="${retryErrorText.slice(0, 500).replace(/"/g, "'")}"`)
-          return sendError(res, retryErrorType, retryErrorMessage, upstreamResp)
+          const retryFailure = getUpstreamError(upstreamResp.status, retryErrorText, apiKey)
+          logUpstreamFailure(`wire=openai api_type=${apiType} retry=true`, upstreamResp, oaiRetryStartTs, backendUrl, retryFailure.message)
+          return sendUpstreamError(res, retryFailure, upstreamResp)
         }
       } else {
-        return sendError(res, errorType, errorMessage, upstreamResp)
+        return sendUpstreamError(res, failure, upstreamResp)
       }
     }
 
@@ -606,15 +609,15 @@ async function handleOpenAIConversion(
         const collected = await collectAnthropicMessage((sink) =>
           streamToAnthropic(upstreamBody, sink, anthropicRequest.model, debug, estimateInputTokens))
         if (clientAbort.signal.aborted) {
-          console.log(`[RequestHandler] client_disconnected wire=openai api_type=${apiType} duration_ms=${Date.now() - oaiUpstreamStartTs} url=${backendUrl} — collected stream dropped`)
+          console.log(`[RequestHandler] client_disconnected wire=openai api_type=${apiType} duration_ms=${Date.now() - oaiUpstreamStartTs} host=${logHost(backendUrl)} — collected stream dropped`)
           return
         }
         const outcome = 'error' in collected
-          ? `error=${collected.error.type}`
+          ? 'error=true'
           : `stop=${collected.message.stop_reason} blocks=${collected.message.content.length}`
-        console.log(`[RequestHandler] stream_collected wire=openai api_type=${apiType} status=${upstreamResp.status} duration_ms=${Date.now() - oaiUpstreamStartTs} ${outcome} url=${backendUrl}`)
+        console.log(`[RequestHandler] stream_collected wire=openai api_type=${apiType} status=${upstreamResp.status} duration_ms=${Date.now() - oaiUpstreamStartTs} ${outcome} host=${logHost(backendUrl)}`)
         if ('error' in collected) {
-          return sendError(res, collected.error.type, collected.error.message)
+          return sendError(res, collected.error.type, collected.error.message, undefined, { apiKey })
         }
         res.json(collected.message)
         return
@@ -624,7 +627,7 @@ async function handleOpenAIConversion(
       res.setHeader('Cache-Control', 'no-cache')
       res.setHeader('Connection', 'keep-alive')
       await streamToAnthropic(upstreamBody, res, anthropicRequest.model, debug, estimateInputTokens)
-      console.log(`[RequestHandler] stream_end wire=openai api_type=${apiType} status=${upstreamResp.status} duration_ms=${Date.now() - oaiUpstreamStartTs} client_aborted=${clientAbort.signal.aborted} url=${backendUrl}`)
+      console.log(`[RequestHandler] stream_end wire=openai api_type=${apiType} status=${upstreamResp.status} duration_ms=${Date.now() - oaiUpstreamStartTs} client_aborted=${clientAbort.signal.aborted} host=${logHost(backendUrl)}`)
       return
     }
 
@@ -643,15 +646,14 @@ async function handleOpenAIConversion(
     // Handle abort/timeout
     if (error?.name === 'AbortError') {
       if (clientAbort.signal.aborted) {
-        console.log(`[RequestHandler] client_disconnected wire=openai api_type=${apiType} duration_ms=${Date.now() - oaiUpstreamStartTs} url=${backendUrl} — upstream aborted`)
+        console.log(`[RequestHandler] client_disconnected wire=openai api_type=${apiType} duration_ms=${Date.now() - oaiUpstreamStartTs} host=${logHost(backendUrl)} — upstream aborted`)
         return
       }
       console.error('[RequestHandler] AbortError (timeout)')
       return sendError(res, 'timeout_error', 'Request timed out')
     }
 
-    console.error('[RequestHandler] Internal error:', error?.message || error)
-    return sendError(res, 'api_error', error?.message || 'Internal error')
+    return sendError(res, 'api_error', error?.message || 'Internal error', undefined, { apiKey })
   }
 }
 

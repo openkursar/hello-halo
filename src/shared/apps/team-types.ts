@@ -1,7 +1,16 @@
-import { SELF_NODE_ID, TEAM_LEAD_ADDRESS } from '@hello-halo/agent-sdk/collaboration/protocol'
-import type { TeamEnvelope, TeamTriggerContext, MemberTurnFate, TeamTurnEnding, TeamTurnEndReport, TeamSendAsyncResult, TeamSendSyncResult, TeamRequestOrigin, CollabMode } from '@hello-halo/agent-sdk/collaboration/protocol'
-export type { TeamEnvelope, TeamTriggerContext, MemberTurnFate, TeamTurnEnding, TeamTurnEndReport, TeamSendAsyncResult, TeamSendSyncResult, TeamRequestOrigin, CollabMode } from '@hello-halo/agent-sdk/collaboration/protocol'
-import { parseSpaceCoordinatorAppId, isRemoteMember } from '@hello-halo/agent-sdk/collaboration/protocol'
+import { SELF_NODE_ID, TEAM_LEAD_ADDRESS, parseSpaceCoordinatorAppId, isRemoteMember } from '@hello-halo/agent-sdk/collaboration/protocol'
+import type { TeamRequestOrigin, CollabMode, TeamTriggerContext as ProtocolTrigger, MemberTurnFate as ProtocolFate, TeamTurnEnding as ProtocolEnding, TeamTurnEndReport as ProtocolReport } from '@hello-halo/agent-sdk/collaboration/protocol'
+export type { TeamEnvelope, TeamSendAsyncResult, TeamSendSyncResult, TeamRequestOrigin, CollabMode } from '@hello-halo/agent-sdk/collaboration/protocol'
+
+export type MemberTurnFate = Exclude<ProtocolFate, { kind: 'timeout' | 'error' }>
+  | { kind: 'timeout'; timeoutMs?: number }
+  | { kind: 'error'; message: string; receiptWaitMs?: number }
+export interface TeamTurnEnding extends ProtocolEnding { fate: MemberTurnFate }
+export interface TeamTurnEndReport extends ProtocolReport {
+  endings: TeamTurnEnding[]
+  receiptWaits?: Array<{ memberName: string; receiptWaitMs: number }>
+}
+export interface TeamTriggerContext extends ProtocolTrigger { turnEnded?: TeamTurnEndReport }
 export { TEAM_CIRCUIT_DEFAULTS, TEAM_ACTIVITY_SUBJECT_MAX, toActivitySubject, SELF_NODE_ID, TEAM_LEAD_ADDRESS, teamMemberAddress, spaceCoordinatorAppId, parseSpaceCoordinatorAppId, isRemoteMember } from '@hello-halo/agent-sdk/collaboration/protocol'
 
 /**
@@ -9,8 +18,9 @@ export { TEAM_CIRCUIT_DEFAULTS, TEAM_ACTIVITY_SUBJECT_MAX, toActivitySubject, SE
  * Must stay dependency-free and renderer-safe (no Node/Electron APIs).
  */
 
-import type { TaskStatus, BlackboardTask, BlackboardFinding, TeamActivity, TeamActivityKind, TeamActivityStatus } from '@hello-halo/agent-sdk/collaboration'
-export type { TaskStatus, BlackboardTask, BlackboardFinding, TeamActivity, TeamActivityKind, TeamActivityStatus } from '@hello-halo/agent-sdk/collaboration'
+import type { TaskStatus, BlackboardTask, BlackboardFinding, TeamActivity as ProtocolActivity, TeamActivityKind, TeamActivityStatus } from '@hello-halo/agent-sdk/collaboration'
+export type { TaskStatus, BlackboardTask, BlackboardFinding, TeamActivityKind, TeamActivityStatus } from '@hello-halo/agent-sdk/collaboration'
+export interface TeamActivity extends ProtocolActivity { teamTurnTimeoutMs?: number }
 
 import type { CapabilityPolicy } from './capability-policy'
 import { parseTeamChatKey, parseSpaceCollabChatKey } from './im-keys'
@@ -617,6 +627,7 @@ export type TeamMemberRuntimeStatus = 'working' | 'idle' | 'error' | 'waiting_us
 export type TeamMemberPresence = 'online' | 'offline'
 
 export interface RosterMember {
+  lastTurnTimeout?: { timeoutMs: number }
   appId: string
   memberName: string
   role: string
@@ -1037,6 +1048,7 @@ export interface TeamArtifactOpenResult {
 // ── Space collaboration projection (renderer card + space agent status) ──
 
 export interface CollabMemberSummary {
+  lastTurnTimeout?: { timeoutMs: number }
   appId: string
   memberName: string
   role: string

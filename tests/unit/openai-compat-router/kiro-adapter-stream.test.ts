@@ -10,6 +10,7 @@ vi.mock('../../../src/main/services/proxy-fetch', () => ({ proxyFetch }))
 
 import { buildKiroPayload, handleKiroRequest } from '../../../src/main/openai-compat-router/adapters/kiro.adapter'
 import { blockLifecycleViolations } from './messages-stream-contract'
+import { accountReason, gatewayRefusal, privateDiagnostics } from './gateway-refusal.fixture'
 
 type Headers = Record<string, string>
 
@@ -277,5 +278,51 @@ describe('Kiro request history', () => {
     const results = payload.conversationState.currentMessage.userInputMessage.userInputMessageContext.toolResults
     expect(results).toHaveLength(1)
     expect(results[0]).toMatchObject({ toolUseId: 't1', content: [{ text: 'file body' }] })
+  })
+})
+
+describe('Kiro adapter error replies', () => {
+  const TOKEN = 'aoaAAAAAGnExampleAccessTokenValue0123456789abcdefghij'
+
+  it('keeps the account reason but no private diagnostics in an HTTP refusal or its log', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const body = JSON.stringify({ message: `${gatewayRefusal} ${TOKEN}` })
+      proxyFetch.mockReset().mockResolvedValueOnce(new Response(body, { status: 403 }))
+      const res = makeRes()
+      await handleKiroRequest(
+        { model: 'test-model', max_tokens: 16, messages: [{ role: 'user', content: 'hi' }] } as any,
+        { url: 'https://gateway.example/generateAssistantResponse', apiType: 'kiro', key: '', headers: { authorization: `Bearer ${TOKEN}` } } as any,
+        res as any,
+      )
+      expect(res.statusCode).toBe(403)
+      for (const output of [res.jsonBody.error.message, JSON.stringify(log.mock.calls)]) {
+        expect(output).toContain(accountReason)
+        expect(output).not.toMatch(privateDiagnostics)
+        expect(output).not.toContain(TOKEN)
+      }
+    } finally { log.mockRestore(); proxyFetch.mockReset() }
+  })
+
+  it('keep the access token out of the log and the reply', async () => {
+    const logged: unknown[][] = []
+    for (const method of ['log', 'warn', 'error'] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => { logged.push(args) })
+    }
+    proxyFetch.mockReset()
+    proxyFetch.mockResolvedValueOnce({ ok: false, status: 403, text: async () => `${'x'.repeat(490)}${TOKEN} is not allowed` })
+    const res = makeRes()
+
+    await handleKiroRequest(
+      { model: 'claude-opus-5.5', max_tokens: 1024, stream: true, messages: [{ role: 'user', content: 'hi' }] } as any,
+      { url: 'https://kiro.example/generateAssistantResponse', apiType: 'kiro', key: '', headers: { authorization: `Bearer ${TOKEN}` } } as any,
+      res as any
+    )
+
+    expect(res.statusCode).toBe(403)
+    expect(JSON.stringify(logged)).toContain('Kiro error 403')
+    expect(JSON.stringify(logged)).not.toMatch(/aoaAAAA|ExampleAccessToken/)
+    expect(JSON.stringify(res.jsonBody)).not.toMatch(/aoaAAAA|ExampleAccessToken/)
+    vi.restoreAllMocks()
   })
 })

@@ -9,6 +9,7 @@ import { useChatStore } from '../../../stores/chat.store'
 import { useTeamViewPrefsStore } from '../../../stores/team-view-prefs.store'
 import { useTranslation } from '../../../i18n'
 import { TeamSessionChat } from '../TeamSessionChat'
+import { TeamTurnView } from '../../chat/TeamTurnNotice'
 import { useTaskDecisions } from './useTaskDecisions'
 import { decisionHasReceipt, isTeamBackgroundTurn } from './model'
 import type { TaskBoardState } from './useTaskBoard'
@@ -157,7 +158,10 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
       temporary={!!returnToMain} insideProgress={!!viewOnly} />
   </div> : workbenchPicker
   const viewOnlyReason = viewOnly && (viewOnly.reason ?? t('Viewing only. Continue this conversation on the homepage.'))
-  return <section className="flex h-full min-h-0 min-w-0 flex-col" aria-label={homepageConversation ? t('Conversation') : t('Task room')}>
+  const memberName = member?.memberName
+  const localLimit = member?.sameMachine === true
+  const turnView = useMemo(() => memberName ? { name: memberName, local: localLimit } : null, [memberName, localLimit])
+  return <TeamTurnView.Provider value={turnView}><section className="flex h-full min-h-0 min-w-0 flex-col" aria-label={homepageConversation ? t('Conversation') : t('Task room')}>
     {!homepageConversation && <header className="flex min-h-14 shrink-0 items-center gap-2 border-b border-border px-4 py-2">
       {renaming ? <form className="flex min-w-0 flex-1 items-center gap-2" onSubmit={event => { event.preventDefault(); void saveTitle() }}>
         <input autoFocus aria-label={t('Task title')} maxLength={200} value={title} onChange={event => setTitle(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); setRenaming(false); setRenameError(false) } }} className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 text-sm" />
@@ -199,5 +203,5 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
       emptyTitle={homepageConversation || task ? t('No messages yet') : t('What would you like the team to do?')}
       emptyHint={task ? undefined : homepageConversation ? t('Tell the team what you need. Send it and the task begins.') : t('Send your first message to create a task. Your digital human will coordinate with the team.')}
     /></ConversationReferenceScope> : <><div className="min-h-0 flex-1 overflow-y-auto p-4">{viewOnly?.header}{timeline([])}<p className="mt-6 text-center text-sm text-muted-foreground">{task && !boardState.board && !boardState.failed ? t('Loading task…') : t('Bring one of your digital humans into this team to start talking.')}</p></div>{homepageConversation && !viewOnly && <div className="shrink-0 px-6 pb-[18px]"><div className="mx-auto max-w-chat">{picker}</div></div>}</>}
-  </section>
+  </section></TeamTurnView.Provider>
 }

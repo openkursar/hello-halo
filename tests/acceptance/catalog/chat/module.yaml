@@ -8,6 +8,7 @@ description:
   zh: 消息、补充、附件、停止及模型错误。
 paths:
   - src/renderer/components/chat/**
+  - src/renderer/lib/markdown-images.ts
   - src/main/services/agent/**
   - src/main/ipc/agent.ts
   - src/main/http/routes/agent.routes.ts

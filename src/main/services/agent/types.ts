@@ -300,8 +300,8 @@ export type V2SDKSession = {
  */
 export interface V2SessionInfo {
   engineId: EngineId
-  /** Whether this session uses the native tool-calling path eligible for client discovery. */
-  nativeToolCalling?: boolean
+  /** Whether installed services' loading preferences shape this session (tool-discovery `usesOnDemandToolLoading`). */
+  onDemandToolLoading?: boolean
   /** Exact installed instances in the final mounted pool, after entry-level policy filtering. */
   mcpContextAppIds?: ReadonlySet<string>
   session: V2SDKSession

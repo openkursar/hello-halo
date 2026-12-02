@@ -28,25 +28,44 @@ vi.mock('../../../../src/main/openai-compat-router', async (importOriginal) => (
 }))
 let uuidCounter = vi.hoisted(() => ({ n: 0 }))
 
+const savedSourcesListeners = vi.hoisted(() => new Set<(sources: AISourcesConfig | undefined) => void>())
 vi.mock('../../../../src/main/foundation/config.service', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../../src/main/foundation/config.service')>()
   return {
     ...actual,
     getConfig: vi.fn(() => store.value),
     saveConfig: (patch: Record<string, unknown>) => {
-      store.value = { ...store.value, ...patch }
       saveConfig(patch)
+      store.value = { ...store.value, ...patch }
+      if (patch.aiSources !== undefined) {
+        for (const listener of savedSourcesListeners) listener(store.value.aiSources as AISourcesConfig)
+      }
+      return store.value
+    },
+    onAiSourcesConfigChange: (listener: (sources: AISourcesConfig | undefined) => void) => {
+      savedSourcesListeners.add(listener)
+      return () => savedSourcesListeners.delete(listener)
     }
   }
 })
 
-// Identity decryption so plaintext fixture secrets survive getDecryptedAiSources.
+vi.mock('../../../../src/main/services/agent', () => ({ getDefaultEngine: () => 'halo' }))
+vi.mock('../../../../src/renderer/api', () => ({ api: { setConfig: async (updates: Record<string, unknown>) => {
+  const result = updateConfig(updates)
+  expect(result).toMatchObject({ success: true })
+  return result
+} } }))
+
+// Plaintext fixture secrets survive getDecryptedAiSources; an `enc:` prefix stands for a stored ciphertext,
+// and `lost:` for one this machine can no longer decrypt (the decrypted form is empty).
 vi.mock('../../../../src/main/foundation/secure-storage.service', () => ({
-  decryptString: (s: string) => s
+  decryptString: (s: string) => s.startsWith('lost:') ? '' : s.startsWith('enc:') ? s.slice(4) : s
 }))
 
+const presetConfigs = vi.hoisted(() => ({ value: [] as unknown[] }))
 vi.mock('../../../../src/main/services/ai-sources/auth-loader', () => ({
-  loadAuthProvidersAsync: vi.fn(async () => [])
+  loadAuthProvidersAsync: vi.fn(async () => []),
+  getEnabledAuthProviderConfigs: vi.fn(() => presetConfigs.value)
 }))
 
 const organizationTypes = vi.hoisted(() => ({ value: [] as string[] }))
@@ -64,6 +83,9 @@ vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
 
 import { AISourceManager } from '../../../../src/main/services/ai-sources/manager'
 import { getConfig } from '../../../../src/main/foundation/config.service'
+import { fetchModels, updateConfig } from '../../../../src/main/controllers/config.controller'
+import { saveFirstRunSource } from '../../../../src/renderer/components/setup/saveFirstRunSource'
+import { forgetModelListReads, noteModelListRead } from '../../../../src/main/services/ai-sources/model-list-reads'
 import type { AISource, AISourcesConfig, OAuthSourceConfig, OAuthStartResult } from '../../../../src/shared/types'
 import type { ProviderResult } from '../../../../src/shared/interfaces'
 
@@ -108,6 +130,9 @@ function oauthSource(over: Partial<AISource>): AISource {
 
 beforeEach(() => {
   store.value = {}
+  savedSourcesListeners.clear()
+  forgetModelListReads()
+  presetConfigs.value = []
   uuidCounter.n = 0
   saveConfig.mockClear()
   proxyFetch.mockReset()
@@ -1617,6 +1642,1170 @@ describe('refreshSourceConfig — token freshness and degraded catalogs', () => 
         .mockResolvedValue({ success: true, data: { 'catalog-prov': { availableModels: ['m1'] } } }) })
       await expect(mgr.refreshStaleCatalogs('startup')).resolves.toBeUndefined()
       expect(provider.refreshConfig).toHaveBeenCalledTimes(2)
+    })
+  })
+})
+
+describe('API-key accounts — live model catalog', () => {
+  const PRESET_URL = 'http://192.0.2.10/public'
+  const REFUSAL_403 = 'ip blacklist denied: source IP 192.0.2.44 is blocked on this gateway. The test gateway does not serve office or development networks; use a key issued for the office gateway at http://198.51.100.7:8080/ instead, or contact the gateway administrator.'
+
+  function gateway(over: Partial<AISource> = {}): AISource {
+    return apiKeySource({
+      id: 'g1', name: 'Gateway', provider: 'custom', apiUrl: 'http://gateway.example/v1', apiKey: 'sk-secret',
+      model: 'm1', availableModels: [{ id: 'm1', name: 'm1' }, { id: 'm2', name: 'm2' }], ...over
+    })
+  }
+  function listing(...ids: string[]): Response {
+    return new Response(JSON.stringify({ object: 'list', data: ids.map(id => ({ id, object: 'model' })) }))
+  }
+  function endpointLists(...ids: string[]): void {
+    proxyFetch.mockImplementation(async () => listing(...ids))
+  }
+  function endpointAnswers(status: number, body: string): void {
+    proxyFetch.mockImplementation(async () => new Response(body, { status }))
+  }
+  const stored = (id = 'g1'): AISource => (store.value.aiSources as AISourcesConfig).sources.find(source => source.id === id)!
+  const ids = (source: AISource): string[] => source.availableModels.map(model => model.id)
+  function seedAccounts(...sources: AISource[]): AISourceManager {
+    seed({ currentId: sources[0].id, sources })
+    return new AISourceManager()
+  }
+
+  describe('what a read changes', () => {
+    it('shows the models the endpoint lists and marks the list as read from it', async () => {
+      const mgr = seedAccounts(gateway())
+      endpointLists('m1', 'm2', 'm3')
+      await mgr.refreshStaleCatalogs('startup')
+      expect(proxyFetch).toHaveBeenCalledTimes(1)
+      expect(proxyFetch.mock.calls[0][0]).toBe('http://gateway.example/v1/models')
+      expect(proxyFetch.mock.calls[0][1].headers.Authorization).toBe('Bearer sk-secret')
+      expect(ids(stored())).toEqual(['m1', 'm2', 'm3'])
+      expect(stored()).toMatchObject({ liveCatalog: true, model: 'm1', apiKey: 'sk-secret' })
+    })
+
+    it('reads each account once per fresh window, whatever asks, and again after it', async () => {
+      vi.useFakeTimers()
+      try {
+        const mgr = seedAccounts(gateway())
+        endpointLists('m1', 'm2')
+        await mgr.refreshStaleCatalogs('startup')
+        await mgr.refreshStaleCatalogs('focus')
+        await mgr.refreshStaleCatalogs('picker')
+        expect(proxyFetch).toHaveBeenCalledTimes(1)
+        vi.advanceTimersByTime(15 * 60_000)
+        await mgr.refreshStaleCatalogs('focus')
+        expect(proxyFetch).toHaveBeenCalledTimes(2)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('writes nothing when the endpoint says what the account already holds', async () => {
+      const mgr = seedAccounts(gateway())
+      endpointLists('m1', 'm2')
+      await mgr.refreshSourceConfig('g1')
+      expect(saveConfig).toHaveBeenCalledTimes(1)
+      await mgr.refreshSourceConfig('g1')
+      expect(saveConfig).toHaveBeenCalledTimes(1)
+    })
+
+    it('records a listed model that disappeared and moves the account to the preset\'s preferred model, with a notice', async () => {
+      presetConfigs.value = [{ type: 'preset-api', preset: {
+        baseUrl: PRESET_URL, apiType: 'chat_completions', modelsPath: '/v1/models', preferredModels: ['gone', 'glm-5.3-zp', 'glm-5.1-zp']
+      } }]
+      const mgr = seedAccounts(gateway({
+        apiUrl: PRESET_URL, isPreset: true, liveCatalog: true, model: 'glm-5.2-zp',
+        availableModels: [{ id: 'glm-5.2-zp', name: 'glm-5.2-zp' }, { id: 'glm-5.1-zp', name: 'glm-5.1-zp' }]
+      }))
+      endpointLists('aaa-first', 'glm-5.1-zp', 'glm-5.3-zp')
+      await mgr.refreshSourceConfig('g1')
+      expect(proxyFetch.mock.calls[0][0]).toBe('http://192.0.2.10/public/v1/models')
+      expect(stored().model).toBe('glm-5.3-zp')
+      expect(stored().modelReplacement).toMatchObject({ from: 'glm-5.2-zp', to: 'glm-5.3-zp' })
+      expect(stored().withdrawnModels?.map(model => model.id)).toEqual(['glm-5.2-zp'])
+      expect(ids(stored())).toEqual(['aaa-first', 'glm-5.1-zp', 'glm-5.3-zp'])
+    })
+
+    it.each([
+      ['http://192.0.2.10/public/chat/completions', 'http://192.0.2.10/public/v1/models'],
+      ['http://192.0.2.10/public/', 'http://192.0.2.10/public/v1/models']
+    ])('finds the preset of an account stored as %s, so its preferred model and models path still apply', async (apiUrl, modelsUrl) => {
+      presetConfigs.value = [{ type: 'preset-api', preset: {
+        baseUrl: PRESET_URL, apiType: 'chat_completions', modelsPath: '/v1/models', preferredModels: ['glm-5.3-zp']
+      } }]
+      const mgr = seedAccounts(gateway({
+        apiUrl, isPreset: true, liveCatalog: true, model: 'glm-5.2-zp',
+        availableModels: [{ id: 'glm-5.2-zp', name: 'glm-5.2-zp' }]
+      }))
+      endpointLists('aaa-first', 'glm-5.3-zp')
+      await mgr.refreshSourceConfig('g1')
+      expect(proxyFetch.mock.calls[0][0]).toBe(modelsUrl)
+      expect(stored().model).toBe('glm-5.3-zp')
+    })
+
+    it('moves to the first listed model when the account has no preset', async () => {
+      const mgr = seedAccounts(gateway({ liveCatalog: true }))
+      endpointLists('x-one', 'x-two')
+      await mgr.refreshSourceConfig('g1')
+      expect(stored().model).toBe('x-one')
+      expect(stored().modelReplacement).toMatchObject({ from: 'm1', to: 'x-one' })
+    })
+
+    it('never withdraws or replaces a model the person typed', async () => {
+      const mgr = seedAccounts(gateway({
+        liveCatalog: true, model: 'mine',
+        availableModels: [{ id: 'mine', name: 'mine', userAdded: true }, { id: 'm1', name: 'm1' }]
+      }))
+      endpointLists('m1', 'other')
+      await mgr.refreshSourceConfig('g1')
+      expect(stored().model).toBe('mine')
+      expect(stored().modelReplacement).toBeUndefined()
+      expect(stored().availableModels).toContainEqual({ id: 'mine', name: 'mine', userAdded: true })
+    })
+
+    it('on an account saved before refreshes, keeps a typed id as the current model and withdraws a shipped name', async () => {
+      const typed = seedAccounts(gateway({ model: 'typed-id', availableModels: [{ id: 'typed-id', name: 'typed-id' }, { id: 'm1', name: 'm1' }] }))
+      endpointLists('m1', 'm2')
+      await typed.refreshSourceConfig('g1')
+      expect(stored().model).toBe('typed-id')
+      expect(stored().availableModels[0]).toEqual({ id: 'typed-id', name: 'typed-id', userAdded: true })
+
+      const shipped = seedAccounts(gateway({ model: 'glm-5.2-zp', availableModels: [{ id: 'glm-5.2-zp', name: 'GLM-5.2 (智谱)' }, { id: 'm1', name: 'm1' }] }))
+      endpointLists('m1', 'glm-5.3-zp')
+      await shipped.refreshSourceConfig('g1')
+      expect(stored().model).toBe('glm-5.3-zp')
+      expect(stored().modelReplacement).toMatchObject({ from: 'glm-5.2-zp', fromName: 'GLM-5.2 (智谱)' })
+      expect(ids(stored())).not.toContain('glm-5.2-zp')
+    })
+  })
+
+  describe('which accounts are asked', () => {
+    it.each([
+      ['the Anthropic API', { provider: 'anthropic' }],
+      ['an Anthropic-compatible gateway', { apiType: 'anthropic_passthrough' }],
+      ['a vendor account on its curated list', { provider: 'deepseek', availableModels: [{ id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash' }, { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro' }] }],
+      ['a deployment-managed account', { managedBy: 'server-env' }],
+      ['an account without a key', { apiKey: '' }]
+    ] as const)('does not ask for %s', async (_label, over) => {
+      const mgr = seedAccounts(gateway(over as Partial<AISource>))
+      endpointLists('m1')
+      await mgr.refreshStaleCatalogs('startup')
+      expect(proxyFetch).not.toHaveBeenCalled()
+      expect(saveConfig).not.toHaveBeenCalled()
+    })
+
+    it('asks a vendor account whose list the person fetched, and no longer syncs it from the curated list', async () => {
+      seed({ currentId: 'g1', sources: [gateway({ provider: 'deepseek', model: 'deepseek-flash', availableModels: [{ id: 'deepseek-flash', name: 'x' }, { id: 'my-fetched', name: 'my-fetched' }] })] })
+      const mgr = new AISourceManager()
+      endpointLists('deepseek-flash')
+      await mgr.refreshStaleCatalogs('startup')
+      expect(proxyFetch).toHaveBeenCalledTimes(1)
+      saveConfig.mockClear()
+      new AISourceManager()
+      expect(saveConfig).not.toHaveBeenCalled()
+    })
+
+    it('leaves a refreshed vendor account out of the curated sync even when its list shrank to part of the curated one', () => {
+      seed({ currentId: 'g1', sources: [gateway({ provider: 'deepseek', liveCatalog: true, model: 'deepseek-flash', availableModels: [{ id: 'deepseek-flash', name: 'x' }] })] })
+      new AISourceManager()
+      expect(saveConfig).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('when a read fails', () => {
+    it('keeps the stored list and retries at the next signal after the retry delay', async () => {
+      vi.useFakeTimers()
+      try {
+        const mgr = seedAccounts(gateway())
+        proxyFetch.mockRejectedValue(new TypeError('fetch failed'))
+        await mgr.refreshStaleCatalogs('startup')
+        expect(ids(stored())).toEqual(['m1', 'm2'])
+        expect(saveConfig).not.toHaveBeenCalled()
+        await mgr.refreshStaleCatalogs('focus')
+        expect(proxyFetch).toHaveBeenCalledTimes(1)
+        vi.advanceTimersByTime(2 * 60_000)
+        endpointLists('m1', 'm2', 'm3')
+        await mgr.refreshStaleCatalogs('focus')
+        expect(proxyFetch).toHaveBeenCalledTimes(2)
+        expect(ids(stored())).toEqual(['m1', 'm2', 'm3'])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it.each([
+      ['an empty list', () => proxyFetch.mockImplementation(async () => listing())],
+      ['a server error', () => endpointAnswers(500, 'upstream exploded')],
+      ['a page that is not a list', () => endpointAnswers(200, '<html>captive portal</html>')]
+    ])('never clears the stored list on %s', async (_label, arrange) => {
+      const mgr = seedAccounts(gateway())
+      arrange()
+      const result = await mgr.refreshSourceConfig('g1')
+      expect(result.success).toBe(false)
+      expect(ids(stored())).toEqual(['m1', 'm2'])
+      expect(stored().keyRejected).toBeUndefined()
+      expect(saveConfig).not.toHaveBeenCalled()
+    })
+
+    it('stops asking an endpoint that has no model list (404) until its URL or key changes', async () => {
+      vi.useFakeTimers()
+      try {
+        const mgr = seedAccounts(gateway())
+        endpointAnswers(404, '<html>Apache Tomcat/9 - 404</html>')
+        await mgr.refreshStaleCatalogs('startup')
+        expect(proxyFetch).toHaveBeenCalledTimes(1)
+        vi.advanceTimersByTime(3 * 60 * 60_000)
+        await mgr.refreshStaleCatalogs('focus')
+        await mgr.refreshStaleCatalogs('picker')
+        expect(proxyFetch).toHaveBeenCalledTimes(1)
+        expect(ids(stored())).toEqual(['m1', 'm2'])
+        expect(stored().keyRejected).toBeUndefined()
+
+        mgr.updateSource('g1', { apiKey: 'sk-new' })
+        await mgr.refreshStaleCatalogs('focus')
+        expect(proxyFetch).toHaveBeenCalledTimes(2)
+        mgr.updateSource('g1', { apiUrl: 'http://gateway.example/other/v1' })
+        vi.advanceTimersByTime(2 * 60_000)
+        await mgr.refreshStaleCatalogs('focus')
+        expect(proxyFetch).toHaveBeenCalledTimes(3)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('schedules by the same view of the account that reads are recorded against', async () => {
+      vi.useFakeTimers()
+      try {
+        const mgr = seedAccounts(gateway({ apiKey: 'enc:sk-secret' }))
+        endpointAnswers(404, 'not found')
+        await mgr.refreshStaleCatalogs('startup')
+        expect(proxyFetch.mock.calls[0][1].headers.Authorization).toBe('Bearer sk-secret')
+        vi.advanceTimersByTime(60 * 60_000)
+        await mgr.refreshStaleCatalogs('focus')
+        expect(proxyFetch).toHaveBeenCalledTimes(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('lets a manual refresh try an endpoint that had no list, and reports it as served from what is stored', async () => {
+      const mgr = seedAccounts(gateway())
+      endpointAnswers(404, 'not found')
+      await mgr.refreshStaleCatalogs('startup')
+      expect(await mgr.refreshAllConfigs()).toEqual({ degradedSourceIds: ['g1'], failedSourceIds: [] })
+      expect(proxyFetch).toHaveBeenCalledTimes(2)
+    })
+
+    it('discards a failure that belongs to a key the person has since replaced', async () => {
+      const mgr = seedAccounts(gateway())
+      let answer!: (response: Response) => void
+      proxyFetch.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+      const refresh = mgr.refreshSourceConfig('g1')
+      await vi.waitFor(() => expect(proxyFetch).toHaveBeenCalledTimes(1))
+      mgr.updateSource('g1', { apiKey: 'sk-new' })
+      answer(new Response('denied', { status: 403 }))
+      expect((await refresh).success).toBe(false)
+      expect(stored().keyRejected).toBeUndefined()
+      expect(stored().apiKey).toBe('sk-new')
+    })
+  })
+
+  describe('an endpoint that keeps failing', () => {
+    const MINUTE = 60_000
+    const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' })
+
+    /** The minutes at which focus signals, one per minute, actually reached the endpoint. */
+    async function readsDuring(mgr: AISourceManager, minutes: number, reads = () => proxyFetch.mock.calls.length): Promise<number[]> {
+      const at: number[] = []
+      for (let minute = 1; minute <= minutes; minute++) {
+        vi.advanceTimersByTime(MINUTE)
+        const before = reads()
+        await mgr.refreshStaleCatalogs('focus')
+        if (reads() > before) at.push(minute)
+      }
+      return at
+    }
+
+    it.each([
+      ['a network error', () => proxyFetch.mockRejectedValue(new TypeError('fetch failed'))],
+      ['a timeout', () => proxyFetch.mockRejectedValue(timeout)],
+      ['a server error', () => endpointAnswers(503, 'busy')]
+    ])('backs off 2, 4, 8 minutes and then every 15 after %s', async (_label, fail) => {
+      vi.useFakeTimers()
+      try {
+        const mgr = seedAccounts(gateway())
+        fail()
+        await mgr.refreshStaleCatalogs('startup')
+        expect(await readsDuring(mgr, 60)).toEqual([2, 6, 14, 29, 44, 59])
+        expect(ids(stored())).toEqual(['m1', 'm2'])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('starts over after a read that worked', async () => {
+      vi.useFakeTimers()
+      try {
+        const mgr = seedAccounts(gateway())
+        proxyFetch.mockRejectedValue(new TypeError('fetch failed'))
+        await mgr.refreshStaleCatalogs('startup')
+        await readsDuring(mgr, 6)
+        endpointLists('m1', 'm2')
+        expect(await readsDuring(mgr, 8)).toEqual([8])
+        proxyFetch.mockRejectedValue(new TypeError('fetch failed'))
+        expect(await readsDuring(mgr, 15)).toEqual([15])
+        expect(await readsDuring(mgr, 2)).toEqual([2])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it.each([
+      ['key', { apiKey: 'sk-new' }],
+      ['URL', { apiUrl: 'http://gateway.example/other/v1' }]
+    ] as const)('starts over when the %s changes', async (_label, change) => {
+      vi.useFakeTimers()
+      try {
+        const mgr = seedAccounts(gateway())
+        proxyFetch.mockRejectedValue(new TypeError('fetch failed'))
+        await mgr.refreshStaleCatalogs('startup')
+        await readsDuring(mgr, 6)
+        mgr.updateSource('g1', change)
+        const before = proxyFetch.mock.calls.length
+        await mgr.refreshStaleCatalogs('focus')
+        expect(proxyFetch.mock.calls.length).toBe(before + 1)
+        expect(await readsDuring(mgr, 6)).toEqual([2, 6])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('does not let a read of the old key delay the new one', async () => {
+      vi.useFakeTimers()
+      try {
+        const mgr = seedAccounts(gateway())
+        let fail!: (error: Error) => void
+        proxyFetch.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+        const refresh = mgr.refreshSourceConfig('g1')
+        await vi.waitFor(() => expect(proxyFetch).toHaveBeenCalledTimes(1))
+        mgr.updateSource('g1', { apiKey: 'sk-new' })
+        fail(new TypeError('fetch failed'))
+        await refresh
+        endpointLists('m1', 'm2', 'm3')
+        await mgr.refreshStaleCatalogs('focus')
+        expect(proxyFetch).toHaveBeenCalledTimes(2)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('is still tried at once by a manual refresh', async () => {
+      vi.useFakeTimers()
+      try {
+        const mgr = seedAccounts(gateway())
+        proxyFetch.mockRejectedValue(new TypeError('fetch failed'))
+        await mgr.refreshStaleCatalogs('startup')
+        await readsDuring(mgr, 6)
+        const before = proxyFetch.mock.calls.length
+        expect(await mgr.refreshAllConfigs()).toEqual({ degradedSourceIds: [], failedSourceIds: ['g1'] })
+        expect(proxyFetch.mock.calls.length).toBe(before + 1)
+        endpointLists('m1', 'm2', 'm3')
+        expect(await mgr.refreshAllConfigs()).toEqual({ degradedSourceIds: [], failedSourceIds: [] })
+        expect(ids(stored())).toEqual(['m1', 'm2', 'm3'])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('logs a failure once however many times the read repeats it, and again when it changes or returns after a success', async () => {
+      vi.useFakeTimers()
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      const failures = (): string[] => warn.mock.calls.map(call => String(call[0])).filter(line => line.includes('Model list read failed'))
+      try {
+        const mgr = seedAccounts(gateway())
+        proxyFetch.mockRejectedValue(new TypeError('fetch failed'))
+        await mgr.refreshStaleCatalogs('startup')
+        await readsDuring(mgr, 60)
+        expect(proxyFetch.mock.calls.length).toBeGreaterThan(5)
+        expect(failures()).toHaveLength(1)
+        expect(failures()[0]).toContain('MODEL_FETCH_NETWORK')
+
+        endpointAnswers(503, 'busy')
+        await mgr.refreshSourceConfig('g1')
+        expect(failures()).toHaveLength(2)
+
+        endpointLists('m1', 'm2')
+        await mgr.refreshSourceConfig('g1')
+        proxyFetch.mockRejectedValue(new TypeError('fetch failed'))
+        await mgr.refreshSourceConfig('g1')
+        expect(failures()).toHaveLength(3)
+      } finally {
+        warn.mockRestore()
+        vi.useRealTimers()
+      }
+    })
+
+    it('leaves a login account on the flat retry delay', async () => {
+      vi.useFakeTimers()
+      try {
+        seed({ currentId: 'o1', sources: [oauthSource({ provider: 'catalog-prov' as never })] })
+        const mgr = new AISourceManager()
+        const refreshConfig = vi.fn().mockResolvedValue({ success: false, error: 'offline' })
+        ;(mgr as unknown as { providers: Map<string, unknown> }).providers.set('catalog-prov', {
+          checkTokenWithConfig: vi.fn().mockReturnValue({ valid: true, needsRefresh: false }),
+          refreshConfig
+        })
+        await mgr.refreshStaleCatalogs('startup')
+        expect(await readsDuring(mgr, 12, () => refreshConfig.mock.calls.length)).toEqual([2, 4, 6, 8, 10, 12])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+  })
+
+  describe('a refused key', () => {
+    it('is recorded with the gateway\'s own text and leaves the list alone', async () => {
+      const mgr = seedAccounts(gateway())
+      endpointAnswers(403, REFUSAL_403)
+      const result = await mgr.refreshSourceConfig('g1')
+      expect(result).toMatchObject({ success: false, error: REFUSAL_403 })
+      expect(stored().keyRejected).toMatchObject({ detail: REFUSAL_403 })
+      expect(typeof stored().keyRejected?.at).toBe('string')
+      expect(ids(stored())).toEqual(['m1', 'm2'])
+      expect(stored().apiKey).toBe('sk-secret')
+    })
+
+    it.each([401, 403])('is recorded for a %i alike', async status => {
+      const mgr = seedAccounts(gateway())
+      endpointAnswers(status, JSON.stringify({ error: { message: 'Invalid Authentication' } }))
+      await mgr.refreshSourceConfig('g1')
+      expect(stored().keyRejected?.detail).toBe('Invalid Authentication')
+    })
+
+    it('is asked again after the fresh window, not the retry delay, and a repeated refusal writes nothing', async () => {
+      vi.useFakeTimers()
+      try {
+        const mgr = seedAccounts(gateway())
+        endpointAnswers(403, REFUSAL_403)
+        await mgr.refreshStaleCatalogs('startup')
+        vi.advanceTimersByTime(2 * 60_000)
+        await mgr.refreshStaleCatalogs('focus')
+        expect(proxyFetch).toHaveBeenCalledTimes(1)
+        vi.advanceTimersByTime(13 * 60_000)
+        await mgr.refreshStaleCatalogs('focus')
+        expect(proxyFetch).toHaveBeenCalledTimes(2)
+        expect(saveConfig).toHaveBeenCalledTimes(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('clears at the next successful read', async () => {
+      const mgr = seedAccounts(gateway())
+      endpointAnswers(403, REFUSAL_403)
+      await mgr.refreshSourceConfig('g1')
+      expect(stored().keyRejected).toBeDefined()
+      endpointLists('m1', 'm2')
+      await mgr.refreshSourceConfig('g1')
+      expect(stored().keyRejected).toBeUndefined()
+    })
+
+    it('clears when the key or the endpoint changes, but not when only the name does', async () => {
+      const mgr = seedAccounts(gateway({ keyRejected: { detail: 'denied', at: 't' } }))
+      mgr.updateSource('g1', { name: 'Renamed' })
+      expect(stored().keyRejected).toBeDefined()
+      mgr.updateSource('g1', { apiKey: 'sk-new' })
+      expect(stored().keyRejected).toBeUndefined()
+
+      const other = seedAccounts(gateway({ keyRejected: { detail: 'denied', at: 't' } }))
+      other.updateSource('g1', { apiUrl: 'http://elsewhere.example/v1' })
+      expect(stored().keyRejected).toBeUndefined()
+    })
+
+    it('cannot be set by a client', () => {
+      const mgr = seedAccounts(gateway())
+      mgr.updateSource('g1', { keyRejected: { detail: 'forged', at: 't' }, liveCatalog: true } as Partial<AISource>)
+      expect(stored().keyRejected).toBeUndefined()
+      expect(stored().liveCatalog).toBeUndefined()
+      mgr.addSource(gateway({ id: 'g2', keyRejected: { at: 't' }, liveCatalog: true }))
+      expect(stored('g2').keyRejected).toBeUndefined()
+      expect(stored('g2').liveCatalog).toBeUndefined()
+    })
+
+    it('is logged once with the gateway\'s text, never with the key', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      try {
+        const mgr = seedAccounts(gateway())
+        endpointAnswers(403, `denied for sk-secret: ${REFUSAL_403}`)
+        await mgr.refreshSourceConfig('g1')
+        await mgr.refreshSourceConfig('g1')
+        const lines = warn.mock.calls.map(call => String(call[0])).filter(line => line.includes('Model list read failed'))
+        expect(lines).toHaveLength(1)
+        expect(lines[0]).toContain('MODEL_FETCH_UNAUTHORIZED')
+        expect(lines[0]).toContain('ip blacklist denied')
+        expect(lines[0]).not.toContain('sk-secret')
+      } finally {
+        warn.mockRestore()
+      }
+    })
+  })
+
+  describe('a list a client saves', () => {
+    it('is no longer known to come from the endpoint, so the next read cannot tell typed models from listed ones', () => {
+      const mgr = seedAccounts(gateway({ liveCatalog: true }))
+      mgr.updateSource('g1', { availableModels: [{ id: 'm1', name: 'm1' }, { id: 'typed', name: 'typed' }] })
+      expect(stored().liveCatalog).toBeUndefined()
+      mgr.updateSource('g1', { name: 'Renamed' })
+      expect(stored().liveCatalog).toBeUndefined()
+    })
+
+    it('keeps its mark when only something else is edited', () => {
+      const mgr = seedAccounts(gateway({ liveCatalog: true }))
+      mgr.updateSource('g1', { name: 'Renamed', model: 'm2' })
+      expect(stored().liveCatalog).toBe(true)
+    })
+
+    it('loses its mark with a new endpoint, whose list says nothing about the old', () => {
+      const mgr = seedAccounts(gateway({ liveCatalog: true }))
+      mgr.updateSource('g1', { apiKey: 'sk-new' })
+      expect(stored().liveCatalog).toBeUndefined()
+    })
+  })
+
+  describe('concurrency', () => {
+    it('shares one read between simultaneous requests for an account', async () => {
+      const mgr = seedAccounts(gateway())
+      let answer!: (response: Response) => void
+      proxyFetch.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+      const first = mgr.refreshSourceConfig('g1')
+      const second = mgr.refreshSourceConfig('g1')
+      await vi.waitFor(() => expect(proxyFetch).toHaveBeenCalledTimes(1))
+      answer(listing('m1', 'm2', 'm3'))
+      await Promise.all([first, second])
+      expect(proxyFetch).toHaveBeenCalledTimes(1)
+      expect(ids(stored())).toEqual(['m1', 'm2', 'm3'])
+    })
+
+    it('does not start a read from an account that was already edited when another asks', async () => {
+      const mgr = seedAccounts(gateway())
+      let answer!: (response: Response) => void
+      proxyFetch.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+      const first = mgr.refreshSourceConfig('g1')
+      await vi.waitFor(() => expect(proxyFetch).toHaveBeenCalledTimes(1))
+      mgr.updateSource('g1', { apiKey: 'sk-new' })
+      endpointLists('n1')
+      const second = mgr.refreshSourceConfig('g1')
+      await second
+      expect(proxyFetch).toHaveBeenCalledTimes(2)
+      answer(listing('stale'))
+      await first
+      expect(ids(stored())).toContain('n1')
+      expect(ids(stored())).not.toContain('stale')
+    })
+
+    it('never overwrites a key changed while its read was in flight, nor stores that read\'s list', async () => {
+      const mgr = seedAccounts(gateway())
+      let answer!: (response: Response) => void
+      proxyFetch.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+      const refresh = mgr.refreshSourceConfig('g1')
+      await vi.waitFor(() => expect(proxyFetch).toHaveBeenCalledTimes(1))
+      mgr.updateSource('g1', { apiKey: 'sk-new' })
+      answer(listing('from-old-key'))
+      expect((await refresh).success).toBe(false)
+      expect(stored().apiKey).toBe('sk-new')
+      expect(ids(stored())).toEqual(['m1', 'm2'])
+    })
+
+    it('keeps the read of an account whose URL was only rewritten cosmetically meanwhile', async () => {
+      const mgr = seedAccounts(gateway())
+      let answer!: (response: Response) => void
+      proxyFetch.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+      const refresh = mgr.refreshSourceConfig('g1')
+      await vi.waitFor(() => expect(proxyFetch).toHaveBeenCalledTimes(1))
+      mgr.updateSource('g1', { apiUrl: 'http://gateway.example/v1/' })
+      answer(listing('m1', 'm2', 'm3'))
+      expect((await refresh).success).toBe(true)
+      expect(ids(stored())).toEqual(['m1', 'm2', 'm3'])
+    })
+
+    it('keeps a model chosen while the read was in flight', async () => {
+      const mgr = seedAccounts(gateway({ liveCatalog: true }))
+      let answer!: (response: Response) => void
+      proxyFetch.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+      const refresh = mgr.refreshSourceConfig('g1')
+      await vi.waitFor(() => expect(proxyFetch).toHaveBeenCalledTimes(1))
+      mgr.updateSource('g1', { model: 'm2' })
+      answer(listing('m2', 'm3'))
+      await refresh
+      expect(stored().model).toBe('m2')
+      expect(stored().modelReplacement).toBeUndefined()
+    })
+
+    it('discards the read of an account removed meanwhile', async () => {
+      const mgr = seedAccounts(gateway(), gateway({ id: 'g2', apiKey: 'sk-two' }))
+      let answer!: (response: Response) => void
+      proxyFetch.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+      const refresh = mgr.refreshSourceConfig('g1')
+      await vi.waitFor(() => expect(proxyFetch).toHaveBeenCalledTimes(1))
+      mgr.deleteSource('g1')
+      answer(listing('m9'))
+      expect((await refresh).success).toBe(false)
+      expect((store.value.aiSources as AISourcesConfig).sources.map(source => source.id)).toEqual(['g2'])
+    })
+
+    it('reads at most four accounts at a time, and starts the next as one finishes', async () => {
+      const accounts = Array.from({ length: 6 }, (_, i) => gateway({ id: `g${i + 1}`, apiKey: `sk-${i + 1}`, apiUrl: `http://gateway${i + 1}.example/v1` }))
+      const mgr = seedAccounts(...accounts)
+      const release: Array<() => void> = []
+      let inFlight = 0
+      let peak = 0
+      proxyFetch.mockImplementation(() => new Promise(resolve => {
+        inFlight++
+        peak = Math.max(peak, inFlight)
+        release.push(() => { inFlight--; resolve(listing('m1', 'm2', 'm3')) })
+      }))
+      const run = mgr.refreshStaleCatalogs('startup')
+      await vi.waitFor(() => expect(release).toHaveLength(4))
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(release).toHaveLength(4)
+      for (let released = 0; released < 6; released++) {
+        await vi.waitFor(() => expect(release.length).toBeGreaterThan(released))
+        release[released]()
+      }
+      await run
+      expect(peak).toBe(4)
+      expect(proxyFetch).toHaveBeenCalledTimes(6)
+      expect(accounts.every((_, i) => ids(stored(`g${i + 1}`)).includes('m3'))).toBe(true)
+    })
+
+    it('does not let a gateway that never answers hold up the others', async () => {
+      vi.useFakeTimers()
+      try {
+        const accounts = Array.from({ length: 6 }, (_, i) => gateway({ id: `g${i + 1}`, apiKey: `sk-${i + 1}`, apiUrl: `http://gateway${i + 1}.example/v1` }))
+        const mgr = seedAccounts(...accounts)
+        proxyFetch.mockImplementation((url: string) =>
+          url.includes('gateway1.') || url.includes('gateway2.') ? new Promise(() => undefined) : Promise.resolve(listing('m1', 'm2', 'm3')))
+        const run = mgr.refreshStaleCatalogs('startup')
+        await vi.advanceTimersByTimeAsync(10_000)
+        await run
+        expect(proxyFetch).toHaveBeenCalledTimes(6)
+        expect(ids(stored('g1'))).toEqual(['m1', 'm2'])
+        expect(stored('g1').keyRejected).toBeUndefined()
+        for (const id of ['g3', 'g4', 'g5', 'g6']) expect(ids(stored(id))).toEqual(['m1', 'm2', 'm3'])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+  })
+
+  const listed = (...modelIds: string[]) => modelIds.map(id => ({ id, name: id }))
+
+  describe('what a batch costs', () => {
+    const resting = (count: number) => Array.from({ length: count }, (_, i) => gateway({
+      id: `g${i + 1}`, apiKey: `sk-${i + 1}`, apiUrl: `http://gateway${i + 1}.example/v1`, liveCatalog: true,
+      availableModels: listed('m1', 'm2')
+    }))
+
+    it.each([0, 1, 10, 25])('reads the whole configuration once for %i accounts that already say what their gateways say', async count => {
+      seed({ currentId: count ? 'g1' : null, sources: resting(count) })
+      const mgr = new AISourceManager()
+      endpointLists('m1', 'm2')
+      vi.mocked(getConfig).mockClear()
+      await mgr.refreshStaleCatalogs('focus')
+      expect(proxyFetch).toHaveBeenCalledTimes(count)
+      expect(saveConfig).not.toHaveBeenCalled()
+      expect(getConfig).toHaveBeenCalledOnce()
+    })
+
+    it('does not read the configuration again for a refusal the account already records', async () => {
+      vi.useFakeTimers()
+      try {
+        const mgr = seedAccounts(gateway())
+        endpointAnswers(403, 'denied')
+        await mgr.refreshStaleCatalogs('startup')
+        expect(saveConfig).toHaveBeenCalledTimes(1)
+        vi.advanceTimersByTime(15 * 60_000)
+        vi.mocked(getConfig).mockClear()
+        await mgr.refreshStaleCatalogs('focus')
+        expect(proxyFetch).toHaveBeenCalledTimes(2)
+        expect(saveConfig).toHaveBeenCalledTimes(1)
+        expect(vi.mocked(getConfig).mock.calls.length).toBeLessThanOrEqual(2)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('reads the latest state, and only then, to write what a read found, merging into what a person just changed', async () => {
+      const mgr = seedAccounts(gateway({ liveCatalog: true }))
+      let answer!: (response: Response) => void
+      proxyFetch.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+      const refresh = mgr.refreshSourceConfig('g1')
+      await vi.waitFor(() => expect(proxyFetch).toHaveBeenCalledTimes(1))
+      mgr.updateSource('g1', { name: 'Renamed by the person', model: 'm2' })
+      answer(listing('m1', 'm2', 'm3'))
+      await refresh
+      expect(stored()).toMatchObject({ name: 'Renamed by the person', model: 'm2' })
+      expect(ids(stored())).toEqual(['m1', 'm2', 'm3'])
+    })
+  })
+
+  describe('what a write keeps', () => {
+    const LOST = 'lost:ciphertext-this-machine-cannot-read'
+    const others = () => [
+      gateway({ id: 'g2', name: 'Other gateway', apiKey: LOST, apiUrl: 'http://other.example/v1' }),
+      oauthSource({ id: 'o9', accessToken: LOST, refreshToken: 'lost:refresh-ciphertext' })
+    ]
+    const savedKeys = () => (store.value.aiSources as AISourcesConfig).sources.map(source => [source.id, source.apiKey, source.accessToken, source.refreshToken])
+
+    it('leaves the credentials of other accounts exactly as saved, those that cannot be decrypted included, when a read adds models', async () => {
+      const mgr = seedAccounts(gateway({ id: 'g1' }), ...others())
+      const before = savedKeys()
+      endpointLists('m1', 'm2', 'm3')
+      expect((await mgr.refreshSourceConfig('g1')).success).toBe(true)
+      expect(ids(stored('g1'))).toEqual(['m1', 'm2', 'm3'])
+      expect(savedKeys()).toEqual(before)
+      expect(stored('g2').apiKey).toBe(LOST)
+    })
+
+    it('leaves them as saved when a read records a refused key, too', async () => {
+      const mgr = seedAccounts(gateway({ id: 'g1' }), ...others())
+      const before = savedKeys()
+      endpointAnswers(403, 'denied')
+      await mgr.refreshSourceConfig('g1')
+      expect(stored('g1').keyRejected?.detail).toBe('denied')
+      expect(savedKeys()).toEqual(before)
+    })
+
+    it('still drops a read whose account is saved with another key, comparing through its decrypted key', async () => {
+      const mgr = seedAccounts(gateway({ id: 'g1', apiKey: 'enc:sk-secret' }), ...others())
+      let answer!: (response: Response) => void
+      proxyFetch.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+      const refresh = mgr.refreshSourceConfig('g1')
+      await vi.waitFor(() => expect(proxyFetch).toHaveBeenCalledTimes(1))
+      mgr.updateSource('g1', { apiKey: 'sk-new' })
+      answer(listing('m1', 'm2', 'm3'))
+      expect((await refresh).success).toBe(false)
+      expect(ids(stored('g1'))).toEqual(['m1', 'm2'])
+    })
+
+    it('writes an account saved as ciphertext once its key decrypts to the one the read used', async () => {
+      const mgr = seedAccounts(gateway({ id: 'g1', apiKey: 'enc:sk-secret' }), ...others())
+      endpointLists('m1', 'm2', 'm3')
+      await mgr.refreshSourceConfig('g1')
+      expect(ids(stored('g1'))).toEqual(['m1', 'm2', 'm3'])
+      expect(stored('g1').apiKey).toBe('enc:sk-secret')
+    })
+  })
+
+  describe('a read waiting for its turn', () => {
+    const resting = (count: number) => Array.from({ length: count }, (_, i) => gateway({
+      id: `g${i + 1}`, apiKey: `sk-${i + 1}`, apiUrl: `http://gateway${i + 1}.example/v1`, liveCatalog: true, availableModels: listed('m1', 'm2')
+    }))
+
+    async function runWithWaiting(change: (mgr: AISourceManager) => void): Promise<{ asked: string[]; configReads: number; run: Promise<void> }> {
+      const mgr = seedAccounts(...resting(6))
+      const release: Array<() => void> = []
+      const asked: string[] = []
+      proxyFetch.mockImplementation((url: string, init: { headers: { Authorization: string } }) => new Promise(resolve => {
+        asked.push(`${new URL(url).host} ${init.headers.Authorization}`)
+        release.push(() => resolve(listing('m1', 'm2')))
+      }))
+      const run = mgr.refreshStaleCatalogs('startup')
+      await vi.waitFor(() => expect(release).toHaveLength(4))
+      change(mgr)
+      // The reads that start from here on answer at once.
+      proxyFetch.mockImplementation(async (url: string, init: { headers: { Authorization: string } }) => {
+        asked.push(`${new URL(url).host} ${init.headers.Authorization}`)
+        return listing('m1', 'm2')
+      })
+      vi.mocked(getConfig).mockClear()
+      for (const finish of release) finish()
+      await run
+      return { asked, configReads: vi.mocked(getConfig).mock.calls.length, run }
+    }
+
+    it('is not made with the key an account had when the batch started, once the key changed', async () => {
+      const { asked, configReads } = await runWithWaiting(mgr => mgr.updateSource('g5', { apiKey: 'sk-new' }))
+      expect(asked.filter(line => line.startsWith('gateway5.'))).toEqual([])
+      expect(asked).toHaveLength(5)
+      expect(configReads).toBe(0)
+    })
+
+    it('is not made at all once the account was removed', async () => {
+      const { asked, configReads } = await runWithWaiting(mgr => { mgr.deleteSource('g6') })
+      expect(asked.filter(line => line.startsWith('gateway6.'))).toEqual([])
+      expect(configReads).toBe(0)
+    })
+
+    it('still asks an account the batch left alone at the next signal, with its new key', async () => {
+      const mgr = seedAccounts(...resting(6))
+      const release: Array<() => void> = []
+      proxyFetch.mockImplementation(() => new Promise(resolve => { release.push(() => resolve(listing('m1', 'm2'))) }))
+      const run = mgr.refreshStaleCatalogs('startup')
+      await vi.waitFor(() => expect(release).toHaveLength(4))
+      mgr.updateSource('g5', { apiKey: 'sk-new' })
+      for (let n = 0; n < 5; n++) { await vi.waitFor(() => expect(release.length).toBeGreaterThan(n)); release[n]() }
+      await run
+      proxyFetch.mockImplementation(async () => listing('m1', 'm2'))
+      await mgr.refreshStaleCatalogs('focus')
+      expect(proxyFetch.mock.calls.some(call => call[0].includes('gateway5.') && call[1].headers.Authorization === 'Bearer sk-new')).toBe(true)
+    })
+  })
+
+  describe('which read an answer belongs to', () => {
+    const six = () => Array.from({ length: 6 }, (_, i) => gateway({
+      id: `g${i + 1}`, apiKey: `sk-${i + 1}`, apiUrl: `http://gateway${i + 1}.example/v1`
+    }))
+
+    it('shares the capacity between batches: a later trigger queues behind the earlier one and never asks an account twice', async () => {
+      const mgr = seedAccounts(...six())
+      const release: Array<() => void> = []
+      const asked: string[] = []
+      let inFlight = 0
+      let peak = 0
+      proxyFetch.mockImplementation((url: string) => new Promise(resolve => {
+        asked.push(new URL(url).host)
+        inFlight++
+        peak = Math.max(peak, inFlight)
+        release.push(() => { inFlight--; resolve(listing('m1', 'm2', 'm3')) })
+      }))
+      const startup = mgr.refreshStaleCatalogs('startup')
+      await vi.waitFor(() => expect(release).toHaveLength(4))
+      mgr.deleteSource('g1')
+      const picker = mgr.refreshStaleCatalogs('picker')
+      await new Promise(resolve => setTimeout(resolve, 30))
+      expect(release).toHaveLength(4)
+      for (let released = 0; released < 6; released++) {
+        await vi.waitFor(() => expect(release.length).toBeGreaterThan(released))
+        release[released]()
+      }
+      await Promise.all([startup, picker])
+      expect(peak).toBe(4)
+      expect(asked.sort()).toEqual([1, 2, 3, 4, 5, 6].map(n => `gateway${n}.example`))
+    })
+
+    it('does not let a manual refresh add capacity to a batch already running', async () => {
+      const mgr = seedAccounts(...six())
+      const release: Array<() => void> = []
+      let inFlight = 0
+      let peak = 0
+      proxyFetch.mockImplementation(() => new Promise(resolve => {
+        inFlight++
+        peak = Math.max(peak, inFlight)
+        release.push(() => { inFlight--; resolve(listing('m1', 'm2', 'm3')) })
+      }))
+      const startup = mgr.refreshStaleCatalogs('startup')
+      await vi.waitFor(() => expect(release).toHaveLength(4))
+      const manual = mgr.refreshAllConfigs()
+      await new Promise(resolve => setTimeout(resolve, 30))
+      expect(release).toHaveLength(4)
+      // The person's refresh asks every account again, behind the batch that was already running.
+      for (let released = 0; released < 12; released++) {
+        await vi.waitFor(() => expect(release.length).toBeGreaterThan(released))
+        release[released]()
+      }
+      await Promise.all([startup, manual])
+      expect(proxyFetch).toHaveBeenCalledTimes(12)
+      expect(peak).toBe(4)
+    })
+
+    it('does not let the refusal of a read made with an earlier key reach an account saved back to it', async () => {
+      const mgr = seedAccounts(gateway())
+      let answer!: (response: Response) => void
+      proxyFetch.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+      const first = mgr.refreshStaleCatalogs('startup')
+      await vi.waitFor(() => expect(proxyFetch).toHaveBeenCalledTimes(1))
+      mgr.updateSource('g1', { apiKey: 'sk-other' })
+      mgr.updateSource('g1', { apiKey: 'sk-secret' })
+
+      endpointLists('m1', 'm2', 'm3')
+      await mgr.refreshStaleCatalogs('focus')
+      expect(proxyFetch).toHaveBeenCalledTimes(2)
+      expect(ids(stored())).toEqual(['m1', 'm2', 'm3'])
+
+      answer(new Response('old refusal', { status: 403 }))
+      await first
+      expect(stored().keyRejected).toBeUndefined()
+      await mgr.refreshStaleCatalogs('focus')
+      expect(proxyFetch).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not let the late refusal absorb the next ask of the restored key', async () => {
+      const mgr = seedAccounts(gateway())
+      let answer!: (response: Response) => void
+      proxyFetch.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+      const first = mgr.refreshStaleCatalogs('startup')
+      await vi.waitFor(() => expect(proxyFetch).toHaveBeenCalledTimes(1))
+      mgr.updateSource('g1', { apiKey: 'sk-other' })
+      mgr.updateSource('g1', { apiKey: 'sk-secret' })
+      answer(new Response('old refusal', { status: 403 }))
+      await first
+      expect(stored().keyRejected).toBeUndefined()
+
+      endpointLists('m1', 'm2', 'm3')
+      await mgr.refreshStaleCatalogs('focus')
+      expect(proxyFetch).toHaveBeenCalledTimes(2)
+      expect(ids(stored())).toEqual(['m1', 'm2', 'm3'])
+    })
+
+    const saveWholeAccount = (updates: Partial<AISource>) => {
+      expect(updateConfig({ aiSources: { version: 2, currentId: 'g1', sources: [{ ...stored(), ...updates }] } })).toMatchObject({ success: true })
+    }
+
+    it('ignores the old 403 after two whole-config saves restore a key, and asks at the next focus', async () => {
+      const mgr = seedAccounts(gateway())
+      let answer!: (response: Response) => void
+      proxyFetch.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+      const first = mgr.refreshStaleCatalogs('startup')
+      await vi.waitFor(() => expect(proxyFetch).toHaveBeenCalledTimes(1))
+      saveWholeAccount({ apiKey: 'sk-other' })
+      saveWholeAccount({ apiKey: 'sk-secret' })
+      answer(new Response('old refusal', { status: 403 }))
+      await first
+      expect(stored().keyRejected).toBeUndefined()
+
+      endpointLists('m1', 'm2', 'm3')
+      await mgr.refreshStaleCatalogs('focus')
+      expect(proxyFetch).toHaveBeenCalledTimes(2)
+      expect(ids(stored())).toEqual(['m1', 'm2', 'm3'])
+    })
+
+    it('asks a 404 endpoint once again even if the key changed and was restored without a refresh between edits', async () => {
+      const mgr = seedAccounts(gateway())
+      endpointAnswers(404, 'No model list')
+      await mgr.refreshStaleCatalogs('startup')
+      await mgr.refreshStaleCatalogs('focus')
+      expect(proxyFetch).toHaveBeenCalledTimes(1)
+
+      mgr.updateSource('g1', { apiKey: 'sk-other' })
+      mgr.updateSource('g1', { apiKey: 'sk-secret' })
+      await mgr.refreshStaleCatalogs('focus')
+      await mgr.refreshStaleCatalogs('focus')
+      expect(proxyFetch).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps the 404 stop across name, cosmetic URL and list edits through both save paths', async () => {
+      const mgr = seedAccounts(gateway())
+      endpointAnswers(404, 'No model list')
+      await mgr.refreshStaleCatalogs('startup')
+      const edits = [{ name: 'Renamed' }, { apiUrl: 'http://gateway.example/v1/' }, { availableModels: listed('m1') }]
+      for (const edit of edits) {
+        mgr.updateSource('g1', edit)
+        await mgr.refreshStaleCatalogs('focus')
+        expect(proxyFetch).toHaveBeenCalledTimes(1)
+      }
+      for (const edit of [{ name: 'Renamed again' }, { apiUrl: 'http://gateway.example/v1' }, { availableModels: listed('m1', 'm2') }]) {
+        saveWholeAccount(edit)
+        await mgr.refreshStaleCatalogs('focus')
+        expect(proxyFetch).toHaveBeenCalledTimes(1)
+      }
+    })
+
+    it('does not invalidate a pending read when an account write fails', async () => {
+      const mgr = seedAccounts(gateway())
+      let answer!: (response: Response) => void
+      proxyFetch.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+      const refresh = mgr.refreshSourceConfig('g1')
+      await vi.waitFor(() => expect(proxyFetch).toHaveBeenCalledTimes(1))
+      saveConfig.mockImplementationOnce(() => { throw new Error('Write failed') })
+      expect(() => mgr.updateSource('g1', { apiKey: 'sk-other' })).toThrow('Write failed')
+      answer(listing('m1', 'm2', 'm3'))
+      expect((await refresh).success).toBe(true)
+      expect(ids(stored())).toEqual(['m1', 'm2', 'm3'])
+    })
+  })
+
+  describe('where a saved list came from', () => {
+    const DEEPSEEK = { provider: 'deepseek', apiUrl: 'https://api.deepseek.com', apiKey: 'sk-vendor', model: 'deepseek-flash' }
+
+    it('keeps a vendor subset through the real first-run save, restart and startup refresh', async () => {
+      const endpoint = { ...DEEPSEEK, apiUrl: 'https://vendor.example/v1' }
+      endpointLists(endpoint.model)
+      const read = await fetchModels(endpoint.apiKey, endpoint.apiUrl)
+      expect(read.success).toBe(true)
+      const { models } = read.data as { models: AISource['availableModels'] }
+      const enterApp = vi.fn(async () => {})
+      await saveFirstRunSource(gateway({ ...endpoint, apiUrl: `${endpoint.apiUrl}/chat/completions`, availableModels: models }), {
+        config: null, setConfig: vi.fn(), enterApp
+      })
+      expect(enterApp).toHaveBeenCalledOnce()
+      forgetModelListReads()
+      const restarted = new AISourceManager()
+      expect(ids(stored())).toEqual([endpoint.model])
+      expect(stored().liveCatalog).toBe(true)
+      await restarted.refreshStaleCatalogs('startup')
+      expect(proxyFetch).toHaveBeenCalledTimes(2)
+      expect(ids(stored())).toEqual([endpoint.model])
+    })
+
+    it('recognizes a vendor listing even when its single model was typed and keeps that mark after restart', async () => {
+      const endpoint = { ...DEEPSEEK, apiUrl: 'https://vendor.example/v1' }
+      noteModelListRead(endpoint.apiKey, endpoint.apiUrl, [{ id: endpoint.model }])
+      const first = new AISourceManager()
+      first.addSource(gateway({ ...endpoint, availableModels: [{ id: endpoint.model, name: 'Flash', userAdded: true }] }))
+      expect(stored().availableModels[0].userAdded).toBe(true)
+      forgetModelListReads()
+      const restarted = new AISourceManager()
+      expect(stored().availableModels).toEqual([{ id: endpoint.model, name: 'Flash', userAdded: true }])
+      expect(stored().liveCatalog).toBe(true)
+      restarted.updateSource('g1', { name: 'Renamed' })
+      expect(stored().liveCatalog).toBe(true)
+      endpointLists(endpoint.model)
+      await restarted.refreshStaleCatalogs('startup')
+      expect(proxyFetch).toHaveBeenCalledOnce()
+      expect(stored().availableModels).toEqual([{ id: endpoint.model, name: endpoint.model, userAdded: true }])
+    })
+
+    it('does not overwrite a typed built-in model on startup even without evidence the vendor listed it', () => {
+      const typed = { id: DEEPSEEK.model, name: 'Flash', userAdded: true as const }
+      seedAccounts(gateway({ ...DEEPSEEK, apiUrl: 'https://vendor.example/v1', availableModels: [typed] }))
+      expect(stored().availableModels).toEqual([typed])
+      expect(stored().liveCatalog).toBeUndefined()
+    })
+
+    it('keeps the subset a vendor gateway listed as that account\'s own list across a restart, and keeps asking the gateway', async () => {
+      noteModelListRead('sk-vendor', 'https://api.deepseek.com', [{ id: 'deepseek-flash' }])
+      seed({ currentId: null, sources: [] })
+      const first = new AISourceManager()
+      first.addSource(gateway({ ...DEEPSEEK, availableModels: [{ id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash' }] }))
+      expect(stored()).toMatchObject({ liveCatalog: true })
+
+      saveConfig.mockClear()
+      const restarted = new AISourceManager()
+      expect(saveConfig).not.toHaveBeenCalled()
+      expect(ids(stored())).toEqual(['deepseek-flash'])
+      endpointLists('deepseek-flash')
+      await restarted.refreshStaleCatalogs('startup')
+      expect(proxyFetch).toHaveBeenCalledTimes(1)
+      expect(ids(stored())).toEqual(['deepseek-flash'])
+    })
+
+    it('does not take a list no read vouches for, so the curated sync keeps its account', () => {
+      seed({ currentId: null, sources: [] })
+      const mgr = new AISourceManager()
+      mgr.addSource(gateway({ ...DEEPSEEK, availableModels: [{ id: 'deepseek-flash', name: 'x' }] }))
+      expect(stored().liveCatalog).toBeUndefined()
+      noteModelListRead('sk-vendor', 'https://api.deepseek.com', [{ id: 'other-key-model' }])
+      mgr.addSource(gateway({ ...DEEPSEEK, id: 'g2', availableModels: [{ id: 'deepseek-flash', name: 'x' }] }))
+      expect(stored('g2').liveCatalog).toBeUndefined()
+    })
+
+    it('marks a list read from this very endpoint, typed models aside, when an account is added', () => {
+      noteModelListRead('sk-secret', 'http://gateway.example/v1', [{ id: 'm1' }, { id: 'm2' }])
+      seed({ currentId: null, sources: [] })
+      const mgr = new AISourceManager()
+      mgr.addSource(gateway({ availableModels: [{ id: 'mine', name: 'mine', userAdded: true }, ...listed('m1', 'm2')] }))
+      expect(stored().liveCatalog).toBe(true)
+    })
+
+    it('does not mark the list of another key or address as read from this one', () => {
+      noteModelListRead('sk-someone-else', 'http://gateway.example/v1', [{ id: 'm1' }, { id: 'm2' }])
+      noteModelListRead('sk-secret', 'http://elsewhere.example/v1', [{ id: 'm1' }, { id: 'm2' }])
+      seed({ currentId: null, sources: [] })
+      const mgr = new AISourceManager()
+      mgr.addSource(gateway({ availableModels: listed('m1', 'm2') }))
+      expect(stored().liveCatalog).toBeUndefined()
+    })
+
+    it('keeps the mark when the person saves the form again with the same list, or fewer models, or a new name', () => {
+      const mgr = seedAccounts(gateway({ liveCatalog: true, availableModels: listed('m1', 'm2', 'm3') }))
+      mgr.updateSource('g1', { name: 'Renamed', availableModels: listed('m1', 'm2', 'm3'), apiKey: 'sk-secret', apiUrl: 'http://gateway.example/v1' })
+      expect(stored()).toMatchObject({ name: 'Renamed', liveCatalog: true })
+      mgr.updateSource('g1', { availableModels: listed('m1', 'm3') })
+      expect(stored().liveCatalog).toBe(true)
+      mgr.updateSource('g1', { apiUrl: 'http://gateway.example/v1/' })
+      expect(stored().liveCatalog).toBe(true)
+    })
+
+    it('drops the mark when the saved list holds a model nothing says the endpoint listed', () => {
+      const mgr = seedAccounts(gateway({ liveCatalog: true, availableModels: listed('m1', 'm2') }))
+      mgr.updateSource('g1', { availableModels: listed('m1', 'typed-by-an-old-client') })
+      expect(stored().liveCatalog).toBeUndefined()
+    })
+
+    it('takes a list a read of the new endpoint vouches for after a key change, and not otherwise', () => {
+      const mgr = seedAccounts(gateway({ liveCatalog: true, availableModels: listed('m1', 'm2') }))
+      mgr.updateSource('g1', { apiKey: 'sk-new', availableModels: listed('m1', 'm2') })
+      expect(stored().liveCatalog).toBeUndefined()
+      noteModelListRead('sk-newer', 'http://gateway.example/v1', [{ id: 'm1' }, { id: 'm2' }, { id: 'm9' }])
+      mgr.updateSource('g1', { apiKey: 'sk-newer', availableModels: listed('m1', 'm9') })
+      expect(stored().liveCatalog).toBe(true)
+    })
+
+    it('cannot be claimed by a client', () => {
+      const mgr = seedAccounts(gateway())
+      mgr.updateSource('g1', { liveCatalog: true } as Partial<AISource>)
+      expect(stored().liveCatalog).toBeUndefined()
+    })
+  })
+
+  describe('the key every path uses', () => {
+    const PADDED = '\u200B sk-padded\u2060\n'
+
+    it('is stored without invisible padding when an account is added or edited', () => {
+      seed({ currentId: null, sources: [] })
+      const mgr = new AISourceManager()
+      mgr.addSource(gateway({ apiKey: PADDED }))
+      expect(stored().apiKey).toBe('sk-padded')
+      mgr.updateSource('g1', { apiKey: '\u00A0sk-edited\uFEFF' })
+      expect(stored().apiKey).toBe('sk-edited')
+    })
+
+    it('is the one the chat sends, even for an account saved with padding before', () => {
+      seed({ currentId: 'g1', sources: [gateway({ apiKey: PADDED })] })
+      const backend = new AISourceManager().getBackendConfig()
+      expect(backend?.key).toBe('sk-padded')
+    })
+
+    it('is the one the model list asks with', async () => {
+      const mgr = seedAccounts(gateway({ apiKey: PADDED }))
+      endpointLists('m1', 'm2')
+      await mgr.refreshSourceConfig('g1')
+      expect(proxyFetch.mock.calls[0][1].headers.Authorization).toBe('Bearer sk-padded')
+    })
+
+    it('does not count as a key change when only the padding differs, and a key of nothing but padding is no key', async () => {
+      const mgr = seedAccounts(gateway({ keyRejected: { detail: 'denied', at: 't' } }))
+      mgr.updateSource('g1', { apiKey: ' sk-secret\u200B' })
+      expect(stored().keyRejected).toBeDefined()
+
+      const blank = seedAccounts(gateway({ apiKey: '\u200B \u2060' }))
+      endpointLists('m1')
+      await blank.refreshStaleCatalogs('startup')
+      expect(proxyFetch).not.toHaveBeenCalled()
+    })
+
+    it('is the same key for an account saved with padding before, when the form sends it without', () => {
+      const mgr = seedAccounts(gateway({ apiKey: PADDED, keyRejected: { detail: 'denied', at: 't' }, liveCatalog: true }))
+      mgr.updateSource('g1', { apiKey: 'sk-padded', name: 'Renamed' })
+      expect(stored()).toMatchObject({ apiKey: 'sk-padded', keyRejected: { detail: 'denied' }, liveCatalog: true })
+    })
+
+    it('leaves a login account\'s token alone', () => {
+      const oauth = oauthSource({ accessToken: ' token-with-spaces ' })
+      seed({ currentId: 'o1', sources: [oauth] })
+      const mgr = new AISourceManager()
+      mgr.updateSource('o1', { name: 'Renamed' })
+      expect((store.value.aiSources as AISourcesConfig).sources[0].accessToken).toBe(' token-with-spaces ')
+    })
+  })
+
+  describe('the manual refresh', () => {
+    it('reads API-key accounts with the others and reports a refused key as failed', async () => {
+      const mgr = seedAccounts(gateway(), gateway({ id: 'g2', apiKey: 'sk-two', apiUrl: 'http://two.example/v1' }), gateway({ id: 'g3', provider: 'anthropic', apiUrl: 'https://api.anthropic.com' }))
+      proxyFetch.mockImplementation(async (url: string) => url.includes('two.example') ? new Response(REFUSAL_403, { status: 403 }) : listing('m1', 'm2', 'm3'))
+      expect(await mgr.refreshAllConfigs()).toEqual({ degradedSourceIds: [], failedSourceIds: ['g2'] })
+      expect(ids(stored('g1'))).toEqual(['m1', 'm2', 'm3'])
+      expect(proxyFetch).toHaveBeenCalledTimes(2)
+    })
+
+    it('counts as the account\'s read, so the next signal does not repeat it', async () => {
+      const mgr = seedAccounts(gateway())
+      endpointLists('m1', 'm2')
+      await mgr.refreshAllConfigs()
+      await mgr.refreshStaleCatalogs('focus')
+      expect(proxyFetch).toHaveBeenCalledTimes(1)
     })
   })
 })

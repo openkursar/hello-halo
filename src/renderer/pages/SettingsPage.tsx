@@ -30,7 +30,7 @@ import {
   RecommendSection
 } from '../components/settings'
 
-const FOCUS_SECTION = { 'claude-code': 'advanced', codex: 'advanced', proxy: 'system', 'remote-access': 'remote', 'work-mailbox': 'message-channels' } as const
+const FOCUS_SECTION = { 'claude-code': 'advanced', codex: 'advanced', proxy: 'system', 'remote-access': 'remote', 'work-mailbox': 'message-channels', 'team-turn-timeout': 'advanced' } as const
 
 const USER_SCROLL_EVENTS = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const
 
@@ -75,12 +75,20 @@ export function SettingsPage() {
   useEffect(() => {
     if (!settingsFocus) return
     useAppStore.getState().clearSettingsFocus()
+    if (settingsFocus === 'team-turn-timeout' && showNodeSettings) {
+      releaseHold.current?.()
+      setActiveSection('advanced')
+      const input = document.getElementById('team-turn-timeout')
+      input?.focus({ preventScroll: true })
+      input?.scrollIntoView({ block: 'center' })
+      return
+    }
     if (isRemoteMode || !mainRef.current || !contentRef.current) return
     const sectionId = FOCUS_SECTION[settingsFocus]
     setActiveSection(sectionId)
     releaseHold.current?.()
     releaseHold.current = holdSectionAtTop(mainRef.current, contentRef.current, sectionId)
-  }, [settingsFocus, isRemoteMode])
+  }, [settingsFocus, isRemoteMode, showNodeSettings])
 
   useEffect(() => () => releaseHold.current?.(), [])
 

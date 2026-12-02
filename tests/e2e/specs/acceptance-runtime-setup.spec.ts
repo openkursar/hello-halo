@@ -4,6 +4,7 @@ import type { Page } from '@playwright/test'
 import { test, expect, acceptance } from '../fixtures/acceptance-app'
 import { navigateToSettings } from '../fixtures/helpers'
 import { startRuntimeRegistry } from '../fixtures/runtime-registry'
+import { openRuntimeDownload } from '../fixtures/engine-setup'
 
 const names = { anthropic: 'Claude Code', codex: 'Codex' }
 const journeys = ['recommended', 'mirror', 'local-selection', 'cancel-retry', 'offline-reuse', 'panel-reopen', 'latest-intent', 'state-isolation'] as const
@@ -25,7 +26,8 @@ for (const engine of ['anthropic', 'codex'] as const) {
       const registry = await startRuntimeRegistry(engine)
       try {
         const panel = await openSetup(window, engine)
-        await expect(panel.getByText(`No ${names[engine]} installations added yet.`, { exact: true })).toBeVisible()
+        await expect(panel.getByRole('button', { name: 'Scan for installations', exact: true })).toBeVisible()
+        await openRuntimeDownload(panel)
         await panel.getByText(/^Source settings/).click()
         await panel.getByLabel('Download source', { exact: true }).selectOption('custom')
         await panel.getByLabel('Mirror base URL', { exact: true }).fill(registry.baseUrl)
@@ -36,7 +38,6 @@ for (const engine of ['anthropic', 'codex'] as const) {
         const readConfig = () => JSON.parse(readFileSync(configFile, 'utf8'))
         expect(readConfig().agent.sdkEngine).toBe('halo')
         if (journey === 'local-selection') {
-          await panel.getByText('Connect local installation', { exact: true }).click()
           await panel.getByText('Enter path manually', { exact: true }).click()
           await panel.getByLabel(`${names[engine]} path`, { exact: true }).fill(registry.receipt.executable)
           await panel.getByRole('button', { name: 'Check path', exact: true }).click()
@@ -51,11 +52,13 @@ for (const engine of ['anthropic', 'codex'] as const) {
         if (journey === 'state-isolation') {
           const other = engine === 'codex' ? 'anthropic' : 'codex'
           const otherPanel = await openSetup(window, other)
+          await expect(otherPanel.getByRole('button', { name: 'Scan for installations', exact: true })).toBeVisible()
+          await openRuntimeDownload(otherPanel)
           await otherPanel.getByText(/^Source settings/).click()
           await expect(otherPanel.getByLabel('Download source', { exact: true })).not.toHaveValue('custom')
           await expect(otherPanel.getByLabel('Mirror base URL', { exact: true })).toHaveCount(0)
-          await expect(otherPanel.getByText(`No ${names[other]} installations added yet.`, { exact: true })).toBeVisible()
           await openSetup(window, engine)
+          await openRuntimeDownload(panel)
           if (!await panel.getByLabel('Download source', { exact: true }).isVisible()) await panel.getByText(/^Source settings/).click()
           await expect(panel.getByLabel('Download source', { exact: true })).toHaveValue('custom')
           await expect(panel.getByLabel('Mirror base URL', { exact: true })).toHaveValue(registry.baseUrl)

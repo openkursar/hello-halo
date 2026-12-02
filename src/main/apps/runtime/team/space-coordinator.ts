@@ -11,6 +11,7 @@
  */
 
 import { parseTeamSessionKey } from '../../../../shared/apps/im-keys'
+import { teamTimeoutNotice, type TeamTimeoutNotice } from '../../../../shared/apps/team-turn-timeout'
 import { isRemoteMember, parseSpaceCoordinatorAppId } from '../../../../shared/apps/team-types'
 import type { TeamEnvelope, TeamTriggerContext } from '../../../../shared/apps/team-types'
 import type { TeamStore } from '../../team'
@@ -30,7 +31,7 @@ export interface CoordinatorDeliveryRequest {
   /** What the transcript keeps: the raw body plus rendering metadata. */
   persist: {
     content: string
-    metadata: {
+    metadata: TeamTimeoutNotice & {
       requestId?: string
       teamId: string
       epochId: string
@@ -125,6 +126,7 @@ export function createCoordinatorDelivery(deps: {
           teamName: team.name,
           fromMemberName,
           teamTriggerKind: trigger.kind ?? 'message',
+          ...(trigger.kind === 'member_stopped' && trigger.fromAppId === null ? teamTimeoutNotice(trigger.turnEnded) : undefined),
         },
       },
     })

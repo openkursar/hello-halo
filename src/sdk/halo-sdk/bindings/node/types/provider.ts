@@ -185,6 +185,12 @@ export interface ProviderRequest {
 // ProviderResponse
 // ---------------------------------------------------------------------------
 
+interface RefusalDetails {
+  type: 'refusal';
+  category?: string | null;
+  explanation?: string | null;
+}
+
 /** A normalized response returned by any provider adapter. */
 export interface ProviderResponse {
   /** Provider-assigned message / request identifier */
@@ -193,6 +199,7 @@ export interface ProviderResponse {
   content: ContentBlock[];
   /** Why the model stopped generating */
   stopReason: StopReason;
+  stopDetails?: RefusalDetails;
   /** Token usage for billing / budget tracking */
   usage: UsageInfo;
   /** The model that produced this response (as reported by the provider) */
@@ -221,7 +228,7 @@ export type StreamEvent =
   | { type: 'input_json_delta'; index: number; partialJson: string }
   | { type: 'signature_delta'; index: number; signature: string }
   | { type: 'content_block_stop'; index: number }
-  | { type: 'message_delta'; stopReason?: StopReason; usage?: Partial<UsageInfo> }
+  | { type: 'message_delta'; stopReason?: StopReason; stopDetails?: RefusalDetails; usage?: Partial<UsageInfo> }
   | {
       type: 'message_stop';
       /**

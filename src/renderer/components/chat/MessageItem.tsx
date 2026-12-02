@@ -34,6 +34,8 @@ import { TokenUsageIndicator } from './TokenUsageIndicator'
 import { truncateText, getToolFriendlyFormat } from './thought-utils'
 import type { Message, Thought, ThoughtsSummary } from '../../types'
 import { TurnErrorBubble } from './TurnErrorBubble'
+import { TeamTurnNotice } from './TeamTurnNotice'
+import { readTeamTurnTimeoutMs } from '../../../shared/reply-ending'
 import { ReplyEndingNote } from './ReplyEndingNote'
 import { InjectionAnnotation } from './InjectionAnnotation'
 import { useTranslation } from '../../i18n'
@@ -356,12 +358,13 @@ export const MessageItem = memo(function MessageItem({ message, previousCost = 0
   // Error-only message (no content): render standalone error block without bubble wrapper.
   // Treat whitespace-only content as empty — the empty-response repair placeholder
   // (a single space) must not mask the error block behind a blank bubble.
-  const isErrorOnly = !isUser && !message.content?.trim() && !!message.error && !isWorking
+  const timeoutMs = !isUser ? readTeamTurnTimeoutMs(message.metadata?.teamTurnTimeoutMs) : undefined
+  const isErrorOnly = !isUser && !message.content?.trim() && (!!message.error || !!timeoutMs) && !isWorking
 
   // Message bubble content
   const bubble = isErrorOnly ? (
     <div className={`${!isInContainer ? 'w-[85%]' : 'w-full'}`}>
-      <TurnErrorBubble error={message.error ?? ''} />
+      {timeoutMs ? <TeamTurnNotice timeoutMs={timeoutMs} /> : <TurnErrorBubble error={message.error ?? ''} />}
       {!!additions?.length && <InjectionAnnotation messages={additions} />}
     </div>
   ) : (
@@ -413,12 +416,12 @@ export const MessageItem = memo(function MessageItem({ message, previousCost = 0
         <SourceChips sources={message.sources} />
       )}
 
-      {!isUser && !hideEnding && message.metadata?.ending && (
+      {!isUser && !timeoutMs && !hideEnding && message.metadata?.ending && (
         <ReplyEndingNote ending={message.metadata.ending} hasAnswer={!!message.content?.trim()} />
       )}
 
-      {/* Persisted error - shown for assistant messages that failed (e.g., 429 rate limit) */}
-      {!isUser && message.error && <TurnErrorBubble error={message.error} inline />}
+      {timeoutMs ? <TeamTurnNotice timeoutMs={timeoutMs} />
+        : !isUser && message.error && <TurnErrorBubble error={message.error} inline />}
 
       {/* A user message that failed to send carries a compact red marker so a
           non-delivery is never mistaken for delivered — the bubble itself shows the

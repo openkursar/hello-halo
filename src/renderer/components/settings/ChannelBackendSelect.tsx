@@ -22,6 +22,7 @@ export interface ChannelBackendApp {
   id: string
   status: AppStatus
   spec: { name: string; type: string }
+  collaborationOnly?: true
 }
 
 /** The instance fields this control owns. */
@@ -137,7 +138,7 @@ export function ChannelBackendSelect({
     }
   }
 
-  const offeredApps = pickableDigitalHumans(automationApps, teams)
+  const offeredApps = pickableDigitalHumans(automationApps)
   const selectable = offerableTeams(teams)
   const selected = encodeTarget(value)
   const boundTeam = value.teamId ? teams.find((tm) => tm.id === value.teamId) : undefined

@@ -14,6 +14,7 @@ pub struct ResponseCollector {
     thinking: BTreeMap<usize, (String, String)>,
     tools: BTreeMap<usize, (Value, Value, String)>,
     stop: Value,
+    stop_details: Option<Value>,
     usage: Value,
 }
 impl ResponseCollector {
@@ -27,6 +28,7 @@ impl ResponseCollector {
             thinking: BTreeMap::new(),
             tools: BTreeMap::new(),
             stop: json!("end_turn"),
+            stop_details: None,
             usage: json!({"input_tokens":0,"output_tokens":0}),
         }
     }
@@ -87,6 +89,9 @@ impl ResponseCollector {
                 if truthy(&event["stopReason"]) {
                     self.stop = event["stopReason"].clone();
                 }
+                if let Some(details) = event.get("stopDetails").filter(|value| value.is_object()) {
+                    self.stop_details = Some(details.clone());
+                }
                 if let Some(usage) = event["usage"].as_object() {
                     if !self.usage.is_object() {
                         self.usage = json!({});
@@ -127,7 +132,11 @@ impl ResponseCollector {
             content.push(json!({"type":"text","text":text}));
         }
         content.extend(self.content);
-        json!({"id":self.id,"content":content,"stopReason":self.stop,"usage":self.usage,"model":self.model})
+        let mut response = json!({"id":self.id,"content":content,"stopReason":self.stop,"usage":self.usage,"model":self.model});
+        if let Some(details) = self.stop_details {
+            response["stopDetails"] = details;
+        }
+        response
     }
 }
 

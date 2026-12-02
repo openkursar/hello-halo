@@ -27,15 +27,16 @@ vi.mock('../../../src/main/services/proxy-fetch', () => ({
 import { createBalancer } from '../../../src/main/openai-compat-router/balancing'
 import { encodeBackendConfig } from '../../../src/main/openai-compat-router/utils'
 import { createApp } from '../../../src/main/openai-compat-router/server/router'
-import { replaceGroupBalancer } from '../../../src/main/openai-compat-router/server/group-balancer'
+import { getGroupHealth, replaceGroupBalancer } from '../../../src/main/openai-compat-router/server/group-balancer'
 import { setGroupPlanResolver, type GroupPlan } from '../../../src/main/openai-compat-router/server/request-groups'
 import type { AnthropicRequest, BackendConfig } from '../../../src/main/openai-compat-router/types'
 import { eventStreamFrame } from '../../e2e/fixtures/acceptance-kiro-upstream'
-import { handleGroupMessagesRequest } from '../../../src/main/openai-compat-router/server/group-dispatch'
+import { ATTEMPT_FIRST_CONTENT_TIMEOUT_MS, handleGroupMessagesRequest } from '../../../src/main/openai-compat-router/server/group-dispatch'
 
 const CONFIGS: Record<string, BackendConfig> = {
   openai: { sourceId: 'openai', url: 'http://openai.test/v1/chat/completions', key: 'k1', model: 'gpt-x', apiType: 'chat_completions' },
   claude: { sourceId: 'claude', url: 'http://claude.test/v1/messages', key: 'k2', model: 'claude-x', apiType: 'anthropic_passthrough' },
+  native: { sourceId: 'native', url: 'https://api.anthropic.com/v1/messages', key: 'fixture', model: 'claude-x', apiType: 'anthropic_passthrough' },
   backup: { sourceId: 'backup', url: 'http://backup.test/v1/chat/completions', key: 'k3', model: 'backup-x', apiType: 'chat_completions' },
   kiro: { sourceId: 'kiro', url: 'http://kiro.test/generateAssistantResponse', key: 'k4', model: 'claude-sonnet-4', apiType: 'kiro' },
 }
@@ -151,11 +152,11 @@ const kiroContent = (text: string) => eventStreamFrame(
   { content: text },
 )
 
-function timedAsk(res: TimedConnection) {
+function timedAsk(res: TimedConnection, plan = planOf('kiro', 'backup')) {
   return handleGroupMessagesRequest(
     { model: 'halo-auto', stream: true, max_tokens: 100, messages: [{ role: 'user', content: 'hello' }] } as AnthropicRequest,
     { url: 'https://halo-group.invalid/v1/chat/completions', key: 'fixture', model: 'halo-auto' },
-    planOf('kiro', 'backup'), res as never, {},
+    plan, res as never, {},
   )
 }
 
@@ -224,7 +225,173 @@ describe('Kiro group deadlines through the real handler', () => {
   })
 })
 
+describe('Anthropic refusal routing on the wire', () => {
+  const plan = planOf('claude', 'backup')
+  const start = anthropicFrame('message_start', { message: { id: 'm', type: 'message', role: 'assistant', model: 'claude-x', content: [], usage: { input_tokens: 3, output_tokens: 0 } } })
+  const details = { type: 'refusal', category: 'policy', explanation: 'The provider declined this request.' }
+  const refusal = anthropicFrame('message_delta', { delta: { stop_reason: 'refusal', stop_details: details }, usage: { output_tokens: 4 } })
+  const usage = anthropicFrame('message_delta', { delta: {}, usage: { output_tokens: 37 } })
+  const stop = anthropicFrame('message_stop', {})
+
+  beforeEach(() => {
+    upstreams.set('backup.test', () => openAiText('from backup'))
+  })
+
+  function expectRefusal(text: string, outputTokens: number) {
+    expect(hosts()).toEqual(['claude'])
+    const events = text.split('\n').filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5)))
+    expect(events.map(event => event.type)).toEqual(['message_start', 'message_delta', 'message_stop'])
+    expect(events[1]).toMatchObject({ delta: { stop_reason: 'refusal', stop_details: details }, usage: { input_tokens: 3, output_tokens: outputTokens } })
+    const health = getGroupHealth({ ...plan, members: plan.members.map(entry => entry.member) })
+    expect(health[0]).toMatchObject({ state: 'ready', failures: 0, lastFailureAt: null, rest: null })
+  }
+
+  function openStream(initial: string) {
+    let body!: ReadableStreamDefaultController<Uint8Array>
+    const cancelled = vi.fn()
+    upstreams.set('claude.test', init => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        body = controller
+        controller.enqueue(Buffer.from(initial))
+        init.signal?.addEventListener('abort', () => controller.error(new Error('aborted')), { once: true })
+      },
+      cancel: cancelled,
+    })))
+    return {
+      send: (text: string) => body.enqueue(Buffer.from(text)),
+      close: () => { if (!cancelled.mock.calls.length && !seen[0]?.signal?.aborted) body.close() },
+      cancelled,
+    }
+  }
+
+  it.each([['message_stop', stop], ['[DONE]', 'data: [DONE]\n\n']])('ends a refusal on %s without waiting for the connection to close', async (_name, terminal) => {
+    vi.useFakeTimers()
+    const stream = openStream(start + refusal + usage + terminal)
+    const res = new TimedConnection()
+    const done = timedAsk(res, plan)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(res.writableEnded).toBe(true)
+      expectRefusal(res.chunks.join(''), 37)
+      expect(stream.cancelled).toHaveBeenCalledOnce()
+    } finally {
+      stream.close()
+      await done
+    }
+  })
+
+  it('commits the refusing account before the first-content deadline while later usage is pending', async () => {
+    vi.useFakeTimers()
+    const stream = openStream(start + refusal)
+    const res = new TimedConnection()
+    const done = timedAsk(res, plan)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(res.chunks.join('')).toContain('event: message_start')
+      await vi.advanceTimersByTimeAsync(ATTEMPT_FIRST_CONTENT_TIMEOUT_MS + 1)
+      expect(hosts()).toEqual(['claude'])
+      expect(res.writableEnded).toBe(false)
+      stream.send(usage + stop)
+      await vi.advanceTimersByTimeAsync(1)
+      expectRefusal(res.chunks.join(''), 37)
+    } finally {
+      stream.close()
+      await done
+    }
+  })
+
+  it('keeps a refusal when the provider follows it with usage and a stream error', async () => {
+    upstreams.set('claude.test', () => sse(start, refusal, usage, anthropicFrame('error', { error: { type: 'api_error', message: 'late error' } })))
+    const { text } = await ask(plan)
+    expectRefusal(text, 37)
+  })
+
+  it('recognizes a refusal whose final data line has no trailing newline', async () => {
+    upstreams.set('claude.test', () => sse(start, refusal.trimEnd()))
+    const { text } = await ask(plan)
+    expectRefusal(text, 4)
+  })
+
+  function disconnectAfter(tail: string) {
+    upstreams.set('claude.test', () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Buffer.from(start + tail))
+        // A stream error discards unread bytes; deliver the final chunk before cutting the connection.
+        setImmediate(() => controller.error(new Error('connection reset')))
+      },
+    })))
+  }
+
+  it.each([['a complete refusal', refusal], ['an unterminated refusal', refusal.trimEnd()]])('keeps %s when the connection resets', async (_name, tail) => {
+    disconnectAfter(tail)
+    const { text } = await ask(plan)
+    expectRefusal(text, 4)
+  })
+
+  it.each([
+    ['an unterminated text delta', anthropicFrame('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'partial answer' } }).trimEnd()],
+    ['a truncated refusal', refusal.trimEnd().slice(0, -1)],
+  ])('still tries the backup for %s when the connection resets', async (_name, tail) => {
+    disconnectAfter(tail)
+    const { text } = await ask(plan)
+    expect(hosts()).toEqual(['claude', 'backup'])
+    expect(text).toContain('from backup')
+    expect(text).not.toContain('partial answer')
+    expect(text).not.toContain(details.explanation)
+  })
+
+  it('keeps the refusal explanation and final usage from an unterminated accounting update', async () => {
+    const accounting = anthropicFrame('message_delta', { delta: { stop_details: null }, usage: { output_tokens: 37 } })
+    upstreams.set('claude.test', () => sse(start, refusal, accounting.trimEnd()))
+    const { text } = await ask(plan)
+    expectRefusal(text, 37)
+  })
+
+  it('delivers ordinary repaired text from the first account', async () => {
+    upstreams.set('claude.test', () => anthropicText('from claude'))
+    const { text } = await ask(plan)
+    expect(hosts()).toEqual(['claude'])
+    expect(text).toContain('from claude')
+    expect(text).toContain('"stop_reason":"end_turn"')
+  })
+
+  it.each([
+    ['an empty reply', stop],
+    ['a stream error before any answer', anthropicFrame('error', { error: { type: 'api_error', message: 'upstream error' } })],
+    ['an unterminated ordinary data line', anthropicFrame('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'unterminated' } }).trimEnd()],
+  ])('still tries the backup after %s', async (_name, tail) => {
+    upstreams.set('claude.test', () => sse(start, tail))
+    const { text } = await ask(plan)
+    expect(hosts()).toEqual(['claude', 'backup'])
+    expect(text).toContain('from backup')
+    expect(text).not.toContain('unterminated')
+  })
+
+  it('forwards an official Anthropic refusal byte-for-byte', async () => {
+    const wire = start + refusal + usage + stop
+    upstreams.set('api.anthropic.com', () => sse(wire))
+    const { text } = await ask(planOf('native', 'backup'))
+    expect(hosts()).toEqual(['api.anthropic.com'])
+    expect(text).toBe(wire)
+  })
+})
+
 describe('a group on the wire', () => {
+  describe.each(['openai', 'claude'])('retry policy of a single %s member', member => {
+    it.each([
+      { name: 'quota code', body: { code: 'insufficient_quota', message: 'Request refused' }, stop: true },
+      { name: 'balance reason beyond the preview', body: { error: { type: 'rate_limit_error', message: `${'Please try again. '.repeat(40)}Insufficient balance` } }, stop: true },
+      { name: 'transient limit despite an upstream retry veto', body: { error: { type: 'rate_limit_error', message: 'Too many requests' } }, stop: false },
+    ])('keeps the router decision for $name', async ({ body, stop }) => {
+      upstreams.set(`${member}.test`, () => json(429, body, { 'x-should-retry': 'false' }))
+      const { response, text } = await ask(planOf(member), { stream: false })
+      expect(hosts()).toEqual([member])
+      expect(response.status).toBe(429)
+      expect(response.headers.get('x-should-retry')).toBe(stop ? 'false' : null)
+      expect(JSON.parse(text).error.message.length).toBeLessThanOrEqual(400)
+    })
+  })
+
   it('sends the first member\'s reply, translated for the engine', async () => {
     upstreams.set('openai.test', () => openAiText('hello from openai'))
     const { response, text } = await ask(planOf('openai', 'claude'))

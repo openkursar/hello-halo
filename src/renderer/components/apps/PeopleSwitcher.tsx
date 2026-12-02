@@ -5,7 +5,6 @@
 
 import { useEffect, useMemo } from 'react'
 import { useAppsStore } from '../../stores/apps.store'
-import { useTeamStore } from '../../stores/team.store'
 import { pickableDigitalHumans } from '../../utils/people-model'
 import { resolveSpecI18n } from '../../utils/spec-i18n'
 import { useTranslation, getCurrentLanguage } from '../../i18n'
@@ -23,7 +22,6 @@ export function PeopleSwitcher({ selectedAppId, onSelect }: PeopleSwitcherProps)
   const { t } = useTranslation()
   const apps = useAppsStore(s => s.apps)
   const appStates = useAppsStore(s => s.appStates)
-  const teams = useTeamStore(s => s.teams)
 
   // A deep link (notification, team) loads only the opened person; runtime
   // states for everyone come from startup and live status events.
@@ -34,7 +32,7 @@ export function PeopleSwitcher({ selectedAppId, onSelect }: PeopleSwitcherProps)
 
   const language = getCurrentLanguage()
   const items = useMemo<DetailSwitcherItem[]>(
-    () => pickableDigitalHumans(apps, teams)
+    () => pickableDigitalHumans(apps)
       .map(app => {
         const spec = resolveSpecI18n(app.spec, language)
         const name = spec.name || app.id
@@ -70,7 +68,7 @@ export function PeopleSwitcher({ selectedAppId, onSelect }: PeopleSwitcherProps)
           ),
         }
       }),
-    [apps, appStates, teams, language, t]
+    [apps, appStates, language, t]
   )
 
   return (

@@ -17,6 +17,7 @@ import {
 import { runConfigProbe, emitConfigChange } from '../services/health'
 import { isSelected, type AISourcesConfig, type AISource } from '../../shared/types'
 import { configRpc } from '../../shared/rpc/contracts/config.contract'
+import { logHost } from '../../shared/log-fields'
 import { registerRawRpcHandlers } from './rpc'
 
 export function registerConfigHandlers(): void {
@@ -82,7 +83,7 @@ export function registerConfigHandlers(): void {
           console.log('[Settings] config:set - Current source:', {
             name: currentSource.name,
             provider: currentSource.provider,
-            apiUrl: currentSource.apiUrl,
+            host: logHost(currentSource.apiUrl),
             model: currentSource.model,
             hasApiKey: !!currentSource.apiKey,
             availableModels: currentSource.availableModels?.length || 0
@@ -126,7 +127,7 @@ export function registerConfigHandlers(): void {
 
     // Validate API connection via SDK
     validateApi: async (apiKey: string, apiUrl: string, provider: string, model?: string) => {
-      console.log('[Settings] config:validate-api - Validating:', provider, apiUrl ? `(url: ${apiUrl.slice(0, 30)}...)` : '(default url)', model ? `(model: ${model})` : '(no model)')
+      console.log('[Settings] config:validate-api - Validating:', provider, apiUrl ? `(host: ${logHost(apiUrl)})` : '(default url)', model ? `(model: ${model})` : '(no model)')
       try {
         const result = await validateApiConnection({
           apiKey,
@@ -144,9 +145,9 @@ export function registerConfigHandlers(): void {
     },
 
     // Fetch available models from API endpoint
-    fetchModels: async (apiKey: string, apiUrl: string) => {
-      console.log('[Settings] config:fetch-models - Fetching from:', apiUrl ? `${apiUrl.slice(0, 30)}...` : '(no url)')
-      const response = await controllerFetchModels(apiKey, apiUrl)
+    fetchModels: async (apiKey: string, apiUrl: string, modelsPath?: string) => {
+      console.log('[Settings] config:fetch-models - Fetching from:', apiUrl ? logHost(apiUrl) : '(no url)')
+      const response = await controllerFetchModels(apiKey, apiUrl, modelsPath)
       if (response.success) {
         const data = response.data as { models: unknown[] }
         console.log('[Settings] config:fetch-models - Found', data.models.length, 'models')

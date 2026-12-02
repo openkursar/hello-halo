@@ -91,6 +91,7 @@ impl AnthropicProvider {
             consecutive_overloads: 0,
             streaming_failures: 0,
             response_started: false,
+            refused: false,
             delay_ms: None,
             body,
         })
@@ -109,6 +110,7 @@ pub struct AnthropicStream {
     consecutive_overloads: u32,
     streaming_failures: u32,
     response_started: bool,
+    refused: bool,
     delay_ms: Option<f64>,
     body: Value,
 }
@@ -147,15 +149,19 @@ impl AnthropicStream {
             match result {
                 Ok(Some(raw)) => {
                     if let Some(event) = map_event(&raw) {
-                        if event["type"] == "error" {
-                            self.retry(stream_error(&event), None)?;
-                            continue;
+                        match event["type"].as_str() {
+                            Some("error") => {
+                                self.retry(stream_error(&event), None)?;
+                                continue;
+                            }
+                            Some("message_delta") if event["stopReason"] == "refusal" => self.refused = true,
+                            Some("message_stop") => {
+                                self.done = true;
+                                self.response.take();
+                            }
+                            _ => {}
                         }
                         self.response_started = true;
-                        if event["type"] == "message_stop" {
-                            self.done = true;
-                            self.response.take();
-                        }
                         return Ok(Some(event));
                     }
                 }
@@ -291,6 +297,12 @@ impl AnthropicStream {
     fn retry(&mut self, mut error: Error, delay: Option<f64>) -> Result<()> {
         if self.cancellation.is_cancelled() {
             return Err(Error::cancelled());
+        }
+        if self.refused {
+            tracing::warn!(model = self.request["model"].as_str(), "Anthropic stream ended after a refusal; completing without retry");
+            self.response.take();
+            self.events.push_back(json!({"type":"message_stop"}));
+            return Ok(());
         }
         let details = error.details.as_ref().cloned().unwrap_or(Value::Null);
         if details["retryable"] != true {
@@ -497,6 +509,11 @@ pub fn map_event(raw: &Value) -> Option<Value> {
             if truthy(&raw["delta"]["stop_reason"]) {
                 event["stopReason"] = raw["delta"]["stop_reason"].clone();
             }
+            // A refusal explains itself here; dropping the block leaves an empty
+            // answer and a bare "refusal" the host cannot explain to anyone.
+            if let Some(details) = raw["delta"].get("stop_details").filter(|value| value.is_object()) {
+                event["stopDetails"] = details.clone();
+            }
             if let Some(input) = raw.get("usage").filter(|v| truthy(v)) {
                 let mut usage = serde_json::Map::new();
                 for key in [
@@ -623,7 +640,15 @@ fn non_streaming_events(response: &Value, request: &Value) -> Vec<Value> {
         }
         events.push(json!({"type":"content_block_stop","index":index}));
     }
-    events.push(json!({"type":"message_delta","stopReason":stop,"usage":usage}));
+    let mut delta = json!({"type":"message_delta","stopReason":stop,"usage":usage});
+    if let Some(details) = response["delta"]
+        .get("stop_details")
+        .filter(|value| value.is_object())
+        .or_else(|| response.get("stop_details").filter(|value| value.is_object()))
+    {
+        delta["stopDetails"] = details.clone();
+    }
+    events.push(delta);
     events.push(json!({"type":"message_stop"}));
     events
 }
@@ -765,7 +790,7 @@ mod tests {
             provider, request: json!({}), cancellation: CancellationToken::new(),
             response: None, decoder: Default::default(), events: VecDeque::new(),
             done: false, attempt: 0, consecutive_overloads: 0, streaming_failures: 1,
-            response_started: false, delay_ms: None, body: json!({}),
+            response_started: false, refused: false, delay_ms: None, body: json!({}),
         };
         let error = stream.retry(provider_error("invalid", Some(400), false, true), None).unwrap_err();
         assert_eq!(error.details.unwrap()["statusCode"], 400);
@@ -784,7 +809,7 @@ mod tests {
             request, cancellation: CancellationToken::new(), response: None,
             decoder: Default::default(), events: VecDeque::new(), done: false,
             attempt: 0, consecutive_overloads: 0, streaming_failures: 0,
-            response_started: false, delay_ms: None, body: json!({}),
+            response_started: false, refused: false, delay_ms: None, body: json!({}),
         }
     }
 
@@ -864,6 +889,109 @@ mod tests {
         assert_eq!(error.details.unwrap()["retriesExhausted"],true);
         assert!(!stream.events.iter().any(|event|event["type"]=="message_stop"));
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_missing_message_stop_does_not_replay_a_refusal() {
+        use crate::session::NativeSession;
+        use tokio::io::AsyncWriteExt;
+
+        for (reason, partial, broken_body) in [("refusal", false, false), ("refusal", true, true), ("end_turn", false, false)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let mut events = vec![json!({"type":"message_start","message":{"id":"fixture","model":"fixture","usage":{"input_tokens":17,"output_tokens":0}}})];
+            if partial {
+                events.extend([
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Partial answer."}}),
+                    json!({"type":"content_block_stop","index":0}),
+                ]);
+            }
+            let mut delta = json!({"stop_reason":reason});
+            if reason == "refusal" {
+                delta["stop_details"] = json!({"type":"refusal","category":"cyber","explanation":"Provider explanation."});
+            }
+            events.push(json!({"type":"message_delta","delta":delta,"usage":{"output_tokens":3}}));
+            let body: String = events.iter().map(|event| format!("data: {event}\n\n")).collect();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                assert_eq!(request_body(&mut socket).await["stream"], true);
+                let length = body.len() + usize::from(broken_body);
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}").as_bytes()).await.unwrap();
+                drop(socket);
+                if reason == "end_turn" {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    assert_eq!(request_body(&mut socket).await["stream"], false);
+                    let body = json!({"id":"next","model":"fixture","stop_reason":"end_turn","content":[{"type":"text","text":"Recovered."}],"usage":{"input_tokens":11,"output_tokens":1}}).to_string();
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+                }
+            });
+            let root = std::env::temp_dir().join(format!("halo-refusal-{}", uuid::Uuid::new_v4()));
+            tokio::fs::create_dir(&root).await.unwrap();
+            let session = NativeSession::new(json!({"apiKey":"fixture", "anthropicBaseUrl":format!("http://{address}"),
+                "model":"fixture","cwd":root,"env":{"HOME":root,"CLAUDE_CONFIG_DIR":root.join("state")},
+                "tools":[],"settingSources":[],"skillCatalog":[],"collaboration":false,"persistSession":false,
+                "systemPrompt":"Test assistant.","turnEndChecks":{"completion":false,"openWork":false}})).unwrap();
+            let mut retries = 0;
+            let result = tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    let envelope = session.next().await.unwrap().unwrap();
+                    if envelope["kind"] == "ready" {
+                        session.send(json!("Hello"), "input".into(), false).unwrap();
+                        session.start_stream().unwrap();
+                    }
+                    if let Some(id) = envelope["eventId"].as_str() { session.event_consumed(id, None); }
+                    let event = &envelope["event"];
+                    if event["subtype"] == "api_retry" { retries += 1; }
+                    if event["type"] == "result" { break event.clone(); }
+                }
+            }).await;
+            session.close();
+            session.wait_closed().await.unwrap();
+            tokio::fs::remove_dir_all(&root).await.unwrap();
+            let result = result.expect("the turn must finish within the deadline");
+            if reason == "refusal" {
+                assert_eq!(retries, 0);
+                assert_eq!(result["num_turns"], 1);
+                assert_eq!(result["is_error"], !partial);
+                assert_eq!(result["result"], if partial { "Partial answer." } else { "The model declined this request under its usage policy (cyber): Provider explanation." });
+                assert_eq!(result["usage"]["input_tokens"].as_f64(), Some(17.0));
+                assert_eq!(result["usage"]["output_tokens"].as_f64(), Some(3.0));
+            } else {
+                assert_eq!(retries, 1);
+                assert_eq!(result["is_error"], false);
+                assert_eq!(result["result"], "Recovered.");
+            }
+            tokio::time::timeout(Duration::from_secs(2), server).await.expect("fixture server did not finish").unwrap();
+        }
+    }
+
+    #[test]
+    fn refusal_details_survive_both_shapes() {
+        let streamed = map_event(&json!({
+            "type": "message_delta",
+            "delta": {
+                "stop_reason": "refusal",
+                "stop_sequence": null,
+                "stop_details": {"type": "refusal", "category": "cyber", "explanation": "What it means."}
+            }
+        }))
+        .unwrap();
+        assert_eq!(streamed["stopReason"], "refusal");
+        assert_eq!(streamed["stopDetails"]["category"], "cyber");
+        assert_eq!(streamed["stopDetails"]["explanation"], "What it means.");
+
+        let collected = non_streaming_events(
+            &json!({
+                "id": "m", "type": "message", "model": "claude", "content": [],
+                "stop_reason": "refusal",
+                "stop_details": {"type": "refusal", "category": "cyber", "explanation": "What it means."},
+                "usage": {"input_tokens": 1, "output_tokens": 0}
+            }),
+            &json!({"model": "claude"}),
+        );
+        let delta = collected.iter().find(|event| event["type"] == "message_delta").unwrap();
+        assert_eq!(delta["stopDetails"]["explanation"], "What it means.");
     }
 
     #[test]

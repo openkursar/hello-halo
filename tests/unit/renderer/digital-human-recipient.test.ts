@@ -40,7 +40,7 @@ describe('personal-chat recipients and current identity', () => {
       ['elsewhere', 'other-space', 'automation', 'active'],
       ['skill', 'space', 'skill', 'active'],
       ['removed', 'space', 'automation', 'uninstalled'],
-    ].map(([id, spaceId, type, status]) => ({ id, spaceId, spec: { type }, status }) as InstalledApp)
+    ].map(([id, spaceId, type, status]) => ({ id, spaceId, spec: { type }, status, ...(id === 'temporary' ? { collaborationOnly: true } : {}) }) as InstalledApp)
     env.teams = [
       { localMembers: [{ appId: 'lead', isSystemCoordinator: true }, { appId: 'member' }, { appId: 'writer' }, { appId: 'analyst' }, { appId: 'researcher' }] },
       { ephemeral: true, localMembers: [{ appId: 'temporary', isSystemCoordinator: true }, { appId: 'writer' }, { appId: 'analyst' }, { appId: 'researcher' }] },

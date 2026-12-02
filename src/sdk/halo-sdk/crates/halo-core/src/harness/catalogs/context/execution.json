@@ -11,6 +11,22 @@
     "text": "The model ended its response with {reason} without an answer or tool call.",
     "slots": ["reason"]
   },
+  "context.execution.refused": {
+    "text": "The model declined this request under its usage policy ({category}): {explanation}",
+    "slots": ["category", "explanation"]
+  },
+  "context.execution.refused_without_category": {
+    "text": "The model declined this request under its usage policy: {explanation}",
+    "slots": ["explanation"]
+  },
+  "context.execution.refused_without_explanation": {
+    "text": "The model declined this request under its usage policy ({category}) and gave no explanation.",
+    "slots": ["category"]
+  },
+  "context.execution.refused_undetailed": {
+    "text": "The model declined this request under its usage policy and gave no explanation.",
+    "slots": []
+  },
   "context.execution.empty_response": {
     "text": "The model repeatedly returned no answer or tool call. Please try again or check the model server.",
     "slots": []

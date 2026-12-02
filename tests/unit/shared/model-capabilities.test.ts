@@ -20,6 +20,8 @@
 
 import { describe, it, expect } from 'vitest'
 import {
+  describeModelVision,
+  findModelPresetMatch,
   resolveModelVision,
   supportsVisionById
 } from '../../../src/shared/constants/model-capabilities'
@@ -74,6 +76,40 @@ describe('resolveModelVision', () => {
   it('degrades to the id heuristic without a source', () => {
     expect(resolveModelVision(null, 'deepseek-chat')).toBe(false)
     expect(resolveModelVision(undefined, 'unknown-model')).toBe(true)
+  })
+
+  it('treats a stored null flag as undeclared and falls back to the id heuristic', () => {
+    const source = { availableModels: [{ id: 'deepseek-chat', name: 'DeepSeek', supportsVision: null as unknown as boolean }] }
+    expect(resolveModelVision(source, 'deepseek-chat')).toBe(false)
+    expect(describeModelVision(source, 'deepseek-chat')).toBe(false)
+    const unknown = { availableModels: [{ id: 'house-model', name: 'House', supportsVision: null as unknown as boolean }] }
+    expect(describeModelVision(unknown, 'house-model')).toBeUndefined()
+  })
+})
+
+describe('describeModelVision — what is stated, for display', () => {
+  it('answers like resolveModelVision wherever the user, the provider or the preset data says something', () => {
+    const source = {
+      modelOverrides: { 'claude-opus-5-5': { vision: false } },
+      availableModels: [
+        { id: 'claude-opus-5-5', name: 'Opus' },
+        { id: 'claude-opus-5-5[1m]', name: 'Opus 1M' },
+        { id: 'gateway-alias', name: 'Alias', supportsVision: true },
+      ]
+    }
+    for (const id of ['claude-opus-5-5', 'claude-opus-5-5[1m]', 'gateway-alias', 'deepseek-chat']) {
+      expect(describeModelVision(source, id)).toBe(resolveModelVision(source, id))
+    }
+    expect(describeModelVision(source, 'claude-opus-5-5')).toBe(false)
+    expect(describeModelVision(source, 'claude-opus-5-5[1m]')).toBe(true)
+    expect(describeModelVision(null, 'deepseek-chat')).toBe(false)
+  })
+
+  it('stays unknown where the sender would only assume images work', () => {
+    const source = { availableModels: [{ id: 'house-model', name: 'House' }] }
+    expect(describeModelVision(source, 'house-model')).toBeUndefined()
+    expect(resolveModelVision(source, 'house-model')).toBe(true)
+    expect(describeModelVision(source, undefined)).toBeUndefined()
   })
 })
 
@@ -184,6 +220,90 @@ describe('DeepSeek Flash vision variants', () => {
       expect(supportsVisionById(id)).toBe(false)
     }
   )
+})
+
+describe('channel-suffixed gateway ids', () => {
+  it.each([
+    'deepseek-v4.1-flash-acme',
+    'deepseek-v4.1-flash-aliyun',
+    'deepseek-v4-flash-0731-aliyun',
+    'deepseek-v4-flash-acme',
+    'deepseek-v4-flash-hs',
+    'glm-5.3-flash-acme',
+    'glm-5.3-flash-acme-gw',
+    'glm-5.3-flash-zp',
+    'GLM-5.3-Flash-ACME',
+    'kimi-k2.5-aliyun',
+  ])('takes the known model\'s vision through the dash-boundary match for %s', (id) => {
+    expect(supportsVisionById(id)).toBe(true)
+    expect(resolveModelVision(null, id)).toBe(true)
+  })
+
+  it.each([
+    'deepseek-v4-pro-0813-aliyun',
+    'glm-5.1-acme-gw',
+    'glm-4.7-aliyun',
+    'glm-5-turbo-x',
+    'qwen3-coder-acme',
+  ])('keeps a known text-only model text-only behind a suffix: %s', (id) => {
+    expect(supportsVisionById(id)).toBe(false)
+  })
+
+  it('lets an unknown sibling take its family\'s answer', () => {
+    expect(supportsVisionById('glm-5-air-x')).toBe(false)
+    expect(supportsVisionById('gpt-4.1-nano')).toBe(true)
+  })
+
+  it('keeps a known routing prefix and its family signal working', () => {
+    expect(supportsVisionById('deepseek-ai/deepseek-v4.1-flash-acme')).toBe(true)
+    expect(supportsVisionById('Pro/deepseek-ai/DeepSeek-V4.1-Flash-acme')).toBe(true)
+    expect(supportsVisionById('deepseek-proxy/glm-5.3-flash-acme')).toBe(false)
+    expect(supportsVisionById('deepseek-proxy/gpt-4o')).toBe(false)
+  })
+
+  it('requires a dash boundary, not just a shared name', () => {
+    expect(supportsVisionById('deepseek-v4.1-flashx-acme')).toBe(false)
+    expect(findModelPresetMatch('deepseek-v4.1-flashx-acme')?.kind).toBe('pattern')
+  })
+
+  it('lets a suffix that names a vision variant decide', () => {
+    expect(supportsVisionById('deepseek-v4-pro-vision-exp')).toBe(true)
+    expect(supportsVisionById('glm-5-vl')).toBe(true)
+  })
+
+  it('keeps an unknown DeepSeek model text-only', () => {
+    expect(supportsVisionById('deepseek-v3.2-acme')).toBe(false)
+    expect(supportsVisionById('DeepSeek-V3.2-WebSearchtest-acmehs')).toBe(false)
+  })
+
+  it('reaches the same entry the capability lookup reads', () => {
+    expect(findModelPresetMatch('deepseek-v4.1-flash-acme')).toEqual({
+      kind: 'exact',
+      capability: findModelPresetMatch('deepseek-v4.1-flash')?.capability
+    })
+  })
+
+  it('prefers the longest known name over a shorter one it also extends', () => {
+    // glm-4.7-flash (no thinking) and grok-3-mini (thinking) are more specific
+    // than glm-4.7 and grok-3, which say the opposite.
+    expect(findModelPresetMatch('glm-4.7-flash-acme')?.capability.thinking).toBe(false)
+    expect(findModelPresetMatch('glm-4.7-aliyun')?.capability.thinking).toBe(true)
+    expect(findModelPresetMatch('grok-3-mini-fast')?.capability.thinking).toBe(true)
+    expect(findModelPresetMatch('grok-3-fast')?.capability.thinking).toBe(false)
+  })
+})
+
+describe('DeepSeek family after the V3 entry cleanup', () => {
+  it('no longer resolves the V3 ids to an exact entry', () => {
+    expect(findModelPresetMatch('deepseek-chat')?.kind).toBe('pattern')
+    expect(findModelPresetMatch('deepseek-reasoner')?.kind).toBe('pattern')
+  })
+
+  it('keeps every unknown DeepSeek id text-only', () => {
+    for (const id of ['deepseek-chat', 'deepseek-reasoner', 'deepseek-v5', 'deepseek-v3.2-acme']) {
+      expect(supportsVisionById(id), id).toBe(false)
+    }
+  })
 })
 
 describe('Zhipu vision variants inside text-only GLM families', () => {

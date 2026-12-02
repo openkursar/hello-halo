@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test'
 import { test, expect, type SkillServer } from '../fixtures/acceptance-skill-server'
 import type { ModelRequest } from '../fixtures/acceptance-model'
 import { replyWithModelTool } from '../fixtures/acceptance-tool-discovery'
+import { ON_DEMAND_SCRIPTED_MODEL } from '../fixtures/acceptance-scripted-model'
 
 interface Conversation {
   id: string
@@ -36,7 +37,7 @@ async function sendThroughComposer(page: Page, text: string) {
   await composer.press('Enter')
 }
 
-test.use({ useScriptedModel: true })
+test.use({ useScriptedModel: true, scriptedModel: ON_DEMAND_SCRIPTED_MODEL })
 test.describe.configure({ retries: 0 })
 test.setTimeout(120000)
 

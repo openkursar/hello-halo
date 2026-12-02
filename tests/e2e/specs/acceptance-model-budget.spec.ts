@@ -31,7 +31,8 @@ async function addAccount(page: Page, model: AcceptanceModel, id: string, name =
     const dropdown = editor.locator('div.absolute').filter({ has: page.getByPlaceholder('Search providers...', { exact: true }) })
     await dropdown.getByPlaceholder('Search providers...', { exact: true }).fill('DeepSeek')
     await dropdown.getByRole('button').filter({ hasText: 'DeepSeek' }).click()
-    await expect(section.getByRole('button', { name: id, exact: true })).toBeVisible()
+    // The model picker names the chosen model as its list entry does.
+    await expect(section.locator('button[aria-haspopup="listbox"]')).toHaveText(id === 'deepseek-flash' ? 'DeepSeek V4.1 Flash' : id)
     await openBudget(page)
     await inspectBudget(page, defaults)
     await expect(section.getByLabel('Vision', { exact: true })).toBeChecked()
@@ -152,19 +153,26 @@ for (const engine of ['halo', 'anthropic'] as const) {
 
   for (const source of ['legacy-model', 'legacy-generation', 'provider-catalog']) {
     test(`${engine} retains ${source} lower limits`, acceptance('models.configuration.lower-limits', { engine, source }), async ({ acceptanceApp, model, window }, info) => {
-      const id = source === 'legacy-model' ? 'deepseek-chat' : source === 'legacy-generation' ? 'claude-3-opus-20240229' : 'deepseek-future'
-      const budget = source === 'legacy-generation' ? { contextWindow: 200000, maxOutputTokens: 4096 } : { contextWindow: 128000, maxOutputTokens: 8192 }
+      // The legacy model's window must sit above Halo's 40000-token floor, or the floor, not the model, decides.
+      const id = source === 'legacy-model' ? 'qwen-turbo' : source === 'legacy-generation' ? 'claude-3-opus-20240229' : 'deepseek-future'
+      const budget = source === 'legacy-generation'
+        ? { contextWindow: 200000, maxOutputTokens: 4096 }
+        : source === 'legacy-model'
+          ? { contextWindow: 131072, maxOutputTokens: 8192 }
+          : { contextWindow: 128000, maxOutputTokens: 8192 }
       await addAccount(window, model, id)
       if (source !== 'provider-catalog') await inspectBudget(window, budget)
       await saveAccount(window)
       let page = window
       if (source === 'provider-catalog') {
-        // A stored provider catalog is an input precondition, not a capability override.
+        // A stored provider catalog is an input precondition, not a capability override. The
+        // model stays the one the person typed (the scripted endpoint does not list it), so a
+        // background model refresh keeps it rather than withdrawing it.
         page = await acceptanceApp.restart(profile => {
           const file = join(profile, '.halo/config.json')
           const config = JSON.parse(readFileSync(file, 'utf8'))
           const account = config.aiSources.sources.find((item: { name: string }) => item.name === 'Budget account')
-          account.availableModels = [{ id, name: id, capabilities: budget }]
+          account.availableModels = [{ id, name: id, capabilities: budget, userAdded: true }]
           writeFileSync(file, JSON.stringify(config))
         })
         await editAccount(page)
@@ -208,7 +216,9 @@ test('the DeepSeek preset creates Flash without rewriting an existing account', 
       id: 'existing-deepseek', name: 'Existing DeepSeek', authType: 'api-key',
       provider: 'openai', providerId: 'deepseek', apiUrl: `${model.url}/v1`,
       apiKey: 'local-scripted-endpoint', model: 'deepseek-v4-flash',
-      availableModels: [{ id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash' }],
+      // The scripted endpoint lists only gpt-4o, so the model is stored the way an
+      // earlier version stored one the person typed: a background model refresh keeps it.
+      availableModels: [{ id: 'deepseek-v4-flash', name: 'deepseek-v4-flash' }],
       modelOverrides: { 'deepseek-v4-flash': { contextWindow: 208000, maxOutputTokens: 8192, vision: false } },
       createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-10-01T00:00:00.000Z'
     })

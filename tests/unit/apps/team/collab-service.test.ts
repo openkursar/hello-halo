@@ -28,13 +28,13 @@ const SPACE = 'space-a'
 const CONVERSATION = 'conv-1'
 
 function makeAppManager() {
-  const apps = new Map<string, { id: string; spaceId: string | null; spec: { name: string }; userOverrides: Record<string, unknown> }>()
+  const apps = new Map<string, { id: string; spaceId: string | null; spec: { name: string; type: string }; userOverrides: Record<string, unknown> }>()
   let counter = 0
   return {
     apps,
-    install: vi.fn(async (spaceId: string | null, spec: { name: string }) => {
+    install: vi.fn(async (spaceId: string | null, spec: { name: string; type?: string }) => {
       const id = `app-${++counter}`
-      apps.set(id, { id, spaceId, spec: { ...spec }, userOverrides: {} })
+      apps.set(id, { id, spaceId, spec: { ...spec, type: spec.type ?? 'automation' }, userOverrides: {} })
       return id
     }),
     getApp: vi.fn((appId: string) => apps.get(appId) ?? null),
@@ -180,6 +180,58 @@ describe('temporary space collaborations', () => {
     expect(ctx.service.listConversations(team.id)).toMatchObject([{ kind: 'collab', label: 'You are the researcher. Task: draft the route' }])
     const service = createTeamService({ ...ctx.deps, describeChatKey: (_teamId, chatKey) => chatKey === spaceCollabChatKey(CONVERSATION) ? 'City walk route' : null })
     expect(service.listConversations(team.id)).toMatchObject([{ kind: 'collab', label: 'City walk route' }])
+  })
+
+  it('invalidates the app list only on adding the first or removing the last standing membership', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    const appId = ctx.store.listMembersByTeam(team.id).find(member => member.aiProvisioned)!.appId
+    const standing = await ctx.service.createTeam({ owningSpaceId: SPACE, name: 'Standing', goal: '', memberSourcing: 'manual',
+      collabMode: 'free', escalationRouting: 'user' })
+    const other = await ctx.service.createTeam({ owningSpaceId: SPACE, name: 'Other', goal: '', memberSourcing: 'manual',
+      collabMode: 'free', escalationRouting: 'user' })
+    const channel = 'app:list_changed'
+    const change = { appId, change: 'updated' }
+
+    await ctx.service.addMember(standing.id, { appId })
+    await ctx.service.addMember(other.id, { appId })
+    await ctx.service.removeMember(standing.id, appId)
+    await ctx.service.updateTeam(other.id, { goal: 'Still standing' })
+    expect(sendToRenderer.mock.calls.filter(([name]) => name === channel)).toEqual([[channel, change]])
+    expect(broadcastToAll.mock.calls.filter(([name]) => name === channel)).toEqual([[channel, change]])
+
+    await ctx.service.removeMember(other.id, appId)
+    expect(sendToRenderer.mock.calls.filter(([name]) => name === channel)).toEqual([[channel, change], [channel, change]])
+    expect(broadcastToAll.mock.calls.filter(([name]) => name === channel)).toEqual([[channel, change], [channel, change]])
+  })
+
+  it('invalidates once when keeping or dissolving a team flips several people at once', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    const channel = 'app:list_changed'
+    const kept = await ctx.service.saveCollab(team.id)
+    expect(sendToRenderer.mock.calls.filter(([name]) => name === channel)).toHaveLength(1)
+    expect(broadcastToAll.mock.calls.filter(([name]) => name === channel)).toHaveLength(1)
+
+    await ctx.service.dissolveTeam(kept.id)
+    expect(sendToRenderer.mock.calls.filter(([name]) => name === channel)).toHaveLength(2)
+    expect(broadcastToAll.mock.calls.filter(([name]) => name === channel)).toHaveLength(2)
+  })
+
+  it('keeps the saved team when the post-write visibility read fails', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    const readFailure = new Error('Could not read updated membership visibility')
+    const readMemberships = ctx.store.listDirectoryMembershipsByAppIds.bind(ctx.store)
+    vi.spyOn(ctx.store, 'listDirectoryMembershipsByAppIds')
+      .mockImplementationOnce(readMemberships)
+      .mockImplementationOnce(() => { throw readFailure })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const kept = await ctx.service.saveCollab(team.id)
+      expect(ctx.store.getTeamById(team.id)?.savedTeamId).toBe(kept.id)
+      expect(ctx.store.listMembersByTeam(kept.id)).toHaveLength(3)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`App list invalidation failed after membership change: team=${kept.id}`), readFailure)
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it('reads a private scope only for its local parent member and never saves it', async () => {

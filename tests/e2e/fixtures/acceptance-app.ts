@@ -11,6 +11,7 @@ import type { HaloAPI } from '../../../src/preload'
 import type { EngineId } from '../../../src/shared/types/engine'
 import { parseNativeChatKey } from '../../../src/shared/apps/im-keys'
 import { sourceTurnCandidates, matchesSubmittedInput, selectSubmittedSource, type StoredInput, type SourceTarget } from './source-submit-target'
+import { SCRIPTED_MODEL } from './acceptance-scripted-model'
 
 interface TurnRecord { conversationId: string; spaceId: string; completed: boolean }
 interface AcceptanceProbe { turns: TurnRecord[]; errors: unknown[]; tools: string[]; dispose: () => void }
@@ -42,6 +43,8 @@ interface Fixtures {
   cliPresetDirectory: { forProfile: (profile: string) => string } | undefined
   electronEnvironment: { forProfile: (profile: string) => Record<string, string> } | undefined
   diagnoseShutdown: boolean
+  /** Model id of the seeded scripted account; it decides whether Halo SDK loads tools on demand. */
+  scriptedModel: string
   model: AcceptanceModel
   aiSource: AcceptanceSource
   acceptanceApp: AcceptanceApp
@@ -193,12 +196,13 @@ export const test = base.extend<Fixtures>({
   cliPresetDirectory: [undefined, { option: true }],
   electronEnvironment: [undefined, { option: true }],
   diagnoseShutdown: [false, { option: true }],
+  scriptedModel: [SCRIPTED_MODEL, { option: true }],
   model: async ({}, use) => {
     const model = await startAcceptanceModel()
     try { await use(model) } finally { await model.close() }
   },
-  aiSource: async ({ model }, use) => {
-    await use({ provider: 'openai', apiKey: 'local-scripted-endpoint', apiUrl: model.url, model: 'gpt-4o' })
+  aiSource: async ({ model, scriptedModel }, use) => {
+    await use({ provider: 'openai', apiKey: 'local-scripted-endpoint', apiUrl: model.url, model: scriptedModel })
   },
   acceptanceApp: async ({ model, aiSource, firstLaunch, selectedModel, sdkEngine, diagnoseShutdown, startupObserver, isolatedPath, productConfigPath, cliPresetDirectory, electronEnvironment }, use, testInfo) => {
     const entry = getAppEntryPath({ copyProductConfig: !productConfigPath })

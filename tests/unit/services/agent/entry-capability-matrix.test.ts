@@ -45,6 +45,8 @@ const state = vi.hoisted(() => ({
   /** Options the session layer received, most recent last. */
   sessions: [] as Array<Record<string, any>>,
   engineId: 'anthropic',
+  /** The model the user selected, as the captured credential carries it. */
+  selectedModel: 'test-model',
   engine: { features: { permissionRules: true, hooks: true } } as unknown,
   teamContext: null as unknown,
   memoryEnabled: true,
@@ -109,6 +111,7 @@ vi.mock('../../../../src/main/services/agent/sdk-config', async (importOriginal)
     anthropicApiKey: 'key',
     anthropicBaseUrl: 'https://example.invalid',
     capabilities: {},
+    apiCredentials: { provider: 'anthropic', baseUrl: 'https://example.invalid', apiKey: 'key', model: state.selectedModel },
   })),
 }))
 
@@ -462,6 +465,7 @@ import { setConversationInteropFactory } from '../../../../src/main/services/age
 import { setImPermissionContext, clearImPermissionContext } from '../../../../src/main/apps/runtime/im-permission-registry'
 import { buildImSessionKey, buildTeamSessionKey } from '../../../../src/shared/apps/im-keys'
 import { createSession } from '../../../../src/main/services/agent/resolved-sdk'
+import { usesOnDemandToolLoading } from '../../../../src/main/services/agent/tool-discovery'
 import { DEFAULT_DISABLED_TOOLS } from '../../../../src/shared/constants/disabled-tools'
 import { generatePromptInstructions, MEMORY_FILE_FORMAT, TOPIC_FILE_FORMAT } from '../../../../src/main/platform/memory'
 import { describeSelfInstance, formatInstanceTag } from '../../../../src/main/apps/runtime/live-instances'
@@ -477,6 +481,8 @@ interface Observed {
   disallowedTools: string[]
   systemPrompt: string
   configDir: string
+  /** Whether the session requests on-demand tool loading. */
+  onDemandToolLoading: boolean
 }
 
 function observe(options: Record<string, any>): Observed {
@@ -487,6 +493,7 @@ function observe(options: Record<string, any>): Observed {
     disallowedTools: options.disallowedTools ?? [],
     systemPrompt: typeof prompt === 'string' ? prompt : (prompt?.append ?? ''),
     configDir: options.env?.CLAUDE_CONFIG_DIR,
+    onDemandToolLoading: usesOnDemandToolLoading(options.engineId, options),
   }
 }
 
@@ -652,6 +659,7 @@ beforeEach(() => {
   app.permissions = { granted: [], denied: [] } as any
   state.config = { agent: {}, notificationChannels: {} }
   state.engineId = 'anthropic'
+  state.selectedModel = 'test-model'
   state.teamContext = null
   state.engine = { features: { permissionRules: true, hooks: true } }
   state.memoryEnabled = true
@@ -672,6 +680,18 @@ describe('entry x capability: servers each entry starts with', () => {
       expect(observed.servers).toEqual([...EXPECTED_SERVERS[row]].sort())
     })
   }
+})
+
+describe('entry x tool loading', () => {
+  it.each(ROWS)('%s: requests on-demand loading only for the Halo engine on a listed model', async row => {
+    for (const [engineId, model, onDemand] of [
+      ['halo', 'claude-sonnet-4-6', true], ['halo', 'glm-5.3-flash', false], ['anthropic', 'claude-sonnet-4-6', false],
+    ] as const) {
+      state.engineId = engineId
+      state.selectedModel = model
+      expect((await ROW_DRIVERS[row]()).onDemandToolLoading, `${engineId} ${model}`).toBe(onDemand)
+    }
+  })
 })
 
 describe('independent run delegation across engines', () => {
@@ -885,13 +905,16 @@ describe('entry x conversation collaboration: halo-conversations', () => {
 
 
 describe('borrowed entry client discovery permissions', () => {
-  it.each(['digital human chat (IM guest)', 'team-fronted IM chat (guest)'] as const)('%s captures the execution engine for its metadata gate', async row => {
-    for (const engineId of ['halo', 'anthropic']) {
+  it.each(['digital human chat (IM guest)', 'team-fronted IM chat (guest)'] as const)('%s captures the execution engine and model for its metadata gate', async row => {
+    for (const [engineId, model, onDemand] of [
+      ['halo', 'claude-sonnet-4-6', true], ['halo', 'glm-5.3-flash', false], ['anthropic', 'claude-sonnet-4-6', false],
+    ] as const) {
       state.engineId = engineId
+      state.selectedModel = model
       await ROW_DRIVERS[row]()
       const options = state.sessions.at(-1)!
       const control = { signal: new AbortController().signal }
-      expect(await options.canUseTool('ToolSearch', { query: 'customer' }, control)).toMatchObject({ behavior: engineId === 'halo' ? 'allow' : 'deny' })
+      expect(await options.canUseTool('ToolSearch', { query: 'customer' }, control)).toMatchObject({ behavior: onDemand ? 'allow' : 'deny' })
       expect(await options.canUseTool('CallTool', { tool: 'Bash', arguments: '{}' }, control)).toMatchObject({ behavior: 'deny' })
     }
   })

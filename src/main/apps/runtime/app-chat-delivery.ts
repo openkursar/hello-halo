@@ -91,7 +91,10 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
   }
   const authorityOf = (request: AppChatRequest): string => {
     const team = request.teamContext
-    return appChatMessageIdentity(request.imPermission, team && isBorrowedTeamTurn(team, !!request.imSession) ? team.origin : undefined)
+    const authority = appChatMessageIdentity(request.imPermission, team && isBorrowedTeamTurn(team, !!request.imSession) ? team.origin : undefined)
+    // A resumed wake can still be withdrawn on its own. Merging before submission would lose that ownership.
+    return request.preparationSignal && request.onTeamTurnSubmitted && team
+      ? `resumed:${authority}:${team.correlationId}` : authority
   }
   const stillRelevant = (message: PendingChatMessage): boolean => {
     if (message.cancelled) return false

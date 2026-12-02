@@ -167,7 +167,7 @@ export async function handleGroupMessagesRequest(
         { ...request },
         { ...memberConfig, pickedReasoningEffort: sessionConfig.pickedReasoningEffort },
         attemptHeld.response,
-        { ...options, headersTimeoutMs }
+        { ...options, headersTimeoutMs, onRefusal: () => attemptHeld.commit() }
       )
       handled.catch(error => attemptHeld.fail({ cause: 'error', message: errorMessage(error) }))
       const outcome = await attemptHeld.outcome
@@ -207,7 +207,7 @@ export async function handleGroupMessagesRequest(
     console.warn(`[Router] group_exhausted group=${plan.id} attempted=${summary.attempted.length} resting=${summary.resting.length} budget_spent=${summary.budgetSpent}`)
     emitGroupRouteFact({ groupId: plan.id, sessionKey, phase: 'exhausted', attempt: summary.attempted.length, at: Date.now() })
     // Once another member has been tried, the engine's own retries would only multiply the cost.
-    const refuseRetry = new Set(failed.map(item => item.entry.member.key)).size >= 2
+    const refuseRetry = new Set(failed.map(item => item.entry.member.key)).size >= 2 || error.refuseRetry
     // The failing provider's own status stays true; without one, the error's type decides.
     sendError(res, error.type, error.message, undefined, { refuseRetry, status: lastStatus ?? error.status })
   } catch (error) {

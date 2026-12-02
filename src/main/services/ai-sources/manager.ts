@@ -52,25 +52,36 @@ import {
 import {
   getBuiltinProvider,
   isAnthropicProvider,
-  isBuiltinProvider,
   resolveModelVision,
   CLAUDE_SUBSCRIPTION_MODELS
 } from '../../../shared/constants'
-import { getConfig, saveConfig, onApiConfigChange } from '../../foundation/config.service'
+import { getConfig, saveConfig, onAiSourcesConfigChange, onApiConfigChange } from '../../foundation/config.service'
 import { getCustomProvider } from './providers/custom.provider'
 import { getGitHubCopilotProvider } from './providers/github-copilot.provider'
 import { getClaudeProvider } from './providers/claude.provider'
 import { getZhipuCodingOAuthProvider } from './providers/zhipu-coding-oauth.provider'
 import { getChatGPTProvider } from './providers/chatgpt.provider'
 import { getCliDelegatedProvider } from './providers/cli-delegated.provider'
-import { loadAuthProvidersAsync } from './auth-loader'
+import { getEnabledAuthProviderConfigs, loadAuthProvidersAsync } from './auth-loader'
 import { loadProductConfig, getOrganizationModelProviderTypes } from '../../foundation/product-config'
 import { decryptString } from '../../foundation/secure-storage.service'
 import { MASK_SENTINEL } from '../../foundation/config-encryption'
 import { normalizeApiUrl, resetGroupSource, type RequestCredentials } from '../../openai-compat-router'
 import { analytics } from '../analytics/analytics.service'
 import { AnalyticsEvents } from '../analytics/types'
-import { CatalogSchedule } from './catalog-schedule'
+import { CatalogReadSlots, CatalogSchedule } from './catalog-schedule'
+import {
+  applyLiveCatalog,
+  catalogStamp,
+  curatedBuiltinModels,
+  endpointVersion,
+  presetOf,
+  readsLiveCatalog,
+  sameEndpoint,
+  withBackendMarks,
+  withKeyRejected
+} from './api-key-catalog'
+import { fetchModelList, type FetchedModel } from './model-list'
 import {
   catalogModel,
   presentationMap,
@@ -81,6 +92,8 @@ import {
 import { selectGroup } from './groups'
 import type { ModelCapabilityOverride } from '../../../shared/types/model-capabilities'
 import { trimPastedValue } from '../../../shared/pasted-value'
+import { ModelFetchError } from '../../../shared/model-fetch-error'
+import { normalizeApiKey } from '../../../shared/api-key'
 
 /**
  * Extended OAuth provider interface for token management
@@ -119,9 +132,12 @@ interface OAuthLoginPayload extends OAuthCompleteResult {
   _profileArn?: string
 }
 
+/** `refused`: an API-key account's endpoint refused it; asking again is worth it only after the fresh window. */
+type CatalogRefreshResult = ProviderResult<{ degraded: boolean; refused?: boolean }>
+
 interface ManagedCatalogRefresh {
   source: AISource
-  promise: Promise<ProviderResult<{ degraded: boolean }>>
+  promise: Promise<CatalogRefreshResult>
 }
 
 /**
@@ -146,6 +162,8 @@ const OAUTH_LOGIN_TIMEOUT_MS = 10 * 60 * 1000
 const REQUEST_CREDENTIAL_RECHECK_MS = 60_000
 /** An organization token closer than this to expiry is exchanged again before use. */
 const ORGANIZATION_RENEW_MARGIN_MS = 5 * 60_000
+/** A background model-list read gives up sooner than a form's, so unreachable gateways pass quickly. */
+const MODEL_LIST_TIMEOUT_MS = 10_000
 const ACCOUNT_REMOVED_ERROR = 'This account was removed. The next message runs on the current account.'
 const MEMBER_REMOVED_ERROR = 'This account was removed.'
 /** Models of groups, at most `MAX_GROUP_MEMBERS` per group; the oldest answers go first. */
@@ -157,6 +175,11 @@ const OAUTH_SUPERSEDE_DRAIN_MS = 15_000
 function sameCredentials(current: AISource | null | undefined, captured: AISource): boolean {
   return !!current && current.accessToken === captured.accessToken &&
     current.refreshToken === captured.refreshToken && current.user?.uid === captured.user?.uid
+}
+
+/** An API-key account is the same one while it reaches the same endpoint with the same key. */
+function sameAccount(current: AISource | null | undefined, captured: AISource): boolean {
+  return sameCredentials(current, captured) && (captured.authType !== 'api-key' || sameEndpoint(current!, captured))
 }
 
 /** What a catalog refresh can change that people or sessions see; fetch timestamps excluded. */
@@ -237,6 +260,13 @@ class AISourceManager {
   private organizationEpoch = 0
   private catalogRefreshes = new Map<string, ManagedCatalogRefresh>()
   private readonly catalogSchedule = new CatalogSchedule()
+  /** The reads in flight at once, shared by every batch. */
+  private readonly catalogSlots = new CatalogReadSlots()
+  /** The failure last logged per API-key account, so a repeating one is logged once. */
+  private modelListFailures = new Map<string, string>()
+  private savedCatalogSources: readonly AISource[]
+  private readonly accountGenerations = new Map<string, number>()
+  private nextAccountGeneration = 0
   /** Keyed by source and model; see resolveRequestCredentials. */
   private requestCredentials = new Map<string, { sourceId: string; credentials: RequestCredentials | null; checkedAt: number }>()
   /** What a group's member was last asked with, kept for the same minute as `requestCredentials`. */
@@ -256,8 +286,10 @@ class AISourceManager {
       this.registerProvider(getCliDelegatedProvider())
     }
 
-    // Sync saved sources' model lists with current BUILTIN_PROVIDERS
-    this.syncBuiltinModels()
+    const aiSources = this.getAiSourcesConfig()
+    this.savedCatalogSources = aiSources.sources
+    onAiSourcesConfigChange(saved => this.updateCatalogAccounts(saved?.sources ?? []))
+    this.syncBuiltinModels(aiSources)
 
     // Edits that bypass this manager (settings saved as a whole) still reach cached request credentials.
     onApiConfigChange(change => this.dropRequestCredentials(change?.sourceIds))
@@ -573,7 +605,7 @@ class AISourceManager {
       url = normalizeApiUrl(url, source.apiType === 'anthropic_passthrough' ? 'anthropic_passthrough' : 'openai')
     }
 
-    const config: BackendRequestConfig = { url, key: source.apiKey!, model }
+    const config: BackendRequestConfig = { url, key: normalizeApiKey(source.apiKey), model }
     if (!isAnthropic && source.apiType) {
       config.apiType = source.apiType
     }
@@ -604,7 +636,7 @@ class AISourceManager {
   addSource(source: AISource): AISourcesConfig {
     if (source.authType !== 'api-key') throw new Error('Managed accounts must be added through their login flow')
     const { managedBy: _clientMarker, ...editable } = source
-    return this.appendSource(editable)
+    return this.appendSource(withBackendMarks(editable))
   }
 
   private appendSource(source: AISource): AISourcesConfig {
@@ -673,7 +705,8 @@ class AISourceManager {
    * Update an existing source
    */
   updateSource(sourceId: string, updates: Partial<AISource>): AISourcesConfig {
-    const source = this.getAiSourcesConfig().sources.find(item => item.id === sourceId)
+    const aiSources = this.getAiSourcesConfig()
+    const source = aiSources.sources.find(item => item.id === sourceId)
     if (!source) throw new Error('Source not found')
     const metadata = { ...updates }
     delete metadata.id
@@ -687,6 +720,8 @@ class AISourceManager {
     // Written only by catalog refreshes and sign-ins; a client's copy may be stale.
     delete metadata.withdrawnModels
     delete metadata.modelReplacement
+    delete metadata.keyRejected
+    delete metadata.liveCatalog
     if (metadata.model !== undefined) metadata.modelReplacement = undefined
     if (metadata.apiKey === MASK_SENTINEL) delete metadata.apiKey
     if (source.authType === 'oauth' || source.authType === 'delegated') {
@@ -703,28 +738,19 @@ class AISourceManager {
       delete metadata.profileArn
       delete metadata.modelCatalogCache
     }
-    // A rest learned about the old key or endpoint says nothing about the new one.
-    const changesAccess = (['apiKey', 'apiUrl', 'apiType'] as const).some(field => metadata[field] !== undefined && metadata[field] !== source[field])
-    const result = this.writeSource(sourceId, metadata)
-    if (changesAccess) resetGroupSource(sourceId)
+    const updated = { ...source, ...metadata, updatedAt: new Date().toISOString() }
+    const account = source.authType === 'api-key' ? withBackendMarks(updated, source) : updated
+    const result = this.saveAccount(aiSources, account)
+    this.dropRequestCredentials([sourceId])
+    if ((['apiKey', 'apiUrl', 'apiType'] as const).some(field => account[field] !== source[field])) resetGroupSource(sourceId)
     return result
   }
 
-  private writeSource(sourceId: string, updates: Partial<AISource>): AISourcesConfig {
+  private writeSource(sourceId: string, updates: Partial<AISource>): void {
     this.dropRequestCredentials([sourceId])
     const aiSources = this.getAiSourcesConfig()
-    const newConfig: AISourcesConfig = {
-      ...aiSources,
-      sources: aiSources.sources.map(s =>
-        s.id === sourceId
-          ? { ...s, ...updates, updatedAt: new Date().toISOString() }
-          : s
-      )
-    }
-
-    saveConfig({ aiSources: newConfig } as any)
-
-    return newConfig
+    const source = aiSources.sources.find(item => item.id === sourceId)
+    if (source) this.saveAccount(aiSources, { ...source, ...updates, updatedAt: new Date().toISOString() })
   }
 
   /**
@@ -734,7 +760,6 @@ class AISourceManager {
     const aiSources = this.getAiSourcesConfig()
 
     this.tokenRefreshes.delete(sourceId)
-    this.catalogRefreshes.delete(sourceId)
     this.dropRequestCredentials([sourceId])
     resetGroupSource(sourceId)
     for (const [providerType, login] of this.logins) {
@@ -1550,47 +1575,15 @@ class AISourceManager {
 
   // ========== Configuration Refresh ==========
 
-  /**
-   * Sync availableModels for sources using builtin providers.
-   *
-   * When BUILTIN_PROVIDERS is updated (e.g. new model added in a release),
-   * already-saved sources still have the old snapshot. This method updates
-   * the builtin portion of each matching source's availableModels.
-   *
-   * Only syncs when the saved model list consists entirely of builtin models
-   * (i.e. user has NOT fetched custom models from a remote API). If the user
-   * fetched their own models, their list is the source of truth and we don't
-   * inject builtin defaults.
-   *
-   * Called synchronously at startup from the constructor.
-   */
-  private syncBuiltinModels(): void {
-    const aiSources = this.getAiSourcesConfig()
+  /** Only legacy curated lists are updated from built-ins; live or hand-typed lists are never replaced here. */
+  private syncBuiltinModels(aiSources: AISourcesConfig): void {
     if (aiSources.sources.length === 0) return
 
     let dirty = false
     const updatedSources = aiSources.sources.map(source => {
-      // Only sync api-key sources that use a builtin provider
-      if (source.authType !== 'api-key' || !isBuiltinProvider(source.provider)) {
-        return source
-      }
-
-      const builtinModels = getBuiltinProvider(source.provider)?.models ?? []
-      if (builtinModels.length === 0) return source
-
-      const existing = source.availableModels || []
-      if (existing.length === 0) return source
-
-      // Check if the saved list is purely builtin models (no user-fetched models).
-      // If the user fetched custom models via "Fetch Models", there will be model IDs
-      // not present in BUILTIN_PROVIDERS — in that case, skip sync to avoid injecting
-      // irrelevant defaults into a custom model list.
-      const builtinIds = new Set(builtinModels.map(m => m.id))
-      const hasUserModels = existing.some(m => !builtinIds.has(m.id))
-      if (hasUserModels) return source
-
-      // All existing models are from builtin — safe to replace with latest builtin list
-      const existingIds = new Set(existing.map(m => m.id))
+      const builtinModels = curatedBuiltinModels(source)
+      if (!builtinModels) return source
+      const existingIds = new Set(source.availableModels.map(model => model.id))
       const newModels = builtinModels.filter(m => !existingIds.has(m.id))
       if (newModels.length === 0) return source
 
@@ -1622,29 +1615,46 @@ class AISourceManager {
    * Only non-sensitive fields (availableModels, model, modelOverrides,
    * updatedAt) are written; encrypted tokens on disk are never touched.
    */
-  async refreshSourceConfig(sourceId: string): Promise<ProviderResult<{ degraded: boolean }>> {
+  async refreshSourceConfig(sourceId: string): Promise<CatalogRefreshResult> {
     await this.ensureInitialized()
     const source = this.getSourceConfig(sourceId)
     if (!source) {
       console.warn(`[AISourceManager] Catalog refresh refused: source=${sourceId} no longer exists`)
       return { success: false, error: 'Source not found' }
     }
+    return this.startCatalogRefresh(source)
+  }
+
+  /**
+   * One refresh of an account, given its decrypted state as the caller read it.
+   * A saved endpoint change invalidates the in-flight refresh, even if a later
+   * save restores the old values. Requests for the same endpoint share it.
+   */
+  private startCatalogRefresh(source: AISource): Promise<CatalogRefreshResult> {
+    const sourceId = source.id
     const pending = this.catalogRefreshes.get(sourceId)
-    if (pending && sameCredentials(source, pending.source)) return pending.promise
+    if (pending && sameAccount(source, pending.source)) return pending.promise
     const refresh: ManagedCatalogRefresh = { source, promise: Promise.resolve({ success: true }) }
     this.catalogRefreshes.set(sourceId, refresh)
+    const endpoint = source.authType === 'api-key' ? endpointVersion(source) : undefined
     refresh.promise = this.refreshSourceCatalog(sourceId, refresh)
       .then(result => {
-        this.catalogSchedule.record(sourceId, result.success && !result.data?.degraded)
+        this.recordCatalogRead(refresh, endpoint, result.success ? !result.data?.degraded : result.data?.refused === true)
         return result
       }, (error: unknown) => {
-        this.catalogSchedule.record(sourceId, false)
+        this.recordCatalogRead(refresh, endpoint, false)
         throw error
       })
       .finally(() => {
         if (this.catalogRefreshes.get(sourceId) === refresh) this.catalogRefreshes.delete(sourceId)
       })
     return refresh.promise
+  }
+
+  /** What a read tells the schedule; only the account's current refresh may say anything about its endpoint. */
+  private recordCatalogRead(refresh: ManagedCatalogRefresh, endpoint: string | undefined, current: boolean): void {
+    if (this.catalogRefreshes.get(refresh.source.id) !== refresh) return
+    this.catalogSchedule.record(refresh.source.id, current, endpoint)
   }
 
   /**
@@ -1655,32 +1665,86 @@ class AISourceManager {
   async refreshStaleCatalogs(reason: string): Promise<void> {
     try {
       await this.ensureInitialized()
-      const sources = this.getAiSourcesConfig().sources
+      // The batch's one read of the configuration; every account is handed down from it.
+      const sources = this.getDecryptedAiSources().sources
       this.catalogSchedule.retain(sources.map(source => source.id))
-      const due = sources.filter(source =>
-        this.providers.get(source.provider)?.refreshConfig && this.catalogSchedule.isDue(source.id))
+      const due = sources.filter(source => this.readsCatalog(source) && this.isCatalogDue(source))
       if (due.length === 0) return
+      const generations = new Map(due.map(source => {
+        const generation = this.accountGenerations.get(source.id) ?? ++this.nextAccountGeneration
+        this.accountGenerations.set(source.id, generation)
+        return [source.id, generation]
+      }))
 
-      const results = await Promise.all(due.map(async (source): Promise<ProviderResult<{ degraded: boolean }>> => {
+      let skipped = 0
+      const results = await Promise.all(due.map(source => this.catalogSlots.run(async (): Promise<CatalogRefreshResult> => {
         try {
-          return await this.refreshSourceConfig(source.id)
+          // Another batch may have read it while this one waited for a slot, and an account
+          // changed or removed meanwhile must not be asked with the key this batch saw.
+          if ((this.accountGenerations.get(source.id) ?? 0) !== generations.get(source.id) || !this.isCatalogDue(source)) {
+            skipped += 1
+            return { success: true, data: { degraded: false } }
+          }
+          return await this.startCatalogRefresh(source)
         } catch (error) {
           console.error(`[AISourceManager] Catalog refresh threw for ${source.id} (${source.provider}):`, error)
           return { success: false, error: (error as Error).message }
         }
-      }))
+      })))
       const failed = due.filter((_, i) => !results[i].success).map(source => source.id)
       const degraded = due.filter((_, i) => results[i].success && results[i].data?.degraded).map(source => source.id)
       console.log(
         `[AISourceManager] Stale catalog refresh (${reason}): due=${due.length}/${sources.length} ` +
-          `failed=[${failed.join(',')}] degraded=[${degraded.join(',')}]`
+          `failed=[${failed.join(',')}] degraded=[${degraded.join(',')}]${skipped ? ` skipped=${skipped}` : ''}`
       )
     } catch (error) {
       console.error(`[AISourceManager] Stale catalog refresh (${reason}) aborted:`, error)
     }
   }
 
-  private async refreshSourceCatalog(sourceId: string, refresh: ManagedCatalogRefresh): Promise<ProviderResult<{ degraded: boolean }>> {
+  private updateCatalogAccounts(sources: readonly AISource[]): void {
+    if (sources === this.savedCatalogSources) return
+    const previous = this.savedCatalogSources
+    this.savedCatalogSources = sources
+    const byId = new Map(previous.map(source => [source.id, source]))
+    for (const source of sources) {
+      const before = byId.get(source.id)
+      byId.delete(source.id)
+      if (!before || (before !== source && (
+        before.authType !== source.authType ||
+        (source.authType === 'api-key' && !sameEndpoint(before, source))
+      ))) {
+        this.invalidateCatalogAccount(source.id)
+        this.accountGenerations.set(source.id, ++this.nextAccountGeneration)
+      }
+    }
+    for (const id of byId.keys()) {
+      this.invalidateCatalogAccount(id)
+      this.accountGenerations.delete(id)
+    }
+    if (byId.size > 0) this.catalogSchedule.retain(sources.map(source => source.id))
+  }
+
+  private invalidateCatalogAccount(sourceId: string): void {
+    this.catalogRefreshes.delete(sourceId)
+    this.catalogSchedule.resetEndpoint(sourceId)
+    this.modelListFailures.delete(sourceId)
+  }
+
+  private isCatalogDue(source: AISource): boolean {
+    return this.catalogSchedule.isDue(source.id, source.authType === 'api-key' ? endpointVersion(source) : undefined)
+  }
+
+  /** Whether a refresh of this account asks anyone anything: its provider's catalog, or an API-key account's endpoint. */
+  private readsCatalog(source: AISource): boolean {
+    return source.authType === 'api-key'
+      ? readsLiveCatalog(source)
+      : !!this.providers.get(source.provider)?.refreshConfig
+  }
+
+  private async refreshSourceCatalog(sourceId: string, refresh: ManagedCatalogRefresh): Promise<CatalogRefreshResult> {
+    if (refresh.source.authType === 'api-key') return this.refreshApiKeyCatalog(refresh)
+
     // Capability check first — decide "unsupported" without an unrelated token
     // refresh. Uses the plain (non-decrypted) config since only provider type
     // is needed here.
@@ -1805,21 +1869,138 @@ class AISourceManager {
     return { success: true, data: { degraded } }
   }
 
+  /**
+   * Read an API-key account's model list from its endpoint and fold it into
+   * the account (see applyLiveCatalog), working from the account as the caller
+   * read it: the configuration is read again only to write, and only if the
+   * account still reaches the endpoint this read asked. A failed read never
+   * touches the stored list: a refused key is recorded on the account, an
+   * endpoint with no model list (404) is left alone until its URL or key
+   * changes, anything else retries with growing waits (see CatalogSchedule).
+   */
+  private async refreshApiKeyCatalog(refresh: ManagedCatalogRefresh): Promise<CatalogRefreshResult> {
+    const source = refresh.source
+    if (!readsLiveCatalog(source)) return { success: true }
+
+    const presets = getEnabledAuthProviderConfigs().flatMap(config => config.preset ? [config.preset] : [])
+    const preset = presetOf(source, presets)
+    let models: FetchedModel[]
+    try {
+      models = await fetchModelList({
+        apiKey: source.apiKey!,
+        apiUrl: source.apiUrl,
+        modelsPath: preset?.modelsPath,
+        timeoutMs: MODEL_LIST_TIMEOUT_MS
+      })
+    } catch (error) {
+      return this.settleModelListFailure(refresh, error)
+    }
+
+    if (this.catalogRefreshes.get(source.id) !== refresh) {
+      console.warn(`[AISourceManager] Discarded obsolete model list: source=${source.id}`)
+      return { success: false, error: 'Account changed during model refresh. Please retry.' }
+    }
+    this.modelListFailures.delete(source.id)
+    const now = new Date().toISOString()
+    const next = applyLiveCatalog(source, models, preset?.preferredModels, now)
+    // An account that already says what the endpoint says needs no second look at the configuration.
+    if (catalogStamp(next) === catalogStamp(source)) return { success: true, data: { degraded: false } }
+
+    const stored = this.writableAccount(refresh)
+    if (!stored) return { success: false, error: 'Account changed during model refresh. Please retry.' }
+    const latest = applyLiveCatalog(stored.account, models, preset?.preferredModels, now)
+    if (catalogStamp(latest) === catalogStamp(stored.account)) return { success: true, data: { degraded: false } }
+
+    this.saveAccount(stored.config, latest)
+    console.log(
+      `[AISourceManager] Model list refreshed for ${source.id} (${source.provider}): ${models.length} listed, ` +
+        `${latest.availableModels.length} stored${latest.model !== stored.account.model ? ', account model replaced' : ''}`
+    )
+    return { success: true, data: { degraded: false } }
+  }
+
+  /**
+   * The latest saved state of the account a read is about to change, or null
+   * when the read no longer belongs to it: nothing a person or a rotation just
+   * wrote is overwritten, and an answer for a replaced key or endpoint is dropped.
+   * The configuration is kept exactly as saved (only this account's key is
+   * decrypted, to compare), since writing back every other account's decrypted
+   * credentials would replace one that could not be decrypted with nothing.
+   */
+  private writableAccount(refresh: ManagedCatalogRefresh): { config: AISourcesConfig; account: AISource } | null {
+    const sourceId = refresh.source.id
+    const config = this.getAiSourcesConfig()
+    const account = config.sources.find(candidate => candidate.id === sourceId)
+    const decrypted = account?.apiKey ? { ...account, apiKey: decryptString(account.apiKey) } : account
+    if (this.catalogRefreshes.get(sourceId) !== refresh || !account || !decrypted || !sameEndpoint(decrypted, refresh.source)) {
+      console.warn(`[AISourceManager] Discarded obsolete model list: source=${sourceId}`)
+      return null
+    }
+    return { config, account }
+  }
+
+  /** Save `account` among the others exactly as `config` holds them. */
+  private saveAccount(config: AISourcesConfig, account: AISource): AISourcesConfig {
+    const aiSources = { ...config, sources: config.sources.map(item => item.id === account.id ? account : item) }
+    saveConfig({ aiSources })
+    return aiSources
+  }
+
+  private settleModelListFailure(refresh: ManagedCatalogRefresh, error: unknown): CatalogRefreshResult {
+    const source = refresh.source
+    if (this.catalogRefreshes.get(source.id) !== refresh) {
+      console.warn(`[AISourceManager] Discarded obsolete model list failure: source=${source.id}`)
+      return { success: false, error: 'Account changed during model refresh. Please retry.' }
+    }
+    const code = error instanceof ModelFetchError ? error.code : 'MODEL_FETCH_FAILED'
+    const detail = error instanceof ModelFetchError ? error.detail : undefined
+
+    const signature = `${endpointVersion(source)}|${code}|${detail ?? ''}`
+    if (this.modelListFailures.get(source.id) !== signature) {
+      this.modelListFailures.set(source.id, signature)
+      console.warn(
+        `[AISourceManager] Model list read failed: source=${source.id} (${source.provider}) ${code}` +
+          (detail ? ` "${detail}"` : '') +
+          (code === 'MODEL_FETCH_NOT_FOUND' ? '; not asked again until its URL or key changes' : '')
+      )
+    }
+
+    if (code === 'MODEL_FETCH_NOT_FOUND') {
+      this.catalogSchedule.park(source.id, endpointVersion(source))
+      return { success: true, data: { degraded: true } }
+    }
+    if (code === 'MODEL_FETCH_UNAUTHORIZED') {
+      const at = new Date().toISOString()
+      // The same refusal again changes nothing, so it costs no read of the configuration.
+      if (withKeyRejected(source, detail, at) !== source) {
+        const stored = this.writableAccount(refresh)
+        if (!stored) return { success: false, error: 'Account changed during model refresh. Please retry.' }
+        const rejected = withKeyRejected(stored.account, detail, at)
+        if (rejected !== stored.account) this.saveAccount(stored.config, rejected)
+      }
+      return { success: false, error: detail || code, data: { degraded: false, refused: true } }
+    }
+    return { success: false, error: detail || code }
+  }
+
   async refreshAllConfigs(): Promise<ModelRefreshSummary> {
     await this.ensureInitialized()
     const aiSources = this.getAiSourcesConfig()
     const summary: ModelRefreshSummary = { degradedSourceIds: [], failedSourceIds: [] }
 
-    for (const source of aiSources.sources) {
+    const results = await Promise.all(aiSources.sources.map(source => this.catalogSlots.run(async () => {
       try {
-        const result = await this.refreshSourceConfig(source.id)
-        if (!result.success) summary.failedSourceIds.push(source.id)
-        else if (result.data?.degraded) summary.degradedSourceIds.push(source.id)
+        return await this.refreshSourceConfig(source.id)
       } catch (error) {
-        summary.failedSourceIds.push(source.id)
         console.error(`[AISourceManager] Failed to refresh ${source.name}:`, error)
+        return null
       }
-    }
+    })))
+    aiSources.sources.forEach((source, index) => {
+      const result = results[index]
+      if (!result?.success) summary.failedSourceIds.push(source.id)
+      else if (result.data?.degraded) summary.degradedSourceIds.push(source.id)
+    })
     return summary
   }
 

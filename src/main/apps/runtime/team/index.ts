@@ -210,6 +210,7 @@ export interface TeamRuntime {
   getObservableStatus(teamId: string): TeamStatus
   /** Live busy assignments (open run/conversations being served) with human labels. */
   getMemberBusy(appId: string, teamId: string): RosterBusyEntry[]
+  getLastTurnTimeout(teamId: string, epochId: string, appId: string): { correlationId: string; timeoutMs: number } | undefined
   getActiveEpochIds(teamId: string): ReadonlySet<string>
   /**
    * Announce that a member's live status may have moved, for a turn the team
@@ -523,6 +524,7 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     store,
     bus,
     session,
+    recordLateActivity: input => { board?.postActivity(input) },
     turnTimeoutMs: deps.turnTimeoutMs,
     maxConcurrentTurns: deps.maxConcurrentTurns,
     onRunStateChanged: deps.onRunStateChanged,
@@ -581,6 +583,7 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
   const baseBlackboard = createBlackboard({
     store,
     getMemberStatus: memberStatus,
+    getLastTurnTimeout: (teamId, epochId, appId) => orchestration!.getLastTurnTimeout(teamId, epochId, appId),
     getMemberBusy: (appId, teamId) => orchestration!.getMemberBusy(appId, teamId),
     // Reuse the same reachability seam the bus uses for its honest-delivery gate,
     // so the roster's presence column and delivery decisions agree.
@@ -659,6 +662,7 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     getMemberStatus: memberStatus,
     isMemberWorking: (appId) => orchestration!.isMemberWorking(appId),
     getActiveEpochIds: teamId => orchestration!.getActiveEpochIds(teamId),
+    getLastTurnTimeout: (teamId, epochId, appId) => orchestration!.getLastTurnTimeout(teamId, epochId, appId),
     getObservableStatus: (teamId) => orchestration!.getObservableStatus(teamId),
     getMemberBusy: (appId, teamId) => orchestration!.getMemberBusy(appId, teamId),
     noteMemberStatusChanged: (teamId, appId) => orchestration!.noteMemberStatusChanged(teamId, appId),
@@ -765,6 +769,8 @@ export function createDefaultSessionDeps(store: TeamStore): OrchestrationSession
           coalescingKey: request.coalescingKey,
           conversationId: request.conversationId,
           teamContext: request.teamContext,
+          readTeamTurnTimeoutMs: request.readTeamTurnTimeoutMs,
+          onTeamTurnSubmitted: request.onTeamTurnSubmitted,
           ...(request.turnStart ? { turnStart: request.turnStart } : {}),
           // Both halves of the IM route, or neither: the framing and the tool set
           // must match what dispatch-inbound gives this same session.
@@ -837,9 +843,9 @@ export function createDefaultSessionDeps(store: TeamStore): OrchestrationSession
     recordStoppedInputs(sessionKey, records) {
       keepStoppedInputs(sessionKey, [], records)
     },
-    async closeTeamSession(appId, teamId, epochId) {
+    async closeTeamSession(appId, teamId, epochId, ownsTurn) {
       const { closeTeamSession } = await import('../app-chat')
-      await closeTeamSession(appId, teamId, epochId)
+      await closeTeamSession(appId, teamId, epochId, ownsTurn)
     },
     async stopTeamSession(appId, teamId, epochId, controller, expectedRequestId) {
       const { stopAppChatConversation, abortAppChatTurn } = await import('../app-chat')

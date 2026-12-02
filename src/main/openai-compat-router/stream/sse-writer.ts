@@ -14,6 +14,7 @@ import type {
   AnthropicMessageDeltaEvent,
   AnthropicMessageStopEvent,
   AnthropicStopReason,
+  AnthropicRefusalDetails,
   AnthropicWebSearchResult
 } from '../types'
 import type { NormalizedUsage } from '../converters/response/usage'
@@ -207,7 +208,8 @@ export class SSEWriter {
    */
   writeMessageDelta(
     stopReason: AnthropicStopReason | null,
-    usage: Partial<NormalizedUsage>
+    usage: Partial<NormalizedUsage>,
+    stopDetails?: AnthropicRefusalDetails | null
   ): boolean {
     const event: AnthropicMessageDeltaEvent = {
       type: 'message_delta',
@@ -216,6 +218,7 @@ export class SSEWriter {
         output_tokens: usage.outputTokens ?? 0
       }
     }
+    if (stopDetails) event.delta.stop_details = stopDetails
 
     // Add additional usage fields if present
     const eventData = event as any

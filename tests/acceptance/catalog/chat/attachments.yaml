@@ -12,7 +12,10 @@ references:
   - src/renderer/components/chat/ImageAttachmentPreview.tsx
   - src/main/services/agent/image-attachments.ts
   - src/main/services/agent/message-utils.ts
+  - src/shared/ai-groups.ts
+  - src/renderer/hooks/useSelectionAcceptsImages.ts
   - tests/e2e/specs/acceptance-input.spec.ts
+  - tests/e2e/specs/acceptance-image-ocr-note.spec.ts
 promises:
   image:
     en: Attached images reach a selected vision-capable model and remain part of the conversation; model aliases and routing prefixes do not silently remove supported images.
@@ -20,6 +23,9 @@ promises:
   vision-choice:
     en: Known text-only models and explicit user choices to disable Vision do not receive raw image blocks; the application follows its existing non-vision attachment handling rather than silently enabling Vision.
     zh: 已知纯文本模型与用户明确关闭视觉的模型不会收到原始图片块；应用遵守既有非视觉附件处理方式，而非静默开启视觉。
+  ocr-note:
+    en: The note under attached images that they will be read as text appears exactly when the account or load-balancing group this chat runs on cannot take images; a model chosen in another chat never changes it.
+    zh: 附图下方“图片将转文字读取”的提示，仅在本对话实际使用的账户或负载均衡组无法接收图片时出现；在其他对话中选过的模型不会影响它。
   files:
     en: Attached file references point to the selected file in the working context.
     zh: 文件引用指向工作上下文中选定的文件。
@@ -129,6 +135,29 @@ scenarios:
     notes:
       en: This is a negative raw-image transport check. It does not establish OCR extraction or alternative file-reading success.
       zh: 本例仅验证不会传输原图，不证明 OCR 提取或替代文件读取成功。
+  - id: chat.attachments.ocr-note
+    title:
+      en: Say images will be read as text only for the model this chat uses
+      zh: 仅按本对话实际使用的模型提示图片将转文字
+    verifies: [ocr-note]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: An isolated profile has a text-only account (glm-5.3), two accounts of an image-capable model whose lists do not state image support (claude-opus-5-5[1m]) and a group of those two. The group was chosen last, after the text-only account. Use the local scripted endpoint and fixture credentials only.
+        zh: 隔离配置中有一个纯文本账户（glm-5.3）、两个模型列表未写明图片能力的可看图模型账户（claude-opus-5-5[1m]），以及由这两个账户组成的组；最后选择的是该组，在它之前选的是纯文本账户。只使用本地脚本端点与测试凭据。
+    steps:
+      - en: Start a chat (it starts on the group), attach an image without sending and open its model card. Start a second chat, choose the text-only account and attach an image. Start a third chat, choose an image-capable account and attach an image. Return to the second chat and attach another; restart and attach one in the first chat.
+        zh: 新建对话（默认使用该组），附图但不发送，并打开模型卡；新建第二个对话，选择纯文本账户并附图；新建第三个对话，选择可看图账户并附图；回到第二个对话再附一张；重启后在第一个对话附图。
+    expected:
+      - en: The group chat never shows the OCR note and its model card says image input is supported; the text-only chat shows the note, also after an image-capable model was chosen in another chat; the image-capable chat does not.
+        zh: 组对话始终不出现转文字提示，其模型卡显示支持图片输入；纯文本账户的对话出现提示，即使之后在其他对话选了可看图模型也一样；可看图账户的对话不出现。
+    notes:
+      en: Nothing is sent; this checks what the main chat's composer and model card show, before and after a restart. No attachment scenario verifies OCR extraction. The composers of a digital human's chat and of a team member on this computer are covered only by a source wiring unit test.
+      zh: 不发送消息；只检查主对话的输入框与模型卡在重启前后显示的内容。没有任何附件场景验证 OCR 提取。数字人对话与本机团队成员对话的输入框仅由源码接线单元测试覆盖。
   - id: chat.attachments.image
     title:
       en: Send an image from the composer

@@ -11,7 +11,7 @@ import { Readable } from 'node:stream'
 import type { Response as ExpressResponse } from 'express'
 import { jsonrepair } from 'jsonrepair'
 import { SSEWriter } from './sse-writer'
-import type { AnthropicStopReason, AnthropicWebSearchResult, StreamToolCallState } from '../types'
+import type { AnthropicStopReason, AnthropicRefusalDetails, AnthropicWebSearchResult, StreamToolCallState } from '../types'
 import { safeJsonParse } from '../utils'
 import { estimateUsageTokens } from '../utils/usage-estimator'
 import { createEmptyUsage, type NormalizedUsage } from '../converters/response/usage'
@@ -38,6 +38,8 @@ export interface StreamState {
   reasoningClosed: boolean
   usage: NormalizedUsage
   stopReason: AnthropicStopReason | null
+  /** The provider's explanation, when it stopped with a refusal. */
+  stopDetails: AnthropicRefusalDetails | null
   // Debug: accumulated content
   accumulatedText: string
   accumulatedThinking: string
@@ -67,6 +69,7 @@ export function createInitialState(model: string): StreamState {
     reasoningClosed: false,
     usage: createEmptyUsage(),
     stopReason: null,
+    stopDetails: null,
     accumulatedText: '',
     accumulatedThinking: ''
   }
@@ -297,7 +300,7 @@ export abstract class BaseStreamHandler {
     await this.applyUsageFallback()
 
     // Write message_delta
-    this.writer.writeMessageDelta(this.state.stopReason || 'end_turn', this.state.usage)
+    this.writer.writeMessageDelta(this.state.stopReason || 'end_turn', this.state.usage, this.state.stopDetails)
 
     // Write message_stop
     this.writer.writeMessageStop()
@@ -672,6 +675,10 @@ export abstract class BaseStreamHandler {
 
   protected setStopReason(reason: AnthropicStopReason): void {
     this.state.stopReason = reason
+  }
+
+  protected setStopDetails(details: AnthropicRefusalDetails | null | undefined): void {
+    this.state.stopDetails = details ?? null
   }
 
   // ============================================================================

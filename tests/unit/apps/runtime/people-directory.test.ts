@@ -5,7 +5,10 @@ import { migrations as managerMigrations } from '../../../../src/main/apps/manag
 import { migrations } from '../../../../src/main/apps/runtime/migrations'
 import { AppManagerStore } from '../../../../src/main/apps/manager/store'
 import { ActivityStore } from '../../../../src/main/apps/runtime/store'
-import { buildPeopleDirectory, directoryExcludedIds } from '../../../../src/main/apps/runtime/people-directory'
+import { buildPeopleDirectory, flagCollaborationOnly, flagCollaborationOnlyDetail } from '../../../../src/main/apps/runtime/people-directory'
+import { directoryExcludedIds } from '../../../../src/shared/apps/people-directory'
+import { TeamStore } from '../../../../src/main/apps/team/store'
+import { MIGRATION_NAMESPACE as teamNamespace, migrations as teamMigrations } from '../../../../src/main/apps/team/migrations'
 import type { AppManagerService } from '../../../../src/main/apps/manager'
 import type { AppRuntimeService } from '../../../../src/main/apps/runtime/types'
 
@@ -58,6 +61,44 @@ describe('bounded people directory', () => {
     const page = buildPeopleDirectory(manager, activity, runtime, retained, { q: 'p000' })
     expect(page.items.map(person => person.id)).toEqual(['p000'])
     expect(page.items[0].teams).toEqual([{ id: 'saved', name: 'Saved Research' }])
+  })
+
+  it('flags the same digital humans using one batch for the list and a targeted read for each detail', () => {
+    const db = database.getAppDatabase()
+    database.runMigrations(db, teamNamespace, teamMigrations)
+    const store = new TeamStore(db)
+    for (const [id, ephemeral] of [['temporary', true], ['standing', false]] as const) {
+      store.insertTeam({ id, name: id, owningSpaceId: 'space', goal: '', leadAppId: null,
+        memberSourcing: 'manual', collabMode: 'free', escalationRouting: 'user', status: 'idle', currentEpochId: null, createdAt: 1, updatedAt: 1, ephemeral })
+    }
+    for (const [teamId, appIds] of [['temporary', ['p000', 'p001', 'p099', 'skill', 'mcp']], ['standing', ['p001', 'p002']]] as const) {
+      for (const appId of appIds) store.addMember({ teamId, appId, memberName: appId, role: '', isLead: false, aiProvisioned: false, addedAt: 1 })
+    }
+    const apps = [
+      ...['p000', 'p001', 'p002', 'p003'].map(id => ({ id, spec: { type: 'automation' as const } })),
+      { id: 'skill', spec: { type: 'skill' as const } },
+      { id: 'mcp', spec: { type: 'mcp' as const } },
+    ]
+    const listRead = vi.spyOn(store, 'listDirectoryMemberships')
+    const detailRead = vi.spyOn(store, 'listDirectoryMembershipsByAppIds')
+    const expected = [{ ...apps[0], collaborationOnly: true }, ...apps.slice(1)]
+    expect(flagCollaborationOnly(apps, store)).toEqual(expected)
+    expect(listRead).toHaveBeenCalledTimes(1)
+    expect(detailRead).not.toHaveBeenCalled()
+    expect(apps.map(app => flagCollaborationOnlyDetail(app, store))).toEqual(expected)
+    expect(detailRead.mock.calls).toEqual([[['p000']], [['p001']], [['p002']], [['p003']]])
+    expect(detailRead.mock.results[0].value).toEqual([{ appId: 'p000', ephemeral: true }])
+    expect(listRead).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not read memberships for empty or non-automation lists or non-automation detail', () => {
+    const store = { listDirectoryMemberships: vi.fn(() => []), listDirectoryMembershipsByAppIds: vi.fn(() => []) }
+    const apps = [{ id: 'skill', spec: { type: 'skill' as const } }, { id: 'mcp', spec: { type: 'mcp' as const } }]
+    expect(flagCollaborationOnly([], store)).toEqual([])
+    expect(flagCollaborationOnly(apps, store)).toBe(apps)
+    for (const app of apps) expect(flagCollaborationOnlyDetail(app, store)).toBe(app)
+    expect(store.listDirectoryMemberships).not.toHaveBeenCalled()
+    expect(store.listDirectoryMembershipsByAppIds).not.toHaveBeenCalled()
   })
 
   it('bounds home previews to three per type while preserving counts and display names', () => {

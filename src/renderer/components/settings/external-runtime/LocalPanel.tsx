@@ -19,11 +19,14 @@ interface Props {
   onSelect: (item: CcInstallation) => void
   /** Increments when another panel asks for a scan; the panel opens and scans. */
   scanRequest?: number
+  /** Whether the panel starts open; later toggling is left to the person. */
+  defaultOpen?: boolean
 }
 
-export function RuntimeLocalPanel({ runtimeId, busy, busyPath, selectedPath, knownPaths, onScan, onProbe, onSelect, scanRequest }: Props) {
+export function RuntimeLocalPanel({ runtimeId, busy, busyPath, selectedPath, knownPaths, onScan, onProbe, onSelect, scanRequest, defaultOpen }: Props) {
   const { t } = useTranslation()
   const messages = useRuntimeMessages(runtimeId)
+  const [initiallyOpen] = useState(Boolean(defaultOpen))
   const [path, setPath] = useState('')
   const [found, setFound] = useState<CcInstallation[]>([])
   const [scanned, setScanned] = useState(false)
@@ -87,13 +90,13 @@ export function RuntimeLocalPanel({ runtimeId, busy, busyPath, selectedPath, kno
   const candidates = found.filter(item => !knownPaths.includes(item.path))
   const blocked = busy || operation !== null
 
-  return <details ref={panel} className="group/local border-t border-border pt-3">
+  return <details ref={panel} open={initiallyOpen} className="group/local border-t border-border pt-3">
     <summary className="flex cursor-pointer list-none items-center gap-2 rounded py-1 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 [&::-webkit-details-marker]:hidden">
-      <FolderOpen aria-hidden="true" className="h-4 w-4 shrink-0 text-muted-foreground" />{t('Connect local installation')}
+      <FolderOpen aria-hidden="true" className="h-4 w-4 shrink-0 text-muted-foreground" />{runtimeId === 'codex' ? t('Use Codex on this computer') : t('Use Claude Code on this computer')}
       <ChevronRight aria-hidden="true" className="ml-auto h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open/local:rotate-90" />
     </summary>
     <div className="mt-3 space-y-3">
-      <p className="text-xs text-muted-foreground">{runtimeId === 'codex' ? t('Find an existing Codex installation. Halo will not change its files.') : t('Find an existing Claude Code installation. Halo will not change its files.')}</p>
+      <p className="text-xs text-muted-foreground">{t('Halo uses it as it is and will not change its files.')}</p>
       <div className="flex flex-wrap gap-2">
         <RuntimeButton primary disabled={blocked} onClick={() => void scan()}>{operation === 'scan' ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : <Search aria-hidden="true" className="h-4 w-4" />}{operation === 'scan' ? t('Scanning…') : t('Scan for installations')}</RuntimeButton>
         <RuntimeButton disabled={blocked} onClick={() => void browse()}>{runtimeId === 'codex' ? t('Choose local Codex') : t('Choose local Claude Code')}</RuntimeButton>

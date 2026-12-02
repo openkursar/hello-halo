@@ -15,13 +15,10 @@ import type { Response as ExpressResponse } from 'express'
 import { BaseStreamHandler, type StreamHandlerOptions } from './base-stream-handler'
 import { safeJsonParse } from '../utils'
 import { normalizeAnthropicUsage } from '../converters/response/usage'
-import type {
-  AnthropicStreamEvent,
-  AnthropicStopReason
-} from '../types'
+import type { AnthropicStreamEvent } from '../types'
 
 export class AnthropicStreamHandler extends BaseStreamHandler {
-  constructor(res: ExpressResponse, options: StreamHandlerOptions = {}) {
+  constructor(res: ExpressResponse, options: StreamHandlerOptions = {}, private readonly onRefusal?: () => void) {
     super(res, options)
   }
 
@@ -48,18 +45,37 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
           if (this.isFinished) break
 
           const { data, isDone } = this.parseSSEData(line)
-          if (isDone || !data) continue
+          if (isDone && this.state.stopReason === 'refusal') return
+          if (!data) continue
 
           const event = safeJsonParse<AnthropicStreamEvent>(data)
           if (!event) continue
-
+          if (this.state.stopReason === 'refusal') {
+            if (event.type === 'message_stop') return
+            if (event.type === 'error') {
+              console.warn(`[StreamHandler] Ignored upstream error after refusal (model=${this.state.model})`)
+              return
+            }
+          }
           this.processEvent(event)
         }
       }
+      this.processRefusalTail(buffer, decoder)
     } catch (error) {
+      this.processRefusalTail(buffer, decoder)
       this.handleStreamError(error)
     } finally {
       await this.finishMessage()
+    }
+  }
+
+  // A missing newline, even on a reset, must not hide a complete refusal or its final usage.
+  private processRefusalTail(buffer: string, decoder: TextDecoder): void {
+    if (!buffer || this.isFinished) return
+    const { data } = this.parseSSEData(buffer + decoder.decode())
+    const event = data ? safeJsonParse<AnthropicStreamEvent>(data) : null
+    if (event?.type === 'message_delta' && (event.delta?.stop_reason === 'refusal' || this.state.stopReason === 'refusal')) {
+      this.processEvent(event)
     }
   }
 
@@ -89,14 +105,21 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
         this.endToolBlock(event.index)
         break
 
-      case 'message_delta':
-        if (event.delta?.stop_reason) {
-          this.setStopReason(event.delta.stop_reason as AnthropicStopReason)
+      case 'message_delta': {
+        if (event.delta?.stop_reason && this.state.stopReason !== 'refusal') {
+          this.setStopReason(event.delta.stop_reason)
+          if (event.delta.stop_reason === 'refusal') {
+            this.ensureMessageStarted()
+            this.onRefusal?.()
+          }
         }
+        const details = event.delta?.stop_details
+        if (details || (details === null && this.state.stopReason !== 'refusal')) this.setStopDetails(details)
         if (event.usage) {
           this.updateUsage({ outputTokens: event.usage.output_tokens })
         }
         break
+      }
 
       case 'message_stop':
         // The upstream ends the message even when it skipped message_delta.
@@ -185,9 +208,10 @@ export async function streamAnthropicPassthrough(
   res: ExpressResponse,
   model?: string,
   debug = false,
-  estimateInputTokens?: () => Promise<number>
+  estimateInputTokens?: () => Promise<number>,
+  onRefusal?: () => void
 ): Promise<void> {
-  const handler = new AnthropicStreamHandler(res, { model, debug, estimateInputTokens })
+  const handler = new AnthropicStreamHandler(res, { model, debug, estimateInputTokens }, onRefusal)
   await handler.processStream(stream)
 }
 

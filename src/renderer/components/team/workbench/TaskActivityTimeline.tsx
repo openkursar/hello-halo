@@ -3,6 +3,9 @@ import { AlertTriangle, ArrowRight, ArrowUp, Bell, Check, ChevronDown, ChevronUp
 import type { TeamActivity, TeamDetail } from '../../../../shared/apps/team-types'
 import { parseSpaceCoordinatorAppId } from '../../../../shared/apps/team-types'
 import { useTranslation } from '../../../i18n'
+import { formatTeamTimeoutNotice, formatTeamReceipt, formatTeamTurnTimeout } from '../../../utils/team-turn-timeout'
+import { readTeamTurnTimeoutMs } from '../../../../shared/reply-ending'
+import { isUnfinishedReply } from '../../chat/TeamTurnNotice'
 import { AutomationAvatar } from '../../apps/AutomationAvatar'
 import { markdownPreview } from '../../../utils/markdown-preview'
 import { MarkdownRenderer } from '../../chat/MarkdownRenderer'
@@ -179,6 +182,7 @@ export function TaskActivityTimeline({ messages, activities, detail, showEmpty =
     const attention = activityLevel(act) === 'attention'
     const actor = members.get(act.actorAppId)
     const undelivered = undeliveredParties(act)
+    const receipt = formatTeamReceipt(t, act, name)
     const attentionLabel = act.status === 'undelivered' ? t('Not delivered')
       : act.status === 'timeout' ? t('Timed out')
         : act.status === 'escalation' ? actor?.sameMachine === false
@@ -191,10 +195,10 @@ export function TaskActivityTimeline({ messages, activities, detail, showEmpty =
     const label = undelivered ? kinds.message : act.kind === 'decision' && act.status === 'escalation' ? t('Decision requested') : kinds[act.kind]
     return <article key={act.id} data-activity-id={act.id} tabIndex={-1} className={`min-w-0 rounded-xl border p-3 transition-colors focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 focus:ring-offset-background ${attention ? 'border-halo-warning/40 bg-halo-warning/5' : 'border-border bg-background'}`}>
       {header(from, taskTime(act.createdAt), label, act.id, to)}
-      {attention && <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-halo-warning"><AlertTriangle size={13} />{attentionLabel}</p>}
+      {attention && <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-halo-warning [overflow-wrap:anywhere]"><AlertTriangle size={13} className="shrink-0" />{receipt ?? attentionLabel}</p>}
       {undelivered && <UndeliveredNote recipient={undelivered.recipientAppId ? members.get(undelivered.recipientAppId) : undefined} taskCompleted={taskCompleted} className="mt-1.5 break-words text-xs leading-5 text-foreground/80" />}
-      {undelivered && act.kind === 'reply' && <details className="mt-2 break-words text-xs text-muted-foreground"><summary className="cursor-pointer">{t('Details')}</summary><p className="mt-1 whitespace-pre-wrap">{act.subject}</p></details>}
-      {(!undelivered || act.kind === 'message') && <ActivityContent content={act.body || act.subject} attention={attention} />}
+      {undelivered && !receipt && act.kind === 'reply' && <details className="mt-2 break-words text-xs text-muted-foreground"><summary className="cursor-pointer">{t('Details')}</summary><p className="mt-1 whitespace-pre-wrap">{act.subject}</p></details>}
+      {!(attention && receipt) && (!undelivered || act.kind === 'message') && <ActivityContent content={receipt ?? (act.body || act.subject)} attention={attention} />}
       {act.kind === 'finding' && act.refId && canOpenArtifact?.(act.refId) && <button onClick={() => openArtifact(act.refId!)} className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-lg bg-primary/5 px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><FileText size={13} />{t('View output')}</button>}
     </article>
   }
@@ -214,6 +218,10 @@ export function TaskActivityTimeline({ messages, activities, detail, showEmpty =
       : showEmpty && rows.length === 0 && <p className="py-10 text-center text-sm text-muted-foreground">{t('No activity yet')}</p>}
     {visible.map((row, index) => {
       const acts = row.activities
+      const timeoutMs = readTeamTurnTimeoutMs(row.message?.metadata?.teamTurnTimeoutMs)
+      const reportEnding = timeoutMs !== undefined ? formatTeamTurnTimeout(t, name(row.appId ?? ''), timeoutMs)
+        : isUnfinishedReply(row.message?.error) ? t('This reply was interrupted.') : undefined
+      const reportError = reportEnding ? undefined : row.message?.error
       const date = row.at === null ? t('Time unknown') : new Date(row.at).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })
       const day = row.at === null ? 'unknown' : new Date(row.at).toDateString()
       const previousAt = index > 0 ? rows[index - 1].at : null
@@ -226,11 +234,12 @@ export function TaskActivityTimeline({ messages, activities, detail, showEmpty =
             <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-5"><span className="font-medium text-foreground">{t('System notification')}</span><ArrowRight size={12} className="shrink-0 text-muted-foreground/60" aria-hidden="true" /><span className="max-w-full truncate text-muted-foreground">{name(row.appId ?? '')}</span></div></div>
             <TaskTimestamp value={row.at} recordId={row.id} className="shrink-0 text-[11px] tabular-nums text-muted-foreground" />
           </div>
-          <ActivityContent content={row.message.content} />
-        </article> : row.message ? <article className={`rounded-xl border p-3 ${row.message.error ? 'border-halo-warning/40 bg-halo-warning/5' : 'border-border bg-background'}`}>
-          {header(row.appId ?? '', row.at, row.message.error ? t('Failed') : t('Member report'), row.id)}
+          <ActivityContent content={formatTeamTimeoutNotice(t, row.message) ?? row.message.content} />
+        </article> : row.message ? <article className={`rounded-xl border p-3 ${reportError ? 'border-halo-warning/40 bg-halo-warning/5' : 'border-border bg-background'}`}>
+          {header(row.appId ?? '', row.at, reportError ? t('Failed') : t('Member report'), row.id)}
           {row.message.content.trim() && <ActivityContent content={row.message.content} />}
-          {row.message.error && <p role="alert" className="mt-3 whitespace-pre-wrap break-words text-xs leading-5 text-halo-warning">{row.message.error}</p>}
+          {reportEnding && <p className="mt-2 break-words text-xs leading-5 text-muted-foreground">{reportEnding}</p>}
+          {reportError && <p role="alert" className="mt-3 whitespace-pre-wrap break-words text-xs leading-5 text-halo-warning">{reportError}</p>}
         </article> : acts?.map(activityCard)}
       </div>
     })}

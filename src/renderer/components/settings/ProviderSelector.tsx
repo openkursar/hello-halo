@@ -10,14 +10,14 @@
  *
  * Features:
  * - Searchable dropdown with grouped providers (Recommended + All)
- * - API key input for selected provider
+ * - API key input for selected provider; entering a key loads its model list
  * - Model selection with search and fetch capability
  */
 
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { v4 as uuidv4 } from 'uuid'
 import {
-  ChevronDown, Search, Check, Loader2, Eye, EyeOff, ExternalLink, X, RefreshCw
+  Check, Loader2, ExternalLink, X, RefreshCw, Search
 } from 'lucide-react'
 import type {
   AISource,
@@ -32,16 +32,22 @@ import {
 } from '../../types'
 import { resolveLocalizedText } from '../../../shared/types'
 import { trimPastedValue } from '../../../shared/pasted-value'
-import { formatModelFetchError } from '../../utils/model-fetch-error'
+import { sameGatewayAddress } from '../../../shared/gateway-address'
+import { normalizeApiKey } from '../../../shared/api-key'
 import { useTranslation, getCurrentLanguage } from '../../i18n'
 import { api } from '../../api'
 import { ModelConfigPanel } from './ModelConfigPanel'
 import { resolveModelSelection } from './model-selection'
 import type { ModelCapabilityOverride } from '../../../shared/types/model-capabilities'
-import { usePresetModels } from '../../hooks/usePresetModels'
+import { useModelListFetch } from '../../hooks/useModelListFetch'
+import { describeConnectionFailure } from '../../utils/connection-test'
 import { ProviderCatalogDropdown } from '../ai-config/ProviderCatalogDropdown'
 import { endpointIdentity } from '../../utils/endpoint-identity'
-import { createRequestGate } from '../../utils/request-gate'
+import { ApiKeyField } from './ApiKeyField'
+import { ModelDropdown } from './ModelDropdown'
+import { ResultNotice } from './ResultNotice'
+import { modelsToSave, orderModels, pickModel, refusesSaving, seedModels } from './model-list'
+import { defaultAccountName } from './preset-entry'
 
 interface ProviderSelectorProps {
   aiSources: AISourcesConfig
@@ -49,10 +55,11 @@ interface ProviderSelectorProps {
   onCancel: () => void
   editingSourceId?: string | null
   /**
-   * Preset-API provider entry. When set (and no `editingSourceId`), the selector
-   * renders a stripped-down panel: apiKey input + model select from
-   * `preset.fallbackModels`, skipping the provider dropdown and builtin editor.
-   * Live model fetch (with race protection) goes through `usePresetModels`.
+   * Preset-API provider entry. When set without `editingSourceId`, the selector
+   * renders a stripped-down panel: apiKey input + model select, skipping the
+   * provider dropdown and builtin editor. When editing a preset account it
+   * supplies the entry's models path and preferred models. The live model list
+   * comes from `useModelListFetch`.
    */
   presetProvider?: AuthProviderConfig
   variant?: 'panel' | 'inline'
@@ -92,13 +99,24 @@ export function ProviderSelector({
   const [selectedProvider, setSelectedProvider] = useState<ProviderId>(
     editingSource?.provider || (presetProvider ? 'custom' : 'openai')
   )
+  // A new generic account starts from its provider's defaults in its first
+  // render, so nothing typed before an effect runs can be replaced by them.
+  const startingProvider = editingSource || presetProvider ? undefined : getBuiltinProvider(selectedProvider)
+  const defaultsAppliedFor = useRef(selectedProvider)
+
+  const presetEntry = presetProvider?.preset
+  const preferredModels = presetEntry?.preferredModels
+  // What a new preset account offers before any list has been read.
+  const presetSeed = seedModels(presetEntry?.fallbackModels, preferredModels)
 
   const [apiKey, setApiKey] = useState(editingSource?.apiKey || '')
+  // The key as the model list, the connection test and the saved account carry it.
+  const enteredKey = normalizeApiKey(apiKey)
   const [apiUrl, setApiUrl] = useState(
-    editingSource?.apiUrl || presetProvider?.preset?.baseUrl || ''
+    editingSource?.apiUrl || presetEntry?.baseUrl || startingProvider?.apiUrl || ''
   )
   const [selectedModel, setSelectedModel] = useState(
-    editingSource?.model || presetProvider?.preset?.fallbackModels?.[0]?.id || ''
+    editingSource?.model || presetSeed[0]?.id || startingProvider?.models?.[0]?.id || ''
   )
   const [customModelDraft, setCustomModelDraft] = useState('')
   const [committedCustomModelId, setCommittedCustomModelId] = useState('')
@@ -108,59 +126,35 @@ export function ProviderSelector({
   const [showCustomModel, setShowCustomModel] = useState(false)
   const [sourceName, setSourceName] = useState(
     editingSource?.name ||
-    (presetProvider ? resolveLocalizedText(presetProvider.displayName, getCurrentLanguage()) : '')
+    (presetProvider ? defaultAccountName(presetProvider, getCurrentLanguage()) : '') ||
+    (startingProvider ? t(startingProvider.name) : '')
   )
 
-  const [showApiKey, setShowApiKey] = useState(false)
   const [isValidating, setIsValidating] = useState(false)
-  const [isFetchingModels, setIsFetchingModels] = useState(false)
-  /** A fetch result may only land while its endpoint and key are still current. */
-  const fetchGate = useRef(createRequestGate())
   const [validationResult, setValidationResult] = useState<{
     valid: boolean
     message?: string
+    /** The gateway's own words about a failed connection test. */
+    detail?: string
   } | null>(null)
 
-  // Generic editor's model list state. Preset modes get their list from
-  // `usePresetModels` below (single source of truth for the preset panel).
+  // The model list both panels show: the account's saved list, what a new
+  // preset account offers before any list has been read, or what the endpoint
+  // last answered.
   const [fetchedModels, setFetchedModels] = useState<ModelOption[]>(
-    editingSource?.availableModels || []
+    editingSource?.availableModels ?? (presetProvider ? presetSeed : startingProvider?.models ?? presetSeed)
   )
-  const [modelSearchQuery, setModelSearchQuery] = useState('')
-  const [showModelDropdown, setShowModelDropdown] = useState(false)
-  const modelTriggerRef = useRef<HTMLButtonElement>(null)
-
-  // Preset model fetcher — race-safe AbortController, fallback handling,
-  // unmount cleanup. Inert when neither preset path is active. Initial
-  // fallback list is taken from the edit source (preset edit) or the preset
-  // entry's static fallbackModels (preset add).
-  const presetFallback: ModelOption[] = isPresetEdit
-    ? (editingSource?.availableModels ?? [])
-    : (presetProvider?.preset?.fallbackModels ?? [])
-  const presetBaseUrl: string | undefined = isPresetEdit
-    ? editingSource?.apiUrl
-    : presetProvider?.preset?.baseUrl
-  const presetModelsHook = usePresetModels({
-    baseUrl: presetBaseUrl,
-    // In preset-add mode we honour the configured modelsPath. In preset-edit
-    // mode the original product.json modelsPath is not persisted on AISource
-    // (we only have baseUrl + apiType), so we let the hook default to
-    // '/v1/models'. This is the practical assumption for OpenAI-compatible
-    // gateways; if a deployment uses a non-standard path, the user can
-    // re-login from setup to pull a fresh list.
-    modelsPath: presetProvider?.preset?.modelsPath,
-    fallbackModels: presetFallback,
-    apiKey,
-    model: selectedModel,
-    setModel: setSelectedModel,
-    enabled: isPresetEdit || isPresetAdd
-  })
-
-  // Single source of truth for the model list shown in the model dropdown.
-  // Preset modes read from the hook; generic editor reads from fetchedModels.
-  const effectiveModelList: ModelOption[] = (isPresetEdit || isPresetAdd)
-    ? presetModelsHook.models
-    : fetchedModels
+  const effectiveModelList: ModelOption[] = fetchedModels
+  /** How many models the last answer listed; shown under the model field until the key or URL changes. */
+  const [listedCount, setListedCount] = useState<number | null>(null)
+  /** Whether `selectedModel` is the user's own pick (or a saved account's) rather than a default. */
+  const modelChosenRef = useRef(Boolean(editingSource))
+  const fetchedModelsRef = useRef(fetchedModels)
+  fetchedModelsRef.current = fetchedModels
+  /** Add was pressed while the list was still loading; saves once it has landed. */
+  const [saveQueued, setSaveQueued] = useState(false)
+  /** A queued save met a refused key: its reason shows by the button that was pressed. */
+  const [refusedAtSave, setRefusedAtSave] = useState(false)
 
   const trimmedCustomModelId = customModelDraft.trim()
   const { configured: effectiveModelId, submitted: finalModelId } = resolveModelSelection({
@@ -240,6 +234,8 @@ export function ProviderSelector({
 
   // Update form when provider changes
   useEffect(() => {
+    if (defaultsAppliedFor.current === selectedProvider) return
+    defaultsAppliedFor.current = selectedProvider
     if (currentProvider && !editingSource) {
       setApiUrl(currentProvider.apiUrl)
       setSelectedModel(currentProvider.models?.[0]?.id || '')
@@ -248,63 +244,107 @@ export function ProviderSelector({
     }
   }, [selectedProvider, currentProvider, editingSource])
 
-  // Filter models by search query
-  const filteredModels = useMemo(() => {
-    const models = fetchedModels.length > 0 ? fetchedModels : (currentProvider?.models || [])
-    if (!modelSearchQuery) return models
-    const query = modelSearchQuery.toLowerCase()
-    return models.filter(m =>
-      m.id.toLowerCase().includes(query) ||
-      m.name.toLowerCase().includes(query)
-    )
-  }, [fetchedModels, currentProvider?.models, modelSearchQuery])
+  // The model list follows the entered key: entering it (or the URL, in the
+  // generic panel) asks the endpoint, and the answer replaces the list.
+  const resolvedApiType = editingSource?.apiType || presetEntry?.apiType || currentProvider?.apiType
+  // A Claude-protocol endpoint does not answer a bearer-key model list, so it
+  // is only asked when the user presses Fetch Models.
+  const asksOnEntry = !isAnthropicProvider(selectedProvider) && resolvedApiType !== 'anthropic_passthrough'
+  // A new account's key goes out on its own only to an address the person has
+  // settled: one they entered, or a vendor's own endpoint. A prefilled default
+  // (the OpenAI-compatible entry's official address) is not that.
+  const [addressEntered, setAddressEntered] = useState(false)
+  const destinationSettled = Boolean(editingSource || presetProvider || addressEntered || !currentProvider?.apiUrlIsDefault)
 
-  // Handle provider selection
-  const handleSelectProvider = (providerId: ProviderId) => {
-    fetchGate.current.invalidate()
-    setSelectedProvider(providerId)
-    setApiKey('')
-    setIsFetchingModels(false)
-    setValidationResult(null)
+  const applyFetchedModels = (models: ModelOption[]) => {
+    const ordered = orderModels(models, preferredModels, fetchedModelsRef.current)
+    setFetchedModels(ordered)
+    setListedCount(new Set(models.map(model => model.id)).size)
+    setSelectedModel(current => pickModel({
+      models: ordered,
+      preferred: preferredModels,
+      current,
+      currentChosen: modelChosenRef.current
+    }))
+  }
+
+  const modelList = useModelListFetch({
+    auto: asksOnEntry && destinationSettled,
+    apiKey,
+    apiUrl,
+    modelsPath: presetEntry?.modelsPath,
+    knownAtMount: Boolean(editingSource),
+    onModels: applyFetchedModels
+  })
+
+  const resetModelChoice = () => {
+    modelChosenRef.current = false
     setFetchedModels([])
+    setListedCount(null)
     setSelectedModel('')
     setShowCustomModel(false)
     setCustomModelDraft('')
     setCommittedCustomModelId('')
     setCustomModelError(null)
+    setValidationResult(null)
+  }
+
+  // Handle provider selection
+  const handleSelectProvider = (providerId: ProviderId) => {
+    setSelectedProvider(providerId)
+    setAddressEntered(false)
+    setApiKey('')
+    setSaveQueued(false)
+    resetModelChoice()
+  }
+
+  // A new account's list belongs to the key and address it was read with: once
+  // either changes it goes back to what a new account offers. A saved account
+  // keeps its saved list until the new key's list arrives.
+  const dropListOfOtherInputs = () => {
+    if (editingSource) return
+    const seed = presetProvider ? presetSeed : (currentProvider?.models ?? [])
+    modelChosenRef.current = false
+    setFetchedModels(seed)
+    setSelectedModel(seed[0]?.id ?? '')
+    setListedCount(null)
   }
 
   const handleApiKeyChange = (value: string) => {
-    fetchGate.current.invalidate()
     setApiKey(value)
-    setIsFetchingModels(false)
+    setSaveQueued(false)
+    setRefusedAtSave(false)
+    setListedCount(null)
     setValidationResult(null)
+    if (normalizeApiKey(value) !== enteredKey) dropListOfOtherInputs()
+  }
+
+  const handleSelectModel = (modelId: string) => {
+    modelChosenRef.current = true
+    setSelectedModel(modelId)
   }
 
   /**
    * A model list and custom model belong to the endpoint they were chosen for.
-   * Changing the origin resets the whole model choice; a path edit keeps it.
+   * Changing the origin resets the whole model choice; another gateway on the
+   * same origin drops the list, while the same gateway written another way
+   * (a trailing slash, its chat endpoint) keeps it.
    */
   const handleApiUrlChange = (value: string) => {
-    fetchGate.current.invalidate()
     setApiUrl(value)
-    setIsFetchingModels(false)
-    if (endpointIdentity(value) === endpointIdentity(apiUrl)) return
-    setFetchedModels([])
-    setSelectedModel('')
-    setShowCustomModel(false)
-    setCustomModelDraft('')
-    setCommittedCustomModelId('')
-    setCustomModelError(null)
-    setShowModelDropdown(false)
-    setValidationResult(null)
+    setAddressEntered(true)
+    setSaveQueued(false)
+    setRefusedAtSave(false)
+    if (endpointIdentity(value) === endpointIdentity(apiUrl)) {
+      if (!sameGatewayAddress(value, apiUrl)) dropListOfOtherInputs()
+      return
+    }
+    resetModelChoice()
   }
 
   // Handle delete model from list
-  const handleDeleteModel = (modelId: string, e: React.MouseEvent) => {
-    e.stopPropagation()
-    const models = fetchedModels.length > 0 ? fetchedModels : (currentProvider?.models || [])
-    const newModels = models.filter(m => m.id !== modelId)
+  const handleDeleteModel = (modelId: string) => {
+    const newModels = fetchedModels.filter(m => m.id !== modelId)
     setFetchedModels(newModels)
 
     // If deleted model was selected, switch to first available
@@ -313,64 +353,39 @@ export function ProviderSelector({
     }
   }
 
-  // Check if model can be deleted
-  // Rules: only allow deletion when there are user-fetched/edited models AND more than 1 model
-  const canDeleteModel = (): boolean => {
-    // Only allow deletion if we have fetched models (user-added, not provider defaults)
-    // and there's more than 1 model (keep at least one)
-    return fetchedModels.length > 1
-  }
-
   // Fetch models from API
-  const handleFetchModels = async () => {
-    const requestUrl = trimPastedValue(apiUrl)
-    if (!apiKey || !requestUrl) {
+  const handleFetchModels = () => {
+    if (!enteredKey || !trimPastedValue(apiUrl)) {
       setValidationResult({ valid: false, message: t('Please enter API Key and URL first') })
       return
     }
-
-    const token = fetchGate.current.begin()
-    const requestKey = apiKey
-    setIsFetchingModels(true)
     setValidationResult(null)
+    modelList.refresh()
+  }
 
-    try {
-      const response = await api.fetchModels(requestKey, requestUrl)
-      if (!fetchGate.current.isCurrent(token)) return
-
-      if (!response.success || !response.data) {
-        setValidationResult({
-          valid: false,
-          message: formatModelFetchError(t, response.code, response.error)
-        })
-        return
-      }
-
-      const { models } = response.data as { models: ModelOption[] }
-
-      setFetchedModels(models)
-
-      if (!selectedModel || !models.some(m => m.id === selectedModel)) {
-        setSelectedModel(models[0].id)
-      }
-
-      setValidationResult({ valid: true, message: t('Found ${count} models').replace('${count}', String(models.length)) })
-    } catch {
-      if (!fetchGate.current.isCurrent(token)) return
-      console.error('[ProviderSelector] Failed to fetch models')
-      setValidationResult({
-        valid: false,
-        message: formatModelFetchError(t, 'MODEL_FETCH_NETWORK')
-      })
-    } finally {
-      if (fetchGate.current.isCurrent(token)) setIsFetchingModels(false)
-    }
+  const customModelGiven = showCustomModel && trimmedCustomModelId !== ''
+  const savingRefused = refusesSaving({
+    failureCode: modelList.failure?.code,
+    addingAccount: !editingSource,
+    customModelGiven
+  })
+  const savingRefusedNote = savingRefused ? t('Saving waits until the gateway accepts this key, unless you use a custom model ID.') : null
+  const refusalAtActions = refusedAtSave && savingRefusedNote
+  const keyFailureNote = refusalAtActions ? null : savingRefusedNote
+  const retryModelList = () => {
+    setRefusedAtSave(false)
+    modelList.refresh()
   }
 
   // Handle save (direct save without validation)
   const handleSave = async () => {
     if (saveInFlightRef.current || isValidating) return
-    if (!apiKey) {
+    if (savingRefused) {
+      setRefusedAtSave(true)
+      return
+    }
+    // The key saved is the key the model list was asked with.
+    if (!enteredKey) {
       setValidationResult({ valid: false, message: t('Please enter API Key') })
       return
     }
@@ -387,18 +402,15 @@ export function ProviderSelector({
     setValidationResult(null)
 
     try {
-      // Prefer the live list (generic editor's fetched list, or the preset
-      // hook's current models). Fall back to the builtin provider's static
-      // catalog (generic) or a single-entry list seeded with `finalModel`
-      // (preset with empty fetch). The unshift below guarantees the chosen
-      // model is always present in the persisted list.
-      const availableModels: ModelOption[] = effectiveModelList.length > 0
-        ? [...effectiveModelList]
-        : (currentProvider?.models?.length ? [...currentProvider.models] : [{ id: finalModel, name: finalModel }])
-
-      if (!availableModels.some(m => m.id === finalModel)) {
-        availableModels.unshift({ id: finalModel, name: finalModel })
-      }
+      // A list nothing has been read into is only what the preset offers: the
+      // account keeps just its model, and its refresh brings the rest.
+      const seedOnly = isPresetAdd && listedCount === null && !presetEntry?.fallbackModels?.length
+      const availableModels = modelsToSave({
+        shown: seedOnly ? effectiveModelList.filter(model => model.id === finalModel) : effectiveModelList,
+        builtin: currentProvider?.models ?? [],
+        modelId: finalModel,
+        typed: showCustomModel
+      })
 
       const now = new Date().toISOString()
 
@@ -407,14 +419,10 @@ export function ProviderSelector({
       // they come from `editingSource`. In generic mode they fall back to the
       // builtin-provider defaults — identical to pre-preset behavior.
       const isPresetSource = Boolean(editingSource?.isPreset || presetProvider)
-      const presetCfg = presetProvider?.preset
       const resolvedApiUrl = (isPresetSource ? apiUrl : trimPastedValue(apiUrl))
-        || presetCfg?.baseUrl
+        || presetEntry?.baseUrl
         || currentProvider?.apiUrl
         || 'https://api.openai.com'
-      const resolvedApiType = editingSource?.apiType
-        || presetCfg?.apiType
-        || currentProvider?.apiType
       const resolvedProvider: ProviderId = presetProvider ? 'custom' : selectedProvider
 
       const source: AISource = {
@@ -424,7 +432,7 @@ export function ProviderSelector({
         authType: 'api-key',
         apiUrl: resolvedApiUrl,
         apiType: resolvedApiType,
-        apiKey,
+        apiKey: enteredKey,
         model: finalModel,
         availableModels,
         createdAt: editingSource?.createdAt || now,
@@ -448,34 +456,48 @@ export function ProviderSelector({
     }
   }
 
-  const getConnectionFailureMessage = (message: unknown): string => {
-    switch (message) {
-      case 'Please select a model before testing the connection':
-        return t('Please select a model before testing the connection')
-      case 'Connection timeout - server may be slow or unreachable':
-        return t('Connection timeout - server may be slow or unreachable')
-      case 'Invalid API key':
-        return t('Invalid API key')
-      case 'Access denied - check API key permissions':
-        return t('Access denied - check API key permissions')
-      case 'Requested model is not available':
-        return t('Requested model is not available')
-      case 'API endpoint not found - check URL':
-        return t('API endpoint not found - check URL')
-      case 'Rate limited - try again later':
-        return t('Rate limited - try again later')
-      case 'Cannot connect to API server - check URL':
-        return t('Cannot connect to API server - check URL')
-      case 'No response received from API':
-        return t('No response received from API')
-      default:
-        return t('Connection failed')
+  // Add was pressed while the list for the entered key was still loading: wait
+  // for it, so the account is saved with a model the list has chosen.
+  const requestSave = () => {
+    if (modelList.fetching) {
+      setSaveQueued(true)
+      return
     }
+    void handleSave()
   }
+  useEffect(() => {
+    if (!saveQueued || modelList.fetching) return
+    setSaveQueued(false)
+    void handleSave()
+  })
+
+  // What the model field shows while nothing can be picked from it yet, and
+  // what it says about a list that just arrived. Same in both panels.
+  const renderLoadingModels = () => (
+    <div role="status" className="flex w-full items-center gap-2 rounded-lg border border-border bg-input px-3 py-2 text-sm text-muted-foreground">
+      <Loader2 size={14} className="shrink-0 animate-spin" />
+      {t('Loading models…')}
+    </div>
+  )
+  // Stays while a list for the same inputs loads: leaving a field starts that
+  // load, and a line vanishing then would move the button being clicked.
+  const renderListedNote = () => {
+    if (showCustomModel || modelList.failureMessage) return null
+    const note = listedCount !== null
+      ? t('Found ${count} models').replace('${count}', String(listedCount))
+      : isPresetAdd && !enteredKey && effectiveModelList.length > 0
+        ? t('Enter your key and its models load here')
+        : null
+    return note && <p className="mt-1.5 text-xs text-muted-foreground">{note}</p>
+  }
+
+  const renderValidationResult = () => refusalAtActions
+    ? <ResultNotice valid={false} message={refusalAtActions} />
+    : validationResult && <ResultNotice {...validationResult} />
 
   // Handle test connection (optional validation)
   const handleTestConnection = async () => {
-    if (!apiKey) {
+    if (!enteredKey) {
       setValidationResult({ valid: false, message: t('Please enter API Key') })
       return
     }
@@ -491,17 +513,14 @@ export function ProviderSelector({
 
     try {
       const validationResponse = await api.validateApi(
-        apiKey,
+        enteredKey,
         trimPastedValue(apiUrl),
         (isAnthropicProvider(selectedProvider) || currentProvider?.apiType === 'anthropic_passthrough') ? 'anthropic' : 'openai',
         finalModel
       )
 
       if (!validationResponse.success || !validationResponse.data?.valid) {
-        setValidationResult({
-          valid: false,
-          message: getConnectionFailureMessage(validationResponse.data?.message || validationResponse.error)
-        })
+        setValidationResult({ valid: false, ...describeConnectionFailure(validationResponse, t) })
       } else {
         const normalizedUrl = validationResponse.data.normalizedUrl || apiUrl
         if (normalizedUrl !== apiUrl) {
@@ -523,11 +542,6 @@ export function ProviderSelector({
   // share one panel between the two flows to keep the UX consistent and
   // avoid duplicating the model list rendering twice.
   if (isPresetAdd || (isPresetEdit && editingSource)) {
-    // The visible model list always comes from the preset hook (single source
-    // of truth) — fed by either the live /v1/models result or the configured
-    // fallbackModels. The user can refresh it via the Fetch button below.
-    const presetModels: ModelOption[] = presetModelsHook.models
-
     const headerName = editingSource?.name
       ?? (presetProvider ? resolveLocalizedText(presetProvider.displayName, getCurrentLanguage()) : '')
 
@@ -571,27 +585,17 @@ export function ProviderSelector({
           </div>
 
           {/* API Key (editable — key rotation in EDIT, initial key in ADD) */}
-          <div>
-            <label className="block text-sm font-medium text-muted-foreground mb-1">
-              {t('API Key')}
-            </label>
-            <div className="relative">
-              <input
-                type={showApiKey ? 'text' : 'password'}
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder="••••••••••••"
-                className="w-full px-3 py-2 pr-10 bg-input border border-border rounded-lg
-                         text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-              />
-              <button
-                onClick={() => setShowApiKey(!showApiKey)}
-                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground"
-              >
-                {showApiKey ? <EyeOff size={18} /> : <Eye size={18} />}
-              </button>
-            </div>
-          </div>
+          <ApiKeyField
+            value={apiKey}
+            onChange={handleApiKeyChange}
+            onCommit={modelList.commit}
+            onPaste={modelList.commitAfterPaste}
+            placeholder="••••••••••••"
+            failureMessage={modelList.failureMessage}
+            failureNote={keyFailureNote}
+            fetching={modelList.fetching}
+            onRetry={retryModelList}
+          />
 
           {/* Docs link (ADD mode only — EDIT mode users already know the gateway) */}
           {isPresetAdd && presetProvider?.preset?.docs && (
@@ -632,12 +636,12 @@ export function ProviderSelector({
               </label>
               <button
                 type="button"
-                onClick={() => { void presetModelsHook.fetchModels() }}
-                disabled={presetModelsHook.isFetching || !apiKey.trim()}
+                onClick={handleFetchModels}
+                disabled={modelList.fetching || !enteredKey}
                 className="flex items-center gap-1 text-sm text-primary hover:text-primary/80 disabled:opacity-50 disabled:cursor-not-allowed"
                 title={t('Fetch the latest model list from the gateway')}
               >
-                {presetModelsHook.isFetching ? (
+                {modelList.fetching ? (
                   <Loader2 size={14} className="animate-spin" />
                 ) : (
                   <RefreshCw size={14} />
@@ -664,36 +668,24 @@ export function ProviderSelector({
 
             {showCustomModel ? (
               renderCustomModelInput()
-            ) : presetModels.length > 0 ? (
-              <div className="relative">
-                <select
-                  value={selectedModel}
-                  onChange={(e) => setSelectedModel(e.target.value)}
-                  className="w-full px-3 py-2 pr-9 bg-input border border-border rounded-lg
-                           text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 appearance-none"
-                >
-                  {!presetModels.some(m => m.id === selectedModel) && selectedModel && (
-                    <option value={selectedModel}>{selectedModel}</option>
-                  )}
-                  {presetModels.map(m => (
-                    <option key={m.id} value={m.id}>
-                      {m.name || m.id}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
-              </div>
+            ) : effectiveModelList.length > 0 ? (
+              <ModelDropdown
+                models={effectiveModelList}
+                value={selectedModel}
+                onChange={handleSelectModel}
+                loading={modelList.fetching}
+              />
+            ) : modelList.fetching ? (
+              renderLoadingModels()
             ) : (
               <div className="w-full px-3 py-2 bg-input border border-border rounded-lg text-sm text-muted-foreground">
-                {t('No models available — fetch from gateway or enter a custom ID')}
+                {enteredKey
+                  ? t('No models loaded. Retry, or enter a custom model ID.')
+                  : t('Enter your key and its models load here')}
               </div>
             )}
 
-            {presetModelsHook.warning && (
-              <p className={variant === 'inline' ? 'mt-2 text-xs text-halo-warning' : 'mt-2 text-xs text-yellow-600 dark:text-yellow-500'}>
-                {presetModelsHook.warning}
-              </p>
-            )}
+            {renderListedNote()}
           </div>
 
           {/* Model Configuration — context window, output tokens, vision, thinking */}
@@ -708,17 +700,7 @@ export function ProviderSelector({
             />
           )}
 
-          {/* Validation result */}
-          {validationResult && (
-            <div role={validationResult.valid ? 'status' : 'alert'} className={`flex items-center gap-2 p-2 rounded-lg ${
-              validationResult.valid
-                ? 'bg-green-500/10 text-green-600'
-                : 'bg-red-500/10 text-red-600'
-            }`}>
-              {validationResult.valid ? <Check size={16} /> : <X size={16} />}
-              <span className="text-sm min-w-0 break-words">{validationResult.message}</span>
-            </div>
-          )}
+          {renderValidationResult()}
 
           {/* Actions */}
           <div className={variant === 'inline' ? 'flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:items-center sm:justify-end' : 'flex flex-col sm:flex-row gap-3 pt-2'}>
@@ -730,11 +712,11 @@ export function ProviderSelector({
               {t('Cancel')}
             </button>
             <button
-              onClick={handleSave}
-              disabled={isValidating || !apiKey}
+              onClick={requestSave}
+              disabled={isValidating || saveQueued || savingRefused || !enteredKey}
               className={variant === 'inline' ? 'flex min-h-11 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:opacity-50 sm:min-h-9' : 'flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors'}
             >
-              {isValidating && <Loader2 size={16} className="animate-spin" />}
+              {(isValidating || saveQueued) && <Loader2 size={16} className="animate-spin" />}
               {isPresetAdd ? t('Add') : t('Update')}
             </button>
           </div>
@@ -789,27 +771,17 @@ export function ProviderSelector({
           </div>
 
           {/* API Key */}
-          <div>
-            <label className="block text-sm font-medium text-muted-foreground mb-1">
-              {t('API Key')}
-            </label>
-            <div className="relative">
-              <input
-                type={showApiKey ? 'text' : 'password'}
-                value={apiKey}
-                onChange={(e) => handleApiKeyChange(e.target.value)}
-                placeholder="sk-..."
-                className="w-full px-3 py-2 pr-10 bg-input border border-border rounded-lg
-                         text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-              />
-              <button
-                onClick={() => setShowApiKey(!showApiKey)}
-                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground"
-              >
-                {showApiKey ? <EyeOff size={18} /> : <Eye size={18} />}
-              </button>
-            </div>
-          </div>
+          <ApiKeyField
+            value={apiKey}
+            onChange={handleApiKeyChange}
+            onCommit={modelList.commit}
+            onPaste={modelList.commitAfterPaste}
+            placeholder="sk-..."
+            failureMessage={modelList.failureMessage}
+            failureNote={keyFailureNote}
+            fetching={modelList.fetching}
+            onRetry={retryModelList}
+          />
 
           {/* API URL — shown for every API-key provider so users can see the
               endpoint and point it at a custom proxy / coding gateway. */}
@@ -821,6 +793,11 @@ export function ProviderSelector({
               type="text"
               value={apiUrl}
               onChange={(e) => handleApiUrlChange(e.target.value)}
+              onPaste={modelList.commitAfterPaste}
+              onBlur={modelList.commit}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') modelList.commit()
+              }}
               placeholder={currentProvider?.apiUrl || 'https://api.example.com/v1'}
               className="w-full px-3 py-2 bg-input border border-border rounded-lg
                        text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
@@ -839,10 +816,10 @@ export function ProviderSelector({
               {effectiveModelList.length > 0 && (
                 <button
                   onClick={handleFetchModels}
-                  disabled={isFetchingModels || !apiKey}
+                  disabled={modelList.fetching || !enteredKey}
                   className="flex items-center gap-1 text-sm text-primary hover:text-primary/80 disabled:opacity-50"
                 >
-                  {isFetchingModels ? (
+                  {modelList.fetching ? (
                     <Loader2 size={14} className="animate-spin" />
                   ) : (
                     <Search size={14} />
@@ -869,117 +846,42 @@ export function ProviderSelector({
             {showCustomModel ? (
               renderCustomModelInput()
             ) : effectiveModelList.length === 0 ? (
+              // Keeps its height while loading, so leaving the key for Save does not move Save.
               <div className="rounded-lg border border-border bg-input px-3 py-3">
-                <p className="text-sm text-muted-foreground">{t('No models loaded')}</p>
+                {modelList.fetching ? (
+                  <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <Loader2 size={14} className="shrink-0 animate-spin" />
+                    {t('Loading models…')}
+                  </p>
+                ) : (
+                  <p className="text-sm text-muted-foreground">{t('No models loaded')}</p>
+                )}
                 <p className="mt-1 text-xs text-muted-foreground">
                   {t('Fetch the model list from this endpoint or use a custom model ID.')}
                 </p>
-                {!apiKey && (
+                {!enteredKey && (
                   <p className="mt-1 text-xs text-muted-foreground">{t('Enter an API Key first.')}</p>
                 )}
                 <button
                   onClick={handleFetchModels}
-                  disabled={isFetchingModels || !apiKey}
+                  disabled={modelList.fetching || !enteredKey}
                   className="mt-2 inline-flex items-center gap-1 text-sm text-primary hover:text-primary/80 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  {isFetchingModels ? (
-                    <Loader2 size={14} className="animate-spin" />
-                  ) : (
-                    <RefreshCw size={14} />
-                  )}
+                  <RefreshCw size={14} />
                   {t('Fetch Models')}
                 </button>
               </div>
             ) : (
-              <div className="relative" onKeyDown={event => {
-                if (event.key !== 'Escape' || !showModelDropdown) return
-                event.preventDefault()
-                event.stopPropagation()
-                setShowModelDropdown(false)
-                modelTriggerRef.current?.focus({ preventScroll: true })
-              }}>
-                <button
-                  ref={modelTriggerRef}
-                  type="button"
-                  aria-expanded={showModelDropdown}
-                  onClick={() => setShowModelDropdown(!showModelDropdown)}
-                  className="w-full flex items-center justify-between px-3 py-2 bg-input
-                           border border-border rounded-lg text-foreground
-                           hover:border-primary/50 focus:outline-none focus:ring-2 focus:ring-primary/30"
-                >
-                  <span className="truncate">{selectedModel || t('Select model')}</span>
-                  <ChevronDown size={18} className={`transition-transform shrink-0 ${showModelDropdown ? 'rotate-180' : ''}`} />
-                </button>
-
-                {showModelDropdown && (
-                  <div className="absolute z-50 w-full mt-1 bg-card border border-border
-                                rounded-lg shadow-lg max-h-60 overflow-hidden">
-                    {/* Search */}
-                    <div className="p-2 border-b border-border">
-                      <div className="relative">
-                        <Search size={14} className="absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
-                        <input
-                          type="text"
-                          value={modelSearchQuery}
-                          onChange={(e) => setModelSearchQuery(e.target.value)}
-                          placeholder={t('Search models...')}
-                          className="w-full pl-8 pr-3 py-1.5 text-sm bg-input border border-border
-                                   rounded-lg text-foreground focus:outline-none focus:ring-1 focus:ring-primary/30"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Model list */}
-                    <div className="max-h-48 overflow-y-auto">
-                      {filteredModels.map(model => {
-                        const isSelected = selectedModel === model.id
-                        const showDelete = canDeleteModel() && !isSelected
-
-                        return (
-                          <div
-                            key={model.id}
-                            onClick={() => {
-                              setSelectedModel(model.id)
-                              setShowModelDropdown(false)
-                              setModelSearchQuery('')
-                            }}
-                            className={`w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-secondary/80 cursor-pointer ${
-                              isSelected ? 'bg-primary/10' : ''
-                            }`}
-                          >
-                            {isSelected ? (
-                              <Check size={14} className="text-primary shrink-0" />
-                            ) : (
-                              <span className="w-[14px] shrink-0" />
-                            )}
-                            <div className="flex-1 min-w-0">
-                              <div className="text-sm text-foreground truncate">{model.name}</div>
-                              {model.name !== model.id && (
-                                <div className="text-xs text-muted-foreground truncate">{model.id}</div>
-                              )}
-                            </div>
-                            {showDelete && (
-                              <button
-                                onClick={(e) => handleDeleteModel(model.id, e)}
-                                className="p-1 text-muted-foreground hover:text-red-500 hover:bg-red-500/10 rounded transition-colors shrink-0"
-                                title={t('Remove model')}
-                              >
-                                <X size={14} />
-                              </button>
-                            )}
-                          </div>
-                        )
-                      })}
-                      {filteredModels.length === 0 && (
-                        <div className="px-3 py-4 text-sm text-muted-foreground text-center">
-                          {t('No models found')}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
+              <ModelDropdown
+                models={effectiveModelList}
+                value={selectedModel}
+                onChange={handleSelectModel}
+                loading={modelList.fetching}
+                onRemove={handleDeleteModel}
+              />
             )}
+
+            {renderListedNote()}
           </div>
 
           {/* Model Configuration — context window, output tokens, vision, thinking */}
@@ -1001,17 +903,7 @@ export function ProviderSelector({
             </div>
           )}
 
-          {/* Validation Result */}
-          {validationResult && (
-            <div role={validationResult.valid ? 'status' : 'alert'} className={`flex items-center gap-2 p-2 rounded-lg ${
-              validationResult.valid
-                ? 'bg-green-500/10 text-green-600'
-                : 'bg-red-500/10 text-red-600'
-            }`}>
-              {validationResult.valid ? <Check size={16} /> : <X size={16} />}
-              <span className="text-sm min-w-0 break-words">{validationResult.message}</span>
-            </div>
-          )}
+          {renderValidationResult()}
 
           {/* Actions */}
           <div className={variant === 'inline' ? 'flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:items-center sm:justify-end' : 'flex gap-3 pt-2'}>
@@ -1019,7 +911,7 @@ export function ProviderSelector({
               <button
                 type="button"
                 onClick={handleTestConnection}
-                disabled={isValidating || !apiKey}
+                disabled={isValidating || !enteredKey}
                 className="min-h-11 text-sm text-muted-foreground hover:text-foreground disabled:opacity-50 sm:mr-auto sm:min-h-9"
               >
                 {t('Test connection')}
@@ -1033,11 +925,11 @@ export function ProviderSelector({
               {t('Cancel')}
             </button>
             <button
-              onClick={handleSave}
-              disabled={isValidating || !apiKey}
+              onClick={requestSave}
+              disabled={isValidating || saveQueued || savingRefused || !enteredKey}
               className={variant === 'inline' ? 'flex min-h-11 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:opacity-50 sm:min-h-9' : 'flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors'}
             >
-              {isValidating && <Loader2 size={16} className="animate-spin" />}
+              {(isValidating || saveQueued) && <Loader2 size={16} className="animate-spin" />}
               {editingSource ? t('Update') : t('Save')}
             </button>
           </div>
@@ -1045,7 +937,7 @@ export function ProviderSelector({
           {variant === 'panel' && <div className="flex justify-end pt-1">
             <button
               onClick={handleTestConnection}
-              disabled={isValidating || !apiKey}
+              disabled={isValidating || !enteredKey}
               className="text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
             >
               {t('Test connection')}

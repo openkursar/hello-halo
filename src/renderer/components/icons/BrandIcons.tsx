@@ -8,7 +8,7 @@
  * so call sites can render either without branching.
  */
 import {
-  Brain, Cloud, Github, Globe, Key, KeyRound, Lock, LogIn, MessageSquare,
+  Brain, Cloud, Github, Globe, Key, KeyRound, Landmark, Lock, LogIn, MessageSquare,
   Server, Shield, User, Wrench, Zap
 } from 'lucide-react'
 import type { CSSProperties, FC } from 'react'
@@ -111,6 +111,7 @@ const namedIcons: Record<string, FC<BrandIconProps>> = {
   'globe': Globe,
   'key': Key,
   'key-round': KeyRound,
+  'landmark': Landmark,
   'lock': Lock,
   'log-in': LogIn,
   'message-square': MessageSquare,

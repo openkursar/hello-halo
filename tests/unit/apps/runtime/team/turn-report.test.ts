@@ -253,6 +253,14 @@ describe('turn-end report', () => {
     expect(wakes[0].origin).toBeUndefined()
   })
 
+  it('carries a confirmed deadline to a local lead and through the peer report reader', async () => {
+    const report = makeReport(LOCAL_TEAM, bus)
+    runTurn(report, 'app-writer', [], { appId: 'app-writer', teamId: TEAM, epochId: EPOCH, fate: { kind: 'timeout', timeoutMs: 300000 } })
+    await vi.waitFor(() => expect(wakes).toHaveLength(1))
+    expect(wakes[0].body).toContain('5 minutes')
+    expect(readTurnEndReport(wakes[0].turnEnded)?.endings[0].fate).toEqual({ kind: 'timeout', timeoutMs: 300000 })
+  })
+
   it('a notice about work started here carries no outside origin', async () => {
     const report = makeReport(LOCAL_TEAM, bus)
     runTurn(report, 'app-writer', [])
@@ -426,6 +434,20 @@ describe('turn-end report', () => {
       fate: { kind: 'never_ran', reason: 'owner offline' },
     })
     await vi.waitFor(() => expect(wakes).toHaveLength(1))
+  })
+
+  it('a receipt wait is reported once and does not claim the later owner ending', async () => {
+    const report = makeReport(LOCAL_TEAM, bus)
+    const turn = { appId: 'app-writer', teamId: TEAM, epochId: EPOCH, correlationId: 'delayed' }
+    const wait = { kind: 'error' as const, message: 'No receipt', receiptWaitMs: 300000 }
+    endCollaboration(report, { ...turn, fate: wait })
+    endCollaboration(report, { ...turn, fate: wait })
+    endCollaboration(report, { ...turn, fate: { kind: 'ended' } })
+    await vi.waitFor(() => expect(wakes).toHaveLength(2))
+    expect(readTurnEndReport(wakes[0].turnEnded)).toEqual({ endings: [], receiptWaits: [{ memberName: 'writer', receiptWaitMs: 300000 }], dropped: 0 })
+    expect(wakes[0].body).toContain('They may still be working')
+    expect(wakes[0].body).not.toContain('stopped with an error')
+    expect(wakes[1].body).toContain('writer — stopped with no error reported')
   })
 
   it('one ending is announced once, however many reporters saw it', async () => {

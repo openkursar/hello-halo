@@ -146,6 +146,7 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
     return flags
   })
   const [developerMode, setDeveloperModeState] = useState(config?.agent?.developerMode ?? false)
+  const [timeoutSaveFailed, setTimeoutSaveFailed] = useState(false)
   const [teamTurnTimeoutMinutes, setTeamTurnTimeoutMinutesState] = useState(
     Math.round((config?.agent?.teamTurnTimeoutMs ?? TEAM_DEFAULT_TURN_TIMEOUT_MS) / 60000)
   )
@@ -162,14 +163,26 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
   )
   const [capsPanelOpen, setCapsPanelOpen] = useState(false)
   const [engineAvailability, setEngineAvailability] = useState<EngineAvailabilityReport | null>(null)
-  const [runtimeOpen, setRuntimeOpen] = useState<RuntimeId | null>(() => {
+  const [focusedRuntime] = useState<RuntimeId | null>(() => {
     const focus = useAppStore.getState().settingsFocus
-    return focus === 'codex' ? 'codex' : focus === 'claude-code' ? 'anthropic'
-      : configuredEngine === 'anthropic' || configuredEngine === 'codex' ? configuredEngine : null
+    return focus === 'codex' ? 'codex' : focus === 'claude-code' ? 'anthropic' : null
   })
+  const [runtimeOpen, setRuntimeOpen] = useState<RuntimeId | null>(() => focusedRuntime
+    ?? (configuredEngine === 'anthropic' || configuredEngine === 'codex' ? configuredEngine : null))
   const engineChoice = useRef(0)
   const runtimePanelId = useId()
   const runtimeDisclosure = useRef<Partial<Record<RuntimeId, HTMLButtonElement | null>>>({})
+  const engineCards = useRef<Partial<Record<EngineId, HTMLDivElement | null>>>({})
+  const pendingReveal = useRef(focusedRuntime)
+
+  // Waits until the card's setup is laid out. An instant scroll replaces the
+  // page's smooth scroll to this section, and scroll anchoring then keeps the
+  // card in place while sections above finish loading.
+  const revealFocusedCard = (runtimeId: RuntimeId) => {
+    if (pendingReveal.current !== runtimeId) return
+    pendingReveal.current = null
+    engineCards.current[runtimeId]?.scrollIntoView({ block: 'start' })
+  }
   const [engineError, setEngineError] = useState<string | null>(null)
 
   // Engines absent from this build must not be selectable — picking one used to
@@ -317,10 +330,13 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
   const handleTeamTurnTimeoutChange = async (minutes: number) => {
     const clamped = Math.max(5, Math.min(1440, minutes))
     setTeamTurnTimeoutMinutesState(clamped)
+    if (clamped * 60000 === (config?.agent?.teamTurnTimeoutMs ?? TEAM_DEFAULT_TURN_TIMEOUT_MS)) return
+    setTimeoutSaveFailed(false)
     try {
       await saveAgentConfig({ teamTurnTimeoutMs: clamped * 60000 })
     } catch (error) {
       console.error('[AdvancedSection] Failed to update teamTurnTimeoutMs:', error)
+      setTimeoutSaveFailed(true)
       setTeamTurnTimeoutMinutesState(
         Math.round((config?.agent?.teamTurnTimeoutMs ?? TEAM_DEFAULT_TURN_TIMEOUT_MS) / 60000)
       )
@@ -459,9 +475,10 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
               return (
                 <div
                   key={engineId}
+                  ref={element => { engineCards.current[engineId] = element }}
                   role="group"
                   aria-label={copy.title}
-                  className={`min-w-0 overflow-hidden rounded-lg border transition-colors ${sdkEngine === engineId || (external && runtimeOpen === engineId) ? 'border-primary bg-primary/5' : 'border-border'}`}
+                  className={`min-w-0 scroll-mt-20 sm:scroll-mt-4 overflow-hidden rounded-lg border transition-colors ${sdkEngine === engineId || (external && runtimeOpen === engineId) ? 'border-primary bg-primary/5' : 'border-border'}`}
                 >
                   <div className="flex items-start">
                     <label className={`flex min-w-0 flex-1 items-start gap-3 p-3 ${available ? 'cursor-pointer hover:bg-muted/50' : 'cursor-not-allowed opacity-60'}`}>
@@ -489,7 +506,7 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
                       {runtimeOpen === engineId ? <ChevronDown aria-hidden="true" className="h-4 w-4" /> : <ChevronRight aria-hidden="true" className="h-4 w-4" />}
                     </button>}
                   </div>
-                  {external && runtimeOpen === engineId && <RuntimeSection key={engineId} runtimeId={engineId} id={`${runtimePanelId}-${engineId}`} onUse={() => handleRuntimeReady(engineId)} onClose={() => { setRuntimeOpen(null); runtimeDisclosure.current[engineId]?.focus() }} configured={isEngineAvailable(engineId)} />}
+                  {external && runtimeOpen === engineId && <RuntimeSection key={engineId} runtimeId={engineId} id={`${runtimePanelId}-${engineId}`} onUse={() => handleRuntimeReady(engineId)} onClose={() => { setRuntimeOpen(null); runtimeDisclosure.current[engineId]?.focus() }} configured={isEngineAvailable(engineId)} onReady={() => revealFocusedCard(engineId)} />}
                 </div>
               )
             })}
@@ -590,20 +607,15 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
         {/* Team Turn Timeout */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-4 border-t border-border">
           <div className="flex-1">
-            <div className="flex items-center gap-2">
-              <p className="font-medium">{t('Digital Team Turn Timeout')}</p>
-              <span
-                className="inline-flex items-center justify-center w-4 h-4 text-xs rounded-full bg-muted text-muted-foreground cursor-help"
-                title={t('Maximum time a digital team member may spend on one turn before it is stopped, in minutes')}
-              >
-                ?
-              </span>
-            </div>
-            <p className="text-sm text-muted-foreground">
-              {t('Maximum time a digital team member may spend on one turn before it is stopped, in minutes')}
+            <label htmlFor="team-turn-timeout" className="font-medium">{t('Team member turn time limit')}</label>
+            <p id="team-turn-timeout-description" className="text-sm text-muted-foreground">
+              {t('Time limit in minutes for one team member’s turn. Changes take effect after Halo restarts.')}
             </p>
+            {timeoutSaveFailed && <p role="alert" className="mt-1 text-sm text-destructive">{t('Could not save the change. Please try again.')}</p>}
           </div>
           <input
+            id="team-turn-timeout"
+            aria-describedby="team-turn-timeout-description"
             type="number"
             min={5}
             max={1440}
@@ -620,7 +632,7 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
                 handleTeamTurnTimeoutChange(val)
               }
             }}
-            className="w-24 self-end sm:self-auto px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg text-right focus:outline-none focus:border-primary/50"
+            className="w-24 self-end sm:self-auto px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg text-right focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/40"
           />
         </div>
 

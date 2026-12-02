@@ -357,6 +357,7 @@ export interface TeamStore {
   getMember(teamId: string, appId: string, epochId?: string): TeamMember | null
   listMembersByAppId(appId: string): TeamMember[]
   listDirectoryMemberships(): import('../../../shared/apps/people-directory').DirectoryMembership[]
+  listDirectoryMembershipsByAppIds(appIds: readonly string[]): Array<Pick<import('../../../shared/apps/people-directory').DirectoryMembership, 'appId' | 'ephemeral'>>
 
   // ── joined-office projection ──────────────────
   /**

@@ -28,8 +28,23 @@ paths:
   - src/main/services/ai-sources/**
   - src/main/openai-compat-router/**
   - src/renderer/components/settings/AdvancedSection.tsx
+  - src/renderer/components/settings/external-runtime/**
+  - src/renderer/components/apps/AppEngineSelector.tsx
   - src/renderer/components/settings/ProviderSelector.tsx
+  - src/renderer/components/settings/ApiKeyField.tsx
+  - src/renderer/components/settings/ModelDropdown.tsx
+  - src/renderer/components/settings/ResultNotice.tsx
+  - src/renderer/components/settings/model-list.ts
+  - src/renderer/components/settings/preset-entry.ts
+  - src/renderer/hooks/useModelListFetch.ts
+  - src/renderer/utils/model-list-fetcher.ts
+  - src/renderer/utils/model-list-failure.ts
   - src/main/services/api-validator.service.ts
+  - src/main/services/api-validator-failure.ts
+  - src/shared/gateway-address.ts
+  - src/shared/gateway-error-text.ts
+  - src/shared/model-fetch-error.ts
+  - src/renderer/utils/connection-test.ts
   - src/renderer/utils/model-fetch-error.ts
   - src/renderer/utils/endpoint-identity.ts
   - src/renderer/utils/request-gate.ts

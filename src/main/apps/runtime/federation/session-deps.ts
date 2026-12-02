@@ -28,10 +28,12 @@ import {
   type TeamTriggerContext,
 } from '../../../../shared/apps/team-types'
 import { parseTeamSessionKey } from '../../../../shared/apps/im-keys'
+import { teamTimeoutNotice } from '../../../../shared/apps/team-turn-timeout'
 import { readTurnEndReport, renderTurnEndReport } from '../team'
 import type { OrchestrationSessionDeps } from '../team'
 import type { TurnCompletion } from '../team/message-bus'
 import type { SerializedWakeRequest } from './types'
+import type { ReceiptSubscription } from './turn-receipts'
 import { oneLineExcerpt } from '../text-truncate'
 
 type SendAppChatRequest = Parameters<OrchestrationSessionDeps['sendAppChatMessage']>[0]
@@ -57,7 +59,8 @@ export interface LocationAwareSessionDepsConfig {
     correlationId: string
   }) => boolean
   /** Register a one-shot completion callback keyed by correlationId; returns an unregister. */
-  registerTurnComplete: (correlationId: string, cb: (outcome: TurnCompletion) => void) => () => void
+  registerTurnComplete: (correlationId: string, cb: (outcome: TurnCompletion) => void) => ReceiptSubscription
+  forgetLateReceipts?: (officeId: string, epochId: string, appId: string) => void
   /**
    * Ask the owner node to abort a member's running turn, resolving with whether
    * one was running. Injected like `sendWake` so this module keeps no transport.
@@ -94,6 +97,7 @@ export function resolveMemberOwnerNode(
 function serialize(request: SendAppChatRequest): SerializedWakeRequest {
   const { requestId: _requestId, recipientFence: _recipientFence, controller: _controller, ...teamContext } = request.teamContext
   return {
+    acceptsReceiptWait: true,
     appId: request.appId,
     spaceId: request.spaceId,
     message: request.message,
@@ -102,6 +106,8 @@ function serialize(request: SendAppChatRequest): SerializedWakeRequest {
     teamContext,
   }
 }
+
+const ignoreReceipt = (): void => {}
 
 function finalMessageFor(outcome: TurnCompletion): string | null {
   if (outcome.kind === 'result') return outcome.content
@@ -215,7 +221,8 @@ export function withExternalOrigin(
         source: 'team-message' as const,
         metadata: {
           teamId: teamContext.teamId, epochId: teamContext.epochId, teamTriggerKind: kind,
-          fromMemberName: local?.fromMemberName ?? null,
+          fromMemberName: report ? null : local?.fromMemberName ?? null,
+          ...teamTimeoutNotice(report),
           ...(local?.teamName ? { teamName: local.teamName } : {}),
           ...(typeof summary === 'string' && summary.trim() ? { summary: oneLineExcerpt(summary, 200) } : {}),
         },
@@ -254,6 +261,58 @@ export function makeLocationAwareSessionDeps(
     finish: (outcome: TurnCompletion) => void
   }>()
 
+  function dispatchRemote(request: SendAppChatRequest, owner: string, terminal: (outcome: TurnCompletion) => void, waiting: (ms: number) => void): boolean {
+    const { correlationId, teamId, epochId } = request.teamContext
+    const { appId, receiptWaitSignal: signal, onLateReceipt } = request
+    let open = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let subscription: ReceiptSubscription = () => {}
+    function leaveWait() {
+      open = false
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', detach)
+      remoteMessages.delete(correlationId)
+    }
+    function finish(outcome: TurnCompletion) {
+      if (!open) return
+      leaveWait()
+      subscription()
+      try { terminal(outcome) } catch (error) {
+        console.error(`${LOG_TAG} Terminal receipt observer failed office=${teamId} corr=${correlationId}`, error)
+      }
+    }
+    function expire(ms: number) {
+      if (!open) return
+      leaveWait()
+      if (subscription.detach) subscription.detach(onLateReceipt ?? ignoreReceipt)
+      else subscription()
+      console.warn(`${LOG_TAG} Receipt wait ended office=${teamId} app=${appId} corr=${correlationId} waitMs=${ms}`)
+      try { waiting(ms) } catch (error) {
+        console.error(`${LOG_TAG} Receipt wait observer failed office=${teamId} corr=${correlationId}`, error)
+      }
+    }
+    function detach() {
+      const ms = signal?.reason?.receiptWaitMs
+      if (Number.isSafeInteger(ms) && ms > 0) expire(ms)
+    }
+    subscription = registerTurnComplete(correlationId, finish)
+    remoteMessages.set(correlationId, { appId, teamId, epochId, finish })
+    subscription.onWait?.(expire)
+    timer = setTimeout(() => expire(WAKE_COMPLETION_BACKSTOP_MS), WAKE_COMPLETION_BACKSTOP_MS)
+    timer.unref?.()
+    signal?.addEventListener('abort', detach, { once: true })
+    try {
+      const sent = sendWake({ officeId: teamId, ownerNodeId: owner, correlationId, request: { ...serialize(request), coalescingKey: request.coalescingKey } })
+      if (!sent) finish({ kind: 'undelivered', reason: 'owner-unreachable' })
+      else if (signal?.aborted) detach()
+      return sent
+    } catch (error) {
+      console.error(`${LOG_TAG} Wake send failed office=${teamId} corr=${correlationId}`, error)
+      finish({ kind: 'undelivered', reason: 'wake-send-failed' })
+      return false
+    }
+  }
+
   function isLocal(appId: string, teamId?: string, epochId?: string): boolean {
     return resolveOwnerNode(appId, teamId, epochId) === SELF_NODE_ID
   }
@@ -262,6 +321,7 @@ export function makeLocationAwareSessionDeps(
     sendAppChatMessage(request) {
       const owner = resolveOwnerNode(request.appId, request.teamContext.teamId, request.teamContext.epochId)
       if (owner === SELF_NODE_ID) return local.sendAppChatMessage(request)
+      request.onRemoteDispatch?.()
 
       const correlationId = request.teamContext.correlationId
       // The turn's team IS the office (a federated team's id is its office id).
@@ -273,74 +333,12 @@ export function makeLocationAwareSessionDeps(
         `${LOG_TAG} remote wake app=${request.appId} owner=${owner} office=${officeId} corr=${correlationId} self=${selfNodeId}`
       )
 
-      return new Promise<{ finalMessage: string | null; undelivered?: { reason: string } }>((resolve) => {
-        // Idempotent settle: whichever of {completion, backstop, unsent} fires
-        // first wins; the rest are no-ops. Mirrors the relay wake path so a lost
-        // turn-complete can never leak the waiter or hang the turn forever.
-        let done = false
-        let timer: ReturnType<typeof setTimeout>
-        // A genuine completion (even an empty reply) resolves with finalMessage;
-        // a non-delivery resolves with an `undelivered` marker so the sender learns
-        // the truth rather than reading an empty message as a real reply.
-        const finishCompleted = (finalMessage: string | null): void => {
-          if (done) return
-          done = true
-          clearTimeout(timer)
-          unregister()
-          resolve({ finalMessage })
-        }
-        const finishUndelivered = (reason: string): void => {
-          if (done) return
-          done = true
-          clearTimeout(timer)
-          unregister()
-          resolve({ finalMessage: null, undelivered: { reason } })
-        }
-        // A completion that says the wake never arrived is NOT a completion. The
-        // owner's node never ran a turn, so routing it through `finishCompleted`
-        // handed the sender an empty reply that reads as "they answered nothing" —
-        // the board then recorded the message as delivered and nothing anywhere
-        // reported the failure.
-        const unregister = registerTurnComplete(correlationId, (outcome) => {
-          if (outcome.kind === 'undelivered') {
-            console.warn(
-              `${LOG_TAG} wake reported undelivered app=${request.appId} owner=${owner} ` +
-                `corr=${correlationId} reason=${outcome.reason}`
-            )
-            finishUndelivered(outcome.reason)
-            return
-          }
-          finishCompleted(finalMessageFor(outcome))
-        })
-        // Long last-resort backstop: a turn may legitimately run up to the run's max
-        // duration, so this must NOT be shortened to minutes (that would truncate a
-        // live long turn into a false timeout). It only reclaims the pathological
-        // "owner online but no completion ever arrives" case; the common offline
-        // case unblocks far sooner via the bus's resolvePendingWaitsForMember, and a
-        // lost completion is prevented at the source by turn-complete retransmission.
-        // Crucially it now resolves as UNDELIVERED, not a fake empty success.
-        timer = setTimeout(() => {
-          console.warn(
-            `${LOG_TAG} turn-complete backstop fired app=${request.appId} owner=${owner} corr=${correlationId}`
-          )
-          finishUndelivered('no-completion-signal')
-        }, WAKE_COMPLETION_BACKSTOP_MS)
-        if (typeof timer.unref === 'function') timer.unref()
-
-        const sent = sendWake({
-          officeId,
-          ownerNodeId: owner,
-          request: serialize(request),
-          correlationId,
-        })
-        if (!sent) {
-          // Owner unreachable at send time: the wake definitively did NOT go out.
-          // Resolve as undelivered (not empty success) so the sender can reassign;
-          // a person's 1:1 chat blocking on a completion receipt is additionally
-          // covered by the bus's resolvePendingWaitsForMember on confirmed-offline.
-          console.warn(`${LOG_TAG} wake not sent app=${request.appId} owner=${owner}; resolving undelivered`)
-          finishUndelivered('owner-unreachable')
-        }
+      return new Promise<Awaited<ReturnType<OrchestrationSessionDeps['sendAppChatMessage']>>>(resolve => {
+        dispatchRemote(request, owner, outcome => {
+          if (outcome.kind === 'undelivered') resolve({ finalMessage: null, undelivered: { reason: outcome.reason } })
+          else if (outcome.kind !== 'result') resolve({ finalMessage: finalMessageFor(outcome), remoteOutcome: outcome })
+          else resolve({ finalMessage: outcome.content })
+        }, receiptWaitMs => resolve({ finalMessage: null, receiptWaitMs }))
       })
     },
 
@@ -353,41 +351,7 @@ export function makeLocationAwareSessionDeps(
         console.warn(`${LOG_TAG} remote message refused app=${request.appId} owner=${owner} reason=receipt capacity count=${remoteMessages.size}`)
         return false
       }
-      let finished = false
-      let timer: ReturnType<typeof setTimeout> | undefined
-      let unregister = () => {}
-      const finish = (outcome: TurnCompletion): void => {
-        if (finished) return
-        finished = true
-        remoteMessages.delete(correlationId)
-        if (timer) clearTimeout(timer)
-        unregister()
-        if (outcome.kind === 'error' || outcome.kind === 'undelivered' || outcome.kind === 'timeout') {
-          console.warn(`${LOG_TAG} remote message failed app=${request.appId} owner=${owner} corr=${correlationId} outcome=${outcome.kind}`)
-        }
-        try { request.onCompletion(outcome) } catch (error) {
-          console.error(`${LOG_TAG} remote message completion observer failed app=${request.appId} corr=${correlationId}`, error)
-        }
-      }
-      remoteMessages.set(correlationId, {
-        appId: request.appId, teamId: request.teamContext.teamId, epochId: request.teamContext.epochId, finish,
-      })
-      unregister = registerTurnComplete(correlationId, finish)
-      timer = setTimeout(() => finish({ kind: 'undelivered', reason: 'no-completion-signal' }), WAKE_COMPLETION_BACKSTOP_MS)
-      timer.unref?.()
-      try {
-        const accepted = sendWake({
-          officeId: request.teamContext.teamId,
-          ownerNodeId: owner,
-          correlationId,
-          request: { ...serialize(request), coalescingKey: request.coalescingKey },
-        })
-        if (!accepted) finish({ kind: 'undelivered', reason: 'owner-unreachable' })
-        return accepted
-      } catch (error) {
-        finish({ kind: 'undelivered', reason: error instanceof Error ? error.message : String(error) })
-        return false
-      }
+      return dispatchRemote(request, owner, request.onCompletion, request.onReceiptWait ?? (ms => request.onCompletion({ kind: 'timeout' }, ms)))
     },
 
     getTurnIdentity(sessionKey) { return local.getTurnIdentity?.(sessionKey) },
@@ -416,7 +380,9 @@ export function makeLocationAwareSessionDeps(
       local.recordStoppedInputs?.(sessionKey, records)
     },
 
-    closeTeamSession(appId, teamId, epochId) {
+    closeTeamSession(appId, teamId, epochId, ownsTurn) {
+      if (ownsTurn) return isLocal(appId, teamId, epochId) ? local.closeTeamSession(appId, teamId, epochId, ownsTurn) : Promise.resolve()
+      config.forgetLateReceipts?.(teamId, epochId, appId)
       for (const pending of remoteMessages.values()) {
         if (pending.appId === appId && pending.teamId === teamId && pending.epochId === epochId) {
           pending.finish({ kind: 'undelivered', reason: 'task-closed-before-completion' })

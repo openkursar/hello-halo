@@ -1,3 +1,4 @@
+import { readTeamTurnTimeoutMs } from '../../../../shared/reply-ending'
 import { compareTaskTimes, taskTime } from './time'
 import { inputsByReply } from '../../chat/transcript'
 import type { Message, Thought } from '../../../types'
@@ -195,7 +196,7 @@ function homepageMessages(messages: Message[]): Message[] {
 
 export function taskReportMessages(messages: Message[]): Message[] {
   const conversation = new Set(conversationMessages(messages))
-  return messages.filter(message => (message.content.trim() || message.error) &&
+  return messages.filter(message => (message.content.trim() || message.error || readTeamTurnTimeoutMs(message.metadata?.teamTurnTimeoutMs)) &&
     (isSystemNotification(message) || (message.role === 'assistant' && !conversation.has(message))))
 }
 

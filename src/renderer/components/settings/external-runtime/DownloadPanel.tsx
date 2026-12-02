@@ -135,48 +135,57 @@ export function RuntimeDownloadPanel({ runtimeId, status, installing, busy, onIn
     </div>
   </details>
 
-  return <div className="space-y-3">
-    <div className="flex flex-col gap-3 rounded-lg bg-muted/40 p-3 sm:flex-row sm:items-center sm:justify-between">
-      <div className="min-w-0">
-        <p className="text-sm font-medium">{t('Recommended version: {{version}}', { version: status.recommendedVersion })}</p>
-        <p className="mt-1 text-xs text-muted-foreground">{recommended ? t('Version {{version}} is already installed.', { version: status.recommendedVersion }) : t('Downloaded only when you choose to install.')}</p>
-      </div>
-      <RuntimeButton primary={!selectedRecommended} className="shrink-0" disabled={disabled || selectedRecommended} onClick={() => {
-        void download(status.recommendedVersion)
-      }}>
-        {selectedRecommended ? <Check className="h-4 w-4" /> : <Download className="h-4 w-4" />}
-        {selectedRecommended ? t('Selected') : recommended ? t('Use installed version') : t('Install recommended version')}
-      </RuntimeButton>
-    </div>
-    <details className="group/version">
-      <summary className="flex cursor-pointer list-none items-center gap-2 rounded py-1 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 [&::-webkit-details-marker]:hidden">
-        <ChevronRight className="h-4 w-4 text-muted-foreground group-open/version:rotate-90" />{t('Install another version')}
-      </summary>
-      <div className="mt-3 space-y-3">
-        <p className="text-xs text-muted-foreground">{t('Check that this source provides the version before downloading. Compatibility is checked after installation.')}</p>
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-          <label className="min-w-0 flex-1 space-y-1 text-xs font-medium"><span>{t('Version')}</span>
-            <input aria-label={t('Version')} className={runtimeInputClass} value={version} disabled={installing} placeholder={t('For example, {{version}}', { version: status.recommendedVersion })} onChange={event => { invalidate(); setVersion(event.target.value) }} onKeyDown={event => { if (event.key === 'Enter' && !disabled) { event.preventDefault(); void checkVersion() } }} />
-          </label>
-          <RuntimeButton className="shrink-0" disabled={disabled || !normalized} onClick={() => void checkVersion()}>
-            {checking && <Loader2 className="h-4 w-4 animate-spin" />}{t('Check version')}
-          </RuntimeButton>
+  return <details className="group/download border-t border-border pt-3">
+    <summary className="flex cursor-pointer list-none items-center gap-2 rounded py-1 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 [&::-webkit-details-marker]:hidden">
+      <Download aria-hidden="true" className="h-4 w-4 shrink-0 text-muted-foreground" />
+      <span className="min-w-0">{status.installations.length === 0
+        ? t('Not installed? Download recommended version {{version}}', { version: status.recommendedVersion })
+        : t('Download a version')}</span>
+      <ChevronRight aria-hidden="true" className="ml-auto h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open/download:rotate-90" />
+    </summary>
+    <div className="mt-3 space-y-3">
+      <div className="flex flex-col gap-3 rounded-lg bg-muted/40 p-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <p className="text-sm font-medium">{t('Recommended version: {{version}}', { version: status.recommendedVersion })}</p>
+          <p className="mt-1 text-xs text-muted-foreground">{recommended ? t('Version {{version}} is already installed.', { version: status.recommendedVersion }) : t('Downloaded only when you choose to install.')}</p>
         </div>
-        {versionFailure && <div role="alert" className="space-y-2">
-          <p className="text-xs text-destructive">{messages.issue(versionFailure.issue)}</p>
-          {versionFailure.issue === 'version-not-found' && <RuntimeButton disabled={disabled} onClick={onFindLocal}>{t('Find local installations')}</RuntimeButton>}
-        </div>}
-        {preview && <div className="space-y-2 rounded-lg border border-border p-3">
-          <p role="status" className="text-sm">{installed || preview.installedPath
-            ? t('Version {{version}} is already installed.', { version: preview.version })
-            : t('Version {{version}} is available from this source.', { version: preview.version })}</p>
-          {preview.size && !installed && <p className="text-xs text-muted-foreground">{t('Download size: {{size}} MB', { size: Math.ceil(preview.size / 1048576) })}</p>}
-          <RuntimeButton primary disabled={disabled || selectedCustom} onClick={() => {
-            void download(preview.version)
-          }}>{selectedCustom ? t('Selected') : installed || preview.installedPath ? t('Use installed version') : t('Install and use')}</RuntimeButton>
-        </div>}
+        <RuntimeButton primary={!selectedRecommended} className="shrink-0" disabled={disabled || selectedRecommended} onClick={() => {
+          void download(status.recommendedVersion)
+        }}>
+          {selectedRecommended ? <Check className="h-4 w-4" /> : <Download className="h-4 w-4" />}
+          {selectedRecommended ? t('Selected') : recommended ? t('Use installed version') : t('Install recommended version')}
+        </RuntimeButton>
       </div>
-    </details>
-    {sourceSettings}
-  </div>
+      <details className="group/version">
+        <summary className="flex cursor-pointer list-none items-center gap-2 rounded py-1 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 [&::-webkit-details-marker]:hidden">
+          <ChevronRight className="h-4 w-4 text-muted-foreground group-open/version:rotate-90" />{t('Install another version')}
+        </summary>
+        <div className="mt-3 space-y-3">
+          <p className="text-xs text-muted-foreground">{t('Check that this source provides the version before downloading. Compatibility is checked after installation.')}</p>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+            <label className="min-w-0 flex-1 space-y-1 text-xs font-medium"><span>{t('Version')}</span>
+              <input aria-label={t('Version')} className={runtimeInputClass} value={version} disabled={installing} placeholder={t('For example, {{version}}', { version: status.recommendedVersion })} onChange={event => { invalidate(); setVersion(event.target.value) }} onKeyDown={event => { if (event.key === 'Enter' && !disabled) { event.preventDefault(); void checkVersion() } }} />
+            </label>
+            <RuntimeButton className="shrink-0" disabled={disabled || !normalized} onClick={() => void checkVersion()}>
+              {checking && <Loader2 className="h-4 w-4 animate-spin" />}{t('Check version')}
+            </RuntimeButton>
+          </div>
+          {versionFailure && <div role="alert" className="space-y-2">
+            <p className="text-xs text-destructive">{messages.issue(versionFailure.issue)}</p>
+            {versionFailure.issue === 'version-not-found' && <RuntimeButton disabled={disabled} onClick={onFindLocal}>{t('Find local installations')}</RuntimeButton>}
+          </div>}
+          {preview && <div className="space-y-2 rounded-lg border border-border p-3">
+            <p role="status" className="text-sm">{installed || preview.installedPath
+              ? t('Version {{version}} is already installed.', { version: preview.version })
+              : t('Version {{version}} is available from this source.', { version: preview.version })}</p>
+            {preview.size && !installed && <p className="text-xs text-muted-foreground">{t('Download size: {{size}} MB', { size: Math.ceil(preview.size / 1048576) })}</p>}
+            <RuntimeButton primary disabled={disabled || selectedCustom} onClick={() => {
+              void download(preview.version)
+            }}>{selectedCustom ? t('Selected') : installed || preview.installedPath ? t('Use installed version') : t('Install and use')}</RuntimeButton>
+          </div>}
+        </div>
+      </details>
+      {sourceSettings}
+    </div>
+  </details>
 }

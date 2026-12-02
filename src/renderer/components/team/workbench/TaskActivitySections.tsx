@@ -7,6 +7,7 @@ import type { TaskActivityKind } from './model'
 import type { TaskActivityData } from './useTaskActivity'
 import { TaskActivityTimeline } from './TaskActivityTimeline'
 import { TaskExecutionView } from './TaskExecutionView'
+import { TeamTurnView } from '../../chat/TeamTurnNotice'
 
 export function TaskDecisionRequests({ pending, onDecision }: { pending: TaskActivityData['pending']; onDecision: (entryId: string) => void }) {
   const { t } = useTranslation()
@@ -38,7 +39,9 @@ export function TaskMemberExecutions({ roster, epochId, onOpen }: { roster: Rost
 export function TaskMemberExecution({ detail, task, member, homepageConversation }: { detail: TeamDetail; task: TeamConversation; member: RosterMember; homepageConversation: boolean }) {
   return <>
     <div><h2 className="text-base font-semibold">{member.memberName}</h2><p className="mt-1 text-xs text-muted-foreground">{task.label}</p></div>
-    <TaskExecutionView homepageConversation={homepageConversation} key={member.appId} teamId={detail.team.id} epochId={task.epochId} appId={member.appId} spaceId={member.spaceId ?? ''} remote={member.sameMachine === false} />
+    <TeamTurnView.Provider value={{ name: member.memberName, local: member.sameMachine === true }}>
+      <TaskExecutionView homepageConversation={homepageConversation} key={member.appId} teamId={detail.team.id} epochId={task.epochId} appId={member.appId} spaceId={member.spaceId ?? ''} remote={member.sameMachine === false} />
+    </TeamTurnView.Provider>
   </>
 }
 

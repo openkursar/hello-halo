@@ -29,10 +29,12 @@ polished.
   *Ask: must the user learn something we invented? Are we asking what the
   system can answer?*
 - **Reliable (靠得住).** Work is never lost, the user never stuck; a failure is
-  the product's fault, not the user's. Input survives failure, irreversible
-  steps name what they affect first, behavior matches reasonable expectation.
-  *Ask: after a failure, is the input still there? Does an irreversible action
-  name its consequences?*
+  the product's fault, not the user's. Input survives failure, an error says
+  in plain words what happened and offers the next step (retry, fix, or a link
+  to the fix), irreversible steps name what they affect first, behavior matches
+  reasonable expectation.
+  *Ask: after a failure, is the input still there and the next step offered?
+  Does an irreversible action name its consequences?*
 
 Conflicts: **Reliable > Quiet > Carry the complexity > Simple** (a delete still
 asks; a layer that hides complexity but slows startup is rejected).

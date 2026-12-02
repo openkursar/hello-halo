@@ -11,18 +11,24 @@
  *     specific model and generation entries may retain known lower limits.
  *   - Users can override any field per-model inside their AISource config
  *   - Priority, highest first: user override > `[1m]` id suffix (contextWindow
- *     only) > exact preset entry > provider catalog data > family pattern
- *     entry > built-in defaults. A pattern is a family guess and ranks below
- *     the provider's live catalog; an exact entry is curated and ranks above
- *     it. Resolved in src/main/services/model-capabilities.service.ts.
+ *     only) > provider catalog data > preset entry (the complete id, a known
+ *     name followed by a `-` channel suffix, then a family pattern) > built-in
+ *     defaults. The account's server knows its own deployment, so its catalog
+ *     data outranks every preset guess. Resolved in
+ *     src/main/services/model-capabilities.service.ts.
  *   - Vision has its own resolution chain implemented in
  *     src/shared/constants/model-capabilities.ts — every consumer
  *     (renderer hint, backend config, image fallback) resolves through it.
+ *   - `onDemandToolLoading` names, by model family and minimum version, the
+ *     models whose Halo SDK sessions load tools on demand; anything else gets
+ *     every tool declared. Matched in
+ *     src/shared/constants/model-tool-loading.ts.
  *
- * TODO(shared/models): this concern is spread across six files in four
+ * TODO(shared/models): this concern is spread across seven files in four
  * directories — types/model-capabilities.ts, constants/model-capabilities.ts,
- * constants/model-runtime-limits.ts, data/model-capabilities.json,
- * model-catalog.ts and model-capability-overrides.ts. Nothing in the paths
+ * constants/model-runtime-limits.ts, constants/model-tool-loading.ts,
+ * data/model-capabilities.json, model-catalog.ts and
+ * model-capability-overrides.ts. Nothing in the paths
  * tells a newcomer where capability resolution lives. Fold them into
  * `src/shared/models/` (preset-lookup / runtime-limits / catalog / overrides /
  * types). Deferred deliberately: it is an import-only move touching many
@@ -98,6 +104,26 @@ export interface VisionKeywordLists {
   blocklist: string[]
 }
 
+/** A model family whose versions from `minVersion` load tools on demand. */
+export interface OnDemandToolLoadingFamily {
+  /**
+   * Regular expression matched from the start of the normalised id. Captures
+   * the version as `major` and optional `minor`, and must end at a token
+   * boundary so a lookalike id does not match.
+   */
+  pattern: string
+  /** `[major]` or `[major, minor]`; an absent minor counts as 0. */
+  minVersion: number[]
+}
+
+/**
+ * Models that receive Halo SDK tools on demand rather than all declared up
+ * front (see shared/constants/model-tool-loading.ts).
+ */
+export interface OnDemandToolLoadingLists {
+  families: OnDemandToolLoadingFamily[]
+}
+
 /** Top-level structure of model-capabilities.json */
 export interface ModelCapabilitiesPreset {
   /** Schema version for future migration support */
@@ -106,11 +132,14 @@ export interface ModelCapabilitiesPreset {
   updatedAt: string
   /** Substring lists for the vision id-heuristic */
   vision?: VisionKeywordLists
+  /** Not a per-model capability: Model Config neither shows nor overrides it. */
+  onDemandToolLoading?: OnDemandToolLoadingLists
   /**
    * Prefix-based fallback patterns.
-   * When no exact match exists in `models`, the service tries the longest
-   * matching prefix from this map. Useful for model families where all
-   * variants share the same capabilities (e.g. all Claude Opus → 200K).
+   * When no exact match exists in `models` — neither the complete id nor a
+   * known name followed by a `-` channel suffix — the service tries the
+   * longest matching prefix from this map. Useful for model families where
+   * all variants share the same capabilities (e.g. all Claude Opus → 200K).
    */
   patterns?: Record<string, ModelCapability>
   /** Map of model ID → capability data */

@@ -260,6 +260,44 @@ describe('a team message in a reply’s work', () => {
     expect(html).toContain('title="Crew"')
   })
 
+  it('shows confirmed time limits rather than the runtime prompt in the notice and the reply it opened', () => {
+    const notice = team({
+      timestamp: new Date().toISOString(),
+      content: '[System] Raw model instructions',
+      metadata: { teamId: 'team', teamName: 'Crew', fromMemberName: null, teamTriggerKind: 'member_stopped',
+        teamTurnTimeouts: [{ memberName: 'Ada', timeoutMs: 15 * 60_000 }, { memberName: 'Lin' }],
+        teamTurnReceiptWaits: [{ memberName: 'Scout', receiptWaitMs: 7 * 60_000 }],
+        teamTurnOtherEndings: [{ memberName: 'Mo', kind: 'never_ran' }],
+      },
+    })
+    for (const html of [
+      renderToStaticMarkup(createElement(TeamMemberMessage, { message: notice })),
+      renderToStaticMarkup(createElement(ReplyOpeners, { openers: [notice], reveal: { messageId: notice.id } })),
+    ]) {
+      expect(html).toContain('Ada reached the 15-minute time limit and stopped work for this turn.')
+      expect(html).toContain('Lin reached the time limit and stopped work for this turn.')
+      expect(html).toContain('The request did not reach Mo.')
+      expect(html).toContain('No reply arrived from Scout within 7 minutes. They may still be working.')
+      expect(html).not.toMatch(/Raw model instructions|Settings|error|Scout reached/)
+    }
+  })
+
+  it('reports a wait expiring on its own without claiming the remote member stopped or offering local settings', () => {
+    const notice = team({
+      content: '[System] The owner did not respond', timestamp: new Date().toISOString(),
+      metadata: { teamId: 'crew', fromMemberName: null, teamTriggerKind: 'member_stopped',
+        teamTurnReceiptWaits: [{ memberName: 'Scout', receiptWaitMs: 8 * 60_000 }],
+      },
+    })
+    for (const html of [
+      renderToStaticMarkup(createElement(TeamMemberMessage, { message: notice })),
+      renderToStaticMarkup(createElement(ReplyOpeners, { openers: [notice], reveal: { messageId: notice.id } })),
+    ]) {
+      expect(html).toContain('No reply arrived from Scout within 8 minutes. They may still be working.')
+      expect(html).not.toMatch(/\[System\]|stopped|reached the|Failed|Adjust turn time limit/)
+    }
+  })
+
   it('summarizes a record by its stored summary when the content starts with what the member read', () => {
     const html = renderToStaticMarkup(createElement(TeamMemberMessage, {
       message: team({ content: '[Team message from Reviewer]\n\nTests pass', metadata: { teamId: 'team', teamName: 'Crew', summary: 'Tests pass' } }),

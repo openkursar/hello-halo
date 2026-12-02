@@ -15,6 +15,7 @@ import { useAppsStore } from '@/stores/apps.store'
 import { useSpaceNameResolver } from '@/stores/space.store'
 import { useTlonStore } from '@/stores/tlon.store'
 import { useTranslation } from '@/i18n'
+import { visibleDigitalHumans } from '@/utils/people-model'
 
 export type QuickJumpType = 'conv' | 'agent' | 'task' | 'kb'
 
@@ -67,8 +68,7 @@ export function useQuickJumpCandidates(): QuickJumpItem[] {
       })
     }
 
-    for (const a of apps) {
-      if (a.spec.type !== 'automation') continue
+    for (const a of visibleDigitalHumans(apps)) {
       items.push({
         type: 'agent',
         key: `agent:${a.id}`,

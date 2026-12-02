@@ -287,6 +287,107 @@ describe('getOrCreateV2Session in-flight sharing', () => {
     expect(createSession).toHaveBeenCalledTimes(1)
   })
 
+  it('a send for another model on the same source waits out a lazy warm-up and rebuilds on its own model', async () => {
+    const conv = 'conv-model-repin'
+    const warmed = fakeSession('warmed-on-claude')
+    const current = fakeSession('current-on-glm')
+    const warmUp = deferred<any>()
+    createSession.mockImplementationOnce(() => warmUp.promise).mockResolvedValueOnce(current)
+    const selected = (model: string) => ({ engineId: 'halo', model, apiCredentials: { model } })
+
+    const creator = getOrCreateV2Session('space', conv, selected('claude-sonnet-4-6'), undefined, undefined, undefined, undefined, () => ({}))
+    await flush()
+    let settled = false
+    const sender = getOrCreateV2Session('space', conv, selected('glm-5.3-flash'), undefined, undefined, undefined, undefined, () => ({}))
+      .then(session => { settled = true; return session })
+    await flush()
+    expect(settled).toBe(false)
+    expect(createSession).toHaveBeenCalledTimes(1)
+
+    warmUp.resolve(warmed)
+    await expect(creator).resolves.toBe(warmed)
+    await expect(sender).resolves.toBe(current)
+    expect(createSession).toHaveBeenCalledTimes(2)
+    expect(createSession.mock.calls[1][0].apiCredentials.model).toBe('glm-5.3-flash')
+    expect(warmed.close).toHaveBeenCalledOnce()
+    expect(v2Sessions.get(conv)?.onDemandToolLoading).toBe(false)
+  })
+
+  it.each([
+    { change: 'sign-in', before: undefined, after: 'workspace-a' },
+    { change: 'sign-out', before: 'workspace-a', after: undefined },
+    { change: 'an organization environment change', before: 'workspace-a', after: 'workspace-b' },
+  ])('sends the first Halo message after $change with the current organization environment', async ({ before, after }) => {
+    const conv = 'conv-org-change'
+    const warmed = fakeSession('warmed')
+    const current = fakeSession('current')
+    const preparation = deferred<ReturnType<typeof fakeSession>>()
+    const started = deferred<void>()
+    createSession.mockImplementationOnce(() => {
+      started.resolve()
+      return preparation.promise
+    }).mockResolvedValueOnce(current)
+    const options = (workspace?: string) => {
+      const organizationEnv = workspace ? { ORG_WORKSPACE: workspace } : {}
+      return {
+        engineId: 'halo', model: 'm', apiCredentials: { model: 'm' },
+        env: { HALO_AI_SOURCE_ID: 'source', ...organizationEnv },
+        ...(workspace ? { organizationEnv, orgSessionEnv: workspace } : {}),
+      }
+    }
+    const build = () => ({})
+    const warming = getOrCreateV2Session('space', conv, options(before), undefined, undefined, undefined, undefined, build)
+    await started.promise
+    const sender = acquireV2Session('space', conv, options(after), undefined, undefined, undefined, undefined, build)
+    preparation.resolve(warmed)
+    await warming
+    const lease = await sender
+    await lease.send('first message')
+
+    expect(warmed.send).not.toHaveBeenCalled()
+    expect(current.send).toHaveBeenCalledWith('first message')
+    expect(warmed.close).toHaveBeenCalledOnce()
+    expect(createSession).toHaveBeenCalledTimes(2)
+    expect(createSession.mock.calls.map(([options]) => options.sessionHostEnv.ORG_WORKSPACE)).toEqual([before, after])
+  })
+
+  it.each([undefined, 'workspace-a'])('a send for the same model and organization environment (%s) still shares a lazy warm-up', async orgSessionEnv => {
+    const conv = 'conv-model-same'
+    const warmed = fakeSession('warmed')
+    const warmUp = deferred<any>()
+    createSession.mockImplementationOnce(() => warmUp.promise)
+    const options = { engineId: 'halo', model: 'glm-5.3-flash', apiCredentials: { model: 'glm-5.3-flash' }, orgSessionEnv }
+
+    const creator = getOrCreateV2Session('space', conv, { ...options }, undefined, undefined, undefined, undefined, () => ({}))
+    await flush()
+    const sender = getOrCreateV2Session('space', conv, { ...options }, undefined, undefined, undefined, undefined, () => ({}))
+
+    warmUp.resolve(warmed)
+    await expect(creator).resolves.toBe(warmed)
+    await expect(sender).resolves.toBe(warmed)
+    expect(createSession).toHaveBeenCalledTimes(1)
+    expect(warmed.close).not.toHaveBeenCalled()
+  })
+
+  it.each(['anthropic', 'codex', 'dsh'])('%s still shares a lazy warm-up when the model or organization environment changes', async engineId => {
+    const conv = `conv-model-repin-${engineId}`
+    const warmed = fakeSession('warmed')
+    const warmUp = deferred<any>()
+    createSession.mockImplementationOnce(() => warmUp.promise)
+    const selected = (model: string, orgSessionEnv?: string) => ({ engineId, model, apiCredentials: { model }, orgSessionEnv })
+
+    const creator = getOrCreateV2Session('space', conv, selected('claude-sonnet-4-6'), undefined, undefined, undefined, undefined, () => ({}))
+    await flush()
+    const modelChanged = getOrCreateV2Session('space', conv, selected('glm-5.3-flash'), undefined, undefined, undefined, undefined, () => ({}))
+    const orgChanged = getOrCreateV2Session('space', conv, selected('claude-sonnet-4-6', 'workspace-a'), undefined, undefined, undefined, undefined, () => ({}))
+
+    warmUp.resolve(warmed)
+    await expect(creator).resolves.toBe(warmed)
+    await expect(modelChanged).resolves.toBe(warmed)
+    await expect(orgChanged).resolves.toBe(warmed)
+    expect(createSession).toHaveBeenCalledTimes(1)
+  })
+
   it('a gated latecomer never shares a lazy-MCP creation (its inputs cannot be verified)', async () => {
     const conv = 'conv-lazy'
     const s1 = fakeSession('s1')

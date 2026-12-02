@@ -233,6 +233,18 @@ describe('a message on its way to the engine', () => {
     expect(isAppChatConversationGenerating(CONVO)).toBe(false)
   })
 
+  it('expires only the named preparation, without resetting or stopping a successor', () => {
+    const first = beginAppChatTurnStart(CONVO)
+    const next = beginAppChatTurnStart(CONVO)
+    first.cancelPreparation?.()
+    expect(first.cancelled).toBe(true)
+    expect(first.signal.aborted).toBe(true)
+    expect(first.reset).toBe(false)
+    expect(next.signal.aborted).toBe(false)
+    first.end()
+    next.end()
+  })
+
   it('lets go only when the last of two overlapping starts ends, and ending twice changes nothing', () => {
     const first = beginAppChatTurnStart(CONVO)
     const second = beginAppChatTurnStart(CONVO)

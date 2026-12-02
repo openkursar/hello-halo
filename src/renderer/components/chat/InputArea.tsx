@@ -47,7 +47,6 @@ import type { FileQueryItem } from '../../../shared/types/artifact'
 import { normalizePathLike } from '../../../shared/file-path-match'
 import { useFileMentionQuery } from '../../hooks/useFileMentionQuery'
 import { useAutoResize } from '../../hooks/useAutoResize'
-import { getCurrentSource, resolveModelVision } from '../../types'
 import { useTranslation } from '../../i18n'
 import { SlashCommandMenu, filterSlashCommands } from './SlashCommandMenu'
 import type { SlashCommandItem } from '../../types/slash-command'
@@ -240,6 +239,12 @@ interface InputAreaProps {
    * that keep goals.
    */
   goal?: GoalComposerConfig
+  /**
+   * The model this composer sends to reads images as text through on-device
+   * OCR (`useSelectionAcceptsImages`). Only the host knows that model, so the
+   * note under attached images shows only when the host says so.
+   */
+  imagesViaOcr?: boolean
 }
 
 // Draft attachments stay in memory; image data must not fill browser storage.
@@ -274,22 +279,9 @@ interface ImageError {
 }
 
 // Memoized: the composer is large and its parent re-renders on every turn-state change.
-export const InputArea = memo(function InputArea({ onSend, onInject, supportsImageInjection = true, onStop, isGenerating, placeholder, isCompact = false, toolbarSlot, leadingSlot, sendSlot, draftKey, referenceKey: referenceKeyProp, slashCommands = [], mentionSpaceId, mentionConversations = [], hideToolsetControls = false, hideKnowledgeControls = false, standalone = false, digitalHumanSelector, goal }: InputAreaProps) {
+export const InputArea = memo(function InputArea({ onSend, onInject, supportsImageInjection = true, onStop, isGenerating, placeholder, isCompact = false, toolbarSlot, leadingSlot, sendSlot, draftKey, referenceKey: referenceKeyProp, slashCommands = [], mentionSpaceId, mentionConversations = [], hideToolsetControls = false, hideKnowledgeControls = false, standalone = false, digitalHumanSelector, goal, imagesViaOcr = false }: InputAreaProps) {
   const { t } = useTranslation()
   const sendKeyMode = useAppStore(state => state.config?.chat?.sendKeyMode ?? 'enter')
-
-  // Vision support detection — images are always accepted; for non-vision
-  // models the backend persists them to files and routes them through the
-  // on-device OCR tool, so this flag only drives the informational hint.
-  // Shares `resolveModelVision` with the backend so the hint can never claim
-  // OCR while the request still ships image blocks.
-  const aiSources = useAppStore(state => state.config?.aiSources)
-  const visionEnabled = useMemo(() => {
-    if (!aiSources) return true
-    const source = getCurrentSource(aiSources)
-    if (!source) return true
-    return resolveModelVision(source, source.model)
-  }, [aiSources])
   const currentDraftKey = useRef(draftKey)
   currentDraftKey.current = draftKey
   const [content, setContent] = useState(() => draftKey ? inputDrafts.get(draftKey)?.content ?? '' : '')
@@ -1479,7 +1471,7 @@ export const InputArea = memo(function InputArea({ onSend, onInject, supportsIma
                 images={images}
                 onRemove={removeImage}
               />
-              {!visionEnabled && (
+              {imagesViaOcr && (
                 <div className="px-4 py-1.5 text-xs text-muted-foreground border-b border-border/30">
                   {t('Current model has no vision — images will be read via local OCR (text only)')}
                 </div>

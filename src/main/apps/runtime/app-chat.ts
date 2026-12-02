@@ -59,7 +59,7 @@ import { acquireChatBrowserContext, bindChatBrowserSession, endChatBrowserTurn, 
 import { createCanvasMcpServer } from '../../services/canvas-show'
 import { buildMessageContent, formatCanvasContext } from '../../services/agent/message-utils'
 import { opensWithSlashCommand } from '../../services/agent/opening-context'
-import { closeSessionAndWait, captureToolsetExecutionOptions, openAgentExecution, emitHumanRequest, getToolset, acquireV2Session, formatTurnAttachments, workingDirErrorDetail, engineErrorDetail, hasPendingSessionInput, hasLiveTurn, resolveCredentialsForSdk, buildUserSessionSdkOptions, toEngineSystemPrompt, getEngineCapabilities, getLegacyEngine, resolveHistoricalEngine, getSessionEngineId, type AgentExecution, type ExecutionSource, type V2SessionLease } from '../../services/agent'
+import { closeSessionAndWait, captureToolsetExecutionOptions, openAgentExecution, emitHumanRequest, getToolset, acquireV2Session, formatTurnAttachments, workingDirErrorDetail, engineErrorDetail, hasPendingSessionInput, hasLiveTurn, resolveCredentialsForSdk, buildUserSessionSdkOptions, toEngineSystemPrompt, getEngineCapabilities, getLegacyEngine, resolveHistoricalEngine, getSessionEngineId, usesOnDemandToolLoading, type AgentExecution, type ExecutionSource, type V2SessionLease } from '../../services/agent'
 import type { CanvasContext } from '../../services/agent/types'
 import type { ContentReference } from '../../../shared/types/content-reference'
 import { messageSummaryText } from '../../../shared/content-reference'
@@ -295,6 +295,8 @@ export interface AppChatRequest {
    * whose reply another caller delivers.
    */
   onResult?: (finalContent: string, ending?: AppChatTurnEnding) => void
+  readTeamTurnTimeoutMs?: () => number | undefined
+  onTeamTurnSubmitted?: (isCurrent: () => boolean) => void
   /**
    * Optional override for the conversation/session ID.
    * When provided, this is used instead of the default "app-chat:{appId}".
@@ -340,6 +342,8 @@ export interface AppChatRequest {
    * the conversation read busy through that wait. Adopted as the turn's own.
    */
   turnStart?: AppChatTurnStart
+  /** Cancellation belongs to the original input, even when workspace maintenance releases its hold. */
+  preparationSignal?: AbortSignal
   /**
    * Origin facts recorded against any notify_bot push this run makes, so the
    * target session can later attribute the push and report an outcome back.
@@ -556,7 +560,7 @@ export function sendAppChatMessage(request: AppChatRequest): Promise<void> {
       emitAgentEvent('agent:complete', request.spaceId, conversationId, { type: 'complete', duration: 0 })
       return Promise.resolve()
     }
-    return changing.then(() => sendAppChatMessage({ ...request, turnStart: undefined }))
+    return afterWorkspaceMaintenance(request, changing, sendAppChatMessage)
   }
   try { assertCollaborationDelivery(request) } catch (error) { return Promise.reject(error) }
   const human = request.humanInput === true || ((!request.teamContext || request.teamContext.personalChat || (request.teamContext.kind ?? 'human_message') === 'human_message')
@@ -608,6 +612,33 @@ function assertCollaborationDelivery(request: AppChatRequest): void {
   }
 }
 
+// Only abandon a wait for setup data. A session acquisition can still own an engine that must be released.
+async function waitForPreparation<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+  let withdraw!: () => void
+  const withdrawn = new Promise<never>((_resolve, reject) => { withdraw = () => reject(signal.reason) })
+  if (signal.aborted) withdraw()
+  else signal.addEventListener('abort', withdraw, { once: true })
+  try {
+    const value = await Promise.race([pending, withdrawn])
+    signal.throwIfAborted()
+    return value
+  } finally { signal.removeEventListener('abort', withdraw) }
+}
+
+async function afterWorkspaceMaintenance(request: AppChatRequest, maintenance: Promise<void>, resume: (request: AppChatRequest) => Promise<void>): Promise<void> {
+  const signal = request.preparationSignal ?? request.turnStart?.signal
+  if (signal) {
+    try { await waitForPreparation(maintenance, signal) }
+    catch (error) { if (!signal.aborted || error !== signal.reason) throw error }
+  } else await maintenance
+  if (signal?.aborted) {
+    console.warn(`[AppChat][${request.appId}] Withdrew original input while waiting for workspace maintenance: conversation=${request.conversationId}`)
+    return
+  }
+  return resume({ ...request, turnStart: undefined, preparationSignal: signal,
+    ...(signal ? { canStart: () => !signal.aborted && (request.canStart?.() ?? true) } : {}) })
+}
+
 const chatSettlements = new Map<string, Map<Promise<void>, string>>()
 
 function startAppChatMessage(request: AppChatRequest): Promise<void> {
@@ -615,7 +646,7 @@ function startAppChatMessage(request: AppChatRequest): Promise<void> {
   if (changing) {
     request.turnStart?.end()
     request.turnStart?.releaseSession()
-    return changing.then(() => startAppChatMessage({ ...request, turnStart: undefined }))
+    return afterWorkspaceMaintenance(request, changing, startAppChatMessage)
   }
   const settled = chatSettlements.get(request.appId) ?? new Map<Promise<void>, string>()
   chatSettlements.set(request.appId, settled)
@@ -634,7 +665,7 @@ async function runStartedAppChatMessage(request: AppChatRequest): Promise<void> 
   const turnContext: ChatTurnContext = {
     browserHeld: false,
     failureHandled: false,
-    start: request.turnStart ?? beginAppChatTurnStart(conversationId),
+    start: request.turnStart ?? beginAppChatTurnStart(conversationId, request.preparationSignal),
   }
   try {
     await runAppChatTurn(request, turnContext)
@@ -803,23 +834,29 @@ async function runAppChatTurn(
   const memory = getAppMemoryService()
   if (!memory) throw new Error('Memory service not initialized')
 
-  const engineId = await resolveAppSessionEngine({
+  const preparationSignal = request.onTeamTurnSubmitted ? turnContext.start.signal : undefined
+  const prepare = <T>(load: () => Promise<T>): Promise<T> => {
+    preparationSignal?.throwIfAborted()
+    const pending = load()
+    return preparationSignal ? waitForPreparation(pending, preparationSignal) : pending
+  }
+  const engineId = await prepare(() => resolveAppSessionEngine({
     engineId: app.userOverrides?.engineId,
     conversationId,
     binding: engineState.binding,
     routingEngine: engineState.routingEngine,
     legacySessionId: engineState.sessionId ?? forkResumeSessionId,
-  })
+  }))
   engineState = saveChatEngineRouting(spacePath, appId, chatRunId, engineId, engineState)
   const config = getConfig()
   // Its own account and model, or the global selection when it has none or
   // its account was removed.
   const restoredModel = participant?.execution.modelBinding
-    ? await prepareSubagentModelMetadata(participant.execution.modelSelection, engineId, participant.execution.reasoningLevel) : undefined
+    ? await prepare(() => prepareSubagentModelMetadata(participant.execution.modelSelection, engineId, participant.execution.reasoningLevel)) : undefined
   if (restoredModel && participant?.execution.modelBinding) validateModelSelectionRestore({
     snapshot: participant.execution.modelBinding, binding: restoredModel.metadata,
   })
-  const credentials = restoredModel?.credentials ?? await getApiCredentialsForSelection(app.userOverrides)
+  const credentials = restoredModel?.credentials ?? await prepare(() => getApiCredentialsForSelection(app.userOverrides))
   // The digital human's own level, on every entry (its Halo chat, IM, HTTP,
   // team turns, reminders), wins over one the send carries.
   const inheritedReasoning = participant?.execution.inheritedReasoning
@@ -831,7 +868,7 @@ async function runAppChatTurn(
   const credentialsForSdk = inheritedEffort && !pickedEffort && credentials.capabilities
     ? { ...credentials, capabilities: { ...credentials.capabilities, reasoningEffort: inheritedEffort } }
     : credentials
-  const resolvedCreds = await resolveCredentialsForSdk(credentialsForSdk, pickedEffort, engineId)
+  const resolvedCreds = await prepare(() => resolveCredentialsForSdk(credentialsForSdk, pickedEffort, engineId))
   const electronPath = getHeadlessElectronPath()
   const workDir = environment.workDir
 
@@ -999,7 +1036,7 @@ async function runAppChatTurn(
   // The mailbox tools read the mailboxes on each call, so only this scope is
   // marked on the server: a session reused across owner and colleague turns is rebuilt.
   const mailScope = { organization: servesOwner }
-  const mailboxes = usesEmail ? await listMailAccounts(mailScope) : []
+  const mailboxes = usesEmail ? await prepare(() => listMailAccounts(mailScope)) : []
   const mailboxAvailable = mailboxes.length > 0
   const mailCalendar = calendarOffered(mailboxes)
 
@@ -1122,7 +1159,7 @@ async function runAppChatTurn(
     ...(parseNativeChatKey(conversationId)?.appId === appId ? { 'canvas': createCanvasMcpServer({ spaceId, conversationId, workDir }) } : {}),
     ...(usesHaloApi ? { 'halo-api-ref': createApiRefMcpServer() } : {}),
     ...(conversationCollab
-      ? { 'halo-conversations': await createConversationCollabMcpServer({ spaceId, conversationId }, conversationCollab) }
+      ? { 'halo-conversations': await prepare(() => createConversationCollabMcpServer({ spaceId, conversationId }, conversationCollab)) }
       : {}),
     ...(mailboxAvailable
       ? {
@@ -1187,7 +1224,7 @@ async function runAppChatTurn(
   )
 
   // ── 5. Build SDK options ─────────────────────────────
-  const sdkOptions = await buildUserSessionSdkOptions({
+  const sdkOptions = await prepare(() => buildUserSessionSdkOptions({
     engineId,
     selfApiAccess: usesHaloApi,
     organizationAccess: servesOwner,
@@ -1201,7 +1238,8 @@ async function runAppChatTurn(
     },
     mcpServers,
     memoryGuard: appMemoryGuard(memoryScope, `chat:${conversationId.slice(0, 8)}`, memorySettings),
-  })
+  }))
+  preparationSignal?.throwIfAborted()
 
   const thinkingBudget = participant?.execution.inheritedReasoning
     ? applyEffectiveReasoning(sdkOptions, participant.execution.inheritedReasoning, resolvedCreds.capabilities, engineId)
@@ -1476,7 +1514,7 @@ async function runAppChatTurn(
     beginDelegatedTurn(conversationId, {
       policy: applied?.enforced ? delegation?.policy : undefined,
       mode: applied?.enforced ? delegation!.mode : 'permissive',
-      clientToolDiscovery: engineId === 'halo' && (!sdkOptions.toolCallingMode || sdkOptions.toolCallingMode === 'native'),
+      clientToolDiscovery: usesOnDemandToolLoading(engineId, sdkOptions),
       ...(applied?.enforced && strictFiles
         ? { files: { ...turnFileAccess, skillFolders: grantedSkillFolders(turnSkills) } }
         : {}),
@@ -1591,7 +1629,7 @@ async function runAppChatTurn(
     reportFailure(error)
     try {
       recordUserMessage()
-      sink.writePreInitFailure(error)
+      sink.writePreInitFailure(error, request.readTeamTurnTimeoutMs?.())
     } finally {
       emitAgentEvent('agent:complete', spaceId, conversationId, { type: 'complete', duration: 0 })
     }
@@ -1765,6 +1803,7 @@ async function runAppChatTurn(
     // round, not the start, is what holds the conversation.
     round = sink.beginRound({
       onProgress, onWorkProgress: request.onWorkProgress, onMessageAccepted, onResult: request.onResult,
+      readTeamTurnTimeoutMs: request.readTeamTurnTimeoutMs,
       onReply: (content, ending) => {
         finalReply = content
         // Answered with what was written, but its team hears of a failure.
@@ -1772,6 +1811,8 @@ async function runAppChatTurn(
         return onReply ? (ending ? onReply(content, ending) : onReply(content)) : false
       },
     })
+    request.onTeamTurnSubmitted?.(() => sessionLease?.isCurrent === true && round?.settled === false && turnContext.start.stoppedBy !== 'user'
+      && (!!request.readTeamTurnTimeoutMs?.() || !getConsumerHandle(conversationId)?.getActiveSessionState()?.abortController.signal.aborted))
     turnContext.start.end()
 
     dispatchAttempted = true
@@ -2570,13 +2611,21 @@ export async function clearImSession(
 export async function closeTeamSession(
   appId: string,
   teamId: string,
-  epochId: string
+  epochId: string,
+  ownsTurn?: () => boolean
 ): Promise<void> {
   const conversationId = buildTeamSessionKey(appId, teamId, epochId)
-
-  // Abort any in-flight generation before tearing down the underlying session.
+  if (ownsTurn && !ownsTurn()) {
+    console.warn(`[AppChat][${appId}] Deadline teardown skipped for a settled or replaced turn: ${conversationId}`)
+    return
+  }
   if (isAppChatConversationGenerating(conversationId)) {
-    try { await abortAppChatTurn(conversationId, 'internal') } catch { /* best-effort */ }
+    try { await abortAppChatTurn(conversationId, 'internal', ownsTurn) }
+    catch (error) { console.warn(`[AppChat][${appId}] Interrupt before team session close failed: ${conversationId}`, error) }
+  }
+  if (ownsTurn && !ownsTurn()) {
+    console.log(`[AppChat][${appId}] Deadline interrupt settled its turn; no further close: ${conversationId}`)
+    return
   }
   // Close the V2 process; the saved sessionId on disk allows SDK resume later.
   closeV2Session(conversationId)

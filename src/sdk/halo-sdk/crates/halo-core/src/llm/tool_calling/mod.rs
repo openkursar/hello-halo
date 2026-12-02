@@ -179,6 +179,9 @@ impl StreamAdapter {
                 {
                     delta["stopReason"] = reason.clone();
                 }
+                if let Some(details) = event.get("stopDetails").filter(|value| value.is_object()) {
+                    delta["stopDetails"] = details.clone();
+                }
                 if let Some(usage) = event.get("usage").filter(|usage| js::truthy(usage)) {
                     let mut total = delta["usage"].as_object().cloned().unwrap_or_default();
                     if let Some(usage) = usage.as_object() {

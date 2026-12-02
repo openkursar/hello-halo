@@ -8,6 +8,23 @@ const compiled = process.env.SDK_BEHAVIOR_TEST_ROOT ?? fileURLToPath(new URL('..
 const { AnthropicProvider, OpenAiCompatProvider } = await import(pathToFileURL(join(compiled, 'index.js')).href);
 const request = { model: 'fixture', maxTokens: 64, stream: false, messages: [{ role: 'user', content: 'Hello' }] };
 
+test('Anthropic createMessage preserves optional refusal details', { timeout: 10000 }, async t => {
+  const details = { type: 'refusal', category: 'cyber', explanation: 'The provider declined this request.' };
+  const server = await createModelServer((_request, response) => {
+    const frames = completionEvents('anthropic', []);
+    frames.at(-2).delta = { stop_reason: 'refusal', stop_details: details };
+    frames.splice(-1, 0, { type: 'message_delta', delta: {}, usage: { output_tokens: 7 } });
+    sendSse(response, frames);
+  });
+  t.after(() => server.close());
+  const provider = new AnthropicProvider({ apiKey: 'fixture-only', baseUrl: server.url });
+  const result = await provider.createMessage(request);
+  assert.equal(server.requests.length, 1);
+  assert.equal(result.stopReason, 'refusal');
+  assert.deepEqual(result.stopDetails, details);
+  assert.equal(result.usage.output_tokens, 7);
+});
+
 for (const protocol of ['anthropic', 'openai']) {
   test(`${protocol} public provider retains actual authorization, request fields and returned usage`, { timeout: 10000 }, async t => {
     const server = await createModelServer((_request, response, body) => {
@@ -46,6 +63,7 @@ for (const protocol of ['anthropic', 'openai']) {
     assert.equal(wire.body.temperature, 0.3);
     assert.equal(wire.body.max_tokens, 64);
     if (protocol === 'anthropic') {
+      assert.equal(Object.hasOwn(result, 'stopDetails'), false);
       assert.equal(wire.headers['x-api-key'], 'fixture-only');
       assert.deepEqual(wire.body.output_config.task_budget, { type: 'tokens', total: 12000 });
       assert.ok(wire.headers['anthropic-beta'].split(',').includes('task-budgets-2026-03-13'));

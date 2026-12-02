@@ -4,16 +4,21 @@
  * I/O, no Electron.
  */
 
+import { describeModelVision, resolveModelVision } from './constants/model-capabilities'
 import { isAnthropicProvider } from './constants/providers'
 import {
   AVAILABLE_MODELS,
   getSourceAccountName,
+  getSourceById,
   isSourceConfigured,
+  resolveModelSelection,
   type AIGroup,
   type AIGroupMember,
   type AIGroupStrategy,
   type AISource,
+  type AISourcesConfig,
   type ModelOption,
+  type StoredModelSelection,
 } from './types/ai-sources'
 
 export type RestReasonName = 'quota' | 'auth' | 'rate' | 'unavailable' | 'transient'
@@ -64,6 +69,40 @@ export function describeGroupMember(
  */
 export function isSourceGroupEligible(source: AISource): boolean {
   return source.authType !== 'delegated' && isSourceConfigured(source)
+}
+
+/** A member that can answer a request: its account still exists and may take part in a group. */
+export interface UsableGroupMember {
+  source: AISource
+  modelId: string
+}
+
+export function usableGroupMembers(
+  group: AIGroup,
+  readSource: (sourceId: string) => AISource | null | undefined
+): UsableGroupMember[] {
+  return group.members.flatMap(member => {
+    const source = readSource(member.sourceId)
+    return source && isSourceGroupEligible(source) ? [{ source, modelId: member.modelId }] : []
+  })
+}
+
+/** Any member may get the next request, so a group accepts images only when all of them do. */
+export function membersAcceptImages(members: readonly UsableGroupMember[]): boolean {
+  return members.every(({ source, modelId }) => resolveModelVision(source, modelId))
+}
+
+/**
+ * Whether what a stored selection runs on (an account's model or a group)
+ * takes images as they are; when it does not, they are read with on-device OCR.
+ */
+export function selectionAcceptsImages(
+  config: AISourcesConfig,
+  selection: StoredModelSelection | null | undefined
+): boolean {
+  const selected = resolveModelSelection(config, selection)
+  if (selected.group) return membersAcceptImages(usableGroupMembers(selected.group, id => getSourceById(config, id)))
+  return resolveModelVision(selected.source, selected.modelId)
 }
 
 export type GroupIssueCode =
@@ -273,9 +312,10 @@ export function combineCapabilityFacts(facts: readonly CapabilityFacts[]): Capab
 }
 
 /**
- * What the catalog and the user's own settings say about one member, without
- * the preset table only the main process holds. Values it cannot know stay
- * undefined.
+ * What the catalog and the user's own settings say about one member; image
+ * input also from the shared preset data the sender reads. Limits come only
+ * from the catalog: their presets live in the main process. Values nothing
+ * states stay undefined.
  */
 export function describeMemberFacts(source: AISource, modelId: string): CapabilityFacts {
   const override = source.modelOverrides?.[modelId]
@@ -283,9 +323,7 @@ export function describeMemberFacts(source: AISource, modelId: string): Capabili
   return {
     contextWindow: override?.contextWindow ?? model?.capabilities?.contextWindow,
     maxOutputTokens: override?.maxOutputTokens ?? model?.capabilities?.maxOutputTokens,
-    vision: typeof override?.vision === 'boolean' ? override.vision
-      : model?.supportsVision !== undefined ? model.supportsVision
-        : undefined,
+    vision: describeModelVision(source, modelId),
   }
 }
 

@@ -121,9 +121,14 @@ execution budget before another request; missing usage is never estimated as bil
 Discarded responses retain private accounting metadata without invoking the public
 completed-assistant callback or adding failed content to model history.
 An empty refusal, stop-sequence or other terminal response reports its stop reason
-without resubmission. Empty output after the existing truncation or unreadable-call
-recovery budget is exhausted is an error, never empty success. Explicit refusal
-text remains an ordinary visible response.
+without resubmission. A refusal keeps the provider's `stop_details` (policy
+category and explanation), and its error carries that explanation, so the host can
+say why the model declined instead of quoting the reason alone. After an explicit
+Anthropic refusal delta, a missing or damaged stream tail cannot trigger a resend:
+the delivered content and reported usage stand. Empty output after
+the existing truncation or unreadable-call recovery budget is exhausted is an
+error, never empty success. Explicit refusal text remains an ordinary visible
+response.
 
 Complete provider responses also retain reported usage when tool arguments are
 unreadable. They expose an optional diagnostic and withhold executable calls from

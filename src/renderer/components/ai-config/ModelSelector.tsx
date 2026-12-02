@@ -53,6 +53,7 @@ import { getEngineSourceCompatibility } from '../../../shared/engine-source'
 import { trackHome } from '../../services/home-telemetry'
 import { isAnthropicProvider } from '../../types'
 import { validateModelCapabilityOverride } from '../../../shared/model-capability-overrides'
+import { describeModelVision } from '../../../shared/constants/model-capabilities'
 
 /** Read v2 aiSources config with empty fallback */
 function useAiSources(): AISourcesConfig {
@@ -619,7 +620,7 @@ function resolveCardFacts(source: AISource | null | undefined, modelId: string |
   const override = validation.valid ? validation.value : undefined
   return {
     contextWindow: override?.contextWindow ?? model?.capabilities?.contextWindow,
-    vision: override?.vision ?? model?.supportsVision
+    vision: describeModelVision(source, modelId)
   }
 }
 

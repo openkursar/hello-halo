@@ -13,6 +13,11 @@ references:
   - src/main/openai-compat-router/adapters/kiro-event-stream.ts
   - tests/unit/openai-compat-router/kiro-adapter-stream.test.ts
   - tests/e2e/specs/acceptance-kiro-replies.spec.ts
+  - tests/e2e/specs/acceptance-anthropic-refusal.spec.ts
+  - src/main/openai-compat-router/server/error-response.ts
+  - src/main/services/api-validator-failure.ts
+  - src/shared/gateway-error-text.ts
+  - tests/e2e/specs/acceptance-gateway-refusal.spec.ts
 promises:
   reason:
     en: A refusal or an empty answer from the model is shown as a failure that carries the provider's reason; no answer is invented.
@@ -20,6 +25,9 @@ promises:
   no-retry:
     en: A refusal or an empty answer is not retried automatically; the turn ends after one request and the conversation stays usable.
     zh: 拒绝或空回答不会被自动重试；本轮只发出一次请求即结束，对话仍可继续。
+  gateway-reason:
+    en: When a model gateway refuses a request, I see the gateway's own reason as short readable text, in the chat and in the connection test; a plain-text or JSON reason as sent, an HTML error page as its title, never its markup. The connection test files the refusal under a category chosen from the HTTP status and never shows the account's key.
+    zh: 模型网关拒绝请求时，我在聊天和连接测试中都能看到网关自己给出的原因，且是简短易读的文字；纯文本或 JSON 的原因照原样显示，HTML 错误页只显示其标题，不显示标记。连接测试按 HTTP 状态归类，并且不会显示账号的密钥。
 scenarios:
   - id: chat.provider-replies.kiro-refusal
     title:
@@ -67,3 +75,76 @@ scenarios:
     notes:
       en: Same boundary as the refusal scenario. A stream with no events at all is deliberately still retryable and is not covered here. Reported in https://github.com/openkursar/hello-halo/issues/416 (comments of 2026-10-23 and 2026-11-02).
       zh: 边界同拒绝场景。完全没有事件的流仍按设计可重试，不在此覆盖。用户报告见 https://github.com/openkursar/hello-halo/issues/416（2026-10-23 与 2026-11-02 的评论）。
+  - id: chat.provider-replies.anthropic-refusal
+    title:
+      en: An Anthropic account declines the request
+      zh: Anthropic 账号拒绝了请求
+    verifies: [reason, no-retry]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: The only model account speaks the Anthropic protocol, and its endpoint answers with a refusal that carries a policy category and an explanation.
+        zh: 唯一的模型账号使用 Anthropic 协议，其端点返回带策略类别与说明的拒绝。
+    steps:
+      - en: Send a message, wait for the turn to end, then send another message that the endpoint answers normally.
+        zh: 发送消息，等待本轮结束，再发送一条端点会正常回答的消息。
+    expected:
+      - en: The explanation appears in the chat, no assistant answer is stored, exactly one request reaches the endpoint for the turn, and the next message gets its answer.
+        zh: 聊天中显示说明，不保存助手回答，本轮只有一次请求到达端点，下一条消息正常得到回答。
+    notes:
+      en: The real app runs on the Halo SDK engine; only the Anthropic endpoint is a local scripted server, and the request goes through Halo's own model routing. Before the fix the refusal arrived with no content and was reported as an empty reply, losing the provider's explanation. Choosing another account of a model group after a refusal is covered by router unit tests, not this single-account journey.
+      zh: 真实应用运行在 Halo SDK 引擎上，只有 Anthropic 端点是本地脚本服务，请求经过 Halo 自己的模型路由。修复前拒绝到达时没有内容，被当作空回复，服务端给出的说明丢失。模型组在拒绝后是否换账号由路由单测覆盖，不在这条单账号路径内。
+  - id: chat.provider-replies.gateway-refusal
+    title:
+      en: A model gateway refuses the request with a readable reason
+      zh: 模型网关以可读的原因拒绝了请求
+    verifies: [gateway-reason, no-retry]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      reply: [plain-text, json, html-page]
+    preconditions:
+      - en: The only model account is an OpenAI-compatible API-key account whose endpoint answers every request with the refusal of the variant (a plain-text 403, a JSON 400 error, or an HTML 404 page).
+        zh: 唯一的模型账号是 OpenAI 兼容的 API Key 账号，其端点对每个请求都返回该变体的拒绝（纯文本 403、JSON 400 错误或 HTML 404 页面）。
+    steps:
+      - en: Send a message and wait for the turn to end.
+        zh: 发送消息并等待本轮结束。
+    expected:
+      - en: The chat shows the gateway's reason (the plain text, the JSON message, or the title of the HTML page, with no markup), no assistant answer is stored, and exactly one request reaches the gateway.
+        zh: 聊天中显示网关给出的原因（纯文本、JSON 中的消息，或 HTML 页面的标题，不含标记），没有保存助手回答，网关只收到一次请求。
+    notes:
+      en: The real app runs on the Halo SDK engine with a seeded account; only the gateway is a local stub. The wording around the reason comes from the engine and is not asserted. A gateway that refuses with a success status is covered by unit tests, not here.
+      zh: 真实应用在 Halo SDK 引擎上运行，预置一个账号，只有网关被替换为本地桩服务。原因前后的措辞由引擎给出，不在此断言。以成功状态拒绝的网关由单元测试覆盖，不在此覆盖。
+  - id: chat.provider-replies.gateway-refusal-connection-test
+    title:
+      en: The connection test shows the gateway's reason beside its category
+      zh: 连接测试在失败类别旁显示网关给出的原因
+    verifies: [gateway-reason]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      reply: [plain-text, json, html-page]
+    preconditions:
+      - en: The same refusing gateway as in the chat scenario.
+        zh: 与聊天场景相同的拒绝式网关。
+    steps:
+      - en: Run the connection test for an OpenAI-compatible account that points at the gateway.
+        zh: 对指向该网关的 OpenAI 兼容账号运行连接测试。
+    expected:
+      - en: The test fails with the category its HTTP status calls for (access denied for 403, endpoint not found for 404, connection failed for a 400 that names no model), and carries the gateway's reason as separate text without markup.
+        zh: 测试失败，类别由其 HTTP 状态决定（403 为访问被拒，404 为未找到端点，未提及模型的 400 为连接失败），并把网关给出的原因作为单独文字附上，不含标记。
+    notes:
+      en: The real app runs the connection test through its real router and Halo SDK engine, and the result is read from the application's own interface. How Settings and first-run draw the two lines is covered by unit tests of the shared formatter and the wiring of both forms, not by this scenario. Key redaction and the length limit are unit-tested.
+      zh: 真实应用通过真实的路由器与 Halo SDK 引擎运行连接测试，并从应用自身接口读取结果。设置页与首次引导如何呈现这两行，由共享格式化器的单元测试及两个表单的接线检查覆盖，不在此场景内。密钥脱敏与长度上限由单元测试覆盖。

@@ -136,7 +136,7 @@ export function planeGrowth(before: Received, after: Received, plane: string): T
  */
 export function buildTrafficCluster(
   joinerCount: number,
-  opts: { secondMemberOf?: number; namesEverywhere?: boolean } = {}
+  opts: { secondMemberOf?: number; namesEverywhere?: boolean; runMember?: (appId: string) => Promise<{ finalMessage: string | null }> } = {}
 ): TrafficCluster {
   vi.spyOn(WsFederationClient.prototype as unknown as { connect: () => void }, 'connect').mockImplementation(() => {})
   // Presence silence is measured on the monotonic clock, which fake timers leave running in real time.
@@ -240,7 +240,7 @@ export function buildTrafficCluster(
       readOwnedTranscript: (_teamId, member, epochId) =>
         transcripts.get(buildTeamSessionKey(member, SIM_OFFICE, epochId)) ?? null,
       isSessionActive: () => false,
-      runLocalTurn: async () => ({ finalMessage: null }),
+      runLocalTurn: request => opts.runMember?.(request.appId) ?? Promise.resolve({ finalMessage: null }),
       // What bootstrap does: the team service removes each member, which
       // projects the removal and re-broadcasts the roster.
       onMemberLeft: (officeId, appIds) => {

@@ -167,6 +167,9 @@ export interface TranscriptProvenanceMetadata {
   teamName?: string
   fromMemberName?: string | null
   teamTriggerKind?: string
+  teamTurnTimeouts?: Array<{ memberName: string; timeoutMs?: number }>
+  teamTurnReceiptWaits?: Array<{ memberName: string; receiptWaitMs: number }>
+  teamTurnOtherEndings?: Array<{ memberName: string; kind: 'stopped' | 'error' | 'never_ran' | 'ended' }>
   /** Whether a delivered input joined existing work or opened the following turn. */
   inputMode?: 'live' | 'turn'
   /** Reply open at receipt, not a claim about which model step consumed the input. */
@@ -189,6 +192,8 @@ export type ReplyEnding = 'stopped' | 'interrupted' | 'step-limit'
 export interface TranscriptMessageMetadata extends TranscriptProvenanceMetadata {
   /** Set on a reply whose turn ended before its answer was done (assistant replies only). */
   ending?: ReplyEnding
+  /** The enforced deadline for this reply, only when the team timer actually expired. */
+  teamTurnTimeoutMs?: number
   /** Source input settings inherited by automatic continuations, including explicit off. */
   reasoning?: { thinkingEnabled: boolean; effort?: ReasoningEffortLevel }
   /** Lightweight file changes for immediate display without loading thoughts */

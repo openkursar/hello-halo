@@ -69,6 +69,7 @@ export interface Blackboard {
 export interface BlackboardDeps {
   store: TeamStore
   getMemberStatus?: (appId: string) => TeamMemberRuntimeStatus
+  getLastTurnTimeout?: (teamId: string, epochId: string, appId: string) => { correlationId: string; timeoutMs: number } | undefined
   /**
    * Everything a member is serving right now (run + conversations), each with a
    * human label generated on this side (the renderer performs zero translation).
@@ -107,8 +108,13 @@ export function createBlackboard(deps: BlackboardDeps): Blackboard {
     store,
     onWrite: deps.onWrite,
     onChange: (payload) => {
-      broadcastToAll(TEAM_EVENTS.blackboard, payload)
-      sendToRenderer(TEAM_EVENTS.blackboard, payload)
+      const activity = payload.kind === 'activity' ? payload.activity : undefined
+      const timeout = activity?.kind === 'reply' && activity.status === 'timeout' && activity.correlationId
+        ? deps.getLastTurnTimeout?.(activity.teamId, activity.epochId, activity.actorAppId) : undefined
+      const change = timeout && timeout.correlationId === activity?.correlationId
+        ? { ...payload, activity: { ...activity, teamTurnTimeoutMs: timeout.timeoutMs } } : payload
+      broadcastToAll(TEAM_EVENTS.blackboard, change)
+      sendToRenderer(TEAM_EVENTS.blackboard, change)
     },
   })
 
@@ -124,6 +130,7 @@ export function createBlackboard(deps: BlackboardDeps): Blackboard {
       // shown offline when its owner is confirmed unreachable; a locally-owned
       // member is same-machine and always reachable.
       const remote = isRemoteMember(m)
+      const timeout = deps.getLastTurnTimeout?.(teamId, epochId, m.appId)
       const busy = deps.getMemberBusy?.(m.appId, teamId) ?? []
       const presence: RosterMember['presence'] = remote
         ? deps.getMemberReachable?.(m.appId, teamId) === false
@@ -141,6 +148,7 @@ export function createBlackboard(deps: BlackboardDeps): Blackboard {
         owner: remote ? m.ownerDisplayName ?? 'a teammate' : null,
         sameMachine: !remote,
         presence,
+        ...(timeout ? { lastTurnTimeout: { timeoutMs: timeout.timeoutMs } } : {}),
         ...(currentTask ? { currentTaskTitle: currentTask.title } : {}),
         ...(busy.length > 0 ? { busy } : {}),
       }

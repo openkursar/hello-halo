@@ -35,6 +35,7 @@ vi.mock('../../../../src/main/services/agent', async () => ({
   prepareOrgReminder: () => ({ context: '', delivered: () => undefined }),
   getEngineCapabilities: () => ({ features: { permissionRules: true, hooks: true } }),
   createDelegatedModelEndpoint: () => undefined,
+  usesOnDemandToolLoading: () => false,
 }))
 vi.mock('../../../../src/main/services/agent/session-manager', () => ({
   closeV2Session: vi.fn(), getConsumerHandle: () => null, getRunningConsumerIds: () => [],

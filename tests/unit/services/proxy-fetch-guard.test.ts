@@ -126,6 +126,27 @@ describe('a guarded request', () => {
     expect(directFetch).not.toHaveBeenCalled()
   })
 
+  it('sends a private address through a proxy on the internet instead of taking the default direct route', async () => {
+    const { resolveGuardedProxyUrl } = await load({ requireProxyForOAuth: true, proxy: 'http://203.0.113.9:3128' })
+    await expect(resolveGuardedProxyUrl('http://10.1.2.3:8080/v1/models')).resolves.toBe('http://203.0.113.9:3128')
+  })
+
+  it('refuses a private address with no proxy rather than connecting directly', async () => {
+    const { proxyFetch } = await load({ requireProxyForOAuth: true })
+    await expect(proxyFetch('http://10.1.2.3:8080/v1/models', {}, { guarded: true })).rejects.toMatchObject({
+      reason: 'none'
+    })
+    expect(directFetch).not.toHaveBeenCalled()
+  })
+
+  it('still refuses a private address the user listed to skip the proxy', async () => {
+    const { proxyFetch } = await load({ requireProxyForOAuth: true, proxy: 'http://127.0.0.1:7890', noProxy: '10.0.0.0/8' })
+    await expect(proxyFetch('http://10.1.2.3:8080/v1/models', {}, { guarded: true })).rejects.toMatchObject({
+      reason: 'bypassed'
+    })
+    expect(directFetch).not.toHaveBeenCalled()
+  })
+
   it('travels through the proxy when there is one', async () => {
     const seen: string[] = []
     const proxy = http.createServer((request, response) => { seen.push(request.url ?? ''); response.end('via proxy') })
@@ -183,5 +204,18 @@ describe('describing the route', () => {
     expect(await none.describeProxyRoute(URL_)).toEqual({ kind: 'direct', listed: false })
     const listed = await load({ proxy: 'http://127.0.0.1:7890', noProxy: '.anthropic.com' })
     expect(await listed.describeProxyRoute(URL_)).toEqual({ kind: 'direct', listed: true })
+  })
+
+  it('counts the built-in private ranges as a skip rule, except for an account that must not go direct', async () => {
+    const settings = await load({ proxy: 'http://203.0.113.9:3128' })
+    expect(await settings.describeProxyRoute('http://10.1.2.3/')).toEqual({ kind: 'direct', listed: true })
+
+    const guarded = await load({ proxy: 'http://203.0.113.9:3128', requireProxyForOAuth: true })
+    expect(await guarded.describeProxyRoute('http://10.1.2.3/')).toEqual({ kind: 'proxy', via: 'settings', address: '203.0.113.9:3128' })
+  })
+
+  it('sends a private address through a local proxy, which may be the way into that network', async () => {
+    const local = await load({ proxy: 'http://127.0.0.1:7890' })
+    expect(await local.describeProxyRoute('http://10.1.2.3/')).toEqual({ kind: 'proxy', via: 'settings', address: '127.0.0.1:7890' })
   })
 })

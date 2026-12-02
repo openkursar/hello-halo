@@ -3,12 +3,13 @@ import { z } from 'zod'
 import type { CapabilityPolicy } from '../../../../src/shared/apps/capability-policy'
 import type { EngineId } from '../../../../src/shared/types/engine'
 
-const { library, manager, settings, docs } = vi.hoisted(() => ({
+const { library, manager, settings, docs, teamStore } = vi.hoisted(() => ({
+  teamStore: { listDirectoryMemberships: vi.fn() },
   library: {
     list: vi.fn(), read: vi.fn(), import: vi.fn(), setEnabled: vi.fn(),
     movePreview: vi.fn(), move: vi.fn(), save: vi.fn(), delete: vi.fn(),
   },
-  manager: { install: vi.fn(), uninstall: vi.fn(), getApp: vi.fn() },
+  manager: { install: vi.fn(), uninstall: vi.fn(), getApp: vi.fn(), listApps: vi.fn() },
   settings: { agent: { enableDigitalHumans: true } },
   docs: { consulted: false },
 }))
@@ -19,9 +20,13 @@ vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({
 }))
 vi.mock('../../../../src/main/apps/skills', () => ({ getSkillLibrary: () => library }))
 vi.mock('../../../../src/main/apps/manager', () => ({ getAppManager: () => manager }))
-vi.mock('../../../../src/main/apps/runtime', () => ({
-  getAppRuntime: () => null,
-}))
+vi.mock('../../../../src/main/apps/runtime', async () => {
+  const { flagCollaborationOnly } = await import('../../../../src/main/apps/runtime/people-directory')
+  return {
+    getAppRuntime: () => null,
+    flagListedApps: (apps: Parameters<typeof flagCollaborationOnly>[0]) => flagCollaborationOnly(apps, teamStore),
+  }
+})
 vi.mock('../../../../src/main/store', () => ({ installFromStore: vi.fn() }))
 vi.mock('../../../../src/main/store/registry.service', () => ({ installRequiredSkills: vi.fn() }))
 vi.mock('../../../../src/main/apps/team', () => ({ getTeamService: () => null }))
@@ -110,6 +115,29 @@ describe('skill management in the assembled Halo Apps server', () => {
       .toContain('Read the authoring guide first')
     expect(createSpaceTeamMcpServer).toBeTypeOf('function')
     expect(TEAM_TOOLSET_GUIDE).toContain('Collaborators are separate agents that work in their own context.')
+  })
+
+  it('lists installed digital humans except those belonging only to temporary collaborations', async () => {
+    manager.listApps.mockReturnValue([
+      { id: 'temporary', status: 'active', spec: { type: 'automation', name: 'Temporary', description: 'Temporary work' } },
+      { id: 'mixed', status: 'active', spec: { type: 'automation', name: 'Mixed', description: 'Shared work' } },
+      { id: 'standing', status: 'paused', spec: { type: 'automation', name: 'Standing', description: 'Standing work' } },
+      { id: 'removed', status: 'uninstalled', spec: { type: 'automation', name: 'Removed', description: 'Removed work' } },
+    ])
+    teamStore.listDirectoryMemberships.mockReturnValue([
+      { appId: 'temporary', ephemeral: true }, { appId: 'mixed', ephemeral: true },
+      { appId: 'mixed', ephemeral: false }, { appId: 'standing', ephemeral: false },
+    ])
+    const server = createHaloAppsMcpServer('space', () => false) as unknown as ObservedServer
+    const tool = server.tools.find(tool => tool.name === 'list_automation_apps')!
+    const result = await tool.handler({})
+    expect(manager.listApps).toHaveBeenCalledWith({ spaceId: 'space', type: 'automation' })
+    expect(teamStore.listDirectoryMemberships).toHaveBeenCalledTimes(1)
+    expect(result.isError).toBeUndefined()
+    expect(result.content[0].text.split('\n')).toEqual([
+      '- ID: mixed | Name: Mixed | Status: active | Description: Shared work',
+      '- ID: standing | Name: Standing | Status: paused | Description: Standing work',
+    ])
   })
 
   it.each([undefined, 'global'] as const)('lists the requested %s scope with opaque references and pagination', async scope => {

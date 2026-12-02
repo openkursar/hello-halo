@@ -93,6 +93,42 @@ describe('a streamed reply', () => {
     expect(closed).toHaveBeenCalledTimes(1)
   })
 
+  it('commits a refusal instead of calling it an empty reply', async () => {
+    const { real, held, out } = setup()
+    openStream(out)
+    const refused = frame('message_delta', {
+      delta: { stop_reason: 'refusal', stop_sequence: null, stop_details: { type: 'refusal', category: 'cyber', explanation: 'Why.' } },
+      usage: { output_tokens: 12 }
+    })
+    out.write(start)
+    expect(real.untouched).toBe(true)
+    out.write(refused)
+    expect(await held.outcome).toEqual({ kind: 'committed' })
+    out.end(frame('message_stop', {}))
+    expect(real.chunks.join('')).toBe(start + refused + frame('message_stop', {}))
+    expect(real.writableEnded).toBe(true)
+  })
+
+  it('forwards a refusal at EOF even without its closing blank line', async () => {
+    const { real, held, out } = setup()
+    openStream(out)
+    const refused = frame('message_delta', { delta: { stop_reason: 'refusal' } }).trimEnd()
+    out.write(start)
+    out.end(refused)
+    expect(await held.outcome).toEqual({ kind: 'committed' })
+    expect(real.chunks.join('')).toBe(start + refused)
+    expect(real.writableEnded).toBe(true)
+  })
+
+  it('leaves an unterminated first text event available for failover', async () => {
+    const { real, held, out } = setup()
+    openStream(out)
+    out.write(start + textStart)
+    out.end(delta('Hi').trimEnd())
+    expect(await held.outcome).toMatchObject({ kind: 'failed', failure: { cause: 'empty' } })
+    expect(real.untouched).toBe(true)
+  })
+
   it('commits on a tool call without waiting for any text', async () => {
     const { real, held, out } = setup()
     openStream(out)

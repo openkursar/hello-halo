@@ -159,7 +159,7 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   getConfigReadFailure: () => Promise<IpcResponse>
   onCredentialDecryptFailed: (callback: (data: { failures: Array<{ path: string; label: string }> }) => void) => () => void
   validateApi: (apiKey: string, apiUrl: string, provider: string, model?: string) => Promise<IpcResponse>
-  fetchModels: (apiKey: string, apiUrl: string) => Promise<IpcResponse>
+  fetchModels: (apiKey: string, apiUrl: string, modelsPath?: string) => Promise<IpcResponse>
   refreshAISourcesConfig: () => Promise<IpcResponse>
   refreshStaleModelCatalogs: () => Promise<IpcResponse>
   onModelCatalogChanged: (callback: (data: ModelCatalogChangedEvent) => void) => () => void

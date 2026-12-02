@@ -37,7 +37,7 @@ export const configRpc = {
   getCredentialFailures: rawRpcMethod('config:get-credential-failures'),
   getConfigReadFailure: rawRpcMethod('config:get-read-failure'),
   validateApi: rawRpcMethod('config:validate-api'),
-  fetchModels: rawRpcMethod('config:fetch-models'),
+  fetchModels: rawRpcMethod<[apiKey: string, apiUrl: string, modelsPath?: string]>('config:fetch-models'),
   refreshAISourcesConfig: rawRpcMethod('config:refresh-ai-sources'),
   /** Returns at once; changed lists arrive as `ai-sources:catalog-changed`. */
   refreshStaleModelCatalogs: rawRpcMethod('ai-sources:refresh-stale-catalogs'),

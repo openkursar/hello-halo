@@ -1,7 +1,9 @@
 /**
  * The bot backend picker offers only the digital humans and teams a person set
- * up — never the members a temporary collaboration built for one piece of work —
- * while a bot already bound to one still shows what it is bound to.
+ * up — never the members a temporary collaboration built for one piece of work.
+ * A bot already bound to such a member on its own still names it; one bound to
+ * it inside the collaboration reads as unavailable, since the team list carries
+ * saved teams only.
  */
 
 import { describe, expect, it, vi } from 'vitest'
@@ -27,7 +29,7 @@ const automationApps = [
   app('own', 'Own Assistant'),
   app('saved-lead', 'Saved · lead'),
   app('saved-member', 'Saved · writer'),
-  app('reviewer', 'Release review · reviewer'),
+  { ...app('reviewer', 'Release review · reviewer'), collaborationOnly: true as const },
   app('removed', 'Removed Helper', 'uninstalled'),
 ]
 
@@ -39,12 +41,6 @@ const teams: ChannelBackendTeam[] = [
       { appId: 'saved-lead', memberName: 'lead', isLead: true },
       { appId: 'saved-member', memberName: 'writer', isLead: false },
     ],
-  },
-  {
-    id: 'review',
-    name: 'Release review',
-    ephemeral: true,
-    localMembers: [{ appId: 'reviewer', memberName: 'reviewer', isLead: false }],
   },
 ]
 
@@ -70,7 +66,7 @@ describe('ChannelBackendSelect — what a bot can be bound to', () => {
     expect(html).not.toContain('Removed Helper')
   })
 
-  it('still names a bot bound to a temporary collaboration member, without offering it to others', () => {
+  it('names a bot bound to a temporary collaboration member on its own, and calls one bound inside the collaboration unavailable, offering neither', () => {
     const asApp = options(render({ appId: 'reviewer' }))
     expect(asApp.filter(o => o.label === 'Release review · reviewer')).toEqual([
       { label: 'Release review · reviewer', disabled: true, selected: true },
@@ -78,13 +74,12 @@ describe('ChannelBackendSelect — what a bot can be bound to', () => {
 
     const asTeamMember = render({ appId: 'reviewer', teamId: 'review' })
     expect(options(asTeamMember).filter(o => o.selected)).toEqual([
-      { label: 'reviewer · Team Release review', disabled: true, selected: true },
+      { label: 'Binding unavailable', disabled: true, selected: true },
     ])
-    expect(asTeamMember).toContain('reviewer answers this Bot as part of Release review')
-    expect(asTeamMember).not.toContain('Team: Release review')
+    expect(asTeamMember).not.toContain('Release review')
   })
 
-  it('says a binding is unavailable only when its target is gone', () => {
+  it('says a binding is unavailable when its target is gone, and names one still offered', () => {
     expect(options(render({ appId: 'purged' })).find(o => o.selected)).toEqual(
       { label: 'Binding unavailable', disabled: true, selected: true },
     )

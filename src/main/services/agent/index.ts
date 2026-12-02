@@ -125,6 +125,8 @@ export { getConversationGoal, setConversationGoal } from './goal'
 export { initializeSdkRuntime, closeSdkRuntime, getSdkDiagnostics, getActiveEngine, getDefaultEngine, resolveDefaultEngine, ensureEngineAvailable, getEngineCapabilities, createSession, query, tool, createSdkMcpServer } from './resolved-sdk'
 export { getSessionEngineId } from './session-manager'
 export { resolveCredentialsForSdk, buildUserSessionSdkOptions, buildInternalTaskSdkOptions } from './sdk-config'
+// Whether built session options load tools on demand; per-call gates must agree with the session.
+export { usesOnDemandToolLoading } from './tool-discovery'
 export { buildSystemPrompt, buildSystemPromptWithAIBrowser, toEngineSystemPrompt } from './system-prompt'
 
 // ============================================

@@ -15,6 +15,7 @@ import type { Message } from '../../../types'
 import { getCurrentLanguage, useTranslation } from '../../../i18n'
 import { canvasLifecycle } from '../../../services/canvas-lifecycle'
 import { formatRunStart } from '../../../utils/format-time'
+import { formatTeamTimeoutNotice } from '../../../utils/team-turn-timeout'
 import { readTeamProvenance } from './message-source'
 import { clipSubject, PROCESS_CUE, PROCESS_DETAIL, PROCESS_LINE, PROCESS_TIME } from '../process-line'
 
@@ -33,8 +34,9 @@ export function TeamMemberMessage({ message, inProcess = false }: TeamMemberMess
   const sentAt = new Date(message.timestamp).getTime()
   // A notice the runtime wrote for the coordinating AI is named for what it is, not by its opening words.
   const notice = !provenance.fromMemberName
+  const timeout = formatTeamTimeoutNotice(t, message)
   const subject = notice
-    ? message.metadata?.summary
+    ? timeout ?? message.metadata?.summary
     : message.metadata?.summary || (message.content.split('\n').find(line => line.trim()) ?? '')
 
   return (
@@ -49,7 +51,7 @@ export function TeamMemberMessage({ message, inProcess = false }: TeamMemberMess
         <Users size={14} aria-hidden="true" className="shrink-0" />
         {subject ? <>
           <span className="max-w-[40%] shrink-0 truncate">{notice ? t('Team progress') : provenance.fromMemberName}</span>
-          <span className="min-w-0 truncate text-[13px] text-muted-foreground">{inProcess ? clipSubject(subject).text : subject}</span>
+          <span className="min-w-0 truncate text-[13px] text-muted-foreground">{inProcess && !timeout ? clipSubject(subject).text : subject}</span>
         </> : (
           <span className="min-w-0 truncate text-[13px] text-muted-foreground">{notice ? t('Team progress') : provenance.fromMemberName}</span>
         )}
@@ -61,7 +63,7 @@ export function TeamMemberMessage({ message, inProcess = false }: TeamMemberMess
       {isExpanded && (
         <div className={PROCESS_DETAIL}>
           <div className="whitespace-pre-wrap break-words text-[13px] leading-[1.7] text-foreground/[0.88]">
-            {message.content}
+            {timeout ?? message.content}
           </div>
           <div className="mt-1 flex min-h-6 flex-wrap items-center gap-x-1 gap-y-0.5 text-[11px] text-muted-foreground/80 [overflow-wrap:anywhere]">
             <span>{t('From team')}</span>
@@ -74,8 +76,7 @@ export function TeamMemberMessage({ message, inProcess = false }: TeamMemberMess
               {provenance.teamName}
               <ExternalLink size={9} aria-hidden="true" />
             </button>
-            <span>·</span>
-            <span>{t('sent by a team member, not by you')}</span>
+            {!timeout && <><span>·</span><span>{t('sent by a team member, not by you')}</span></>}
           </div>
         </div>
       )}

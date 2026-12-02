@@ -27,7 +27,7 @@ interface AppState {
   view: AppView
   returnTo: AppView | null
   /** A place in Settings to open on its next visit; consumed there. */
-  settingsFocus: 'claude-code' | 'codex' | 'proxy' | 'remote-access' | 'work-mailbox' | null
+  settingsFocus: 'claude-code' | 'codex' | 'proxy' | 'remote-access' | 'work-mailbox' | 'team-turn-timeout' | null
   isLoading: boolean
   error: string | null
 
@@ -58,6 +58,7 @@ interface AppState {
   openProxySettings: () => void
   /** Settings, opened at Remote Access. */
   openRemoteAccessSettings: () => void
+  openTeamTurnTimeoutSettings: () => void
   /** Settings, at the mailbox that came with the organization sign-in. */
   openWorkMailboxSettings: () => void
   clearSettingsFocus: () => void
@@ -148,6 +149,11 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   openRemoteAccessSettings: () => {
     set({ settingsFocus: 'remote-access' })
+    get().navigate('settings')
+  },
+
+  openTeamTurnTimeoutSettings: () => {
+    set({ settingsFocus: 'team-turn-timeout' })
     get().navigate('settings')
   },
 

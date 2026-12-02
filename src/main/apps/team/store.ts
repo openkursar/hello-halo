@@ -24,6 +24,7 @@ import { createCollaborationSourceBindings, type CollaborationSourceBindings } f
 import { createTeamParticipants, type TeamParticipants } from './participants'
 import { getWorkMember, findWorkMember, listWorkMembers } from './work-members'
 import type { TeamOutputFilter, TeamWorkItem } from '../../../shared/apps/team-types'
+import type { DirectoryMembership } from '../../../shared/apps/people-directory'
 import type {
   Team,
   TeamMember,
@@ -295,6 +296,7 @@ export class TeamStore implements ITeamStore {
   private readonly stmtGetMemberByName: Database.Statement
   private readonly stmtGetMember: Database.Statement
   private readonly stmtListMembersByAppId: Database.Statement
+  private stmtListDirectoryMembershipsByAppIds?: Database.Statement
   private readonly stmtSetMemberLead: Database.Statement
   // team_checks
   private readonly stmtUpsertCheck: Database.Statement
@@ -1021,6 +1023,17 @@ export class TeamStore implements ITeamStore {
       isSystemCoordinator: coordinator === 1,
       ephemeral: ephemeral === 1,
     }))
+  }
+
+  listDirectoryMembershipsByAppIds(appIds: readonly string[]): Array<Pick<DirectoryMembership, 'appId' | 'ephemeral'>> {
+    if (appIds.length === 0) return []
+    const statement = this.stmtListDirectoryMembershipsByAppIds ??= this.db.prepare(`
+      SELECT m.app_id AS appId, t.ephemeral
+      FROM team_members m JOIN teams t ON t.id = m.team_id
+      WHERE m.app_id IN (SELECT value FROM json_each(?))
+    `)
+    const rows = statement.all(JSON.stringify(appIds)) as Array<{ appId: string; ephemeral: number }>
+    return rows.map(({ appId, ephemeral }) => ({ appId, ephemeral: ephemeral === 1 }))
   }
 
   listMembersByAppId(appId: string): TeamMember[] {

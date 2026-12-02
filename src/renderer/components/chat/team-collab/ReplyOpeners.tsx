@@ -15,6 +15,7 @@ import { canvasLifecycle } from '../../../services/canvas-lifecycle'
 // Direct, not the package index: the line is reached from light views (WorkHistory) that should not load the composer's pieces.
 import { useCrossConversationSources } from '../cross-conversation/useCrossConversationSources'
 import { clipSubject } from '../process-line'
+import { formatTeamTimeoutNotice } from '../../../utils/team-turn-timeout'
 import { isTeamMessage, readTeamProvenance } from './message-source'
 import { CollabQuotes } from './CollabQuotes'
 
@@ -47,9 +48,11 @@ interface OpenersLineProps {
   /** Closes the expanded panel: where to find the delivery elsewhere. */
   footer: ReactNode
   reveal?: OpenerReveal
+  /** Replaces the label worked out from the senders, e.g. a turn-time-limit notice. */
+  label?: string
 }
 
-export function OpenersLine({ senderName, items, detail, footer, reveal }: OpenersLineProps) {
+export function OpenersLine({ senderName, items, detail, footer, reveal, label: labelOverride }: OpenersLineProps) {
   const { t } = useTranslation()
   const [isExpanded, setIsExpanded] = useState(!!reveal)
   useEffect(() => {
@@ -58,7 +61,7 @@ export function OpenersLine({ senderName, items, detail, footer, reveal }: Opene
   const members = [...new Set(items.flatMap(item => item.from && !item.fromConversation ? [item.from] : []))]
   const conversations = [...new Set(items.flatMap(item => item.fromConversation ? [item.from ?? ''] : []))]
 
-  const label = conversations.length > 0
+  const label = labelOverride ?? (conversations.length > 0
     ? members.length === 0 && conversations.length === 1
       ? t('Received a message from “{{title}}”', { title: clipSubject(conversations[0], TITLE_COLUMNS).text })
       : t('Received {{count}} messages', { count: items.length })
@@ -66,7 +69,7 @@ export function OpenersLine({ senderName, items, detail, footer, reveal }: Opene
       ? t('Received a team update')
       : members.length === 1
         ? t('Received a message from {{member}}', { member: members[0] })
-        : t('Received messages from {{member}} and {{count}} more', { member: members[0], count: members.length - 1 })
+        : t('Received messages from {{member}} and {{count}} more', { member: members[0], count: members.length - 1 }))
 
   return (
     <div className="mb-2">
@@ -105,6 +108,8 @@ export function ReplyOpeners({ senderName, openers, reveal }: ReplyOpenersProps)
   const sources = useCrossConversationSources(openers)
   const team = openers.map(readTeamProvenance).find(provenance => provenance !== null)
   const hasTeam = openers.some(isTeamMessage)
+  // A single turn-time-limit notice names itself instead of reading as a report.
+  const timeout = openers.length === 1 ? formatTeamTimeoutNotice(t, openers[0]) : undefined
   const items = openers.map((message): OpenerItem => {
     const source = sources.get(message.id)
     return {
@@ -113,14 +118,14 @@ export function ReplyOpeners({ senderName, openers, reveal }: ReplyOpenersProps)
       from: source ? source.title : readTeamProvenance(message)?.fromMemberName ?? null,
       ...(source ? { fromConversation: true, onOpen: source.open } : {}),
       at: new Date(message.timestamp).getTime(),
-      content: message.content,
+      content: formatTeamTimeoutNotice(t, message) ?? message.content,
     }
   })
   const fromConversations = [...sources.values()]
   const single = openers.length === 1 ? sources.get(openers[0].id) : undefined
   const footer = (
     <>
-      {hasTeam && <span className="text-faint-foreground">{t('Sent by a team member, not by you')}</span>}
+      {hasTeam && <span className="text-faint-foreground">{timeout ? t('Team update') : t('Sent by a team member, not by you')}</span>}
       {hasTeam && fromConversations.length > 0 && <span className="text-faint-foreground">·</span>}
       {fromConversations.length > 0 && (
         <span className="text-faint-foreground">
@@ -140,5 +145,5 @@ export function ReplyOpeners({ senderName, openers, reveal }: ReplyOpenersProps)
       )}
     </>
   )
-  return <OpenersLine senderName={senderName} items={items} detail={single?.summary || undefined} footer={footer} reveal={reveal} />
+  return <OpenersLine senderName={senderName} items={items} detail={single?.summary || undefined} footer={footer} reveal={reveal} label={timeout} />
 }

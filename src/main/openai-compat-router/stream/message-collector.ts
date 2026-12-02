@@ -11,7 +11,7 @@
  */
 
 import type { Response as ExpressResponse } from 'express'
-import type { AnthropicContentBlock, AnthropicMessageResponse, AnthropicStopReason, AnthropicUsage } from '../types'
+import type { AnthropicContentBlock, AnthropicMessageResponse, AnthropicRefusalDetails, AnthropicStopReason, AnthropicUsage } from '../types'
 import { safeJsonParse } from '../utils'
 
 export type CollectedMessage =
@@ -43,6 +43,7 @@ class MessageCollector {
   private model = ''
   private stopReason: AnthropicStopReason = 'end_turn'
   private stopSequence: string | null = null
+  private stopDetails: AnthropicRefusalDetails | null = null
   private usage: AnthropicUsage = { input_tokens: 0, output_tokens: 0 }
   private blocks: CollectedBlock[] = []
   private blockAt = new Map<number, CollectedBlock>()
@@ -73,18 +74,18 @@ class MessageCollector {
     if (!this.started) {
       return { error: { type: 'api_error', message: 'Empty stream from provider' } }
     }
-    return {
-      message: {
-        id: this.id,
-        type: 'message',
-        role: 'assistant',
-        model: this.model,
-        content: this.blocks.map(finalizeBlock),
-        stop_reason: this.stopReason,
-        stop_sequence: this.stopSequence,
-        usage: this.usage
-      }
+    const message: AnthropicMessageResponse = {
+      id: this.id,
+      type: 'message',
+      role: 'assistant',
+      model: this.model,
+      content: this.blocks.map(finalizeBlock),
+      stop_reason: this.stopReason,
+      stop_sequence: this.stopSequence,
+      usage: this.usage
     }
+    if (this.stopDetails) message.stop_details = this.stopDetails
+    return { message }
   }
 
   private feed(text: string): void {
@@ -126,6 +127,7 @@ class MessageCollector {
       case 'message_delta':
         if (event.delta?.stop_reason) this.stopReason = event.delta.stop_reason
         this.stopSequence = event.delta?.stop_sequence ?? null
+        if (event.delta?.stop_details !== undefined) this.stopDetails = event.delta.stop_details ?? null
         Object.assign(this.usage, event.usage)
         break
 

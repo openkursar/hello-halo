@@ -4,8 +4,10 @@ import type { Thought } from '../../../src/shared/types/transcript'
 import { test, expect, OWNER_ID, GUEST_ID, imTranscript, showImConversation, waitForGuestChannel, waitForImIdle } from '../fixtures/acceptance-guest'
 import { echoAcceptanceSchema, startAcceptanceMcp } from '../fixtures/acceptance-mcp'
 import { carriesJson, createToolDiscoveryScenario } from '../fixtures/acceptance-tool-discovery'
+import { ON_DEMAND_SCRIPTED_MODEL } from '../fixtures/acceptance-scripted-model'
 
 test.setTimeout(150000)
+test.use({ scriptedModel: ON_DEMAND_SCRIPTED_MODEL })
 
 for (const entry of ['digital-human', 'im-owner', 'im-guest'] as const) {
   test(`${entry} discovers an MCP tool, restores its instructions and cannot use it after disablement`, {
