@@ -320,6 +320,8 @@ function BorrowedWorkRecord({ teamId, member }: { teamId: string; member: TeamMe
     return () => { cancelled = true }
   }, [open, teamId, appId])
 
+  // Named outside the sentence it fills, so the string extractor finds it.
+  const someoneElsewhere = t('a person on another machine')
   const nameByApp = new Map(
     (detailOf(useTeamStore.getState(), teamId)?.members ?? []).map(m => [m.appId, m.memberName]),
   )
@@ -370,7 +372,7 @@ function BorrowedWorkRecord({ teamId, member }: { teamId: string; member: TeamMe
                       {t('{{who}} · {{when}}', {
                         who: entry.actorAppId
                           ? nameByApp.get(entry.actorAppId) ?? t('a teammate')
-                          : t('a person on another machine'),
+                          : someoneElsewhere,
                         when: new Date(entry.createdAt).toLocaleString(i18n.language),
                       })}
                       {entry.decision === 'denied' && ` · ${t('refused')}`}

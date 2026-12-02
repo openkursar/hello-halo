@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TeamUpdatedEvent } from '../../../src/shared/apps/team-types'
 
-const env = vi.hoisted(() => ({ runner: null as any, api: {} as Record<string, any>, pinned: {} as Record<string, string[]>, hidden: {} as Record<string, Record<string, { waiting: boolean }>>, reconcile: vi.fn(), listeners: new Set<(event: TeamUpdatedEvent) => void>() }))
+const env = vi.hoisted(() => ({ runner: null as any, api: {} as Record<string, any>, pinned: {} as Record<string, string[]>, hidden: {} as Record<string, Record<string, { waiting: boolean }>>, reconcile: vi.fn(), listeners: new Set<(event: TeamUpdatedEvent) => void>(), boardListeners: new Set<(event: unknown) => void>() }))
 vi.mock('react', () => ({
   useState: (initial: any) => env.runner.state(initial),
   useRef: (initial: any) => env.runner.ref(initial),
@@ -48,6 +48,8 @@ beforeEach(() => {
   env.api.teamList = vi.fn().mockResolvedValue({ success: true, data: [] })
   env.api.teamListNativeTasks = vi.fn().mockResolvedValue(page([]))
   env.api.onTeamUpdated = vi.fn((listener: (event: TeamUpdatedEvent) => void) => { env.listeners.add(listener); return () => env.listeners.delete(listener) })
+  env.boardListeners.clear()
+  env.api.onTeamBlackboard = vi.fn((listener: (event: unknown) => void) => { env.boardListeners.add(listener); return () => env.boardListeners.delete(listener) })
   for (const name of ['teamChatMessages', 'teamListConversations', 'teamListEpochs', 'teamGetDetail']) env.api[name] = vi.fn()
 })
 afterEach(() => {
@@ -147,23 +149,48 @@ describe('team conversation metadata', () => {
     expect(env.api.teamListNativeTasks.mock.calls.map(([options]: any) => options.cursor)).toEqual([undefined, '50', '100'])
   })
 
-  it('marks rows from a work pulse in place without reading the page again', async () => {
+  it('marks rows from a work pulse in place and reads again only the tasks that started or stopped', async () => {
     env.api.teamListNativeTasks.mockResolvedValue(page([task('a'), task('b')]))
     const runner = mount(() => useTeamConversationRows('s')); await runner.settle()
     env.api.teamListNativeTasks.mockClear()
+    env.api.teamListNativeTasks.mockResolvedValue(page([{ ...task('b'), active: true, label: 'fresh b' }]))
     const pulse = (activeEpochIds: string[]) => env.listeners.forEach(listener => listener({ teamId: 't', changed: ['status', 'work'], activeEpochIds }))
     pulse(['b']); await runner.settle()
-    expect(runner.result.tasks.map(item => [item.epochId, item.active])).toEqual([['a', false], ['b', true]])
+    expect(runner.result.tasks.map(item => [item.epochId, !!item.active])).toEqual([['a', false], ['b', true]])
+    await vi.advanceTimersByTimeAsync(250); await runner.settle()
+    expect(env.api.teamListNativeTasks.mock.calls.map(([options]: any) => options)).toEqual([{ spaceId: 's', epochIds: ['b'], limit: 100 }])
+    expect(runner.result.tasks.find(item => item.epochId === 'b')?.label).toBe('fresh b')
     const before = runner.result.tasks
     pulse(['b']); await runner.settle()
-    expect(runner.result.tasks).toBe(before)
-    pulse([]); await runner.settle()
-    expect(runner.result.tasks.map(item => item.active)).toEqual([false, false])
     await vi.advanceTimersByTimeAsync(250)
-    expect(env.api.teamListNativeTasks).not.toHaveBeenCalled()
+    expect(runner.result.tasks).toBe(before)
+    expect(env.api.teamListNativeTasks).toHaveBeenCalledTimes(1)
+    env.api.teamListNativeTasks.mockClear()
     env.listeners.forEach(listener => listener({ teamId: 't', changed: ['status', 'work'] }))
     await vi.advanceTimersByTimeAsync(250); await runner.settle()
-    expect(env.api.teamListNativeTasks).toHaveBeenCalledTimes(1)
+    expect(env.api.teamListNativeTasks.mock.calls[0][0]).toMatchObject({ scope: 'mine' })
+  })
+
+  it('reads a task again when a failure is recorded in it or its failed member acts again', async () => {
+    env.api.teamListNativeTasks.mockResolvedValue(page([task('a'), { ...task('b'), failure: { appId: 'm', activityId: 'x' } }]))
+    const runner = mount(() => useTeamConversationRows('s')); await runner.settle()
+    env.api.teamListNativeTasks.mockClear()
+    const board = (epochId: string, status: string) => env.boardListeners.forEach(listener => listener({ teamId: 't', epochId, kind: 'activity', activity: { epochId, status } }))
+    board('a', 'sent')
+    await vi.advanceTimersByTimeAsync(250)
+    expect(env.api.teamListNativeTasks).not.toHaveBeenCalled()
+    board('a', 'error'); board('b', 'sent'); board('zzz', 'error')
+    await vi.advanceTimersByTimeAsync(250); await runner.settle()
+    expect(env.api.teamListNativeTasks.mock.calls.map(([options]: any) => options)).toEqual([{ spaceId: 's', epochIds: ['a', 'b'], limit: 100 }])
+  })
+
+  it('leaves the list alone when a pulse carries a team that changed nothing it shows', async () => {
+    env.api.teamList.mockResolvedValue({ success: true, data: [{ id: 't', name: 'Crew', owningSpaceId: 's' }] })
+    const runner = mount(() => useTeamConversationRows('s')); await runner.settle()
+    const teams = runner.result.teams
+    env.listeners.forEach(listener => listener({ teamId: 't', team: { id: 't', name: 'Crew', owningSpaceId: 's' } as any, changed: ['status', 'work'], activeEpochIds: [] }))
+    await runner.settle()
+    expect(runner.result.teams).toBe(teams)
   })
 
   it('coalesces event bursts at 250ms and performs only one trailing refresh during an in-flight page', async () => {

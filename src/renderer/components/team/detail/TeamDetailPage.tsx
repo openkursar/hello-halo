@@ -48,6 +48,9 @@ const PRIMARY_ACTION = 'inline-flex h-9 shrink-0 items-center justify-center gap
 /** `openFile` opens outputs there (the canvas) instead of in the system application. */
 export function TeamDetailPage({ detail, onBack, openFile }: { detail: TeamDetail; onBack?: () => void; openFile?: OpenOutput }) {
   const { t } = useTranslation()
+  // While this page is up, a "who is working" pulse re-reads the team-wide roster it lists.
+  const rosterTeamId = detail.team.id
+  useEffect(() => useTeamStore.getState().holdTeamRoster(rosterTeamId), [rosterTeamId])
   const conversations = useTeamView(view => view.conversations)
   const loading = useTeamView(view => view.isLoadingConversations)
   const error = useTeamView(view => view.conversationsError)
@@ -160,6 +163,7 @@ export function TeamDetailPage({ detail, onBack, openFile }: { detail: TeamDetai
     useAppsPageStore.getState().setCurrentTab('my-digital-humans')
   }
   const showRun = joined || !!team.goal.trim()
+  // Only a run toward the team goal is paused here (`currentEpochId` names runs, not conversations).
   const stoppable = !joined && !!team.currentEpochId
   // A disabled button gets no hover, so the reason lives on a wrapper tooltip instead of `title`.
   const ownerOnly = (button: ReactNode, hint: string) => joined ? <Tooltip label={hint} side="bottom">{button}</Tooltip> : button
@@ -187,8 +191,8 @@ export function TeamDetailPage({ detail, onBack, openFile }: { detail: TeamDetai
       <UserPlus size={14} aria-hidden="true" />{!compact && t('Invite')}
     </button>, hostOwner ? t('Only {{owner}}, the team owner, can invite members', { owner: hostOwner }) : t('Only the team owner can invite members'))}
     {stoppable
-      ? <button onClick={() => void pause()} disabled={pausing} aria-label={compact ? t('Pause team') : undefined} title={t('Pauses everything the team is working on. Tasks stay open and pick up again with a new message; to close one task for good, open it and choose End task.')} className={SECONDARY_ACTION}>
-        {pausing ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}{!compact && t('Pause team')}
+      ? <button onClick={() => void pause()} disabled={pausing} aria-label={compact ? t('Pause run') : undefined} title={t('Pauses the run toward the team goal. Tasks started in conversations keep going; to stop one, open it and choose End task.')} className={SECONDARY_ACTION}>
+        {pausing ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}{!compact && t('Pause run')}
       </button>
       : showRun && ownerOnly(<button onClick={() => void run()} disabled={joined || starting} aria-label={compact ? t('Run') : undefined} title={joined ? undefined : t('Run toward the team goal now')} className={SECONDARY_ACTION}>
         {starting ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}{!compact && t('Run')}
@@ -207,7 +211,7 @@ export function TeamDetailPage({ detail, onBack, openFile }: { detail: TeamDetai
         {menuItem(startTask, <MessageSquare size={14} />, t('Start task'), !taskSpaceId)}
         {menuItem(() => setInviteOpen(true), <UserPlus size={14} />, t('Invite'), joined)}
         {stoppable
-          ? menuItem(() => void pause(), pausing ? <Loader2 size={14} className="animate-spin" /> : <Pause size={13} />, t('Pause team'), pausing)
+          ? menuItem(() => void pause(), pausing ? <Loader2 size={14} className="animate-spin" /> : <Pause size={13} />, t('Pause run'), pausing)
           : showRun && menuItem(() => void run(), starting ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />, t('Run'), joined || starting)}
         {menuItem(() => showPage('settings'), <Settings size={14} />, t('Team settings'))}
         {joined && <p className="px-2.5 pb-1.5 pt-1 text-xs leading-5 text-subtle-foreground">{hostOwner ? t('Only {{owner}}, the team owner, can invite members or run the team', { owner: hostOwner }) : t('Only the team owner can invite members or run the team')}</p>}

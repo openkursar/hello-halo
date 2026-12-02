@@ -108,7 +108,7 @@ export function TaskSteps({ detail, data, progress, stateKey, lastActs, open, on
     </h3>
     {!hidden && !steps.length && !decisions.length && (!data.loaded && !data.failed
       ? <p role="status" className="flex items-center gap-2 text-xs text-faint-foreground"><Loader2 size={14} className="animate-spin" />{t('Loading conversation…')}</p>
-      : <p className="mb-2 text-[13px] text-faint-foreground">{progress.finished || stateKey === 'idle' ? t('This task was not split into subtasks.') : t('The lead has not split this into subtasks yet.')}</p>)}
+      : <ol className="pl-3"><NoSteps detail={detail} settled={progress.finished || stateKey === 'idle'} onOpenMember={onOpenMember} /></ol>)}
     {!hidden && shown.length > 0 && <ol className="pl-3 [container-type:inline-size]">
       {foldable > 0 && <FoldItem count={foldable} open={!!open[FOLD_KEY]} onToggle={() => onToggle(FOLD_KEY)} />}
       {lines}
@@ -191,6 +191,24 @@ function FoldItem({ count, open, onToggle }: { count: number; open: boolean; onT
 
 const LINE_WALKED = 'border-subtle-foreground/35'
 
+/**
+ * No plan to show: the timeline with a single hollow node, on the same axis and indent as
+ * a step, saying who handled the work instead (or will list the steps here, while it goes on).
+ */
+function NoSteps({ detail, settled, onOpenMember }: { detail: TeamDetail; settled: boolean; onOpenMember: (appId: string) => void }) {
+  const { t } = useTranslation()
+  const lead = detail.team.leadAppId ?? detail.roster.find(member => member.isLead)?.appId ?? null
+  const head = <span className="min-w-0 flex-1 leading-5">
+    <span className="block text-[13.5px] text-subtle-foreground">{settled ? t('Not split into subtasks') : t('Not split into subtasks yet')}</span>
+    {lead && <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12.5px] text-faint-foreground">
+      <MemberTag roster={detail.roster} appId={lead} onOpen={onOpenMember} />
+      <span className="min-w-0 truncate">{settled ? t('handled this task directly') : t('will list them here once split')}</span>
+    </span>}
+  </span>
+  return <TimelineRow next={undefined} opens={false} expanded={false} onToggle={() => {}} head={head}
+    node={<span aria-hidden="true" className={`block h-[9px] w-[9px] rounded-full border-[1.5px] bg-background ${settled ? 'border-faint-foreground/45' : 'border-primary/60'}`} />} />
+}
+
 /** A step unfolds in place into what it was asked, how it went and what it produced. */
 function StepItem({ step, next, at, detail, member, took, latest, record, data, open, onToggle, onOpenMember }: {
   step: Step; next: StepState | undefined; at: number | null; detail: TeamDetail; member: MemberProgress | undefined
@@ -209,7 +227,6 @@ function StepItem({ step, next, at, detail, member, took, latest, record, data, 
   const expanded = opens && open
   // Under the title: where a step in trouble stands, else what it did.
   const summary = trouble ? null : state === 'running' || state === 'stalled' ? note : result ? { text: headline(result, row.title), tone: '' } : null
-  const file = state === 'done' || state === 'rejected' ? row.resultRef : null
   const span = state === 'done' && took !== undefined ? t('Took {{time}}', { time: formatSpan(took.ms, t) })
     : state === 'running' && at !== null && Date.now() > at ? t('{{time}} so far', { time: formatSpan(Date.now() - at, t) })
     // A dropped or unstarted step has no time worth counting, but a blank cell reads as missing: say where it stands.
@@ -220,10 +237,7 @@ function StepItem({ step, next, at, detail, member, took, latest, record, data, 
     <span className="step-row-main min-w-0">
       <span className={`line-clamp-2 break-words text-[13.5px] ${state === 'rejected' ? 'text-subtle-foreground line-through decoration-faint-foreground' : state === 'todo' ? 'text-subtle-foreground' : 'font-medium text-foreground'}`}>{row.title}</span>
       {trouble && note && <span title={note.full ?? note.text} className={`mt-0.5 block truncate text-[12.5px] ${note.tone}`}>{note.text}</span>}
-      {!expanded && (summary?.text || file) && <span className="mt-0.5 flex min-w-0 items-center gap-2 text-[12.5px] text-subtle-foreground">
-        {summary?.text && <span title={summary.full ?? summary.text} className="min-w-0 truncate">{summary.text}</span>}
-        {file && <FileTag resultRef={file} data={data} alone={!summary?.text} />}
-      </span>}
+      {!expanded && summary?.text && <span title={summary.full ?? summary.text} className="mt-0.5 block truncate text-[12.5px] text-subtle-foreground">{summary.text}</span>}
     </span>
     <span title={waited ?? span ?? undefined} className="step-ask-wait truncate text-right tabular-nums">{span}</span>
     <span className="whitespace-nowrap text-right tabular-nums">{at !== null && <AxisTime at={at} />}</span>
@@ -231,7 +245,7 @@ function StepItem({ step, next, at, detail, member, took, latest, record, data, 
   </span>
 
   // A waiting step is answered from "Needs attention" at the top, never from here too.
-  return <TimelineRow next={next} node={<StepNode state={state} />} head={head} opens={opens} expanded={expanded} onToggle={onToggle}>
+  return <TimelineRow next={next} node={<StepNode state={state} forMe={!!member?.decisionId} />} head={head} opens={opens} expanded={expanded} onToggle={onToggle}>
     <StepDetail brief={record.brief} updates={updates} result={result} resultRef={row.resultRef} data={data} />
   </TimelineRow>
 }
@@ -240,17 +254,6 @@ function StepItem({ step, next, at, detail, member, took, latest, record, data, 
 function headline(note: string, title: string): string {
   const lines = markdownPreview(note).split('\n')
   return lines.find(line => line !== title.trim()) ?? ''
-}
-
-/** A file a step produced, opening it without unfolding the step when the panel can show it. */
-function FileTag({ resultRef, data, alone }: { resultRef: string; data: TaskActivityData; alone: boolean }) {
-  const name = resultRef.split(/[\\/]/).pop() || resultRef
-  const dot = name.lastIndexOf('.')
-  const canOpen = data.artifacts.has(resultRef)
-  return <span title={resultRef} onClick={canOpen ? event => { event.stopPropagation(); data.artifacts.open(resultRef) } : undefined}
-    className={`inline-flex min-w-0 items-center gap-1.5 rounded-md bg-secondary/70 px-1.5 py-0.5 text-[12px] text-foreground/85 ${alone ? 'max-w-full' : 'max-w-[55%] shrink-0'} ${canOpen ? 'cursor-pointer hover:bg-secondary' : ''}`}>
-    <FileIcon extension={dot > 0 ? name.slice(dot + 1) : ''} size={14} className="shrink-0" /><span className="min-w-0 truncate">{name}</span>
-  </span>
 }
 
 /**
@@ -401,7 +404,7 @@ function StepDetail({ brief, updates, result, resultRef, data }: {
 
 function stepNote(step: Step, member: MemberProgress | undefined, latest: string | undefined, detail: TeamDetail, t: TFunction): { text: string; full?: string; tone: string } | null {
   const { row, state } = step
-  if (state === 'waiting') return { text: member?.decisionId ? t('Waiting on you') : member ? memberProgressText(member, detail.roster, t) : t('Waiting on you'), full: member ? memberProgressText(member, detail.roster, t) : undefined, tone: 'text-halo-warning' }
+  if (state === 'waiting') return { text: member?.decisionId ? t('Waiting on you') : member ? memberProgressText(member, detail.roster, t) : t('Waiting for someone'), full: member ? memberProgressText(member, detail.roster, t) : undefined, tone: 'text-halo-warning' }
   if (state === 'failed') {
     const reason = row.status === 'blocked' ? row.note?.trim() || t('Cannot continue') : member ? memberProgressText(member, detail.roster, t) : t('Errored')
     return { text: t('Errored'), full: reason, tone: 'text-destructive' }
@@ -424,12 +427,11 @@ const NODE: Record<StepState, string> = {
   todo: 'border-[1.5px] border-faint-foreground/60 bg-background',
 }
 
-function StepNode({ state }: { state: StepState }) {
+/** A static dot: state is told by its colour and label, never by motion. `forMe` says whose answer a waiting step needs. */
+function StepNode({ state, forMe = true }: { state: StepState; forMe?: boolean }) {
   const { t } = useTranslation()
-  const label = { done: t('Completed'), rejected: t('Rejected'), running: t('In progress'), stalled: t('Unfinished'), waiting: t('Waiting on you'), failed: t('Errored'), todo: t('Not started yet') }[state]
-  return <span role="img" aria-label={label} className={`relative block h-[9px] w-[9px] rounded-full ${NODE[state]}`}>
-    {state === 'running' && <span aria-hidden="true" className="absolute inset-0 animate-ping rounded-full bg-primary/50" />}
-  </span>
+  const label = { done: t('Completed'), rejected: t('Rejected'), running: t('In progress'), stalled: t('Unfinished'), waiting: forMe ? t('Waiting on you') : t('Waiting for someone'), failed: t('Errored'), todo: t('Not started yet') }[state]
+  return <span role="img" aria-label={label} className={`relative block h-[9px] w-[9px] rounded-full ${NODE[state]}`} />
 }
 
 /** Clock time, with the date before it when it is not today. */

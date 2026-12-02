@@ -107,7 +107,7 @@ import type { ImSessionContext } from './im-channels/im-prompt'
 import { buildRestrictionNotice } from './team/team-prompt'
 import { getActiveTeamRuntime } from './team'
 import { consumeIntentionalStop } from './intentional-stop'
-import { TEAM_MCP_SERVER_NAME } from '../../../shared/apps/team-types'
+import { isEndedByHand, TEAM_MCP_SERVER_NAME } from '../../../shared/apps/team-types'
 import {
   applyCapabilityPolicy,
   describeAppliedPolicy,
@@ -194,6 +194,14 @@ import { getKnowledgeReadDirsForApp } from '../../services/tlon'
 import { getImStreamHandle, clearImStreamHandle } from './im-stream-registry'
 import { createAppChatDelivery, isPersonRequest } from './app-chat-delivery'
 import { awaitWorkspaceDrain, pendingWorkspaceChange, pendingWorkspaceRecovery } from './workspace-admission'
+
+/** Why a turn into a closed task was refused, in the words the person reads. */
+function closedTaskMessage(epochId: string): string {
+  const epoch = getTeamStore()?.getEpochById(epochId)
+  return epoch && isEndedByHand(epoch)
+    ? 'This task was ended by its owner. Only they can pick it up again.'
+    : 'This task is closed; a human must resume it.'
+}
 export { getAppChatConversationId, buildImSessionKey }
 
 // ============================================
@@ -777,7 +785,7 @@ async function runAppChatTurn(
       caller.requestId = adopted
     }
     const fromHuman = !!request.collaborationRequestId || teamContext.personalChat || (teamContext.kind ?? 'human_message') === 'human_message'
-    if (getActiveTeamRuntime()?.noteEpochTurn(teamContext.teamId, teamContext.epochId, fromHuman, { ambient: teamContext.kind === 'periodic_check' }) === false) throw new Error('This task is closed; a human must resume it.')
+    if (getActiveTeamRuntime()?.noteEpochTurn(teamContext.teamId, teamContext.epochId, fromHuman, { ambient: teamContext.kind === 'periodic_check', outsider: !!teamContext.origin }) === false) throw new Error(closedTaskMessage(teamContext.epochId))
     // A relayed turn-end notice arrives without its request; it reports the stopped work, not new work.
     if (!caller.requestId && teamContext.kind !== 'member_stopped') {
       participants.beginWake({ teamId: teamContext.teamId, epochId: teamContext.epochId, appId })
@@ -960,7 +968,7 @@ async function runAppChatTurn(
     // Every team turn (user/IM/teammate) stamps the epoch's activity, and wakes
     // it when hibernated so coordination resumes and member replies route back.
     const fromHuman = !teamContext.kind || teamContext.kind === 'human_message'
-    if (!participants && getActiveTeamRuntime()?.noteEpochTurn(teamContext.teamId, teamContext.epochId, fromHuman, { ambient: teamContext.kind === 'periodic_check' }) === false) throw new Error('This task is closed; a human must resume it.')
+    if (!participants && getActiveTeamRuntime()?.noteEpochTurn(teamContext.teamId, teamContext.epochId, fromHuman, { ambient: teamContext.kind === 'periodic_check', outsider: !!teamContext.origin }) === false) throw new Error(closedTaskMessage(teamContext.epochId))
     // Auto-name a native "New session" from the person's first message (parity
     // with the space chat). A teammate-driven turn's input is a relayed
     // envelope, never the user's words.

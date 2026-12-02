@@ -126,7 +126,7 @@ latter for atomic temp+rename writers; `resync` = every file tab):
 A row of a reference chip's list (or a `path:line` link in a reply) asks a tab
 to show a place through `TabState.reveal` — a one-shot `RevealRequest { seq,
 range?, quote?, passage?, keepFocus?, commentId?, path?, side?, page?,
-activityId?, memberAppId? }` set by `openFile(path, { reveal })`,
+activityId?, memberAppId?, profileAppId? }` set by `openFile(path, { reveal })`,
 `openTerminal(sessionId, title, { reveal })`, `openChanges(source, { reveal })`,
 `openTeamTask(task, title, { reveal })` or `revealInTab(tabId, target)`. `keepFocus`
 means the request came from the composer: the viewer shows the place without

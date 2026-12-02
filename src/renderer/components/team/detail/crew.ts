@@ -30,9 +30,11 @@ export function addressedMember(detail: TeamDetail, task: TeamConversation): str
 }
 
 export function crewState(member: RosterMember | undefined, waiting: boolean, failed: boolean): CrewState {
+  // A failure stays on the task's record until the member acts again; its owner's
+  // machine going offline does not clear it, so it outranks being offline.
+  if (failed) return 'failed'
   if (member?.presence === 'offline') return 'offline'
   if (waiting) return 'waiting'
-  if (failed) return 'failed'
   return 'working'
 }
 
@@ -161,9 +163,3 @@ export function capStage(ordered: readonly CrewEntry[], links: readonly CrewLink
   return { shown, hidden: ordered.length - shown.length }
 }
 
-/** Each member blinks on its own beat, keyed by member so a group forming never resets it. */
-export function blinkDelay(appId: string): string {
-  let hash = 7
-  for (const char of appId) hash = (hash * 31 + char.codePointAt(0)!) >>> 0
-  return `-${(hash % 28) / 10}s`
-}

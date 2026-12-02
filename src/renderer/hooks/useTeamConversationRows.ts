@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
-import type { Team, TeamListItem, TeamNativeTaskPage, TeamRosterFace, TeamUpdatedEvent } from '../../shared/apps/team-types'
+import type { Team, TeamBlackboardEvent, TeamListItem, TeamNativeTaskPage, TeamRosterFace, TeamUpdatedEvent } from '../../shared/apps/team-types'
+import { isFailedActivity } from '../../shared/apps/team-failures'
 import { teamTaskKey, useTeamChatPinsStore } from '../stores/team-chat-pins.store'
 import { useTeamChatHiddenStore, type HiddenTeamChat } from '../stores/team-chat-hidden.store'
 import type { TaskStatus } from '../types'
@@ -19,7 +20,7 @@ export type TeamListRow =
   /** `status`: the task's state for this person (seen or not); derived from the task alone when absent. */
   | { type: 'team-item'; key: string; task: NativeTeamTask; standalone: boolean; starred: boolean; avatar: TeamMarkSpec; status?: TaskStatus }
   | { type: 'team-retry'; key: string }
-  /** Tasks of this team the person archived, with the way back. */
+  /** Tasks of this team the person removed from the list, with the way back. */
   | { type: 'team-hidden'; key: string; teamId: string; count: number }
   /** An open team with nothing listed yet: the way to its first conversation. */
   | { type: 'team-empty'; key: string; teamId: string; name: string }
@@ -55,14 +56,14 @@ export function teamsWaitingOnMe(tasks: readonly NativeTeamTask[], pins: readonl
   return [...ids]
 }
 
-/** One team in the list: its kept tasks in the order they came, its pinned ones, and how many were archived. */
+/** One team in the list: its kept tasks in the order they came, its pinned ones, and how many were removed from the list. */
 export interface TeamGroup {
   teamId: string
   /** `team:<id>`, the group's key in the list and in its fold and "More" choices. */
   key: string
   name: string
   avatar: TeamMarkSpec
-  /** Kept (not archived), not pinned. */
+  /** Kept (not removed from the list), not pinned. */
   tasks: NativeTeamTask[]
   pinned: NativeTeamTask[]
   hidden: number
@@ -123,6 +124,8 @@ export function useTeamConversationRows(spaceId: string | null | undefined, enab
     let tasks: NativeTeamTask[] = []
     let teams: TeamSummary[] = []
     let cursor: string | null = null
+    let staleTimer: ReturnType<typeof setTimeout> | undefined
+    const stale = new Set<string>()
     const publish = (loading: boolean) => {
       if (disposed) return
       const combined = new Map([...pinnedTasks, ...tasks].map(task => [teamTaskKey(task.teamId, task.epochId), task]))
@@ -177,6 +180,29 @@ export function useTeamConversationRows(spaceId: string | null | undefined, enab
       if (timer !== undefined || disposed) return
       timer = setTimeout(() => { timer = undefined; void load() }, 250)
     }
+    /**
+     * Read again just the listed tasks an event touched (a failure recorded or
+     * cleared, a task starting or stopping), and swap them in where they stand.
+     */
+    const refreshTasks = (epochIds: Iterable<string>) => {
+      for (const id of epochIds) stale.add(id)
+      if (!stale.size || staleTimer !== undefined || disposed) return
+      staleTimer = setTimeout(() => {
+        staleTimer = undefined
+        const asked = [...stale].slice(0, 100)
+        for (const id of asked) stale.delete(id)
+        void api.teamListNativeTasks({ spaceId, epochIds: asked, limit: 100 }).then(result => {
+          if (disposed || !result.success || !result.data) return
+          const fresh = new Map(result.data.items.map(task => [teamTaskKey(task.teamId, task.epochId), task]))
+          const swap = (task: NativeTeamTask) => fresh.get(teamTaskKey(task.teamId, task.epochId)) ?? task
+          tasks = tasks.map(swap)
+          pinnedTasks = pinnedTasks.map(swap)
+          publish(inFlight)
+          if (stale.size) refreshTasks([])
+        }).catch(error => console.warn('[TeamConversationList] Task refresh failed', { spaceId }, error))
+      }, 250)
+    }
+    const listed = (epochId: string) => tasks.find(task => task.epochId === epochId) ?? pinnedTasks.find(task => task.epochId === epochId)
     const loadTeams = async () => {
       try {
         const result = await api.teamList(spaceId)
@@ -214,8 +240,12 @@ export function useTeamConversationRows(spaceId: string | null | undefined, enab
         // each time made the groups trade places under the pointer.
         const index = teams.findIndex(team => team.id === event.teamId)
         const merged = { ...teams[index], ...event.team }
-        teams = index < 0 ? [...teams, merged] : teams.map((team, i) => (i === index ? merged : team))
-        publish(inFlight)
+        // A pulse that changes nothing the list shows leaves it alone.
+        const same = index >= 0 && Object.keys(merged).every(key => Object.is((merged as Record<string, unknown>)[key], (teams[index] as Record<string, unknown>)[key]))
+        if (!same) {
+          teams = index < 0 ? [...teams, merged] : teams.map((team, i) => (i === index ? merged : team))
+          publish(inFlight)
+        }
       }
       if (!event.removed && (!event.changed || event.changed.includes('members')) && summaryTimer === undefined) {
         summaryTimer = setTimeout(() => { summaryTimer = undefined; void loadTeams() }, 250)
@@ -224,19 +254,32 @@ export function useTeamConversationRows(spaceId: string | null | undefined, enab
       // A pulse without that list, or any other change, re-reads the page.
       if (event.changed?.includes('work') && event.changed.every(change => change === 'work' || change === 'status') && event.activeEpochIds && !event.removed) {
         const active = new Set(event.activeEpochIds)
-        const mark = (task: NativeTeamTask) => task.teamId !== event.teamId || task.active === active.has(task.epochId) ? task : { ...task, active: active.has(task.epochId) }
+        const flipped = new Set<string>()
+        const mark = (task: NativeTeamTask) => {
+          if (task.teamId !== event.teamId || !!task.active === active.has(task.epochId)) return task
+          flipped.add(task.epochId)
+          return { ...task, active: active.has(task.epochId) }
+        }
         const nextTasks = tasks.map(mark)
         const nextPinned = pinnedTasks.map(mark)
-        if (nextTasks.some((task, index) => task !== tasks[index]) || nextPinned.some((task, index) => task !== pinnedTasks[index])) {
+        if (flipped.size) {
           tasks = nextTasks
           pinnedTasks = nextPinned
           publish(inFlight)
+          // A task that stopped may have finished or failed; one that started may have cleared a failure.
+          refreshTasks(flipped)
         }
         return
       }
       if (!event.changed || event.changed.some(change => change === 'conversations' || change === 'epochs' || change === 'status' || change === 'work')) schedule()
     })
-    return () => { disposed = true; clearTimeout(timer); clearTimeout(summaryTimer); off(); commands.current = { more: () => {}, refresh: () => {} } }
+    // A failure is recorded as an activity, and the member's next act clears it.
+    const offBoard = api.onTeamBlackboard(data => {
+      const { epochId, activity } = data as TeamBlackboardEvent
+      const task = listed(epochId)
+      if (task && activity && (isFailedActivity(activity) || task.failure)) refreshTasks([epochId])
+    })
+    return () => { disposed = true; clearTimeout(timer); clearTimeout(summaryTimer); clearTimeout(staleTimer); off(); offBoard(); commands.current = { more: () => {}, refresh: () => {} } }
   }, [spaceId, enabled])
   const visible = state.spaceId === spaceId && enabled ? state : { tasks: [], teams: [], cursor: null, loading: false, error: false }
   const reconcileHidden = useTeamChatHiddenStore(s => s.reconcile)

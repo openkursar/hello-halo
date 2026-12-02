@@ -14,6 +14,7 @@ import { inertCommandText } from '../turn-skills'
 import { teamTimeoutNotice } from '../../../../shared/apps/team-turn-timeout'
 import {
   buildTeamSessionKey,
+  isEndedByHand,
   isRemoteMember,
   REMOTE_WAIT_ABANDONED_REASON,
   TEAM_EVENTS,
@@ -228,7 +229,11 @@ export interface Orchestration {
    * `ambient` is a periodic check's wake: it still runs the turn but is not activity a person
    * would read as the work having moved, so it does not restamp the recency a list is ordered by.
    */
-  noteEpochTurn(teamId: string, epochId: string, fromHuman?: boolean, options?: { ambient?: boolean }): boolean
+  /**
+   * `outsider`: the person is not this node's owner (a colleague reaching in, a
+   * guest). Work its owner ended by hand is picked up again only by that owner.
+   */
+  noteEpochTurn(teamId: string, epochId: string, fromHuman?: boolean, options?: { ambient?: boolean; outsider?: boolean }): boolean
   closeEpochResources(teamId: string, epochId: string, options?: { disposing?: boolean }): Promise<void>
   sealEpoch(teamId: string, endReason: EpochEndReason, summary?: string | null): Promise<void>
   /** Seal a single conversation epoch (e.g. an IM chat cleared by the user). */
@@ -1733,11 +1738,18 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     return closing
   }
 
-  function noteEpochTurn(teamId: string, epochId: string, fromHuman = false, options?: { ambient?: boolean }): boolean {
+  function noteEpochTurn(teamId: string, epochId: string, fromHuman = false, options?: { ambient?: boolean; outsider?: boolean }): boolean {
     const epoch = store.getEpochById(epochId)
     if (!epoch || epoch.teamId !== teamId) return false
     if (closingEpochs.has(epochId) || epoch.endReason === 'cleared' || (epoch.workItem?.status === 'completed' && !fromHuman)) {
       console.warn(`${LOG_TAG} Rejected turn for closed task: team=${teamId} epoch=${epochId}`)
+      return false
+    }
+    // Ending work by hand stops it for good until its owner says otherwise: a
+    // colleague's message, or one on a node that only joined the team, does not
+    // undo it (only the hosting node ends tasks, so only its owner reopens them).
+    if (fromHuman && isEndedByHand(epoch) && (options?.outsider || store.getTeamById(teamId)?.hostNodeId != null)) {
+      console.warn(`${LOG_TAG} Rejected turn for a task its owner ended: team=${teamId} epoch=${epochId}`)
       return false
     }
     // An hourly check would otherwise pull its conversation to the top of every list, every hour.

@@ -13,7 +13,7 @@
  * - Maximized mode overrides (temporary)
  */
 
-import { useEffect, useState, useCallback, useRef } from 'react'
+import { Suspense, useEffect, useState, useCallback, useRef } from 'react'
 import { useAppStore } from '../stores/app.store'
 import { useSpaceStore } from '../stores/space.store'
 import { useChatStore, useActiveConversationId } from '../stores/chat.store'
@@ -22,7 +22,7 @@ import { useCanvasStore, useCanvasIsOpen, useCanvasIsMaximized } from '../stores
 import { canvasLifecycle } from '../services/canvas-lifecycle'
 import { useSearchStore } from '../stores/search.store'
 import { ChatView } from '../components/chat/ChatView'
-import { TeamConversationHost } from '../components/team'
+import { TeamConversationHostLazy } from '../components/team'
 import { ArtifactRail } from '../components/artifact/ArtifactRail'
 import { ConversationList } from '../components/chat/ConversationList'
 import { ChatHistoryPanel } from '../components/chat/ChatHistoryPanel'
@@ -486,7 +486,7 @@ export function SpacePage() {
                     maxWidth: isCanvasOpen ? chatWidthMax : undefined,
                   }}
                 >
-                  {selectedTeamChat ? <TeamConversationHost spaceId={currentSpace.id} target={selectedTeamChat} /> : <ChatView isCompact={isCanvasOpen} />}
+                  {selectedTeamChat ? <Suspense fallback={null}><TeamConversationHostLazy spaceId={currentSpace.id} target={selectedTeamChat} /></Suspense> : <ChatView isCompact={isCanvasOpen} />}
 
                   {/* Drag handle for chat width - only when canvas is open */}
                   {isCanvasOpen && (
@@ -524,7 +524,7 @@ export function SpacePage() {
           {/* Mobile Layout */}
           {isMobile && (
             <div className="flex-1 flex flex-col min-w-0 isolate">
-              {selectedTeamChat ? <TeamConversationHost spaceId={currentSpace.id} target={selectedTeamChat} /> : <ChatView isCompact={false} isVisible={!isCanvasOpen} />}
+              {selectedTeamChat ? <Suspense fallback={null}><TeamConversationHostLazy spaceId={currentSpace.id} target={selectedTeamChat} /></Suspense> : <ChatView isCompact={false} isVisible={!isCanvasOpen} />}
             </div>
           )}
 

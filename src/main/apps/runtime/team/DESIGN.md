@@ -227,9 +227,29 @@ Bootstrap owns cross-module subscriptions and disposes them before their stores.
   and an older build runs each notice as a turn of its own. Completed tasks are
   checked before handoff and again before a deferred turn starts. A member that
   was asked by a teammate, ended normally and wrote back to nobody (no message to
-  the asker, no finding) has its closing text filed as an `ok` `reply` activity to
-  the asker (`recordReply`), so the asker's delegated subtask can settle. Only failed
-  handoffs have retry timers.
+  the asker, no finding) has its closing text filed as an `ok` `reply` activity
+  (`recordReply`, body capped at `REPLY_BODY_LIMIT`), so the asker's delegated
+  subtask can settle. Nothing is filed while the member still waits: on a person's
+  decision (in any turn of the task, `hasPendingDecision`), or on a teammate it
+  handed work to — a task posted or a check set this turn, or a message to a
+  helper nobody has answered (`openExchanges` reads the task's exchanges; whoever
+  wrote first asked, whoever was written to first helps). Those closing words are
+  held (`heldAnswers`) and filed once the helper's answer lands on the record
+  without waking the member (an automatic reply or a finding); a helper's message
+  wakes the member instead, and that turn's ending answers. The reply goes to the
+  earliest teammate whose ask is still open, not to the helper whose answer woke
+  the turn. Only failed handoffs have retry timers.
+
+  **Task-end notices (`task-end-notice.ts`).** A separate module tells the person
+  when a team task they care about stops: its round of work finished (quiet for
+  `TASK_QUIET_CONFIRM_MS` with no turn, notice or mail left, and begun by a person's
+  message, answer or a run's start) or it failed (always). Only the hosting node
+  watches; nothing is said about work this process did not see, about a task a
+  person ended or paused, or while a member waits on a person. It reaches the
+  application through one injected seam, `CreateTeamRuntimeDeps.taskEndNotice`
+  (`TaskEndNoticeSink`: the viewer's identity, the completion setting, and
+  delivery), bound in `bootstrap/extended.ts`; the runtime does not import the
+  notification service.
   An ending carries the origin of the turn it describes, and only a guest's
   travels on: a notice reporting what a guest's request produced wakes the lead
   as the guest's, for that one wake. A colleague's result is the lead's to weigh

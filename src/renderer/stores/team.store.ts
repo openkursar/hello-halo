@@ -33,6 +33,7 @@ import type {
   TeamRunResult,
 } from '../../shared/apps/team-types'
 import { isRemoteMember } from '../../shared/apps/team-types'
+import { isFailedActivity } from '../../shared/apps/team-failures'
 
 // ── Renderer-only aggregate types ────────────────────────────────────────────
 
@@ -204,13 +205,16 @@ export interface TeamState {
   /** Remove flows older than FLOW_TTL_MS (called on a timer after each message). */
   expireFlows: () => void
 
+  /** Keep `teamId`'s view loaded and live until the returned release is called (ref-counted). */
+  retainTeamView: (teamId: string) => () => void
   /**
-   * Keep `teamId`'s view loaded and live until the returned release is called (ref-counted).
-   * `teamRoster`: this surface lists every member's work from the team-wide roster
-   * (the team page), so a work pulse re-reads it; surfaces showing one task read
-   * that task's roster through `useTaskBoard` instead.
+   * A mounted team page lists every member's work from the team-wide roster, so
+   * a "who is working" pulse re-reads the team while one holds it (ref-counted).
+   * Surfaces showing one task read that task's roster through `useTaskBoard`.
    */
-  retainTeamView: (teamId: string, options?: { teamRoster?: boolean }) => () => void
+  holdTeamRoster: (teamId: string) => () => void
+  /** Re-read just these tasks of a shown team and merge them into its list (coalesced). */
+  refreshConversations: (teamId: string, epochIds: readonly string[]) => void
   /** Select a task inside a team view (the Teams page selection is `selectConversation`). */
   selectViewConversation: (teamId: string, epochId: string | null) => void
 
@@ -343,8 +347,23 @@ function patchView(teamId: string, patch: Partial<TeamViewData>): void {
 }
 
 const viewHolders = new Map<string, number>()
-/** Holders that list every member's work from the team-wide roster (the team page), by team. */
+/** Mounted team pages, which list every member's work from the team-wide roster, by team. */
 const teamRosterHolders = new Map<string, number>()
+/** Tasks waiting to be re-read, by team, and the timer that reads them. */
+const staleTasks = new Map<string, Set<string>>()
+const staleTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const TASK_REFRESH_MS = 250
+
+/** The tasks a pulse turns active or idle: a finish or a new start changes more than its dot. */
+function flippedTasks(conversations: readonly TeamConversation[], active: ReadonlySet<string>): string[] {
+  return conversations.filter(item => !!item.active !== active.has(item.epochId)).map(item => item.epochId)
+}
+
+/** Replace the rows `fresh` names; a row the read no longer returns is gone. */
+function mergeTasks(conversations: TeamConversation[], asked: ReadonlySet<string>, fresh: readonly TeamConversation[]): TeamConversation[] {
+  const byId = new Map(fresh.map(item => [item.epochId, item]))
+  return conversations.flatMap(item => !asked.has(item.epochId) ? [item] : byId.has(item.epochId) ? [byId.get(item.epochId)!] : [])
+}
 
 /** Mark which tasks someone is serving right now, from a work pulse, without reading the list again. */
 function markActive(conversations: TeamConversation[], active: ReadonlySet<string>): TeamConversation[] {
@@ -982,6 +1001,8 @@ export const useTeamStore = create<TeamState>((set, get) => ({
       // from the team-wide roster, still reads the team again for it.
       if (changed?.includes('work') && changed.every(change => change === 'work' || change === 'status') && event.activeEpochIds) {
         const active = new Set(event.activeEpochIds)
+        const shownTasks = [...(get().currentTeamId === teamId ? get().conversations : []), ...(get().views[teamId]?.conversations ?? [])]
+        const flipped = [...new Set(flippedTasks(shownTasks, active))]
         set(s => {
           const flat = s.currentTeamId === teamId ? markActive(s.conversations, active) : s.conversations
           const view = s.views[teamId]
@@ -989,7 +1010,9 @@ export const useTeamStore = create<TeamState>((set, get) => ({
           if (flat === s.conversations && (!view || viewed === view.conversations)) return {}
           return { conversations: flat, ...(view && viewed !== view.conversations ? { views: { ...s.views, [teamId]: { ...view, conversations: viewed! } } } : {}) }
         })
-        if (get().currentTeamId === teamId || teamRosterHolders.has(teamId)) void get().loadDetail(teamId)
+        // A task that started or stopped may have finished or failed: read just that one.
+        if (flipped.length) get().refreshConversations(teamId, flipped)
+        if (teamRosterHolders.has(teamId)) void get().loadDetail(teamId)
         return
       }
       // A work pulse without its list (a joined node, an older host) reads the roster and the tasks again.
@@ -1000,7 +1023,7 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   },
 
   applyTeamBlackboard: (event) => {
-    const { teamId, task, finding } = event
+    const { teamId, task, finding, activity } = event
     const flat = get().currentTeamId === teamId && get().detail?.team.id === teamId ? get().detail : null
     const viewed = get().views[teamId]?.detail ?? null
     if (!flat && !viewed) return
@@ -1009,8 +1032,11 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     // epoch's rows from it), so every row is merged. A board that shows no epoch
     // yet may now have one to show — the main process decides which.
     if (flat?.boardEpochId === null || viewed?.boardEpochId === null) void get().loadDetail(teamId)
-    // Task and finding rows feed the task list's counts and completion.
-    if (task || finding) void get().loadConversations(teamId)
+    // Task and finding rows feed the task list's counts and completion; a failure is
+    // an activity, and the next thing its member does clears it. Only that task is read.
+    const shownTask = [...(get().currentTeamId === teamId ? get().conversations : []), ...(get().views[teamId]?.conversations ?? [])]
+      .find(item => item.epochId === event.epochId)
+    if (task || finding || (activity && (isFailedActivity(activity) || shownTask?.failure))) get().refreshConversations(teamId, [event.epochId])
 
     set(s => {
       const next: Partial<TeamState> = {}
@@ -1027,11 +1053,48 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     })
   },
 
-  retainTeamView: (teamId, options) => {
+  holdTeamRoster: (teamId) => {
+    teamRosterHolders.set(teamId, (teamRosterHolders.get(teamId) ?? 0) + 1)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const remaining = (teamRosterHolders.get(teamId) ?? 1) - 1
+      if (remaining > 0) teamRosterHolders.set(teamId, remaining)
+      else teamRosterHolders.delete(teamId)
+    }
+  },
+
+  refreshConversations: (teamId, epochIds) => {
+    if (!epochIds.length) return
+    const stale = staleTasks.get(teamId) ?? new Set<string>()
+    for (const id of epochIds) stale.add(id)
+    staleTasks.set(teamId, stale)
+    if (staleTimers.has(teamId)) return
+    staleTimers.set(teamId, setTimeout(() => {
+      staleTimers.delete(teamId)
+      const asked = staleTasks.get(teamId) ?? new Set<string>()
+      staleTasks.delete(teamId)
+      const shown = () => get().currentTeamId === teamId
+      if (!asked.size || (!shown() && !get().views[teamId])) return
+      const known = new Set([...(shown() ? get().conversations : []), ...(get().views[teamId]?.conversations ?? [])].map(item => item.epochId))
+      // A task the list has not seen yet takes its place by a whole read.
+      if ([...asked].some(id => !known.has(id))) { void get().loadConversations(teamId); return }
+      const generation = conversationGenerations.get(teamId) ?? 0
+      void api.teamListConversations(teamId, { epochIds: [...asked].slice(0, 100) }).then(res => {
+        // A whole read started meanwhile carries these tasks too.
+        if (generation !== (conversationGenerations.get(teamId) ?? 0) || !res.success || !Array.isArray(res.data)) return
+        const fresh = res.data as TeamConversation[]
+        if (shown()) set(s => ({ conversations: mergeTasks(s.conversations, asked, fresh) }))
+        const view = get().views[teamId]
+        if (view) patchView(teamId, { conversations: mergeTasks(view.conversations, asked, fresh) })
+      }).catch(err => console.warn('[TeamStore] Task refresh failed', { teamId, err }))
+    }, TASK_REFRESH_MS))
+  },
+
+  retainTeamView: (teamId) => {
     const holders = viewHolders.get(teamId) ?? 0
     viewHolders.set(teamId, holders + 1)
-    const teamRoster = options?.teamRoster === true
-    if (teamRoster) teamRosterHolders.set(teamId, (teamRosterHolders.get(teamId) ?? 0) + 1)
     if (holders === 0) {
       const selectedConversationId = useTeamViewPrefsStore.getState().taskByTeam[teamId] ?? null
       set(s => ({ views: { ...s.views, [teamId]: s.views[teamId] ?? { ...EMPTY_VIEW, isLoadingDetail: true, selectedConversationId } } }))
@@ -1043,11 +1106,6 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     return () => {
       if (released) return
       released = true
-      if (teamRoster) {
-        const rosterRemaining = (teamRosterHolders.get(teamId) ?? 1) - 1
-        if (rosterRemaining > 0) teamRosterHolders.set(teamId, rosterRemaining)
-        else teamRosterHolders.delete(teamId)
-      }
       const remaining = (viewHolders.get(teamId) ?? 1) - 1
       if (remaining > 0) {
         viewHolders.set(teamId, remaining)

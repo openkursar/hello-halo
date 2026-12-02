@@ -317,6 +317,23 @@ export interface TeamEpoch {
   firstHumanTurnAt?: number | null
 }
 
+/**
+ * Narrows a team's task list. `epochIds` reads only those tasks (at most 100),
+ * which is how a list refreshes the one task an event names. `limit` pages the
+ * list newest first; the next page passes `cursor` built from the last row as
+ * `${lastActivityAt}:${epochId}`. With neither, every task is read.
+ */
+export interface TeamConversationQuery {
+  epochIds?: string[]
+  limit?: number
+  cursor?: string
+}
+
+/** Work a person ended before it was finished, and nobody has picked up since. */
+export function isEndedByHand(epoch: Pick<TeamEpoch, 'endReason' | 'workItem'>): boolean {
+  return epoch.endReason === 'ended' && epoch.workItem?.status === 'completed'
+}
+
 // ── Periodic checks (member-level recurring wake, scoped to one epoch) ──
 
 /**

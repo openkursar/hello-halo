@@ -21,6 +21,7 @@ import type { OfficeScope } from '../../apps/federation/index'
 import type { ImageAttachment } from '../../../shared/types/image-attachment'
 import type {
   CreateTeamInput,
+  TeamConversationQuery,
   UpdateTeamInput,
   TeamMemberInput,
   UpdateTeamMemberInput,
@@ -629,7 +630,21 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
       if (!officeGateOk(req, res, req.params.teamId)) return
       const service = getServiceOrFail(res)
       if (!service) return
-      res.json({ success: true, data: service.listConversations(req.params.teamId) })
+      const { epochIds, limit, cursor } = req.query
+      const query: TeamConversationQuery = {}
+      try {
+        if (epochIds !== undefined) {
+          const parsed: unknown = JSON.parse(String(epochIds))
+          if (!Array.isArray(parsed)) throw new Error('Invalid epochIds')
+          query.epochIds = parsed as string[]
+        }
+        if (limit !== undefined) query.limit = Number(limit)
+        if (cursor !== undefined) query.cursor = String(cursor)
+      } catch {
+        res.status(400).json({ success: false, error: 'Invalid conversation list query' })
+        return
+      }
+      res.json({ success: true, data: service.listConversations(req.params.teamId, query) })
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
     }

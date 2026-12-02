@@ -1868,40 +1868,6 @@ html.platform-desktop body::after {
   );
 }
 
-/* Digital-human avatar that glances and blinks, same rhythm as the animated
-   brand mark (halo-mark-animated.svg). Targets the face group of the
-   boring-avatars "beam" SVG (svg > g[mask] > g > mouth + two eyes); only its
-   children move, since the group's own transform places the face. */
-@keyframes avatar-look { 0%, 100% { translate: -0.8px 0 } 50% { translate: 0.8px 0 } }
-@keyframes avatar-blink { 0%, 44%, 52%, 100% { scale: 1 1 } 48% { scale: 1 .15 } }
-.avatar-alive > svg > g > g > * {
-  animation: avatar-look 2.4s ease-in-out infinite;
-}
-.avatar-alive > svg > g > g > rect {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: avatar-look 2.4s ease-in-out infinite, avatar-blink 2.4s ease-in-out infinite;
-}
-/* Same motion, only while its own host (e.g. a digital-human card) is
-   hovered or holds focus; a dedicated class so an outer hover never starts it. */
-.avatar-alive-host:hover .avatar-alive-on-hover > svg > g > g > *,
-.avatar-alive-host:focus-within .avatar-alive-on-hover > svg > g > g > * {
-  animation: avatar-look 2.4s ease-in-out infinite;
-}
-.avatar-alive-host:hover .avatar-alive-on-hover > svg > g > g > rect,
-.avatar-alive-host:focus-within .avatar-alive-on-hover > svg > g > g > rect {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: avatar-look 2.4s ease-in-out infinite, avatar-blink 2.4s ease-in-out infinite;
-}
-/* Members talking to each other only blink, each on its own beat (`--blink-delay`);
-   the face never turns. */
-.avatar-blink > svg > g > g > rect {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: avatar-blink 2.8s ease-in-out infinite;
-  animation-delay: var(--blink-delay, 0s);
-}
 /* Task rows: a hairline between neighbours, gone beside a highlighted row. */
 .task-row + .task-row::before {
   content: "";
@@ -1921,17 +1887,9 @@ html.platform-desktop body::after {
 .team-scene-in {
   animation: team-scene-in .4s ease-out;
 }
-/* Lists `rect` too: those rules outrank a bare `*`. */
 @media (prefers-reduced-motion: reduce) {
-  .avatar-blink > svg > g > g > rect,
   .team-scene-in { animation: none; }
   .team-scene-move { transition: none; }
-  .avatar-alive > svg > g > g > *,
-  .avatar-alive > svg > g > g > rect,
-  .avatar-alive-host:hover .avatar-alive-on-hover > svg > g > g > *,
-  .avatar-alive-host:hover .avatar-alive-on-hover > svg > g > g > rect,
-  .avatar-alive-host:focus-within .avatar-alive-on-hover > svg > g > g > *,
-  .avatar-alive-host:focus-within .avatar-alive-on-hover > svg > g > g > rect { animation: none; }
 }
 
 /* Thinking level slider (ThinkingLevelControl): a thick rounded track filled up

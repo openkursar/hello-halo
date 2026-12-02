@@ -35,9 +35,11 @@ export function ExecutionStatus({ teamId, epochId, appId, remote, busy, latestRe
   if (asReply && !executionError && !unavailable) {
     return state.active ? <StreamingSection senderName={senderName} textBlockVersion={state.live.textBlockVersion} streamingContent={state.live.streamingContent} isStreaming={state.live.isStreaming} thoughts={state.thoughts} isThinking={state.live.isThinking || (at === null && !state.live.streamingContent)} browserToolCalls={browserTools} showBrowserViewButton={false} /> : null
   }
+  // Named outside the sentence it fills, so the string extractor finds it.
+  const toolWord = t('Tool')
   const label = endedEarly ? expanded && latestResult ? t('Execution ended') : <TeamTurnText timeoutMs={timeoutMs} />
     : executionError ? t('Failed') : unavailable ? t('Execution details are currently unavailable')
-    : state.active ? pendingTool ? t('Executing tool: {{name}}', { name: pendingTool.toolName ?? t('Tool') }) : t('Processing this task')
+    : state.active ? pendingTool ? t('Executing tool: {{name}}', { name: pendingTool.toolName ?? toolWord }) : t('Processing this task')
       : t('Execution ended')
   const duration = latestResult?.thoughtsSummary?.duration
   const sinceLast = state.active && at !== null ? Math.max(0, Math.floor((state.now - at) / 1000)) : null

@@ -19,6 +19,13 @@ Publication ownership rules are supplied by the engine-independent
 facade. The team store remains authoritative; the library stores no mirror of
 published refs and imports no Halo application code.
 
+A team's own task list reads `listConversations(teamId, query?)`. With no query it
+returns every task, as before; `epochIds` (at most 100) reads just those, which is how
+a list re-reads the one task an event names instead of the whole list; `limit` with
+an optional `cursor` (`<lastActivityAt>:<epochId>` of the last row) pages it newest
+first for callers that do not need the whole list at once. The response stays a bare
+array.
+
 The homepage reads `listNativeTasks({ spaceId, limit, cursor })`: a bounded,
 recency-ordered page of native conversation metadata for persistent teams. A run
 joins it once a person has written into it: the first human turn stamps the epoch's
@@ -495,7 +502,11 @@ and never written as an end state. `task_ended_by` keeps the viewer identity
 of who closed it (cleared whenever the task opens again). Only the hosting node
 archives: a joined node refuses, since its seal would never reach the host, and
 office-member credentials cannot reach the archive route. Only a human request
-may reopen a completed task; a background wake cannot unarchive it.
+may reopen a completed task; a background wake cannot unarchive it. Work ended by hand
+(`isEndedByHand`) is reopened only by its owner: a colleague's message (`outsider`,
+an office credential's send or a turn whose trigger carries an origin) is refused,
+and `sendToMember` answers `TASK_ENDED` so the sender is told why; a node that only
+joined the team cannot reopen it either.
 IM `/clear` uses a distinct terminal `cleared` reason: the next inbound message
 creates a fresh epoch and model context. Looking up a task never wakes it.
 Creating a native task always creates a unique chat key, including when an entry

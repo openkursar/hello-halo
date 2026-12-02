@@ -144,6 +144,7 @@ export type MemberStateKey = 'error' | 'waiting_user' | 'waiting_owner' | 'worki
 const MEMBER_PRIORITY: Record<MemberStateKey, number> = { error: 0, waiting_user: 1, working: 2, waiting_owner: 2, idle: 3, offline: 4 }
 
 export function memberState(detail: TeamDetail, member: RosterMember): MemberStateKey {
+  // Team-wide status: a live reading that an offline machine can no longer refresh.
   if (member.presence === 'offline') return 'offline'
   if (member.status === 'error') return 'error'
   if ((detail.pendingEscalations ?? []).some(item => item.appId === member.appId)) return 'waiting_user'

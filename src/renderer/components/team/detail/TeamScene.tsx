@@ -9,7 +9,7 @@ import { progressMemberName } from '../workbench/progress-labels'
 import type { TaskProgress } from '../workbench/progress'
 import { taskTime } from '../workbench/time'
 import type { TaskActivityData } from '../workbench/useTaskActivity'
-import { blinkDelay, capStage, crewState, isExchange, needsAttention, orderCrew, partnersOf, talkLinks, type CrewEntry, type CrewState } from './crew'
+import { capStage, crewState, isExchange, needsAttention, orderCrew, partnersOf, talkLinks, type CrewEntry, type CrewState } from './crew'
 import { crewStateText, useRecentTalk } from './crew-ui'
 import { LABEL_LINE, layoutScene, MORE_RADIUS, SCENE_RADIUS } from './scene-layout'
 import { CollaborationRecordLink } from './task-ui'
@@ -124,10 +124,9 @@ export function TeamScene({ detail, epochId, progress, ended = false, data, onOp
         {layout && cast.length > 0 && <div className="team-scene-move absolute left-0 top-0" style={{ width: layout.width, height: layout.height, transform: `translateY(${offset}px) scale(${scale})`, transformOrigin: 'top center' }}>
           {layout.faces.map(face => {
             const faceState = state.get(face.appId)!
-            const blink = face.talking && faceState === 'working'
             return <button key={face.appId} type="button" data-link-app={face.appId} onClick={() => onOpenMember(face.appId)} aria-label={describe(face.appId)} title={describe(face.appId)}
-              style={{ transform: `translate(${face.x - r}px, ${face.y - r}px)`, ...(blink ? { ['--blink-delay' as string]: blinkDelay(face.appId) } : {}) }}
-              className={`team-scene-move team-scene-in absolute left-0 top-0 flex rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${face.talking ? 'ring-2 ring-[color:var(--scene-bg)]' : ''} ${blink ? 'avatar-blink' : ''} ${faceState === 'offline' ? 'opacity-50 grayscale-[.5]' : ''}`}>
+              style={{ transform: `translate(${face.x - r}px, ${face.y - r}px)` }}
+              className={`team-scene-move team-scene-in absolute left-0 top-0 flex rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${face.talking ? 'ring-2 ring-[color:var(--scene-bg)]' : ''} ${faceState === 'offline' ? 'opacity-50 grayscale-[.5]' : ''}`}>
               <AutomationAvatar name={nameOf(face.appId)} size={r * 2} />
               {/* Layered with its own face: a face in front may cover it, but it never lands on another face. */}
               {DOT[faceState] && <i aria-hidden="true" data-tone={DOT[faceState]} className="avatar-status-dot" />}

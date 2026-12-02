@@ -69,9 +69,9 @@ describe('homepage team conversation presentation', () => {
       expect(html).not.toMatch(/Needs your reply|>Completed<|>Errored</)
     }
   })
-  it('offers an open empty team its first task, and archived tasks back', () => {
+  it('offers an open empty team its first task, and tasks removed from the list back', () => {
     expect(row({ type: 'team-empty', key: 'team-empty:team', teamId: 'team', name: 'Crew' })).toContain('Start the first task')
-    expect(row({ type: 'team-hidden', key: 'team-hidden:team', teamId: 'team', count: 2 })).toContain('Show {{count}} archived')
+    expect(row({ type: 'team-hidden', key: 'team-hidden:team', teamId: 'team', count: 2 })).toContain('Show {{count}} removed')
   })
   it('uses a simple draft while preserving workbench onboarding', () => {
     expect(room(true)).toContain('No messages yet')

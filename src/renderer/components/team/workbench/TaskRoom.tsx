@@ -100,13 +100,16 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
   }
   const [lastConversation, setLastConversation] = useState<{ epochId: string | null; appId: string } | null>(null)
   const rememberConversation = useCallback((id: string) => setLastConversation(previous => previous?.epochId === epochId && previous.appId === id ? previous : { epochId, appId: id }), [epochId])
+  // Fallback names sit outside the sentences they fill, so the string extractor finds them.
+  const anotherConversation = t('Another conversation')
+  const anotherTask = t('Another task')
   const otherDecisions = (detail.pendingEscalations ?? []).filter(entry => entry.appId === appId && entry.epochId && entry.epochId !== epochId)
   const emptyActions = <div className="mt-3 space-y-2">
     {lastConversation && lastConversation.epochId === epochId && lastConversation.appId !== appId && <button onClick={() => {
       const target = detail.roster.find(item => item.appId === lastConversation.appId)
       if (target) onSelectMember(target)
     }} className="block min-h-8 rounded text-left text-xs text-primary hover:underline">{t('Return to your conversation with {{name}}', { name: detail.roster.find(item => item.appId === lastConversation.appId)?.memberName ?? t('Former member') })} →</button>}
-    {otherDecisions.slice(0, 2).map(entry => <button key={entry.entryId} onClick={() => onTask(entry.epochId!, true)} className="block min-h-8 rounded text-left text-xs text-halo-warning hover:underline">{homepageConversation ? t('Needs your answer in {{name}}', { name: tasks.find(item => item.epochId === entry.epochId)?.label ?? t('Another conversation') }) : t('Needs your answer in {{task}}', { task: tasks.find(item => item.epochId === entry.epochId)?.label ?? t('Another task') })} →</button>)}
+    {otherDecisions.slice(0, 2).map(entry => <button key={entry.entryId} onClick={() => onTask(entry.epochId!, true)} className="block min-h-8 rounded text-left text-xs text-halo-warning hover:underline">{homepageConversation ? t('Needs your answer in {{name}}', { name: tasks.find(item => item.epochId === entry.epochId)?.label ?? anotherConversation }) : t('Needs your answer in {{task}}', { task: tasks.find(item => item.epochId === entry.epochId)?.label ?? anotherTask })} →</button>)}
   </div>
   const busy = !!member?.busy?.some(row => row.epochId === epochId)
   const generating = useChatStore(s => !!appId && !!epochId && s.getSession(buildTeamSessionKey(appId, detail.team.id, epochId)).isGenerating)

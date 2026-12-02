@@ -80,11 +80,11 @@ what all of them share, as work merely left quiet sits there too; each row says 
 stopped), "Completed"
 (newest finished first, its rows dimmed so finished work stays quieter than live work) and
 plain chats under "Q&A", folded by default with a blue dot on its heading while one runs.
-A row is two lines: its title (a short release prefix before "——" drawn as a quiet tag,
-so the work's own name leads) with when it last moved at the right; then its one fact,
-in grey (only a question for the user is coloured; a failure is told by its red dot, so a
-stopped group never reads as a wall of red). Rows count neither subtasks nor outputs;
-those are told inside the task.
+A row is two lines: its title, shown as written (projects name their work in their own
+ways, so no prefix is split off as a tag), with when it last moved at the right and no
+member faces; then its one fact, in grey (a question or a failure is told by its dot and
+its group, so a stopped group never reads as a wall of red or orange). Rows count neither
+subtasks nor outputs; those are told inside the task.
 "Not in progress" and "Completed" show ten rows and open twenty more a step ("View N more",
 "View N earlier") until "Show less"; folds are kept per team for the session. A search
 lists every match in one run without groups. The source menu groups its choices: all; mine,
@@ -120,8 +120,9 @@ one carries no Answer of its own, as "Needs attention" above is where it is answ
 member with an avatar (turning to that member, as below) and, at the right, when
 it started and how long it took (running: so far); the title follows, since delegated
 titles are long message openings; then one line of what it did: a running step's latest
-progress, a finished step's closing note (its first line that is not the title) and its
-result file, which opens without unfolding the step.
+progress, or a finished step's closing note (its first line that is not the title). A
+folded step does not show its result file: Outputs below already lists it with who made
+it, and the unfolded step carries it.
 Answered questions sit on the same timeline at the time they were asked, as one quiet
 row marked by a chat bubble rather than a status dot so they never read as pending, laid
 out in columns so a run of them lines up: who asked, what, whom (a green check once
@@ -206,25 +207,16 @@ finished or quiet work leaves its state to the leading icon and its group: a blu
 while it runs, a green check once done, a dot when waiting, failed or quiet. Nothing in
 the list moves on its own: with rendering on the CPU (Windows runs without GPU
 acceleration, VDI streams every changed pixel) a long list of spinners and blinking
-faces costs every frame. Rows are parted by spacing alone. At the end of a live
-row sit the members on it now (`detail/crew`: working on it, waiting on a decision, or
-stopped by a failure), with members needing the user first; at most four at 24px (three
-at 22px when narrow), the rest as "+N"; hovering them lists everyone with their state
-and who is talking to whom, a talking member's state naming its partners ("Talking with
-Lead"), never a bare "teammates". Two members who wrote to each other in this task within the
-last two minutes overlap; "talking" is read
-from the live activity buffer the page already holds, so talk from before the page
-opened is not shown. Members who took part (`participantAppIds`, projected only for a
-team's own task list; it counts team activity and every local member that had a turn of
-its own there, so whoever answered the user directly is included) and are not on it now stack after them: in full on a finished row
-(at most four, then "+N"), faded, smaller and past a divider on a live or quiet one (at
-most three); hovering lists them as "took part". Below the brief card and decisions of
+faces costs every frame. Rows are parted by spacing alone and carry no member faces;
+who is on a task is told inside it. Below the brief card and decisions of
 team work, so what needs the user (or the lead's closing summary) comes before who is
 on it, a task panel's team scene (`detail/TeamScene`) shows the same people at size:
 talking members overlap in a ring (pair, triangle, square, then circle), each status
 dot staying at its own face's bottom-right and layered with that face, so a face in
 front may cover a neighbour's dot but no dot floats on another face, the lead marked by a bold name, everyone else standing alone with its state under its name when
-it is waiting, failed or offline (working and done say it by their dot or check alone); at most the lead and six others, never splitting a pair, then "+N".
+it is waiting, failed or offline (working and done say it by their dot or check alone;
+a failure outranks offline, since it stays on the task's record until the member acts
+again); faces never move on their own, talking included; at most the lead and six others, never splitting a pair, then "+N".
 The scene's heading is its name alone: the faces, their labels and the pile's own group
 headings already say who is in what state and how many stand by, so counts beside the
 name only repeated them. Only a resting stage adds why its faces stand there ("No one
@@ -236,11 +228,11 @@ when narrow); the pile keeps the
 stage's height, so names stay only while each group fits one row, and faces cap at two rows
 free and one offline before "+N". Once the task is finished the scene shows no live state (a failure or wait along the way stays in the steps): the stage keeps
 those who did the work (the lead first, each with a green check) and the pile holds
-only those who took no part. Unfinished work nobody is on keeps the scene too, never an empty stage: the stage holds the lead and those who took part, standing in a line, a check only on those whose part is done and "On standby" under the rest; work a person ended unfinished shows them the same way with no checks, as no one earned one. Only open subtasks show it stopped partway: its brief then says where it stopped (the open step, or how many are left) with a way back into the conversation, and its row says no one is carrying it on. Team work with no open subtask makes no such claim, since nothing tells whether it is finished; it reads "Idle" with its latest summary. End task closes the status line as quiet text behind a small stop square (ending changes the state that line reports, and the header keeps one action) for team work that is not running, waiting on others included, only on the machine hosting the team, never on a plain Q&A chat (nothing to stop) or an IM chat (its next message would start a fresh session rather than pick the task up). Ending work with at least one subtask, all of them done, files it as finished, not as ended by hand, even when it had stopped or failed before; anything else, work with no subtask included, is ended by hand. Ending asks first with a red confirm, naming who started the task when that was someone else; ending work that waits on others withdraws the confirmations still waiting on someone, on their machines too, and the confirm says so. A person's new message picks ended work up again. Ended work files under Completed in gray as "Ended by me" or "Ended by <name>" ("Ended manually" when who ended it cannot be told), with no success summary. On the stage a done badge is a check, never a bare green dot, which
+only those who took no part. Unfinished work nobody is on keeps the scene too, never an empty stage: the stage holds the lead and those who took part, standing in a line, a check only on those whose part is done and "On standby" under the rest; work a person ended unfinished shows them the same way with no checks, as no one earned one. Only open subtasks show it stopped partway: its brief then says where it stopped (the open step, or how many are left) with a way back into the conversation, and its row says no one is carrying it on. Team work with no open subtask makes no such claim, since nothing tells whether it is finished; it reads "Idle" with its latest summary. End task closes the status line as quiet text behind a small stop square (ending changes the state that line reports, and the header keeps one action) for team work that is not running, waiting on others included, only on the machine hosting the team, never on a plain Q&A chat (nothing to stop) or an IM chat (its next message would start a fresh session rather than pick the task up). Ending work with at least one board subtask, all of them done, files it as finished, not as ended by hand, even when it had stopped or failed before; anything else, work with no board subtask included, is ended by hand. Ending asks first with a red confirm, naming who started the task when that was someone else; ending work that waits on others withdraws the confirmations still waiting on someone, on their machines too, and the confirm says so. Only its owner's new message picks work they ended by hand up again; a colleague's message is refused with "This task was ended by its owner", and a node that only joined the team cannot pick it up either. Finished work is picked up by anyone's message. Ended work files under Completed in gray as "Ended by me" or "Ended by <name>" ("Ended manually" when who ended it cannot be told), with no success summary. On the stage a done badge is a check, never a bare green dot, which
 would read as "online" there, a little larger than the other dots so the check stays legible;
 the check is the stage's alone, and switchers, rails and lists keep the plain dot. The stage and that pile keep one height, so members joining
 or leaving slide into place instead of resizing the card; reduced motion drops the
-slide and the blink. Under them, only while someone is working, the one exchange still inside the talk window (failed deliveries left out, Markdown marks dropped), opening the collaboration record at itself; otherwise just the record's link. A run is titled by
+slide. Under them, only while someone is working, the one exchange still inside the talk window (failed deliveries left out, Markdown marks dropped), opening the collaboration record at itself; otherwise just the record's link. A run is titled by
 its summary, else as work toward the team goal, never by the team's name again. Under
 the team name one line says where the team stands (a failure, a decision for me, how
 many tasks are live, else idle) and what it finished this month with how many outputs. Both entry
@@ -459,7 +451,7 @@ conversation coordination previews retain chronological order. Interacting with
 the activity history holds its visible records steady; newly arriving records
 are revealed through an explicit update button instead of shifting the reader.
 Every place observing one task (the homepage conversation, its canvas progress, the team page's panel, a temporary team's bar) keeps its own `useTaskBoard`, but their board and roster reads for the same team and epoch are shared while in flight, so one team event costs one read; live events merge into each board.
-A work pulse (`team:updated` with `changed` of only `status`/`work` and `activeEpochIds`) is taken in place: task rows mark `active` from the list, and a surface showing one task (the homepage conversation, canvas progress, a temporary team's bar) takes who is working from that task's roster, which its `useTaskBoard` re-reads on the pulse; the homepage conversation renders its room from that board roster for this reason. Only a surface listing every member's work, the team page, holds its view with `retainTeamView(teamId, { teamRoster: true })` and re-reads the team detail on a pulse; neither re-reads the task list or the run history. A pulse without the list (a joined node, an older host) reloads as before.
+A work pulse (`team:updated` with `changed` of only `status`/`work` and `activeEpochIds`) is taken in place: task rows mark `active` from the list, and a surface showing one task (the homepage conversation, canvas progress, a temporary team's bar) takes who is working from that task's roster, which its `useTaskBoard` re-reads on the pulse; the homepage conversation renders its room from that board roster for this reason. Only a surface listing every member's work, a mounted team page, holds the team with `holdTeamRoster(teamId)` and re-reads the team detail on a pulse; the Teams selection alone does not, so leaving the page for a conversation stops those reads. A task that a pulse turns active or idle is read again on its own (`refreshConversations`, which reads `listConversations` with `epochIds`), since a finish or a failure changes more than its dot; so is the task a board row or a failure activity lands in, and the task whose earlier failure the member's next act clears. Neither re-reads the whole task list or the run history. A pulse without the list (a joined node, an older host) reloads as before. The homepage list (`useTeamConversationRows`) and the task panel's team items (`team-task-items.store`) follow the same rules through `listNativeTasks` with `epochIds`; the task panel reads nothing more for a team-less person after one list read at start, and skips a pulse that moves no task it knows.
 The transcript trigger carries team origin and correlation; display routing uses
 that provenance only, never message text. Invalid timestamps retain their records
 with an unknown-time label and sort after dated records. Activity loads member reports on demand with

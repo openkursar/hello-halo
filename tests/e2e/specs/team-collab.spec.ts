@@ -3,8 +3,8 @@
  * temporary team bar in the space conversation that coordinates it.
  *
  * It has exactly one conversation — the room its coordinator talks to the team
- * in — so the workbench shows that room and offers no task list, no way to open
- * a second conversation, and no way to create one. The seeded profile is a real
+ * in — so its team view is that task's progress and offers no task list, no way to
+ * open a second conversation, and no way to create one. The seeded profile is a real
  * collaboration (see fixtures/team-collab.ts), so the room below is projected by
  * the same code that runs for a user.
  */
@@ -57,8 +57,8 @@ test('keeping an older collaboration reuses its installed members without transf
   await window.getByRole('button', { name: 'Keep this team', exact: true }).click()
   const savedLink = window.getByRole('button', { name: 'Open saved team', exact: true })
   await expect(savedLink).toBeVisible()
-  await expect(window.getByText('Temporary collaboration', { exact: true })).toBeVisible()
-  await expect(window.getByRole('navigation', { name: 'Tasks', exact: true })).toHaveCount(0)
+  await expect(window.getByText('Temporary team', { exact: true }).filter({ visible: true }).first()).toBeVisible()
+  await expect(window.getByRole('heading', { name: COLLAB_CONVERSATION_TITLE, exact: true })).toBeVisible()
 
   const saved = await window.evaluate(async teamId => {
     const api = (window as any).halo
@@ -77,16 +77,11 @@ test('keeping an older collaboration reuses its installed members without transf
   expect(saved.taskCount).toBe(0)
   expect(saved.lead).not.toBe(saved.sourceLead)
 
+  // The saved team opens as a team page of its own, with none of the source task's work.
   await savedLink.click()
-  const sections = window.getByRole('navigation', { name: 'Team sections', exact: true })
-  await expect(sections).toBeVisible()
-  const start = window.getByRole('button', { name: 'Start conversation', exact: true })
-  await expect(start).toBeEnabled()
-  await sections.getByRole('button', { name: 'Tasks', exact: true }).click()
-  await expect(window.getByText('No tasks yet.', { exact: true })).toBeVisible()
+  await expect(window.getByRole('heading', { name: COLLAB_CONVERSATION_TITLE, exact: true })).toHaveCount(0)
   await window.screenshot({ path: 'tests/e2e/results/team-saved-configuration.png' })
   await window.setViewportSize({ width: 375, height: 812 })
-  await expect(start).toBeInViewport()
   expect(await window.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
   await window.screenshot({ path: 'tests/e2e/results/team-saved-configuration-mobile.png' })
 })
@@ -98,31 +93,17 @@ test('a collaboration is one room: no task list, no task to create', { annotatio
   await expect(window.getByRole('group', { name: 'Team members', exact: true }).getByRole('button', { name: COLLAB_MEMBER_NAME })).toBeVisible()
   await openCollaborationTeamView(window)
 
-  // The collaboration's workbench: the one action it offers is keeping the team.
-  const room = window.getByRole('region', { name: 'Task room' })
-  await expect(room).toBeVisible()
-  await expect(window.getByText('Temporary collaboration', { exact: true })).toBeVisible()
+  // The collaboration's page is its one task's progress: the one action it offers is
+  // keeping the team, and there is no task list to search, filter, pick from or create into.
+  await expect(window.getByRole('heading', { name: COLLAB_CONVERSATION_TITLE, exact: true })).toBeVisible()
   await expect(window.getByRole('button', { name: 'Keep this team', exact: true })).toBeVisible()
-  await expect(room.getByText(COLLAB_MEMBER_NAME, { exact: true }).first()).toBeVisible()
-
-  // A collaboration has one conversation, so there is no task list to search,
-  // filter, pick from or create into — and no drawer holding one at narrow
-  // widths. (Distinct from the app's own "Tasks" rail panel, which is unrelated.)
-  await expect(window.getByRole('navigation', { name: 'Tasks', exact: true })).toHaveCount(0)
+  await expect(window.getByRole('button', { name: COLLAB_MEMBER_NAME, exact: true }).first()).toBeVisible()
   await expect(window.getByRole('searchbox', { name: 'Search tasks' })).toHaveCount(0)
   await expect(window.getByRole('button', { name: 'New task', exact: true })).toHaveCount(0)
+  await expect(window.getByRole('button', { name: 'Start task', exact: true })).toHaveCount(0)
   await window.screenshot({ path: 'tests/e2e/results/team-collab-desktop.png' })
 
-  // The members stay reachable: the rail at desktop width, the drawer below it.
   await window.setViewportSize({ width: 375, height: 812 })
-  await expect(window.getByRole('dialog', { name: 'Tasks', exact: true })).toHaveCount(0)
-  await expect(room.getByText(COLLAB_MEMBER_NAME, { exact: true }).first()).toBeVisible()
-  await expect.poll(() => room.evaluate(element => {
-    const bounds = element.getBoundingClientRect()
-    return bounds.left >= 0 && bounds.right <= innerWidth + 1
-  })).toBe(true)
   expect(await window.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBeTruthy()
   await window.screenshot({ path: 'tests/e2e/results/team-collab-mobile.png' })
-  await window.getByRole('button', { name: 'Members', exact: true }).click()
-  await expect(window.getByRole('dialog', { name: 'Members' })).toBeVisible()
 })

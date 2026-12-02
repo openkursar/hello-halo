@@ -102,6 +102,8 @@ export function TeamSessionChat({
   readonly = false, readonlyMessage, readonlyAction, placeholder, emptyTitle, emptyHint, emptyContent, topSlot, aboveInput, composerAdjacentSlot, senderName, authorName, ensureEpochId, toolbarSlot, renderMessages, renderAfterStreaming, isBackgroundTurn, draftKey,
 }: TeamSessionChatProps) {
   const { t } = useTranslation()
+  // Named outside the sentences it fills, so the string extractor finds it.
+  const thisTeammate = t('This teammate')
   const conversationId = buildTeamSessionKey(appId, teamId, epochId ?? 'none')
   const changesScope = useMemo<ChangesScope | null>(
     () => (!isRemote && spaceId && epochId ? { spaceId, conversationId } : null),
@@ -473,10 +475,12 @@ export function TeamSessionChat({
           t('Delivered. {{owner}} picked it up inside the work in progress; a reply will arrive as a separate message.', { owner })
         )
       }
-      const failed = isRemote ? !res.success || remoteResult?.ok === false : !res.success
+      const taskEnded = remoteResult?.reason === 'TASK_ENDED'
+      const failed = isRemote ? !res.success || remoteResult?.ok === false : !res.success || taskEnded
       if (failed) {
         const remoteReason = (): string => {
           switch (remoteResult?.reason) {
+            case 'TASK_ENDED': return t('This task was ended by its owner, so it does not take new messages. Only they can pick it up again.')
             case 'TIMEOUT': return t('No reply from {{owner}} in time — they may be busy. Try again shortly.', { owner })
             case 'UNDELIVERED': return t('Couldn\u2019t reach {{owner}} — your message was not delivered. Try again when they\u2019re back online.', { owner })
             case 'MEMBER_NOT_FOUND': return t('{{owner}} is no longer in this team.', { owner })
@@ -486,7 +490,7 @@ export function TeamSessionChat({
         }
         const reason = res.code === 'PAYLOAD_TOO_LARGE'
           ? res.error || t('Failed to send message')
-          : isRemote ? remoteReason() : String(res.error || t('Failed to send message'))
+          : isRemote || taskEnded ? remoteReason() : String(res.error || t('Failed to send message'))
         return handleFailure(reason)
       }
       requestAnimationFrame(() => scrollToBottom('auto'))
@@ -730,12 +734,12 @@ export function TeamSessionChat({
           turn runs on its owner's machine and this is the only screen that shows it. */}
       {readonly ? <LockedComposer roomy={!!composerAdjacentSlot} reason={readonlyMessage ?? t('This conversation is read-only.')} action={readonlyAction} onStop={isGenerating ? handleStop : undefined} />
       : reachability === 'offline' ? (
-        <LockedComposer roomy={!!composerAdjacentSlot} reason={`${t('{{name}} is offline right now.', { name: ownerName || t('This teammate') })} ${t('Messages can’t reach them while their machine is disconnected. Wait for them to come back online, then continue here.')}`} />
+        <LockedComposer roomy={!!composerAdjacentSlot} reason={`${t('{{name}} is offline right now.', { name: ownerName || thisTeammate })} ${t('Messages can’t reach them while their machine is disconnected. Wait for them to come back online, then continue here.')}`} />
       ) : (
         <div className={composerAdjacentSlot ? 'shrink-0' : 'shrink-0 p-3'}>
           {reachability === 'away' && (
             <p className="mb-2 px-1 text-xs text-halo-warning">
-              {t('{{owner}} seems to have stepped away — replies may take a moment.', { owner: ownerName || t('This teammate') })}
+              {t('{{owner}} seems to have stepped away — replies may take a moment.', { owner: ownerName || thisTeammate })}
             </p>
           )}
           {aboveInput}

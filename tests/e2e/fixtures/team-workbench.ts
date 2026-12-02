@@ -58,7 +58,7 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
     const tasks = ['Product research', 'Release notes'].map((label, index) => ({ epochId: `epoch-${index}`, workItemId: `work-${index}`, teamId: team.id, kind: 'native', label, readonly: false, startedAt: now, lastActivityAt: now + index, createdByMe: true, involvedMe: true, completed: false,
       ...(index === 0 ? { subtasks: { done: 1, open: 1 } } : { teamwork: true }) }))
     if (remoteDecision) Object.assign(tasks[0], { waitingUser: true, waitingForMe: false, waitingMemberAppIds: ['remote'] })
-    if (readonlyKind) Object.assign(tasks[0], { kind: readonlyKind, readonly: true, memberAppId: 'lead' })
+    if (readonlyKind) Object.assign(tasks[0], { kind: readonlyKind, readonly: readonlyKind === 'im', memberAppId: 'lead' })
     if (stoppedModels) {
       const stop = (label: string, appId: string, reason: string, index: number) => ({ ...tasks[1], epochId: `stopped-${index}`, workItemId: `stopped-${index}`, label, lastActivityAt: now - index * 60_000,
         failure: { appId, activityId: `failed-${index}`, reason } })
@@ -230,5 +230,28 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
   const taskRow = page.getByRole('button', { name: /Product research/ }).first()
   await expect(taskRow).toBeVisible()
   await taskRow.click()
-  if (options.ownCount !== 0 && !options.historyFailure) await expect(page.getByTitle('Product research', { exact: true })).toBeVisible()
+  if (options.ownCount !== 0 && !options.historyFailure) {
+    await expect(page.getByRole('region', { name: 'Task details', exact: true }).getByRole('heading', { name: 'Product research', exact: true })).toBeVisible()
+  }
+}
+
+/**
+ * Conversations live on the homepage; the team page only watches. Opens the seeded
+ * team's task there and returns its room.
+ */
+export async function openTaskConversation(page: Page, label = 'Product research') {
+  await page.getByRole('button', { name: 'Conversation', exact: true }).first().click()
+  await openHomepageTeamGroup(page)
+  await page.getByRole('button', { name: label, exact: true }).click()
+  const room = page.getByRole('region', { name: 'Conversation', exact: true })
+  await expect(room).toHaveCount(1)
+  return room
+}
+
+/** The seeded team's group in the homepage list, opened: teams have a section of their own. */
+export async function openHomepageTeamGroup(page: Page) {
+  const section = page.getByRole('button', { name: 'Teams', exact: true })
+  if (await section.getAttribute('aria-expanded') === 'false') await section.click()
+  const group = page.getByRole('button', { name: 'Workbench review', exact: true })
+  if (await group.getAttribute('aria-expanded') !== 'true') await group.click()
 }

@@ -100,7 +100,8 @@ describe('team board reloads', () => {
     expect(env.teamGetDetail).toHaveBeenCalledTimes(1)
   })
 
-  it('refreshes the task list once for a burst of task rows', () => {
+  it('reads the task again once for a burst of its task rows, and the whole list for a task it has not seen', async () => {
+    useTeamStore.setState({ conversations: [{ epochId: 'e1' }] as never })
     for (let i = 0; i < 10; i++) {
       useTeamStore.getState().applyTeamBlackboard({
         teamId: 't', epochId: 'e1', kind: 'task',
@@ -108,7 +109,12 @@ describe('team board reloads', () => {
       })
     }
     expect(useTeamStore.getState().detail?.tasks).toHaveLength(10)
+    await new Promise((resolve) => setTimeout(resolve, 300))
     expect(env.teamListConversations).toHaveBeenCalledTimes(1)
+    expect(env.teamListConversations).toHaveBeenCalledWith('t', { epochIds: ['e1'] })
+    useTeamStore.getState().applyTeamBlackboard({ teamId: 't', epochId: 'new', kind: 'finding', finding: { id: 'f', teamId: 't', epochId: 'new', authorAppId: 'a', content: 'c', ref: null, createdAt: 0 } as never })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(env.teamListConversations).toHaveBeenLastCalledWith('t')
   })
 
   it('reloads only what a team:updated says changed', async () => {
@@ -127,25 +133,53 @@ describe('team board reloads', () => {
     expect(env.teamGetDetail).toHaveBeenCalledTimes(1)
     expect(env.teamListEpochs).not.toHaveBeenCalled()
 
-    // Who is working moved: the task rows take the active list in place and the team page
-    // re-reads its roster; the task list and the run history are not read again.
+    // Who is working moved: the task rows take the active list in place, and only the two
+    // tasks that started or stopped are read again. With no team page mounted, the team's
+    // detail is not read, even though the Teams selection still names this team.
     await new Promise((resolve) => setTimeout(resolve, 0))
-    useTeamStore.setState({ conversations: [{ epochId: 'e1', active: false }, { epochId: 'e2', active: true }] as never })
+    useTeamStore.setState({ conversations: [{ epochId: 'e1', active: false }, { epochId: 'e2', active: true }, { epochId: 'e3', active: false }] as never })
+    env.teamListConversations.mockClear()
+    env.teamListConversations.mockResolvedValueOnce({ success: true, data: [{ epochId: 'e1', active: true, label: 'fresh' }, { epochId: 'e2', active: false, completed: true }] })
+    useTeamStore.getState().applyTeamUpdated({ teamId: 't', changed: ['status', 'work'], activeEpochIds: ['e1'] })
+    expect(useTeamStore.getState().conversations.map(item => [item.epochId, item.active])).toEqual([['e1', true], ['e2', false], ['e3', false]])
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(env.teamListConversations).toHaveBeenCalledTimes(1)
+    expect(env.teamListConversations).toHaveBeenCalledWith('t', { epochIds: ['e1', 'e2'] })
+    expect(useTeamStore.getState().conversations).toMatchObject([{ epochId: 'e1', label: 'fresh' }, { epochId: 'e2', completed: true }, { epochId: 'e3' }])
+    expect(env.teamGetDetail).toHaveBeenCalledTimes(1)
+    expect(env.teamListEpochs).not.toHaveBeenCalled()
+
+    // A mounted team page lists every member's work, so a pulse reads its roster.
+    const page = useTeamStore.getState().holdTeamRoster('t')
     useTeamStore.getState().applyTeamUpdated({ teamId: 't', changed: ['status', 'work'], activeEpochIds: ['e1'] })
     await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(useTeamStore.getState().conversations.map(item => [item.epochId, item.active])).toEqual([['e1', true], ['e2', false]])
     expect(env.teamGetDetail).toHaveBeenCalledTimes(2)
-    expect(env.teamListConversations).toHaveBeenCalledTimes(1)
-    expect(env.teamListEpochs).not.toHaveBeenCalled()
+    page()
+    env.teamListConversations.mockClear()
 
     // A pulse without the list (a joined node) reads the roster and the tasks again.
     useTeamStore.getState().applyTeamUpdated({ teamId: 't', changed: ['status', 'work'] })
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(env.teamGetDetail).toHaveBeenCalledTimes(3)
-    expect(env.teamListConversations).toHaveBeenCalledTimes(2)
+    expect(env.teamListConversations).toHaveBeenCalledTimes(1)
   })
 
-  it('takes a work pulse in place on a surface that shows one task, reading nothing again', async () => {
+  it('reads again just the task a failure, or the next act after it, is recorded in', async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    useTeamStore.setState({ conversations: [{ epochId: 'e1' }, { epochId: 'e2', failure: { appId: 'a', activityId: 'x' } }] as never })
+    env.teamListConversations.mockClear()
+    const act = (epochId: string, status: string) => ({ teamId: 't', epochId, kind: 'activity' as const, activity: { id: `${epochId}-${status}`, teamId: 't', epochId, kind: 'message', actorAppId: 'a', targetAppId: 'b', subject: 's', body: null, refId: null, correlationId: null, status, createdAt: 1 } as never })
+    useTeamStore.getState().applyTeamBlackboard(act('e1', 'sent'))
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(env.teamListConversations).not.toHaveBeenCalled()
+    useTeamStore.getState().applyTeamBlackboard(act('e1', 'error'))
+    useTeamStore.getState().applyTeamBlackboard(act('e2', 'sent'))
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(env.teamListConversations).toHaveBeenCalledTimes(1)
+    expect(env.teamListConversations).toHaveBeenCalledWith('t', { epochIds: ['e1', 'e2'] })
+  })
+
+  it('takes a work pulse in place on a surface that shows one task, reading only the task that moved', async () => {
     useTeamStore.setState({ currentTeamId: null })
     const release = useTeamStore.getState().retainTeamView('t')
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -155,18 +189,10 @@ describe('team board reloads', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(useTeamStore.getState().views.t.conversations[0].active).toBe(true)
     expect(env.teamGetDetail).not.toHaveBeenCalled()
-    expect(env.teamListConversations).not.toHaveBeenCalled()
     expect(env.teamListEpochs).not.toHaveBeenCalled()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(env.teamListConversations).toHaveBeenCalledWith('t', { epochIds: ['e1'] })
     release()
-
-    const page = useTeamStore.getState().retainTeamView('t', { teamRoster: true })
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    env.teamGetDetail.mockClear(); env.teamListConversations.mockClear()
-    useTeamStore.getState().applyTeamUpdated({ teamId: 't', changed: ['status', 'work'], activeEpochIds: [] })
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(env.teamGetDetail).toHaveBeenCalledTimes(1)
-    expect(env.teamListConversations).not.toHaveBeenCalled()
-    page()
   })
 
   it('indexes members once per detail', () => {

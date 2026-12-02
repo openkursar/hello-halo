@@ -92,7 +92,7 @@ export const MODULE: RouteModuleMeta = {
       notes: [
         'epochId is required: the message lands in that conversation and no other is chosen for you. Pick it by label; if more than one could be meant, ask the user using the labels. Without it the call fails with code halo.team.conversation_required and lists recent conversations as candidates.',
         'Sending into a conversation marked completed reopens it — ask the user first. A member with no conversation yet: open one with POST /api/teams/:teamId/conversations, then send into it. Pass memberAppId there only for a member on this computer: naming one whose origin is "remote" in GET /api/teams/:teamId/detail is refused, so for such a member open the conversation without it.',
-        'Blocks until the member finishes its turn (can take minutes) and returns its final message. delivery "queued"/"mid_turn" means the member was busy: the message was accepted but no reply exists yet — read it later with GET /api/teams/:teamId/chat-messages. ok:false with reason UNDELIVERED means it never arrived; reason CONVERSATION_NOT_FOUND means that epochId is not a conversation of this team — list conversations again. Works for members on other computers too.',
+        'Blocks until the member finishes its turn (can take minutes) and returns its final message. delivery "queued"/"mid_turn" means the member was busy: the message was accepted but no reply exists yet — read it later with GET /api/teams/:teamId/chat-messages. ok:false with reason UNDELIVERED means it never arrived; reason CONVERSATION_NOT_FOUND means that epochId is not a conversation of this team — list conversations again. reason TASK_ENDED means its owner ended the task by hand; only they can pick it up again. Works for members on other computers too.',
       ].join('\n'),
       impact: 'reversible',
     },
@@ -125,7 +125,7 @@ export const MODULE: RouteModuleMeta = {
       group: 'team',
       summary: 'List a team\'s conversations (its tasks and chats), newest first',
       returns: '{success:true,data:[{epochId,teamId,kind:"native"|"im"|"member"|"run"|"collab",label,readonly,completed,memberAppId?,channel?,summary?,startedAt,lastActivityAt,active?,waitingUser?,endedManually?,endedBy?}]}',
-      notes: 'Each one has its own context; a member message, transcript read or stop names one by epochId. completed:true means it has ended (finished or archived); endedManually:true means a person ended it by hand before every board subtask was done, and endedBy names who. active:true means a member is working in it right now.',
+      notes: 'Optional query: epochIds (JSON array, at most 100) reads just those; limit (1-500) pages newest first, and the next page passes cursor="<lastActivityAt>:<epochId>" of the last row. Without them every conversation is returned. Each one has its own context; a member message, transcript read or stop names one by epochId. completed:true means it has ended (finished or archived); endedManually:true means a person ended it by hand before every board subtask was done, and endedBy names who. active:true means a member is working in it right now.',
     },
     'POST /api/teams/:teamId/conversations': {
       expose: 'ai',

@@ -181,7 +181,7 @@ describe('teamService.sendToMember (host-operator dispatch)', () => {
       chatKey: ephemeral ? spaceCollabChatKey('original-chat') : nativeConversationChatKey('ordinary-chat') })
     expect(await ctx.service.sendToMember({ teamId, appId: WORKER, epochId, message: 'Continue' }))
       .toMatchObject({ ok: true, finalMessage: 'done' })
-    expect(ctx.runtime.noteEpochTurn).toHaveBeenCalledWith(teamId, epochId, true)
+    expect(ctx.runtime.noteEpochTurn).toHaveBeenCalledWith(teamId, epochId, true, { outsider: false })
     expect(ctx.runtime.bus.send).toHaveBeenCalledOnce()
   })
 
@@ -215,7 +215,7 @@ describe('teamService.sendToMember (host-operator dispatch)', () => {
     const res = await ctx.service.sendToMember({ teamId, appId: WORKER, epochId, message: 'still there?' })
 
     expect(res).toEqual({ ok: true, finalMessage: 'done' })
-    expect(ctx.runtime.noteEpochTurn).toHaveBeenCalledWith(teamId, epochId, true)
+    expect(ctx.runtime.noteEpochTurn).toHaveBeenCalledWith(teamId, epochId, true, { outsider: false })
     // Ordering: reactivate fires before the bus send (so completeTurn sees it open).
     const noteOrder = ctx.runtime.noteEpochTurn.mock.invocationCallOrder[0]
     const sendOrder = ctx.runtime.bus.send.mock.invocationCallOrder[0]
@@ -228,6 +228,18 @@ describe('teamService.sendToMember (host-operator dispatch)', () => {
     const { teamId, epochId } = seedTeam(ctx.store)
     ctx.runtime.noteEpochTurn.mockReturnValue(false)
     expect(await ctx.service.sendToMember({ teamId, appId: WORKER, epochId, message: 'go' })).toEqual({ ok: false, finalMessage: null, reason: 'UNDELIVERED' })
+    expect(ctx.sends).toHaveLength(0)
+  })
+
+  it('tells a colleague the owner ended the task instead of calling it undelivered', async () => {
+    const ctx = build(() => ({ from: 'worker', message: 'unexpected', status: 'ok' }))
+    dbManager = ctx.dbManager
+    const { teamId, epochId } = seedTeam(ctx.store)
+    ctx.store.updateWorkItem(epochId, { status: 'completed', endedBy: 'owner' })
+    ctx.store.endEpoch(epochId, Date.now(), 'ended', null)
+    ctx.runtime.noteEpochTurn.mockReturnValue(false)
+    expect(await ctx.service.sendToMember({ teamId, appId: WORKER, epochId, message: 'go', external: true })).toEqual({ ok: false, finalMessage: null, reason: 'TASK_ENDED' })
+    expect(ctx.runtime.noteEpochTurn).toHaveBeenCalledWith(teamId, epochId, true, { outsider: true })
     expect(ctx.sends).toHaveLength(0)
   })
 

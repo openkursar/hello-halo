@@ -240,7 +240,7 @@ export function TaskConversation({ messages, activities, epochId, appId, detail,
   }
   return <div ref={root} className="min-w-0 space-y-3">
     {showEmpty && homepageConversation && !rows.length && !working && appId && <div className="flex min-h-[55vh] flex-col items-center justify-center px-4 text-center">
-      <span className="avatar-alive flex"><AutomationAvatar name={name(appId)} size={44} /></span>
+      <span className="flex"><AutomationAvatar name={name(appId)} size={44} /></span>
       <p className="mt-4 text-sm text-muted-foreground">{readonly ? t('No messages yet') : t('Send a message to start chatting with {{name}}', { name: name(appId) })}</p>
       {emptyActions}
     </div>}

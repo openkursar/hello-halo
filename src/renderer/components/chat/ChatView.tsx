@@ -837,7 +837,7 @@ function EmptyState({
         {/* A digital human shows its own face (same seed as the conversation
             list); a plain conversation shows the brand mark. */}
         {avatarName
-          ? <span className="avatar-alive flex"><AutomationAvatar name={avatarName} size={44} /></span>
+          ? <span className="flex"><AutomationAvatar name={avatarName} size={44} /></span>
           : <img src={brandMarkAnimated} alt="" aria-hidden="true" className="w-10 h-10" />}
         <p className="mt-4 text-sm text-muted-foreground">
           {message ?? t('Continue the conversation here')}

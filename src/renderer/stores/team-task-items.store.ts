@@ -8,6 +8,11 @@
  * started by the person, waiting on them, or worked on by their digital humans)
  * and keeps only what needs them. Reads are coalesced and happen on team and
  * decision events, while something is subscribed.
+ *
+ * A person with no team pays one list read at start and nothing after it until a
+ * team appears. A "who is working" pulse is read only when it moves a task the
+ * panel knows (a finish is what makes work "finished, not opened"), and a failure
+ * is read from the activity that records it.
  */
 
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
@@ -16,6 +21,8 @@ import { useSpaceStore } from './space.store'
 import { teamTaskKey } from './team-chat-pins.store'
 import { teamTaskStatus, useTeamChatSeenStore } from './team-chat-seen.store'
 import type { NativeTeamTask } from '../hooks/useTeamConversationRows'
+import type { TeamBlackboardEvent, TeamUpdatedEvent } from '../../shared/apps/team-types'
+import { isFailedActivity } from '../../shared/apps/team-failures'
 import type { TaskStatus } from '../types'
 
 const PER_SPACE = 30
@@ -28,6 +35,8 @@ let timer: ReturnType<typeof setTimeout> | undefined
 let reading = false
 let again = false
 let stop: (() => void) | null = null
+/** Known to have no team at all: nothing to read until a team event says otherwise. */
+let teamless = false
 
 function publish(next: NativeTeamTask[]) {
   tasks = next
@@ -64,6 +73,13 @@ async function read() {
   if (reading) { again = true; return }
   reading = true
   try {
+    if (teamless) return
+    const teams = await api.teamList()
+    if (teams.success && Array.isArray(teams.data) && teams.data.length === 0) {
+      teamless = true
+      if (users > 0) publish([])
+      return
+    }
     const pages: NativeTeamTask[][] = []
     for (const spaceId of localSpaceIds()) {
       try {
@@ -85,15 +101,41 @@ function schedule() {
   timer = setTimeout(() => { timer = undefined; void read() }, COALESCE_MS)
 }
 
+/** Whether a team event can change what the panel shows. */
+export function teamEventMatters(event: TeamUpdatedEvent, known: readonly NativeTeamTask[]): boolean {
+  const changed = event.changed
+  if (!changed || !changed.every(change => change === 'status' || change === 'work')) return true
+  if (!changed.includes('work')) return false
+  // A pulse with no list (a joined node, an older host) cannot be checked in place.
+  if (!event.activeEpochIds) return true
+  const active = new Set(event.activeEpochIds)
+  const ofTeam = known.filter(task => task.teamId === event.teamId)
+  return ofTeam.some(task => !!task.active !== active.has(task.epochId))
+    || [...active].some(epochId => !ofTeam.some(task => task.epochId === epochId))
+}
+
+function onTeamUpdated(data: unknown) {
+  const event = data as TeamUpdatedEvent
+  if (teamless && !event.removed) teamless = false
+  if (teamEventMatters(event, tasks)) schedule()
+}
+
+function onBoard(data: unknown) {
+  const activity = (data as TeamBlackboardEvent).activity
+  // A failure is recorded as an activity; the next thing the member does clears it.
+  if (activity && (isFailedActivity(activity) || tasks.some(task => task.epochId === activity.epochId && task.failure))) schedule()
+}
+
 function start() {
   void read()
-  const offTeam = api.onTeamUpdated(schedule)
+  const offTeam = api.onTeamUpdated(onTeamUpdated)
+  const offBoard = api.onTeamBlackboard(onBoard)
   const offAsked = api.onAppEscalation(schedule)
   const offAnswered = api.onAppEscalationResolved(schedule)
   const offSpaces = useSpaceStore.subscribe((state, previous) => {
     if (state.spaces !== previous.spaces || state.haloSpace !== previous.haloSpace) schedule()
   })
-  stop = () => { offTeam(); offAsked(); offAnswered(); offSpaces(); clearTimeout(timer); timer = undefined }
+  stop = () => { offTeam(); offBoard(); offAsked(); offAnswered(); offSpaces(); clearTimeout(timer); timer = undefined }
 }
 
 function subscribe(listener: () => void) {

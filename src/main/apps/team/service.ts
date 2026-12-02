@@ -41,6 +41,7 @@ import type { AgentModelSelection } from '../../../shared/types/ai-sources'
 import type { TeamStore, NativeTaskScope, SubtaskStats } from './types'
 import type {
   CollabSummary,
+  TeamConversationQuery,
   Team,
   TeamMember,
   TeamEdge,
@@ -78,7 +79,7 @@ import type {
   TeamDelegatedPolicy,
   TeamParticipant,
 } from '../../../shared/apps/team-types'
-import { isRemoteMember, toLocalMembers } from '../../../shared/apps/team-types'
+import { isEndedByHand, isRemoteMember, toLocalMembers } from '../../../shared/apps/team-types'
 import { delegatedTasks } from '../../../shared/apps/team-delegations'
 import { openMemberFailures } from '../../../shared/apps/team-failures'
 import { directoryExcludedIds } from '../../../shared/apps/people-directory'
@@ -340,7 +341,7 @@ export interface TeamService {
 
   // ── Conversations (office-shared session objects) ──
   /** Every open conversation of this office, newest first (P0-1: office-wide consistent). */
-  listConversations(teamId: string): TeamConversation[]
+  listConversations(teamId: string, query?: TeamConversationQuery): TeamConversation[]
   /** Bounded space homepage summaries; never loads transcripts or artifact counts. */
   listNativeTasks(input: TeamListNativeTasksInput): TeamNativeTaskPage
   /**
@@ -1931,7 +1932,10 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     // reply" after a run ended. Note the turn first (wakes a hibernated epoch); a
     // remote member's completion refluxes to this authority node, where the
     // seal check is enforced.
-    if (rt.noteEpochTurn(params.teamId, epochId, true) === false) {
+    if (rt.noteEpochTurn(params.teamId, epochId, true, { outsider: !!params.external }) === false) {
+      // Said plainly rather than as a delivery failure: retrying will not help.
+      const ended = store.getEpochById(epochId)
+      if (ended && isEndedByHand(ended)) return { ok: false, finalMessage: null, reason: 'TASK_ENDED' }
       return { ok: false, finalMessage: null, reason: 'UNDELIVERED' }
     }
 
@@ -2005,9 +2009,32 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     return pendingEscalationsForTeam(teamId)
   }
 
-  function listConversations(teamId: string): TeamConversation[] {
+  function listConversations(teamId: string, query: TeamConversationQuery = {}): TeamConversation[] {
     const team = requireTeam(teamId)
-    return projectConversations(team, store.listEpochsByTeam(teamId))
+    const { epochIds, limit, cursor } = query
+    if (epochIds !== undefined && (!Array.isArray(epochIds) || epochIds.length > 100 || epochIds.some(id => typeof id !== 'string' || !id.trim()))) {
+      throw new Error('epochIds must be an array of at most 100 nonempty strings')
+    }
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 500)) throw new Error('limit must be an integer from 1 to 500')
+    if (cursor !== undefined && (epochIds !== undefined || limit === undefined)) throw new Error('cursor needs limit and cannot be combined with epochIds')
+    let epochs = store.listEpochsByTeam(teamId)
+    if (epochIds !== undefined) {
+      const wanted = new Set(epochIds)
+      epochs = epochs.filter(epoch => wanted.has(epoch.id))
+    } else if (limit !== undefined) {
+      // Statistics are read only for the page; the epoch rows themselves are a small table.
+      const at = (epoch: TeamEpoch) => epoch.lastActivityAt ?? epoch.startedAt
+      epochs = [...epochs].sort((a, b) => at(b) - at(a) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+      if (cursor !== undefined) {
+        const split = cursor.indexOf(':')
+        const after = Number(cursor.slice(0, split))
+        const afterId = cursor.slice(split + 1)
+        if (split < 1 || !Number.isFinite(after) || !afterId) throw new Error('Invalid cursor')
+        epochs = epochs.filter(epoch => at(epoch) < after || (at(epoch) === after && epoch.id < afterId))
+      }
+      epochs = epochs.slice(0, limit)
+    }
+    return projectConversations(team, epochs)
   }
 
   function listNativeTasks(input: TeamListNativeTasksInput): TeamNativeTaskPage {

@@ -806,7 +806,7 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   teamStopMember: (input: { teamId: string; appId: string; epochId: string }) => Promise<IpcResponse>
   /** Conversations (office-shared session objects). */
   teamListNativeTasks: (input: TeamListNativeTasksInput) => Promise<IpcResponse<TeamNativeTaskPage>>
-  teamListConversations: (teamId: string) => Promise<IpcResponse>
+  teamListConversations: (teamId: string, query?: import('../shared/apps/team-types').TeamConversationQuery) => Promise<IpcResponse>
   teamOpenConversation: (input: { teamId: string; title?: string; memberAppId?: string }) => Promise<IpcResponse>
   teamRenameConversation: (input: { teamId: string; epochId: string; title: string | null }) => Promise<IpcResponse>
   teamArchiveConversation: (input: { teamId: string; epochId: string }) => Promise<IpcResponse>
@@ -1250,7 +1250,7 @@ const api: HaloAPI = {
   teamSendToMember: (input) => ipcRenderer.invoke(TEAM_IPC.sendToMember, input),
   teamStopMember: (input) => ipcRenderer.invoke(TEAM_IPC.stopMember, input),
   teamListNativeTasks: (input) => ipcRenderer.invoke(TEAM_IPC.listNativeTasks, input),
-  teamListConversations: (teamId) => ipcRenderer.invoke(TEAM_IPC.listConversations, teamId),
+  teamListConversations: (teamId, query) => ipcRenderer.invoke(TEAM_IPC.listConversations, teamId, query),
   teamOpenConversation: (input) => ipcRenderer.invoke(TEAM_IPC.openConversation, input),
   teamRenameConversation: (input) => ipcRenderer.invoke(TEAM_IPC.renameConversation, input),
   teamArchiveConversation: (input) => ipcRenderer.invoke(TEAM_IPC.archiveConversation, input),

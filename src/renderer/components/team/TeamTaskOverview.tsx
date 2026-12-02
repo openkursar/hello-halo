@@ -26,7 +26,7 @@ export function TeamTaskOverview({ detail, task, taskSpaceId, data, overview, he
   const stateOf = new Set(overview.progress.members.map(row => row.appId))
   const memberNames = [...overview.progress.members.map(row => row.appId), ...roster.filter(member => !stateOf.has(member.appId)).map(member => member.appId)]
     .map(appId => progressMemberName(roster, appId, t))
-  const taskTitle = task.label || (detail.team.ephemeral ? t('Temporary collaboration') : t('New team conversation'))
+  const taskTitle = task.label || (detail.team.ephemeral ? t('Temporary collaboration') : t('New task'))
 
   return <>
     <div className="flex items-center gap-1 text-[12.5px] text-subtle-foreground">

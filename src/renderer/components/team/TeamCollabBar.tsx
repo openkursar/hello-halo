@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, type ReactNode } from 'react'
+import { lazy, memo, Suspense, useEffect, useMemo, type ReactNode } from 'react'
 import type { CollabMemberFocus } from '../../stores/collab-member-view.store'
 import type { CollabSummary, TeamConversation, TeamDetail } from '../../../shared/apps/team-types'
 import { useCollabSummary } from '../../hooks/useCollabSummary'
@@ -8,9 +8,11 @@ import type { RevealTarget } from '../../services/canvas-lifecycle'
 import { TeamViewContext, useTeamStore, useTeamView } from '../../stores/team.store'
 import { detailForTask } from './workbench/members'
 import { TaskMemberSelector } from './workbench/TaskMemberSelector'
-import { TaskRoom } from './workbench/TaskRoom'
 import { useTaskBoard } from './workbench/useTaskBoard'
 import { useTaskProgress } from './workbench/useTaskProgress'
+
+// A member's whole room loads when one is first opened; the bar above every conversation does not carry it.
+const TaskRoom = lazy(() => import('./workbench/TaskRoom').then(module => ({ default: module.TaskRoom })))
 
 interface CollabWork { spaceId: string; collab: CollabSummary; teamDetail: TeamDetail; task: TeamConversation }
 
@@ -110,9 +112,9 @@ function CollabMemberRoom({ spaceId, collab, teamDetail, task, appId, focus, onS
   const gone = !!boardState.board && !detail.roster.some(member => member.appId === appId)
   useEffect(() => { if (gone) onReturn() }, [gone, onReturn])
   if (!boardState.board && !boardState.failed) return null
-  return <TaskRoom homepageConversation returnToMain={onReturn} detail={detail} task={task} selectedAppId={appId} boardState={boardState} tasks={[]}
+  return <Suspense fallback={null}><TaskRoom homepageConversation returnToMain={onReturn} detail={detail} task={task} selectedAppId={appId} boardState={boardState} tasks={[]}
     decisionTarget={focus?.entryId} decisionSeq={focus?.seq}
     onSelectMember={member => onSelect(member.appId)} onCreated={() => {}} onTask={() => {}}
     onActivity={activityId => openProgress(activityId ? { activityId } : undefined)} onExecution={memberAppId => openProgress({ memberAppId })}
-    onProfile={profileAppId => openProgress({ profileAppId })} />
+    onProfile={profileAppId => openProgress({ profileAppId })} /></Suspense>
 }

@@ -4,6 +4,7 @@ import { ensureExtendedServicesReady } from './bootstrap-ready'
 import type { ApiResponse } from './_shared'
 import type {
   CreateTeamInput,
+  TeamConversationQuery,
   TeamListNativeTasksInput,
   TeamNativeTaskPage,
   UpdateTeamInput,
@@ -148,9 +149,14 @@ export const teamApi = {
 
   // ===== Conversations (office-shared session objects) =====
   /** Every open conversation of this office (native / IM / member), newest first. */
-  teamListConversations: async (teamId: string): Promise<ApiResponse> => {
-    if (isElectron()) return window.halo.teamListConversations(teamId)
-    return httpRequest('GET', `/api/teams/${teamId}/conversations`)
+  teamListConversations: async (teamId: string, query?: TeamConversationQuery): Promise<ApiResponse> => {
+    if (isElectron()) return window.halo.teamListConversations(teamId, query)
+    const params = new URLSearchParams()
+    if (query?.epochIds !== undefined) params.set('epochIds', JSON.stringify(query.epochIds))
+    if (query?.limit !== undefined) params.set('limit', String(query.limit))
+    if (query?.cursor !== undefined) params.set('cursor', query.cursor)
+    const suffix = params.size ? `?${params}` : ''
+    return httpRequest('GET', `/api/teams/${teamId}/conversations${suffix}`)
   },
 
   /** Open a brand-new native team conversation ("New session"). */

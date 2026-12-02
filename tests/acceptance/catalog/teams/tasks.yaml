@@ -320,7 +320,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: automated
+    automation: planned
     preconditions:
       - en: Use the isolated fixture described by the referenced executable test.
         zh: 使用引用测试中定义的隔离测试资料。
@@ -362,7 +362,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: automated
+    automation: planned
     preconditions:
       - en: Use the isolated fixture described by the referenced executable test.
         zh: 使用引用测试中定义的隔离测试资料。
@@ -402,7 +402,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: automated
+    automation: planned
     preconditions:
       - en: Use the isolated fixture described by the referenced executable test.
         zh: 使用引用测试中定义的隔离测试资料。
@@ -423,7 +423,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: automated
+    automation: planned
     preconditions:
       - en: Use the isolated fixture described by the referenced executable test.
         zh: 使用引用测试中定义的隔离测试资料。
@@ -499,7 +499,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: automated
+    automation: planned
     preconditions:
       - en: Use isolated representative data for the selected product surface.
         zh: 为选定功能使用隔离的代表性数据。
@@ -540,7 +540,7 @@ scenarios:
     profiles: [regression]
     evidence: ui
     mode: none
-    automation: automated
+    automation: planned
     preconditions:
       - en: An isolated renderer fixture provides a standing team with two tasks, local and remote temporary participants in only the first task, and a pending local participant decision.
         zh: 隔离界面数据提供一个持久团队和两个任务，只有第一个任务含本地及远端临时参与者，并含本地参与者待确认事项。

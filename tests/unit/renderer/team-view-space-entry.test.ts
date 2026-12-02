@@ -81,10 +81,13 @@ const detail = (team: { ephemeral?: boolean; coordinatorConversationId?: string 
 const render = (team: Parameters<typeof detail>[0], spaceEntry: boolean, legacyCoordinator = false) =>
   renderToStaticMarkup(createElement(TeamView, { detail: detail(team, legacyCoordinator), spaceEntry }))
 
-// The team page loads on first use: render to start it, and wait until it is in. A
-// busy run can take more than one tick, so this waits for the page, not for a tick.
-for (let waited = 0; !render({ ephemeral: false, coordinatorConversationId: null }, false).includes('data-team-page') && waited < 2000; waited += 10) {
-  await new Promise(resolve => setTimeout(resolve, 10))
+// The team page and a temporary team's progress load on first use: render to start
+// each, and wait until it is in. A busy run can take more than one tick, so this waits
+// for the page, not for a tick.
+for (const [team, marker] of [[{ ephemeral: false, coordinatorConversationId: null }, 'data-team-page'], [{ ephemeral: true, coordinatorConversationId: 'conv' }, 'data-progress']] as const) {
+  for (let waited = 0; !render(team, false).includes(marker) && waited < 2000; waited += 10) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
 }
 
 describe('team view opened from a space conversation', () => {

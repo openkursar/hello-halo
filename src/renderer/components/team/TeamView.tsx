@@ -22,12 +22,13 @@ import { LegacyTeamNotice } from './workbench/LegacyTeamNotice'
 import { canvasLifecycle, type TeamTaskViewMemory } from '../../services/canvas-lifecycle'
 import { navigateToConversation } from '../../utils/conversation-navigation'
 import { openPersonTeam } from '../../utils/people-navigation'
-import { TeamTaskProgress } from './TeamTaskProgress'
 import type { OpenOutput } from './TeamArtifacts'
 
 const TeamCreateDialog = lazy(() => import('./TeamCreateDialog').then(module => ({ default: module.TeamCreateDialog })))
 // The team page is a screen of its own; it loads when a team is first opened, not with the canvas.
 const TeamDetailPage = lazy(() => import('./detail/TeamDetailPage').then(module => ({ default: module.TeamDetailPage })))
+// A temporary team's progress page carries the task panel; it loads when one is opened.
+const TeamTaskProgress = lazy(() => import('./TeamTaskProgress').then(module => ({ default: module.TeamTaskProgress })))
 
 /**
  * A team opened on its own. A temporary collaboration is one task led from a
@@ -60,7 +61,7 @@ function CollabTeamView({ detail, onBack, openFile }: { detail: TeamDetail; onBa
       <button onClick={onBack} aria-label={t('Back to teams')} className="rounded-lg p-2 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><ArrowLeft size={18} /></button>
     </div>}
     <div className="min-h-0 flex-1">
-      {task ? <TeamTaskProgress spaceId={detail.team.owningSpaceId} epochId={task.epochId} teamDetail={detail} memory={memory} onRevealHandled={NO_REVEAL} openFile={openFile} />
+      {task ? <Suspense fallback={<TeamPageLoading />}><TeamTaskProgress spaceId={detail.team.owningSpaceId} epochId={task.epochId} teamDetail={detail} memory={memory} onRevealHandled={NO_REVEAL} openFile={openFile} /></Suspense>
         : loading ? <TeamPageLoading />
           : <p role="status" className="p-6 text-sm text-muted-foreground">{t('This collaboration’s conversation is unavailable.')}</p>}
     </div>

@@ -7,6 +7,7 @@ import { taskConversationRows, COLLABORATION_PREVIEW_LIMIT, conversationMessages
 import { undeliveredParties } from '../../../src/shared/apps/team-failures'
 import { conversationLabel } from '../../../src/renderer/components/team/run-history'
 import { isTeamWork, liveTaskCount, memberState, settingsFailure, sortByState, taskState } from '../../../src/renderer/components/team/detail/status'
+import { crewState } from '../../../src/renderer/components/team/detail/crew'
 import type { TeamConversation, TeamActivity, TeamDetail, RosterMember, BlackboardTask, BlackboardFinding } from '../../../src/shared/apps/team-types'
 import type { ActivityEntry } from '../../../src/shared/apps/app-types'
 const task = (patch: Partial<TeamConversation> = {}): TeamConversation => ({ epochId: 'task', teamId: 'team', kind: 'native', label: 'Task', readonly: false, startedAt: 1, lastActivityAt: 1, ...patch })
@@ -77,6 +78,9 @@ describe('task detail status projection', () => {
     expect(memberState(detail, member({ presence: 'offline', status: 'error' }))).toBe('offline')
     expect(memberState(detail, member({ busy: [{ epochId: 'task', label: 'Draft', kind: 'conversation' }] }))).toBe('working')
     expect(memberState(detail, member())).toBe('idle')
+    // In one task a failure is on its record, which the owner's machine going offline does not clear.
+    expect(crewState(member({ presence: 'offline' }) as never, false, true)).toBe('failed')
+    expect(crewState(member({ presence: 'offline' }) as never, true, false)).toBe('offline')
   })
   it('only says a member waits for you when this user can answer it', () => {
     expect(memberState(detail, member({ status: 'waiting_user', sameMachine: false, owner: 'harper' }))).toBe('waiting_owner')

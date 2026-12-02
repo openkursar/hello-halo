@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Pin, Pencil, EllipsisVertical, Archive, ExternalLink, Plus, Timer } from 'lucide-react'
+import { Pin, Pencil, EllipsisVertical, EyeOff, ExternalLink, Plus, Timer } from 'lucide-react'
 import { ConversationGroupHeader } from './ConversationGroupHeader'
 import { openPersonTeam } from '../../utils/people-navigation'
 import { api } from '../../api'
@@ -75,7 +75,7 @@ export const TeamConversationRow = memo(function TeamConversationRow({ row, spac
   }
   if (row.type === 'team-retry') return <button type="button" onClick={onRefresh} className="w-full px-3 py-2 text-xs text-muted-foreground hover:bg-secondary">{t('Retry')}</button>
   if (row.type === 'team-hidden') return <button type="button" onClick={() => restoreTeam(spaceId, row.teamId)} className="flex w-full items-center gap-1.5 rounded-sm py-1 pl-[38px] pr-1.5 text-left text-xs text-faint-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
-    {t('Show {{count}} archived', { count: row.count })}
+    {t('Show {{count}} removed', { count: row.count })}
   </button>
   if (row.type === 'team-empty') return <button type="button" onClick={() => { onPick?.(`team:${row.teamId}`); if (openTeamConversation(spaceId, { teamId: row.teamId, epochId: null, teamName: row.name })) onSelected?.() }} className="flex w-full items-center gap-1 rounded-sm py-1 pl-[38px] pr-1.5 text-left text-xs text-faint-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
     <Plus className="h-3 w-3" />{t('Start the first task')}
@@ -132,7 +132,7 @@ export const TeamConversationRow = memo(function TeamConversationRow({ row, spac
         <button type="button" role="menuitem" disabled={busy} onClick={() => { setTitle(task.label); setMenuPosition(null); setEditing(true) }} className="w-full flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-secondary transition-colors"><Pencil className="w-3.5 h-3.5" /><span>{t('Rename')}</span></button>
         <button type="button" role="menuitem" onClick={() => { setMenuPosition(null); openPersonTeam({ teamId: task.teamId, epochId: task.epochId }); onSelected?.() }} className="w-full flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-secondary transition-colors"><ExternalLink className="w-3.5 h-3.5" /><span>{t('View in team')}</span></button>
         {/* Only this list sets it aside, and the team's group offers it back, so no confirmation is asked. A task with a question waiting stays, so the question cannot be put out of sight. */}
-        <button type="button" role="menuitem" onClick={remove} disabled={task.waitingForMe} title={task.waitingForMe ? t('A question here is waiting for you. Answer it before archiving.') : t('The task stays in the team')} className="w-full flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-secondary transition-colors disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"><Archive className="w-3.5 h-3.5" /><span>{t('Archive')}</span></button>
+        <button type="button" role="menuitem" onClick={remove} disabled={task.waitingForMe} title={task.waitingForMe ? t('A question here is waiting for you. Answer it before removing this task from the list.') : t('The task stays in the team')} className="w-full flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-secondary transition-colors disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"><EyeOff className="w-3.5 h-3.5" /><span>{t('Remove from list')}</span></button>
       </>
     </div>, document.body)}
     {failed && <p role="alert" className="px-2 py-1 text-xs text-destructive">{t('Could not update conversation. Please try again.')}</p>}
