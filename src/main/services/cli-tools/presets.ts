@@ -52,6 +52,7 @@ export async function importPresets(cliStore: CliToolStore, presetDir: string, r
   const previous = await fsp.readFile(stampFile, 'utf-8').catch(() => '')
   if (previous === stamp) return
 
+  const started = Date.now()
   let failures = 0
   let catalog: PresetCatalog | undefined
   if (entries.includes(PRESET_CATALOG_FILE)) {
@@ -92,7 +93,7 @@ export async function importPresets(cliStore: CliToolStore, presetDir: string, r
     await fsp.mkdir(root, { recursive: true })
     await fsp.writeFile(stampFile, stamp, 'utf-8')
   }
-  console.log('[CliTools] Bundled tools checked', { packages: names.length, failures })
+  console.log('[CliTools] Bundled tools checked', { packages: names.length, failures, ms: Date.now() - started })
 }
 
 async function importPresetBundle(
