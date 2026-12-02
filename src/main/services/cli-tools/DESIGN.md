@@ -416,16 +416,15 @@ digest): the same on every Halo installation, which share one folder for the
 tool in the personal skill folder (apps/manager keeps who uses it in the
 folder's mark). Its description says which command
 it belongs to, followed by the bundle skill's `description`, the package
-guide's, the manifest description, or a generated line, as one line of at most
-300 characters. Its body is a Halo header — a comment with the tool id, then
+guide's, the manifest description, or a generated line, as one line. It is
+never shortened, so everything the administrator wrote reaches the agent. Its body is a Halo header — a comment with the tool id, then
 each command and its absolute launcher path (plus the `.cmd`
 path on Windows) — followed by the bundle's SKILL.md without its frontmatter,
 else the package guide (at most 64 KiB), or a pointer to `--help` when there is
 none. The bundle skill's other files travel with it as `attachments` and are
 installed beside SKILL.md. The skill names no Halo variable, index or
 session concept: reading it is enough to run the tool. It also carries the
-tool's own name (`displayName`), which the library shows instead of the folder
-name, a `contentKey` (the skill with its launcher paths left out, so the same
+tool's own name (`displayName`), recorded in place of the folder name, a `contentKey` (the skill with its launcher paths left out, so the same
 tool content hashes alike on every installation) and `dependsOn`, the files the
 content needs: its launcher paths and the Halo runtime those launchers run.
 Another installation's copy with the same key whose `dependsOn` files all exist

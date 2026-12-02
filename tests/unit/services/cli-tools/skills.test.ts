@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  CLI_SKILL_DESCRIPTION_MAX,
   cliSkillDescription,
   cliSkillName,
   isLegacyCliSkillOfStore,
@@ -31,9 +30,9 @@ describe('CLI skill descriptions', () => {
     expect(resolveSkillDescription(names)).toEqual({ description: 'Use the Example command-line tool.', source: 'default' })
   })
 
-  it('normalizes whitespace and caps Unicode characters', () => {
-    const long = '工'.repeat(CLI_SKILL_DESCRIPTION_MAX + 20)
-    expect(Array.from(resolveSkillDescription({ ...names, package: `${long}\n\nmore` }).description)).toHaveLength(CLI_SKILL_DESCRIPTION_MAX)
+  it('normalizes whitespace and never shortens a long description', () => {
+    const long = '工'.repeat(1200)
+    expect(resolveSkillDescription({ ...names, package: `${long}\n\nmore` }).description).toBe(`${long} more`)
     expect(resolveSkillDescription({ ...names, admin: ' a\n\tb ' }).description).toBe('a b')
   })
 })
@@ -51,7 +50,7 @@ describe('CLI tool skills', () => {
 
   it('says which command a description belongs to', () => {
     expect(cliSkillDescription('tickets', 'Query tickets.')).toBe('Companion skill for the tickets command-line tool. Query tickets.')
-    expect(Array.from(cliSkillDescription('tickets', '工'.repeat(400)))).toHaveLength(CLI_SKILL_DESCRIPTION_MAX)
+    expect(cliSkillDescription('tickets', '工'.repeat(1200))).toBe(`Companion skill for the tickets command-line tool. ${'工'.repeat(1200)}`)
   })
 
   it('names the launcher by absolute path ahead of the guide, and nothing about sessions', () => {

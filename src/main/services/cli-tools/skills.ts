@@ -10,7 +10,6 @@ import {
 } from './state'
 import { launcherPath } from './launchers/writer'
 
-export const CLI_SKILL_DESCRIPTION_MAX = 300
 /** Largest package guide read into a skill, in UTF-8 bytes; a bundle's SKILL.md has its own limit. */
 export const GUIDE_MAX_BYTES = 64 * 1024
 
@@ -42,11 +41,11 @@ export interface CliToolSkill {
 
 const FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/
 
+/** One line, never shortened: what the administrator wrote is what the agent reads. */
 export function normalizeSkillDescription(text: unknown): string | undefined {
   if (typeof text !== 'string') return undefined
   const line = text.replace(/\s+/g, ' ').trim()
-  if (!line) return undefined
-  return Array.from(line).slice(0, CLI_SKILL_DESCRIPTION_MAX).join('').trimEnd()
+  return line || undefined
 }
 
 export function splitGuide(text: string): { description?: string; body: string } {
@@ -106,7 +105,7 @@ export function cliSkillName(command: string, toolId: string): string {
   return [SKILL_NAME_PREFIX, head, slug].filter(Boolean).join('-')
 }
 
-/** A skill description that names the command it belongs to, within the length limit. */
+/** A skill description that names the command it belongs to. */
 export function cliSkillDescription(command: string, description: string): string {
   return normalizeSkillDescription(`Companion skill for the ${command} command-line tool. ${description}`)!
 }
