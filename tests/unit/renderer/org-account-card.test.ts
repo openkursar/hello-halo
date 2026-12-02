@@ -21,10 +21,6 @@ vi.mock('../../../src/renderer/stores/org-sign-in.store', () => {
   const store = () => ({ state: env.state, readFailed: false, lastResult: null, deviceCode: null, signIn: vi.fn(), signOut: vi.fn(), retry: vi.fn() })
   return { useOrgSignInStore: (select: (value: ReturnType<typeof store>) => unknown) => select(store()) }
 })
-vi.mock('../../../src/renderer/stores/app.store', () => {
-  const store = () => ({ openWorkMailboxSettings: vi.fn() })
-  return { useAppStore: (select: (value: ReturnType<typeof store>) => unknown) => select(store()) }
-})
 
 import { OrgAccountCard } from '../../../src/renderer/components/org-sign-in/OrgAccountCard'
 
@@ -43,7 +39,7 @@ const direct = {
 function render(account?: AISource): string {
   return renderToStaticMarkup(createElement(OrgAccountCard, {
     account, organizationSources: account ? [account] : [], chosen: !!account, expanded: true, busy: false,
-    onToggle: () => {}, onChoose: () => {}, onEdit: () => {},
+    onToggle: () => {}, onChoose: () => {}, onEdit: () => {}, onOpenMailboxSettings: vi.fn(),
   }))
 }
 function signInButton(html: string): string {

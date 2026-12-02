@@ -55,7 +55,7 @@ const group: AIGroup = {
 
 function render(aiSources: AISourcesConfig): string {
   const config = { aiSources } as unknown as HaloConfig
-  return renderToStaticMarkup(createElement(AISourcesSection, { config, setConfig: vi.fn() }))
+  return renderToStaticMarkup(createElement(AISourcesSection, { config, setConfig: vi.fn(), onOpenMailboxSettings: vi.fn() }))
 }
 
 const base: AISourcesConfig = { version: 2, currentId: 'main', sources: [account('main'), account('backup')] }

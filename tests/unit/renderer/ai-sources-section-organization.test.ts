@@ -21,7 +21,6 @@ vi.mock('../../../src/renderer/stores/org-sign-in.store', () => {
   const store = () => ({ state: env.state, readFailed: false, lastResult: null, start: () => {}, signIn: vi.fn(), signOut: vi.fn(), retry: vi.fn() })
   return { useOrgSignInStore: (select: (value: ReturnType<typeof store>) => unknown) => select(store()) }
 })
-vi.mock('../../../src/renderer/stores/app.store', () => ({ useAppStore: (select: (value: { openWorkMailboxSettings: () => void }) => unknown) => select({ openWorkMailboxSettings: vi.fn() }) }))
 vi.mock('../../../src/renderer/hooks/useOAuthLogin', () => ({ useOAuthLogin: () => ({ login: null, start: vi.fn(), cancel: vi.fn() }) }))
 vi.mock('../../../src/renderer/components/settings/ProviderSelector', () => ({ ProviderSelector: () => null }))
 vi.mock('../../../src/renderer/components/settings/OAuthAccountEditor', () => ({ OAuthAccountEditor: () => null }))
@@ -55,7 +54,7 @@ const active: OrgSignInState = {
 }
 
 function render(aiSources: AISourcesConfig): string {
-  return renderToStaticMarkup(createElement(AISourcesSection, { config: { aiSources } as unknown as HaloConfig, setConfig: vi.fn() }))
+  return renderToStaticMarkup(createElement(AISourcesSection, { config: { aiSources } as unknown as HaloConfig, setConfig: vi.fn(), onOpenMailboxSettings: vi.fn() }))
 }
 
 describe('the organization sign-in among the AI model accounts', () => {
