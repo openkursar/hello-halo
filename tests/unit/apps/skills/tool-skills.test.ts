@@ -144,31 +144,6 @@ describe('static CLI skill sync', () => {
     }
   })
 
-  it('clears what an earlier installation left on a pass without a stamp, and only then', async () => {
-    const changed = new Emitter<string>()
-    const sweepStray = vi.fn(async () => {})
-    let revision = 'first'
-    const sync = subscribeToolSkillSync({
-      stampPath: join(dir, 'sweep-stamp'),
-      onDidChange: changed.event,
-      readSnapshot: async () => ({ revision, skills: [{
-        toolId: firstTool, fingerprint: revision,
-        describe: async () => ({ toolId: firstTool, installId: 'a1b2c3', name: 'cli-example', displayName: 'Example', description: revision, body: '', attachments: [], contentKey: revision, dependsOn: [] }),
-      }] }),
-      upsert: async () => {}, remove: async () => {}, listManagedIds: () => [], sweepStray,
-    })
-    try {
-      await sync.afterPrepare(revision)
-      expect(sweepStray).toHaveBeenCalledTimes(1)
-      revision = 'second'
-      changed.fire(revision)
-      await vi.waitFor(async () => expect(await readFile(join(dir, 'sweep-stamp'), 'utf8')).toContain('second'))
-      expect(sweepStray).toHaveBeenCalledTimes(1)
-    } finally {
-      await sync.dispose()
-    }
-  })
-
   it('writes a tool\'s skill again when its shared folder names launchers that are gone, though nothing changed here', async () => {
     const changed = new Emitter<string>()
     const upsert = vi.fn(async () => {})

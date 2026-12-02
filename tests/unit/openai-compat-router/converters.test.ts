@@ -954,6 +954,15 @@ describe('Response Converters', () => {
   })
 
   describe('convertOpenAIResponsesToAnthropic', () => {
+    it('keeps an empty response empty without losing its stop reason or usage', () => {
+      const response = { output: [], status: 'completed', usage: { input_tokens: 12, output_tokens: 0 } }
+      expect(convertOpenAIResponsesToAnthropic(response)).toMatchObject({
+        content: [], stop_reason: 'end_turn', usage: { input_tokens: 12, output_tokens: 0 },
+      })
+      expect(convertOpenAIResponsesToAnthropic({ ...response, reasoning: 'Still thinking' }).content)
+        .toEqual([{ type: 'thinking', thinking: 'Still thinking' }])
+    })
+
     it('should convert a simple response', () => {
       const response = {
         id: 'resp_123',

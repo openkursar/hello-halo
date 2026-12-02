@@ -480,6 +480,29 @@ describe('cli-tools host: local management', () => {
     await expect(host.readCliToolGuide('com.example.missing')).rejects.toMatchObject({ code: 'NOT_FOUND' })
   })
 
+  it('uses the package guide when the declared bundle guide is missing', async () => {
+    const host = await startHost({ presetDir: null })
+    const hcli = writePackage(pkgs, { manifest: { guide: 'guide/usage.md' }, extra: { 'guide/usage.md': 'Package usage' } })
+    const { bytes, ref } = buildBundle({ hcli, skill: { 'SKILL.md': 'Bundle usage' } })
+    await host.installCatalogBundle(bytes, ref)
+    const record = (await host.readCliToolState())!.tools[ID].versions['1.0.0']
+    removeTree(join(root, 'skills', record.skill!.sha256))
+    expect(await host.readCliToolGuide(ID)).toEqual({ guide: 'Package usage', truncated: false })
+  })
+
+  it('reports a declared guide that cannot be read and retries from disk', async () => {
+    const host = await startHost({ presetDir: null })
+    const { bytes, ref } = buildBundle({ hcli: writePackage(pkgs), skill: { 'SKILL.md': 'Bundle usage' } })
+    await host.installCatalogBundle(bytes, ref)
+    const record = (await host.readCliToolState())!.tools[ID].versions['1.0.0']
+    const folder = join(root, 'skills', record.skill!.sha256)
+    removeTree(folder)
+    await expect(host.readCliToolGuide(ID)).rejects.toThrow(/guide/i)
+    mkdirSync(folder)
+    writeFileSync(join(folder, 'SKILL.md'), 'Bundle usage')
+    expect(await host.readCliToolGuide(ID)).toEqual({ guide: 'Bundle usage', truncated: false })
+  })
+
   it('reclaims files deferred by an earlier process at the next start', async () => {
     const host = await startHost({ presetDir: null })
     const file = writePackage(pkgs)

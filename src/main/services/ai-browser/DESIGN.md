@@ -400,7 +400,10 @@ saved.
 
 In a restricted turn the browser's local file arguments and the addresses it
 opens are judged by `apps/runtime` (`turn-file-access`, through the per-call
-gate and pre-tool hook), not by the tools themselves.
+gate and pre-tool hook). For `browser_run`, the server also asks runtime's
+current-turn policy about the final physical script just before reading it.
+Existing scripts take precedence over their relocated skill path; both must
+resolve inside the workspace or a permitted skill root.
 
 ## Design Principles
 

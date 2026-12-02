@@ -6,7 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { BrowserContext } from '../../../../src/main/services/ai-browser/context'
@@ -45,9 +45,9 @@ function write(path: string, body: string): void {
   writeFileSync(path, body)
 }
 
-function run(file: string) {
+function run(file: string, scriptReadRefusal?: (physical: string) => string | undefined) {
   const ctx = { getActiveViewId: () => 'view-1', workDir, evaluateScript } as unknown as BrowserContext
-  const [browserRun] = buildScriptTools(ctx) as unknown as Array<{ handler: Handler }>
+  const [browserRun] = buildScriptTools(ctx, scriptReadRefusal) as unknown as Array<{ handler: Handler }>
   return browserRun.handler({ file, params: {} })
 }
 
@@ -71,6 +71,38 @@ describe('browser_run skill files', () => {
     const result = await run('.claude/skills/x/index.js')
     expect(result.isError).toBe(true)
     expect(result.content[0].text).toContain(join(workDir, '.claude', 'skills', 'x', 'index.js'))
+    expect(evaluateScript).not.toHaveBeenCalled()
+  })
+
+  it('requires the current turn to permit the final file before reading a moved script', async () => {
+    const moved = join(workDir, '.agents', 'skills', 'demo', 'page.js')
+    write(moved, 'fixture')
+    const refuse = vi.fn(() => 'Not available in this turn.')
+    const result = await run('.claude/skills/demo/page.js', refuse)
+    expect(refuse).toHaveBeenCalledWith(realpathSync(moved))
+    expect(result).toMatchObject({ isError: true, content: [{ text: 'Not available in this turn.' }] })
+    expect(evaluateScript).not.toHaveBeenCalled()
+  })
+
+  it('checks and reads the target of an in-root alias', async () => {
+    const target = join(workDir, 'page.js')
+    write(target, 'fixture')
+    const alias = join(workDir, 'alias.js')
+    symlinkSync(target, alias)
+    const permit = vi.fn(() => undefined)
+    expect((await run(alias, permit)).isError).toBeUndefined()
+    expect(permit).toHaveBeenCalledWith(realpathSync(target))
+    expect(evaluateScript).toHaveBeenCalledWith('fixture', [{}], expect.any(Number))
+  })
+
+  it('denies a skill alias whose physical file is not in an allowed root', async () => {
+    const target = join(root, 'other', 'fixture.js')
+    write(target, 'fixture')
+    const skill = join(home.path, '.agents', 'skills', 'demo')
+    mkdirSync(skill, { recursive: true })
+    const alias = join(skill, 'page.js')
+    symlinkSync(target, alias)
+    expect((await run(alias)).isError).toBe(true)
     expect(evaluateScript).not.toHaveBeenCalled()
   })
 

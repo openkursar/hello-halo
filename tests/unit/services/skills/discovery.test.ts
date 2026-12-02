@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { discoverPersonalSkills, parseSkillMetadata } from '../../../../src/main/services/skills/discovery'
+import { discoverPersonalSkills, parseSkillMetadata, readToolSkillMetadata } from '../../../../src/main/services/skills/discovery'
 import { resolveSkillGroups } from '../../../../src/main/apps/skills/catalog'
 import type { SkillCopy } from '../../../../src/shared/types/skills'
 
@@ -48,6 +48,15 @@ describe('skill discovery and effective copies', () => {
     const result = discoverPersonalSkills(project)
     expect(result.skills.map(skill => skill.name).sort()).toEqual(['global', 'weekly'])
     expect(result.warnings).toEqual([])
+  })
+
+  it('keeps the personal metadata limit independent of the generated tool header', () => {
+    const description = 'a'.repeat(24 * 1024)
+    const path = write(root, '.agents/skills/weekly/SKILL.md', `---\ndescription: ${description}\n---\nBody`)
+    expect(readToolSkillMetadata(path).description === description).toBe(true)
+    expect(discoverPersonalSkills(root).skills[0].error).toMatch(/header/i)
+    writeFileSync(path, `---\ndescription: ${description} changed\n---\nBody`)
+    expect(readToolSkillMetadata(path).description === `${description} changed`).toBe(true)
   })
 
   it('rechecks a changed file even when its parent directory did not change', () => {

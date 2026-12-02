@@ -10,6 +10,7 @@ import fs from 'node:fs'
 import { z } from 'zod'
 import { tool } from '../../agent/resolved-sdk'
 import { relocatedSkillFile } from '../../skills'
+import { canonicalPath, isCanonicalWithin } from '../../../foundation/path-containment'
 import type { BrowserContext } from '../context'
 import { textResult, withTimeout } from './helpers'
 
@@ -26,25 +27,19 @@ const BROWSER_RUN_DEFAULT_TIMEOUT = 60_000
  * passing the whitelist while still allowing skill folders at any ancestor of
  * the project root.
  */
-function isUnderSkillsDir(filePath: string, workDir: string): boolean {
+function isUnderSkillsDir(filePath: string, workDir: string, home: string): boolean {
   return ['.agents', '.claude'].some(agentDir => {
     const idx = filePath.indexOf(`${path.sep}${agentDir}${path.sep}skills${path.sep}`)
     if (idx < 0) return false
 
-    // The directory that contains the skills folder
-    const root = filePath.substring(0, idx)
-
-    // Allow if the root is $HOME
-    if (root === os.homedir()) return true
-
-    // Allow if the root is an ancestor of (or equal to) workDir.
-    // e.g. workDir = /workspace/project, root = /workspace  → allowed
-    //      workDir = /workspace/project, root = /tmp         → denied
-    return workDir === root || workDir.startsWith(root + path.sep)
+    const root = filePath.substring(0, idx) || path.parse(filePath).root
+    return root === home || isCanonicalWithin(workDir, root)
   })
 }
 
-export function buildScriptTools(ctx: BrowserContext) {
+export type ScriptReadRefusal = (physicalFile: string) => string | undefined
+
+export function buildScriptTools(ctx: BrowserContext, scriptReadRefusal?: ScriptReadRefusal) {
 
 const browser_run = tool(
   'browser_run',
@@ -93,45 +88,38 @@ Examples:
     const requested = path.isAbsolute(args.file)
       ? path.normalize(args.file)
       : path.resolve(baseDir, args.file)
-    // Instructions written before skills moved to .agents/skills name the old folder.
-    const relocated = fs.existsSync(requested) ? null : relocatedSkillFile(requested)
-    const resolved = relocated ?? requested
-    console.log(`[browser_run] file="${args.file}" baseDir="${baseDir}" resolved="${resolved}"${relocated ? ' (skill folder moved)' : ''} timeout=${args.timeout ?? BROWSER_RUN_DEFAULT_TIMEOUT}`)
-
-    if (!resolved.endsWith('.js')) {
-      return textResult(`Invalid file type: expected .js file, got "${path.extname(resolved) || '(no extension)'}".`, true)
+    if (!requested.endsWith('.js')) {
+      return textResult(`Invalid file type: expected .js file, got "${path.extname(requested) || '(no extension)'}".`, true)
     }
 
-    // Path whitelist: skills directories (rooted at an ancestor of baseDir or
-    // $HOME) or the space working directory itself.
-    const isInSkills = isUnderSkillsDir(resolved, baseDir)
-    const isInWorkDir = resolved.startsWith(baseDir + path.sep) || resolved === baseDir
-
-    if (!isInSkills && !isInWorkDir) {
-      return textResult(
-        `Path not allowed: "${resolved}". Scripts must be within a .agents/skills/ or .claude/skills/ directory or the space working directory.`,
-        true
-      )
+    const pathDenied = () => {
+      console.warn('[browser_run] Script refused outside the workspace and permitted skill directories')
+      return textResult(`Path not allowed: "${requested}". Scripts must be within a .agents/skills/ or .claude/skills/ directory or the space working directory.`, true)
     }
+    if (!isCanonicalWithin(requested, baseDir) && !isUnderSkillsDir(requested, baseDir, os.homedir())) return pathDenied()
 
-    if (!fs.existsSync(resolved)) {
-      return textResult(`File not found: "${resolved}".`, true)
-    }
-
-    // 3. Read script from disk (fresh each time — supports hot reload during development)
     let scriptContent: string
     try {
-      scriptContent = fs.readFileSync(resolved, 'utf-8').trim()
+      const physical = fs.realpathSync.native(relocatedSkillFile(requested) ?? requested)
+      const target = canonicalPath(physical)
+      const workspace = canonicalPath(baseDir)
+      if (!isCanonicalWithin(target, workspace) && !isUnderSkillsDir(target, workspace, canonicalPath(os.homedir()))) return pathDenied()
+      const refusal = scriptReadRefusal?.(physical)
+      if (refusal) return textResult(refusal, true)
+      scriptContent = fs.readFileSync(physical, 'utf-8').trim()
       // Strip trailing semicolons — the file is wrapped as (script)(args) by
       // evaluateScript, so a trailing `;` would produce `(...;)(args)` which
       // is a SyntaxError.  This is a common AI-generation mistake.
       scriptContent = scriptContent.replace(/;+\s*$/, '')
     } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      console.warn('[browser_run] Could not read the requested script', { code })
+      if (code === 'ENOENT' || code === 'ENOTDIR') return textResult(`File not found: "${requested}".`, true)
       return textResult(`Failed to read file: ${(error as Error).message}`, true)
     }
 
     if (!scriptContent) {
-      return textResult(`File is empty: "${resolved}".`, true)
+      return textResult(`File is empty: "${requested}".`, true)
     }
 
     // 4. Execute in browser page context

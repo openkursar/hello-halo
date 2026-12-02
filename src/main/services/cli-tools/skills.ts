@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, promises as fsp } from 'fs'
-import { dirname, join, sep } from 'path'
+import { dirname, join } from 'path'
 import { parse as parseYaml } from 'yaml'
+import { readSkillHeader } from '../skills'
 import type { CliToolContext } from './context'
 import { BUNDLE_SKILL_MAIN_MAX_BYTES, skillPackageSha256, type VerifiedBundle } from './contract/bundle'
 import {
@@ -139,33 +140,12 @@ export function renderCliSkill(input: { toolId: string; launches: CliSkillLaunch
   return lines.join('\n')
 }
 
-// Skills written before tool skills were shared named their installation, and so did their folders.
-const LEGACY_SKILL_HEADER = /^<!-- Installed by Halo for \S+ \(install ([a-z0-9]+)\)\. Halo rewrites this file/m
-const SKILL_LAUNCHER = /^- `[^`]+`: `([^`]+)`$/gm
-
-/**
- * Whether a skill folder is one this store's tools had before skills were
- * shared, and nothing else: its header names the installation, the folder
- * name ends with that installation, and every launcher it names is in the
- * store at `root`. A copy the user made under another name is never one.
- */
-export function isLegacyCliSkillOfStore(text: string, folderName: string, root: string): boolean {
-  const installId = LEGACY_SKILL_HEADER.exec(text)?.[1]
-  if (!installId || !folderName.endsWith(`-${installId}`)) return false
-  const tools = join(root, 'tools') + sep
-  const paths = [...text.matchAll(SKILL_LAUNCHER)].map(match => match[1])
-  return paths.length > 0 && paths.every(path => path.startsWith(tools))
-}
-
 /** Read only the beginning of a guide to find its frontmatter. */
-export async function readGuideHead(path: string): Promise<{ text: string } | null> {
-  const limit = 8 * 1024
+export async function readGuideHead(path: string, maxBytes = GUIDE_MAX_BYTES): Promise<{ text: string } | null> {
   let handle: fsp.FileHandle | null = null
   try {
     handle = await fsp.open(path, 'r')
-    const buffer = Buffer.alloc(limit + 1)
-    const { bytesRead } = await handle.read(buffer, 0, limit + 1, 0)
-    return { text: buffer.subarray(0, Math.min(bytesRead, limit)).toString('utf-8') }
+    return { text: await readSkillHeader(handle, 8 * 1024, maxBytes) }
   } catch {
     return null
   } finally {
@@ -360,7 +340,7 @@ export async function pruneSkills(ctx: CliToolContext, state: CliToolState): Pro
 async function describeSkill(ctx: CliToolContext, id: string, record: CliToolVersionRecord): Promise<CliToolSkillSummary> {
   let bundled: string | undefined
   if (record.skill) {
-    const head = await readGuideHead(ctx.path('skills', record.skill.sha256, 'SKILL.md'))
+    const head = await readGuideHead(ctx.path('skills', record.skill.sha256, 'SKILL.md'), BUNDLE_SKILL_MAIN_MAX_BYTES)
     if (head) bundled = splitGuide(head.text).description
     else ctx.log.error('[CliTools] Bundle skill unreadable; using the package description', { tool: id })
   }
@@ -389,15 +369,19 @@ export async function readToolGuide(ctx: CliToolContext, state: CliToolState, id
   const tool = state.tools[id]
   const record = tool?.current ? tool.versions[tool.current] : undefined
   if (!record) return null
-  const path = record.skill ? ctx.path('skills', record.skill.sha256, 'SKILL.md') : packageGuidePath(ctx, record)
-  if (!path) return null
-  const [text, size] = await Promise.all([readGuide(path), fsp.stat(path).then(info => info.size, () => 0)])
-  if (text === null) {
-    ctx.log.error('[CliTools] Guide unreadable for the management view', { tool: id })
-    return null
+  const bundlePath = record.skill ? ctx.path('skills', record.skill.sha256, 'SKILL.md') : null
+  const packagePath = packageGuidePath(ctx, record)
+  if (!bundlePath && !packagePath) return null
+  for (const path of [bundlePath, packagePath]) {
+    if (!path) continue
+    const [text, size] = await Promise.all([readGuide(path), fsp.stat(path).then(info => info.size, () => 0)])
+    if (text !== null) {
+      const body = splitGuide(text).body.trim()
+      return body ? { text: body, truncated: size > GUIDE_MAX_BYTES } : null
+    }
+    if (path === bundlePath && packagePath) ctx.log.error('[CliTools] Bundle guide unreadable; trying the package guide', { tool: id })
   }
-  const body = splitGuide(text).body.trim()
-  return body ? { text: body, truncated: size > GUIDE_MAX_BYTES } : null
+  throw new Error(`Cannot read the usage guide for tool ${id}.`)
 }
 
 /** Skill summaries for the management view, including disabled tools. */

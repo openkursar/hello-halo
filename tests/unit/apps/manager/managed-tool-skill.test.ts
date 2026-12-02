@@ -7,7 +7,6 @@ import { AppManagerStore } from '../../../../src/main/apps/manager/store'
 import { createAppManagerService } from '../../../../src/main/apps/manager/service'
 import { MIGRATION_NAMESPACE, migrations } from '../../../../src/main/apps/manager/migrations'
 import { readSkillPackage, writeSkillPackage } from '../../../../src/main/services/skills'
-import { isLegacyCliSkillOfStore } from '../../../../src/main/services/cli-tools/skills'
 
 vi.mock('node:os', async importOriginal => ({
   ...await importOriginal<typeof import('node:os')>(), homedir: () => globalThis.__HALO_TEST_DIR__,
@@ -96,44 +95,6 @@ describe('managed CLI skill lifecycle', () => {
     expect(currentRecord().userOverrides.skill?.owners).toEqual([{ ...toolOwner, name: 'Example Tool' }])
   })
 
-  it('trashes only the tool skills an earlier installation left, never one a record names or another program\'s', async () => {
-    await manager.reconcileManagedToolSkill(input)
-    const skills = join(root, '.agents', 'skills')
-    const named = (name: string, body: string) => `---\nname: "${name}"\ndescription: "d"\n---\n\n${body}`
-    put(join(skills, 'cli-example-old', 'SKILL.md'), named('cli-example-old', 'stray of this installation'))
-    put(join(skills, 'cli-example-elsewhere', 'SKILL.md'), named('cli-example-elsewhere', 'skill of another installation'))
-    put(join(skills, 'cli-example-old-file.md'), named('cli-example-old-file', 'stray of this installation'))
-    const isStray = vi.fn((text: string) => text.includes('stray') || text === content('Original instructions'))
-    await manager.sweepStrayToolSkills(isStray)
-    expect(existsSync(join(skills, 'cli-example-old'))).toBe(false)
-    expect(trash).toHaveBeenCalledTimes(1)
-    expect(existsSync(join(skills, 'cli-example-elsewhere', 'SKILL.md'))).toBe(true)
-    expect(existsSync(join(skills, 'cli-example-old-file.md'))).toBe(true)
-    // The skill this installation manages is named by its record, whatever its text.
-    expect(existsSync(file)).toBe(true)
-  })
-
-  it('trashes an earlier installation\'s own folder, never a copy the user made of it under another name', async () => {
-    const storeRoot = join(root, 'halo', 'cli')
-    const launcher = join(storeRoot, 'tools', input.toolId, 'bin', 'example')
-    const earlier = (name: string, notes = '') => [
-      '---', `name: "${name}"`, 'description: "Example CLI"', '---', '',
-      `<!-- Installed by Halo for ${input.toolId} (install a1b2c3). Halo rewrites this file when the tool changes. -->`, '',
-      'Run the tool by the absolute path below, quoted, wherever the guide writes its command name:', '',
-      `- \`example\`: \`${launcher}\``, '', notes,
-    ].join('\n')
-    const skills = join(root, '.agents', 'skills')
-    put(join(skills, 'example-npm-example-a1b2c3', 'SKILL.md'), earlier('example-npm-example-a1b2c3'))
-    put(join(skills, 'my-example', 'SKILL.md'), earlier('my-example', 'My own notes: always pass --team ops.'))
-    // Copied by hand without touching the header: the folder no longer says which skill it is.
-    put(join(skills, 'copy-a1b2c3', 'SKILL.md'), earlier('example-npm-example-a1b2c3'))
-    await manager.sweepStrayToolSkills((text, folderName) => isLegacyCliSkillOfStore(text, folderName, storeRoot))
-    expect(existsSync(join(skills, 'example-npm-example-a1b2c3'))).toBe(false)
-    expect(trash).toHaveBeenCalledOnce()
-    expect(existsSync(join(skills, 'my-example', 'SKILL.md'))).toBe(true)
-    expect(existsSync(join(skills, 'copy-a1b2c3', 'SKILL.md'))).toBe(true)
-  })
-
   it('takes the shared folder back after an older Halo on the same data folder gave it up, leaving one copy', async () => {
     const legacy = join(root, '.agents', 'skills', 'cli-example-a1b2c3', 'SKILL.md')
     await manager.reconcileManagedToolSkill({ ...input, name: 'cli-example-a1b2c3' })
@@ -150,6 +111,15 @@ describe('managed CLI skill lifecycle', () => {
     expect(manager.listSkillRecords(null).map(record => record.spec.name)).toEqual([input.name])
     expect(currentRecord().userOverrides.skill).toMatchObject({ customized: false, owners: [toolOwner] })
     expect(readdirSync(join(root, '.agents', 'skills')).filter(name => !name.startsWith('.'))).toEqual([input.name])
+  })
+
+  it('keeps a paused skill paused when edits give ownership back to the user', async () => {
+    await manager.reconcileManagedToolSkill(input)
+    manager.pause(currentRecord().id)
+    put(join(dirname(file), 'notes.md'), 'My notes')
+    expect(await manager.reconcileManagedToolSkill(input)).toBeNull()
+    expect(currentRecord()).toMatchObject({ status: 'paused', userOverrides: { skill: { owners: [], customized: true } } })
+    expect(readFileSync(join(dirname(file), 'notes.md'), 'utf8')).toBe('My notes')
   })
 
   it('does not take back a folder the user edited', async () => {

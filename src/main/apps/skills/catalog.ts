@@ -5,7 +5,7 @@ import type { SkillSpec } from '../../../shared/apps/spec-types'
 import type { SkillCopy, SkillGroup, SkillInventory, SkillListQuery, SkillCatalogEntry } from '../../../shared/types/skills'
 import {
   canonicalSkillPath, classifySkillSource, discoverPersonalSkills, inspectSkill,
-  readSkillMetadata, skillFileId, skillSearchRoots,
+  readSkillMetadata, readToolSkillMetadata, skillFileId, skillSearchRoots,
 } from '../../services/skills'
 import { readSkillPreference } from '../../services/skills'
 import { migrateSkillRecord, migrateUnregisteredGlobalSkills, type SkillMigrationContext } from './migration'
@@ -149,7 +149,7 @@ export function buildSkillCatalog(context: SkillLibraryContext): SkillCatalog {
     let description = app.spec.description
     try {
       if (!filePath) throw new Error('This legacy skill could not be migrated.')
-      const item = readSkillMetadata(filePath)
+      const item = state?.managedTool ? readToolSkillMetadata(filePath) : readSkillMetadata(filePath)
       error = item.error
       name = item.name
       description = item.description
@@ -217,7 +217,7 @@ export function effectiveSkillCatalog(context: SkillLibraryContext): SkillCatalo
   const catalog = buildSkillCatalog(context)
   const effective = new Set(catalog.groups.flatMap(group => group.effectiveId ? [group.effectiveId] : []))
   return catalog.candidates.filter(item => effective.has(item.copy.id)).map(item => {
-    const metadata = readSkillMetadata(item.filePath)
+    const metadata = item.app?.userOverrides.skill?.managedTool ? readToolSkillMetadata(item.filePath) : readSkillMetadata(item.filePath)
     return { name: item.copy.name, description: item.copy.description, argumentHint: metadata.argumentHint, whenToUse: metadata.whenToUse, source: { kind: 'file', path: item.filePath } }
   })
 }

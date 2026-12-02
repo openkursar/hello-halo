@@ -114,13 +114,13 @@ async function checkNoTool(host: Host, cliRoot = toolRoot): Promise<void> {
   expect(existsSync(join(cliRoot, 'tools', id))).toBe(false)
 }
 
-function setupSkillLibrary() {
+function setupSkillLibrary(trashItem: (path: string) => Promise<void> = async () => { throw new Error('Unexpected removal') }) {
   const db = createDatabaseManager(join(root, 'database'))
   const appDb = db.getAppDatabase()
   db.runMigrations(appDb, MIGRATION_NAMESPACE, migrations)
   const manager = createAppManagerService({
     store: new AppManagerStore(appDb), getSpacePath: () => null, getAppDataPath: () => null,
-    getGlobalAppDir: () => join(root, 'halo'), trashItem: async () => { throw new Error('Unexpected removal') },
+    getGlobalAppDir: () => join(root, 'halo'), trashItem,
   })
   const library = createSkillLibrary({ context: spaceId => ({
     manager, spaceId, haloDir: join(root, 'halo'), workDir: null, spaceDataPath: null, legacyGlobalRoots: [],
@@ -190,6 +190,30 @@ it.each(['empty', 'unconfigured'] as const)('adds no tool and no skill on a %s i
     expect((await start()).catalog).toEqual([])
     expect(existsSync(join(toolRoot, 'tools'))).toBe(false)
   } finally { await startup.dispose() }
+})
+
+it.each(['absent', 'pending', 'older'] as const)('keeps unregistered skill folders when the sync stamp is %s', async stamp => {
+  const trash = vi.fn(async (path: string) => { renameSync(path, join(root, 'trashed')) })
+  const { db, manager } = setupSkillLibrary(trash)
+  const { startup } = await coldStart()
+  const name = 'example-offline-a1b2c3'
+  const folder = join(root, '.agents', 'skills', name)
+  mkdirSync(folder, { recursive: true })
+  const text = `---\nname: ${name}\ndescription: Guide\n---\n<!-- Installed by Halo for ${id} (install a1b2c3). Halo rewrites this file when the tool changes. -->\n- \`${launchName}\`: \`${launcherIn(toolRoot)}\`\nMy revised instructions.\n`
+  writeFileSync(join(folder, 'SKILL.md'), text)
+  writeFileSync(join(folder, 'notes.md'), 'My notes')
+  if (stamp !== 'absent') {
+    mkdirSync(toolRoot, { recursive: true })
+    writeFileSync(join(toolRoot, 'skill-sync-stamp'), stamp === 'pending' ? 'pending\n' : '{"version":2}\n[]')
+  }
+  startup.attachManager(manager)
+  try {
+    await startup.prepareInBackground()
+    await vi.waitFor(() => expect(manager.listManagedToolSkillIds()).toContain(id))
+    expect(trash).not.toHaveBeenCalled()
+    expect(readFileSync(join(folder, 'SKILL.md'), 'utf8')).toBe(text)
+    expect(readFileSync(join(folder, 'notes.md'), 'utf8')).toBe('My notes')
+  } finally { await startup.dispose(); db.closeAll() }
 })
 
 it('retries a failed skill write at the next start while the launcher already works', async () => {
@@ -296,6 +320,29 @@ it('rewrites the whole skill folder when files beside SKILL.md change', async ()
     expect(trashed).toEqual(['first'])
     expect(JSON.parse(readFileSync(join(folder, '.halo-tool-skill.json'), 'utf8'))).toMatchObject({ managedBy: 'halo', toolId: id })
     expect(manager.listManagedToolSkillFolders()).toContain(folder)
+  } finally { db.closeAll() }
+})
+
+it.each([
+  ['9 KiB', 'a'.repeat(9 * 1024)],
+  ['20 KiB', 'a'.repeat(20 * 1024)],
+  ['multibyte', '語'.repeat(6500)],
+  ['escaped near the source limit', 'x' + '"\\'.repeat(32754)],
+])('keeps the full %s description in the preview, tool card and effective catalog', async (_label, description) => {
+  const text = `---\ndescription: ${description}\n---\nUse.\n`
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(64 * 1024)
+  const pkg = writePackage(root, { ...packageSpec, extra: { 'guide/usage.md': text } })
+  const { db, manager, library } = setupSkillLibrary()
+  shipBundle(1, { 'SKILL.md': text })
+  const host = await boot()
+  try {
+    await pushSkills(host, manager)
+    const preview = await host.previewUserPackage(pkg)
+    const card = (await host.getCliToolsOverview()).tools[0]
+    const catalog = library.effectiveCatalog('test-space')
+    expect.soft(preview.skill.description === description).toBe(true)
+    expect.soft(card.skill?.description === description).toBe(true)
+    expect.soft(catalog.find(entry => entry.name === preview.skill.name)?.description === described(description)).toBe(true)
   } finally { db.closeAll() }
 })
 

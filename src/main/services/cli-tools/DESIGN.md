@@ -431,12 +431,9 @@ Another installation's copy with the same key whose `dependsOn` files all exist
 is kept, so two running installations never rewrite each other's paths, and a
 copy whose writer was removed or moved counts as gone. An installation whose
 own runtime moved records its new `dependsOn` in the mark at the next sync.
-`isLegacyCliSkillOfStore` recognizes only a skill this store wrote before
-skills were shared: the header names the installation, the folder name ends
-with it (apps/manager also requires the SKILL.md to name that folder), and
-every launcher is inside this store's `tools/`. An earlier per-installation
-copy left behind by this data folder can be cleared; a copy the user made under
-another name is never taken.
+Earlier per-installation copies can be withdrawn only through their managed
+records. The folder name, generated header and launcher path do not prove that
+the user left the guide and its attachments unchanged.
 
 Per-tool fingerprints cover the installation id, integrity, bundle skill sha256,
 names, description and commands, so Apps reads guides only for tools whose
@@ -446,7 +443,9 @@ batched. `describeToolSkills(state)` and `previewPackage` provide management
 summaries, not skill files. `readToolGuide(state, id)` reads, when a tool's
 detail opens, the guide its current version brings — the bundle's SKILL.md,
 else the package guide, without frontmatter, up to `GUIDE_MAX_BYTES` and
-never the launcher header.
+never the launcher header. If the declared bundle guide cannot be read, the
+package guide stands in; if neither declared source can be read, the detail
+reports an error and can be retried.
 
 ## Host wiring (`host.ts`)
 
@@ -683,7 +682,9 @@ hashed in 4 MiB slices, so a large delivery never stalls windows or IPC.
   stored bundle skill, re-hashed, or the package guide up to 64 KiB) of each
   tool whose skill changed.
 - **Management view:** opening it reads, per tool, at most one SKILL.md head
-  and one guide head to show the current skill. Opening one tool's detail
+  and one guide head to show the current skill. A header that does not finish in
+  the first 8 KiB is read in larger chunks, bounded by its source limit.
+  Opening one tool's detail
   reads that tool's guide once, up to 64 KiB.
 - **Verification:** `verifyVersion` re-hashes a version on request only.
 
