@@ -21,7 +21,7 @@ export type ReplyVerdict =
 /** Block types whose start is already something the engine acts on. */
 const PLAIN_BLOCK_TYPES = new Set(['text', 'thinking'])
 
-/** The router pads an upstream reply that said nothing with a space; blank text says nothing either. */
+/** Blank text from an upstream says nothing. */
 const isWords = (text: string | undefined): boolean => !!text && text.trim().length > 0
 
 interface SseEvent {

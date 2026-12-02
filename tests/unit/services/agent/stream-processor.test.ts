@@ -1196,8 +1196,8 @@ describe('processStream: a turn that ends without a word', () => {
   beforeEach(() => { vi.clearAllMocks() })
 
   const errorEvents = () => emitAgentEvent.mock.calls.filter(([channel]) => channel === 'agent:error').map(([, , , data]) => data)
-  /** What the openai-compat router sends when the model wrote no text and called no tool. */
-  const silentTurn = () => fakeSession([systemInit(), assistantText('m1', ' '), resultCarrying(' ')])
+  /** What the engine reports when the model wrote no text and called no tool. */
+  const silentTurn = () => fakeSession([systemInit(), resultCarrying('')])
 
   it('ends quietly when its caller accepts that', async () => {
     const acceptsQuietEnd = vi.fn(() => true)

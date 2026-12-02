@@ -334,6 +334,22 @@ describe('Request Converters', () => {
       expect(msgs[1].tool_calls[0].function.name).toBe('search')
     })
 
+    it('gives a reasoning-only assistant turn empty text content, never null', () => {
+      const request: AnthropicRequest = {
+        model: 'glm-5.1',
+        max_tokens: 1024,
+        messages: [
+          { role: 'user', content: 'Teammate report' },
+          { role: 'assistant', content: [{ type: 'thinking', thinking: 'Nothing to add.' }] },
+          { role: 'user', content: 'Next question' }
+        ]
+      }
+
+      const msgs = convertAnthropicToOpenAIChat(request).request.messages as any[]
+      expect(msgs[1]).toMatchObject({ role: 'assistant', content: '', reasoning_content: 'Nothing to add.' })
+      expect(msgs[1].tool_calls).toBeUndefined()
+    })
+
     it('should not inject reasoning_content when no thinking blocks present', () => {
       const request: AnthropicRequest = {
         model: 'gpt-4',
