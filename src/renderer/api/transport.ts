@@ -8,6 +8,7 @@
  */
 
 import { ENTERPRISE_IDENTITY_CHANGED_EVENT } from '../../shared/rpc/contracts/enterprise-identity.contract'
+import { CLI_TOOLS_CHANGED_EVENT } from '../../shared/rpc/contracts/cli-tools.contract'
 import i18n from '../i18n'
 
 // ---------------------------------------------------------------------------
@@ -541,6 +542,7 @@ export function onEvent<T = unknown>(channel: string, callback: (data: T) => voi
       'credential:decrypt-failed': 'onCredentialDecryptFailed',
       'ai-sources:catalog-changed': 'onModelCatalogChanged',
       [ENTERPRISE_IDENTITY_CHANGED_EVENT]: 'onEnterpriseIdentityChanged',
+      [CLI_TOOLS_CHANGED_EVENT]: 'onCliToolsChanged',
       'subagent-models:changed': 'onSubagentModelsChanged',
       'ai-sources:group-route': 'onAIGroupRoute',
       'browser:state-change': 'onBrowserStateChange',

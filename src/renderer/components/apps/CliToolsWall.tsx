@@ -10,7 +10,7 @@
  * started with (see services/cli-tools/DESIGN.md).
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, FilePlus2, Loader2, PackagePlus, RefreshCw, ShieldOff, SquareTerminal } from 'lucide-react'
 import { api } from '../../api'
 import { useTranslation } from '../../i18n'
@@ -20,11 +20,15 @@ import { useCliToolInstall, type CliToolInstallResult } from '../../hooks/useCli
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { Disclosure } from '../ui/Disclosure'
 import { CliImportDialog, CliExternalDialog } from './CliToolDialogs'
+import {
+  PreparationBadge, PreparationNotice, preparingTools, useCliToolsChangedReload, useRetryWhilePreparing,
+} from './CliToolPreparation'
 import { cliCatalogErrorText, cliToolsErrorText, skillSourceLabel, sourceLabel, statusClass, statusLabel } from '../../services/cli-tools-labels'
 import type { RpcResponse } from '../../../shared/rpc/define'
 import type { CliCatalogSyncResult } from '../../../shared/store/store-types'
 import type {
-  CliDeliveryFailureView, CliExternalPick, CliPackagePreviewView, CliToolsErrorCode, CliToolsOverview, CliToolsResult, CliToolVersionView, CliToolView,
+  CliDeliveryFailureView, CliExternalPick, CliPackagePreviewView, CliToolPreparationStep, CliToolsErrorCode, CliToolsOverview, CliToolsResult,
+  CliToolVersionView, CliToolView,
 } from '../../../shared/types/cli-tools'
 
 /** Flatten the transport envelope into the action's own result. */
@@ -57,23 +61,30 @@ export function CliToolsWall() {
   const { cliTools: hasCatalog } = useStoreCapabilities()
   const [overview, setOverview] = useState<CliToolsOverview | null>(null)
   const [syncing, setSyncing] = useState(false)
-  const [loadFailed, setLoadFailed] = useState(false)
+  const [failedLoads, setFailedLoads] = useState(0)
   const [busy, setBusy] = useState(false)
   const [pending, setPending] = useState<Pending | null>(null)
   const [preview, setPreview] = useState<CliPackagePreviewView | null>(null)
   const [externalPick, setExternalPick] = useState<CliExternalPick | null>(null)
   const { busyId: updatingId, result: updateResult, install } = useCliToolInstall()
+  const latestLoad = useRef(0)
 
+  // Only the latest answer is shown: a newer request or an action's own result supersedes one still in flight.
   const load = useCallback(async () => {
+    const request = ++latestLoad.current
     try {
       const res = await api.cliToolsOverview()
       if (!res.success || !res.data) throw new Error(res.error)
+      if (request !== latestLoad.current) return
       setOverview(res.data)
-      setLoadFailed(false)
+      setFailedLoads(0)
     } catch {
-      setLoadFailed(true)
+      if (request === latestLoad.current) setFailedLoads(n => n + 1)
     }
   }, [])
+
+  useCliToolsChangedReload(load)
+  useRetryWhilePreparing(failedLoads, !!overview?.preparation, load)
 
   useEffect(() => {
     void load()
@@ -109,6 +120,7 @@ export function CliToolsWall() {
     try {
       const res = await action()
       if (res.ok) {
+        latestLoad.current++
         setOverview(res.data)
         if (done) showToast({ title: done, variant: 'success', duration: 4000 })
       } else {
@@ -161,7 +173,7 @@ export function CliToolsWall() {
   if (!overview) {
     return (
       <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
-        {loadFailed
+        {failedLoads > 0
           ? <p role="alert">{t('Failed to load command-line tools')} <button onClick={() => void load()} className="underline">{t('Retry')}</button></p>
           : <Loader2 className="h-5 w-5 animate-spin" aria-label={t('Loading…')} />}
       </div>
@@ -170,6 +182,10 @@ export function CliToolsWall() {
 
   // A failed delivery belongs on its tool's card; only a tool that is not here at all is named on the page.
   const notInstalledFailures = overview.deliveryFailures.filter(f => !overview.tools.some(tool => tool.id === f.id))
+  // Changes wait until the bundled tools are set up; a tool installing for the first time is not listed yet.
+  const preparing = preparingTools(overview.preparation)
+  const locked = busy || preparing !== null
+  const arriving = preparing ? Object.keys(preparing).filter(id => !overview.tools.some(tool => tool.id === id)).sort() : []
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 sm:px-10 pb-6">
@@ -179,16 +195,16 @@ export function CliToolsWall() {
         </p>
         <div className="flex flex-shrink-0 items-center gap-2">
           {hasCatalog && (
-            <button disabled={busy || !overview.available} onClick={() => void syncNow()} title={t('Sync')} aria-label={t('Sync')}
+            <button disabled={locked || !overview.available} onClick={() => void syncNow()} title={t('Sync')} aria-label={t('Sync')}
               className="flex-shrink-0 rounded-lg p-2 text-muted-foreground transition-colors hover:bg-secondary/50 hover:text-foreground disabled:opacity-50">
               <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
             </button>
           )}
-          <button disabled={busy || !overview.available} onClick={() => void pickPackage()}
+          <button disabled={locked || !overview.available} onClick={() => void pickPackage()}
             className="inline-flex min-h-9 flex-auto items-center justify-center gap-1.5 rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 sm:flex-none">
             <PackagePlus className="hidden h-4 w-4 sm:block" />{t('Import package')}
           </button>
-          <button disabled={busy || !overview.available} onClick={() => void pickExternal()}
+          <button disabled={locked || !overview.available} onClick={() => void pickExternal()}
             className="inline-flex min-h-9 flex-auto items-center justify-center gap-1.5 rounded-lg border border-border px-3 text-[13px] hover:bg-secondary disabled:opacity-50 sm:flex-none">
             <FilePlus2 className="hidden h-4 w-4 sm:block" />
             <span className="sm:hidden">{t('Add program')}</span>
@@ -197,6 +213,7 @@ export function CliToolsWall() {
         </div>
       </div>
 
+      {preparing && <PreparationNotice className="mt-3" />}
       {overview.signature === 'broken' && (
         <div role="note" className="mt-3 flex items-start gap-2 rounded-lg border border-border bg-secondary/50 px-3 py-2 text-xs text-muted-foreground">
           <ShieldOff className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
@@ -224,7 +241,7 @@ export function CliToolsWall() {
 
       {!overview.available ? (
         <p className="mt-6 text-sm text-muted-foreground">{t('Command-line tools are not available in this window.')}</p>
-      ) : overview.tools.length === 0 ? (
+      ) : overview.tools.length === 0 && arriving.length === 0 ? (
         <div className="mt-10 flex flex-col items-center gap-2 text-center">
           <SquareTerminal className="h-8 w-8 text-muted-foreground" />
           <p className="text-sm font-medium">{t('No command-line tools yet')}</p>
@@ -233,7 +250,8 @@ export function CliToolsWall() {
       ) : (
         <ul className="mt-3 grid items-start gap-3 lg:grid-cols-2">
           {overview.tools.map(tool => (
-            <CliToolCard key={tool.id} tool={tool} busy={busy || updatingId !== null}
+            <CliToolCard key={tool.id} tool={tool} busy={locked || updatingId !== null}
+              step={preparing?.[tool.id] ?? null}
               updating={updatingId === tool.id}
               updateResult={updateResult?.id === tool.id ? updateResult : null}
               deliveryFailures={overview.deliveryFailures.filter(f => f.id === tool.id)}
@@ -245,6 +263,12 @@ export function CliToolsWall() {
               onRemoveTool={() => setPending({ kind: 'remove-tool', tool })}
               onUpdate={version => void update(tool, version)}
             />
+          ))}
+          {arriving.map(id => (
+            <li key={id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card p-4" data-testid={`cli-tool-${id}`}>
+              <h3 className="truncate text-sm font-semibold">{id}</h3>
+              <PreparationBadge step={preparing![id]} />
+            </li>
           ))}
         </ul>
       )}
@@ -283,6 +307,7 @@ export function CliToolsWall() {
           onSubmit={async input => {
             const res = await call(api.cliToolsRegisterExternal({ pickId: externalPick.pickId, ...input }))
             if (res.ok) {
+              latestLoad.current++
               setOverview(res.data)
               setExternalPick(null)
               showToast({ title: t('Program added. The AI can run it as {{command}}.', { command: input.command }), variant: 'success', duration: 4000 })
@@ -297,9 +322,10 @@ export function CliToolsWall() {
   )
 }
 
-function CliToolCard({ tool, busy, updating, updateResult, deliveryFailures, onSetCurrent, onToggle, onReconfirm, onRemoveVersion, onRemoveTool, onUpdate }: {
+function CliToolCard({ tool, busy, step, updating, updateResult, deliveryFailures, onSetCurrent, onToggle, onReconfirm, onRemoveVersion, onRemoveTool, onUpdate }: {
   tool: CliToolView
   busy: boolean
+  step: CliToolPreparationStep | null
   updating: boolean
   updateResult: CliToolInstallResult | null
   deliveryFailures: CliDeliveryFailureView[]
@@ -322,7 +348,9 @@ function CliToolCard({ tool, busy, updating, updateResult, deliveryFailures, onS
         </div>
         <span className="flex flex-wrap items-center gap-1.5">
           {tool.adminManaged && <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">{t('Delivered by your administrator')}</span>}
-          <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${statusClass(tool.status)}`}>{statusLabel(t, tool.status)}</span>
+          {step
+            ? <PreparationBadge step={step} />
+            : <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${statusClass(tool.status)}`}>{statusLabel(t, tool.status)}</span>}
         </span>
       </div>
       {tool.description && <p className="mt-1.5 text-xs text-muted-foreground">{tool.description}</p>}

@@ -17,6 +17,7 @@ const api = vi.hoisted(() => ({
   storeGetSignInStatus: vi.fn(),
   storeEnsureSignedIn: vi.fn(),
   cliToolsOverview: vi.fn(),
+  onCliToolsChanged: vi.fn(),
 }))
 const toast = vi.hoisted(() => vi.fn())
 
@@ -44,6 +45,7 @@ const { CliToolsWall } = await import('../../../src/renderer/components/apps/Cli
 const { StoreCliTools } = await import('../../../src/renderer/components/store/StoreCliTools')
 const { CliImportDialog, CliExternalDialog } = await import('../../../src/renderer/components/apps/CliToolDialogs')
 const { ConfirmDialog } = await import('../../../src/renderer/components/ui/ConfirmDialog')
+const { PreparationBadge, PreparationNotice } = await import('../../../src/renderer/components/apps/CliToolPreparation')
 const { Disclosure } = await import('../../../src/renderer/components/ui/Disclosure')
 
 class Runner {
@@ -98,8 +100,11 @@ const overview = (patch: Partial<CliToolsOverview> = {}): CliToolsOverview => ({
   available: true, tools: [tool], signature: 'off', pendingCleanup: 0, deliveryFailures: [], ...patch,
 })
 
+let toolsChanged: () => void = () => undefined
+
 beforeEach(() => {
   vi.clearAllMocks()
+  api.onCliToolsChanged.mockImplementation((callback: () => void) => { toolsChanged = callback; return () => undefined })
   env.capabilities = { cliTools: false }
   api.cliToolsOverview.mockResolvedValue({ success: true, data: overview() })
   api.storeSyncCliCatalog.mockResolvedValue({ success: true, data: null })
@@ -149,6 +154,71 @@ describe('the store tab', () => {
   })
 })
 
+describe('the store tab while the built-in tools are being set up', () => {
+  const listed = { id: 'example.tool', displayName: 'Example Tool', source: 'npm', revoked: false, latest: '1.1.0', installed: null,
+    versions: [{ version: '1.1.0', size: 10, platforms: ['any'], supported: true, commands: ['example'] }] }
+  const preparing = { tools: [listed], preparation: { pending: { 'example.tool': 'installing' } } }
+
+  it('lists the tools at once, says which one is installing, and refreshes when told', async () => {
+    api.storeGetCliCatalog.mockResolvedValue({ success: true, data: preparing })
+    const runner = new Runner()
+    runner.render(() => StoreCliTools({}))
+    await flush()
+    let tree = nodes(runner.render(() => StoreCliTools({})))
+    expect(tree.some(node => node.type === PreparationNotice)).toBe(true)
+    expect(tree.find(node => node.type === PreparationBadge)?.props.step).toBe('installing')
+    expect(tree.some(node => node.type === 'button' && text(node) === 'Install')).toBe(false)
+
+    api.storeGetCliCatalog.mockResolvedValue({ success: true, data: { tools: [listed] } })
+    toolsChanged()
+    await flush()
+    tree = nodes(runner.render(() => StoreCliTools({})))
+    expect(tree.some(node => node.type === PreparationNotice)).toBe(false)
+    expect(tree.some(node => node.type === PreparationBadge)).toBe(false)
+    expect(tree.some(node => node.type === 'button' && text(node) === 'Install')).toBe(true)
+  })
+
+  it('keeps the list on screen when a reload fails, and tries again', async () => {
+    vi.useFakeTimers()
+    try {
+      api.storeGetCliCatalog.mockResolvedValue({ success: true, data: preparing })
+      const runner = new Runner()
+      runner.render(() => StoreCliTools({}))
+      await flush()
+      api.storeGetCliCatalog.mockRejectedValueOnce(new Error('offline'))
+      toolsChanged()
+      await flush()
+      let tree = nodes(runner.render(() => StoreCliTools({})))
+      expect(tree.some(node => node.type?.name === 'CliToolRow')).toBe(true)
+      expect(tree.some(node => node.type === PreparationNotice)).toBe(true)
+
+      api.storeGetCliCatalog.mockResolvedValue({ success: true, data: { tools: [listed] } })
+      await vi.advanceTimersByTimeAsync(2000)
+      await flush()
+      tree = nodes(runner.render(() => StoreCliTools({})))
+      expect(tree.some(node => node.type === PreparationNotice)).toBe(false)
+      expect(tree.some(node => node.type === 'button' && text(node) === 'Install')).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops an older answer that arrives after a newer one', async () => {
+    let answerFirst: (value: unknown) => void = () => undefined
+    api.storeGetCliCatalog
+      .mockImplementationOnce(() => new Promise(resolve => { answerFirst = resolve }))
+      .mockResolvedValue({ success: true, data: { tools: [listed] } })
+    const runner = new Runner()
+    runner.render(() => StoreCliTools({}))
+    toolsChanged()
+    await flush()
+    answerFirst({ success: true, data: preparing })
+    await flush()
+    const tree = nodes(runner.render(() => StoreCliTools({})))
+    expect(tree.some(node => node.type === PreparationNotice)).toBe(false)
+  })
+})
+
 describe('the store tab layout', () => {
   it('lays tools out in the store\'s card grid', async () => {
     const listed = { id: 'example.tool', displayName: 'Example Tool', source: 'npm', revoked: false, latest: '1.1.0', installed: null,
@@ -180,6 +250,70 @@ describe('the capability library', () => {
     expect(api.storeInstallCliTool).toHaveBeenCalledWith({ id: 'example.tool', version: '1.1.0' })
     expect(render().find(node => node.props?.role === 'status' && text(node) === 'Example Tool 1.1.0 installed.')).toBeDefined()
     expect(toast).not.toHaveBeenCalled()
+  })
+
+  it('holds every change while the built-in tools are set up, and lists one still arriving by its ID', async () => {
+    env.capabilities = { cliTools: true }
+    api.cliToolsOverview.mockResolvedValue({ success: true, data: overview({
+      preparation: { pending: { 'example.tool': 'waiting', 'example.arriving': 'installing' } },
+    }) })
+    const { render } = await wall()
+    let tree = render()
+    expect(tree.some(node => node.type === PreparationNotice)).toBe(true)
+    for (const label of ['Import package', 'Add existing program', 'Update', 'Disable']) {
+      expect(tree.find(node => node.type === 'button' && text(node).includes(label))?.props.disabled, label).toBe(true)
+    }
+    expect(tree.find(node => node.type === 'button' && node.props['aria-label'] === 'Sync').props.disabled).toBe(true)
+    const card = nodes(tree.find(node => node.props?.['data-testid'] === 'cli-tool-example.tool'))
+    expect(card.find(node => node.type === PreparationBadge)?.props.step).toBe('waiting')
+    const arriving = nodes(tree.find(node => node.props?.['data-testid'] === 'cli-tool-example.arriving'))
+    expect(arriving.find(node => node.type === PreparationBadge)?.props.step).toBe('installing')
+
+    api.cliToolsOverview.mockResolvedValue({ success: true, data: overview() })
+    toolsChanged()
+    await flush()
+    tree = render()
+    expect(tree.some(node => node.type === PreparationNotice)).toBe(false)
+    expect(tree.some(node => node.props?.['data-testid'] === 'cli-tool-example.arriving')).toBe(false)
+    expect(tree.find(node => node.type === 'button' && text(node).includes('Import package')).props.disabled).toBe(false)
+  })
+
+  it('answers changes that arrive during a reload with one more reload', async () => {
+    const { render } = await wall()
+    render()
+    let answer: (value: unknown) => void = () => undefined
+    api.cliToolsOverview.mockClear()
+    api.cliToolsOverview.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    toolsChanged()
+    toolsChanged()
+    toolsChanged()
+    await flush()
+    expect(api.cliToolsOverview).toHaveBeenCalledTimes(1)
+    answer({ success: true, data: overview() })
+    await flush()
+    expect(api.cliToolsOverview).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries a failed reload while the built-in tools were being set up, so the page does not stay locked', async () => {
+    vi.useFakeTimers()
+    try {
+      api.cliToolsOverview.mockResolvedValue({ success: true, data: overview({ preparation: { pending: { 'example.tool': 'installing' } } }) })
+      const { render } = await wall()
+      render()
+      api.cliToolsOverview.mockRejectedValueOnce(new Error('main process busy'))
+      toolsChanged()
+      await flush()
+      expect(render().some(node => node.type === PreparationNotice)).toBe(true)
+
+      api.cliToolsOverview.mockResolvedValue({ success: true, data: overview() })
+      await vi.advanceTimersByTimeAsync(2000)
+      await flush()
+      const tree = render()
+      expect(tree.some(node => node.type === PreparationNotice)).toBe(false)
+      expect(tree.find(node => node.type === 'button' && text(node).includes('Import package')).props.disabled).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('names a tool first, with its ID on hover only', async () => {
