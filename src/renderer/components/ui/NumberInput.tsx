@@ -59,7 +59,7 @@ export function NumberInput({
         if (next !== null && next !== value) onValueChange?.(next)
       }}
       onKeyDown={event => {
-        if (event.key === 'Enter') event.currentTarget.blur()
+        if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) event.currentTarget.blur()
         onKeyDown?.(event)
       }}
       onBlur={event => {
