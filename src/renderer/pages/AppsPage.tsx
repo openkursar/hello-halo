@@ -33,6 +33,9 @@ import { PersonTeams } from '../components/apps/PersonTeams'
 import { SkillCardWall } from '../components/apps/SkillCardWall'
 import { McpCardWall } from '../components/apps/McpCardWall'
 import { CliToolsWall } from '../components/apps/CliToolsWall'
+import { CliToolDetail } from '../components/apps/CliToolDetail'
+import { CliToolDetailSwitcher } from '../components/apps/CliToolDetailSwitcher'
+import { useCliToolsStore } from '../stores/cli-tools.store'
 import { usePeopleViewStore } from '../stores/people-view.store'
 import { AutomationHeader } from '../components/apps/AutomationHeader'
 import { AppBotSessionsView } from '../components/apps/AppBotSessionsView'
@@ -74,6 +77,7 @@ export function AppsPage() {
     setInitialAppId,
     setShowInstallDialog,
     openMarketplaceFilteredBy,
+    openMarketplaceCliTools,
   } = useAppsPageStore()
 
 
@@ -85,6 +89,10 @@ export function AppsPage() {
   const [legacySkills, setLegacySkills] = useState<LegacySkill[] | null>(null)
   const [skillRevision, setSkillRevision] = useState(0)
   useEffect(() => { if (currentTab !== 'my-skills') setSelectedSkill(null) }, [currentTab])
+  const [selectedCliTool, setSelectedCliTool] = useState<string | null>(null)
+  // A tool removed while its detail is open (here or elsewhere) takes the page back to the wall.
+  const cliToolGone = useCliToolsStore(state => selectedCliTool !== null && !!state.overview && !state.overview.tools.some(tool => tool.id === selectedCliTool))
+  useEffect(() => { if (currentTab !== 'my-cli' || cliToolGone) setSelectedCliTool(null) }, [currentTab, cliToolGone])
 
   /** Maps the current tab to the AppType filter used for visibility */
   const appTypeForCurrentTab = useMemo<AppType | null>(() => {
@@ -197,7 +205,7 @@ export function AppsPage() {
   )
 
   // Browse tabs stay hidden while a resolved skill or app replaces the wall.
-  const showsAppDetail = (currentTab === 'my-skills' && !!selectedSkill) || (!!selectedAppId && (
+  const showsAppDetail = (currentTab === 'my-skills' && !!selectedSkill) || (currentTab === 'my-cli' && !!selectedCliTool) || (!!selectedAppId && (
     currentTab === 'my-digital-humans'
     || ((currentTab === 'my-skills' || currentTab === 'my-mcp') && !!selectedApp)
   ))
@@ -360,7 +368,27 @@ export function AppsPage() {
           </div>
         </div> : <PeopleDirectory spaceMap={spaceMap} onCreate={() => setShowInstallDialog(true)} />
       ) : (currentTab === 'my-skills' || currentTab === 'my-mcp' || currentTab === 'my-cli') ? (
-        selectedSkill && currentTab === 'my-skills' ? (
+        selectedCliTool && currentTab === 'my-cli' ? (
+          <div className="flex min-h-0 flex-1">
+            <div className="hidden md:flex">
+              <CliToolDetailSwitcher selectedId={selectedCliTool} onSelect={setSelectedCliTool} />
+            </div>
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              <div className="flex shrink-0 items-center gap-2 px-4 pt-3 text-sm sm:px-10">
+                <button
+                  onClick={() => setSelectedCliTool(null)}
+                  className="inline-flex min-h-8 items-center gap-1.5 text-muted-foreground transition-colors hover:text-primary"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  {t('Back to capability library')}
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                <CliToolDetail toolId={selectedCliTool} />
+              </div>
+            </div>
+          </div>
+        ) : selectedSkill && currentTab === 'my-skills' ? (
           <div className="flex min-h-0 flex-1">
             <div className="hidden md:flex">
               <SkillDetailSwitcher
@@ -456,7 +484,7 @@ export function AppsPage() {
                   onOpenLegacy={skill => setLegacySkills([skill])}
                 />
               ) : currentTab === 'my-cli' ? (
-                <CliToolsWall />
+                <CliToolsWall onOpen={setSelectedCliTool} onBrowseStore={openMarketplaceCliTools} />
               ) : (
                 <McpCardWall
                   spaceMap={spaceMap}

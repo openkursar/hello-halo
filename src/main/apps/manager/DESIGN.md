@@ -442,8 +442,10 @@ metadata before publishing a folder, replacing instructions or trashing the
 verified copy. Recovery reads this intent on the next reconciliation, not by
 scanning skills at startup. The active package is a standard global skill, with
 no owner metadata in its instructions; its record carries the tool's own name
-as `display_name`, and its CLI owner, so the library shows that name marked as
-a command-line tool rather than the folder name.
+as `display_name`, and its CLI owner, which keeps it out of the skill library's
+list and switches (`apps/skills/DESIGN.md`). Only the tool turns its skill on
+and off: an update finds a record paused on its own (possible while the
+library listed tool skills) and resumes it.
 
 `sweepStrayToolSkills(isStray)` handles what this lifecycle cannot otherwise
 reach: per-installation tool skills of the earlier naming that this Halo wrote

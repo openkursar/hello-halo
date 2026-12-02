@@ -99,6 +99,15 @@ long as it may run commands (see `apps/runtime/DESIGN.md`). App Manager can
 replace or remove only its own unchanged copy when the CLI is its sole owner;
 shared, customized and colliding personal files are preserved.
 
+A tool skill belongs to its tool, which the user manages under Command-line
+tools: the library list (and so the Skills wall, its switcher and the
+`skill_manage` list) leaves out every copy with a CLI owner, and the library
+refuses to enable, disable, move or delete one. The engines still receive it
+through the effective catalog, and reading it by its record id still works. A
+copy the user changed has lost its CLI owner and is an ordinary skill again.
+Each stamp version passes every tool skill through once; version 3 lifts a
+pause set on a tool skill while the library still offered that switch.
+
 ## Verification
 
 The acceptance catalog is the product contract. Tests must check actual files and

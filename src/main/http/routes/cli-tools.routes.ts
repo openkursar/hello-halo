@@ -16,6 +16,7 @@ function desktopOnly(res: Response): void {
 
 export function registerCliToolsRoutes(app: Express): void {
   app.post('/api/cli-tools/overview', (_req, res) => respond(res, 'overview', () => cliTools.overview()))
+  app.post('/api/cli-tools/guide', (req, res) => respond(res, 'guide', () => cliTools.guide(req.body)))
   app.post('/api/cli-tools/set-current', (req, res) => respond(res, 'set-current', () => cliTools.setCurrent(req.body)))
   app.post('/api/cli-tools/set-disabled', (req, res) => respond(res, 'set-disabled', () => cliTools.setDisabled(req.body)))
   app.post('/api/cli-tools/remove-version', (req, res) => respond(res, 'remove-version', () => cliTools.removeVersion(req.body)))

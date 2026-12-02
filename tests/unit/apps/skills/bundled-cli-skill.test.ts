@@ -299,13 +299,33 @@ it('rewrites the whole skill folder when files beside SKILL.md change', async ()
   } finally { db.closeAll() }
 })
 
-it('opens a tool skill in the library without Halo\'s mark, in its files or its export', async () => {
+it('keeps a tool skill out of the library list and its switches while the AI still gets it', async () => {
+  const { db, manager, library } = setupSkillLibrary()
+  shipBundle(1, skillFiles('Description', 'Usage'))
+  try {
+    await pushSkills(await boot(), manager)
+    const name = (await skillOf(await boot())).name
+    expect(library.list({ spaceId: null }).groups.map(group => group.name)).not.toContain(name)
+    expect(library.list({ spaceId: null, q: name }).total).toBe(0)
+    expect(library.effectiveCatalog('test-space').map(entry => entry.name)).toEqual([name])
+    const copy = library.runtimeCopies(null).find(item => item.name === name)!
+    expect(copy.enabled).toBe(true)
+    const ref = { id: copy.id, spaceId: null }
+    const owned = /belongs to a command-line tool/
+    expect(() => library.setEnabled({ ref, enabled: false })).toThrow(owned)
+    expect(() => library.movePreview({ ref, spaceId: 'test-space' })).toThrow(owned)
+    await expect(library.delete({ ref, revision: library.read(ref).revision })).rejects.toThrow(owned)
+    expect(library.effectiveCatalog('test-space').map(entry => entry.name)).toEqual([name])
+  } finally { db.closeAll() }
+})
+
+it('reads a tool skill by its record without Halo\'s mark, in its files or its export', async () => {
   const { db, manager, library } = setupSkillLibrary()
   shipBundle(1, skillFiles('Description', 'Usage', { 'refs/a.md': 'notes' }))
   try {
     await pushSkills(await boot(), manager)
     const name = (await skillOf(await boot())).name
-    const copy = library.list({ spaceId: null }).groups.flatMap(group => group.copies).find(item => item.name === name)!
+    const copy = library.runtimeCopies(null).find(item => item.name === name)!
     expect(existsSync(join(root, '.agents', 'skills', name, '.halo-tool-skill.json'))).toBe(true)
     const detail = library.read({ id: copy.id, spaceId: null })
     expect(detail.files.map(file => file.path).sort()).toEqual(['SKILL.md', 'refs/a.md'])

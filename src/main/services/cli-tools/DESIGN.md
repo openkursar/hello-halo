@@ -345,8 +345,8 @@ started with. A store directory this process gave launchers to may still be
 running a command, so removing its version defers the files to
 `pendingCleanup` (deleted at the next start); a version that never had
 launchers in this process is deleted at once, and one that cannot be deleted
-now also waits. `launchedDirs()` exposes that set; the management view shows
-such a version as in use.
+now also waits. `launchedDirs()` exposes that set; the management view marks
+such a version `inUse`, and the UI keeps that housekeeping to itself.
 
 ### Delivery bundles (`contract/bundle.ts`)
 
@@ -443,7 +443,10 @@ names, description and commands, so Apps reads guides only for tools whose
 skill changed. `onDidChangeCurrentTools` fires after committing a change to
 the usable set (launchers already written); changes during catalog delivery are
 batched. `describeToolSkills(state)` and `previewPackage` provide management
-summaries, not skill files.
+summaries, not skill files. `readToolGuide(state, id)` reads, when a tool's
+detail opens, the guide its current version brings — the bundle's SKILL.md,
+else the package guide, without frontmatter, up to `GUIDE_MAX_BYTES` and
+never the launcher header.
 
 ## Host wiring (`host.ts`)
 
@@ -548,7 +551,8 @@ for 10 minutes. `preview` and `register` take that id.
   deleted, and the call returns `{ deferred }`. `prepare` runs
   `collectPendingCleanup` at the next start. A re-import of the same directory
   takes it out of the list. An empty list is removed from the state, so a
-  state that never deleted anything is byte-identical to before.
+  state that never deleted anything is byte-identical to before. The overview
+  does not report it: waiting files are housekeeping, not something to act on.
 
 **Registered existing programs (F04).**
 - A program is stored as a version named `external` with `external: { path,
@@ -566,7 +570,7 @@ for 10 minutes. `preview` and `register` take that id.
   marked `changed: modified|missing` and loses its launcher and skill until
   `reconfirmExternal` records the new fingerprint, which is part of the
   `launchKey`.
-- The UI marks the command "existing program, not managed by Halo".
+- The UI marks the version "program on this computer, not managed by Halo".
 
 **Catalog status.** `applyCatalogStatus` replaces `applyCatalogRevocations`
 for full catalog reads (the old call still exists for revocation-only data).
@@ -623,12 +627,18 @@ therefore loses disables, a registered program stops working until the newer
 build is back, and the older build's own session views come back alongside
 `tools/`.
 
-**UI entry point.** Capability library (`AppsPage` → Library) gets a third
-segment, "Command-line tools", next to Skills and MCP connections. Tools are
-capabilities an agent uses, like skills and MCP servers. The library works
-with or without a store, while the catalog is a store surface. Catalog
-installs stay in the store; the library shows installed tools from every
-source, plus their catalog status and updates.
+**UI entry point.** Capability library (`AppsPage` → Library) has a third
+segment, "Command-line tools", next to Skills and MCP connections. A tool is a
+command handed to the AI, not a skill: the segment stays its own and is an
+advanced surface the user rarely needs. The library works with or without a
+store, while the catalog is a store surface. Catalog installs stay in the
+store; the library shows installed tools from every source, plus their catalog
+status and updates. A tool's skill belongs to the tool and is not listed in the
+skill library (`apps/skills/DESIGN.md`); the tool's detail shows its guide
+(`cliToolsGuide`). A tool shipped with the build or delivered by the
+administrator is "built in" to the user, keeps itself current and offers no
+version choice; versions are offered only where the user brought one (an
+installed store tool, an imported package or a registered program beside it).
 
 ## Relation to external-runtime
 
@@ -673,7 +683,8 @@ hashed in 4 MiB slices, so a large delivery never stalls windows or IPC.
   stored bundle skill, re-hashed, or the package guide up to 64 KiB) of each
   tool whose skill changed.
 - **Management view:** opening it reads, per tool, at most one SKILL.md head
-  and one guide head to show the current skill.
+  and one guide head to show the current skill. Opening one tool's detail
+  reads that tool's guide once, up to 64 KiB.
 - **Verification:** `verifyVersion` re-hashes a version on request only.
 
 ## Known limits

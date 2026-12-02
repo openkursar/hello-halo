@@ -207,7 +207,7 @@ describe('managed CLI skill lifecycle', () => {
     expect(manager.listManagedToolSkillFolders()).toContain(dirname(file))
   })
 
-  it('installs globally, keeps the same file on no-op, updates in place without undoing pause, and trashes untouched files on removal', async () => {
+  it('installs globally, keeps the same file on no-op, updates in place, lifts a pause set on the skill alone, and trashes untouched files on removal', async () => {
     await manager.reconcileManagedToolSkill(input)
     const record = currentRecord()
     expect(record.userOverrides.skill?.owners).toEqual([toolOwner])
@@ -218,10 +218,16 @@ describe('managed CLI skill lifecycle', () => {
     await manager.reconcileManagedToolSkill(input)
     expect(statSync(file).ino).toBe(stat.ino)
     expect(statSync(file).mtimeMs).toBe(stat.mtimeMs)
+    // Only the tool turns its skill on and off: a pause set on the skill itself does not survive the next pass.
     manager.pause(record.id)
+    expect(manager.listManagedToolSkillFolders()).toEqual([])
     await manager.reconcileManagedToolSkill({ ...input, body: 'Updated' })
-    expect(currentRecord()).toMatchObject({ id: record.id, status: 'paused' })
+    expect(currentRecord()).toMatchObject({ id: record.id, status: 'active' })
+    expect(manager.listManagedToolSkillFolders()).toContain(dirname(file))
     expect(readFileSync(file, 'utf8')).toBe(content('Updated'))
+    manager.pause(record.id)
+    expect(await manager.reconcileManagedToolSkill({ ...input, body: 'Updated' })).toBe(file)
+    expect(currentRecord().status).toBe('active')
     await manager.removeManagedToolSkill(input.toolId)
     expect(trash).toHaveBeenCalledOnce()
     expect(existsSync(file)).toBe(false)

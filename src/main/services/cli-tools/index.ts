@@ -33,6 +33,7 @@ export {
   getPreparedCurrentToolsRevision,
   onDidChangeCurrentTools,
   readCurrentToolSkills,
+  readCliToolGuide,
   readCliToolState,
   recordCliDeliveryFailure,
 } from './host'

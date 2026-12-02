@@ -1,6 +1,6 @@
 import { rpcMethod } from '../define'
 import type {
-  CliExternalPick, CliPackagePreviewView, CliRegisterExternalInput, CliToolsOverview, CliToolsResult,
+  CliExternalPick, CliPackagePreviewView, CliRegisterExternalInput, CliToolGuide, CliToolsOverview, CliToolsResult,
 } from '../../types/cli-tools'
 
 /**
@@ -11,6 +11,7 @@ import type {
  */
 export const cliToolsRpc = {
   cliToolsOverview: rpcMethod<[], CliToolsOverview>('cli-tools:overview'),
+  cliToolsGuide: rpcMethod<[input: { id: string }], CliToolsResult<CliToolGuide>>('cli-tools:guide'),
   cliToolsSetCurrent: rpcMethod<[input: { id: string; version: string }], CliToolsResult<CliToolsOverview>>('cli-tools:set-current'),
   cliToolsSetDisabled: rpcMethod<[input: { id: string; disabled: boolean }], CliToolsResult<CliToolsOverview>>('cli-tools:set-disabled'),
   cliToolsRemoveVersion: rpcMethod<[input: { id: string; version: string }], CliToolsResult<CliToolsOverview>>('cli-tools:remove-version'),

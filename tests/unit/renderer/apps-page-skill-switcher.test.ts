@@ -61,6 +61,10 @@ vi.mock('../../../src/renderer/components/apps/ManualAddDialog', () => ({ Manual
 vi.mock('../../../src/renderer/components/apps/SkillInstallDialog', () => ({ SkillInstallDialog: () => null }))
 vi.mock('../../../src/renderer/components/apps/UninstalledDetailView', () => ({ UninstalledDetailView: () => null }))
 vi.mock('../../../src/renderer/components/team', () => ({ TeamTabContent: () => null }))
+vi.mock('../../../src/renderer/components/apps/CliToolsWall', () => ({ CliToolsWall: () => null }))
+vi.mock('../../../src/renderer/components/apps/CliToolDetail', () => ({ CliToolDetail: () => null }))
+vi.mock('../../../src/renderer/components/apps/CliToolDetailSwitcher', () => ({ CliToolDetailSwitcher: () => null }))
+vi.mock('../../../src/renderer/stores/cli-tools.store', () => ({ useCliToolsStore: (select: any) => select({ overview: null }) }))
 import { AppsPage } from '../../../src/renderer/pages/AppsPage'
 import { SkillCardWall } from '../../../src/renderer/components/apps/SkillCardWall'
 import { SkillDetailSwitcher } from '../../../src/renderer/components/apps/SkillDetailSwitcher'

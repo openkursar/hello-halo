@@ -659,6 +659,7 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
 
   // Local command-line tools
   cliToolsOverview: CliToolsRpcClient['cliToolsOverview']
+  cliToolsGuide: CliToolsRpcClient['cliToolsGuide']
   cliToolsSetCurrent: CliToolsRpcClient['cliToolsSetCurrent']
   cliToolsSetDisabled: CliToolsRpcClient['cliToolsSetDisabled']
   cliToolsRemoveVersion: CliToolsRpcClient['cliToolsRemoveVersion']

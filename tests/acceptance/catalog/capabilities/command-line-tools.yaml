@@ -14,6 +14,8 @@ references:
   - tests/e2e/specs/cli-tools-skill-packaged.spec.ts
   - tests/e2e/specs/cli-tools-preset-packaged.spec.ts
   - tests/e2e/specs/cli-tools-lifecycle-packaged.spec.ts
+  - tests/e2e/specs/acceptance-cli-tools-library.spec.ts
+  - src/renderer/components/apps/DESIGN.md
 promises:
   together:
     en: A tool and its skill are installed, updated and removed together; the skill names the tool's launcher by absolute path and carries the tool's guide.
@@ -27,7 +29,33 @@ promises:
   organization:
     en: When organization sign-in is configured, the AI is told which organization tools are ready, and how I sign in, only when that changes.
     zh: 配置了组织登录时，只在状态变化时告诉 AI 哪些组织工具可用以及我如何登录。
+  manage:
+    en: Under Command-line tools I see each tool the way I see a skill or an MCP server — what it is, whether it runs and one switch — with its commands and guide one click away. A tool that came with Halo is marked built in and keeps itself current without a version to pick, and its skill is not listed again among my skills.
+    zh: 在「命令行工具」里，每个工具像技能、MCP 一样呈现——是什么、能不能用、一个开关——命令和使用指南点一下就能看到。随 Halo 自带的工具标为内置，自己保持最新，不需要挑版本；它的技能不会在我的技能里再出现一次。
 scenarios:
+  - id: capabilities.command-line-tools.library
+    title:
+      en: See, open and turn off a built-in tool in the capability library
+      zh: 在能力库中查看、打开并停用一个内置工具
+    verifies:
+      - manage
+    platforms:
+      - darwin
+      - linux
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    preconditions:
+      - en: The application starts in an isolated profile with one bundled tool whose package brings a usage guide.
+        zh: 应用在隔离资料中启动，随包附带一个工具，其包内带有使用指南。
+    steps:
+      - en: Open Capability library, then Command-line tools; open the tool, turn it off from its detail, go back, then open Skills.
+        zh: 打开能力库的「命令行工具」，打开该工具，在详情里停用，返回后再打开「技能」。
+    expected:
+      - en: The card shows the tool's name, command, purpose, Built-in and its version, with no status or delivery badge; the detail shows the commands and the guide and no versions to choose; after turning it off the card says Disabled; the Skills wall does not list the tool's skill.
+        zh: 卡片显示工具名称、命令、用途、「内置」和版本，没有状态或下发标记；详情显示命令和使用指南，没有可选的版本；停用后卡片显示「已禁用」；技能页不列出该工具的技能。
   - id: capabilities.command-line-tools.skill-runs-tool
     title:
       en: Load a bundled tool's skill and run the command it names

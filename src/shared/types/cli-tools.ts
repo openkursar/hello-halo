@@ -75,10 +75,16 @@ export interface CliToolsOverview {
   available: boolean
   tools: CliToolView[]
   signature: CliSignatureMode
-  /** Removed versions whose files wait for running tasks to finish. */
-  pendingCleanup: number
   /** Versions the administrator delivers that this device refused; retried once the administrator replaces them. */
   deliveryFailures: CliDeliveryFailureView[]
+}
+
+/** The usage guide a tool's current version brings, as written by its publisher; read when a tool's detail opens. */
+export interface CliToolGuide {
+  /** Markdown without frontmatter; null when the version brings no guide. */
+  guide: string | null
+  /** The guide is longer than what is shown. */
+  truncated: boolean
 }
 
 export interface CliDeliveryFailureView {

@@ -44,7 +44,7 @@ import { applyCatalogStatus, recordDeliveryFailure, type CatalogToolStatus } fro
 import {
   launcherPath, readInstallRecord, recordSkillLocation, removeLegacyViews, syncLaunchersLocked,
 } from './launchers/writer'
-import { currentToolSkills, describeToolSkills, type CliToolSkillSummary } from './skills'
+import { currentToolSkills, describeToolSkills, readToolGuide, type CliToolSkillSummary } from './skills'
 
 export interface CliToolStoreOptions {
   /** Directory the store owns exclusively. */
@@ -321,5 +321,10 @@ export class CliToolStore {
   /** Skill summaries for the management view, including disabled tools. */
   describeToolSkills(state: CliToolState): Promise<Record<string, CliToolSkillSummary>> {
     return describeToolSkills(this.ctx, state)
+  }
+
+  /** The usage guide of a tool's current version for the management view (see `readToolGuide`). */
+  readToolGuide(state: CliToolState, id: string): Promise<{ text: string; truncated: boolean } | null> {
+    return readToolGuide(this.ctx, state, id)
   }
 }

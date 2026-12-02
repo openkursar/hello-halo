@@ -7,7 +7,7 @@
 
 import { useState, useMemo, useCallback, useEffect } from 'react'
 import { api } from '../../api'
-import { ArrowLeft, ChevronDown, ChevronUp, Loader2, Check, Download, AlertCircle, RotateCcw, Globe, User } from 'lucide-react'
+import { ChevronDown, ChevronUp, Loader2, Check, Download, AlertCircle, RotateCcw, Globe, User } from 'lucide-react'
 import { useAppsPageStore } from '../../stores/apps-page.store'
 import { useAppStore } from '../../stores/app.store'
 import { useAppsStore } from '../../stores/apps.store'
@@ -25,6 +25,7 @@ import { AppTypeTag } from './AppTypeTag'
 import { AppTypeIcon } from './AppTypeIcon'
 import { installVerb, installedVerb } from './install-verb'
 import { StoreDocumentation } from './StoreDocumentation'
+import { BackToStore } from './BackToStore'
 import { SkillFileTree } from './SkillFileTree'
 import { openSkillInComposer } from '../../utils/conversation-navigation'
 import type { AppType } from '../../../shared/apps/spec-types'
@@ -48,21 +49,6 @@ function DependencyRow({ type, name, reason }: { type: AppType; name: string; re
         {reason && <p className="text-xs text-muted-foreground mt-0.5 truncate">{reason}</p>}
       </div>
     </div>
-  )
-}
-
-/** Borderless muted back link, positioned inside the centered detail column
- * (matches the mockup's `.btn-back`, not a full-width header bar). */
-function BackToStore({ onClick }: { onClick: () => void }) {
-  const { t } = useTranslation()
-  return (
-    <button
-      onClick={onClick}
-      className="flex items-center gap-1.5 text-[13px] text-muted-foreground hover:text-primary transition-colors"
-    >
-      <ArrowLeft className="w-3.5 h-3.5" />
-      {t('Back to Store')}
-    </button>
   )
 }
 

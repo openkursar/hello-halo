@@ -165,6 +165,8 @@ interface AppsPageState {
   storeMineOpen: boolean
   /** True when the store's command-line tools tab is selected. */
   storeCliOpen: boolean
+  /** The command-line tool whose store detail is open, on that tab. */
+  storeCliSelectedId: string | null
   storeSelectedSlug: string | null
   storeAutoInstall: boolean
   /** Pending "open the publish dialog pre-selected on this installed app"
@@ -210,6 +212,7 @@ interface AppsPageState {
   setStoreTypeFilter: (type: AppType | null) => void
   setStoreMineOpen: (open: boolean) => void
   setStoreCliOpen: (open: boolean) => void
+  setStoreCliSelectedId: (id: string | null) => void
   /**
    * Switch to the Marketplace tab pre-filtered by the given app type and
    * force a fresh fetch so the listing matches the new filter. Use this
@@ -219,6 +222,8 @@ interface AppsPageState {
    * never forget the reload step.
    */
   openMarketplaceFilteredBy: (type: AppType | null) => Promise<void>
+  /** Open the store on its command-line tools tab, the way `openMarketplaceFilteredBy` opens a type's tab. */
+  openMarketplaceCliTools: () => void
   selectStoreApp: (slug: string, autoInstall?: boolean) => Promise<void>
   clearStoreSelection: () => void
   /** Consume the "open install dialog on arrival" intent set by a card's install button. */
@@ -263,6 +268,7 @@ export const useAppsPageStore = create<AppsPageState>()(
   storeHasMore: false,
   storeMineOpen: false,
   storeCliOpen: false,
+  storeCliSelectedId: null,
   storeSelectedSlug: null,
   storeAutoInstall: false,
   storePublishIntent: null,
@@ -545,7 +551,8 @@ export const useAppsPageStore = create<AppsPageState>()(
 
   setStoreTypeFilter: (type) => set({ storeTypeFilter: type }),
   setStoreMineOpen: (open) => set({ storeMineOpen: open }),
-  setStoreCliOpen: (open) => set({ storeCliOpen: open }),
+  setStoreCliOpen: (open) => set({ storeCliOpen: open, storeCliSelectedId: null }),
+  setStoreCliSelectedId: (id) => set({ storeCliSelectedId: id }),
 
   openMarketplaceFilteredBy: async (type) => {
     // Set the filter before kicking off the fetch so the marketplace UI
@@ -559,6 +566,12 @@ export const useAppsPageStore = create<AppsPageState>()(
     set({ storeTypeFilter: type, storeCliOpen: false })
     useAppStore.getState().navigate('store')
     await get().loadStoreApps()
+  },
+
+  openMarketplaceCliTools: () => {
+    abandonStoreDetail()
+    set({ storeCliOpen: true, storeCliSelectedId: null, storeMineOpen: false, storeSelectedSlug: null, storeSearchQuery: '' })
+    useAppStore.getState().navigate('store')
   },
 
   selectStoreApp: async (slug, autoInstall = false) => {

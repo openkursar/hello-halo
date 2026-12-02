@@ -600,6 +600,12 @@ export function createManagedToolSkillLifecycle(store: AppManagerDeps['store'], 
       relinquish(app, state, reason)
       return false
     }
+    // Only the tool turns its skill on and off; a pause set on the skill itself, possible while the library listed it, is lifted.
+    if (app.status === 'paused') {
+      commit(app, state, { status: 'active' })
+      app = store.getById(id)!
+      console.log('[SkillLifecycle] Resumed a CLI skill paused on its own; its tool turns it on and off', { toolId })
+    }
     if (state.managedTool.removalId) {
       await finishRemoval(app, state)
       if (store.getById(id)) return false

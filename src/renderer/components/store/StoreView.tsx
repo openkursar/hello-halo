@@ -18,6 +18,7 @@ import { StoreDiscover } from './StoreDiscover'
 import { StoreDetail } from './StoreDetail'
 import { StoreMine } from './StoreMine'
 import { StoreCliTools } from './StoreCliTools'
+import { StoreCliToolDetail } from './StoreCliToolDetail'
 import { StoreSkeletonGrid } from './StoreSkeletonGrid'
 import { useTranslation } from '../../i18n'
 
@@ -28,6 +29,7 @@ export function StoreView() {
   const storeSelectedSlug = useAppsPageStore(state => state.storeSelectedSlug)
   const storeMineOpen = useAppsPageStore(state => state.storeMineOpen)
   const storeCliOpen = useAppsPageStore(state => state.storeCliOpen)
+  const storeCliSelectedId = useAppsPageStore(state => state.storeCliSelectedId)
   const storeApps = useAppsPageStore(state => state.storeApps)
   const storeTypeFilter = useAppsPageStore(state => state.storeTypeFilter)
   const storeSearchQuery = useAppsPageStore(state => state.storeSearchQuery)
@@ -64,6 +66,13 @@ export function StoreView() {
   // Command-line tools tab: its own catalog, so no category bar and no store
   // loading or error states.
   if (storeCliOpen && !storeSelectedSlug && !storeMineOpen) {
+    if (storeCliSelectedId) {
+      return (
+        <div className="flex-1 flex flex-col overflow-hidden">
+          <StoreCliToolDetail toolId={storeCliSelectedId} />
+        </div>
+      )
+    }
     return (
       <div className="flex-1 flex flex-col overflow-hidden">
         <StoreHeader onRefresh={() => setCliReloadKey(key => key + 1)} />

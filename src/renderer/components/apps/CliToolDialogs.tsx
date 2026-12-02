@@ -102,12 +102,12 @@ export function CliImportDialog({ preview, signatureUnchecked = false, publisher
         {!blocked && hasCurrent && (
           <div className="rounded-lg border border-border px-3 py-2 text-xs">
             <p>{t('This tool already uses {{version}} ({{source}}). Importing keeps that choice unless you set this one as current.', {
-              version: preview.existing!.currentSource === 'external' ? t('Existing program') : preview.existing!.current,
+              version: preview.existing!.currentSource === 'external' ? t('Program on this computer') : preview.existing!.current,
               source: preview.existing!.currentSource ? sourceLabel(t, preview.existing!.currentSource) : '',
             })}</p>
             <label className="mt-1.5 flex items-center gap-2">
               <input type="checkbox" checked={makeCurrent} onChange={e => setMakeCurrent(e.target.checked)} />
-              {t('Set as current (applies to the next command)')}
+              {t('Set as current')}
             </label>
           </div>
         )}
@@ -141,7 +141,7 @@ export function CliExternalDialog({ pick, onClose, onSubmit }: {
   const commandValid = COMMAND_PATTERN.test(command)
 
   return (
-    <CapabilityDialog title={t('Add existing program')} onClose={onClose}>
+    <CapabilityDialog title={t('Add a program on this computer')} onClose={onClose}>
       <form className="space-y-3 p-4 text-sm" data-testid="cli-external-form"
         onSubmit={async e => {
           e.preventDefault()

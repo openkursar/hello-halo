@@ -98,6 +98,24 @@ describe('scoped skill catalog with real files', () => {
     expect(manager.updateSkillRecord).not.toHaveBeenCalled()
   })
 
+  it('leaves a command-line tool\'s own skill out of the library list but not out of what the AI loads', () => {
+    const toolOwned = (id: string, name: string) => {
+      const app = record(id, null, put(join(root, '.agents', 'skills', name, 'SKILL.md'), content(name)), 'store', name)
+      app.userOverrides.skill!.owners = [{ kind: 'cli-tool', id: 'example.tool', name: 'Example Tool' }]
+      return app
+    }
+    records.push(toolOwned('tool-only', 'halo-example-example-tool'), toolOwned('tool-shared', 'shared-name'))
+    const mine = put(join(work, '.agents', 'skills', 'shared-name', 'SKILL.md'), content('shared-name', 'My own copy'))
+
+    const inventory = listSkillInventory(context, { spaceId: 'space' })
+    expect(inventory.groups.map(group => group.name)).toEqual(['shared-name'])
+    expect(inventory.total).toBe(1)
+    const shared = inventory.groups[0]
+    expect(shared.copies.map(copy => copy.path)).toEqual([mine])
+    expect(shared).toMatchObject({ source: 'mine', description: 'My own copy', effectiveId: shared.copies[0].id })
+    expect(effectiveSkillCatalog(context).map(entry => entry.name).sort()).toEqual(['halo-example-example-tool', 'shared-name'])
+  })
+
   it('deduplicates .agents/.claude aliases to one canonical copy without a false conflict', () => {
     const path = put(join(work, '.agents', 'skills', 'report', 'SKILL.md'), content('report'))
     mkdirSync(join(work, '.claude'), { recursive: true })

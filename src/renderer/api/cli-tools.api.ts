@@ -10,6 +10,7 @@ async function desktop<T>(operation: () => Promise<T>): Promise<T> {
 
 export const cliToolsApi: RpcClient<typeof cliToolsRpc> = {
   cliToolsOverview: () => isElectron() ? desktop(() => window.halo.cliToolsOverview()) : httpRequest('POST', '/api/cli-tools/overview', {}),
+  cliToolsGuide: input => isElectron() ? desktop(() => window.halo.cliToolsGuide(input)) : httpRequest('POST', '/api/cli-tools/guide', { ...input }),
   cliToolsSetCurrent: input => isElectron() ? desktop(() => window.halo.cliToolsSetCurrent(input)) : httpRequest('POST', '/api/cli-tools/set-current', { ...input }),
   cliToolsSetDisabled: input => isElectron() ? desktop(() => window.halo.cliToolsSetDisabled(input)) : httpRequest('POST', '/api/cli-tools/set-disabled', { ...input }),
   cliToolsRemoveVersion: input => isElectron() ? desktop(() => window.halo.cliToolsRemoveVersion(input)) : httpRequest('POST', '/api/cli-tools/remove-version', { ...input }),

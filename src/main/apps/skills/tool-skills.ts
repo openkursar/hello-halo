@@ -26,8 +26,9 @@ interface ToolSkillSyncDeps {
   staleToolIds?(): string[]
 }
 
-// 2: skills carry the tool's own name, so every tool skill is passed through once.
-const STAMP_VERSION = 2
+// Each bump passes every tool skill through once. 2: skills carry the tool's own name.
+// 3: a tool skill paused on its own, which the library no longer offers, is resumed.
+const STAMP_VERSION = 3
 const HEADER_BYTES = 256
 const MAX_STAMP_BYTES = 1024 * 1024
 const CHANGE_DELAY_MS = 100

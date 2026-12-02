@@ -379,6 +379,27 @@ async function describeSkill(ctx: CliToolContext, id: string, record: CliToolVer
   }
 }
 
+/**
+ * The usage guide of a tool's current version as the management view shows
+ * it: the bundle's SKILL.md, else the package guide, without frontmatter and
+ * without the launcher paths the skill adds. Read up to the guide limit;
+ * null when the version brings no guide.
+ */
+export async function readToolGuide(ctx: CliToolContext, state: CliToolState, id: string): Promise<{ text: string; truncated: boolean } | null> {
+  const tool = state.tools[id]
+  const record = tool?.current ? tool.versions[tool.current] : undefined
+  if (!record) return null
+  const path = record.skill ? ctx.path('skills', record.skill.sha256, 'SKILL.md') : packageGuidePath(ctx, record)
+  if (!path) return null
+  const [text, size] = await Promise.all([readGuide(path), fsp.stat(path).then(info => info.size, () => 0)])
+  if (text === null) {
+    ctx.log.error('[CliTools] Guide unreadable for the management view', { tool: id })
+    return null
+  }
+  const body = splitGuide(text).body.trim()
+  return body ? { text: body, truncated: size > GUIDE_MAX_BYTES } : null
+}
+
 /** Skill summaries for the management view, including disabled tools. */
 export async function describeToolSkills(ctx: CliToolContext, state: CliToolState): Promise<Record<string, CliToolSkillSummary>> {
   const result: Record<string, CliToolSkillSummary> = {}
