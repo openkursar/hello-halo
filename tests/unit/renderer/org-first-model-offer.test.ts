@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import type { OrgSignInState } from '../../../src/shared/types/enterprise-identity'
 
 const env = vi.hoisted(() => ({
-  desktop: true, offered: true, mobile: false,
+  desktop: true, offered: true, mobile: false, pinned: false,
   state: null as OrgSignInState | null,
   sources: [] as unknown[],
   stored: new Map<string, string>(),
@@ -30,21 +30,25 @@ vi.mock('../../../src/renderer/stores/org-sign-in.store', () => {
 })
 vi.mock('../../../src/renderer/stores/app.store', () => {
   const store = () => ({
-    config: { aiSources: { version: 2, currentId: null, sources: env.sources } },
+    config: { aiSources: { version: 2, currentId: null, sources: env.sources, groups: env.pinned ? [{ id: 'group', name: 'Daily', members: [] }] : [] } },
     navigate: vi.fn(), setConfig: vi.fn(),
   })
   return { useAppStore: Object.assign((select?: (value: ReturnType<typeof store>) => unknown) => select ? select(store()) : store(), { getState: store }) }
 })
 vi.mock('../../../src/renderer/stores/apps.store', () => ({ useAppsStore: (select: (value: { apps: [] }) => unknown) => select({ apps: [] }) }))
 vi.mock('../../../src/renderer/stores/chat.store', () => {
-  const state = { currentSpaceId: null, conversationCache: new Map() }
+  const state = { currentSpaceId: null, conversationCache: new Map(), sessionInitInfo: new Map() }
   return {
     useChatStore: Object.assign((select?: (value: typeof state) => unknown) => select ? select(state) : state, { getState: () => state }),
     selectActiveConversationId: () => null,
     useIsGenerating: () => false,
   }
 })
-vi.mock('../../../src/renderer/hooks/useActiveModelTarget', () => ({ useActiveModelTarget: () => ({ kind: 'none' }) }))
+vi.mock('../../../src/renderer/hooks/useActiveModelTarget', () => ({
+  useActiveModelTarget: () => env.pinned
+    ? { kind: 'conversation', conversationId: 'c1', conversation: { id: 'c1', modelSourceId: 'group', modelId: 'halo-auto' } }
+    : { kind: 'none' },
+}))
 vi.mock('../../../src/renderer/hooks/useIsMobile', () => ({ useIsMobile: () => env.mobile }))
 vi.mock('../../../src/renderer/hooks/useFreshModelCatalogs', () => ({ useFreshModelCatalogs: () => {} }))
 vi.mock('../../../src/renderer/hooks/useConversationGroupRoute', () => ({ useConversationGroupRoute: () => null }))
@@ -78,6 +82,7 @@ beforeEach(() => {
   env.desktop = true
   env.offered = true
   env.mobile = false
+  env.pinned = false
   env.state = signedOut
   env.sources = []
   env.stored.clear()
@@ -90,10 +95,17 @@ describe('the model picker with no AI source', () => {
     expect(html).toContain('data-testid="org-model-offer"')
     expect(html).toContain('Trial models')
     expect(html).toContain('Included with Example Org')
-    expect(html).toContain('No setup needed — sign in and start. The same sign-in also opens intranet tools.')
+    expect(html).toContain('No setup needed — sign in and start. The same sign-in also opens Example Org.')
     expect(html).toMatch(/<button[^>]*>Example Org<\/button>/)
     expect(html.indexOf('org-model-offer')).toBeLessThan(html.indexOf('Set up another AI source'))
     expect(html).not.toContain('Configure AI Source')
+  })
+
+  it('names the configured entry rather than the sign-in in the offer', () => {
+    env.state = { ...signedOut, entryLabel: 'Workspace tools' }
+    const html = sheet()
+    expect(html).toContain('Included with Example Org')
+    expect(html).toContain('The same sign-in also opens Workspace tools.')
   })
 
   it('is as before without the sign-in, on a remote client, with a source, or once signing in is not the way', () => {
@@ -124,6 +136,20 @@ describe('the model button with no AI source', () => {
     const html = button()
     expect(html).toContain('aria-label="No model configured"')
     expect(html).toContain('bg-halo-warning')
+  })
+
+  it('keeps an empty pinned group on remote clients and offers a first model on desktop', () => {
+    env.pinned = true
+    env.desktop = false
+    expect(button()).toContain('aria-label="Daily · Auto"')
+    expect(button()).not.toContain('bg-halo-warning')
+    expect(sheet()).toMatch(/<p[^>]*>Daily · Auto<\/p>/)
+    env.desktop = true
+    expect(button()).toContain('aria-label="No model configured"')
+    expect(sheet()).toContain('org-model-offer')
+    env.pinned = false
+    env.desktop = false
+    expect(button()).toContain('aria-label="No model configured"')
   })
 
   it('is unchanged without the sign-in or with a source', () => {

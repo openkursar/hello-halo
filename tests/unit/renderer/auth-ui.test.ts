@@ -128,7 +128,7 @@ afterEach(() => { vi.restoreAllMocks() })
 async function settings() {
   const runner = new ComponentRunner()
   const setConfig = vi.fn()
-  const render = () => runner.render(() => AISourcesSection({ config: config(), setConfig }))
+  const render = () => runner.render(() => AISourcesSection({ config: config(), setConfig, onOpenMailboxSettings: vi.fn() }))
   render()
   await flush()
   return { runner, render, setConfig }

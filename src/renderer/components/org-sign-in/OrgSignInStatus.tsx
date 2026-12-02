@@ -1,20 +1,17 @@
 /**
- * OrgSignInStatus — "Intranet tools" at the composer's bottom left, beside
- * Knowledge: what the organization sign-in opens, and the place to sign in from
- * while chatting. It stays, and cannot be dismissed; while something needs the
- * person (not signed in, expired, mailbox setup) it carries an amber mark. A
- * build without organization sign-in mounts nothing and makes no request.
+ * The sign-in entry stays beside Knowledge, marked while the person needs to
+ * sign in or set up mail. An unconfigured build makes no state request.
  */
 import { useEffect, useState } from 'react'
 import { ArrowLeftRight, Briefcase, CircleAlert, Loader2 } from 'lucide-react'
-import { useTranslation } from '../../i18n'
+import { getCurrentLanguage, useTranslation } from '../../i18n'
 import { isElectron } from '../../api/transport'
 import { orgSignInOffered } from '../../api/enterprise-identity.api'
 import { useOrgSignInStore } from '../../stores/org-sign-in.store'
 import { useAppStore } from '../../stores/app.store'
 import { hasAnyAISource } from '../../types'
 import { ComposerDetailsPopover } from '../chat/ComposerDetailsPopover'
-import { orgAccountSignedInDirectly, orgIndicatorView, orgMailByHandCapability, orgMailboxSetupCapability } from './org-sign-in-view'
+import { orgAccountSignedInDirectly, orgEntryLabel, orgIndicatorView, orgMailByHandCapability, orgMailboxSetupCapability } from './org-sign-in-view'
 import { OrgCapabilityList } from './OrgCapabilityList'
 import { OrgSignInNotice } from './OrgSignInNotice'
 import { OrgSignInProgress } from './OrgSignInProgress'
@@ -57,7 +54,7 @@ function OrgSignInIndicator() {
         : t('Sign in again'))
     : view.tone === 'pending' ? t('Checking {{name}} sign-in', { name })
       : null
-  const entry = t('Intranet tools')
+  const entry = orgEntryLabel(state, getCurrentLanguage(), name)
 
   const busy = state?.signingIn || view.tone === 'pending'
   const attention = view.tone === 'attention'

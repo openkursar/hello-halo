@@ -11,7 +11,6 @@ import { api } from '../../api'
 import { isElectron } from '../../api/transport'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { useOrgSignInStore } from '../../stores/org-sign-in.store'
-import { useAppStore } from '../../stores/app.store'
 import { Disclosure } from '../ui/Disclosure'
 import { OrgCapabilityList } from './OrgCapabilityList'
 import { OrgSignInNotice } from './OrgSignInNotice'
@@ -38,11 +37,12 @@ interface OrgAccountCardProps {
   onToggle: () => void
   onChoose: () => void
   onEdit: () => void
+  onOpenMailboxSettings: () => void
   /** The mail capability whose mailbox still needs its client password set up. */
   mailboxSetup?: string
 }
 
-export function OrgAccountCard({ account, organizationSources, chosen, expanded, busy, editor, onToggle, onChoose, onEdit, mailboxSetup }: OrgAccountCardProps) {
+export function OrgAccountCard({ account, organizationSources, chosen, expanded, busy, editor, onToggle, onChoose, onEdit, onOpenMailboxSettings, mailboxSetup }: OrgAccountCardProps) {
   const { t } = useTranslation()
   const state = useOrgSignInStore(s => s.state)
   const readFailed = useOrgSignInStore(s => s.readFailed)
@@ -61,7 +61,6 @@ export function OrgAccountCard({ account, organizationSources, chosen, expanded,
   const language = getCurrentLanguage()
   const disabled = busy || working
   const modelAccounts = useOrgModelAccountList(organizationSources, disabled)
-  const openWorkMailboxSettings = useAppStore(s => s.openWorkMailboxSettings)
   const mailByHand = signedInDirectly ? undefined : orgMailByHandCapability(state)
 
   const run = async (action: () => Promise<unknown>) => {
@@ -175,7 +174,7 @@ export function OrgAccountCard({ account, organizationSources, chosen, expanded,
               capability: mailboxSetup,
               open: () => document.getElementById(WORK_MAILBOX_ANCHOR)?.scrollIntoView({ behavior: 'smooth', block: 'center' }),
             } : undefined}
-            byHand={mailByHand ? { capability: mailByHand, open: openWorkMailboxSettings } : undefined}
+            byHand={mailByHand ? { capability: mailByHand, open: onOpenMailboxSettings } : undefined}
           />}
           <OrgSignInProgress />
 

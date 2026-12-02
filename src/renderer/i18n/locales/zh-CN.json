@@ -2366,7 +2366,7 @@
   "No messages in this session": "此会话中暂无消息",
   "No messages yet": "暂无消息",
   "No model available yet. Sign in to {{name}} to start right away.": "还没有可用的模型。{{name}} 后就能直接开始。",
-  "No model available yet. Switch sign-in with {{name}} to get started.": "还没有可用的模型。请在{{name}}中切换登录方式以使用体验模型。",
+  "No model available yet. Switch sign-in with {{name}} to get started.": "还没有可用的模型。请在{{name}}中切换登录方式后即可开始。",
   "No model configured": "未配置模型",
   "No model is available right now": "暂时没有可用的模型",
   "No model selected": "未选择模型",

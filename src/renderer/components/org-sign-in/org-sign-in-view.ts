@@ -1,8 +1,13 @@
 import type { OrgCapabilityStatus, OrgModelAccountView, OrgSignInState } from '../../../shared/types/enterprise-identity'
+import { resolveLocalizedText } from '../../../shared/types/ai-sources'
 import type { AISource, HaloConfig } from '../../types'
 
 export type OrgIndicatorTone = 'hidden' | 'pending' | 'muted' | 'attention' | 'ok'
 export type OrgSignInNotice = 'pending' | 'withdrawal' | 'incompatible' | 'temporary' | 'issue-failed' | 'read-failed'
+
+export function orgEntryLabel(state: OrgSignInState | null, language: string, name: string): string {
+  return (state?.entryLabel && resolveLocalizedText(state.entryLabel, language)) || name
+}
 
 /** The organization's model account signed in through the account's own login, which holds its own token. */
 export function orgAccountSignedInDirectly(account: Pick<AISource, 'signedInWith' | 'accessToken'> | undefined): boolean {

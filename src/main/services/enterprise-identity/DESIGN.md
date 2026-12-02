@@ -87,9 +87,10 @@ its capability stands. Only not connected offers a retry, which asks the AI
 sources manager to exchange once more and names a failure there; an expired
 capability is signed in again from the card's own action. Nothing retries on a
 timer. The account is the organization's and always carries the sign-in's
-name from the build's configuration; its editor offers no name. The composer offers
-the sign-in as "Intranet tools" beside Knowledge; the selected model's quota stays
-with the model. The AI sources
+name from the build's configuration; its editor offers no name. The entry beside
+Knowledge, its card title and the first-model offer use the optional `entryLabel`
+in the client's interface language, falling back to the sign-in name. The selected
+model's quota stays with the model. The AI sources
 manager adds those accounts as their capabilities become ready, in place of
 the personal accounts of their types, and logs the ones it issued out (removes
 them, like any account's logout) when the sign-in ends; for each

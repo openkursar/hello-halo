@@ -18,7 +18,7 @@ const MAX_TOOLS = 10
 const MAX_CONVERSATIONS = 500
 
 function signInHint(name: string): string {
-  return `ask the user to sign in to ${name} from "Intranet tools" at the bottom left of the message box in the Halo desktop app. Never ask for passwords or tokens.`
+  return `ask the user to sign in to ${name} using the briefcase button at the bottom left of the message box in the Halo desktop app. Never ask for passwords or tokens.`
 }
 
 const told = new Map<string, string>()

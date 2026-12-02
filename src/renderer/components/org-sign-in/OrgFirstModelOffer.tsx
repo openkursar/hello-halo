@@ -5,11 +5,11 @@
  */
 import { useEffect, type ReactNode } from 'react'
 import { ChevronRight, Sparkles } from 'lucide-react'
-import { useTranslation } from '../../i18n'
+import { getCurrentLanguage, useTranslation } from '../../i18n'
 import { isElectron } from '../../api/transport'
 import { orgSignInOffered } from '../../api/enterprise-identity.api'
 import { useOrgSignInStore } from '../../stores/org-sign-in.store'
-import { orgFirstModelOffer } from './org-sign-in-view'
+import { orgEntryLabel, orgFirstModelOffer } from './org-sign-in-view'
 import { OrgSignInProgress } from './OrgSignInProgress'
 
 export function canOfferFirstModel() {
@@ -30,6 +30,7 @@ export function OrgFirstModelOffer({ onOtherSource, fallback }: { onOtherSource:
   const signIn = useOrgSignInStore(s => s.signIn)
   if (!account) return <>{fallback}</>
   const name = state?.name || t('Organization')
+  const entry = orgEntryLabel(state, getCurrentLanguage(), name)
   return (
     <div className="p-3">
       <div className="rounded-lg bg-secondary/60 p-3" data-testid="org-model-offer">
@@ -39,7 +40,7 @@ export function OrgFirstModelOffer({ onOtherSource, fallback }: { onOtherSource:
           <span className="text-xs text-muted-foreground">{t('Included with {{name}}', { name })}</span>
         </div>
         <p className="mt-1 text-xs text-muted-foreground">
-          {t('No setup needed — sign in and start. The same sign-in also opens intranet tools.')}
+          {t('No setup needed — sign in and start. The same sign-in also opens {{entry}}.', { entry })}
         </p>
         <button
           type="button"

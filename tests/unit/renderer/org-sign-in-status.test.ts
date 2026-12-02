@@ -1,5 +1,5 @@
 /**
- * "Intranet tools" at the composer's bottom left: always there in a build with
+ * The sign-in entry at the composer's bottom left: always there in a build with
  * the organization sign-in, with an amber mark while something needs the
  * person, and a card that lists what the sign-in opens without ever naming
  * what a sign-in does not include.
@@ -10,13 +10,13 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import type { OrgSignInState } from '../../../src/shared/types/enterprise-identity'
 
 const env = vi.hoisted(() => ({
-  desktop: true, offered: true, state: null as OrgSignInState | null,
+  desktop: true, offered: true, language: 'en', state: null as OrgSignInState | null,
   config: null as null | { aiSources: { sources: unknown[] } },
 }))
 
 vi.mock('../../../src/renderer/i18n', () => ({
   useTranslation: () => ({ t: (text: string, values?: Record<string, unknown>) => text.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name] ?? '')) }),
-  getCurrentLanguage: () => 'en',
+  getCurrentLanguage: () => env.language,
 }))
 vi.mock('../../../src/renderer/api/transport', () => ({ isElectron: () => env.desktop }))
 vi.mock('../../../src/renderer/api/enterprise-identity.api', () => ({ orgSignInOffered: () => env.offered }))
@@ -62,12 +62,23 @@ const render = () => renderToStaticMarkup(createElement(OrgSignInStatus))
 const trigger = (html: string) => html.slice(0, html.indexOf('data-card'))
 const card = (html: string) => html.slice(html.indexOf('data-card'))
 
-describe('the Intranet tools entry', () => {
+describe('the organization sign-in entry', () => {
   beforeEach(() => {
     env.desktop = true
     env.offered = true
+    env.language = 'en'
     env.state = signedOut
     env.config = null
+  })
+
+  it('names both the button and card in the current interface language', () => {
+    env.state = { ...active, entryLabel: { en: 'Workspace tools', fr: 'Outils' } }
+    for (const [language, label] of [['en', 'Workspace tools'], ['fr-CA', 'Outils']]) {
+      env.language = language
+      const html = render()
+      expect(trigger(html)).toContain(`aria-label="${label}"`)
+      expect(card(html)).toContain(`>${label}</span>`)
+    }
   })
 
   it('is there only in a build with the organization sign-in', () => {
@@ -79,8 +90,8 @@ describe('the Intranet tools entry', () => {
     const html = render()
     expect(html).toContain('data-testid="org-sign-in-status"')
     expect(html).toContain('data-tone="attention"')
-    expect(trigger(html)).toContain('Intranet tools')
-    expect(trigger(html)).toContain('aria-label="Intranet tools. Not signed in to Example Org"')
+    expect(card(html)).toContain('>Example Org</span>')
+    expect(trigger(html)).toContain('aria-label="Example Org. Not signed in to Example Org"')
     expect(trigger(html)).toContain('text-halo-warning')
     // Rows without a status, and the sign-in's own name on the one primary button.
     expect(card(html)).toContain('Internal systems')
@@ -94,7 +105,7 @@ describe('the Intranet tools entry', () => {
     env.state = active
     const html = render()
     expect(html).toContain('data-tone="ok"')
-    expect(trigger(html)).toContain('aria-label="Intranet tools"')
+    expect(trigger(html)).toContain('aria-label="Example Org"')
     expect(trigger(html)).not.toContain('text-halo-warning')
     expect(card(html)).toContain('Example Member')
     expect(card(html).match(/>Connected</g)).toHaveLength(2)

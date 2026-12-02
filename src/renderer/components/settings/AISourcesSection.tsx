@@ -41,6 +41,7 @@ function getLocalizedText(value: LocalizedText): string {
 interface AISourcesSectionProps {
   config: HaloConfig
   setConfig: (config: HaloConfig) => void
+  onOpenMailboxSettings: () => void
 }
 
 type SourceEditor =
@@ -147,7 +148,7 @@ function followOpened(element: HTMLElement): () => void {
   return stop
 }
 
-export function AISourcesSection({ config, setConfig }: AISourcesSectionProps) {
+export function AISourcesSection({ config, setConfig, onOpenMailboxSettings }: AISourcesSectionProps) {
   const { t } = useTranslation()
   const aiSources: AISourcesConfig = config.aiSources || { version: 2, currentId: null, sources: [] }
   const groups = aiSources.groups ?? []
@@ -639,6 +640,7 @@ export function AISourcesSection({ config, setConfig }: AISourcesSectionProps) {
               }}
               onChoose={() => { if (orgAccount) void handleSwitchSource(orgAccount.id) }}
               onEdit={() => { if (orgAccount) openEditor({ kind: 'provider', sourceId: orgAccount.id }) }}
+              onOpenMailboxSettings={onOpenMailboxSettings}
               mailboxSetup={orgMailboxSetupCapability(orgState, config)}
             />}
             {listedSources.map(source => <AISourceCard
