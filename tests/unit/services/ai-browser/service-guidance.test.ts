@@ -16,7 +16,7 @@ describe('browser service guidance', () => {
     expect(server).toMatchObject({ name: 'ai-browser', description: AI_BROWSER_DESCRIPTION, instructions: AI_BROWSER_INSTRUCTIONS })
     expect(context.workDir).toBe('/fixture')
     expect(fixture.installDownloadHandler).toHaveBeenCalledOnce()
-    expect(fixture.buildAllTools).toHaveBeenCalledWith(context)
+    expect(fixture.buildAllTools).toHaveBeenCalledWith(context, undefined)
   })
 
   it('keeps the resident hint short and orders page opening before snapshot and interaction', () => {
