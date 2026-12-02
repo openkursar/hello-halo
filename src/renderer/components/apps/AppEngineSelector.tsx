@@ -4,6 +4,7 @@ import type { InstalledApp } from '../../../shared/apps/app-types'
 import { ENGINE_IDS, type EngineId } from '../../../shared/types/engine'
 import { engineSourceOf, getEngineSourceCompatibility } from '../../../shared/engine-source'
 import { listEngineChoices, resolveEnginePick } from '../ai-config/engine-choices'
+import { EngineAccountNotes } from '../ai-config/EngineAccountNotes'
 import { AppEngineUnavailableNotice } from './AppEngineUnavailableNotice'
 import { api } from '../../api'
 import { useTranslation } from '../../i18n'
@@ -128,6 +129,7 @@ export function AppEngineSelector({ app, onChange }: Props) {
         </option>
       })}
     </select>
+    {availability && <EngineAccountNotes engineIds={[defaultEngine, ...choices.map(choice => choice.engineId)]} source={source} chosen={chosen} labels={labels} />}
     {loading && <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground"><Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />{t('Checking…')}</p>}
     {saving && <p role="status" className="text-xs text-muted-foreground">{t('Saving…')}</p>}
     {unavailable && <AppEngineUnavailableNotice engineId={chosen} label={labels[chosen]} />}

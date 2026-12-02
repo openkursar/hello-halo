@@ -1,6 +1,32 @@
 import { ENGINE_IDS, type EngineId } from '../../../shared/types/engine'
 import type { RuntimeId } from '../../../shared/types/external-runtime'
+import { getEngineSourceCompatibility, type EngineSourceDescriptor, type EngineSourceIssueCode } from '../../../shared/engine-source'
 import type { EngineAvailabilityReport } from '../../types'
+
+export interface IncompatibleEngines {
+  code: EngineSourceIssueCode
+  engineIds: EngineId[]
+}
+
+/**
+ * Listed engines the model account cannot serve, grouped by reason. The chosen
+ * engine, and any engine sharing its reason, is left out: the picker already
+ * explains that one.
+ */
+export function groupIncompatibleEngines(engineIds: readonly EngineId[], source: EngineSourceDescriptor | null | undefined, chosen: EngineId): IncompatibleEngines[] {
+  const chosenResult = getEngineSourceCompatibility(chosen, source)
+  const chosenCode = chosenResult.compatible ? null : chosenResult.code
+  const groups: IncompatibleEngines[] = []
+  for (const engineId of new Set(engineIds)) {
+    if (engineId === chosen) continue
+    const result = getEngineSourceCompatibility(engineId, source)
+    if (result.compatible || result.code === chosenCode) continue
+    const group = groups.find(item => item.code === result.code)
+    if (group) group.engineIds.push(engineId)
+    else groups.push({ code: result.code, engineIds: [engineId] })
+  }
+  return groups
+}
 
 /**
  * How an engine picker offers one engine: `ready` runs now, `set-up` opens the

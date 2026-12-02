@@ -22,7 +22,7 @@ beforeEach(() => {
 
 it('checks the merged engine, account and model before saving one changed field', async () => {
   expect(await updateOverrides('person', { engineId: 'codex' })).toEqual({ success: true, data: undefined })
-  expect(state.validate).toHaveBeenCalledWith('codex', { engineId: 'codex', modelSourceId: 'existing-account', modelId: 'existing-model' })
+  expect(state.validate).toHaveBeenCalledWith('codex', { engineId: 'codex', modelSourceId: 'existing-account', modelId: 'existing-model' }, { choosingAccount: false })
   expect(state.save).toHaveBeenCalledWith('person', { engineId: 'codex' })
 })
 
@@ -43,12 +43,12 @@ it('allows unrelated settings even when a stored engine and account are incompat
 it('checks a reset against the available default while preserving the account and model', async () => {
   state.defaultEngine = 'anthropic'
   expect(await updateOverrides('person', { engineId: null })).toMatchObject({ success: true })
-  expect(state.validate).toHaveBeenCalledWith('anthropic', { modelSourceId: 'existing-account', modelId: 'existing-model' })
+  expect(state.validate).toHaveBeenCalledWith('anthropic', { modelSourceId: 'existing-account', modelId: 'existing-model' }, { choosingAccount: false })
 })
 
 it('checks model and account changes against the saved engine', async () => {
   expect(await updateOverrides('person', { modelSourceId: 'other', modelId: 'other-model' })).toMatchObject({ success: true })
-  expect(state.validate).toHaveBeenCalledWith('halo', { engineId: 'halo', modelSourceId: 'other', modelId: 'other-model' })
+  expect(state.validate).toHaveBeenCalledWith('halo', { engineId: 'halo', modelSourceId: 'other', modelId: 'other-model' }, { choosingAccount: true })
 })
 
 it('does not save a choice validated against an account another edit has replaced', async () => {

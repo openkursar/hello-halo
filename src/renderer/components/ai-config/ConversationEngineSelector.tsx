@@ -9,6 +9,7 @@ import type { EngineId } from '../../../shared/types/engine'
 import { engineSourceOf, getEngineSourceCompatibility } from '../../../shared/engine-source'
 import { listEngineChoices, resolveEnginePick } from './engine-choices'
 import { EngineSetupHint } from './EngineSetupHint'
+import { EngineAccountNotes } from './EngineAccountNotes'
 
 export function ConversationEngineSection({ conversation, spaceId }: { conversation: Conversation; spaceId: string }) {
   const { t } = useTranslation()
@@ -108,6 +109,7 @@ export function ConversationEngineSelector({ conversation, spaceId }: { conversa
         </option>
       })}
     </select>
+    {report && <EngineAccountNotes engineIds={choices.map(choice => choice.engineId)} source={selectedSource} chosen={chosen} labels={labels} />}
     {loading && <p role="status" className="flex items-center gap-1 text-muted-foreground"><Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />{t('Checking…')}</p>}
     {!accountCompatibility.compatible && <p className="text-halo-warning">{accountCompatibility.code === 'delegated-requires-cc'
       ? t('This account requires Claude Code. Choose Claude Code or another model account.')
