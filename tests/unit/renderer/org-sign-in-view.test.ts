@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { joinLabels, orgAccountSignedInDirectly, orgCardAccount, orgIndicatorView, orgMailboxSetupCapability, orgMailboxUsesClientPassword, orgModelAccountRows, organizationOptionIndex, orgSettingsPlacement, orgSetupEntryView, orgSignInCardView } from '../../../src/renderer/components/org-sign-in/org-sign-in-view'
+import { joinLabels, orgAccountSignedInDirectly, orgCardAccount, orgFirstModelOffer, orgIndicatorView, orgMailByHandCapability, orgMailboxSetupCapability, orgMailboxUsesClientPassword, orgModelAccountRows, organizationOptionIndex, orgSettingsPlacement, orgSetupEntryView, orgSignInCardView } from '../../../src/renderer/components/org-sign-in/org-sign-in-view'
 import type { OrgSignInState } from '../../../src/shared/types/enterprise-identity'
 
 const base: OrgSignInState = {
@@ -24,7 +24,7 @@ describe('orgSignInCardView', () => {
       status: 'withdrawal-pending', notice: 'withdrawal', offerRetry: true, offerSignIn: false,
       tools: [{ access: 'maybe-still-valid' }],
     })
-    expect(orgIndicatorView(state, true)).toMatchObject({ notice: 'withdrawal', clickSignsIn: false, offerRetry: true })
+    expect(orgIndicatorView(state, true)).toMatchObject({ notice: 'withdrawal', tone: 'attention', offerRetry: true })
     expect(orgSignInCardView({ ...state, withdrawalPending: undefined, boundTools: [] }, false, true).status).toBe('signed-out')
   })
 
@@ -77,13 +77,11 @@ describe('orgIndicatorView', () => {
     expect(view.tone).toBe('attention')
     expect(view.expired.map(c => c.id)).toEqual(['mail'])
     expect(view.working.map(c => c.id)).toEqual(['intranet'])
-    expect(view.clickSignsIn).toBe(false)
   })
 
-  it('signs in on click only when signed out on the desktop', () => {
-    expect(orgIndicatorView({ ...base, status: 'signed-out' }, true).clickSignsIn).toBe(true)
-    expect(orgIndicatorView({ ...base, status: 'signed-out' }, false).clickSignsIn).toBe(false)
-    expect(orgIndicatorView({ ...base, status: 'signed-out', signingIn: true }, true).clickSignsIn).toBe(false)
+  it('asks for attention while signed out, on the desktop and remotely', () => {
+    expect(orgIndicatorView({ ...base, status: 'signed-out' }, true).tone).toBe('attention')
+    expect(orgIndicatorView({ ...base, status: 'signed-out' }, false).tone).toBe('attention')
   })
 
   it('is quiet when everything works', () => {
@@ -101,7 +99,7 @@ describe('orgIndicatorView', () => {
     const caps = base.capabilities.map(c => ({ ...c, status: 'expired' as const }))
     const view = orgIndicatorView({ ...base, capabilities: caps }, true)
     expect(view.tone).toBe('attention')
-    expect(view.clickSignsIn).toBe(true)
+    expect(view.nothingWorks).toBe(true)
   })
 
   it('stays muted when the component is unavailable', () => {
@@ -173,7 +171,7 @@ describe('the work mailbox that asks for its own client password', () => {
   it('turns the composer indicator to attention without offering to sign in again', () => {
     const view = orgIndicatorView(signedIn, true, false, 'mail')
     expect(view.tone).toBe('attention')
-    expect(view.clickSignsIn).toBe(false)
+    expect(view.offerSignIn).toBe(false)
     expect(orgIndicatorView(signedIn, true, false).tone).toBe('ok')
   })
 })
@@ -234,10 +232,9 @@ describe('the model account signed in through its own login', () => {
     expect(orgSignInCardView(unavailable, false, true, true)).toMatchObject({ signedIn: true, signedInDirectly: true, notice: 'temporary' })
   })
 
-  it('keeps the composer indicator quiet and never signs in on click', () => {
+  it('keeps the composer indicator quiet', () => {
     const view = orgIndicatorView(signedOut, true, false, undefined, true)
     expect(view.tone).toBe('ok')
-    expect(view.clickSignsIn).toBe(false)
     expect(orgIndicatorView(signedOut, true).tone).toBe('attention')
   })
 
@@ -251,5 +248,45 @@ describe('the model account signed in through its own login', () => {
     expect(orgCardAccount(signedOut, { ...account, ...direct })).toMatchObject({ id: 'org' })
     expect(orgCardAccount(signedOut, { ...account, accessToken: 'tok' })).toBeUndefined()
     expect(orgCardAccount({ ...signedOut, status: 'active' }, { ...account, accessToken: 'tok' })).toMatchObject({ id: 'org' })
+  })
+})
+
+describe('mail a sign-in does not include', () => {
+  const caps = (mail: 'ready' | 'missing' | 'expired') => [
+    { id: 'intranet', label: 'Internal systems', status: 'ready' as const },
+    { id: 'mail', label: 'Mail', status: mail },
+  ]
+
+  it('is offered by hand only while signed in without it, and only for the build\'s mail capability', () => {
+    expect(orgMailByHandCapability({ ...base, mailCapability: 'mail', capabilities: caps('missing') })).toBe('mail')
+    expect(orgMailByHandCapability({ ...base, mailCapability: 'mail', capabilities: caps('ready') })).toBeUndefined()
+    expect(orgMailByHandCapability({ ...base, mailCapability: 'mail', capabilities: caps('expired') })).toBeUndefined()
+    expect(orgMailByHandCapability({ ...base, capabilities: caps('missing') })).toBeUndefined()
+    expect(orgMailByHandCapability({ ...base, status: 'signed-out', mailCapability: 'mail', capabilities: caps('missing') })).toBeUndefined()
+    expect(orgMailByHandCapability(null)).toBeUndefined()
+  })
+})
+
+describe('the first model the sign-in brings', () => {
+  const signedOut: OrgSignInState = {
+    ...base, status: 'signed-out',
+    capabilities: base.capabilities.map(c => ({ ...c, status: 'missing' as const })),
+    modelAccounts: [{ aiSourceType: 'cloud', label: 'Trial models', capability: 'intranet' }],
+  }
+
+  it('is offered on the desktop to someone with no AI source while signing in is the way', () => {
+    expect(orgFirstModelOffer(signedOut, false, true, false)).toMatchObject({ label: 'Trial models' })
+    expect(orgFirstModelOffer({ ...signedOut, signingIn: true }, false, true, false)).toMatchObject({ label: 'Trial models' })
+  })
+
+  it('is not offered with an AI source, remotely, while checking or failing, once signed in, or without a model account', () => {
+    expect(orgFirstModelOffer(signedOut, false, true, true)).toBeUndefined()
+    expect(orgFirstModelOffer(signedOut, false, false, false)).toBeUndefined()
+    expect(orgFirstModelOffer({ ...signedOut, status: 'restoring' }, false, true, false)).toBeUndefined()
+    expect(orgFirstModelOffer(null, true, true, false)).toBeUndefined()
+    expect(orgFirstModelOffer({ ...signedOut, status: 'unavailable', unavailableReason: 'temporary' }, false, true, false)).toBeUndefined()
+    const ready = base.capabilities.map(c => ({ ...c, status: 'ready' as const }))
+    expect(orgFirstModelOffer({ ...signedOut, status: 'active', capabilities: ready }, false, true, false)).toBeUndefined()
+    expect(orgFirstModelOffer({ ...signedOut, modelAccounts: undefined }, false, true, false)).toBeUndefined()
   })
 })

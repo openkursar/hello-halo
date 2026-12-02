@@ -65,6 +65,8 @@ export interface OrgSignInState {
    * password, until they sign in again or set the mailbox up themselves.
    */
   mailbox?: { address: string; status: 'ready' | 'expired' | 'refused'; capability: string; refusal?: OrgMailboxRefusalHelp }
+  /** The capability the build offers the mailbox under, also when this sign-in does not include it. */
+  mailCapability?: string
 }
 
 /**

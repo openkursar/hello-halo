@@ -932,6 +932,8 @@ interface NotifyChannelCardProps {
   docs?: ChannelDocsLink
   /** The mailbox the organization sign-in brings, shown beside the person's own settings. */
   signedInMailbox?: ReactNode
+  /** Brought into view each time it grows, for someone sent here to set the channel up. */
+  focus?: number
 }
 
 function NotifyChannelCard({
@@ -942,6 +944,7 @@ function NotifyChannelCard({
   onSave,
   docs,
   signedInMailbox,
+  focus = 0,
 }: NotifyChannelCardProps) {
   const { t } = useTranslation()
   const Icon = def.icon
@@ -952,6 +955,14 @@ function NotifyChannelCard({
   const [passwordPasteRejected, setPasswordPasteRejected] = useState(false)
   const [testResult, setTestResult] = useState<TestResult>()
   const editRevision = useRef(0)
+  const card = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!focus) return
+    // After the settings page has scrolled to the section.
+    const timer = setTimeout(() => card.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 150)
+    return () => clearTimeout(timer)
+  }, [focus])
 
   const credentialFieldKey = def.fields.find(f => f.type === 'password')?.key
 
@@ -1067,7 +1078,7 @@ function NotifyChannelCard({
   const statusColor = isEnabled ? 'bg-green-500' : 'bg-muted-foreground/30'
 
   return (
-    <div className="border border-border rounded-lg overflow-hidden">
+    <div ref={card} className="border border-border rounded-lg overflow-hidden">
       <button
         type="button"
         onClick={onToggleExpand}
@@ -1185,6 +1196,15 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
   useEffect(() => { if (organization) startOrgSignIn() }, [organization, startOrgSignIn])
   // Opened from the composer's "needs setup": the Email card shows the work mailbox's row in view.
   const [focusWorkMailbox] = useState(() => useAppStore.getState().settingsFocus === 'work-mailbox')
+  // Sent here to set mail up by hand, with no mailbox from the sign-in to show: the Email card opens in view.
+  // Read before the settings page clears the request, also while this section is already open.
+  const settingsFocus = useAppStore(s => s.settingsFocus)
+  const [emailFocus, setEmailFocus] = useState(0)
+  useEffect(() => {
+    if (settingsFocus !== 'work-mailbox' || useOrgSignInStore.getState().state?.mailbox) return
+    setExpandedChannels(prev => prev.has('email') ? prev : new Set(prev).add('email'))
+    setEmailFocus(count => count + 1)
+  }, [settingsFocus])
   const reloadConfig = useCallback(() => {
     api.getConfig()
       .then((res) => { if (res.success && res.data) setConfig(res.data as HaloConfig) })
@@ -1851,6 +1871,7 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
             onSave={handleSaveNotifyChannel}
             docs={notifyProductConfig?.[def.notifyType]?.docs}
             signedInMailbox={def.notifyType === 'email' ? signedInMailbox : undefined}
+            focus={def.notifyType === 'email' ? emailFocus : 0}
           />
         ))}
       </div>

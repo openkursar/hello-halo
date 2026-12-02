@@ -613,6 +613,7 @@ export class EnterpriseIdentityService {
       status,
       ...(this.options.name ? { name: this.options.name } : {}),
       ...(this.options.modelAccounts?.length ? { modelAccounts: this.options.modelAccounts } : {}),
+      ...(this.options.mail ? { mailCapability: this.options.mail.capability } : {}),
       ...(unavailableReason ? { unavailableReason } : {}),
       capabilities: [],
       boundTools,

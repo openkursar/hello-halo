@@ -1,0 +1,14 @@
+{
+  "name": "Halo",
+  "appId": "com.halo.quotamock",
+  "dataFolderName": "halo-quota-mock",
+  "deepLinkScheme": "halo-quota-mock",
+  "version": "1.0.0",
+  "updateConfig": { "provider": "disabled" },
+  "authProviders": [{
+    "type": "example-cloud",
+    "displayName": { "en": "Example Cloud" },
+    "enabled": true,
+    "path": "./model-account-provider.mjs"
+  }]
+}

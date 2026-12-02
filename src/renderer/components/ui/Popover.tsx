@@ -75,6 +75,12 @@ export function Popover({ open: controlled, onOpenChange, children }: PopoverPro
 // PopoverTrigger
 // ============================================
 
+/** Position a controlled popover at a control that supplies its own interaction. */
+export function PopoverAnchor({ children }: { children: ReactNode }) {
+  const { triggerRef } = usePopoverCtx()
+  return <div ref={triggerRef} className="inline-flex shrink-0">{children}</div>
+}
+
 interface PopoverTriggerProps {
   children: ReactNode
   className?: string
@@ -125,6 +131,8 @@ interface PopoverContentProps {
   className?: string
   /** Intercept outside input above embedded documents, whose events cannot bubble here. */
   dismissOverlay?: boolean
+  /** Constrain the panel to the visible part of a trigger ancestor on narrow screens. */
+  narrowBoundary?: string
   /** The content is portalled out of the trigger's tree, so hover-driven triggers track it here. */
   onPointerEnter?: (e: React.PointerEvent<HTMLDivElement>) => void
   onPointerLeave?: (e: React.PointerEvent<HTMLDivElement>) => void
@@ -137,6 +145,7 @@ export function PopoverContent({
   sideOffset = 4,
   className,
   dismissOverlay = false,
+  narrowBoundary,
   onPointerEnter,
   onPointerLeave,
 }: PopoverContentProps) {
@@ -155,10 +164,14 @@ export function PopoverContent({
     if (!trigger || !content) return
 
     const tr = trigger.getBoundingClientRect()
-    const cr = content.getBoundingClientRect()
     const vw = window.innerWidth
     const vh = window.innerHeight
     const margin = 8
+    const boundary = narrowBoundary && vw < 640 ? trigger.closest(narrowBoundary)?.getBoundingClientRect() : null
+    const minLeft = boundary ? Math.max(margin, boundary.left + 12) : margin
+    const maxRight = boundary ? Math.min(vw - margin, boundary.right - 12) : vw - margin
+    if (narrowBoundary) content.style.maxWidth = boundary ? `${Math.max(0, maxRight - minLeft)}px` : ''
+    const cr = content.getBoundingClientRect()
 
     // Vertical: preferred side, flip if overflowing
     let top: number
@@ -186,11 +199,11 @@ export function PopoverContent({
 
     // Clamp to viewport
     top = Math.max(margin, Math.min(top, vh - cr.height - margin))
-    left = Math.max(margin, Math.min(left, vw - cr.width - margin))
+    left = Math.max(minLeft, Math.min(left, maxRight - cr.width))
 
     setPos(prev => (prev.top === top && prev.left === left ? prev : { top, left }))
     setReady(true)
-  }, [side, align, sideOffset, triggerRef])
+  }, [side, align, sideOffset, triggerRef, narrowBoundary])
 
   // Calculate position synchronously before paint
   useLayoutEffect(() => {

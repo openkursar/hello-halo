@@ -1,7 +1,6 @@
 /**
  * QuotaPopover — expanded metered-quota detail for QuotaPill, shown while the
- * pointer or focus is on the ring or on this panel. `QuotaDetails` is its body,
- * reused where the ring is part of another indicator.
+ * pointer or focus is on the ring or on this panel. `QuotaDetails` is its body.
  *
  * Pure presentation over an AuthQuotaSnapshot: total / used / remaining, an
  * optional per-segment breakdown, a reset countdown, and an external "manage
@@ -32,21 +31,17 @@ const SEGMENT_SWATCHES = ['bg-primary', 'bg-primary/60', 'bg-primary/40', 'bg-pr
 
 export function QuotaPopover({ snapshot, stale, sourceName }: QuotaPopoverProps) {
   return (
-    // pb-2 instead of a margin: the gap stays part of the hover area, so the
-    // pointer can travel from the ring up to the panel without closing it.
-    <div className="absolute right-0 bottom-full pb-2 z-50">
-      <div className="w-[min(20rem,calc(100vw-2rem))] bg-card border border-border rounded-lg shadow-pop p-4">
-        {sourceName && (
-          <>
-            <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
-              <Cloud className="w-4 h-4 shrink-0 text-muted-foreground" />
-              <span className="truncate">{sourceName}</span>
-            </div>
-            <div className="h-px bg-border my-3" />
-          </>
-        )}
-        <QuotaDetails snapshot={snapshot} stale={stale} />
-      </div>
+    <div className="p-4" data-testid="composer-quota-details">
+      {sourceName && (
+        <>
+          <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+            <Cloud className="w-4 h-4 shrink-0 text-muted-foreground" />
+            <span className="truncate">{sourceName}</span>
+          </div>
+          <div className="h-px bg-border my-3" />
+        </>
+      )}
+      <QuotaDetails snapshot={snapshot} stale={stale} />
     </div>
   )
 }

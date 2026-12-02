@@ -38,6 +38,9 @@ vi.mock('../../../src/renderer/stores/chat.store', () => ({
   useIsGenerating: () => env.isGenerating,
 }))
 vi.mock('../../../src/renderer/hooks/useActiveModelTarget', () => ({ useActiveModelTarget: () => env.target }))
+// A build without the organization sign-in: the picker offers nothing of it.
+vi.mock('../../../src/renderer/api/enterprise-identity.api', () => ({ orgSignInOffered: () => false }))
+vi.mock('../../../src/renderer/components/org-sign-in/OrgFirstModelOffer', () => ({ canOfferFirstModel: () => false, OrgFirstModelOffer: () => null }))
 vi.mock('../../../src/renderer/hooks/useIsMobile', () => ({ useIsMobile: () => true }))
 vi.mock('../../../src/renderer/hooks/useFreshModelCatalogs', () => ({ useFreshModelCatalogs: () => {} }))
 vi.mock('../../../src/renderer/hooks/useConversationGroupRoute', () => ({ useConversationGroupRoute: (...args: unknown[]) => env.routeHook(...args) }))

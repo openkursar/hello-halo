@@ -1646,14 +1646,15 @@ function InputToolbar({
   sendTitle
 }: InputToolbarProps) {
   const { t } = useTranslation()
+  const compactControls = !!toolbarSlot && !!sendSlot
   return (
-    <div className="flex flex-nowrap items-center justify-between gap-1 px-4 pb-2.5 mt-2">
+    <div className={`flex flex-nowrap items-center justify-between pb-2.5 mt-2 ${compactControls ? 'gap-0 px-1 sm:gap-1 sm:px-4' : 'gap-1 px-4'}`}>
       {/* Left section, ordered by how often a control is reached for:
           the "+" menu (capabilities live only there) and the per-turn toggles sit inboard, and knowledge —
           a one-off binding, not a per-message decision — sits outermost.
           Scrolls horizontally on narrow widths so the fixed Send/Stop group
           is never pushed off. */}
-      <div className="flex flex-nowrap items-center gap-1 min-w-0 overflow-x-auto scrollbar-none">
+      <div className={`flex flex-nowrap items-center min-w-0 overflow-x-auto scrollbar-none ${compactControls ? 'gap-0 sm:gap-1' : 'gap-1'}`}>
         {/* Renders only while a digital human is selected — see its own docs. */}
         {digitalHumanSelector && !isOnboarding && (
           <DigitalHumanSelector {...digitalHumanSelector} />
@@ -1679,13 +1680,13 @@ function InputToolbar({
         )}
 
         {/* Knowledge base loader */}
-        {!isGenerating && !isOnboarding && !hideKnowledgeControls && <KnowledgeBaseButton />}
+        {!isGenerating && !isOnboarding && !hideKnowledgeControls && <KnowledgeBaseButton compact={compactControls} />}
 
-        {toolbarSlot && <div className="shrink-0">{toolbarSlot}</div>}
+        {toolbarSlot && !isOnboarding && <div className="shrink-0">{toolbarSlot}</div>}
       </div>
 
       {/* Right section: Stop (when generating) + Send — fixed, never scrolls */}
-      <div className="flex flex-nowrap items-center gap-1 shrink-0">
+      <div className={`flex flex-nowrap items-center shrink-0 ${compactControls ? 'gap-0 sm:gap-1' : 'gap-1'}`}>
         {sendSlot && !isOnboarding && <div className="flex items-center">{sendSlot}</div>}
         {isGenerating && onStop && (
           <button

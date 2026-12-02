@@ -21,6 +21,10 @@ vi.mock('../../../src/renderer/stores/org-sign-in.store', () => {
   const store = () => ({ state: env.state, readFailed: false, lastResult: null, deviceCode: null, signIn: vi.fn(), signOut: vi.fn(), retry: vi.fn() })
   return { useOrgSignInStore: (select: (value: ReturnType<typeof store>) => unknown) => select(store()) }
 })
+vi.mock('../../../src/renderer/stores/app.store', () => {
+  const store = () => ({ openWorkMailboxSettings: vi.fn() })
+  return { useAppStore: (select: (value: ReturnType<typeof store>) => unknown) => select(store()) }
+})
 
 import { OrgAccountCard } from '../../../src/renderer/components/org-sign-in/OrgAccountCard'
 
@@ -61,5 +65,17 @@ describe('the organization card\'s sign-in action', () => {
 
   it('leads a card that is not signed in', () => {
     expect(signInButton(render())).toContain('bg-primary')
+  })
+})
+
+describe('the organization card\'s capabilities', () => {
+  it('offer mail the sign-in does not include as set up by hand, never as not included', () => {
+    env.state = {
+      ...signedOut, status: 'active', mailCapability: 'mail', account: { displayName: 'Example Member' },
+      capabilities: [{ id: 'model', label: 'Models', status: 'ready' }, { id: 'mail', label: 'Mail', status: 'missing' }],
+    }
+    const html = render()
+    expect(html).toMatch(/data-status="by-hand"[\s\S]*Set up by hand/)
+    expect(html).not.toContain('Not included')
   })
 })

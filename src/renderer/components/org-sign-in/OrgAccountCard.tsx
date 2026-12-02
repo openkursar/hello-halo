@@ -11,11 +11,12 @@ import { api } from '../../api'
 import { isElectron } from '../../api/transport'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { useOrgSignInStore } from '../../stores/org-sign-in.store'
+import { useAppStore } from '../../stores/app.store'
 import { Disclosure } from '../ui/Disclosure'
 import { OrgCapabilityList } from './OrgCapabilityList'
 import { OrgSignInNotice } from './OrgSignInNotice'
 import { OrgSignInProgress } from './OrgSignInProgress'
-import { joinLabels, orgAccountSignedInDirectly, orgSignInCardView, WORK_MAILBOX_ANCHOR } from './org-sign-in-view'
+import { joinLabels, orgAccountSignedInDirectly, orgMailByHandCapability, orgSignInCardView, WORK_MAILBOX_ANCHOR } from './org-sign-in-view'
 import { useOrgModelAccountList } from './useOrgModelAccountList'
 
 /**
@@ -60,6 +61,8 @@ export function OrgAccountCard({ account, organizationSources, chosen, expanded,
   const language = getCurrentLanguage()
   const disabled = busy || working
   const modelAccounts = useOrgModelAccountList(organizationSources, disabled)
+  const openWorkMailboxSettings = useAppStore(s => s.openWorkMailboxSettings)
+  const mailByHand = signedInDirectly ? undefined : orgMailByHandCapability(state)
 
   const run = async (action: () => Promise<unknown>) => {
     setWorking(true)
@@ -166,11 +169,13 @@ export function OrgAccountCard({ account, organizationSources, chosen, expanded,
           {notice && <OrgSignInNotice notice={notice} />}
           {state && (!notice || notice === 'issue-failed') && <OrgCapabilityList
             capabilities={signedInDirectly ? [] : state.capabilities}
+            signedIn={signedIn}
             modelAccounts={modelAccounts}
             setup={mailboxSetup ? {
               capability: mailboxSetup,
               open: () => document.getElementById(WORK_MAILBOX_ANCHOR)?.scrollIntoView({ behavior: 'smooth', block: 'center' }),
             } : undefined}
+            byHand={mailByHand ? { capability: mailByHand, open: openWorkMailboxSettings } : undefined}
           />}
           <OrgSignInProgress />
 

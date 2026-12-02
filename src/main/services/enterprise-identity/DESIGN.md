@@ -87,8 +87,9 @@ its capability stands. Only not connected offers a retry, which asks the AI
 sources manager to exchange once more and names a failure there; an expired
 capability is signed in again from the card's own action. Nothing retries on a
 timer. The account is the organization's and always carries the sign-in's
-name from the build's configuration; its editor offers no name. The composer shows one
-indicator for the sign-in and the selected model's quota. The AI sources
+name from the build's configuration; its editor offers no name. The composer offers
+the sign-in as "Intranet tools" beside Knowledge; the selected model's quota stays
+with the model. The AI sources
 manager adds those accounts as their capabilities become ready, in place of
 the personal accounts of their types, and logs the ones it issued out (removes
 them, like any account's logout) when the sign-in ends; for each
@@ -110,7 +111,9 @@ also offers Sign in, whose either way of signing in lands on that same account,
 its references kept and the credential it replaces revoked.
 
 `enterpriseIdentity.mail` names the organization's mail servers and the
-capability that brings the person's own mailbox. The provider's optional
+capability that brings the person's own mailbox; the state names that capability
+(`mailCapability`) also when a sign-in does not include it, so the screens offer
+setting mail up by hand rather than saying what is missing. The provider's optional
 `mailbox()` returns its address, sign-in name, password and expiry, or null
 when the address is not known for certain. It answers from memory; the host
 waits at most 5 seconds and counts a late answer as a failed read. The host
