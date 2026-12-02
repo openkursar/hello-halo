@@ -323,6 +323,29 @@ it('rewrites the whole skill folder when files beside SKILL.md change', async ()
   } finally { db.closeAll() }
 })
 
+it.each([
+  ['9 KiB', 'a'.repeat(9 * 1024)],
+  ['20 KiB', 'a'.repeat(20 * 1024)],
+  ['multibyte', '語'.repeat(6500)],
+  ['escaped near the source limit', 'x' + '"\\'.repeat(32754)],
+])('keeps the full %s description in the preview, tool card and effective catalog', async (_label, description) => {
+  const text = `---\ndescription: ${description}\n---\nUse.\n`
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(64 * 1024)
+  const pkg = writePackage(root, { ...packageSpec, extra: { 'guide/usage.md': text } })
+  const { db, manager, library } = setupSkillLibrary()
+  shipBundle(1, { 'SKILL.md': text })
+  const host = await boot()
+  try {
+    await pushSkills(host, manager)
+    const preview = await host.previewUserPackage(pkg)
+    const card = (await host.getCliToolsOverview()).tools[0]
+    const catalog = library.effectiveCatalog('test-space')
+    expect.soft(preview.skill.description === description).toBe(true)
+    expect.soft(card.skill?.description === description).toBe(true)
+    expect.soft(catalog.find(entry => entry.name === preview.skill.name)?.description === described(description)).toBe(true)
+  } finally { db.closeAll() }
+})
+
 it('keeps a tool skill out of the library list and its switches while the AI still gets it', async () => {
   const { db, manager, library } = setupSkillLibrary()
   shipBundle(1, skillFiles('Description', 'Usage'))

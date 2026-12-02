@@ -11,7 +11,10 @@ skills; installed packages remain authoritative for store and bundled skills.
 
 Only the requested workspace and user roots are checked. Discovery reads metadata
 on demand through a bounded file-stamp cache, follows root aliases for identity,
-and never watches files. A whole package is read only for editing, copying,
+and never watches files. Personal files keep a 16 KiB metadata window. A recorded
+CLI skill whose header crosses that window is read to its closing delimiter,
+bounded by the installed SKILL.md limit including any quotes and command prefix.
+A whole package is read only for editing, copying,
 exporting, replacing or migrating it. Private installation roots are not scanned:
 only explicit installation records authorize those files as skills.
 

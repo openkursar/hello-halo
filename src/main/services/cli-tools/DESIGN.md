@@ -443,7 +443,9 @@ batched. `describeToolSkills(state)` and `previewPackage` provide management
 summaries, not skill files. `readToolGuide(state, id)` reads, when a tool's
 detail opens, the guide its current version brings — the bundle's SKILL.md,
 else the package guide, without frontmatter, up to `GUIDE_MAX_BYTES` and
-never the launcher header.
+never the launcher header. If the declared bundle guide cannot be read, the
+package guide stands in; if neither declared source can be read, the detail
+reports an error and can be retried.
 
 ## Host wiring (`host.ts`)
 
@@ -680,7 +682,9 @@ hashed in 4 MiB slices, so a large delivery never stalls windows or IPC.
   stored bundle skill, re-hashed, or the package guide up to 64 KiB) of each
   tool whose skill changed.
 - **Management view:** opening it reads, per tool, at most one SKILL.md head
-  and one guide head to show the current skill. Opening one tool's detail
+  and one guide head to show the current skill. A header that does not finish in
+  the first 8 KiB is read in larger chunks, bounded by its source limit.
+  Opening one tool's detail
   reads that tool's guide once, up to 64 KiB.
 - **Verification:** `verifyVersion` re-hashes a version on request only.
 
