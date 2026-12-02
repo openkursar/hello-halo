@@ -35,6 +35,10 @@ vi.mock('../../../src/renderer/components/store/StoreDetail', () => ({ StoreDeta
 vi.mock('../../../src/renderer/components/store/StoreMine', () => ({ StoreMine: () => null }))
 vi.mock('../../../src/renderer/components/store/StoreCliTools', () => ({ StoreCliTools: () => null }))
 vi.mock('../../../src/renderer/components/store/StoreSkeletonGrid', () => ({ StoreSkeletonGrid: () => null }))
+vi.mock('../../../src/renderer/components/layout/Header', () => ({ Header: () => null }))
+vi.mock('../../../src/renderer/components/search/SearchIcon', () => ({ SearchIcon: () => null }))
+vi.mock('../../../src/renderer/stores/search.store', () => ({ useSearchStore: () => ({ openSearch: vi.fn() }) }))
+import { StorePage } from '../../../src/renderer/pages/StorePage'
 import { StoreHeader } from '../../../src/renderer/components/store/StoreHeader'
 import { StoreView } from '../../../src/renderer/components/store/StoreView'
 import { StoreCategoryBar } from '../../../src/renderer/components/store/StoreCategoryBar'
@@ -135,4 +139,17 @@ it('renders the CLI list under the store header without the category bar', () =>
   env.index = 0
   const reloaded = nodes(StoreView()).find(node => node.type === StoreCliTools)
   expect(reloaded.props.reloadKey).toBe(1)
+})
+
+it('drops the browse title and promotion over a command-line tool\'s detail, like the store\'s other details', () => {
+  const titled = () => nodes(StorePage()).some(node => node.type === 'h1')
+  env.page.storeCliOpen = true
+  expect(titled()).toBe(true)
+  env.page.storeCliSelectedId = 'example.tool'
+  expect(titled()).toBe(false)
+  // A pick left behind after leaving the tab opens no detail, so the browse page keeps its title.
+  env.page.storeCliOpen = false
+  expect(titled()).toBe(true)
+  env.page.storeSelectedSlug = 'example-app'
+  expect(titled()).toBe(false)
 })

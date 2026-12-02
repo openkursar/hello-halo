@@ -198,7 +198,15 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
               <p className="text-sm font-medium">{t('No command-line tools yet')}</p>
               <p className="mt-1 max-w-xs text-xs text-muted-foreground">{t('Import a command-line tool package, or add a program already on this computer.')}</p>
             </div>
-            <div className="flex flex-wrap justify-center gap-2">{addButtons}</div>
+            <div className="flex flex-wrap justify-center gap-2">
+              {addButtons}
+              {hasCatalog && (
+                <button type="button" disabled={syncing} onClick={() => void syncNow()}
+                  className="flex shrink-0 items-center gap-1.5 rounded-lg border border-border-soft px-2.5 py-2 text-[13px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50 sm:px-3">
+                  <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />{t('Refresh')}
+                </button>
+              )}
+            </div>
           </div>
         ) : shownTools.length === 0 ? (
           <div className="py-12 text-center">

@@ -136,7 +136,10 @@ commands, what the AI uses the tool for, source, version, a quick on/off and,
 for a tool the user brought, delete) open `CliToolDetail` beside
 `CliToolDetailSwitcher`. The wall, the detail and the switcher share one
 management overview (`stores/cli-tools.store`), so opening a tool reads only
-its guide. A tool shipped with Halo or delivered by the administrator reads as
+its guide. The overview and the store's catalog belong to the device shown: a
+phone or remote client switching computers drops them, their reads in flight
+and the tool picked in the store, and ignores what the previous computer still
+answers. A tool shipped with Halo or delivered by the administrator reads as
 "Built-in" and offers no version choice; normal state carries no badge, only a
 problem the user may act on. The store's command-line tools tab draws the
 store's card and opens `StoreCliToolDetail` to install from.

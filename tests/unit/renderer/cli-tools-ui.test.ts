@@ -136,7 +136,7 @@ beforeEach(() => {
   api.storeSyncCliCatalog.mockResolvedValue({ success: true, data: null })
   api.cliToolsGuide.mockResolvedValue({ success: true, data: { ok: true, data: { guide: '# Example\nRun it.', truncated: false } } })
 })
-afterEach(() => { env.runner = null })
+afterEach(() => { env.runner = null; vi.unstubAllGlobals() })
 
 describe('display rules', () => {
   it('call every tool that came with Halo built in, and others by where they came from', () => {
@@ -218,6 +218,49 @@ describe('the capability library wall', () => {
     expect(tree.some(node => node.type === 'button' && node.props['aria-label'] === 'More')).toBe(true)
   })
 
+  it('closes the More menu with Esc and puts focus back on its button; Enter and Space on the card still open it', async () => {
+    const listeners: Record<string, (event: unknown) => void> = {}
+    vi.stubGlobal('document', { addEventListener: (type: string, listener: (event: unknown) => void) => { listeners[type] = listener }, removeEventListener: vi.fn() })
+    env.cli.overview = overview({ tools: [tool({ adminManaged: false, versions: [version({ source: 'user-import' })] })] })
+    const render = await wall()
+    const more = (tree: any[]) => tree.find(node => node.type === 'button' && node.props['aria-label'] === 'More')
+    const toolbar = render().find(node => node.type === 'div' && /group-focus-within/.test(node.props.className ?? ''))
+    // Keys typed on the toolbar must reach the document, where the open menu listens for Esc.
+    expect(toolbar.props.onKeyDown).toBeUndefined()
+    more(render()).props.onClick()
+    const open = render()
+    expect(more(open).props['aria-expanded']).toBe(true)
+    const focus = vi.fn()
+    more(open).ref.current = { focus }
+    listeners.keydown({ key: 'Escape', stopPropagation: vi.fn() })
+    expect(more(render()).props['aria-expanded']).toBe(false)
+    expect(focus).toHaveBeenCalled()
+
+    const cardNode = card(render())
+    const pressed = (key: string, target: unknown) => cardNode.props.onKeyDown({ key, target, currentTarget: cardNode, preventDefault: vi.fn() })
+    pressed('Enter', more(render()))
+    pressed(' ', more(render()))
+    expect(onOpen).not.toHaveBeenCalled()
+    pressed('Enter', cardNode)
+    pressed(' ', cardNode)
+    expect(onOpen).toHaveBeenCalledTimes(2)
+  })
+
+  it('asks before deleting a tool, saying what will be removed', async () => {
+    vi.stubGlobal('document', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
+    env.cli.overview = overview({ tools: [tool({ adminManaged: false, versions: [version({ source: 'user-import' })] })] })
+    const render = await wall()
+    render().find(node => node.type === 'button' && node.props['aria-label'] === 'More').props.onClick()
+    render().find(node => node.type === 'button' && text(node) === 'Delete').props.onClick()
+    expect(render().find(node => node.type === ConfirmDialog)?.props.message).toBe('All its versions will be removed.')
+    env.cli.overview = overview({ tools: [tool({ adminManaged: false, versions: [version({ source: 'external', version: 'external' })] })] })
+    const external = await wall()
+    external().find(node => node.type === 'button' && node.props['aria-label'] === 'More').props.onClick()
+    external().find(node => node.type === 'button' && text(node) === 'Delete').props.onClick()
+    expect(external().find(node => node.type === ConfirmDialog)?.props.message)
+      .toBe('All its versions will be removed. A program you added from this computer is not deleted.')
+  })
+
   it('updates from the card without a confirmation and answers on that card', async () => {
     env.cli.overview = overview({ tools: [tool({ catalogUpdate: '1.1.0' })] })
     api.storeInstallCliTool.mockResolvedValue({ success: true, data: catalogTool({ installed: { current: '1.1.0', versions: ['1.0.0', '1.1.0'], revoked: false } }) })
@@ -255,6 +298,23 @@ describe('the capability library wall', () => {
     const named = page.find(node => node.props?.title === 'example.reports')
     expect(text(named)).toBe('Report Builder 3.0.0 from your administrator was not installed: The package was changed after it was published.')
     expect(page.map(text).join(' ')).not.toContain('2.0.0')
+  })
+
+  it('keeps a forced refresh when no tool is installed and the store offers a catalog, on the desktop and remotely', async () => {
+    env.cli.overview = overview({ tools: [], deliveryFailures: [{ id: 'example.reports', name: 'Report Builder', version: '3.0.0', code: 'DIGEST_MISMATCH' }] })
+    const refresh = (tree: any[]) => tree.find(node => node.type === 'button' && text(node) === 'Refresh')
+    expect(refresh((await wall())())).toBeUndefined()
+    env.capabilities = { cliTools: true }
+    for (const electron of [true, false]) {
+      env.electron = electron
+      api.storeSyncCliCatalog.mockClear()
+      const render = await wall()
+      expect(text(render()[0])).toContain('No command-line tools yet')
+      refresh(render()).props.onClick()
+      await flush()
+      expect(api.storeSyncCliCatalog).toHaveBeenCalledWith({ force: true })
+      expect(api.storeSyncCliCatalog).toHaveBeenCalledTimes(2)
+    }
   })
 
   it('searches like the skill wall, by name, command or purpose, and clears an empty result', async () => {
@@ -322,11 +382,26 @@ describe('a tool\'s detail', () => {
 
   it('says when a tool brings no guide, and offers a retry when the guide cannot be read', async () => {
     api.cliToolsGuide.mockResolvedValueOnce({ success: true, data: { ok: true, data: { guide: null, truncated: false } } })
-    expect(words((await detail())())).toContain('This tool brings no usage guide.')
+    const noGuide = words((await detail())())
+    expect(noGuide).toContain('The AI learns this tool\'s commands from the tool\'s own help.')
+    expect(noGuide).not.toContain('--help')
     api.cliToolsGuide.mockResolvedValueOnce({ success: true, data: { ok: false, code: 'UNEXPECTED', message: 'disk' } })
     const tree = (await detail())()
     expect(words(tree)).toContain('Could not read the usage guide.')
     expect(words(tree)).not.toContain('disk')
+  })
+
+  it('offers the retry, not the no-guide line, when a declared guide cannot be read, and shows it once a retry reads it', async () => {
+    api.cliToolsGuide.mockResolvedValueOnce({ success: false, error: 'Error: the usage guide could not be read' })
+    const render = await detail()
+    const shown = words(render())
+    expect(shown).toContain('Could not read the usage guide.')
+    expect(shown).not.toContain('own help')
+    render().find(node => node.type === 'button' && text(node) === 'Retry').props.onClick()
+    render()
+    await flush()
+    expect(api.cliToolsGuide).toHaveBeenCalledTimes(2)
+    expect(render().find(node => node.type === MarkdownRenderer)?.props.content).toBe('# Example\nRun it.')
   })
 
   it('renders nothing once the tool is gone, so the page returns to the wall', () => {

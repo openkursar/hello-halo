@@ -17,6 +17,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { api } from '../api'
+import { onServerUrlChange } from '../api/transport'
 import { useAppStore } from './app.store'
 import { getCurrentLanguage } from '../i18n'
 import { categoryTaxonomyResource, discoverPageResource } from '../lib/store-resources'
@@ -703,3 +704,6 @@ export const useAppsPageStore = create<AppsPageState>()(
     }
   )
 )
+
+// A command-line tool picked on one computer is not the same tool on another.
+onServerUrlChange(() => useAppsPageStore.setState({ storeCliSelectedId: null }))
