@@ -45,6 +45,7 @@ import {
   physicalPath,
   resolveToolPath,
 } from '../../foundation/path-containment'
+import { relocatedSkillFile } from '../../services/skills'
 import { isEngineControlFileName, isEngineControlFolderName } from '../../../shared/engine-control-files'
 
 import type { TurnFileAccess } from '../../../shared/apps/capability-policy'
@@ -186,7 +187,12 @@ function decideBrowserFiles(
       reason: `"${toolName.slice(BROWSER_TOOL.length)}" needs a full path inside this workspace, without "..".`,
     }
   }
-  return judgeTargets(access, toolName, paths.map(p => resolve(p)), reading, true)
+  const targets = paths.map(p => resolve(p))
+  if (toolName === `${BROWSER_TOOL}browser_run`) {
+    try { return judgeTargets(access, toolName, targets.map(p => relocatedSkillFile(p) ?? p), reading, true) }
+    catch { return { allow: false, reason: 'The script location could not be verified.' } }
+  }
+  return judgeTargets(access, toolName, targets, reading, true)
 }
 
 /** Only a web page: a local address would show the computer's files through the page. */

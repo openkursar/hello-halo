@@ -1141,7 +1141,12 @@ async function runAppChatTurn(
           }),
         }
       : {}),
-    ...(usesAIBrowser ? { 'ai-browser': createAIBrowserMcpServer(scopedBrowserCtx, workDir) } : {}),
+    ...(usesAIBrowser ? {
+      'ai-browser': createAIBrowserMcpServer(scopedBrowserCtx, workDir, file => {
+        const decision = decideDelegatedTool(conversationId, 'mcp__ai-browser__browser_run', { file })
+        return decision.allow ? undefined : decision.reason ?? 'Reading this script is not allowed for this turn.'
+      }),
+    } : {}),
     ...(usesTerminal
       ? { 'ai-terminal': createTerminalMcpServer(getGlobalTerminalContext(workDir), { spaceId, workDir, conversationId }) }
       : {}),

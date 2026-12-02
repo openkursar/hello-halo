@@ -39,6 +39,7 @@
 import { createSdkMcpServer } from '../agent/resolved-sdk'
 import { browserContext, type BrowserContext } from './context'
 import { buildAllTools } from './tools'
+import type { ScriptReadRefusal } from './tools/script'
 import { installDownloadHandler } from './download-handler'
 import { AI_BROWSER_DESCRIPTION, AI_BROWSER_INSTRUCTIONS } from './guidance'
 
@@ -57,8 +58,9 @@ import { AI_BROWSER_DESCRIPTION, AI_BROWSER_INSTRUCTIONS } from './guidance'
  *   relative skill paths (e.g. ".claude/skills/xhs-search/index.js") resolve
  *   correctly. Stored on ctx.workDir; defaults to process.cwd() at use-time
  *   when omitted.
+ * @param scriptReadRefusal - Checks the current turn's permission on a resolved script before it is read.
  */
-export function createAIBrowserMcpServer(scopedContext?: BrowserContext, workDir?: string) {
+export function createAIBrowserMcpServer(scopedContext?: BrowserContext, workDir?: string, scriptReadRefusal?: ScriptReadRefusal) {
   // ── Session-level side effects (idempotent) ──────────────────────
   // Register the will-download handler on persist:browser session so
   // AI-initiated downloads are saved silently (no Save-As dialog).
@@ -69,7 +71,7 @@ export function createAIBrowserMcpServer(scopedContext?: BrowserContext, workDir
   if (workDir !== undefined) {
     ctx.workDir = workDir
   }
-  const tools = buildAllTools(ctx)
+  const tools = buildAllTools(ctx, scriptReadRefusal)
   const server = createSdkMcpServer({
     name: 'ai-browser',
     version: '1.0.0',
