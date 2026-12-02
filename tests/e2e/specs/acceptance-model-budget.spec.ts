@@ -63,6 +63,18 @@ async function openBudget(page: Page) {
   }).toPass({ timeout: 15000, intervals: [100, 250, 500] })
 }
 
+// As a person does it: select the number, delete it, type the new one. The field
+// must stay empty in between instead of snapping back to the old value.
+async function typeNumber(page: Page, label: string, value: number) {
+  const field = providerField(page, label)
+  await field.click()
+  await field.press('ControlOrMeta+A')
+  await field.press('Backspace')
+  await expect(field).toHaveValue('')
+  await field.pressSequentially(String(value))
+  await expect(field).toHaveValue(String(value))
+}
+
 async function inspectBudget(page: Page, budget: Budget) {
   await expect(providerField(page, 'Context Window')).toHaveValue(String(budget.contextWindow))
   await expect(providerField(page, 'Max Output Tokens')).toHaveValue(String(budget.maxOutputTokens))
@@ -189,8 +201,8 @@ for (const engine of ['halo', 'anthropic'] as const) {
       const id = 'deepseek-v4.1-flash'
       const budget = choice === 'lower' ? { contextWindow: 128000, maxOutputTokens: 32000 } : { contextWindow: 300000, maxOutputTokens: 96000 }
       await addAccount(window, model, id)
-      await providerField(window, 'Context Window').fill(String(budget.contextWindow))
-      await providerField(window, 'Max Output Tokens').fill(String(budget.maxOutputTokens))
+      await typeNumber(window, 'Context Window', budget.contextWindow)
+      await typeNumber(window, 'Max Output Tokens', budget.maxOutputTokens)
       await aiSection(window).getByLabel('Vision', { exact: true }).uncheck()
       await aiSection(window).getByLabel('Thinking', { exact: true }).uncheck()
       await saveAccount(window)
