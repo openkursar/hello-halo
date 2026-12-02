@@ -4,7 +4,7 @@ import { randomUUID } from 'crypto'
 import { existsSync, promises as fsp } from 'fs'
 import { dirname, join } from 'path'
 import type { CliToolContext } from './context'
-import { setTreeReadOnly, type CliToolVersionRecord } from './state'
+import { removeTree, setTreeReadOnly, type CliToolVersionRecord } from './state'
 import {
   assertRealDirectories, assertSupportFiles, copyPackageTree, loadSupportFiles, placeSupportFiles,
   supportDigest, supportError, supportExpectations, supportPathExists, type SupportCheck,
@@ -67,9 +67,7 @@ export async function selectSupport(ctx: CliToolContext, record: CliToolVersionR
       published = true
       await setTreeReadOnly(target, true, ctx.platform)
     } catch (error) {
-      const dir = published ? target : staging
-      await setTreeReadOnly(dir, false, ctx.platform).catch(() => undefined)
-      await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined)
+      await removeTree(published ? target : staging, ctx.platform).catch(() => undefined)
       throw error
     }
   }
