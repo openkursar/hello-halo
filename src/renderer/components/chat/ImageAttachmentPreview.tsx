@@ -189,8 +189,8 @@ export function MessageImages({ images, presentation = 'preview' }: MessageImage
             title={image.name || t('Attached image')}
             aria-haspopup="dialog"
             onClick={() => openViewer(index)}
-            // Sized like the compact reference chips beside it: inline with a 13px line of text.
-            className="inline-flex h-5 min-w-0 max-w-[min(220px,100%)] items-center gap-1 rounded-md border border-border-soft bg-background px-1.5 text-xs leading-none text-foreground hover:bg-secondary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+            // Drawn like the compact reference chips beside it: a faint tint inline with the line of text.
+            className="inline-flex h-5 min-w-0 max-w-[min(220px,100%)] items-center gap-1 rounded bg-foreground/[0.05] px-1.5 text-xs leading-none text-muted-foreground hover:bg-foreground/[0.11] hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
           >
             <ImageIcon size={12} className="shrink-0 text-muted-foreground" aria-hidden />
             <span className="truncate">{image.name || t('Attached image')}</span>

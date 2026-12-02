@@ -61,7 +61,7 @@ describe('supplement image chips', () => {
     }))
     expect(html.match(/aria-haspopup="dialog"/g)).toHaveLength(2)
     expect(html.indexOf('second.png')).toBeLessThan(html.indexOf('also check the logs'))
-    // Compact chips: one 20px line, the height of the 13px text beside them.
+    // Compact chips: one 20px line, the line height of the text beside them.
     expect(html).toContain('h-5')
     expect(html).toContain('max-w-[min(220px,100%)]')
     expect(html).toContain('truncate')
@@ -110,7 +110,7 @@ describe('pending supplement images', () => {
     if (summary) expect(html).toContain(summary)
     // The same card and rows as the Appended note it turns into.
     expect(html).toContain('Queued')
-    expect(html).toContain('lucide-corner-down-right')
+    expect(html).toContain('↳')
     expect(html).toContain('flex min-w-0 flex-wrap items-center')
   })
 

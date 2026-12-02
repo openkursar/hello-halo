@@ -50,9 +50,11 @@ const HOVER_CLOSE_MS = 150
 
 const CHIP = 'group relative inline-flex max-w-[240px] items-center rounded-lg border border-border/70 bg-background/60 text-[12.5px] leading-none text-foreground animate-fade-in'
 const CHIP_BODY = 'inline-flex min-w-0 items-center gap-1.5 h-7 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50'
-// Compact: sized to sit on a 13px line of text (the "Appended" and "Queued" notes), not to be a target of its own.
-const CHIP_COMPACT = 'group relative inline-flex max-w-[220px] items-center rounded-md border border-border-soft bg-background text-xs leading-none text-foreground'
-const CHIP_BODY_COMPACT = 'inline-flex min-w-0 items-center gap-1 h-5 px-1.5 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50'
+// Compact: sized to sit on a line of text in the "Appended" and "Queued" notes, not to be a target of its own.
+// A faint tint of the card's own gray and the text's own color, so it reads as part of the line, not a white tag on top of it.
+const CHIP_COMPACT = 'group relative inline-flex max-w-[220px] items-center rounded bg-foreground/[0.05] text-xs leading-none text-muted-foreground'
+const CHIP_BODY_COMPACT = 'inline-flex min-w-0 items-center gap-1 h-5 px-1.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50'
+const chipHover = (compact: boolean) => `${compact ? 'hover:bg-foreground/[0.06] hover:text-foreground' : 'hover:bg-secondary'} transition-colors`
 // Seen on hover or focus on a desktop, always on a phone; the touch target reaches 36px past the 18px glyph.
 const REMOVE = `relative mr-1 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-md text-muted-foreground
   before:absolute before:-inset-[9px] before:content-[''] sm:before:hidden hover:bg-secondary hover:text-foreground
@@ -161,7 +163,7 @@ function FileChip({ reference, onRemove, compact = false }: { reference: Content
   return (
     <span title={path} className={compact ? CHIP_COMPACT : CHIP}>
       {!onRemove && isElectron() ? (
-        <button type="button" onClick={() => void api.showArtifactInFolder(path)} className={`${bodyClass} hover:bg-secondary transition-colors`}>
+        <button type="button" onClick={() => void api.showArtifactInFolder(path)} className={`${bodyClass} ${chipHover(compact)}`}>
           {body}
         </button>
       ) : (
@@ -246,7 +248,7 @@ function GroupChip({ kind, references, baseDir, bumps = false, composerKey, comp
         aria-expanded={!!open}
         // A keyboard press (detail 0) opens the list with its first row focused.
         onClick={e => (open?.by === 'pin' ? close(false) : setOpen({ by: 'pin', focusFirst: e.detail === 0 }))}
-        className={`${compact ? CHIP_BODY_COMPACT : `${CHIP_BODY} ${onRemoveGroup ? 'pl-2 pr-1' : 'px-2'}`} hover:bg-secondary transition-colors`}
+        className={`${compact ? CHIP_BODY_COMPACT : `${CHIP_BODY} ${onRemoveGroup ? 'pl-2 pr-1' : 'px-2'}`} ${chipHover(compact)}`}
       >
         {kind === 'comments'
           ? <MessageSquare size={compact ? 12 : 13} className="shrink-0 text-muted-foreground" aria-hidden />
