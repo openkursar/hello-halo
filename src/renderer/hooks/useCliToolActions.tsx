@@ -76,8 +76,8 @@ export function useCliToolActions(tool: CliToolView) {
       const confirmed = await showConfirm({
         title: t('Remove {{name}}?', { name: tool.name }),
         message: tool.versions.some(version => version.source === 'external')
-          ? t('All its versions are removed. A program you added from this computer is not deleted.')
-          : t('All its versions are removed.'),
+          ? t('All its versions will be removed. A program you added from this computer is not deleted.')
+          : t('All its versions will be removed.'),
         confirmLabel: t('Remove'),
         cancelLabel: t('Cancel'),
         variant: 'danger',

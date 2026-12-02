@@ -31,10 +31,16 @@ export function CliToolCard({ tool, deliveryFailed, onOpen }: CliToolCardProps) 
   const { busyId, result, install } = useCliToolInstall()
   const [menu, setMenu] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
+  const menuTrigger = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (!menu) return
     function close(event: MouseEvent) { if (!menuRef.current?.contains(event.target as Node)) setMenu(false) }
-    function escape(event: KeyboardEvent) { if (event.key === 'Escape') { event.stopPropagation(); setMenu(false) } }
+    function escape(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return
+      event.stopPropagation()
+      setMenu(false)
+      menuTrigger.current?.focus()
+    }
     document.addEventListener('mousedown', close)
     document.addEventListener('keydown', escape)
     return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', escape) }
@@ -61,13 +67,13 @@ export function CliToolCard({ tool, deliveryFailed, onOpen }: CliToolCardProps) 
         {tool.commands.length > 0 && <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">{tool.commands.join(' · ')}</p>}
       </div>
       <div className="flex shrink-0 items-center gap-0.5 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
-        onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+        onClick={event => event.stopPropagation()}>
         <button type="button" title={tool.disabled ? t('Enable') : t('Disable')} aria-label={tool.disabled ? t('Enable') : t('Disable')}
           disabled={busy || tool.current === null} onClick={() => void actions.toggle()} className={iconButton}>
           {actions.busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : tool.disabled ? <Power className="h-3.5 w-3.5" /> : <PowerOff className="h-3.5 w-3.5" />}
         </button>
         {!isBuiltInTool(tool) && <div ref={menuRef} className="relative">
-          <button type="button" aria-label={t('More')} title={t('More')} aria-expanded={menu} disabled={busy} onClick={() => setMenu(value => !value)} className={iconButton}>
+          <button ref={menuTrigger} type="button" aria-label={t('More')} title={t('More')} aria-expanded={menu} disabled={busy} onClick={() => setMenu(value => !value)} className={iconButton}>
             <MoreHorizontal className="h-3.5 w-3.5" />
           </button>
           {menu && <div className="absolute right-0 top-full z-20 mt-1 min-w-[160px] rounded-lg border border-border bg-popover py-1 shadow-lg">

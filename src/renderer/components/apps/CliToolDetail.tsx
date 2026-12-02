@@ -141,7 +141,7 @@ function ToolDetail({ tool, failures }: { tool: CliToolView; failures: CliDelive
           <div className="overflow-x-auto rounded-lg border border-border-soft bg-secondary/40 p-4 text-sm"><MarkdownRenderer content={guide.data.guide} mode="static" /></div>
           {guide.data.truncated && <p className="text-xs text-muted-foreground">{t('Only the beginning of a long guide is shown.')}</p>}
         </>
-        : <p className="text-xs text-muted-foreground">{t('This tool brings no usage guide. The AI learns its commands from --help.')}</p>)}
+        : <p className="text-xs text-muted-foreground">{t('The AI learns this tool\'s commands from the tool\'s own help.')}</p>)}
     </div>
 
     {offersVersionChoice(tool) && <div className="space-y-2">
