@@ -231,6 +231,18 @@ export interface OfficialContentProductConfig {
 }
 
 /**
+ * Help links section of product.json: where the app sends people for the
+ * user docs and for reporting a problem. A build whose machines cannot reach
+ * the public docs site or GitHub points these at its own pages.
+ */
+export interface HelpLinksProductConfig {
+  /** Root of the user docs site; doc page paths are appended to it. */
+  docsUrl?: string
+  /** Where "Feedback" and the crash screen send people to report a problem. */
+  feedbackUrl?: string
+}
+
+/**
  * Store section of product.json.
  *
  * `categories` is the no-server scene-category enumeration: a deployment
@@ -365,6 +377,11 @@ export interface ProductConfig {
    * Official AI-guide host (optional; falls back to the public docs host).
    */
   officialContent?: OfficialContentProductConfig
+  /**
+   * User docs and feedback links (optional; falls back to the public docs
+   * site and the GitHub issue tracker).
+   */
+  helpLinks?: HelpLinksProductConfig
   /**
    * Enterprise service defaults (optional).
    * Pre-populates service configurations so internal users don't need manual setup.
@@ -774,6 +791,37 @@ export function getOfficialContentBaseUrl(): string {
   const configured = loadProductConfig().officialContent?.baseUrl?.trim()
   const base = configured || DEFAULT_OFFICIAL_CONTENT_BASE_URL
   return base.replace(/\/+$/, '')
+}
+
+/**
+ * The help links this build declares, each only when it is a usable http(s)
+ * address; the docs root always ends with a slash so page paths append
+ * directly. Undeclared links are left out and callers keep their public
+ * defaults, so open-source builds behave as before.
+ */
+export function getHelpLinks(): { docsUrl?: string; feedbackUrl?: string } {
+  const configured = loadProductConfig().helpLinks
+  if (!configured || typeof configured !== 'object') return {}
+  const docsUrl = httpUrl(configured.docsUrl)
+  const feedbackUrl = httpUrl(configured.feedbackUrl)
+  return {
+    ...(docsUrl ? { docsUrl: docsUrl.endsWith('/') ? docsUrl : `${docsUrl}/` } : {}),
+    ...(feedbackUrl ? { feedbackUrl } : {})
+  }
+}
+
+function httpUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const url = value.trim()
+  if (!url) return undefined
+  try {
+    const { protocol } = new URL(url)
+    if (protocol === 'http:' || protocol === 'https:') return url
+  } catch {
+    // Not a URL; reported below like any other unusable value.
+  }
+  console.warn(`[ProductConfig] helpLinks ignores ${JSON.stringify(url)}: not an http(s) address`)
+  return undefined
 }
 
 /**

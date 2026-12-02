@@ -136,6 +136,23 @@ if (process.argv.includes('--halo-org-sign-in=1')) {
   contextBridge.exposeInMainWorld('haloOrgSignIn', true)
 }
 
+// The docs and feedback links this build declares in product.json, so even the
+// crash screen can show them without waiting on IPC.
+{
+  const arg = process.argv.find((a) => a.startsWith('--halo-help-links='))
+  if (arg) {
+    try {
+      const parsed = JSON.parse(decodeURIComponent(arg.slice(arg.indexOf('=') + 1))) as Record<string, unknown>
+      const links: { docsUrl?: string; feedbackUrl?: string } = {}
+      if (typeof parsed.docsUrl === 'string') links.docsUrl = parsed.docsUrl
+      if (typeof parsed.feedbackUrl === 'string') links.feedbackUrl = parsed.feedbackUrl
+      contextBridge.exposeInMainWorld('haloHelpLinks', links)
+    } catch {
+      // Malformed argument: keep the public defaults.
+    }
+  }
+}
+
 // Type definitions for exposed API
 export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRpc>, RpcClient<typeof externalRuntimeRpc> {
   // Generic Auth (provider-agnostic)
@@ -1352,6 +1369,7 @@ declare global {
   interface Window {
     halo: HaloAPI
     haloOrgSignIn?: true
+    haloHelpLinks?: { docsUrl?: string; feedbackUrl?: string }
     platform: {
       platform: 'darwin' | 'win32' | 'linux'
       isMac: boolean
