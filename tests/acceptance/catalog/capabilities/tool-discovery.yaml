@@ -163,7 +163,7 @@ scenarios:
     automation: automated
     requirements: [halo-sdk]
     preconditions:
-      - The isolated application's scripted account uses a model id off the on-demand list, and an installed MCP service keeps its default on-demand preference.
+      - The isolated application's scripted account uses a model id off the on-demand list, and an installed MCP service is explicitly set to load on demand.
     steps:
       - In a new space conversation, ask for a local page to be opened and read, then for a value to be echoed through the installed service.
       - Inspect every provider request, the model's calls and the service's receipts.

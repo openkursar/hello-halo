@@ -1,5 +1,6 @@
 import type { ToolDiscoveryOptions } from '@hello-halo/agent-sdk'
 import type { InstalledApp } from '../../../shared/apps/app-types'
+import { DEFAULT_MCP_CONTEXT_LOADING } from '../../../shared/apps/mcp-context'
 import { supportsOnDemandToolLoading } from '../../../shared/constants/model-tool-loading'
 import type { ApiCredentials } from './types'
 
@@ -30,7 +31,7 @@ export function markInstalledMcpContext<T extends object>(server: T, app: Instal
     appId: app.id,
     policy: Object.freeze({
       identity: `app:${app.id}`,
-      loading: preferences?.loading ?? 'deferred',
+      loading: preferences?.loading ?? DEFAULT_MCP_CONTEXT_LOADING,
       ...(summary ? { summary } : {}),
     }),
   }))

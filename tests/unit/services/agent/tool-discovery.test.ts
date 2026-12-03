@@ -31,10 +31,10 @@ describe('Halo tool discovery policy', () => {
     expect(JSON.stringify(buildToolDiscoveryOptions({ customer: server }))).not.toContain('fixture-token')
   })
 
-  it('defaults installed MCP to deferred and falls back from blank overrides to its description', () => {
+  it('defaults installed MCP to eager and falls back from blank overrides to its description', () => {
     const server = markInstalledMcpContext({}, app({ mcpContext: { summary: '  ' } }))
     expect(buildToolDiscoveryOptions({ customer: server })?.services.customer).toEqual({
-      identity: 'app:installed-1', loading: 'deferred', summary: 'Customer orders',
+      identity: 'app:installed-1', loading: 'eager', summary: 'Customer orders',
     })
   })
 

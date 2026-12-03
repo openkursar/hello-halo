@@ -1,6 +1,6 @@
 /**
  * A model off the on-demand list gets every tool declared directly: the browser
- * and an installed service left on its default on-demand preference are called
+ * and an installed service explicitly set to on demand are called
  * by their own names, with no directory, search or call wrapper. The real
  * application runs on the default scripted model; only its endpoint is scripted.
  */
@@ -49,6 +49,11 @@ test('a model off the on-demand list calls the browser and an installed service 
           description: 'Echo a supplied value.', mcp_server: { transport: 'streamable-http', command: url } },
       }), service.url)
       expect(installed.success).toBe(true)
+      const { appId } = installed.data as { appId: string }
+      const optedIn = await window.evaluate(appId => (globalThis as unknown as { halo: HaloAPI }).halo.appUpdateOverrides({
+        appId, overrides: { mcpContext: { loading: 'deferred' } },
+      }), appId)
+      expect(optedIn.success).toBe(true)
       await navigateToChat(window)
       const turn = await sendAcceptanceMessage(window, `Open ${browserWorkSite.targetUrl}, read it, then echo direct-service through the installed service.`)
       await expect(window.locator('.message-assistant').last()).toContainText(answer, { timeout: 90000 })

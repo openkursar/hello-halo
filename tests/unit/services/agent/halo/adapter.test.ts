@@ -77,7 +77,7 @@ describe('Halo host native adapter', () => {
     for await (const _frame of module.query({ prompt: 'task', options })) { /* drain */ }
     const discovery = runtime.createSession.mock.calls[0][0].toolDiscovery
     expect(discovery).toEqual({ services: {
-      customer: { identity: 'app:customer', loading: 'deferred', summary: 'Customer orders' },
+      customer: { identity: 'app:customer', loading: 'eager', summary: 'Customer orders' },
       'halo-email': { identity: 'builtin:halo-email', loading: 'deferred', summary: expect.any(String) },
     } })
     expect(runtime.query).toHaveBeenCalledWith({ prompt: 'task', options: { ...options, skillCatalog: [], collaboration: { mode: 'hosted' }, toolDiscovery: discovery } }, expect.anything())

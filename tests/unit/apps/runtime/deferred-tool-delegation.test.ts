@@ -31,7 +31,7 @@ async function fixture(mode: 'strict' | 'permissive', disallowedTools: string[] 
   const schema = { type: 'object', properties: { customer: { type: 'string' } }, required: ['customer'] }
   const server = (name: string, handler: typeof allowed) => markInstalledMcpContext(createSdkMcpServer({ name, tools: [
     tool('lookup', name === 'private' ? 'Withheld private customer definition.' : 'Find an allowed customer.', schema, handler),
-  ] }), { id: name, spec: { type: 'mcp', description: `${name} customer service` }, userOverrides: {} } as InstalledApp)
+  ] }), { id: name, spec: { type: 'mcp', description: `${name} customer service` }, userOverrides: { mcpContext: { loading: 'deferred' } } } as InstalledApp)
   const offered = { crm: server('crm', allowed), private: server('private', withheld) }
   const policy = { allowedTools: [], allowedUserMcp: ['crm'] }
   const permissions: string[] = []

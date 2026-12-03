@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { MCP_CONTEXT_SUMMARY_LIMIT } from '../../../shared/apps/mcp-context'
+import { DEFAULT_MCP_CONTEXT_LOADING, MCP_CONTEXT_SUMMARY_LIMIT } from '../../../shared/apps/mcp-context'
 import type { McpContextPreferences } from '../../../shared/apps/mcp-context'
 import { useTranslation } from '../../i18n'
 import { CapabilityChangeDialog } from './CapabilityImpact'
@@ -12,17 +12,18 @@ interface McpContextSettingsProps {
 
 export function McpContextSettings({ appId, value, onSave }: McpContextSettingsProps) {
   const { t } = useTranslation()
-  const [loadingDraft, setLoading] = useState(value?.loading ?? 'deferred')
+  const savedLoading = value?.loading ?? DEFAULT_MCP_CONTEXT_LOADING
+  const [loadingDraft, setLoading] = useState(savedLoading)
   const [summaryDraft, setSummary] = useState(value?.summary ?? '')
   const [editing, setEditing] = useState({ loading: false, summary: false })
   const [pending, setPending] = useState<Record<string, unknown> | null>(null)
-  const loading = editing.loading ? loadingDraft : value?.loading ?? 'deferred'
+  const loading = editing.loading ? loadingDraft : savedLoading
   const summary = editing.summary ? summaryDraft : value?.summary ?? ''
 
   const summaryLength = Array.from(summary.trim()).length
   const tooLong = summaryLength > MCP_CONTEXT_SUMMARY_LIMIT
   const patch: Record<string, unknown> = {}
-  if (loading !== (value?.loading ?? 'deferred')) patch.loading = loading
+  if (loading !== savedLoading) patch.loading = loading
   if (summary.trim() !== (value?.summary ?? '')) patch.summary = summary.trim() || null
   const changed = Object.keys(patch).length > 0
   const loadingId = `mcp-loading-${appId}`
@@ -42,7 +43,7 @@ export function McpContextSettings({ appId, value, onSave }: McpContextSettingsP
           disabled={pending !== null}
           onChange={event => {
             setLoading(event.target.value as 'eager' | 'deferred')
-            setEditing({ ...editing, loading: event.target.value !== (value?.loading ?? 'deferred') })
+            setEditing({ ...editing, loading: event.target.value !== savedLoading })
           }}
           className="w-full rounded-lg border border-border bg-input px-3 py-2 text-sm text-foreground sm:max-w-xs"
         >

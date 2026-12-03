@@ -45,9 +45,9 @@ beforeEach(() => {
 })
 
 describe('MCP context settings', () => {
-  it('offers on-demand by default without an active connection or session', () => {
+  it('defaults to always loaded without an active connection or session', () => {
     const tree = render()
-    expect(field(tree, 'select').props?.value).toBe('deferred')
+    expect(field(tree, 'select').props?.value).toBe('eager')
     expect(field(tree, 'select').props?.disabled).toBe(false)
     expect(text(tree)).toContain('Other engines use their own tool-loading behavior')
     expect(text(tree)).toContain('Older conversations keep their original tool context')
@@ -57,13 +57,13 @@ describe('MCP context settings', () => {
 
   it('waits for shared-impact confirmation and saves only the changed field', async () => {
     const value: McpContextPreferences = { summary: 'Order lookup' }
-    field(render(value), 'select').props?.onChange({ target: { value: 'eager' } })
+    field(render(value), 'select').props?.onChange({ target: { value: 'deferred' } })
     button(render(value), 'Save').props?.onClick()
     expect(onSave).not.toHaveBeenCalled()
     const dialog = field(render(value), CapabilityChangeDialog)
     expect(dialog.props?.appId).toBe('fixture')
     await dialog.props?.onConfirm()
-    expect(onSave).toHaveBeenCalledWith({ loading: 'eager' })
+    expect(onSave).toHaveBeenCalledWith({ loading: 'deferred' })
   })
 
   it('clears a summary with null and retains the draft after a failed write', async () => {
@@ -95,9 +95,9 @@ describe('MCP context settings', () => {
   })
 
   it('cancels without applying the draft', () => {
-    field(render(), 'select').props?.onChange({ target: { value: 'eager' } })
+    field(render(), 'select').props?.onChange({ target: { value: 'deferred' } })
     button(render(), 'Cancel').props?.onClick()
-    expect(field(render(), 'select').props?.value).toBe('deferred')
+    expect(field(render(), 'select').props?.value).toBe('eager')
     expect(onSave).not.toHaveBeenCalled()
   })
 })
