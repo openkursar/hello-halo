@@ -657,12 +657,17 @@ export class EnterpriseIdentityService {
     try {
       snapshot = provider.snapshot()
       if (!isProviderSnapshot(snapshot)) throw new Error('Invalid provider snapshot')
-      capabilities = provider.capabilityCatalog().map(({ id, label }) => {
+      capabilities = provider.capabilityCatalog().map(({ id, label, description, requirement }) => {
         const capability = Object.hasOwn(snapshot.capabilities, id) ? snapshot.capabilities[id] : undefined
         const expiresAt = capability?.expiresAt
         const status = !capability ? 'missing' : capability.status === 'expired' ||
           (expiresAt !== undefined && expiresAt <= now) ? 'expired' : 'ready'
-        return { id, label, status, ...(expiresAt !== undefined ? { expiresAt } : {}) }
+        return {
+          id, label, status,
+          ...(typeof description === 'string' && description ? { description } : {}),
+          ...(typeof requirement === 'string' && requirement ? { requirement } : {}),
+          ...(expiresAt !== undefined ? { expiresAt } : {}),
+        }
       })
       canUnbindDevice = provider.supportsDeviceUnbind === true
     } catch {

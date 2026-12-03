@@ -92,13 +92,40 @@ describe('the organization sign-in entry', () => {
     expect(html).toContain('data-tone="attention"')
     expect(card(html)).toContain('>Example Org</span>')
     expect(trigger(html)).toContain('aria-label="Example Org. Not signed in to Example Org"')
-    expect(trigger(html)).toContain('text-halo-warning')
+    expect(trigger(html)).toContain('bg-halo-warning')
     // Rows without a status, and the sign-in's own name on the one primary button.
     expect(card(html)).toContain('Internal systems')
     expect(card(html)).toContain('Trial models')
     expect(card(html)).not.toMatch(/Not signed in<|Not included|Connected/)
     expect(card(html)).toMatch(/data-testid="org-sign-in-action"[^>]*>Example Org</)
     expect(card(html)).not.toContain('Switch')
+    expect(trigger(html)).toContain('text-faint-foreground')
+  })
+
+  it('leaves the mark to the model button while there is no model at all', () => {
+    env.config = { aiSources: { sources: [] } }
+    const html = render()
+    expect(html).toContain('data-tone="attention"')
+    expect(trigger(html)).not.toContain('bg-halo-warning')
+    expect(trigger(html)).toContain('text-faint-foreground')
+  })
+
+  it('describes each row, and says what a capability takes only while it is missing', () => {
+    const described = (status: 'missing' | 'ready') => [
+      { id: 'intranet', label: 'Internal systems', description: 'Tickets and requests', status },
+      { id: 'mail', label: 'Mail', description: 'Mail and calendar', requirement: 'Needs the office app', status },
+    ]
+    const modelAccounts = [{ aiSourceType: 'cloud', label: 'Trial models', description: 'Ready to use', capability: 'model' }]
+    env.state = { ...signedOut, capabilities: described('missing'), modelAccounts }
+    let html = card(render())
+    expect(html).toContain('Tickets and requests')
+    expect(html).toContain('Mail and calendar · Needs the office app')
+    expect(html).toContain('Ready to use')
+
+    env.state = { ...active, capabilities: described('ready'), modelAccounts }
+    html = card(render())
+    expect(html).toContain('Mail and calendar')
+    expect(html).not.toContain('Needs the office app')
   })
 
   it('is calm when signed in and fine: no mark, each row with its status, the account name and Switch', () => {
@@ -106,7 +133,9 @@ describe('the organization sign-in entry', () => {
     const html = render()
     expect(html).toContain('data-tone="ok"')
     expect(trigger(html)).toContain('aria-label="Example Org"')
-    expect(trigger(html)).not.toContain('text-halo-warning')
+    expect(trigger(html)).not.toContain('bg-halo-warning')
+    expect(trigger(html)).toContain('text-muted-foreground')
+    expect(trigger(html)).not.toContain('text-faint-foreground')
     expect(card(html)).toContain('Example Member')
     expect(card(html).match(/>Connected</g)).toHaveLength(2)
     expect(card(html)).toContain('Switch')
@@ -151,7 +180,7 @@ describe('the organization sign-in entry', () => {
     const html = render()
     expect(html).toContain('data-tone="ok"')
     expect(card(html)).toMatch(/data-status="by-hand"[\s\S]*<button[^>]*>Set up by hand<\/button>/)
-    expect(card(html)).toMatch(/data-status="missing"><span[^>]*>Documents<\/span><\/li>/)
+    expect(card(html)).toMatch(/data-status="missing"><div[^>]*><span[^>]*>Documents<\/span><\/div><\/li>/)
     expect(html).not.toContain('Not included')
   })
 
@@ -160,7 +189,7 @@ describe('the organization sign-in entry', () => {
     const html = render()
     expect(html).toContain('data-tone="pending"')
     expect(trigger(html)).toContain('Checking Example Org sign-in')
-    expect(trigger(html)).not.toContain('text-halo-warning')
+    expect(trigger(html)).not.toContain('bg-halo-warning')
   })
 
   it('carries no quota, which stays with the model', () => {

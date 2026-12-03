@@ -58,6 +58,7 @@ export type OrgModelAccountStatus = OrgCapabilityStatus | 'not-connected'
 export interface OrgModelAccountRow {
   aiSourceType: string
   label: string
+  description?: string
   /** Only `not-connected` is changed by retrying the account; the card's own actions cover the rest. */
   status: OrgModelAccountStatus
 }
@@ -78,7 +79,7 @@ export function orgModelAccountRows(
     const capability = state?.capabilities.find(item => item.id === entry.capability)?.status ?? 'missing'
     const status = orgAccountSignedInDirectly(account) ? 'ready'
       : capability !== 'ready' ? capability : account?.accessToken ? 'ready' : 'not-connected'
-    return { aiSourceType: entry.aiSourceType, label: entry.label, status }
+    return { aiSourceType: entry.aiSourceType, label: entry.label, ...(entry.description ? { description: entry.description } : {}), status }
   })
 }
 

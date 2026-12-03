@@ -50,9 +50,10 @@ describe('model accounts that come with the organization sign-in', () => {
       required: ['aiSourceType', 'capability', 'audience'], additionalProperties: false,
     })
     // The schema refuses undeclared fields, so a field the config type gains must be declared there too.
-    const fields = { aiSourceType: true, capability: true, audience: true, label: true, directSignIn: true } satisfies Record<keyof EnterpriseModelAccountConfig, true>
+    const fields = { aiSourceType: true, capability: true, audience: true, label: true, description: true, directSignIn: true } satisfies Record<keyof EnterpriseModelAccountConfig, true>
     expect(Object.keys(items.properties).sort()).toEqual(Object.keys(fields).sort())
     expect(items.properties.label.oneOf.map((form: { type: string }) => form.type)).toEqual(['string', 'object'])
+    expect(items.properties.description.oneOf.map((form: { type: string }) => form.type)).toEqual(['string', 'object'])
   })
 
   it('requires the sign-in\'s name when it brings model accounts, which carry that name', async () => {

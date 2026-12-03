@@ -18,6 +18,10 @@ export const ENTERPRISE_IDENTITY_CONTRACT_VERSION = 2
 export interface OrgCapabilityInfo {
   id: string
   label: string
+  /** One short line on what it covers, in the same language as the label. */
+  description?: string
+  /** What it takes to obtain it, shown only while it has not been obtained. */
+  requirement?: string
 }
 
 export interface OrgCapabilityState {
