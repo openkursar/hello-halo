@@ -270,32 +270,9 @@ export abstract class BaseStreamHandler {
       }
     }
 
-    // Repair turns that produced no actual text and no tool calls, regardless
-    // of which blocks the provider happened to open (truly empty, thinking-only,
-    // empty text block — all observed in the wild from GLM-4.7/5.1 et al.):
-    //
-    //   1. SDK contract: isResultSuccessful requires a terminal 'text' /
-    //      'thinking' / 'redacted_thinking' block, else the turn is treated as
-    //      an execution error and the agent loop aborts.
-    //   2. History round-trip: the placeholder must be NON-empty. An empty
-    //      assistant text persists into the session transcript and converts to
-    //      `{role:'assistant', content: null}` without tool_calls on the next
-    //      request (messages.ts `text || null`) — an invalid history message
-    //      that makes providers like GLM return empty responses for every
-    //      subsequent turn in the session.
-    //
-    if (this.state.stopReason === 'end_turn' && this.state.started) {
-      const hasActualText = this.state.accumulatedText.length > 0
-      const hasToolCalls = this.toolCallMap.size > 0
-
-      if (!hasActualText && !hasToolCalls) {
-        const idx = this.state.nextBlockIndex++
-        this.writer.writeTextBlockStart(idx)
-        this.writer.writeTextDelta(idx, ' ')
-        this.writer.writeBlockStop(idx)
-        console.log(`[StreamHandler] Injected placeholder text block at index ${idx} (model=${this.state.model}, stop=${this.state.stopReason ?? 'null'}, thinking_len=${this.state.accumulatedThinking.length})`)
-      }
-    }
+    // A reply that said nothing stays without text. The engine keeps every
+    // block in its history, so filler written here would be replayed to every
+    // later model as if this one had said it.
 
     await this.applyUsageFallback()
 

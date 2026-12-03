@@ -2,12 +2,12 @@
  * Anthropic SSE Stream Handler
  *
  * Re-serializes an upstream Anthropic SSE stream through BaseStreamHandler,
- * enabling all repair logic (empty text block fix, tool JSON repair, etc.)
+ * enabling all repair logic (no empty text blocks, tool JSON repair, etc.)
  * that would otherwise be bypassed by zero-parsing passthrough.
  *
  * Used for anthropic_passthrough backends (third-party Anthropic-compatible
  * providers) where the upstream response may have quirks that need correction
- * before reaching the Claude Code SDK.
+ * before reaching the engine.
  */
 
 import { Readable } from 'node:stream'
@@ -146,8 +146,9 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
         this.startThinkingBlock()
         break
 
+      // The first text delta opens the block: some providers open a text block
+      // and never fill it, and an empty block would be kept in history.
       case 'text':
-        this.startTextBlock()
         break
 
       case 'tool_use': {

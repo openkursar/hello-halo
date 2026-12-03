@@ -54,7 +54,7 @@ const active: OrgSignInState = {
 }
 
 function render(aiSources: AISourcesConfig): string {
-  return renderToStaticMarkup(createElement(AISourcesSection, { config: { aiSources } as unknown as HaloConfig, setConfig: vi.fn() }))
+  return renderToStaticMarkup(createElement(AISourcesSection, { config: { aiSources } as unknown as HaloConfig, setConfig: vi.fn(), onOpenMailboxSettings: vi.fn() }))
 }
 
 describe('the organization sign-in among the AI model accounts', () => {

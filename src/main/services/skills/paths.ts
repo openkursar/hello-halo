@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
-import { join, basename, resolve } from 'node:path'
-import { realpathSync } from 'node:fs'
+import { join, basename, dirname, resolve, sep } from 'node:path'
+import { lstatSync, realpathSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import type { SkillSpec } from '../../../shared/apps/spec-types'
 import type { SkillSource } from '../../../shared/types/skills'
@@ -43,6 +43,34 @@ export function skillSearchRoots(workDir: string | null): Array<{ path: string; 
     }
   }
   return roots
+}
+
+/**
+ * Where a file named inside a skill's old `.claude/skills/<name>` folder is now:
+ * the same file of the skill of that name installed in the same place. Only
+ * that place is tried. An existing entry at the old spelling takes precedence;
+ * callers still check permissions on the final physical file.
+ */
+export function relocatedSkillFile(filePath: string): string | null {
+  if (!filePath.includes(`${sep}.claude${sep}skills${sep}`)) return null
+  const parts = resolve(filePath).split(sep)
+  for (let i = parts.length - 4; i >= 0; i--) {
+    if (parts[i] !== '.claude' || parts[i + 1] !== 'skills') continue
+    try {
+      lstatSync(filePath)
+      return null
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+    }
+    const [name, ...rest] = parts.slice(i + 2)
+    try {
+      const moved = join(dirname(skillFilePath(parts.slice(0, i).join(sep) + sep, name)), ...rest)
+      return statSync(moved).isFile() ? moved : null
+    } catch {
+      return null
+    }
+  }
+  return null
 }
 
 export function canonicalSkillPath(filePath: string): string {

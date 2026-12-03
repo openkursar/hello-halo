@@ -5,7 +5,7 @@ import { TextDecoder } from 'util'
 
 const MAX_ENTRIES = 2000
 const MAX_BYTES = 32 * 1024 * 1024
-const MAX_CONTENT_BYTES = 1024 * 1024
+export const MAX_CONTENT_BYTES = 1024 * 1024
 const MAX_DEPTH = 32
 const MAX_PATH_LENGTH = 1024
 const LOG_TAG = '[Skills]'

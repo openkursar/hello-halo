@@ -102,7 +102,7 @@ export async function updateConversation(
       const selected = { ...current, ...editable }
       const targetEngine = selected.engineOverride ?? selected.engineBinding?.engineId
         ?? (selected.engineRoutingVersion === 1 && isEngineId(selected.engineId) ? selected.engineId : getLegacyEngine())
-      await assertEngineSourceSelection(targetEngine, selected)
+      await assertEngineSourceSelection(targetEngine, selected, { choosingAccount: 'modelSourceId' in updates })
       const fresh = serviceGetConversation(spaceId, conversationId)
       if (!fresh || snapshot !== JSON.stringify([fresh.engineOverride, fresh.modelSourceId, fresh.modelId])) {
         throw new Error('The engine or model selection changed while saving. Please try again.')

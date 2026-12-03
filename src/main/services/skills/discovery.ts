@@ -3,11 +3,16 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { parseDocument, isMap } from 'yaml'
 import { createStampedLru } from '../../platform/file-cache'
+import { MAX_CONTENT_BYTES } from './files'
+import { readSkillHeaderSync } from './header'
 import { canonicalSkillPath, skillDirectoryName, skillFileId, skillSearchRoots } from './paths'
 
 const MAX_SKILLS = 2000
 const METADATA_LIMIT = 16 * 1024
 const metadata = createStampedLru<SkillMetadata>({ maxEntries: 1000, maxWeight: 4 * 1024 * 1024 })
+// Extended headers share the file-stamp cache's lifetime and byte budget.
+const extendedMetadata = new WeakMap<SkillMetadata, SkillMetadata>()
+const INCOMPLETE_HEADER = 'The skill header is incomplete or too large.'
 
 export interface SkillMetadata {
   name: string
@@ -37,7 +42,7 @@ export function parseSkillMetadata(content: string, fallbackName: string): Skill
       return typeof value === 'string' ? [[key, value.trim()]] : []
     }))
   } else if (/^\uFEFF?---[^\S\r\n]*\r?\n/.test(content)) {
-    return { name: fallbackName, description: '', error: 'The skill header is incomplete or too large.' }
+    return { name: fallbackName, description: '', error: INCOMPLETE_HEADER }
   }
   const name = (fields.name || fallbackName).trim().replace(/(?:\.md)+$/, '')
   const body = match ? content.slice(match[0].length) : content
@@ -61,6 +66,24 @@ export function readSkillMetadata(filePath: string): SkillMetadata {
   })
   if (!value) throw new Error('The skill file is missing or cannot be read.')
   return value
+}
+
+/** A generated tool header includes the command prefix and JSON-escaped description. */
+export function readToolSkillMetadata(filePath: string): SkillMetadata {
+  const short = readSkillMetadata(filePath)
+  if (short.error !== INCOMPLETE_HEADER) return short
+  const cached = extendedMetadata.get(short)
+  if (cached) return cached
+  const fd = openSync(filePath, 'r')
+  try {
+    const info = fstatSync(fd)
+    if (!info.isFile()) throw new Error('The skill source is not a regular file.')
+    const full = info.size <= METADATA_LIMIT ? short : parseSkillMetadata(
+      readSkillHeaderSync(fd, METADATA_LIMIT * 2, Math.min(info.size, MAX_CONTENT_BYTES)), skillDirectoryName(filePath),
+    )
+    extendedMetadata.set(short, full)
+    return full
+  } finally { closeSync(fd) }
 }
 
 export function inspectSkill(filePath: string, scope: 'global' | 'space'): DiscoveredSkill {

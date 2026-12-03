@@ -109,7 +109,7 @@ function open(aiSources: AISourcesConfig) {
   const runner = new ComponentRunner()
   const draw = () => {
     env.effects.length = 0
-    return runner.render(() => AISourcesSection({ config, setConfig }))
+    return runner.render(() => AISourcesSection({ config, setConfig, onOpenMailboxSettings: vi.fn() }))
   }
   /** The effects React runs once the section is on screen. */
   const commit = () => {

@@ -25,6 +25,7 @@ import { useAppStore } from '../../stores/app.store'
 import { ModelSelector } from '../ai-config/ModelSelector'
 import { QuotaPill } from '../ai-config/QuotaPill'
 import { OrgSignInStatus } from '../org-sign-in/OrgSignInStatus'
+import { OrgSignInHomeLine } from '../org-sign-in/OrgSignInHomeLine'
 import { useChatStore, selectActiveConversationId, conversationKind, digitalHumanAppId } from '../../stores/chat.store'
 import { useAppsStore } from '../../stores/apps.store'
 import { useOnboardingStore } from '../../stores/onboarding.store'
@@ -555,18 +556,18 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
   // the digital human's own, read-only).
   const sendControls = (
     <>
-      {orgSignInOffered()
-        ? <OrgSignInStatus quotaSourceId={runsOnGroup ? undefined : currentSourceId} />
-        : <QuotaPill sourceId={runsOnGroup ? undefined : currentSourceId} />}
+      <QuotaPill sourceId={runsOnGroup ? undefined : currentSourceId} />
       <ModelSelector />
     </>
   )
+  // After Knowledge: what the organization sign-in opens, in builds that offer it.
+  const orgTools = orgSignInOffered() ? <OrgSignInStatus /> : undefined
 
   const inputArea = (
     <>
     <EngineRecoveryNotice engineId={composerEngineId} spaceId={currentSpaceId} failure={errorType === 'engine_unavailable' ? error : null} />
     <GroupSwitchNotice />
-    {isFullTakeoverEmpty && <OrgSignInStatus invitation />}
+    {isFullTakeoverEmpty && <OrgSignInHomeLine />}
     <InputArea
       key={activeConversationId ?? 'none'}
       onSend={handleSend}
@@ -586,6 +587,7 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
       digitalHumanSelector={digitalHumanSelector}
       draftKey={activeConversationId ?? undefined}
       goal={goalComposer}
+      toolbarSlot={orgTools}
       sendSlot={sendControls}
       leadingSlot={isDigitalHuman && activeAppId && activeConversationId ? <ConversationRemindersMark appId={activeAppId} conversationId={activeConversationId} /> : undefined}
       imagesViaOcr={!acceptsImages}

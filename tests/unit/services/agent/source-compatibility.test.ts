@@ -29,10 +29,22 @@ describe('save-time engine selection preflight', () => {
       .rejects.toMatchObject({ code: 'ENGINE_SOURCE_INCOMPATIBLE' })
     expect(manager.ensureValidToken).not.toHaveBeenCalled()
   })
-  it('does not substitute the current account for a removed explicit account', async () => {
+  it('does not substitute the current account for a removed account being chosen in this save', async () => {
     manager.getSourceConfig.mockReturnValue(null)
-    await expect(assertEngineSourceSelection('codex', { modelSourceId: 'deleted' })).rejects.toThrow('unavailable')
+    await expect(assertEngineSourceSelection('codex', { modelSourceId: 'deleted' }, { choosingAccount: true })).rejects.toThrow('unavailable')
     expect(manager.getCurrentSourceConfig).not.toHaveBeenCalled()
+  })
+  it('checks a stored, since-removed account as the current account and model it runs on', async () => {
+    manager.getSourceConfig.mockReturnValue(null)
+    manager.getCurrentSourceConfig.mockReturnValue({ id: 'current', authType: 'oauth', provider: 'provider', model: 'current-model' })
+    await expect(assertEngineSourceSelection('dsh', { modelSourceId: 'deleted', modelId: 'old-model' })).resolves.toBeUndefined()
+    expect(manager.getBackendConfigForSource).toHaveBeenCalledWith('current', 'current-model')
+  })
+  it('still refuses an engine the current account cannot serve when the stored account was removed', async () => {
+    manager.getSourceConfig.mockReturnValue(null)
+    manager.getCurrentSourceConfig.mockReturnValue({ id: 'current', authType: 'delegated', provider: 'claude-code', model: 'm' })
+    await expect(assertEngineSourceSelection('halo', { modelSourceId: 'deleted' }))
+      .rejects.toMatchObject({ code: 'ENGINE_SOURCE_INCOMPATIBLE', issue: 'delegated-requires-cc' })
   })
   it('can save a preference before an account is configured, without claiming a runnable session', async () => {
     manager.getCurrentSourceConfig.mockReturnValue(null)

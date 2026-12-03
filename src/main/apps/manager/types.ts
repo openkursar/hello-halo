@@ -456,8 +456,6 @@ export interface AppManagerService {
   reconcileManagedToolSkill(input: ManagedToolSkillInput): Promise<string | null>
   removeManagedToolSkill(toolId: string): Promise<void>
   listManagedToolSkillIds(): string[]
-  /** Trash tool skills an earlier installation of this Halo left behind; `isStray` recognizes them by SKILL.md and folder name. */
-  sweepStrayToolSkills(isStray: (skillText: string, folderName: string) => boolean): Promise<void>
   /** Tools whose shared skill folder names files that are gone, so this installation writes its own copy. */
   listStaleToolSkills(): string[]
   /**

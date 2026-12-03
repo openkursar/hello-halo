@@ -7,6 +7,7 @@ export function registerCliToolsHandlers(): void {
     cliToolsRpc,
     {
       cliToolsOverview: () => cliTools.overview(),
+      cliToolsGuide: input => cliTools.guide(input),
       cliToolsSetCurrent: input => cliTools.setCurrent(input),
       cliToolsSetDisabled: input => cliTools.setDisabled(input),
       cliToolsRemoveVersion: input => cliTools.removeVersion(input),

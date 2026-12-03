@@ -45,6 +45,7 @@
   "enterpriseIdentity": {
     "provider": "./provider.mjs",
     "name": "Example Org",
+    "entryLabel": { "en": "Workspace tools", "zh-CN": "工作工具" },
     "toolCredentials": [
       {
         "toolId": "example-org.mock-tool",

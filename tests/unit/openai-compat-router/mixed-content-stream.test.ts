@@ -96,10 +96,9 @@ describe('mixed-content protocol block identity', () => {
     expect(blocks.filter(block => block.type === 'tool_use').map(block => block.input)).toEqual([{ type: 'run_complete', message: 'A' }, { type: 'run_complete', message: 'B' }])
   })
 
-  it('keeps a reasoning-only fallback after the already closed thinking block', async () => {
+  it('keeps a reasoning-only reply to its thinking block', async () => {
     const blocks = content(await convert('chat', [chat({ reasoning_content: 'Thinking without a visible answer.' }), chat({}, 'stop')]))
-    expect(blocks.map(block => block.type)).toEqual(['thinking', 'text'])
-    expect(blocks[1].text).toBe(' ')
+    expect(blocks.map(block => block.type)).toEqual(['thinking'])
   })
 
   it('starts a fresh text block after tools without closing their unfinished arguments', async () => {

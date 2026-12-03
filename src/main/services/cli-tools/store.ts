@@ -32,7 +32,10 @@ import {
   assignInstallIds, currentToolRecords, currentToolsRevision, dropLegacyGuideFields, readStateFile, writeFileAtomic,
   type CliDeliveryFailure, type CliToolInstallRecord, type CliToolState,
 } from './state'
-import { importLocked, previewPackage, type ImportOptions, type ImportResult, type PackagePreview } from './importer'
+import {
+  importLocked, matchInstalledBundle, previewPackage, type ImportOptions, type ImportResult, type PackagePreview,
+} from './importer'
+import type { VerifiedBundle } from './contract/bundle'
 import {
   activateVersion, collectPendingCleanup, removeTool, removeVersion, setDisabled, setRevoked,
 } from './lifecycle'
@@ -41,7 +44,7 @@ import { applyCatalogStatus, recordDeliveryFailure, type CatalogToolStatus } fro
 import {
   launcherPath, readInstallRecord, recordSkillLocation, removeLegacyViews, syncLaunchersLocked,
 } from './launchers/writer'
-import { currentToolSkills, describeToolSkills, type CliToolSkillSummary } from './skills'
+import { currentToolSkills, describeToolSkills, readToolGuide, type CliToolSkillSummary } from './skills'
 
 export interface CliToolStoreOptions {
   /** Directory the store owns exclusively. */
@@ -159,6 +162,14 @@ export class CliToolStore {
    */
   importPackage(archivePath: string, options: ImportOptions): Promise<ImportResult> {
     return this.serialize(() => importLocked(this.ctx, archivePath, options))
+  }
+
+  /**
+   * The result importing this verified bundle would have when it changes
+   * nothing (see `matchInstalledBundle`); null when it must be imported.
+   */
+  matchInstalledBundle(bundle: VerifiedBundle, activate: boolean): Promise<ImportResult | null> {
+    return this.serialize(() => matchInstalledBundle(this.ctx, bundle, activate))
   }
 
   /**
@@ -310,5 +321,10 @@ export class CliToolStore {
   /** Skill summaries for the management view, including disabled tools. */
   describeToolSkills(state: CliToolState): Promise<Record<string, CliToolSkillSummary>> {
     return describeToolSkills(this.ctx, state)
+  }
+
+  /** The usage guide of a tool's current version for the management view (see `readToolGuide`). */
+  readToolGuide(state: CliToolState, id: string): Promise<{ text: string; truncated: boolean } | null> {
+    return readToolGuide(this.ctx, state, id)
   }
 }

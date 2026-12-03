@@ -99,6 +99,21 @@ describe('cli-tools store: import transaction', () => {
     expect(stagingLeft()).toEqual([])
   })
 
+  it.skipIf(process.platform === 'win32')('clears a read-only leftover in staging and still installs', async () => {
+    // A copy cut short by a crash leaves directories a plain recursive delete cannot enter.
+    const guide = join(root, 'staging', 'interrupted', 'guide')
+    mkdirSync(guide, { recursive: true })
+    writeFileSync(join(guide, 'SKILL.md'), 'guide')
+    chmodSync(join(guide, 'SKILL.md'), 0o444)
+    chmodSync(guide, 0o555)
+
+    const store = newStore()
+    const result = await store.importPackage(writePackage(pkgs), { source: 'catalog' })
+
+    expect(result).toMatchObject({ id: ID, installed: true, current: '1.0.0' })
+    expect(stagingLeft()).toEqual([])
+  })
+
   it('treats identical re-import as a no-op and refuses different content under the same version', async () => {
     const store = newStore()
     await store.importPackage(writePackage(pkgs), { source: 'user-import' })

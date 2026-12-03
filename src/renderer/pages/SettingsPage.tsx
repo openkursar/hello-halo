@@ -56,7 +56,7 @@ function holdSectionAtTop(scroller: HTMLElement, content: HTMLElement, sectionId
 
 export function SettingsPage() {
   const { t } = useTranslation()
-  const { config, setConfig } = useAppStore()
+  const { config, setConfig, openWorkMailboxSettings } = useAppStore()
   const { openSearch } = useSearchStore()
   const isMobile = useIsMobile()
   const isRemoteMode = api.isRemoteMode()
@@ -137,7 +137,7 @@ export function SettingsPage() {
               {/* AI Sources Section (v2) */}
               <section id="ai-model" className="bg-card rounded-xl border border-border-faint p-6">
                 <h2 className="text-lg font-medium mb-4">{t('AI Model')}</h2>
-                <AISourcesSection config={config as HaloConfig} setConfig={setConfig} />
+                <AISourcesSection config={config as HaloConfig} setConfig={setConfig} onOpenMailboxSettings={openWorkMailboxSettings} />
               </section>
 
               {/* Message Channels (unified: notification channels + WeCom Bot) */}

@@ -2,7 +2,7 @@
 
 `AppsPage` owns navigation between the people directory, an installed person's
 work/teams/settings, the existing team workbench, the capability walls (skills,
-MCP), and marketplace. Resource installation and the marketplace retain their
+MCP, command-line tools), and marketplace. Resource installation and the marketplace retain their
 existing entry points. A system coordinator is hidden only when the team summary
 explicitly identifies it; being a leader or having “Lead” in a name is not
 sufficient.
@@ -130,6 +130,19 @@ names, selected answers, loading failures and unavailable teams remain readable
 without hover. Errors are explicit and retain the last useful records and drafts.
 No view claims that a connection failure, missing event or absent team implies a
 closed request or a stalled execution.
+
+Command-line tools follow the same two levels: `CliToolsWall` cards (name,
+commands, what the AI uses the tool for, source, version, a quick on/off and,
+for a tool the user brought, delete) open `CliToolDetail` beside
+`CliToolDetailSwitcher`. The wall, the detail and the switcher share one
+management overview (`stores/cli-tools.store`), so opening a tool reads only
+its guide. The overview and the store's catalog belong to the device shown: a
+phone or remote client switching computers drops them, their reads in flight
+and the tool picked in the store, and ignores what the previous computer still
+answers. A tool shipped with Halo or delivered by the administrator reads as
+"Built-in" and offers no version choice; normal state carries no badge, only a
+problem the user may act on. The store's command-line tools tab draws the
+store's card and opens `StoreCliToolDetail` to install from.
 
 An MCP connection's detail card exposes Halo SDK tool loading and a capability
 description through `McpContextSettings`, independently of connection health or

@@ -15,7 +15,7 @@ import {
 import { withSkillMdName } from '../../../shared/skill-frontmatter'
 import { validateAppSpec } from '../spec'
 import { isManagedToolSkillRecordId } from '../manager'
-import { buildSkillCatalog, listSkillInventory, effectiveSkillCatalog, type SkillCandidate, type SkillLibraryContext } from './catalog'
+import { buildSkillCatalog, listSkillInventory, effectiveSkillCatalog, isCliToolSkill, type SkillCandidate, type SkillLibraryContext } from './catalog'
 import { readSkillPreference, removeSkillPreference, writeSkillPreference } from '../../services/skills'
 
 export interface SkillLibraryDependencies {
@@ -61,6 +61,15 @@ export function createSkillLibrary(deps: SkillLibraryDependencies) {
     if (!item) throw new Error('This skill is no longer available in the selected workspace. Refresh the list.')
     if (pendingDeletes.has(item.copy.id)) throw new Error('This skill is being deleted. Wait for deletion to finish.')
     return { item, context }
+  }
+
+  /** A tool's own skill is turned on, off or removed with its tool, so the library refuses to do it alone. */
+  function findOutsideTools(ref: SkillRef): { item: SkillCandidate; context: SkillLibraryContext } {
+    const found = find(ref)
+    if (isCliToolSkill(found.item.copy)) {
+      throw new Error('This skill belongs to a command-line tool. Turn the tool on or off, or remove it, under Command-line tools.')
+    }
+    return found
   }
 
   function findPath(spaceId: string | null, path: string): SkillCopy {
@@ -179,7 +188,7 @@ export function createSkillLibrary(deps: SkillLibraryDependencies) {
 
   function setEnabled(input: { ref: SkillRef; enabled: boolean }): SkillCopy {
     if (typeof input.enabled !== 'boolean') throw new Error('Invalid skill availability setting.')
-    const { item, context } = find(input.ref)
+    const { item, context } = findOutsideTools(input.ref)
     const missing = skillRootMissing(item.filePath)
     if (input.enabled && missing) throw new Error('The skill file is missing. Restore it before enabling this skill.')
     if (!missing) skillRevision(item.filePath)
@@ -205,12 +214,12 @@ export function createSkillLibrary(deps: SkillLibraryDependencies) {
   }
 
   function movePreview(input: { ref: SkillRef; spaceId: string | null }): SkillMovePreview {
-    return previewMoveFor(find(input.ref).item, input.spaceId)
+    return previewMoveFor(findOutsideTools(input.ref).item, input.spaceId)
   }
 
   function move(input: SkillMoveInput): SkillCopy {
     checkRevision(input.revision)
-    const { item, context } = find(input.ref)
+    const { item, context } = findOutsideTools(input.ref)
     const preview = previewMoveFor(item, input.spaceId)
     if (preview.conflict) throw new Error(preview.conflict)
     if (item.copy.spaceId === input.spaceId) return { ...item.copy, revision: skillRevision(item.filePath) }
@@ -249,7 +258,7 @@ export function createSkillLibrary(deps: SkillLibraryDependencies) {
 
   async function remove(input: { ref: SkillRef; revision: string }): Promise<void> {
     checkRevision(input.revision)
-    const { item, context } = find(input.ref)
+    const { item, context } = findOutsideTools(input.ref)
     const missing = skillRootMissing(item.filePath)
     if (!missing && skillRevision(item.filePath) !== input.revision) throw new Error('This skill changed since you opened it. Read it again before deleting.')
     const canonical = canonicalSkillPath(item.filePath)

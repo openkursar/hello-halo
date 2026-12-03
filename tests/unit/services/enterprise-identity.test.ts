@@ -715,6 +715,16 @@ describe('the mailbox that comes with the sign-in', () => {
     expect(existsSync(credentialPath('mailbox'))).toBe(false)
   })
 
+  it('names the mail capability also when the sign-in does not include it, and none without mail', async () => {
+    provider.current = active('principal-a', { intranet: { status: 'ready' } })
+    const service = newService({ mail: { capability: 'mail' } })
+    service.getState()
+    await flush()
+    expect(service.getState()).toMatchObject({ status: 'active', mailCapability: 'mail' })
+    expect(service.getState().mailbox).toBeUndefined()
+    expect(newService().getState().mailCapability).toBeUndefined()
+  })
+
   it('carries the build\'s refusal explanation to the settings row, and nothing without one', async () => {
     withMailbox(() => mailbox())
     provider.current = active()

@@ -274,6 +274,7 @@ export interface EnterpriseIdentityProductConfig {
   provider: string
   /** Display name of the sign-in; string or `{ "en": …, "zh-CN": … }`. */
   name?: string | Record<string, string>
+  entryLabel?: string | Record<string, string>
   toolCredentials?: EnterpriseToolCredentialConfig[]
   modelAccounts?: EnterpriseModelAccountConfig[]
   /** The person's mailbox that comes with the sign-in; the provider supplies its address and password. */

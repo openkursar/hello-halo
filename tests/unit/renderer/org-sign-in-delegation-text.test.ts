@@ -33,7 +33,7 @@ describe('the organization sign-in next to a delegation that grants everything',
 
 describe('capability states', () => {
   it('use the theme status colors', () => {
-    const html = renderToStaticMarkup(createElement(OrgCapabilityList, { capabilities: [
+    const html = renderToStaticMarkup(createElement(OrgCapabilityList, { signedIn: true, capabilities: [
       { id: 'model', label: 'Models', status: 'ready' },
       { id: 'mail', label: 'Mail', status: 'expired' },
     ] }))
@@ -41,11 +41,31 @@ describe('capability states', () => {
     expect(html).toContain('text-halo-warning')
     expect(html).not.toMatch(/text-(green|amber)-/)
   })
+
+  it('never say what a sign-in does not include: mail is offered by hand, anything else shows no status', () => {
+    const open = vi.fn()
+    const capabilities = [
+      { id: 'intranet', label: 'Internal systems', status: 'ready' as const },
+      { id: 'mail', label: 'Mail', status: 'missing' as const },
+      { id: 'docs', label: 'Documents', status: 'missing' as const },
+    ]
+    const html = renderToStaticMarkup(createElement(OrgCapabilityList, { signedIn: true, capabilities, byHand: { capability: 'mail', open } }))
+    expect(html).not.toContain('Not included')
+    expect(html).toMatch(/data-status="by-hand"><span[^>]*>Mail<\/span><button[^>]*>Set up by hand<\/button>/)
+    expect(html).toMatch(/data-status="missing"><span[^>]*>Documents<\/span><\/li>/)
+    expect(renderToStaticMarkup(createElement(OrgCapabilityList, { signedIn: true, capabilities }))).not.toMatch(/Not included|Set up by hand/)
+  })
+
+  it('show no status at all while signed out, when asked not to', () => {
+    const capabilities = [{ id: 'mail', label: 'Mail', status: 'missing' as const }]
+    expect(renderToStaticMarkup(createElement(OrgCapabilityList, { signedIn: false, capabilities }))).toContain('Not signed in')
+    expect(renderToStaticMarkup(createElement(OrgCapabilityList, { signedIn: false, capabilities, showStatus: false }))).not.toContain('Not signed in')
+  })
 })
 
 describe('the model accounts listed after the capabilities', () => {
   const capabilities = [{ id: 'model', label: 'Models', status: 'ready' as const }]
-  const list = (modelAccounts: Partial<OrgModelAccountList>) => renderToStaticMarkup(createElement(OrgCapabilityList, { capabilities, modelAccounts: {
+  const list = (modelAccounts: Partial<OrgModelAccountList>) => renderToStaticMarkup(createElement(OrgCapabilityList, { signedIn: true, capabilities, modelAccounts: {
     rows: [], onRetry: vi.fn(), retrying: null, disabled: false, error: null, ...modelAccounts,
   } }))
   const retries = (html: string) => html.match(/aria-label="Retry [^"]+"/g) ?? []

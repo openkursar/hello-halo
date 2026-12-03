@@ -16,6 +16,7 @@ import {
   importUserPackage,
   isCliToolError,
   previewUserPackage,
+  readCliToolGuide,
   reconfirmExternalProgram,
   registerExternalProgram,
   removeCliTool,
@@ -24,7 +25,7 @@ import {
   setCliToolDisabled,
 } from '../services/cli-tools'
 import type {
-  CliExternalPick, CliPackagePreviewView, CliRegisterExternalInput, CliToolsErrorCode, CliToolsOverview, CliToolsResult,
+  CliExternalPick, CliPackagePreviewView, CliRegisterExternalInput, CliToolGuide, CliToolsErrorCode, CliToolsOverview, CliToolsResult,
 } from '../../shared/types/cli-tools'
 
 const PICK_TTL_MS = 10 * 60 * 1000
@@ -70,6 +71,14 @@ async function withOverview(action: () => Promise<unknown>): Promise<CliToolsRes
 
 export function overview(): Promise<CliToolsOverview> {
   return getCliToolsOverview()
+}
+
+export async function guide(input: { id: string }): Promise<CliToolsResult<CliToolGuide>> {
+  try {
+    return { ok: true, data: await readCliToolGuide(String(input?.id ?? '')) }
+  } catch (err) {
+    return fail(err)
+  }
 }
 
 export const setCurrent = (input: { id: string; version: string }) =>

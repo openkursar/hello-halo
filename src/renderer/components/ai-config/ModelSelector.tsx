@@ -54,6 +54,8 @@ import { trackHome } from '../../services/home-telemetry'
 import { isAnthropicProvider } from '../../types'
 import { validateModelCapabilityOverride } from '../../../shared/model-capability-overrides'
 import { describeModelVision } from '../../../shared/constants/model-capabilities'
+import { orgSignInOffered } from '../../api/enterprise-identity.api'
+import { canOfferFirstModel, OrgFirstModelOffer } from '../org-sign-in/OrgFirstModelOffer'
 
 /** Read v2 aiSources config with empty fallback */
 function useAiSources(): AISourcesConfig {
@@ -273,6 +275,14 @@ function ModelList({ onDone }: { onDone: () => void }) {
     return t('Custom API')
   }
 
+  if (aiSources.sources.length === 0 && canOfferFirstModel()) {
+    return <>
+      <EmptySourceAction onClick={handleAddSource} />
+      {selected.group && <EditEmptyGroup group={selected.group} />}
+      {currentConversation && spaceId && <ConversationEngineSection key={currentConversation.id} conversation={currentConversation} spaceId={spaceId} />}
+    </>
+  }
+
   return (
     <>
       {/* Iterate all configured sources */}
@@ -387,13 +397,7 @@ function ModelList({ onDone }: { onDone: () => void }) {
 
       {/* Footer: Add/Manage source + Refresh */}
       {aiSources.sources.length === 0 ? (
-        <button
-          onClick={handleAddSource}
-          className="w-full px-3 py-3 text-left text-sm text-muted-foreground hover:text-foreground hover:bg-secondary/80 transition-colors flex items-center gap-2"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          {t('Configure AI Source')}
-        </button>
+        <EmptySourceAction onClick={handleAddSource} />
       ) : (
         <div className="mt-1 flex items-center justify-between border-t border-border-faint px-4 pt-2.5 pb-1.5">
           <button
@@ -425,8 +429,7 @@ export function ModelSelectSheet({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation()
   const [isAnimatingOut, setIsAnimatingOut] = useState(false)
 
-  const { name: modelName, model: currentModel, group: currentGroup } = useConversationModel()
-  const currentModelName = currentGroup ? groupTitle(modelName, t) : modelName
+  const { displayName: currentModelName, model: currentModel, displayGroup: currentGroup } = useComposerModelLabel()
 
   const handleClose = () => {
     setIsAnimatingOut(true)
@@ -614,6 +617,15 @@ function useConversationModel() {
   return { aiSources, source, modelId, model, name, group: group ?? null, configuredEffort }
 }
 
+function useComposerModelLabel() {
+  const { t } = useTranslation()
+  const { aiSources, name, model, group } = useConversationModel()
+  const unconfigured = aiSources.sources.length === 0 && (group ? canOfferFirstModel() : orgSignInOffered())
+  const displayGroup = unconfigured ? null : group
+  const displayName = unconfigured ? t('No model configured') : displayGroup ? groupTitle(name, t) : name
+  return { name, model, displayName, displayGroup, unconfigured }
+}
+
 /** The user's per-model settings win over the catalog, as they do at runtime; a malformed one is ignored there too. */
 function resolveCardFacts(source: AISource | null | undefined, modelId: string | undefined, model: ModelOption | undefined) {
   const validation = validateModelCapabilityOverride(modelId ? source?.modelOverrides?.[modelId] : undefined)
@@ -622,6 +634,21 @@ function resolveCardFacts(source: AISource | null | undefined, modelId: string |
     contextWindow: override?.contextWindow ?? model?.capabilities?.contextWindow,
     vision: describeModelVision(source, modelId)
   }
+}
+
+function EditEmptyGroup({ group }: { group: AIGroup }) {
+  const { t } = useTranslation()
+  return <button type="button" onClick={() => openGroupEditor(group.id)} className="mx-3 mb-3 text-xs text-muted-foreground hover:text-foreground">{t('Edit this group')}</button>
+}
+
+function EmptySourceAction({ onClick }: { onClick: () => void }) {
+  const { t } = useTranslation()
+  const configure = (
+    <button onClick={onClick} className="w-full px-3 py-3 text-left text-sm text-muted-foreground hover:text-foreground hover:bg-secondary/80 transition-colors flex items-center gap-2">
+      <Plus className="w-3.5 h-3.5" />{t('Configure AI Source')}
+    </button>
+  )
+  return canOfferFirstModel() ? <OrgFirstModelOffer onOtherSource={onClick} fallback={configure} /> : configure
 }
 
 /**
@@ -637,15 +664,16 @@ function CurrentModelCard({ onSwitch }: { onSwitch: () => void }) {
   const { contextWindow, vision } = resolveCardFacts(source, modelId, model)
   // The card shows cost and offers that change over time, like the list.
   useFreshModelCatalogs(true)
+  const hasSources = aiSources.sources.length > 0
+  const noSourcesOffer = !hasSources && canOfferFirstModel()
 
-  if (group) {
+  if (group && !noSourcesOffer) {
     return <GroupConversationCard group={group} sources={aiSources.sources} conversation={conversation} spaceId={spaceId} onSwitch={onSwitch} />
   }
 
   // Nothing to run on: no account at all, or none selected.
   if (!source) {
-    const hasSources = aiSources.sources.length > 0
-    return (
+    const configure = (
       <div className="p-3">
         <p className="text-sm text-foreground break-words">
           {hasSources ? t('No model selected') : t('No AI sources configured')}
@@ -660,6 +688,10 @@ function CurrentModelCard({ onSwitch }: { onSwitch: () => void }) {
         </button>
       </div>
     )
+    return noSourcesOffer ? <>
+      <OrgFirstModelOffer onOtherSource={() => navigate('settings')} fallback={configure} />
+      {group && <EditEmptyGroup group={group} />}
+    </> : configure
   }
 
   return (
@@ -755,7 +787,6 @@ function ConversationThinkingLevel() {
 }
 
 function ConversationModelSelector() {
-  const { t } = useTranslation()
   const isMobile = useIsMobile()
   const config = useAppStore(s => s.config)
   const [isOpen, setIsOpen] = useState(false)
@@ -764,8 +795,7 @@ function ConversationModelSelector() {
   const [maxHeight, setMaxHeight] = useState<number>()
   const dropdownRef = useRef<HTMLDivElement>(null)
 
-  const { name: modelName, group: currentGroup } = useConversationModel()
-  const currentModelName = currentGroup ? groupTitle(modelName, t) : modelName
+  const { name: modelName, displayName: currentModelName, displayGroup: currentGroup, unconfigured } = useComposerModelLabel()
 
   // The mobile sheet handles its own dismissal.
   useDismiss(dropdownRef, isOpen && !isMobile, () => setIsOpen(false))
@@ -789,10 +819,12 @@ function ConversationModelSelector() {
           quiet; the fill appears on hover. */}
       <button
         onClick={toggle}
-        className="h-8 flex items-center gap-1 pl-1.5 pr-2 rounded-sm text-xs text-foreground hover:bg-secondary transition-colors ease-halo"
+        className="relative h-8 flex items-center gap-1 pl-1.5 pr-2 rounded-sm text-xs text-foreground hover:bg-secondary transition-colors ease-halo"
         title={currentModelName}
         aria-label={currentModelName}
       >
+        {/* The dot leads the name on wide screens and sits on the icon on narrow ones, where the composer has no room to spare. */}
+        {unconfigured && <span aria-hidden="true" className="absolute left-[19px] top-[7px] h-1.5 w-1.5 rounded-full bg-halo-warning sm:static sm:mx-0.5 sm:shrink-0" />}
         {/* Mobile: show Sparkles icon (a group has its own glyph) */}
         {currentGroup ? <GroupIcon className="w-4 h-4 sm:hidden" /> : <Sparkles className="w-4 h-4 sm:hidden" />}
         {/* Desktop: model name; a group keeps its own name and a steady "Auto" mark, whichever model is serving */}

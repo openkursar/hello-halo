@@ -10,7 +10,7 @@ import { assertManifestSupported, parseCliManifest, type CliManifest } from './c
 import { inspectPayload, integrityShortHex } from './contract/payload'
 import type { VerifiedBundle } from './contract/bundle'
 import { orderSemver } from '../../../shared/semver'
-import { setTreeReadOnly, type CliToolRecord, type CliToolSource, type CliToolState, type CliToolVersionRecord } from './state'
+import { removeTree, setTreeReadOnly, type CliToolRecord, type CliToolSource, type CliToolState, type CliToolVersionRecord } from './state'
 import {
   assertRealDirectories, assertSupportFiles, BASE_SUPPORT_FILE, placeSupportFiles, supportDigest, supportError,
   supportExpectations, supportPathExists,
@@ -18,7 +18,7 @@ import {
 import { assertSupportPackage, readSupportFiles, readSupportMarker, selectSupport } from './support-variants'
 import { deleteStoreDir } from './lifecycle'
 import {
-  cliSkillName, pruneSkills, readGuideHead, resolveSkillDescription, splitGuide, storeSkillFiles,
+  cliSkillName, hasSkillCopy, pruneSkills, readGuideHead, resolveSkillDescription, splitGuide, storeSkillFiles,
   type CliToolSkillSummary,
 } from './skills'
 
@@ -163,8 +163,7 @@ export async function previewPackage(ctx: CliToolContext, archivePath: string): 
       skill,
     }
   } finally {
-    await setTreeReadOnly(staging, false, ctx.platform).catch(() => undefined)
-    await fsp.rm(staging, { recursive: true, force: true }).catch(() => undefined)
+    await removeTree(staging, ctx.platform).catch(() => undefined)
   }
 }
 
@@ -174,20 +173,21 @@ export async function importLocked(ctx: CliToolContext, archivePath: string, opt
   const stagingRoot = ctx.path('staging')
   const staging = join(stagingRoot, txid)
   let stage = 'prepare'
+  const clock = new StageClock(started, stage)
   let published: string | null = null
   let label = '(unknown)'
   try {
     // No other import runs in this process, so anything left here is from a crash.
-    await fsp.rm(stagingRoot, { recursive: true, force: true })
+    await clock.time('cleanup', () => removeTree(stagingRoot, ctx.platform))
     await fsp.mkdir(staging, { recursive: true })
 
     const { archive, manifest, inspection } = await stagePackage(ctx, archivePath, staging, options, s => {
-      stage = s
+      stage = clock.enter(s)
     }, l => {
       label = l
     })
 
-    stage = 'publish'
+    stage = clock.enter('publish')
     const state = await ctx.readState()
     const tool: CliToolRecord = state.tools[manifest.id] ?? { current: null, revoked: false, versions: {} }
     const existing = tool.versions[manifest.version]
@@ -199,11 +199,11 @@ export async function importLocked(ctx: CliToolContext, archivePath: string, opt
           `${label} is already installed with different content; publish a new version instead`
         )
       }
-      stage = 'support'
+      stage = clock.enter('support')
       await selectSupport(ctx, existing)
-      await fsp.rm(staging, { recursive: true, force: true })
+      await clock.time('cleanup', () => fsp.rm(staging, { recursive: true, force: true }))
       const previous = tool.current
-      stage = 'bundle'
+      stage = clock.enter('bundle')
       const bundleChanged = options.bundle ? await applyBundle(ctx, label, existing, options.bundle) : false
       if (bundleChanged) dropDeliveryFailure(state, label)
       if (activate && tool.current !== manifest.version) tool.current = manifest.version
@@ -211,6 +211,7 @@ export async function importLocked(ctx: CliToolContext, archivePath: string, opt
       if (bundleChanged) await pruneSkills(ctx, state)
       ctx.log.log('[CliTools] Import matched an installed version', {
         tool: label, current: tool.current, ...(options.bundle ? { revision: options.bundle.revision, skillChanged: bundleChanged } : {}),
+        ms: Date.now() - started, stages: clock.stop(),
       })
       return {
         id: manifest.id, version: manifest.version, integrity: inspection.integrity,
@@ -221,14 +222,14 @@ export async function importLocked(ctx: CliToolContext, archivePath: string, opt
     const dirRel = versionDir(manifest.id, manifest.version, inspection.integrity)
     const target = ctx.path(dirRel)
     let baseSupportDigest: string | undefined
-    stage = 'support'
+    stage = clock.enter('support')
     const files = await readSupportFiles(ctx)
     if (state.pendingCleanup?.includes(dirRel) && (files.length ? await supportPathExists(target) : existsSync(target))) {
       if (files.length) await assertSupportPackage(join(await fsp.realpath(ctx.root), dirRel), manifest)
       const marker = join(target, BASE_SUPPORT_FILE)
       if (files.length && await supportPathExists(marker)) baseSupportDigest = await readSupportMarker(marker)
       else if (!files.length && existsSync(marker)) baseSupportDigest = (await fsp.readFile(marker, 'utf-8')).trim()
-      await fsp.rm(staging, { recursive: true, force: true })
+      await clock.time('cleanup', () => fsp.rm(staging, { recursive: true, force: true }))
     } else {
       if (files.length > 0) {
         const expected = supportExpectations(files)
@@ -243,7 +244,7 @@ export async function importLocked(ctx: CliToolContext, archivePath: string, opt
         await assertRealDirectories(join(canonicalRoot, 'store', manifest.id))
         if (await supportPathExists(target)) throw supportError()
       }
-      stage = 'publish'
+      stage = clock.enter('publish')
       await fsp.mkdir(ctx.path('store', manifest.id), { recursive: true })
       // Nothing refers to the target until state.json is written below.
       await deleteStoreDir(ctx, dirRel)
@@ -269,7 +270,7 @@ export async function importLocked(ctx: CliToolContext, archivePath: string, opt
       ...(manifest.description ? { description: manifest.description } : {}),
     }
     if (!published) await selectSupport(ctx, tool.versions[manifest.version])
-    stage = 'bundle'
+    stage = clock.enter('bundle')
     if (options.bundle) await applyBundle(ctx, label, tool.versions[manifest.version], options.bundle)
     // Reinstalling content a pending cleanup still lists must not lose it later.
     if (state.pendingCleanup) {
@@ -281,7 +282,7 @@ export async function importLocked(ctx: CliToolContext, archivePath: string, opt
     dropDeliveryFailure(state, label)
     if (activate || tool.current === null) tool.current = manifest.version
     state.tools[manifest.id] = tool
-    stage = 'state'
+    stage = clock.enter('state')
     await ctx.writeState(state)
     published = null
     if (options.bundle) await pruneSkills(ctx, state)
@@ -293,6 +294,7 @@ export async function importLocked(ctx: CliToolContext, archivePath: string, opt
       bytes: inspection.bytes,
       current: tool.current,
       ms: Date.now() - started,
+      stages: clock.stop(),
     })
     return {
       id: manifest.id, version: manifest.version, integrity: inspection.integrity,
@@ -302,13 +304,9 @@ export async function importLocked(ctx: CliToolContext, archivePath: string, opt
     const err = stage === 'support' ? supportError() : error
     if (published) {
       // State was not updated, so nothing references the new directory.
-      await setTreeReadOnly(published, false, ctx.platform).catch(() => undefined)
-      await fsp.rm(published, { recursive: true, force: true }).catch(() => undefined)
+      await removeTree(published, ctx.platform).catch(() => undefined)
     }
-    if (existsSync(staging)) {
-      await setTreeReadOnly(staging, false, ctx.platform).catch(() => undefined)
-      await fsp.rm(staging, { recursive: true, force: true }).catch(() => undefined)
-    }
+    if (existsSync(staging)) await removeTree(staging, ctx.platform).catch(() => undefined)
     ctx.log.error('[CliTools] Import failed; installed versions unchanged', {
       tool: label,
       stage,
@@ -316,6 +314,68 @@ export async function importLocked(ctx: CliToolContext, archivePath: string, opt
       message: err instanceof Error ? err.message : String(err),
     })
     throw err
+  }
+}
+
+/**
+ * The import a verified bundle would be a no-op for: the version already took
+ * this exact bundle, its files and an intact skill copy are in place, and nothing would change
+ * the current version. Lets a caller skip extracting the package again.
+ */
+export async function matchInstalledBundle(
+  ctx: CliToolContext,
+  bundle: Pick<VerifiedBundle, 'id' | 'version' | 'revision' | 'sha256' | 'cli' | 'skill'>,
+  activate: boolean,
+): Promise<ImportResult | null> {
+  const state = await ctx.readState()
+  const tool = state.tools[bundle.id]
+  const record = tool?.versions[bundle.version]
+  if (!tool || !record || (record.source !== 'preset' && record.source !== 'catalog')) return null
+  if (record.bundle?.sha256 !== bundle.sha256 || record.bundle.revision !== bundle.revision) return null
+  if (record.integrity !== bundle.cli.integrity || record.skill?.sha256 !== bundle.skill?.sha256) return null
+  if (activate && tool.current !== bundle.version) return null
+  if (state.pendingCleanup?.includes(record.dir) || !existsSync(ctx.path(...record.dir.split('/')))) return null
+  if (record.skill && !(await hasSkillCopy(ctx, record.skill))) return null
+  return {
+    id: bundle.id, version: bundle.version, integrity: record.integrity,
+    installed: false, current: tool.current, previous: tool.current,
+  }
+}
+
+/** Milliseconds an import spent per stage, for its log line; cleanup is counted on its own. */
+class StageClock {
+  private readonly spent: Record<string, number> = {}
+  private since: number
+
+  constructor(started: number, private name: string) {
+    this.since = started
+  }
+
+  enter(name: string): string {
+    this.close()
+    this.name = name
+    return name
+  }
+
+  async time<T>(name: string, task: () => Promise<T>): Promise<T> {
+    const resume = this.name
+    this.enter(name)
+    try {
+      return await task()
+    } finally {
+      this.enter(resume)
+    }
+  }
+
+  stop(): Record<string, number> {
+    this.close()
+    return this.spent
+  }
+
+  private close(): void {
+    const now = Date.now()
+    this.spent[this.name] = (this.spent[this.name] ?? 0) + now - this.since
+    this.since = now
   }
 }
 

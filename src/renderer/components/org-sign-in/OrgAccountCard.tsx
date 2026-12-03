@@ -15,7 +15,7 @@ import { Disclosure } from '../ui/Disclosure'
 import { OrgCapabilityList } from './OrgCapabilityList'
 import { OrgSignInNotice } from './OrgSignInNotice'
 import { OrgSignInProgress } from './OrgSignInProgress'
-import { joinLabels, orgAccountSignedInDirectly, orgSignInCardView, WORK_MAILBOX_ANCHOR } from './org-sign-in-view'
+import { joinLabels, orgAccountSignedInDirectly, orgMailByHandCapability, orgSignInCardView, WORK_MAILBOX_ANCHOR } from './org-sign-in-view'
 import { useOrgModelAccountList } from './useOrgModelAccountList'
 
 /**
@@ -37,11 +37,12 @@ interface OrgAccountCardProps {
   onToggle: () => void
   onChoose: () => void
   onEdit: () => void
+  onOpenMailboxSettings: () => void
   /** The mail capability whose mailbox still needs its client password set up. */
   mailboxSetup?: string
 }
 
-export function OrgAccountCard({ account, organizationSources, chosen, expanded, busy, editor, onToggle, onChoose, onEdit, mailboxSetup }: OrgAccountCardProps) {
+export function OrgAccountCard({ account, organizationSources, chosen, expanded, busy, editor, onToggle, onChoose, onEdit, onOpenMailboxSettings, mailboxSetup }: OrgAccountCardProps) {
   const { t } = useTranslation()
   const state = useOrgSignInStore(s => s.state)
   const readFailed = useOrgSignInStore(s => s.readFailed)
@@ -60,6 +61,7 @@ export function OrgAccountCard({ account, organizationSources, chosen, expanded,
   const language = getCurrentLanguage()
   const disabled = busy || working
   const modelAccounts = useOrgModelAccountList(organizationSources, disabled)
+  const mailByHand = signedInDirectly ? undefined : orgMailByHandCapability(state)
 
   const run = async (action: () => Promise<unknown>) => {
     setWorking(true)
@@ -166,11 +168,13 @@ export function OrgAccountCard({ account, organizationSources, chosen, expanded,
           {notice && <OrgSignInNotice notice={notice} />}
           {state && (!notice || notice === 'issue-failed') && <OrgCapabilityList
             capabilities={signedInDirectly ? [] : state.capabilities}
+            signedIn={signedIn}
             modelAccounts={modelAccounts}
             setup={mailboxSetup ? {
               capability: mailboxSetup,
               open: () => document.getElementById(WORK_MAILBOX_ANCHOR)?.scrollIntoView({ behavior: 'smooth', block: 'center' }),
             } : undefined}
+            byHand={mailByHand ? { capability: mailByHand, open: onOpenMailboxSettings } : undefined}
           />}
           <OrgSignInProgress />
 

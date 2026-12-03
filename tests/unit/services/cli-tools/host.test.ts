@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
+import { generateKeyPairSync, sign } from 'crypto'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { CliToolStore } from '../../../../src/main/services/cli-tools'
+import { signedBundleBytes } from '../../../../src/main/services/cli-tools/contract/signature'
 import { buildBundle, makeTempDir, removeTree, writePackage, type Files } from './helpers'
 
 const ID = 'com.example.tool'
@@ -240,6 +242,123 @@ describe('cli-tools host: bundles shipped with the build', () => {
   })
 })
 
+describe('cli-tools host: a bundle the version already took', () => {
+  function shipBundle(bytes: Uint8Array, ref: { version: string; revision: number; sha256: string; size: number }) {
+    rmPreset()
+    writeFileSync(join(presetDir, `${ID}-${ref.version}-r${ref.revision}.zip`), bytes)
+    writeFileSync(join(presetDir, 'catalog.json'), JSON.stringify({
+      schema: 'halo.cli.catalog/2', generatedAt: 'now',
+      tools: [{ id: ID, source: 'builtin', revoked: false, latest: ref.version, versions: [{ version: ref.version, bundle: { ...ref, url: '/x' } }] }],
+    }))
+  }
+
+  /** A reinstalled build: the same files with new modification times. */
+  function touchPresets() {
+    const later = new Date(Date.now() + 60_000)
+    for (const name of readdirSync(presetDir)) utimesSync(join(presetDir, name), later, later)
+  }
+
+  const importLogs = () => vi.mocked(console.log).mock.calls
+    .map(call => call[0])
+    .filter(message => message === '[CliTools] Imported package' || message === '[CliTools] Import matched an installed version')
+
+  async function installed() {
+    const file = writePackage(pkgs, { version: '1.0.0' })
+    const built = buildBundle({ hcli: file, revision: 2 })
+    shipBundle(built.bytes, built.ref)
+    await (await startHost()).prepareCliTools()
+    expect(importLogs()).toEqual(['[CliTools] Imported package'])
+    expect(vi.mocked(console.log)).toHaveBeenCalledWith('[CliTools] Imported package', expect.objectContaining({
+      stages: expect.objectContaining({ extract: expect.any(Number), publish: expect.any(Number), state: expect.any(Number) }),
+    }))
+    vi.mocked(console.log).mockClear()
+    return { file, ...built, record: (await directStore().readState()).tools[ID].versions['1.0.0'] }
+  }
+
+  it('is not extracted again after a reinstall, and the stamp is renewed', async () => {
+    const { record } = await installed()
+    touchPresets()
+    const stampBefore = readFileSync(join(root, 'preset-stamp.json'), 'utf-8')
+    await (await startHost()).prepareCliTools()
+    expect(importLogs()).toEqual([])
+    expect((await directStore().readState()).tools[ID].versions['1.0.0']).toEqual(record)
+    expect(readFileSync(join(root, 'preset-stamp.json'), 'utf-8')).not.toBe(stampBefore)
+    expect(existsSync(launcherOf())).toBe(true)
+  })
+
+  it('is imported when the installed files are gone', async () => {
+    const { record } = await installed()
+    removeTree(join(root, 'skills', record.skill!.sha256))
+    touchPresets()
+    await (await startHost()).prepareCliTools()
+    expect(importLogs()).toEqual(['[CliTools] Import matched an installed version'])
+    expect(existsSync(join(root, 'skills', record.skill!.sha256))).toBe(true)
+
+    vi.mocked(console.log).mockClear()
+    removeTree(join(root, ...record.dir.split('/')))
+    touchPresets()
+    await (await startHost()).prepareCliTools()
+    expect(importLogs()).toEqual(['[CliTools] Import matched an installed version'])
+  })
+
+  it('is imported when the stored skill no longer matches, which repairs it', async () => {
+    const { record } = await installed()
+    const skillDir = join(root, 'skills', record.skill!.sha256)
+    chmodSync(skillDir, 0o755)
+    chmodSync(join(skillDir, 'SKILL.md'), 0o644)
+    writeFileSync(join(skillDir, 'SKILL.md'), 'Changed on disk.\n')
+    touchPresets()
+    await (await startHost()).prepareCliTools()
+    expect(importLogs()).toEqual(['[CliTools] Import matched an installed version'])
+    expect(readFileSync(join(skillDir, 'SKILL.md'), 'utf-8')).not.toBe('Changed on disk.\n')
+  })
+
+  it('is imported when the build ships another bundle of the same version', async () => {
+    const { file } = await installed()
+    const next = buildBundle({ hcli: file, revision: 3, skill: { 'SKILL.md': 'Revised.\n' } })
+    shipBundle(next.bytes, next.ref)
+    await (await startHost()).prepareCliTools()
+    expect(importLogs()).toEqual(['[CliTools] Import matched an installed version'])
+    expect((await directStore().readState()).tools[ID].versions['1.0.0'].bundle).toEqual({ revision: 3, sha256: next.ref.sha256 })
+  })
+
+  it('is still verified first: a bundle no longer trusted is refused', async () => {
+    const trusted = signingKey('trusted')
+    const signed = buildBundle({ hcli: writePackage(pkgs, { version: '1.0.0' }), sign: trusted.sign })
+    shipBundle(signed.bytes, signed.ref)
+    writeFileSync(join(presetDir, 'trusted-keys.json'), JSON.stringify({ schema: 'halo.cli.trust/1', keys: [trusted.entry] }))
+    await (await startHost()).prepareCliTools()
+    const before = await directStore().readState()
+    expect(before.tools[ID].versions['1.0.0'].bundle?.sha256).toBe(signed.ref.sha256)
+
+    writeFileSync(join(presetDir, 'trusted-keys.json'), JSON.stringify({ schema: 'halo.cli.trust/1', keys: [signingKey('other').entry] }))
+    await (await startHost()).prepareCliTools()
+    expect(vi.mocked(console.error)).toHaveBeenCalledWith(
+      '[CliTools] Bundled tool not imported; the installed versions are unchanged',
+      expect.objectContaining({ code: expect.stringMatching(/^SIGNATURE_/) }),
+    )
+    expect(await directStore().readState()).toEqual(before)
+  })
+
+  it('is installed again from the catalog when another version is current', async () => {
+    preset('1.0.0')
+    const host = await startHost()
+    const { bytes, ref } = buildBundle({ hcli: writePackage(pkgs, { version: '1.1.0' }), revision: 4 })
+    await host.installCatalogBundle(bytes, ref)
+    await host.setCliToolCurrent(ID, '1.0.0')
+    expect((await host.installCatalogBundle(bytes, ref)).current).toBe('1.1.0')
+    expect((await host.readCliToolState())!.tools[ID].current).toBe('1.1.0')
+  })
+})
+
+function signingKey(keyId: string) {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+  return {
+    entry: { keyId, alg: 'ed25519', publicKey: Buffer.from(publicKey.export({ format: 'jwk' }).x as string, 'base64url').toString('base64') },
+    sign: (bundleJson: Uint8Array) => ({ alg: 'ed25519', keyId, value: sign(null, signedBundleBytes(bundleJson), privateKey).toString('base64') }),
+  }
+}
+
 describe('cli-tools host: administrator catalog', () => {
   it('reports no state and refuses an install before the host is initialized', async () => {
     vi.resetModules()
@@ -334,8 +453,54 @@ describe('cli-tools host: local management', () => {
     const same = await next.previewUserPackage(file)
     expect(same.sameVersion).toBe('identical')
     const overview = await next.getCliToolsOverview()
-    expect(overview).toMatchObject({ available: true, signature: 'off', pendingCleanup: 0 })
+    expect(overview).toMatchObject({ available: true, signature: 'off' })
     expect(overview.tools[0].versions.map(v => v.source)).toEqual(['user-import', 'preset', 'preset'])
+  })
+
+  it('reads the guide of the current version for its detail: the bundle skill, else the package guide, without frontmatter or launcher paths', async () => {
+    const host = await startHost({ presetDir: null })
+    const plain = writePackage(pkgs, { version: '1.0.0' })
+    let preview = await host.previewUserPackage(plain)
+    await host.importUserPackage(plain, { archiveSha256: preview.archiveSha256, makeCurrent: true })
+    expect(await host.readCliToolGuide(ID)).toEqual({ guide: null, truncated: false })
+
+    const guided = writePackage(pkgs, {
+      version: '1.1.0', manifest: { guide: 'guide/README.md' },
+      extra: { 'guide/README.md': '---\ndescription: Use for example tickets.\n---\n# Example\nRun `tool --check` first.\n' },
+    })
+    preview = await host.previewUserPackage(guided)
+    await host.importUserPackage(guided, { archiveSha256: preview.archiveSha256, makeCurrent: true })
+    expect(await host.readCliToolGuide(ID)).toEqual({ guide: '# Example\nRun `tool --check` first.', truncated: false })
+
+    const { bytes, ref } = buildBundle({ hcli: writePackage(pkgs, { version: '1.2.0' }), skill: { 'SKILL.md': '---\ndescription: From the bundle.\n---\nBundle usage.\n' } })
+    await host.installCatalogBundle(bytes, ref)
+    const guide = await host.readCliToolGuide(ID)
+    expect(guide).toEqual({ guide: 'Bundle usage.', truncated: false })
+    expect(guide.guide).not.toContain(join(root, 'tools'))
+    await expect(host.readCliToolGuide('com.example.missing')).rejects.toMatchObject({ code: 'NOT_FOUND' })
+  })
+
+  it('uses the package guide when the declared bundle guide is missing', async () => {
+    const host = await startHost({ presetDir: null })
+    const hcli = writePackage(pkgs, { manifest: { guide: 'guide/usage.md' }, extra: { 'guide/usage.md': 'Package usage' } })
+    const { bytes, ref } = buildBundle({ hcli, skill: { 'SKILL.md': 'Bundle usage' } })
+    await host.installCatalogBundle(bytes, ref)
+    const record = (await host.readCliToolState())!.tools[ID].versions['1.0.0']
+    removeTree(join(root, 'skills', record.skill!.sha256))
+    expect(await host.readCliToolGuide(ID)).toEqual({ guide: 'Package usage', truncated: false })
+  })
+
+  it('reports a declared guide that cannot be read and retries from disk', async () => {
+    const host = await startHost({ presetDir: null })
+    const { bytes, ref } = buildBundle({ hcli: writePackage(pkgs), skill: { 'SKILL.md': 'Bundle usage' } })
+    await host.installCatalogBundle(bytes, ref)
+    const record = (await host.readCliToolState())!.tools[ID].versions['1.0.0']
+    const folder = join(root, 'skills', record.skill!.sha256)
+    removeTree(folder)
+    await expect(host.readCliToolGuide(ID)).rejects.toThrow(/guide/i)
+    mkdirSync(folder)
+    writeFileSync(join(folder, 'SKILL.md'), 'Bundle usage')
+    expect(await host.readCliToolGuide(ID)).toEqual({ guide: 'Bundle usage', truncated: false })
   })
 
   it('reclaims files deferred by an earlier process at the next start', async () => {
@@ -350,6 +515,6 @@ describe('cli-tools host: local management', () => {
     const next = await startHost({ presetDir: null })
     await next.prepareCliTools()
     expect(existsSync(join(root, 'store', ID)) ? readdirSync(join(root, 'store', ID)) : []).toEqual([])
-    expect((await next.getCliToolsOverview()).pendingCleanup).toBe(0)
+    expect((await next.readCliToolState())?.pendingCleanup).toBeUndefined()
   })
 })

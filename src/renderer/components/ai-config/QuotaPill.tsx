@@ -5,18 +5,18 @@
  *
  * Renders nothing unless the source's provider actually reports quota
  * (`supported && snapshot`), so open-source builds — where no provider reports
- * quota — show no pill and issue no requests. A build with an organization
- * sign-in draws the same ring inside its sign-in indicator instead.
+ * quota — show no pill and issue no requests.
  *
  * All refresh logic lives in `useSourceQuota`; this component only draws state.
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useRef } from 'react'
+import { ComposerDetailsPopover } from '../chat/ComposerDetailsPopover'
 import { Cloud, AlertTriangle } from 'lucide-react'
 import { useTranslation, getCurrentLanguage } from '../../i18n'
 import { useSourceQuota } from '../../hooks/useSourceQuota'
 import { useAppStore } from '../../stores/app.store'
-import { resolveLocalizedText, type AuthQuotaSnapshot } from '../../../shared/types'
+import { resolveLocalizedText } from '../../../shared/types'
 import { formatQuotaNumber } from './quotaFormat'
 import { QuotaPopover } from './QuotaPopover'
 import { trackHome } from '../../services/home-telemetry'
@@ -81,52 +81,18 @@ export function QuotaPill({ sourceId }: QuotaPillProps) {
     const src = state.config?.aiSources
     return src?.version === 2 ? src.sources.find(s => s.id === sourceId)?.name : undefined
   })
-  const [open, setOpen] = useState(false)
-
-  // A short delay before closing lets the pointer cross from the ring to the
-  // panel (and back) without it flickering shut.
-  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  useEffect(() => () => { if (closeTimer.current) clearTimeout(closeTimer.current) }, [])
-  useEffect(() => {
-    if (!open) return
-    const handleKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false) }
-    document.addEventListener('keydown', handleKey)
-    return () => document.removeEventListener('keydown', handleKey)
-  }, [open])
-  const show = () => {
-    if (closeTimer.current) clearTimeout(closeTimer.current)
-    closeTimer.current = null
-    if (open) return
-    quota.opened()
-    setOpen(true)
-  }
-  const hide = () => {
-    if (closeTimer.current) clearTimeout(closeTimer.current)
-    closeTimer.current = setTimeout(() => setOpen(false), 150)
-  }
-  // A tap (no hover to leave) toggles; with a mouse, hover has already opened it.
-  const toggle = () => {
-    if (!open) show()
-    else if (!window.matchMedia('(hover: hover)').matches) setOpen(false)
-  }
-
-  const snapshot: AuthQuotaSnapshot | null = quota.snapshot
-  if (!snapshot) return null
+  if (!quota.snapshot) return null
 
   return (
-    <div className="relative flex items-center" onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide}>
-      <button
-        type="button"
-        onClick={toggle}
-        aria-label={quota.label}
-        aria-expanded={open}
-        className="relative flex h-8 w-6 items-center justify-center rounded-sm transition-colors ease-halo hover:bg-secondary"
-      >
+    <ComposerDetailsPopover label={quota.label} align="end" onShow={quota.opened}
+      className="relative flex h-8 w-6 items-center justify-center rounded-sm transition-colors ease-halo hover:bg-secondary"
+      panelClassName="w-80 bg-card"
+      icon={<>
         {quota.hasBar ? <QuotaRing ratio={quota.ratio} low={quota.low} /> : <Cloud className="w-4 h-4 text-faint-foreground" />}
         {quota.stale && <AlertTriangle className="absolute right-0.5 top-0.5 w-2.5 h-2.5 text-halo-warning" />}
-      </button>
-
-      {open && <QuotaPopover snapshot={snapshot} stale={quota.stale} sourceName={sourceName} />}
-    </div>
+      </>}
+    >
+      <QuotaPopover snapshot={quota.snapshot} stale={quota.stale} sourceName={sourceName} />
+    </ComposerDetailsPopover>
   )
 }

@@ -345,8 +345,8 @@ started with. A store directory this process gave launchers to may still be
 running a command, so removing its version defers the files to
 `pendingCleanup` (deleted at the next start); a version that never had
 launchers in this process is deleted at once, and one that cannot be deleted
-now also waits. `launchedDirs()` exposes that set; the management view shows
-such a version as in use.
+now also waits. `launchedDirs()` exposes that set; the management view marks
+such a version `inUse`, and the UI keeps that housekeeping to itself.
 
 ### Delivery bundles (`contract/bundle.ts`)
 
@@ -416,35 +416,36 @@ digest): the same on every Halo installation, which share one folder for the
 tool in the personal skill folder (apps/manager keeps who uses it in the
 folder's mark). Its description says which command
 it belongs to, followed by the bundle skill's `description`, the package
-guide's, the manifest description, or a generated line, as one line of at most
-300 characters. Its body is a Halo header — a comment with the tool id, then
+guide's, the manifest description, or a generated line, as one line. It is
+never shortened, so everything the administrator wrote reaches the agent. Its body is a Halo header — a comment with the tool id, then
 each command and its absolute launcher path (plus the `.cmd`
 path on Windows) — followed by the bundle's SKILL.md without its frontmatter,
 else the package guide (at most 64 KiB), or a pointer to `--help` when there is
 none. The bundle skill's other files travel with it as `attachments` and are
 installed beside SKILL.md. The skill names no Halo variable, index or
 session concept: reading it is enough to run the tool. It also carries the
-tool's own name (`displayName`), which the library shows instead of the folder
-name, a `contentKey` (the skill with its launcher paths left out, so the same
+tool's own name (`displayName`), recorded in place of the folder name, a `contentKey` (the skill with its launcher paths left out, so the same
 tool content hashes alike on every installation) and `dependsOn`, the files the
 content needs: its launcher paths and the Halo runtime those launchers run.
 Another installation's copy with the same key whose `dependsOn` files all exist
 is kept, so two running installations never rewrite each other's paths, and a
 copy whose writer was removed or moved counts as gone. An installation whose
 own runtime moved records its new `dependsOn` in the mark at the next sync.
-`isLegacyCliSkillOfStore` recognizes only a skill this store wrote before
-skills were shared: the header names the installation, the folder name ends
-with it (apps/manager also requires the SKILL.md to name that folder), and
-every launcher is inside this store's `tools/`. An earlier per-installation
-copy left behind by this data folder can be cleared; a copy the user made under
-another name is never taken.
+Earlier per-installation copies can be withdrawn only through their managed
+records. The folder name, generated header and launcher path do not prove that
+the user left the guide and its attachments unchanged.
 
 Per-tool fingerprints cover the installation id, integrity, bundle skill sha256,
 names, description and commands, so Apps reads guides only for tools whose
 skill changed. `onDidChangeCurrentTools` fires after committing a change to
 the usable set (launchers already written); changes during catalog delivery are
 batched. `describeToolSkills(state)` and `previewPackage` provide management
-summaries, not skill files.
+summaries, not skill files. `readToolGuide(state, id)` reads, when a tool's
+detail opens, the guide its current version brings — the bundle's SKILL.md,
+else the package guide, without frontmatter, up to `GUIDE_MAX_BYTES` and
+never the launcher header. If the declared bundle guide cannot be read, the
+package guide stands in; if neither declared source can be read, the detail
+reports an error and can be retried.
 
 ## Host wiring (`host.ts`)
 
@@ -487,7 +488,10 @@ summaries, not skill files.
   (`autoInstall`) takes a preset higher than its current catalog version, so
   a newer installer is not held back by an older delivery. `preset-stamp.json` records the file names, sizes and mtimes;
   an unchanged directory is skipped. Any failure leaves the stamp unwritten so
-  the next launch retries.
+  the next launch retries. A changed stamp (a reinstalled build has new mtimes)
+  still verifies every bundle in memory, but a bundle the version already took
+  (same digest and revision, its store directory and an intact skill copy in
+  place, no change of current version) is not extracted again.
 - **Catalog bundles.** `installCatalogBundle(bytes, reference)` installs a
   bundle the store downloaded with source `catalog` and makes it current, or
   only takes its skill when that CLI content is installed. Any refusal leaves
@@ -546,7 +550,8 @@ for 10 minutes. `preview` and `register` take that id.
   deleted, and the call returns `{ deferred }`. `prepare` runs
   `collectPendingCleanup` at the next start. A re-import of the same directory
   takes it out of the list. An empty list is removed from the state, so a
-  state that never deleted anything is byte-identical to before.
+  state that never deleted anything is byte-identical to before. The overview
+  does not report it: waiting files are housekeeping, not something to act on.
 
 **Registered existing programs (F04).**
 - A program is stored as a version named `external` with `external: { path,
@@ -564,7 +569,7 @@ for 10 minutes. `preview` and `register` take that id.
   marked `changed: modified|missing` and loses its launcher and skill until
   `reconfirmExternal` records the new fingerprint, which is part of the
   `launchKey`.
-- The UI marks the command "existing program, not managed by Halo".
+- The UI marks the version "program on this computer, not managed by Halo".
 
 **Catalog status.** `applyCatalogStatus` replaces `applyCatalogRevocations`
 for full catalog reads (the old call still exists for revocation-only data).
@@ -621,12 +626,18 @@ therefore loses disables, a registered program stops working until the newer
 build is back, and the older build's own session views come back alongside
 `tools/`.
 
-**UI entry point.** Capability library (`AppsPage` → Library) gets a third
-segment, "Command-line tools", next to Skills and MCP connections. Tools are
-capabilities an agent uses, like skills and MCP servers. The library works
-with or without a store, while the catalog is a store surface. Catalog
-installs stay in the store; the library shows installed tools from every
-source, plus their catalog status and updates.
+**UI entry point.** Capability library (`AppsPage` → Library) has a third
+segment, "Command-line tools", next to Skills and MCP connections. A tool is a
+command handed to the AI, not a skill: the segment stays its own and is an
+advanced surface the user rarely needs. The library works with or without a
+store, while the catalog is a store surface. Catalog installs stay in the
+store; the library shows installed tools from every source, plus their catalog
+status and updates. A tool's skill belongs to the tool and is not listed in the
+skill library (`apps/skills/DESIGN.md`); the tool's detail shows its guide
+(`cliToolsGuide`). A tool shipped with the build or delivered by the
+administrator is "built in" to the user, keeps itself current and offers no
+version choice; versions are offered only where the user brought one (an
+installed store tool, an imported package or a registered program beside it).
 
 ## Relation to external-runtime
 
@@ -664,13 +675,17 @@ hashed in 4 MiB slices, so a large delivery never stalls windows or IPC.
   tested tools) and yields between slices; extraction inflates off the main
   thread, bounded by the limits above. A bundle is read into memory once (its size is checked
   first); a skill-only revision of installed content costs that read and the
-  skill write, no package extraction.
+  skill write, no package extraction, and a bundle already taken costs only the
+  read and its checks. Import log lines carry per-stage milliseconds.
 - **A change to the usable set:** one `install.json` read per usable tool and
   a launcher write for each changed tool; Apps then reads the skill (the
   stored bundle skill, re-hashed, or the package guide up to 64 KiB) of each
   tool whose skill changed.
 - **Management view:** opening it reads, per tool, at most one SKILL.md head
-  and one guide head to show the current skill.
+  and one guide head to show the current skill. A header that does not finish in
+  the first 8 KiB is read in larger chunks, bounded by its source limit.
+  Opening one tool's detail
+  reads that tool's guide once, up to 64 KiB.
 - **Verification:** `verifyVersion` re-hashes a version on request only.
 
 ## Known limits

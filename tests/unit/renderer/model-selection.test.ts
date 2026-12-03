@@ -11,6 +11,9 @@ vi.mock('../../../src/renderer/stores/app.store', () => ({ useAppStore: (select?
 vi.mock('../../../src/renderer/stores/apps.store', () => ({ useAppsStore: (select: any) => select({ apps: [{ id: 'person', userOverrides: {} }] }) }))
 vi.mock('../../../src/renderer/stores/chat.store', () => ({ useChatStore: Object.assign((select: any) => select(env.chat), { getState: () => env.chat }) }))
 vi.mock('../../../src/renderer/hooks/useActiveModelTarget', () => ({ useActiveModelTarget: () => env.target }))
+// A build without the organization sign-in: the picker offers nothing of it.
+vi.mock('../../../src/renderer/api/enterprise-identity.api', () => ({ orgSignInOffered: () => false }))
+vi.mock('../../../src/renderer/components/org-sign-in/OrgFirstModelOffer', () => ({ canOfferFirstModel: () => false, OrgFirstModelOffer: () => null }))
 vi.mock('../../../src/renderer/hooks/useIsMobile', () => ({ useIsMobile: () => env.mobile }))
 vi.mock('../../../src/renderer/utils/people-navigation', () => ({ openPersonModelSettings: vi.fn() }))
 vi.mock('../../../src/renderer/services/home-telemetry', () => ({ trackHome: vi.fn() }))
@@ -111,7 +114,7 @@ describe('model selector for a conversation whose pinned account was removed', (
     button(card, 'Configure AI Source').props.onClick()
     expect(env.app.navigate).toHaveBeenCalledWith('settings')
     const sheet = new Runner().render(() => ModelSelectSheet({ onClose: vi.fn() }))
-    expect(text(child(sheet, 'ModelList'))).toContain('Configure AI Source')
+    expect(text(child(child(sheet, 'ModelList'), 'EmptySourceAction'))).toContain('Configure AI Source')
   })
 
   it('shows a digital human the global model it now runs on and directs changes to its settings', () => {

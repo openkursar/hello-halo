@@ -1,8 +1,13 @@
-import type { OrgCapabilityStatus, OrgSignInState } from '../../../shared/types/enterprise-identity'
+import type { OrgCapabilityStatus, OrgModelAccountView, OrgSignInState } from '../../../shared/types/enterprise-identity'
+import { resolveLocalizedText } from '../../../shared/types/ai-sources'
 import type { AISource, HaloConfig } from '../../types'
 
 export type OrgIndicatorTone = 'hidden' | 'pending' | 'muted' | 'attention' | 'ok'
 export type OrgSignInNotice = 'pending' | 'withdrawal' | 'incompatible' | 'temporary' | 'issue-failed' | 'read-failed'
+
+export function orgEntryLabel(state: OrgSignInState | null, language: string, name: string): string {
+  return (state?.entryLabel && resolveLocalizedText(state.entryLabel, language)) || name
+}
 
 /** The organization's model account signed in through the account's own login, which holds its own token. */
 export function orgAccountSignedInDirectly(account: Pick<AISource, 'signedInWith' | 'accessToken'> | undefined): boolean {
@@ -155,12 +160,32 @@ export function orgMailboxSetupCapability(state: OrgSignInState | null, config: 
     : undefined
 }
 
+/** The mail capability this sign-in does not include, which the person can still set up by hand. */
+export function orgMailByHandCapability(state: OrgSignInState | null, direct = false): string | undefined {
+  const id = state?.mailCapability
+  return (state?.status === 'active' || (direct && state?.status === 'signed-out')) && id && state.capabilities.find(capability => capability.id === id)?.status === 'missing'
+    ? id
+    : undefined
+}
+
+/**
+ * The model account signing in would bring to someone with no AI source yet,
+ * while signing in is what this desktop offers; otherwise nothing.
+ */
+export function orgFirstModelOffer(state: OrgSignInState | null, readFailed: boolean, desktop: boolean, hasSources: boolean): OrgModelAccountView | undefined {
+  if (!desktop || hasSources || !state || orgSignInCardView(state, readFailed, desktop).notice) return undefined
+  const account = state.modelAccounts?.[0]
+  if (state.status === 'signed-out') return account
+  // When the grant is already ready, the model account's exchange needs Retry, not another sign-in.
+  return state.status === 'active' && account && state.capabilities.some(c => c.id === account.capability && c.status !== 'ready')
+    ? account : undefined
+}
+
 export function orgIndicatorView(state: OrgSignInState | null, desktop: boolean, readFailed = false, mailboxSetup?: string, direct = false) {
   const view = orgSignInCardView(state, readFailed, desktop, direct)
-  const { working, expired, notice, nothingWorks } = view
+  const { expired, notice, nothingWorks } = view
   const tone: OrgIndicatorTone = !view.available ? 'hidden' : notice === 'pending' ? 'pending' :
     notice === 'withdrawal' || notice === 'issue-failed' ? 'attention' : notice ? 'muted' : view.signedInDirectly ? 'ok' :
       nothingWorks || expired.length > 0 || mailboxSetup ? 'attention' : 'ok'
-  const clickSignsIn = tone === 'attention' && !notice && nothingWorks && desktop && !state?.signingIn
-  return { ...view, tone, clickSignsIn, mailboxSetup }
+  return { ...view, tone, mailboxSetup }
 }

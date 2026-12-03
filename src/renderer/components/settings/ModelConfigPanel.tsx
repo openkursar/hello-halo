@@ -21,6 +21,7 @@ import { useState, useEffect, useRef } from 'react'
 import { ChevronDown, ChevronRight, RotateCcw, Info, AlertTriangle, Loader2 } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { api } from '../../api'
+import { NumberInput } from '../ui/NumberInput'
 import type {
   CatalogModelCapability,
   ModelCapability,
@@ -32,6 +33,9 @@ import {
   validateModelCapabilityOverride
 } from '../../../shared/model-capability-overrides'
 import {
+  CONTEXT_WINDOW_HARD_CAP,
+  CONTEXT_WINDOW_HARD_MIN,
+  MAX_OUTPUT_TOKENS_HARD_CAP,
   MAX_OUTPUT_TOKENS_HARD_MIN,
   RECOMMENDED_MIN_MAX_OUTPUT_TOKENS,
 } from '../../../shared/constants/model-runtime-limits'
@@ -192,12 +196,6 @@ export function ModelConfigPanel({
     else delete nextOverrides[modelId]
     onChange(nextOverrides)
     jsonLoadedForModel.current = ''
-  }
-
-  const handleNumberField = (field: 'contextWindow' | 'maxOutputTokens', raw: string) => {
-    const n = Number(raw)
-    if (!Number.isSafeInteger(n) || n <= 0) return
-    updateField(field, n)
   }
 
   const handleBoolField = (field: 'vision' | 'thinking', checked: boolean) => {
@@ -375,10 +373,11 @@ export function ModelConfigPanel({
                         {t('Context Window')}
                       </label>
                       <div className="flex items-center gap-2">
-                        <input
-                          type="number"
+                        <NumberInput
+                          min={CONTEXT_WINDOW_HARD_MIN}
+                          max={CONTEXT_WINDOW_HARD_CAP}
                           value={effective.contextWindow}
-                          onChange={e => handleNumberField('contextWindow', e.target.value)}
+                          onValueChange={value => updateField('contextWindow', value)}
                           className="flex-1 min-w-0 px-2.5 py-1.5 text-sm bg-input border border-border
                                      rounded-lg text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
                         />
@@ -392,11 +391,11 @@ export function ModelConfigPanel({
                         {t('Max Output Tokens')}
                       </label>
                       <div className="flex items-center gap-2">
-                        <input
-                          type="number"
+                        <NumberInput
                           min={MAX_OUTPUT_TOKENS_HARD_MIN}
+                          max={MAX_OUTPUT_TOKENS_HARD_CAP}
                           value={effective.maxOutputTokens}
-                          onChange={e => handleNumberField('maxOutputTokens', e.target.value)}
+                          onValueChange={value => updateField('maxOutputTokens', value)}
                           className="flex-1 min-w-0 px-2.5 py-1.5 text-sm bg-input border border-border
                                      rounded-lg text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
                         />

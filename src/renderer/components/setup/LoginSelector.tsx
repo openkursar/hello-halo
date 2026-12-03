@@ -22,7 +22,7 @@ import { Building2, Globe, ChevronDown, ChevronRight, Loader2 } from 'lucide-rea
 import { useTranslation, getCurrentLanguage, SUPPORTED_LOCALES, type LocaleCode } from '../../i18n'
 import { useLanguagePicker } from '../../hooks/useLanguagePicker'
 import { api } from '../../api'
-import { resolveLocalizedText, type LocalizedText, type AuthProviderConfig } from '../../../shared/types'
+import { resolveLocalizedText, type LocalizedText, type AuthProviderConfig, type ProviderDocsLink } from '../../../shared/types'
 import { getApiKeyProviders, type BuiltinProvider } from '../../types'
 import { getProviderIcon } from '../icons/BrandIcons'
 import { ProviderIconTile } from '../icons/ProviderIconTile'
@@ -201,7 +201,22 @@ export function LoginSelector({ onSelectProvider, onSelectPreset, onSelectCustom
   const heroProvider = managedProviders.find(p => p.recommended) ?? managedProviders[0]
   const secondaryProviders = managedProviders.filter(p => p !== heroProvider)
 
-  // Hero: full-width primary button with an always-on docs link ("no key yet?").
+  // Guide link under a login entry. The hero and the rows share it so the link
+  // keeps one position and style wherever the entry appears.
+  const renderDocs = (docs: ProviderDocsLink) => (
+    <p className="mt-1.5 pl-1 text-xs text-muted-foreground">
+      <button
+        type="button"
+        onClick={() => { void api.openExternal(docs.url) }}
+        className="text-primary hover:underline inline-flex items-center gap-0.5"
+      >
+        {docs.label ? getLocalizedText(docs.label) : t('View application guide')}
+        <ChevronRight className="w-3 h-3" />
+      </button>
+    </p>
+  )
+
+  // Hero: full-width primary button with an always-on docs link.
   const renderHero = (provider: AuthProviderConfig) => {
     const Icon = provider.organizationSignIn ? Building2 : getProviderIcon(provider.type, provider.icon)
     // Preset entries carry their docs under `preset.docs` (the same link the
@@ -224,19 +239,7 @@ export function LoginSelector({ onSelectProvider, onSelectPreset, onSelectCustom
             {getLocalizedText(provider.description)}
           </span>
         </button>
-        {docs && (
-          <p className="mt-1.5 text-center text-xs text-muted-foreground">
-            {t('No key yet?')}{' '}
-            <button
-              type="button"
-              onClick={() => { void api.openExternal(docs.url) }}
-              className="text-primary hover:underline inline-flex items-center gap-0.5"
-            >
-              {docs.label ? getLocalizedText(docs.label) : t('View application guide')}
-              <ChevronRight className="w-3 h-3" />
-            </button>
-          </p>
-        )}
+        {docs && renderDocs(docs)}
       </div>
     )
   }
@@ -268,18 +271,7 @@ export function LoginSelector({ onSelectProvider, onSelectPreset, onSelectCustom
                 ? null
                 : <ChevronRight className="w-4 h-4 text-muted-foreground group-hover:text-primary transition-colors shrink-0" />}
         </button>
-        {docs && (
-          <p className="mt-1 pl-1 text-xs text-muted-foreground">
-            <button
-              type="button"
-              onClick={() => { void api.openExternal(docs.url) }}
-              className="text-primary hover:underline inline-flex items-center gap-0.5"
-            >
-              {docs.label ? getLocalizedText(docs.label) : t('View application guide')}
-              <ChevronRight className="w-3 h-3" />
-            </button>
-          </p>
-        )}
+        {docs && renderDocs(docs)}
       </div>
     )
   }

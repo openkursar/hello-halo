@@ -260,6 +260,12 @@ export async function setTreeReadOnly(dir: string, readOnly: boolean, platform: 
   if (readOnly && platform !== 'win32') await fsp.chmod(dir, 0o555)
 }
 
+/** Delete a tree whatever its modes: a copy cut short by a crash leaves read-only directories a plain delete cannot enter. */
+export async function removeTree(dir: string, platform: NodeJS.Platform): Promise<void> {
+  await setTreeReadOnly(dir, false, platform).catch(() => undefined)
+  await fsp.rm(dir, { recursive: true, force: true })
+}
+
 /** Whether `name` resolves through `pathValue` (Windows: with PATHEXT extensions). */
 export function commandOnPath(
   name: string,

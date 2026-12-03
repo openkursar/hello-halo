@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, promises as fsp } from 'fs'
-import { dirname, join, sep } from 'path'
+import { dirname, join } from 'path'
 import { parse as parseYaml } from 'yaml'
+import { readSkillHeader } from '../skills'
 import type { CliToolContext } from './context'
 import { BUNDLE_SKILL_MAIN_MAX_BYTES, skillPackageSha256, type VerifiedBundle } from './contract/bundle'
 import {
@@ -10,7 +11,6 @@ import {
 } from './state'
 import { launcherPath } from './launchers/writer'
 
-export const CLI_SKILL_DESCRIPTION_MAX = 300
 /** Largest package guide read into a skill, in UTF-8 bytes; a bundle's SKILL.md has its own limit. */
 export const GUIDE_MAX_BYTES = 64 * 1024
 
@@ -42,11 +42,11 @@ export interface CliToolSkill {
 
 const FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/
 
+/** One line, never shortened: what the administrator wrote is what the agent reads. */
 export function normalizeSkillDescription(text: unknown): string | undefined {
   if (typeof text !== 'string') return undefined
   const line = text.replace(/\s+/g, ' ').trim()
-  if (!line) return undefined
-  return Array.from(line).slice(0, CLI_SKILL_DESCRIPTION_MAX).join('').trimEnd()
+  return line || undefined
 }
 
 export function splitGuide(text: string): { description?: string; body: string } {
@@ -106,7 +106,7 @@ export function cliSkillName(command: string, toolId: string): string {
   return [SKILL_NAME_PREFIX, head, slug].filter(Boolean).join('-')
 }
 
-/** A skill description that names the command it belongs to, within the length limit. */
+/** A skill description that names the command it belongs to. */
 export function cliSkillDescription(command: string, description: string): string {
   return normalizeSkillDescription(`Companion skill for the ${command} command-line tool. ${description}`)!
 }
@@ -140,33 +140,12 @@ export function renderCliSkill(input: { toolId: string; launches: CliSkillLaunch
   return lines.join('\n')
 }
 
-// Skills written before tool skills were shared named their installation, and so did their folders.
-const LEGACY_SKILL_HEADER = /^<!-- Installed by Halo for \S+ \(install ([a-z0-9]+)\)\. Halo rewrites this file/m
-const SKILL_LAUNCHER = /^- `[^`]+`: `([^`]+)`$/gm
-
-/**
- * Whether a skill folder is one this store's tools had before skills were
- * shared, and nothing else: its header names the installation, the folder
- * name ends with that installation, and every launcher it names is in the
- * store at `root`. A copy the user made under another name is never one.
- */
-export function isLegacyCliSkillOfStore(text: string, folderName: string, root: string): boolean {
-  const installId = LEGACY_SKILL_HEADER.exec(text)?.[1]
-  if (!installId || !folderName.endsWith(`-${installId}`)) return false
-  const tools = join(root, 'tools') + sep
-  const paths = [...text.matchAll(SKILL_LAUNCHER)].map(match => match[1])
-  return paths.length > 0 && paths.every(path => path.startsWith(tools))
-}
-
 /** Read only the beginning of a guide to find its frontmatter. */
-export async function readGuideHead(path: string): Promise<{ text: string } | null> {
-  const limit = 8 * 1024
+export async function readGuideHead(path: string, maxBytes = GUIDE_MAX_BYTES): Promise<{ text: string } | null> {
   let handle: fsp.FileHandle | null = null
   try {
     handle = await fsp.open(path, 'r')
-    const buffer = Buffer.alloc(limit + 1)
-    const { bytesRead } = await handle.read(buffer, 0, limit + 1, 0)
-    return { text: buffer.subarray(0, Math.min(bytesRead, limit)).toString('utf-8') }
+    return { text: await readSkillHeader(handle, 8 * 1024, maxBytes) }
   } catch {
     return null
   } finally {
@@ -301,6 +280,12 @@ async function readBundleSkill(ctx: CliToolContext, id: string, record: CliToolV
   return null
 }
 
+/** Whether `skills/<sha256>/` still holds exactly that skill. */
+export async function hasSkillCopy(ctx: CliToolContext, skill: { sha256: string; files: number }): Promise<boolean> {
+  const current = await readSkillTree(ctx.path('skills', skill.sha256)).catch(() => null)
+  return !!current && current.size === skill.files && skillPackageSha256(current) === skill.sha256
+}
+
 /**
  * Keep a bundle's skill as `skills/<sha256>/`, written once per content
  * through staging and left read-only. An existing copy is re-checked and
@@ -309,8 +294,7 @@ async function readBundleSkill(ctx: CliToolContext, id: string, record: CliToolV
 export async function storeSkillFiles(ctx: CliToolContext, skill: NonNullable<VerifiedBundle['skill']>): Promise<void> {
   const target = ctx.path('skills', skill.sha256)
   if (existsSync(target)) {
-    const current = await readSkillTree(target).catch(() => null)
-    if (current && current.size === skill.files.size && skillPackageSha256(current) === skill.sha256) return
+    if (await hasSkillCopy(ctx, { sha256: skill.sha256, files: skill.files.size })) return
     await setTreeReadOnly(target, false, ctx.platform).catch(() => undefined)
     await fsp.rm(target, { recursive: true, force: true })
   }
@@ -356,7 +340,7 @@ export async function pruneSkills(ctx: CliToolContext, state: CliToolState): Pro
 async function describeSkill(ctx: CliToolContext, id: string, record: CliToolVersionRecord): Promise<CliToolSkillSummary> {
   let bundled: string | undefined
   if (record.skill) {
-    const head = await readGuideHead(ctx.path('skills', record.skill.sha256, 'SKILL.md'))
+    const head = await readGuideHead(ctx.path('skills', record.skill.sha256, 'SKILL.md'), BUNDLE_SKILL_MAIN_MAX_BYTES)
     if (head) bundled = splitGuide(head.text).description
     else ctx.log.error('[CliTools] Bundle skill unreadable; using the package description', { tool: id })
   }
@@ -373,6 +357,31 @@ async function describeSkill(ctx: CliToolContext, id: string, record: CliToolVer
       toolName: record.name ?? id,
     }),
   }
+}
+
+/**
+ * The usage guide of a tool's current version as the management view shows
+ * it: the bundle's SKILL.md, else the package guide, without frontmatter and
+ * without the launcher paths the skill adds. Read up to the guide limit;
+ * null when the version brings no guide.
+ */
+export async function readToolGuide(ctx: CliToolContext, state: CliToolState, id: string): Promise<{ text: string; truncated: boolean } | null> {
+  const tool = state.tools[id]
+  const record = tool?.current ? tool.versions[tool.current] : undefined
+  if (!record) return null
+  const bundlePath = record.skill ? ctx.path('skills', record.skill.sha256, 'SKILL.md') : null
+  const packagePath = packageGuidePath(ctx, record)
+  if (!bundlePath && !packagePath) return null
+  for (const path of [bundlePath, packagePath]) {
+    if (!path) continue
+    const [text, size] = await Promise.all([readGuide(path), fsp.stat(path).then(info => info.size, () => 0)])
+    if (text !== null) {
+      const body = splitGuide(text).body.trim()
+      return body ? { text: body, truncated: size > GUIDE_MAX_BYTES } : null
+    }
+    if (path === bundlePath && packagePath) ctx.log.error('[CliTools] Bundle guide unreadable; trying the package guide', { tool: id })
+  }
+  throw new Error(`Cannot read the usage guide for tool ${id}.`)
 }
 
 /** Skill summaries for the management view, including disabled tools. */

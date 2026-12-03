@@ -20,14 +20,13 @@ interface ToolSkillSyncDeps {
   upsert(skill: CliToolSkill): Promise<void>
   remove(toolId: string): Promise<void>
   listManagedIds(): string[]
-  /** Clears tool skills an earlier installation left; run on a pass without a stamp. */
-  sweepStray?(): Promise<void>
   /** Tools whose shared skill names files that are gone; written again whatever the stamp says. */
   staleToolIds?(): string[]
 }
 
-// 2: skills carry the tool's own name, so every tool skill is passed through once.
-const STAMP_VERSION = 2
+// Each bump passes every tool skill through once. 2: skills carry the tool's own name.
+// 3: a tool skill paused on its own, which the library no longer offers, is resumed.
+const STAMP_VERSION = 3
 const HEADER_BYTES = 256
 const MAX_STAMP_BYTES = 1024 * 1024
 const CHANGE_DELAY_MS = 100
@@ -110,12 +109,6 @@ export function subscribeToolSkillSync(deps: ToolSkillSyncDeps) {
       } catch (error) {
         console.warn('[ToolSkills] Cannot read skill fingerprints; reconciling from managed installations', { error })
       }
-    }
-    // No stamp: a new data folder, a lost stamp or a new stamp format; copies an earlier installation left go first.
-    if (!stamp) {
-      await writeStamp(deps.stampPath, 'pending\n')
-      await deps.sweepStray?.()
-      if (disposed) return
     }
     const next: ToolFingerprints = snapshot.skills.map(({ toolId, fingerprint }) => [toolId, fingerprint])
     const wanted = new Set(next.map(([toolId]) => toolId))

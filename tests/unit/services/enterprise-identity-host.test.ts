@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { createRequire } from 'module'
 import { runInNewContext } from 'vm'
 import { renderCredentialPreload } from '../../../src/main/services/cli-tools/launchers/credentials'
-import type { EnterpriseToolBindingConfig } from '../../../src/main/services/enterprise-identity/service'
+import type { EnterpriseIdentityProductConfig } from '../../../src/main/foundation/product-config'
 import { contextBridge, ipcRenderer } from 'electron'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   resume: vi.fn(), removeListener: vi.fn(), openWindow: vi.fn(),
   cleanup: vi.fn<Parameters<typeof import('fs').promises.rm>, Promise<void>>(),
   retire: vi.fn<Parameters<typeof import('fs').promises.rename>, Promise<void>>(),
-  config: vi.fn<[], { provider: string; name?: string; toolCredentials?: EnterpriseToolBindingConfig[] } | undefined>(),
+  config: vi.fn<[], EnterpriseIdentityProductConfig | undefined>(),
   productPath: vi.fn(() => join(tmpdir(), 'product.json')),
 }))
 
@@ -121,14 +121,15 @@ describe('organization sign-in host', () => {
     const dir = mkdtempSync(join(tmpdir(), 'halo-org-host-'))
     const credentialDir = join(dir, 'credentials')
     try {
-      mocks.config.mockReturnValue({ provider: 'missing-test-provider.js', name: 'Organization' })
+      const entryLabel = { en: 'Workspace tools', fr: 'Outils' }
+      mocks.config.mockReturnValue({ provider: 'missing-test-provider.js', name: 'Organization', entryLabel })
       const changed = vi.fn()
       vi.spyOn(console, 'error').mockImplementation(() => {})
       initEnterpriseIdentity({ credentialDir, onDidChange: changed })
       expect(peekEnterpriseIdentityState().status).toBe('loading')
       expect(mocks.resume).not.toHaveBeenCalled()
       expect(changed).not.toHaveBeenCalled()
-      expect(getEnterpriseIdentityState()).toMatchObject({ status: 'loading', name: 'Organization' })
+      expect(getEnterpriseIdentityState()).toMatchObject({ status: 'loading', name: 'Organization', entryLabel })
       expect(mocks.resume.mock.calls).toEqual([['resume', expect.any(Function)]])
       await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(expect.objectContaining({ status: 'unavailable' })))
       const listener = mocks.resume.mock.calls[0][1]

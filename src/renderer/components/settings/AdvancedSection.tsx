@@ -12,6 +12,7 @@ import { CLIConfigSection } from './CLIConfigSection'
 import { RuntimeSection } from './external-runtime/RuntimeSection'
 import type { RuntimeId } from '../../../shared/types/external-runtime'
 import { Switch, switchRowHover } from '../ui/Switch'
+import { NumberInput } from '../ui/NumberInput'
 import { useEngineStore } from '../../stores/engine.store'
 import { useAppStore } from '../../stores/app.store'
 import { DEFAULT_DISABLED_TOOLS } from '../../../shared/constants/disabled-tools'
@@ -345,6 +346,7 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
 
   const handleTeamCircuitLimitChange = async (patch: Partial<typeof teamCircuitLimits>) => {
     const saved = config?.agent?.teamCircuitLimits
+    setTeamCircuitLimitsState((prev) => ({ ...prev, ...patch }))
     try {
       await saveTeamCircuitLimitChange(saved, patch, saveAgentConfig)
     } catch (error) {
@@ -583,23 +585,11 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
               {t('Maximum number of tool call rounds the AI agent can execute per message')}
             </p>
           </div>
-          <input
-            type="number"
+          <NumberInput
             min={10}
             max={9999}
             value={maxTurns}
-            onChange={(e) => {
-              const val = parseInt(e.target.value, 10)
-              if (!isNaN(val)) {
-                setMaxTurnsState(val)
-              }
-            }}
-            onBlur={(e) => {
-              const val = parseInt(e.target.value, 10)
-              if (!isNaN(val)) {
-                handleMaxTurnsChange(val)
-              }
-            }}
+            onValueCommit={handleMaxTurnsChange}
             className="w-24 px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg text-right focus:outline-none focus:border-primary/50"
           />
         </div>
@@ -613,25 +603,13 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
             </p>
             {timeoutSaveFailed && <p role="alert" className="mt-1 text-sm text-destructive">{t('Could not save the change. Please try again.')}</p>}
           </div>
-          <input
+          <NumberInput
             id="team-turn-timeout"
             aria-describedby="team-turn-timeout-description"
-            type="number"
             min={5}
             max={1440}
             value={teamTurnTimeoutMinutes}
-            onChange={(e) => {
-              const val = parseInt(e.target.value, 10)
-              if (!isNaN(val)) {
-                setTeamTurnTimeoutMinutesState(val)
-              }
-            }}
-            onBlur={(e) => {
-              const val = parseInt(e.target.value, 10)
-              if (!isNaN(val)) {
-                handleTeamTurnTimeoutChange(val)
-              }
-            }}
+            onValueCommit={handleTeamTurnTimeoutChange}
             className="w-24 self-end sm:self-auto px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg text-right focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/40"
           />
         </div>
@@ -655,19 +633,11 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="flex flex-col gap-1">
               <span className="text-xs text-muted-foreground">{t('Max messages per run')}</span>
-              <input
-                type="number"
+              <NumberInput
                 min={TEAM_CIRCUIT_LIMIT_BOUNDS.maxMessages.min}
                 max={TEAM_CIRCUIT_LIMIT_BOUNDS.maxMessages.max}
                 value={teamCircuitLimits.maxMessages}
-                onChange={(e) => {
-                  const val = parseInt(e.target.value, 10)
-                  if (!isNaN(val)) setTeamCircuitLimitsState((prev) => ({ ...prev, maxMessages: val }))
-                }}
-                onBlur={(e) => {
-                  const val = parseInt(e.target.value, 10)
-                  if (!isNaN(val)) handleTeamCircuitLimitChange({ maxMessages: val })
-                }}
+                onValueCommit={(maxMessages) => handleTeamCircuitLimitChange({ maxMessages })}
                 className="mt-auto w-full px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg text-right focus:outline-none focus:border-primary/50"
               />
             </label>
@@ -676,19 +646,11 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
               <span className="text-[11px] text-muted-foreground/70">
                 {t('Digital humans replying back and forth without pause; resets when a person steps in')}
               </span>
-              <input
-                type="number"
+              <NumberInput
                 min={TEAM_CIRCUIT_LIMIT_BOUNDS.maxForwardDepth.min}
                 max={TEAM_CIRCUIT_LIMIT_BOUNDS.maxForwardDepth.max}
                 value={teamCircuitLimits.maxForwardDepth}
-                onChange={(e) => {
-                  const val = parseInt(e.target.value, 10)
-                  if (!isNaN(val)) setTeamCircuitLimitsState((prev) => ({ ...prev, maxForwardDepth: val }))
-                }}
-                onBlur={(e) => {
-                  const val = parseInt(e.target.value, 10)
-                  if (!isNaN(val)) handleTeamCircuitLimitChange({ maxForwardDepth: val })
-                }}
+                onValueCommit={(maxForwardDepth) => handleTeamCircuitLimitChange({ maxForwardDepth })}
                 className="mt-auto w-full px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg text-right focus:outline-none focus:border-primary/50"
               />
             </label>
@@ -711,23 +673,11 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
               {t('Maximum number of digital team member turns that may run at the same time on this machine')}
             </p>
           </div>
-          <input
-            type="number"
+          <NumberInput
             min={1}
             max={100}
             value={teamMaxConcurrentTurns}
-            onChange={(e) => {
-              const val = parseInt(e.target.value, 10)
-              if (!isNaN(val)) {
-                setTeamMaxConcurrentTurnsState(val)
-              }
-            }}
-            onBlur={(e) => {
-              const val = parseInt(e.target.value, 10)
-              if (!isNaN(val)) {
-                handleTeamMaxConcurrentTurnsChange(val)
-              }
-            }}
+            onValueCommit={handleTeamMaxConcurrentTurnsChange}
             className="w-24 self-end sm:self-auto px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg text-right focus:outline-none focus:border-primary/50"
           />
         </div>
@@ -740,23 +690,11 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
               {t('Most conversations kept ready at once. Each one keeps an AI process in memory; beyond the limit the least recently used pause and resume on their next message. Halved automatically when the computer is low on memory.')}
             </p>
           </div>
-          <input
-            type="number"
+          <NumberInput
             min={MIN_MAX_RESIDENT_SESSIONS}
             max={MAX_MAX_RESIDENT_SESSIONS}
             value={maxResidentSessions}
-            onChange={(e) => {
-              const val = parseInt(e.target.value, 10)
-              if (!isNaN(val)) {
-                setMaxResidentSessionsState(val)
-              }
-            }}
-            onBlur={(e) => {
-              const val = parseInt(e.target.value, 10)
-              if (!isNaN(val)) {
-                handleMaxResidentSessionsChange(val)
-              }
-            }}
+            onValueCommit={handleMaxResidentSessionsChange}
             className="w-24 self-end sm:self-auto px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg text-right focus:outline-none focus:border-primary/50"
           />
         </div>

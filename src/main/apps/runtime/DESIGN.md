@@ -2472,7 +2472,9 @@ checks, file guards, execution and audit records.
     (`BROWSER_GUARDED_TOOLS`, in the pre-tool hook and the gate): a
     snapshot's or screenshot's `filePath` is judged as a write, an upload's
     `filePath` and `browser_run`'s `file` as a read, each an absolute path
-    without `..` (the tools hand it to the filesystem as written).
+    without `..`. An old skill path is judged at the script's current location.
+    The script tool rechecks the active turn's read permission on the final
+    physical file immediately before reading it.
     `browser_navigate` and `browser_tab` `new` open `http:`, `https:` and
     `about:blank` only. A download is never saved under an engine instruction
     file name, in any turn (`services/ai-browser`).

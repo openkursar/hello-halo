@@ -1,11 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import {
-  CLI_SKILL_DESCRIPTION_MAX,
   cliSkillDescription,
   cliSkillName,
-  isLegacyCliSkillOfStore,
   renderCliSkill,
   resolveSkillDescription,
   splitGuide,
@@ -31,9 +27,9 @@ describe('CLI skill descriptions', () => {
     expect(resolveSkillDescription(names)).toEqual({ description: 'Use the Example command-line tool.', source: 'default' })
   })
 
-  it('normalizes whitespace and caps Unicode characters', () => {
-    const long = '工'.repeat(CLI_SKILL_DESCRIPTION_MAX + 20)
-    expect(Array.from(resolveSkillDescription({ ...names, package: `${long}\n\nmore` }).description)).toHaveLength(CLI_SKILL_DESCRIPTION_MAX)
+  it('normalizes whitespace and never shortens a long description', () => {
+    const long = '工'.repeat(1200)
+    expect(resolveSkillDescription({ ...names, package: `${long}\n\nmore` }).description).toBe(`${long} more`)
     expect(resolveSkillDescription({ ...names, admin: ' a\n\tb ' }).description).toBe('a b')
   })
 })
@@ -51,7 +47,7 @@ describe('CLI tool skills', () => {
 
   it('says which command a description belongs to', () => {
     expect(cliSkillDescription('tickets', 'Query tickets.')).toBe('Companion skill for the tickets command-line tool. Query tickets.')
-    expect(Array.from(cliSkillDescription('tickets', '工'.repeat(400)))).toHaveLength(CLI_SKILL_DESCRIPTION_MAX)
+    expect(cliSkillDescription('tickets', '工'.repeat(1200))).toBe(`Companion skill for the tickets command-line tool. ${'工'.repeat(1200)}`)
   })
 
   it('names the launcher by absolute path ahead of the guide, and nothing about sessions', () => {
@@ -67,29 +63,5 @@ describe('CLI tool skills', () => {
     expect(body).not.toContain('(install')
     expect(body).not.toMatch(/HALO_CLI_TOOLS_BIN|TOOLS\.md|PATH/)
     expect(renderCliSkill({ toolId: 'x', launches: [{ command: 'x', path: '/x' }] })).toContain('`--help`')
-  })
-})
-
-describe('a tool skill this store wrote before skills were shared', () => {
-  const root = join(tmpdir(), 'halo-data', 'cli')
-  const folder = 'example-npm-example-5cb167'
-  const launcher = join(root, 'tools', 'npm.example', 'bin', 'example')
-  const current = (path: string) => `---\nname: "${folder}"\ndescription: "y"\n---\n\n` + renderCliSkill({
-    toolId: 'npm.example', launches: [{ command: 'example', path }], guide: '# Guide',
-  })
-  const legacy = (path = launcher) => current(path).replace('Installed by Halo for npm.example.', 'Installed by Halo for npm.example (install 5cb167).')
-
-  it('names its installation in its header and is in the folder named after that installation, with launchers inside the store', () => {
-    expect(legacy()).toContain('(install 5cb167)')
-    expect(isLegacyCliSkillOfStore(legacy(), folder, root)).toBe(true)
-  })
-
-  it('is not a shared skill, a copy under another folder name, one of another store or without Halo\'s header', () => {
-    expect(isLegacyCliSkillOfStore(current(launcher), folder, root)).toBe(false)
-    expect(isLegacyCliSkillOfStore(legacy(), 'my-example', root)).toBe(false)
-    expect(isLegacyCliSkillOfStore(legacy(), 'example-npm-example-5cb168', root)).toBe(false)
-    expect(isLegacyCliSkillOfStore(legacy(join(tmpdir(), 'other-halo', 'cli', 'tools', 'npm.example', 'bin', 'example')), folder, root)).toBe(false)
-    expect(isLegacyCliSkillOfStore(legacy(join(root, 'tools-elsewhere', 'example')), folder, root)).toBe(false)
-    expect(isLegacyCliSkillOfStore(`- \`example\`: \`${launcher}\``, folder, root)).toBe(false)
   })
 })

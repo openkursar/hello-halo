@@ -80,7 +80,7 @@ export async function updateOverrides(appId: string, partial: Record<string, unk
         else Object.assign(merged, { [key]: value })
       }
       const engineId = merged.engineId ?? await resolveDefaultEngine()
-      await assertEngineSourceSelection(engineId, merged)
+      await assertEngineSourceSelection(engineId, merged, { choosingAccount: Object.hasOwn(partial, 'modelSourceId') })
       const current = manager.getApp(appId)
       if (!current || selectionSignature(current.userOverrides) !== before || (!merged.engineId && await resolveDefaultEngine() !== engineId)) {
         throw new Error('The engine or model selection changed while saving. Please try again.')

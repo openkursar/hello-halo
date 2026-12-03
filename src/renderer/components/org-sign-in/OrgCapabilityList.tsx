@@ -19,50 +19,64 @@ interface OrgCapabilityListProps {
   compact?: boolean
   /** A capability that works only after the person sets something up, and where to do it. */
   setup?: { capability: string; open: () => void }
+  /** The mail capability this sign-in does not include, and where the person sets mail up themselves. */
+  byHand?: { capability: string; open: () => void }
+  /** Off while signed out, when each row could only say so. */
+  showStatus?: boolean
+  signedIn: boolean
   /** Listed after the capabilities. */
   modelAccounts?: OrgModelAccountList
 }
 
-/** Each capability with whether it works now; shared by the composer popover and the settings card. */
-export function OrgCapabilityList({ capabilities, compact = false, setup, modelAccounts }: OrgCapabilityListProps) {
+/**
+ * Each capability with whether it works now; shared by the composer popover and
+ * the settings card. What a sign-in does not include is never named as such:
+ * mail offers setting it up by hand, anything else shows no status.
+ */
+export function OrgCapabilityList({ capabilities, compact = false, setup, byHand, showStatus = true, signedIn, modelAccounts }: OrgCapabilityListProps) {
   const { t } = useTranslation()
-  const signedIn = capabilities.some(capability => capability.status !== 'missing')
-  const statusText = (status: OrgModelAccountStatus) => status === 'ready'
+  const statusText = (status: OrgModelAccountStatus) => !showStatus ? null : status === 'ready'
     ? t('Connected')
     : status === 'expired' ? t('Expired, sign in again')
-      : status === 'not-connected' ? t('Not connected') : signedIn ? t('Not included') : t('Not signed in')
+      : status === 'not-connected' ? t('Not connected') : signedIn ? null : t('Not signed in')
   const statusTone = (status: OrgModelAccountStatus) => status === 'ready'
     ? 'text-halo-success'
     : status === 'expired' ? 'text-halo-warning' : 'text-muted-foreground'
+  const actionRow = (capability: OrgCapabilityView, status: string, label: string, tone: string, open: () => void) => (
+    <li key={capability.id} className="flex items-center justify-between gap-3 text-sm" data-testid="org-capability" data-status={status}>
+      <span className="truncate min-w-0">{capability.label}</span>
+      <button type="button" onClick={open} className={`shrink-0 whitespace-nowrap text-xs hover:underline ${tone}`}>
+        {label}
+      </button>
+    </li>
+  )
   return (
     <ul className={compact ? 'space-y-1' : 'space-y-2'}>
       {capabilities.map(capability => {
-        if (setup && capability.id === setup.capability && capability.status === 'ready') {
-          return (
-            <li key={capability.id} className="flex items-center justify-between gap-3 text-sm" data-testid="org-capability" data-status="needs-setup">
-              <span className="truncate min-w-0">{capability.label}</span>
-              <button type="button" onClick={setup.open} className="shrink-0 whitespace-nowrap text-xs text-halo-warning hover:underline">
-                {t('Needs setup')}
-              </button>
-            </li>
-          )
+        if (showStatus && setup && capability.id === setup.capability && capability.status === 'ready') {
+          return actionRow(capability, 'needs-setup', t('Needs setup'), 'text-halo-warning', setup.open)
         }
+        if (showStatus && signedIn && byHand && capability.id === byHand.capability && capability.status === 'missing') {
+          return actionRow(capability, 'by-hand', t('Set up by hand'), 'text-muted-foreground hover:text-foreground', byHand.open)
+        }
+        const text = statusText(capability.status)
         return (
           <li key={capability.id} className="flex items-center justify-between gap-3 text-sm" data-testid="org-capability" data-status={capability.status}>
             <span className="truncate min-w-0">{capability.label}</span>
-            <span className={`shrink-0 whitespace-nowrap text-xs ${statusTone(capability.status)}`}>{statusText(capability.status)}</span>
+            {text && <span className={`shrink-0 whitespace-nowrap text-xs ${statusTone(capability.status)}`}>{text}</span>}
           </li>
         )
       })}
       {modelAccounts?.rows.map(row => {
-        const retryable = row.status === 'not-connected'
+        const retryable = showStatus && row.status === 'not-connected'
         const error = retryable && modelAccounts.error?.aiSourceType === row.aiSourceType ? modelAccounts.error.message : null
+        const text = statusText(row.status)
         return (
           <li key={row.aiSourceType} className="text-sm" data-testid="org-model-account" data-status={row.status}>
             <div className="flex flex-wrap items-center justify-between gap-x-3">
               <span className="min-w-0 grow basis-28 truncate">{row.label}</span>
               <span className="ml-auto flex shrink-0 items-center gap-2">
-                <span className={`whitespace-nowrap text-xs ${statusTone(row.status)}`}>{statusText(row.status)}</span>
+                {text && <span className={`whitespace-nowrap text-xs ${statusTone(row.status)}`}>{text}</span>}
                 {retryable && (
                   <button
                     type="button"

@@ -442,19 +442,12 @@ metadata before publishing a folder, replacing instructions or trashing the
 verified copy. Recovery reads this intent on the next reconciliation, not by
 scanning skills at startup. The active package is a standard global skill, with
 no owner metadata in its instructions; its record carries the tool's own name
-as `display_name`, and its CLI owner, so the library shows that name marked as
-a command-line tool rather than the folder name.
-
-`sweepStrayToolSkills(isStray)` handles what this lifecycle cannot otherwise
-reach: per-installation tool skills of the earlier naming that this Halo wrote
-before its data folder was reset or replaced, which no record names. It looks
-once at the folders of the personal skill folder (the tool-skill sync calls it
-on a pass without a stamp) and moves to the trash an unmarked folder no skill
-record names, whose SKILL.md names that very folder and which `isStray`
-recognizes from its text and folder name (cli-tools: a header naming the
-installation the folder name ends with, and launchers inside this
-installation's tool store). Anything a record names, any marked shared folder,
-and a copy the user renamed stay.
+as `display_name`, and its CLI owner, which keeps it out of the skill library's
+list and switches (`apps/skills/DESIGN.md`). Only the tool turns its skill on
+and off: a pause set on the skill itself is lifted only after verifying its
+files. A copy returned to the user keeps its previous status. An unregistered
+legacy folder has no complete baseline to verify, so reconciliation neither
+scans for nor removes it.
 
 A tool skill may carry files beside SKILL.md (its delivery bundle's `skill/`).
 The digest covers every file but the mark. A change to SKILL.md alone is
