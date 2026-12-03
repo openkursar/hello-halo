@@ -867,6 +867,9 @@
   "Digital humans replying back and forth without pause; resets when a person steps in": "數位人持續往返回覆不停歇；當真人介入時即重設",
   "Diligent": "勤奮",
   "Direct": "直接",
+  "Phone": "手機",
+  "Computer": "電腦",
+  "WeCom": "企業微信",
   "Direct message": "直接訊息",
   "Direct messages only": "僅限直接訊息",
   "Disable": "停用",
@@ -3442,5 +3445,9 @@
   "{{who}} joined \"{{office}}\".": "{{who}} 加入了「{{office}}」。",
   "{{who}} · {{when}}": "{{who}} · {{when}}",
   "↑↓ Navigate · {{shortcut}} Edit · Esc Close": "↑↓ 導覽 · {{shortcut}} 編輯 · Esc 關閉",
-  "🤖 AI Browser": "🤖 AI 瀏覽器"
+  "🤖 AI Browser": "🤖 AI 瀏覽器",
+  "Relay pairing code": "中繼配對碼",
+  "Enter this code on your phone's \"My Devices\" page to bind this computer. Valid for {{minutes}} minutes.": "在手機端「我的裝置」頁面輸入此碼即可綁定這台電腦，{{minutes}} 分鐘內有效。",
+  "Relay tunnel": "遠端中繼",
+  "Pairing…": "配對中…"
 }

@@ -39,7 +39,7 @@ import { useTaskPanelStore } from './stores/taskPanel.store'
 import { useNotificationStore } from './stores/notification.store'
 import { api } from './api'
 import { syncStatusBarStyle } from './api/safe-area'
-import { isCapacitor, isElectron, onEvent } from './api/transport'
+import { isCapacitor, isElectron, isRelayAppShell, onEvent } from './api/transport'
 import { useTelemetry } from './hooks/useTelemetry'
 import { useWsRecovery } from './hooks/useWsRecovery'
 import type { WsConnectionState } from './api/transport'
@@ -247,6 +247,28 @@ export default function App() {
       return
     }
 
+    // Relay web mode: same app-shell flow as Capacitor. The relay marked this
+    // document (window.__HALO_RELAY__), so offer the mobile server list /
+    // connect flow instead of dropping straight into the desktop UI. Device
+    // routing is relay-side (session cookie); authenticated sessions connect
+    // straight through to the routed desktop.
+    if (isRelayAppShell()) {
+      if (api.isAuthenticated()) {
+        console.log('[App] Relay: authenticated, initializing on routed device...')
+        initialize().then(() => initializeOnboarding())
+      } else {
+        navigate('serverList')
+      }
+      // Expose a handle for the relay-injected floating switcher: a double
+      // click on the fab asks the SPA to return to the full device page.
+      // Gate/offline pages have no SPA to talk to — there the fab's panel
+      // (with the pairing form) is the only surface, by design.
+      ;(window as any).__HALO_RELAY_SPA__ = true
+      const onManage = () => navigate('serverList')
+      window.addEventListener('halo-relay-manage', onManage)
+      return () => window.removeEventListener('halo-relay-manage', onManage)
+    }
+
     let initialized = false
     const startTime = Date.now()
     console.log('[App] Mounted, initializing with Pull+Push pattern...')
@@ -368,9 +390,9 @@ export default function App() {
 
   // (Capacitor auto-connect logic is merged into the main init useEffect above)
 
-  // Capacitor: listen for auth-expired DOM events (from transport.ts 401 handler)
+  // Capacitor/relay: listen for auth-expired DOM events (from transport.ts 401 handler)
   useEffect(() => {
-    if (!isCapacitor()) return
+    if (!isCapacitor() && !isRelayAppShell()) return
 
     const handleAuthExpired = () => {
       console.log('[App] Auth expired, navigating to server list')

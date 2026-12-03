@@ -50,6 +50,28 @@ export interface RemoteAccessStatus {
     fallbackReason: 'issuer_unreachable' | 'issuer_rate_limited' | 'issuer_rejected' | null
   }
   clients: number
+  /** Per-client detail for the "who is connected" display. */
+  clientList: Array<{
+    id: string
+    ip: string
+    /** WeCom userid when tunneled through the relay; null for direct connections */
+    relayUser: string | null
+    userAgent: string
+    connectedAt: number
+    authenticated: boolean
+  }>
+  /** Live relay pairing code while this desktop awaits the phone's confirm. */
+  relayPairing: {
+    slug: string
+    code: string
+    /** Epoch ms when the code expires server-side. */
+    expiresAt: number
+  } | null
+  /** Reverse-tunnel state: connected slug, or disconnected. */
+  relay: {
+    connected: boolean
+    slug: string | null
+  }
 }
 
 /**

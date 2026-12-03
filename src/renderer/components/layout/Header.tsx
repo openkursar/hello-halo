@@ -122,6 +122,10 @@ export function HeaderShell({ children }: HeaderShellProps) {
   const platform = getPlatform()
   const isInElectron = isElectron()
   const isInCapacitor = isCapacitor()
+  // Server switcher in the header is a native-app (Capacitor) affordance. In
+  // relay mode the injected floating ball is on every page and its panel has
+  // a "manage devices" button, so the header button would be redundant.
+  const showServerSwitcher = isInCapacitor
   const isNarrow = useIsNarrowShell()
 
   const navigate = useAppStore(s => s.navigate)
@@ -210,7 +214,7 @@ export function HeaderShell({ children }: HeaderShellProps) {
             {isInElectron && !platform.isMac && (
               <div className="w-px h-5 bg-border flex-shrink-0" />
             )}
-            {isInCapacitor && (
+            {showServerSwitcher && (
               <div className="no-drag">
                 <button
                   onClick={() => navigate('serverList')}
