@@ -3546,7 +3546,6 @@
   "The deadline passed without an answer.": "回答がないまま期限が過ぎました。",
   "The default applies to new conversations and tasks. Existing conversations and running work keep their engine.": "既定のエンジンは新しい会話とタスクに適用されます。既存の会話と実行中の作業は現在のエンジンを維持します。",
   "The default engine was saved. Reopen settings to refresh its availability.": "既定のエンジンを保存しました。設定を開き直すと、利用状況を更新できます。",
-  "The default Halo agent engine. Ready to use without installing Claude Code.": "Halo の標準エージェントエンジンです。Claude Code をインストールせずに使用できます。",
   "The default knowledge base is automatically loaded in all new conversations.": "デフォルトのナレッジベースは、すべての新しい会話で自動的に読み込まれます。",
   "The detailed process of this run was cleared under the retention rule. Its result stays on the timeline.": "この実行の詳細なプロセスは保持ルールに従って削除されました。結果はタイムラインに残ります。",
   "The detected installations are already listed above.": "検出されたインストールはすべて上の一覧に表示されています。",
@@ -3936,7 +3935,6 @@
   "Used {{count}} skills_other": "{{count}}個のスキルを使用しました",
   "Used / limit": "使用量 / 上限",
   "Used as your namespace in the store (e.g. author/app-name).": "ストア内であなたの名前空間として使用されます（例: author/app-name）。",
-  "Used automatically when needed": "必要なときに自動で呼び出します",
   "used by {{count}}_one": "{{count}} 人が使用中",
   "used by {{count}}_other": "{{count}} 人が使用中",
   "Used first": "最初に使用",
@@ -4508,5 +4506,10 @@
   "The AI runs these commands directly when a task needs them.": "AI は、タスクで必要になったときにこれらのコマンドを直接実行します。",
   "This model account works only with Claude Code, so {{engines}} cannot be used.": "このモデルアカウントは Claude Code 専用のため、{{engines}} では使用できません。",
   "Usage guide": "使用ガイド",
-  "Versions": "バージョン"
+  "Versions": "バージョン",
+  "AI will automatically use these when needed": "AIが必要に応じて自動的にこれらを使用します",
+  "Another sign-in is in progress. Finish or cancel it before switching.": "別のサインインが進行中です。切り替える前に、完了するかキャンセルしてください。",
+  "Halo’s default agent engine. Optimized for open-source models, with low memory usage and fast startup.": "Haloのデフォルトエージェントエンジンです。オープンソースモデル向けに最適化されており、メモリ使用量が少なく、起動も高速です。",
+  "Sign out and switch": "サインアウトして切り替え",
+  "Switching sign-in signs you out first. Intranet tools, mail and the trial models pause until you sign in again.": "サインインを切り替えると、まずサインアウトします。再度サインインするまで、イントラネットツール、メール、トライアルモデルは一時停止します。"
 }

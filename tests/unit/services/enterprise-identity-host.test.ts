@@ -254,4 +254,17 @@ describe('how the sign-in lists its model accounts', () => {
     ])
     expect(modelAccountViews(undefined, 'en')).toEqual([])
   })
+
+  it('carries each account\'s row details for the client to resolve, dropping invalid ones', () => {
+    expect(modelAccountViews([{
+      aiSourceType: 'example-cloud', audience: 'model', capability: 'model', label: 'Trial models',
+      description: { en: 'Quota beside the input', 'zh-CN': '额度在输入框旁' }, signedOutDescription: 'No setup needed', icon: 'sparkles',
+    }, {
+      aiSourceType: 'other-cloud', audience: 'other', capability: 'model', label: 'Other models',
+      description: { en: '' }, signedOutDescription: 42 as never, icon: 'Not An Icon',
+    }], 'en')).toEqual([
+      { aiSourceType: 'example-cloud', label: 'Trial models', capability: 'model', description: { en: 'Quota beside the input', 'zh-CN': '额度在输入框旁' }, signedOutDescription: 'No setup needed', icon: 'sparkles' },
+      { aiSourceType: 'other-cloud', label: 'Other models', capability: 'model' },
+    ])
+  })
 })

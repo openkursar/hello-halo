@@ -3722,7 +3722,6 @@
   "The deadline passed without an answer.": "La fecha límite pasó sin respuesta.",
   "The default applies to new conversations and tasks. Existing conversations and running work keep their engine.": "El motor predeterminado se aplica a las conversaciones y tareas nuevas. Las conversaciones existentes y el trabajo en curso mantienen su motor.",
   "The default engine was saved. Reopen settings to refresh its availability.": "Se guardó el motor predeterminado. Vuelve a abrir Configuración para actualizar su disponibilidad.",
-  "The default Halo agent engine. Ready to use without installing Claude Code.": "El motor de agente predeterminado de Halo. Listo para usar sin instalar Claude Code.",
   "The default knowledge base is automatically loaded in all new conversations.": "La base de conocimiento predeterminada se carga automáticamente en todas las conversaciones nuevas.",
   "The detailed process of this run was cleared under the retention rule. Its result stays on the timeline.": "El proceso detallado de esta ejecución se borró según la regla de retención. Su resultado permanece en la línea de tiempo.",
   "The detected installations are already listed above.": "Las instalaciones detectadas ya aparecen en la lista de arriba.",
@@ -4115,7 +4114,6 @@
   "Used {{count}} skills_other": "Usó {{count}} habilidades",
   "Used / limit": "Usado / límite",
   "Used as your namespace in the store (e.g. author/app-name).": "Se usa como tu namespace en la tienda (p.ej., autor/app-name).",
-  "Used automatically when needed": "Se usan automáticamente cuando hace falta",
   "used by {{count}}_one": "usado por {{count}}",
   "used by {{count}}_many": "",
   "used by {{count}}_other": "usado por {{count}}",
@@ -4706,5 +4704,10 @@
   "The AI runs these commands directly when a task needs them.": "La IA ejecuta estos comandos directamente cuando una tarea los necesita.",
   "This model account works only with Claude Code, so {{engines}} cannot be used.": "Esta cuenta de modelo solo funciona con Claude Code, así que {{engines}} no se puede usar.",
   "Usage guide": "Guía de uso",
-  "Versions": "Versiones"
+  "Versions": "Versiones",
+  "AI will automatically use these when needed": "La IA los usará automáticamente cuando sea necesario",
+  "Another sign-in is in progress. Finish or cancel it before switching.": "Hay otro inicio de sesión en curso. Termínalo o cancélalo antes de cambiar.",
+  "Halo’s default agent engine. Optimized for open-source models, with low memory usage and fast startup.": "El motor de agente predeterminado de Halo. Optimizado para modelos de código abierto, con bajo consumo de memoria y arranque rápido.",
+  "Sign out and switch": "Cerrar sesión y cambiar",
+  "Switching sign-in signs you out first. Intranet tools, mail and the trial models pause until you sign in again.": "Cambiar de inicio de sesión hace que se cierre tu sesión primero. Las herramientas de intranet, el correo y los modelos de prueba se pausan hasta que vuelvas a iniciar sesión."
 }

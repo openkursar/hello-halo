@@ -12,6 +12,8 @@ import { useAppStore } from '../../stores/app.store'
 import { useDismissedFlag } from '../../hooks/useDismissedFlag'
 import type { OrgSignInState } from '../../../shared/types/enterprise-identity'
 import { OrgSignInProgress } from './OrgSignInProgress'
+import { OrgSwitchConfirm } from './OrgSwitchConfirm'
+import { useOrgSwitchConfirmation } from './useOrgSwitchConfirmation'
 
 const DISMISSED_KEY = 'halo.orgSignIn.homeLine.dismissed'
 /** Stands in for the link while the sentence is translated, so the link keeps its place in every language. */
@@ -35,7 +37,15 @@ function HomeLine({ state }: { state: OrgSignInState }) {
   const { t } = useTranslation()
   const signIn = useOrgSignInStore(s => s.signIn)
   const [dismissed, dismiss] = useDismissedFlag(DISMISSED_KEY)
+  const confirmation = useOrgSwitchConfirmation()
   if (dismissed) return null
+  if (confirmation.confirming && state.status === 'active') {
+    return (
+      <div className="mx-auto mb-3 w-full max-w-chat px-3">
+        <OrgSwitchConfirm onCancel={confirmation.cancel} onComplete={confirmation.close} cancelOnEscape />
+      </div>
+    )
+  }
 
   const name = state?.name || t('Organization')
   const sentence = state.status === 'active'
@@ -44,10 +54,11 @@ function HomeLine({ state }: { state: OrgSignInState }) {
   const [before, after] = sentence.split(LINK)
   const link = (
     <button
+      ref={confirmation.triggerRef}
       type="button"
       data-testid="org-sign-in-home-link"
       disabled={state?.signingIn}
-      onClick={() => void signIn()}
+      onClick={() => state.status === 'active' ? confirmation.open() : void signIn()}
       className="font-medium text-primary hover:underline disabled:opacity-60"
     >
       {name}

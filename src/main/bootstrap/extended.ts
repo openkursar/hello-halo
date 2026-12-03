@@ -32,7 +32,7 @@ import { app, powerMonitor } from 'electron'
 import { dirname, join } from 'path'
 import { registerSecurityHandlers } from '../ipc/security'
 import { enableRemoteAccess, enableTunnel } from '../services/remote'
-import { getConfig, getFederationGatewayUrl, migrateCredentialEncryption, setCredentialFailureNotifier, getTeamFolderRoot } from '../foundation/config.service'
+import { applyAutoLaunchDefault, getConfig, getFederationGatewayUrl, migrateCredentialEncryption, setCredentialFailureNotifier, getTeamFolderRoot } from '../foundation/config.service'
 import { getProductConfigPath, loadProductConfig } from '../foundation/product-config'
 import { isServerMode } from '../foundation/runtime-mode'
 import { registerBrowserHandlers } from '../ipc/browser'
@@ -1567,9 +1567,11 @@ export function initializeExtendedServices(): void {
   const start = performance.now()
   console.log('[Bootstrap] Extended services starting...')
 
+  const startupConfig = getConfig()
+  applyAutoLaunchDefault(startupConfig.system)
   console.log('[Startup] Proxy configuration present:', {
     http: Boolean(process.env.HTTP_PROXY || process.env.http_proxy), https: Boolean(process.env.HTTPS_PROXY || process.env.https_proxy),
-    bypass: Boolean(process.env.NO_PROXY || process.env.no_proxy), app: Boolean(getConfig().network?.proxy),
+    bypass: Boolean(process.env.NO_PROXY || process.env.no_proxy), app: Boolean(startupConfig.network?.proxy),
   })
 
   // Get main window for services that still need it directly

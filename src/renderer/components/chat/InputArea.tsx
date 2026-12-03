@@ -1305,7 +1305,7 @@ export const InputArea = memo(function InputArea({ onSend, onInject, supportsIma
     ...(toolsets.list.length > 0 ? [{
       id: 'capabilities',
       title: t('Capabilities'),
-      hint: toolsets.list.some(ts => ts.configurable === false) ? t('Used automatically when needed') : undefined,
+      hint: toolsets.list.some(ts => ts.configurable === false) ? t('AI will automatically use these when needed') : undefined,
       items: sortToolsets(toolsets.list).map(ts => ({
         id: `toolset:${ts.id}`,
         icon: toolsetIcon(ts.id),

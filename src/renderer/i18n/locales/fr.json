@@ -3722,7 +3722,6 @@
   "The deadline passed without an answer.": "L'échéance est passée sans réponse.",
   "The default applies to new conversations and tasks. Existing conversations and running work keep their engine.": "Le moteur par défaut s’applique aux nouvelles conversations et tâches. Les conversations existantes et le travail en cours conservent leur moteur.",
   "The default engine was saved. Reopen settings to refresh its availability.": "Le moteur par défaut a été enregistré. Rouvrez les paramètres pour actualiser sa disponibilité.",
-  "The default Halo agent engine. Ready to use without installing Claude Code.": "Le moteur d'agent par défaut de Halo. Prêt à l'emploi sans installer Claude Code.",
   "The default knowledge base is automatically loaded in all new conversations.": "La base de connaissances par défaut est automatiquement chargée dans toutes les nouvelles conversations.",
   "The detailed process of this run was cleared under the retention rule. Its result stays on the timeline.": "Le processus détaillé de cette exécution a été effacé selon la règle de conservation. Son résultat reste dans la chronologie.",
   "The detected installations are already listed above.": "Les installations détectées figurent déjà dans la liste ci-dessus.",
@@ -3956,7 +3955,7 @@
   "To {{member}}": "À {{member}}",
   "To enable AI to execute system commands (such as git, npm, pip, etc.), a command execution environment needs to be installed. This is a one-time operation and does not require reconfiguration after installation.": "Pour permettre à l'IA d'exécuter des commandes système (telles que git, npm, pip, etc.), un environnement d'exécution de commandes doit être installé. Il s'agit d'une opération unique qui ne nécessite pas de reconfiguration après l'installation.",
   "To start every conversation afresh, use “{{action}}” below.": "Pour recommencer chaque conversation à zéro, utilisez « {{action}} » ci-dessous.",
-  "Today": "Aujourd’hui",
+  "Today": "Aujourd'hui",
   "Token usage": "Utilisation de jetons",
   "tokens": "jetons",
   "Tokens used by this run: {{tokens}}": "Jetons utilisés par cette exécution : {{tokens}}",
@@ -4115,7 +4114,6 @@
   "Used {{count}} skills_other": "{{count}} compétences utilisées",
   "Used / limit": "Utilisé / limite",
   "Used as your namespace in the store (e.g. author/app-name).": "Utilisé comme votre namespace dans le magasin (par ex. auteur/nom-app).",
-  "Used automatically when needed": "Utilisées automatiquement si nécessaire",
   "used by {{count}}_one": "utilisé par {{count}}",
   "used by {{count}}_many": "",
   "used by {{count}}_other": "utilisé par {{count}}",
@@ -4706,5 +4704,10 @@
   "The AI runs these commands directly when a task needs them.": "L'IA exécute directement ces commandes lorsqu'une tâche en a besoin.",
   "This model account works only with Claude Code, so {{engines}} cannot be used.": "Ce compte de modèle fonctionne uniquement avec Claude Code, donc {{engines}} ne peut pas être utilisé.",
   "Usage guide": "Guide d'utilisation",
-  "Versions": "Versions"
+  "Versions": "Versions",
+  "AI will automatically use these when needed": "L'IA les utilisera automatiquement lorsque nécessaire",
+  "Another sign-in is in progress. Finish or cancel it before switching.": "Une autre connexion est en cours. Terminez-la ou annulez-la avant de changer de compte.",
+  "Halo’s default agent engine. Optimized for open-source models, with low memory usage and fast startup.": "Moteur d’agent par défaut de Halo. Optimisé pour les modèles open source, avec une faible consommation de mémoire et un démarrage rapide.",
+  "Sign out and switch": "Se déconnecter et changer",
+  "Switching sign-in signs you out first. Intranet tools, mail and the trial models pause until you sign in again.": "Le changement de connexion vous déconnecte d'abord. Les outils intranet, la messagerie et les modèles d'essai sont suspendus jusqu'à ce que vous vous connectiez à nouveau."
 }

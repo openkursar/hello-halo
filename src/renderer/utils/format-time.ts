@@ -26,8 +26,10 @@ export function formatTimeAgo(timestamp: number, t: (s: string, opts?: Record<st
 
 const TIME_OPTIONS = { hour: '2-digit', minute: '2-digit' } as const
 const DAY_OPTIONS = { month: '2-digit', day: '2-digit' } as const
+const STAMP_OPTIONS = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' } as const
 
 interface DayTimeFormat { time: Intl.DateTimeFormat; day: Intl.DateTimeFormat }
+interface StampFormat { thisYear: Intl.DateTimeFormat; otherYear: Intl.DateTimeFormat }
 
 /**
  * A formatter keeps the time zone it was built in. Reading the system's zone
@@ -38,9 +40,10 @@ const ZONE_RECHECK_MS = 1_000
 let zoneCheckedAt = Number.NEGATIVE_INFINITY
 let builtForZone: string | undefined
 const formatsByLocale = new Map<string | undefined, DayTimeFormat>()
+const stampsByLocale = new Map<string | undefined, StampFormat>()
 
-/** Building a formatter costs far more than using one, and a list formats a time per row. */
-function dayTimeFormat(locale: string | undefined): DayTimeFormat {
+/** Drops the formatters built for another time zone, at most once per `ZONE_RECHECK_MS`. */
+function syncZone(): void {
   const checkAt = Date.now()
   // A clock set back would otherwise postpone the next check by as much.
   if (checkAt - zoneCheckedAt >= ZONE_RECHECK_MS || checkAt < zoneCheckedAt) {
@@ -48,13 +51,32 @@ function dayTimeFormat(locale: string | undefined): DayTimeFormat {
     const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone
     if (zone !== builtForZone) {
       formatsByLocale.clear()
+      stampsByLocale.clear()
       builtForZone = zone
     }
   }
+}
+
+/** Building a formatter costs far more than using one, and a list formats a time per row. */
+function dayTimeFormat(locale: string | undefined): DayTimeFormat {
+  syncZone()
   let format = formatsByLocale.get(locale)
   if (!format) {
     format = { time: new Intl.DateTimeFormat(locale, TIME_OPTIONS), day: new Intl.DateTimeFormat(locale, DAY_OPTIONS) }
     formatsByLocale.set(locale, format)
+  }
+  return format
+}
+
+function stampFormat(locale: string | undefined): StampFormat {
+  syncZone()
+  let format = stampsByLocale.get(locale)
+  if (!format) {
+    format = {
+      thisYear: new Intl.DateTimeFormat(locale, STAMP_OPTIONS),
+      otherYear: new Intl.DateTimeFormat(locale, { year: 'numeric', ...STAMP_OPTIONS }),
+    }
+    stampsByLocale.set(locale, format)
   }
   return format
 }
@@ -126,6 +148,29 @@ export function formatListTime(timestamp: number, t: (s: string, opts?: Record<s
 export function formatFullTime(timestamp: number, locale?: string): string {
   const date = new Date(timestamp)
   return Number.isNaN(date.getTime()) ? '' : dateFormat(locale, 'dateTime').format(date)
+}
+
+/**
+ * When a stretch of conversation began, the way a chat app puts it above the
+ * messages: "Today 09:41", "Yesterday 15:20", then the date with its time, and
+ * the year too once it is not this one. An unreadable time reads as nothing.
+ * A time ahead of `now` (clocks across machines drift) reads as today.
+ */
+export function formatTranscriptTime(
+  timestamp: number,
+  t: (s: string) => string,
+  now = Date.now(),
+  locale?: string,
+): string {
+  const date = new Date(timestamp)
+  if (Number.isNaN(date.getTime())) return ''
+  const daysAgo = Math.round((startOfDay(now) - startOfDay(timestamp)) / DAY_MS)
+  if (daysAgo <= 1) {
+    const time = dayTimeFormat(locale).time.format(date)
+    return `${daysAgo === 1 ? t('Yesterday') : t('Today')} ${time}`
+  }
+  const stamp = stampFormat(locale)
+  return (date.getFullYear() === new Date(now).getFullYear() ? stamp.thisYear : stamp.otherYear).format(date)
 }
 
 /** mm:ss for under an hour, h:mm:ss past that — running tasks rarely run long. */

@@ -219,7 +219,7 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
     },
     halo: {
       title: t('Halo SDK'),
-      description: t('The default Halo agent engine. Ready to use without installing Claude Code.'),
+      description: t('Halo’s default agent engine. Optimized for open-source models, with low memory usage and fast startup.'),
     },
     codex: {
       title: t('Codex'),

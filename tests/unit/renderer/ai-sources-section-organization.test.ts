@@ -103,6 +103,15 @@ describe('the organization sign-in among the AI model accounts', () => {
     expect(html).not.toContain('Use Example Org for new chats')
   })
 
+  it.each(['session', 'device'] as const)('keeps the card, not a fresh login, when %s sign-out is unconfirmed and the account has gone', pendingSignOut => {
+    env.offered = true
+    env.state = { ...active, status: 'signed-out', account: undefined, capabilities: [], pendingSignOut }
+    const html = render({ version: 2, currentId: 'own', sources: [own] })
+    expect(html).toContain('data-testid="org-account-card"')
+    expect(html).not.toContain('data-testid="org-sign-in-option"')
+    expect(html).toContain('Could not confirm sign-out. Please try again.')
+  })
+
   it('keeps an account signed in with its own login on the card, signed in, after the sign-in ended', () => {
     env.offered = true
     env.state = { ...active, status: 'signed-out', account: undefined, capabilities: active.capabilities.map(c => ({ ...c, status: 'missing' as const })) }

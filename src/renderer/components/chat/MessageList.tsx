@@ -21,6 +21,7 @@ import { useRef, useMemo, useCallback, useState, forwardRef, useImperativeHandle
 import { readReminderTurn } from '../../../shared/apps/conversation-reminders'
 import type { ReactNode } from 'react'
 import { MessageRow } from './MessageRow'
+import { TranscriptTimeLabel } from './TranscriptTimeLabel'
 import { receivedLineKey, type OpenerReveal } from './team-collab'
 import { StreamingSection } from './StreamingSection'
 import { WorkViewMemoryProvider, useTranscriptWorkView } from './work-history/view-memory'
@@ -30,7 +31,7 @@ import { useBrowserToolCalls, type BrowserToolCall } from './useBrowserToolCalls
 import { useTerminalToolCalls, type TerminalToolCall } from './useTerminalToolCalls'
 import { CompactNotice } from './CompactNotice'
 import { InterruptedBubble } from './InterruptedBubble'
-import { useStickToBottom, useHistoryWindow, transcriptRowClass, estimatedRowHeight, revealRowInView, nextTranscriptRows, openerOwner, liveArrivals, SegmentTime, type ScrollMotion, type TranscriptRows } from './transcript'
+import { useStickToBottom, useHistoryWindow, transcriptRowClass, estimatedRowHeight, revealRowInView, nextTranscriptRows, openerOwner, liveArrivals, showsTimeLabel, previousDrawn, type ScrollMotion, type TranscriptRows } from './transcript'
 import type { Message, Thought, CompactInfo, AgentErrorType, PendingQuestion, WorkDirIssue } from '../../types'
 import { WorkingDirUnavailableNotice } from './WorkingDirUnavailableNotice'
 import { TurnErrorBubble } from './TurnErrorBubble'
@@ -373,7 +374,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
       const rowOpeners = receivedRunFrom(displayMessages, index) ?? openers.get(message.id)
       out.push(
         <div key={key} data-transcript-index={index} className={transcriptRowClass(message)}>
-          <SegmentTime messages={displayMessages} index={index} className={contentWidthClass} />
+          {showsTimeLabel(message, previousDrawn(displayMessages, index)) && <TranscriptTimeLabel timestamp={message.timestamp} className={contentWidthClass} />}
           <MessageRow
             message={message}
             previousCost={previousCosts[index]}

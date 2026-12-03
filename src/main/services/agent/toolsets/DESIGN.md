@@ -30,8 +30,9 @@ actual access grants, tool restrictions and platform availability remain host po
   restrictions and explicit caller/tool policies still determine what an
   execution may do.
 - The broker assembles servers and short capability hints at session creation.
-  Browser and terminal service metadata come from their capability modules. Native
-  Halo defers their full definitions and service instructions through the existing
+  Browser and terminal service metadata come from their capability modules. The
+  browser's tools are declared directly whenever the host mounts it. Native Halo
+  can defer the terminal's definitions and service instructions through the
   discovery catalog; full-mode SDK sessions and external engines receive service
   instructions with their normal MCP context. Terminal has no resident tutorial.
   This changes model presentation, not mounting, connections or authorization.

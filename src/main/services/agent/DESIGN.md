@@ -312,11 +312,13 @@ declared when the option appears (such a session may still be rebuilt by a
 preference change it does not apply). When the predicate
 holds, the Halo adapter prepares the public SDK `toolDiscovery` option from the
 final mounted server set, after entry permissions and lazy server creation; when
-it does not, the option is omitted. Installed MCP defaults to deferred;
-the in-process `ai-browser`, `ai-terminal`, `halo-apps` and `halo-email` servers are
-deferred; core documentation, Halo API, collaboration and other services retain
-the SDK's eager default. Browser/terminal summaries and cross-tool instructions
-come from the owning modules through MCP metadata, not duplicated policy strings.
+it does not, the option is omitted. Installed MCP defaults to eager unless the
+user opts in to on-demand loading. The in-process `ai-terminal`, `canvas`,
+`halo-apps` and `halo-email` servers are
+deferred. AI Browser, core documentation, Halo API, collaboration and other
+services retain the SDK's eager default. Browser/terminal summaries and
+cross-tool instructions come from the owning modules through MCP metadata,
+not duplicated policy strings.
 The SDK returns complete definitions and necessary instructions on first search;
 ordinary discoveries do not change fixed declarations or reconnect services.
 Explicit XML/JSON calling does not get this option. Full-mode SDK sessions retain

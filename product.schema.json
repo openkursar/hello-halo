@@ -413,6 +413,19 @@
                 "description": "One short line shown under the label on what the account offers.",
                 "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }]
               },
+              "signedOutDescription": {
+                "description": "Shown in place of `description` while signed out.",
+                "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }]
+              },
+              "requirement": {
+                "description": "What is needed to access the account, shown only while signed out.",
+                "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }]
+              },
+              "icon": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,31}$",
+                "description": "Generic icon beside the label: server, mail, sparkles or briefcase; other names show a neutral icon."
+              },
               "directSignIn": {
                 "type": "object",
                 "description": "Lets people without the organization identity sign in to this account directly. The sign-in page offers it as another way in.",

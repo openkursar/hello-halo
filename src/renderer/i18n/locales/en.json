@@ -3546,7 +3546,6 @@
   "The deadline passed without an answer.": "The deadline passed without an answer.",
   "The default applies to new conversations and tasks. Existing conversations and running work keep their engine.": "The default applies to new conversations and tasks. Existing conversations and running work keep their engine.",
   "The default engine was saved. Reopen settings to refresh its availability.": "The default engine was saved. Reopen settings to refresh its availability.",
-  "The default Halo agent engine. Ready to use without installing Claude Code.": "The default Halo agent engine. Ready to use without installing Claude Code.",
   "The default knowledge base is automatically loaded in all new conversations.": "The default knowledge base is automatically loaded in all new conversations.",
   "The detailed process of this run was cleared under the retention rule. Its result stays on the timeline.": "The detailed process of this run was cleared under the retention rule. Its result stays on the timeline.",
   "The detected installations are already listed above.": "The detected installations are already listed above.",
@@ -3936,7 +3935,6 @@
   "Used {{count}} skills_other": "Used {{count}} skills",
   "Used / limit": "Used / limit",
   "Used as your namespace in the store (e.g. author/app-name).": "Used as your namespace in the store (e.g. author/app-name).",
-  "Used automatically when needed": "Used automatically when needed",
   "used by {{count}}_one": "used by {{count}}",
   "used by {{count}}_other": "used by {{count}}",
   "Used first": "Used first",
@@ -4508,5 +4506,10 @@
   "The AI runs these commands directly when a task needs them.": "The AI runs these commands directly when a task needs them.",
   "This model account works only with Claude Code, so {{engines}} cannot be used.": "This model account works only with Claude Code, so {{engines}} cannot be used.",
   "Usage guide": "Usage guide",
-  "Versions": "Versions"
+  "Versions": "Versions",
+  "AI will automatically use these when needed": "AI will automatically use these when needed",
+  "Another sign-in is in progress. Finish or cancel it before switching.": "Another sign-in is in progress. Finish or cancel it before switching.",
+  "Halo’s default agent engine. Optimized for open-source models, with low memory usage and fast startup.": "Halo’s default agent engine. Optimized for open-source models, with low memory usage and fast startup.",
+  "Sign out and switch": "Sign out and switch",
+  "Switching sign-in signs you out first. Intranet tools, mail and the trial models pause until you sign in again.": "Switching sign-in signs you out first. Intranet tools, mail and the trial models pause until you sign in again."
 }

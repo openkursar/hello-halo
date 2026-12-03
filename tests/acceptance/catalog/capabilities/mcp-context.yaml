@@ -16,8 +16,8 @@ references:
   - tests/e2e/specs/acceptance-mcp-context.spec.ts
 promises:
   defaults:
-    en: A service without a loading override defaults to on demand. Preferences remain editable without an active conversation or healthy connection.
-    zh: 没有加载覆盖设置的服务默认按需加载；没有活动会话或健康连接也能编辑偏好。
+    en: An installed service without a loading override defaults to always loaded. Preferences remain editable without an active conversation or healthy connection.
+    zh: 未设置加载方式的已安装服务默认始终加载；没有活动会话或健康连接也能编辑偏好。
   scope:
     en: These preferences affect only Halo SDK conversations that load tools on demand, which only models from the on-demand list start. Other models receive every tool directly whatever the preference says, without a separate notice, and a conversation that started with every tool declared keeps that after moving to a model on the list (a preference change may still restart it at a safe boundary without changing its tools). Connection enablement, authentication and disabled tools remain independent; older conversations keep their original context.
     zh: 这些偏好仅影响按需加载工具的 Halo SDK 对话，而只有按需名单内的模型会以这种方式开始对话。其他模型无论偏好如何都直接获得全部工具，不另行提示；一开始就声明全部工具的对话换到名单内模型后仍保持这种方式（修改偏好仍可能让它在安全边界重启，但工具不变）。连接启用、认证和禁用工具保持独立，旧会话保留原上下文。
@@ -50,10 +50,10 @@ scenarios:
     preconditions:
       - An installed MCP service has no loading override and no active engine session; its endpoint is unavailable.
     steps:
-      - Open the connection details, select Always loaded and enter a description, inspect shared impact and cancel.
+      - Open the connection details, select On demand and enter a description, inspect shared impact and cancel.
       - Confirm the same draft, reopen the details, then clear only the description and save again.
     expected:
-      - Default loading is On demand, all fields are usable and the SDK-only explanation remains visible.
+      - Default loading is Always loaded, all fields are usable and the SDK-only explanation remains visible.
       - Cancelling leaves stored values unchanged; confirming persists the selected mode and description, and clearing the description preserves the mode.
       - Mobile-width controls and shared-impact content remain readable and usable.
     notes: Bound to real application tests for desktop and a 390-pixel remote browser. Both begin without sending a model request and with an unavailable MCP endpoint. Failure retention is a separate required scenario.

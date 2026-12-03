@@ -13,7 +13,7 @@ import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { useOrgSignInStore } from '../../stores/org-sign-in.store'
 import { Disclosure } from '../ui/Disclosure'
 import { OrgCapabilityList } from './OrgCapabilityList'
-import { OrgSignInNotice } from './OrgSignInNotice'
+import { OrgSignInNotice, orgSignInNoticeText } from './OrgSignInNotice'
 import { OrgSignInProgress } from './OrgSignInProgress'
 import { joinLabels, orgAccountSignedInDirectly, orgMailByHandCapability, orgSignInCardView, WORK_MAILBOX_ANCHOR } from './org-sign-in-view'
 import { useOrgModelAccountList } from './useOrgModelAccountList'
@@ -100,13 +100,14 @@ export function OrgAccountCard({ account, organizationSources, chosen, expanded,
   }
 
   const pending = state?.signingIn || notice === 'pending'
-  const attention = notice === 'withdrawal' || notice === 'issue-failed'
-    ? t('Some access needs your attention')
-    : signedIn && expired.length ? t('{{capability}} needs signing in again', { capability: joinLabels(expired.map(c => c.label), language) }) : null
+  const signOutUnconfirmed = notice === 'withdrawal' || notice === 'sign-out-failed'
+  const attention = signOutUnconfirmed ? (expanded && !editor ? null : orgSignInNoticeText(notice, t))
+    : notice === 'issue-failed' ? t('Some access needs your attention')
+      : signedIn && expired.length ? t('{{capability}} needs signing in again', { capability: joinLabels(expired.map(c => c.label), language) }) : null
   const summary = account
     ? account.model || t('No model selected')
     : pending ? t('Checking your sign-in…')
-      : view.working.length ? t('{{list}} connected', { list: joinLabels(view.working.map(c => c.label), language) }) : null
+      : !signOutUnconfirmed && view.working.length ? t('{{list}} connected', { list: joinLabels(view.working.map(c => c.label), language) }) : null
   const accountName = state?.account?.displayName || (signedInDirectly ? account?.user?.name : undefined)
   const signInLabel = state?.signingIn ? t('Waiting for sign-in…') : view.nothingWorks ? t('Sign in') : t('Sign in again')
   const actionClass = 'flex min-h-11 items-center gap-1 rounded-md px-3 py-1.5 text-sm transition-colors disabled:opacity-50 sm:min-h-0'
@@ -215,17 +216,17 @@ export function OrgAccountCard({ account, organizationSources, chosen, expanded,
                 {signInLabel}
               </button>
             )}
-            {(desktop || signedInDirectly) && signedIn && notice !== 'withdrawal' && (
+            {(desktop || signedInDirectly) && signedIn && !signOutUnconfirmed && (
               <button type="button" onClick={askSignOut} disabled={disabled} className={`${actionClass} bg-secondary text-muted-foreground hover:bg-surface-hover hover:text-foreground`}>
                 {working ? <Loader2 size={14} className="animate-spin" /> : <LogOut size={14} />}{t('Sign out')}
               </button>
             )}
           </div>
           {!desktop && notice !== 'incompatible' && !view.offerRetry && <p className="text-xs text-muted-foreground">{t('Manage organization sign-in from the Halo desktop app.')}</p>}
-          {error && notice !== 'withdrawal' && <p role="alert" className="break-words text-xs text-destructive">{error}</p>}
+          {error && !signOutUnconfirmed && <p role="alert" className="break-words text-xs text-destructive">{error}</p>}
         </div>
       )}
-      {confirming && (
+      {confirming && !signOutUnconfirmed && (
         <ConfirmDialog
           title={t('Sign out of {{name}}?', { name })}
           message={consequences() || t('You can sign in again at any time.')}

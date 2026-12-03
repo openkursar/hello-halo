@@ -3546,7 +3546,6 @@
   "The deadline passed without an answer.": "已超過截止時間，仍未收到回覆。",
   "The default applies to new conversations and tasks. Existing conversations and running work keep their engine.": "預設引擎用於新對話和任務。現有對話和進行中的工作保留各自的引擎。",
   "The default engine was saved. Reopen settings to refresh its availability.": "預設引擎已儲存。重新開啟設定可更新其可用狀態。",
-  "The default Halo agent engine. Ready to use without installing Claude Code.": "Halo 的預設 Agent 引擎，無須安裝 Claude Code 即可使用。",
   "The default knowledge base is automatically loaded in all new conversations.": "預設知識庫會在所有新對話中自動載入。",
   "The detailed process of this run was cleared under the retention rule. Its result stays on the timeline.": "此執行的詳細過程已依保留規則清除。其結果仍會留在時間軸上。",
   "The detected installations are already listed above.": "找到的安裝版本均已列於上方。",
@@ -3936,7 +3935,6 @@
   "Used {{count}} skills_other": "使用了 {{count}} 項技能",
   "Used / limit": "已使用 / 限額",
   "Used as your namespace in the store (e.g. author/app-name).": "在商店中作為您的命名空間使用（例如 author/app-name）。",
-  "Used automatically when needed": "需要時自動呼叫",
   "used by {{count}}_one": "由 {{count}} 個使用",
   "used by {{count}}_other": "由 {{count}} 個使用",
   "Used first": "優先使用",
@@ -4508,5 +4506,10 @@
   "The AI runs these commands directly when a task needs them.": "AI 會在任務需要時直接執行這些指令。",
   "This model account works only with Claude Code, so {{engines}} cannot be used.": "此模型帳號僅能搭配 Claude Code 使用，因此 {{engines}} 無法使用。",
   "Usage guide": "使用指南",
-  "Versions": "版本"
+  "Versions": "版本",
+  "AI will automatically use these when needed": "AI 會在需要時自動使用這些",
+  "Another sign-in is in progress. Finish or cancel it before switching.": "已有登入正在進行。請先完成或取消，再切換登入方式。",
+  "Halo’s default agent engine. Optimized for open-source models, with low memory usage and fast startup.": "Halo 的預設代理引擎。專為開源模型最佳化，記憶體用量低且啟動快速。",
+  "Sign out and switch": "登出並切換",
+  "Switching sign-in signs you out first. Intranet tools, mail and the trial models pause until you sign in again.": "換登入方式需要先登出目前的登入。登出後內網工具、郵件和體驗模型會暫停，直到重新登入。"
 }

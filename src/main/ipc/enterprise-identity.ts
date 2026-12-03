@@ -1,5 +1,5 @@
 import { enterpriseIdentityRpc } from '../../shared/rpc/contracts/enterprise-identity.contract'
-import { getEnterpriseIdentityState, retryEnterpriseIdentity, signInEnterpriseIdentity, signOutEnterpriseIdentity } from '../services/enterprise-identity'
+import { focusEnterpriseIdentitySignIn, getEnterpriseIdentityState, retryEnterpriseIdentity, signInEnterpriseIdentity, signOutEnterpriseIdentity, signOutEnterpriseIdentityForSwitch } from '../services/enterprise-identity'
 import { forgetOrgMailboxClientPassword, reconnectOrgMailbox, saveOrgMailboxClientPassword } from '../apps/runtime'
 import { registerRpcHandlers } from './rpc'
 
@@ -8,7 +8,9 @@ export function registerEnterpriseIdentityHandlers(): void {
     enterpriseIdentityRpc,
     {
       enterpriseIdentityState: getEnterpriseIdentityState,
-      enterpriseIdentitySignIn: signInEnterpriseIdentity,
+      enterpriseIdentitySignIn: input => signInEnterpriseIdentity({ chooseMethod: input?.chooseMethod === true }),
+      enterpriseIdentityFocusSignIn: focusEnterpriseIdentitySignIn,
+      enterpriseIdentitySignOutForSwitch: signOutEnterpriseIdentityForSwitch,
       enterpriseIdentityRetry: retryEnterpriseIdentity,
       enterpriseIdentitySignOut: input => {
         if (input?.scope !== 'session' && input?.scope !== 'device') throw new Error('Invalid organization sign-out scope')

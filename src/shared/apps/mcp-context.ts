@@ -4,6 +4,7 @@ export interface McpContextPreferences {
   summary?: string
 }
 
+export const DEFAULT_MCP_CONTEXT_LOADING = 'eager'
 export const MCP_CONTEXT_SUMMARY_LIMIT = 512
 
 /** Merge only supplied fields; null clears an override without changing its siblings. */
@@ -43,7 +44,6 @@ export function mergeMcpContextPreferences(
   return Object.keys(next).length ? next : undefined
 }
 
-/** Missing loading has the same behavior as an explicit on-demand preference. */
 export function mcpContextPreferencesKey(value: McpContextPreferences | undefined): string {
-  return JSON.stringify([value?.loading ?? 'deferred', value?.summary ?? ''])
+  return JSON.stringify([value?.loading ?? DEFAULT_MCP_CONTEXT_LOADING, value?.summary ?? ''])
 }

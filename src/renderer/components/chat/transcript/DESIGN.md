@@ -71,16 +71,17 @@ Rows are contained (see `row.ts`):
 ## When a message was sent
 
 Times stay out of the way: no time on each message and nothing floating over
-the transcript. `MessageList` draws one quiet line inside the row of each
-message that begins a stretch of conversation — it opens a calendar day, or
-follows the previous message after a pause of five minutes or more
-(`startsNewSegment` in `message-time.ts`). The line names the day where a day
-opens and anywhere before today ("October 22 11:10"), and is the time alone
-for a pause later today, so a reader dropped into old history still sees the
-date. Whether a row begins a stretch is decided from the loaded messages,
-never from which rows are mounted, so a page of older history never moves a
-line. The line is part of its row, so keys, indices and measured placeholder
-heights stay one per message.
+the transcript. `MessageList`, a team member's chat and a team task's
+conversation draw one quiet `TranscriptTimeLabel` inside the row of each
+message that begins a stretch of conversation: the first row, a new calendar
+day, or a pause of 30 minutes or more (`showsTimeLabel` in `time-label.ts`). A
+reply right after the message it answers never gets one, as the question
+already says when it was asked. The label reads "Today 09:41", "Yesterday
+15:20", then the date with its time (`formatTranscriptTime`). Whether a row
+gets one is decided from the row and the drawn row before it, never from
+which rows are mounted, so a page of older history never moves a label. The
+label is part of its row, so keys, indices and measured placeholder heights
+stay one per message.
 
 ## Scroll ownership
 

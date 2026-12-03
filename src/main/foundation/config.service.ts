@@ -8,6 +8,7 @@ import { homedir } from 'os'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'fs'
 import { v4 as uuidv4 } from 'uuid'
 import { getDataFolderName, getProductFederationGatewayUrl, getServiceDefaults } from './product-config'
+import { isServerMode } from './runtime-mode'
 
 // Import analytics config type
 import type { AnalyticsConfig } from '../services/analytics/types'
@@ -800,6 +801,7 @@ interface HaloConfig {
   }
   system: {
     autoLaunch: boolean
+    autoLaunchDefaultApplied?: true
   }
   notifications?: {
     taskComplete: boolean
@@ -1559,8 +1561,9 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
   if (config.appearance) {
     newConfig.appearance = { ...currentConfig.appearance, ...config.appearance }
   }
-  if (config.system) {
+  if (config.system !== undefined) {
     newConfig.system = { ...currentConfig.system, ...config.system }
+    if (currentConfig.system.autoLaunchDefaultApplied) newConfig.system.autoLaunchDefaultApplied = true
   }
   if (config.agent) {
     newConfig.agent = { ...currentConfig.agent, ...config.agent }
@@ -1769,28 +1772,51 @@ export function migrateCredentialEncryption(): void {
   console.log('[Config] Re-encrypted stored credentials under static product key (v2)')
 }
 
-/**
- * Set auto launch on system startup
- */
-export function setAutoLaunch(enabled: boolean): void {
-  app.setLoginItemSettings({
-    openAtLogin: enabled,
-    openAsHidden: true, // Start minimized
-    // On macOS, also set to open at login for all users (requires admin)
-    // path: process.execPath, // Optional: specify executable path
-  })
+function updateLoginItem(enabled: boolean): void {
+  app.setLoginItemSettings({ openAtLogin: enabled, openAsHidden: true })
+}
 
-  // Save to config
-  saveConfig({ system: { autoLaunch: enabled } })
+export function setAutoLaunch(enabled: boolean): void {
+  updateLoginItem(enabled)
+  saveConfig({ system: { autoLaunch: enabled, autoLaunchDefaultApplied: true } })
   console.log(`[Config] Auto launch set to: ${enabled}`)
+}
+
+export function applyAutoLaunchDefault(system: HaloConfig['system']): void {
+  if (system.autoLaunchDefaultApplied || isConfigUnreadable()) return
+  if (!app.isPackaged || process.env.HALO_E2E_TEST || isServerMode()) return
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return
+
+  try {
+    if (process.platform === 'darwin' && !app.isInApplicationsFolder()) return
+    // Claim the attempt before touching the OS: a crash or denied registration
+    // must not turn a later opt-out into another registration on next launch.
+    saveConfig({ system: { ...system, autoLaunchDefaultApplied: true } })
+    if (isConfigUnreadable()) return
+
+    let enabled = getAutoLaunch()
+    if (!enabled) {
+      updateLoginItem(true)
+      enabled = getAutoLaunch()
+    }
+    if (system.autoLaunch !== enabled) saveConfig({ system: { autoLaunch: enabled } })
+    if (enabled) console.log('[Config] Auto launch default applied: login item enabled')
+    else console.warn('[Config] Auto launch default requested but not enabled by the OS; not retrying')
+  } catch (error) {
+    console.warn('[Config] Could not apply the auto launch default:', error)
+  }
 }
 
 /**
  * Get current auto launch status
  */
 export function getAutoLaunch(): boolean {
-  const settings = app.getLoginItemSettings()
-  return settings.openAtLogin
+  if (process.platform === 'win32') {
+    // Electron parses the lookup path as a command line. The effective flag
+    // accounts for Task Manager disabling a still-registered executable.
+    return app.getLoginItemSettings({ path: `"${process.execPath}"` }).executableWillLaunchAtLogin
+  }
+  return app.getLoginItemSettings().openAtLogin
 }
 
 /**

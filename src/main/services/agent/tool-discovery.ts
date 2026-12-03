@@ -1,5 +1,6 @@
 import type { ToolDiscoveryOptions } from '@hello-halo/agent-sdk'
 import type { InstalledApp } from '../../../shared/apps/app-types'
+import { DEFAULT_MCP_CONTEXT_LOADING } from '../../../shared/apps/mcp-context'
 import { supportsOnDemandToolLoading } from '../../../shared/constants/model-tool-loading'
 import type { ApiCredentials } from './types'
 
@@ -8,7 +9,7 @@ type ServiceContext = ToolDiscoveryOptions['services'][string]
 // Transport records are also consumed by external engines; host policy stays out of them.
 const installedContexts = new WeakMap<object, { appId: string; policy: ServiceContext }>()
 
-const deferredCapabilities = new Set(['ai-browser', 'ai-terminal'])
+const deferredCapabilities = new Set(['ai-terminal'])
 const deferredBuiltins = new Map([
   // Called rarely by design; only this line stays in every request.
   ['canvas', 'Bring a page, terminal or file in front of the user in Halo\'s canvas.'],
@@ -30,7 +31,7 @@ export function markInstalledMcpContext<T extends object>(server: T, app: Instal
     appId: app.id,
     policy: Object.freeze({
       identity: `app:${app.id}`,
-      loading: preferences?.loading ?? 'deferred',
+      loading: preferences?.loading ?? DEFAULT_MCP_CONTEXT_LOADING,
       ...(summary ? { summary } : {}),
     }),
   }))

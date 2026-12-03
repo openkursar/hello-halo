@@ -11,7 +11,8 @@ import { AutomationAvatar } from '../../apps/AutomationAvatar'
 import { MessageRow } from '../../chat/MessageRow'
 import { InjectionAnnotation } from '../../chat/InjectionAnnotation'
 import { DispatchLine, OpenersLine } from '../../chat/team-collab'
-import { inputsByReply, SegmentTime } from '../../chat/transcript'
+import { inputsByReply, showsTimeLabel, previousDrawn } from '../../chat/transcript'
+import { TranscriptTimeLabel } from '../../chat/TranscriptTimeLabel'
 import { TaskTimestamp } from './TaskTimestamp'
 import { taskTime } from './time'
 import { undeliveredParties } from '../../../../shared/apps/team-failures'
@@ -95,19 +96,21 @@ export function TaskConversation({ messages, activities, epochId, appId, detail,
   // Time lines are decided over every loaded row on the timeline (messages, and on the
   // homepage the member's own lines and reports), so paging never moves one.
   const timed = useMemo(() => {
-    const list: Array<{ rowId: string; timestamp: string }> = []
+    const list: Array<{ rowId: string; timestamp: string; role: Message['role']; source?: Message['source'] }> = []
     for (const row of rows) {
-      if (row.message) list.push({ rowId: row.id, timestamp: row.message.timestamp })
+      if (row.message) list.push({ rowId: row.id, timestamp: row.message.timestamp, role: row.message.role, source: row.message.source })
       else if (homepageConversation && appId && row.activities?.length) {
         const at = taskTime(row.activities[0].createdAt)
-        if (at) list.push({ rowId: row.id, timestamp: new Date(at).toISOString() })
+        // A member's line or report is not an answer to the row above it, so it is timed like any other row.
+        if (at) list.push({ rowId: row.id, timestamp: new Date(at).toISOString(), role: 'system' })
       }
     }
     return { list, index: new Map(list.map((entry, index) => [entry.rowId, index])) }
   }, [rows, homepageConversation, appId])
   const segmentTime = (rowId: string) => {
     const index = timed.index.get(rowId)
-    return index === undefined ? null : <SegmentTime messages={timed.list} index={index} />
+    return index === undefined || !showsTimeLabel(timed.list[index], previousDrawn(timed.list, index)) ? null
+      : <TranscriptTimeLabel timestamp={timed.list[index].timestamp} />
   }
   const latestReplyId = rows.findLast(row => row.message?.role === 'assistant' && !(homepageConversation && isFoldableCheckRun(row.message)))?.message?.id
   const lastUpdates = rows[rows.length - 1]?.activities

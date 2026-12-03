@@ -82,7 +82,7 @@ async function confirmSave(page: Page) {
 
 async function saveLifecyclePreferences(window: Page, appId: string) {
   const settings = await openSettings(window)
-  await settings.getByLabel('Tool loading', { exact: true }).selectOption('eager')
+  await settings.getByLabel('Tool loading', { exact: true }).selectOption('deferred')
   await settings.getByLabel('Capability description', { exact: true }).fill(description)
   await settings.getByRole('button', { name: 'Save', exact: true }).click()
   await confirmSave(window)
@@ -90,7 +90,7 @@ async function saveLifecyclePreferences(window: Page, appId: string) {
     appId, overrides: { disabledTools: ['fixture_disabled'] },
   }), appId)).success).toBe(true)
   const saved = await readApp(window, appId)
-  expect(saved.userOverrides.mcpContext).toEqual({ loading: 'eager', summary: description })
+  expect(saved.userOverrides.mcpContext).toEqual({ loading: 'deferred', summary: description })
   expect(saved.userOverrides.disabledTools).toEqual(['fixture_disabled'])
   return saved
 }
@@ -106,7 +106,7 @@ function assertRetainedPreferences(actual: InstalledApp, before: InstalledApp) {
 
 async function assertPreferenceFields(page: Page) {
   const settings = page.getByRole('heading', { name: 'Halo SDK tool loading', exact: true }).locator('..')
-  await expect(settings.getByLabel('Tool loading', { exact: true })).toHaveValue('eager')
+  await expect(settings.getByLabel('Tool loading', { exact: true })).toHaveValue('deferred')
   await expect(settings.getByLabel('Capability description', { exact: true })).toHaveValue(description)
 }
 
@@ -114,10 +114,10 @@ async function editSettings(page: Page, ownerWindow: Page, appId: string) {
   const before = await readApp(ownerWindow, appId)
   expect(before.userOverrides.mcpContext).toBeUndefined()
   const settings = await openSettings(page)
-  await expect(settings.getByLabel('Tool loading', { exact: true })).toHaveValue('deferred')
+  await expect(settings.getByLabel('Tool loading', { exact: true })).toHaveValue('eager')
   await expect(settings.getByLabel('Capability description', { exact: true })).toBeEnabled()
   await expect(settings).toContainText('These settings affect Halo SDK only.')
-  await settings.getByLabel('Tool loading', { exact: true }).selectOption('eager')
+  await settings.getByLabel('Tool loading', { exact: true }).selectOption('deferred')
   await settings.getByLabel('Capability description', { exact: true }).fill(description)
   await settings.getByRole('button', { name: 'Save', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Save shared resource changes?', exact: true })
@@ -128,15 +128,15 @@ async function editSettings(page: Page, ownerWindow: Page, appId: string) {
   await settings.getByRole('button', { name: 'Save', exact: true }).click()
   await confirmSave(page)
   await expect.poll(async () => (await readApp(ownerWindow, appId)).userOverrides.mcpContext)
-    .toEqual({ loading: 'eager', summary: description })
+    .toEqual({ loading: 'deferred', summary: description })
   await openSettings(page)
-  await expect(settings.getByLabel('Tool loading', { exact: true })).toHaveValue('eager')
+  await expect(settings.getByLabel('Tool loading', { exact: true })).toHaveValue('deferred')
   await expect(settings.getByLabel('Capability description', { exact: true })).toHaveValue(description)
   await settings.getByLabel('Capability description', { exact: true }).fill('   ')
   await settings.getByRole('button', { name: 'Save', exact: true }).click()
   await confirmSave(page)
   const after = await readApp(ownerWindow, appId)
-  expect(after.userOverrides.mcpContext).toEqual({ loading: 'eager' })
+  expect(after.userOverrides.mcpContext).toEqual({ loading: 'deferred' })
   expect({ status: after.status, permissions: after.permissions, config: after.userConfig, spec: after.spec })
     .toEqual({ status: before.status, permissions: before.permissions, config: before.userConfig, spec: before.spec })
 }
@@ -144,7 +144,7 @@ async function editSettings(page: Page, ownerWindow: Page, appId: string) {
 async function retryFailedSave(page: Page, ownerWindow: Page, profile: string, appId: string) {
   const before = await readApp(ownerWindow, appId)
   const settings = await openSettings(page)
-  await settings.getByLabel('Tool loading', { exact: true }).selectOption('eager')
+  await settings.getByLabel('Tool loading', { exact: true }).selectOption('deferred')
   await settings.getByLabel('Capability description', { exact: true }).fill(description)
   await withRejectedMcpPreferenceWrites(profile, appId, async () => {
     await settings.getByRole('button', { name: 'Save', exact: true }).click()
@@ -154,16 +154,16 @@ async function retryFailedSave(page: Page, ownerWindow: Page, profile: string, a
     expect(await readApp(ownerWindow, appId)).toEqual(before)
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(dialog).toHaveCount(0)
-    await expect(settings.getByLabel('Tool loading', { exact: true })).toHaveValue('eager')
+    await expect(settings.getByLabel('Tool loading', { exact: true })).toHaveValue('deferred')
     await expect(settings.getByLabel('Capability description', { exact: true })).toHaveValue(description)
     await expect(settings.getByRole('button', { name: 'Save', exact: true })).toBeEnabled()
   })
   await settings.getByRole('button', { name: 'Save', exact: true }).click()
   await confirmSave(page)
   await expect.poll(async () => (await readApp(ownerWindow, appId)).userOverrides.mcpContext)
-    .toEqual({ loading: 'eager', summary: description })
+    .toEqual({ loading: 'deferred', summary: description })
   expect(await readApp(ownerWindow, appId)).toEqual({
-    ...before, userOverrides: { ...before.userOverrides, mcpContext: { loading: 'eager', summary: description } },
+    ...before, userOverrides: { ...before.userOverrides, mcpContext: { loading: 'deferred', summary: description } },
   })
   await page.reload()
   await openSettings(page)
@@ -280,7 +280,7 @@ test('MCP loading preferences survive a real application restart',
     try {
       const appId = await install(window, service.url)
       const settings = await openSettings(window)
-      await settings.getByLabel('Tool loading', { exact: true }).selectOption('eager')
+      await settings.getByLabel('Tool loading', { exact: true }).selectOption('deferred')
       await settings.getByLabel('Capability description', { exact: true }).fill(description)
       await settings.getByRole('button', { name: 'Save', exact: true }).click()
       await confirmSave(window)
@@ -290,7 +290,7 @@ test('MCP loading preferences survive a real application restart',
       const before = await readApp(window, appId)
       const reopened = await acceptanceApp.restart()
       const restored = await openSettings(reopened)
-      await expect(restored.getByLabel('Tool loading', { exact: true })).toHaveValue('eager')
+      await expect(restored.getByLabel('Tool loading', { exact: true })).toHaveValue('deferred')
       await expect(restored.getByLabel('Capability description', { exact: true })).toHaveValue(description)
       expect(await readApp(reopened, appId)).toEqual(before)
       expect(model.exchanges).toEqual([])
@@ -431,7 +431,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 `)
     const appId = await install(window, process.execPath, { transport: 'stdio', args: [script, receipts] })
     const settings = await openSettings(window)
-    await settings.getByLabel('Tool loading', { exact: true }).selectOption('eager')
+    await settings.getByLabel('Tool loading', { exact: true }).selectOption('deferred')
     await settings.getByLabel('Capability description', { exact: true }).fill(description)
     await settings.getByRole('button', { name: 'Save', exact: true }).click()
     await confirmSave(window)
@@ -454,6 +454,10 @@ test('Halo applies loading preferences after the current real tool finishes with
     const held = service.holdNextToolCall()
     try {
       const appId = await install(window, service.url)
+      const optedIn = await window.evaluate(appId => (globalThis as unknown as { halo: HaloAPI }).halo.appUpdateOverrides({
+        appId, overrides: { mcpContext: { loading: 'deferred' } },
+      }), appId)
+      expect(optedIn.success).toBe(true)
       await navigateToChat(window)
       const first = scriptMcpTurn(model, 'before-loading-preference')
       const turn = await sendAcceptanceMessage(window, first.question)

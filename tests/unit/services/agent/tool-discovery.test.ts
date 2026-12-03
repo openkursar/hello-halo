@@ -31,10 +31,10 @@ describe('Halo tool discovery policy', () => {
     expect(JSON.stringify(buildToolDiscoveryOptions({ customer: server }))).not.toContain('fixture-token')
   })
 
-  it('defaults installed MCP to deferred and falls back from blank overrides to its description', () => {
+  it('defaults installed MCP to eager and falls back from blank overrides to its description', () => {
     const server = markInstalledMcpContext({}, app({ mcpContext: { summary: '  ' } }))
     expect(buildToolDiscoveryOptions({ customer: server })?.services.customer).toEqual({
-      identity: 'app:installed-1', loading: 'deferred', summary: 'Customer orders',
+      identity: 'app:installed-1', loading: 'eager', summary: 'Customer orders',
     })
   })
 
@@ -61,7 +61,7 @@ describe('Halo tool discovery policy', () => {
       .not.toBe(buildToolDiscoveryOptions({ service: local })?.services.service.identity)
   })
 
-  it('defers browser and terminal while retaining core and unknown services eagerly', () => {
+  it('defers terminal while retaining browser, core and unknown services eagerly', () => {
     const policies = buildToolDiscoveryOptions({
       canvas: { type: 'sdk' },
       'halo-apps': { type: 'sdk' }, 'halo-email': { type: 'sdk' }, 'halo-notify': { type: 'sdk' },
@@ -70,11 +70,10 @@ describe('Halo tool discovery policy', () => {
       'halo-team': { type: 'sdk' }, 'halo-report': { type: 'sdk' },
       custom: { type: 'http' }, unknown: { type: 'sdk' },
     })!
-    expect(Object.keys(policies.services)).toEqual(['ai-browser', 'ai-terminal', 'canvas', 'halo-apps', 'halo-email'])
+    expect(Object.keys(policies.services)).toEqual(['ai-terminal', 'canvas', 'halo-apps', 'halo-email'])
     // Rarely called: one summary line stays in every request instead of the whole definition.
     expect(policies.services.canvas).toEqual({ identity: 'builtin:canvas', loading: 'deferred', summary: expect.stringContaining('in front of the user') })
     expect(Object.values(policies.services).every(service => service.loading === 'deferred')).toBe(true)
-    expect(policies.services['ai-browser']).toEqual({ identity: 'builtin:ai-browser', loading: 'deferred' })
     expect(policies.services['ai-terminal']).not.toHaveProperty('summary')
     expect(buildToolDiscoveryOptions({ 'halo-email': { type: 'http' }, 'ai-browser': { type: 'http' }, toString: { type: 'sdk' } })).toEqual({ services: {} })
   })
