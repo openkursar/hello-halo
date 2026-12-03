@@ -409,6 +409,10 @@
                 "description": "Name the organization card lists this account under, after the capabilities, with whether it is connected. Omit to leave the account off that list.",
                 "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }]
               },
+              "description": {
+                "description": "One short line shown under the label on what the account offers.",
+                "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }]
+              },
               "directSignIn": {
                 "type": "object",
                 "description": "Lets people without the organization identity sign in to this account directly. The sign-in page offers it as another way in.",

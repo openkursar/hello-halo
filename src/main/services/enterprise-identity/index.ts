@@ -108,7 +108,8 @@ export function modelAccountViews(accounts: EnterpriseModelAccountConfig[] | und
     if (typeof aiSourceType !== 'string' || !aiSourceType || typeof account.capability !== 'string' || !account.capability || !account.label || seen.has(aiSourceType)) return []
     seen.add(aiSourceType)
     const label = resolveLocalizedText(account.label, locale)
-    return label ? [{ aiSourceType, label, capability: account.capability }] : []
+    const description = account.description ? resolveLocalizedText(account.description, locale) : ''
+    return label ? [{ aiSourceType, label, ...(description ? { description } : {}), capability: account.capability }] : []
   })
 }
 

@@ -51,8 +51,8 @@ describe('capability states', () => {
     ]
     const html = renderToStaticMarkup(createElement(OrgCapabilityList, { signedIn: true, capabilities, byHand: { capability: 'mail', open } }))
     expect(html).not.toContain('Not included')
-    expect(html).toMatch(/data-status="by-hand"><span[^>]*>Mail<\/span><button[^>]*>Set up by hand<\/button>/)
-    expect(html).toMatch(/data-status="missing"><span[^>]*>Documents<\/span><\/li>/)
+    expect(html).toMatch(/data-status="by-hand"><div[^>]*><span[^>]*>Mail<\/span><button[^>]*>Set up by hand<\/button><\/div>/)
+    expect(html).toMatch(/data-status="missing"><div[^>]*><span[^>]*>Documents<\/span><\/div><\/li>/)
     expect(renderToStaticMarkup(createElement(OrgCapabilityList, { signedIn: true, capabilities }))).not.toMatch(/Not included|Set up by hand/)
   })
 

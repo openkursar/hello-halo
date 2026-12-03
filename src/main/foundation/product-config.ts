@@ -308,6 +308,8 @@ export interface EnterpriseModelAccountConfig {
   audience: string
   /** How the sign-in lists the account among what it brings; unlisted without it. */
   label?: string | Record<string, string>
+  /** One short line under the label on what the account offers. */
+  description?: string | Record<string, string>
   /**
    * People without the organization identity may sign in to this account
    * directly; the sign-in page offers it as another way in.
