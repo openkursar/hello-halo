@@ -901,6 +901,22 @@ interface HaloConfig {
      */
     gatewayUrl?: string
   }
+  /**
+   * Reverse-tunnel relay (intranet edition mobile access). v1 is deliberately
+   * config-file-only: all fields empty by default so rollout stays opt-in
+   * (knowing users edit config.json themselves).
+   */
+  relay?: {
+    /** Relay base URL, e.g. https://relay.example.com. Empty = disabled. */
+    serverUrl?: string
+    /** Device slug; empty = auto from os.hostname() (lowercased, not persisted). */
+    slug?: string
+    /**
+     * Device token issued at pairing. Envelope-encrypted at rest, masked on
+     * output; auto-recoverable — an invalid/lost token re-runs pairing.
+     */
+    deviceToken?: string
+  }
 }
 
 // MCP server configuration types
@@ -1033,6 +1049,8 @@ const DEFAULT_CONFIG: HaloConfig = {
     enabled: false,
     port: 3456
   },
+  // Reverse-tunnel relay: empty by default (opt-in via config.json).
+  relay: {},
   onboarding: {
     completed: false
   },
@@ -1520,6 +1538,10 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
   // federation: shallow merge (gatewayUrl, future fields)
   if (config.federation !== undefined) {
     newConfig.federation = { ...currentConfig.federation, ...config.federation }
+  }
+  // relay: shallow merge (serverUrl/slug/deviceToken)
+  if (config.relay !== undefined) {
+    newConfig.relay = { ...currentConfig.relay, ...config.relay }
   }
 
   const configPath = getConfigPath()

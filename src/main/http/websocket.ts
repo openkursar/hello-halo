@@ -55,6 +55,16 @@ interface WebSocketClient {
   authenticated: boolean
   /** Socket address captured at upgrade time — feeds the auth lockout counters */
   ip: string
+  /**
+   * Who is on the other end, for the remote-access "connected devices"
+   * display. `relayUser` is set when the connection arrives through the
+   * reverse-tunnel relay (the relay knows the authenticated WeCom userid and
+   * forwards it as X-Halo-Relay-User); direct LAN/localhost connections have
+   * no such identity and show only the IP + user agent.
+   */
+  relayUser: string | null
+  userAgent: string
+  connectedAt: number
   subscriptions: Set<string> // conversationIds this client is subscribed to
   credential: ClientCredential | null
   /** Outstanding federation-auth challenge, if any (one-shot, TTL-bound). */
@@ -181,6 +191,14 @@ export function listOfficeClientIds(officeId: string): string[] {
 }
 
 /**
+ * Loopback test for relay identity-header trust (see initWebSocket). Node
+ * normalizes IPv4 loopback to ::ffff:127.0.0.1, so check both spellings.
+ */
+function isLoopbackAddr(addr: string): boolean {
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'
+}
+
+/**
  * Initialize WebSocket server
  */
 export function initWebSocket(server: any): WebSocketServer {
@@ -188,11 +206,23 @@ export function initWebSocket(server: any): WebSocketServer {
 
   wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
     const clientId = uuidv4()
+    // Identity headers (X-Halo-Client-IP / X-Halo-Relay-User) are added by
+    // halo-relay when it bridges a tunneled browser WS; the relay client
+    // dials this server from loopback. A LAN peer could forge them to
+    // rotate the lockout key or fake the "connected devices" display, so
+    // they are only honored from loopback sockets.
+    const peerAddr = req.socket.remoteAddress || 'unknown'
+    const fromRelay = isLoopbackAddr(peerAddr)
     const client: WebSocketClient = {
       id: clientId,
       ws,
       authenticated: false,
-      ip: req.socket.remoteAddress || 'unknown',
+      ip: fromRelay
+        ? ((req.headers['x-halo-client-ip'] as string) || peerAddr)
+        : peerAddr,
+      relayUser: fromRelay ? ((req.headers['x-halo-relay-user'] as string) || null) : null,
+      userAgent: (req.headers['user-agent'] as string) || '',
+      connectedAt: Date.now(),
       subscriptions: new Set(),
       credential: null,
       pendingChallenge: null,
@@ -655,6 +685,28 @@ export function broadcastToAll(channel: string, data: Record<string, unknown>): 
 /**
  * Get connected client count
  */
+/**
+ * Connected remote clients for the settings display: identity (relay user
+ * when tunneled, else just the address), user agent and connect time.
+ */
+export function getClientDetails(): Array<{
+  id: string
+  ip: string
+  relayUser: string | null
+  userAgent: string
+  connectedAt: number
+  authenticated: boolean
+}> {
+  return Array.from(clients.values()).map(c => ({
+    id: c.id,
+    ip: c.ip,
+    relayUser: c.relayUser,
+    userAgent: c.userAgent,
+    connectedAt: c.connectedAt,
+    authenticated: c.authenticated,
+  }))
+}
+
 export function getClientCount(): number {
   return clients.size
 }
