@@ -35,23 +35,35 @@ interface OrgCapabilityListProps {
  */
 export function OrgCapabilityList({ capabilities, compact = false, setup, byHand, showStatus = true, signedIn, modelAccounts }: OrgCapabilityListProps) {
   const { t } = useTranslation()
+  const rowText = compact ? 'text-[13px]' : 'text-sm'
   const statusText = (status: OrgModelAccountStatus) => !showStatus ? null : status === 'ready'
     ? t('Connected')
     : status === 'expired' ? t('Expired, sign in again')
       : status === 'not-connected' ? t('Not connected') : signedIn ? null : t('Not signed in')
+  // In the compact card a softer green lets the names lead.
   const statusTone = (status: OrgModelAccountStatus) => status === 'ready'
-    ? 'text-halo-success'
+    ? (compact ? 'text-[hsl(var(--halo-success-text)/0.75)]' : 'text-halo-success')
     : status === 'expired' ? 'text-halo-warning' : 'text-muted-foreground'
+  /** The line under a name: what it covers, and while it is missing, what it takes to get it. */
+  const detail = (text: string | undefined) => text
+    ? <p className="mt-0.5 truncate text-[11px] leading-4 text-faint-foreground" title={text}>{text}</p>
+    : null
+  const capabilityDetail = (capability: OrgCapabilityView) => detail(
+    [capability.description, capability.status === 'missing' ? capability.requirement : undefined].filter(Boolean).join(' · ') || undefined,
+  )
   const actionRow = (capability: OrgCapabilityView, status: string, label: string, tone: string, open: () => void) => (
-    <li key={capability.id} className="flex items-center justify-between gap-3 text-sm" data-testid="org-capability" data-status={status}>
-      <span className="truncate min-w-0">{capability.label}</span>
-      <button type="button" onClick={open} className={`shrink-0 whitespace-nowrap text-xs hover:underline ${tone}`}>
-        {label}
-      </button>
+    <li key={capability.id} className={rowText} data-testid="org-capability" data-status={status}>
+      <div className="flex items-center justify-between gap-3">
+        <span className="truncate min-w-0">{capability.label}</span>
+        <button type="button" onClick={open} className={`shrink-0 whitespace-nowrap text-xs hover:underline ${tone}`}>
+          {label}
+        </button>
+      </div>
+      {capabilityDetail(capability)}
     </li>
   )
   return (
-    <ul className={compact ? 'space-y-1' : 'space-y-2'}>
+    <ul className="space-y-2.5">
       {capabilities.map(capability => {
         if (showStatus && setup && capability.id === setup.capability && capability.status === 'ready') {
           return actionRow(capability, 'needs-setup', t('Needs setup'), 'text-halo-warning', setup.open)
@@ -61,9 +73,12 @@ export function OrgCapabilityList({ capabilities, compact = false, setup, byHand
         }
         const text = statusText(capability.status)
         return (
-          <li key={capability.id} className="flex items-center justify-between gap-3 text-sm" data-testid="org-capability" data-status={capability.status}>
-            <span className="truncate min-w-0">{capability.label}</span>
-            {text && <span className={`shrink-0 whitespace-nowrap text-xs ${statusTone(capability.status)}`}>{text}</span>}
+          <li key={capability.id} className={rowText} data-testid="org-capability" data-status={capability.status}>
+            <div className="flex items-center justify-between gap-3">
+              <span className="truncate min-w-0">{capability.label}</span>
+              {text && <span className={`shrink-0 whitespace-nowrap text-xs ${statusTone(capability.status)}`}>{text}</span>}
+            </div>
+            {capabilityDetail(capability)}
           </li>
         )
       })}
@@ -72,7 +87,7 @@ export function OrgCapabilityList({ capabilities, compact = false, setup, byHand
         const error = retryable && modelAccounts.error?.aiSourceType === row.aiSourceType ? modelAccounts.error.message : null
         const text = statusText(row.status)
         return (
-          <li key={row.aiSourceType} className="text-sm" data-testid="org-model-account" data-status={row.status}>
+          <li key={row.aiSourceType} className={rowText} data-testid="org-model-account" data-status={row.status}>
             <div className="flex flex-wrap items-center justify-between gap-x-3">
               <span className="min-w-0 grow basis-28 truncate">{row.label}</span>
               <span className="ml-auto flex shrink-0 items-center gap-2">
@@ -90,6 +105,7 @@ export function OrgCapabilityList({ capabilities, compact = false, setup, byHand
                 )}
               </span>
             </div>
+            {detail(row.description)}
             {error && <p role="alert" className="mt-1 break-words text-xs text-destructive">{error}</p>}
           </li>
         )

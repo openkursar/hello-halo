@@ -3,7 +3,7 @@
  * sign in or set up mail. An unconfigured build makes no state request.
  */
 import { useEffect, useState } from 'react'
-import { ArrowLeftRight, Briefcase, CircleAlert, Loader2 } from 'lucide-react'
+import { ArrowLeftRight, Briefcase, Loader2 } from 'lucide-react'
 import { getCurrentLanguage, useTranslation } from '../../i18n'
 import { isElectron } from '../../api/transport'
 import { orgSignInOffered } from '../../api/enterprise-identity.api'
@@ -16,6 +16,12 @@ import { OrgCapabilityList } from './OrgCapabilityList'
 import { OrgSignInNotice } from './OrgSignInNotice'
 import { OrgSignInProgress } from './OrgSignInProgress'
 import { useOrgModelAccountList } from './useOrgModelAccountList'
+
+/** Clears the briefcase under the corner mark, whatever the button's background. */
+const BADGE_CUTOUT = {
+  WebkitMaskImage: 'radial-gradient(circle at 15.5px 3px, transparent 4.6px, #000 5.1px)',
+  maskImage: 'radial-gradient(circle at 15.5px 3px, transparent 4.6px, #000 5.1px)',
+}
 
 export function OrgSignInStatus() {
   return orgSignInOffered() ? <OrgSignInIndicator /> : null
@@ -58,6 +64,8 @@ function OrgSignInIndicator() {
 
   const busy = state?.signingIn || view.tone === 'pending'
   const attention = view.tone === 'attention'
+  // With no model at all, the model button and the home line already carry the one mark that matters.
+  const marked = attention && !busy && !(config?.aiSources && !hasAnyAISource(config.aiSources))
   const canAct = desktop && !state?.signingIn
   const accountName = state?.account?.displayName || (view.signedInDirectly ? directAccount?.user?.name : undefined)
   const mailByHand = orgMailByHandCapability(state, view.signedInDirectly)
@@ -65,36 +73,44 @@ function OrgSignInIndicator() {
 
   return (
     <div className="flex shrink-0" data-testid="org-sign-in-status" data-tone={view.tone}>
-      <ComposerDetailsPopover align="start" pinOnMouseClick title={status ?? entry} label={status ? `${entry}. ${status}` : entry}
-        className="relative flex h-8 shrink-0 items-center gap-[5px] px-[7px] sm:px-[9px] rounded-sm cursor-pointer transition-colors ease-halo text-muted-foreground hover:text-foreground hover:bg-secondary aria-expanded:bg-secondary aria-expanded:text-foreground"
+      <ComposerDetailsPopover align="start" pinOnMouseClick label={status ? `${entry}. ${status}` : entry}
+        className={`relative flex h-8 shrink-0 items-center gap-[5px] px-[7px] sm:px-[9px] rounded-sm cursor-pointer transition-colors ease-halo ${signedIn ? 'text-muted-foreground' : 'text-faint-foreground'} hover:text-foreground hover:bg-secondary aria-expanded:bg-secondary aria-expanded:text-foreground`}
         panelClassName="w-80 rounded-xl"
         icon={<>
-          <Briefcase size={17} className="flex-shrink-0" />
-          {/* A narrow composer keeps only the icon, with the mark as a dot, so nothing beside it scrolls away. */}
+          {/* The mark sits on the icon's corner, so a narrow composer that keeps only the icon shows it the same way. */}
+          <span className="relative flex shrink-0">
+            <Briefcase size={17} className="flex-shrink-0" style={marked ? BADGE_CUTOUT : undefined} />
+            {marked && <span aria-hidden="true" className="absolute left-[12.5px] top-0 h-1.5 w-1.5 rounded-full bg-halo-warning" />}
+          </span>
           <span className="hidden text-xs whitespace-nowrap sm:inline">{entry}</span>
-          {busy
-            ? <Loader2 aria-hidden="true" className="hidden w-3.5 h-3.5 shrink-0 animate-spin text-faint-foreground sm:block" />
-            : attention && <CircleAlert aria-hidden="true" className="hidden w-3.5 h-3.5 shrink-0 text-halo-warning sm:block" />}
-          {attention && !busy && <span aria-hidden="true" className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-halo-warning sm:hidden" />}
+          {busy && <Loader2 aria-hidden="true" className="hidden w-3.5 h-3.5 shrink-0 animate-spin text-faint-foreground sm:block" />}
         </>}
       >
         <div className="space-y-3 p-4" data-testid="org-sign-in-popover">
-          <div className="flex items-baseline gap-2">
-            <span className="shrink-0 text-sm font-semibold text-foreground">{entry}</span>
-            {accountName && <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground" title={accountName}>{accountName}</span>}
+          <div>
+            <div className="flex items-baseline gap-2">
+              <span className="shrink-0 text-[15px] font-semibold text-foreground">{entry}</span>
+              {accountName && <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground" title={accountName}>{accountName}</span>}
+            </div>
+            {/* Said once under the title rather than on every row. */}
+            {signedOut && (
+              <p className="mt-1 text-xs text-muted-foreground">{t('Available after {{name}}', { name })}</p>
+            )}
           </div>
 
           {notice && <OrgSignInNotice notice={notice} />}
           {(!notice || notice === 'issue-failed') && (state?.status === 'active' || state?.status === 'signed-out') && (
-            <OrgCapabilityList
-              capabilities={view.signedInDirectly ? state.capabilities.filter(c => c.id === mailByHand) : state.capabilities}
-              compact
-              signedIn={signedIn}
-              showStatus={signedIn}
-              modelAccounts={modelAccounts}
-              setup={view.mailboxSetup ? { capability: view.mailboxSetup, open: openWorkMailboxSettings } : undefined}
-              byHand={mailByHand ? { capability: mailByHand, open: openWorkMailboxSettings } : undefined}
-            />
+            <div className="rounded-lg bg-secondary/60 px-3 py-3">
+              <OrgCapabilityList
+                capabilities={view.signedInDirectly ? state.capabilities.filter(c => c.id === mailByHand) : state.capabilities}
+                compact
+                signedIn={signedIn}
+                showStatus={signedIn}
+                modelAccounts={modelAccounts}
+                setup={view.mailboxSetup ? { capability: view.mailboxSetup, open: openWorkMailboxSettings } : undefined}
+                byHand={mailByHand ? { capability: mailByHand, open: openWorkMailboxSettings } : undefined}
+              />
+            </div>
           )}
 
           <OrgSignInProgress />
@@ -119,9 +135,6 @@ function OrgSignInIndicator() {
               <p className="text-xs text-muted-foreground">{t('Sign in from the Halo desktop app.')}</p>
             )
           )}
-          {signedOut && config?.aiSources && hasAnyAISource(config.aiSources) && (
-            <p className="text-center text-xs text-muted-foreground">{t('You can keep chatting without it.')}</p>
-          )}
 
           {desktop && signedIn && !notice && (
             <div className="flex justify-end border-t border-border-faint pt-2">
@@ -129,9 +142,9 @@ function OrgSignInIndicator() {
                 type="button"
                 disabled={!canAct}
                 onClick={() => void signIn()}
-                className="flex min-h-11 items-center gap-1 rounded-md text-xs text-primary hover:underline disabled:opacity-60 sm:min-h-0"
+                className="flex min-h-11 items-center gap-1 rounded-md text-xs text-primary transition-opacity hover:opacity-75 disabled:opacity-60 sm:min-h-0"
               >
-                <ArrowLeftRight aria-hidden="true" className="h-3.5 w-3.5" />{t('Switch')}
+                <ArrowLeftRight aria-hidden="true" className="h-3.5 w-3.5" />{t('Switch sign-in method')}
               </button>
             </div>
           )}

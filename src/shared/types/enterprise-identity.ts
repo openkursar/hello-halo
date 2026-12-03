@@ -22,6 +22,9 @@ export type OrgCapabilityStatus = 'ready' | 'expired' | 'missing'
 export interface OrgCapabilityView {
   id: string
   label: string
+  description?: string
+  /** Shown while the capability is missing. */
+  requirement?: string
   status: OrgCapabilityStatus
   expiresAt?: number
 }
@@ -36,6 +39,7 @@ export interface OrgBoundToolView {
 export interface OrgModelAccountView {
   aiSourceType: string
   label: string
+  description?: string
   /** The capability the account comes with. */
   capability: string
 }
