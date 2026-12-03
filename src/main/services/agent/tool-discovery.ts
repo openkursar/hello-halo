@@ -8,7 +8,7 @@ type ServiceContext = ToolDiscoveryOptions['services'][string]
 // Transport records are also consumed by external engines; host policy stays out of them.
 const installedContexts = new WeakMap<object, { appId: string; policy: ServiceContext }>()
 
-const deferredCapabilities = new Set(['ai-browser', 'ai-terminal'])
+const deferredCapabilities = new Set(['ai-terminal'])
 const deferredBuiltins = new Map([
   // Called rarely by design; only this line stays in every request.
   ['canvas', 'Bring a page, terminal or file in front of the user in Halo\'s canvas.'],

@@ -25,11 +25,36 @@ sandboxed, temporary desktop window restricted to those origins (exact origins
 only; frames stay on the origin of the page holding them), using Electron's
 default system proxy. One attempt deadline covers
 provider activation, `beginSignIn` and the window. Snapshot changes do not end the
-window. Repeated requests join the attempt and focus its window. Sign-out, device
+window. Repeated requests of the same intent join the attempt. A conflicting
+request returns `busy` instead of claiming the other attempt's result, and
+focuses the existing organization window if it exists. It never opens or
+closes a direct account's login window. Explicit sign-out, device
 unbinding, user close and timeout invalidate the attempt and close its window;
 any late flow ID is cancelled, and a late outcome does not settle the attempt.
 A locally completed sign-out cannot be undone by an old flow's provider events.
 URL, flow ID, subject and credentials stay out of renderer state.
+
+Switching how the person signs in is asked first, in place on the card that
+offers it (a dialog would close the composer popover): it ends the session with
+the `session` scope, keeping this device's authorization, and only after that is
+confirmed opens the sign-in with `chooseMethod`, which the host passes to
+`beginSignIn`. The provider then offers every way in and starts none until the
+person picks one, so a way this device could complete silently cannot sign them
+straight back in. Closing that page leaves them signed out; a sign-out that
+cannot be confirmed opens nothing. Retry repeats the unconfirmed sign-out scope
+and only then opens the chooser; it does not start an ordinary sign-in. The
+switch's sign-out checks the host for an in-flight sign-in before ending a
+session. Providers that ignore the option keep their
+usual page. An independently signed-in model account has no organization
+session to end: its Switch opens the chooser without signing that account out.
+The footer shows the provider's optional `method.label`, or the configured
+direct sign-in label for an independently signed-in account. A provider may
+include a displayable `account.username` beside `displayName`. If it knows only
+the username, a model account issued for that exact username can supply the
+display name. Halo never substitutes the opaque subject. Each catalog capability may
+carry a one-line `description` (a string or locale map, resolved by each client
+in its interface language) and a generic `icon` name; the host drops invalid
+values on their own. Without them the card lists names only, as before.
 
 Each build-owned credential binding declares a tool ID, capability, audience,
 environment variable and optional non-secret static variables. The CLI launcher's
@@ -48,6 +73,11 @@ running launcher can still read the old value until withdrawal or its own expiry
 if the filesystem rejects both operations. Sign-out and device unbinding
 withdraw local slots before contacting the provider. Quit withdraws synchronously;
 configured startup clears or detaches leftovers before allowing issuance.
+
+If a provider cannot confirm an explicit sign-out, the state retains its original
+scope in `pendingSignOut`. Both cards offer Retry instead of starting a login.
+Retrying a device unbind never reduces it to a session sign-out, and finishing
+an explicit sign-out opens no sign-in window.
 
 `state`, `sign-in`, `sign-out` and `retry` use typed IPC. Retry attempts pending
 withdrawal or resumes the interrupted sign-out, re-reads a cached provider or
@@ -75,7 +105,9 @@ Only state is readable over HTTP. The feature flag travels in the desktop
 preload or the existing remote config bootstrap response. Configured clients
 subscribe to changes; remote clients reconcile once per authenticated socket.
 
-`modelAccounts` names AI source types whose accounts come with the sign-in.
+`modelAccounts` names AI source types whose accounts come with the sign-in; an
+account may also carry a `description`, a `signedOutDescription` and an `icon`
+for its row, like a capability's.
 Login lists receive those providers marked `organizationSignIn` and offer the
 sign-in in their place. In Settings the sign-in sits among the AI model
 accounts: a login option while signed out, then one card that also presents

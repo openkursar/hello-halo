@@ -3,10 +3,27 @@ import { resolveLocalizedText } from '../../../shared/types/ai-sources'
 import type { AISource, HaloConfig } from '../../types'
 
 export type OrgIndicatorTone = 'hidden' | 'pending' | 'muted' | 'attention' | 'ok'
-export type OrgSignInNotice = 'pending' | 'withdrawal' | 'incompatible' | 'temporary' | 'issue-failed' | 'read-failed'
+export type OrgSignInNotice = 'pending' | 'withdrawal' | 'sign-out-failed' | 'incompatible' | 'temporary' | 'issue-failed' | 'read-failed'
+
+function signOutNotice(state: OrgSignInState | null) {
+  return state?.withdrawalPending ? 'withdrawal' : state?.pendingSignOut ? 'sign-out-failed' : null
+}
 
 export function orgEntryLabel(state: OrgSignInState | null, language: string, name: string): string {
   return (state?.entryLabel && resolveLocalizedText(state.entryLabel, language)) || name
+}
+
+/** Only an account issued for the same reported login can supply a missing display name. */
+export function orgAccountLabel(state: OrgSignInState | null, accounts: AISource[]): string | undefined {
+  const account = state?.account
+  const direct = state?.status !== 'active' ? accounts.find(orgAccountSignedInDirectly)?.user : undefined
+  const login = account?.username?.trim() || direct?.uid?.trim()
+  let name = account?.displayName?.trim() || direct?.name?.trim()
+  if (account && login && (!name || name === login)) {
+    name = accounts.find(source => !source.signedInWith && source.user?.uid === login)?.user?.name?.trim() || name
+  }
+  if (!login || !name || login === name || name.startsWith(`${login}(`) || name.startsWith(`${login}（`)) return name || login
+  return `${login}(${name})`
 }
 
 /** The organization's model account signed in through the account's own login, which holds its own token. */
@@ -34,13 +51,14 @@ export function orgSignInCardView(state: OrgSignInState | null, readFailed: bool
   const working = state?.capabilities.filter(c => c.status === 'ready') ?? []
   const expired = state?.capabilities.filter(c => c.status === 'expired') ?? []
   const nothingWorks = state?.status === 'signed-out' || working.length === 0
-  const notice: OrgSignInNotice | null = state?.withdrawalPending ? 'withdrawal'
-    : state?.status === 'unavailable' ? (state.unavailableReason ?? 'temporary')
+  const notice: OrgSignInNotice | null = signOutNotice(state) ?? (
+    state?.status === 'unavailable' ? (state.unavailableReason ?? 'temporary')
       : readFailed ? 'read-failed'
         : state?.credentialFailed ? 'issue-failed'
           : state?.status === 'loading' || state?.status === 'restoring' ? 'pending' : null
+  )
   const offerRetry = available && (notice === 'read-failed' || (desktop &&
-    (notice === 'withdrawal' || notice === 'temporary' || notice === 'issue-failed')))
+    (notice === 'withdrawal' || notice === 'sign-out-failed' || notice === 'temporary' || notice === 'issue-failed')))
   // A capability missing while others work is not part of this sign-in; signing in again would not add it.
   const offerSignIn = available && !notice && (organizationSignedIn || state?.status === 'signed-out') &&
     (nothingWorks || expired.length > 0)
@@ -48,19 +66,21 @@ export function orgSignInCardView(state: OrgSignInState | null, readFailed: bool
   const signedInDirectly = direct && !organizationSignedIn
   return {
     available, signedIn, signedInDirectly, working, expired, nothingWorks, notice, offerRetry, offerSignIn,
-    status: notice === 'withdrawal' ? 'withdrawal-pending' : state?.status ?? 'unavailable',
+    status: notice === 'withdrawal' ? 'withdrawal-pending' : notice === 'sign-out-failed' ? notice : state?.status ?? 'unavailable',
     tools: state?.boundTools ?? [],
   }
 }
 
 export type OrgModelAccountStatus = OrgCapabilityStatus | 'not-connected'
 
-export interface OrgModelAccountRow {
-  aiSourceType: string
-  label: string
-  description?: string
+export interface OrgModelAccountRow extends Pick<OrgModelAccountView, 'aiSourceType' | 'label' | 'description' | 'signedOutDescription' | 'requirement' | 'icon'> {
   /** Only `not-connected` is changed by retrying the account; the card's own actions cover the rest. */
   status: OrgModelAccountStatus
+}
+
+/** A row's one-line description in the reader's language; empty when the build gives none. */
+export function orgDescription(text: string | Record<string, string> | undefined, language: string): string {
+  return text ? resolveLocalizedText(text, language).trim() : ''
 }
 
 /**
@@ -79,7 +99,13 @@ export function orgModelAccountRows(
     const capability = state?.capabilities.find(item => item.id === entry.capability)?.status ?? 'missing'
     const status = orgAccountSignedInDirectly(account) ? 'ready'
       : capability !== 'ready' ? capability : account?.accessToken ? 'ready' : 'not-connected'
-    return { aiSourceType: entry.aiSourceType, label: entry.label, ...(entry.description ? { description: entry.description } : {}), status }
+    return {
+      aiSourceType: entry.aiSourceType, label: entry.label, status,
+      ...(entry.description ? { description: entry.description } : {}),
+      ...(entry.signedOutDescription ? { signedOutDescription: entry.signedOutDescription } : {}),
+      ...(entry.requirement ? { requirement: entry.requirement } : {}),
+      ...(entry.icon ? { icon: entry.icon } : {}),
+    }
   })
 }
 
@@ -89,7 +115,7 @@ export function orgModelAccountRows(
  * (desktop only, where signing in is possible).
  */
 export function orgSettingsPlacement(state: OrgSignInState | null, readFailed: boolean, desktop: boolean, hasAccount: boolean): 'card' | 'option' | 'none' {
-  if (hasAccount || state?.withdrawalPending) return 'card'
+  if (hasAccount || signOutNotice(state)) return 'card'
   if (!state) return readFailed ? 'card' : 'none'
   switch (state.status) {
     case 'active':
@@ -117,6 +143,8 @@ export type OrgSetupEntry =
 export function orgSetupEntryView(state: OrgSignInState | null, readFailed: boolean): OrgSetupEntry {
   if (!state && !readFailed) return { kind: 'checking' }
   if (state?.status === 'unconfigured') return { kind: 'direct' }
+  const unfinished = signOutNotice(state)
+  if (unfinished) return { kind: 'retry', notice: unfinished }
   if (state?.signingIn) return { kind: 'signing-in' }
   const view = orgSignInCardView(state, readFailed, true)
   if (view.notice === 'pending') return { kind: 'checking' }
@@ -186,7 +214,7 @@ export function orgIndicatorView(state: OrgSignInState | null, desktop: boolean,
   const view = orgSignInCardView(state, readFailed, desktop, direct)
   const { expired, notice, nothingWorks } = view
   const tone: OrgIndicatorTone = !view.available ? 'hidden' : notice === 'pending' ? 'pending' :
-    notice === 'withdrawal' || notice === 'issue-failed' ? 'attention' : notice ? 'muted' : view.signedInDirectly ? 'ok' :
+    notice === 'withdrawal' || notice === 'sign-out-failed' || notice === 'issue-failed' ? 'attention' : notice ? 'muted' : view.signedInDirectly ? 'ok' :
       nothingWorks || expired.length > 0 || mailboxSetup ? 'attention' : 'ok'
   return { ...view, tone, mailboxSetup }
 }

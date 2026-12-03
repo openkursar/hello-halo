@@ -8,7 +8,7 @@ import {
   type OrgSignInAlternative,
   type OrgToolCredential,
 } from '../../../shared/interfaces/enterprise-identity-provider'
-import type { OrgCapabilityView, OrgMailboxRefusalHelp, OrgModelAccountView, OrgSignInResult, OrgSignInState } from '../../../shared/types/enterprise-identity'
+import type { OrgCapabilityView, OrgMailboxRefusalHelp, OrgModelAccountView, OrgSignInRequest, OrgSignInResult, OrgSignInState } from '../../../shared/types/enterprise-identity'
 import { Emitter, type IDisposable } from '../../platform/event'
 import type { LoginWindow, LoginWindowOptions } from '../login-window'
 import { credentialFileOf, withdrawCredential, writeCredential } from './credential-slot'
@@ -92,6 +92,21 @@ export function toolCredentialBindings(
   }))
 }
 
+const MAX_DISPLAY_TEXT = 200
+
+/** A display text given as a string or a locale map; anything else is dropped. */
+export function displayText(value: unknown): string | Record<string, string> | undefined {
+  const usable = (text: unknown): text is string => typeof text === 'string' && !!text.trim() && text.length <= MAX_DISPLAY_TEXT
+  if (usable(value)) return value.trim()
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const entries = Object.entries(value).filter(([, text]) => usable(text)) as [string, string][]
+  return entries.length ? Object.fromEntries(entries) : undefined
+}
+
+export function iconName(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(value) ? value : undefined
+}
+
 function isProviderSnapshot(snapshot: unknown): snapshot is OrgProviderSnapshot {
   if (!snapshot || typeof snapshot !== 'object') return false
   const { phase, subject, capabilities, account } = snapshot as Partial<OrgProviderSnapshot>
@@ -133,6 +148,7 @@ interface AudienceState {
 }
 
 interface SignInAttempt {
+  chooseMethod: boolean
   result: Promise<OrgSignInResult>
   resolve: (result: OrgSignInResult) => void
   timeout: ReturnType<typeof setTimeout>
@@ -440,17 +456,27 @@ export class EnterpriseIdentityService {
     })
   }
 
-  signIn(): Promise<OrgSignInResult> {
-    if (this.attempt) {
-      this.attempt.window?.focus()
-      return this.attempt.result
+  focusSignIn(): void {
+    this.attempt?.window?.focus()
+  }
+
+  signIn(options: OrgSignInRequest = {}): Promise<OrgSignInResult> {
+    if (this.signOutTask || this.pendingSignOut) {
+      this.log.warn('[EnterpriseIdentity] Did not start sign-in before sign-out was confirmed', { scope: this.pendingSignOut ?? this.signOutScope })
+      return Promise.resolve('failed')
     }
-    if (this.signOutTask || this.pendingSignOut) return Promise.resolve('busy')
+    const chooseMethod = options.chooseMethod === true
+    if (this.attempt) {
+      this.focusSignIn()
+      if (this.attempt.chooseMethod === chooseMethod) return this.attempt.result
+      this.log.warn('[EnterpriseIdentity] Sign-in is busy with a different request', { chooseMethod })
+      return Promise.resolve('busy')
+    }
     if (this.disposed) return Promise.resolve('failed')
     let resolve!: SignInAttempt['resolve']
     const promise = new Promise<OrgSignInResult>(settle => { resolve = settle })
     const attempt: SignInAttempt = {
-      result: promise, resolve,
+      chooseMethod, result: promise, resolve,
       timeout: setTimeout(() => this.finishSignIn(attempt, 'expired', this.provider), this.options.signInTimeoutMs ?? SIGN_IN_TIMEOUT_MS),
     }
     attempt.timeout.unref?.()
@@ -470,7 +496,8 @@ export class EnterpriseIdentityService {
     }
     try {
       const alternatives = this.options.alternatives ?? []
-      const { flowId, url, origins } = await provider.beginSignIn(alternatives.length ? { alternatives } : undefined)
+      const options = { ...(alternatives.length ? { alternatives } : {}), ...(attempt.chooseMethod ? { chooseMethod: true } : {}) }
+      const { flowId, url, origins } = await provider.beginSignIn(Object.keys(options).length ? options : undefined)
       if (typeof flowId !== 'string' || !flowId) throw new Error('Missing sign-in flow ID')
       attempt.flowId = flowId
       if (this.attempt !== attempt) {
@@ -535,7 +562,21 @@ export class EnterpriseIdentityService {
     }
   }
 
-  signOut(scope: SignOutScope): Promise<OrgSignInState> {
+  signOutForSwitch(): Promise<OrgSignInState | 'busy' | 'sign-out-pending'> {
+    if (this.attempt) {
+      this.focusSignIn()
+      this.log.warn('[EnterpriseIdentity] Did not sign out to switch methods while a sign-in is in progress')
+      return Promise.resolve('busy')
+    }
+    if (this.pendingSignOut === 'device') {
+      this.log.warn('[EnterpriseIdentity] Did not switch methods while device unbinding is pending')
+      return Promise.resolve('sign-out-pending')
+    }
+    return this.signOut('session')
+  }
+
+  signOut(requestedScope: SignOutScope): Promise<OrgSignInState> {
+    const scope = this.pendingSignOut === 'device' ? 'device' : requestedScope
     if (this.signOutTask) {
       if (scope === 'device' && this.signOutScope === 'session') {
         return this.signOutTask.then(() => this.signOut('device'))
@@ -547,19 +588,24 @@ export class EnterpriseIdentityService {
     const task = Promise.resolve().then(() => this.performSignOut(scope)).finally(() => {
       this.signOutTask = undefined
       this.signOutScope = undefined
-      this.reconcile()
-    })
+      if (this.provider) this.reconcile()
+      else this.publish(this.baseState(this.state.status, this.state.unavailableReason))
+    }).then(() => this.state)
     this.signOutTask = task
     this.issuanceBlocked = true
+    if (this.state.pendingSignOut) {
+      const { pendingSignOut: _pendingSignOut, ...state } = this.state
+      this.publish(state)
+    }
     // The accounts that come with the sign-in end now, with the tool credentials.
     this.notifyAccounts()
     if (this.attempt) this.finishSignIn(this.attempt, 'cancelled', this.provider)
     return task
   }
 
-  private async performSignOut(scope: SignOutScope): Promise<OrgSignInState> {
+  private async performSignOut(scope: SignOutScope): Promise<void> {
     const prepared = await this.prepareCredentials()
-    if (this.disposed) return this.state
+    if (this.disposed) return
     const withdrawn = this.withdrawAll()
     await this.cookies?.withdraw()
     this.reconcile()
@@ -567,24 +613,23 @@ export class EnterpriseIdentityService {
       if (!this.provider) this.publish(this.baseState(this.state.status, this.state.unavailableReason))
       throw new Error('Tool credentials could not be removed')
     }
-    this.pendingSignOut = undefined
     await this.activate()
     const provider = this.provider
-    if (this.disposed) return this.state
+    if (this.disposed) return
     if (!provider) throw new Error('Organization sign-out could not be confirmed')
     if (scope === 'device' && !provider.supportsDeviceUnbind) {
+      this.pendingSignOut = undefined
       this.log.warn('[EnterpriseIdentity] Provider does not support device unbinding')
       throw new Error('Device unbinding is not available')
     }
     try {
       await provider.signOut(scope)
+      this.pendingSignOut = undefined
       this.signedOutLocally = true
     } catch {
       this.log.error('[EnterpriseIdentity] Provider did not confirm sign-out', { scope })
       throw new Error('Organization sign-out could not be confirmed')
     }
-    this.reconcile()
-    return this.state
   }
 
   dispose(): void {
@@ -621,6 +666,7 @@ export class EnterpriseIdentityService {
       boundTools,
       signingIn: !!this.attempt?.window,
       canUnbindDevice: false,
+      ...(!this.signOutTask && this.pendingSignOut ? { pendingSignOut: this.pendingSignOut } : {}),
       ...(withdrawalPending ? { withdrawalPending: true } : {}),
       ...(credentialFailed ? { credentialFailed: true } : {}),
     }
@@ -657,16 +703,21 @@ export class EnterpriseIdentityService {
     try {
       snapshot = provider.snapshot()
       if (!isProviderSnapshot(snapshot)) throw new Error('Invalid provider snapshot')
-      capabilities = provider.capabilityCatalog().map(({ id, label, description, requirement }) => {
+      capabilities = provider.capabilityCatalog().map(entry => {
+        const { id, label } = entry
         const capability = Object.hasOwn(snapshot.capabilities, id) ? snapshot.capabilities[id] : undefined
         const expiresAt = capability?.expiresAt
         const status = !capability ? 'missing' : capability.status === 'expired' ||
           (expiresAt !== undefined && expiresAt <= now) ? 'expired' : 'ready'
+        const description = displayText(entry.description)
+        const requirement = displayText(entry.requirement)
+        const icon = iconName(entry.icon)
         return {
           id, label, status,
-          ...(typeof description === 'string' && description ? { description } : {}),
-          ...(typeof requirement === 'string' && requirement ? { requirement } : {}),
           ...(expiresAt !== undefined ? { expiresAt } : {}),
+          ...(description ? { description } : {}),
+          ...(requirement ? { requirement } : {}),
+          ...(icon ? { icon } : {}),
         }
       })
       canUnbindDevice = provider.supportsDeviceUnbind === true
@@ -726,9 +777,12 @@ export class EnterpriseIdentityService {
     const mailboxKey = mailCapability && status === 'active' && !this.issuanceBlocked ? snapshot.subject : undefined
     this.syncMailbox(provider, mailboxKey, mailCapability?.status === 'ready', resetRetries)
     const mailbox = this.mailboxView()
+    const methodLabel = displayText(snapshot.method?.label)
+    const username = typeof snapshot.account?.username === 'string' ? snapshot.account.username.trim().slice(0, MAX_DISPLAY_TEXT) : ''
     this.publish({
       ...this.baseState(status),
-      ...(snapshot.account && status === 'active' ? { account: { displayName: snapshot.account.displayName } } : {}),
+      ...(snapshot.account && status === 'active' ? { account: { displayName: snapshot.account.displayName, ...(username ? { username } : {}) } } : {}),
+      ...(methodLabel && status === 'active' ? { method: { label: methodLabel } } : {}),
       capabilities,
       canUnbindDevice,
       ...(mailbox && this.options.mail ? { mailbox: {

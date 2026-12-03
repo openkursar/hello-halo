@@ -9,14 +9,14 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import type { OrgSignInState } from '../../../src/shared/types/enterprise-identity'
 import type { AISource } from '../../../src/shared/types/ai-sources'
 
-const env = vi.hoisted(() => ({ state: null as OrgSignInState | null }))
+const env = vi.hoisted(() => ({ desktop: true, state: null as OrgSignInState | null }))
 
 vi.mock('../../../src/renderer/i18n', () => ({
   useTranslation: () => ({ t: (text: string, values?: Record<string, unknown>) => text.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name] ?? '')) }),
   getCurrentLanguage: () => 'en',
 }))
 vi.mock('../../../src/renderer/api', () => ({ api: {} }))
-vi.mock('../../../src/renderer/api/transport', () => ({ isElectron: () => true }))
+vi.mock('../../../src/renderer/api/transport', () => ({ isElectron: () => env.desktop }))
 vi.mock('../../../src/renderer/stores/org-sign-in.store', () => {
   const store = () => ({ state: env.state, readFailed: false, lastResult: null, deviceCode: null, signIn: vi.fn(), signOut: vi.fn(), retry: vi.fn() })
   return { useOrgSignInStore: (select: (value: ReturnType<typeof store>) => unknown) => select(store()) }
@@ -61,6 +61,31 @@ describe('the organization card\'s sign-in action', () => {
 
   it('leads a card that is not signed in', () => {
     expect(signInButton(render())).toContain('bg-primary')
+  })
+
+  it.each(['device', 'session'] as const)('offers only local Retry, not another login or logout, for unconfirmed %s sign-out', pendingSignOut => {
+    env.state = { ...signedOut, pendingSignOut }
+    try {
+      for (const desktop of [true, false]) {
+        env.desktop = desktop
+        for (const account of [undefined, direct]) {
+          const html = render(account)
+          expect(html.match(/Could not confirm sign-out\. Please try again\./g)).toHaveLength(1)
+          expect(html.includes('>Retry</button>')).toBe(desktop)
+          expect(html.includes('Manage organization sign-in from the Halo desktop app.')).toBe(!desktop)
+          expect(html).not.toContain('org-account-sign-in')
+          expect(html).not.toContain('>Sign out</button>')
+        }
+      }
+    } finally {
+      env.desktop = true
+    }
+  })
+
+  it('keeps the earlier-access warning when withdrawal also failed', () => {
+    env.state = { ...signedOut, pendingSignOut: 'device', withdrawalPending: true }
+    expect(render()).toContain('Earlier access may still work until it expires.')
+    expect(render()).toContain('>Retry</button>')
   })
 })
 

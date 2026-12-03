@@ -17,16 +17,23 @@ export type OrgSignInStatus =
   /** At least one capability was obtained; see each capability's own status. */
   | 'active'
 
+export interface OrgSignInRequest {
+  /** Offer a choice without starting a method automatically. */
+  chooseMethod?: boolean
+}
+
 export type OrgCapabilityStatus = 'ready' | 'expired' | 'missing'
 
 export interface OrgCapabilityView {
   id: string
   label: string
-  description?: string
-  /** Shown while the capability is missing. */
-  requirement?: string
   status: OrgCapabilityStatus
   expiresAt?: number
+  /** Each client resolves these in its own interface language. */
+  description?: string | Record<string, string>
+  requirement?: string | Record<string, string>
+  /** A generic icon name; see `OrgCapabilityInfo.icon`. */
+  icon?: string
 }
 
 export interface OrgBoundToolView {
@@ -39,9 +46,16 @@ export interface OrgBoundToolView {
 export interface OrgModelAccountView {
   aiSourceType: string
   label: string
-  description?: string
   /** The capability the account comes with. */
   capability: string
+  /** Each client resolves these in its own interface language. */
+  description?: string | Record<string, string>
+  requirement?: string | Record<string, string>
+  /** Shown in place of `description` while signed out. */
+  signedOutDescription?: string | Record<string, string>
+  /** The alternative's name when this account is signed in on its own. */
+  directSignInLabel?: string | Record<string, string>
+  icon?: string
 }
 
 export interface OrgSignInState {
@@ -50,7 +64,9 @@ export interface OrgSignInState {
   name?: string
   /** Each client resolves the composer label in its own interface language. */
   entryLabel?: string | Record<string, string>
-  account?: { displayName: string }
+  account?: { displayName: string; username?: string }
+  /** How the person signed in, when the provider names it. */
+  method?: { label: string | Record<string, string> }
   /** Every capability the provider offers, in its order. */
   capabilities: OrgCapabilityView[]
   /** Model accounts the build names for the sign-in to list, in its order. */
@@ -62,6 +78,8 @@ export interface OrgSignInState {
   canUnbindDevice: boolean
   /** A bound tool has no valid issued credential after an issue failure. */
   credentialFailed?: boolean
+  /** The last sign-out did not complete. Retry must finish this scope before another login. */
+  pendingSignOut?: 'session' | 'device'
   /** Earlier credentials could not be isolated from their launchers. */
   withdrawalPending?: true
   unavailableReason?: 'incompatible' | 'temporary'

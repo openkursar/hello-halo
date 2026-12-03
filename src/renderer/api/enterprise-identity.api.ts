@@ -25,7 +25,9 @@ async function desktop<T>(operation: () => Promise<T>): Promise<T> {
 
 const requests: RpcClient<typeof enterpriseIdentityRpc> = {
   enterpriseIdentityState: () => isElectron() ? desktop(() => window.halo.enterpriseIdentityState()) : httpRequest('POST', '/api/enterprise-identity/state', {}),
-  enterpriseIdentitySignIn: () => isElectron() ? desktop(() => window.halo.enterpriseIdentitySignIn()) : httpRequest('POST', '/api/enterprise-identity/sign-in', {}),
+  enterpriseIdentitySignIn: input => isElectron() ? desktop(() => window.halo.enterpriseIdentitySignIn(input)) : httpRequest('POST', '/api/enterprise-identity/sign-in', {}),
+  enterpriseIdentityFocusSignIn: async () => isElectron() ? desktop(() => window.halo.enterpriseIdentityFocusSignIn()) : { success: false, error: 'Desktop sign-in only' },
+  enterpriseIdentitySignOutForSwitch: async () => isElectron() ? desktop(() => window.halo.enterpriseIdentitySignOutForSwitch()) : { success: false, error: 'Desktop sign-in only' },
   enterpriseIdentityRetry: () => isElectron() ? desktop(() => window.halo.enterpriseIdentityRetry()) : httpRequest('POST', '/api/enterprise-identity/retry', {}),
   enterpriseIdentitySignOut: input => isElectron() ? desktop(() => window.halo.enterpriseIdentitySignOut(input)) : httpRequest('POST', '/api/enterprise-identity/sign-out', input),
   enterpriseIdentityMailboxSavePassword: input => isElectron() ? desktop(() => window.halo.enterpriseIdentityMailboxSavePassword(input)) : httpRequest('POST', '/api/enterprise-identity/mailbox-save-password', {}),

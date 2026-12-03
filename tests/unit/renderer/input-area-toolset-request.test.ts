@@ -109,7 +109,7 @@ describe('automatic capabilities in the panel', () => {
     const render = mount(false)
     toolbar(render()).props.onAttachMenuToggle()
     const capabilities = panel(render()).props.sections.find((section: any) => section.id === 'capabilities')
-    expect(capabilities.hint).toBe('Used automatically when needed')
+    expect(capabilities.hint).toBe('AI will automatically use these when needed')
     const row = capabilities.items.find((item: any) => item.id === 'toolset:ai-browser')
     expect(row).toEqual(expect.objectContaining({ label: 'Web Control', description: 'AI works in your browser, with your signed-in sessions' }))
     expect(row).not.toHaveProperty('toggle')

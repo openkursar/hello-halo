@@ -21,7 +21,8 @@ import { useChatStore } from '../../stores/chat.store'
 import { useAppsStore } from '../../stores/apps.store'
 import { useSelectionAcceptsImages } from '../../hooks/useSelectionAcceptsImages'
 import { MessageRow } from '../chat/MessageRow'
-import { useStickToBottom, transcriptRowClass, captureTranscriptPosition, restoreTranscriptPosition } from '../chat/transcript'
+import { TranscriptTimeLabel } from '../chat/TranscriptTimeLabel'
+import { useStickToBottom, transcriptRowClass, showsTimeLabel, previousDrawn, captureTranscriptPosition, restoreTranscriptPosition } from '../chat/transcript'
 import { CompactNotice } from '../chat/CompactNotice'
 import { StreamingSection } from '../chat/StreamingSection'
 import { WorkViewMemoryProvider, useTranscriptWorkView } from '../chat/work-history/view-memory'
@@ -578,8 +579,9 @@ export function TeamSessionChat({
               </div>
             )}
 
-            {(loadState !== 'error' || messages.length > 0) && (renderMessages ? renderMessages(visibleMessages, hasStreaming ? thoughts : [], latestReply?.id) : visibleMessages.map(message => (
+            {(loadState !== 'error' || messages.length > 0) && (renderMessages ? renderMessages(visibleMessages, hasStreaming ? thoughts : [], latestReply?.id) : visibleMessages.map((message, index) => (
               <div key={message.clientKey ?? message.id} className={transcriptRowClass(message)}>
+                {showsTimeLabel(message, previousDrawn(visibleMessages, index)) && <TranscriptTimeLabel timestamp={message.timestamp} />}
                 <MessageRow message={message} hideBrowserLiveView hideTerminalOpen endingShownBelow={interruptedNoticeShown && message === latestReply}
                   streamedThoughts={message.id === latestReplyId ? streamedThoughts : undefined} />
               </div>

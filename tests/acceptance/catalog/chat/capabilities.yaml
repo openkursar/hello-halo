@@ -26,16 +26,16 @@ promises:
     en: A request body an assistant sends through the Halo API that is not valid UTF-8 is refused with how to fix it, and nothing is changed.
     zh: 助手通过 Halo API 发送的请求体如果不是合法的 UTF-8，会被拒绝并给出改法，且不改动任何内容。
   on-demand-context:
-    en: Ordinary native conversations started on a model from the on-demand list carry only a concise browser and terminal directory. Requested operations receive complete definitions and service guidance through discovery before execution without changing the fixed tool declaration prefix. Other models receive the browser and terminal tools declared directly, and a conversation that started that way keeps them declared after moving to a model on the list.
-    zh: 在按需名单内的模型上开始的普通原生对话只携带简短浏览器和终端目录；请求操作时，执行前通过发现获得完整工具定义与服务指引，固定工具声明前缀不变。其他模型直接获得浏览器和终端工具声明；以这种方式开始的对话换到名单内模型后仍保持直接声明。
+    en: Native conversations receive AI Browser tools directly whenever available. On a model from the on-demand list, a new conversation discovers terminal definitions and service guidance before its first terminal operation without changing the fixed tool declarations. Other models receive the terminal tools directly; a conversation that started that way keeps them declared after moving to a model on the list.
+    zh: AI 浏览器可用时，原生对话直接获得浏览器工具。在按需名单内的模型上，新对话在第一次使用终端前通过发现获得工具定义与服务指引，不改变固定工具声明。其他模型直接获得终端工具；以这种方式开始的对话换到名单内模型后仍保持直接声明。
   compatibility:
     en: Core capabilities remain available in legacy and other-engine conversations; explicit tool restrictions and caller policies remain effective.
     zh: 旧会话及其他引擎会话同样可使用核心能力；明确的工具禁用和调用者策略继续生效。
 scenarios:
   - id: chat.capabilities.ordinary-context
     title:
-      en: Keep ordinary conversation free of unused browser and terminal definitions
-      zh: 普通对话不加载无关浏览器与终端定义
+      en: Declare browser tools directly and leave terminal tools on demand in ordinary conversation
+      zh: 普通对话直接声明浏览器工具，终端工具仍按需加载
     verifies: [on-demand-context, core-api, automatic]
     platforms: [darwin, win32, linux]
     profiles: [regression]
@@ -48,14 +48,14 @@ scenarios:
     steps:
       - Send an ordinary arithmetic question and inspect the actual provider request.
     expected:
-      - Browser and terminal service names remain discoverable without their full schemas or long workflow chapters.
+      - Browser tools are declared in the first request; terminal tools are discoverable without their full schemas or long workflow chapters in that request.
       - No discovery or enablement call is added for the ordinary task.
       - Documentation, Halo API and collaboration tools remain eagerly advertised.
     notes: Binding prepared for actual app execution; discovery alone is not runtime evidence. The scripted arithmetic response does not establish live-model tool selection quality.
   - id: chat.capabilities.browser-discovery
     title:
-      en: Discover browser guidance before navigating and repeatedly editing a local page
-      zh: 导航前发现浏览器指引并反复编辑本地页面
+      en: Navigate directly and repeatedly edit a local page with browser tools
+      zh: 直接使用浏览器导航并反复编辑本地页面
     verifies: [on-demand-context, automatic]
     platforms: [darwin, win32, linux]
     profiles: [regression]
@@ -66,11 +66,11 @@ scenarios:
     preconditions:
       - A fresh isolated app uses a controlled loopback page and the local scripted model with a model id from the on-demand list.
     steps:
-      - Discover navigation, open the page before taking a snapshot, fill Draft, resnapshot, replace Draft and resnapshot again.
+      - Open the page before taking a snapshot, fill Draft, resnapshot, replace Draft and resnapshot again.
     expected:
-      - Actual model requests receive complete discovered definitions and full service guidance before execution.
+      - The first model request declares browser tools, and all browser calls run directly without tool search.
       - Both edited values appear in the real page snapshots.
-      - Tool declarations and the system prefix remain fixed, and service guidance is not duplicated by later discoveries.
+      - Tool declarations and the system prefix remain fixed.
       - No capability switch or enablement request is needed.
     notes: Native ordinary-chat scope only; no external engine, digital-human browser journey or live-model selection claim. Prepared binding is not runtime proof until executed.
   - id: chat.capabilities.terminal-discovery

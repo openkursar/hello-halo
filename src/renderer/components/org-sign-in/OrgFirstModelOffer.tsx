@@ -11,6 +11,8 @@ import { orgSignInOffered } from '../../api/enterprise-identity.api'
 import { useOrgSignInStore } from '../../stores/org-sign-in.store'
 import { orgEntryLabel, orgFirstModelOffer } from './org-sign-in-view'
 import { OrgSignInProgress } from './OrgSignInProgress'
+import { OrgSwitchConfirm } from './OrgSwitchConfirm'
+import { useOrgSwitchConfirmation } from './useOrgSwitchConfirmation'
 
 export function canOfferFirstModel() {
   return orgSignInOffered() && isElectron()
@@ -28,9 +30,11 @@ export function OrgFirstModelOffer({ onOtherSource, fallback }: { onOtherSource:
   const { t } = useTranslation()
   const { state, account } = useOrgFirstModelOffer()
   const signIn = useOrgSignInStore(s => s.signIn)
+  const confirmation = useOrgSwitchConfirmation()
   if (!account) return <>{fallback}</>
   const name = state?.name || t('Organization')
   const entry = orgEntryLabel(state, getCurrentLanguage(), name)
+  const signedIn = state?.status === 'active'
   return (
     <div className="p-3">
       <div className="rounded-lg bg-secondary/60 p-3" data-testid="org-model-offer">
@@ -42,14 +46,19 @@ export function OrgFirstModelOffer({ onOtherSource, fallback }: { onOtherSource:
         <p className="mt-1 text-xs text-muted-foreground">
           {t('No setup needed — sign in and start. The same sign-in also opens {{entry}}.', { entry })}
         </p>
-        <button
-          type="button"
-          disabled={state?.signingIn}
-          onClick={() => void signIn()}
-          className="mt-3 w-full min-h-11 rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:opacity-60 sm:min-h-9"
-        >
-          {state?.signingIn ? t('Waiting for sign-in…') : state?.status === 'active' ? t('Switch') : name}
-        </button>
+        {confirmation.confirming && signedIn ? (
+          <div className="mt-3"><OrgSwitchConfirm onCancel={confirmation.cancel} onComplete={confirmation.close} /></div>
+        ) : (
+          <button
+            ref={confirmation.triggerRef}
+            type="button"
+            disabled={state?.signingIn}
+            onClick={() => signedIn ? confirmation.open() : void signIn()}
+            className="mt-3 w-full min-h-11 rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:opacity-60 sm:min-h-9"
+          >
+            {state?.signingIn ? t('Waiting for sign-in…') : signedIn ? t('Switch') : name}
+          </button>
+        )}
         <OrgSignInProgress className="mt-2 text-xs" />
       </div>
       <button type="button" onClick={onOtherSource}

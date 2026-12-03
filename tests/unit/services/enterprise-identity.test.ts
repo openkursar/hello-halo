@@ -26,7 +26,7 @@ import {
   toolCredentialBindings,
   type EnterpriseToolBindingConfig,
 } from '../../../src/main/services/enterprise-identity/service'
-import type { EnterpriseIdentityProvider, OrgProviderSnapshot, OrgSignInOutcome, OrgToolCredential } from '../../../src/shared/interfaces/enterprise-identity-provider'
+import type { EnterpriseIdentityProvider, OrgCapabilityInfo, OrgProviderSnapshot, OrgSignInOutcome, OrgToolCredential } from '../../../src/shared/interfaces/enterprise-identity-provider'
 import type { LoginWindowOptions } from '../../../src/main/services/login-window'
 
 const BINDINGS: EnterpriseToolBindingConfig[] = [
@@ -56,7 +56,7 @@ class FakeProvider implements EnterpriseIdentityProvider {
   readonly issueCredential = vi.fn(async (audience: string) => ({ token: `mock-${audience}`, expiresAt: Date.now() + 60_000 }))
 
   snapshot() { return this.current }
-  capabilityCatalog() { return [{ id: 'intranet', label: 'Intranet' }, { id: 'mail', label: 'Mail' }] }
+  capabilityCatalog(): OrgCapabilityInfo[] { return [{ id: 'intranet', label: 'Intranet' }, { id: 'mail', label: 'Mail' }] }
   onDidChange(listener: () => void) {
     this.listeners.add(listener)
     return { dispose: () => this.listeners.delete(listener) }
@@ -295,7 +295,8 @@ describe('organization tool credentials', () => {
     expect(launcherToken('mail')).toBeUndefined()
     expect(service.peekState().status).toBe('active')
     expect(service.peekState().withdrawalPending).toBeUndefined()
-    expect((await service.signOut('session')).status).toBe('signed-out')
+    expect((await service.retry()).status).toBe('signed-out')
+    expect(provider.signOut.mock.calls).toEqual([['session'], ['session']])
   })
   it('caps expiry and withdraws only the audience for the expired or missing capability', async () => {
     const service = newService()
@@ -395,6 +396,90 @@ describe('organization tool credentials', () => {
     expect(provider.issueCredential).toHaveBeenCalledTimes(6)
     expect(launcherToken('code-host')).toBe('recovered')
     expect(service.peekState().credentialFailed).toBeUndefined()
+  })
+
+  it.each(['session', 'device'] as const)('retries an unconfirmed %s sign-out without reopening access', async scope => {
+    provider.current = active()
+    const service = newService()
+    service.getState()
+    await flush()
+    provider.signOut.mockRejectedValueOnce(new Error('offline'))
+    await expect(service.signOut(scope)).rejects.toThrow('could not be confirmed')
+    provider.set(active())
+    expect(launcherToken('code-host')).toBeUndefined()
+    await expect(service.issueAccountCredential('model', 'intranet')).resolves.toBeUndefined()
+    expect(provider.issueCredential).toHaveBeenCalledTimes(2)
+    provider.terminal.resolve('succeeded')
+    await expect(service.signIn()).resolves.toBe('failed')
+    expect(provider.beginSignIn).not.toHaveBeenCalled()
+    await expect(service.retry()).resolves.toMatchObject({ status: 'signed-out' })
+    expect(provider.signOut.mock.calls).toEqual([[scope], [scope]])
+    await expect(service.signIn({ chooseMethod: true })).resolves.toBe('succeeded')
+  })
+
+  it.each(['session', 'device'] as const)('publishes an unconfirmed %s exit only while it needs a retry', async scope => {
+    provider.current = active()
+    const service = newService()
+    const changed = vi.fn()
+    service.onDidChange(changed)
+    service.getState()
+    await flush()
+    provider.signOut.mockRejectedValueOnce(new Error('offline'))
+    const first = service.signOut(scope)
+    expect(service.getState()).not.toHaveProperty('pendingSignOut')
+    await expect(first).rejects.toThrow('could not be confirmed')
+    expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ pendingSignOut: scope }))
+    expect(service.getState()).toMatchObject({ pendingSignOut: scope, status: 'active' })
+    provider.set({ phase: 'settled', capabilities: {} })
+    expect(service.getState()).toMatchObject({ pendingSignOut: scope, status: 'signed-out' })
+    const confirmation = deferred<void>()
+    provider.signOut.mockReturnValueOnce(confirmation.promise)
+    const retry = service.retry()
+    await flush()
+    expect(service.getState()).not.toHaveProperty('pendingSignOut')
+    expect(provider.signOut.mock.calls).toEqual([[scope], [scope]])
+    confirmation.resolve()
+    const result = await retry
+    expect(result).toBe(service.getState())
+    expect(result.status).toBe('signed-out')
+    expect(result).not.toHaveProperty('pendingSignOut')
+  })
+
+  it('keeps a pending device unbind when a switch is requested with the provider offline', async () => {
+    const load = vi.fn(async () => provider).mockRejectedValueOnce(new Error('offline'))
+    const service = newService({ loadProvider: load })
+    await expect(service.signOut('device')).rejects.toThrow('could not be confirmed')
+    await expect(service.signOutForSwitch()).resolves.toBe('sign-out-pending')
+    expect(provider.signOut).not.toHaveBeenCalled()
+    expect(load).toHaveBeenCalledOnce()
+    expect(service.getState()).toMatchObject({ status: 'unavailable', pendingSignOut: 'device' })
+    await flush()
+    expect(service.getState()).toMatchObject({ status: 'signed-out', pendingSignOut: 'device' })
+    await expect(service.retry()).resolves.toMatchObject({ status: 'signed-out' })
+    expect(provider.signOut.mock.calls).toEqual([['device']])
+  })
+
+  it.each([
+    ['device', 'session'],
+    ['session', 'device'],
+  ] as const)('never loses device unbinding when a failed %s exit is followed by %s', async (first, next) => {
+    const service = newService()
+    provider.signOut.mockRejectedValueOnce(new Error('offline'))
+    await expect(service.signOut(first)).rejects.toThrow('could not be confirmed')
+    expect(service.getState().pendingSignOut).toBe(first)
+    await expect(service.signOut(next)).resolves.toMatchObject({ status: 'signed-out' })
+    expect(provider.signOut.mock.calls).toEqual([[first], ['device']])
+    expect(service.getState()).not.toHaveProperty('pendingSignOut')
+  })
+
+  it('can still sign in after requesting device unbinding from a provider without it', async () => {
+    Object.assign(provider, { supportsDeviceUnbind: false })
+    const service = newService()
+    await expect(service.signOut('device')).rejects.toThrow('not available')
+    await expect(service.retry()).resolves.toMatchObject({ status: 'signed-out' })
+    expect(provider.signOut).not.toHaveBeenCalled()
+    provider.terminal.resolve('succeeded')
+    await expect(service.signIn()).resolves.toBe('succeeded')
   })
 
   it('removes files before device unbinding and on quit', async () => {
@@ -542,6 +627,55 @@ describe('organization sign-in lifetime', () => {
     expect(service.getState().status).toBe('signed-out')
   })
 
+  it.each([false, true])('shares only a matching sign-in request (chooseMethod: %s)', async chooseMethod => {
+    const service = newService()
+    const first = service.signIn(chooseMethod ? { chooseMethod } : undefined)
+    await flush()
+    expect(service.signIn({ chooseMethod })).toBe(first)
+    const other = service.signIn({ chooseMethod: !chooseMethod })
+    expect(window.focus).toHaveBeenCalledTimes(2)
+    provider.terminal.resolve('succeeded')
+    await expect(other).resolves.toBe('busy')
+    await expect(first).resolves.toBe('succeeded')
+    expect(openWindow).toHaveBeenCalledOnce()
+    expect(provider.beginSignIn).toHaveBeenCalledOnce()
+  })
+
+  it('focuses only an existing sign-in window without activating or starting a sign-in', async () => {
+    const service = newService()
+    service.focusSignIn()
+    expect(loadProvider).not.toHaveBeenCalled()
+    const first = service.signIn()
+    service.focusSignIn()
+    expect(window.focus).not.toHaveBeenCalled()
+    await flush()
+    service.focusSignIn()
+    expect(window.focus).toHaveBeenCalledOnce()
+    provider.terminal.resolve('succeeded')
+    await first
+    service.focusSignIn()
+    expect(openWindow).toHaveBeenCalledOnce()
+    expect(provider.beginSignIn).toHaveBeenCalledOnce()
+    expect(window.focus).toHaveBeenCalledOnce()
+  })
+
+  it('does not cancel a sign-in for a switch, even before its window opens', async () => {
+    const service = newService()
+    const first = service.signIn()
+    await expect(service.signOutForSwitch()).resolves.toBe('busy')
+    await flush()
+    await expect(service.signOutForSwitch()).resolves.toBe('busy')
+    expect(window.focus).toHaveBeenCalledOnce()
+    expect(provider.signOut).not.toHaveBeenCalled()
+    expect(provider.cancelSignIn).not.toHaveBeenCalled()
+    provider.terminal.resolve('succeeded')
+    await expect(first).resolves.toBe('succeeded')
+    const signOut = service.signOutForSwitch()
+    await expect(service.signIn()).resolves.toBe('failed')
+    await expect(signOut).resolves.toMatchObject({ status: 'signed-out' })
+    expect(provider.signOut.mock.calls).toEqual([['session']])
+  })
+
   it('treats a choice that was not offered as a failed sign-in', async () => {
     const service = newService()
     const result = service.signIn()
@@ -550,6 +684,43 @@ describe('organization sign-in lifetime', () => {
     provider.terminal.resolve({ alternative: 'model-direct' })
     expect(await result).toBe('failed')
     expect(provider.cancelSignIn.mock.calls).toEqual([['flow']])
+  })
+
+  it('asks the provider for a choice of method when the person switches, beside any alternatives', async () => {
+    const alternatives = [{ id: 'model-direct', label: 'Model account' }]
+    const service = newService({ alternatives })
+    void service.signIn({ chooseMethod: true })
+    await flush()
+    expect(provider.beginSignIn).toHaveBeenCalledWith({ alternatives, chooseMethod: true })
+    provider.terminal.resolve('cancelled')
+    await flush()
+    void newService().signIn({ chooseMethod: true })
+    await flush()
+    expect(provider.beginSignIn).toHaveBeenLastCalledWith({ chooseMethod: true })
+  })
+
+  it('shows the way the person signed in and each capability\'s details, dropping what is invalid', async () => {
+    vi.spyOn(provider, 'capabilityCatalog').mockReturnValue([
+      { id: 'intranet', label: 'Intranet', icon: 'server', description: { en: 'Tickets', 'zh-CN': '工单', fr: 42 as never } },
+      { id: 'mail', label: 'Mail', icon: 'Bad Icon', description: '' },
+    ])
+    provider.current = { ...active(), account: { username: 'member', displayName: 'Example Member' }, method: { label: '  Phone scan  ' } }
+    const service = newService()
+    service.getState()
+    await flush()
+    const state = service.getState()
+    expect(state.method).toEqual({ label: 'Phone scan' })
+    expect(state.account).toEqual({ username: 'member', displayName: 'Example Member' })
+    expect(state).not.toHaveProperty('subject')
+    expect(state.capabilities).toEqual([
+      { id: 'intranet', label: 'Intranet', status: 'ready', icon: 'server', description: { en: 'Tickets', 'zh-CN': '工单' } },
+      { id: 'mail', label: 'Mail', status: 'ready' },
+    ])
+    provider.set({ ...active(), method: { label: 7 as never } })
+    expect(service.getState().method).toBeUndefined()
+    await service.signOut('session')
+    expect(service.getState()).toMatchObject({ status: 'signed-out', capabilities: [{ id: 'intranet', status: 'missing', icon: 'server' }, { id: 'mail', status: 'missing' }] })
+    expect(service.getState().method).toBeUndefined()
   })
 
   it('prunes local expiry on resume before a deduplicated verification that may fail', async () => {

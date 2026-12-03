@@ -1,5 +1,5 @@
 import { rpcMethod } from '../define'
-import type { OrgMailboxActionResult, OrgSignInResult, OrgSignInState } from '../../types/enterprise-identity'
+import type { OrgMailboxActionResult, OrgSignInRequest, OrgSignInResult, OrgSignInState } from '../../types/enterprise-identity'
 
 /**
  * Organization sign-in. Nothing here carries a proof, ticket or credential.
@@ -8,8 +8,15 @@ import type { OrgMailboxActionResult, OrgSignInResult, OrgSignInState } from '..
 export const enterpriseIdentityRpc = {
   /** Current state; in a configured build the first call starts loading the provider. */
   enterpriseIdentityState: rpcMethod<[], OrgSignInState>('enterprise-identity:state'),
-  /** Opens the provider's page in an isolated window (desktop only) and resolves when that attempt ends. */
-  enterpriseIdentitySignIn: rpcMethod<[], OrgSignInResult>('enterprise-identity:sign-in'),
+  /**
+   * Opens the provider's page in an isolated window (desktop only) and resolves when that attempt ends.
+   * `chooseMethod`: the person, already signed out, is switching how they sign in.
+   */
+  enterpriseIdentitySignIn: rpcMethod<[input?: OrgSignInRequest], OrgSignInResult>('enterprise-identity:sign-in'),
+  /** Never creates a window or starts a sign-in. */
+  enterpriseIdentityFocusSignIn: rpcMethod<[], void>('enterprise-identity:focus-sign-in'),
+  /** Does not interrupt a sign-in started by another caller. Keeps device trust. */
+  enterpriseIdentitySignOutForSwitch: rpcMethod<[], OrgSignInState | 'busy' | 'sign-out-pending'>('enterprise-identity:sign-out-for-switch'),
   enterpriseIdentityRetry: rpcMethod<[], OrgSignInState>('enterprise-identity:retry'),
   enterpriseIdentitySignOut: rpcMethod<[input: { scope: 'session' | 'device' }], OrgSignInState>('enterprise-identity:sign-out'),
   /**

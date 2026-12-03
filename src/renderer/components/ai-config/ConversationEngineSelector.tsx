@@ -88,10 +88,9 @@ export function ConversationEngineSelector({ conversation, spaceId }: { conversa
   }
 
   return <div className="space-y-2 px-1 py-2 text-xs">
-    <label htmlFor={`conversation-engine-${conversation.id}`} className="font-medium text-foreground">{t('Conversation engine')}</label>
     <p className="text-muted-foreground">{t('Current engine: {{engine}}', { engine: labels[current] })}</p>
     <select
-      id={`conversation-engine-${conversation.id}`}
+      aria-label={t('Conversation engine')}
       value={draft}
       disabled={loading || saving || !report}
       onChange={event => {

@@ -5,10 +5,10 @@ import { dirname, join } from 'path'
 import { pathToFileURL } from 'url'
 import type { EnterpriseIdentityProvider, OrgMailbox, OrgSignInAlternative, OrgToolCredential } from '../../../shared/interfaces/enterprise-identity-provider'
 import { resolveLocalizedText } from '../../../shared/types/ai-sources'
-import type { OrgModelAccountView, OrgSignInResult, OrgSignInState } from '../../../shared/types/enterprise-identity'
+import type { OrgModelAccountView, OrgSignInRequest, OrgSignInResult, OrgSignInState } from '../../../shared/types/enterprise-identity'
 import { getEnterpriseIdentityConfig, getEnterpriseMailConfig, getProductConfigPath, type EnterpriseModelAccountConfig } from '../../foundation/product-config'
 import { openLoginWindow } from '../login-window'
-import { EnterpriseIdentityService, OrgMailboxError, toolCredentialBindings, type OrgAccountsView, type OrgMailboxView, type ToolCredentialBinding } from './service'
+import { displayText, EnterpriseIdentityService, iconName, OrgMailboxError, toolCredentialBindings, type OrgAccountsView, type OrgMailboxView, type ToolCredentialBinding } from './service'
 import type { BrowserCookieStore } from './browser-cookies'
 
 export interface EnterpriseIdentityHostOptions {
@@ -108,8 +108,20 @@ export function modelAccountViews(accounts: EnterpriseModelAccountConfig[] | und
     if (typeof aiSourceType !== 'string' || !aiSourceType || typeof account.capability !== 'string' || !account.capability || !account.label || seen.has(aiSourceType)) return []
     seen.add(aiSourceType)
     const label = resolveLocalizedText(account.label, locale)
-    const description = account.description ? resolveLocalizedText(account.description, locale) : ''
-    return label ? [{ aiSourceType, label, ...(description ? { description } : {}), capability: account.capability }] : []
+    if (!label) return []
+    const description = displayText(account.description)
+    const signedOutDescription = displayText(account.signedOutDescription)
+    const requirement = displayText(account.requirement)
+    const directSignInLabel = displayText(account.directSignIn?.label)
+    const icon = iconName(account.icon)
+    return [{
+      aiSourceType, label, capability: account.capability,
+      ...(description ? { description } : {}),
+      ...(signedOutDescription ? { signedOutDescription } : {}),
+      ...(requirement ? { requirement } : {}),
+      ...(directSignInLabel ? { directSignInLabel } : {}),
+      ...(icon ? { icon } : {}),
+    }]
   })
 }
 
@@ -250,8 +262,18 @@ export async function retryEnterpriseIdentity(): Promise<OrgSignInState> {
   return (await getService()?.retry()) ?? peekEnterpriseIdentityState()
 }
 
-export function signInEnterpriseIdentity(): Promise<OrgSignInResult> {
-  return getService()?.signIn() ?? Promise.resolve('failed')
+export function signInEnterpriseIdentity(options?: OrgSignInRequest): Promise<OrgSignInResult> {
+  return getService()?.signIn(options) ?? Promise.resolve('failed')
+}
+
+export function focusEnterpriseIdentitySignIn(): void {
+  service?.focusSignIn()
+}
+
+export async function signOutEnterpriseIdentityForSwitch(): Promise<OrgSignInState | 'busy' | 'sign-out-pending'> {
+  const identity = getService()
+  if (!identity) throw new Error('Organization sign-out is not available')
+  return identity.signOutForSwitch()
 }
 
 export async function signOutEnterpriseIdentity(scope: 'session' | 'device'): Promise<OrgSignInState> {

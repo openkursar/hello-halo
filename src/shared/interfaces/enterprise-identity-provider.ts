@@ -12,16 +12,20 @@
  * audience, which goes to the bound tool's process and nowhere else.
  */
 
+import type { OrgSignInRequest } from '../types/enterprise-identity'
+
 export const ENTERPRISE_IDENTITY_CONTRACT_VERSION = 2
 
 /** A capability the provider can grant, with its display name in the user's language. */
 export interface OrgCapabilityInfo {
   id: string
   label: string
-  /** One short line on what it covers, in the same language as the label. */
-  description?: string
-  /** What it takes to obtain it, shown only while it has not been obtained. */
-  requirement?: string
+  /** One line under the label, such as what it opens; a string or `{ "en": …, "zh-CN": … }`. */
+  description?: string | Record<string, string>
+  /** What is needed to access this capability, shown only while signed out. */
+  requirement?: string | Record<string, string>
+  /** One of Halo's generic icon names ("server", "mail", "sparkles", "briefcase"); others show a neutral icon. */
+  icon?: string
 }
 
 export interface OrgCapabilityState {
@@ -47,7 +51,9 @@ export interface OrgProviderSnapshot {
    */
   subject?: string
   /** Display only; never given to the model. */
-  account?: { displayName: string }
+  account?: { displayName: string; username?: string }
+  /** Display only: how the person signed in, when the provider offers more than one way. */
+  method?: { label: string | Record<string, string> }
   /** Capabilities obtained in this or an earlier sign-in; an absent id was never obtained. */
   capabilities: Record<string, OrgCapabilityState>
 }
@@ -66,7 +72,7 @@ export interface OrgSignInAlternative {
   description?: string
 }
 
-export interface OrgSignInOptions {
+export interface OrgSignInOptions extends OrgSignInRequest {
   /** Offer these beside the provider's own ways in; absent or empty offers none. */
   alternatives?: OrgSignInAlternative[]
 }

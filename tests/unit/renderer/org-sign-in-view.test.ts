@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { joinLabels, orgAccountSignedInDirectly, orgCardAccount, orgFirstModelOffer, orgIndicatorView, orgMailByHandCapability, orgMailboxSetupCapability, orgMailboxUsesClientPassword, orgModelAccountRows, organizationOptionIndex, orgSettingsPlacement, orgSetupEntryView, orgSignInCardView } from '../../../src/renderer/components/org-sign-in/org-sign-in-view'
+import { joinLabels, orgAccountLabel, orgAccountSignedInDirectly, orgCardAccount, orgFirstModelOffer, orgIndicatorView, orgMailByHandCapability, orgMailboxSetupCapability, orgMailboxUsesClientPassword, orgModelAccountRows, organizationOptionIndex, orgSettingsPlacement, orgSetupEntryView, orgSignInCardView } from '../../../src/renderer/components/org-sign-in/org-sign-in-view'
 import type { OrgSignInState } from '../../../src/shared/types/enterprise-identity'
+import type { AISource } from '../../../src/renderer/types'
 
 const base: OrgSignInState = {
   status: 'active',
@@ -26,6 +27,23 @@ describe('orgSignInCardView', () => {
     })
     expect(orgIndicatorView(state, true)).toMatchObject({ notice: 'withdrawal', tone: 'attention', offerRetry: true })
     expect(orgSignInCardView({ ...state, withdrawalPending: undefined, boundTools: [] }, false, true).status).toBe('signed-out')
+  })
+
+  it.each(['session', 'device'] as const)('keeps recovery for an unconfirmed %s sign-out ahead of stale provider state', pendingSignOut => {
+    for (const status of ['signed-out', 'active', 'unavailable'] as const) {
+      const state: OrgSignInState = {
+        ...base, status, pendingSignOut, unavailableReason: 'incompatible',
+        modelAccounts: [{ aiSourceType: 'cloud', label: 'Models', capability: 'mail' }],
+      }
+      expect(orgSettingsPlacement(state, false, true, false)).toBe('card')
+      expect(orgSettingsPlacement(state, false, false, false)).toBe('card')
+      expect(orgSignInCardView(state, false, true)).toMatchObject({ notice: 'sign-out-failed', offerRetry: true, offerSignIn: false })
+      expect(orgSignInCardView(state, true, false, true)).toMatchObject({ notice: 'sign-out-failed', offerRetry: false, offerSignIn: false })
+      expect(orgSetupEntryView(state, false)).toEqual({ kind: 'retry', notice: 'sign-out-failed' })
+      expect(orgFirstModelOffer(state, false, true, false)).toBeUndefined()
+      expect(orgIndicatorView(state, true).tone).toBe('attention')
+      expect(orgSignInCardView({ ...state, withdrawalPending: true }, false, true).notice).toBe('withdrawal')
+    }
   })
 
   it('offers recovery for initial read, temporary availability, or issuance failure, but not incompatibility', () => {
@@ -225,6 +243,14 @@ describe('the model account signed in through its own login', () => {
     expect(orgSignInCardView(signedOut, false, true, true)).toMatchObject({ signedIn: true, signedInDirectly: true, offerSignIn: true })
     expect(orgSignInCardView(signedOut, false, true, false)).toMatchObject({ signedIn: false, signedInDirectly: false, offerSignIn: true })
     expect(orgSignInCardView({ ...signedOut, status: 'active' }, false, true, true).signedInDirectly).toBe(false)
+  })
+
+  it('names the directly signed-in account until the organization session is active', () => {
+    const accounts = [{ ...direct, id: 'a', user: { uid: 'alice', name: 'Alice' } }] as unknown as AISource[]
+    for (const status of ['signed-out', 'loading', 'restoring', 'unavailable'] as const) {
+      expect(orgAccountLabel({ ...signedOut, status }, accounts)).toBe('alice(Alice)')
+    }
+    expect(orgAccountLabel({ ...signedOut, status: 'active' }, accounts)).toBeUndefined()
   })
 
   it('still signs out only the account while the organization sign-in is unavailable', () => {

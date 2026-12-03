@@ -7,6 +7,7 @@ import { navigateToChat } from '../fixtures/helpers'
 import { initialUserInput, type ModelRequest, type ModelReply } from '../fixtures/acceptance-model'
 import { test as browserTest, snapshotUid } from '../fixtures/acceptance-browser-work'
 import { ON_DEMAND_SCRIPTED_MODEL } from '../fixtures/acceptance-scripted-model'
+import { isTerminalAvailable } from '../../../src/main/services/ai-terminal/available'
 
 test.use({ scriptedModel: ON_DEMAND_SCRIPTED_MODEL })
 
@@ -41,11 +42,13 @@ function capabilityResult(request: ModelRequest, index: number): string {
   return result.text
 }
 
-function assertDeferredCapabilities(request: ModelRequest) {
-  expect(request.tools.some(name => /__(?:browser|terminal)_/.test(name))).toBe(false)
+function assertCapabilityDeclarations(request: ModelRequest) {
+  for (const name of ['browser_navigate', 'browser_snapshot', 'browser_fill']) {
+    expect(request.tools.some(tool => tool.endsWith(`__${name}`))).toBe(true)
+  }
+  expect(request.tools.some(name => name.includes('__terminal_'))).toBe(false)
   expect(request.tools).toEqual(expect.arrayContaining(['ToolSearch', 'CallTool']))
-  expect(request.text).toContain('ai-browser')
-  expect(request.text).toContain('ai-terminal')
+  expect(request.text.includes('ai-terminal')).toBe(isTerminalAvailable())
   const wire = JSON.stringify(request.body)
   expect(wire).not.toContain('## AI Terminal')
   expect(wire).not.toContain('### Core Workflow')
@@ -55,7 +58,7 @@ function assertDeferredCapabilities(request: ModelRequest) {
 }
 
 function assertStableDiscovery(requests: ModelRequest[], service: string) {
-  assertDeferredCapabilities(requests[0])
+  assertCapabilityDeclarations(requests[0])
   for (const request of requests) {
     expect(request.body.tools).toEqual(requests[0].body.tools)
     expect(request.body.system).toEqual(requests[0].body.system)
@@ -93,7 +96,7 @@ function assertStableDiscovery(requests: ModelRequest[], service: string) {
 async function assertAutomaticCapabilities(window: import('@playwright/test').Page) {
   await window.getByRole('button', { name: menuButton, exact: true }).click()
   const capabilities = window.getByRole('group', { name: 'Capabilities', exact: true })
-  await expect(capabilities).toContainText('Used automatically when needed')
+  await expect(capabilities).toContainText('AI will automatically use these when needed')
   const names = [/^Web Control/, /^Team Collaboration/, ...(process.platform === 'linux' ? [] : [/^AI Terminal/]), /^Text Recognition/, /^Operate Halo/]
   for (const name of names) {
     await expect(capabilities.getByRole('menuitem', { name })).toHaveCount(1)
@@ -106,7 +109,7 @@ async function assertAutomaticCapabilities(window: import('@playwright/test').Pa
   await expect(capabilities).toHaveCount(0)
 }
 
-test('ordinary conversation omits browser and terminal definitions and long guides', acceptance('chat.capabilities.ordinary-context'), async ({ model, window }, info) => {
+test('ordinary conversation declares browser tools but keeps terminal tools on demand', acceptance('chat.capabilities.ordinary-context'), async ({ model, window }, info) => {
   const requests: ModelRequest[] = []
   model.respond(request => { requests.push(request); return { text: 'Four.' } })
   await navigateToChat(window)
@@ -114,18 +117,18 @@ test('ordinary conversation omits browser and terminal definitions and long guid
   await expect(window.locator('.message-assistant').last()).toContainText('Four.')
   await waitForAcceptanceIdle(window, turn.conversationId)
   expect(requests).toHaveLength(1)
-  assertDeferredCapabilities(requests[0])
+  assertCapabilityDeclarations(requests[0])
   expect(requests[0].text.split('Collaborators are separate agents that work in their own context.').length - 1).toBe(1)
   expect(model.exchanges.flatMap(exchange => exchange.reply?.tools ?? [])).toEqual([])
   await info.attach('ordinary-capability-request', { body: JSON.stringify(requests, null, 2), contentType: 'application/json' })
 })
 
-browserTest('browser discovers full usage before navigation and reuses fixed declarations', acceptance('chat.capabilities.browser-discovery'), async ({ model, window, browserWorkSite }, info) => {
+browserTest('browser navigates directly from the first request and reuses fixed declarations', acceptance('chat.capabilities.browser-discovery'), async ({ model, window, browserWorkSite }, info) => {
   browserTest.setTimeout(120000)
   const script = capabilityScript([
     { name: 'browser_navigate', input: { url: browserWorkSite.targetUrl } },
     { name: 'browser_snapshot', input: {} },
-    { name: 'browser_fill', input: request => ({ uid: snapshotUid(capabilityResult(request, 1), 'textbox', 'Draft'), value: 'Deferred browser marker' }) },
+    { name: 'browser_fill', input: request => ({ uid: snapshotUid(capabilityResult(request, 1), 'textbox', 'Draft'), value: 'First browser marker' }) },
     { name: 'browser_snapshot', input: {} },
     { name: 'browser_fill', input: request => ({ uid: snapshotUid(capabilityResult(request, 3), 'textbox', 'Draft'), value: 'Repeated browser marker' }) },
     { name: 'browser_snapshot', input: {} },
@@ -137,14 +140,18 @@ browserTest('browser discovers full usage before navigation and reuses fixed dec
   await expect(window.locator('.message-assistant').last()).toContainText('The bounded capability task is complete.', { timeout: 90000 })
   await waitForAcceptanceIdle(window, turn.conversationId)
   expect(script.issues).toEqual([])
-  assertStableDiscovery(script.requests, 'ai-browser')
-  const beforeNavigation = script.requests.find(request => request.toolResults.some(result => result.id === 'capability-0-search'))!
-  expect(beforeNavigation).toBeTruthy()
-  expect(beforeNavigation.toolResults.find(result => result.id === 'capability-0-search')?.text).toContain('usage_guide')
-  expect(capabilityResult(script.requests.at(-1)!, 3)).toContain('Deferred browser marker')
+  assertCapabilityDeclarations(script.requests[0])
+  for (const request of script.requests) {
+    expect(request.body.tools).toEqual(script.requests[0].body.tools)
+    expect(request.body.system).toEqual(script.requests[0].body.system)
+  }
+  expect(model.exchanges[0].reply?.tools?.map(tool => tool.name)).toEqual([expect.stringMatching(/__browser_navigate$/)])
+  const calls = model.exchanges.flatMap(exchange => exchange.reply?.tools ?? [])
+  expect(calls).toHaveLength(6)
+  expect(calls.every(tool => /__browser_/.test(tool.name) && script.requests[0].tools.includes(tool.name))).toBe(true)
+  expect(capabilityResult(script.requests.at(-1)!, 3)).toContain('First browser marker')
   expect(capabilityResult(script.requests.at(-1)!, 5)).toContain('Repeated browser marker')
-  expect(model.exchanges.flatMap(exchange => exchange.reply?.tools ?? []).some(tool => tool.name.endsWith('__request_toolset'))).toBe(false)
-  await info.attach('browser-discovery-requests', { body: JSON.stringify({ requests: script.requests, exchanges: model.exchanges }, null, 2), contentType: 'application/json' })
+  await info.attach('browser-direct-requests', { body: JSON.stringify({ requests: script.requests, exchanges: model.exchanges }, null, 2), contentType: 'application/json' })
 })
 
 test('terminal discovers full usage and closes only its own pty', acceptance('chat.capabilities.terminal-discovery'), async ({ model, window }, info) => {

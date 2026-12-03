@@ -296,8 +296,13 @@ export interface EnterpriseModelAccountConfig {
   audience: string
   /** How the sign-in lists the account among what it brings; unlisted without it. */
   label?: string | Record<string, string>
-  /** One short line under the label on what the account offers. */
+  /** One line under the label; `signedOutDescription` replaces it while signed out. */
   description?: string | Record<string, string>
+  signedOutDescription?: string | Record<string, string>
+  /** What is needed to access the account, shown only while signed out. */
+  requirement?: string | Record<string, string>
+  /** A generic icon name, as for the provider's capabilities. */
+  icon?: string
   /**
    * People without the organization identity may sign in to this account
    * directly; the sign-in page offers it as another way in.

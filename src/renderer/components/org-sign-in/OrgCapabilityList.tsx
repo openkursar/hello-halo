@@ -1,7 +1,7 @@
 import { Loader2 } from 'lucide-react'
-import { useTranslation } from '../../i18n'
+import { getCurrentLanguage, useTranslation } from '../../i18n'
 import type { OrgCapabilityView } from '../../../shared/types/enterprise-identity'
-import type { OrgModelAccountRow, OrgModelAccountStatus } from './org-sign-in-view'
+import { orgDescription, type OrgModelAccountRow, type OrgModelAccountStatus } from './org-sign-in-view'
 
 /** The model accounts that came with the sign-in, and the retry a not-connected one offers. */
 export interface OrgModelAccountList {
@@ -17,6 +17,8 @@ export interface OrgModelAccountList {
 interface OrgCapabilityListProps {
   capabilities: OrgCapabilityView[]
   compact?: boolean
+  /** Use the short expiry label and highlight setup actions in the composer. */
+  detailed?: boolean
   /** A capability that works only after the person sets something up, and where to do it. */
   setup?: { capability: string; open: () => void }
   /** The mail capability this sign-in does not include, and where the person sets mail up themselves. */
@@ -28,57 +30,54 @@ interface OrgCapabilityListProps {
   modelAccounts?: OrgModelAccountList
 }
 
+function RowLabel({ label, description }: { label: string; description: string }) {
+  if (!description) return <span className="truncate min-w-0">{label}</span>
+  return (
+    <span className="flex min-w-0 flex-1 flex-col">
+      <span className="truncate font-semibold leading-[18px] text-foreground">{label}</span>
+      <span className="mt-0.5 truncate text-[11px] leading-4 text-subtle-foreground" title={description}>{description}</span>
+    </span>
+  )
+}
+
 /**
  * Each capability with whether it works now; shared by the composer popover and
  * the settings card. What a sign-in does not include is never named as such:
  * mail offers setting it up by hand, anything else shows no status.
  */
-export function OrgCapabilityList({ capabilities, compact = false, setup, byHand, showStatus = true, signedIn, modelAccounts }: OrgCapabilityListProps) {
+export function OrgCapabilityList({ capabilities, compact = false, detailed = false, setup, byHand, showStatus = true, signedIn, modelAccounts }: OrgCapabilityListProps) {
   const { t } = useTranslation()
   const rowText = compact ? 'text-[13px]' : 'text-sm'
+  const describe = (text: OrgCapabilityView['description'], requirement?: OrgCapabilityView['requirement']) => {
+    const needed = !signedIn && requirement
+    if (!text && !needed) return ''
+    const language = getCurrentLanguage()
+    const description = orgDescription(text, language)
+    return needed ? [description, orgDescription(needed, language)].filter(Boolean).join(' · ') : description
+  }
   const statusText = (status: OrgModelAccountStatus) => !showStatus ? null : status === 'ready'
     ? t('Connected')
-    : status === 'expired' ? t('Expired, sign in again')
+    : status === 'expired' ? (detailed ? t('Expired') : t('Expired, sign in again'))
       : status === 'not-connected' ? t('Not connected') : signedIn ? null : t('Not signed in')
-  // In the compact card a softer green lets the names lead.
   const statusTone = (status: OrgModelAccountStatus) => status === 'ready'
     ? (compact ? 'text-[hsl(var(--halo-success-text)/0.75)]' : 'text-halo-success')
     : status === 'expired' ? 'text-halo-warning' : 'text-muted-foreground'
-  /** The line under a name: what it covers, and while it is missing, what it takes to get it. */
-  const detail = (text: string | undefined) => text
-    ? <p className="mt-0.5 truncate text-[11px] leading-4 text-faint-foreground" title={text}>{text}</p>
-    : null
-  const capabilityDetail = (capability: OrgCapabilityView) => detail(
-    [capability.description, capability.status === 'missing' ? capability.requirement : undefined].filter(Boolean).join(' · ') || undefined,
-  )
-  const actionRow = (capability: OrgCapabilityView, status: string, label: string, tone: string, open: () => void) => (
-    <li key={capability.id} className={rowText} data-testid="org-capability" data-status={status}>
-      <div className="flex items-center justify-between gap-3">
-        <span className="truncate min-w-0">{capability.label}</span>
-        <button type="button" onClick={open} className={`shrink-0 whitespace-nowrap text-xs hover:underline ${tone}`}>
-          {label}
-        </button>
-      </div>
-      {capabilityDetail(capability)}
-    </li>
-  )
   return (
     <ul className="space-y-2.5">
       {capabilities.map(capability => {
-        if (showStatus && setup && capability.id === setup.capability && capability.status === 'ready') {
-          return actionRow(capability, 'needs-setup', t('Needs setup'), 'text-halo-warning', setup.open)
-        }
-        if (showStatus && signedIn && byHand && capability.id === byHand.capability && capability.status === 'missing') {
-          return actionRow(capability, 'by-hand', t('Set up by hand'), 'text-muted-foreground hover:text-foreground', byHand.open)
-        }
-        const text = statusText(capability.status)
+        const needsSetup = showStatus && setup?.capability === capability.id && capability.status === 'ready'
+        const manual = showStatus && signedIn && byHand?.capability === capability.id && capability.status === 'missing'
+        const action = needsSetup ? { open: setup.open, label: t('Needs setup'), tone: 'text-halo-warning' }
+          : manual ? { open: byHand.open, label: t('Set up by hand'), tone: detailed ? 'text-primary' : 'text-muted-foreground hover:text-foreground' } : undefined
+        const status = needsSetup ? 'needs-setup' : manual ? 'by-hand' : capability.status
+        const text = action ? null : statusText(capability.status)
         return (
-          <li key={capability.id} className={rowText} data-testid="org-capability" data-status={capability.status}>
+          <li key={capability.id} className={rowText} data-testid="org-capability" data-status={status}>
             <div className="flex items-center justify-between gap-3">
-              <span className="truncate min-w-0">{capability.label}</span>
+              <RowLabel label={capability.label} description={describe(capability.description, capability.requirement)} />
+              {action && <button type="button" onClick={action.open} className={`shrink-0 whitespace-nowrap text-xs hover:underline ${action.tone}`}>{action.label}</button>}
               {text && <span className={`shrink-0 whitespace-nowrap text-xs ${statusTone(capability.status)}`}>{text}</span>}
             </div>
-            {capabilityDetail(capability)}
           </li>
         )
       })}
@@ -89,7 +88,9 @@ export function OrgCapabilityList({ capabilities, compact = false, setup, byHand
         return (
           <li key={row.aiSourceType} className={rowText} data-testid="org-model-account" data-status={row.status}>
             <div className="flex flex-wrap items-center justify-between gap-x-3">
-              <span className="min-w-0 grow basis-28 truncate">{row.label}</span>
+              <span className="flex min-w-0 grow basis-28">
+                <RowLabel label={row.label} description={describe(signedIn ? row.description : row.signedOutDescription ?? row.description, row.requirement)} />
+              </span>
               <span className="ml-auto flex shrink-0 items-center gap-2">
                 {text && <span className={`whitespace-nowrap text-xs ${statusTone(row.status)}`}>{text}</span>}
                 {retryable && (
@@ -105,7 +106,6 @@ export function OrgCapabilityList({ capabilities, compact = false, setup, byHand
                 )}
               </span>
             </div>
-            {detail(row.description)}
             {error && <p role="alert" className="mt-1 break-words text-xs text-destructive">{error}</p>}
           </li>
         )
