@@ -19,6 +19,60 @@ import type { HaloConfig } from '../../types'
 
 type TranslateFn = (text: string, options?: Record<string, unknown>) => string
 
+/** Short human label for a user agent: "Chrome · Windows" style. Renderer-only
+ *  display sugar — never used for decisions. */
+function summarizeUserAgent(ua: string): string {
+  if (!ua) return ''
+  const os = /Windows/i.test(ua)
+    ? 'Windows'
+    : /iPhone|iPad|iPod/i.test(ua)
+      ? 'iOS'
+      : /Android/i.test(ua)
+        ? 'Android'
+        : /Mac OS/i.test(ua)
+          ? 'macOS'
+          : /Linux/i.test(ua)
+            ? 'Linux'
+            : ''
+  const browser = /Edg\//.test(ua)
+    ? 'Edge'
+    : /Chrome\//.test(ua)
+      ? 'Chrome'
+      : /Firefox\//.test(ua)
+        ? 'Firefox'
+        : /Safari\//.test(ua)
+          ? 'Safari'
+          : ''
+  return [browser, os].filter(Boolean).join(' · ')
+}
+
+/** Device tag for the connected-client row: distinguishes phone (with
+ *  model/brand when the UA carries it) from desktop. Renderer-only display
+ *  sugar — never used for decisions. */
+function deviceTag(ua: string, t: TranslateFn): string {
+  if (!ua) return ''
+  const parts: string[] = []
+  if (/wxwork/i.test(ua)) parts.push(t('WeCom'))
+  const mobile = /Mobi|Android|iPhone|iPad|iPod/i.test(ua)
+  if (mobile) {
+    parts.push(t('Phone'))
+    // Android UAs carry the model in the parenthesized comment, before
+    // "Build" or the closing paren: "...; HUAWEI P50 Build/HUAWEIP50)".
+    const m = ua.match(/Android[^;)]*;\s*([^;)]+?)(?:\s+Build|\))/)
+    const model = m ? m[1].trim() : /iPad/i.test(ua) ? 'iPad' : /iPhone/i.test(ua) ? 'iPhone' : ''
+    if (model) parts.push(model)
+  } else {
+    parts.push(t('Computer'))
+  }
+  return parts.join(' · ')
+}
+
+function formatClock(ts: number): string {
+  const d = new Date(ts)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
 /**
  * Map a failing policy result to a single, localized message. The
  * structural rules live in `shared/auth/password-policy` so this view
@@ -285,6 +339,58 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
         {/* Remote Access Details */}
         {remoteStatus?.enabled && (
           <>
+            {/* Relay pairing — live 6-digit code awaiting the phone */}
+            {remoteStatus.relayPairing && (
+              <div className="rounded-lg border border-primary/40 bg-primary/5 p-4">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium">
+                      {t('Relay pairing code')}
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {t(
+                        'Enter this code on your phone\'s "My Devices" page to bind this computer. Valid for {{minutes}} minutes.',
+                        { minutes: Math.max(1, Math.ceil((remoteStatus.relayPairing.expiresAt - Date.now()) / 60000)) }
+                      )}
+                    </p>
+                  </div>
+                  <code
+                    className="shrink-0 rounded-lg bg-background border border-border px-4 py-2 text-2xl font-semibold tracking-[0.4em]"
+                    style={{ fontFamily: 'ui-monospace, monospace' }}
+                  >
+                    {remoteStatus.relayPairing.code}
+                  </code>
+                </div>
+              </div>
+            )}
+
+            {/* Relay connection — feedback for the already-paired case so
+                re-enabling remote access never looks like nothing happened */}
+            {remoteStatus.relay?.connected ? (
+              <div className="flex items-center justify-between rounded-lg border border-border-faint bg-secondary/50 px-4 py-3">
+                <span className="text-sm text-muted-foreground">
+                  {t('Relay tunnel')}
+                </span>
+                <span className="flex items-center gap-2 text-sm">
+                  <span className="inline-block h-2 w-2 rounded-full bg-green-500" />
+                  <span className="font-medium">{remoteStatus.relay.slug}</span>
+                  <span className="text-muted-foreground">{t('Connected')}</span>
+                </span>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between rounded-lg border border-border-faint bg-secondary/50 px-4 py-3">
+                <span className="text-sm text-muted-foreground">
+                  {t('Relay tunnel')}
+                </span>
+                <span className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <span className="inline-block h-2 w-2 rounded-full bg-muted-foreground/40" />
+                  {remoteStatus.relayPairing
+                    ? t('Pairing…')
+                    : t('Not connected')}
+                </span>
+              </div>
+            )}
+
             {/* Local Access */}
             <div className="bg-secondary/50 rounded-lg p-4 space-y-3">
               <div className="flex items-center justify-between">
@@ -411,9 +517,37 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
               </div>
 
               {remoteStatus.clients > 0 && (
-                <div className="flex items-center justify-between text-sm">
-                  <span className="text-muted-foreground">{t('Connected Devices')}</span>
-                  <span className="text-green-500">{t('{{count}} devices', { count: remoteStatus.clients })}</span>
+                <div className="text-sm">
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">{t('Connected Devices')}</span>
+                    <span className="text-green-500">{t('{{count}} devices', { count: remoteStatus.clients })}</span>
+                  </div>
+                  <div className="mt-2 space-y-1.5">
+                    {(remoteStatus.clientList ?? []).map(c => (
+                      <div
+                        key={c.id}
+                        className="flex items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-medium">
+                            {c.relayUser ?? t('Direct connection')}
+                          </span>
+                          <span className="ml-2 text-muted-foreground">{c.ip}</span>
+                          {summarizeUserAgent(c.userAgent) && (
+                            <span className="ml-2 text-muted-foreground">
+                              {summarizeUserAgent(c.userAgent)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
+                          {deviceTag(c.userAgent, t) && (
+                            <span className="text-blue-500">{deviceTag(c.userAgent, t)}</span>
+                          )}
+                          <span>{formatClock(c.connectedAt)}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

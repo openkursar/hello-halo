@@ -37,6 +37,36 @@ import {
   logAuthEvent,
 } from '../../http/auth/index'
 import { isTunnelSafe } from '../security-policy'
+import {
+  startRelayClient,
+  stopRelayClient,
+  getRelayPairingState,
+  onRelayPairingChange,
+  onRelayConnectionChange
+} from './relay-client'
+
+export type { RelayPairingState } from './relay-client'
+
+// In-memory relay connection state, pushed to the UI like every other
+// remote-access state change.
+let relayConnected = false
+let relaySlug: string | null = null
+
+// Pairing-code changes (issued / redeemed / expired) push a fresh status to
+// the UI just like tunnel state changes do.
+onRelayPairingChange(() => {
+  if (statusCallback) {
+    statusCallback(getRemoteAccessStatus())
+  }
+})
+
+onRelayConnectionChange((connected, slug) => {
+  relayConnected = connected
+  relaySlug = slug
+  if (statusCallback) {
+    statusCallback(getRemoteAccessStatus())
+  }
+})
 
 /**
  * Persist the access token to config so it survives restarts. The token
@@ -78,6 +108,25 @@ export interface RemoteAccessStatus {
     fallbackReason: TunnelFallbackReason | null
   }
   clients: number
+  /** Per-client detail for the "who is connected" display. */
+  clientList: Array<{
+    id: string
+    ip: string
+    relayUser: string | null
+    userAgent: string
+    connectedAt: number
+    authenticated: boolean
+  }>
+  /**
+   * Live relay pairing state: non-null while this desktop is showing a
+   * 6-digit code awaiting the phone's confirmation. Null = paired or idle.
+   */
+  relayPairing: RelayPairingState | null
+  /** Reverse-tunnel state: connected slug, or disconnected. */
+  relay: {
+    connected: boolean
+    slug: string | null
+  }
 }
 
 export type TunnelFallbackReason =
@@ -153,6 +202,11 @@ export async function enableRemoteAccess(
     }
   })
 
+  // Reverse-tunnel relay (intranet mobile access). Started after the local
+  // server is up so the tunnel always has something to forward to; no-op
+  // unless relay.serverUrl is set in config.json (v1: config-file-only).
+  startRelayClient()
+
   // Push status so the renderer reflects the running server even when the
   // service starts outside a user-initiated IPC call (e.g. idle auto-restore).
   if (statusCallback) {
@@ -170,6 +224,7 @@ export async function enableRemoteAccess(
  */
 export async function disableRemoteAccess(): Promise<void> {
   await stopTunnel()
+  stopRelayClient()
   stopHttpServer()
 
   // Update config — tunnelEnabled is cleared too: a user-initiated full
@@ -194,6 +249,7 @@ export async function disableRemoteAccess(): Promise<void> {
  */
 export async function shutdownRemoteAccess(): Promise<void> {
   await stopTunnel()
+  stopRelayClient()
   stopHttpServer()
 }
 
@@ -359,7 +415,10 @@ export function getRemoteAccessStatus(): RemoteAccessStatus {
       mode: tunnelStatus.mode,
       fallbackReason: tunnelStatus.mode === 'quick' ? tunnelFallbackReason : null
     },
-    clients: serverInfo.clients
+    clients: serverInfo.clients,
+    clientList: serverInfo.clientList,
+    relayPairing: getRelayPairingState(),
+    relay: { connected: relayConnected, slug: relaySlug }
   }
 }
 

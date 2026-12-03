@@ -38,6 +38,16 @@ export function isRemoteClient(): boolean {
   return !isElectron() && !isCapacitor()
 }
 
+/**
+ * Detect a remote web client served through the halo-relay tunnel.
+ * The relay injects `window.__HALO_RELAY__ = true` into HTML documents;
+ * when present we offer the mobile app-shell flow (server list / connect)
+ * exactly like the native Capacitor app.
+ */
+export function isRelayAppShell(): boolean {
+  return !isElectron() && !isCapacitor() && (window as any).__HALO_RELAY__ === true
+}
+
 // ---------------------------------------------------------------------------
 // Server URL management (Capacitor mode)
 //

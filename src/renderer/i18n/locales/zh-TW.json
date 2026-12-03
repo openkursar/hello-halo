@@ -88,6 +88,7 @@
   "Add AI Provider": "新增 AI 供應商",
   "Add Bot": "新增 Bot",
   "Add Device": "新增裝置",
+  "Enter the pairing code shown on that computer's Halo client": "輸入那台電腦 Halo 用戶端上顯示的配對碼",
   "Add MCP Server": "新增 MCP 伺服器",
   "Add Registry": "新增註冊庫",
   "Add Skill": "新增技能",
@@ -867,6 +868,9 @@
   "Digital humans replying back and forth without pause; resets when a person steps in": "數位人持續往返回覆不停歇；當真人介入時即重設",
   "Diligent": "勤奮",
   "Direct": "直接",
+  "Phone": "手機",
+  "Computer": "電腦",
+  "WeCom": "企業微信",
   "Direct message": "直接訊息",
   "Direct messages only": "僅限直接訊息",
   "Disable": "停用",
@@ -3442,5 +3446,9 @@
   "{{who}} joined \"{{office}}\".": "{{who}} 加入了「{{office}}」。",
   "{{who}} · {{when}}": "{{who}} · {{when}}",
   "↑↓ Navigate · {{shortcut}} Edit · Esc Close": "↑↓ 導覽 · {{shortcut}} 編輯 · Esc 關閉",
-  "🤖 AI Browser": "🤖 AI 瀏覽器"
+  "🤖 AI Browser": "🤖 AI 瀏覽器",
+  "Relay pairing code": "中繼配對碼",
+  "Enter this code on your phone's \"My Devices\" page to bind this computer. Valid for {{minutes}} minutes.": "在手機端「我的裝置」頁面輸入此碼即可綁定這台電腦，{{minutes}} 分鐘內有效。",
+  "Relay tunnel": "遠端中繼",
+  "Pairing…": "配對中…"
 }

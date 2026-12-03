@@ -37,7 +37,10 @@ export function ServerConnect({ onServerAdded, onBack }: ServerConnectProps) {
   const { t } = useTranslation()
 
   const [step, setStep] = useState<ConnectStep>('server')
-  const [serverUrl, setServerUrl] = useState('')
+  // Relay-served web client: the server is the relay origin itself — prefill it
+  const [serverUrl, setServerUrl] = useState(
+    () => ((window as any).__HALO_RELAY__ === true ? window.location.origin : '')
+  )
   const [serverName, setServerName] = useState('')
   const [accessCode, setAccessCode] = useState('')
   const [error, setError] = useState<string | null>(null)

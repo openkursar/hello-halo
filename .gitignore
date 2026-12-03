@@ -125,3 +125,9 @@ win-update-helper/bin/
 
 # Python bytecode from the perf fixture generator
 __pycache__/
+
+# local runtime artifacts
+halo-dev.log
+jar
+.npmrc
+halo-webank/
