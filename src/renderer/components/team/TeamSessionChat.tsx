@@ -71,6 +71,8 @@ export interface TeamSessionChatProps {
   emptyTitle?: string
   emptyContent?: React.ReactNode
   emptyHint?: string
+  /** Center the empty state in the message area instead of near the top — for a bare prompt that leads to the composer. */
+  emptyCentered?: boolean
   /** Rendered above the messages (offline banner, IM notice, etc). */
   topSlot?: React.ReactNode
   /** Rendered directly above the input (e.g. an "away" hint or active-door card). */
@@ -100,7 +102,7 @@ type LoadState = 'loading' | 'loaded' | 'error' | 'empty'
 
 export function TeamSessionChat({
   appId, spaceId, teamId, epochId, isRemote, ownerName, reachability = 'online',
-  readonly = false, readonlyMessage, readonlyAction, placeholder, emptyTitle, emptyHint, emptyContent, topSlot, aboveInput, composerAdjacentSlot, senderName, authorName, ensureEpochId, toolbarSlot, renderMessages, renderAfterStreaming, isBackgroundTurn, draftKey,
+  readonly = false, readonlyMessage, readonlyAction, placeholder, emptyTitle, emptyHint, emptyContent, emptyCentered = false, topSlot, aboveInput, composerAdjacentSlot, senderName, authorName, ensureEpochId, toolbarSlot, renderMessages, renderAfterStreaming, isBackgroundTurn, draftKey,
 }: TeamSessionChatProps) {
   const { t } = useTranslation()
   // Named outside the sentences it fills, so the string extractor finds it.
@@ -607,6 +609,9 @@ export function TeamSessionChat({
     authorName={authorName}
   />
 
+  const showEmpty = loadState === 'empty' && !epochId && !hasStreaming && !showRelayedTranscript
+  const centerEmpty = showEmpty && emptyCentered
+
   return (
     <ChangesScopeContext.Provider value={changesScope}>
       {loadState === 'loading' && topSlot && <div className="shrink-0 overflow-y-auto px-4 py-3">{topSlot}</div>}
@@ -617,12 +622,13 @@ export function TeamSessionChat({
         </div>
       ) : (
         <div ref={epochId ? follower.scrollerRef : undefined} tabIndex={-1} className="flex-1 overflow-y-auto focus:outline-none" onScroll={handleScroll}>
-          <div ref={epochId ? follower.contentRef : undefined} className={`mx-auto py-5 ${composerAdjacentSlot ? 'max-w-[calc(var(--chat-reading-width)+3rem)] animate-member-swap px-6' : 'max-w-3xl px-4'}`}>
+          <div ref={epochId ? follower.contentRef : undefined} className={`mx-auto py-5 ${composerAdjacentSlot ? 'max-w-[calc(var(--chat-reading-width)+3rem)] animate-member-swap px-6' : 'max-w-3xl px-4'}${centerEmpty ? ' flex min-h-full flex-col' : ''}`}>
             <WorkViewMemoryProvider memory={workView}>
             {topSlot}
 
-            {loadState === 'empty' && !epochId && !hasStreaming && !showRelayedTranscript && (
-              <div className="py-10 sm:py-16">
+            {showEmpty && (
+              // Centered sits a little above the middle: the member strip and composer weigh down the bottom.
+              <div className={centerEmpty ? 'flex flex-1 flex-col justify-center pb-12' : 'py-10 sm:py-16'}>
                 {emptyContent ?? <div className="flex flex-col items-center justify-center gap-1 text-center">
                 <p className="text-sm text-muted-foreground">{emptyTitle ?? t('No work yet in this team.')}</p>
                 {emptyHint && <p className="text-xs text-muted-foreground/60">{emptyHint}</p>}

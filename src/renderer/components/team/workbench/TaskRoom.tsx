@@ -202,7 +202,7 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
         const requests = decisions.filter(entry => entry.appId === appId && decisionHasReceipt(entry, thoughts))
         return requests.length ? <div className="mt-4"><TaskConversation messages={[]} activities={[]} epochId={epochId} appId={appId} detail={detail} showEmpty={false} onActivity={onActivity} decisions={requests} focusDecision={focusedDecision} onDecisionFocused={() => setFocusedDecision(null)} onAnswered={entry => { decisionHistory.answered(entry); refresh() }} /></div> : null
       }} isBackgroundTurn={isTeamBackgroundTurn}
-      emptyContent={homepageConversation ? undefined : <TaskStartGuide tasks={tasks} onTask={onTask} />}
+      emptyContent={homepageConversation ? undefined : <TaskStartGuide tasks={tasks} onTask={onTask} />} emptyCentered={homepageConversation}
       emptyTitle={homepageConversation || task ? t('No messages yet') : t('What would you like the team to do?')}
       emptyHint={task ? undefined : homepageConversation ? t('Tell the team what you need. Send it and the task begins.') : t('Send your first message to create a task. Your digital human will coordinate with the team.')}
     /></ConversationReferenceScope> : <><div className="min-h-0 flex-1 overflow-y-auto p-4">{viewOnly?.header}{timeline([])}<p className="mt-6 text-center text-sm text-muted-foreground">{task && !boardState.board && !boardState.failed ? t('Loading task…') : t('Bring one of your digital humans into this team to start talking.')}</p></div>{homepageConversation && !viewOnly && <div className="shrink-0 px-6 pb-[18px]"><div className="mx-auto max-w-chat">{picker}</div></div>}</>}
