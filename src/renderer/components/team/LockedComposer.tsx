@@ -16,7 +16,8 @@ export function LockedComposer({ reason, roomy, onStop, action }: LockedComposer
   return <div className={roomy ? 'shrink-0 px-6 pb-[18px] pt-3' : 'shrink-0 p-3'}>
     <div aria-disabled="true" className={`${roomy ? 'mx-auto max-w-chat ' : ''}flex flex-col rounded-[18px] border border-border bg-secondary/40 px-4 pb-2 pt-3`}>
       <div className="flex min-h-[26px] items-start gap-2 text-[13px] leading-[1.5] text-muted-foreground">
-        <LockKeyhole size={14} className="mt-[5px] shrink-0" aria-hidden="true" />
+        {/* One text line tall, so the lock centers on the first line even when the reason wraps. */}
+        <span className="flex h-[1.5em] shrink-0 items-center"><LockKeyhole size={14} aria-hidden="true" /></span>
         <span role="status" className="min-w-0 flex-1">{reason}</span>
       </div>
       <div className="mt-1.5 flex min-h-[34px] items-center justify-end gap-1">

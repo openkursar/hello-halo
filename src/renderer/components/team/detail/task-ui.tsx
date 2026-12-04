@@ -119,8 +119,8 @@ export const PILL_ON_TINT = 'inline-flex h-8 items-center rounded-lg border bord
 /** A task's state at a glance: a check once done (a dash when a person ended it unfinished), else a static dot, so a long list never repaints on its own. */
 export function StateIcon({ state, ended = false, className = '' }: { state: TaskStateKey; ended?: boolean; className?: string }) {
   return <span aria-hidden="true" className={`grid size-[18px] shrink-0 place-items-center ${className}`}>
-    {state === 'done' && ended ? <MinusCircle size={16} data-done="" className="text-faint-foreground" />
-      : state === 'done' ? <CheckCircle2 size={16} data-done="" className="text-halo-success" />
+    {state === 'done' && ended ? <MinusCircle size={13} data-done="" className="text-faint-foreground" />
+      : state === 'done' ? <CheckCircle2 size={13} data-done="" className="text-halo-success" />
         : <i className={`size-2 rounded-full ${STATE_DOT[state]}`} />}
   </span>
 }
