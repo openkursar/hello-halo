@@ -4,6 +4,7 @@ import type { TeamActivity, TeamConversation, TeamDetail, TeamPendingEscalation 
 import { parseSpaceCoordinatorAppId } from '../../../../shared/apps/team-types'
 import { useTranslation } from '../../../i18n'
 import { formatTimeAgo } from '../../../utils/format-time'
+import { formatRowTime } from '../../chat/conversation-row-format'
 import { markdownPreview } from '../../../utils/markdown-preview'
 import { FileIcon } from '../../icons/ToolIcons'
 import { failureCause, taskProgress, type TaskProgress } from '../workbench/progress'
@@ -283,8 +284,8 @@ function Outputs({ data, outputs }: { data: TaskActivityData; outputs: readonly 
     <h3 className="mb-2 ml-0.5 flex items-baseline gap-1.5 text-[13px] font-medium text-foreground/85">
       {t('Outputs')}{outputs.length > 0 && <span className="font-normal tabular-nums text-faint-foreground">{outputs.length}</span>}
     </h3>
-    {outputs.length > 0 && <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-2">
-      {(all ? outputs : outputs.slice(0, OUTPUT_LIMIT)).map(output => <OutputCard key={output.entry.path} output={output} onOpen={() => void data.artifacts.openEntry(output.entry)} />)}
+    {outputs.length > 0 && <div className="-mx-2">
+      {(all ? outputs : outputs.slice(0, OUTPUT_LIMIT)).map(output => <OutputRow key={output.entry.path} output={output} onOpen={() => void data.artifacts.openEntry(output.entry)} />)}
     </div>}
     {outputs.length > OUTPUT_LIMIT && <MoreToggle up={all} flush onClick={() => setAll(value => !value)}>
       {all ? t('Show less') : t('Show {{count}} more', { count: outputs.length - OUTPUT_LIMIT })}
@@ -294,19 +295,29 @@ function Outputs({ data, outputs }: { data: TaskActivityData; outputs: readonly 
   </section>
 }
 
-/** One output as a small tile: the file, then who wrote it and when beside each other, so the eye need not cross the width. */
-function OutputCard({ output, onOpen }: { output: TaskOutput; onOpen: () => void }) {
+/** The day as the conversation list writes it (today, Yesterday, 11/16, 25/11/16), always with the time of day. */
+function outputTime(at: number, t: (key: string) => string): string {
+  const clock = new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  const day = formatRowTime(at, t)
+  return day === clock ? clock : `${day} ${clock}`
+}
+
+/**
+ * One output as a list row: the file, then who wrote it and when right beside
+ * it, a size down so the name leads.
+ */
+function OutputRow({ output, onOpen }: { output: TaskOutput; onOpen: () => void }) {
   const { t } = useTranslation()
   const { entry, at } = output
   const by = entry.appId && parseSpaceCoordinatorAppId(entry.appId) ? t('Main chat') : entry.memberName
-  const meta = [by, at !== null ? formatTimeAgo(at, t) : null].filter(Boolean).join(' · ')
+  // When, by day as the conversation list writes it plus the time of day (11/16 14:30), so files of one day tell apart too.
+  const meta = [by, at !== null ? outputTime(at, t) : null].filter(Boolean).join(' · ')
+  const full = at !== null ? new Date(at).toLocaleString(undefined, { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : null
   const dot = entry.name.lastIndexOf('.')
-  return <button onClick={onOpen} title={[entry.name, meta].filter(Boolean).join(' · ')}
-    className="flex min-w-0 items-start gap-2.5 rounded-lg border border-border-soft bg-transparent px-3 py-2.5 text-left transition-colors hover:bg-secondary/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
-    <FileIcon extension={dot > 0 ? entry.name.slice(dot + 1) : ''} size={18} className="mt-px shrink-0" />
-    <span className="flex min-w-0 flex-col gap-0.5">
-      <span className="truncate text-[13px] font-medium leading-5">{entry.name}</span>
-      {meta && <span className="truncate text-[12px] tabular-nums leading-4 text-faint-foreground">{meta}</span>}
-    </span>
+  return <button onClick={onOpen} title={[entry.name, by, full].filter(Boolean).join(' · ')}
+    className="flex h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left transition-colors hover:bg-secondary/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+    <FileIcon extension={dot > 0 ? entry.name.slice(dot + 1) : ''} size={16} className="shrink-0" />
+    <span className="min-w-0 truncate text-[13px]">{entry.name}</span>
+    {meta && <span className="min-w-0 max-w-[45%] shrink-0 truncate text-[11px] tabular-nums text-faint-foreground">{meta}</span>}
   </button>
 }
