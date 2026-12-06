@@ -141,3 +141,30 @@ describe('Standard Compute built-in provider', () => {
     ])
   })
 })
+
+describe('Impact Relay built-in provider', () => {
+  it('registers an OpenAI-compatible gateway provider with dynamic model discovery', () => {
+    const provider = getBuiltinProvider('impactrelay')
+
+    expect(provider).toMatchObject({
+      id: 'impactrelay',
+      authType: 'api-key',
+      apiUrl: 'https://api.impact-relay.com/v1',
+      modelsUrl: 'https://api.impact-relay.com/v1/models',
+      region: 'global'
+    })
+    expect(provider?.recommended).toBeUndefined()
+    expect(getAllProviderIds()).toContain('impactrelay')
+  })
+
+  it('uses Claude Sonnet 5.5 as the static default, with unprefixed model ids', () => {
+    expect(getDefaultModel('impactrelay')).toBe('claude-sonnet-5-5')
+    expect(getBuiltinProvider('impactrelay')?.models.map(model => model.id)).toEqual([
+      'claude-sonnet-5-5',
+      'gpt-6.2-sol',
+      'gemini-3.8-flash',
+      'grok-4.7',
+      'deepseek-v4.1-flash-free'
+    ])
+  })
+})
