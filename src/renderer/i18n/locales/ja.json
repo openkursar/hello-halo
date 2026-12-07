@@ -3450,5 +3450,6 @@
   "Failed to load devices": "デバイスの読み込みに失敗しました",
   "Failed to switch device": "デバイスの切り替えに失敗しました",
   "Pair a new device from that computer's Halo client": "そのコンピューターの Halo クライアントから新しいデバイスをペアリングしてください",
-  "Halo Desktop": "Halo デスクトップ"
+  "Halo Desktop": "Halo デスクトップ",
+  "Access this device from anywhere through the relay": "リレー経由でどこからでもこのデバイスにアクセス"
 }

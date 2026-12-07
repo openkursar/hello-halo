@@ -3576,5 +3576,6 @@
   "Failed to load devices": "No se pudieron cargar los dispositivos",
   "Failed to switch device": "No se pudo cambiar de dispositivo",
   "Pair a new device from that computer's Halo client": "Vincula un dispositivo nuevo desde el cliente Halo de esa computadora",
-  "Halo Desktop": "Halo para escritorio"
+  "Halo Desktop": "Halo para escritorio",
+  "Access this device from anywhere through the relay": "Accede a este dispositivo desde cualquier lugar a través del relé"
 }

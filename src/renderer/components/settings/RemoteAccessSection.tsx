@@ -560,7 +560,9 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
                   <div>
                     <p className="font-medium">{t('Internet Access')}</p>
                     <p className="text-sm text-muted-foreground">
-                      {t('Get a permanent public address for this device — it stays the same across restarts')}
+                      {remoteStatus.tunnel.mode === 'relay'
+                        ? t('Access this device from anywhere through the relay')
+                        : t('Get a permanent public address for this device — it stays the same across restarts')}
                     </p>
                   </div>
                   <button

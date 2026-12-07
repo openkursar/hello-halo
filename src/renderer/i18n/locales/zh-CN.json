@@ -3455,5 +3455,6 @@
   "Failed to load devices": "设备加载失败",
   "Failed to switch device": "切换设备失败",
   "Pair a new device from that computer's Halo client": "在那台电脑的 Halo 客户端配对新设备",
-  "Halo Desktop": "Halo 桌面端"
+  "Halo Desktop": "Halo 桌面端",
+  "Access this device from anywhere through the relay": "通过中继从任意网络访问这台设备"
 }
