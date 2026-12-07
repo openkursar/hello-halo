@@ -936,10 +936,12 @@ module.exports = async function(context) {
 
   const targetPlatform = context.electronPlatformName;
   const targetArch = ARCH_NAMES[context.arch] || String(context.arch);
-  if (targetPlatform === process.platform && targetArch === process.arch) {
-    const executable = targetPlatform === 'darwin'
-      ? path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'MacOS', context.packager.appInfo.productFilename)
-      : path.join(context.appOutDir, `${context.packager.appInfo.productFilename}${targetPlatform === 'win32' ? '.exe' : ''}`);
+  if (targetPlatform === 'win32') {
+    // Starting the packaged exe here makes Windows hold it while the packer
+    // still has to write its resources; the release check runs this after packaging.
+    console.log('[afterPack] Packaged Electron import resolution is checked after the Windows package is built');
+  } else if (targetPlatform === process.platform && targetArch === process.arch) {
+    const executable = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'MacOS', context.packager.appInfo.productFilename);
     require('./lib/packaged-module-resolution.cjs').assertPackagedModuleResolution(resourcesDir, executable);
   } else {
     console.log(`[afterPack] Packaged Electron import resolution unverified for cross-target ${targetPlatform}-${targetArch}`);
