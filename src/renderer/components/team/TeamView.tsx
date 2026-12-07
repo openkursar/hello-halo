@@ -1,5 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
-import { ArrowLeft, Info, Settings, Users, PanelLeft, UserPlus, Play, Pause, BookmarkPlus } from 'lucide-react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowLeft, Info, Settings, Users, PanelLeft, UserPlus, Play, Pause, BookmarkPlus, Loader2 } from 'lucide-react'
 import { type RosterMember, type TeamDetail } from '../../../shared/apps/team-types'
 import { useTeamStore, useTeamView, useSelectTeamTask } from '../../stores/team.store'
 import { useAppsPageStore } from '../../stores/apps-page.store'
@@ -19,12 +19,61 @@ import { useTaskBoard } from './workbench/useTaskBoard'
 import { taskGroup, visibleTasks } from './workbench/model'
 import { detailForTask, ownedTaskMembers } from './workbench/members'
 import { LegacyTeamNotice } from './workbench/LegacyTeamNotice'
-import { canvasLifecycle } from '../../services/canvas-lifecycle'
+import { canvasLifecycle, type TeamTaskViewMemory } from '../../services/canvas-lifecycle'
 import { navigateToConversation } from '../../utils/conversation-navigation'
+import { openPersonTeam } from '../../utils/people-navigation'
+import type { OpenOutput } from './TeamArtifacts'
 
 const TeamCreateDialog = lazy(() => import('./TeamCreateDialog').then(module => ({ default: module.TeamCreateDialog })))
+// The team page is a screen of its own; it loads when a team is first opened, not with the canvas.
+const TeamDetailPage = lazy(() => import('./detail/TeamDetailPage').then(module => ({ default: module.TeamDetailPage })))
+// A temporary team's progress page carries the task panel; it loads when one is opened.
+const TeamTaskProgress = lazy(() => import('./TeamTaskProgress').then(module => ({ default: module.TeamTaskProgress })))
 
-export function TeamView({ detail: teamDetail, onBack, spaceEntry = false }: { detail: TeamDetail; onBack?: () => void; spaceEntry?: boolean }) {
+/**
+ * A team opened on its own. A temporary collaboration is one task led from a
+ * conversation, so it shows as that task's team progress (its members are talked
+ * to in that conversation); every other team is its team page. Only a team left
+ * over from the old space coordinator, waiting to be repaired, keeps the old
+ * workbench, which carries its repair notice.
+ *
+ * `openFile` opens outputs there (the canvas) instead of in the system application.
+ */
+export function TeamView({ detail: teamDetail, onBack, spaceEntry = false, openFile }: { detail: TeamDetail; onBack?: () => void; spaceEntry?: boolean; openFile?: OpenOutput }) {
+  if (teamDetail.legacyCoordinator) return <LegacyTeamView detail={teamDetail} onBack={onBack} spaceEntry={spaceEntry} />
+  if (teamDetail.team.ephemeral) return <CollabTeamView detail={teamDetail} onBack={spaceEntry ? undefined : onBack ?? (() => useTeamStore.getState().selectTeam(null))} openFile={openFile} />
+  return <Suspense fallback={<TeamPageLoading />}>
+    <TeamDetailPage detail={teamDetail} onBack={onBack} openFile={openFile} />
+  </Suspense>
+}
+
+const NO_REVEAL = () => {}
+
+/** A temporary collaboration: the team progress of its one task, keep-as-team included. */
+function CollabTeamView({ detail, onBack, openFile }: { detail: TeamDetail; onBack?: () => void; openFile?: OpenOutput }) {
+  const { t } = useTranslation()
+  const conversations = useTeamView(view => view.conversations)
+  const loading = useTeamView(view => view.isLoadingConversations)
+  const memory = useRef<TeamTaskViewMemory>({}).current
+  const task = conversations.find(item => item.kind === 'collab') ?? null
+  return <div className="flex h-full min-h-0 flex-col">
+    {onBack && <div className="flex shrink-0 items-center px-3 py-2">
+      <button onClick={onBack} aria-label={t('Back to teams')} className="rounded-lg p-2 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><ArrowLeft size={18} /></button>
+    </div>}
+    <div className="min-h-0 flex-1">
+      {task ? <Suspense fallback={<TeamPageLoading />}><TeamTaskProgress spaceId={detail.team.owningSpaceId} epochId={task.epochId} teamDetail={detail} memory={memory} onRevealHandled={NO_REVEAL} openFile={openFile} /></Suspense>
+        : loading ? <TeamPageLoading />
+          : <p role="status" className="p-6 text-sm text-muted-foreground">{t('This collaboration’s conversation is unavailable.')}</p>}
+    </div>
+  </div>
+}
+
+function TeamPageLoading() {
+  const { t } = useTranslation()
+  return <div className="flex h-full items-center justify-center"><Loader2 className="animate-spin text-muted-foreground" aria-label={t('Loading team')} /></div>
+}
+
+function LegacyTeamView({ detail: teamDetail, onBack, spaceEntry = false }: { detail: TeamDetail; onBack?: () => void; spaceEntry?: boolean }) {
   const { t } = useTranslation()
   const navigationTarget = usePeopleViewStore(state => state.teamTarget)
   const [width, setWidth] = useState(() => window.innerWidth)
@@ -161,7 +210,7 @@ export function TeamView({ detail: teamDetail, onBack, spaceEntry = false }: { d
       </div>
       {isEphemeral && <span className="hidden shrink-0 rounded-full border border-border px-2 py-0.5 text-[10px] text-muted-foreground sm:inline">{t('Temporary collaboration')}</span>}
       {isEphemeral && !detail.team.savedTeamId && <button disabled={saving} onClick={() => void saveTeam()} className="flex shrink-0 items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-primary hover:bg-secondary disabled:opacity-50"><BookmarkPlus size={13} aria-hidden="true" />{t('Keep this team')}</button>}
-      {isEphemeral && detail.team.savedTeamId && <button onClick={() => void canvasLifecycle.openTeam(detail.team.savedTeamId!)} className="flex min-h-9 shrink-0 items-center gap-1 rounded-lg border border-border px-2.5 text-xs text-primary hover:bg-secondary"><BookmarkPlus size={13} aria-hidden="true" />{t('Open saved team')}</button>}
+      {isEphemeral && detail.team.savedTeamId && <button onClick={() => openPersonTeam({ teamId: detail.team.savedTeamId! })} className="flex min-h-9 shrink-0 items-center gap-1 rounded-lg border border-border px-2.5 text-xs text-primary hover:bg-secondary"><BookmarkPlus size={13} aria-hidden="true" />{t('Open saved team')}</button>}
       {taskSidebar && <button onClick={() => setDrawer('tasks')} aria-label={t('Tasks')} className="rounded-lg p-2 hover:bg-secondary lg:hidden"><PanelLeft size={17} /></button>}
       <button onClick={() => setDrawer('members')} aria-label={t('Members')} className="rounded-lg p-2 hover:bg-secondary xl:hidden"><Users size={17} /></button>
       {!roomOnly && <button onClick={() => { setSettingsMember(null); setDrawer('settings') }} aria-label={t('Team settings')} className="rounded-lg p-2 hover:bg-secondary"><Settings size={17} /></button>}
@@ -198,7 +247,7 @@ export function TeamView({ detail: teamDetail, onBack, spaceEntry = false }: { d
             }
           }
           finally { setRunningAction(false) }
-        }} className="flex items-center gap-1 rounded-lg border border-border px-3 py-2 text-xs"><Play size={14} />{detail.team.goal.trim() ? t('Run') : t('New task')}</button>
+        }} className="flex items-center gap-1 rounded-lg border border-border px-3 py-2 text-xs"><Play size={14} />{detail.team.goal.trim() ? t('Run') : t('Start task')}</button>
         {teamDetail.team.currentEpochId && <button disabled={runningAction} onClick={async () => {
           setRunningAction(true)
           try { await useTeamStore.getState().pauseTeam(detail.team.id) }

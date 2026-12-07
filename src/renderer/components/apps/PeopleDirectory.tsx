@@ -244,10 +244,10 @@ function PersonCard({ app, spaceMap, onOpen, tags, onPickTag, onTagsSaved }: {
   return (
     <article
       onClick={() => onOpen(app)}
-      className={`avatar-alive-host group min-w-0 cursor-pointer rounded-xl border bg-card p-5 transition-[border-color,box-shadow,opacity] ${app.status === 'uninstalled' ? 'border-dashed border-border-soft opacity-60 hover:opacity-100' : 'border-border-soft hover:border-border hover:shadow-sm'}`}
+      className={`group min-w-0 cursor-pointer rounded-xl border bg-card p-5 transition-[border-color,box-shadow,opacity] ${app.status === 'uninstalled' ? 'border-dashed border-border-soft opacity-60 hover:opacity-100' : 'border-border-soft hover:border-border hover:shadow-sm'}`}
     >
       <div className="flex min-w-0 items-center gap-3">
-        <button onClick={event => { event.stopPropagation(); onOpen(app) }} className="flex min-w-0 flex-1 items-center gap-3 text-left"><span className="avatar-alive-on-hover flex shrink-0"><AutomationAvatar name={app.name} size={42} /></span><h2 className="min-w-0 truncate font-medium" title={app.name}>{app.name}</h2></button>
+        <button onClick={event => { event.stopPropagation(); onOpen(app) }} className="flex min-w-0 flex-1 items-center gap-3 text-left"><span className="flex shrink-0"><AutomationAvatar name={app.name} size={42} /></span><h2 className="min-w-0 truncate font-medium" title={app.name}>{app.name}</h2></button>
         <div className="flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 max-sm:opacity-100">
           {app.spaceId && app.status !== 'uninstalled' && (
             <button aria-label={t('Chat with {{name}}', { name: app.name })} onClick={event => { event.stopPropagation(); onOpen(app, true) }} className="rounded-lg p-2 text-muted-foreground hover:bg-secondary"><MessageSquare size={16} /></button>

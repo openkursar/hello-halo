@@ -5,6 +5,27 @@
  */
 
 import type { AppChatConversationRow } from '../../hooks/useAppChatConversationRows'
+import type { NativeTeamTask, TeamMarkSpec } from '../../hooks/useTeamConversationRows'
+import type { TaskStatus } from '../../types'
+
+/**
+ * What the hover card shows for a row: who it belongs to and when, its title,
+ * then who started it and its state. `owner` is the digital human or team the
+ * row belongs to; `ownerMark` marks a team and carries what its mark is drawn
+ * from (team id and member count).
+ */
+export interface RowHoverCard { label: string; owner?: string; ownerMark?: TeamMarkSpec; note?: string; checks?: string; time?: string; status?: TaskStatus }
+
+/** Words for a row's status dot, for places where the colour alone is not enough. */
+export function taskStatusLabel(status: TaskStatus, t: (s: string) => string): string | undefined {
+  switch (status) {
+    case 'generating': return t('Working')
+    case 'waiting': return t('Needs you')
+    case 'completed-unseen': return t('Done')
+    case 'error': return t('Failed')
+    default: return undefined
+  }
+}
 
 /**
  * Conversation timestamp: clock time for today, weekday-less date beyond it.
@@ -29,6 +50,19 @@ export function formatRowTime(timestamp: string | number, t: (s: string) => stri
   return d.toLocaleDateString(undefined, { year: '2-digit', month: 'numeric', day: 'numeric' })
 }
 
+
+/** Provenance (`note`) appears only for tasks someone else started. */
+export function teamTaskHoverCard(task: NativeTeamTask, t: (s: string, opts?: Record<string, unknown>) => string, mark?: TeamMarkSpec, status?: TaskStatus): RowHoverCard {
+  return {
+    label: task.label || t('New task'),
+    owner: task.teamName,
+    ...(mark ? { ownerMark: mark } : {}),
+    note: task.startedBy ? t('Started by {{name}}', { name: task.startedBy }) : undefined,
+    ...(task.checkCount ? { checks: t('Periodic checks: {{n}}', { n: task.checkCount }) } : {}),
+    time: formatRowTime(task.lastActivityAt, t),
+    status: status && status !== 'idle' ? status : task.waitingForMe ? 'waiting' : task.active ? 'generating' : undefined,
+  }
+}
 
 /**
  * Same shape as conversation.service.ts's generateTitle() ("Chat M-D H:MM"),

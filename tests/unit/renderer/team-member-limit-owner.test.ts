@@ -12,7 +12,12 @@ vi.mock('../../../src/renderer/i18n', () => ({ useTranslation: () => ({
   t: (text: string, values: Record<string, unknown> = {}) => text.replace(/\{\{(\w+)\}\}/g, (_, key) => String(values[key])),
 }) }))
 vi.mock('../../../src/renderer/stores/apps.store', () => ({ useAppsStore: () => [] }))
-vi.mock('../../../src/renderer/stores/team.store', () => ({ useTeamStore: () => vi.fn() }))
+vi.mock('../../../src/renderer/stores/team.store', () => ({ useTeamStore: () => vi.fn(), useMemberPresence: () => ({ ownerName: undefined, reachability: 'online' }) }))
+vi.mock('../../../src/renderer/stores/chat.store', () => ({ useChatStore: (select: (state: unknown) => unknown) => select({ getSession: () => ({ isGenerating: false }) }) }))
+vi.mock('../../../src/renderer/components/team/workbench/TaskMemberSelector', () => ({ TaskMemberSelector: () => null }))
+vi.mock('../../../src/renderer/components/team/EpochChecksChip', () => ({ EpochChecksChip: () => null }))
+vi.mock('../../../src/renderer/components/team/workbench/useTaskProgress', () => ({ useTaskProgress: () => null }))
+vi.mock('../../../src/renderer/components/references', () => ({ ConversationReferenceScope: ({ children }: { children: ReactNode }) => children }))
 vi.mock('../../../src/renderer/stores/team-view-prefs.store', () => ({ useTeamViewPrefsStore: () => vi.fn() }))
 vi.mock('../../../src/renderer/components/team/workbench/useTaskDecisions', () => ({ useTaskDecisions: () => ({ entries: [] }) }))
 vi.mock('../../../src/renderer/components/team/workbench/useTaskReports', () => ({ useTaskReports: () => ({ reports: [], unavailable: [] }) }))

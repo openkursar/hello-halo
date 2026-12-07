@@ -4,6 +4,7 @@ import {
   createTurnReport,
   REPORT_WAKE_CAP,
   FINAL_REPLY_LIMIT,
+  REPLY_BODY_LIMIT,
   REQUEST_SUMMARY_LIMIT,
   REMOTE_FLUSH_WINDOW_MS,
   MAX_TIMED_RETRIES,
@@ -14,6 +15,7 @@ import {
 import type { TurnReport } from '../../../../../src/main/apps/runtime/team/turn-report'
 import type { MessageBus } from '../../../../../src/main/apps/runtime/team/message-bus'
 import type { TeamStore } from '../../../../../src/main/apps/team'
+import type { TeamActivity } from '../../../../../src/shared/apps/team-types'
 
 // ============================================
 // Helpers
@@ -534,6 +536,132 @@ describe('turn-end report', () => {
     await vi.waitFor(() => expect(wakes).toHaveLength(REPORT_WAKE_CAP + 1))
     await new Promise<void>(resolve => setImmediate(resolve))
     expect(tripExternal).not.toHaveBeenCalled()
+  })
+})
+
+describe('a member that answered nobody', () => {
+  const FINAL = 'Done: three salty snacks reviewed.\n\nDetails follow.'
+  const asked = { appId: 'app-writer', teamId: TEAM, epochId: EPOCH, fate: { kind: 'ended' } as const, requestFromAppId: LEAD, finalReply: FINAL, correlationId: 'corr-1' }
+
+  function setup(opts?: { sealed?: boolean; pendingDecision?: boolean; exchanges?: TeamActivity[] }) {
+    const { bus } = makeBus()
+    const recordReply = vi.fn()
+    const hasPendingDecision = vi.fn(() => opts?.pendingDecision === true)
+    const store = Object.assign(makeStore(LOCAL_TEAM, opts), { listExchangesByEpochs: vi.fn(() => opts?.exchanges ?? []) })
+    const report = createTurnReport({ store, bus, recordReply, hasPendingDecision })
+    return { report, recordReply, hasPendingDecision }
+  }
+  const exchange = (id: string, actorAppId: string, targetAppId: string | null, createdAt: number, kind: TeamActivity['kind'] = 'message'): TeamActivity => ({
+    id, teamId: TEAM, epochId: EPOCH, kind, actorAppId, targetAppId, subject: id, body: id, refId: null, correlationId: null, status: 'sent', createdAt,
+  })
+
+  it.each([
+    ['messaged a teammate for help', [{ kind: 'message', targetAppId: 'app-editor' }]],
+    ['posted a task to a teammate', [{ kind: 'task_post', targetAppId: 'app-editor' }]],
+    ['set a periodic check on a teammate', [{ kind: 'check_set', targetAppId: 'app-editor' }]],
+  ])('files nothing for a member that handed the work on this turn: %s', (_label, acts) => {
+    const { report, recordReply } = setup({ exchanges: [exchange('ask', LEAD, 'app-writer', 1)] })
+    runTurn(report, 'app-writer', acts, { ...asked, finalReply: 'Asked the editor; waiting for them.' })
+    expect(recordReply).not.toHaveBeenCalled()
+  })
+
+  it('files nothing while a helper asked in an earlier turn has not answered', () => {
+    const { report, recordReply } = setup({ exchanges: [exchange('ask', LEAD, 'app-writer', 1), exchange('help', 'app-writer', 'app-editor', 2)] })
+    runTurn(report, 'app-writer', [], asked)
+    expect(recordReply).not.toHaveBeenCalled()
+  })
+
+  it('answers the teammate that first asked once the helper is back, not the helper whose reply woke it', () => {
+    const { report, recordReply } = setup({ exchanges: [
+      exchange('ask', LEAD, 'app-writer', 1), exchange('help', 'app-writer', 'app-editor', 2), exchange('back', 'app-editor', 'app-writer', 3),
+    ] })
+    runTurn(report, 'app-writer', [], { ...asked, requestFromAppId: 'app-editor' })
+    expect(recordReply).toHaveBeenCalledTimes(1)
+    expect(recordReply).toHaveBeenCalledWith(expect.objectContaining({ actorAppId: 'app-writer', targetAppId: LEAD }))
+  })
+
+  it('files the held answer once a helper answers without waking the member, and drops it when a message wakes it', () => {
+    const exchanges = [exchange('ask', LEAD, 'app-writer', 1), exchange('help', 'app-writer', 'app-editor', 2)]
+    const { report, recordReply } = setup({ exchanges })
+    runTurn(report, 'app-writer', [], { ...asked, finalReply: 'Asked the editor; waiting.' })
+    expect(recordReply).not.toHaveBeenCalled()
+    report.noteAct({ teamId: TEAM, epochId: EPOCH, kind: 'reply', actorAppId: 'app-editor', targetAppId: 'app-writer', subject: 'checked', status: 'ok' })
+    expect(recordReply).toHaveBeenCalledTimes(1)
+    expect(recordReply).toHaveBeenCalledWith(expect.objectContaining({ actorAppId: 'app-writer', targetAppId: LEAD, body: 'Asked the editor; waiting.' }))
+
+    const woken = setup({ exchanges })
+    runTurn(woken.report, 'app-writer', [], { ...asked, finalReply: 'Asked the editor; waiting.' })
+    woken.report.noteAct({ teamId: TEAM, epochId: EPOCH, kind: 'message', actorAppId: 'app-editor', targetAppId: 'app-writer', subject: 'here', status: 'sent' })
+    woken.report.noteAct({ teamId: TEAM, epochId: EPOCH, kind: 'reply', actorAppId: 'app-editor', targetAppId: 'app-writer', subject: 'checked', status: 'ok' })
+    expect(woken.recordReply).not.toHaveBeenCalled()
+  })
+
+  it('files nothing when woken by a helper with no ask left open', () => {
+    const { report, recordReply } = setup({ exchanges: [
+      exchange('help', 'app-writer', 'app-editor', 2), exchange('back', 'app-editor', 'app-writer', 3),
+    ] })
+    runTurn(report, 'app-writer', [], { ...asked, requestFromAppId: 'app-editor' })
+    expect(recordReply).not.toHaveBeenCalled()
+  })
+
+  it('keeps a long closing text to a bounded answer on the shared record', () => {
+    const { report, recordReply } = setup()
+    runTurn(report, 'app-writer', [], { ...asked, finalReply: 'x'.repeat(20_000) })
+    expect(recordReply.mock.calls[0][0].body.length).toBe(REPLY_BODY_LIMIT + 1)
+  })
+
+  it('files nothing for a member still waiting on a person\u2019s decision raised in an earlier turn', () => {
+    const { report, recordReply, hasPendingDecision } = setup({ pendingDecision: true })
+    runTurn(report, 'app-writer', [], asked)
+    expect(hasPendingDecision).toHaveBeenCalledWith('app-writer', TEAM, EPOCH)
+    expect(recordReply).not.toHaveBeenCalled()
+  })
+
+  it('has its closing text filed as its answer to the asker', () => {
+    const { report, recordReply } = setup()
+    runTurn(report, 'app-writer', [], asked)
+
+    expect(recordReply).toHaveBeenCalledTimes(1)
+    expect(recordReply).toHaveBeenCalledWith(expect.objectContaining({
+      teamId: TEAM, epochId: EPOCH, kind: 'reply', actorAppId: 'app-writer', targetAppId: LEAD,
+      subject: 'Done: three salty snacks reviewed.', body: FINAL.trim(), correlationId: 'corr-1', status: 'ok',
+    }))
+  })
+
+  it.each([
+    ['messaged the asker', [{ kind: 'message', targetAppId: LEAD }]],
+    ['shared a finding', [{ kind: 'finding' }]],
+    ['raised a decision for a person', [{ kind: 'decision' }]],
+  ])('files nothing for a member that %s', (_label, acts) => {
+    const { report, recordReply } = setup()
+    runTurn(report, 'app-writer', acts, asked)
+    expect(recordReply).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a failed turn', { fate: { kind: 'error', message: 'boom' } }],
+    ['a hand-stopped turn', { fate: { kind: 'stopped' } }],
+    ['an empty closing text', { finalReply: '  ' }],
+    ['a turn nobody asked for', { requestFromAppId: null }],
+    ['a person\u2019s own turn', { triggerKind: 'human_message' }],
+  ] as const)('files nothing for %s', (_label, change) => {
+    const { report, recordReply } = setup()
+    runTurn(report, 'app-writer', [], { ...asked, ...change } as Parameters<TurnReport['noteTurnEnded']>[0])
+    expect(recordReply).not.toHaveBeenCalled()
+  })
+
+  it('files nothing for an unwatched turn, a sealed task or an ending already reported', () => {
+    const { report, recordReply } = setup()
+    endCollaboration(report, asked)
+    expect(recordReply).not.toHaveBeenCalled()
+
+    runTurn(report, 'app-writer', [], { ...asked, correlationId: 'corr-2' })
+    runTurn(report, 'app-writer', [], { ...asked, correlationId: 'corr-2' })
+    expect(recordReply).toHaveBeenCalledTimes(1)
+
+    const sealed = setup({ sealed: true })
+    runTurn(sealed.report, 'app-writer', [], asked)
+    expect(sealed.recordReply).not.toHaveBeenCalled()
   })
 })
 

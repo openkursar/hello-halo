@@ -3,14 +3,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   GitBranch, RefreshCw, Bot, UserCircle,
-  Trash2, Plus, Info, Crown, Star, LogOut, Users, Network,
+  Trash2, Plus, Info, Crown, Star, LogOut,
 } from 'lucide-react'
 import type { TeamDetail, TeamTrigger, TeamScheduleConfig, TeamTriggerInput } from '../../../shared/apps/team-types'
 import { isRemoteMember } from '../../../shared/apps/team-types'
 import { capabilityPolicyFromPreset } from '../../../shared/apps/capability-policy'
 import type { CapabilityPresetId } from '../../../shared/apps/capability-policy'
 import { useTeamStore } from '../../stores/team.store'
-import { useOfficeSkin, useTeamViewPrefsStore } from '../../stores/team-view-prefs.store'
 import { useAppsStore } from '../../stores/apps.store'
 import { teamMemberCandidates } from '../../utils/people-model'
 import { useTranslation } from '../../i18n'
@@ -33,6 +32,8 @@ interface SettingsTabProps {
   /** The member whose settings screen is open; null shows the team's own settings. */
   openMemberId: string | null
   onOpenMemberChange: (appId: string | null) => void
+  /** 'page' lays the settings out as grouped cards inside a page that scrolls on its own. */
+  layout?: 'drawer' | 'page'
 }
 
 // ── Helpers ──
@@ -53,7 +54,7 @@ function valueToConfig(value: ScheduleValue): TeamScheduleConfig {
 
 // ── Component ──
 
-export function SettingsTab({ detail, openMemberId, onOpenMemberChange }: SettingsTabProps) {
+export function SettingsTab({ detail, openMemberId, onOpenMemberChange, layout = 'drawer' }: SettingsTabProps) {
   const { t } = useTranslation()
   // A joined office is owned by someone else: settings are read-only here and
   // schedule/triggers (authoritative run config) are hidden entirely.
@@ -73,14 +74,46 @@ export function SettingsTab({ detail, openMemberId, onOpenMemberChange }: Settin
     )
   }
 
+  const readOnlyNotice = readOnly && (
+    <p className="rounded-lg border border-border bg-secondary/40 px-3 py-2.5 text-xs text-muted-foreground">
+      {t('This team is managed by its owner. You are watching it — settings are read-only.')}
+    </p>
+  )
+
+  if (layout === 'page') {
+    return (
+      <div className="space-y-4">
+        {readOnlyNotice}
+        <SettingsGroup>
+          <GoalSection team={detail.team} first readOnly={readOnly} />
+          {!readOnly && <ScheduleSection teamId={detail.team.id} />}
+        </SettingsGroup>
+        <SettingsGroup>
+          <MembersSection detail={detail} readOnly={readOnly} first onOpenMember={onOpenMemberChange} />
+        </SettingsGroup>
+        <SettingsGroup>
+          <Disclosure title={t('Advanced')}>
+            <CollaborationSection team={detail.team} readOnly={readOnly} first />
+            {!readOnly && (
+              <div className="border-t border-border pt-6">
+                <HttpTriggerCard kind="team" id={detail.team.id} />
+              </div>
+            )}
+          </Disclosure>
+        </SettingsGroup>
+        <SettingsGroup>
+          <Section title={t('Other')} first>
+            {readOnly ? <LeaveSection detail={detail} /> : <DangerSection detail={detail} />}
+          </Section>
+        </SettingsGroup>
+      </div>
+    )
+  }
+
   return (
     <div className="flex-1 overflow-y-auto">
       <div className="mx-auto max-w-2xl space-y-6 p-3 sm:p-6">
-        {readOnly && (
-          <p className="rounded-lg border border-border bg-secondary/40 px-3 py-2.5 text-xs text-muted-foreground">
-            {t('This team is managed by its owner. You are watching it — settings are read-only.')}
-          </p>
-        )}
+        {readOnlyNotice}
         {/* Everyday settings up top (§6.6): name / goal, schedule, members. */}
         <GoalSection team={detail.team} first readOnly={readOnly} />
         {!readOnly && <ScheduleSection teamId={detail.team.id} />}
@@ -90,8 +123,7 @@ export function SettingsTab({ detail, openMemberId, onOpenMemberChange }: Settin
             routing, HTTP trigger, and disband — rarely touched, out of the way. */}
         <div className="border-t border-border pt-6">
           <Disclosure title={t('Advanced')}>
-            <OfficeSkinSection teamId={detail.team.id} />
-            <CollaborationSection team={detail.team} readOnly={readOnly} />
+            <CollaborationSection team={detail.team} readOnly={readOnly} first />
             {!readOnly && (
               <div className="border-t border-border pt-6">
                 <HttpTriggerCard kind="team" id={detail.team.id} />
@@ -229,12 +261,12 @@ function ScheduleSection({ teamId }: { teamId: string }) {
 
 // ── 3. Collaboration ──
 
-function CollaborationSection({ team, readOnly }: { team: TeamDetail['team']; readOnly?: boolean }) {
+function CollaborationSection({ team, readOnly, first }: { team: TeamDetail['team']; readOnly?: boolean; first?: boolean }) {
   const updateTeam = useTeamStore(s => s.updateTeam)
   const { t } = useTranslation()
 
   return (
-    <Section title={t('Team Collaboration')}>
+    <Section title={t('Team Collaboration')} first={first}>
       {/* Coordination style */}
       <div className="space-y-2">
         <span className="text-xs font-medium text-muted-foreground">{t('Coordination')}</span>
@@ -288,44 +320,12 @@ function CollaborationSection({ team, readOnly }: { team: TeamDetail['team']; re
   )
 }
 
-// ── 3b. Office appearance (client-local view preference) ──
-
-function OfficeSkinSection({ teamId }: { teamId: string }) {
-  const { t } = useTranslation()
-  const skin = useOfficeSkin(teamId)
-  const setOfficeSkin = useTeamViewPrefsStore(s => s.setOfficeSkin)
-
-  return (
-    <Section title={t('Appearance')}>
-      <p className="mb-2 text-xs text-muted-foreground/70">
-        {t('How this team looks on your screen. Only affects your view.')}
-      </p>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <OptionCard
-          icon={<Users className="h-4 w-4" />}
-          label={t('Cartoon')}
-          description={t('Members appear as characters at their workstations, showing what each is doing.')}
-          selected={skin === 'cartoon'}
-          onClick={() => setOfficeSkin(teamId, 'cartoon')}
-          badge={t('Default')}
-        />
-        <OptionCard
-          icon={<Network className="h-4 w-4" />}
-          label={t('Plain topology')}
-          description={t('A compact status card per member, connected by the reporting lines.')}
-          selected={skin === 'default'}
-          onClick={() => setOfficeSkin(teamId, 'default')}
-        />
-      </div>
-    </Section>
-  )
-}
-
 // ── 4. Members ──
 
-function MembersSection({ detail, readOnly, onOpenMember }: {
+function MembersSection({ detail, readOnly, first, onOpenMember }: {
   detail: TeamDetail
   readOnly?: boolean
+  first?: boolean
   onOpenMember: (appId: string) => void
 }) {
   const { t } = useTranslation()
@@ -373,7 +373,7 @@ function MembersSection({ detail, readOnly, onOpenMember }: {
   [allApps, teams, detail.members])
 
   return (
-    <Section title={t('Members')}>
+    <Section title={t('Members')} first={first}>
       <div className="space-y-2">
         {detail.members.map(member => {
           const app = appMap.get(member.appId)
@@ -687,6 +687,10 @@ function LeaveSection({ detail }: { detail: TeamDetail }) {
 }
 
 // ── Shared primitives ──
+
+function SettingsGroup({ children }: { children: React.ReactNode }) {
+  return <section className="space-y-6 rounded-2xl border border-border-soft bg-card p-4 sm:p-5">{children}</section>
+}
 
 function Section({ title, children, first }: { title: string; children: React.ReactNode; first?: boolean }) {
   return (

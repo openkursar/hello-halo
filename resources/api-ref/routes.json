@@ -938,6 +938,10 @@
   },
   {
     "method": "POST",
+    "path": "/api/apps/:appId/chat/withdraw"
+  },
+  {
+    "method": "POST",
     "path": "/api/apps/:appId/chat/stop",
     "group": "digital-human"
   },
@@ -1019,6 +1023,10 @@
     "group": "team"
   },
   {
+    "method": "GET",
+    "path": "/api/teams/native-tasks"
+  },
+  {
     "method": "POST",
     "path": "/api/teams",
     "group": "team"
@@ -1064,6 +1072,11 @@
   {
     "method": "GET",
     "path": "/api/teams/:teamId/artifacts",
+    "group": "team"
+  },
+  {
+    "method": "GET",
+    "path": "/api/teams/:teamId/outputs",
     "group": "team"
   },
   {

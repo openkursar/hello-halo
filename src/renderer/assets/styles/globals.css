@@ -691,6 +691,396 @@ html.platform-desktop body::after {
   animation: composer-rise var(--dur) var(--ease);
 }
 
+/* Team conversation member rail (TaskMemberSelector): a lifted thumb slides to the
+   selected member, whose name unfolds; neighbours of a hovered avatar magnify slightly. */
+.member-rail {
+  --member-rail-bg: color-mix(in srgb, hsl(var(--secondary)) 50%, hsl(var(--background)));
+  background: var(--member-rail-bg);
+}
+
+.theme-dark .member-rail {
+  --member-rail-bg: hsl(var(--card) / .86);
+}
+
+.member-rail-thumb {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  opacity: 0;
+  border-radius: 9999px;
+  pointer-events: none;
+  background: hsl(var(--popover));
+  box-shadow: 0 1px 2px hsl(var(--foreground) / .08), 0 3px 10px -3px hsl(var(--foreground) / .16);
+}
+
+.theme-dark .member-rail-thumb {
+  background: hsl(var(--foreground) / .15);
+  box-shadow: 0 1px 2px hsl(var(--background) / .5), 0 3px 10px -3px hsl(var(--background) / .6);
+}
+
+.member-rail-item {
+  transition: padding 280ms var(--ease);
+}
+
+.member-rail-item[aria-pressed="true"] {
+  padding-right: 13px;
+  cursor: default;
+}
+
+.member-rail-avatar {
+  transition: transform 220ms cubic-bezier(.34, 1.4, .5, 1);
+}
+
+.member-rail-item {
+  --avatar-dot-ring: var(--member-rail-bg);
+}
+
+.theme-dark .member-rail-item {
+  --avatar-dot-ring: hsl(var(--card));
+}
+
+/* The task panel's only filled surface. Borderless, so it sits a step deeper than
+   card to still read on the canvas; solid, so rings around faces can match it. */
+[data-team-scene] {
+  --scene-bg: color-mix(in srgb, hsl(var(--secondary)) 55%, hsl(var(--background)));
+  --avatar-dot-ring: var(--scene-bg);
+  background: var(--scene-bg);
+}
+
+/* "Needs attention" as a small table without column heads: member, state, who has to
+   act (in words), what it says. Narrow, each line folds to two rows, the note under the rest. */
+.attention-table { container-type: inline-size; }
+.attention-row {
+  display: grid;
+  grid-template-columns: 8.5rem 4.75rem 10rem minmax(0, 1fr);
+  grid-template-areas: "member state on note";
+  column-gap: 14px;
+  align-items: start;
+  padding: 9px 16px;
+  font-size: 13px;
+  line-height: 20px;
+  transition: background-color .15s;
+}
+.attention-row + .attention-row { border-top: 1px solid var(--border-soft); }
+.attention-member { grid-area: member; min-width: 0; }
+.attention-state { grid-area: state; }
+.attention-on { grid-area: on; min-width: 0; }
+.attention-note { grid-area: note; }
+@container (max-width: 520px) {
+  .attention-row { grid-template-columns: minmax(0, max-content) max-content minmax(0, 1fr); grid-template-areas: "member state on" "note note note"; row-gap: 2px; }
+}
+
+/* An answered question in the work process, in columns: who, what, who replied,
+   how long it waited, when asked. The time, all one width, keeps the right edge straight.
+   Narrow, the reply and wait step back to the line's title. */
+.step-ask {
+  display: grid;
+  grid-template-columns: minmax(0, 7.5rem) minmax(0, 1fr) minmax(0, 9rem) minmax(0, 9rem) 5.5rem 14px;
+  column-gap: 10px;
+  align-items: center;
+  min-height: 20px;
+}
+.step-ask-member > * { max-width: 100%; }
+/* A subtask on the same columns: its title and how it went take "what" and "who replied"
+   together, so the whole timeline reads down one set of columns. */
+.step-ask.step-row { align-items: start; }
+.step-row-main { grid-column: span 2; }
+/* What an unfolded line holds: a quiet block as wide as the line, its text level with the
+   line's own; its last part (the reply, the result) set off by a rule. Paragraphs sit
+   closer than in a conversation. */
+.step-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 4px 0 10px;
+  padding: 10px 12px 12px 10px;
+  border-radius: 10px;
+  background: hsl(var(--secondary) / 0.35);
+}
+.step-detail > section + .step-detail-last { border-top: 1px solid var(--border-faint); padding-top: 12px; }
+.step-detail .markdown-content :is(p, ul, ol) { margin-bottom: 6px; }
+.step-detail .markdown-content :is(p, ul, ol):last-child { margin-bottom: 0; }
+@container (max-width: 560px) {
+  .step-ask { grid-template-columns: minmax(0, max-content) minmax(0, 1fr) max-content 14px; }
+  .step-ask-whom, .step-ask-wait { display: none; }
+  .step-row-main { grid-column: span 1; }
+}
+
+/* One member, two places on a task (its line under "Needs attention" and its face on
+   the scene): pointing at either lights both. Set by the task body, never by React state. */
+.attention-row[data-linked] { background: hsl(var(--secondary) / 0.6); }
+[data-team-scene] [data-link-app][data-linked] { box-shadow: 0 0 0 2px var(--scene-bg), 0 0 0 4px hsl(var(--foreground) / 0.25); }
+
+.member-rail-item[aria-pressed="true"],
+[data-member-panel] {
+  --avatar-dot-ring: hsl(var(--popover));
+}
+
+/* A member's state at the corner of its avatar, sized as a share of the avatar so
+   it keeps one proportion at every size, rounded to whole pixels so it stays a
+   circle wherever it lands; the ring takes the surface behind it. */
+.avatar-status-dot {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  /* Browsers without round() (older Safari/Firefox on the web client) keep the plain size. */
+  width: 25%;
+  height: 25%;
+  width: round(25%, 1px);
+  height: round(25%, 1px);
+  border-radius: 9999px;
+  background: hsl(var(--primary));
+  box-shadow: 0 0 0 1.5px var(--avatar-dot-ring, hsl(var(--background)));
+}
+
+.avatar-status-dot[data-tone="waiting"] {
+  background: hsl(var(--halo-warning));
+}
+
+.avatar-status-dot[data-tone="failed"] {
+  background: hsl(var(--destructive));
+}
+
+.avatar-status-dot[data-tone="done"] {
+  background: hsl(var(--halo-success));
+}
+
+/* On the stage done carries a check: a plain green dot there reads as "online". Floored so the check stays legible on small faces. */
+[data-team-scene] .avatar-status-dot[data-tone="done"] {
+  width: max(34%, 11px);
+  height: max(34%, 11px);
+}
+
+[data-team-scene] .avatar-status-dot[data-tone="done"]::after {
+  --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.6 6.3 5 8.6 9.4 3.7' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  content: '';
+  position: absolute;
+  inset: 12%;
+  background: hsl(var(--accent-foreground));
+  -webkit-mask: var(--check) center / contain no-repeat;
+  mask: var(--check) center / contain no-repeat;
+}
+
+/* Beside faded faces the check is a footnote, not a badge. */
+[data-team-scene] .avatar-status-dot[data-tone="done"][data-size="small"] {
+  width: 9px;
+  height: 9px;
+}
+
+[data-team-scene] .avatar-status-dot[data-tone="done"][data-size="small"]::after {
+  inset: 8%;
+}
+
+.member-rail-name {
+  max-width: 0;
+  margin-left: 0;
+  opacity: 0;
+  white-space: nowrap;
+  transition: max-width 320ms var(--ease), opacity 220ms var(--ease), margin 320ms var(--ease);
+}
+
+.member-rail-item[aria-pressed="true"] .member-rail-name {
+  max-width: 112px;
+  margin-left: 8px;
+  opacity: 1;
+}
+
+@media (min-width: 640px) {
+  .member-rail-item[aria-pressed="true"] .member-rail-name {
+    max-width: 160px;
+  }
+}
+
+.member-rail-tip {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 50%;
+  z-index: 10;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: hsl(var(--foreground));
+  color: hsl(var(--background));
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(var(--tip-x, -50%), 4px);
+  transition: opacity 140ms, transform 180ms var(--ease);
+}
+
+/* A member's card opens from the bar's left edge, like the members panel, so it
+   never runs off the composer whichever avatar is hovered. It is a surface of its
+   own: the pointer can move onto it, and it opens the member's profile. */
+.member-rail-card {
+  --avatar-dot-ring: hsl(var(--popover));
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  z-index: 30;
+  width: 300px;
+  max-width: calc(100vw - 32px);
+  padding: 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: 14px;
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+  box-shadow: var(--shadow-pop);
+  line-height: 1.45;
+  text-align: left;
+  white-space: normal;
+  animation: member-card-in 160ms var(--ease);
+}
+
+/* Covers the gap down to the bar, so crossing it does not count as leaving. */
+.member-rail-card::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: -1px;
+  right: -1px;
+  height: 12px;
+}
+
+/* Long duties and descriptions scroll inside the card instead of pushing it off screen. */
+.member-rail-card-body {
+  max-height: min(40vh, 280px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.member-rail-card-action {
+  transition: background-color 100ms;
+}
+
+.member-rail-card:hover .member-rail-card-action {
+  background: hsl(var(--foreground) / .06);
+  color: hsl(var(--foreground));
+}
+
+@keyframes member-card-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+.member-rail-item[aria-pressed="true"][data-state="waiting"] {
+  cursor: pointer;
+}
+
+/* A waiting member's ask, floating over its own avatar; it opens rightward from the
+   avatar so the first one never runs off the column, and gives way to the card. */
+.member-rail-ask {
+  position: absolute;
+  bottom: calc(100% + 9px);
+  left: -6px;
+  z-index: 2;
+  padding: 4px 8px;
+  border: 1px solid hsl(var(--halo-warning) / .35);
+  border-radius: 8px;
+  background: hsl(var(--popover));
+  color: hsl(var(--halo-warning));
+  box-shadow: 0 2px 8px -2px hsl(var(--foreground) / .14);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  transition: opacity 140ms;
+  animation: member-rail-ask-in 260ms cubic-bezier(.34, 1.4, .5, 1);
+}
+
+.member-rail-ask::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 13px;
+  width: 7px;
+  height: 7px;
+  margin-top: -3.5px;
+  border-right: 1px solid hsl(var(--halo-warning) / .35);
+  border-bottom: 1px solid hsl(var(--halo-warning) / .35);
+  background: hsl(var(--popover));
+  transform: rotate(45deg);
+}
+
+:is(.member-rail-item:hover, .member-rail-item:focus-visible, .member-rail-item[data-card-open]) .member-rail-ask {
+  opacity: 0;
+}
+
+@keyframes member-rail-ask-in {
+  from { opacity: 0; transform: translateY(4px) scale(.9); }
+  to { opacity: 1; transform: none; }
+}
+
+:is(.member-rail-item, .member-rail-more, .member-rail-status):focus-visible .member-rail-tip {
+  opacity: 1;
+  transform: translate(var(--tip-x, -50%), 0);
+}
+
+@media (hover: hover) {
+  :is(.member-rail-item, .member-rail-more, .member-rail-status):hover .member-rail-tip {
+    opacity: 1;
+    transform: translate(var(--tip-x, -50%), 0);
+  }
+
+  /* The avatar stays raised while its card is open, the pointer on the card. */
+  .member-rail-item:not([aria-pressed="true"]):is(:hover, [data-card-open]) .member-rail-avatar {
+    transform: scale(1.22) translateY(-2px);
+  }
+
+  /* The open card sits in the DOM right after its avatar, so the next neighbour is one step further. */
+  .member-rail-item:not([aria-pressed="true"]):has(+ .member-rail-item:not([aria-pressed="true"]):is(:hover, [data-card-open])) .member-rail-avatar,
+  .member-rail-item:not([aria-pressed="true"]):is(:hover, [data-card-open]) + .member-rail-card + .member-rail-item:not([aria-pressed="true"]) .member-rail-avatar {
+    transform: scale(1.08);
+  }
+}
+
+@keyframes member-rail-enter {
+  from { opacity: 0; transform: scale(.4); }
+  to { opacity: 1; transform: none; }
+}
+
+.animate-member-rail-enter {
+  animation: member-rail-enter 420ms cubic-bezier(.34, 1.4, .5, 1);
+}
+
+@keyframes member-panel-in {
+  from { opacity: 0; transform: translateY(6px) scale(.97); }
+  to { opacity: 1; transform: none; }
+}
+
+.animate-member-panel-in {
+  animation: member-panel-in 200ms cubic-bezier(.34, 1.4, .5, 1);
+}
+
+/* A member switch replaces the whole transcript; it settles in rather than snapping. */
+@keyframes member-swap {
+  from { opacity: 0; transform: translateY(6px); filter: blur(2px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+
+.animate-member-swap {
+  animation: member-swap 220ms var(--ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .member-rail-item,
+  .member-rail-avatar,
+  .member-rail-name,
+  .member-rail-tip {
+    transition: none;
+  }
+
+  .animate-member-rail-enter,
+  .animate-member-panel-in,
+  .member-rail-card,
+  .member-rail-ask,
+  .animate-member-swap {
+    animation: none;
+  }
+}
+
 /* A row the AI asked the user to look at: one soft wash that fades out. */
 @keyframes composer-attention {
   0%, 30% {
@@ -1478,91 +1868,28 @@ html.platform-desktop body::after {
   );
 }
 
-/* ============================================
-   Team office cartoon skin (workstation)
-   ============================================ */
-
-@keyframes ws-bob {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-2px); }
+/* Task rows: a hairline between neighbours, gone beside a highlighted row. */
+.task-row + .task-row::before {
+  content: "";
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 0;
+  border-top: 1px solid var(--border-soft);
 }
-
-@keyframes ws-blink {
-  0%, 49% { opacity: 1; }
-  50%, 100% { opacity: 0.15; }
+.task-row:is(:hover, [aria-current="true"])::before,
+.task-row:is(:hover, [aria-current="true"]) + .task-row::before { border-color: transparent; }
+/* The team scene: members slide to where they now stand; a new name fades in. */
+.team-scene-move {
+  transition: transform .5s cubic-bezier(.3, .7, .3, 1);
 }
-
-@keyframes ws-steam {
-  0% { opacity: 0; transform: translateY(2px); }
-  40% { opacity: 0.65; }
-  100% { opacity: 0; transform: translateY(-6px); }
+@keyframes team-scene-in { from { opacity: 0 } }
+.team-scene-in {
+  animation: team-scene-in .4s ease-out;
 }
-
-/* Head bob while typing. */
-.ws-bob {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: ws-bob 2.4s ease-in-out infinite;
-}
-
-/* Blinking screen caret. */
-.ws-blink {
-  animation: ws-blink 1s steps(1) infinite;
-}
-
-/* Rising coffee steam (two offset wisps). */
-.ws-steam,
-.ws-steam-2 {
-  transform-box: fill-box;
-  animation: ws-steam 2.6s ease-in-out infinite;
-}
-.ws-steam-2 {
-  animation-delay: 1s;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .ws-bob,
-  .ws-blink,
-  .ws-steam,
-  .ws-steam-2 {
-    animation: none;
-  }
-}
-
-/* Digital-human avatar that glances and blinks, same rhythm as the animated
-   brand mark (halo-mark-animated.svg). Targets the face group of the
-   boring-avatars "beam" SVG (svg > g[mask] > g > mouth + two eyes); only its
-   children move, since the group's own transform places the face. */
-@keyframes avatar-look { 0%, 100% { translate: -0.8px 0 } 50% { translate: 0.8px 0 } }
-@keyframes avatar-blink { 0%, 44%, 52%, 100% { scale: 1 1 } 48% { scale: 1 .15 } }
-.avatar-alive > svg > g > g > * {
-  animation: avatar-look 2.4s ease-in-out infinite;
-}
-.avatar-alive > svg > g > g > rect {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: avatar-look 2.4s ease-in-out infinite, avatar-blink 2.4s ease-in-out infinite;
-}
-/* Same motion, only while its own host (e.g. a digital-human card) is
-   hovered or holds focus; a dedicated class so an outer hover never starts it. */
-.avatar-alive-host:hover .avatar-alive-on-hover > svg > g > g > *,
-.avatar-alive-host:focus-within .avatar-alive-on-hover > svg > g > g > * {
-  animation: avatar-look 2.4s ease-in-out infinite;
-}
-.avatar-alive-host:hover .avatar-alive-on-hover > svg > g > g > rect,
-.avatar-alive-host:focus-within .avatar-alive-on-hover > svg > g > g > rect {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: avatar-look 2.4s ease-in-out infinite, avatar-blink 2.4s ease-in-out infinite;
-}
-/* Lists `rect` too: those rules outrank a bare `*`. */
-@media (prefers-reduced-motion: reduce) {
-  .avatar-alive > svg > g > g > *,
-  .avatar-alive > svg > g > g > rect,
-  .avatar-alive-host:hover .avatar-alive-on-hover > svg > g > g > *,
-  .avatar-alive-host:hover .avatar-alive-on-hover > svg > g > g > rect,
-  .avatar-alive-host:focus-within .avatar-alive-on-hover > svg > g > g > *,
-  .avatar-alive-host:focus-within .avatar-alive-on-hover > svg > g > g > rect { animation: none; }
+  .team-scene-in { animation: none; }
+  .team-scene-move { transition: none; }
 }
 
 /* Thinking level slider (ThinkingLevelControl): a thick rounded track filled up

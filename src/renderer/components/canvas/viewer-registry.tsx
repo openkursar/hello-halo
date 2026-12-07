@@ -18,7 +18,6 @@ import { CsvViewer } from './viewers/CsvViewer'
 import { BrowserViewer, BrowserViewerFallback } from './viewers/BrowserViewer'
 import { useAIBrowserStore } from '../../stores/ai-browser.store'
 import { TerminalViewer } from './viewers/TerminalViewer'
-import { TeamViewer } from './viewers/TeamViewer'
 
 // Office viewers ship heavy parsers (SheetJS, docx-preview, pdfjs) — lazy
 // chunks keep them out of the startup bundle.
@@ -28,6 +27,10 @@ const PdfViewer = lazy(() => import('./viewers/PdfViewer'))
 const PptxViewer = lazy(() => import('./viewers/PptxViewer'))
 // The changes view carries the merge editor and is opened on demand.
 const ChangesViewer = lazy(() => import('./viewers/changes/ChangesViewer'))
+// A team's progress brings the task panel with it; it loads when such a tab first opens.
+// A team tab brings the team page; it loads when one first opens.
+const TeamViewer = lazy(() => import('./viewers/TeamViewer').then(module => ({ default: module.TeamViewer })))
+const TeamTaskViewer = lazy(() => import('./viewers/TeamTaskViewer').then(module => ({ default: module.TeamTaskViewer })))
 
 /** Everything the host hands a viewer; each viewer takes the part it needs. */
 export interface ViewerProps {
@@ -81,6 +84,7 @@ export const VIEWERS: Record<ContentType, ViewerSpec> = {
   browser: { Component: remote ? RemoteBrowserEntry : BrowserViewer, ownsLoading: true },
   terminal: { Component: TerminalViewer },
   team: { Component: TeamViewer },
+  'team-task': { Component: TeamTaskViewer },
   goal: { Component: GoalEditor },
   changes: { Component: ChangesViewer, bringsFileList: true },
 }

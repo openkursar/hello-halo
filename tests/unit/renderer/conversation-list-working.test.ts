@@ -4,8 +4,7 @@
  * never shows, or a scheduled task.
  *
  * No DOM here: React's hooks are replaced by a small runner and the returned
- * element tree is searched; the virtualized panes are read through their
- * `itemContent`, the way Virtuoso renders a row.
+ * element tree is searched; each row is the child of its `data-row-key` line.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -19,7 +18,6 @@ const env = vi.hoisted(() => ({
   prefs: {} as any,
 }))
 vi.mock('react', async original => ({ ...await original<typeof import('react')>(), useState: (value: any) => env.runner.state(value), useRef: (value: any) => env.runner.ref(value), useMemo: (compute: any) => compute(), useCallback: (fn: any) => fn, useEffect: () => {}, useLayoutEffect: () => {} }))
-vi.mock('react-virtuoso', () => ({ Virtuoso: function Virtuoso() { return null } }))
 vi.mock('zustand/react/shallow', () => ({ useShallow: (select: any) => select }))
 vi.mock('../../../src/renderer/api', () => ({ api: {} }))
 vi.mock('../../../src/renderer/i18n', () => ({ useTranslation: () => ({ t: (text: string) => text }) }))
@@ -30,24 +28,27 @@ vi.mock('../../../src/renderer/stores/chat.store', () => ({
 vi.mock('../../../src/renderer/stores/apps.store', () => ({ useAppsStore: (select: any) => select(env.apps) }))
 vi.mock('../../../src/renderer/stores/space.store', () => ({ useSpaceStore: { getState: () => ({ currentSpace: { id: 's1' } }) } }))
 vi.mock('../../../src/renderer/stores/app.store', () => ({ useAppStore: Object.assign((select: any) => select({ config: null }), { getState: () => ({ config: null }) }) }))
+vi.mock('../../../src/renderer/stores/app-reminders.store', () => ({ useConversationReminders: () => [], useAppRemindersStore: { getState: () => ({ byApp: {} }) } }))
 vi.mock('../../../src/renderer/stores/app-chat-pins.store', () => ({ useAppChatPinsStore: (select: any) => select({ toggleAppChatPin: vi.fn() }) }))
 vi.mock('../../../src/renderer/stores/conversation-list-prefs.store', async original => ({
   ...await original<typeof import('../../../src/renderer/stores/conversation-list-prefs.store')>(),
   useConversationListPrefs: (select: any) => select(env.prefs),
 }))
 vi.mock('../../../src/renderer/hooks/useAppChatConversationRows', () => ({ useAppChatConversationRows: () => env.rows }))
-vi.mock('../../../src/renderer/components/chat/conversation-list-panes', () => ({
-  ROW_HEIGHT: 32,
-  usePaneResize: () => ({ height: 160, dragging: false, handleProps: {} }),
-  PaneResizeHandle: () => null,
-}))
+vi.mock('../../../src/renderer/stores/team-chat-pins.store', () => ({ useTeamChatPinsStore: (select: any) => select({ pinned: {} }), teamTaskKey: (team: string, epoch: string) => `team:${team}:${epoch}` }))
+vi.mock('../../../src/renderer/stores/team-chat-hidden.store', () => ({ useTeamChatHiddenStore: Object.assign((select: any) => select({ hidden: {}, hide: vi.fn(), reconcile: vi.fn() }), { getState: () => ({ restore: vi.fn() }) }) }))
+vi.mock('../../../src/renderer/stores/team-chat-seen.store', async original => ({ ...await original<typeof import('../../../src/renderer/stores/team-chat-seen.store')>(), useTeamChatSeenStore: (select: any) => select({ seen: {}, since: 0, markSeen: () => {} }) }))
+vi.mock('../../../src/renderer/stores/apps-page.store', () => ({ useAppsPageStore: { getState: () => ({ setShowInstallDialog: () => {} }) } }))
 vi.mock('../../../src/renderer/components/apps/AutomationAvatar', () => ({ AutomationAvatar: () => null }))
 vi.mock('../../../src/renderer/services/home-telemetry', () => ({ markEntry: vi.fn(), trackHome: vi.fn(), trackNavigate: vi.fn() }))
 vi.mock('../../../src/renderer/utils/conversation-navigation', () => ({ openDigitalHumanChat: vi.fn() }))
-vi.mock('../../../src/renderer/utils/people-navigation', () => ({ openPersonActivity: vi.fn() }))
+vi.mock('../../../src/renderer/utils/people-navigation', () => ({ openPersonActivity: vi.fn(), openPersonTeam: vi.fn() }))
 
 import { ConversationList } from '../../../src/renderer/components/chat/ConversationList'
 import { TaskStatusDot } from '../../../src/renderer/components/pulse/TaskStatusDot'
+import { ConversationGroupHeader } from '../../../src/renderer/components/chat/ConversationGroupHeader'
+import { TeamConversationRow } from '../../../src/renderer/components/chat/TeamConversationRow'
+import { openPersonTeam } from '../../../src/renderer/utils/people-navigation'
 
 class ComponentRunner {
   values: any[] = []; index = 0
@@ -68,11 +69,15 @@ function listedChat(appId: string) {
   }
 }
 
+/** The element drawn for the row with `key`. */
+const rowFor = (tree: any, key: string) => drawnRow(nodes(tree).find(node => node.props?.['data-row-key'] === key)?.props.children)
+/** A list row as drawn: memoized rows are rendered once (they hold no state of their own). */
+function drawnRow(el: any) { return el?.type?.type ? el.type.type(el.props) : el }
+
 /** The status dot a digital human's group heading shows, if any. */
 function headingDot(appId: string) {
-  const pane = nodes(render()).find(node => node.props?.data?.some?.((row: any) => row.type === 'dh-header'))
-  const heading = pane.props.data.find((row: any) => row.type === 'dh-header' && row.appId === appId)
-  return nodes(pane.props.itemContent(0, heading)).find(node => node.type === TaskStatusDot)?.props.status
+  const group = rowFor(render(), `dh-header:${appId}`)
+  return group.props.status?.type === TaskStatusDot ? group.props.status.props.status : undefined
 }
 
 /** The status dot on the folded "Digital Humans" heading, if any. */
@@ -83,12 +88,57 @@ beforeEach(() => {
   env.statuses = new Map()
   env.rows = []
   env.apps = { appStates: {} }
-  env.prefs = { sectionOpen: {}, appGroupOpen: {}, setAppGroupOpen: vi.fn(), setSectionOpen: vi.fn() }
+  env.prefs = { sectionOpen: {}, appGroupOpen: {}, shown: {}, paneHeights: {}, setAppGroupOpen: vi.fn(), setSectionOpen: vi.fn(), setShown: vi.fn(), setPaneHeight: vi.fn() }
 })
 
 describe('a digital human at work', () => {
   beforeEach(() => {
     env.prefs.sectionOpen = { s1: { 'digital-humans': true } }
+  })
+
+  it('shares header geometry and separates team detail navigation from group expansion', () => {
+    env.rows = [listedChat('lin')]
+    const personal = rowFor(render(), 'dh-header:lin')
+    const onToggle = vi.fn()
+    const onSelected = vi.fn()
+    const team = new ComponentRunner().render(() => (TeamConversationRow as any).type({
+      row: { type: 'team-header', key: 'team:t', teamId: 't', name: 'Crew', collapsed: false, avatar: { teamId: 't', members: 2 } },
+      spaceId: 's1', onToggle, onSelected, onRefresh: vi.fn(),
+    }))
+    expect(personal.type).toBe(ConversationGroupHeader)
+    expect(team.type).toBe(ConversationGroupHeader)
+    const personalLayout = ConversationGroupHeader(personal.props)
+    const teamLayout = ConversationGroupHeader(team.props)
+    expect(personalLayout.props.className).toBe(teamLayout.props.className)
+    expect(personalLayout.props.children[0].props.className).toBe(teamLayout.props.children[0].props.className)
+    expect(personalLayout.props.children[1].props.className).toBe(teamLayout.props.children[1].props.className)
+    vi.mocked(openPersonTeam).mockClear()
+    team.props.avatar.props.onClick()
+    expect(openPersonTeam).toHaveBeenCalledWith({ teamId: 't' })
+    expect(onSelected).toHaveBeenCalledTimes(1)
+    expect(onToggle).not.toHaveBeenCalled()
+    team.props.onToggle()
+    expect(onToggle).toHaveBeenCalledWith('t', true)
+    expect(openPersonTeam).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['idle', 'generating'])('aligns nested conversation titles with group names while %s', status => {
+    const chat = listedChat('lin')
+    env.rows = [chat]
+    env.statuses = new Map([[chat.id, status]])
+    env.prefs.appGroupOpen = { s1: { lin: true } }
+    const tree = render()
+    const header = rowFor(tree, 'dh-header:lin')
+    const layout = ConversationGroupHeader(header.props)
+    expect(layout.props.className).toContain('pl-2.5')
+    expect(layout.props.children[0].props.className).toContain('justify-start')
+    expect(layout.props.className).toContain('gap-0.5')
+    expect(layout.props.children[0].props.className).toContain('w-5')
+    expect(layout.props.children[1].props.className).toContain('pl-1.5')
+    // 10px inset + 20px face + 2px gap + 6px name padding: titles start where the name does.
+    const item = rowFor(tree, chat.id)
+    expect(item.props.className).toContain('pl-[38px]')
+    if (status !== 'idle') expect(nodes(item).find(node => node.type === TaskStatusDot)?.props.className).toContain('absolute left-[26px]')
   })
 
   it('shows on its heading while it answers an IM chat the list does not show', () => {

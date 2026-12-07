@@ -2,14 +2,21 @@
  * Conversation List - Resizable sidebar for multiple conversations
  * Self-contained: subscribes to its own data from stores, no data props from parent.
  * Supports drag-to-resize, inline title editing, and conversation management.
+ *
+ * Pinned stays on top in a pane of its own (drag its edge for more room); below
+ * it Teams, Digital Humans and Conversations share one scrolling column. The
+ * heading of the section being read stays on top, and those of sections further
+ * down wait at the bottom with their state, so none is ever out of reach: a
+ * click there scrolls to it. Each list shows its first few and keeps the rest
+ * behind "More"; what needs the person comes first (see conversation-list-model).
  */
 
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, memo } from 'react'
+import { useAppRemindersStore, useConversationReminders } from '../../stores/app-reminders.store'
 import { createPortal } from 'react-dom'
-import { Virtuoso, type Components } from 'react-virtuoso'
 import { useShallow } from 'zustand/react/shallow'
 import { Plus } from '../icons/ToolIcons'
-import { EllipsisVertical, Pin, Pencil, Trash2, ChevronRight } from 'lucide-react'
+import { EllipsisVertical, Pin, Pencil, Trash2, ChevronRight, Timer } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { useChatStore, useAllConversationStatuses } from '../../stores/chat.store'
 import { useSpaceStore } from '../../stores/space.store'
@@ -19,20 +26,29 @@ import { useAppChatPinsStore } from '../../stores/app-chat-pins.store'
 import {
   useConversationListPrefs, isSectionOpen, isListFolded, type ConversationSection, type ConversationListLayout,
 } from '../../stores/conversation-list-prefs.store'
-import { ROW_HEIGHT, usePaneResize, PaneResizeHandle } from './conversation-list-panes'
-import { useConversationReveal } from './conversation-list-reveal'
+import { SCROLLING_SECTIONS, STICKY_HEADING_PX, useConversationReveal } from './conversation-list-reveal'
+import { usePaneResize, PaneResizeHandle } from './conversation-list-panes'
+import { MORE_STEP, attentionFirst, attentionRank, headingStatus, nextShown, peek, rowRank, type HeldRow, type Peeked } from './conversation-list-model'
 import { api } from '../../api'
 import { cn } from '../../lib/utils'
 import { TaskStatusDot } from '../pulse/TaskStatusDot'
 import { AutomationAvatar } from '../apps/AutomationAvatar'
 import { useAppChatConversationRows, type AppChatConversationRow } from '../../hooks/useAppChatConversationRows'
-import { appChatSessionLabel, formatRowTime } from './conversation-row-format'
+import { appChatSessionLabel, formatRowTime, type RowHoverCard } from './conversation-row-format'
 import { appChatAppId, parseAppChatKey } from '../../../shared/apps/im-keys'
 import { NATIVE_SESSION_CHANNEL, NATIVE_DEFAULT_CHAT_ID } from '../../../shared/types/im-channel'
 import type { ConversationMeta, TaskStatus } from '../../types'
 import { markEntry, trackHome, trackNavigate } from '../../services/home-telemetry'
 import { openDigitalHumanChat } from '../../utils/conversation-navigation'
 import { openPersonActivity } from '../../utils/people-navigation'
+import { buildTeamGroups, useTeamConversationRows, type TeamListRow } from '../../hooks/useTeamConversationRows'
+import { teamTaskKey } from '../../stores/team-chat-pins.store'
+import { teamTaskStatus, useTeamChatSeenStore } from '../../stores/team-chat-seen.store'
+import { TeamConversationRow } from './TeamConversationRow'
+import { ConversationGroupHeader } from './ConversationGroupHeader'
+import { ConversationHoverCard, type ConversationHoverCardHandle } from './ConversationHoverCard'
+import { sameRowProps } from './row-memo'
+import { useFocusedRow, useRowHeights, useScrollWindow, windowRows } from './conversation-list-window'
 
 // Width constraints (in pixels)
 const MIN_WIDTH = 140
@@ -68,27 +84,33 @@ function appChatRegistryTarget(row: AppChatConversationRow): { channel: string; 
 function hoverCardFor(
   row: Extract<ConversationRow, { type: 'item' | 'dh-item' }>,
   t: (s: string, opts?: Record<string, unknown>) => string,
-): { label: string; owner?: string; time?: string } {
+  status: TaskStatus,
+): RowHoverCard {
   if (row.type === 'dh-item') {
+    const reminders = (useAppRemindersStore.getState().byApp[row.row.appId] ?? []).filter(reminder => reminder.conversationId === row.row.id && reminder.nextAt !== null).length
     return {
       label: appChatSessionLabel(row.row, t),
       owner: row.row.digitalHumanName,
+      ...(reminders ? { checks: t('Reminders: {{n}}', { n: reminders }) } : {}),
       time: formatRowTime(row.row.updatedAt, t),
+      status,
     }
   }
   return {
     label: row.conversation.title || t('New conversation'),
     time: formatRowTime(row.conversation.updatedAt, t),
+    status,
   }
 }
 
-/** Flattened row fed to `Virtuoso` — a digital human's sub-header and its
- * sessions share one list instead of nested groups (see history:
- * `GroupedVirtuoso`'s separate groups API had a rendering bug where
- * header/item data could desync). */
+/** One line of the list: a group heading and its rows share one flat list per section. */
 type ConversationRow =
+  | TeamListRow
   | { type: 'item'; key: string; conversation: ConversationMeta }
-  | { type: 'dh-header'; key: string; appId: string; name: string; uninstalled: boolean; collapsed: boolean }
+  /** `status`: shown after the name — what is most urgent inside while folded, else whether it works anywhere. */
+  | { type: 'dh-header'; key: string; appId: string; name: string; uninstalled: boolean; collapsed: boolean; status?: TaskStatus }
+  /** The way to the rest of a list (`list` is its key in the "More" choices), or back to its first few. */
+  | { type: 'more'; key: string; list: string; rest: number; expanded: boolean; step: number; unit: 'rows' | 'teams' | 'digital-humans'; nested: boolean }
   /** `standalone` rows sit outside their digital human's section (i.e. in
    *  Pinned), so they carry the avatar/name context the section header would
    *  otherwise provide. */
@@ -96,11 +118,9 @@ type ConversationRow =
 
 type PinnedRow = Extract<ConversationRow, { type: 'item' | 'dh-item' }>
 
-/** Which status the folded digital-humans header shows when several sessions need attention. */
-const ATTENTION_ORDER: TaskStatus[] = ['waiting', 'error', 'completed-unseen', 'generating']
-
 const EMPTY_SECTION_CHOICES: Partial<Record<ConversationSection, boolean>> = {}
 const EMPTY_GROUP_CHOICES: Record<string, boolean> = {}
+const EMPTY_SHOWN: Record<string, number> = {}
 
 /** The sections and digital-human groups the list opened on its own (not the user). */
 interface AutoOpen {
@@ -108,41 +128,44 @@ interface AutoOpen {
   apps: ReadonlySet<string>
 }
 const NO_AUTO_OPEN: AutoOpen = { sections: new Set(), apps: new Set() }
-
 /**
- * The scroller takes no padding: Virtuoso's viewport is absolutely positioned
- * at top 0 and width 100% of the scroller's padding box, so side padding shifts
- * rows right without narrowing them (clipping their right edge) and vertical
- * padding is ignored. Side spacing lives on each row instead, and the top and
- * bottom spacing are Header/Footer spacers. `flow-root` keeps a header row's
- * top margin inside the row, where Virtuoso measures it.
+ * Kept per space outside the component, so leaving the home page and coming
+ * back finds the list as it was: what it had opened on its own stays open, and
+ * a conversation that was already shown does not open its folded section again.
  */
-const PaddedRow: Components<ConversationRow>['Item'] = ({ children, item: _item, context: _context, ...props }) => (
-  <div {...props} className="flow-root px-2 pb-0.5">{children}</div>
-)
-const listComponents: Components<ConversationRow> = {
-  Item: PaddedRow,
-  Header: () => <div className="h-1" />,
-  Footer: () => <div className="h-3" />,
+const autoOpenKept = new Map<string, AutoOpen>()
+const selectionShown = new Map<string, string>()
+/** True the first time `selection` is seen for `key` (a space and what opens for it). */
+function firstShowing(key: string, selection: string): boolean {
+  if (selectionShown.get(key) === selection) return false
+  selectionShown.set(key, selection)
+  return true
 }
-/** Pinned rows sit right under their header, and the pane's own bottom padding ends them. */
-const pinnedListComponents: Components<ConversationRow> = { Item: PaddedRow }
 
 // Titles run to the row's edge and fade out instead of ending in an ellipsis;
 // the hover actions float over that edge rather than reserving room for it.
 const ROW_TITLE = 'flex-1 min-w-0 overflow-hidden whitespace-nowrap [mask-image:linear-gradient(to_right,black_calc(100%_-_20px),transparent)]'
+// Always in view (touch has no hover); gives way to the row actions.
+const ROW_TIME = 'shrink-0 text-[11px] font-normal tabular-nums text-faint-foreground transition-opacity group-hover:opacity-0 group-data-[menu-open]:opacity-0 group-has-[:focus-visible]:opacity-0'
 // Shown only while the row itself is highlighted (hover, open menu, keyboard
 // focus), since their fade-in backdrop is the row's highlight colour.
 const ROW_ACTIONS = 'absolute inset-y-0 right-1.5 flex items-center gap-0.5 pl-5 bg-[linear-gradient(to_right,transparent,hsl(var(--secondary))_20px)] opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto group-data-[menu-open]:opacity-100 group-data-[menu-open]:pointer-events-auto has-[:focus-visible]:opacity-100 has-[:focus-visible]:pointer-events-auto'
 // `theme-dark:` rows win over plain state variants, so the open-menu text is restated for dark.
+// A row of the scrolling column. Only rows near the viewport are mounted (see
+// conversation-list-window), so there is no per-row containment to pay for.
+const LIST_ROW = 'flow-root px-2 pb-0.5'
+// A dot of the folded strip: 24px tall, 2px apart (the strip's gap-0.5).
+const STRIP_DOT_PX = 26
 const ROW_HIGHLIGHT = 'data-[menu-open]:bg-secondary data-[menu-open]:text-foreground theme-dark:data-[menu-open]:text-foreground has-[:focus-visible]:bg-secondary'
 
 /**
  * A top-level section's fold toggle; its open-state arrow shows while the
- * pointer is anywhere in its own section (the `group/section` container).
+ * pointer is on the heading (the `group/section` container). Waiting at the
+ * bottom of the column (`docked`), it says what is inside and how much, and a
+ * click goes to the section instead of folding it.
  * No uppercase/letter-spacing: both are no-ops on CJK labels and only loosen them oddly.
  */
-function SectionHeaderButton({ section, label, hint, collapsed, attention, onToggle }: {
+function SectionHeaderButton({ section, label, hint, collapsed, attention, onToggle, docked = false, count, onJump, className }: {
   section: ConversationSection
   label: string
   /** Hover-only: the distinction between sections is one-time knowledge, not worth permanent space. */
@@ -151,44 +174,52 @@ function SectionHeaderButton({ section, label, hint, collapsed, attention, onTog
   /** Shown while folded, so a session needing the user isn't hidden with it. */
   attention?: TaskStatus
   onToggle: (section: ConversationSection) => void
+  docked?: boolean
+  /** How many it lists, shown while docked. */
+  count?: number
+  onJump?: (section: ConversationSection) => void
+  className?: string
 }) {
   return (
     <button
       type="button"
       onClick={() => {
+        if (docked && onJump) {
+          trackHome('home.conversation.section', { section, action: 'jump' })
+          // Going to a folded section is going to nothing: open it on the way.
+          if (collapsed) onToggle(section)
+          onJump(section)
+          return
+        }
         trackHome('home.conversation.section', { section, action: collapsed ? 'expand' : 'collapse' })
         onToggle(section)
       }}
       aria-expanded={!collapsed}
       title={hint}
       // pl-2.5 matches the rows' inset, so a label starts where its titles do.
-      className="group flex w-full items-center gap-1 rounded-sm pl-2.5 pr-1.5 pb-1 text-xs font-medium text-subtle-foreground hover:text-muted-foreground transition-colors ease-halo"
+      className={cn('group flex w-full items-center gap-1 rounded-sm pl-2.5 pr-1.5 pb-1 text-xs font-medium text-subtle-foreground hover:text-muted-foreground transition-colors ease-halo', className)}
     >
       <span>{label}</span>
-      {collapsed && attention && <TaskStatusDot status={attention} size="sm" />}
+      {(collapsed || docked) && attention && <TaskStatusDot status={attention} size="sm" />}
+      {docked && count !== undefined && <span className="font-normal tabular-nums text-faint-foreground">{count}</span>}
       <ChevronRight className={cn(
         'ml-auto w-3 h-3 shrink-0 transition-[transform,opacity]',
-        collapsed ? 'opacity-100' : 'rotate-90 opacity-0 group-hover/section:opacity-100 group-focus-visible:opacity-100'
+        docked ? '-rotate-90 opacity-0 group-hover/section:opacity-100 group-focus-visible:opacity-100'
+          : collapsed ? 'opacity-100' : 'rotate-90 opacity-0 group-hover/section:opacity-100 group-focus-visible:opacity-100'
       )} />
     </button>
   )
 }
 
-/** A digital human's face, clickable through to its page (activity thread). */
-function PersonAvatarLink({ appId, name, size, dimmed, disabled, className }: {
+/** A digital human's face, clickable through to its page (activity thread, or the uninstalled page). */
+function PersonAvatarLink({ appId, name, size, className }: {
   appId: string
   name: string
   size: number
-  /** Half strength unless this digital human's conversation is open. */
-  dimmed: boolean
-  disabled?: boolean
   className?: string
 }) {
   const { t } = useTranslation()
   const face = <AutomationAvatar name={name} size={size} />
-  if (disabled) {
-    return <span className={cn('flex shrink-0', dimmed && 'opacity-50 theme-dark:opacity-70', className)}>{face}</span>
-  }
   return (
     <button
       type="button"
@@ -200,8 +231,7 @@ function PersonAvatarLink({ appId, name, size, dimmed, disabled, className }: {
       title={t('View {{name}}', { name })}
       aria-label={t('View {{name}}', { name })}
       className={cn(
-        'flex shrink-0 rounded-full transition-[opacity,transform] ease-halo hover:opacity-100 hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
-        dimmed && 'opacity-50 theme-dark:opacity-70 theme-dark:hover:opacity-100',
+        'flex shrink-0 cursor-pointer rounded-full transition-transform ease-halo hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
         className
       )}
     >
@@ -224,11 +254,8 @@ function buildPinnedRows(conversations: ConversationMeta[], appChatRows: AppChat
   ].sort((a, b) => b.at - a.at).map(entry => entry.row)
 }
 
-/** Unpinned digital-human sessions under a collapsible sub-header per digital human. */
-function buildDigitalHumanRows(
-  appChatRows: AppChatConversationRow[],
-  isAppGroupOpen: (appId: string, rows: AppChatConversationRow[]) => boolean,
-): ConversationRow[] {
+/** Unpinned digital-human sessions per digital human, in the apps' own order, newest session first. */
+function groupDigitalHumanSessions(appChatRows: AppChatConversationRow[]): { appId: string; rows: AppChatConversationRow[] }[] {
   const byApp = new Map<string, AppChatConversationRow[]>()
   for (const row of appChatRows) {
     if (row.starred) continue
@@ -236,23 +263,13 @@ function buildDigitalHumanRows(
     list.push(row)
     byApp.set(row.appId, list)
   }
+  return [...byApp].map(([appId, rows]) => ({ appId, rows: [...rows].sort((a, b) => b.updatedAt - a.updatedAt) }))
+}
 
-  const out: ConversationRow[] = []
-  for (const [appId, rows] of byApp) {
-    const collapsed = !isAppGroupOpen(appId, rows)
-    out.push({
-      type: 'dh-header',
-      key: `dh-header:${appId}`,
-      appId,
-      name: rows[0].digitalHumanName,
-      uninstalled: rows[0].uninstalled,
-      collapsed,
-    })
-    if (!collapsed) {
-      for (const row of rows) out.push({ type: 'dh-item', key: row.id, row, standalone: false })
-    }
-  }
-  return out
+/** A "More" line for `list`, or nothing when everything already shows. */
+function moreRow(list: string, peeked: Peeked<unknown>, step: number, unit: Extract<ConversationRow, { type: 'more' }>['unit'], nested: boolean): ConversationRow[] {
+  if (peeked.rest === 0 && !peeked.expanded) return []
+  return [{ type: 'more', key: `more:${list}`, list, rest: peeked.rest, expanded: peeked.expanded, step, unit, nested }]
 }
 
 /**
@@ -270,6 +287,267 @@ function digitalHumansAtWork(
     if (appId) working.add(appId)
   }
   return working
+}
+
+/** What the one row being renamed needs; the other rows get none, so typing renders that row alone. */
+interface RowEdit {
+  title: string
+  onTitle: (title: string) => void
+  inputRef: (input: HTMLInputElement | null) => void
+  containerRef: React.RefObject<HTMLDivElement>
+  onKeyDown: (e: React.KeyboardEvent) => void
+  onBlur: (e: React.FocusEvent<HTMLInputElement>) => void
+  onSave: () => void
+}
+
+/** Row handlers, all stable for the life of the list, so rows can skip rendering. */
+interface RowHandlers {
+  onOpenMenu: (e: React.MouseEvent, id: string) => void
+  onHover: (el: HTMLElement, card: RowHoverCard) => void
+  onHoverEnd: () => void
+}
+
+/**
+ * A regular conversation. Memoized by content: it renders only when its own
+ * conversation, status, selection, menu or rename changes, not on every render
+ * of the list (a status anywhere, the menu opening on another row, a drag).
+ */
+const ConversationItemRow = memo(function ConversationItemRow({ conversation, status, active, menuOpen, edit, onSelect, onTogglePin, onOpenMenu, onHover, onHoverEnd }: RowHandlers & {
+  conversation: ConversationMeta
+  status: TaskStatus
+  /** currentConversationId stays pointed at the last regular conversation
+   * even while a digital human is selected (switching back lands there
+   * unchanged) — so the caller passes false during that time, or it and the
+   * digital-human's row would both show selected at once. */
+  active: boolean
+  menuOpen: boolean
+  edit?: RowEdit
+  onSelect: (conversation: ConversationMeta) => void
+  onTogglePin: (e: React.MouseEvent, conversation: ConversationMeta) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div
+      onClick={() => !edit && onSelect(conversation)}
+      onMouseEnter={(e) => onHover(e.currentTarget, hoverCardFor({ type: 'item', key: conversation.id, conversation }, t, status))}
+      onMouseLeave={onHoverEnd}
+      aria-current={active}
+      data-menu-open={menuOpen || undefined}
+      className={cn(
+        'group relative flex w-full items-center gap-1.5 rounded-sm pl-2.5 pr-1.5 py-1.5 text-[13px] transition-colors ease-halo cursor-pointer',
+        ROW_HIGHLIGHT,
+        active
+          ? 'bg-secondary text-foreground font-medium'
+          // Rows are read, not just scanned: darker than the section labels in
+          // light, the brighter secondary tone in dark; the selected one is marked by its fill.
+          : 'text-foreground/80 hover:bg-secondary hover:text-foreground theme-dark:text-muted-foreground theme-dark:hover:text-foreground'
+      )}
+    >
+
+      {edit ? (
+        <div ref={edit.containerRef} className="flex flex-1 items-center gap-1" onClick={(e) => e.stopPropagation()}>
+          <input
+            ref={edit.inputRef}
+            type="text"
+            value={edit.title}
+            onChange={(e) => edit.onTitle(e.target.value)}
+            onKeyDown={edit.onKeyDown}
+            onBlur={edit.onBlur}
+            className="flex-1 text-sm bg-input border border-border rounded px-2 py-1 focus:outline-none focus:border-primary min-w-0"
+            placeholder={t('Conversation title...')}
+          />
+          <button
+            onClick={edit.onSave}
+            className="p-1 hover:bg-primary/20 text-primary rounded transition-colors flex-shrink-0"
+            title={t('Save')}
+          >
+            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+            </svg>
+          </button>
+        </div>
+      ) : (
+        <>
+          {/* Status dot — inline, left of the title, only when non-idle
+              (prototype: `.ci-dot`, only rendered when a conversation has
+              a `run`/`done` state). Kept as the existing 4-state
+              TaskStatusDot rather than reduced to the prototype's plain
+              two states — the richer state set is an existing strength
+              by design, not a prototype-vs-implementation mismatch to fix. */}
+          {status !== 'idle' && <TaskStatusDot status={status} size="sm" />}
+
+          <span className={ROW_TITLE}>{conversation.title}</span>
+          <span className={ROW_TIME}>{formatRowTime(conversation.updatedAt, t)}</span>
+
+          <div className={ROW_ACTIONS}>
+            <button
+              onClick={(e) => onTogglePin(e, conversation)}
+              className={cn(
+                'w-[22px] h-[22px] flex-shrink-0 rounded-[6px] flex items-center justify-center transition-colors',
+                conversation.starred
+                  ? 'text-accent-on-dark'
+                  : 'text-faint-foreground hover:bg-surface-hover hover:text-foreground'
+              )}
+              title={conversation.starred ? t('Unpin') : t('Pin')}
+              aria-pressed={conversation.starred}
+            >
+              <Pin className="w-[13px] h-[13px]" strokeWidth={1.8} />
+            </button>
+
+            <button
+              onClick={(e) => onOpenMenu(e, conversation.id)}
+              className="w-[22px] h-[22px] flex-shrink-0 rounded-[6px] flex items-center justify-center text-faint-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+              title={t('More')}
+            >
+              <EllipsisVertical className="w-[13px] h-[13px]" strokeWidth={1.8} />
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}, sameRowProps)
+
+/**
+ * A digital-human conversation, memoized like ConversationItemRow. An
+ * uninstalled digital human's row fades and no longer opens its chat rather
+ * than disappearing; its avatar still leads to the person's page. Reinstalling
+ * the app restores the row automatically since it's derived live from the apps list.
+ */
+const AppChatItemRow = memo(function AppChatItemRow({ row, standalone, status, active, menuOpen, edit, onSelect, onTogglePin, onOpenMenu, onHover, onHoverEnd }: RowHandlers & {
+  row: AppChatConversationRow
+  standalone: boolean
+  status: TaskStatus
+  active: boolean
+  menuOpen: boolean
+  edit?: RowEdit
+  onSelect: (row: AppChatConversationRow) => void
+  onTogglePin: (e: React.MouseEvent, row: AppChatConversationRow) => void
+}) {
+  const { t } = useTranslation()
+  const sessionLabel = appChatSessionLabel(row, t)
+  const reminders = useConversationReminders(row.uninstalled ? null : row.appId, row.id).length
+  return (
+    <div
+      onClick={() => !edit && !row.uninstalled && onSelect(row)}
+      onMouseEnter={(e) => onHover(e.currentTarget, hoverCardFor({ type: 'dh-item', key: row.id, row, standalone }, t, status))}
+      onMouseLeave={onHoverEnd}
+      aria-current={active && !row.uninstalled}
+      data-menu-open={menuOpen || undefined}
+      className={cn(
+        'group relative flex w-full items-center gap-1.5 rounded-sm pr-1.5 py-1.5 text-[13px] transition-colors ease-halo',
+        ROW_HIGHLIGHT,
+        standalone ? 'pl-2.5' : 'pl-[38px]',
+        row.uninstalled
+          ? 'opacity-40 cursor-not-allowed'
+          : 'cursor-pointer',
+        active && !row.uninstalled
+          ? 'bg-secondary text-foreground font-medium'
+          // Rows are read, not just scanned: darker than the section labels in
+          // light, the brighter secondary tone in dark; the selected one is marked by its fill.
+          : 'text-foreground/80 hover:bg-secondary hover:text-foreground theme-dark:text-muted-foreground theme-dark:hover:text-foreground'
+      )}
+    >
+
+      {standalone && (
+        <PersonAvatarLink
+          appId={row.appId}
+          name={row.digitalHumanName}
+          size={18}
+        />
+      )}
+
+      {status !== 'idle' && <TaskStatusDot status={status} size="sm" className={standalone ? undefined : 'absolute left-[26px] top-1/2 -translate-y-1/2'} />}
+
+      {edit ? (
+        <div ref={edit.containerRef} className="flex flex-1 items-center gap-1" onClick={(e) => e.stopPropagation()}>
+          <input
+            ref={edit.inputRef}
+            type="text"
+            value={edit.title}
+            onChange={(e) => edit.onTitle(e.target.value)}
+            onKeyDown={edit.onKeyDown}
+            onBlur={edit.onBlur}
+            className="flex-1 text-sm bg-input border border-border rounded px-2 py-1 focus:outline-none focus:border-primary min-w-0"
+            placeholder={t('Conversation title...')}
+          />
+        </div>
+      ) : (
+        <span className={ROW_TITLE}>
+          {standalone && row.isDefault ? row.digitalHumanName : sessionLabel}
+        </span>
+      )}
+      {row.status === 'paused' && !edit && (
+        <span className="text-[11px] text-muted-foreground shrink-0">{t('Paused')}</span>
+      )}
+      {/* A static mark, as on a team task: this conversation has reminders standing in it. */}
+      {!edit && reminders > 0 && <span role="img" aria-label={t('Reminders: {{n}}', { n: reminders })} className="shrink-0 text-faint-foreground transition-opacity group-hover:opacity-0 group-data-[menu-open]:opacity-0"><Timer className="h-3 w-3" strokeWidth={1.8} aria-hidden="true" /></span>}
+      {!edit && <span className={ROW_TIME}>{formatRowTime(row.updatedAt, t)}</span>}
+
+      {!row.uninstalled && (
+        <div className={ROW_ACTIONS}>
+          <button
+            onClick={(e) => onTogglePin(e, row)}
+            className={cn(
+              'w-[22px] h-[22px] flex-shrink-0 rounded-[6px] flex items-center justify-center transition-colors',
+              row.starred
+                ? 'text-accent-on-dark'
+                : 'text-faint-foreground hover:bg-surface-hover hover:text-foreground'
+            )}
+            title={row.starred ? t('Unpin') : t('Pin')}
+            aria-pressed={row.starred}
+          >
+            <Pin className="w-[13px] h-[13px]" strokeWidth={1.8} />
+          </button>
+
+          <button
+            onClick={(e) => onOpenMenu(e, row.id)}
+            className="w-[22px] h-[22px] flex-shrink-0 rounded-[6px] flex items-center justify-center text-faint-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+            title={t('More')}
+          >
+            <EllipsisVertical className="w-[13px] h-[13px]" strokeWidth={1.8} />
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}, sameRowProps)
+
+/** A digital human's group heading; its props are values and stable handlers, so the default compare suffices. */
+const DigitalHumanHeaderRow = memo(function DigitalHumanHeaderRow({ appId, name, uninstalled, collapsed, status, onToggle, onNew }: {
+  appId: string
+  name: string
+  uninstalled: boolean
+  collapsed: boolean
+  status?: TaskStatus
+  onToggle: (appId: string, open: boolean) => void
+  onNew: (appId: string) => void
+}) {
+  const { t } = useTranslation()
+  return <ConversationGroupHeader
+    name={name}
+    collapsed={collapsed}
+    disabled={uninstalled}
+    onToggle={() => {
+      trackHome('home.dh_group.toggle', { collapsed: !collapsed })
+      onToggle(appId, !collapsed)
+    }}
+    onNew={() => onNew(appId)}
+    newLabel={t('New conversation with {{name}}', { name })}
+    avatar={<PersonAvatarLink appId={appId} name={name} size={20} />}
+    status={status && <TaskStatusDot status={status} size="sm" className="ml-1.5" />}
+  />
+})
+
+/**
+ * A handler whose identity never changes but which always runs the latest
+ * `fn`, so memoized rows can take it without rendering again when it is
+ * recreated. Only for event handlers: it is not to be called during render.
+ */
+function useStableHandler<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const latest = useRef(fn)
+  latest.current = fn
+  return useCallback((...args: A) => latest.current(...args), [])
 }
 
 export const ConversationList = memo(function ConversationList({
@@ -293,6 +571,8 @@ export const ConversationList = memo(function ConversationList({
   })
   const layoutConfig = useAppStore(state => state.config?.layout)
 
+  const selectedTeamChat = useChatStore(state => state.spaceStates.get(state.currentSpaceId ?? '')?.selectedTeamChat)
+  const teamList = useTeamConversationRows(currentSpaceId)
   const allAppChatRows = useAppChatConversationRows(currentSpaceId)
   const toggleAppChatPin = useAppChatPinsStore(s => s.toggleAppChatPin)
 
@@ -309,13 +589,15 @@ export const ConversationList = memo(function ConversationList({
   // What the list opens on its own, kept in memory only: the stored prefs hold
   // nothing but the user's own clicks. `sections` and `apps` override a stored
   // fold until the user toggles that section or group again.
-  const [autoOpen, setAutoOpen] = useState<AutoOpen & { space: string }>(() => ({ space: spaceKey, ...NO_AUTO_OPEN }))
-  const auto: AutoOpen = autoOpen.space === spaceKey ? autoOpen : NO_AUTO_OPEN
+  const [autoOpen, setAutoOpen] = useState<AutoOpen & { space: string }>(() => ({ space: spaceKey, ...(autoOpenKept.get(spaceKey) ?? NO_AUTO_OPEN) }))
+  const auto: AutoOpen = autoOpen.space === spaceKey ? autoOpen : autoOpenKept.get(spaceKey) ?? NO_AUTO_OPEN
   const updateAutoOpen = useCallback((change: (prev: AutoOpen) => AutoOpen) => {
     setAutoOpen(prev => {
-      const base = prev.space === spaceKey ? prev : { space: spaceKey, ...NO_AUTO_OPEN }
+      const base = prev.space === spaceKey ? prev : { space: spaceKey, ...(autoOpenKept.get(spaceKey) ?? NO_AUTO_OPEN) }
       const next = change(base)
-      return next.sections === base.sections && next.apps === base.apps ? base : { space: spaceKey, ...next }
+      if (next.sections === base.sections && next.apps === base.apps) return base
+      autoOpenKept.set(spaceKey, next)
+      return { space: spaceKey, ...next }
     })
   }, [spaceKey])
   const autoOpenSection = useCallback((section: ConversationSection) => {
@@ -323,6 +605,7 @@ export const ConversationList = memo(function ConversationList({
   }, [updateAutoOpen])
 
   const pinnedOpen = auto.sections.has('pinned') || isSectionOpen(sectionChoices, 'pinned')
+  const teamsOpen = auto.sections.has('teams') || isSectionOpen(sectionChoices, 'teams')
   const digitalHumansOpen = auto.sections.has('digital-humans') || isSectionOpen(sectionChoices, 'digital-humans')
   const conversationsOpen = auto.sections.has('conversations') || isSectionOpen(sectionChoices, 'conversations')
   const toggleSection = useCallback((section: ConversationSection) => {
@@ -360,10 +643,11 @@ export const ConversationList = memo(function ConversationList({
   const selectedAppChatPinned = !!selectedAppChatId && allAppChatRows.some(row => row.id === selectedAppChatId && row.starred)
   useEffect(() => {
     if (!selectedAppId || !selectedAppChatId || selectedAppChatPinned) return
+    if (!firstShowing(`${spaceKey}|app`, selectedAppChatId)) return
     updateAutoOpen(prev => (prev.sections.has('digital-humans') && prev.apps.has(selectedAppId)
       ? prev
       : { sections: new Set(prev.sections).add('digital-humans'), apps: new Set(prev.apps).add(selectedAppId) }))
-  }, [selectedAppId, selectedAppChatId, selectedAppChatPinned, updateAutoOpen])
+  }, [selectedAppId, selectedAppChatId, selectedAppChatPinned, updateAutoOpen, spaceKey])
   // A group that needs attention stays open after the session settles, unless the user folded it.
   useEffect(() => {
     const waiting = allAppChatRows.filter(row =>
@@ -410,89 +694,270 @@ export const ConversationList = memo(function ConversationList({
   const editInputRef = useRef<HTMLInputElement | null>(null)
   const focusedEditingIdRef = useRef<string | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
-  /** Hovered row's identity card — rows truncate their title and the
-   * collapsed rail shows no title at all, so both lean on this. `owner` is
-   * set for a digital human's session. */
-  const [hoverCard, setHoverCard] = useState<{
-    label: string
-    owner?: string
-    time?: string
-    top: number
-    left: number
-  } | null>(null)
+  /** Hovered row's identity card. Which row is hovered lives in the card, not
+   * here, so moving the pointer between rows renders the card alone. */
+  const hoverCardHandle = useRef<ConversationHoverCardHandle>(null)
+  const showHoverCard = useCallback((el: HTMLElement, card: RowHoverCard) => hoverCardHandle.current?.show(el, card), [])
+  const hideHoverCard = useCallback(() => hoverCardHandle.current?.hide(), [])
 
-  const showHoverCard = useCallback((
-    el: HTMLElement,
-    card: { label: string; owner?: string; time?: string },
-  ) => {
-    const r = el.getBoundingClientRect()
-    setHoverCard({ ...card, top: r.top + r.height / 2, left: r.right + 8 })
+  // ── What each row needs from the person ──
+  const teamSeen = useTeamChatSeenStore(s => s.seen)
+  const teamSeenSince = useTeamChatSeenStore(s => s.since)
+  const teamGroups = useMemo(() => buildTeamGroups(teamList.tasks, teamList.teams, teamList.pins, teamList.hidden),
+    [teamList.tasks, teamList.teams, teamList.pins, teamList.hidden])
+  const teamStatuses = useMemo(() => {
+    const statuses = new Map<string, TaskStatus>()
+    for (const task of teamList.tasks) {
+      const key = teamTaskKey(task.teamId, task.epochId)
+      statuses.set(key, teamTaskStatus(task, teamSeen[key], teamSeenSince))
+    }
+    return statuses
+  }, [teamList.tasks, teamSeen, teamSeenSince])
+  const statusOf = useCallback((key: string): TaskStatus => conversationStatuses.get(key) ?? teamStatuses.get(key) ?? 'idle',
+    [conversationStatuses, teamStatuses])
+  const statusOfRef = useRef(statusOf)
+  statusOfRef.current = statusOf
+
+  // The row on screen: a team task (or its group, for a new one) takes the place
+  // of the regular conversation as a digital human's session does.
+  const selectedKey = selectedTeamChat
+    ? (selectedTeamChat.epochId ? teamTaskKey(selectedTeamChat.teamId, selectedTeamChat.epochId) : `team:${selectedTeamChat.teamId}`)
+    : selectedAppChat ? selectedAppChat.conversationId : currentConversationId
+
+  // A team task on screen is seen, also when it finishes or fails while it is.
+  const selectedTeamTask = selectedTeamChat?.epochId ? teamList.tasks.find(task => task.teamId === selectedTeamChat.teamId && task.epochId === selectedTeamChat.epochId) : undefined
+  const markTeamSeen = useTeamChatSeenStore(s => s.markSeen)
+  useEffect(() => {
+    if (selectedTeamChat?.epochId) markTeamSeen(teamTaskKey(selectedTeamChat.teamId, selectedTeamChat.epochId))
+  }, [selectedTeamChat?.teamId, selectedTeamChat?.epochId, selectedTeamTask?.finishedAt, selectedTeamTask?.failure, selectedTeamTask?.lastActivityAt, markTeamSeen])
+
+  // A row the person opens while it needs them keeps its place until they open
+  // something else, so it does not move from under the pointer once seen.
+  const [held, setHeld] = useState<HeldRow | null>(null)
+  const heldReached = useRef(false)
+  const holdRow = useCallback((key: string) => {
+    heldReached.current = false
+    const rank = attentionRank(statusOfRef.current(key))
+    setHeld(rank === undefined ? null : { key, rank })
   }, [])
-  const hideHoverCard = useCallback(() => setHoverCard(null), [])
-  // Centred on its row, but shifted to stay inside the window — rows near the
-  // bottom (or top) edge would otherwise cut the card off.
-  const hoverCardRef = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    const el = hoverCardRef.current
-    if (!el || !hoverCard) return
-    const margin = 8
-    const h = el.offsetHeight
-    const top = Math.min(Math.max(hoverCard.top - h / 2, margin), window.innerHeight - h - margin)
-    el.style.top = `${top}px`
-  }, [hoverCard])
+  useEffect(() => {
+    if (!held) return
+    if (selectedKey === held.key) { heldReached.current = true; return }
+    if (heldReached.current) { heldReached.current = false; setHeld(null) }
+  }, [selectedKey, held])
+  const rankOf = useCallback((key: string) => rowRank(key, statusOf(key), held), [statusOf, held])
 
-  const pinnedRows = useMemo(() => buildPinnedRows(conversations, allAppChatRows), [conversations, allAppChatRows])
-  const digitalHumanRows = useMemo(() => buildDigitalHumanRows(allAppChatRows, isAppGroupOpen), [allAppChatRows, isAppGroupOpen])
-  const conversationRows = useMemo<ConversationRow[]>(
-    () => conversations.filter(conv => !conv.starred).map(conv => ({ type: 'item', key: conv.id, conversation: conv })),
-    [conversations]
-  )
-  // The icon strip has no headers to unfold, so a session needing the user shows there even when folded.
-  const stripDigitalHumanRows = useMemo(() => {
-    const listed = new Set(digitalHumansOpen ? digitalHumanRows.map(row => row.key) : [])
-    return buildDigitalHumanRows(allAppChatRows, () => true)
-      .filter(row => row.type === 'dh-item' && (listed.has(row.key) || conversationStatuses.has(row.key)))
-  }, [allAppChatRows, digitalHumanRows, digitalHumansOpen, conversationStatuses])
-  const stripRows = useMemo(() => (folded ? [
-    ...(pinnedOpen ? pinnedRows : []),
-    ...stripDigitalHumanRows,
-    ...(conversationsOpen ? conversationRows : []),
-  ] : null), [folded, pinnedOpen, pinnedRows, stripDigitalHumanRows, conversationsOpen, conversationRows])
+  // ── "More" ──
+  const shownChoices = useConversationListPrefs(s => s.shown[spaceKey]) ?? EMPTY_SHOWN
+  const setShown = useConversationListPrefs(s => s.setShown)
+
+  // ── Sections ──
+  // Opening a team task shows its group, also when it is opened again (e.g. from
+  // a notification) after the person folded the group. A pinned task is shown in
+  // Pinned, so its team's section stays as it was; until the team list has
+  // loaded it is not yet known which, so this waits.
+  const selectedTeamPinned = useMemo(() => {
+    if (!selectedTeamChat) return undefined
+    const group = teamGroups.find(g => g.teamId === selectedTeamChat.teamId)
+    return group ? group.pinned.some(task => task.epochId === selectedTeamChat.epochId) : undefined
+  }, [teamGroups, selectedTeamChat?.teamId, selectedTeamChat?.epochId])
+  useEffect(() => {
+    if (!selectedTeamChat || selectedTeamPinned === undefined) return
+    if (!firstShowing(`${spaceKey}|team`, `${selectedTeamChat.teamId}:${selectedTeamChat.epochId}:${selectedTeamChat.entryId ?? ''}`)) return
+    if (selectedTeamPinned) return
+    updateAutoOpen(prev => ({ sections: new Set(prev.sections).add('teams'), apps: new Set(prev.apps).add(`team:${selectedTeamChat.teamId}`) }))
+  }, [selectedTeamChat?.teamId, selectedTeamChat?.epochId, selectedTeamChat?.entryId, selectedTeamPinned, updateAutoOpen, spaceKey])
+
+  const teamPinnedRows = useMemo<ConversationRow[]>(() => teamGroups.flatMap(group => group.pinned.map(task => {
+    const key = teamTaskKey(group.teamId, task.epochId)
+    return { type: 'team-item' as const, key, task, standalone: true, starred: true, avatar: group.avatar, status: statusOf(key) }
+  })), [teamGroups, statusOf])
+  const pinnedRows = useMemo<ConversationRow[]>(() => [...buildPinnedRows(conversations, allAppChatRows), ...teamPinnedRows].sort((a, b) => {
+    const time = (row: ConversationRow) => row.type === 'team-item' ? row.task.lastActivityAt : row.type === 'dh-item' ? row.row.updatedAt : row.type === 'item' ? Date.parse(row.conversation.updatedAt) : 0
+    return time(b) - time(a)
+  }), [conversations, allAppChatRows, teamPinnedRows])
+
+  // A team opens on its own while something in it needs the person or is under
+  // way, or holds the open task; a fold the person chose wins.
+  const teamRows = useMemo<ConversationRow[]>(() => {
+    const arranged = teamGroups.map(group => {
+      const keyOf = (task: (typeof group.tasks)[number]) => teamTaskKey(group.teamId, task.epochId)
+      const rows = attentionFirst(group.tasks, task => rankOf(keyOf(task)))
+      const ranks = group.tasks.map(task => rankOf(keyOf(task))).filter((rank): rank is number => rank !== undefined)
+      return { group, rows, keyOf, rank: ranks.length ? Math.min(...ranks) : undefined, heading: headingStatus(group.tasks.map(task => statusOf(keyOf(task)))) }
+    })
+    const ordered = attentionFirst(arranged, entry => entry.rank)
+    const groups = peek(ordered, shownChoices.teams, entry => entry.group.teamId === selectedTeamChat?.teamId)
+    const out: ConversationRow[] = []
+    for (const { group, rows, keyOf, heading } of groups.visible) {
+      const choice = appGroupChoices[group.key]
+      const open = auto.apps.has(group.key) || (choice ?? (heading !== undefined || selectedTeamChat?.teamId === group.teamId))
+      out.push({ type: 'team-header', key: group.key, teamId: group.teamId, name: group.name, collapsed: !open, avatar: group.avatar, ...(heading ? { attention: heading as Exclude<TaskStatus, 'idle'> } : {}) })
+      if (!open) continue
+      const shown = peek(rows, shownChoices[group.key], task => keyOf(task) === selectedKey)
+      for (const task of shown.visible) out.push({ type: 'team-item', key: keyOf(task), task, standalone: false, starred: false, avatar: group.avatar, status: statusOf(keyOf(task)) })
+      out.push(...moreRow(group.key, shown, MORE_STEP.rows, 'rows', true))
+      if (group.tasks.length === 0 && group.pinned.length === 0 && group.hidden === 0) out.push({ type: 'team-empty', key: `team-empty:${group.teamId}`, teamId: group.teamId, name: group.name })
+      if (group.hidden > 0) out.push({ type: 'team-hidden', key: `team-hidden:${group.teamId}`, teamId: group.teamId, count: group.hidden })
+    }
+    out.push(...moreRow('teams', groups, MORE_STEP.groups, 'teams', false))
+    if (teamList.error) out.push({ type: 'team-retry', key: 'team:retry' })
+    return out
+  }, [teamGroups, rankOf, statusOf, shownChoices, selectedTeamChat?.teamId, selectedKey, appGroupChoices, auto.apps, teamList.error])
+  const teamsAttention = useMemo(() => headingStatus(teamGroups.flatMap(group => group.tasks.map(task => statusOf(teamTaskKey(group.teamId, task.epochId))))), [teamGroups, statusOf])
+
+  const digitalHumanRows = useMemo<ConversationRow[]>(() => {
+    const arranged = groupDigitalHumanSessions(allAppChatRows).map(({ appId, rows }) => {
+      const ranks = rows.map(row => rankOf(row.id)).filter((rank): rank is number => rank !== undefined)
+      return { appId, rows: attentionFirst(rows, row => rankOf(row.id)), rank: ranks.length ? Math.min(...ranks) : undefined }
+    })
+    const ordered = attentionFirst(arranged, entry => entry.rank)
+    const groups = peek(ordered, shownChoices['digital-humans'], entry => entry.appId === selectedAppId)
+    const out: ConversationRow[] = []
+    for (const { appId, rows } of groups.visible) {
+      const collapsed = !isAppGroupOpen(appId, rows)
+      const inside = headingStatus(rows.map(row => statusOf(row.id)))
+      const status = collapsed ? headingStatus([inside, workingApps.has(appId) ? 'generating' : undefined]) : workingApps.has(appId) ? 'generating' : undefined
+      out.push({ type: 'dh-header', key: `dh-header:${appId}`, appId, name: rows[0].digitalHumanName, uninstalled: rows[0].uninstalled, collapsed, ...(status ? { status } : {}) })
+      if (collapsed) continue
+      const shown = peek(rows, shownChoices[`dh:${appId}`], row => row.id === selectedKey)
+      for (const row of shown.visible) out.push({ type: 'dh-item', key: row.id, row, standalone: false })
+      out.push(...moreRow(`dh:${appId}`, shown, MORE_STEP.rows, 'rows', true))
+    }
+    out.push(...moreRow('digital-humans', groups, MORE_STEP.groups, 'digital-humans', false))
+    return out
+  }, [allAppChatRows, rankOf, statusOf, shownChoices, selectedAppId, selectedKey, isAppGroupOpen, workingApps])
+
+  const conversationRows = useMemo<ConversationRow[]>(() => {
+    const rows = attentionFirst(conversations.filter(conv => !conv.starred), conv => rankOf(conv.id))
+    const shown = peek(rows, shownChoices.conversations, conv => conv.id === selectedKey)
+    return [
+      ...shown.visible.map(conv => ({ type: 'item' as const, key: conv.id, conversation: conv })),
+      ...moreRow('conversations', shown, MORE_STEP.conversations, 'rows', false),
+    ]
+  }, [conversations, rankOf, shownChoices.conversations, selectedKey])
+  const conversationsAttention = useMemo(() => headingStatus(conversations.filter(conv => !conv.starred).map(conv => statusOf(conv.id))), [conversations, statusOf])
+
+  // The icon strip shows the open list's rows, without headings or "More"; a
+  // session needing the person shows there even inside a folded group.
+  const stripRows = useMemo(() => {
+    if (!folded) return null
+    const listed = (rows: ConversationRow[], open: boolean) => open ? rows.filter(row => row.type === 'item' || row.type === 'dh-item' || row.type === 'team-item') : []
+    const dhListed = new Set(listed(digitalHumanRows, digitalHumansOpen).map(row => row.key))
+    const dhWaiting = allAppChatRows.filter(row => !row.starred && !dhListed.has(row.id) && attentionRank(statusOf(row.id)) !== undefined)
+      .map(row => ({ type: 'dh-item' as const, key: row.id, row, standalone: false }))
+    return [
+      ...listed(pinnedRows, pinnedOpen),
+      ...listed(teamRows, teamsOpen),
+      ...listed(digitalHumanRows, digitalHumansOpen),
+      ...dhWaiting,
+      ...listed(conversationRows, conversationsOpen),
+    ]
+  }, [folded, pinnedRows, pinnedOpen, teamRows, teamsOpen, digitalHumanRows, digitalHumansOpen, allAppChatRows, statusOf, conversationRows, conversationsOpen])
   const reveal = useConversationReveal({
     spaceId: spaceKey,
-    conversationId: selectedAppChat ? selectedAppChat.conversationId : currentConversationId,
+    conversationId: selectedKey,
     panes: {
       pinned: { rows: pinnedRows, open: pinnedOpen },
+      teams: { rows: teamRows, open: teamsOpen },
       'digital-humans': { rows: digitalHumanRows, open: digitalHumansOpen },
       conversations: { rows: conversationRows, open: conversationsOpen },
     },
     strip: stripRows,
     openSection: autoOpenSection,
   })
+  /** Picked in the list: no scrolling to it, and it keeps its place while open. */
+  const pickRow = useCallback((key: string) => {
+    reveal.pickedInList(key)
+    holdRow(key)
+  }, [reveal.pickedInList, holdRow])
   // Its most urgent session status, for the folded digital-humans header; one of
   // its digital humans working anywhere counts as generating.
   const digitalHumanAttention = useMemo(() => {
     const sectionRows = allAppChatRows.filter(row => !row.starred)
-    const statuses = new Set(sectionRows.map(row => conversationStatuses.get(row.id)))
-    if (sectionRows.some(row => workingApps.has(row.appId))) statuses.add('generating')
-    return ATTENTION_ORDER.find(status => statuses.has(status))
-  }, [allAppChatRows, conversationStatuses, workingApps])
+    return headingStatus([...sectionRows.map(row => statusOf(row.id)), sectionRows.some(row => workingApps.has(row.appId)) ? 'generating' : undefined])
+  }, [allAppChatRows, statusOf, workingApps])
 
-  // ── Panes: pinned and digital humans have their own height; conversations take the rest ──
+  // ── Pinned pane: its own height, the scrolling column takes the rest ──
   const listColumnRef = useRef<HTMLDivElement>(null)
-  // Virtuoso doesn't size itself to its rows, so each pane is held at the smaller
-  // of its rows' total height and the pane height.
-  const pinnedPaneRef = useRef<HTMLDivElement>(null)
-  const [pinnedListHeight, setPinnedListHeight] = useState(0)
-  const pinnedResize = usePaneResize('pinned', pinnedPaneRef, listColumnRef, () => pinnedListHeight)
+  const pinnedResize = usePaneResize('pinned', reveal.pinnedRef, listColumnRef, () => reveal.pinnedRef.current?.scrollHeight ?? 0)
 
-  const digitalHumanPaneRef = useRef<HTMLDivElement>(null)
-  const [digitalHumanListHeight, setDigitalHumanListHeight] = useState(0)
-  const digitalHumanResize = usePaneResize('digital-humans', digitalHumanPaneRef, listColumnRef, () => digitalHumanListHeight)
-  // With the conversations pane folded or empty there is nothing to leave room for, so the
-  // digital-humans pane drops its height cap and may grow up to the rest of the column —
-  // but only as tall as its rows, so whatever follows stays right under them.
-  const digitalHumansFill = !conversationsOpen || conversationRows.length === 0
+  // ── Only the rows near the viewport are mounted; the rest are gaps of their height ──
+  const windowScroller = folded ? reveal.stripRef : reveal.scrollerRef
+  const view = useScrollWindow(windowScroller, folded)
+  const rowHeights = useRowHeights()
+  const focusedRow = useFocusedRow(windowScroller, folded)
+  // Mounted wherever they are: the open row (the list scrolls to it by its element),
+  // one whose menu is open or that is being renamed, and the one holding focus.
+  const keepMounted = (key: string) => key === selectedKey || key === held?.key || key === menuOpenId || key === editingId || key === focusedRow.current
+  useLayoutEffect(() => { if (!folded) rowHeights.measure(reveal.scrollerRef.current) })
+
+  // ── Headings of sections further down wait at the bottom of the column ──
+  const scrollingSections = SCROLLING_SECTIONS.filter(section =>
+    (section === 'teams' ? teamRows : section === 'digital-humans' ? digitalHumanRows : conversationRows).length > 0)
+  const sectionAnchors = useRef(new Map<ConversationSection, HTMLElement>())
+  const [docked, setDocked] = useState<ReadonlySet<ConversationSection>>(() => new Set())
+  const scrollingKey = scrollingSections.join(',')
+  useEffect(() => {
+    const column = reveal.scrollerRef.current
+    if (!column || typeof column.addEventListener !== 'function') return
+    let frame = 0
+    const measure = () => {
+      frame = 0
+      const bottom = column.getBoundingClientRect().bottom
+      const sections = scrollingKey ? scrollingKey.split(',') as ConversationSection[] : []
+      const next = new Set<ConversationSection>()
+      const top = column.getBoundingClientRect().top
+      sections.forEach((section, index) => {
+        const anchor = sectionAnchors.current.get(section)
+        const below = sections.length - 1 - index
+        // Its own place is under the headings stacked below it: it is waiting there.
+        if (anchor && anchor.getBoundingClientRect().top > bottom - (below + 1) * STICKY_HEADING_PX + 1) next.add(section)
+        // Scrolled past: its own place has gone above its slot on the stack (so a folded section at
+        // the top of an unscrolled list is not), and the next heading has reached its slot, so every
+        // row of this one has gone by.
+        const after = sections[index + 1] && sectionAnchors.current.get(sections[index + 1])
+        if (anchor && after
+          && anchor.getBoundingClientRect().top - top < index * STICKY_HEADING_PX - 1
+          && after.getBoundingClientRect().top - top <= (index + 1) * STICKY_HEADING_PX + 1) next.add(section)
+      })
+      setDocked(prev => (prev.size === next.size && [...next].every(section => prev.has(section)) ? prev : next))
+    }
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(measure) }
+    measure()
+    column.addEventListener('scroll', schedule, { passive: true })
+    const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null
+    resize?.observe(column)
+    return () => { cancelAnimationFrame(frame); column.removeEventListener('scroll', schedule); resize?.disconnect() }
+  }, [reveal.scrollerRef, scrollingKey, teamRows, digitalHumanRows, conversationRows])
+  const jumpToSection = useCallback((section: ConversationSection) => {
+    // After the next paint, so a section opened by the same click has its rows to scroll to.
+    requestAnimationFrame(() => {
+      const column = reveal.scrollerRef.current
+      const anchor = sectionAnchors.current.get(section)
+      if (!column || !anchor) return
+      // Land with its heading in its own slot, under the headings of the sections above.
+      const above = Math.max(0, scrollingKey.split(',').indexOf(section))
+      const top = column.scrollTop + anchor.getBoundingClientRect().top - column.getBoundingClientRect().top - above * STICKY_HEADING_PX
+      column.scrollTo({ top, behavior: 'smooth' })
+    })
+  }, [reveal.scrollerRef, scrollingKey])
+  const sectionCount: Partial<Record<ConversationSection, number>> = {
+    teams: teamGroups.reduce((sum, group) => sum + group.tasks.length, 0),
+    'digital-humans': allAppChatRows.filter(row => !row.starred).length,
+    conversations: conversations.filter(conv => !conv.starred).length,
+  }
+
+  const showMore = (row: Extract<ConversationRow, { type: 'more' }>) => {
+    trackHome('home.conversation.section', { section: row.nested ? 'group' : row.list, action: row.rest > 0 ? 'more' : 'less' })
+    if (row.rest > 0) {
+      setShown(spaceKey, row.list, nextShown(shownChoices[row.list], row.step))
+      // Team tasks arrive a page at a time: reading further into a team reads the next page.
+      if (row.list.startsWith('team:') || row.list === 'teams') teamList.loadMore()
+    } else {
+      setShown(spaceKey, row.list, undefined)
+    }
+  }
 
   // Handle drag resize
   const handleMouseDown = useCallback((e: React.MouseEvent) => {
@@ -504,17 +969,24 @@ export const ConversationList = memo(function ConversationList({
   useEffect(() => {
     if (!isDragging) return
 
+    // The width follows the pointer on the element itself, and React hears of it
+    // only on release: a render per pointer move would run the whole list again.
+    // React leaves the inline width alone meanwhile, as its `width` prop is unchanged.
     const handleMouseMove = (e: MouseEvent) => {
       if (!containerRef.current) return
       const containerRect = containerRef.current.getBoundingClientRect()
       const newWidth = e.clientX - containerRect.left
       const nextFolded = newWidth < DRAG_COLLAPSE_THRESHOLD
-      dragFoldedRef.current = nextFolded
-      setDragFolded(nextFolded)
-      if (nextFolded) return
       const clampedWidth = clampWidth(newWidth)
-      setWidth(clampedWidth)
-      widthRef.current = clampedWidth
+      if (!nextFolded) widthRef.current = clampedWidth
+      if (nextFolded !== dragFoldedRef.current) {
+        // Crossing the fold swaps the element: render once, at the width reached.
+        dragFoldedRef.current = nextFolded
+        setDragFolded(nextFolded)
+        if (!nextFolded) setWidth(clampedWidth)
+        return
+      }
+      if (!nextFolded) containerRef.current.style.width = `${clampedWidth}px`
     }
 
     const handleMouseUp = () => {
@@ -531,6 +1003,7 @@ export const ConversationList = memo(function ConversationList({
         setWidth(dragStartWidthRef.current)
         return
       }
+      setWidth(widthRef.current)
       if (widthRef.current === dragStartWidthRef.current) return
       // Persist width to in-memory store + backend config
       const currentConfig = useAppStore.getState().config
@@ -641,7 +1114,7 @@ export const ConversationList = memo(function ConversationList({
 
   const handleSelectConversation = (conv: ConversationMeta) => {
     trackHome('home.conversation.select', { kind: 'normal', pinned: !!conv.starred })
-    reveal.pickedInList(conv.id)
+    pickRow(conv.id)
     useChatStore.getState().selectConversation(conv.id)
   }
 
@@ -687,7 +1160,7 @@ export const ConversationList = memo(function ConversationList({
     if (!spaceId) return
     trackHome('home.conversation.select', { kind: 'digital_human', pinned: row.starred, appId: row.appId })
     markEntry('home_conv_dh')
-    reveal.pickedInList(row.id)
+    pickRow(row.id)
     useChatStore.getState().selectAppChatConversation(spaceId, row.appId, row.id)
   }
 
@@ -732,269 +1205,59 @@ export const ConversationList = memo(function ConversationList({
     }
   }
 
-  // Render a single conversation item (used by GroupedVirtuoso)
-  const renderConversationItem = useCallback((conversation: ConversationMeta) => {
-    const status = conversationStatuses.get(conversation.id) ?? 'idle'
-    // currentConversationId stays pointed at the last regular conversation
-    // even while a digital human is selected (switching back lands there
-    // unchanged) — so this row must not read as "active" during that time,
-    // or it and the digital-human's row would both show selected at once.
-    const isActive = conversation.id === currentConversationId && !selectedAppChat
-    const isEditing = editingId === conversation.id
+  // Stable for the life of the list, so the memoized rows below skip rendering
+  // when only the list does; each still runs the latest closure.
+  const onSelectConversation = useStableHandler(handleSelectConversation)
+  const onToggleConversationPin = useStableHandler(handleTogglePin)
+  const onOpenMenu = useStableHandler(openMoreMenu)
+  const onSelectAppChat = useStableHandler(handleSelectAppChat)
+  const onToggleAppChatPinRow = useStableHandler(handleToggleAppChatPin)
+  const onNewAppChat = useStableHandler(handleNewAppChat)
+  const onRefreshTeams = useStableHandler(() => teamList.refresh())
+  const onToggleTeam = useCallback((id: string, open: boolean) => toggleAppCollapsed(`team:${id}`, open), [toggleAppCollapsed])
+  const rowEdit: RowEdit | undefined = editingId ? {
+    title: editingTitle, onTitle: setEditingTitle, inputRef: attachEditInputRef, containerRef: editContainerRef,
+    onKeyDown: handleEditKeyDown, onBlur: handleEditBlur, onSave: handleSaveEdit,
+  } : undefined
 
-    return (
-      <div
-        onClick={() => !isEditing && handleSelectConversation(conversation)}
-        onMouseEnter={(e) => showHoverCard(e.currentTarget, hoverCardFor({ type: 'item', key: conversation.id, conversation }, t))}
-        onMouseLeave={hideHoverCard}
-        aria-current={isActive}
-        data-menu-open={menuOpenId === conversation.id || undefined}
-        className={cn(
-          'group relative flex w-full items-center gap-1.5 rounded-sm pl-2.5 pr-1.5 py-1.5 text-[13px] transition-colors ease-halo cursor-pointer',
-          ROW_HIGHLIGHT,
-          isActive
-            ? 'bg-secondary text-foreground font-medium'
-            // Rows are read, not just scanned: darker than the section labels in
-            // light, the brighter secondary tone in dark; the selected one is marked by its fill.
-            : 'text-foreground/80 hover:bg-secondary hover:text-foreground theme-dark:text-muted-foreground theme-dark:hover:text-foreground'
-        )}
-      >
+  const renderConversationItem = (conversation: ConversationMeta) => <ConversationItemRow
+    conversation={conversation}
+    status={conversationStatuses.get(conversation.id) ?? 'idle'}
+    active={conversation.id === currentConversationId && !selectedAppChat && !selectedTeamChat}
+    menuOpen={menuOpenId === conversation.id}
+    edit={editingId === conversation.id ? rowEdit : undefined}
+    onSelect={onSelectConversation} onTogglePin={onToggleConversationPin} onOpenMenu={onOpenMenu}
+    onHover={showHoverCard} onHoverEnd={hideHoverCard} />
 
-        {isEditing ? (
-          <div ref={editContainerRef} className="flex flex-1 items-center gap-1" onClick={(e) => e.stopPropagation()}>
-            <input
-              ref={attachEditInputRef}
-              type="text"
-              value={editingTitle}
-              onChange={(e) => setEditingTitle(e.target.value)}
-              onKeyDown={handleEditKeyDown}
-              onBlur={handleEditBlur}
-              className="flex-1 text-sm bg-input border border-border rounded px-2 py-1 focus:outline-none focus:border-primary min-w-0"
-              placeholder={t('Conversation title...')}
-            />
-            <button
-              onClick={handleSaveEdit}
-              className="p-1 hover:bg-primary/20 text-primary rounded transition-colors flex-shrink-0"
-              title={t('Save')}
-            >
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-              </svg>
-            </button>
-          </div>
-        ) : (
-          <>
-            {/* Status dot — inline, left of the title, only when non-idle
-                (prototype: `.ci-dot`, only rendered when a conversation has
-                a `run`/`done` state). Kept as the existing 4-state
-                TaskStatusDot rather than reduced to the prototype's plain
-                two states — the richer state set is an existing strength
-                by design, not a prototype-vs-implementation mismatch to fix. */}
-            {status !== 'idle' && <TaskStatusDot status={status} size="sm" />}
+  const renderAppChatItem = (row: AppChatConversationRow, standalone: boolean) => <AppChatItemRow
+    row={row}
+    standalone={standalone}
+    status={conversationStatuses.get(row.id) ?? 'idle'}
+    active={row.id === selectedAppChat?.conversationId && !selectedTeamChat}
+    menuOpen={menuOpenId === row.id}
+    edit={editingId === row.id ? rowEdit : undefined}
+    onSelect={onSelectAppChat} onTogglePin={onToggleAppChatPinRow} onOpenMenu={onOpenMenu}
+    onHover={showHoverCard} onHoverEnd={hideHoverCard} />
 
-            <span className={ROW_TITLE}>{conversation.title}</span>
+  const hoverCardElement = <ConversationHoverCard ref={hoverCardHandle} suppressed={!!editingId || !!menuOpenId} />
 
-            <div className={ROW_ACTIONS}>
-              <button
-                onClick={(e) => handleTogglePin(e, conversation)}
-                className={cn(
-                  'w-[22px] h-[22px] flex-shrink-0 rounded-[6px] flex items-center justify-center transition-colors',
-                  conversation.starred
-                    ? 'text-accent-on-dark'
-                    : 'text-faint-foreground hover:bg-surface-hover hover:text-foreground'
-                )}
-                title={conversation.starred ? t('Unpin') : t('Pin')}
-                aria-pressed={conversation.starred}
-              >
-                <Pin className="w-[13px] h-[13px]" strokeWidth={1.8} />
-              </button>
+  const renderDigitalHumanHeader = (row: Extract<ConversationRow, { type: 'dh-header' }>) => <DigitalHumanHeaderRow
+    appId={row.appId} name={row.name} uninstalled={row.uninstalled} collapsed={row.collapsed} status={row.status}
+    onToggle={toggleAppCollapsed} onNew={onNewAppChat} />
 
-              <button
-                onClick={(e) => openMoreMenu(e, conversation.id)}
-                className="w-[22px] h-[22px] flex-shrink-0 rounded-[6px] flex items-center justify-center text-faint-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
-                title={t('More')}
-              >
-                <EllipsisVertical className="w-[13px] h-[13px]" strokeWidth={1.8} />
-              </button>
-            </div>
-          </>
-        )}
-      </div>
-    )
-  }, [editingId, editingTitle, currentConversationId, selectedAppChat, conversationStatuses, menuOpenId, t])
-
-  // Render a single digital-human conversation row. Uninstalled digital
-  // humans fade out and become non-interactive rather than disappearing —
-  // reinstalling the app restores the row automatically since it's derived
-  // live from the apps list each render.
-  const renderAppChatItem = useCallback((row: AppChatConversationRow, standalone: boolean) => {
-    const isActive = row.id === selectedAppChat?.conversationId
-    const isEditing = editingId === row.id
-    const sessionLabel = appChatSessionLabel(row, t)
-    const status = conversationStatuses.get(row.id) ?? 'idle'
-
-    return (
-      <div
-        onClick={() => !isEditing && !row.uninstalled && handleSelectAppChat(row)}
-        onMouseEnter={(e) => showHoverCard(e.currentTarget, hoverCardFor({ type: 'dh-item', key: row.id, row, standalone }, t))}
-        onMouseLeave={hideHoverCard}
-        aria-current={isActive && !row.uninstalled}
-        data-menu-open={menuOpenId === row.id || undefined}
-        className={cn(
-          'group relative flex w-full items-center gap-1.5 rounded-sm pr-1.5 py-1.5 text-[13px] transition-colors ease-halo',
-          ROW_HIGHLIGHT,
-          standalone ? 'pl-2.5' : 'pl-[30px]',
-          row.uninstalled
-            ? 'opacity-40 cursor-not-allowed'
-            : 'cursor-pointer',
-          isActive && !row.uninstalled
-            ? 'bg-secondary text-foreground font-medium'
-            // Rows are read, not just scanned: darker than the section labels in
-            // light, the brighter secondary tone in dark; the selected one is marked by its fill.
-            : 'text-foreground/80 hover:bg-secondary hover:text-foreground theme-dark:text-muted-foreground theme-dark:hover:text-foreground'
-        )}
-      >
-
-        {standalone && (
-          <PersonAvatarLink
-            appId={row.appId}
-            name={row.digitalHumanName}
-            size={16}
-            dimmed={!isActive}
-            disabled={row.uninstalled}
-          />
-        )}
-
-        {status !== 'idle' && <TaskStatusDot status={status} size="sm" />}
-
-        {isEditing ? (
-          <div ref={editContainerRef} className="flex flex-1 items-center gap-1" onClick={(e) => e.stopPropagation()}>
-            <input
-              ref={attachEditInputRef}
-              type="text"
-              value={editingTitle}
-              onChange={(e) => setEditingTitle(e.target.value)}
-              onKeyDown={handleEditKeyDown}
-              onBlur={handleEditBlur}
-              className="flex-1 text-sm bg-input border border-border rounded px-2 py-1 focus:outline-none focus:border-primary min-w-0"
-              placeholder={t('Conversation title...')}
-            />
-          </div>
-        ) : (
-          <span className={ROW_TITLE}>
-            {standalone && row.isDefault ? row.digitalHumanName : sessionLabel}
-          </span>
-        )}
-        {row.status === 'paused' && !isEditing && (
-          <span className="text-[11px] text-muted-foreground shrink-0">{t('Paused')}</span>
-        )}
-
-        {!row.uninstalled && (
-          <div className={ROW_ACTIONS}>
-            <button
-              onClick={(e) => handleToggleAppChatPin(e, row)}
-              className={cn(
-                'w-[22px] h-[22px] flex-shrink-0 rounded-[6px] flex items-center justify-center transition-colors',
-                row.starred
-                  ? 'text-accent-on-dark'
-                  : 'text-faint-foreground hover:bg-surface-hover hover:text-foreground'
-              )}
-              title={row.starred ? t('Unpin') : t('Pin')}
-              aria-pressed={row.starred}
-            >
-              <Pin className="w-[13px] h-[13px]" strokeWidth={1.8} />
-            </button>
-
-            <button
-              onClick={(e) => openMoreMenu(e, row.id)}
-              className="w-[22px] h-[22px] flex-shrink-0 rounded-[6px] flex items-center justify-center text-faint-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
-              title={t('More')}
-            >
-              <EllipsisVertical className="w-[13px] h-[13px]" strokeWidth={1.8} />
-            </button>
-          </div>
-        )}
-      </div>
-    )
-  }, [selectedAppChat?.conversationId, editingId, editingTitle, conversationStatuses, menuOpenId, t])
-
-  // Fixed-positioned and portaled: the row lists scroll, and a scroll
-  // container clips anything reaching past its edge.
-  const hoverCardPortal = hoverCard && !editingId && !menuOpenId && createPortal(
-    <div
-      ref={hoverCardRef}
-      role="tooltip"
-      style={{ top: hoverCard.top, left: hoverCard.left }}
-      className="pointer-events-none fixed z-[60] w-[260px] rounded-lg border border-border bg-popover px-3.5 py-3 shadow-lg"
-    >
-      {hoverCard.owner && (
-        <span className="mb-1.5 flex items-center gap-2">
-          <AutomationAvatar name={hoverCard.owner} size={20} />
-          <span className="truncate text-[13px] text-muted-foreground">{hoverCard.owner}</span>
-        </span>
-      )}
-      <span className="block text-sm leading-relaxed text-foreground line-clamp-3">{hoverCard.label}</span>
-      {hoverCard.time && (
-        <span className="mt-1.5 block text-xs text-muted-foreground">{hoverCard.time}</span>
-      )}
-    </div>,
-    document.body
-  )
-
-  const renderDigitalHumanHeader = (row: Extract<ConversationRow, { type: 'dh-header' }>) => {
-    const toggle = () => {
-      trackHome('home.dh_group.toggle', { collapsed: !row.collapsed })
-      toggleAppCollapsed(row.appId, !row.collapsed)
-    }
-    return (
-      <div className={cn(
-        'group flex w-full items-center gap-0.5 rounded-sm pr-1 mt-0.5 transition-colors ease-halo',
-        row.uninstalled ? 'opacity-40' : 'hover:bg-secondary'
-      )}>
-        <PersonAvatarLink
-          appId={row.appId}
-          name={row.name}
-          size={18}
-          dimmed={selectedAppChat?.appId !== row.appId}
-          disabled={row.uninstalled}
-          className="ml-1.5"
-        />
-        <button
-          type="button"
-          onClick={toggle}
-          aria-expanded={!row.collapsed}
-          className={cn(
-            'flex flex-1 min-w-0 items-center pl-1.5 py-1.5 text-[13px] font-medium',
-            // A group label, not a row to read: in the dark theme it sits with its sessions' tone.
-            row.uninstalled ? 'cursor-not-allowed' : 'text-foreground theme-dark:text-muted-foreground'
-          )}
-        >
-          <span className="min-w-0 truncate">{row.name}</span>
-          {workingApps.has(row.appId) && <TaskStatusDot status="generating" size="sm" className="ml-1.5" />}
-        </button>
-        {!row.uninstalled && (
-          <button
-            type="button"
-            onClick={() => handleNewAppChat(row.appId)}
-            title={t('New conversation with {{name}}', { name: row.name })}
-            aria-label={t('New conversation with {{name}}', { name: row.name })}
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-subtle-foreground pointer-events-none opacity-0 transition-opacity hover:bg-background hover:text-foreground group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"
-          >
-            <Plus className="w-3.5 h-3.5" />
-          </button>
-        )}
-        {/* A second hit area for the same toggle; the name button carries it for keyboard users. */}
-        <button type="button" tabIndex={-1} aria-hidden="true" onClick={toggle} className="flex h-5 w-5 shrink-0 items-center justify-center">
-          <ChevronRight className={cn(
-            'w-3 h-3 text-subtle-foreground transition-[transform,opacity]',
-            row.collapsed ? 'opacity-100' : 'rotate-90 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-          )} />
-        </button>
-      </div>
-    )
-  }
-
+  const renderTeamRow = (row: TeamListRow, compact = false) => <TeamConversationRow key={row.key} row={row} spaceId={spaceKey}
+    onToggle={onToggleTeam} onRefresh={onRefreshTeams}
+    onPick={pickRow} onHover={showHoverCard} onHoverEnd={hideHoverCard} compact={compact} />
+  const renderMoreRow = (row: Extract<ConversationRow, { type: 'more' }>) => <button type="button" onClick={() => showMore(row)}
+    className={cn('flex w-full items-center rounded-sm py-1 pr-1.5 text-left text-xs text-faint-foreground transition-colors ease-halo hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary', row.nested ? 'pl-[38px]' : 'pl-2.5')}>
+    {row.rest === 0 ? t('Show less')
+      : row.unit === 'teams' ? t('{{count}} more teams', { count: row.rest })
+        : row.unit === 'digital-humans' ? t('{{count}} more digital humans', { count: row.rest })
+          : t('{{count}} more', { count: row.rest })}
+  </button>
   const renderListRow = (row: ConversationRow) => {
+    if (row.type === 'more') return renderMoreRow(row)
+    if (row.type === 'team-header' || row.type === 'team-item' || row.type === 'team-retry' || row.type === 'team-hidden' || row.type === 'team-empty') return renderTeamRow(row)
     if (row.type === 'dh-header') return renderDigitalHumanHeader(row)
     if (row.type === 'dh-item') return renderAppChatItem(row.row, row.standalone)
     return renderConversationItem(row.conversation)
@@ -1022,25 +1285,30 @@ export const ConversationList = memo(function ConversationList({
             this column scrolls, and a scroll container clips anything
             reaching past its edge. */}
         <div ref={reveal.stripRef} className="flex-1 w-full overflow-y-auto px-2 py-1 flex flex-col items-center gap-0.5">
-          {stripRows?.map(row => {
-            if (row.type === 'dh-header') return null
+          {windowRows(stripRows ?? [], 4, () => STRIP_DOT_PX, view, keepMounted, -2).map(item => {
+            if ('gap' in item) return <div key={item.key} aria-hidden="true" className="w-full flex-shrink-0" style={{ height: item.gap }} />
+            const row = item.row
+            if (row.type === 'team-item') return renderTeamRow(row, true)
+            if (row.type !== 'item' && row.type !== 'dh-item') return null
             const isAppChat = row.type === 'dh-item'
             const id = isAppChat ? row.row.id : row.conversation.id
             const active = isAppChat
-              ? row.row.id === selectedAppChat?.conversationId
-              : row.conversation.id === currentConversationId && !selectedAppChat
+              ? row.row.id === selectedAppChat?.conversationId && !selectedTeamChat
+              : row.conversation.id === currentConversationId && !selectedAppChat && !selectedTeamChat
             const status = conversationStatuses.get(id) ?? 'idle'
             return (
               <button
                 key={row.key}
+                data-row-key={row.key}
                 onClick={() => {
                   if (isAppChat) {
-                    if (!row.row.uninstalled) handleSelectAppChat(row.row)
+                    if (row.row.uninstalled) openPersonActivity(row.row.appId)
+                    else handleSelectAppChat(row.row)
                   } else {
                     handleSelectConversation(row.conversation)
                   }
                 }}
-                onMouseEnter={(e) => showHoverCard(e.currentTarget, hoverCardFor(row, t))}
+                onMouseEnter={(e) => showHoverCard(e.currentTarget, hoverCardFor(row, t, status))}
                 onMouseLeave={hideHoverCard}
                 aria-current={active}
                 className={cn(
@@ -1063,7 +1331,7 @@ export const ConversationList = memo(function ConversationList({
             )
           })}
         </div>
-        {hoverCardPortal}
+        {hoverCardElement}
         <div
           className={`absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-primary/50 transition-colors z-20 ${
             isDragging ? 'bg-primary/50' : ''
@@ -1075,6 +1343,8 @@ export const ConversationList = memo(function ConversationList({
     )
   }
 
+  /** Running offset of the scrolling column's content while its sections are laid out below. */
+  let contentY = 0
   return (
     <>
     <div
@@ -1093,140 +1363,54 @@ export const ConversationList = memo(function ConversationList({
       </div>
 
       <div ref={listColumnRef} className="flex-1 min-h-0 flex flex-col">
+      {/* Pinned stays put: a pane of its own at the top, scrolling inside past its height. */}
       {pinnedRows.length > 0 && (
-        // Shrinkable like the digital-humans pane, so a saved height never pushes the panes below off a shorter window.
         <div className="group/section relative flex min-h-0 flex-col pb-2">
-          <div className="flex-shrink-0 px-2 pt-1">
+          {/* pr-4: the 8px a scrollbar keeps on the right below, so this heading's arrow lines up with theirs. */}
+          <div className="flex-shrink-0 pl-2 pr-4 pt-1">
             <SectionHeaderButton section="pinned" label={t('Pinned')} collapsed={!pinnedOpen} onToggle={toggleSection} />
           </div>
-          {pinnedOpen && (
-            // Virtualized like the panes below: only the visible pins render, however many there are.
-            <div
-              ref={pinnedPaneRef}
-              className="min-h-8"
-              style={{ flex: `0 1 ${Math.min(pinnedResize.height, pinnedListHeight || pinnedRows.length * ROW_HEIGHT)}px` }}
-            >
-              <Virtuoso<ConversationRow>
-                {...reveal.listProps.pinned}
-                data={pinnedRows}
-                overscan={200}
-                computeItemKey={(_, row) => row.key}
-                totalListHeightChanged={height => {
-                  setPinnedListHeight(height)
-                  if (height > 0) reveal.listMeasured('pinned')
-                }}
-                style={{ height: '100%' }}
-                className="overflow-x-hidden"
-                components={pinnedListComponents}
-                itemContent={(_, row) => renderListRow(row)}
-              />
+          {pinnedOpen && <>
+            <div ref={reveal.pinnedRef} className="min-h-8 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable]" style={{ maxHeight: pinnedResize.height }}>
+              {pinnedRows.map(row => <div key={row.key} data-row-key={row.key} className="flow-root px-2 pb-0.5">{renderListRow(row)}</div>)}
             </div>
-          )}
-          {pinnedOpen && (
             <PaneResizeHandle label={t('Resize pinned list')} height={pinnedResize.height} dragging={pinnedResize.dragging} handleProps={pinnedResize.handleProps} />
-          )}
+          </>}
         </div>
       )}
 
-      {digitalHumanRows.length > 0 && (
-        <div
-          data-fill-pane={digitalHumansOpen && digitalHumansFill ? '' : undefined}
-          className={cn(
-            'group/section relative flex flex-col pb-1',
-            pinnedRows.length > 0 && 'border-t border-border-faint',
-            // Shrinkable, so a short window squeezes this pane rather than overflowing the sidebar.
-            // Filling, it grows from zero (flex-1) up to its rows (max-h-max): a basis of its full
-            // rows would make it squeeze the pinned pane in proportion to a long list.
-            digitalHumansOpen && digitalHumansFill ? 'flex-1 min-h-[68px] max-h-max' : 'min-h-0'
-          )}
-        >
-          <div className={cn('flex-shrink-0 px-2', pinnedRows.length > 0 ? 'pt-2.5' : 'pt-1')}>
-            <SectionHeaderButton
-              section="digital-humans"
-              label={t('Digital Humans')}
-              hint={t('Conversations with digital humans available in this workspace')}
-              collapsed={!digitalHumansOpen}
-              attention={digitalHumanAttention}
-              onToggle={toggleSection}
-            />
-          </div>
-          {digitalHumansOpen && (
-            <div
-              ref={digitalHumanPaneRef}
-              className="min-h-8"
-              style={{
-                flex: `0 1 ${Math.min(
-                  digitalHumansFill ? Infinity : digitalHumanResize.height,
-                  digitalHumanListHeight || digitalHumanRows.length * ROW_HEIGHT,
-                )}px`,
-              }}
-            >
-              <Virtuoso
-                {...reveal.listProps['digital-humans']}
-                data={digitalHumanRows}
-                overscan={200}
-                totalListHeightChanged={height => {
-                  setDigitalHumanListHeight(height)
-                  if (height > 0) reveal.listMeasured('digital-humans')
-                }}
-                style={{ height: '100%' }}
-                className="overflow-x-hidden"
-                components={listComponents}
-                itemContent={(_, row) => renderListRow(row)}
-              />
-            </div>
-          )}
-          {digitalHumansOpen && !digitalHumansFill && (
-            <PaneResizeHandle
-              label={t('Resize digital humans list')}
-              height={digitalHumanResize.height}
-              dragging={digitalHumanResize.dragging}
-              handleProps={digitalHumanResize.handleProps}
-            />
-          )}
-        </div>
-      )}
-
-      {conversationRows.length > 0 && (
-        <div
-          data-fill-pane={conversationsOpen ? '' : undefined}
-          className={cn(
-            'group/section flex flex-col',
-            (pinnedRows.length > 0 || digitalHumanRows.length > 0) && 'border-t border-border-faint',
-            // Open, it keeps its header and one row however the panes above are sized; folded, it is the
-            // sidebar's last line and gets the same bottom room the list's footer gives rows.
-            conversationsOpen ? 'flex-1 min-h-[68px]' : 'flex-shrink-0 pb-3'
-          )}
-        >
-          <div className={cn('flex-shrink-0 px-2', pinnedRows.length > 0 || digitalHumanRows.length > 0 ? 'pt-2.5' : 'pt-1')}>
-            <SectionHeaderButton
-              section="conversations"
-              label={t('Conversations')}
-              hint={t('Your direct conversations with Halo')}
-              collapsed={!conversationsOpen}
-              onToggle={toggleSection}
-            />
-          </div>
-          {/* Virtualized for performance with large lists */}
-          {conversationsOpen && (
-            <div className="flex-1 min-h-0">
-              <Virtuoso
-                {...reveal.listProps.conversations}
-                data={conversationRows}
-                overscan={200}
-                totalListHeightChanged={height => { if (height > 0) reveal.listMeasured('conversations') }}
-                style={{ height: '100%' }}
-                // Virtuoso's scroller only sets overflow-y, which leaves overflow-x
-                // resolving to `auto` — a stray pixel of row width then shows a
-                // horizontal scrollbar under a list that never scrolls sideways.
-                className="overflow-x-hidden"
-                components={listComponents}
-                itemContent={(_, row) => renderListRow(row)}
-              />
-            </div>
-          )}
-        </div>
-      )}
+      {/* The rest scrolls as one. Headings are siblings of the rows rather than wrapping them, so each
+          can stay on top while its rows go by, and those further down can wait stacked at the bottom. */}
+      <div ref={reveal.scrollerRef} data-fill-pane="" className={cn('flex-1 min-h-[68px] overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable]', pinnedRows.length > 0 && 'border-t border-border-faint')}>
+        {([
+          { section: 'teams', rows: teamRows, open: teamsOpen, label: t('Teams'), attention: teamsAttention, hint: t('Conversations with your teams in this workspace') },
+          { section: 'digital-humans', rows: digitalHumanRows, open: digitalHumansOpen, label: t('Digital Humans'), attention: digitalHumanAttention, hint: t('Conversations with digital humans available in this workspace') },
+          { section: 'conversations', rows: conversationRows, open: conversationsOpen, label: t('Conversations'), attention: conversationsAttention, hint: t('Your direct conversations with Halo') },
+        ] satisfies Array<{ section: ConversationSection; rows: ConversationRow[]; open: boolean; label: string; attention?: TaskStatus; hint?: string }>)
+          .filter(({ rows }) => rows.length > 0)
+          .flatMap(({ section, rows, open, label, attention, hint }, index, all) => {
+            // Where this section's rows start in the column: every heading and row above it.
+            contentY += STICKY_HEADING_PX
+            const items = open ? windowRows(rows, contentY, rowHeights.heightOf, view, keepMounted) : []
+            if (open) for (const row of rows) contentY += rowHeights.heightOf(row)
+            return [
+            <div key={`anchor:${section}`} aria-hidden="true" ref={el => { if (el) sectionAnchors.current.set(section, el); else sectionAnchors.current.delete(section) }} />,
+            <div key={`heading:${section}`}
+              // Centred: stacked on top or waiting at the bottom, each heading sits between dividers.
+              className={cn('group/section sticky z-10 flex flex-col justify-center bg-background px-2', index > 0 && 'border-t border-border-faint')}
+              style={{ top: index * STICKY_HEADING_PX, bottom: (all.length - 1 - index) * STICKY_HEADING_PX, height: STICKY_HEADING_PX }}>
+              <SectionHeaderButton section={section} label={label} hint={hint} collapsed={!open} attention={attention} onToggle={toggleSection}
+                docked={docked.has(section)} count={sectionCount[section]} onJump={jumpToSection} className="pb-0" />
+            </div>,
+            ...items.map(item => 'gap' in item
+              ? <div key={item.key} aria-hidden="true" style={{ height: item.gap }} />
+              : <div key={item.row.key} data-row-key={item.row.key} className={LIST_ROW}>{renderListRow(item.row)}</div>),
+          ]
+          })}
+        {/* Room after the last row as a spacer, not padding: a sticky heading stops at the
+            padding's edge, so the headings waiting at the bottom would let rows show beneath them. */}
+        <div aria-hidden="true" className="h-3" />
+      </div>
       </div>
 
       {/* Drag handle - on right side */}
@@ -1239,7 +1423,7 @@ export const ConversationList = memo(function ConversationList({
       />
     </div>
 
-    {hoverCardPortal}
+    {hoverCardElement}
 
     {/* Dropdown menu — Portal to document.body, fully outside flex layout.
         Pin lives inline on the row now; this keeps rename/delete. */}

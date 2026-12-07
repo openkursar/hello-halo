@@ -4,8 +4,9 @@
  * store always had for them, gathered behind the backend interface.
  */
 import { api } from '../internal'
-import type { Conversation, ConversationMeta, Message, Thought } from '../internal'
+import type { Conversation, ConversationMeta, Message, Thought, ImageAttachment } from '../internal'
 import i18n from '../../../i18n'
+import { useNotificationStore } from '../../notification.store'
 import { previewFromMessages, titleFromFirstMessage } from '../../../../shared/conversation-title'
 import { messageSummaryText } from '../../../../shared/content-reference'
 import type { ContentReference } from '../../../../shared/types/content-reference'
@@ -79,14 +80,33 @@ async function open(ctx: BackendContext, { spaceId, conversationId }: { spaceId:
     await refresh(ctx, { spaceId, conversationId }, anchor)
   }
   if (options?.warm === false) return
+  scheduleWarm(spaceId, conversationId)
+}
 
-  // A ready V2 session means the first message does not pay the cold start.
-  try {
-    api.ensureSessionWarm(spaceId, conversationId)
-      .catch((error) => console.error('[ChatStore] Session warm up failed:', error))
-  } catch (error) {
-    console.error('[ChatStore] Failed to trigger session warm up:', error)
-  }
+/**
+ * How long a conversation stays open before its engine session is warmed.
+ * Warming spawns an engine process (costly on Windows, where it also competed
+ * with drawing the conversation just opened), so clicking through several
+ * conversations warms only the one the person stops at. Sending before then
+ * starts the session itself, as it does for any cold conversation.
+ */
+export const WARM_DWELL_MS = 1200
+let pendingWarm: { conversationId: string; timer: ReturnType<typeof setTimeout> } | null = null
+
+function scheduleWarm(spaceId: string, conversationId: string): void {
+  if (pendingWarm?.conversationId === conversationId) return
+  if (pendingWarm) clearTimeout(pendingWarm.timer)
+  const timer = setTimeout(() => {
+    if (pendingWarm?.timer === timer) pendingWarm = null
+    // A ready V2 session means the first message does not pay the cold start.
+    try {
+      api.ensureSessionWarm(spaceId, conversationId)
+        .catch((error) => console.error('[ChatStore] Session warm up failed:', error))
+    } catch (error) {
+      console.error('[ChatStore] Failed to trigger session warm up:', error)
+    }
+  }, WARM_DWELL_MS)
+  pendingWarm = { conversationId, timer }
 }
 
 /**
@@ -282,14 +302,18 @@ async function stop(ctx: BackendContext, conversationId: string): Promise<void> 
   }
 }
 
-async function inject(ctx: BackendContext, conversationId: string, message: string, references?: ContentReference[]): Promise<boolean> {
-  const response = await api.injectMessage({ conversationId, message, ...(references?.length ? { references } : {}) })
+async function inject(ctx: BackendContext, conversationId: string, message: string, references?: ContentReference[], images?: ImageAttachment[]): Promise<boolean> {
+  const response = await api.injectMessage({ conversationId, message, ...(images?.length ? { images } : {}), ...(references?.length ? { references } : {}) })
   if (!response || response.success !== false) return true
+  if (response.data?.retryable === false) {
+    useNotificationStore.getState().show({ title: i18n.t('Failed to add message'), body: response.error, variant: 'warning', duration: 8000 })
+    throw new Error(response.error || i18n.t('Failed to add message'))
+  }
   // No live session took it (the turn ended in the meantime): the text still
   // has to go somewhere, and a fresh turn is where it belongs.
   console.warn(`[ChatStore] Injection into ${conversationId} refused (${response.error ?? 'unknown'}); sending it as a new message`)
   ctx.get().dequeueMessage(conversationId, messageSummaryText(message, references))
-  return send(ctx, conversationId, { content: message, ...(references?.length ? { options: { references } } : {}) })
+  return send(ctx, conversationId, { content: message, images, ...(references?.length ? { options: { references } } : {}) })
 }
 
 async function settleTurn(ctx: BackendContext, { spaceId, conversationId }: { spaceId: string; conversationId: string }, turnId: number): Promise<void> {

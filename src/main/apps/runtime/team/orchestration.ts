@@ -14,6 +14,7 @@ import { inertCommandText } from '../turn-skills'
 import { teamTimeoutNotice } from '../../../../shared/apps/team-turn-timeout'
 import {
   buildTeamSessionKey,
+  isEndedByHand,
   isRemoteMember,
   REMOTE_WAIT_ABANDONED_REASON,
   TEAM_EVENTS,
@@ -34,6 +35,8 @@ import type {
   EpochOutcome,
   TeamMemberRuntimeStatus,
   TeamStatus,
+  TeamUpdatedChange,
+  TeamUpdatedEvent,
   RosterBusyEntry,
 } from '../../../../shared/apps/team-types'
 import type { TeamStore } from '../../team'
@@ -221,8 +224,16 @@ export interface Orchestration {
   renameConversationEpoch(teamId: string, epochId: string, title: string | null): void
   /** Return the newly saved title, if the person's message named this native conversation. */
   maybeAutoNameConversation(teamId: string, epochId: string, fromHuman: boolean, message: string): string | undefined
-  /** Record activity and resume an execution scope. Only a human request may reopen archived work. */
-  noteEpochTurn(teamId: string, epochId: string, fromHuman?: boolean): boolean
+  /**
+   * Record activity and resume an execution scope. Only a human request may reopen archived work.
+   * `ambient` is a periodic check's wake: it still runs the turn but is not activity a person
+   * would read as the work having moved, so it does not restamp the recency a list is ordered by.
+   */
+  /**
+   * `outsider`: the person is not this node's owner (a colleague reaching in, a
+   * guest). Work its owner ended by hand is picked up again only by that owner.
+   */
+  noteEpochTurn(teamId: string, epochId: string, fromHuman?: boolean, options?: { ambient?: boolean; outsider?: boolean }): boolean
   closeEpochResources(teamId: string, epochId: string, options?: { disposing?: boolean }): Promise<void>
   sealEpoch(teamId: string, endReason: EpochEndReason, summary?: string | null): Promise<void>
   /** Seal a single conversation epoch (e.g. an IM chat cleared by the user). */
@@ -272,6 +283,8 @@ export interface Orchestration {
    * the ledger write being reported, never before.
    */
   noteMemberStatusChanged(teamId: string, appId?: string): void
+  /** A periodic check was set, run or stopped: boards and lists show how many stand where. */
+  noteChecksChanged(teamId: string): void
   /**
    * Re-derive whether a member owned by THIS machine still owes its own person
    * an answer, and share the result with the office. Idempotent and safe to call
@@ -372,8 +385,9 @@ export interface OrchestrationDeps {
    */
   hasPendingEscalation?: (appId: string, teamId: string, epochId?: string) => boolean
   /**
-   * Human name of an IM chatKey (IM session registry lookup), used when
-   * labeling a conversation a member is busy with. Absent → raw chat id.
+   * Human name of an IM chatKey (IM session registry lookup) or a collaboration
+   * room (its space conversation's title), used when labeling a conversation a
+   * member is busy with. Absent → raw chat id / the room's stored title.
    */
   describeChatKey?: (teamId: string, chatKey: string) => string | null
   /**
@@ -466,7 +480,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
       // Fires after the turn that scheduled it — by then the store may be gone
       // (shutdown, team dissolved). A missed pulse is not worth an unhandled throw.
       try {
-        emitTeamUpdated(teamId)
+        emitTeamUpdated(teamId, ['status', 'work'])
       } catch (err) {
         console.error(`${LOG_TAG} coalesced status push failed:`, err)
       }
@@ -1724,14 +1738,28 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     return closing
   }
 
-  function noteEpochTurn(teamId: string, epochId: string, fromHuman = false): boolean {
+  function noteEpochTurn(teamId: string, epochId: string, fromHuman = false, options?: { ambient?: boolean; outsider?: boolean }): boolean {
     const epoch = store.getEpochById(epochId)
     if (!epoch || epoch.teamId !== teamId) return false
     if (closingEpochs.has(epochId) || epoch.endReason === 'cleared' || (epoch.workItem?.status === 'completed' && !fromHuman)) {
       console.warn(`${LOG_TAG} Rejected turn for closed task: team=${teamId} epoch=${epochId}`)
       return false
     }
-    store.touchEpoch(epochId, Date.now())
+    // Ending work by hand stops it for good until its owner says otherwise: a
+    // colleague's message, or one on a node that only joined the team, does not
+    // undo it (only the hosting node ends tasks, so only its owner reopens them).
+    if (fromHuman && isEndedByHand(epoch) && (options?.outsider || store.getTeamById(teamId)?.hostNodeId != null)) {
+      console.warn(`${LOG_TAG} Rejected turn for a task its owner ended: team=${teamId} epoch=${epochId}`)
+      return false
+    }
+    // An hourly check would otherwise pull its conversation to the top of every list, every hour.
+    if (!options?.ambient) store.touchEpoch(epochId, Date.now())
+    // A run a person has written into joins their conversations from then on,
+    // on every node: the stamp travels with the epoch row.
+    if (fromHuman && epoch.lifecycle === 'run' && store.markRunHumanTurn(epochId, Date.now())) {
+      publishEpoch(epochId)
+      emitTeamUpdated(teamId)
+    }
     const reopeningTask = epoch.workItem?.status === 'completed'
     if (reopeningTask) store.updateWorkItem(epochId, { status: 'open' })
     // Resume activity without changing the identity of this work.
@@ -1805,7 +1833,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     endReason: EpochEndReason = 'stopped',
     summary?: string | null
   ): Promise<void> {
-    if (endReason === 'completed' || endReason === 'cleared') escalationWaiters.delete(epochId)
+    if (endReason === 'completed' || endReason === 'ended' || endReason === 'cleared') escalationWaiters.delete(epochId)
     await sealEpochById(teamId, epochId, endReason, summary ?? null)
   }
 
@@ -2026,6 +2054,20 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
   }
 
   /**
+   * The epochs a task list marks as active, read the way the team service's
+   * conversation list reads them on the hosting node: turns in flight, working
+   * temporary collaborators, and members holding a session on the epoch.
+   */
+  function activeEpochIds(teamId: string): string[] {
+    const active = new Set(getActiveEpochIds(teamId))
+    for (const [epochId, state] of store.getParticipantWorkStates?.(teamId) ?? []) if (state.active) active.add(epochId)
+    for (const epochId of knownEpochs.get(teamId) ?? []) {
+      if (listWorkMembers(store, teamId, epochId).some(member => isSessionOccupied(buildTeamSessionKey(member.appId, teamId, epochId)))) active.add(epochId)
+    }
+    return [...active]
+  }
+
+  /**
    * The office's status as a viewer can observe it, and the ONLY place that
    * rule lives — the list read and every pushed update both come through here,
    * so a card can never disagree with the update that refreshed it.
@@ -2070,15 +2112,26 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     return member ? teamMemberAddress(member) : appId
   }
 
-  function emitTeamUpdated(teamId: string): void {
+  /**
+   * Absent `changed` tells listeners to reload everything. A member-status pulse
+   * says 'status' + 'work' and carries the epochs being served, so a task list
+   * marks its rows in place instead of reading the team again every few hundred
+   * milliseconds; membership, board and run history are untouched by it.
+   */
+  function emitTeamUpdated(teamId: string, changed?: TeamUpdatedChange[]): void {
     const team = store.getTeamById(teamId)
     // `team.status` is the persisted run status; `liveStatus` is what the card
     // shows. Without it a push would reset a working office back to idle, since
     // the row it carries knows nothing about turns run outside its own run.
-    const payload = team
-      ? { teamId, team, liveStatus: observableStatus(teamId) }
+    const payload: TeamUpdatedEvent = team
+      ? {
+        teamId, team, liveStatus: observableStatus(teamId), ...(changed ? { changed } : {}),
+        // Only the hosting node runs the work it lists; a joined node reads the host's
+        // projection, so its pulse carries no list and listeners reload instead.
+        ...(changed?.includes('work') && team.hostNodeId == null ? { activeEpochIds: activeEpochIds(teamId) } : {}),
+      }
       : { teamId, removed: true }
-    broadcastToAll(TEAM_EVENTS.updated, payload)
+    broadcastToAll(TEAM_EVENTS.updated, payload as unknown as Record<string, unknown>)
     sendToRenderer(TEAM_EVENTS.updated, payload)
   }
 
@@ -2168,6 +2221,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     getLastTurnTimeout: (teamId, epochId, appId) => lastTimeouts.get(buildTeamSessionKey(appId, teamId, epochId)),
     getActiveEpochIds,
     noteMemberStatusChanged: notifyMemberStatusChanged,
+    noteChecksChanged: (teamId: string) => emitTeamUpdated(teamId, ['board', 'conversations']),
     reconcileAwaitingDecision,
     resumeFromEscalation,
   }

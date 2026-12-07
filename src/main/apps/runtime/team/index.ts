@@ -13,6 +13,7 @@ import { createTeamChecks } from './checks'
 import { createBoardDigest } from './board-digest'
 import { createBoardArchive } from './board-archive'
 import { createTurnReport } from './turn-report'
+import { createTaskEndNotice, type TaskEndNotice, type TaskEndNoticeSink } from './task-end-notice'
 import { createTeamFolders } from './team-folder'
 import { createWorkMembership, createWorkReachability } from './membership'
 import type { TeamFolders } from './team-folder'
@@ -42,7 +43,7 @@ import type {
   TeamToolAudit,
   TeamTriggerContext,
 } from '../../../../shared/apps/team-types'
-import { buildTeamSessionKey, isRemoteMember, TEAM_DEFAULT_TURN_TIMEOUT_MS } from '../../../../shared/apps/team-types'
+import { buildTeamSessionKey, isRemoteMember, memberDisplayName, TEAM_DEFAULT_TURN_TIMEOUT_MS } from '../../../../shared/apps/team-types'
 import type { SchedulerService } from '../../../platform/scheduler'
 import { parseTeamSessionKey, parseTeamChatKey } from '../../../../shared/apps/im-keys'
 import type { ImSessionContext } from '../im-channels/im-prompt'
@@ -275,7 +276,7 @@ export interface TeamRuntime {
   /** Return the newly saved title, if the person's message named this native conversation. */
   maybeAutoNameConversation(teamId: string, epochId: string, fromHuman: boolean, message: string): string | undefined
   /** A turn is entering this epoch: stamp its activity, and wake it if hibernated. */
-  noteEpochTurn(teamId: string, epochId: string, fromHuman?: boolean): boolean
+  noteEpochTurn(teamId: string, epochId: string, fromHuman?: boolean, options?: { ambient?: boolean; outsider?: boolean }): boolean
   /** Release a deleting scope's local resources without changing its business history; caller closes descendants first. */
   closeEpochResources(teamId: string, epochId: string): Promise<void>
   /** Tear down a replicated closed task locally without publishing another epoch. */
@@ -293,7 +294,8 @@ export interface TeamRuntime {
    * team it is working in.
    */
   getTeamName(teamId: string): string | null
-  describeTaskSource(teamId: string, epochId: string): { teamName: string; label?: string } | null
+  /** `appId` adds that member's name in the team, for a notification to say who is asking. */
+  describeTaskSource(teamId: string, epochId: string, appId?: string): { teamName: string; label?: string; memberName?: string } | null
   /**
    * Resume a team turn after the user answered a member's escalation. Returns
    * false when the team/epoch is gone (caller must NOT fall back to a solo run).
@@ -405,7 +407,7 @@ export interface CreateTeamRuntimeDeps {
    * survives a run seal and a restart (P0-5). Absent → in-memory only.
    */
   hasPendingEscalation?: (appId: string, teamId: string, epochId?: string) => boolean
-  /** Human name for an IM chatKey (IM session registry). Absent → raw chat id. */
+  /** Human name for an IM chatKey or a collaboration room (see orchestration deps). */
   describeChatKey?: (teamId: string, chatKey: string) => string | null
   /**
    * The digital human's own description, read from the app record so the roster
@@ -434,6 +436,12 @@ export interface CreateTeamRuntimeDeps {
   deliverToSpaceCoordinator?: DeliverToSpaceConversation
   /** Root for per-collaboration scratch folders. */
   teamFolderRoot: string
+  /**
+   * Where "a task I care about finished / failed" is told to the person
+   * (bootstrap wires it to the desktop notification). Absent → nothing is told
+   * (test runtimes). See `task-end-notice.ts`.
+   */
+  taskEndNotice?: TaskEndNoticeSink
 }
 
 export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
@@ -443,6 +451,8 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
 
   // Late-bound: bus is created first, orchestration hooks are forwarded once wired.
   let orchestration: Orchestration | null = null
+  // Built once the work probes below exist; seals reach it through orchestration's observer.
+  let taskEndNotice: TaskEndNotice | null = null
   // Checks are built last (they wake through orchestration) but orchestration
   // must end their epoch's checks on seal — the same forward-shim trick.
   let checks: TeamChecks | null = null
@@ -506,6 +516,8 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
   const turnReport = createTurnReport({ store, bus,
     requestAllowed: requestId => getTeamService()?.participants.requestAllowed(requestId) ?? true,
     onPendingSettled: (teamId, epochId) => orchestration?.notePendingWorkChanged(teamId, epochId),
+    recordReply: input => { board?.postActivity(input) },
+    hasPendingDecision: (appId, teamId, epochId) => deps.hasPendingEscalation?.(appId, teamId, epochId) ?? false,
   })
 
   orchestration = createOrchestration({
@@ -534,13 +546,15 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     noteTurnEnded: (input) => turnReport.noteTurnEnded(input),
     // A 'stopped' epoch (pause) is reopenable — noteEpochTurn wakes it back up
     // on the next message — so its periodic checks must survive the seal.
-    // Every other end reason (completed/timeout/error) really is final.
+    // Every other end reason (completed/ended/timeout/error) ends the run: a person's
+    // later message may reopen completed or ended work, but its periodic checks are not kept.
     onEpochArchived: (teamId, epochId, endReason) => {
-      if (endReason === 'completed' || endReason === 'cleared') store.recipientFences.clearEpoch(teamId, epochId)
+      if (endReason === 'completed' || endReason === 'ended' || endReason === 'cleared') store.recipientFences.clearEpoch(teamId, epochId)
       if (endReason !== 'stopped') checks?.clearEpoch(teamId, epochId)
       digest.clearEpoch(epochId)
       archive.clearEpoch(epochId)
       turnReport.clearEpoch(epochId)
+      taskEndNotice?.noteSealed(teamId, epochId, endReason)
       deps.onEpochSealed?.(teamId, epochId)
     },
   })
@@ -550,7 +564,11 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     scheduler: deps.scheduler ?? null,
     wake: (params) => orchestration!.wakeForCheck(params),
     ...(deps.publishCheck ? { publish: deps.publishCheck } : {}),
-    ...(deps.onChecksChanged ? { onChanged: deps.onChecksChanged } : {}),
+    onChanged: (teamId) => {
+      // Lists and boards show how many checks stand where, so they re-read when one is set, run or stopped.
+      orchestration?.noteChecksChanged(teamId)
+      deps.onChecksChanged?.(teamId)
+    },
     ...(deps.checkMemberReachable ? { isReachable: deps.checkMemberReachable } : {}),
   })
 
@@ -606,6 +624,19 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     return false
   }
 
+  if (deps.taskEndNotice) {
+    const notice = createTaskEndNotice({
+      store,
+      sink: deps.taskEndNotice,
+      // A person's own turn in the task is watched too, not only the bus's.
+      isWorking: (teamId, epochId) => hasPendingWork(teamId, epochId) || orchestration!.getActiveEpochIds(teamId).has(epochId),
+      isWaitingOnPerson: (teamId, epochId) =>
+        listWorkMembers(store, teamId, epochId).some(member => deps.hasPendingEscalation?.(member.appId, teamId, epochId) === true),
+    })
+    workChanged.event(({ teamId, epochId }) => notice.noteWorkChanged(teamId, epochId))
+    taskEndNotice = notice
+  }
+
   console.log(`${LOG_TAG} created`)
 
   return {
@@ -644,6 +675,7 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     noteMemberTurnEnded: (params, options) => {
       orchestration!.noteMemberTurnEnded(params)
       if (options?.report !== false) turnReport.noteTurnEnded(params)
+      taskEndNotice?.noteTurnEnded(params)
       workChanged.fire({ teamId: params.teamId, epochId: params.epochId })
     },
     reconcileAwaitingDecision: (appId) => orchestration!.reconcileAwaitingDecision(appId),
@@ -657,7 +689,7 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
       orchestration!.renameConversationEpoch(teamId, epochId, title),
     maybeAutoNameConversation: (teamId, epochId, fromHuman, message) =>
       orchestration!.maybeAutoNameConversation(teamId, epochId, fromHuman, message),
-    noteEpochTurn: (teamId, epochId, fromHuman) => orchestration!.noteEpochTurn(teamId, epochId, fromHuman),
+    noteEpochTurn: (teamId, epochId, fromHuman, options) => orchestration!.noteEpochTurn(teamId, epochId, fromHuman, options),
     closeEpochResources: async (teamId, epochId) => {
       store.recipientFences.clearEpoch(teamId, epochId)
       checks?.clearEpoch(teamId, epochId, { replicate: false })
@@ -680,18 +712,22 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     },
     sealEpoch: (teamId, reason, summary) => orchestration!.sealEpoch(teamId, reason, summary),
     sealConversationEpoch: async (teamId, epochId, reason, summary) => {
-      if (reason === 'completed' || reason === 'cleared') deps.onTaskClosed?.(teamId, epochId)
+      if (reason === 'completed' || reason === 'ended' || reason === 'cleared') deps.onTaskClosed?.(teamId, epochId)
       await orchestration!.sealConversationEpoch(teamId, epochId, reason, summary)
     },
     captureReport: (correlationId, outcome) => orchestration!.captureReport(correlationId, outcome),
     buildPromptContext: (teamId, selfAppId, epochId) =>
       orchestration!.buildPromptContext(teamId, selfAppId, epochId),
     getTeamName: (teamId) => store.getTeamById(teamId)?.name ?? null,
-    describeTaskSource: (teamId, epochId) => {
+    describeTaskSource: (teamId, epochId, appId) => {
       const team = store.getTeamById(teamId)
       const epoch = store.getEpochById(epochId)
-      return team && epoch?.teamId === teamId
-        ? { teamName: team.name, label: epoch.workItem?.title || epoch.title || undefined } : null
+      if (!team || epoch?.teamId !== teamId) return null
+      const member = appId ? store.getMember(teamId, appId, epochId) : null
+      return {
+        teamName: team.name, label: epoch.workItem?.title || epoch.title || undefined,
+        ...(member ? { memberName: memberDisplayName(member) } : {}),
+      }
     },
     resumeFromEscalation: (params) => orchestration!.resumeFromEscalation(params),
   }

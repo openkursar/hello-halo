@@ -63,7 +63,7 @@ import { PendingRelayStore, setPendingRelayStore, getPendingRelayStore } from '.
 import { setRelayActionAccess, type RelayActionAccess } from './relay-actions'
 import { createConversationReminders, setConversationReminders } from './reminders'
 import { deliverReminder } from './reminders/delivery'
-import { getAppChatConversationId, parseAppChatKey } from '../../../shared/apps/im-keys'
+import { buildTeamSessionKey, getAppChatConversationId, parseAppChatKey } from '../../../shared/apps/im-keys'
 import { restoreLegacyDefaultChats } from './legacy-default-chats'
 import { dispatchInboundMessage, clearSupplementBuffersForInstance, releaseSupplementsWhenIdle } from './dispatch-inbound'
 import { clearAllImPermissionContexts } from './im-permission-registry'
@@ -131,6 +131,7 @@ export {
   sendAppChatMessage,
   stopAppChat,
   stopAppChatConversation,
+  withdrawWaitingAppChatMessage,
   isAppChatGenerating,
   isAppChatConversationGenerating,
   loadAppChatMessages,
@@ -154,7 +155,8 @@ export {
   renameChatSession,
 } from './app-chat'
 export type { AppChatRequest, NativeSessionResult } from './app-chat'
-export { injectIntoAppChatWhenLive, getAppChatTurnIdentity } from './app-chat-live-turn'
+export { injectIntoAppChatWhenLive, getAppChatTurnIdentity, appChatTurnServesOther, appChatAdditionResult } from './app-chat-live-turn'
+export type { AppChatAdditionResult } from './app-chat-live-turn'
 export { createDigitalHumanConversationSource } from './conversation-source'
 export { createRunConversationSource } from './run-conversation-source'
 export { deliverRunCollaborationSource } from './team/run-work'
@@ -546,6 +548,16 @@ export function getAppMemoryService(): MemoryService | null {
  */
 export function getActivityStore(): ActivityStore | null {
   return activityStoreRef
+}
+
+/** Per team conversation, which of these members have had a turn of their own there. */
+export function listTeamAnsweredMembers(teamId: string, appIds: readonly string[], epochIds: readonly string[]): Map<string, string[]> {
+  const result = new Map<string, string[]>()
+  if (!activityStoreRef) return result
+  const keys = epochIds.flatMap(epochId => appIds.map(appId => ({ epochId, appId, key: buildTeamSessionKey(appId, teamId, epochId) })))
+  const pinned = activityStoreRef.listPinnedSessions(keys.map(entry => entry.key))
+  for (const { epochId, appId, key } of keys) if (pinned.has(key)) result.set(epochId, [...(result.get(epochId) ?? []), appId])
+  return result
 }
 
 /** Working directories the digital humans pinned in `spaceId` name (sessions, team seats, runs). */

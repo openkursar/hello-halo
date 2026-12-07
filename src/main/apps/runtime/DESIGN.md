@@ -1810,6 +1810,21 @@ No periodic polling or per-token logging is added to make delivery work. Existin
 readiness/completion events drive the mailboxes, with bounded recovery timers for
 missed lifecycle notifications.
 
+### Adding to a turn that serves someone else, and withdrawing it
+
+`injectIntoAppChatWhenLive` answers `delivered`, `no_turn`, `stopped`, `refused` or
+`after_turn`. `after_turn` means the running turn serves another person (a
+colleague's or a guest's request, `appChatTurnServesOther`): the owner's words are
+never folded into it, so the caller sends them as the owner's next message, queued
+behind that turn, and the renderer says so (`WaitingAfterTurn`). Such a queued
+message can be taken back while it still waits: `app:chat-withdraw` /
+`POST /api/apps/:appId/chat/withdraw` asks `app-chat-delivery.withdraw`, which drops
+it from the buffer if it has not been dispatched and answers `false` once it has.
+It matches the message by its text, so a message that carries only images or
+references cannot be withdrawn yet. A refusal while the owner's own turn is live
+(`refused`) hands the draft back to the composer rather than starting a new turn;
+this differs from a space conversation, whose late refusal starts the next turn.
+
 ## 3. SQLite Schema
 
 ```sql

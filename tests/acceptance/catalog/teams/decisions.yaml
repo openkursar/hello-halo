@@ -44,7 +44,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: automated
+    automation: planned
     preconditions:
       - en: A task includes internal coordination and human exchanges.
         zh: 任务含内部协作及人与成员的交流。
@@ -110,7 +110,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: automated
+    automation: planned
     preconditions:
       - en: Use the isolated fixture described by the referenced executable test.
         zh: 使用引用测试中定义的隔离测试资料。
@@ -131,7 +131,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: automated
+    automation: planned
     preconditions:
       - en: Use the isolated fixture described by the referenced executable test.
         zh: 使用引用测试中定义的隔离测试资料。
@@ -158,7 +158,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: automated
+    automation: planned
     preconditions:
       - en: Prepare an isolated workspace with the records and failure conditions described by this scenario.
         zh: 在隔离空间准备本场景所述记录及失败条件。
@@ -179,7 +179,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: automated
+    automation: planned
     preconditions:
       - en: Prepare an isolated workspace with the records and failure conditions described by this scenario.
         zh: 在隔离空间准备本场景所述记录及失败条件。
@@ -200,7 +200,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: automated
+    automation: planned
     preconditions:
       - en: Prepare an isolated workspace with the records and failure conditions described by this scenario.
         zh: 在隔离空间准备本场景所述记录及失败条件。
@@ -221,7 +221,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: automated
+    automation: planned
     preconditions:
       - en: Prepare an isolated workspace with the records and failure conditions described by this scenario.
         zh: 在隔离空间准备本场景所述记录及失败条件。

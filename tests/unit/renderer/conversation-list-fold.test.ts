@@ -34,7 +34,6 @@ vi.mock('react', async original => ({
   useEffect: (run: any, deps?: unknown[]) => env.mount.effect(run, deps),
   useLayoutEffect: (run: any, deps?: unknown[]) => env.mount.effect(run, deps),
 }))
-vi.mock('react-virtuoso', () => ({ Virtuoso: function Virtuoso() { return null } }))
 vi.mock('zustand/react/shallow', () => ({ useShallow: (select: any) => select }))
 vi.mock('../../../src/renderer/api', () => ({ api: { setConfig: (...args: unknown[]) => env.setConfig(...args) } }))
 vi.mock('../../../src/renderer/i18n', () => ({ useTranslation: () => ({ t: (text: string) => text }) }))
@@ -57,11 +56,12 @@ vi.mock('../../../src/renderer/stores/conversation-list-prefs.store', async orig
   return { ...actual, useConversationListPrefs: Object.assign((select: any) => select(store.getState()), store) }
 })
 vi.mock('../../../src/renderer/hooks/useAppChatConversationRows', () => ({ useAppChatConversationRows: () => [] }))
-vi.mock('../../../src/renderer/components/chat/conversation-list-panes', () => ({
-  ROW_HEIGHT: 32,
-  usePaneResize: () => ({ height: 160, dragging: false, handleProps: {} }),
-  PaneResizeHandle: () => null,
+vi.mock('../../../src/renderer/hooks/useTeamConversationRows', async original => ({
+  ...await original<typeof import('../../../src/renderer/hooks/useTeamConversationRows')>(),
+  useTeamConversationRows: () => ({ tasks: [], teams: [], pins: [], hidden: {}, error: false }),
 }))
+vi.mock('../../../src/renderer/stores/team-chat-seen.store', async original => ({ ...await original<typeof import('../../../src/renderer/stores/team-chat-seen.store')>(), useTeamChatSeenStore: (select: any) => select({ seen: {}, since: 0, markSeen: () => {} }) }))
+vi.mock('../../../src/renderer/stores/apps-page.store', () => ({ useAppsPageStore: { getState: () => ({ setShowInstallDialog: () => {} }) } }))
 vi.mock('../../../src/renderer/components/apps/AutomationAvatar', () => ({ AutomationAvatar: () => null }))
 vi.mock('../../../src/renderer/services/home-telemetry', () => ({ markEntry: vi.fn(), trackHome: vi.fn(), trackNavigate: vi.fn() }))
 vi.mock('../../../src/renderer/utils/conversation-navigation', () => ({ openDigitalHumanChat: vi.fn() }))
@@ -132,7 +132,7 @@ function press(list: Mount, props: Props) {
   const tree = list.render(props)
   // The element the list measures the pointer against.
   const container = nodes(tree).find(node => node.ref && typeof node.ref === 'object' && 'current' in node.ref)
-  container.ref.current = { getBoundingClientRect: () => ({ left: LIST_LEFT }) }
+  container.ref.current = { getBoundingClientRect: () => ({ left: LIST_LEFT }), style: {} }
   nodes(tree).find(node => node.props?.title === 'Drag to resize width').props.onMouseDown({ preventDefault() {} })
   return list.render(props)
 }
@@ -195,6 +195,21 @@ describe('the conversation list form', () => {
 
     expect(drawn(release(list, besideCanvas, 40))).toBe('strip')
     expect(useConversationListPrefs.getState().listFolded).toEqual({ 'with-canvas': true })
+  })
+
+  it('follows the pointer on the element itself while held, rendering only on crossing the fold and at release', () => {
+    const list = new Mount()
+    const tree = list.render(withoutCanvas)
+    const container = nodes(tree).find(node => node.ref && typeof node.ref === 'object' && 'current' in node.ref)
+    press(list, withoutCanvas)
+    const element = container.ref.current
+    move(list, withoutCanvas, 200)
+    const held = move(list, withoutCanvas, 240)
+    expect(element.style.width).toBe('240px')
+    // React's width is still the one it last rendered: it heard of no pointer move since.
+    expect(drawn(held)).toBe(200)
+    expect(drawn(release(list, withoutCanvas, 240))).toBe(240)
+    expect(env.setConfig).toHaveBeenCalledWith({ layout: { sidebarWidth: 240 } })
   })
 
   it('keeps the choice beside the canvas apart from the one without it', () => {

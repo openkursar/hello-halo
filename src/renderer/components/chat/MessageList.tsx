@@ -18,10 +18,11 @@
  */
 
 import { useRef, useMemo, useCallback, useState, forwardRef, useImperativeHandle } from 'react'
+import { readReminderTurn } from '../../../shared/apps/conversation-reminders'
 import type { ReactNode } from 'react'
 import { MessageRow } from './MessageRow'
 import { TranscriptTimeLabel } from './TranscriptTimeLabel'
-import { isTeamMessage, type OpenerReveal, type TeamRunPosition } from './team-collab'
+import { receivedLineKey, type OpenerReveal } from './team-collab'
 import { StreamingSection } from './StreamingSection'
 import { WorkViewMemoryProvider, useTranscriptWorkView } from './work-history/view-memory'
 import { withoutLiveInputs } from '../../utils/live-inputs'
@@ -197,14 +198,17 @@ const EMPTY_QUEUE: never[] = []
 const EMPTY_LIVE_INPUTS: LiveInput[] = []
 const EMPTY_ARRIVALS: Message[] = []
 
-function teamRunPosition(messages: readonly Message[], index: number): TeamRunPosition | undefined {
-  const message = messages[index]
-  if (!isTeamMessage(message)) return undefined
-  const sameTeam = (other: Message | undefined) =>
-    !!other && isTeamMessage(other) && other.metadata?.teamId === message.metadata?.teamId
-  const prev = sameTeam(messages[index - 1])
-  const next = sameTeam(messages[index + 1])
-  return prev ? (next ? 'middle' : 'last') : (next ? 'first' : 'single')
+/** Consecutive messages from one team, or one other conversation, read as one received line, drawn on the run's first row. */
+function continuesReceivedRun(messages: readonly Message[], index: number): boolean {
+  const key = index > 0 ? receivedLineKey(messages[index]) : null
+  return key !== null && receivedLineKey(messages[index - 1]) === key
+}
+
+function receivedRunFrom(messages: readonly Message[], index: number): Message[] | undefined {
+  if (receivedLineKey(messages[index]) === null) return undefined
+  let end = index + 1
+  while (end < messages.length && continuesReceivedRun(messages, end)) end++
+  return messages.slice(index, end)
 }
 
 export const MessageList = forwardRef<MessageListHandle, MessageListProps>(function MessageList({
@@ -304,6 +308,10 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
         if (index >= 0) setOpenerReveal({ messageId })
       }
       if (index < 0) return false
+      if (receivedLineKey(displayMessagesRef.current[index]) !== null) {
+        while (continuesReceivedRun(displayMessagesRef.current, index)) index--
+        setOpenerReveal({ messageId })
+      }
       detach()
       reveal(index, el => revealRowInView(scroller, el, behavior))
       return true
@@ -342,17 +350,28 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
       const key = rowKeys[index]
       if (index === liveStart) out.push(<div key="history-start" ref={sentinelRef} aria-hidden="true" />)
       if (index === liveEnd) out.push(<div key="history-end" ref={endSentinelRef} aria-hidden="true" />)
+      const continuesRun = index > start && continuesReceivedRun(displayMessages, index)
       if (index < liveStart || index >= liveEnd) {
         out.push(
           <div
             key={key}
             data-transcript-index={index}
             aria-hidden="true"
-            style={{ height: placeholderHeight(key) ?? estimatedRowHeight(message) }}
+            style={{ height: placeholderHeight(key) ?? (continuesRun ? 0 : estimatedRowHeight(message)) }}
           />
         )
         continue
       }
+      if (continuesRun) {
+        out.push(<div key={key} data-transcript-index={index} />)
+        continue
+      }
+      // A reminder coming due opens its turn in the person's place; only the reply it drew is shown.
+      if (message.role === 'user' && readReminderTurn(message.content)) {
+        out.push(<div key={key} data-transcript-index={index} />)
+        continue
+      }
+      const rowOpeners = receivedRunFrom(displayMessages, index) ?? openers.get(message.id)
       out.push(
         <div key={key} data-transcript-index={index} className={transcriptRowClass(message)}>
           {showsTimeLabel(message, previousDrawn(displayMessages, index)) && <TranscriptTimeLabel timestamp={message.timestamp} className={contentWidthClass} />}
@@ -368,13 +387,13 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
             allowViewChanges={allowViewChanges}
             injectionMessages={injections.get(message.id)}
             arrivals={arrivals.get(message.id)}
-            openers={openers.get(message.id)}
-            openerReveal={openerReveal && openers.get(message.id)?.some(m => m.id === openerReveal.messageId) ? openerReveal : undefined}
+            openers={rowOpeners}
+            openerReveal={openerReveal && rowOpeners?.some(m => m.id === openerReveal.messageId) ? openerReveal : undefined}
             actionsOnHover={index !== latestReply}
             className={contentWidthClass}
-            senderName={message.role === 'assistant' ? senderName : undefined}
-            teamRunPosition={teamRunPosition(displayMessages, index)}
+            senderName={message.role === 'assistant' || receivedLineKey(message) !== null ? senderName : undefined}
             endingShownBelow={interruptedNoticeShown && index === latestReply}
+            reminderRun={index > 0 && displayMessages[index - 1].role === 'user' && !!readReminderTurn(displayMessages[index - 1].content)}
           />
         </div>
       )

@@ -38,6 +38,7 @@ function makeAppManager() {
       return id
     }),
     getApp: vi.fn((appId: string) => apps.get(appId) ?? null),
+    listApps: vi.fn(({ spaceId }: { spaceId?: string } = {}) => [...apps.values()].filter(app => spaceId === undefined || app.spaceId === spaceId)),
     updateOverrides: vi.fn((appId: string, overrides: Record<string, unknown>) => {
       Object.assign(apps.get(appId)!.userOverrides, overrides)
     }),
@@ -172,6 +173,13 @@ describe('temporary space collaborations', () => {
     expect(ctx.store.listMembersByTeam(team.id)).toEqual([expect.objectContaining({ memberName: SPACE_COORDINATOR_MEMBER_NAME, isLead: true, aiProvisioned: false })])
     expect(ctx.store.getEpochById(epochId)).toMatchObject({ lifecycle: 'conversation', chatKey: spaceCollabChatKey(CONVERSATION) })
     expect(ctx.appManager.install).not.toHaveBeenCalled()
+  })
+
+  it('labels the collaboration after its space conversation, keeping its opening name as the fallback', async () => {
+    const { team } = await ctx.service.ensureCollaboration({ owningSpaceId: SPACE, conversationId: CONVERSATION, title: 'You are the researcher. Task: draft the route' })
+    expect(ctx.service.listConversations(team.id)).toMatchObject([{ kind: 'collab', label: 'You are the researcher. Task: draft the route' }])
+    const service = createTeamService({ ...ctx.deps, describeChatKey: (_teamId, chatKey) => chatKey === spaceCollabChatKey(CONVERSATION) ? 'City walk route' : null })
+    expect(service.listConversations(team.id)).toMatchObject([{ kind: 'collab', label: 'City walk route' }])
   })
 
   it('invalidates the app list only on adding the first or removing the last standing membership', async () => {
@@ -593,5 +601,28 @@ describe('temporary space collaborations', () => {
     ctx.store.removeMember(team.id, researcher.appId)
     expect((await ctx.service.listArtifacts(team.id, epochId)).flatMap(group => group.artifacts.map(artifact => artifact.relativePath)))
       .toEqual(['plan.md', 'team:researcher/sources.md'])
+  })
+
+  it('lists the team\u2019s outputs a page at a time, resolved the same way as a run\u2019s', async () => {
+    ctx.dbManager.closeAll()
+    ctx = buildService({
+      spaces: {
+        spaceExists: () => true,
+        createMemberSpace: ({ owningSpaceId }) => owningSpaceId,
+        resolveWorkDir: (spaceId) => (spaceId === SPACE ? '/work/project' : null),
+      },
+    })
+    const { team, epochId } = await seedLegacyCollaboration(ctx)
+    const researcher = ctx.store.listMembersByTeam(team.id).find(m => m.memberName === 'researcher')!
+    ctx.store.insertFinding({ id: randomUUID(), teamId: team.id, epochId, authorAppId: spaceCoordinatorAppId(CONVERSATION), body: null, ref: 'plan.md', createdAt: 1000 })
+    ctx.store.insertFinding({ id: randomUUID(), teamId: team.id, epochId, authorAppId: researcher.appId, body: null, ref: 'team:researcher/sources.md', createdAt: 2000 })
+
+    const first = ctx.service.listOutputs(team.id, { offset: 0, limit: 1 })
+    expect(first).toEqual({
+      total: 2,
+      outputs: [{ epochId, appId: researcher.appId, memberName: 'researcher', ref: 'team:researcher/sources.md', name: 'sources.md', path: `/halo/team-work/${team.id}/${epochId}/researcher/sources.md`, at: 2000 }],
+    })
+    expect(ctx.service.listOutputs(team.id, { offset: 1, limit: 1 }).outputs).toMatchObject([{ memberName: 'lead', path: '/work/project/plan.md', at: 1000 }])
+    expect(ctx.service.listOutputs(team.id, { producers: [researcher.appId] }).total).toBe(1)
   })
 })

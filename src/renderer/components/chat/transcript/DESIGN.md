@@ -68,6 +68,21 @@ Rows are contained (see `row.ts`):
   page prepended in front must not rebuild the rows below it, and an optimistic
   message keeps its bubble when its persisted twin arrives (`Message.clientKey`).
 
+## When a message was sent
+
+Times stay out of the way: no time on each message and nothing floating over
+the transcript. `MessageList`, a team member's chat and a team task's
+conversation draw one quiet `TranscriptTimeLabel` inside the row of each
+message that begins a stretch of conversation: the first row, a new calendar
+day, or a pause of 30 minutes or more (`showsTimeLabel` in `time-label.ts`). A
+reply right after the message it answers never gets one, as the question
+already says when it was asked. The label reads "Today 09:41", "Yesterday
+15:20", then the date with its time (`formatTranscriptTime`). Whether a row
+gets one is decided from the row and the drawn row before it, never from
+which rows are mounted, so a page of older history never moves a label. The
+label is part of its row, so keys, indices and measured placeholder heights
+stay one per message.
+
 ## Scroll ownership
 
 Only these hooks write the transcript's `scrollTop`. Surfaces call
@@ -99,19 +114,28 @@ its receipt time — never a text partition or a fabricated tool result — live
 after reload. Renderer-only thoughts carry the original record; SDK thoughts and
 stored records stay unchanged, and only native thoughts drive the streaming
 bubble's tool-transition detection. A reply that did no work has no process to
-join: its arrivals are drawn after it as their own cards, never as a process of
-their own. Live, the same holds for the part of a reply after its last split:
-arrivals with no work of its own beside them are cards after it until work
-joins them. Thought durations count only native steps. A teammate's delivery
+join: its arrivals are drawn after it as the received line below — never as a
+process of their own. Live,
+the same holds for the part of a reply after its last split: arrivals with no
+work of its own beside them are drawn after it until work joins them. Thought durations count only native steps. A teammate's or
+another conversation's delivery
 that opened a turn (`inputMode: 'turn'`) is that turn's cause, as a person's
 message is: consecutive ones right before the reply they opened are drawn on
-its sender line ("Halo · Received a report from X"), not as rows; while the
+its sender line ("Halo · Received a message from X"; for another conversation
+X is its title, cut short, followed faint by the sending AI's one-line summary),
+not as rows; while the
 turn runs, those at the transcript's end or before its placeholder are drawn on
-the streaming reply the same way. One with no reply after it (none yet and no
-turn running, or a person's message in between), and any record no drawn reply
-claims (older history, remote records), is its kind's own card with its usual
-fresh-arrival behaviour. A search or reference jump to an opener drawn on a
+the streaming reply the same way. A delivery with no reply after it (none yet
+and no turn running, or a person's message in between), or that no drawn reply
+claims (older history, remote records, a scheduled run's one-way notice), is that same received line on its own;
+consecutive ones from one team, or one source conversation, share one line, drawn on the run's first row
+(the rest are empty rows), so deliveries never read as cards. A cross-conversation
+record stored before it carried `inputMode: 'turn'` is such a line on its own,
+never attached by position. A search or reference jump to an opener drawn on a
 reply lands on that reply and opens its sender line (`openerOwner`).
+The runtime's own wakes to a lead (turn-end reports and periodic checks,
+`isTeamSystemNotice`) are read by the model only and are never drawn — not as
+rows, arrivals, openers or live inputs; the team bar carries that state.
 
 `transcript-rows` attaches an arrival only when the writer's `inputReplyId` names
 the reply right before it across system/injection records, and never a push;

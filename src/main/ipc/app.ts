@@ -29,6 +29,7 @@
  *   app:chat-send          Send a chat message to an App's AI agent
  *   app:chat-stop          Stop an active app chat generation
  *   app:chat-inject        Add a message to the turn an app chat is running
+ *   app:chat-withdraw      Take back a message waiting behind a turn that serves someone else
  *   app:chat-status        Get app chat status (generating + conversationId)
  *   app:chat-messages      Load persisted chat messages for an app
  *   app:chat-transcript    Load one page of persisted chat messages (newest first, thoughts omitted)
@@ -70,6 +71,9 @@ import {
   stopAppChat,
   stopAppChatConversation,
   injectIntoAppChatWhenLive,
+  appChatTurnServesOther,
+  appChatAdditionResult,
+  withdrawWaitingAppChatMessage,
   isAppChatGenerating,
   isAppChatConversationGenerating,
   loadAppChatMessages,
@@ -100,6 +104,8 @@ import type { AppListFilter, UninstallOptions, UpgradeStrategy } from '../apps/m
 import type { ActivityQueryOptions, RunQueryOptions, EscalationResponse, AppChatRequest } from '../apps/runtime'
 import { getSpace } from '../services/space.service'
 import { resolveUserInjectTarget } from '../controllers/app-chat-target.controller'
+import type { AppChatInjectRequest } from '../../shared/apps/app-types'
+import { isImageAttachmentInput } from '../../shared/types/image-attachment'
 import { parseTurnReferences, toAppChatRequest } from '../controllers/chat-turn-input'
 import type { ContentReference } from '../../shared/types/content-reference'
 import { broadcastToAll } from '../http/websocket'
@@ -742,22 +748,45 @@ export function registerAppHandlers(): void {
     // was in flight to take it (it ended in the meantime) — the caller then
     // sends the text as a new message — unless `stopped`: the user stopped that
     // turn, and the text goes back to them.
-    appChatInject: async (input: { appId: string; conversationId: string; message: string; references?: ContentReference[] }) => {
+    appChatInject: async (input: AppChatInjectRequest) => {
       try {
         const message = typeof input?.message === 'string' ? input.message.trim() : ''
         const references = parseTurnReferences(input?.references)
         if (!references.ok) return { success: false, error: references.error }
-        if ((!message && !references.references) || !input?.conversationId) {
+        if (input?.images !== undefined && (!Array.isArray(input.images) || !input.images.every(isImageAttachmentInput))) {
+          console.warn('[AppIPC] app:chat-inject rejected: invalid images')
+          return { success: false, error: 'Invalid images' }
+        }
+        if ((!message && !references.references && !input?.images?.length) || !input?.conversationId) {
           return { success: false, error: 'Missing conversationId or message' }
         }
         const target = resolveUserInjectTarget(input.appId, input.conversationId)
         if (!target.ok) return { success: false, error: target.error }
-        const outcome = await injectIntoAppChatWhenLive(target.conversationId, message, { source: 'injection' }, references.references)
+        const outcome = await injectIntoAppChatWhenLive(target.conversationId, message, { source: 'injection' }, references.references, input.images)
+        if (outcome === 'refused') return { success: false, error: 'The running turn could not accept this addition. Your message has not been sent.' }
         console.log(`[AppIPC] app:chat-inject: appId=${input.appId} conversationId=${input.conversationId} outcome=${outcome}`)
-        return { success: true, data: { delivered: outcome === 'delivered', ...(outcome === 'stopped' ? { stopped: true } : {}) } }
+        return { success: true, data: appChatAdditionResult(outcome, target.conversationId) }
       } catch (error: unknown) {
         const err = error as Error
         console.error('[AppIPC] app:chat-inject error:', err.message)
+        return { success: false, error: err.message }
+      }
+    },
+
+    // ── app:chat-withdraw ──────────────────────────────────────────────────
+    // The person takes back a message still waiting behind a turn that serves
+    // someone else (`afterTurn` from app:chat-inject). `withdrawn: false` once
+    // it is no longer waiting: its own turn already began.
+    appChatWithdraw: async (input: { appId: string; conversationId: string; message: string }) => {
+      try {
+        const message = typeof input?.message === 'string' ? input.message.trim() : ''
+        if (!message || !input?.conversationId) return { success: false, error: 'Missing conversationId or message' }
+        const target = resolveUserInjectTarget(input.appId, input.conversationId)
+        if (!target.ok) return { success: false, error: target.error }
+        return { success: true, data: { withdrawn: withdrawWaitingAppChatMessage(target.conversationId, message) } }
+      } catch (error: unknown) {
+        const err = error as Error
+        console.error('[AppIPC] app:chat-withdraw error:', err.message)
         return { success: false, error: err.message }
       }
     },
@@ -770,11 +799,15 @@ export function registerAppHandlers(): void {
         const isGenerating = conversationId
           ? isAppChatConversationGenerating(conversationId)
           : isAppChatGenerating(appId)
+        // Whose request the running turn serves, when not the owner's: the
+        // composer says the owner's words will wait for it.
+        const servesOther = conversationId && isGenerating ? appChatTurnServesOther(conversationId) : undefined
         return {
           success: true,
           data: {
             isGenerating,
             conversationId: conversationId ?? getAppChatConversationId(appId),
+            ...(servesOther ? { servesOther } : {}),
           }
         }
       } catch (error: unknown) {
