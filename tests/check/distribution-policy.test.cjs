@@ -189,3 +189,10 @@ test('Windows-style archive entries are read as listed and checked with forward 
   })
   assert.deepEqual(asarEntry('/node_modules/a.js'), { raw: 'node_modules/a.js', relative: 'node_modules/a.js' })
 })
+
+test('a Windows archive entry is located by its normalized path', () => {
+  const { listedEntryName } = require('../../scripts/lib/packaged-module-resolution.cjs')
+  assert.equal(listedEntryName(['\\out\\main\\index.cjs'], 'out/main/index.cjs'), 'out\\main\\index.cjs')
+  assert.equal(listedEntryName(['/out/main/index.cjs'], 'out/main/index.cjs'), 'out/main/index.cjs')
+  assert.equal(listedEntryName([], 'out/main/index.cjs'), 'out/main/index.cjs')
+})

@@ -25,11 +25,18 @@ function staticRequires(source) {
   return [...found].sort()
 }
 
+/** The name the archive itself lists for `wanted`; Windows archives separate with '\'. */
+function listedEntryName(entries, wanted) {
+  return entries.map((entry) => entry.replace(/^[\\/]/, '')).find((entry) => entry.split('\\').join('/') === wanted) ?? wanted
+}
+
 function assertPackagedModuleResolution(resources, executable) {
   const asar = require('@electron/asar')
   const archive = path.join(resources, 'app.asar')
   const entry = 'out/main/index.cjs'
-  const source = fs.existsSync(archive) ? asar.extractFile(archive, entry).toString('utf8') : fs.readFileSync(path.join(resources, 'app', entry), 'utf8')
+  const source = fs.existsSync(archive)
+    ? asar.extractFile(archive, listedEntryName(asar.listPackage(archive), entry)).toString('utf8')
+    : fs.readFileSync(path.join(resources, 'app', entry), 'utf8')
   const requests = staticRequires(source)
   const entryPath = path.join(fs.existsSync(archive) ? archive : path.join(resources, 'app'), entry)
   const script = `const r=require('node:module').createRequire(${JSON.stringify(entryPath)});for(const s of ${JSON.stringify(requests)}){try{r.resolve(s)}catch(e){console.error('Packaged module resolution failed: '+s);process.exitCode=1}}`
@@ -40,4 +47,4 @@ function assertPackagedModuleResolution(resources, executable) {
   return requests
 }
 
-module.exports = { staticRequires, assertPackagedModuleResolution }
+module.exports = { listedEntryName, staticRequires, assertPackagedModuleResolution }
