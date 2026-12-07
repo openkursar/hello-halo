@@ -259,14 +259,11 @@ export default function App() {
       } else {
         navigate('serverList')
       }
-      // Expose a handle for the relay-injected floating switcher: a double
-      // click on the fab asks the SPA to return to the full device page.
-      // Gate/offline pages have no SPA to talk to — there the fab's panel
-      // (with the pairing form) is the only surface, by design.
+      // Mark the SPA for the relay-injected floating switcher: gate pages
+      // (no SPA) auto-open the fab panel instead. The fab's gear now always
+      // navigates to the relay's own manage page (pairing/unbinding live
+      // there), so no SPA event listener is needed.
       ;(window as any).__HALO_RELAY_SPA__ = true
-      const onManage = () => navigate('serverList')
-      window.addEventListener('halo-relay-manage', onManage)
-      return () => window.removeEventListener('halo-relay-manage', onManage)
     }
 
     let initialized = false
