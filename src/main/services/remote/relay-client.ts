@@ -130,6 +130,11 @@ interface TunneledWS {
 let generation = 0 // bumped by stop(); loops bail when theirs goes stale
 let running = false
 let inFlight = 0
+// Slot waiters, one entry per queued acquire: resolved with a release fn when
+// a slot frees up, or with null when the tunnel tears down. The two arrays
+// hold the same waiters in the same positions — resolveSlot fires exactly one
+// per waiter — so a disconnect can drain both without waking ghosts or
+// leaking entries (mirrors halo-relay's Conn.Shutdown waiter handling).
 const inflightWaiters: Array<() => void> = []
 const inflightClosed: Array<() => void> = []
 const tunneled = new Map<string, TunneledWS>()
@@ -160,8 +165,14 @@ function releaseInflightSlot(): void {
   if (next) next()
 }
 
-/** Fail all queued slot waiters (tunnel closed — they must not hang). */
+/** Drain every queued slot waiter. Call when the tunnel tears down (socket
+ *  close or full stop) — queued waiters answer "desktop busy" immediately
+ *  instead of hanging on a promise nobody will resolve. Both arrays hold the
+ *  same waiters, so both must drain; failing only one leaves the other's
+ *  entries forever queued (and, on a later release, misaligned with the
+ *  live waiter list — a slot leak). */
 function failInflightWaiters(): void {
+  inflightWaiters.length = 0
   while (inflightClosed.length) inflightClosed.shift()!()
 }
 // The live tunnel socket, so stopRelayClient can tear the connection down
@@ -209,6 +220,10 @@ export function stopRelayClient(): void {
   running = false
   generation++
   notifyConnection(false, null)
+  // Anything still queued for a slot must be released now: this is a full
+  // stop, so no socket close event will ever fire to drain the waiters.
+  failInflightWaiters()
+  closeAllTunneled()
   const ws = activeWs
   if (ws) {
     try {

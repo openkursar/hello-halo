@@ -42,7 +42,8 @@ import {
   stopRelayClient,
   getRelayPairingState,
   onRelayPairingChange,
-  onRelayConnectionChange
+  onRelayConnectionChange,
+  type RelayPairingState
 } from './relay-client'
 
 export type { RelayPairingState } from './relay-client'
