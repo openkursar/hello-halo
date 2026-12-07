@@ -2866,6 +2866,11 @@ impl ShellTools {
         }
     }
 
+    pub(super) async fn working_directory(&self, fallback: &str) -> PathBuf {
+        let state = self.state.lock().await;
+        PathBuf::from(if state.cwd.is_empty() { fallback } else { &state.cwd })
+    }
+
     pub async fn execute(&self, input: &Value, ctx: ToolContext) -> Value {
         self.execute_with_environment(
             input,

@@ -120,6 +120,18 @@ describe('MCP definition revisions', () => {
       }
     });
 
+  it('does not execute a held singleton alias after a restart splits two normalized names', async () => {
+    const first = snapshot(); first.tools[0].name = '订单';
+    const changed = snapshot(); changed.tools = ['订单', '客户'].map(name => ({ ...definition(), name }));
+    const f = await fixture([first, changed]);
+    await f.manager.restart('server');
+    const current = f.manager.getBridgedTools();
+    expect(current.map(item => item.mcpSource?.name).sort()).toEqual(['客户', '订单']);
+    expect(current.map(item => item.name)).not.toContain(f.tool.name);
+    expect((await f.tool.execute({ id: '42' }, context)).isError).toBe(true);
+    expect(f.calls).toBe(0);
+  });
+
   it('refuses a held tool before execution when a completed restart changed its schema', async () => {
     const updated = snapshot();
     updated.tools[0].inputSchema = { type: 'object', required: ['customer'] };

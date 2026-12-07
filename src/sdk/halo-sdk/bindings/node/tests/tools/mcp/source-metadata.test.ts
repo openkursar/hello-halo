@@ -7,7 +7,7 @@ import { McpConnectionManager } from '../../../native/mcp-manager.js';
 import { createSdkMcpServer, tool } from '../../../tools/mcp/sdk-server.js';
 import type { McpSdkServerConfigWithInstance } from '../../../tools/mcp/sdk-server.js';
 import type { McpTransport } from '../../../contracts/tools/mcp/jsonrpc.js';
-import type { ToolContext } from '../../../types/tool.js';
+import type { Tool, ToolContext } from '../../../types/tool.js';
 
 const servers: Server[] = [];
 const cleanups: Array<() => void> = [];
@@ -123,9 +123,52 @@ describe('MCP source metadata', () => {
 describe('MCP identity collisions', () => {
   const definition = (name: string) => tool(name, 'Lookup', {}, async () => ({ content: [] }));
 
-  it.each([['lookup/order', 'lookup_order'], ['lookup', 'lookup']])('rejects ambiguous tool names %s and %s', (a, b) => {
-    expect(() => bridgeSdkMcpTools(createSdkMcpServer({ name: 'server', tools: [definition(a), definition(b)] })))
-      .toThrow('MCP tool identity collision');
+  const callable = ['订单', '客户', 'lookup/order', 'lookup_order', 'healthy'];
+  const listed = ['duplicate', ...callable, 'duplicate'];
+
+  function catalog(tools: Tool[]) {
+    expect(tools.map(item => item.mcpSource?.name).sort()).toEqual([...callable].sort());
+    const byName = new Map(tools.map(item => [item.name, item]));
+    expect(byName.size).toBe(callable.length);
+    for (const name of byName.keys()) expect(name).toMatch(/^mcp__server__[A-Za-z0-9_-]+$/);
+    expect(byName.get('mcp__server__healthy')?.mcpSource?.name).toBe('healthy');
+    expect(byName.has('mcp__server__lookup_order')).toBe(false);
+    return byName;
+  }
+
+  it('routes distinct in-process names and omits every copy of a duplicate regardless of listing order', async () => {
+    const calls: string[] = [];
+    const bridge = (names: string[]) => bridgeSdkMcpTools(createSdkMcpServer({ name: 'server',
+      tools: names.map(name => tool(name, 'Lookup', {}, async () => {
+        calls.push(name);
+        return { content: [{ type: 'text', text: name }] };
+      })),
+    }));
+    const first = catalog(bridge(listed));
+    const reordered = catalog(bridge([...listed].reverse()));
+    for (const [publicName, item] of first) {
+      const original = item.mcpSource!.name;
+      expect(reordered.get(publicName)?.mcpSource?.name).toBe(original);
+      expect(await item.execute({}, context())).toEqual({ content: original, isError: false });
+    }
+    expect(calls.sort()).toEqual([...callable].sort());
+  });
+
+  it('keeps long MCP names within the model limit and still calls the original tools', async () => {
+    const names = ['订单', '客户', 'x'.repeat(16), 'short'];
+    const calls: string[] = [];
+    const server = 's'.repeat(42);
+    const tools = bridgeSdkMcpTools(createSdkMcpServer({ name: server,
+      tools: names.map(name => tool(name, 'Lookup', {}, async () => {
+        calls.push(name);
+        return { content: [] };
+      })),
+    }));
+    expect(new Set(tools.map(tool => tool.name)).size).toBe(names.length);
+    expect(tools.every(tool => tool.name.length <= 64)).toBe(true);
+    expect(tools.at(-1)?.name).toBe(`mcp__${server}__short`);
+    for (const tool of tools) await tool.execute({}, context());
+    expect(calls).toEqual(names);
   });
 
   it('rejects ambiguous server identities instead of overwriting a tool', () => {
@@ -135,16 +178,25 @@ describe('MCP identity collisions', () => {
     })).toThrow('MCP tool identity collision');
   });
 
-  it.each(['bridge', 'manager'] as const)('rejects external normalized collisions through %s', async kind => {
-    const { url } = await endpoint(['lookup/order', 'lookup_order']);
+  it.each(['bridge', 'manager'] as const)('sends the original tool name over HTTP through %s with colliding and duplicate entries', async kind => {
+    const { url, calls } = await endpoint(listed);
+    let tools: Tool[];
     if (kind === 'bridge') {
-      await expect(connectExternalMcpServers({ server: { type: 'http', url } })).rejects.toThrow('MCP tool identity collision');
+      const connection = await connectExternalMcpServers({ server: { type: 'http', url } });
+      cleanups.push(connection.disconnect);
+      tools = connection.tools;
     } else {
       const manager = new McpConnectionManager();
       cleanups.push(() => manager.disconnectAll());
       manager.addServer('server', { type: 'http', url });
-      await expect(manager.connect('server')).rejects.toThrow('MCP tool identity collision');
-      expect(manager.getBridgedTools()).toEqual([]);
+      await manager.connect('server');
+      tools = manager.getBridgedTools();
     }
+    const byName = catalog(tools);
+    for (const [publicName, item] of byName) {
+      expect((await item.execute({ id: publicName }, context())).isError).toBe(false);
+      expect(calls.at(-1)).toEqual({ name: item.mcpSource!.name, arguments: { id: publicName } });
+    }
+    expect(calls).toHaveLength(callable.length);
   });
 });

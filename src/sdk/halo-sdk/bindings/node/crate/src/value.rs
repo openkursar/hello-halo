@@ -9,6 +9,15 @@ use napi_derive::napi;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
+fn tool_identity_text(value: &Value) -> Option<js::text::JsText> {
+    if let Some(text) = value.as_str() {
+        return Some(text.into());
+    }
+    let units = value.as_array()?.iter()
+        .map(|unit| u16::try_from(unit.as_u64()?).ok()).collect::<Option<Vec<_>>>()?;
+    Some(js::text::JsText::from_utf16(units))
+}
+
 #[napi]
 pub fn native_value(name: String, payload: String) -> Result<String> {
     let args = decode(&payload)?;
@@ -22,7 +31,25 @@ pub fn native_value(name: String, payload: String) -> Result<String> {
             let denied = args[1]["disallowedTools"]
                 .as_array()
                 .filter(|items| !items.is_empty());
-            json!({"sameArray":allowed.is_none()&&denied.is_none(),"indices":names.iter().enumerate().filter(|(_,name)|allowed.is_none_or(|items|items.contains(name))&&denied.is_none_or(|items|!items.contains(name))).map(|(index,_)|index).collect::<Vec<_>>()})
+            let indices: Vec<_> = names.iter().enumerate().filter_map(|(index, name)| {
+                if allowed.is_some_and(|items| !items.contains(name)) { return None; }
+                if let Some(denied) = denied {
+                    if denied.contains(name) || (name == "Bash" && denied.iter().any(|rule| rule == "Bash(*)")) { return None; }
+                    let identity = &args[2][index];
+                    if let (Some(name), Some(server), Some(original)) = (
+                        name.as_str(), tool_identity_text(&identity[0]), tool_identity_text(&identity[1]),
+                    ) {
+                        if halo_core::tools::mcp::matches_mcp_name_deny(name, &server, &original, denied.iter().filter_map(Value::as_str))
+                            || halo_core::tools::mcp::legacy_collision_text(name, &original)
+                                .is_some_and(|legacy| denied.iter().any(|rule| rule == legacy.as_str()))
+                        {
+                            return None;
+                        }
+                    }
+                }
+                Some(index)
+            }).collect();
+            json!({"sameArray":allowed.is_none()&&denied.is_none(),"indices":indices})
         }
         "tools.find" => args[0]
             .as_array()

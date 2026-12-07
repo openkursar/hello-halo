@@ -18,6 +18,7 @@ pub mod messages;
 pub mod streaming;
 pub mod token_budget;
 pub mod tool_input;
+mod bash_permissions;
 pub mod tool_execution;
 pub mod tool_scheduler;
 pub mod tool_context_bridge;

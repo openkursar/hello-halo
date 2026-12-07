@@ -1,5 +1,7 @@
 use crate::harness::{fixed_text, ResolvedHarness, ResourceId, TextId};
+mod identity;
 mod manager;
+pub use identity::{legacy_collision_name, legacy_collision_text, matches_deny as matches_mcp_name_deny};
 pub mod public_bridge;
 pub mod public_client;
 pub mod public_external;
@@ -736,6 +738,8 @@ fn rpc_result(value: Value) -> Result<Value> {
 pub struct McpTool {
     pub definition: Value,
     pub server: String,
+    model_server: crate::js::text::JsText,
+    original_identity: crate::js::text::JsText,
     pub original: String,
     pub readonly: bool,
     pub idempotent: bool,
@@ -824,12 +828,13 @@ impl Snapshot {
                 } else { json!([]) }
             };
             if let Some(instructions) = config["instructions"].as_str().or_else(||config["instance"]["instructions"].as_str()) { self.instructions.push(instructions.into()); }
-            let mut names = std::collections::HashSet::new();
             if let Some(tools) = tools.as_array() {
-                for tool in tools {
+                let model_server: crate::js::text::JsText = model_server.into();
+                let listed = tools.iter().enumerate().map(|(index, tool)| (index, tool["name"].as_str().unwrap_or("").into()));
+                for identity in identity::tool_names(&model_server, listed) {
+                    let tool = &tools[identity.index];
                     let original = tool["name"].as_str().unwrap_or("").to_owned();
-                    let name = format!("mcp__{}__{}", normalize(model_server), normalize(&original));
-                    if !names.insert(name.clone()) { return Err(Error::template("MCP_IDENTITY_COLLISION", TextId::ToolsMcpIdentityCollision, &[("name", name.into())])); }
+                    let name = identity.name;
                     let desc = tool["description"].as_str().unwrap_or("");
                     let description = if desc.encode_utf16().count()>2048 { crate::harness::baseline().render(TextId::ToolsMcpDescriptionTruncated, &[("description", &utf16_prefix(desc,2048))]) } else { desc.to_owned() };
                     let description_value=service_description.as_ref().map(|value|json!(value)).unwrap_or_else(crate::js::undefined);
@@ -837,7 +842,7 @@ impl Snapshot {
                     let source=if hosted {json!({"server":server,"description":description_value,"instructions":instructions_value,"name":original,"toolDescription":desc})}else{json!({"server":server,"name":original,"description":description_value,"instructions":instructions_value,"toolDescription":desc})};
                     self.tools.push(McpTool {
                         definition: json!({"name":name,"description":description,"input_schema":tool["inputSchema"]}),
-                        server: server.into(), original: original.clone(),
+                        server: server.into(), model_server: model_server.clone(), original_identity: identity.original, original: original.clone(),
                         readonly: tool["annotations"]["readOnlyHint"] == true,
                         idempotent: tool["annotations"]["idempotentHint"] == true,
                         fingerprint: fingerprint(&json!({"name":original,"description":desc,"inputSchema":tool["inputSchema"],"annotations":tool["annotations"],"descriptionOfService":service_description.as_deref().unwrap_or(""),"instructions":service_instructions.as_deref().unwrap_or("")})),
@@ -857,16 +862,11 @@ impl Snapshot {
     }
     pub async fn execute(
         &self,
-        name: &str,
+        tool: &McpTool,
         input: Value,
         cancel: &CancellationToken,
         harness: &ResolvedHarness,
     ) -> Result<Value> {
-        let tool = self
-            .tools
-            .iter()
-            .find(|t| t.definition["name"] == name)
-            .ok_or_else(|| Error::template("MCP_TOOL", TextId::ToolsMcpUnknownMcpTool, &[]))?;
         let connection = self
             .connections
             .get(&tool.server)
@@ -957,19 +957,6 @@ impl Snapshot {
             connection.abort_now();
         }
     }
-}
-fn normalize(name: &str) -> String {
-    name.encode_utf16()
-        .map(|c| {
-            if c <= 127
-                && ((c as u8).is_ascii_alphanumeric() || c == b'_' as u16 || c == b'-' as u16)
-            {
-                c as u8 as char
-            } else {
-                '_'
-            }
-        })
-        .collect()
 }
 pub fn format_result(result: &Value) -> Value {
     format_result_with_harness(result, &crate::harness::baseline())

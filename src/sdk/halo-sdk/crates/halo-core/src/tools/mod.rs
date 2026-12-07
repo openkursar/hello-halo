@@ -9,6 +9,7 @@ mod process_retirement;
 mod search;
 mod shell;
 mod shell_external;
+mod shell_paths;
 mod shell_platform;
 mod shell_retention;
 mod skill;
@@ -25,7 +26,9 @@ use crate::{
 pub use direct::DirectToolOwner;
 pub use file::{FileAdmission, FileAdmissionPreparation, FileReadStateStore};
 pub use process_retirement::ProcessRetirement;
+pub(crate) use shell_paths::PathCheck as ShellPathCheck;
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, RwLock,
@@ -116,6 +119,23 @@ impl SelectedTool {
             source,
         }
     }
+    fn original_name(&self) -> Option<&str> {
+        self.source.as_ref()?.get("name")?.as_str()
+    }
+    pub(crate) fn legacy_collision_name(&self) -> Option<String> {
+        mcp::legacy_collision_name(self.definition["name"].as_str()?, self.original_name()?)
+    }
+    pub(crate) fn matches_mcp_name_rules<'a>(&self, names: impl Iterator<Item = &'a str>) -> bool {
+        if let Some(managed) = &self.mcp {
+            return managed.excluded(names);
+        }
+        let Some(legacy) = self.legacy_collision_name() else { return false };
+        names.into_iter().any(|name| name == legacy)
+    }
+    fn mcp_identity(&self) -> Option<(&str, &str)> {
+        let source = self.source.as_ref()?;
+        Some((source["server"].as_str()?, source["name"].as_str()?))
+    }
     pub fn catalog_entry(&self) -> Value {
         let mut definition = self.definition.clone();
         if let Some(source) = &self.source {
@@ -136,6 +156,7 @@ pub struct ToolRuntime {
     mcp: mcp::McpTools,
     owns_mcp: bool,
     borrowed_denied: Vec<String>,
+    disabled_mcp_tools: HashMap<String, HashSet<String>>,
     collaboration: Option<Arc<dyn crate::collaboration::CollaborationTools>>,
     catalog: Value,
     working: Arc<WorkingState>,
@@ -151,6 +172,7 @@ pub struct ToolRuntime {
 pub struct BorrowedMcp {
     manager: mcp::McpTools,
     denied: Vec<String>,
+    disabled_tools: HashMap<String, HashSet<String>>,
 }
 #[derive(Clone)]
 pub struct BorrowedSearch(Arc<crate::search::CodeSearchService>);
@@ -214,6 +236,12 @@ impl ToolRuntime {
             mcp: mcp::McpTools::new(bridge.clone()),
             owns_mcp: true,
             borrowed_denied: Vec::new(),
+            disabled_mcp_tools: options["disabledMcpTools"].as_object().into_iter().flatten()
+                .filter_map(|(server, names)| {
+                    let names: HashSet<String> = names.as_array()?.iter()
+                        .filter_map(Value::as_str).map(str::to_owned).collect();
+                    (!names.is_empty()).then(|| (server.clone(), names))
+                }).collect(),
             collaboration: None,
             external_code_search,
             options,
@@ -286,11 +314,15 @@ impl ToolRuntime {
         BorrowedMcp {
             manager: self.mcp.clone(),
             denied,
+            disabled_tools: self.disabled_mcp_tools.clone(),
         }
     }
     pub fn attach_borrowed_mcp(&mut self, borrowed: BorrowedMcp) {
         self.mcp = borrowed.manager;
         self.borrowed_denied = borrowed.denied;
+        for (server, names) in borrowed.disabled_tools {
+            self.disabled_mcp_tools.entry(server).or_default().extend(names);
+        }
         self.owns_mcp = false;
     }
     pub fn borrowed_search(&self) -> Option<BorrowedSearch> {
@@ -490,12 +522,28 @@ impl ToolRuntime {
             .map(|tool| tool.catalog_entry())
             .collect()
     }
+    fn excludes_tool(&self, name: &str) -> bool {
+        let excludes = |rule: &str| rule == name || (name == "Bash" && rule == "Bash(*)");
+        self.borrowed_denied.iter().any(|rule| excludes(rule))
+            || self.options["disallowedTools"].as_array().is_some_and(|rules| {
+                rules.iter().filter_map(Value::as_str).any(excludes)
+            })
+    }
+    fn excludes_mcp_tool(&self, tool: &SelectedTool) -> bool {
+        tool.mcp_identity().is_some_and(|(server, original)| {
+            self.disabled_mcp_tools.get(server).is_some_and(|names| names.contains(original))
+        }) || tool.matches_mcp_name_rules(self.borrowed_denied.iter().map(String::as_str).chain(
+            self.options["disallowedTools"].as_array().into_iter().flatten().filter_map(Value::as_str),
+        ))
+    }
     fn catalog_selection(&self) -> Vec<SelectedTool> {
         if let Some(supplied) = self.supplied.read().unwrap().as_ref().cloned() {
             return supplied
                 .definitions(&self.resolved_harness(), file_range::read_token_limit_for(&self.options))
                 .into_iter()
                 .map(SelectedTool::unbound)
+                .filter(|tool| tool.source.is_none() || (!self.excludes_mcp_tool(tool)
+                    && !self.excludes_tool(tool.definition["name"].as_str().unwrap_or(""))))
                 .collect();
         }
         let custom = self.options["customTools"]
@@ -569,15 +617,12 @@ impl ToolRuntime {
                     .map(SelectedTool::unbound),
             );
         }
-        if let Some(denied) = self.options["disallowedTools"].as_array() {
-            definitions.retain(|t| !denied.iter().any(|d| d == &t.definition["name"]));
+        if !self.disabled_mcp_tools.is_empty() || !self.borrowed_denied.is_empty()
+            || self.options["disallowedTools"].as_array().is_some_and(|rules| !rules.is_empty())
+        {
+            definitions.retain(|tool| !self.excludes_tool(tool.definition["name"].as_str().unwrap_or(""))
+                && !self.excludes_mcp_tool(tool));
         }
-        definitions.retain(|tool| {
-            !self
-                .borrowed_denied
-                .iter()
-                .any(|name| tool.definition["name"] == *name)
-        });
         definitions
     }
     pub fn definitions(&self) -> Vec<Value> {
@@ -738,6 +783,34 @@ impl ToolRuntime {
             return tool["permissionLevel"].as_str().unwrap_or("execute");
         }
         builtin_permission(name)
+    }
+    pub(crate) async fn permits_shell_paths(
+        &self,
+        options: &Value,
+        checks: Vec<(ShellPathCheck, String)>,
+        require_approval: bool,
+    ) -> bool {
+        if checks.is_empty() {
+            return true;
+        }
+        let cwd = self.shell.working_directory(options["cwd"].as_str().unwrap_or("")).await;
+        let options = options.clone();
+        let read_denied = self.files.deny.clone();
+        match tokio::task::spawn_blocking(move || {
+            shell_paths::permits(cwd, &options, &read_denied, &checks, require_approval)
+        }).await {
+            Ok(permits) => permits,
+            Err(error) => {
+                tracing::warn!(%error, "Shell target permission check failed");
+                false
+            }
+        }
+    }
+    pub(crate) fn uses_builtin_shell(&self) -> bool {
+        if let Some(supplied) = self.supplied.read().unwrap().as_ref() {
+            return supplied.get("Bash").is_some_and(|tool| tool.implementation.as_deref() == Some("Bash"));
+        }
+        self.custom("Bash").is_none()
     }
     pub fn requires_user_interaction(&self, name: &str) -> bool {
         if let Some(tool) = self.supplied_tool(name) {

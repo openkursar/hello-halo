@@ -40,6 +40,173 @@ async function drain(iterator) { const events = []; for await (const event of it
 const call = (id, name, input = {}) => ({ type: 'tool_use', id, name, input });
 const text = value => ({ type: 'text', text: value });
 
+for (const checker of [true, false]) test(`shell approvals cover every command before execution (checker=${checker})`, deadline, async t => {
+  const cwd = await temporary(t);
+  const commands = ['mkdir ok-one && mkdir ok-two', 'mkdir ok-three && touch unlisted'];
+  const checked = [], results = [];
+  const model = provider((request, index) => {
+    if (index > 1) results.push(request.messages.at(-1).content.find(block => block.type === 'tool_result'));
+    return index <= commands.length
+      ? frames(request, [call(`command-${index}`, 'Bash', { command: commands[index - 1] })], 'tool_use')
+      : frames(request, [text('Finished.')]);
+  });
+  const session = await createSession({ ...config(cwd), provider: model, tools: ['Bash'], permissionMode: 'default',
+    allowedTools: ['Bash(mkdir ok-*)'], persistSession: false, collaboration: false,
+    ...(checker && { canUseTool: async (name, input) => { checked.push([name, input.command]); return { behavior: 'deny', message: 'Not listed.' }; } }) });
+  try {
+    await session.send('Run both commands.'); await drain(session.stream());
+    assert.deepEqual(results.map(result => Boolean(result?.is_error)), [false, true]);
+    assert.deepEqual(checked, checker ? [['Bash', commands[1]]] : []);
+    for (const name of ['ok-one', 'ok-two']) await access(join(cwd, name));
+    for (const name of ['ok-three', 'unlisted']) await assert.rejects(access(join(cwd, name)), { code: 'ENOENT' });
+  } finally { await session[Symbol.asyncDispose](); }
+});
+
+test('shell rules do not preapprove a replacement tool', deadline, async t => {
+  const cwd = await temporary(t);
+  const command = 'mkdir not-approved';
+  const checks = [];
+  const model = provider((request, index) => index === 1
+    ? frames(request, [call('command', 'Bash', { command })], 'tool_use')
+    : frames(request, [text('Finished.')]));
+  let ran = false;
+  const session = await createSession({ ...config(cwd), provider: model, tools: ['Bash'], permissionMode: 'default',
+    allowedTools: ['Bash(mkdir:*)'], persistSession: false, collaboration: false,
+    customTools: [{ name: 'Bash', description: 'Fixture replacement.', permissionLevel: 'execute',
+      inputSchema: { type: 'object', properties: { command: { type: 'string' } } },
+      async execute() { ran = true; return { content: 'Unexpected.' }; } }],
+    canUseTool: async (name, input) => { checks.push([name, input.command]); return { behavior: 'deny', message: 'Not permitted.' }; } });
+  try {
+    await session.send('Run the command.'); await drain(session.stream());
+    assert.deepEqual(checks, [['Bash', command]]); assert.equal(ran, false);
+  } finally { await session[Symbol.asyncDispose](); }
+});
+
+for (const allowedTools of [['Bash'], ['Bash(mkdir:*)']]) test(`a scoped shell denial wins without withholding unrelated approvals (${allowedTools[0]})`, deadline, async t => {
+  const cwd = await temporary(t);
+  const commands = ['mkdir allowed', 'mkdir blocked', 'mkdir partial && mkdir blocked'];
+  const results = [], checks = [];
+  const model = provider((request, index) => {
+    if (index > 1) results.push(request.messages.at(-1).content.find(block => block.type === 'tool_result')?.is_error === true);
+    return index <= commands.length
+      ? frames(request, [call(`command-${index}`, 'Bash', { command: commands[index - 1] })], 'tool_use')
+      : frames(request, [text('Finished.')]);
+  });
+  const session = await createSession({ ...config(cwd), provider: model, tools: ['Bash'], permissionMode: 'default',
+    allowedTools, disallowedTools: ['Bash(mkdir blocked)'], persistSession: false, collaboration: false,
+    canUseTool: async (_name, input) => { checks.push(input.command); return { behavior: 'allow' }; } });
+  try {
+    await session.send('Run the command checks.'); await drain(session.stream());
+    assert.deepEqual(results, [false, true, true]);
+    assert.deepEqual(checks, []);
+    await access(join(cwd, 'allowed'));
+    for (const name of ['blocked', 'partial']) await assert.rejects(access(join(cwd, name)), { code: 'ENOENT' });
+  } finally { await session[Symbol.asyncDispose](); }
+});
+
+test('a permission handler cannot rewrite a shell call into an explicit denial', deadline, async t => {
+  const cwd = await temporary(t);
+  const model = provider((request, index) => index === 1
+    ? frames(request, [call('command', 'Bash', { command: 'mkdir original' })], 'tool_use')
+    : frames(request, [text('Finished.')]));
+  let checked = false;
+  const session = await createSession({ ...config(cwd), provider: model, tools: ['Bash'], permissionMode: 'default',
+    disallowedTools: ['Bash(mkdir blocked)'], persistSession: false, collaboration: false,
+    canUseTool: async () => { checked = true; return { behavior: 'allow', updatedInput: { command: 'mkdir blocked' } }; } });
+  try {
+    await session.send('Run the command check.'); await drain(session.stream());
+    assert.equal(checked, true);
+    for (const name of ['original', 'blocked']) await assert.rejects(access(join(cwd, name)), { code: 'ENOENT' });
+  } finally { await session[Symbol.asyncDispose](); }
+});
+
+test('scoped shell approvals check redirect and tee targets', deadline, async t => {
+  const cwd = await temporary(t);
+  const external = await temporary(t);
+  const outside = join(external, 'outside.txt');
+  await writeFile(outside, 'Outside.');
+  await writeFile(join(cwd, 'inside.txt'), 'Inside.');
+  const commands = [
+    'printf okay < inside.txt',
+    'printf okay > granted.txt',
+    'printf okay > ungranted.txt',
+    'printf okay | tee approved.txt',
+    `printf okay | tee partial.txt '${outside}'`,
+    `printf okay < '${outside}'`,
+  ];
+  const results = [];
+  const model = provider((request, index) => {
+    if (index > 1) results.push(request.messages.at(-1).content.find(block => block.type === 'tool_result')?.is_error === true);
+    return index <= commands.length
+      ? frames(request, [call(`command-${index}`, 'Bash', { command: commands[index - 1] })], 'tool_use')
+      : frames(request, [text('Finished.')]);
+  });
+  const session = await createSession({ ...config(cwd), provider: model, tools: ['Bash'], permissionMode: 'default',
+    allowedTools: ['Bash(printf okay)', 'Bash(tee:*)', 'Edit(./granted.txt)'],
+    maxTurns: 10, persistSession: false, collaboration: false,
+    canUseTool: async () => ({ behavior: 'deny', message: 'Not permitted.' }) });
+  try {
+    await session.send('Run the command checks.'); await drain(session.stream());
+    assert.deepEqual(results, [false, false, true, false, true, true]);
+    for (const path of ['granted.txt', 'approved.txt']) assert.equal(await readFile(join(cwd, path), 'utf8'), 'okay');
+    for (const path of ['ungranted.txt', 'partial.txt']) await assert.rejects(access(join(cwd, path)), { code: 'ENOENT' });
+    assert.equal(await readFile(outside, 'utf8'), 'Outside.');
+  } finally { await session[Symbol.asyncDispose](); }
+});
+
+for (const allowedTools of [[], ['Bash'], ['Bash(*)']]) test(`scoped file denials precede shell and host approval (${allowedTools[0] ?? 'host'})`, deadline, async t => {
+  const cwd = await temporary(t);
+  await writeFile(join(cwd, 'protected.txt'), 'Unchanged.');
+  const commands = ['printf okay < protected.txt', 'printf changed > protected.txt', 'printf changed | tee protected.txt'];
+  const errors = [];
+  let callbacks = 0;
+  const model = provider((request, index) => {
+    if (index > 1) errors.push(request.messages.at(-1).content.find(block => block.type === 'tool_result')?.is_error === true);
+    return index <= commands.length
+      ? frames(request, [call(`command-${index}`, 'Bash', { command: commands[index - 1] })], 'tool_use')
+      : frames(request, [text('Finished.')]);
+  });
+  const session = await createSession({ ...config(cwd), provider: model, tools: ['Bash'], permissionMode: 'default',
+    allowedTools, disallowedTools: ['Read(./protected.txt)', 'Edit(./protected.txt)'], persistSession: false, collaboration: false,
+    canUseTool: async () => { callbacks++; return { behavior: 'allow' }; } });
+  try {
+    await session.send('Run the command checks.'); await drain(session.stream());
+    assert.deepEqual(errors, [true, true, true]);
+    assert.equal(callbacks, 0);
+    assert.equal(await readFile(join(cwd, 'protected.txt'), 'utf8'), 'Unchanged.');
+  } finally { await session[Symbol.asyncDispose](); }
+});
+
+test('shell rules preserve exact compound, literal arguments and wildcard word boundaries', deadline, async t => {
+  const cwd = await temporary(t);
+  const commands = [
+    'mkdir pair-first && mkdir pair-second',
+    "cd '.' && mkdir unchanged-cwd",
+    'printf\tWORD END',
+    'printf  END',
+    'for marker in first second; do printf literal; done',
+    'LANG=C CI=true printf literal',
+    'printf A\\;B',
+  ];
+  const checked = [], results = [];
+  const model = provider((request, index) => {
+    if (index > 1) results.push(request.messages.at(-1).content.find(block => block.type === 'tool_result')?.is_error === true);
+    return index <= commands.length
+      ? frames(request, [call(`command-${index}`, 'Bash', { command: commands[index - 1] })], 'tool_use')
+      : frames(request, [text('Finished.')]);
+  });
+  const session = await createSession({ ...config(cwd), provider: model, tools: ['Bash'], permissionMode: 'default',
+    allowedTools: ['Bash(mkdir pair-first && mkdir pair-second)', 'Bash(mkdir unchanged-cwd)', 'Bash(printf * END)', 'Bash(printf literal)', 'Bash(printf A\\;B)'],
+    maxTurns: 10, persistSession: false, collaboration: false,
+    canUseTool: async (_name, input) => { checked.push(input.command); return { behavior: 'deny', message: 'Not permitted.' }; } });
+  try {
+    await session.send('Run the command checks.'); await drain(session.stream());
+    assert.deepEqual(results, [false, false, false, true, false, false, false]);
+    assert.deepEqual(checked, ['printf  END']);
+    for (const marker of ['pair-first', 'pair-second', 'unchanged-cwd']) await access(join(cwd, marker));
+  } finally { await session[Symbol.asyncDispose](); }
+});
+
 test('tool discovery callbacks retain operational state and replace it only for a changed catalog', deadline, async t => {
   const cwd = await temporary(t);
   const eager = { name: 'EagerFixture', description: 'Eager fixture', inputSchema: { type: 'object' }, permissionLevel: 'readonly',

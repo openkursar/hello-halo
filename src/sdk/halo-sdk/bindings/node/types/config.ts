@@ -456,10 +456,13 @@ export interface Options {
    * Different from `allowedTools`, which is a permission bypass and does not
    * affect the tool pool.
    *
-   * A `Read(<path>)` entry removes no tool: it closes that path to Read, Glob
-   * and Grep, in the `Read(<path>)` rule syntax (see utils/read-deny).
+   * A `Read(<path>)` entry closes that path to Read, Glob and Grep. A
+   * `Bash(<pattern>)` entry denies matching built-in shell calls without
+   * removing the tool. Scoped shell denials take priority over preapproval.
    */
   disallowedTools?: string[];
+  /** MCP tools excluded by configured server key and exact name returned by the server. Use this to distinguish tools that normalize to the same model name. */
+  disabledMcpTools?: Record<string, readonly string[]>;
   /**
    * Base built-in tool set available to the model.
    *
@@ -654,6 +657,7 @@ export interface QueryConfig {
   allowedTools?: string[];
   /** Blacklist — tools removed from the model's visible pool. */
   disallowedTools?: string[];
+  disabledMcpTools?: Options['disabledMcpTools'];
   /** Canonical paths closed by Read rules and session-owned internal cache protection. Never undefined. */
   readDenyRoots: string[];
   mcpServers?: Record<string, McpServerConfig>;

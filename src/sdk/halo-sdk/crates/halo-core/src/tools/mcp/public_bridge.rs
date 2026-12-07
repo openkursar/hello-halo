@@ -41,25 +41,12 @@ pub fn descriptors(
             .unwrap_or(JsValue::Undefined)
     };
     let mut result = Vec::new();
-    let mut names = HashSet::new();
-    for (index, definition) in definitions.as_array().into_iter().flatten().enumerate() {
-        if kind == "registered" && field(definition, "enabled").as_bool() == Some(false) {
-            continue;
-        }
-        let tool = field(definition, "name")
-            .as_text()
-            .cloned()
-            .unwrap_or_else(|| "".into());
-        let name = format!("mcp__{}__{}", normalize(&server_name), normalize(&tool));
-        if !names.insert(name.clone()) {
-            tracing::warn!(name, "MCP tool identity collision");
-            return Err(Error::template(
-                "MCP_IDENTITY_COLLISION",
-                TextId::ToolsMcpIdentityCollision,
-                &[("name", name.into())],
-            )
-            .with_details(json!({"name":"McpToolIdentityError"})));
-        }
+    let definitions = definitions.as_array().map(Vec::as_slice).unwrap_or_default();
+    let listed = definitions.iter().enumerate().filter(|(_, definition)| {
+        kind != "registered" || field(definition, "enabled").as_bool() != Some(false)
+    }).map(|(index, definition)| (index, field(definition, "name").as_text().cloned().unwrap_or_default()));
+    for super::identity::ToolIdentity { index, original: tool, name } in super::identity::tool_names(&server_name, listed) {
+        let definition = &definitions[index];
         let description = definition.get("description").and_then(JsValue::as_text);
         let description = if kind == "registered" {
             description.cloned().unwrap_or_else(|| "".into())
@@ -92,22 +79,6 @@ pub fn descriptors(
 
 fn field<'a>(value: &'a JsValue, name: &str) -> &'a JsValue {
     value.get(name).unwrap_or(&JsValue::Undefined)
-}
-
-fn normalize(name: &JsText) -> String {
-    name.units()
-        .map(|unit| {
-            if unit <= 127
-                && ((unit as u8).is_ascii_alphanumeric()
-                    || unit == b'_' as u16
-                    || unit == b'-' as u16)
-            {
-                unit as u8 as char
-            } else {
-                '_'
-            }
-        })
-        .collect()
 }
 
 pub fn assert_unique_data(descriptors: &[JsValue]) -> Result<()> {
@@ -447,8 +418,9 @@ mod tests {
                 crate::js::stringify(&fixture["expected"])
             );
         }
-        let duplicate=descriptors(&js_value!({"name":"server"}),&"source".into(),&js_value!([{"name":"a/b","description":"first","inputSchema":{}},{"name":"a.b","description":"second","inputSchema":{}}]),"sdk").unwrap_err();
-        assert_eq!(duplicate.details.unwrap()["name"], "McpToolIdentityError");
+        let tools = descriptors(&js_value!({"name":"server"}), &"source".into(), &js_value!([{"name":"a/b","description":"first","inputSchema":{}},{"name":"a.b","description":"second","inputSchema":{}}]), "sdk").unwrap();
+        assert_eq!(tools.len(), 2);
+        assert_ne!(field(&tools[0], "name").as_text(), field(&tools[1], "name").as_text());
     }
     struct Callback {
         result: Result<Value>,

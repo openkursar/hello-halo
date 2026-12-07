@@ -55,6 +55,7 @@ async function fixture(
   onPermission: (name: string, session: SDKSession) => Promise<void>,
   overrides: Partial<Options> = {},
   inputSchemaForVersion?: (version: number) => Record<string, unknown>,
+  toolsForVersion?: (version: number) => string[],
 ) {
   const cwd = await mkdtemp(join(tmpdir(), 'tool-context-reconnect-'));
   directories.push(cwd);
@@ -74,10 +75,10 @@ async function fixture(
           instructions: `Order guide version ${version}.` };
       } else if (message.method === 'tools/list') {
         const parameter = version === 1 ? 'customer' : 'orderId';
-        result = { tools: [{ name: 'lookup', description: `Order lookup definition version ${version}.`,
+        result = { tools: (toolsForVersion?.(version) ?? ['lookup']).map(name => ({ name, description: `Order lookup definition version ${version}.`,
           inputSchema: inputSchemaForVersion?.(version) ?? {
             type: 'object', properties: { [parameter]: { type: 'string' } }, required: [parameter], additionalProperties: false,
-          } }] };
+          } })) };
       } else {
         calls.push({ version, ...message.params });
         result = { content: [{ type: 'text', text: 'Order found.' }] };
@@ -120,6 +121,30 @@ function assertFixedTools(requests: ProviderRequest[]) {
 }
 
 describe('session tool-context refresh at MCP boundaries', () => {
+  it('keeps exact MCP denials after a collision disappears without withholding the enabled tool', async () => {
+    const service = 'crm';
+    const pair = ['订单', '客户'];
+    const listed = (version: number) => version === 1 ? pair : [pair[0]];
+    const eager = { services: { [service]: { identity: service, loading: 'eager' as const } } };
+    const initial = await fixture([[done]], async () => {}, { toolDiscovery: eager }, undefined, listed);
+    await run(initial.session);
+    const [order, customer] = initial.requests[0].tools!.map(tool => tool.name);
+    expect(order).not.toBe(customer);
+    for (const rules of [{ disallowedTools: [order] }, { disabledMcpTools: { [service]: [pair[0]] } }]) {
+      const current = await fixture([
+        [{ type: 'tool_use', id: 'customer', name: customer, input: { customer: '42' } }], [done],
+      ], async () => {}, { toolDiscovery: eager, ...rules }, undefined, listed);
+      await run(current.session);
+      expect(current.requests[0].tools?.map(tool => tool.name)).toEqual([customer]);
+      expect(current.calls.map(call => call.name)).toEqual([pair[1]]);
+      current.setVersion(2);
+      await current.session.query.reconnectMcpServer(service);
+      await run(current.session);
+      expect(current.requests.at(-1)?.tools).toEqual([]);
+      expect(current.handshakes()).toBe(2);
+    }
+  });
+
   it('keeps an already-issued eager response on its original execution snapshot during reconnect', async () => {
     let current!: Awaited<ReturnType<typeof fixture>>;
     current = await fixture([

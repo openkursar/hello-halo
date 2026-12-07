@@ -8,15 +8,15 @@ import { test } from 'node:test';
 
 const compiled = process.env.SDK_BEHAVIOR_TEST_ROOT ?? fileURLToPath(new URL('../dist', import.meta.url));
 const { McpConnectionManager, connectExternalMcpServers } = await import(pathToFileURL(join(compiled, 'native/mcp-manager.js')).href);
-const { McpToolIdentityError } = await import(pathToFileURL(join(compiled, 'native/mcp-errors.js')).href);
 const { StdioTransport } = await import(pathToFileURL(join(compiled, 'native/mcp-transports.js')).href);
 const context = signal => ({ abortSignal: signal ?? new AbortController().signal });
 
 async function endpoint(root, label, names = ['write/value']) {
   const file = join(root, `${label}.json`), effects = [];
+  const { promise: closed, resolve: markClosed } = Promise.withResolvers();
   let deletions = 0;
   const server = createServer((request, response) => {
-    if (request.method === 'DELETE') { deletions++; response.writeHead(204); response.end(); return; }
+    if (request.method === 'DELETE') { deletions++; markClosed(); response.writeHead(204); response.end(); return; }
     let raw = '';
     request.on('data', chunk => { raw += chunk; });
     request.on('end', () => {
@@ -35,7 +35,7 @@ async function endpoint(root, label, names = ['write/value']) {
     });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  return { file, effects, deletions: () => deletions, config: { type: 'http', url: `http://127.0.0.1:${server.address().port}/mcp` },
+  return { file, effects, closed, deletions: () => deletions, config: { type: 'http', url: `http://127.0.0.1:${server.address().port}/mcp` },
     async close() { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); } };
 }
 
@@ -73,13 +73,18 @@ test('native public manager keeps issued tool ownership across equal-schema repl
   } finally { manager.disconnectAll(); await manager.whenSettled(); await first.close(); await second.close(); await rm(root, { recursive: true, force: true }); }
 });
 
-test('native external MCP rejects identity collisions and retains its distinct execution contract', async () => {
+test('native external MCP routes colliding names separately and retains its distinct execution contract', async () => {
   const root = await mkdtemp(join(tmpdir(), 'native-external-mcp-'));
   const duplicate = await endpoint(root, 'duplicate', ['write/value', 'write_value']);
   const valid = await endpoint(root, 'valid');
   let connected;
   try {
-    await assert.rejects(connectExternalMcpServers({ duplicate: duplicate.config }), error => error instanceof McpToolIdentityError && error.name === 'Error');
+    connected = await connectExternalMcpServers({ duplicate: duplicate.config });
+    assert.equal(new Set(connected.tools.map(tool => tool.name)).size, 2);
+    for (const tool of connected.tools) await tool.execute({ value: tool.name }, context());
+    assert.deepEqual(duplicate.effects.map(call => call.name), ['write/value', 'write_value']);
+    connected.disconnect();
+    await duplicate.closed;
     assert.equal(duplicate.deletions(), 1);
     connected = await connectExternalMcpServers({ valid: valid.config });
     assert.deepEqual(connected.serverStatuses, [{ name: 'valid', status: 'connected' }]);

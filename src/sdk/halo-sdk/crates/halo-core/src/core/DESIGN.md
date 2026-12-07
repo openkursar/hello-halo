@@ -58,6 +58,16 @@ state is shared across sessions. Arbitrary tool hooks require conservative
 serialization; an ordinary host permission callback does not disable parallel
 safe execution.
 
+The built-in shell evaluates conditional rules against the effective command
+rather than the model's tool name alone. A bounded syntax analysis identifies
+command spans and literal file targets without running the shell. Rule matches
+and file-target permissions are separate: a matching command rule does not
+remove a file restriction. Explicit denials take precedence over automatic or
+host approval, and a host rewrite is checked again. Shell commands that need
+filesystem checks use the current shell directory; validation and invocation
+are serialized with other built-in shell commands. This permission layer is
+not an OS sandbox for the admitted process or its children.
+
 `loop_runtime.rs` drains model frames, tool progress and tool-owned messages
 through one backpressured channel. Tool execution must not wait for the provider
 to finish before its messages can be consumed. The API duration stops when the
@@ -355,7 +365,10 @@ availability changes. Owners refresh their filtered tool pool only at the next
 model boundary; children filter that pool independently. Held MCP tools reject
 changed or removed definitions before execution and after reconnection. Ordinary
 discoveries never rebuild the catalog, change provider declarations or reconnect
-a service.
+a service. MCP tools can be excluded by configured server key and original tool
+name (`disabledMcpTools`). Children inherit these exclusions. Name-based denials
+still recognize old aliases if a reconnect changes which tools are offered.
+Model names are bounded independently of the original names used for MCP calls.
 
 Compaction reconciles one self-contained snapshot before candidate size and
 net-progress checks. Full definitions already carried by retained, verified
