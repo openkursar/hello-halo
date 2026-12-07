@@ -15,6 +15,7 @@ import { Wifi, QrCode, ArrowRight, Loader2, AlertCircle, X, Server, ArrowLeft } 
 import { api } from '../../api'
 import { useTranslation } from '../../i18n'
 import { isAccessCodeSubmittable, normalizeAccessCodeInput } from '../../../shared/auth/password-policy'
+import { isRelayAppShell } from '../../api/transport'
 import { HaloLogo } from '../brand/HaloLogo'
 
 /** Info returned to the caller after a successful connection */
@@ -37,9 +38,11 @@ export function ServerConnect({ onServerAdded, onBack }: ServerConnectProps) {
   const { t } = useTranslation()
 
   const [step, setStep] = useState<ConnectStep>('server')
-  // Relay-served web client: the server is the relay origin itself — prefill it
+  // Web app-shell mode (device-directory provider): the server is the
+  // serving origin itself — prefill it. Neutral check via isRelayAppShell
+  // (meta tag or legacy marker), not a provider-specific window flag.
   const [serverUrl, setServerUrl] = useState(
-    () => ((window as any).__HALO_RELAY__ === true ? window.location.origin : '')
+    () => (isRelayAppShell() ? window.location.origin : '')
   )
   const [serverName, setServerName] = useState('')
   const [accessCode, setAccessCode] = useState('')

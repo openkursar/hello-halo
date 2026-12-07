@@ -155,3 +155,12 @@ Rate limiting, audit logging, watermarking, request rewriting, path
 prefixing, its own user authentication in front of pairing — all belong to
 the server implementation and are invisible to the protocol. Halo's client
 works against any conforming server.
+
+## Related: the browser-facing device directory
+
+This wire protocol is the **desktop leg** (relay ↔ desktop). The
+**browser leg** (how a web page lists and switches devices) is a separate,
+independent contract: `src/shared/remote-device-directory/PROTOCOL.md`
+(two same-origin JSON operations plus a discovery meta tag). A relay that
+also wants to serve the web device-listing UI implements that; a relay
+that only routes traffic does not need it.

@@ -22,7 +22,8 @@ import { getConfig, saveConfig } from '../../foundation/config.service'
 
 const PROTOCOL_VERSION = 1
 const MAX_FRAME_BYTES = 8 * 1024 * 1024
-const MAX_INFLIGHT = 96
+/** In-flight req cap per session; tests import this to avoid hardcoding. */
+export const MAX_INFLIGHT = 96
 const MAX_TUNNELED_WS = 8
 const PING_INTERVAL_MS = 30_000
 const CLAIM_POLL_MS = 2_000
@@ -129,56 +130,65 @@ interface TunneledWS {
 
 let generation = 0 // bumped by stop(); loops bail when theirs goes stale
 let running = false
-let inFlight = 0
-// Slot waiters, one entry per queued acquire: resolved with a release fn when
-// a slot frees up, or with null when the tunnel tears down. The two arrays
-// hold the same waiters in the same positions — resolveSlot fires exactly one
-// per waiter — so a disconnect can drain both without waking ghosts or
-// leaking entries (mirrors halo-relay's Conn.Shutdown waiter handling).
-const inflightWaiters: Array<() => void> = []
-const inflightClosed: Array<() => void> = []
-const tunneled = new Map<string, TunneledWS>()
+/**
+ * In-flight slot bookkeeping, owned by the CURRENT session. Every connection
+ * gets a fresh, empty one — a dropped connection's queued waiters are drained
+ * with its socket, never carried into the next connection's budget ("each
+ * connection owns its bounded queue; disconnect clears it together; it takes
+ * no slots from the next connection").
+ */
+let sessionSlots: SlotQueue | null = null
 
 /**
- * Acquire an in-flight slot, queueing when all MAX_INFLIGHT are busy.
- * Returns a release function, or null when the tunnel closed while
- * waiting (the caller then answers "desktop busy" as before).
+ * Bounded in-flight queue for one tunnel session. The two arrays hold the
+ * same waiters in the same positions — exactly one of the pair fires per
+ * waiter — so a teardown can drain both without waking ghosts or leaking
+ * entries (mirrors halo-relay's Conn.Shutdown waiter handling).
+ * Exported for tests only; production code reaches it through sessionSlots.
  */
-function acquireInflightSlot(): Promise<(() => void) | null> {
-  if (inFlight < MAX_INFLIGHT) {
-    inFlight++
-    return Promise.resolve(() => releaseInflightSlot())
-  }
-  return new Promise((resolve) => {
-    inflightWaiters.push(() => {
-      inFlight++
-      resolve(() => releaseInflightSlot())
+export class SlotQueue {
+  private inFlight = 0
+  private waiters: Array<() => void> = []
+  private closed: Array<() => void> = []
+
+  acquire(): Promise<(() => void) | null> {
+    if (this.inFlight < MAX_INFLIGHT) {
+      this.inFlight++
+      return Promise.resolve(() => this.release())
+    }
+    return new Promise((resolve) => {
+      this.waiters.push(() => {
+        this.inFlight++
+        resolve(() => this.release())
+      })
+      this.closed.push(() => resolve(null))
     })
-    inflightClosed.push(() => resolve(null))
-  })
+  }
+
+  private release(): void {
+    this.inFlight--
+    const next = this.waiters.shift()
+    this.closed.shift()
+    if (next) next()
+  }
+
+  /** Drain every queued waiter: each resolves null ("desktop busy").
+   *  Both arrays hold the same waiters, so both must drain; failing only
+   *  one leaves the other's entries forever queued — and misaligned with
+   *  the live waiter list on any later release, a slot leak. */
+  failAll(): void {
+    this.waiters.length = 0
+    while (this.closed.length) this.closed.shift()!()
+  }
 }
 
-function releaseInflightSlot(): void {
-  inFlight--
-  const next = inflightWaiters.shift()
-  inflightClosed.shift()
-  if (next) next()
-}
-
-/** Drain every queued slot waiter. Call when the tunnel tears down (socket
- *  close or full stop) — queued waiters answer "desktop busy" immediately
- *  instead of hanging on a promise nobody will resolve. Both arrays hold the
- *  same waiters, so both must drain; failing only one leaves the other's
- *  entries forever queued (and, on a later release, misaligned with the
- *  live waiter list — a slot leak). */
-function failInflightWaiters(): void {
-  inflightWaiters.length = 0
-  while (inflightClosed.length) inflightClosed.shift()!()
-}
 // The live tunnel socket, so stopRelayClient can tear the connection down
 // immediately — without this the WS (and its auto-pongs) keeps the device
 // "online" on the relay long after the user disabled remote access.
 let activeWs: WebSocket | null = null
+
+/** Tunneled WS connections of the current session; reset with each session. */
+const tunneled = new Map<string, TunneledWS>()
 
 /** Normalize a hostname into the relay's slug alphabet (lowercase alnum+dash). */
 function normalizeSlug(host: string): string {
@@ -208,7 +218,7 @@ export function startRelayClient(): void {
   running = true
   generation++
   tunneled.clear()
-  inFlight = 0
+  sessionSlots = null // fresh budget; the first session creates its own
   runLoop(generation, relay.serverUrl.trim()).catch(err => {
     console.error(TAG, 'loop crashed:', err)
   })
@@ -222,7 +232,8 @@ export function stopRelayClient(): void {
   notifyConnection(false, null)
   // Anything still queued for a slot must be released now: this is a full
   // stop, so no socket close event will ever fire to drain the waiters.
-  failInflightWaiters()
+  sessionSlots?.failAll()
+  sessionSlots = null
   closeAllTunneled()
   const ws = activeWs
   if (ws) {
@@ -301,6 +312,12 @@ function runSession(serverUrl: string): Promise<SessionOutcome> {
     }
 
     let settled = false
+    // This session's private slot budget. Replacing sessionSlots here (and
+    // nulling it on close) guarantees a reconnect starts from a clean slate:
+    // waiters queued on the dead socket were already drained with it, and no
+    // in-flight count leaks across sessions.
+    const slots = new SlotQueue()
+    sessionSlots = slots
     const settle = (o: SessionOutcome) => {
       if (!settled) {
         settled = true
@@ -317,7 +334,11 @@ function runSession(serverUrl: string): Promise<SessionOutcome> {
     activeWs = ws
     ws.on('close', () => {
       if (activeWs === ws) activeWs = null
-      failInflightWaiters()
+      // Fail the waiters queued on THIS session, then detach it — a queued
+      // waiter answering "desktop busy" ends its request; the reconnect's
+      // fresh SlotQueue never sees the dead session's entries.
+      slots.failAll()
+      if (sessionSlots === slots) sessionSlots = null
     })
 
     const send = (f: Frame): boolean => {
@@ -350,7 +371,7 @@ function runSession(serverUrl: string): Promise<SessionOutcome> {
     })
 
     ws.on('message', (data, isBinary) => {
-      void handleFrame(send, data.toString(), !!isBinary, slug).catch(err =>
+      void handleFrame(send, data.toString(), !!isBinary, slug, slots).catch(err =>
         console.error(TAG, 'frame handler:', err),
       )
     })
@@ -500,7 +521,7 @@ async function pollClaim(serverUrl: string, slug: string, code: string): Promise
 
 type Send = (f: Frame) => boolean
 
-async function handleFrame(send: Send, raw: string, _isBinary: boolean, slug: string): Promise<void> {
+async function handleFrame(send: Send, raw: string, _isBinary: boolean, slug: string, slots: SlotQueue): Promise<void> {
   let f: Frame
   try {
     f = JSON.parse(raw) as Frame
@@ -514,8 +535,10 @@ async function handleFrame(send: Send, raw: string, _isBinary: boolean, slug: st
     case 'req': {
       // Queue instead of rejecting: an SPA first load fires dozens of
       // parallel chunk fetches, and an instant "desktop busy" 502 breaks
-      // the page. Waiters give up when the socket closes.
-      const slot = await acquireInflightSlot()
+      // the page. Waiters give up when this session's socket closes —
+      // slots is the owning session's queue, so a disconnect drains
+      // exactly this connection's waiters, never another session's.
+      const slot = await slots.acquire()
       if (!slot) {
         send({ t: 'err', v: PROTOCOL_VERSION, id: f.id, code: 'TIMEOUT', msg: 'desktop busy' })
         return

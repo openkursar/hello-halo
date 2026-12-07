@@ -50,7 +50,11 @@ export class NamedTunnelAuthError extends Error {
   }
 }
 
-export type TunnelMode = 'named' | 'quick'
+/** Which kind of tunnel is (or was last) providing external access.
+ *  'relay' = the reverse-tunnel relay client (see relay-client.ts) — set by
+ *  service.ts when the relay is the active tunnel type, never by tunnel.ts
+ *  itself (this module only knows cloudflared). */
+export type TunnelMode = 'named' | 'quick' | 'relay'
 
 // Tunnel state
 interface TunnelState {
