@@ -275,6 +275,10 @@ async function runLoop(myGen: number, serverUrl: string): Promise<void> {
       // Token rejected (or absent): clear it, pair again, then reconnect.
       saveConfig({ relay: { deviceToken: '' } })
       const paired = await pairFlow(serverUrl)
+      // pairFlow can outlive a stop by seconds (in-flight claim poll fetch,
+      // 10s timeout). Re-check before writing anything: a stopped loop must
+      // not persist credentials or notify the UI.
+      if (!running || myGen !== generation) return
       if (!paired) {
         // Gave up (config error, slug conflict). Reset the latch so a later
         // startRelayClient() — user toggling remote access, config fix —
@@ -439,8 +443,8 @@ async function pairFlow(serverUrl: string): Promise<{ slug: string; token: strin
 
     console.log('')
     console.log('==========================================================')
-    console.log(`  Halo 远程访问配对码:  ${issued.code}`)
-    console.log('  在手机端「我的设备」页面输入此码完成绑定（5 分钟内有效）')
+    console.log(`  Halo remote access pairing code:  ${issued.code}`)
+    console.log("  Enter this code on your phone's \"My Devices\" page to bind this computer (valid for 5 minutes).")
     console.log('==========================================================')
     console.log('')
     setPairingState({
@@ -450,6 +454,10 @@ async function pairFlow(serverUrl: string): Promise<{ slug: string; token: strin
     })
 
     const token = await pollClaim(serverUrl, slug, issued.code)
+    // pollClaim's in-flight fetch (10s timeout) can return after
+    // stopRelayClient() flipped the flags — a stopped loop must not push
+    // pairing state to the UI or return credentials for persisting.
+    if (!running) return null
     if (token) {
       console.log(TAG, `paired as slug "${slug}", token saved`)
       setPairingState(null)

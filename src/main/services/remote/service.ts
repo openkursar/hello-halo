@@ -67,10 +67,13 @@ onRelayPairingChange(() => {
 onRelayConnectionChange((connected, slug) => {
   relayConnected = connected
   relaySlug = slug
-  // Connected settles 'starting' to 'running'; an explicit disconnect while
-  // starting (stopRelayClient / failed pairing) settles it back to 'stopped'
-  // — otherwise the tunnel block would show a spinner forever.
-  if (connected || !relayTunnelStarting) relayTunnelStarting = false
+  // Any connection event settles 'starting': connected → 'running', a
+  // disconnect (user stop, network drop, OR failed pairing) → 'stopped'.
+  // The old `if (connected || !relayTunnelStarting)` guard never fired for
+  // a disconnect while starting — a pairing hard failure (slug conflict,
+  // code endpoint 4xx) left relayTunnelStarting stuck at true forever, so
+  // the tunnel block showed a spinner and the Stop button stayed disabled.
+  relayTunnelStarting = false
   if (statusCallback) {
     statusCallback(getRemoteAccessStatus())
   }

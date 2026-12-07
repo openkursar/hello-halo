@@ -3445,5 +3445,10 @@
   "{{who}} joined \"{{office}}\".": "{{who}} が「{{office}}」に参加しました。",
   "{{who}} · {{when}}": "{{who}} · {{when}}",
   "↑↓ Navigate · {{shortcut}} Edit · Esc Close": "↑↓ 移動 · {{shortcut}} 編集 · Esc 閉じる",
-  "🤖 AI Browser": "🤖 AIブラウザ"
+  "🤖 AI Browser": "🤖 AIブラウザ",
+  "Direct connection": "直接接続",
+  "Failed to load devices": "デバイスの読み込みに失敗しました",
+  "Failed to switch device": "デバイスの切り替えに失敗しました",
+  "Pair a new device from that computer's Halo client": "そのコンピューターの Halo クライアントから新しいデバイスをペアリングしてください",
+  "Halo Desktop": "Halo デスクトップ"
 }

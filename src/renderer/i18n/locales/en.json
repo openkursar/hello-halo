@@ -3445,5 +3445,10 @@
   "Zoom in": "Zoom in",
   "Zoom in (+)": "Zoom in (+)",
   "Zoom out": "Zoom out",
-  "Zoom out (-)": "Zoom out (-)"
+  "Zoom out (-)": "Zoom out (-)",
+  "Direct connection": "Direct connection",
+  "Failed to load devices": "Failed to load devices",
+  "Failed to switch device": "Failed to switch device",
+  "Pair a new device from that computer's Halo client": "Pair a new device from that computer's Halo client",
+  "Halo Desktop": "Halo Desktop"
 }

@@ -3571,5 +3571,10 @@
   "{{who}} joined \"{{office}}\".": "{{who}} se unió a \"{{office}}\".",
   "{{who}} · {{when}}": "{{who}} · {{when}}",
   "↑↓ Navigate · {{shortcut}} Edit · Esc Close": "↑↓ Navegar · {{shortcut}} Editar · Esc Cerrar",
-  "🤖 AI Browser": "🤖 Navegador IA"
+  "🤖 AI Browser": "🤖 Navegador IA",
+  "Direct connection": "Conexión directa",
+  "Failed to load devices": "No se pudieron cargar los dispositivos",
+  "Failed to switch device": "No se pudo cambiar de dispositivo",
+  "Pair a new device from that computer's Halo client": "Vincula un dispositivo nuevo desde el cliente Halo de esa computadora",
+  "Halo Desktop": "Halo para escritorio"
 }
