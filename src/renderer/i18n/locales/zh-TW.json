@@ -3454,5 +3454,6 @@
   "Failed to switch device": "切換裝置失敗",
   "Pair a new device from that computer's Halo client": "在那台電腦的 Halo 用戶端配對新裝置",
   "Halo Desktop": "Halo 桌面版",
-  "Access this device from anywhere through the relay": "透過中繼從任意網路存取這台裝置"
+  "Access this device from anywhere through the relay": "透過遠端網路存取這台裝置",
+  "Relay tunnel": "遠端中繼"
 }

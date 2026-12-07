@@ -3451,5 +3451,5 @@
   "Failed to switch device": "Failed to switch device",
   "Pair a new device from that computer's Halo client": "Pair a new device from that computer's Halo client",
   "Halo Desktop": "Halo Desktop",
-  "Access this device from anywhere through the relay": "Access this device from anywhere through the relay"
+  "Access this device from anywhere through the relay": "Access this device over a remote network"
 }

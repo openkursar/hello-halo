@@ -537,21 +537,6 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
                         ? t('Access this device from anywhere through the relay')
                         : t('Get a permanent public address for this device — it stays the same across restarts')}
                     </p>
-                    {remoteStatus.tunnel.mode === 'relay' && (
-                      <p className="mt-2 flex items-center gap-2 text-sm">
-                        <span className={`inline-block h-2 w-2 rounded-full ${remoteStatus.relay?.connected ? 'bg-green-500' : 'bg-muted-foreground/40'}`} />
-                        {remoteStatus.relay?.connected ? (
-                          <>
-                            <span className="font-medium">{remoteStatus.relay.slug}</span>
-                            <span className="text-muted-foreground">{t('Connected')}</span>
-                          </>
-                        ) : (
-                          <span className="text-muted-foreground">
-                            {remoteStatus.relayPairing ? t('Pairing…') : t('Not connected')}
-                          </span>
-                        )}
-                      </p>
-                    )}
                   </div>
                   <button
                     onClick={handleToggleTunnel}
@@ -638,6 +623,29 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
                     <p className="text-sm text-red-500">
                       {t('Tunnel connection failed')}: {remoteStatus.tunnel.error}
                     </p>
+                  </div>
+                )}
+
+                {/* Relay connection status — same visual row as the other
+                    status lines, full-width under the toggle. In cloudflared
+                    mode this does not render (the address block above
+                    carries the state). */}
+                {remoteStatus.tunnel.mode === 'relay' && (
+                  <div className="flex items-center justify-between rounded-lg border border-border-faint bg-secondary/50 px-4 py-3">
+                    <span className="text-sm text-muted-foreground">
+                      {t('Relay tunnel')}
+                    </span>
+                    <span className={`flex items-center gap-2 text-sm ${remoteStatus.relay?.connected ? '' : 'text-muted-foreground'}`}>
+                      <span className={`inline-block h-2 w-2 rounded-full ${remoteStatus.relay?.connected ? 'bg-green-500' : 'bg-muted-foreground/40'}`} />
+                      {remoteStatus.relay?.connected ? (
+                        <>
+                          <span className="font-medium">{remoteStatus.relay.slug}</span>
+                          <span className="text-muted-foreground">{t('Connected')}</span>
+                        </>
+                      ) : (
+                        remoteStatus.relayPairing ? t('Pairing…') : t('Not connected')
+                      )}
+                    </span>
                   </div>
                 )}
 
