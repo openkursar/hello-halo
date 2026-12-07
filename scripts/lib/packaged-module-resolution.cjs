@@ -30,6 +30,24 @@ function listedEntryName(entries, wanted) {
   return entries.map((entry) => entry.replace(/^[\\/]/, '')).find((entry) => entry.split('\\').join('/') === wanted) ?? wanted
 }
 
+/**
+ * After this check runs the packaged executable, Windows may still hold it
+ * (scanner or encryption agent). electron-builder writes resources into it next,
+ * so wait until it can be opened for writing instead of failing the build.
+ */
+function waitUntilWritable(file, timeoutMs = 60_000) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    try {
+      fs.closeSync(fs.openSync(file, 'r+'))
+      return
+    } catch (error) {
+      if (!['EBUSY', 'EPERM', 'EACCES'].includes(error.code) || Date.now() >= deadline) throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500)
+    }
+  }
+}
+
 function assertPackagedModuleResolution(resources, executable) {
   const asar = require('@electron/asar')
   const archive = path.join(resources, 'app.asar')
@@ -43,8 +61,9 @@ function assertPackagedModuleResolution(resources, executable) {
   execFileSync(executable, ['-e', script], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 20000, stdio: 'pipe'
   })
+  waitUntilWritable(executable)
   console.log(`[distribution] Resolved ${requests.length} static main-process imports using packaged Electron`)
   return requests
 }
 
-module.exports = { listedEntryName, staticRequires, assertPackagedModuleResolution }
+module.exports = { listedEntryName, staticRequires, assertPackagedModuleResolution, waitUntilWritable }

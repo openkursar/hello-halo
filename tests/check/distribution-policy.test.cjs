@@ -196,3 +196,15 @@ test('a Windows archive entry is located by its normalized path', () => {
   assert.equal(listedEntryName(['/out/main/index.cjs'], 'out/main/index.cjs'), 'out/main/index.cjs')
   assert.equal(listedEntryName([], 'out/main/index.cjs'), 'out/main/index.cjs')
 })
+
+test('a packaged executable is waited for only while a lock is held', () => {
+  const { waitUntilWritable } = require('../../scripts/lib/packaged-module-resolution.cjs')
+  const file = path.join(os.tmpdir(), `halo-writable-${process.pid}`)
+  fs.writeFileSync(file, 'x')
+  try {
+    assert.doesNotThrow(() => waitUntilWritable(file, 100))
+    assert.throws(() => waitUntilWritable(os.tmpdir(), 100))
+  } finally {
+    fs.rmSync(file, { force: true })
+  }
+})
