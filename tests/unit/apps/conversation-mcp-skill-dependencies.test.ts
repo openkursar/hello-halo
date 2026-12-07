@@ -12,9 +12,8 @@ vi.mock('../../../src/main/services/analytics/analytics.service', () => ({
 
 import {
   createFailureHint,
-  prepareCreatedSkills,
   reviewUpdatedSkills,
-} from '../../../src/main/apps/conversation-mcp/skill-dependencies'
+} from '../../../src/main/apps/skill-dependencies'
 import type { LoadableSkill } from '../../../src/main/apps/skill-discovery'
 import type { AutomationSpec } from '../../../src/main/apps/spec'
 
@@ -27,21 +26,6 @@ const loadable = [
 function dh(prompt: string, skills?: Array<string | { id: string; bundled?: boolean }>): AutomationSpec {
   return { type: 'automation', name: 'dh', system_prompt: prompt, requires: skills ? { skills } : undefined } as unknown as AutomationSpec
 }
-
-describe('prepareCreatedSkills', () => {
-  it('rewrites a Store install to its slug and installs only what this space cannot load', () => {
-    const prepared = prepareCreatedSkills(dh('run report-builder', ['image_gen', 'report-builder', 'acme/remote']), loadable)
-    expect(prepared.spec.requires?.skills).toEqual(['acme/image-gen-2', 'report-builder', 'acme/remote'])
-    expect(prepared.toInstall).toEqual(['acme/remote'])
-    expect(prepared.undeclared).toEqual([])
-  })
-
-  it('reports a named local skill left undeclared without declaring it', () => {
-    const prepared = prepareCreatedSkills(dh('first report-builder, then Image_Gen'), loadable)
-    expect(prepared.spec.requires).toBeUndefined()
-    expect(prepared.undeclared).toEqual(['acme/image-gen-2', 'report-builder'])
-  })
-})
 
 describe('createFailureHint', () => {
   it('points at folder names only when an id names nothing the Store serves', () => {

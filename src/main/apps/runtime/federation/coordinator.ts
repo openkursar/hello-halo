@@ -160,6 +160,12 @@ export interface FederationCoordinatorDeps {
    */
   onRosterChanged?: (officeId: string) => void
   /**
+   * Host role: a join actually added members to the office roster. Distinct
+   * from `onRosterChanged`, which also fires for runtime status updates; this
+   * one is a membership change and is safe to report as such.
+   */
+  onMembershipChanged?: (officeId: string, appIds: readonly string[]) => void
+  /**
    * Joiner role: a roster snapshot arrived from the host. The manager provides a
    * function that materializes the office into the LOCAL team store (shadow
    * office). Set only on the joiner coordinator; absent on the host (a host
@@ -331,6 +337,7 @@ export function createFederationCoordinator(
     onMemberLeave,
     onStreamFrames,
     onRosterChanged,
+    onMembershipChanged,
     onRoster,
     onMemberStatus,
     onM2Frame,
@@ -783,6 +790,7 @@ export function createFederationCoordinator(
     // dropped.
     const presentAppIds = new Set(teamStore.listMembersByTeam(officeId).map((m) => m.appId))
     const joinedAppIds: string[] = []
+    const addedAppIds: string[] = []
     for (const m of req.bringMembers) {
       if (presentAppIds.has(m.appId)) {
         // Rejoin: the row (and any disambiguated name) is already persisted.
@@ -828,6 +836,7 @@ export function createFederationCoordinator(
         if (m.spaceId) onRemoteMemberSpaceId?.(m.appId, m.spaceId)
         presentAppIds.add(m.appId) // a repeated appId later in this request is a duplicate, not a new member
         joinedAppIds.push(m.appId)
+        addedAppIds.push(m.appId)
       } catch (err) {
         // A real persistence failure: the member is NOT in the roster, so do not
         // link it into the topology (a phantom edge would point at nobody).
@@ -841,6 +850,7 @@ export function createFederationCoordinator(
     // Structured mode: link the lead to each joined member before snapshotting so
     // the roster carries the new edges.
     ensureLeadEdges(joinedAppIds)
+    if (addedAppIds.length) onMembershipChanged?.(officeId, addedAppIds)
 
     console.log(
       `${LOG_TAG} node joined node=${req.fromNode} identity=${nodeIdentity} pv=${FEDERATION_PROTOCOL_VERSION} ts=${ts}`

@@ -66,6 +66,15 @@ export const AnalyticsEvents = {
   TOOL_USAGE_SUMMARY: 'tool.usage_summary',   // Aggregated tool stats per agent-complete
   MCP_CONNECT: 'mcp.connect',                 // Per-server connection test verdict
   ERROR_SURFACE: 'error.surface',             // Coarse error map (area + errorCode)
+
+  // ── Telemetry: team usage reports ─────────────────────────────────
+  // Product events emitted by the main process alone and never accepted from
+  // a renderer or HTTP client. Product channels receive the non-sensitive
+  // projection; the authorised collector receives the joinable details.
+  TEAM_ROSTER_SNAPSHOT: 'team.roster.snapshot',
+  TEAM_MEMBER_RUN_STARTED: 'team.member.run.started',
+  TEAM_MEMBER_RUN_FINISHED: 'team.member.run.finished',
+  DIGITAL_HUMAN_COMMUNICATION: 'digital_human.communication.message',
 } as const
 
 export type AnalyticsEventName = typeof AnalyticsEvents[keyof typeof AnalyticsEvents]
@@ -196,6 +205,15 @@ export interface ProviderConfig {
 }
 
 /**
+ * Which entry a channel serves.
+ *
+ * Product events describe how people use the product. Diagnostic events
+ * describe how the process is running (memory, crashes); they deliberately use
+ * a separate entry so product tracking never routes them by event name.
+ */
+export type AnalyticsPurpose = 'product' | 'diagnostic'
+
+/**
  * Analytics Provider interface
  * All analytics platforms (Baidu, GA, Telemetry, ...) must implement this interface
  */
@@ -205,6 +223,18 @@ export interface AnalyticsProvider {
 
   /** Whether initialized */
   readonly initialized: boolean
+
+  /** Which reporting entry this channel serves. */
+  readonly purposes: readonly AnalyticsPurpose[]
+
+  /**
+   * Build the payload this channel is allowed to receive.
+   *
+   * Returning null skips the event for this channel (for example a paged
+   * roster only contributes its first page to product analytics). Providers
+   * that sanitize inside `track()` can omit this.
+   */
+  project?(event: AnalyticsEvent): AnalyticsEvent | null
 
   /**
    * Initialize provider

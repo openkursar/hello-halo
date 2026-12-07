@@ -457,6 +457,7 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
     void analytics.track(AnalyticsEvents.LLM_INVOCATION, {
       ...deriveAnalyticsSource(conversationId),
       conversationId,
+      ...(params.engineId && { engine: params.engineId }),
       modelName: displayModel,
       durationMs: now - lastInvocationEmitAt,
       status: 'ok',
@@ -1567,6 +1568,7 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
     void analytics.track(AnalyticsEvents.LLM_INVOCATION, {
       ...deriveAnalyticsSource(conversationId),
       conversationId,
+      ...(params.engineId && { engine: params.engineId }),
       modelName: displayModel,
       durationMs: Date.now() - lastInvocationEmitAt,
       status: 'error',

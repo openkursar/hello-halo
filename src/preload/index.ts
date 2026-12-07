@@ -1309,7 +1309,6 @@ ipcRenderer.on('analytics:track', (_event, data: {
   action: string
   label?: string
   value?: number
-  customVars?: Record<string, unknown>
 }) => {
   try {
     // _hmt is defined in index.html as: var _hmt = _hmt || []

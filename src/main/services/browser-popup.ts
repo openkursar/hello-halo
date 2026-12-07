@@ -1,4 +1,4 @@
-import { app, BrowserWindow, WebContentsView, type HandlerDetails, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, WebContentsView, type HandlerDetails, type WebContents } from 'electron'
 import { isUrlAllowedByPolicy } from './browser-policy.service'
 import { ensureBrowserCompatibility } from './browser-compatibility'
 
@@ -53,6 +53,51 @@ function ordinaryTab(details: HandlerDetails): boolean {
   return ['foreground-tab', 'background-tab'].includes(details.disposition)
     && !details.postBody && (!details.frameName || details.frameName === '_blank')
     && ['http:', 'https:'].includes(schemeOf(details.url))
+}
+
+function guardPopupClose(child: BrowserWindow, contents: WebContents): void {
+  const pageId = contents.id
+  let confirmation: AbortController | undefined
+  const cancelConfirmation = () => {
+    const pending = confirmation
+    confirmation = undefined
+    pending?.abort()
+  }
+
+  child.on('close', event => {
+    if (confirmation) event.preventDefault()
+  })
+  contents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+    if (isMainFrame && !isSameDocument) cancelConfirmation()
+  })
+  contents.on('render-process-gone', cancelConfirmation)
+  contents.once('destroyed', cancelConfirmation)
+
+  // Electron emits this internal close result separately from navigation vetoes.
+  const events: NodeJS.EventEmitter = contents
+  events.on('-before-unload-fired', async (_event: Electron.Event, proceed: boolean) => {
+    if (proceed || confirmation || child.isDestroyed()) return
+    const pending = new AbortController()
+    confirmation = pending
+    try {
+      const zh = app.getLocale().toLowerCase().startsWith('zh')
+      const { response } = await dialog.showMessageBox(child, {
+        type: 'question',
+        message: zh ? '离开此页？' : 'Leave this page?',
+        detail: zh ? '未保存的更改可能会丢失。' : 'Changes you made may not be saved.',
+        buttons: zh ? ['留在此页', '离开此页'] : ['Stay on page', 'Leave page'],
+        defaultId: 0,
+        cancelId: 0,
+        signal: pending.signal,
+      })
+      if (response !== 1 || pending.signal.aborted || child.isDestroyed() || contents.isDestroyed()) return
+      contents.close({ waitForBeforeUnload: false })
+    } catch (error) {
+      console.warn('[Browser] Popup close confirmation failed', { pageId, errorType: error instanceof Error ? error.name : typeof error })
+    } finally {
+      if (confirmation === pending) confirmation = undefined
+    }
+  })
 }
 
 function attachPopups(opener: WebContents, options: PopupOptions, budget: PopupBudget): void {
@@ -175,6 +220,7 @@ function attachPopups(opener: WebContents, options: PopupOptions, budget: PopupB
       // Native initial requests use the application fallback before this event.
       contents.setUserAgent(opener.getUserAgent())
       void ensureBrowserCompatibility(contents).catch(() => { /* The compatibility owner reports installation failures. */ })
+      if (visible) guardPopupClose(child, contents)
       contents.on('will-navigate', guard)
       contents.on('will-redirect', guard)
       attachPopups(contents, { visible, onBlocked: options.onBlocked }, budget)

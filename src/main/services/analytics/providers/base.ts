@@ -7,7 +7,7 @@
 
 import { proxyFetch } from '../../proxy-fetch'
 import { isServerMode } from '../../../foundation/runtime-mode'
-import type { AnalyticsEvent, AnalyticsProvider, UserContext } from '../types'
+import type { AnalyticsEvent, AnalyticsProvider, AnalyticsPurpose, UserContext } from '../types'
 
 /**
  * Base provider options
@@ -32,6 +32,7 @@ const DEFAULT_OPTIONS: Required<BaseProviderOptions> = {
  */
 export abstract class BaseProvider implements AnalyticsProvider {
   abstract readonly name: string
+  abstract readonly purposes: readonly AnalyticsPurpose[]
 
   protected _initialized = false
   protected _userId: string = ''

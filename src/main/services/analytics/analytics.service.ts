@@ -16,6 +16,7 @@ import type {
   AnalyticsEvent,
   AnalyticsEventName,
   AnalyticsProvider,
+  AnalyticsPurpose,
   UserContext,
   AnalyticsConfig
 } from './types'
@@ -65,20 +66,11 @@ function loadProviderConfig() {
   }
 }
 
+const DIAGNOSTIC_EVENT_PREFIX = 'perf.'
+
 /**
  * Analytics Service class (singleton)
  */
-/**
- * Performance events (`perf.*`) go to the internal Telemetry provider only —
- * they are operational diagnostics, not product analytics for GA / Baidu.
- */
-export const PERF_EVENT_PREFIX = 'perf.'
-const PERF_PROVIDER_NAME = 'Telemetry'
-
-export function providersForEvent<P extends { readonly name: string }>(eventName: string, providers: readonly P[]): readonly P[] {
-  return eventName.startsWith(PERF_EVENT_PREFIX) ? providers.filter(p => p.name === PERF_PROVIDER_NAME) : providers
-}
-
 class AnalyticsService {
   private static instance: AnalyticsService | null = null
 
@@ -221,13 +213,44 @@ class AnalyticsService {
   }
 
   /**
-   * Track an event
+   * Track a product event.
+   *
+   * Business code calls this without knowing which channels exist. Each
+   * product channel projects the payload to the fields it may receive.
+   *
    * @param eventName Event name (use AnalyticsEvents constants)
    * @param properties Event properties (optional)
    */
   async track(
     eventName: AnalyticsEventName | string,
     properties?: Record<string, unknown>
+  ): Promise<void> {
+    // Diagnostics have their own entry. Refuse a stray `perf.*` here instead
+    // of letting it fall through to product channels.
+    if (eventName.startsWith(DIAGNOSTIC_EVENT_PREFIX)) {
+      console.warn(`[Analytics] Refused a diagnostic event on the product track: ${eventName}`)
+      return
+    }
+    await this.dispatch(eventName, properties, 'product')
+  }
+
+  /**
+   * Track a diagnostic event.
+   *
+   * Kept separate from `track()` so performance telemetry never enters the
+   * product path and product channels never receive process/memory details.
+   */
+  async trackDiagnostic(
+    eventName: string,
+    properties?: Record<string, unknown>
+  ): Promise<void> {
+    await this.dispatch(eventName, properties, 'diagnostic')
+  }
+
+  private async dispatch(
+    eventName: AnalyticsEventName | string,
+    properties: Record<string, unknown> | undefined,
+    purpose: AnalyticsPurpose
   ): Promise<void> {
     if (!this._initialized || !this.userContext) {
       // Renderer fires many events early in startup, before `init()` has
@@ -249,11 +272,14 @@ class AnalyticsService {
       timestamp: Date.now()
     }
 
-    // Track to all providers in parallel (isolated from each other)
+    // Track to every channel serving this entry, in parallel and isolated.
     await Promise.allSettled(
-      providersForEvent(eventName, this.providers).map(provider =>
-        provider.track(event, this.userContext!)
-      )
+      this.providers
+        .filter(provider => provider.purposes.includes(purpose))
+        .map(provider => {
+          const projected = provider.project ? provider.project(event) : event
+          return projected ? provider.track(projected, this.userContext!) : Promise.resolve()
+        })
     )
   }
 

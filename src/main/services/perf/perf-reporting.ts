@@ -47,7 +47,7 @@ export function startPerfTelemetry(): void {
   if (recorder) return
   const vdi = isVirtualDesktopSession()
   recorder = new PerfRecorder({
-    track: (event, properties) => void analytics.track(event, properties),
+    track: (event, properties) => void analytics.trackDiagnostic(event, properties),
     now: Date.now,
     vdi,
     sessionStats: () => ({
@@ -167,7 +167,7 @@ async function reportPreviousSession(vdi: boolean): Promise<void> {
       vdi,
     })
     if (props) {
-      void analytics.track('perf.crash_snapshot', props)
+      void analytics.trackDiagnostic('perf.crash_snapshot', props)
       console.log(
         `[PerfTelemetry] Previous session: exit=${props.previousExit} snapshot=${props.snapshotReason} ` +
         `crashpadPending=${props.crashpadPending} latestDump=${props.latestDumpProcessType}`

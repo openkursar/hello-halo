@@ -18,6 +18,8 @@
 
 import { emitAgentEvent } from './events'
 import { isSpaceUnderMaintenance } from './space-maintenance'
+import { parseAppChatKey, parseNativeChatKey, parseTeamSessionKey } from '../../../shared/apps/im-keys'
+import { trackDigitalHumanCommunication } from '../analytics/team-events'
 
 // ============================================
 // Types
@@ -274,6 +276,23 @@ export function createCanUseTool(deps?: CanUseToolDeps): CanUseToolFn {
       id,
       questions: questions || []
     })
+
+    // A digital human's explicit question is a message to its person. A space
+    // chat has no digital human behind it and is not part of this report.
+    const team = parseTeamSessionKey(conversationId)
+    const appId = team?.appId ?? parseAppChatKey(conversationId)?.appId ?? parseNativeChatKey(conversationId)?.appId
+    if (appId) {
+      trackDigitalHumanCommunication({
+        messageId: `ask:${id}`,
+        scope: team ? 'team' : 'standalone',
+        ...(team ? { teamId: team.teamId } : {}),
+        senderType: 'digital_human',
+        recipientType: 'human',
+        senderAppId: appId,
+        channel: 'unknown',
+        messageKind: 'question',
+      })
+    }
 
     try {
       // Wait for user answer

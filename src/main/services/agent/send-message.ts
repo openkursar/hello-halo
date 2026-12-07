@@ -148,6 +148,7 @@ async function sendMessageInner(request: AgentRequest, maintenanceSignal: AbortS
     direction: 'inbound',
     spaceId,
     conversationId,
+    engine: engineId,
     hasImages: Array.isArray(images) && images.length > 0,
   })
 

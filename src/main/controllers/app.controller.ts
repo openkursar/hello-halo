@@ -9,7 +9,8 @@ import { stringify as stringifyYaml } from 'yaml'
 import { getAppManager } from '../apps/manager'
 import { AppAlreadyInstalledError, McpCommandBlockedError } from '../apps/manager/errors'
 import { getAppRuntime, listAppTags } from '../apps/runtime'
-import { parseAndValidateAppSpec, AppSpecValidationError, type AppSpec } from '../apps/spec'
+import { parseAndValidateAppSpec, validateAppSpec, AppSpecValidationError, type AppSpec, type AutomationSpec } from '../apps/spec'
+import { createAutomationWithSkills, SkillDependencyInstallError } from '../apps/automation-creation'
 import { MCP_COMMAND_BLOCKED_MESSAGE } from '../services/security-policy'
 import { assertEngineSourceSelection, resolveDefaultEngine } from '../services/agent'
 import { isEngineId } from '../../shared/types/engine'
@@ -234,6 +235,59 @@ export async function installApp(
       return { success: false, error: err.message, code: 'ALREADY_INSTALLED' }
     }
     return { success: false, error: err.message }
+  }
+}
+
+/**
+ * Create a digital human from an AI-authored spec with the same lifecycle as
+ * create_automation_app: declared skills are installed after the app and the
+ * app is removed if one fails. Only the local assistant's install route calls
+ * this; an authorized HTTP client keeps installApp()'s raw install contract.
+ */
+export async function createAutomationApp(
+  spaceId: string | null,
+  input: unknown,
+  userConfig?: Record<string, unknown>,
+): Promise<AppControllerResponse<InstallAppResult>> {
+  if (!input || typeof input !== 'object') {
+    return { success: false, error: 'Missing required field: spec', code: 'VALIDATION_FAILED' }
+  }
+  try {
+    const manager = getAppManager()
+    if (!manager) {
+      return { success: false, error: 'App Manager is not yet initialized. Please try again shortly.', code: 'NOT_INITIALIZED' }
+    }
+
+    const parsedSpec: Record<string, unknown> = { ...(input as Record<string, unknown>) }
+    parsedSpec.type = 'automation'
+    if (!parsedSpec.version) parsedSpec.version = '1.0'
+    if (!parsedSpec.author) parsedSpec.author = 'Halo'
+    const validated = validateAppSpec(parsedSpec)
+    if (validated.type !== 'automation') {
+      return { success: false, error: 'Only a digital human can be created here.', code: 'VALIDATION_FAILED' }
+    }
+
+    const created = await createAutomationWithSkills(
+      manager,
+      spaceId,
+      withManualInstallSource(validated) as AutomationSpec,
+      userConfig,
+    )
+    return { success: true, data: { appId: created.appId, activationWarning: created.activationWarning } }
+  } catch (error: unknown) {
+    if (error instanceof AppSpecValidationError) {
+      return { success: false, error: error.message, code: 'VALIDATION_FAILED' }
+    }
+    if (error instanceof AppAlreadyInstalledError) {
+      return { success: false, error: error.message, code: 'ALREADY_INSTALLED' }
+    }
+    if (error instanceof SkillDependencyInstallError) {
+      return {
+        success: false,
+        error: `The digital human was removed because a declared skill could not be installed: ${error.message}`,
+      }
+    }
+    return { success: false, error: error instanceof Error ? error.message : String(error) }
   }
 }
 

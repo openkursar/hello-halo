@@ -105,6 +105,13 @@ export interface TeamServiceDeps {
    * constructed with this service's runTeam.
    */
   getTriggerSync?: () => TeamTriggerSync | null
+  /**
+   * Usage reporting for roster changes, injected so this layer carries no
+   * analytics dependency. Absent in a build without usage telemetry.
+   */
+  reportRoster?: (teamId: string, reason: 'created' | 'updated') => void
+  /** Capture a roster before dissolution; the returned emitter runs after the rows are deleted. */
+  captureDissolvedRoster?: (teamId: string) => (() => void) | null
 
   // ── Federation egress hooks (injected; the service never imports federation) ──
   //
@@ -711,6 +718,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     // A snapshot is published only after its source link commits.
     if (!snapshot) emitUpdated(finalTeam.id, { team: finalTeam })
     if (before.size) emitAppListChangeIfNeeded(finalTeam.id, [...before], before)
+    deps.reportRoster?.(finalTeam.id, 'created')
     return finalTeam
   }
 
@@ -1025,6 +1033,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     }
     emitUpdated(team.id, { team: requireTeam(team.id) })
     deps.onRosterMutated?.(team.id)
+    deps.reportRoster?.(team.id, 'updated')
     console.log(`${LOG_TAG} legacy team repaired: team=${team.id} lead=${appId}`)
   }
 
@@ -1257,6 +1266,9 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     if (input.leadAppId && parseSpaceCoordinatorAppId(input.leadAppId)) {
       throw new Error('A saved team needs a digital human as its lead.')
     }
+    const rosterChanged =
+      (input.name !== undefined && input.name !== before.name) ||
+      (input.leadAppId !== undefined && input.leadAppId !== before.leadAppId)
 
     store.updateTeamFields(teamId, {
       ...(input.name !== undefined ? { name: input.name } : {}),
@@ -1296,6 +1308,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     // Lead change / structured-edge regen mutates the roster; re-project it to
     // joiners so they do not go stale (matches addMember/removeMember/setEdges).
     deps.onRosterMutated?.(teamId)
+    if (rosterChanged) deps.reportRoster?.(teamId, 'updated')
     return after
   }
 
@@ -1314,6 +1327,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     console.log(`${LOG_TAG} addMember: team=${teamId} app=${input.appId} name=${member.memberName} policy=${policy}`)
     emitUpdated(teamId, { team: requireTeam(teamId) })
     deps.onRosterMutated?.(teamId)
+    deps.reportRoster?.(teamId, 'updated')
     return member
   }
 
@@ -1359,6 +1373,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     console.log(`${LOG_TAG} member renamed: team=${teamId} app=${appId}`)
     emitUpdated(teamId, { team: requireTeam(teamId) })
     deps.onRosterMutated?.(teamId)
+    deps.reportRoster?.(teamId, 'updated')
     return true
   }
 
@@ -1423,6 +1438,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     console.log(`${LOG_TAG} removeMember: team=${teamId} app=${appId}`)
     emitUpdated(teamId, { team: requireTeam(teamId) })
     deps.onMemberRemoved?.(teamId, appId)
+    deps.reportRoster?.(teamId, 'updated')
   }
 
   function setEdges(teamId: string, edges: TeamEdge[]): void {
@@ -1568,6 +1584,9 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
   async function performDissolution(teamId: string, opts: { silent?: boolean; preserveInstalledMembers?: boolean }): Promise<void> {
     const team = store.getTeamById(teamId)
     if (!team) return
+    // Captured now, emitted only once the rows are gone — a failed dissolution
+    // keeps the team, so it must not also close its roster on the collector.
+    const reportDissolved = deps.captureDissolvedRoster?.(teamId) ?? null
     // A move or membership change while sessions stop may narrow cleanup, never expand it.
     const cleanupIds = new Set(opts.preserveInstalledMembers ? [] : store.listMembersByTeam(teamId)
       .filter(member => canRemoveMemberApp(member, team.owningSpaceId)).map(member => member.appId))
@@ -1621,6 +1640,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     for (const check of store.listChecksByTeam(teamId)) rt?.checks.cancelById(check.id)
     const sources = store.listSavedTeamSources(teamId)
     store.deleteTeam(teamId)
+    reportDissolved?.()
     for (const source of sources) emitUpdated(source.id, { team: requireTeam(source.id) })
     await rt?.teamFolders.remove(teamId, epochIds)
 

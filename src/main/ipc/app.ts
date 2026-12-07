@@ -688,7 +688,7 @@ export function registerAppHandlers(): void {
     appChatSend: async (request: AppChatRequest) => {
       try {
         // Built field by field, exactly as the HTTP route does: identity is derived, never taken.
-        const built = toAppChatRequest(request?.appId, request)
+        const built = toAppChatRequest(request?.appId, request, 'desktop')
         if (!built.ok) {
           console.warn(`[AppIPC] app:chat-send refused: appId=${request?.appId} ${built.error}`)
           return { success: false, error: built.error }
@@ -752,7 +752,7 @@ export function registerAppHandlers(): void {
         }
         const target = resolveUserInjectTarget(input.appId, input.conversationId)
         if (!target.ok) return { success: false, error: target.error }
-        const outcome = await injectIntoAppChatWhenLive(target.conversationId, message, { source: 'injection' }, references.references)
+        const outcome = await injectIntoAppChatWhenLive(target.conversationId, message, { source: 'injection' }, references.references, 'desktop')
         console.log(`[AppIPC] app:chat-inject: appId=${input.appId} conversationId=${input.conversationId} outcome=${outcome}`)
         return { success: true, data: { delivered: outcome === 'delivered', ...(outcome === 'stopped' ? { stopped: true } : {}) } }
       } catch (error: unknown) {

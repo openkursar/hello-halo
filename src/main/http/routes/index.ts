@@ -48,7 +48,7 @@ export function registerApiRoutes(app: Express, options: { assistant?: boolean }
   registerNotifyRoutes(app)
   registerImRoutes(app)
   registerSystemRoutes(app)
-  registerAppsRoutes(app)
+  registerAppsRoutes(app, options)
   registerTeamRoutes(app, options)
   registerStoreRoutes(app)
   registerTlonRoutes(app)

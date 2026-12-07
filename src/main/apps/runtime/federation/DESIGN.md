@@ -193,7 +193,10 @@ reconnect or election.
   whose version does not line up asks for the full roster (`roster-request`).
   A full roster goes out only on a structural change or a join; there is no
   periodic resend (the run-state liveness re-projection keeps sending statuses,
-  which is what exposes a missed one).
+  which is what exposes a missed one). `onMembershipChanged` is separate from
+  `onRosterChanged`: the latter also fires for run-state status updates, while
+  the former fires only when a join actually added members — the signal the
+  authority uses to report a cross-machine roster change to team telemetry.
 - Wakes and turn completions — `ctrl-feed.ts`. A node addresses each peer on its
   own feed, `ctrl:<peer>`, which only that peer reads and which prunes on that
   peer's ack alone.

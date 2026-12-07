@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BrowserWindowConstructorOptions, HandlerDetails, WebContents, WindowOpenHandlerResponse } from 'electron'
 
 const policy = vi.hoisted(() => ({ allowed: true }))
-const app = new EventEmitter()
+const app = Object.assign(new EventEmitter(), { getLocale: () => 'zh-CN' })
+const dialog = { showMessageBox: vi.fn() }
 const allContents: FakeContents[] = []
 let nextFrameId = 1
 const windows: FakeWindow[] = []
@@ -48,7 +49,7 @@ class FakeView {
     views.push(this)
   }
 }
-vi.mock('electron', () => ({ app, BrowserWindow: FakeWindow, WebContentsView: FakeView }))
+vi.mock('electron', () => ({ app, dialog, BrowserWindow: FakeWindow, WebContentsView: FakeView }))
 vi.mock('../../../src/main/services/browser-compatibility', () => ({ ensureBrowserCompatibility: compatibility.ensure }))
 vi.mock('../../../src/main/services/browser-policy.service', () => ({ isUrlAllowedByPolicy: () => policy.allowed }))
 const { configureBrowserPopups, popupTargetAllowed } = await import('../../../src/main/services/browser-popup')
@@ -127,12 +128,32 @@ describe('native browser popups', () => {
     expect(child.response.overrideBrowserWindowOptions?.webPreferences).toMatchObject({ session: opener.session, sandbox: true, contextIsolation: true, webSecurity: true, nodeIntegration: false, nodeIntegrationInWorker: false, nodeIntegrationInSubFrames: false, webviewTag: false, preload: '' })
   })
 
+  it('ignores a stale Leave after navigation starts or the popup is destroyed', async () => {
+    const opener = new FakeContents()
+    configure(opener)
+    for (const invalidate of [(child: ReturnType<typeof create>) => {
+      child.nativeContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    }, (child: ReturnType<typeof create>) => child.window.destroy()]) {
+      const child = create(opener)
+      let answer!: (result: { response: number }) => void
+      dialog.showMessageBox.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+      child.nativeContents.emit('-before-unload-fired', {}, false)
+      const signal = dialog.showMessageBox.mock.lastCall![1].signal
+      invalidate(child)
+      expect(signal.aborted).toBe(true)
+      answer({ response: 1 })
+      await flush()
+      expect(child.nativeContents.close).not.toHaveBeenCalled()
+    }
+  })
+
   it('keeps hidden ownership on descendants without creating startup windows', () => {
     const opener = new FakeContents()
     configure(opener, false)
     expect(windows).toHaveLength(0)
     const child = create(opener)
     expect(child.options.show).toBe(false)
+    expect(child.nativeContents.listenerCount('-before-unload-fired')).toBe(0)
     expect(create(child.nativeContents).options.show).toBe(false)
   })
 

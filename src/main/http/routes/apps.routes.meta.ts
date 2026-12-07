@@ -76,22 +76,29 @@ export const MODULE: RouteModuleMeta = {
     },
 
     // ── Install / uninstall / lifecycle ───────────────────────────────
-    // Generic installer: accepts any AppSpec (automation/mcp/skill) and only
-    // auto-activates automation apps. It shares manager.install() (and thus
-    // the same Zod validation) with create_automation_app, but skips: the
-    // authoring-guide gate (no guideConsulted check), forcing type='automation',
-    // and installRequiredSkills()-with-rollback (declared skill dependencies
-    // are never installed, and nothing is rolled back if they would have
-    // failed). For creating a digital human, create_automation_app is the
-    // only door; this endpoint remains the only way to install a raw
-    // mcp/skill AppSpec object outside the Store, so blocking it entirely
-    // has a real cost — flagged to Lead alongside the secret-leak question.
+    // Generic installer: accepts any AppSpec and only auto-activates automation
+    // apps. It is the only way to install an MCP server from a spec object
+    // outside the Store — no tool covers that, which is why it is exposed to
+    // the assistant. For the local AI, an automation spec follows the formal
+    // creation flow (declared skills installed, app rolled back on failure);
+    // MCP and skill specs keep the raw install. Authorized HTTP clients keep
+    // the raw contract for every type. The authoring-guide gate stays in
+    // create_automation_app; the notes below say to prefer it.
     'POST /api/apps/install': {
-      expose: 'wrapped',
+      expose: 'ai',
       group: 'digital-human',
-      summary: 'Install a digital human (or other app type) from its full definition (spec) object',
-      useInstead: 'create_automation_app',
-      bypassCost: 'the authoring-guide gate, forcing type to "automation", and automatic required-skill install with rollback on failure',
+      summary: 'Install an app from a full spec object: MCP server, skill, or digital human',
+      body: '{"spaceId":"$HALO_SPACE_ID","spec":{"spec_version":"1","name":"my-mcp","version":"1.0.0","author":"Halo","description":"My MCP server","type":"mcp","mcp_server":{"transport":"stdio","command":"npx","args":["-y","@modelcontextprotocol/server-everything"]}}}',
+      returns: '{success:true,data:{appId,activationWarning?}}  // activationWarning is present only when activating it failed (non-fatal)',
+      impact: 'reversible',
+      notes: [
+        'spec uses the same schema as the Halo app: name, version, author, description and type (mcp | skill | automation | extension) are required. An MCP server launches through spec.mcp_server — stdio uses command/args/env, sse and streamable-http put the URL in command and use headers. The sibling userConfig object carries values for spec.config_schema fields; for an MCP server they are merged into the process env.',
+        'spaceId is the workspace to install into (ids from GET /api/spaces). null or omitted installs globally, which only an MCP server or skill allows; a digital human needs a real workspace.',
+        'When the local assistant installs a digital human (type "automation") here, it gets the same required-skill install and rollback as create_automation_app: declared skills are installed after the app, and the app is removed if one fails. The authoring-guide precondition is still only enforced by that tool — read the guide first and prefer create_automation_app when it is available. Use update_automation_app to change one afterwards.',
+        'Only an automation is activated here. An MCP server or skill is installed and becomes available to a new conversation; say that, rather than telling the user it is ready right away.',
+        '409 ALREADY_INSTALLED: the same name is already installed in the target scope — uninstall that one or choose another name. success:false with the skill error when a declared skill cannot be installed (the digital human is not kept). 403 MCP_COMMAND_BLOCKED: the MCP command is on this build\'s blacklist. 403 MCP_REMOTE_INSTALL_FORBIDDEN: this build forbids installing MCP over HTTP — tell the user to add it in the Halo app and do not retry.',
+        'Never write a credential the user has not given you into spec.mcp_server.env/headers or userConfig; ask for it and let them confirm it.',
+      ].join('\n'),
     },
     'DELETE /api/apps/:appId': {
       expose: 'ai',

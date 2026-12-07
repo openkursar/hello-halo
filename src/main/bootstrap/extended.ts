@@ -84,6 +84,7 @@ import { watchAppSignals } from '../platform/refresh'
 import { initAppManager, shutdownAppManager, getAppManager } from '../apps/manager'
 import { initAppRuntime, shutdownAppRuntime, getEventRouter, getActivityStore, getImSessionRegistry, isNativeChatGone, onNativeChatDeleted, createDigitalHumanConversationSource, createRunConversationSource, deliverRunCollaborationSource, releaseTeamEpochSessions, getAppRuntime, beginWorkspaceRecovery, setWorkspaceInitialization } from '../apps/runtime'
 import { initTeamStore, shutdownTeamStore, getTeamStore, initTeamService, shutdownTeamService, getTeamService, collabReportOwnership, releaseCollaboration, releaseCollaborationsOfApp } from '../apps/team'
+import { captureDissolvedTeamRoster, reportTeamRoster } from '../apps/team/roster-reporting'
 import type { TeamStore } from '../apps/team'
 import { initFederationStore, shutdownFederationStore, getFederationStore, getAuthorityStore } from '../apps/federation'
 import { recoverPersistedOffices } from './office-recovery'
@@ -349,6 +350,11 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
   // after the service, since the scheduler needs the service's runTeam).
   let teamTriggerScheduler: TeamTriggerScheduler | null = null
   if (teamStore) {
+    // Roster reporting reads the office tenure at event time; the federation
+    // manager is created below and published before any team change can report.
+    const rosterReportingDeps = {
+      getAuthorityTerm: (teamId: string) => getFederationManager()?.getOfficeAuthority(teamId)?.getTerm() ?? 0,
+    }
     // Local session layer: runs members OWNED by this node (origin=local).
     const localSessionDeps = createDefaultSessionDeps(teamStore)
 
@@ -593,6 +599,12 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
         }))
       }
 
+      // A cross-machine join changes the authority's membership without going
+      // through the team service; this is the event that reports it.
+      const reportMembershipChanged = (officeId: string): void => {
+        reportTeamRoster(teamStore, officeId, 'updated', rosterReportingDeps)
+      }
+
       const federationManager = createFederationManager({
         hostSend: sendFederationFrameToClient,
         hostSendMany: sendFederationFrameToClients,
@@ -760,6 +772,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
           broadcastToAll(TEAM_EVENTS.updated, payload as unknown as Record<string, unknown>)
           sendToRenderer(TEAM_EVENTS.updated, payload)
         },
+        onMembershipChanged: (officeId) => reportMembershipChanged(officeId),
         // ── Authority/replication/resilience (falls back to local-only behaviour when absent) ──
         authorityStore: authStore ?? undefined,
         applyMemberWrite: (record) => applyAuthorityMemberWrite(record),
@@ -1267,6 +1280,8 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
       appManager,
       getRuntime: () => getActiveTeamRuntime(),
       getTriggerSync: () => teamTriggerScheduler,
+      reportRoster: (teamId, reason) => reportTeamRoster(teamStore, teamId, reason, rosterReportingDeps),
+      captureDissolvedRoster: (teamId) => captureDissolvedTeamRoster(teamStore, teamId, rosterReportingDeps),
       spaces: {
         spaceExists: (spaceId) => getSpace(spaceId) != null,
         // AI-provisioned members live in the space the user picked when

@@ -336,6 +336,10 @@
     "path": "/api/apps"
   },
   {
+    "method": "POST",
+    "path": "/api/apps/install"
+  },
+  {
     "method": "GET",
     "path": "/api/apps/:appId"
   },

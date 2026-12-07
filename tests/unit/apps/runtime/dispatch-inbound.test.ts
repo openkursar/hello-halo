@@ -158,6 +158,7 @@ vi.mock('../../../../src/main/services/agent', () => ({
 }))
 vi.mock('../../../../src/main/foundation/product-config', () => ({
   getImChannelsPermissionDefaults: vi.fn(() => undefined),
+  getTelemetryConfig: () => undefined,
 }))
 // ── Team coordination layer (team-backed instances) ──
 // Mutable so a test can stand up a team + roster; both absent by default, which
@@ -168,6 +169,7 @@ let collaborationSource = false
 const cancelledHumanRequests = new Set<string>()
 vi.mock('../../../../src/main/apps/team', () => ({
   getTeamStore: () => teamStore,
+  reportingTeamName: () => undefined,
   getTeamService: () => ({
     getCollabForConversation: () => collaborationSource ? { teamId: 'collaboration' } : null,
     participants: { requestAllowed: (id: string) => /^[a-f0-9-]{36}$/i.test(id) && !cancelledHumanRequests.has(id) },

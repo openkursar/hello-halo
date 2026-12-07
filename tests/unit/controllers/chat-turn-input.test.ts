@@ -47,6 +47,8 @@ describe('toAppChatRequest', () => {
       request: {
         appId: 'app-1',
         humanInput: true,
+        messageId: expect.any(String),
+        clientChannel: 'http_api',
         spaceId: 's',
         message: 'hi',
         conversationId: 'app-chat:app-1',

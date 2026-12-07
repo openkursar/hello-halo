@@ -18,6 +18,8 @@ src/main/services/analytics/
 │                            # trackErrorSurface
 ├── types.ts                 # AnalyticsEvent*, UserContext, AnalyticsConfig, AnalyticsProvider
 ├── error-code.ts            # Shared deriveErrorCode helper (privacy-safe first token)
+├── team-events.ts           # Team usage event contract + stable event ids
+├── product-projection.ts    # Fields ordinary product channels may receive
 ├── index.ts                 # Public re-exports
 ├── snapshot.ts              # Startup snapshot + run replay (one-shot per launch)
 ├── providers/
@@ -36,8 +38,15 @@ src/main/services/analytics/
 - `analytics.init()` — called exactly once from `main/index.ts` after
   `app.whenReady()`. Loads config, builds `UserContext`, initializes every
   provider that has credentials.
-- `analytics.track(name, properties?)` — fire-and-forget event entry point.
-  Dropped silently (with a throttled warning) when init has not completed.
+- `analytics.track(name, properties?)` — the product event entry point. It
+  targets channels whose `purposes` include `product`; each channel's
+  `project()` produces the payload that channel may receive. Dropped silently
+  (with a throttled warning) when init has not completed.
+- `analytics.trackDiagnostic(name, properties?)` — the diagnostic entry
+  (performance only). It targets channels whose `purposes` include `diagnostic`,
+  so product channels never see process/memory events and no event-name prefix
+  routing exists. The product `track()` refuses a stray `perf.*` name rather
+  than letting it reach product channels.
 - `analytics.destroy()` — called from `cleanupExtendedServices`. Triggers
   provider teardown (Telemetry flushes its batching queue).
 - `analytics.whenSettled(timeoutMs)` — returns a promise that resolves once
@@ -158,12 +167,92 @@ may leave the process. A gate implemented at the collection point cannot
 be varied per product variant and drifts out of sync with the naming
 convention it filters on.
 
+### Team usage reports (`team.*`, `digital_human.communication.*`)
+
+Team activity is product behavior, so these are product events: `analytics.track`
+from the collection point, no feature flag, no field-completeness gate and no
+old-team backfill. A product channel's `project()` decides which fields it may
+see; run and roster events reach product channels, while per-message
+communication is collected for the authorised collector only (see below).
+Existing events pass through unchanged, so GA/Baidu keep exactly the payloads
+they had before this feature.
+
+- GA/Baidu receive the run and roster projection defined in
+  `product-projection.ts`: run trigger/status/duration, roster status/change/time
+  plus member counts. `teamId`, `teamName`, `memberName`, `appId`, `runId`,
+  `messageId`, `eventId` and the roster member array are removed.
+- Per-message communication is not projected to product channels. Those channels
+  already receive `message.sent` / `message.received` for the same human-facing
+  chats; forwarding every communication event would add one GA request and one
+  Baidu IPC hop per message without adding a new product dimension.
+- Telemetry receives the full event, subject to its existing `EVENT_WHITELIST`
+  and `allowedSensitiveFields`. It can join runs/messages by team and member.
+- A paged roster contributes only its first page to product channels, so page
+  count never becomes team count. Baidu's `_trackEvent` bridge carries only
+  category/action/label/value, so it provides an event-level count and not the
+  projected dimensions; GA carries the projection in its params.
+
+`eventId` is a deterministic hash of the logical event (team, authority term,
+roster revision/page, run id, message id), so a duplicated delivery reuses the
+same id and the collector can store it idempotently. Every event carries
+`schemaVersion: 1`.
+
+| Event | Emitted when | Key fields |
+|---|---|---|
+| `team.roster.snapshot` | The authority changes a formal team's name/roster/lead or dissolves it. Paged at 50 members; an empty roster is one page. Every page is a complete snapshot of its revision, so a member present in an earlier revision and absent from a later one is a departure — the collector keeps their activity history without a second "left" event. | `teamId`, `teamName`, `teamCreatedAt` (original), `teamStatus`, `changeReason`, `authorityTerm`, `rosterRevision`, `pageIndex`, `pageCount`, `memberCount`, `leadCount`, `systemCoordinatorCount`, `members[]` |
+| `team.member.run.started` / `.finished` | A team-session turn actually starts / ends. One per engine turn, however many model/tool rounds it makes. | `teamId`, `teamName`, `appId`, `runId`, `triggerType` / `status`, `durationMs` |
+| `digital_human.communication.message` | A human message is accepted by the receiver, a digital human's reply/question is written or accepted by the platform, or a directed teammate message is accepted by its target. | `messageId`, `scope`, `teamId?`, `teamName?`, `sender*`, `recipient*`, `channel`, `imProvider?`, `messageKind` |
+
+Collection points follow the delivery boundary, not the click:
+
+- **Roster** — `apps/team/roster-reporting.ts`. Only a locally hosted, formal
+  team (not a joined replica, not an ephemeral collaboration) reports. The
+  persisted `teams.roster_revision` advances with each reported change. There is
+  no old-team baseline: an existing team enters the report on its first roster
+  change. A dissolve is emitted only after the rows are actually deleted.
+- **Runs** — `apps/runtime/app-chat.ts` emits a start immediately before the
+  engine turn is sent (after queueing, so a message held back before dispatch
+  never counts), and a finish in the turn's `finally`. A team timeout maps to
+  `timed_out`; a deliberate stop to `stopped`; an escalation to
+  `waiting_for_human`. The executor's machine emits, never the relay.
+- **Human → digital human** — `apps/runtime/app-chat-delivery.ts` for desktop,
+  remote web/mobile and direct HTTP (client channel travels on `AppChatRequest`);
+  `apps/runtime/dispatch-inbound.ts` counts each original IM message before a
+  busy-window merge, and the live-turn injection counts a real-time addition.
+  IM `/stop`, `/clear`, reminders, automation input and space chat do not go
+  through these paths.
+- **Digital human → human** — an IM reply is counted after the platform accepts
+  it; a native/remote reply after the turn's sink wrote it. A team
+  `report_to_user` escalation is a `decision`, and a standalone run's final
+  report is a `reply`; an IM escalation is counted once, as the reply the
+  platform receives (the report tool is told to suppress its own count).
+- **Digital human → digital human** — the *target* machine counts it when its
+  mailbox accepts the envelope (`app-chat-delivery`, or the mid-turn injection
+  in `apps/runtime/team/index.ts`). The bus envelope id and sender travel on the
+  record's provenance metadata (`teamMessageId`, `teamFromAppId`). Runtime wakes,
+  periodic checks and turn-end notices are not teammate messages; a decision
+  answer is marked `teamHumanAnswer` and skipped. The sender side emits nothing,
+  so a relay or a redelivery cannot double count.
+
+Privacy: `teamId`, `teamName`, `memberName`, `messageId`, `senderAppId`,
+`recipientAppId` and `recipientAppName` are global sensitive keys; `appId` and
+`runId` are event-scoped so existing events keep their meaning. The roster array
+is validated per item by `sanitizeRosterMembers` — unknown fields never ship.
+No message body, natural-person identity, chat/group id, task title, duty, path
+or credential enters these events.
+
+Performance: the hot path allocates one event object and calls the existing
+fire-and-forget batched provider (no network wait, no per-message request).
+`tests/unit/services/analytics/team-overhead.bench.test.ts` keeps a generous
+ceiling on a 10,000-message / 5,000-member check.
+
 ### Performance events (`perf.*`)
 
 `perf.heartbeat`, `perf.process_crash`, `perf.crash_snapshot`, `perf.memory_pressure` are emitted by
-`services/perf/perf-reporting.ts` from the health resource samples (never measured separately). They are
-operational diagnostics, so `providersForEvent` routes every `perf.*` name to the **Telemetry provider only** —
-never GA / Baidu. Properties are numbers, booleans and fixed enums, each key listed in `EVENT_WHITELIST`; the
+`services/perf/perf-reporting.ts` from the health resource samples (never measured separately). They use the
+**diagnostic entry** (`analytics.trackDiagnostic`), which only targets channels whose `purposes` include
+`diagnostic` — currently the self-hosted Telemetry provider. Product `track()` never sees them, so no prefix
+matching is involved. Properties are numbers, booleans and fixed enums, each key listed in `EVENT_WHITELIST`; the
 authoritative schema for the backend is `local_docs/perf-impl/perf-telemetry-schema.md`. Crash evidence is
 persisted before it can be lost (`session.lock` exit reason, `halo-pre-crash-<ts>.json` next to the minidumps) and
 reported once on the next launch.
@@ -383,10 +472,13 @@ fields via `scripts/release/verify-inputs.mjs` (declared per variant in
 
 ## Extension points
 
-- **Adding a provider**: implement `AnalyticsProvider`, register in
+- **Adding a provider**: implement `AnalyticsProvider`, declare whether it
+  serves `product`, `diagnostic` or both via `purposes`, register in
   `AnalyticsService.initProviders()`, add its identifier fields to the
   `product.json` schema/`ProductConfig` and read them in
-  `loadProviderConfig()`.
+  `loadProviderConfig()`. A product channel that must hide fields from the new
+  team events implements `project()`; existing events should pass through
+  unchanged.
 - **Adding an event or a property**: register the name in
   `AnalyticsEvents` and add/extend its `EVENT_WHITELIST` entry in
   `providers/telemetry.ts`. A property missing from the whitelist is
@@ -394,10 +486,16 @@ fields via `scripts/release/verify-inputs.mjs` (declared per variant in
   step that is easy to forget and impossible to notice afterwards. If the
   new key is user-authored or user-identifiable, add it to
   `SENSITIVE_KEYS` too, and expect it to ship only where
-  `product.json.telemetry.allowedSensitiveFields` permits it.
+  `product.json.telemetry.allowedSensitiveFields` permits it. When a key has an
+  established non-sensitive meaning under another event (`appId`, `runId`),
+  use `EVENT_SENSITIVE_KEYS` to gate it for the new event only.
 - **Adding a renderer event**: the above, plus `RENDERER_ALLOWED_EVENTS`
   in `ipc/analytics.ts` — events outside it are rejected at the IPC/HTTP
   boundary.
 - **Adding a subscriber domain**: add a new file under `subscribers/`
   following the pattern of `apps.subscriber.ts` — return an unsubscribe
   function, isolate every handler with try/catch.
+
+Exercise each affected entry point with a mock collector. Verify required
+fields arrive and sensitive fields are absent unless explicitly allowed for
+that build and destination.

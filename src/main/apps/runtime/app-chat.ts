@@ -33,6 +33,14 @@ import { randomUUID } from 'crypto'
 import { getAppManager } from '../manager'
 import { analytics } from '../../services/analytics/analytics.service'
 import { AnalyticsEvents } from '../../services/analytics/types'
+import {
+  trackDigitalHumanCommunication,
+  trackTeamMemberRunFinished,
+  trackTeamMemberRunStarted,
+  type TeamMemberRunStatus,
+  type TeamMemberRunTriggerType,
+} from '../../services/analytics/team-events'
+import { TEAM_TURN_TIMEOUT_ERROR } from '../../../shared/apps/team-turn-timeout'
 import { resolvePermission, type AppChatEngineMetadata, type AppChatTranscriptPage } from '../../../shared/apps/app-types'
 import { getTaskStateService } from '../../platform/task-state'
 import { resolveMemoryLayout, type MemoryCallerScope, type TopicsTree } from '../../platform/memory'
@@ -160,7 +168,7 @@ import { prepareAppEngineSession, resolveAppSessionEngine } from './engine-selec
 import type { Thought, TranscriptMessage, TranscriptPageRequest, TranscriptProvenance } from '../../../shared/types/transcript'
 import { getAppMemoryService, getActivityStore } from './index'
 import { resolveExecutionEnvironment, validateExecutionEnvironment, legacySessionEnvironmentKey, resolveChatEnvironment, appChatRunId, validateEnvironmentConnections } from './execution-environment'
-import { getTeamStore, getTeamService } from '../team'
+import { getTeamStore, getTeamService, reportingTeamName } from '../team'
 import { resolveParticipantExecution } from './team/participant-execution'
 import { listStandingTeams } from './standing-teams'
 import {
@@ -192,7 +200,7 @@ import { getPendingConversationInputIds } from '../../services/conversation-inte
 import { holdConversationAfterStop } from '../../services/conversation-interop'
 import { getKnowledgeReadDirsForApp } from '../../services/tlon'
 import { getImStreamHandle, clearImStreamHandle } from './im-stream-registry'
-import { createAppChatDelivery, isPersonRequest } from './app-chat-delivery'
+import { createAppChatDelivery, isPersonRequest, reportAdmittedCommunication } from './app-chat-delivery'
 import { awaitWorkspaceDrain, pendingWorkspaceChange, pendingWorkspaceRecovery } from './workspace-admission'
 export { getAppChatConversationId, buildImSessionKey }
 
@@ -237,6 +245,10 @@ const turnSenders = new Map<string, ImPermissionContext | undefined>()
 export interface AppChatRequest {
   /** Host-assigned identity for a human input, carried through admission and queuing. */
   collaborationRequestId?: string
+  /** One logical message's identity, retained across queueing and redelivery. */
+  messageId?: string
+  /** The client path this message actually arrived through, set by the transport. */
+  clientChannel?: 'desktop' | 'remote_web' | 'mobile_app' | 'http_api'
   /** Host-only return from this member's private assistant, not a new shared-team assignment. */
   internalAssistantResult?: boolean
   /** Set only by authenticated input adapters; never copied from client request fields. */
@@ -413,6 +425,25 @@ export function deriveRunId(conversationId: string, appId: string): string {
   return appChatRunId(conversationId, appId)
 }
 
+/** What started a team member's run, from the turn context and its epoch. */
+function teamMemberRunTrigger(
+  teamContext: TeamTriggerContext,
+  epochTrigger: import('../../../shared/apps/team-types').TeamRunTriggerType | undefined
+): TeamMemberRunTriggerType {
+  if ((teamContext as TeamTriggerContext & { humanAnswer?: boolean }).humanAnswer) return 'human_message'
+  const kind = teamContext.kind ?? (teamContext.personalChat ? 'human_message' : undefined)
+  if (kind === 'human_message' || kind === undefined) return 'human_message'
+  if (kind === 'run_start') {
+    if (epochTrigger === 'schedule') return 'schedule'
+    if (epochTrigger === 'event' || epochTrigger === 'http') return 'event'
+    if (epochTrigger === 'manual') return 'manual_task'
+    return 'unknown'
+  }
+  if (kind === 'message') return teamContext.fromAppId ? 'agent_message' : 'system'
+  if (kind === 'periodic_check' || kind === 'member_stopped') return 'system'
+  return 'unknown'
+}
+
 /** Registry coordinates (channel/chatId/chatType) a conversationId maps to. */
 interface SessionRegistryTarget {
   channel: string
@@ -585,7 +616,19 @@ export function sendAppChatMessage(request: AppChatRequest): Promise<void> {
     getTeamService()?.participants.beginRequest(conversationId, requestId)
     request = { ...request, teamContext: { ...context, requestId } }
   }
-  if (request.turnStart) return startAppChatMessage(request)
+  if (request.turnStart) {
+    // The caller already holds this conversation for the turn; that hold is
+    // the admission, so the mailbox callback has no later delivery to report.
+    if (!request.turnStart.cancelled) {
+      try { reportAdmittedCommunication(request) } catch (error) {
+        console.error('[AppChat] Communication accounting failed:', error)
+      }
+      try { request.onAdmitted?.('dispatched') } catch (error) {
+        console.error('[AppChat] Admission callback failed:', error)
+      }
+    }
+    return startAppChatMessage(request)
+  }
   chatDelivery ??= createAppChatDelivery(startAppChatMessage)
   return chatDelivery.send(request)
 }
@@ -1245,6 +1288,13 @@ async function runAppChatTurn(
     sdkOptions.allowDangerouslySkipPermissions = inherited.allowDangerouslySkipPermissions === true
     if (inherited.allowedTools) sdkOptions.allowedTools = [...inherited.allowedTools]
     sdkOptions.disallowedTools = [...new Set([...(sdkOptions.disallowedTools ?? []), ...(inherited.disallowedTools ?? [])])]
+    if (engineId === 'halo' && inherited.disabledMcpTools) {
+      const denied = new Map<string, string[]>(Object.entries(sdkOptions.disabledMcpTools ?? {}))
+      for (const [server, names] of Object.entries(inherited.disabledMcpTools)) {
+        denied.set(server, [...new Set([...(denied.get(server) ?? []), ...names])])
+      }
+      sdkOptions.disabledMcpTools = Object.fromEntries(denied)
+    }
   }
 
   withholdWebSearchBuiltins(sdkOptions, webSearch)
@@ -1543,6 +1593,9 @@ async function runAppChatTurn(
   let turnFailure: string | null = null
   let finalReply: string | undefined
   let stoppedOnTheWay = false
+  // One team-member execution's reporting identity; set once the engine turn
+  // is actually about to be sent, and closed in the finally below.
+  let memberRun: { runId: string; startedAt: number; teamName?: string } | undefined
   const endStoppedOnTheWay = (): void => {
     stoppedOnTheWay = true
     imStreamHandle?.dispose?.()
@@ -1806,6 +1859,28 @@ async function runAppChatTurn(
         await sessionLease.send({ type: 'user', message: { role: 'user', content: messageContent } } as any, error => reportPreInitFailure(error as Error))
       }
       dispatchAccepted = true
+      // The engine accepted the message: from here this is one actual run,
+      // however many model/tool rounds it takes. A send that failed never ran.
+      if (startedTeamSession && teamContext) {
+        try {
+          const store = getTeamStore()
+          const teamName = reportingTeamName(startedTeamSession.teamId)
+          const epochTrigger = typeof store?.getEpochById === 'function'
+            ? store.getEpochById(teamContext.epochId)?.triggerType
+            : undefined
+          memberRun = { runId: randomUUID(), startedAt: Date.now(), teamName }
+          trackTeamMemberRunStarted({
+            teamId: startedTeamSession.teamId,
+            ...(teamName ? { teamName } : {}),
+            appId: startedTeamSession.appId,
+            runId: memberRun.runId,
+            triggerType: teamMemberRunTrigger(teamContext, epochTrigger),
+          })
+        } catch (error) {
+          // Reporting is a side channel; the engine turn already started.
+          console.warn(`[AppChat][${appId}] Could not record the team run start:`, error)
+        }
+      }
       orgReminder.delivered()
       if (!opensWithSlashCommand(message)) workspaceNotice.delivered()
     } catch (sendErr) {
@@ -1816,6 +1891,28 @@ async function runAppChatTurn(
 
     await round.done
     while (hasPendingSessionInput(conversationId)) await sink.observeLiveTurn({}).done
+
+    // A reply the person receives in Halo. IM replies are counted when the
+    // platform accepts them (dispatch-inbound); a teammate-driven turn has no
+    // human recipient of its own.
+    const replyContext = teamContext as (TeamTriggerContext & { humanAnswer?: boolean }) | undefined
+    const humanFacingTurn = request.humanInput === true || replyContext?.personalChat === true
+      || replyContext?.kind === 'human_message' || replyContext?.kind === 'run_start'
+      || replyContext?.humanAnswer === true
+    if (!imSession && humanFacingTurn && finalReply && finalReply.trim()) {
+      const replyTeamName = teamContext ? reportingTeamName(teamContext.teamId) : undefined
+      trackDigitalHumanCommunication({
+        messageId: randomUUID(),
+        scope: teamContext ? 'team' : 'standalone',
+        ...(teamContext ? { teamId: teamContext.teamId } : {}),
+        ...(replyTeamName ? { teamName: replyTeamName } : {}),
+        senderType: 'digital_human',
+        recipientType: 'human',
+        senderAppId: app.id,
+        channel: request.clientChannel ?? 'unknown',
+        messageKind: 'reply',
+      })
+    }
 
     console.log(`[AppChat][${appId}] Chat message processed successfully`)
   } catch (error: unknown) {
@@ -1869,6 +1966,29 @@ async function runAppChatTurn(
     // A TEAM-session turn ended — bus-driven, human 1:1, or IM alike.
     const endedTeamSession = parseTeamSessionKey(conversationId)
     if (endedTeamSession) {
+      // Consumed once: the turn-end report and the run status must agree on
+      // whether a hard stop was intentional.
+      const stoppedByIntent = turnFailure ? consumeIntentionalStop(conversationId) : false
+      if (memberRun) {
+        let status: TeamMemberRunStatus = 'completed'
+        if (turnFailure) {
+          status = turnFailure === TEAM_TURN_TIMEOUT_ERROR
+            ? 'timed_out'
+            : stoppedByIntent ? 'stopped' : 'failed'
+        } else if (stoppedOnTheWay) {
+          status = 'stopped'
+        } else if (round?.askedUser) {
+          status = 'waiting_for_human'
+        }
+        trackTeamMemberRunFinished({
+          teamId: endedTeamSession.teamId,
+          ...(memberRun.teamName ? { teamName: memberRun.teamName } : {}),
+          appId: endedTeamSession.appId,
+          runId: memberRun.runId,
+          status,
+          durationMs: Math.max(0, Date.now() - memberRun.startedAt),
+        })
+      }
       // Whether this member still owes its own person an answer is recomputed
       // here, not pushed from wherever the escalation was routed: this is the one
       // point every team-turn path converges on, and most of them (a teammate's
@@ -1893,7 +2013,7 @@ async function runAppChatTurn(
           ...endedTeamSession,
           // A deliberately retired engine can reject through the same path as a crash.
           fate: turnFailure
-            ? consumeIntentionalStop(conversationId)
+            ? stoppedByIntent
               ? { kind: 'stopped' }
               : { kind: 'error', message: turnFailure }
             : stoppedOnTheWay ? { kind: 'stopped' } : { kind: 'ended' },

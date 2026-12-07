@@ -94,6 +94,8 @@ export interface TeamRow {
   /** Coordinating space conversation of an ephemeral team; migration v18. */
   coordinator_conversation_id: string | null
   saved_team_id: string | null
+  /** Roster reporting revision; migration v29. Persisted across restarts. */
+  roster_revision: number
 }
 
 /** Row shape from the `team_members` table. */
@@ -318,6 +320,9 @@ export interface TeamStore {
   /** Cleanup shares the deletion transaction and must propagate failures. */
   setWorkRemovedHandler(handler: (teamId: string, epochId?: string) => void): void
   deleteTeam(teamId: string): boolean
+  /** Persistently advance the roster reporting revision and return the new value. */
+  bumpRosterRevision(teamId: string): number
+  getRosterRevision(teamId: string): number
 
   // ── team_members ──────────────────────────────
   addMember(member: TeamMember): void

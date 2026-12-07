@@ -1,39 +1,18 @@
 /**
- * What create_automation_app and update_automation_app do with a digital
- * human's skill dependencies. The AI declares them; these only normalize the
- * ids, pick which still need installing, and phrase what the AI should check —
- * never adding a dependency on its behalf.
+ * What creating or updating a digital human does with its skill dependencies:
+ * normalize the ids, pick which still need installing, and phrase what to
+ * check — never adding a dependency on its behalf.
  *
  * Pure over the loadable skills and a Store lookup the caller passes in.
  */
 
-import type { AutomationSpec } from '../spec'
-import type { SkillDependency } from '../../../shared/apps/spec-types'
-import { findReferencedSkillNames, skillDependencyId } from '../../../shared/apps/skill-references'
-import { findLoadableSkill, findUndeclaredSkills, normalizeSkillDependencies, type LoadableSkill } from '../skill-discovery'
+import type { AutomationSpec } from './spec'
+import type { SkillDependency } from '../../shared/apps/spec-types'
+import { findReferencedSkillNames, skillDependencyId } from '../../shared/apps/skill-references'
+import { findLoadableSkill, findUndeclaredSkills, type LoadableSkill } from './skill-discovery'
 
 /** Whether installers can fetch `id` from the Store. */
 export type StoreSkillLookup = (id: string) => boolean
-
-/**
- * A spec about to be created: its dependencies normalized, the ones this space
- * cannot load yet (installed right after creation), and the local skills its
- * prompt names without declaring.
- */
-export function prepareCreatedSkills(spec: AutomationSpec, loadable: LoadableSkill[]): {
-  spec: AutomationSpec
-  toInstall: SkillDependency[]
-  undeclared: string[]
-} {
-  const normalized: AutomationSpec = spec.requires?.skills
-    ? { ...spec, requires: { ...spec.requires, skills: normalizeSkillDependencies(spec.requires.skills, loadable) } }
-    : spec
-  return {
-    spec: normalized,
-    toInstall: (normalized.requires?.skills ?? []).filter(dep => !findLoadableSkill(loadable, dep)),
-    undeclared: findUndeclaredSkills(normalized, loadable).map(skill => skill.id),
-  }
-}
 
 /** A hint for a failed dependency install, when some id names nothing the Store serves. */
 export function createFailureHint(toInstall: SkillDependency[], isListed: StoreSkillLookup): string {

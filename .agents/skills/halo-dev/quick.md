@@ -93,7 +93,14 @@
       hot paths (stream/IPC events, per tool call/request, render) emit no
       production logs.
 
-13. **Chat turn-level features must cover every chat entry point.**
+13. **Verify telemetry for critical flows.** When a critical flow changes,
+    verify that every affected entry point sends the expected events and required fields.
+    Reuse existing events and data; never block user interactions. Open-source builds
+    must not send sensitive fields. Enterprise builds may send explicitly allowlisted
+    sensitive fields (`telemetry.allowedSensitiveFields`) only to their internal collector.
+    Never send credentials or raw user content.
+
+14. **Chat turn-level features must cover every chat entry point.**
     - Cross-cutting turn behavior (images/attachments, thinking, context injection, message assembly) must live in a shared module under `services/agent/` (the `message-utils.ts` / `image-attachments.ts` pattern); entry points only add thin wiring.
     - Entry-point checklist — verify each one when adding/changing a turn feature:
       - `services/agent/send-message.ts` — space (main) chat (in-process MCP servers are
@@ -103,7 +110,7 @@
     - Request shapes crossing renderer→main must use a shared type; never re-declare them inline per surface (the `media_type`/`mediaType` shape fork shipped a broken field for months because three inline declarations drifted).
     - A feature that works in space chat but not digital-human chat is a bug, not a scope decision — unless the exclusion is explicit and documented.
 
-14. **IM providers are plug-ins, not first-class code.**
+15. **IM providers are plug-ins, not first-class code.**
     - Adding support for a new IM = create one new `<brand>.provider.ts` under `src/main/apps/runtime/im-channels/`.
     - Never modify `ImChannelManager`, `dispatch-inbound.ts`, or any existing provider when adding support.
     - Never introduce provider-specific branches (`if (type === 'xxx')`) in generic code paths — put the logic in a provider method.
@@ -112,7 +119,7 @@
     - Brand-specific IPC files (`ipc/wecom-bot.ts`, etc.) only expose unique setup/auth flows (QR login, token refresh). Generic channel operations go in `ipc/im-channels.ts` / `ipc/im-sessions.ts`.
     - See `ARCHITECTURE.md §22` for the full contract and recipe.
 
-15. **Performance and scale rules are architecture, not polish.**
+16. **Performance and scale rules are architecture, not polish.**
     - Before touching a hot path (streaming render, IPC/WS events, file watching, Canvas
       viewers, engine sessions, crash recovery, federation sync, any cache), read
       `references/performance-and-scale.md`.
@@ -141,7 +148,7 @@
 | Change cross-node offices (join/presence/wake/replication/feeds/gateway) | **Read `src/main/apps/runtime/federation/DESIGN.md` + `log/DESIGN.md` first** | `manager.ts`/`coordinator.ts`/`ctrl-feed.ts`/`session-feed.ts`, `apps/federation/*`, `tests/unit/apps/runtime/federation/*`; then the cluster tier (§5) |
 | Change what a NON-OWNER caller may make a digital human do (IM guest / teammate) | `src/shared/apps/capability-policy.ts` (vocabulary) + `src/main/apps/runtime/capability-policy.ts` (enforcement) | ONE call site in `apps/runtime/app-chat.ts` (`applyCapabilityPolicy`); the per-call gate + owner's record is `apps/runtime/delegation-gate.ts`; the UI is `components/capability/CapabilityPolicyFields.tsx`, used by BOTH settings screens. Never fork the two scenarios. |
 | Change what a request from outside may make a team member do, or where a request counts as coming from | **Read `src/main/apps/runtime/team/DESIGN.md` § "Where a request came from" first** | `TeamTriggerContext.origin` (`'colleague'` / `'guest'`, absent = the owner's own) is read per turn, never remembered. It is stamped ONLY at a node boundary (`federation/session-deps.ts withExternalOrigin`, `apps/team` `sendToMember` for the office-credential 1:1, `apps/runtime/dispatch-inbound.ts` for a guest of a team-fronted IM chat) and travels only on what a restricted turn sets or asks (check rows, escalation records) and, for a guest's request only, on its `team_send`s (`team-tools` → `message-bus`) — a colleague's stops at the member it reached. "Grants everything" has one definition (`shared/apps/capability-policy.ts grantsEverything`/`colleagueReach`), shared with the settings screens. A new path that starts a team turn must answer where it came from, or it defaults to "the owner started it". |
-| **Add a chat turn-level feature** (attachments, thinking, context injection, ...) | Shared module under `services/agent/` first | Then wire EVERY entry point per hard rule 13: `send-message.ts`, `apps/runtime/app-chat.ts`, `apps/runtime/execute.ts` |
+| **Add a chat turn-level feature** (attachments, thinking, context injection, ...) | Shared module under `services/agent/` first | Then wire EVERY entry point per hard rule 14: `send-message.ts`, `apps/runtime/app-chat.ts`, `apps/runtime/execute.ts` |
 | **Support a new IM platform** | New file: `src/main/apps/runtime/im-channels/<brand>.provider.ts` | Register in `runtime/index.ts`, extend `ImChannelType` in `shared/types/im-channel.ts`. **Do NOT touch `manager.ts` / `dispatch-inbound.ts`.** Only add `ipc/<brand>.ts` if the brand has unique setup/auth flow. |
 | Change generic IM channel lifecycle / session mgmt | `src/main/apps/runtime/im-channels/manager.ts` / `dispatch-inbound.ts` | `ipc/im-channels.ts`, `ipc/im-sessions.ts`, `shared/types/im-channel.ts`. Must remain provider-agnostic. |
 | **Support a new registry source protocol** | **Read `src/main/store/DESIGN.md` first**, then new file: `src/main/store/adapters/<protocol>.adapter.ts` | One `case` in `adapters/index.ts`, one entry in `STORE_SOURCE_TYPES` (`shared/store/store-types.ts` — the type and the config-validation enum both derive from it). **Do NOT branch on source id/name/type anywhere above `adapters/`** (two registered exceptions, see DESIGN.md §3.9). |

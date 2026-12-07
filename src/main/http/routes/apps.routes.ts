@@ -64,7 +64,22 @@ async function respondOperation(res: Response, name: string, operation: () => un
   }
 }
 
-export function registerAppsRoutes(app: Express): void {
+/**
+ * Who actually called this HTTP route. Halo's own remote/mobile client marks
+ * itself in the request body; everything else is a direct API client. This is
+ * attribution, not authorization — the route's own auth already decided the
+ * call. A body field keeps older hosts working: an unknown field is ignored.
+ */
+function appChatClientChannel(req: Request): 'remote_web' | 'mobile_app' | 'http_api' {
+  const client = req.body?.clientSource
+  return client === 'mobile_app' ? 'mobile_app' : client === 'remote_web' ? 'remote_web' : 'http_api'
+}
+
+export function registerAppsRoutes(app: Express, options: { assistant?: boolean } = {}): void {
+  // Marks the loopback self-API listener (the local AI). Its digital-human
+  // installs follow the formal creation flow; authorized HTTP clients keep
+  // this route's raw contract.
+  const assistant = options.assistant === true
   // ===== Apps Routes =====
 
   // Helper: get manager or return 503
@@ -253,6 +268,23 @@ export function registerAppsRoutes(app: Express): void {
     // Remote-MCP gating is a transport-boundary policy (response shape differs
     // per transport), so it stays here, before the shared controller call.
     if (rejectIfRemoteMcpForbidden(res, () => isMcpAppSpec(spec), 'POST /api/apps/install')) return
+
+    // The local AI creates a digital human the same way create_automation_app
+    // does: declared skills are installed and a failure rolls the app back.
+    // Authorized HTTP clients keep the raw install below.
+    if (assistant && (spec as { type?: unknown }).type === 'automation') {
+      const result = await appController.createAutomationApp(resolvedSpaceId, spec, userConfig)
+      if (result.success) {
+        console.log('[HTTP] POST /api/apps/install (assistant): appId=%s, space=%s', result.data.appId, resolvedSpaceId ?? 'global')
+        res.json(result)
+        return
+      }
+      const status = result.code === 'NOT_INITIALIZED' ? 503
+        : result.code === 'ALREADY_INSTALLED' ? 409
+        : 200
+      res.status(status).json(result)
+      return
+    }
 
     // Shared install + activate orchestration. HTTP keeps its original
     // "activate automation apps only" semantics via activateNonAutomation:false.
@@ -1073,7 +1105,7 @@ export function registerAppsRoutes(app: Express): void {
       // the request shape carries identity (teamContext, senderIdentity,
       // relayOrigin) that decides how a turn is attributed and what it may do.
       // Everything identity-bearing is derived server-side.
-      const built = toAppChatRequest(appId, req.body)
+      const built = toAppChatRequest(appId, req.body, appChatClientChannel(req))
       if (!built.ok) {
         res.status(built.status).json({ success: false, error: built.error })
         return
@@ -1117,7 +1149,7 @@ export function registerAppsRoutes(app: Express): void {
         res.status(target.status).json({ success: false, error: target.error })
         return
       }
-      const outcome = await injectIntoAppChatWhenLive(target.conversationId, message.trim(), { source: 'injection' }, references.references)
+      const outcome = await injectIntoAppChatWhenLive(target.conversationId, message.trim(), { source: 'injection' }, references.references, appChatClientChannel(req))
       console.log('[HTTP] POST /api/apps/%s/chat/inject (conversationId=%s, outcome=%s)', appId, conversationId, outcome)
       res.json({ success: true, data: { delivered: outcome === 'delivered', ...(outcome === 'stopped' ? { stopped: true } : {}) } })
     } catch (error) {

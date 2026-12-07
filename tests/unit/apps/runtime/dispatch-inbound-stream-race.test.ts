@@ -168,6 +168,7 @@ vi.mock('../../../../src/main/services/analytics/types', () => ({
 vi.mock('../../../../src/main/services/agent', () => ({ isRefusedLocalConnection: () => false }))
 vi.mock('../../../../src/main/foundation/product-config', () => ({
   getImChannelsPermissionDefaults: vi.fn(() => ({})),
+  getTelemetryConfig: () => undefined,
 }))
 vi.mock('../../../../src/main/apps/team', () => ({
   getTeamService: () => null,

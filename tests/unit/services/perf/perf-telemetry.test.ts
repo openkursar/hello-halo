@@ -11,7 +11,6 @@ import {
   PerfRecorder,
   type CompactSample,
 } from '../../../../src/main/services/perf/perf-telemetry'
-import { providersForEvent } from '../../../../src/main/services/analytics/analytics.service'
 import { isVirtualDesktopSession } from '../../../../src/main/foundation/host-identity'
 import type { ResourceSample } from '../../../../src/main/services/health/resource-sampler'
 
@@ -127,14 +126,6 @@ describe('findDumpProcessType', () => {
     ])
     expect(findDumpProcessType(dump)).toBe('renderer')
     expect(findDumpProcessType(Buffer.from('no annotation here'))).toBeNull()
-  })
-})
-
-describe('perf.* routing', () => {
-  const providers = [{ name: 'Baidu' }, { name: 'GA4' }, { name: 'Telemetry' }]
-  it('sends perf.* only to the internal Telemetry provider', () => {
-    expect(providersForEvent('perf.heartbeat', providers).map(p => p.name)).toEqual(['Telemetry'])
-    expect(providersForEvent('app_launch', providers).map(p => p.name)).toEqual(['Baidu', 'GA4', 'Telemetry'])
   })
 })
 

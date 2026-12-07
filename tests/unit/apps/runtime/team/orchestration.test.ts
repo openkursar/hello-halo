@@ -1088,6 +1088,7 @@ describe('TeamOrchestration', () => {
         provenance: { source: 'team-message', metadata: {
           teamId: TEAM_ID, epochId: epoch.id, teamName: store.getTeamById(TEAM_ID)!.name,
           fromMemberName: 'lead', teamTriggerKind: 'message', summary: 'stop, the plan changed',
+          teamMessageId: expect.any(String), teamFromAppId: LEAD_APP,
         } },
       })
       const original = vi.mocked(deps.sendAppChatMessage).mock.calls[0][0]

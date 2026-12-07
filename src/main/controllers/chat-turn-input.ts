@@ -6,6 +6,7 @@
  * rather than passed through.
  */
 
+import { randomUUID } from 'crypto'
 import { parseReferences } from '../../shared/content-reference'
 import { isReasoningEffortLevel } from '../../shared/constants/reasoning-effort'
 import type { CanvasContext } from '../../shared/types/canvas-context'
@@ -97,7 +98,11 @@ export type AppChatRequestResult =
  * `resolveAppChatSendTarget`; identity fields in the body (teamContext, an IM
  * sender, a recorded provenance) are never taken.
  */
-export function toAppChatRequest(appId: string, body: unknown): AppChatRequestResult {
+export function toAppChatRequest(
+  appId: string,
+  body: unknown,
+  clientChannel: NonNullable<AppChatRequest['clientChannel']> = 'http_api'
+): AppChatRequestResult {
   const fields = (body && typeof body === 'object' ? body : {}) as AppChatInput
   const target = resolveAppChatSendTarget(appId, fields.conversationId)
   if (!target.ok) return target
@@ -117,6 +122,8 @@ export function toAppChatRequest(appId: string, body: unknown): AppChatRequestRe
     request: {
       appId,
       humanInput: true,
+      messageId: randomUUID(),
+      clientChannel,
       spaceId: fields.spaceId,
       message: fields.message,
       conversationId: target.conversationId,

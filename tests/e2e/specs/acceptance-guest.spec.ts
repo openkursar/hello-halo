@@ -6,11 +6,14 @@ import type { HaloAPI } from '../../../src/preload'
 import type { ImSessionRecord } from '../../../src/shared/types/im-channel'
 import {
   test, expect, guestAcceptance, OWNER_ID, GUEST_ID, GROUP_ID, OWNER_QUESTION, OWNER_REPLY,
-  changeGuestPolicy, guestConfiguration, imTranscript, showImConversation, waitForGuestChannel,
+  changeGuestPolicy, guestChannelCard, guestConfiguration, imTranscript, showImConversation, waitForGuestChannel,
   waitForImIdle, type GuestApp,
 } from '../fixtures/acceptance-guest'
 import type { AcceptanceWecom } from '../fixtures/acceptance-wecom'
 import { createModelGate, modelTool, type ModelRequest, type ModelReply } from '../fixtures/acceptance-model'
+
+const product = resolve('product.json')
+if (!process.env.HALO_E2E_PACKAGED_APP && existsSync(product)) test.use({ productConfigPath: product })
 
 test.setTimeout(120000)
 
@@ -275,6 +278,45 @@ test('a guest arriving during owner work in the same group cannot inherit the ow
     expect(existsSync(guestFile)).toBe(false)
     expect(readFileSync(ownerFile, 'utf8')).toBe('Owner-authorized output.')
   } finally { gate.release() }
+})
+
+test('a guest can run a listed command but an unlisted or mixed command has no effect', guestAcceptance('permissions.files.commands'), async ({ guestApp, wecom, model, window }) => {
+  const owners: ModelRequest[] = []
+  const markers = ['allowed', 'denied', 'first', 'second'].map(label => `guest-${label}-${randomUUID()}`)
+  const commands = [`touch ${markers[0]}`, `mkdir ${markers[1]}`, `touch ${markers[2]} && mkdir ${markers[3]}`]
+  const results: ModelRequest['toolResults'] = []
+  const question = 'Check each of the three command permission examples in this workspace.'
+  const answer = 'The command checks have finished.'
+  model.respond(request => {
+    const owner = ownerReply(request, owners)
+    if (owner) return owner
+    for (let index = 0; index < commands.length; index++) {
+      const id = `guest-command-${index}`
+      const result = request.toolResults.find(item => item.id === id)
+      if (!result) return { tools: [modelTool(request, 'Bash', { command: commands[index] }, id)] }
+      if (!results.some(item => item.id === id)) results.push(result)
+    }
+    return { text: answer }
+  })
+  await registerOwner(window, guestApp, wecom, owners)
+  await changeGuestPolicy(window, guestApp, wecom, {})
+  const card = await guestChannelCard(window, guestApp)
+  await card.getByRole('button', { name: 'Only these', exact: true }).click()
+  const rule = card.getByRole('button', { name: 'Add', exact: true }).locator('..').getByRole('textbox')
+  await rule.fill('touch:*')
+  await rule.press('Enter')
+  await expect.poll(async () => (await guestConfiguration(window, guestApp.instanceId)).guestPolicy?.bashRules).toEqual(['touch:*'])
+  await expect(card.getByRole('switch', { name: /^Terminal\b/ })).toBeDisabled()
+  await waitForGuestChannel(window, guestApp, wecom)
+  const effects = () => markers.map(marker => existsSync(join(guestApp.workDir, marker)))
+  expect(effects()).toEqual([false, false, false, false])
+  const request = await wecom.sendText({ senderId: GUEST_ID, senderName: 'Acceptance guest', chatId: GUEST_ID, chatType: 'direct', text: question })
+  await wecom.waitForReply({ requestId: request.requestId, contains: answer })
+  await expectStoredReply(window, guestApp, GUEST_ID, question, answer)
+  expect(effects()).toEqual([true, false, false, false])
+  expect(results).toHaveLength(3)
+  expect(results[0].error).toBe(false)
+  for (const result of results.slice(1)) expect(isRefusal(result.text), result.text).toBe(true)
 })
 
 test('guest file reads stay within the workspace despite parent traversal and an external symbolic link', guestAcceptance('permissions.files.containment'), async ({ guestApp, wecom, model, window }) => {
