@@ -75,6 +75,11 @@ async function notices(output, targetTriples) {
       try { texts.push(await readFile(join(directory, name), 'utf8')); }
       catch (error) { if (error.code !== 'EISDIR') throw error; }
     }
+    if (pkg.name === 'tree-sitter') {
+      // The published crate omits its upstream root license and nests ICU's notice.
+      texts.push(await readFile(join(workspace, 'crates/halo-core/src/core/bash_permissions/LICENSE.tree-sitter'), 'utf8'));
+      texts.push(await readFile(join(directory, 'src/unicode/LICENSE'), 'utf8'));
+    }
     sections.push(`${pkg.name}@${pkg.version}\nLicense: ${pkg.license ?? 'See upstream license'}\n${texts.join('\n')}`);
   }
   for (const file of ['glob_matcher/LICENSE.minimatch', 'glob_matcher/LICENSE.braces', 'file/LICENSE.node-path']) {
@@ -141,7 +146,7 @@ export async function buildNativeOnly({ sdkDirectory = sdk, compile = buildNativ
       }
       await publishDistribution(sdkDirectory, staging, { nativeOnly });
     } catch (error) {
-      await rm(staging, { recursive: true, force: true }).catch(error => {
+      await rm(staging, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(error => {
         console.warn(`[halo-sdk] Could not remove failed native build staging ${staging}: ${error.message}`);
       });
       throw error;

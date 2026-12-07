@@ -150,14 +150,27 @@ describe('SDK distribution publishing', () => {
     const staging = await createStagingDirectory(sdk);
     await cp(join(sdk, 'dist'), staging, { recursive: true });
     await put(staging, 'index.js', 'export const value = "new";');
-    let calls = 0;
     const rename = (from: string, to: string) => {
-      calls += 1;
-      if (calls === 2) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      if (from.includes(stagingPrefix)) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
       return renameSync(from, to);
     };
     await expect(publishDistribution(sdk, staging, { rename })).rejects.toThrow(/Publishing .* failed/);
     expect(await readFile(join(sdk, 'dist/index.js'), 'utf8')).toContain('old');
+  });
+
+  it('retries a directory swap that a scanner holds briefly', async () => {
+    const sdk = await fixture();
+    const staging = await createStagingDirectory(sdk);
+    await cp(join(sdk, 'dist'), staging, { recursive: true });
+    await put(staging, 'index.js', 'export const value = "new";');
+    let refusals = 2;
+    const rename = (from: string, to: string) => {
+      if (from.includes(stagingPrefix) && refusals-- > 0) throw Object.assign(new Error('busy'), { code: 'EPERM' });
+      return renameSync(from, to);
+    };
+    await publishDistribution(sdk, staging, { rename });
+    expect(await readFile(join(sdk, 'dist/index.js'), 'utf8')).toContain('new');
+    expect((await readdir(sdk)).filter(name => name.startsWith(previousPrefix))).toEqual([]);
   });
 
   it('recovers a distribution interrupted between the two renames', async () => {

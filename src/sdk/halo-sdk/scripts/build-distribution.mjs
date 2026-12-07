@@ -166,7 +166,7 @@ export async function prepareBuildWorkspace(sdk) {
   for (const entry of await readdir(sdk, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     if (!entry.name.startsWith(stagingPrefix) && !entry.name.startsWith(previousPrefix)) continue;
-    await rm(join(sdk, entry.name), { recursive: true, force: true }).catch(error => {
+    await rm(join(sdk, entry.name), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(error => {
       if (error.code !== 'ENOENT') console.warn(`[halo-sdk] Could not remove ${entry.name}: ${error.message}`);
     });
   }
@@ -176,6 +176,21 @@ export async function prepareBuildWorkspace(sdk) {
  * Publish a fully built staging directory. The previous dist remains available
  * until the final rename sequence, which is two synchronous filesystem calls.
  */
+// A scanner or encryption agent can hold freshly written files for a moment;
+// Windows then refuses the directory swap with EPERM/EACCES/EBUSY.
+const SWAP_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+async function swapDirectory(replace, from, to) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      replace(from, to);
+      return;
+    } catch (error) {
+      if (!SWAP_RETRY_CODES.has(error.code) || attempt >= 8) throw error;
+      await new Promise(resolve => setTimeout(resolve, 50 * attempt));
+    }
+  }
+}
+
 export async function publishDistribution(sdk, staging, { rename: replace = renameSync, nativeOnly = false } = {}) {
   if (nativeOnly) {
     const state = await nativeDistributionState(staging, { platform: null });
@@ -188,7 +203,7 @@ export async function publishDistribution(sdk, staging, { rename: replace = rena
   const hadDistribution = existsSync(dist);
   if (hadDistribution) {
     try {
-      replace(dist, previous);
+      await swapDirectory(replace, dist, previous);
     } catch (error) {
       if (['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) {
         throw new Error(`Cannot replace ${dist} because it is in use; close running Halo processes and retry. The previous distribution was not changed.`, { cause: error });
@@ -197,11 +212,11 @@ export async function publishDistribution(sdk, staging, { rename: replace = rena
     }
   }
   try {
-    replace(staging, dist);
+    await swapDirectory(replace, staging, dist);
   } catch (error) {
     if (hadDistribution) {
       try {
-        replace(previous, dist);
+        await swapDirectory(replace, previous, dist);
       } catch (restoreError) {
         throw new Error(`Publishing ${dist} failed and the previous distribution could not be restored from ${previous}: ${restoreError.message}`, { cause: error });
       }
@@ -209,7 +224,7 @@ export async function publishDistribution(sdk, staging, { rename: replace = rena
     throw new Error(`Publishing ${dist} failed: ${error.message}`, { cause: error });
   }
   if (hadDistribution) {
-    await rm(previous, { recursive: true, force: true }).catch(error => {
+    await rm(previous, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(error => {
       if (error.code !== 'ENOENT') console.warn(`[halo-sdk] Could not remove ${basename(previous)}: ${error.message}`);
     });
   }
