@@ -185,8 +185,8 @@ async function swapDirectory(replace, from, to) {
       replace(from, to);
       return;
     } catch (error) {
-      if (!SWAP_RETRY_CODES.has(error.code) || attempt >= 8) throw error;
-      await new Promise(resolve => setTimeout(resolve, 50 * attempt));
+      if (!SWAP_RETRY_CODES.has(error.code) || attempt >= 15) throw error;
+      await new Promise(resolve => setTimeout(resolve, Math.min(100 * attempt, 1000)));
     }
   }
 }
