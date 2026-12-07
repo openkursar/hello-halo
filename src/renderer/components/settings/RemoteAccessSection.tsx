@@ -52,7 +52,6 @@ function summarizeUserAgent(ua: string): string {
 function deviceTag(ua: string, t: TranslateFn): string {
   if (!ua) return ''
   const parts: string[] = []
-  if (/wxwork/i.test(ua)) parts.push(t('WeCom'))
   const mobile = /Mobi|Android|iPhone|iPad|iPod/i.test(ua)
   if (mobile) {
     parts.push(t('Phone'))
@@ -530,7 +529,7 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
                       >
                         <div className="min-w-0">
                           <span className="font-medium">
-                            {c.relayUser ?? t('Direct connection')}
+                            {c.remoteUser ?? t('Direct connection')}
                           </span>
                           <span className="ml-2 text-muted-foreground">{c.ip}</span>
                           {summarizeUserAgent(c.userAgent) && (

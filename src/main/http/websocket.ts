@@ -56,13 +56,13 @@ interface WebSocketClient {
   /** Socket address captured at upgrade time — feeds the auth lockout counters */
   ip: string
   /**
-   * Who is on the other end, for the remote-access "connected devices"
-   * display. `relayUser` is set when the connection arrives through the
-   * reverse-tunnel relay (the relay knows the authenticated WeCom userid and
-   * forwards it as X-Halo-Relay-User); direct LAN/localhost connections have
-   * no such identity and show only the IP + user agent.
+   * End-user identity declared by a local transport bridge, for the
+   * remote-access "connected devices" display. Set from the protocol-defined
+   * X-Halo-Remote-User header when the connection arrives through a
+   * loopback bridge (see the relay protocol spec); direct LAN/localhost
+   * connections have no such identity and show only the IP + user agent.
    */
-  relayUser: string | null
+  remoteUser: string | null
   userAgent: string
   connectedAt: number
   subscriptions: Set<string> // conversationIds this client is subscribed to
@@ -206,22 +206,23 @@ export function initWebSocket(server: any): WebSocketServer {
 
   wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
     const clientId = uuidv4()
-    // Identity headers (X-Halo-Client-IP / X-Halo-Relay-User) are added by
-    // halo-relay when it bridges a tunneled browser WS; the relay client
-    // dials this server from loopback. A LAN peer could forge them to
-    // rotate the lockout key or fake the "connected devices" display, so
-    // they are only honored from loopback sockets.
+    // Bridge identity headers (X-Halo-Client-IP / X-Halo-Remote-User) are
+    // defined by the relay protocol and added by a transport bridge when it
+    // forwards a tunneled client; bridges dial this server from loopback. A
+    // LAN peer could forge them to rotate the lockout key or fake the
+    // "connected devices" display, so they are only honored from loopback
+    // sockets.
     const peerAddr = req.socket.remoteAddress || 'unknown'
     const fromRelay = isLoopbackAddr(peerAddr)
+    const header = (name: string): string | undefined =>
+      (req.headers?.[name] as string) || undefined
     const client: WebSocketClient = {
       id: clientId,
       ws,
       authenticated: false,
-      ip: fromRelay
-        ? ((req.headers['x-halo-client-ip'] as string) || peerAddr)
-        : peerAddr,
-      relayUser: fromRelay ? ((req.headers['x-halo-relay-user'] as string) || null) : null,
-      userAgent: (req.headers['user-agent'] as string) || '',
+      ip: fromRelay ? (header('x-halo-client-ip') || peerAddr) : peerAddr,
+      remoteUser: fromRelay ? (header('x-halo-remote-user') || null) : null,
+      userAgent: header('user-agent') || '',
       connectedAt: Date.now(),
       subscriptions: new Set(),
       credential: null,
@@ -692,7 +693,7 @@ export function broadcastToAll(channel: string, data: Record<string, unknown>): 
 export function getClientDetails(): Array<{
   id: string
   ip: string
-  relayUser: string | null
+  remoteUser: string | null
   userAgent: string
   connectedAt: number
   authenticated: boolean
@@ -700,7 +701,7 @@ export function getClientDetails(): Array<{
   return Array.from(clients.values()).map(c => ({
     id: c.id,
     ip: c.ip,
-    relayUser: c.relayUser,
+    remoteUser: c.remoteUser,
     userAgent: c.userAgent,
     connectedAt: c.connectedAt,
     authenticated: c.authenticated,

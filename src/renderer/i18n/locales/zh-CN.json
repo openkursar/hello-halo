@@ -3077,7 +3077,6 @@
   "WeChat": "微信",
   "WeChat Bot": "微信机器人",
   "WeChat bot": "微信机器人",
-  "WeCom": "企业微信",
   "WeCom Intelligent Bot": "企业微信智能机器人",
   "WeCom bot": "企业微信机器人",
   "WeCom, Feishu and WeChat bots connect through this proxy (or the system proxy when it is empty). Turn off if the proxy is only meant for AI requests.": "企业微信、飞书和微信机器人通过此代理连接（代理为空时使用系统代理）。如果该代理仅用于 AI 请求，请关闭此选项。",

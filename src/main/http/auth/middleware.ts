@@ -58,20 +58,7 @@ function isPublicPath(path: string): boolean {
   // grant access here — only the explicit PUBLIC_PATHS allowlist and ticket
   // links apply. Express matches the /api mount regardless of case.
   const lower = path.toLowerCase()
-  if (lower === '/api' || lower.startsWith('/api/')) {
-    // DEV-ONLY unblock (local patch, not for commit): under `vite dev` the
-    // renderer serves source modules by their path, so src/renderer/api/*
-    // arrives as /api/*.ts — an ES-module fetch that cannot carry a bearer
-    // token. Production builds never serve .ts source, so this exemption is
-    // scoped to non-production and source suffixes only.
-    if (
-      process.env.NODE_ENV !== 'production' &&
-      (lower.endsWith('.ts') || lower.endsWith('.tsx'))
-    ) {
-      return true
-    }
-    return isDownloadTicketPath(path)
-  }
+  if (lower === '/api' || lower.startsWith('/api/')) return isDownloadTicketPath(path)
   if (path === '/' || path === '/index.html' || path === '/favicon.ico') return true
   if (path.startsWith('/assets')) return true
   if (path.includes('@vite') || path.includes('node_modules')) return true

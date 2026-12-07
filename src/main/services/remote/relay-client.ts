@@ -603,8 +603,9 @@ function serveWsc(send: Send, f: Frame): void {
     'Cookie', 'cookie',
     'Authorization', 'authorization',
     'User-Agent', 'user-agent',
-    // Identity added by the relay — feeds the "connected devices" display.
-    'X-Halo-Relay-User', 'x-halo-relay-user',
+    // Bridge identity headers defined by the relay protocol — feed the
+    // "connected devices" display.
+    'X-Halo-Remote-User', 'x-halo-remote-user',
     'X-Halo-Client-IP', 'x-halo-client-ip',
   ]) {
     const v = inHeaders[key]

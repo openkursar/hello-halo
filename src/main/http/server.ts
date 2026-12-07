@@ -88,19 +88,6 @@ export function getWebhookIngressRouter(): Router {
  */
 function attachWebhookIngress(app: Express): void {
   app.use(WEBHOOK_INGRESS_PATH, (req: Request, res: Response, next: NextFunction) => {
-    // DEV-ONLY unblock (local patch, not for commit): under `vite dev` the
-    // renderer serves source modules by path, so src/renderer/hooks/* arrives
-    // as /hooks/*.ts — an ES-module GET with no JSON content type. Production
-    // builds never serve .ts source; pass those through to the static layer.
-    const p = req.path.toLowerCase()
-    if (
-      process.env.NODE_ENV !== 'production' &&
-      req.method === 'GET' &&
-      (p.endsWith('.ts') || p.endsWith('.tsx'))
-    ) {
-      next()
-      return
-    }
     if (!req.is('application/json')) {
       res.status(415).json({ error: 'Webhook payloads must be application/json' })
       return
@@ -117,19 +104,7 @@ function attachWebhookIngress(app: Express): void {
     }),
     getWebhookIngressRouter()
   )
-  app.use(WEBHOOK_INGRESS_PATH, (req: Request, res: Response, next: NextFunction) => {
-    // DEV-ONLY pass-through (local patch, not for commit): unmatched /hooks
-    // requests that look like vite dev source modules must fall through to
-    // the static/vite layer instead of terminating here with a 404.
-    const p = req.path.toLowerCase()
-    if (
-      process.env.NODE_ENV !== 'production' &&
-      req.method === 'GET' &&
-      (p.endsWith('.ts') || p.endsWith('.tsx'))
-    ) {
-      next()
-      return
-    }
+  app.use(WEBHOOK_INGRESS_PATH, (_req: Request, res: Response) => {
     res.status(404).json({ error: 'Webhook ingress not available' })
   })
   app.use(WEBHOOK_INGRESS_PATH, (err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
@@ -272,11 +247,11 @@ export async function startHttpServer(
   // Serve static files (frontend)
   // Dev + built renderer output: serve the build instead of the Vite proxy.
   // The Vite dev server emits root-absolute module URLs (/App.tsx, /@vite/...),
-  // which break when the remote client reaches us through a path-prefixed
-  // relay (oaproxy /s_xiaowu/halo-relay/). The built bundle uses relative
-  // paths and works under any prefix. `npm run dev` does not clear out/,
-  // so a one-off `npx electron-vite build` switches the remote UI to the
-  // build; deleting out/renderer restores the pure Vite dev loop.
+  // which break when a remote client reaches us through a path-prefixed
+  // reverse proxy. The built bundle uses relative paths and works under any
+  // prefix. `npm run dev` does not clear out/, so a one-off
+  // `npx electron-vite build` switches the remote UI to the build; deleting
+  // out/renderer restores the pure Vite dev loop.
   if (is.dev && !existsSync(join(__dirname, '../renderer/index.html'))) {
     // In development, proxy to Vite dev server
     expressApp.use('/{*path}', (req, res) => {

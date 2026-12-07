@@ -54,8 +54,8 @@ export interface RemoteAccessStatus {
   clientList: Array<{
     id: string
     ip: string
-    /** WeCom userid when tunneled through the relay; null for direct connections */
-    relayUser: string | null
+    /** End-user identity declared by a transport bridge; null for direct connections */
+    remoteUser: string | null
     userAgent: string
     connectedAt: number
     authenticated: boolean

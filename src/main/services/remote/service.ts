@@ -112,7 +112,7 @@ export interface RemoteAccessStatus {
   clientList: Array<{
     id: string
     ip: string
-    relayUser: string | null
+    remoteUser: string | null
     userAgent: string
     connectedAt: number
     authenticated: boolean
