@@ -1372,7 +1372,6 @@
   "Generating {{tool}}...": "Generating {{tool}}...",
   "Generating QR code...": "Generating QR code...",
   "Get a new permanent address for this device. The current address stops working immediately and cannot be reclaimed — update any bookmarks or integrations that use it.": "Get a new permanent address for this device. The current address stops working immediately and cannot be reclaimed — update any bookmarks or integrations that use it.",
-  "Get a permanent public address for this device — it stays the same across restarts": "Get a permanent public address for this device — it stays the same across restarts",
   "Get API Key": "Get API Key",
   "Get page structure": "Get page structure",
   "Getting started…": "Getting started…",
@@ -2805,7 +2804,6 @@
   "Start a new independent execution": "Start a new independent execution",
   "Start a new task": "Start a new task",
   "Start a run of this team via an HTTP request": "Start a run of this team via an HTTP request",
-  "Start Tunnel": "Start Tunnel",
   "Start using Halo": "Start using Halo",
   "Start with a message to your digital human.": "Start with a message to your digital human.",
   "Started a terminal session": "Started a terminal session",
@@ -2828,7 +2826,6 @@
   "Stop this execution": "Stop this execution",
   "Stop this periodic check?": "Stop this periodic check?",
   "Stop this session?": "Stop this session?",
-  "Stop Tunnel": "Stop Tunnel",
   "Stop?": "Stop?",
   "Stopped": "Stopped",
   "Stopped — Halo will not retry until you reconnect": "Stopped — Halo will not retry until you reconnect",
@@ -3451,5 +3448,7 @@
   "Failed to switch device": "Failed to switch device",
   "Pair a new device from that computer's Halo client": "Pair a new device from that computer's Halo client",
   "Halo Desktop": "Halo Desktop",
-  "Access this device from anywhere through the relay": "Access this device over a remote network"
+  "Access this device from anywhere through the relay": "Access this device over a remote network",
+  "Turn On": "Turn On",
+  "Turn Off": "Turn Off"
 }

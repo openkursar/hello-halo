@@ -37,6 +37,7 @@ import {
   logAuthEvent,
 } from '../../http/auth/index'
 import { isTunnelSafe } from '../security-policy'
+import { setClientsChangedHandler } from '../../http/websocket'
 import {
   startRelayClient,
   stopRelayClient,
@@ -74,6 +75,17 @@ onRelayConnectionChange((connected, slug) => {
   // code endpoint 4xx) left relayTunnelStarting stuck at true forever, so
   // the tunnel block showed a spinner and the Stop button stayed disabled.
   relayTunnelStarting = false
+  if (statusCallback) {
+    statusCallback(getRemoteAccessStatus())
+  }
+})
+
+// Remote-client membership (join / leave / keepalive reap) pushes a fresh
+// status too: the settings page fetches on toggle, and a relay client takes
+// seconds to re-dial after the tunnel restarts — without this push the page
+// would sit on the stale mid-reconnect snapshot (empty list right after
+// enabling, "ghost" devices right after disabling).
+setClientsChangedHandler(() => {
   if (statusCallback) {
     statusCallback(getRemoteAccessStatus())
   }

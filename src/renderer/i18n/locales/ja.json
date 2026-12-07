@@ -1161,7 +1161,6 @@
   "Generating {{tool}}...": "{{tool}} を生成中...",
   "Get API Key": "APIキーを取得",
   "Get a new permanent address for this device. The current address stops working immediately and cannot be reclaimed — update any bookmarks or integrations that use it.": "このデバイスの新しい永続アドレスを取得します。現在のアドレスは直ちに無効になり、復元できません。このアドレスを使用しているブックマークや連携を更新してください。",
-  "Get a permanent public address for this device — it stays the same across restarts": "このデバイスの永続的なパブリックアドレスを取得します — 再起動後も同じままです。",
   "Get page structure": "ページ構造を取得",
   "Getting started…": "開始しています…",
   "Git can't run on this computer": "このコンピューターでは Git を実行できません",
@@ -2566,7 +2565,6 @@
   "Standby": "スタンバイ",
   "Standing by": "待機中",
   "Star on GitHub": "GitHubでスターを付ける",
-  "Start Tunnel": "トンネルを開始",
   "Start a new conversation to create history": "新しい会話を開始して履歴を作成してください",
   "Start a new independent execution": "新しい独立した実行を開始",
   "Start a new task": "新しいタスクを開始",
@@ -2585,7 +2583,6 @@
   "Step 2 of 2 · Configure": "ステップ 2/2 · 設定",
   "Step {{current}} of {{total}}": "ステップ {{current}} / {{total}}",
   "Stop": "停止",
-  "Stop Tunnel": "トンネルを停止",
   "Stop generation": "生成を停止",
   "Stop generation (Esc)": "生成を停止 (Esc)",
   "Stop pushing to this chat": "このチャットへのプッシュを停止",
@@ -3451,5 +3448,7 @@
   "Failed to switch device": "デバイスの切り替えに失敗しました",
   "Pair a new device from that computer's Halo client": "そのコンピューターの Halo クライアントから新しいデバイスをペアリングしてください",
   "Halo Desktop": "Halo デスクトップ",
-  "Access this device from anywhere through the relay": "リモートネットワーク経由でこのデバイスにアクセス"
+  "Access this device from anywhere through the relay": "リモートネットワーク経由でこのデバイスにアクセス",
+  "Turn On": "オンにする",
+  "Turn Off": "オフにする"
 }

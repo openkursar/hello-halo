@@ -4,6 +4,7 @@
  */
 
 import { useState, useEffect } from 'react'
+import { RefreshCw } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { Switch, switchRowHover } from '../ui/Switch'
 import { api } from '../../api'
@@ -235,7 +236,11 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
         setIsEnablingTunnel(false)
       }
     }
-    loadRemoteStatus()
+    // No manual refresh here: tunnel state changes and remote-client
+    // membership both push a fresh status via onRemoteStatusChange, and a
+    // fetch at this moment would race the relay re-dial (seconds) and
+    // snapshot a stale client list — the "toggling flips the device list"
+    // illusion.
   }
 
   const copyToClipboard = (text: string) => {
@@ -338,30 +343,9 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
         {/* Remote Access Details */}
         {remoteStatus?.enabled && (
           <>
-            {/* Relay pairing — live 6-digit code awaiting the phone */}
-            {remoteStatus.relayPairing && (
-              <div className="rounded-lg border border-primary/40 bg-primary/5 p-4">
-                <div className="flex items-center justify-between gap-4">
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium">
-                      {t('Relay pairing code')}
-                    </p>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {t(
-                        'Enter this code on your phone\'s "My Devices" page to bind this computer. Valid for {{minutes}} minutes.',
-                        { minutes: Math.max(1, Math.ceil((remoteStatus.relayPairing.expiresAt - Date.now()) / 60000)) }
-                      )}
-                    </p>
-                  </div>
-                  <code
-                    className="shrink-0 rounded-lg bg-background border border-border px-4 py-2 text-2xl font-semibold tracking-[0.4em]"
-                    style={{ fontFamily: 'ui-monospace, monospace' }}
-                  >
-                    {remoteStatus.relayPairing.code}
-                  </code>
-                </div>
-              </div>
-            )}
+            {/* Relay pairing banner used to render here, above Local Access.
+                It now renders inside the Internet Access section next to the
+                "Pairing…" status that prompts for it — see the tunnel block. */}
 
             {/* Local Access */}
             <div className="bg-secondary/50 rounded-lg p-4 space-y-3">
@@ -487,55 +471,65 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
                   <p className="text-xs text-red-500">{passwordError}</p>
                 )}
               </div>
+            </div>
 
-              {remoteStatus.clients > 0 && (
-                <div className="text-sm">
-                  <div className="flex items-center justify-between">
-                    <span className="text-muted-foreground">{t('Connected Devices')}</span>
-                    <span className="text-green-500">{t('{{count}} devices', { count: remoteStatus.clients })}</span>
-                  </div>
-                  <div className="mt-2 space-y-1.5">
-                    {(remoteStatus.clientList ?? []).map(c => (
-                      <div
-                        key={c.id}
-                        className="flex items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <span className="font-medium">
-                            {c.remoteUser ?? t('Direct connection')}
-                          </span>
-                          <span className="ml-2 text-muted-foreground">{c.ip}</span>
-                          {summarizeUserAgent(c.userAgent) && (
-                            <span className="ml-2 text-muted-foreground">
-                              {summarizeUserAgent(c.userAgent)}
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
-                          {deviceTag(c.userAgent, t) && (
-                            <span className="text-blue-500">{deviceTag(c.userAgent, t)}</span>
-                          )}
-                          <span>{formatClock(c.connectedAt)}</span>
-                        </div>
-                      </div>
-                    ))}
+            {/* Connected devices — sibling card at the same level as the
+                Local Access card, matching its frame. */}
+            {remoteStatus.clients > 0 && (
+              <div className="rounded-lg bg-secondary/50 p-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm text-muted-foreground">{t('Connected Devices')}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm text-green-500">{t('{{count}} devices', { count: remoteStatus.clients })}</span>
+                    <button
+                      onClick={loadRemoteStatus}
+                      title={t('Refresh')}
+                      aria-label={t('Refresh')}
+                      className="text-muted-foreground hover:text-foreground transition-colors"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
-              )}
-            </div>
+                <div className="mt-2 space-y-1.5">
+                  {(remoteStatus.clientList ?? []).map(c => (
+                    <div
+                      key={c.id}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-medium">
+                          {c.remoteUser ?? t('Direct connection')}
+                        </span>
+                        <span className="ml-2 text-muted-foreground">{c.ip}</span>
+                        {summarizeUserAgent(c.userAgent) && (
+                          <span className="ml-2 text-muted-foreground">
+                            {summarizeUserAgent(c.userAgent)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
+                        {deviceTag(c.userAgent, t) && (
+                          <span className="text-blue-500">{deviceTag(c.userAgent, t)}</span>
+                        )}
+                        <span>{formatClock(c.connectedAt)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Tunnel Section — hidden entirely under security.tunnelSafe.
                 Showing a permanently-off toggle would be dead UI and would
                 misleadingly imply the user could turn the feature on. */}
             {!tunnelDisabledByPolicy && (
-              <div className="pt-4 border-t border-border">
-                <div className="flex items-center justify-between mb-3">
+              <div className="pt-4 border-t border-border space-y-3">
+                <div className="flex items-center justify-between">
                   <div>
                     <p className="font-medium">{t('Internet Access')}</p>
                     <p className="text-sm text-muted-foreground">
-                      {remoteStatus.tunnel.mode === 'relay'
-                        ? t('Access this device from anywhere through the relay')
-                        : t('Get a permanent public address for this device — it stays the same across restarts')}
+                      {t('Access this device from anywhere through the relay')}
                     </p>
                   </div>
                   <button
@@ -550,10 +544,10 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
                     {isEnablingTunnel
                       ? t('Connecting...')
                       : remoteStatus.tunnel.status === 'running'
-                        ? t('Stop Tunnel')
+                        ? t('Turn Off')
                         : remoteStatus.tunnel.status === 'starting'
                           ? t('Connecting...')
-                          : t('Start Tunnel')}
+                          : t('Turn On')}
                   </button>
                 </div>
 
@@ -649,8 +643,39 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
                   </div>
                 )}
 
-                {/* Address management */}
-                <div className="mt-4">
+                {/* Relay pairing — the code this machine is offering, shown
+                    right where the user just clicked Start Tunnel so the
+                    "Pairing…" status above has its action. In cloudflared
+                    mode this does not render. */}
+                {remoteStatus.tunnel.mode === 'relay' && remoteStatus.relayPairing && (
+                  <div className="rounded-lg border border-primary/40 bg-primary/5 p-4">
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium">
+                          {t('Relay pairing code')}
+                        </p>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {t(
+                            'Enter this code on your phone\'s "My Devices" page to bind this computer. Valid for {{minutes}} minutes.',
+                            { minutes: Math.max(1, Math.ceil((remoteStatus.relayPairing.expiresAt - Date.now()) / 60000)) }
+                          )}
+                        </p>
+                      </div>
+                      <code
+                        className="shrink-0 rounded-lg bg-background border border-border px-4 py-2 text-2xl font-semibold tracking-[0.4em]"
+                        style={{ fontFamily: 'ui-monospace, monospace' }}
+                      >
+                        {remoteStatus.relayPairing.code}
+                      </code>
+                    </div>
+                  </div>
+                )}
+
+                {/* Address management — hidden in relay mode: revoking a
+                    named-tunnel address is a cloudflared concern, and a relay
+                    device re-pairs from the pairing code instead. */}
+                {remoteStatus.tunnel.mode !== 'relay' && (
+                <div>
                   <button
                     onClick={() => {
                       setShowReset(!showReset)
@@ -685,6 +710,7 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
                     </div>
                   )}
                 </div>
+                )}
               </div>
             )}
 

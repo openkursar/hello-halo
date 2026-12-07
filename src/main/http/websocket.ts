@@ -86,6 +86,28 @@ function isOfficeConversation(conversationId: string, officeId: string | undefin
 // Store all connected clients
 const clients = new Map<string, WebSocketClient>()
 
+// ── Client-membership seam ──────────────────────────────────────────────────
+// The remote-access service subscribes here to push a fresh status (client
+// count + list) to the settings UI whenever a remote client joins or leaves.
+// Without it the list only refreshes on an explicit user-triggered fetch, so a
+// toggle taken mid-reconnect shows a stale snapshot (the "list is reversed"
+// illusion). Fire-and-forget: handler exceptions must never take the socket
+// path down.
+type ClientsChangedHandler = () => void
+let clientsChangedHandler: ClientsChangedHandler | null = null
+
+export function setClientsChangedHandler(handler: ClientsChangedHandler | null): void {
+  clientsChangedHandler = handler
+}
+
+function notifyClientsChanged(): void {
+  try {
+    clientsChangedHandler?.()
+  } catch (error) {
+    console.error('[WS] clients-changed handler failed:', error)
+  }
+}
+
 // WebSocket server instance
 let wss: WebSocketServer | null = null
 
@@ -232,6 +254,7 @@ export function initWebSocket(server: any): WebSocketServer {
 
     clients.set(clientId, client)
     console.log(`[WS] Client connected: ${clientId}`)
+    notifyClientsChanged()
 
     // Keepalive: the peer (browser or the federation ws client) auto-replies to
     // protocol pings with a pong; mark alive so the sweep doesn't reap it.
@@ -255,6 +278,7 @@ export function initWebSocket(server: any): WebSocketServer {
       clients.delete(clientId)
       clearDetailConversations(`ws:${clientId}`)
       releaseTerminalAttachments(clientId)
+      notifyClientsChanged()
       const why = reason?.length ? reason.toString() : ''
       console.log(`[WS] Client disconnected: ${clientId} code=${code}${why ? ` reason=${why}` : ''}`)
     })
@@ -265,6 +289,7 @@ export function initWebSocket(server: any): WebSocketServer {
       clients.delete(clientId)
       clearDetailConversations(`ws:${clientId}`)
       releaseTerminalAttachments(clientId)
+      notifyClientsChanged()
     })
   })
 
@@ -278,6 +303,11 @@ export function initWebSocket(server: any): WebSocketServer {
         try { client.ws.terminate() } catch { /* already gone */ }
         clients.delete(client.id)
         clearDetailConversations(`ws:${client.id}`)
+        // terminate() with a close listener attached fires 'close'
+        // asynchronously, which would double-notify; that path is idempotent
+        // (a fresh status push), so notify here only for symmetry with the
+        // synchronous removal above.
+        notifyClientsChanged()
         continue
       }
       client.isAlive = false
@@ -698,14 +728,20 @@ export function getClientDetails(): Array<{
   connectedAt: number
   authenticated: boolean
 }> {
-  return Array.from(clients.values()).map(c => ({
-    id: c.id,
-    ip: c.ip,
-    remoteUser: c.remoteUser,
-    userAgent: c.userAgent,
-    connectedAt: c.connectedAt,
-    authenticated: c.authenticated,
-  }))
+  return Array.from(clients.values())
+    .map(c => ({
+      id: c.id,
+      ip: c.ip,
+      remoteUser: c.remoteUser,
+      userAgent: c.userAgent,
+      connectedAt: c.connectedAt,
+      authenticated: c.authenticated,
+    }))
+    // Stable display order regardless of Map insertion order: newest
+    // connection first, ties broken by id. Without this the list order
+    // flips when clients disconnect and reconnect (e.g. toggling the
+    // tunnel drops and re-adds them), which reads as a shuffled list.
+    .sort((a, b) => b.connectedAt - a.connectedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
 }
 
 export function getClientCount(): number {

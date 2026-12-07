@@ -1161,7 +1161,6 @@
   "Generating {{tool}}...": "正在產生 {{tool}}...",
   "Get API Key": "取得 API 金鑰",
   "Get a new permanent address for this device. The current address stops working immediately and cannot be reclaimed — update any bookmarks or integrations that use it.": "為此裝置取得新的永久位址。目前位址會立即失效且無法取回 — 請更新任何使用該位址的書籤或整合項目。",
-  "Get a permanent public address for this device — it stays the same across restarts": "為此裝置取得永久公開位址 — 重啟後位址維持不變",
   "Get page structure": "取得頁面結構",
   "Getting started…": "開始使用…",
   "Git can't run on this computer": "Git 無法在這台電腦上執行",
@@ -2566,7 +2565,6 @@
   "Standby": "待命",
   "Standing by": "待命中",
   "Star on GitHub": "在 GitHub 上點選星號",
-  "Start Tunnel": "啟動通道",
   "Start a new conversation to create history": "開始新對話以建立歷史記錄",
   "Start a new independent execution": "開始新的獨立執行",
   "Start a new task": "開始新任務",
@@ -2585,7 +2583,6 @@
   "Step 2 of 2 · Configure": "步驟 2 / 2 · 設定",
   "Step {{current}} of {{total}}": "步驟 {{current}} / {{total}}",
   "Stop": "停止",
-  "Stop Tunnel": "停止通道",
   "Stop generation": "停止生成",
   "Stop generation (Esc)": "停止生成 (Esc)",
   "Stop pushing to this chat": "停止推送到此對話",
@@ -3455,5 +3452,7 @@
   "Pair a new device from that computer's Halo client": "在那台電腦的 Halo 用戶端配對新裝置",
   "Halo Desktop": "Halo 桌面版",
   "Access this device from anywhere through the relay": "透過遠端網路存取這台裝置",
-  "Relay tunnel": "遠端中繼"
+  "Relay tunnel": "遠端中繼",
+  "Turn On": "開啟",
+  "Turn Off": "關閉"
 }

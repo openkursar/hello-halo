@@ -1192,7 +1192,6 @@
   "Generating {{tool}}...": "Génération de {{tool}}...",
   "Get API Key": "Obtenir une clé API",
   "Get a new permanent address for this device. The current address stops working immediately and cannot be reclaimed — update any bookmarks or integrations that use it.": "Obtenir une nouvelle adresse permanente pour cet appareil. L'adresse actuelle cesse de fonctionner immédiatement et ne peut pas être récupérée — mettez à jour les signets ou les intégrations qui l'utilisent.",
-  "Get a permanent public address for this device — it stays the same across restarts": "Obtenir une adresse publique permanente pour cet appareil — elle reste la même après les redémarrages.",
   "Get page structure": "Obtenir la structure de la page",
   "Getting started…": "Prise en main…",
   "Git can't run on this computer": "Git ne peut pas s'exécuter sur cet ordinateur",
@@ -2622,7 +2621,6 @@
   "Standby": "En veille",
   "Standing by": "En attente",
   "Star on GitHub": "Mettre une étoile sur GitHub",
-  "Start Tunnel": "Démarrer le tunnel",
   "Start a new conversation to create history": "Démarrez une nouvelle conversation pour créer un historique",
   "Start a new independent execution": "Démarrer une nouvelle exécution indépendante",
   "Start a new task": "Démarrer une nouvelle tâche",
@@ -2641,7 +2639,6 @@
   "Step 2 of 2 · Configure": "Étape 2 sur 2 · Configurer",
   "Step {{current}} of {{total}}": "Étape {{current}} sur {{total}}",
   "Stop": "Arrêter",
-  "Stop Tunnel": "Arrêter le tunnel",
   "Stop generation": "Arrêter la génération",
   "Stop generation (Esc)": "Arrêter la génération (Échap)",
   "Stop pushing to this chat": "Arrêter la diffusion vers cette conversation",
@@ -3577,5 +3574,7 @@
   "Failed to switch device": "Échec du changement d'appareil",
   "Pair a new device from that computer's Halo client": "Jumelez un nouvel appareil depuis le client Halo de cet ordinateur",
   "Halo Desktop": "Halo pour ordinateur",
-  "Access this device from anywhere through the relay": "Accédez à cet appareil via un réseau distant"
+  "Access this device from anywhere through the relay": "Accédez à cet appareil via un réseau distant",
+  "Turn On": "Activer",
+  "Turn Off": "Désactiver"
 }
