@@ -3448,7 +3448,6 @@
   "🤖 AI Browser": "🤖 AI 瀏覽器",
   "Relay pairing code": "中繼配對碼",
   "Enter this code on your phone's \"My Devices\" page to bind this computer. Valid for {{minutes}} minutes.": "在手機端「我的裝置」頁面輸入此碼即可綁定這台電腦，{{minutes}} 分鐘內有效。",
-  "Relay tunnel": "遠端中繼",
   "Pairing…": "配對中…",
   "Direct connection": "直接連線",
   "Failed to load devices": "裝置載入失敗",

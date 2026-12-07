@@ -44,8 +44,10 @@ export interface RemoteAccessStatus {
     status: 'stopped' | 'starting' | 'running' | 'error'
     url: string | null
     error: string | null
-    /** 'named' = permanent hostname, 'quick' = random per-run fallback */
-    mode: 'named' | 'quick' | null
+    /** 'named' = permanent hostname, 'quick' = random per-run fallback,
+     *  'relay' = the reverse-tunnel relay is the tunnel (status mirrors
+     *  the relay client's connection state) */
+    mode: 'named' | 'quick' | 'relay' | null
     /** Why quick-fallback is active — distinguishes quota from outage */
     fallbackReason: 'issuer_unreachable' | 'issuer_rate_limited' | 'issuer_rejected' | null
   }

@@ -3449,7 +3449,6 @@
   "🤖 AI Browser": "🤖 AI 浏览器",
   "Relay pairing code": "中继配对码",
   "Enter this code on your phone's \"My Devices\" page to bind this computer. Valid for {{minutes}} minutes.": "在手机端「我的设备」页面输入此码即可绑定这台电脑，{{minutes}} 分钟内有效。",
-  "Relay tunnel": "远程中继",
   "Pairing…": "配对中…",
   "Direct connection": "直连",
   "Failed to load devices": "设备加载失败",

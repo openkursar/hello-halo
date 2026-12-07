@@ -363,33 +363,6 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
               </div>
             )}
 
-            {/* Relay connection — feedback for the already-paired case so
-                re-enabling remote access never looks like nothing happened */}
-            {remoteStatus.relay?.connected ? (
-              <div className="flex items-center justify-between rounded-lg border border-border-faint bg-secondary/50 px-4 py-3">
-                <span className="text-sm text-muted-foreground">
-                  {t('Relay tunnel')}
-                </span>
-                <span className="flex items-center gap-2 text-sm">
-                  <span className="inline-block h-2 w-2 rounded-full bg-green-500" />
-                  <span className="font-medium">{remoteStatus.relay.slug}</span>
-                  <span className="text-muted-foreground">{t('Connected')}</span>
-                </span>
-              </div>
-            ) : (
-              <div className="flex items-center justify-between rounded-lg border border-border-faint bg-secondary/50 px-4 py-3">
-                <span className="text-sm text-muted-foreground">
-                  {t('Relay tunnel')}
-                </span>
-                <span className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <span className="inline-block h-2 w-2 rounded-full bg-muted-foreground/40" />
-                  {remoteStatus.relayPairing
-                    ? t('Pairing…')
-                    : t('Not connected')}
-                </span>
-              </div>
-            )}
-
             {/* Local Access */}
             <div className="bg-secondary/50 rounded-lg p-4 space-y-3">
               <div className="flex items-center justify-between">
@@ -564,6 +537,21 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
                         ? t('Access this device from anywhere through the relay')
                         : t('Get a permanent public address for this device — it stays the same across restarts')}
                     </p>
+                    {remoteStatus.tunnel.mode === 'relay' && (
+                      <p className="mt-2 flex items-center gap-2 text-sm">
+                        <span className={`inline-block h-2 w-2 rounded-full ${remoteStatus.relay?.connected ? 'bg-green-500' : 'bg-muted-foreground/40'}`} />
+                        {remoteStatus.relay?.connected ? (
+                          <>
+                            <span className="font-medium">{remoteStatus.relay.slug}</span>
+                            <span className="text-muted-foreground">{t('Connected')}</span>
+                          </>
+                        ) : (
+                          <span className="text-muted-foreground">
+                            {remoteStatus.relayPairing ? t('Pairing…') : t('Not connected')}
+                          </span>
+                        )}
+                      </p>
+                    )}
                   </div>
                   <button
                     onClick={handleToggleTunnel}
