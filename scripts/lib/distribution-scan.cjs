@@ -4,6 +4,13 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { forbiddenPath, sourceMapComments, assertTree } = require('./distribution-policy.cjs')
 
+// A Windows-produced archive indexes its entries with backslashes; the reader
+// needs the name exactly as listed, while the policy checks use '/'.
+function asarEntry(entry) {
+  const raw = entry.replace(/^[\\/]/, '')
+  return { raw, relative: raw.replaceAll('\\', '/') }
+}
+
 function isPrunedNativeEntry(relative, target) {
   const mappings = {
     'darwin-arm64': { watcher: 'watcher-darwin-arm64', canvas: 'canvas-darwin-arm64', pty: 'darwin-arm64', cloudflared: 'cloudflared' },
@@ -52,8 +59,8 @@ function assertDistribution(resources, options = {}) {
   if (fs.existsSync(archive)) {
     const asar = require('@electron/asar')
     for (const entry of asar.listPackage(archive)) {
-      const relative = entry.replace(/^[\\/]/, '').replaceAll('\\', '/')
-      const stat = asar.statFile(archive, relative)
+      const { raw, relative } = asarEntry(entry)
+      const stat = asar.statFile(archive, raw)
       if (stat.files) continue
       const reason = forbiddenPath(relative)
       if (reason) throw new Error(`[distribution] Forbidden ASAR ${reason}: ${relative}`)
@@ -65,12 +72,12 @@ function assertDistribution(resources, options = {}) {
       } else if (relative.endsWith('.map')) {
         if (stat.size > 128 * 1024 * 1024) throw new Error(`[distribution] ASAR map exceeds scan limit: ${relative}`)
         try {
-          const value = JSON.parse(asar.extractFile(archive, relative).toString('utf8'))
+          const value = JSON.parse(asar.extractFile(archive, raw).toString('utf8'))
           if (value?.version === 3 && (Array.isArray(value.sources) || Array.isArray(value.sections))) throw new Error(`[distribution] ASAR source map: ${relative}`)
         } catch (error) { if (!(error instanceof SyntaxError)) throw error }
       } else if (/\.(?:[cm]?js|css)$/.test(relative)) {
         if (stat.size > 128 * 1024 * 1024) throw new Error(`[distribution] ASAR code exceeds scan limit: ${relative}`)
-        if (sourceMapComments(asar.extractFile(archive, relative).toString('utf8'), path.extname(relative)).length) {
+        if (sourceMapComments(asar.extractFile(archive, raw).toString('utf8'), path.extname(relative)).length) {
           throw new Error(`[distribution] ASAR source map directive: ${relative}`)
         }
       }
@@ -82,4 +89,4 @@ function assertDistribution(resources, options = {}) {
   return { packed, files }
 }
 
-module.exports = { assertDistribution, isPrunedNativeEntry }
+module.exports = { asarEntry, assertDistribution, isPrunedNativeEntry }

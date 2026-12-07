@@ -180,3 +180,12 @@ test('staging sanitizes nested maps without modifying the source tree', () => {
     assert.match(fs.readFileSync(path.join(source, 'node_modules/a/index.js'), 'utf8'), /sourceMappingURL/)
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
+
+test('Windows-style archive entries are read as listed and checked with forward slashes', () => {
+  const { asarEntry } = require('../../scripts/lib/distribution-scan.cjs')
+  assert.deepEqual(asarEntry('\\halo-local\\variant\\build'), {
+    raw: 'halo-local\\variant\\build',
+    relative: 'halo-local/variant/build'
+  })
+  assert.deepEqual(asarEntry('/node_modules/a.js'), { raw: 'node_modules/a.js', relative: 'node_modules/a.js' })
+})
