@@ -4,6 +4,7 @@
  */
 
 import { useState, useEffect } from 'react'
+import { RefreshCw } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { Switch, switchRowHover } from '../ui/Switch'
 import { api } from '../../api'
@@ -18,6 +19,59 @@ import type { RemoteAccessStatus } from './types'
 import type { HaloConfig } from '../../types'
 
 type TranslateFn = (text: string, options?: Record<string, unknown>) => string
+
+/** Short human label for a user agent: "Chrome · Windows" style. Renderer-only
+ *  display sugar — never used for decisions. */
+function summarizeUserAgent(ua: string): string {
+  if (!ua) return ''
+  const os = /Windows/i.test(ua)
+    ? 'Windows'
+    : /iPhone|iPad|iPod/i.test(ua)
+      ? 'iOS'
+      : /Android/i.test(ua)
+        ? 'Android'
+        : /Mac OS/i.test(ua)
+          ? 'macOS'
+          : /Linux/i.test(ua)
+            ? 'Linux'
+            : ''
+  const browser = /Edg\//.test(ua)
+    ? 'Edge'
+    : /Chrome\//.test(ua)
+      ? 'Chrome'
+      : /Firefox\//.test(ua)
+        ? 'Firefox'
+        : /Safari\//.test(ua)
+          ? 'Safari'
+          : ''
+  return [browser, os].filter(Boolean).join(' · ')
+}
+
+/** Device tag for the connected-client row: distinguishes phone (with
+ *  model/brand when the UA carries it) from desktop. Renderer-only display
+ *  sugar — never used for decisions. */
+function deviceTag(ua: string, t: TranslateFn): string {
+  if (!ua) return ''
+  const parts: string[] = []
+  const mobile = /Mobi|Android|iPhone|iPad|iPod/i.test(ua)
+  if (mobile) {
+    parts.push(t('Phone'))
+    // Android UAs carry the model in the parenthesized comment, before
+    // "Build" or the closing paren: "...; HUAWEI P50 Build/HUAWEIP50)".
+    const m = ua.match(/Android[^;)]*;\s*([^;)]+?)(?:\s+Build|\))/)
+    const model = m ? m[1].trim() : /iPad/i.test(ua) ? 'iPad' : /iPhone/i.test(ua) ? 'iPhone' : ''
+    if (model) parts.push(model)
+  } else {
+    parts.push(t('Computer'))
+  }
+  return parts.join(' · ')
+}
+
+function formatClock(ts: number): string {
+  const d = new Date(ts)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
 
 /**
  * Map a failing policy result to a single, localized message. The
@@ -182,7 +236,11 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
         setIsEnablingTunnel(false)
       }
     }
-    loadRemoteStatus()
+    // No manual refresh here: tunnel state changes and remote-client
+    // membership both push a fresh status via onRemoteStatusChange, and a
+    // fetch at this moment would race the relay re-dial (seconds) and
+    // snapshot a stale client list — the "toggling flips the device list"
+    // illusion.
   }
 
   const copyToClipboard = (text: string) => {
@@ -285,6 +343,10 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
         {/* Remote Access Details */}
         {remoteStatus?.enabled && (
           <>
+            {/* Relay pairing banner used to render here, above Local Access.
+                It now renders inside the Internet Access section next to the
+                "Pairing…" status that prompts for it — see the tunnel block. */}
+
             {/* Local Access */}
             <div className="bg-secondary/50 rounded-lg p-4 space-y-3">
               <div className="flex items-center justify-between">
@@ -409,25 +471,65 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
                   <p className="text-xs text-red-500">{passwordError}</p>
                 )}
               </div>
-
-              {remoteStatus.clients > 0 && (
-                <div className="flex items-center justify-between text-sm">
-                  <span className="text-muted-foreground">{t('Connected Devices')}</span>
-                  <span className="text-green-500">{t('{{count}} devices', { count: remoteStatus.clients })}</span>
-                </div>
-              )}
             </div>
+
+            {/* Connected devices — sibling card at the same level as the
+                Local Access card, matching its frame. */}
+            {remoteStatus.clients > 0 && (
+              <div className="rounded-lg bg-secondary/50 p-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm text-muted-foreground">{t('Connected Devices')}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm text-green-500">{t('{{count}} devices', { count: remoteStatus.clients })}</span>
+                    <button
+                      onClick={loadRemoteStatus}
+                      title={t('Refresh')}
+                      aria-label={t('Refresh')}
+                      className="text-muted-foreground hover:text-foreground transition-colors"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <div className="mt-2 space-y-1.5">
+                  {(remoteStatus.clientList ?? []).map(c => (
+                    <div
+                      key={c.id}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-medium">
+                          {c.remoteUser ?? t('Direct connection')}
+                        </span>
+                        <span className="ml-2 text-muted-foreground">{c.ip}</span>
+                        {summarizeUserAgent(c.userAgent) && (
+                          <span className="ml-2 text-muted-foreground">
+                            {summarizeUserAgent(c.userAgent)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
+                        {deviceTag(c.userAgent, t) && (
+                          <span className="text-blue-500">{deviceTag(c.userAgent, t)}</span>
+                        )}
+                        <span>{formatClock(c.connectedAt)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Tunnel Section — hidden entirely under security.tunnelSafe.
                 Showing a permanently-off toggle would be dead UI and would
                 misleadingly imply the user could turn the feature on. */}
             {!tunnelDisabledByPolicy && (
-              <div className="pt-4 border-t border-border">
-                <div className="flex items-center justify-between mb-3">
+              <div className="pt-4 border-t border-border space-y-3">
+                <div className="flex items-center justify-between">
                   <div>
                     <p className="font-medium">{t('Internet Access')}</p>
                     <p className="text-sm text-muted-foreground">
-                      {t('Get a permanent public address for this device — it stays the same across restarts')}
+                      {t('Access this device from anywhere through the relay')}
                     </p>
                   </div>
                   <button
@@ -442,10 +544,10 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
                     {isEnablingTunnel
                       ? t('Connecting...')
                       : remoteStatus.tunnel.status === 'running'
-                        ? t('Stop Tunnel')
+                        ? t('Turn Off')
                         : remoteStatus.tunnel.status === 'starting'
                           ? t('Connecting...')
-                          : t('Start Tunnel')}
+                          : t('Turn On')}
                   </button>
                 </div>
 
@@ -518,8 +620,62 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
                   </div>
                 )}
 
-                {/* Address management */}
-                <div className="mt-4">
+                {/* Relay connection status — same visual row as the other
+                    status lines, full-width under the toggle. In cloudflared
+                    mode this does not render (the address block above
+                    carries the state). */}
+                {remoteStatus.tunnel.mode === 'relay' && (
+                  <div className="flex items-center justify-between rounded-lg border border-border-faint bg-secondary/50 px-4 py-3">
+                    <span className="text-sm text-muted-foreground">
+                      {t('Relay tunnel')}
+                    </span>
+                    <span className={`flex items-center gap-2 text-sm ${remoteStatus.relay?.connected ? '' : 'text-muted-foreground'}`}>
+                      <span className={`inline-block h-2 w-2 rounded-full ${remoteStatus.relay?.connected ? 'bg-green-500' : 'bg-muted-foreground/40'}`} />
+                      {remoteStatus.relay?.connected ? (
+                        <>
+                          <span className="font-medium">{remoteStatus.relay.slug}</span>
+                          <span className="text-muted-foreground">{t('Connected')}</span>
+                        </>
+                      ) : (
+                        remoteStatus.relayPairing ? t('Pairing…') : t('Not connected')
+                      )}
+                    </span>
+                  </div>
+                )}
+
+                {/* Relay pairing — the code this machine is offering, shown
+                    right where the user just clicked Start Tunnel so the
+                    "Pairing…" status above has its action. In cloudflared
+                    mode this does not render. */}
+                {remoteStatus.tunnel.mode === 'relay' && remoteStatus.relayPairing && (
+                  <div className="rounded-lg border border-primary/40 bg-primary/5 p-4">
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium">
+                          {t('Relay pairing code')}
+                        </p>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {t(
+                            'Enter this code on your phone\'s "My Devices" page to bind this computer. Valid for {{minutes}} minutes.',
+                            { minutes: Math.max(1, Math.ceil((remoteStatus.relayPairing.expiresAt - Date.now()) / 60000)) }
+                          )}
+                        </p>
+                      </div>
+                      <code
+                        className="shrink-0 rounded-lg bg-background border border-border px-4 py-2 text-2xl font-semibold tracking-[0.4em]"
+                        style={{ fontFamily: 'ui-monospace, monospace' }}
+                      >
+                        {remoteStatus.relayPairing.code}
+                      </code>
+                    </div>
+                  </div>
+                )}
+
+                {/* Address management — hidden in relay mode: revoking a
+                    named-tunnel address is a cloudflared concern, and a relay
+                    device re-pairs from the pairing code instead. */}
+                {remoteStatus.tunnel.mode !== 'relay' && (
+                <div>
                   <button
                     onClick={() => {
                       setShowReset(!showReset)
@@ -554,6 +710,7 @@ export function RemoteAccessSection({ config, setConfig }: RemoteAccessSectionPr
                     </div>
                   )}
                 </div>
+                )}
               </div>
             )}
 

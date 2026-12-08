@@ -21,8 +21,15 @@ const RELEASE_GRACE_MS = 5_000
 /** Well inside main's hold lease (3 min), even with throttled background timers. */
 const RENEW_INTERVAL_MS = 60_000
 
-/** Identifies this renderer instance (or remote tab) to the main process. */
-const clientId = globalThis.crypto.randomUUID()
+/** Identifies this renderer instance (or remote tab) to the main process.
+ *
+ * randomUUID() is only available in secure contexts (HTTPS or localhost).
+ * Remote access over plain HTTP on a LAN address is not one, so fall back
+ * to a locally-unique id there — it only needs to be stable for this tab
+ * and unique per tab, never persisted or shared.
+ */
+const clientId: string = globalThis.crypto.randomUUID?.() ??
+  `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 
 const holdCounts = new Map<string, number>()
 const pendingReleases = new Map<string, ReturnType<typeof setTimeout>>()

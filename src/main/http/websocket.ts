@@ -55,6 +55,16 @@ interface WebSocketClient {
   authenticated: boolean
   /** Socket address captured at upgrade time — feeds the auth lockout counters */
   ip: string
+  /**
+   * End-user identity declared by a local transport bridge, for the
+   * remote-access "connected devices" display. Set from the protocol-defined
+   * X-Halo-Remote-User header when the connection arrives through a
+   * loopback bridge (see the relay protocol spec); direct LAN/localhost
+   * connections have no such identity and show only the IP + user agent.
+   */
+  remoteUser: string | null
+  userAgent: string
+  connectedAt: number
   subscriptions: Set<string> // conversationIds this client is subscribed to
   credential: ClientCredential | null
   /** Outstanding federation-auth challenge, if any (one-shot, TTL-bound). */
@@ -75,6 +85,28 @@ function isOfficeConversation(conversationId: string, officeId: string | undefin
 
 // Store all connected clients
 const clients = new Map<string, WebSocketClient>()
+
+// ── Client-membership seam ──────────────────────────────────────────────────
+// The remote-access service subscribes here to push a fresh status (client
+// count + list) to the settings UI whenever a remote client joins or leaves.
+// Without it the list only refreshes on an explicit user-triggered fetch, so a
+// toggle taken mid-reconnect shows a stale snapshot (the "list is reversed"
+// illusion). Fire-and-forget: handler exceptions must never take the socket
+// path down.
+type ClientsChangedHandler = () => void
+let clientsChangedHandler: ClientsChangedHandler | null = null
+
+export function setClientsChangedHandler(handler: ClientsChangedHandler | null): void {
+  clientsChangedHandler = handler
+}
+
+function notifyClientsChanged(): void {
+  try {
+    clientsChangedHandler?.()
+  } catch (error) {
+    console.error('[WS] clients-changed handler failed:', error)
+  }
+}
 
 // WebSocket server instance
 let wss: WebSocketServer | null = null
@@ -181,6 +213,14 @@ export function listOfficeClientIds(officeId: string): string[] {
 }
 
 /**
+ * Loopback test for relay identity-header trust (see initWebSocket). Node
+ * normalizes IPv4 loopback to ::ffff:127.0.0.1, so check both spellings.
+ */
+function isLoopbackAddr(addr: string): boolean {
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'
+}
+
+/**
  * Initialize WebSocket server
  */
 export function initWebSocket(server: any): WebSocketServer {
@@ -188,11 +228,24 @@ export function initWebSocket(server: any): WebSocketServer {
 
   wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
     const clientId = uuidv4()
+    // Bridge identity headers (X-Halo-Client-IP / X-Halo-Remote-User) are
+    // defined by the relay protocol and added by a transport bridge when it
+    // forwards a tunneled client; bridges dial this server from loopback. A
+    // LAN peer could forge them to rotate the lockout key or fake the
+    // "connected devices" display, so they are only honored from loopback
+    // sockets.
+    const peerAddr = req.socket.remoteAddress || 'unknown'
+    const fromRelay = isLoopbackAddr(peerAddr)
+    const header = (name: string): string | undefined =>
+      (req.headers?.[name] as string) || undefined
     const client: WebSocketClient = {
       id: clientId,
       ws,
       authenticated: false,
-      ip: req.socket.remoteAddress || 'unknown',
+      ip: fromRelay ? (header('x-halo-client-ip') || peerAddr) : peerAddr,
+      remoteUser: fromRelay ? (header('x-halo-remote-user') || null) : null,
+      userAgent: header('user-agent') || '',
+      connectedAt: Date.now(),
       subscriptions: new Set(),
       credential: null,
       pendingChallenge: null,
@@ -201,6 +254,7 @@ export function initWebSocket(server: any): WebSocketServer {
 
     clients.set(clientId, client)
     console.log(`[WS] Client connected: ${clientId}`)
+    notifyClientsChanged()
 
     // Keepalive: the peer (browser or the federation ws client) auto-replies to
     // protocol pings with a pong; mark alive so the sweep doesn't reap it.
@@ -224,6 +278,7 @@ export function initWebSocket(server: any): WebSocketServer {
       clients.delete(clientId)
       clearDetailConversations(`ws:${clientId}`)
       releaseTerminalAttachments(clientId)
+      notifyClientsChanged()
       const why = reason?.length ? reason.toString() : ''
       console.log(`[WS] Client disconnected: ${clientId} code=${code}${why ? ` reason=${why}` : ''}`)
     })
@@ -234,6 +289,7 @@ export function initWebSocket(server: any): WebSocketServer {
       clients.delete(clientId)
       clearDetailConversations(`ws:${clientId}`)
       releaseTerminalAttachments(clientId)
+      notifyClientsChanged()
     })
   })
 
@@ -247,6 +303,11 @@ export function initWebSocket(server: any): WebSocketServer {
         try { client.ws.terminate() } catch { /* already gone */ }
         clients.delete(client.id)
         clearDetailConversations(`ws:${client.id}`)
+        // terminate() with a close listener attached fires 'close'
+        // asynchronously, which would double-notify; that path is idempotent
+        // (a fresh status push), so notify here only for symmetry with the
+        // synchronous removal above.
+        notifyClientsChanged()
         continue
       }
       client.isAlive = false
@@ -655,6 +716,34 @@ export function broadcastToAll(channel: string, data: Record<string, unknown>): 
 /**
  * Get connected client count
  */
+/**
+ * Connected remote clients for the settings display: identity (relay user
+ * when tunneled, else just the address), user agent and connect time.
+ */
+export function getClientDetails(): Array<{
+  id: string
+  ip: string
+  remoteUser: string | null
+  userAgent: string
+  connectedAt: number
+  authenticated: boolean
+}> {
+  return Array.from(clients.values())
+    .map(c => ({
+      id: c.id,
+      ip: c.ip,
+      remoteUser: c.remoteUser,
+      userAgent: c.userAgent,
+      connectedAt: c.connectedAt,
+      authenticated: c.authenticated,
+    }))
+    // Stable display order regardless of Map insertion order: newest
+    // connection first, ties broken by id. Without this the list order
+    // flips when clients disconnect and reconnect (e.g. toggling the
+    // tunnel drops and re-adds them), which reads as a shuffled list.
+    .sort((a, b) => b.connectedAt - a.connectedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+}
+
 export function getClientCount(): number {
   return clients.size
 }

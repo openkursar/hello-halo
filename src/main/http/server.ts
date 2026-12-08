@@ -6,7 +6,7 @@
 import express, { Express, Request, Response, Router, NextFunction } from 'express'
 import { createServer, Server, request as httpRequest, IncomingMessage } from 'http'
 import { join } from 'path'
-import { readFileSync } from 'fs'
+import { readFileSync, existsSync } from 'fs'
 import { BrowserWindow } from 'electron'
 import { is } from '@electron-toolkit/utils'
 import { createConnection, createServer as createNetServer } from 'net'
@@ -21,7 +21,7 @@ import {
   CredentialRestoreError,
 } from './auth'
 import { ACCESS_CODE_MIN_SUBMIT_LENGTH, PASSWORD_MAX_LENGTH } from '../../shared/auth/password-policy'
-import { initWebSocket, shutdownWebSocket, getClientCount } from './websocket'
+import { initWebSocket, shutdownWebSocket, getClientCount, getClientDetails } from './websocket'
 import { getInvitePage } from './invite-page'
 import { serveRendererAssets } from './renderer-assets'
 import { getTeamStore } from '../apps/team'
@@ -245,7 +245,14 @@ export async function startHttpServer(
   registerApiRoutes(expressApp)
 
   // Serve static files (frontend)
-  if (is.dev) {
+  // Dev + built renderer output: serve the build instead of the Vite proxy.
+  // The Vite dev server emits root-absolute module URLs (/App.tsx, /@vite/...),
+  // which break when a remote client reaches us through a path-prefixed
+  // reverse proxy. The built bundle uses relative paths and works under any
+  // prefix. `npm run dev` does not clear out/, so a one-off
+  // `npx electron-vite build` switches the remote UI to the build; deleting
+  // out/renderer restores the pure Vite dev loop.
+  if (is.dev && !existsSync(join(__dirname, '../renderer/index.html'))) {
     // In development, proxy to Vite dev server
     expressApp.use('/{*path}', (req, res) => {
       // Check if authenticated (has valid token in query or localStorage check via cookie)
@@ -468,12 +475,14 @@ export function getServerInfo(): {
   port: number
   token: string | null
   clients: number
+  clientList: ReturnType<typeof getClientDetails>
 } {
   return {
     running: isServerRunning(),
     port: serverPort,
     token: getAccessToken(),
-    clients: getClientCount()
+    clients: getClientCount(),
+    clientList: getClientDetails()
   }
 }
 

@@ -38,6 +38,22 @@ export function isRemoteClient(): boolean {
   return !isElectron() && !isCapacitor()
 }
 
+/**
+ * Detect a remote web client served through a device-directory provider
+ * (reverse-tunnel relay or any conforming transport). True when the page
+ * declares a `halo-device-directory-v1` meta tag (the neutral discovery
+ * signal — see src/shared/remote-device-directory/PROTOCOL.md) or, for
+ * backward compatibility with the reference relay, the legacy injected
+ * `window.__HALO_RELAY__` marker. When either is present we offer the
+ * mobile app-shell flow (server list / connect) exactly like the native
+ * Capacitor app.
+ */
+export function isRelayAppShell(): boolean {
+  if (isElectron() || isCapacitor()) return false
+  if ((window as any).__HALO_RELAY__ === true) return true
+  return document.querySelector('meta[name="halo-device-directory-v1"]') !== null
+}
+
 // ---------------------------------------------------------------------------
 // Server URL management (Capacitor mode)
 //
