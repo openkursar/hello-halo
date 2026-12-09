@@ -22,6 +22,8 @@ vi.mock('os', async importOriginal => {
   return { ...actual, homedir, default: { ...actual, homedir } }
 })
 vi.mock('../../../../src/main/foundation/config.service', () => ({
+  getHaloDir: () => '/tmp/halo-test',
+  isProjectMcpEnabled: () => false,
   getConfig: () => ({ agent: { sdkEngine: m.defaultEngine, legacySdkEngine: 'anthropic' }, permissions: {} }),
   onApiConfigChange: () => () => {}, onNetworkConfigChange: () => () => {}, onAiSourcesConfigChange: () => () => {}, getCredentialsGeneration: () => 0,
   resolveClaudeConfigDir: () => join(globalThis.__HALO_TEST_DIR__, '.halo', 'claude-config'),

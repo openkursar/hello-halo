@@ -45,6 +45,7 @@ const { consumers, v2Sessions, send } = vi.hoisted(() => ({
 }))
 
 vi.mock('../../../../src/main/services/agent/session-manager', () => ({
+  hasDispatchedTurn: () => false,
   activeSessions: new Map(),
   hasPendingSessionInput: () => false,
   v2Sessions,
@@ -122,6 +123,7 @@ vi.mock('../../../../src/main/apps/team', async importOriginal => {
       ? { participants: teamAuthority.real ?? teamAuthority.current!.service, getCollaborationScope: () => null, getCollabForConversation: () => null } : null }
 })
 vi.mock('../../../../src/main/apps/runtime/team', async (importOriginal) => ({
+  reportingTeamName: () => undefined,
   ...(await importOriginal<Record<string, unknown>>()),
   getActiveTeamRuntime: () => teamRuntimeReady.current ? ({
     buildPromptContext,
@@ -197,7 +199,7 @@ vi.mock('../../../../src/main/services/agent/events', () => ({ onAgentEvent: () 
 const { listLoadableSkillCopies } = vi.hoisted(() => ({ listLoadableSkillCopies: vi.fn((_spaceId: string): unknown[] => []) }))
 vi.mock('../../../../src/main/apps/skill-discovery', () => ({ listLoadableSkillCopies }))
 vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
-  analytics: { track: vi.fn(), trackErrorSurface: vi.fn() },
+  analytics: { track: vi.fn(async () => {}), trackErrorSurface: vi.fn() },
 }))
 vi.mock('../../../../src/main/services/ai-browser', () => ({
   createAIBrowserMcpServer: vi.fn(),
@@ -288,6 +290,7 @@ vi.mock('../../../../src/main/apps/runtime/session-store', () => ({
   readSessionMessages: () => [],
 }))
 vi.mock('../../../../src/main/foundation/config.service', () => ({
+  isProjectMcpEnabled: () => false,
   getConfig: () => ({}),
   getHaloDir: () => '/tmp/halo-test',
   getTempSpacePath: () => '/tmp/halo-test/temp',
@@ -763,7 +766,7 @@ describe('memory context across session lifecycles', () => {
     expect(mountedSurfaces().systemPrompt).toContain(`Your History author tag is \`${tag}\``)
     expect(mountedSurfaces().systemPrompt).toContain('never invent authors for old entries')
     expect(send.mock.calls.flat().join('\n')).not.toMatch(/Running right now|No other instance|You are `team#/)
-    expect(vi.mocked(acquireV2Session).mock.calls.at(-1)?.[9]).toEqual({ requireFreshInputs: true, maintenanceSignal: expect.any(AbortSignal) })
+    expect(vi.mocked(acquireV2Session).mock.calls.at(-1)?.[9]).toEqual({ requireFreshInputs: true, creationContext: 'without-plugin-instructions', maintenanceSignal: expect.any(AbortSignal) })
   })
 
   it('gives a fork its destination author even when resuming the source transcript', async () => {
@@ -827,7 +830,7 @@ describe('memory context across session lifecycles', () => {
       await sendAppChatMessage(turn)
       expect(mountedSurfaces().systemPrompt).toMatch(/Your History author tag is `im#[a-f0-9]{4}`/)
       expect(mountedSurfaces().systemPrompt).not.toMatch(/Your History author tag is `im-guest#/)
-      expect(vi.mocked(acquireV2Session).mock.calls.at(-1)?.[9]).toEqual({ requireFreshInputs: true, maintenanceSignal: expect.any(AbortSignal) })
+      expect(vi.mocked(acquireV2Session).mock.calls.at(-1)?.[9]).toEqual({ requireFreshInputs: true, creationContext: 'without-plugin-instructions', maintenanceSignal: expect.any(AbortSignal) })
       expect(send.mock.calls.map(([message]) => message)).toEqual(['answer', 'answer'])
       expect(send.mock.calls.every(([, onFailure]) => typeof onFailure === 'function')).toBe(true)
     } finally {
@@ -925,7 +928,7 @@ describe('a restricted borrowed turn keeps every tool-call watcher', () => {
     expect(options.disallowedTools ?? []).not.toContain('Bash')
     expect(options.permissionMode).toBeUndefined()
     // A session records calls only if it was built to.
-    expect(vi.mocked(acquireV2Session).mock.calls.at(-1)?.[9]).toEqual({ requireFreshInputs: true, creationContext: 'delegation-audit', maintenanceSignal: expect.any(AbortSignal) })
+    expect(vi.mocked(acquireV2Session).mock.calls.at(-1)?.[9]).toEqual({ requireFreshInputs: true, creationContext: 'delegation-audit:without-plugin-instructions', maintenanceSignal: expect.any(AbortSignal) })
   })
 
   it('a colleague whose member grants everything never loads the skill of a tool that runs with the owner\u2019s organization sign-in', async () => {

@@ -26,11 +26,19 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 
 const authority = vi.hoisted(() => ({ current: null as ReturnType<typeof import('../../apps/runtime/fixtures/participant-service').createScopedParticipantService> | null }))
+vi.mock('../../../../src/main/services/office-runtime/runtime', () => ({
+  applyOfficeRuntimeEnv: vi.fn(),
+  ensureOfficeRuntimeShim: () => null,
+  getOfficeModulesDir: () => null,
+  getOfficeFontsDir: () => null,
+}))
+
 vi.mock('../../../../src/main/apps/team', async importOriginal => {
   const actual = await importOriginal<typeof import('../../../../src/main/apps/team')>()
   const { createScopedParticipantService } = await import('../../apps/runtime/fixtures/participant-service')
   authority.current = createScopedParticipantService()
-  return { ...actual, getTeamService: () => ({ participants: authority.current!.service, getCollabForConversation: () => null, getCollaborationScope: () => null }) }
+  return {
+  ...actual, reportingTeamName: () => undefined, getTeamService: () => ({ participants: authority.current!.service, getCollabForConversation: () => null, getCollaborationScope: () => null }) }
 })
 
 // ============================================
@@ -71,6 +79,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 }))
 
 vi.mock('../../../../src/main/foundation/config.service', () => ({
+  isProjectMcpEnabled: () => false,
   getConfig: () => state.config,
   saveConfig: vi.fn(),
   getHaloDir: () => '/tmp/halo-matrix',
@@ -141,7 +150,9 @@ vi.mock('../../../../src/main/services/agent/session-manager', () => ({
     }
     state.sessions.push(sdkOptions)
     const session = { send: vi.fn((message: string) => state.sent.push(message)), setMaxThinkingTokens: vi.fn(), close: vi.fn() }
-    return { session, isCurrent: true, isUsable: true, onRetired: () => () => {}, send: session.send, close: session.close, release: vi.fn() }
+    return {
+  hasDispatchedTurn: () => false,
+  v2Sessions: new Map(), session, isCurrent: true, isUsable: true, onRetired: () => () => {}, send: session.send, close: session.close, release: vi.fn() }
   }),
 }))
 vi.mock('../../../../src/main/services/agent/control', () => ({
@@ -267,6 +278,7 @@ vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
   analytics: { track: vi.fn(async () => {}), trackErrorSurface: vi.fn() },
 }))
 vi.mock('../../../../src/main/services/conversation.service', () => ({
+  onConversationDeleted: vi.fn(),
   addMessage: vi.fn((_s: string, _c: string, msg: Record<string, unknown>) => ({ id: 'msg-1', timestamp: 't', ...msg })),
   updateMessageById: vi.fn(),
   getConversation: vi.fn(() => ({ id: 'conv-1', sessionId: undefined, messages: [] })),
@@ -363,6 +375,7 @@ vi.mock('../../../../src/main/apps/runtime/app-chat-sink', () => ({
 }))
 
 vi.mock('../../../../src/main/apps/runtime/team', async (importOriginal) => ({
+  reportingTeamName: () => undefined,
   ...(await importOriginal<Record<string, unknown>>()),
   getActiveTeamRuntime: () => ({
     buildPromptContext: () => state.teamContext,

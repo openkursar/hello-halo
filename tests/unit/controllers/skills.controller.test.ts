@@ -10,7 +10,8 @@ const { library, getLibrary } = vi.hoisted(() => {
   }
   return { library, getLibrary: vi.fn(() => library) }
 })
-vi.mock('../../../src/main/apps/skills', () => ({ getSkillLibrary: getLibrary }))
+vi.mock('../../../src/main/apps/skills', () => ({
+  claudePluginSnapshotRoot: () => '/tmp/halo-test/plugin-skills', getSkillLibrary: getLibrary }))
 
 const APP_ID = 'a9a7957e-2346-47d9-b714-92406811b27b'
 const REF = { id: `file:${'a'.repeat(64)}`, spaceId: 'workspace-1' }
@@ -50,9 +51,10 @@ describe('skills controller', () => {
 
     expect(await controller[operation](input)).toBe(result)
     expect(library[method]).toHaveBeenCalledTimes(1)
-    expect(library[method]).toHaveBeenCalledWith(operation === 'importSkill'
-      ? { ...input, spec: validateAppSpec(SPEC) }
-      : input)
+    const desktop = operation === 'listSkills' || operation === 'readSkill'
+    expect(library[method]).toHaveBeenCalledWith(
+      operation === 'importSkill' ? { ...input, spec: validateAppSpec(SPEC) } : input,
+      ...(desktop ? [false] : []))
   })
 
   it.each(REQUESTS)('%s rejects malformed or unknown top-level fields without resolving the library', (operation, _method, input) => {
@@ -65,8 +67,8 @@ describe('skills controller', () => {
   it('requires an explicit bounded workspace and does not coerce or default its scope', () => {
     controller.listSkills({ spaceId: null })
     controller.listSkills({ spaceId: 'x'.repeat(128) })
-    expect(library.list).toHaveBeenNthCalledWith(1, { spaceId: null })
-    expect(library.list).toHaveBeenNthCalledWith(2, { spaceId: 'x'.repeat(128) })
+    expect(library.list).toHaveBeenNthCalledWith(1, { spaceId: null }, false)
+    expect(library.list).toHaveBeenNthCalledWith(2, { spaceId: 'x'.repeat(128) }, false)
     getLibrary.mockClear()
 
     for (const spaceId of [undefined, '', '   ', 'x'.repeat(129), 42, [], {}]) {
@@ -82,10 +84,10 @@ describe('skills controller', () => {
 
   it('accepts only discovered file IDs, UUID-based legacy app navigation or a command-line tool\'s skill record', () => {
     controller.readSkill({ id: `app:${APP_ID}`, spaceId: null })
-    expect(library.read).toHaveBeenCalledWith({ id: `app:${APP_ID}`, spaceId: null })
+    expect(library.read).toHaveBeenCalledWith({ id: `app:${APP_ID}`, spaceId: null }, false)
     for (const id of [`app:managed-tool-skill:shared:${'c'.repeat(64)}`, `app:managed-tool-skill:${'d'.repeat(64)}`]) {
       controller.readSkill({ id, spaceId: null })
-      expect(library.read).toHaveBeenLastCalledWith({ id, spaceId: null })
+      expect(library.read).toHaveBeenLastCalledWith({ id, spaceId: null }, false)
     }
     getLibrary.mockClear()
 

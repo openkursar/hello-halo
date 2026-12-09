@@ -22,6 +22,13 @@ const m = vi.hoisted(() => ({
   handoffHistory: [] as Array<Record<string, any>>,
 }))
 
+vi.mock('../../../../src/main/services/office-runtime/runtime', () => ({
+  applyOfficeRuntimeEnv: vi.fn(),
+  ensureOfficeRuntimeShim: () => null,
+  getOfficeModulesDir: () => null,
+  getOfficeFontsDir: () => null,
+}))
+
 vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({
   createSession: async (options: any, prepare?: (scope: any) => Promise<any>) => m.createSession(prepare ? await prepare({ signal: options.abortController.signal, readSessionToolContextMode: async () => 'full' }) : options),
   query: vi.fn(),
@@ -61,6 +68,7 @@ vi.mock('../../../../src/main/services/ai-sources', async () => {
   }) }
 })
 vi.mock('../../../../src/main/services/conversation.service', () => ({
+  onConversationDeleted: vi.fn(),
   getConversation: (_space: string, id: string) => m.conversations.get(id) ?? null,
   getConversationEngineState: (_space: string, id: string) => {
     const conversation = m.conversations.get(id)
@@ -178,7 +186,8 @@ vi.mock('../../../../src/main/apps/runtime/session-store', () => ({
 }))
 vi.mock('../../../../src/main/apps/runtime/team', () => ({ getActiveTeamRuntime: () => null }))
 vi.mock('../../../../src/main/apps/runtime/team/team-tools', () => ({ createTeamMcpServer: vi.fn(), createCoordinationMcpServer: vi.fn() }))
-vi.mock('../../../../src/main/apps/team', () => ({ getTeamStore: () => null, getTeamService: () => null }))
+vi.mock('../../../../src/main/apps/team', () => ({
+  reportingTeamName: () => undefined, getTeamStore: () => null, getTeamService: () => null }))
 vi.mock('../../../../src/main/apps/runtime/im-session-registry', () => ({ getImSessionRegistry: () => null }))
 vi.mock('../../../../src/main/apps/runtime/im-channels', () => ({ getActiveImChannelManager: () => null }))
 vi.mock('../../../../src/main/apps/runtime/im-channels/file-send-mcp', () => ({ createFileSendMcpServer: vi.fn() }))

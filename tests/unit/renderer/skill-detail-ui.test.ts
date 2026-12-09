@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { useSkillInventory } from '../../../src/renderer/hooks/useSkillInventory'
 
 const env = vi.hoisted(() => ({
-  runner: null as any, api: {} as any, confirm: vi.fn(), navigate: vi.fn(), composer: vi.fn(), load: vi.fn(), inventory: vi.fn(),
+  runner: null as any, api: {} as any, confirm: vi.fn(), navigate: vi.fn(), composer: vi.fn(), load: vi.fn(), createConversation: vi.fn(async () => true), inventory: vi.fn(),
   desktop: false, updates: [] as any[], updateStart: vi.fn(), updateFlow: vi.fn(), locale: 'en',
   t: (text: string, values?: Record<string, unknown>) => text.replace(/\{\{(\w+)\}\}/g, (_, key: string) => String(values?.[key] ?? '')),
 }))
@@ -21,7 +21,7 @@ vi.mock('../../../src/renderer/i18n', () => ({ useTranslation: () => ({ t: env.t
 vi.mock('../../../src/renderer/stores/space.store', () => ({ useSpaceStore: (select: any) => select({ currentSpace: { id: 'a' }, haloSpace: null, spaces: [{ id: 'a', name: 'Alpha' }, { id: 'b', name: 'Empty workspace' }] }) }))
 vi.mock('../../../src/renderer/stores/apps-page.store', () => ({ useAppsPageStore: (select: any) => select({ availableUpdates: env.updates }) }))
 vi.mock('../../../src/renderer/components/store/useStoreUpdateFlow', () => ({ useStoreUpdateFlow: env.updateFlow }))
-vi.mock('../../../src/renderer/stores/chat.store', () => ({ useChatStore: { getState: () => ({ loadConversations: env.load }) } }))
+vi.mock('../../../src/renderer/stores/chat.store', () => ({ useChatStore: { getState: () => ({ loadConversations: env.load, createConversation: env.createConversation }) } }))
 vi.mock('../../../src/renderer/hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ showConfirm: env.confirm, DialogComponent: null }) }))
 vi.mock('../../../src/renderer/hooks/useSkillInventory', () => ({ useSkillInventory: env.inventory }))
 vi.mock('../../../src/renderer/utils/conversation-navigation', () => ({ navigateToConversation: env.navigate, openSkillInComposer: env.composer }))
@@ -156,8 +156,7 @@ it('uses a new conversation and composer without automatically sending', async (
   env.api.createConversation.mockResolvedValue({ success: true, data: { id: 'new-chat' } })
   const { render } = await card()
   more(render, 'Use in a new conversation').props.onClick(); await settle()
-  expect(env.api.createConversation).toHaveBeenCalledWith('a')
-  expect(env.load).toHaveBeenCalledWith('a'); expect(env.navigate).toHaveBeenCalledWith('a', 'new-chat')
+  expect(env.createConversation).toHaveBeenCalledWith('a')
   expect(env.composer).toHaveBeenCalledWith({ spaceId: 'a', name: 'review', description: 'Review code' })
   expect(env.api.sendMessage).not.toHaveBeenCalled()
 })

@@ -12,6 +12,13 @@ import { createSkillLibrary, subscribeToolSkillSync } from '../../../../src/main
 import { signedBundleBytes } from '../../../../src/main/services/cli-tools/contract/signature'
 import { buildBundle, removeTree, writePackage, type BundleSpec, type Files, type PackageSpec } from '../../services/cli-tools/helpers'
 
+vi.mock('../../../../src/main/services/office-runtime/runtime', () => ({
+  applyOfficeRuntimeEnv: vi.fn(),
+  ensureOfficeRuntimeShim: () => null,
+  getOfficeModulesDir: () => null,
+  getOfficeFontsDir: () => null,
+}))
+
 vi.mock('node:os', async importOriginal => ({
   ...await importOriginal<typeof import('node:os')>(), homedir: () => globalThis.__HALO_TEST_DIR__,
 }))
