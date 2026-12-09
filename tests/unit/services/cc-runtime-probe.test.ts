@@ -5,9 +5,9 @@ import { checkInstallation, launchForInstallation } from '../../../src/main/serv
 import { resolveCandidatePath } from '../../../src/main/services/cc-runtime/paths'
 import { discoverInstallations } from '../../../src/main/services/cc-runtime/discovery'
 
-vi.mock('../../../src/main/services/cc-runtime/paths', async importOriginal => {
-  const actual = await importOriginal<typeof import('../../../src/main/services/cc-runtime/paths')>()
-  return { ...actual, fileExists: (path: string) => path.startsWith(globalThis.__HALO_TEST_DIR__) ? actual.fileExists(path) : Promise.resolve(false) }
+vi.mock('../../../src/main/services/external-runtime/paths', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../src/main/services/external-runtime/paths')>()
+  return { ...actual, candidateExists: (path: string) => path.startsWith(globalThis.__HALO_TEST_DIR__) ? actual.candidateExists(path) : Promise.resolve(false) }
 })
 
 async function executable(name: string, version = '2.1.89', mode = 'success'): Promise<string> {
@@ -99,25 +99,41 @@ describe('CC runtime protocol checking', () => {
 
   it('returns a bounded scan result and terminates a real child after its scan deadline', async () => {
     const path = await executable('scan-deadline', '2.1.89', 'stubborn')
-    const started = Date.now()
-    const scan = await discoverInstallations(path, { deadlineMs: 500 })
-    expect(Date.now() - started).toBeLessThan(1000)
-    expect(scan).toMatchObject({ installations: [], truncated: true })
-    const pid = Number(await readFile(`${path}.pid`, 'utf8'))
-    const directory = await readFile(`${path}.probe`, 'utf8')
-    const cleanupDeadline = Date.now() + 2000
-    let running = true
-    let directoryExists = true
-    while ((running || directoryExists) && Date.now() < cleanupDeadline) {
-      try { process.kill(pid, 0) } catch { running = false }
-      try { await stat(directory) } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') directoryExists = false
-        else throw error
-      }
-      if (running || directoryExists) await new Promise(resolve => setTimeout(resolve, 20))
+    const controller = new AbortController()
+    const schedule = globalThis.setTimeout
+    let expire: (() => void) | undefined
+    // Fire the scan deadline only after the real probe starts. Its kill timers stay real.
+    const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementationOnce((callback, delay, ...args) => {
+      expect(delay).toBe(500)
+      expire = () => callback(...args)
+      return schedule(callback, 15_000, ...args)
+    })
+    const scan = discoverInstallations(path, { deadlineMs: 500, signal: controller.signal })
+    timer.mockRestore()
+    let settled = false
+    const markSettled = () => { settled = true }
+    void scan.then(markSettled, markSettled)
+    try {
+      const pid = await vi.waitFor(async () => {
+        const value = Number(await readFile(`${path}.pid`, 'utf8'))
+        expect(value).toBeGreaterThan(0)
+        return value
+      }, { timeout: 5000 })
+      const directory = await readFile(`${path}.probe`, 'utf8')
+      expect(expire).toBeTypeOf('function')
+      expect(settled).toBe(false)
+      const started = Date.now()
+      expire?.()
+      expect(await scan).toMatchObject({ installations: [], truncated: true })
+      expect(Date.now() - started).toBeLessThan(1000)
+      await vi.waitFor(async () => {
+        expect(() => process.kill(pid, 0)).toThrow()
+        await expect(stat(directory)).rejects.toMatchObject({ code: 'ENOENT' })
+      }, { timeout: 3000 })
+    } finally {
+      controller.abort()
+      await scan
     }
-    expect(running).toBe(false)
-    expect(directoryExists).toBe(false)
   })
 
   it('invalidates a selected symlink when its target changes without modifying either installation', async () => {

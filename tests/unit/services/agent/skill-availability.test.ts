@@ -76,11 +76,17 @@ describe('creation-time skill availability', () => {
 
   it('cancels a waiter and releases its timer without scanning after late registration', async () => {
     const controller = new AbortController()
+    const add = vi.spyOn(controller.signal, 'addEventListener')
+    const remove = vi.spyOn(controller.signal, 'removeEventListener')
     const waiting = skills.prepareSessionSkills({ workerGroup: 'space', abortController: controller })
     const failure = expect(waiting).rejects.toThrow('stop preparing')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.getTimerCount()).toBe(1)
+    expect(add).toHaveBeenCalledWith('abort', expect.any(Function), { once: true })
     controller.abort(new Error('stop preparing'))
     await failure
     expect(vi.getTimerCount()).toBe(0)
+    expect(remove).toHaveBeenCalledWith('abort', add.mock.calls[0][1])
     const late = vi.fn(() => catalog)
     register(late)
     expect(late).not.toHaveBeenCalled()

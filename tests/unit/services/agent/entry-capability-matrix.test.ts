@@ -131,6 +131,7 @@ vi.mock('../../../../src/main/services/agent/sdk-config', async (importOriginal)
 vi.mock('../../../../src/main/services/agent/session-manager', () => ({
   getSessionEngineId: () => undefined, isSessionBusy: () => false,
   v2Sessions: new Map(),
+  hasDispatchedTurn: () => false,
   closeV2Session: vi.fn(),
   getConsumerHandle: () => null,
   getRunningConsumerIds: () => [],
@@ -150,9 +151,7 @@ vi.mock('../../../../src/main/services/agent/session-manager', () => ({
     }
     state.sessions.push(sdkOptions)
     const session = { send: vi.fn((message: string) => state.sent.push(message)), setMaxThinkingTokens: vi.fn(), close: vi.fn() }
-    return {
-  hasDispatchedTurn: () => false,
-  v2Sessions: new Map(), session, isCurrent: true, isUsable: true, onRetired: () => () => {}, send: session.send, close: session.close, release: vi.fn() }
+    return { session, isCurrent: true, isUsable: true, onRetired: () => () => {}, send: session.send, close: session.close, release: vi.fn() }
   }),
 }))
 vi.mock('../../../../src/main/services/agent/control', () => ({

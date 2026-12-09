@@ -246,7 +246,8 @@ function main() {
   if (problems.length > 0) {
     console.log(`${c.red}${c.bold}[ARTIFACT VERIFICATION FAILED — do not publish]${c.reset}`)
     for (const p of problems) log.fail(p)
-    process.exit(1)
+    process.exitCode = 1
+    return
   }
   if (record.mode !== 'release') {
     log.warn(`${record.mode}-mode artifact (may contain uncommitted changes) — local verification only, do not distribute`)

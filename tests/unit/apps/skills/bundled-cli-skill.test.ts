@@ -157,6 +157,10 @@ async function coldStart(config: 'preset' | 'empty' | 'unconfigured' = 'preset')
 }
 
 it('installs the offline CLI skill with its launcher when the store is prepared, and sessions add nothing to their environment', async () => {
+  const cliEnv = (env: Record<string, string | undefined>) => Object.fromEntries(
+    Object.entries(env).filter(([key]) => /HALO_CLI|CLI_TOOLS/.test(key)),
+  )
+  const inheritedCli = cliEnv(process.env)
   const { db, manager, library } = setupSkillLibrary()
   const { host, startup, start, registerAppBridge } = await coldStart()
   shipBundle(1, skillFiles('Cold-start guide description', 'Cold-start usage', { 'refs/notes.md': 'Bundled notes' }))
@@ -179,9 +183,8 @@ it('installs the offline CLI skill with its launcher when the store is prepared,
     expect(readFileSync(join(root, '.agents', 'skills', name, 'refs', 'notes.md'), 'utf8')).toBe('Bundled notes')
     expect(manager.listManagedToolSkillFolders()).toContain(join(root, '.agents', 'skills', name))
     expect(text).not.toMatch(/HALO_CLI_TOOLS_BIN|TOOLS\.md/)
-    // Ignore CLI variables the build machine already set: the session must not add its own.
-    const inheritedCli = new Set(Object.keys(process.env).filter(key => /HALO_CLI|CLI_TOOLS/.test(key)))
-    expect(Object.keys(session.env).filter(key => /HALO_CLI|CLI_TOOLS/.test(key) && !inheritedCli.has(key))).toEqual([])
+    expect(cliEnv(process.env)).toEqual(inheritedCli)
+    expect(cliEnv(session.env)).toEqual(inheritedCli)
     expect(String(session.env.PATH ?? '')).not.toContain(join(toolRoot, 'tools'))
     runLauncher()
   } finally {
