@@ -182,3 +182,31 @@ test('staging sanitizes nested maps without modifying the source tree', () => {
     assert.match(fs.readFileSync(path.join(source, 'node_modules/a/index.js'), 'utf8'), /sourceMappingURL/)
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
+
+test('Windows-style archive entries are read as listed and checked with forward slashes', () => {
+  const { asarEntry } = require('../../scripts/lib/distribution-scan.cjs')
+  assert.deepEqual(asarEntry('\\halo-local\\variant\\build'), {
+    raw: 'halo-local\\variant\\build',
+    relative: 'halo-local/variant/build'
+  })
+  assert.deepEqual(asarEntry('/node_modules/a.js'), { raw: 'node_modules/a.js', relative: 'node_modules/a.js' })
+})
+
+test('a Windows archive entry is located by its normalized path', () => {
+  const { listedEntryName } = require('../../scripts/lib/packaged-module-resolution.cjs')
+  assert.equal(listedEntryName(['\\out\\main\\index.cjs'], 'out/main/index.cjs'), 'out\\main\\index.cjs')
+  assert.equal(listedEntryName(['/out/main/index.cjs'], 'out/main/index.cjs'), 'out/main/index.cjs')
+  assert.equal(listedEntryName([], 'out/main/index.cjs'), 'out/main/index.cjs')
+})
+
+test('a packaged executable is waited for only while a lock is held', () => {
+  const { waitUntilWritable } = require('../../scripts/lib/packaged-module-resolution.cjs')
+  const file = path.join(os.tmpdir(), `halo-writable-${process.pid}`)
+  fs.writeFileSync(file, 'x')
+  try {
+    assert.doesNotThrow(() => waitUntilWritable(file, 100))
+    assert.throws(() => waitUntilWritable(os.tmpdir(), 100))
+  } finally {
+    fs.rmSync(file, { force: true })
+  }
+})
