@@ -634,6 +634,8 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     Object.assign(sdkOptions.mcpServers, agentExecution.tools)
 
     // Override SDK options for automation context
+    // An unattended run is not a conversation the owner opened; desktop plugin instructions stay out.
+    sdkOptions.omitClaudePluginSkills = true
     sdkOptions.systemPrompt = toEngineSystemPrompt(systemPrompt, engineId)
     withholdWebSearchBuiltins(sdkOptions, webSearch)
     // Token-level partials OFF: a run is headless and emits no renderer events,
