@@ -9,6 +9,8 @@ import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Loader2, Power, PowerOff, Terminal, Trash2 } from 'lucide-react'
 import { api } from '../../api'
 import { useTranslation } from '../../i18n'
+import { PreparationBadge, ToolReadRetry } from './CliToolPreparation'
+import { useCliToolPreparationUpdates } from '../../hooks/useCliToolPreparationUpdates'
 import { useCliToolActions } from '../../hooks/useCliToolActions'
 import { useCliToolInstall } from '../../hooks/useCliToolInstall'
 import { useCliToolsStore } from '../../stores/cli-tools.store'
@@ -23,10 +25,17 @@ import type { CliDeliveryFailureView, CliToolGuide, CliToolView } from '../../..
 type GuideState = { status: 'loading' } | { status: 'ready'; data: CliToolGuide } | { status: 'failed' }
 
 export function CliToolDetail({ toolId }: { toolId: string }) {
+  useCliToolPreparationUpdates(false)
   const tool = useCliToolsStore(state => state.overview?.tools.find(item => item.id === toolId))
   const failures = useCliToolsStore(state => state.overview?.deliveryFailures)
-  // A removed tool leaves the detail; the page goes back to the wall.
-  if (!tool) return null
+  const arriving = useCliToolsStore(state => state.overview?.preparation?.pending[toolId])
+  if (!tool) return arriving ? (
+    <div className="min-w-0 space-y-2 px-4 py-4 sm:px-10 sm:py-6" data-testid={`cli-tool-detail-${toolId}`}>
+      <h2 className="break-all text-lg font-semibold">{toolId}</h2>
+      <PreparationBadge step={arriving} />
+      <ToolReadRetry />
+    </div>
+  ) : null
   return <ToolDetail key={tool.id} tool={tool} failures={(failures ?? []).filter(failure => failure.id === tool.id)} />
 }
 
@@ -34,7 +43,7 @@ function ToolDetail({ tool, failures }: { tool: CliToolView; failures: CliDelive
   const { t } = useTranslation()
   const actions = useCliToolActions(tool)
   const load = useCliToolsStore(state => state.load)
-  const { busyId, result, install } = useCliToolInstall()
+  const { busy, step, result, install } = useCliToolInstall(tool.id)
   const [guide, setGuide] = useState<GuideState>({ status: 'loading' })
   const [guideRevision, setGuideRevision] = useState(0)
   const headerSentinel = useRef<HTMLDivElement>(null)
@@ -64,7 +73,6 @@ function ToolDetail({ tool, failures }: { tool: CliToolView; failures: CliDelive
   const problem = toolProblem(t, tool)
   const version = toolVersionLabel(tool)
   const current = tool.versions.find(v => v.current)
-  const busy = actions.busy || busyId !== null
   const failure = actions.error ?? (result && !result.ok ? result.text : null)
   const changed = current?.external?.changed
   const buttonClass = 'inline-flex items-center gap-1.5 rounded-md border border-border-soft bg-background px-3 py-1.5 text-xs font-medium transition-colors hover:border-border hover:bg-secondary disabled:opacity-40'
@@ -85,10 +93,10 @@ function ToolDetail({ tool, failures }: { tool: CliToolView; failures: CliDelive
           <span>{toolSourceLabel(t, tool)}</span>
           {version && <span>v{version}</span>}
           {problem && <span className={PROBLEM_TONE_CLASS[problem.tone]}>{problem.text}</span>}
-          {tool.catalogUpdate && !tool.revoked && (
+          {step ? <PreparationBadge step={step} /> : tool.catalogUpdate && !tool.revoked && (
             <button type="button" disabled={busy} onClick={() => void update(tool.catalogUpdate!)}
               className="inline-flex items-center gap-1 rounded-full border border-halo-success/30 bg-halo-success/10 px-2 py-0.5 text-[11px] font-medium text-halo-success hover:bg-halo-success/20 disabled:opacity-60">
-              {busyId === tool.id && <Loader2 className="h-3 w-3 animate-spin" />}{t('Update to v{{version}}', { version: tool.catalogUpdate })}
+              {t('Update to v{{version}}', { version: tool.catalogUpdate })}
             </button>
           )}
         </div>
@@ -101,6 +109,7 @@ function ToolDetail({ tool, failures }: { tool: CliToolView; failures: CliDelive
       </div>
     </div>
 
+    <ToolReadRetry />
     {failure && <div role="alert" className="rounded-lg border border-halo-error/30 bg-halo-error/5 px-3 py-2.5 text-xs text-halo-error">{failure}</div>}
     {result?.ok && <p role="status" className="text-xs text-halo-success">{result.text}</p>}
     {tool.status === 'revoked' && <p className="text-sm text-halo-error">{t('Revoked by your administrator. It can no longer be run.')}</p>}

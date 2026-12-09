@@ -67,6 +67,15 @@ export interface CliToolSkillView {
   source: 'admin' | 'package' | 'manifest' | 'default'
 }
 
+/** A bundled tool still to be installed while the tool store is prepared at startup. */
+export type CliToolPreparationStep = 'waiting' | 'installing'
+
+/** Present while the tool store is being prepared; actions that change tools wait until it settles. */
+export interface CliToolsPreparation {
+  /** Bundled tools not yet installed, by tool id. */
+  pending: Record<string, CliToolPreparationStep>
+}
+
 /** off: no trust file; on: signatures required; broken: trust file unusable, catalog installs refused. */
 export type CliSignatureMode = 'off' | 'on' | 'broken'
 
@@ -77,6 +86,8 @@ export interface CliToolsOverview {
   signature: CliSignatureMode
   /** Versions the administrator delivers that this device refused; retried once the administrator replaces them. */
   deliveryFailures: CliDeliveryFailureView[]
+  /** Set while the store is still being prepared; `tools` may then be incomplete. */
+  preparation?: CliToolsPreparation
 }
 
 /** The usage guide a tool's current version brings, as written by its publisher; read when a tool's detail opens. */
@@ -135,6 +146,10 @@ export interface CliExternalPick {
   interpreter: 'halo-node' | null
   /** Suggested command name derived from the file name. */
   suggestedCommand: string
+}
+
+export function externalCliToolId(command: string): string {
+  return `external.${command.replace(/[._]+/g, '-').replace(/^-+|-+$/g, '')}`
 }
 
 export interface CliRegisterExternalInput {

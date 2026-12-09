@@ -48,6 +48,7 @@ vi.mock('../../../src/renderer/i18n', () => ({
   useTranslation: () => ({ t: (text: string, values?: Record<string, unknown>) => text.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name] ?? '')) }),
   getCurrentLanguage: () => 'en',
 }))
+vi.mock('../../../src/renderer/hooks/useCliToolPreparationUpdates', () => ({ useCliToolPreparationUpdates: vi.fn() }))
 vi.mock('../../../src/renderer/hooks/useStoreCapabilities', () => ({ useStoreCapabilities: () => env.capabilities }))
 vi.mock('../../../src/renderer/stores/notification.store', () => ({ useNotificationStore: (select: (s: { show: typeof toast }) => unknown) => select({ show: toast }) }))
 vi.mock('../../../src/renderer/stores/apps-page.store', () => ({ useAppsPageStore: (select: (s: typeof env.page) => unknown) => select(env.page) }))
@@ -90,7 +91,7 @@ class Runner {
   }
 }
 
-const EXPANDED = new Set(['CliToolCard', 'ToolDetail'])
+const EXPANDED = new Set(['CliToolCard', 'ToolDetail', 'PreparationBadge', 'PreparationNotice', 'ToolReadRetry'])
 /** Expands the function components under test so their markup is part of the tree. */
 function nodes(tree: any): any[] {
   if (!tree || typeof tree !== 'object') return []
@@ -136,6 +137,13 @@ beforeEach(() => {
   env.device = 0
   env.page = { storeSearchQuery: '', setStoreCliSelectedId: vi.fn() }
   env.cli = {
+    writes: new Map<string, string>(),
+    beginWrite(id: string, kind: string) {
+      if (env.cli.writes.has(id) || env.cli.overview?.preparation?.pending[id] || env.cli.catalogPreparation?.pending[id]) return false
+      env.cli.writes.set(id, kind)
+      return true
+    },
+    endWrite(id: string) { env.cli.writes.delete(id) },
     overview: overview(), loadFailed: false, load: vi.fn(async () => {}), setOverview: vi.fn((next: CliToolsOverview) => { env.cli.overview = next }),
     catalog: null, catalogError: null, loadCatalog: vi.fn(async () => {}), setCatalogTool: vi.fn(),
   }
@@ -370,6 +378,37 @@ describe('the capability library wall', () => {
     expect(cards()).toHaveLength(2)
   })
 
+  it('keeps search, navigation and unrelated tools available while guarding a pending card, including its open menu', async () => {
+    vi.stubGlobal('document', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
+    env.capabilities = { cliTools: true }
+    env.cli.overview = overview({ tools: [tool({ adminManaged: false }), tool({ id: 'other.tool' })] })
+    const render = await wall()
+    render().find(node => node.props?.['aria-label'] === 'More').props.onClick()
+    env.cli.overview.preparation = { pending: { 'example.tool': 'waiting', 'incoming.tool': 'installing' } }
+    const tree = render()
+    expect(tree.some(node => node.props?.['data-testid'] === 'cli-tools-preparing')).toBe(true)
+    expect(tree.some(node => node.props?.['data-testid'] === 'cli-tool-arriving-incoming.tool')).toBe(true)
+    expect(tree.filter(node => node.props?.['aria-label'] === 'Disable').map(node => node.props.disabled)).toEqual([true, false])
+    expect(tree.find(node => node.type === 'button' && text(node) === 'Delete')?.props.disabled).toBe(true)
+    expect(tree.some(node => node.type === 'span' && text(node) === 'Waiting to install')).toBe(true)
+    card(tree).props.onClick()
+    expect(onOpen).toHaveBeenCalledWith('example.tool')
+    tree.find(node => node.props?.['aria-label'] === 'Search command-line tools').props.onChange({ target: { value: 'incoming' } })
+    expect(card(render())).toBeUndefined()
+    render().find(node => node.props?.['data-testid'] === 'cli-tool-arriving-incoming.tool').props.onClick()
+    expect(onOpen).toHaveBeenCalledWith('incoming.tool')
+    const detail = new Runner()
+    const opened = () => nodes(detail.render(() => CliToolDetail({ toolId: 'incoming.tool' })))
+    expect(opened().some(node => node.type === 'h2' && text(node) === 'incoming.tool')).toBe(true)
+    expect(opened().some(node => node.type === 'span' && text(node) === 'Installing')).toBe(true)
+    expect(api.cliToolsGuide).not.toHaveBeenCalled()
+    env.cli.overview.tools.push(tool({ id: 'incoming.tool' }))
+    delete env.cli.overview.preparation
+    expect(opened().some(node => text(node) === 'Usage guide')).toBe(true)
+    expect(api.cliToolsGuide).toHaveBeenCalledWith({ id: 'incoming.tool' })
+    expect(render().some(node => node.props?.['data-testid'] === 'cli-tools-preparing')).toBe(false)
+  })
+
   it('names broken signing keys on the wall', async () => {
     env.cli.overview = overview({ signature: 'broken' })
     const shown = renderToStaticMarkup((await wall())()[0] as never)
@@ -508,12 +547,103 @@ describe('a store tool\'s detail', () => {
     expect(toast).not.toHaveBeenCalled()
   })
 
+  it('keeps a pending catalog entry browsable and withholds installation only for that tool', () => {
+    env.cli.catalog = [catalogTool(), catalogTool({ id: 'other.tool' })]
+    env.cli.catalogPreparation = { pending: { 'example.tool': 'installing' } }
+    const list = nodes(new Runner().render(() => StoreCliTools({})))
+    list.find(node => node.props?.['data-testid'] === 'store-cli-tool-example.tool').props.onClick()
+    expect(env.page.setStoreCliSelectedId).toHaveBeenCalledWith('example.tool')
+    const detail = (toolId: string) => nodes(new Runner().render(() => StoreCliToolDetail({ toolId })))
+    expect(detail('example.tool').some(node => node.type === 'span' && text(node) === 'Installing')).toBe(true)
+    expect(detail('example.tool').some(node => node.type === 'button' && text(node) === 'Install')).toBe(false)
+    expect(detail('other.tool').find(node => node.type === 'button' && text(node) === 'Install')?.props.disabled).toBe(false)
+    const installed = nodes(new Runner().render(() => CliToolDetail({ toolId: 'example.tool' })))
+    expect(installed.find(node => node.type === 'button' && text(node) === 'Disable')?.props.disabled).toBe(true)
+    expect(installed.some(node => text(node) === 'Usage guide')).toBe(true)
+  })
+
+  it('does not submit a second install or a conflicting toggle after navigating between the card and detail', async () => {
+    env.cli.overview = overview({ tools: [tool({ catalogUpdate: '1.1.0' })] })
+    env.cli.catalog = [catalogTool()]
+    let finish!: () => void
+    api.storeInstallCliTool.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ success: true, data: catalogTool() }) }))
+    const detail = new Runner()
+    const store = () => nodes(detail.render(() => StoreCliToolDetail({ toolId: 'example.tool' })))
+    const install = store().find(node => node.type === 'button' && text(node) === 'Install')
+    const wall = new Runner()
+    const library = () => nodes(wall.render(() => CliToolsWall({ onOpen: vi.fn(), onBrowseStore: vi.fn() })))
+    const toggle = library().find(node => node.props?.['aria-label'] === 'Disable')
+    install.props.onClick()
+    install.props.onClick()
+    toggle.props.onClick()
+    expect(api.storeInstallCliTool).toHaveBeenCalledTimes(1)
+    expect(api.cliToolsSetDisabled).not.toHaveBeenCalled()
+    expect(library().find(node => node.props?.['aria-label'] === 'Disable')?.props.disabled).toBe(true)
+    expect(library().some(node => node.type === 'span' && text(node) === 'Installing')).toBe(true)
+    finish()
+    await flush()
+    expect(library().find(node => node.props?.['aria-label'] === 'Disable')?.props.disabled).toBe(false)
+  })
+
   it('offers no action for an installed current tool and goes back to the store', () => {
     env.cli.catalog = [catalogTool({ installed: { current: '1.1.0', versions: ['1.1.0'], revoked: false } })]
     const runner = new Runner()
     const tree = nodes(runner.render(() => StoreCliToolDetail({ toolId: 'example.tool' })))
     expect(tree.find(node => node.type === 'button' && text(node) === 'Installed')?.props.disabled).toBe(true)
     expect(tree.some(node => node.type === 'button' && text(node) === 'Install')).toBe(false)
+  })
+})
+
+describe('recovering a stale preparation snapshot', () => {
+  const id = 'example.tool'
+  const preparation = { pending: { [id]: 'installing' as const } }
+  const pages = {
+    library: () => CliToolsWall({ onOpen: vi.fn(), onBrowseStore: vi.fn() }),
+    'library detail': () => CliToolDetail({ toolId: id }),
+    marketplace: () => StoreCliTools({}),
+    'marketplace detail': () => StoreCliToolDetail({ toolId: id }),
+  }
+
+  it.each(Object.entries(pages))('keeps the %s open and guarded, and retries only the failed reads', async (page, component) => {
+    env.cli.overview = overview({ preparation })
+    const market = page.includes('marketplace')
+    if (market) {
+      env.cli.catalog = [catalogTool()]
+      env.cli.catalogPreparation = preparation
+    }
+    const runner = new Runner()
+    const render = () => nodes(runner.render(component))
+    render()
+    await flush()
+    env.cli.loadFailed = true
+    env.cli.catalogError = market ? 'UNEXPECTED' : null
+    const stale = render()
+    expect(stale.some(node => node.type === 'span' && text(node) === 'Installing')).toBe(true)
+    const alert = stale.find(node => node.props?.role === 'alert')
+    env.cli.load.mockClear()
+    env.cli.loadCatalog.mockClear()
+    api.storeSyncCliCatalog.mockClear()
+    nodes(alert).find(node => node.type === 'button' && text(node) === 'Retry').props.onClick()
+    expect(env.cli.load).toHaveBeenCalledTimes(1)
+    expect(env.cli.loadCatalog).toHaveBeenCalledTimes(market ? 1 : 0)
+    expect(api.storeSyncCliCatalog).not.toHaveBeenCalled()
+    expect(render().some(node => node.type === 'span' && text(node) === 'Installing')).toBe(true)
+    env.cli.loadFailed = false
+    env.cli.catalogError = null
+    env.cli.overview = overview()
+    env.cli.catalogPreparation = undefined
+    expect(render().some(node => node.props?.role === 'alert')).toBe(false)
+    expect(render().some(node => node.type === 'span' && text(node) === 'Installing')).toBe(false)
+  })
+
+  it('offers a read-only retry in an arriving detail even before a tool record exists', () => {
+    env.cli.overview = overview({ tools: [], preparation })
+    env.cli.loadFailed = true
+    const tree = nodes(new Runner().render(() => CliToolDetail({ toolId: id })))
+    tree.find(node => node.type === 'button' && text(node) === 'Retry').props.onClick()
+    expect(env.cli.load).toHaveBeenCalledOnce()
+    expect(api.cliToolsGuide).not.toHaveBeenCalled()
+    expect(env.cli.loadCatalog).not.toHaveBeenCalled()
   })
 })
 

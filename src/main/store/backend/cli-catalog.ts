@@ -13,7 +13,7 @@
  *
  * The catalog (`halo.cli.catalog/2`) names one delivery bundle per version:
  * the approved `.hcli` and its skill in one zip (see cli-tools bundle.ts).
- * Every successful read applies the catalog's status to installed tools
+ * Apart from browsing during preparation, a successful read applies the catalog's status to installed tools
  * (`applyCatalogStatus`): revocation, delisting of catalog tools it no longer
  * lists, withdrawn versions and available updates. Installing re-reads the
  * catalog first and refuses a revoked tool or a version the catalog no longer
@@ -31,6 +31,9 @@ import {
   BUNDLE_MAX_BYTES,
   applyCatalogStatus,
   installCatalogBundle,
+  isCliToolSnapshotPrepared,
+  peekCliToolState,
+  prepareForCatalogInstall,
   readCliToolState,
 } from '../../services/cli-tools'
 import type { BundleReference, CatalogToolStatus, CliToolState } from '../../services/cli-tools'
@@ -270,13 +273,22 @@ export async function applyStatus(tools: CatalogToolRecord[]): Promise<string[]>
   return changed
 }
 
-/** The catalog merged with installed state; empty when the store serves none. */
+/**
+ * The catalog merged with installed state; empty when the store serves none.
+ * While the tool store is being prepared this neither waits for it nor applies
+ * the catalog's status (installing needs a prepared store); the view then
+ * carries `preparation`, and the read after preparation applies the status.
+ */
 export async function fetchCliCatalog(): Promise<CliCatalog> {
-  const tools = (await loadCatalog())?.tools
+  const tools = await readCatalog()
   if (!tools) return { tools: [] }
-  const state = await readCliToolState()
+  const peeked = isCliToolSnapshotPrepared() ? null : await peekCliToolState()
+  const preparation = peeked?.preparation
+  if (!preparation) await applyStatus(tools)
+  const state = preparation ? peeked.state : await readCliToolState()
   // Status-only entries (no approved version) have nothing to offer here.
-  return { tools: tools.filter(tool => tool.versions.length > 0).map(tool => toView(tool, state)) }
+  const listed = tools.filter(tool => tool.versions.length > 0).map(tool => toView(tool, state))
+  return preparation ? { tools: listed, preparation } : { tools: listed }
 }
 
 /**
@@ -285,6 +297,7 @@ export async function fetchCliCatalog(): Promise<CliCatalog> {
  * is refused rather than installed from a stale view.
  */
 export async function installCliTool(request: { id: string; version: string }): Promise<CliCatalogTool> {
+  const preset = isCliToolSnapshotPrepared() ? undefined : await prepareForCatalogInstall(request.id, request.version)
   const tools = (await loadCatalog())?.tools
   if (!tools) throw new CliCatalogError('CLI_NOT_OFFERED', 'This store does not offer CLI tools')
   const tool = tools.find(t => t.id === request.id)
@@ -293,11 +306,21 @@ export async function installCliTool(request: { id: string; version: string }): 
   const entry = tool.versions.find(v => v.view.version === request.version)
   if (!entry) throw new CliCatalogError('CLI_VERSION_UNAVAILABLE', 'This CLI version is no longer available from the store')
   if (!installableHere(entry.view)) throw new CliCatalogError('CLI_VERSION_UNSUPPORTED', 'This CLI version does not support this device')
+  if (preset && preset.sha256 === entry.bundle.sha256 && preset.revision === entry.bundle.revision && preset.size === entry.bundle.size) {
+    const state = await readCliToolState()
+    const installed = state?.tools[tool.id]
+    const record = installed?.versions[request.version]
+    if (installed?.current === request.version && record?.bundle?.sha256 === preset.sha256 && record.bundle.revision === preset.revision) {
+      return toView(tool, state)
+    }
+  }
   await downloadAndInstall(entry)
   // The version was not installed when the catalog was applied above; give it its flags now.
   await applyStatus(tools)
   return toView(tool, await readCliToolState())
 }
+
+const deliveries = new Map<string, Promise<void>>()
 
 /**
  * Download one listed version's bundle and install it: the CLI and its skill
@@ -309,6 +332,13 @@ export async function downloadAndInstall(entry: CatalogVersionRecord): Promise<v
   const endpoint = primaryEndpoint('downloadCliPackage')
   if (!endpoint) throw new CliCatalogError('CLI_NOT_OFFERED', 'This store does not offer CLI tools')
   const { url, ...ref } = entry.bundle
-  const bytes = await endpoint.call(endpoint.source, url, Math.min(ref.size, BUNDLE_MAX_BYTES))
-  await installCatalogBundle(bytes, ref)
+  const key = JSON.stringify([endpoint.source.id, endpoint.source.url, url, ref.id, ref.version, ref.revision, ref.sha256, ref.size])
+  const existing = deliveries.get(key)
+  if (existing) return existing
+  const delivery = endpoint.call(endpoint.source, url, Math.min(ref.size, BUNDLE_MAX_BYTES))
+    .then(bytes => installCatalogBundle(bytes, ref))
+    .then(() => undefined)
+    .finally(() => deliveries.delete(key))
+  deliveries.set(key, delivery)
+  return delivery
 }

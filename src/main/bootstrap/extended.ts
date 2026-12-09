@@ -65,11 +65,12 @@ import { markExtendedServicesReady } from './state'
 import { getMainWindow, sendToRenderer } from '../foundation/window.service'
 import { initializeHealthSystem, setSessionCleanupFn } from '../services/health'
 import { closeAllV2Sessions, initializeSdkRuntime, closeSdkRuntime, requestSessionRebuild, getHeadlessElectronPath } from '../services/agent'
-import { initCliTools } from '../services/cli-tools'
+import { initCliTools, onDidChangePreparation } from '../services/cli-tools'
 import { createCliToolSkillStartup } from './cli-tool-skills'
 import { getToolCredentialBindings, initEnterpriseIdentity, issueModelAccountCredential, peekEnterpriseIdentityState, restoreOrgBrowserCookies, shutdownEnterpriseIdentity } from '../services/enterprise-identity'
 import { getBrowserSession, onBrowserDataCleared } from '../services/browser-view.service'
 import { ENTERPRISE_IDENTITY_CHANGED_EVENT } from '../../shared/rpc/contracts/enterprise-identity.contract'
+import { CLI_TOOLS_CHANGED_EVENT } from '../../shared/rpc/contracts/cli-tools.contract'
 import { registerHealthHandlers } from '../ipc/health'
 import { initBackground, shutdownBackground, getBackgroundService, setDaemonStealthInjector } from '../platform/background'
 import { injectStealthScripts } from '../services/stealth'
@@ -1558,6 +1559,10 @@ export function initializeExtendedServices(): void {
       productDir: app.isPackaged ? join(process.resourcesPath, 'app.asar.unpacked') : dirname(getProductConfigPath()),
       files: supportFiles,
     },
+  })
+  onDidChangePreparation(() => {
+    sendToRenderer(CLI_TOOLS_CHANGED_EVENT)
+    broadcastToAll(CLI_TOOLS_CHANGED_EVENT, {})
   })
   const start = performance.now()
   console.log('[Bootstrap] Extended services starting...')

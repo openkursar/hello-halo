@@ -12,10 +12,13 @@
 import { useState } from 'react'
 import { AlertTriangle, Loader2, ShieldOff } from 'lucide-react'
 import { useTranslation } from '../../i18n'
+import { useCliToolActivity } from '../../hooks/useCliToolInstall'
+import { useCliToolsStore } from '../../stores/cli-tools.store'
+import { PreparationBadge } from './CliToolPreparation'
 import { Disclosure } from '../ui/Disclosure'
 import { CapabilityDialog } from './CapabilityDialog'
 import { authLabel, formatSize, sideEffectsLabel, skillSourceLabel, sourceLabel } from '../../services/cli-tools-labels'
-import type { CliExternalPick, CliPackagePreviewView } from '../../../shared/types/cli-tools'
+import { externalCliToolId, type CliExternalPick, type CliPackagePreviewView } from '../../../shared/types/cli-tools'
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -40,6 +43,9 @@ export function CliImportDialog({ preview, signatureUnchecked = false, publisher
   // An existing choice from another source is kept unless the user asks.
   const [makeCurrent, setMakeCurrent] = useState(!hasCurrent)
   const [working, setWorking] = useState(false)
+  const { busy, step } = useCliToolActivity(preview.id)
+  const beginWrite = useCliToolsStore(state => state.beginWrite)
+  const endWrite = useCliToolsStore(state => state.endWrite)
   const blocked = preview.sameVersion !== null
 
   const sideEffects = sideEffectsLabel(t, preview.sideEffects) ?? t('Not declared')
@@ -111,9 +117,14 @@ export function CliImportDialog({ preview, signatureUnchecked = false, publisher
             </label>
           </div>
         )}
-        <div className="flex justify-end pt-1">
-          <button disabled={blocked || working}
-            onClick={async () => { setWorking(true); try { await onConfirm(makeCurrent) } finally { setWorking(false) } }}
+        <div className="flex items-center justify-end gap-2 pt-1">
+          {step && <PreparationBadge step={step} />}
+          <button disabled={blocked || busy || working}
+            onClick={async () => {
+              if (!beginWrite(preview.id, 'change')) return
+              setWorking(true)
+              try { await onConfirm(makeCurrent) } finally { endWrite(preview.id); setWorking(false) }
+            }}
             className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground disabled:opacity-50">
             {working && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{t('Trust and import')}
           </button>
@@ -139,17 +150,22 @@ export function CliExternalDialog({ pick, onClose, onSubmit }: {
   const [error, setError] = useState<string | null>(null)
   const [working, setWorking] = useState(false)
   const commandValid = COMMAND_PATTERN.test(command)
+  const toolId = externalCliToolId(command)
+  const { busy, step } = useCliToolActivity(toolId)
+  const beginWrite = useCliToolsStore(state => state.beginWrite)
+  const endWrite = useCliToolsStore(state => state.endWrite)
 
   return (
     <CapabilityDialog title={t('Add a program on this computer')} onClose={onClose}>
       <form className="space-y-3 p-4 text-sm" data-testid="cli-external-form"
         onSubmit={async e => {
           e.preventDefault()
-          if (!commandValid || !name.trim()) return
+          if (!commandValid || !name.trim() || working || !beginWrite(toolId, 'change')) return
           setWorking(true)
           try {
             setError(await onSubmit({ command, name: name.trim(), ...(description.trim() ? { description: description.trim() } : {}) }))
           } finally {
+            endWrite(toolId)
             setWorking(false)
           }
         }}>
@@ -178,8 +194,9 @@ export function CliExternalDialog({ pick, onClose, onSubmit }: {
             className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm" />
         </label>
         {error && <p role="alert" className="text-xs text-halo-error">{error}</p>}
-        <div className="flex justify-end pt-1">
-          <button type="submit" disabled={!commandValid || !name.trim() || working}
+        <div className="flex items-center justify-end gap-2 pt-1">
+          {step && <PreparationBadge step={step} />}
+          <button type="submit" disabled={!commandValid || !name.trim() || busy || working}
             className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground disabled:opacity-50">
             {working && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{t('Add program')}
           </button>

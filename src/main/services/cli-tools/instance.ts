@@ -1,4 +1,4 @@
-/** The process's one `CliToolStore`, its current-tool change notifications and the in-memory tool snapshot. */
+/** The process's one `CliToolStore`, its current-tool change notifications, the in-memory tool snapshot and preparation progress. */
 
 import { Emitter } from '../../platform/event'
 import { CliToolStore } from './store'
@@ -6,6 +6,7 @@ import { toolBlock } from './state'
 import { CliToolError } from './contract/errors'
 import type { CliCredentialBinding } from './launchers/credentials'
 import type { CliSupportFilesConfig } from './support-files'
+import type { CliToolPreparationStep, CliToolsPreparation } from '../../../shared/types/cli-tools'
 
 export interface CliToolsHostOptions {
   /** Store root, e.g. `<userData>/cli`. */
@@ -34,6 +35,8 @@ let batchedRevision: string | undefined
 let organizationTools: readonly OrganizationTool[] = []
 let usableTools: ReadonlySet<string> = new Set()
 let snapshotPrepared = false
+let preparing: Record<string, CliToolPreparationStep> = {}
+const preparationChanged = new Emitter<void>()
 
 /** Fires after a committed change to the current usable tool set. */
 export const onDidChangeCurrentTools = currentToolsChanged.event
@@ -96,6 +99,28 @@ export function isCliToolSnapshotPrepared(): boolean {
 
 export function markCliToolSnapshotPrepared(): void {
   snapshotPrepared = true
+  preparing = {}
+  preparationChanged.fire()
+}
+
+/** Fires when a bundled tool starts or finishes installing during preparation, and when preparation settles. */
+export const onDidChangePreparation = preparationChanged.event
+
+/** Where preparation stands, from memory; null once it has settled. */
+export function peekCliToolPreparation(): CliToolsPreparation | null {
+  return snapshotPrepared ? null : { pending: { ...preparing } }
+}
+
+export function setPreparationStep(toolIds: readonly string[], step: CliToolPreparationStep | null): void {
+  if (snapshotPrepared) return
+  let changed = false
+  for (const id of toolIds) {
+    if (preparing[id] === step || (step === null && !(id in preparing))) continue
+    if (step) preparing[id] = step
+    else delete preparing[id]
+    changed = true
+  }
+  if (changed) preparationChanged.fire()
 }
 
 export async function refreshToolSnapshot(): Promise<void> {

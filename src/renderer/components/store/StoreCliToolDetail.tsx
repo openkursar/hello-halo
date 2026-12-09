@@ -12,6 +12,8 @@ import { useCliToolsStore } from '../../stores/cli-tools.store'
 import { useCliToolInstall } from '../../hooks/useCliToolInstall'
 import { useTranslation } from '../../i18n'
 import { authLabel, installTarget, sideEffectsLabel, toolDescription } from '../../services/cli-tools-labels'
+import { useCliToolPreparationUpdates } from '../../hooks/useCliToolPreparationUpdates'
+import { PreparationBadge, ToolReadRetry } from '../apps/CliToolPreparation'
 import { CliToolIcon } from '../apps/CliToolIcon'
 import { BackToStore } from './BackToStore'
 
@@ -20,11 +22,13 @@ export function StoreCliToolDetail({ toolId }: { toolId: string }) {
   const select = useAppsPageStore(s => s.setStoreCliSelectedId)
   const tool = useCliToolsStore(s => s.catalog?.find(item => item.id === toolId))
   const catalogRead = useCliToolsStore(s => s.catalog !== null)
+  const catalogFailed = useCliToolsStore(s => !!s.catalogError)
   const local = useCliToolsStore(s => s.overview?.tools.find(item => item.id === toolId))
   const loadCatalog = useCliToolsStore(s => s.loadCatalog)
   const loadOverview = useCliToolsStore(s => s.load)
   const setCatalogTool = useCliToolsStore(s => s.setCatalogTool)
-  const { busyId, result, install } = useCliToolInstall(updated => {
+  useCliToolPreparationUpdates(true)
+  const { busy, step, result, install } = useCliToolInstall(toolId, updated => {
     setCatalogTool(updated)
     void loadOverview()
   })
@@ -36,7 +40,7 @@ export function StoreCliToolDetail({ toolId }: { toolId: string }) {
       <div className="flex-1 flex flex-col overflow-hidden bg-background">
         <div className="w-full max-w-[880px] mx-auto px-4 sm:px-6 pt-5"><BackToStore onClick={back} /></div>
         <div className="flex-1 flex items-center justify-center">
-          {catalogRead
+          {catalogFailed ? <ToolReadRetry catalog /> : catalogRead
             ? <p className="text-sm text-muted-foreground">{t('This tool is no longer in the store.')}</p>
             : <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />}
         </div>
@@ -47,23 +51,22 @@ export function StoreCliToolDetail({ toolId }: { toolId: string }) {
   const target = installTarget(tool)
   const current = tool.installed?.current ?? null
   const shown = target ?? tool.versions[0]
-  const busy = busyId === tool.id
   const description = local ? toolDescription(local) : undefined
   const heading = 'text-xs font-semibold uppercase tracking-wide text-muted-foreground'
   const quiet = 'flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-background border border-border-soft text-muted-foreground rounded-lg cursor-default'
 
-  const action = tool.revoked ? (
+  const action = step ? <PreparationBadge step={step} /> : tool.revoked ? (
     <button type="button" disabled className={quiet}>{t('Revoked')}</button>
   ) : !target ? (
     <button type="button" disabled className={quiet}>{t('Not available for this device')}</button>
   ) : current === target.version ? (
     <button type="button" disabled className={quiet}><Check className="w-4 h-4" />{t('Installed')}</button>
   ) : (
-    <button type="button" disabled={busyId !== null} onClick={() => void install({ id: tool.id, name: tool.displayName }, target.version)}
+    <button type="button" disabled={busy} onClick={() => void install({ id: tool.id, name: tool.displayName }, target.version)}
       className={`flex items-center gap-1.5 px-4 py-2 text-sm rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${current
         ? 'bg-halo-success text-white hover:bg-halo-success/90'
         : 'bg-primary text-primary-foreground hover:bg-primary/90'}`}>
-      {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+      <Download className="w-4 h-4" />
       {current ? t('Update to v{{version}}', { version: target.version }) : t('Install')}
     </button>
   )
@@ -87,6 +90,7 @@ export function StoreCliToolDetail({ toolId }: { toolId: string }) {
 
       <div className="flex-1 overflow-y-auto">
         <div className="max-w-[880px] mx-auto px-4 sm:px-6 pt-[22px] pb-8 space-y-6">
+          <ToolReadRetry catalog />
           {result && (
             <p role={result.ok ? 'status' : 'alert'} className={`text-sm ${result.ok ? 'text-halo-success' : 'text-halo-error'}`}>{result.text}</p>
           )}

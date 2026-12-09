@@ -32,7 +32,7 @@ vi.mock('../../../src/renderer/stores/cli-tools.store', async original => {
 })
 
 const { setActiveServerUrl } = await import('../../../src/renderer/api/transport')
-const { useCliToolsStore } = await import('../../../src/renderer/stores/cli-tools.store')
+const { useCliToolsStore, refreshCliToolPreparation } = await import('../../../src/renderer/stores/cli-tools.store')
 const { useAppsPageStore } = await import('../../../src/renderer/stores/apps-page.store')
 const { useCliToolActions } = await import('../../../src/renderer/hooks/useCliToolActions')
 const { useCliToolInstall } = await import('../../../src/renderer/hooks/useCliToolInstall')
@@ -129,6 +129,41 @@ describe('command-line tools across a device switch', () => {
   })
 })
 
+describe('changes during preparation', () => {
+  it('drops both stale answers and coalesces a burst into one fresh read per list', async () => {
+    const local = deferred<unknown>()
+    const catalog = deferred<unknown>()
+    api.cliToolsOverview.mockReturnValueOnce(local.promise).mockResolvedValueOnce({ success: true, data: overview('ready') })
+    api.storeGetCliCatalog.mockReturnValueOnce(catalog.promise).mockResolvedValueOnce({ success: true, data: { tools: [catalogTool('ready', '2')] } })
+    const seen: string[] = []
+    const off = useCliToolsStore.subscribe(s => seen.push(...(s.catalog ?? []).map(t => t.id), ...(s.overview?.tools ?? []).map(t => t.id)))
+    const reads = Array.from({ length: 6 }, () => refreshCliToolPreparation(true))
+    local.resolve({ success: true, data: overview('stale') })
+    catalog.resolve({ success: true, data: { tools: [catalogTool('stale', '1')] } })
+    await Promise.all(reads)
+    off()
+    expect(seen).not.toContain('stale')
+    expect(shownIds()).toEqual(['ready'])
+    expect(useCliToolsStore.getState().catalog?.[0].id).toBe('ready')
+    expect(api.cliToolsOverview).toHaveBeenCalledTimes(2)
+    expect(api.storeGetCliCatalog).toHaveBeenCalledTimes(2)
+  })
+
+  it('protects only the target tool and ignores releases from a previous computer', () => {
+    const { beginWrite, endWrite, setOverview } = useCliToolsStore.getState()
+    setOverview({ ...overview('ready'), preparation: { pending: { bundled: 'installing' } } })
+    expect(beginWrite('bundled', 'install')).toBe(false)
+    expect(beginWrite('other', 'install')).toBe(true)
+    expect(beginWrite('other', 'change')).toBe(false)
+    setActiveServerUrl('https://b.test')
+    const onB = useCliToolsStore.getState()
+    expect(onB.beginWrite('other', 'change')).toBe(true)
+    endWrite('other')
+    expect(onB.beginWrite('other', 'install')).toBe(false)
+    onB.endWrite('other')
+  })
+})
+
 describe('an action the first computer answers after the switch', () => {
   const tool = overview('only-on-A').tools[0] as CliToolView
 
@@ -149,7 +184,7 @@ describe('an action the first computer answers after the switch', () => {
     const answer = deferred<unknown>()
     api.storeInstallCliTool.mockReturnValueOnce(answer.promise)
     const onInstalled = vi.fn()
-    const installing = useCliToolInstall(onInstalled).install({ id: 'shared.id', name: 'Shared' }, '1.0.0')
+    const installing = useCliToolInstall('shared.id', onInstalled).install({ id: 'shared.id', name: 'Shared' }, '1.0.0')
     setActiveServerUrl('https://b.test')
     answer.resolve({ success: true, data: catalogTool('shared.id', '1.0.0') })
     expect(await installing).toBe(false)
@@ -163,7 +198,7 @@ describe('an action the first computer answers after the switch', () => {
     expect(shownIds()).toEqual(['left-on-A'])
     api.storeInstallCliTool.mockResolvedValueOnce({ success: true, data: catalogTool('shared.id', '1.0.0') })
     const onInstalled = vi.fn()
-    expect(await useCliToolInstall(onInstalled).install({ id: 'shared.id', name: 'Shared' }, '1.0.0')).toBe(true)
+    expect(await useCliToolInstall('shared.id', onInstalled).install({ id: 'shared.id', name: 'Shared' }, '1.0.0')).toBe(true)
     expect(onInstalled).toHaveBeenCalledWith(catalogTool('shared.id', '1.0.0'))
   })
 })

@@ -440,7 +440,10 @@ a service), and the store stays the only owner of source transport.
   driver (capped at its listed size), and hands the bytes with the catalog's
   reference to cli-tools `installCatalogBundle`, which runs every bundle check
   (see `services/cli-tools/DESIGN.md` → Delivery bundles) before publishing it
-  as current. An unknown catalog schema, `halo.cli.catalog/1` included, is
+  as current. Requests for the same delivery bundle share one in-flight download and import.
+  An install requested during preparation waits for that pass, then checks the live
+  catalog. Only when that pass verified the exact listed bundle and it is already
+  current does the request reuse it without downloading. An unknown catalog schema, `halo.cli.catalog/1` included, is
   refused as unsupported and changes nothing installed.
 - **Untrusted paths.** The bundle `url` comes from the catalog body. The driver
   accepts only a plain absolute path and joins it to the source URL, so a
@@ -448,7 +451,7 @@ a service), and the store stays the only owner of source transport.
   with (for example to its CDN) is followed: where the source serves its
   files is the deployment's choice, and the bundle digest from the catalog
   is checked before anything is installed.
-- **Revocation.** Every catalog read applies the catalog's `revoked` flags to
+- **Revocation.** Except for browsing during preparation, a catalog read applies the catalog's `revoked` flags to
   the installed tools it lists. A revoked tool is excluded from new
   executions; running ones finish. A tool that disappears from the catalog
   is not revoked; it is marked delisted (below). A withdrawn version stays
@@ -462,6 +465,11 @@ a service), and the store stays the only owner of source transport.
   until the user confirms).
   Parsing keeps zero-version tools for this purpose. `fetchCliCatalog` drops
   them from the view, and a failed read applies nothing.
+  While cli-tools is still preparing the bundled tools, `fetchCliCatalog`
+  lists from the catalog and the installed state as it stands, applies no
+  status (that needs a prepared store) and adds `preparation`; the page reads
+  again on `cli-tools:changed`, and the read after preparation settles applies
+  the status.
 - **When the catalog is read.** `backend/cli-catalog-sync.ts` decides.
   When a catalog is offered, events ask for a read: the launch idle task
   (not awaited, so downloads never hold the idle queue), window focus, wake

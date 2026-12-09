@@ -17,8 +17,11 @@ import type { BundleReference } from './contract/bundle'
 import type { ImportResult } from './importer'
 import type { RegisterExternalOptions } from './externals'
 import type { CatalogToolStatus } from './catalog-status'
-import type { CliToolGuide, CliToolsOverview } from '../../../shared/types/cli-tools'
-import { getHostOptions, getStore, markCliToolSnapshotPrepared, refreshToolSnapshot, requireStore } from './instance'
+import type { CliToolGuide, CliToolsOverview, CliToolsPreparation } from '../../../shared/types/cli-tools'
+import {
+  getHostOptions, getStore, markCliToolSnapshotPrepared, peekCliToolPreparation, refreshToolSnapshot, requireStore,
+  setPreparationStep,
+} from './instance'
 import { importPresets, shipsPresets } from './presets'
 import { catalogSignatureMode, importBundleBytes } from './delivery'
 import { buildToolViews, deliveryFailureViews, type UserPackagePreview } from './overview'
@@ -30,6 +33,8 @@ export {
   isCliToolSnapshotPrepared,
   isCliToolUsable,
   onDidChangeCurrentTools,
+  onDidChangePreparation,
+  peekCliToolPreparation,
   peekOrganizationTools,
   readCurrentToolSkills,
   recordCliToolSkill,
@@ -41,6 +46,14 @@ export { buildToolViews } from './overview'
 export type { UserPackagePreview } from './overview'
 
 let prepared: Promise<void> | null = null
+let verifiedPresets: Map<string, BundleReference> | null = new Map()
+
+/** An install requested during preparation may reuse the exact preset verified by that pass. */
+export async function prepareForCatalogInstall(id: string, version: string): Promise<BundleReference | undefined> {
+  const presets = verifiedPresets
+  await prepareCliTools()
+  return presets?.get(`${id}@${version}`)
+}
 
 /**
  * Delete versions removed while an earlier process could still run them,
@@ -62,7 +75,10 @@ async function runPrepare(): Promise<void> {
     if (!existsSync(join(options.root, 'state.json')) && !(await shipsPresets(options.presetDir))) return
     await cliStore.collectPendingCleanup()
     await fsp.rm(join(options.root, 'downloads'), { recursive: true, force: true })
-    if (options.presetDir) await importPresets(cliStore, options.presetDir, options.root)
+    if (options.presetDir) {
+      await importPresets(cliStore, options.presetDir, options.root, setPreparationStep,
+        ref => verifiedPresets?.set(`${ref.id}@${ref.version}`, ref))
+    }
     await cliStore.syncLaunchers()
     await refreshToolSnapshot()
   } catch (err) {
@@ -73,8 +89,23 @@ async function runPrepare(): Promise<void> {
     // The tools of the last state are still installed.
     await refreshToolSnapshot()
   } finally {
+    verifiedPresets = null
     markCliToolSnapshotPrepared()
   }
+}
+
+/**
+ * Installed tools for display, without waiting for preparation (which this
+ * starts if it has not begun); `preparation` is set while it runs. State is
+ * written atomically, so a read during preparation sees a whole earlier state.
+ * Null when the host has no store.
+ */
+export async function peekCliToolState(): Promise<{ state: CliToolState; preparation: CliToolsPreparation | null } | null> {
+  const cliStore = getStore()
+  if (!cliStore) return null
+  void prepareCliTools()
+  const preparation = peekCliToolPreparation()
+  return { state: await cliStore.readState(), preparation }
 }
 
 /** Installed tools once the store is prepared; null when the host has no store. */
@@ -133,26 +164,27 @@ export async function applyCatalogStatus(catalog: CatalogToolStatus[]): Promise<
   return cliStore.applyCatalogStatus(catalog)
 }
 
-/** The installed tools as the management view shows them. */
+/** The installed tools as the management view shows them; does not wait for preparation (see `peekCliToolState`). */
 export async function getCliToolsOverview(): Promise<CliToolsOverview> {
   const cliStore = getStore()
   const signature = await catalogSignatureMode()
-  if (!cliStore) return { available: false, tools: [], signature, deliveryFailures: [] }
-  await prepareCliTools()
-  const state = await cliStore.readState()
+  const peeked = await peekCliToolState()
+  if (!cliStore || !peeked) return { available: false, tools: [], signature, deliveryFailures: [] }
+  const { state, preparation } = peeked
   const skills = await cliStore.describeToolSkills(state)
   return {
     available: true,
     tools: buildToolViews(state, cliStore.launchedDirs(), skills),
     signature,
     deliveryFailures: deliveryFailureViews(state),
+    ...(preparation ? { preparation } : {}),
   }
 }
 
 /** The usage guide of an installed tool's current version; null when it has none. */
 export async function readCliToolGuide(id: string): Promise<CliToolGuide> {
   const cliStore = requireStore()
-  await prepareCliTools()
+  void prepareCliTools()
   const state = await cliStore.readState()
   if (!state.tools[id]) throw new CliToolError('NOT_FOUND', `tool ${id} is not installed`)
   const guide = await cliStore.readToolGuide(state, id)

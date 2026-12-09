@@ -25,7 +25,21 @@ promises:
   mcp:
     en: MCP catalog entries disclose the current manual-add path instead of offering an unsupported store installation.
     zh: MCP 目录条目说明当前的手工添加路径，不提供尚未支持的商店安装。
+  cli-preparation:
+    en: While built-in command-line tools are being prepared, I can browse the store and open their details. An update becomes available in place when ready and cannot be submitted twice.
+    zh: 内置命令行工具准备期间，我仍能浏览商店并打开详情。准备完成后可直接在当前页更新，同一次更新不会重复提交。
 scenarios:
+  - id: marketplace.discover.cli-preparing
+    title:
+      en: Browse a preparing tool and update it once from the same detail
+      zh: 浏览准备中的工具，并在同一详情页一次完成更新
+    verifies: [cli-preparation]
+    platforms: [darwin, linux, win32]
+    profiles: [regression]
+    evidence: ui
+    mode: scripted
+    automation: automated
+    notes: The isolated Electron UI receives controlled catalog answers and a completion event. The test counts installation requests, not disk writes.
   - id: marketplace.discover.filter
     title:
       en: Search and filter a multi-source catalog

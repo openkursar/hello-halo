@@ -19,6 +19,8 @@ import { sameDeviceCheck, useCliToolsStore } from '../../stores/cli-tools.store'
 import { useStoreCapabilities } from '../../hooks/useStoreCapabilities'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/Popover'
 import { CliImportDialog, CliExternalDialog } from './CliToolDialogs'
+import { useCliToolPreparationUpdates } from '../../hooks/useCliToolPreparationUpdates'
+import { arrivingTools, PreparationBadge, PreparationNotice, ToolReadRetry } from './CliToolPreparation'
 import { CliToolCard } from './CliToolCard'
 import { cliCatalogErrorText, cliToolsErrorText, toolDescription } from '../../services/cli-tools-labels'
 import type { RpcResponse } from '../../../shared/rpc/define'
@@ -60,6 +62,7 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
   const { t } = useTranslation()
   const showToast = useNotificationStore(s => s.show)
   const { cliTools: hasCatalog } = useStoreCapabilities()
+  useCliToolPreparationUpdates(false)
   const overview = useCliToolsStore(s => s.overview)
   const loadFailed = useCliToolsStore(s => s.loadFailed)
   const load = useCliToolsStore(s => s.load)
@@ -146,13 +149,15 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
 
   // A failed delivery belongs on its tool; only a tool that is not here at all is named on the wall.
   const notInstalledFailures = overview.deliveryFailures.filter(f => !overview.tools.some(tool => tool.id === f.id))
-  const empty = overview.available && overview.tools.length === 0
+  const arriving = arrivingTools(overview)
+  const empty = overview.available && overview.tools.length === 0 && !overview.preparation
   const q = query.trim().toLowerCase()
+  const shownArriving = q ? arriving.filter(([id]) => id.toLowerCase().includes(q)) : arriving
   const shownTools = q ? overview.tools.filter(tool => matchesQuery(tool, q)) : overview.tools
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      {overview.tools.length > 0 && (
+      {(overview.tools.length > 0 || !!overview.preparation) && (
         <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-2.5 sm:px-10">
           <div className="relative min-w-[150px] flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -161,7 +166,7 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {hasCatalog && (
-              <button type="button" disabled={syncing || !overview.available} onClick={() => void syncNow()} title={t('Refresh')} aria-label={t('Refresh')}
+              <button type="button" disabled={syncing || !!overview.preparation || !overview.available} onClick={() => void syncNow()} title={t('Refresh')} aria-label={t('Refresh')}
                 className="rounded-md p-2 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50">
                 <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
               </button>
@@ -172,6 +177,8 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
         </div>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 sm:px-10">
+        <ToolReadRetry />
+        {overview.preparation && <PreparationNotice />}
         {overview.signature === 'broken' && (
           <div role="note" className="mb-4 flex items-start gap-2 rounded-lg border border-border-soft px-4 py-3 text-xs text-muted-foreground">
             <ShieldOff className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
@@ -211,7 +218,7 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
               )}
             </div>
           </div>
-        ) : shownTools.length === 0 ? (
+        ) : q && shownTools.length === 0 && shownArriving.length === 0 ? (
           <div className="py-12 text-center">
             <p className="text-sm text-muted-foreground">{t('No matching command-line tools')}</p>
             <button type="button" onClick={() => setQuery('')} className="mt-2 text-xs text-primary hover:underline">{t('Clear search')}</button>
@@ -221,6 +228,12 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
             {shownTools.map(tool => (
               <CliToolCard key={tool.id} tool={tool} onOpen={() => onOpen(tool.id)}
                 deliveryFailed={overview.deliveryFailures.some(f => f.id === tool.id)} />
+            ))}
+            {shownArriving.map(([id, step]) => (
+              <button key={id} type="button" onClick={() => onOpen(id)} data-testid={`cli-tool-arriving-${id}`}
+                className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-border-soft bg-card p-4 text-left hover:border-border hover:shadow-sm focus-visible:ring-2 focus-visible:ring-primary">
+                <span className="truncate text-sm font-semibold" title={id}>{id}</span><PreparationBadge step={step} />
+              </button>
             ))}
           </div>
         )}
