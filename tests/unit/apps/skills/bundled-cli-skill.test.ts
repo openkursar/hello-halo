@@ -179,7 +179,9 @@ it('installs the offline CLI skill with its launcher when the store is prepared,
     expect(readFileSync(join(root, '.agents', 'skills', name, 'refs', 'notes.md'), 'utf8')).toBe('Bundled notes')
     expect(manager.listManagedToolSkillFolders()).toContain(join(root, '.agents', 'skills', name))
     expect(text).not.toMatch(/HALO_CLI_TOOLS_BIN|TOOLS\.md/)
-    expect(Object.keys(session.env).filter(key => /HALO_CLI|CLI_TOOLS/.test(key))).toEqual([])
+    // Ignore CLI variables the build machine already set: the session must not add its own.
+    const inheritedCli = new Set(Object.keys(process.env).filter(key => /HALO_CLI|CLI_TOOLS/.test(key)))
+    expect(Object.keys(session.env).filter(key => /HALO_CLI|CLI_TOOLS/.test(key) && !inheritedCli.has(key))).toEqual([])
     expect(String(session.env.PATH ?? '')).not.toContain(join(toolRoot, 'tools'))
     runLauncher()
   } finally {
