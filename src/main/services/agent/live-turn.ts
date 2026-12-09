@@ -21,6 +21,7 @@ import { v2Sessions, getConsumerHandle, activeSessions, hasPendingSessionInput }
 import { buildMessageContent } from './message-utils'
 import type { ImageAttachment } from './types'
 import { isSpaceUnderMaintenance } from './space-maintenance'
+import { getProjectMcpMount } from './project-mcp'
 
 const LOG_TAG = '[Agent][LiveTurn]'
 
@@ -44,13 +45,17 @@ export interface LiveInputOptions {
  * next tool boundary or an immediate continuation if the turn is already ending.
  * False leaves ownership with the caller; no input was enqueued.
  */
-export function sendIntoLiveTurn(conversationId: string, text: string, images: ImageAttachment[] | undefined, options: LiveInputOptions): boolean {
+export function sendIntoLiveTurn(conversationId: string, text: string, images: ImageAttachment[] | undefined, options: LiveInputOptions, requester?: 'desktop-owner'): boolean {
   const info = v2Sessions.get(conversationId)
   if (!info) {
     console.warn(`${LOG_TAG} No live session for ${conversationId}; not delivered`)
     return false
   }
   if (isSpaceUnderMaintenance(info.spaceId)) return false
+  if (requester !== 'desktop-owner' && getProjectMcpMount(info.session)) {
+    console.warn(`${LOG_TAG} Input refused for ${conversationId}; project tools require local desktop input`)
+    return false
+  }
   if (!hasLiveTurn(conversationId)) {
     console.warn(`${LOG_TAG} No turn in flight for ${conversationId}; not delivered`)
     return false

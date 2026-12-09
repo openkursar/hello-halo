@@ -500,6 +500,37 @@ describe.skipIf(!enabled)('Claude Code live input (real CLI)', () => {
     expect(h.results()).toHaveLength(1)
   }, 60000)
 
+  it.each(['gpt-4o', 'claude-sonnet-4-5'])('merges supplements at a foreground Bash tool boundary on %s', async model => {
+    const h = await startHarness({ model })
+    const started = path.join(h.cwd, 'started')
+    const released = path.join(h.cwd, 'released')
+    const script = path.join(h.cwd, 'controlled.cjs')
+    writeFileSync(script, [
+      'const fs = require("node:fs")',
+      `fs.writeFileSync(${JSON.stringify(started)}, '')`,
+      `const timer = setInterval(() => { if (fs.existsSync(${JSON.stringify(released)})) { clearInterval(timer); console.log('BASH_RESULT'); } }, 20)`,
+      'setTimeout(() => process.exit(1), 10000).unref()',
+    ].join('\n'))
+    h.plan.push({ toolUse: { name: 'Bash', input: { command: `"${process.execPath}" "${script}"`, timeout: 15000, run_in_background: false } } }, { text: 'final' })
+    await h.session.send('start Bash')
+    try {
+      await waitFor(() => existsSync(started), 'Bash tool')
+      expect(h.session.sendIntoLiveTurn('MERGE-BASH-1')).toBe(true)
+      expect(h.session.sendIntoLiveTurn('MERGE-BASH-2')).toBe(true)
+    } finally {
+      writeFileSync(released, '')
+    }
+    await h.waitForResults(1)
+    const next = JSON.stringify(h.modelRequests[1].messages)
+    expect(next).toContain('BASH_RESULT')
+    expect(next.split('MERGE-BASH-1')).toHaveLength(2)
+    expect(next.split('MERGE-BASH-2')).toHaveLength(2)
+    expect(next.indexOf('MERGE-BASH-1')).toBeLessThan(next.indexOf('MERGE-BASH-2'))
+    expect(h.session.hasPendingInput()).toBe(false)
+    expect(h.modelRequests).toHaveLength(2)
+    expect(h.results()).toHaveLength(1)
+  }, 60000)
+
   it('answers input from the final-answer window in a continuation and acknowledges it', async () => {
     const h = await startHarness()
     h.plan.push(slowFinalAnswer, { text: 'continuation' })

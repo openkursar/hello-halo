@@ -150,6 +150,7 @@ export function turnSkillAccess(
   const withheld = new Set(withheldToolFolders)
   const commands = toolFolders.size > 0 && allowsToolSkills(policy, mode, ceiling.disallowed)
   const skills = available.map((skill): TurnSkill => {
+    if (skill.instructionOnly) return { dirName: skill.dirName, name: skill.name, path: skill.path, granted: false, refusal: null }
     if (withheld.has(skill.path)) {
       return { dirName: skill.dirName, name: skill.name, path: skill.path, granted: false, refusal: null, tool: true }
     }

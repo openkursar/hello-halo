@@ -41,6 +41,7 @@ import {
   isSyntheticAssistantMessage
 } from './context-usage'
 import { broadcastMcpStatus } from './mcp-manager'
+import { getProjectMcpMount } from './project-mcp'
 import { probeUnhealthyServers } from './mcp-probe'
 import {
   handleToolMessage,
@@ -1300,7 +1301,9 @@ async function consumeStream(
       // Extract MCP server status and tools list from system message
       // SDKSystemMessage includes mcp_servers: { name: string; status: string }[]
       // and tools: string[] (flat list of all available tool names)
-      const mcpServers = msg.mcp_servers as Array<{ name: string; status: string }> | undefined
+      const projectNames = getProjectMcpMount(v2Session)?.names
+      const reported = msg.mcp_servers as Array<{ name: string; status: string }> | undefined
+      const mcpServers = projectNames ? reported?.filter(server => !projectNames.has(server.name)) : reported
       const tools = msg.tools as string[] | undefined
 
       if (mcpServers && mcpServers.length > 0) {

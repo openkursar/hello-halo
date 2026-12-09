@@ -35,6 +35,7 @@ function SkillScope({ spaceId, q, source, spaceMap, onOpen, onOpenLegacy, worksp
   const offset = page.scope === scope ? page.offset : 0
   const [expanded, setExpanded] = useState<Set<SkillGroupSource>>(new Set())
   const { data, loading, error, refresh } = useSkillInventory({ spaceId, q, source: workspaceOnly ? 'all' : source, offset, limit: pageSize })
+  const refreshSkills = refresh
   const labels: Record<SkillGroupSource, string> = { mine: t('My skills'), 'digital-human': t('Digital human skills'), builtin: t('Built-in skills') }
   const groups = useMemo(() => {
     if (!workspaceOnly) return data?.groups ?? []
@@ -57,12 +58,12 @@ function SkillScope({ spaceId, q, source, spaceMap, onOpen, onOpenLegacy, worksp
   const removed = data?.legacyRemoved.filter(skill => !workspaceOnly || skill.spaceId === spaceId) ?? []
 
   return <>
-    {toolbar?.(refresh, loading, empty)}
+    {toolbar?.(refreshSkills, loading, empty)}
     <div className={toolbar ? 'min-h-0 flex-1 overflow-y-auto px-4 py-3 sm:px-10' : 'min-w-0 space-y-3'} aria-busy={loading}>
-      {!toolbar && <div className="flex justify-end"><button type="button" onClick={refresh} disabled={loading} aria-label={t('Refresh skills')} className="rounded-md p-2 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50"><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /></button></div>}
+      {!toolbar && <div className="flex justify-end"><button type="button" onClick={refreshSkills} disabled={loading} aria-label={t('Refresh skills')} className="rounded-md p-2 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50"><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /></button></div>}
       {loading && !data && <p role="status" className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />{t('Loading skills…')}</p>}
-      {error && <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-border-soft px-4 py-3 text-sm"><span className="text-muted-foreground">{t('Could not refresh your skills. Please try again.')}</span><button type="button" onClick={refresh} disabled={loading} className="shrink-0 text-primary disabled:opacity-50">{t('Retry')}</button></div>}
-      {!!data?.warnings.length && <p role="status" className="mb-4 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">{t('Some skills could not be loaded. Your other skills are still available.')}<button type="button" onClick={refresh} disabled={loading} className="text-primary disabled:opacity-50">{t('Retry')}</button></p>}
+      {error && <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-border-soft px-4 py-3 text-sm"><span className="text-muted-foreground">{t('Could not refresh your skills. Please try again.')}</span><button type="button" onClick={refreshSkills} disabled={loading} className="shrink-0 text-primary disabled:opacity-50">{t('Retry')}</button></div>}
+      {!!data?.warnings.length && <p role="status" className="mb-4 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">{t('Some skills could not be loaded. Your other skills are still available.')}<button type="button" onClick={refreshSkills} disabled={loading} className="text-primary disabled:opacity-50">{t('Retry')}</button></p>}
       {empty ? <div className="flex h-full min-h-64 flex-col items-center justify-center gap-3 text-center"><div className="flex h-12 w-12 items-center justify-center rounded-xl bg-secondary"><Puzzle className="h-6 w-6 text-muted-foreground" /></div><div><p className="text-sm font-medium">{t('No Skills installed yet')}</p><p className="mt-1 max-w-xs text-xs text-muted-foreground">{t('Browse the marketplace for ready-made Skills, or add one manually')}</p></div><div className="flex flex-wrap justify-center gap-2">{emptyActions}</div></div>
         : data && !loading && groups.length === 0 && !error ? <div className="py-12 text-center"><p className="text-sm text-muted-foreground">{workspaceOnly ? t('No workspace skills on this page.') : t('No matching Skills')}</p>{(q || source !== 'all') && onClearFilters && <button onClick={onClearFilters} className="mt-2 text-xs text-primary hover:underline">{t('Clear filters')}</button>}</div> : null}
       <div className="space-y-5">{sources.map(value => {

@@ -57,6 +57,7 @@ interface AppBridgeImpl {
   onMcpAppsChange: (handler: McpAppsChangeHandler) => () => void
   /** Status of every configured IM channel instance; absent where no channels run. */
   getImChannelStatuses?: () => ImChannelInstanceStatus[]
+  getConversationSkillCatalog?: (spaceId: string, workDir: string | undefined, conversationId: string) => Promise<SkillCatalogEntry[]>
   getEffectiveSkillCatalog?: (spaceId: string, workDir?: string) => SkillCatalogEntry[]
   /** Runs the work an agent execution delegates; absent where collaboration does not run. */
   executionWork?: ExecutionWorkHost
@@ -126,6 +127,10 @@ export function getExecutionWorkHost(): ExecutionWorkHost | null {
 /** Undefined means the Apps catalog provider has not been registered yet. */
 export function getEffectiveSkillCatalogForSession(spaceId: string, workDir?: string): SkillCatalogEntry[] | undefined {
   return impl?.getEffectiveSkillCatalog?.(spaceId, workDir)
+}
+
+export function getConversationSkillCatalog(spaceId: string, workDir: string | undefined, conversationId: string): Promise<SkillCatalogEntry[]> | undefined {
+  return impl?.getConversationSkillCatalog?.(spaceId, workDir, conversationId)
 }
 
 /** Wait only for registration, never scan; every waiter releases its timer and listener. */

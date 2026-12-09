@@ -14,10 +14,12 @@ import { resolveConversationEngine } from '../engine-routing'
  */
 
 import type { Goal, GoalInput } from '../../../../shared/types/goal'
+import { PROJECT_GOAL_DESKTOP_ONLY } from '../../../../shared/constants/agent-errors'
 import { getConversation } from '../../conversation.service'
 import { emitAgentEvent } from '../events'
 import { getEngineCapabilities } from '../resolved-sdk'
 import { ensureSessionWarm, v2Sessions, getSessionEngineId, isSessionBusy } from '../session-manager'
+import { getProjectMcpMount } from '../project-mcp'
 import type { V2SDKSession } from '../types'
 import { getGoalDraft, setGoalDraft } from './draft'
 import { assertSpaceOperationCurrent, runSpaceOperation } from '../space-maintenance'
@@ -55,12 +57,21 @@ async function getConversationGoalInner(spaceId: string, conversationId: string,
 export async function setConversationGoal(
   spaceId: string,
   conversationId: string,
-  input: GoalInput | null
+  input: GoalInput | null,
+  requester?: 'desktop-owner',
 ): Promise<Goal | null> {
-  return runSpaceOperation(spaceId, conversationId, signal => setConversationGoalInner(spaceId, conversationId, input, signal))
+  return runSpaceOperation(spaceId, conversationId, signal => setConversationGoalInner(spaceId, conversationId, input, signal, requester))
 }
 
-async function setConversationGoalInner(spaceId: string, conversationId: string, input: GoalInput | null, signal: AbortSignal): Promise<Goal | null> {
+function assertGoalWriteAllowed(conversationId: string, requester?: 'desktop-owner'): void {
+  const resident = v2Sessions.get(conversationId)
+  if (requester === 'desktop-owner' || !resident || !getProjectMcpMount(resident.session) || !isSessionBusy(conversationId)) return
+  console.warn(`[Agent][${conversationId}] Remote goal change refused during project-tool work`)
+  throw new Error(PROJECT_GOAL_DESKTOP_ONLY)
+}
+
+async function setConversationGoalInner(spaceId: string, conversationId: string, input: GoalInput | null, signal: AbortSignal, requester?: 'desktop-owner'): Promise<Goal | null> {
+  assertGoalWriteAllowed(conversationId, requester)
   const engineId = await resolveConversationEngine(getConversation(spaceId, conversationId), getSessionEngineId(conversationId), isSessionBusy(conversationId))
   assertGoalSupported(engineId)
   const normalized = input ? prepareGoalInput(input, engineId) : null
@@ -71,6 +82,7 @@ async function setConversationGoalInner(spaceId: string, conversationId: string,
     console.error(`[Agent][${conversationId}] Goal not set: the conversation's session could not be started`)
     throw new Error('The conversation session is not available; try again in a moment')
   }
+  assertGoalWriteAllowed(conversationId, requester)
   return applyUserGoal(spaceId, conversationId, session, persisted, normalized, signal)
 }
 
@@ -167,7 +179,7 @@ async function resolveGoalSession(
   if (!session) {
     // Shares any creation already in flight, so a set racing the
     // conversation-switch warm-up lands on the session that warm-up creates.
-    await ensureSessionWarm(spaceId, conversationId, signal)
+    await ensureSessionWarm(spaceId, conversationId, signal, 'goal')
     assertSpaceOperationCurrent(signal)
     session = liveGoalSession(conversationId)
   }

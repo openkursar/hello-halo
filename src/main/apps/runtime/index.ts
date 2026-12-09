@@ -76,7 +76,7 @@ import { onMcpAppsChange } from '../manager/service'
 import { createHaloAppsMcpServer, createSpaceTeamMcpServer, TEAM_TOOLSET_GUIDE } from '../conversation-mcp'
 import { TEAM_MCP_SERVER_NAME } from '../../../shared/apps/team-types'
 import { registerAppBridge } from '../../services/app-bridge'
-import { getSkillLibrary } from '../skills'
+import { conversationSkillCatalog, getSkillLibrary } from '../skills'
 import { registerToolset } from '../../services/agent/toolsets/registry'
 import { registerSpaceChatToolsets } from './space-toolsets'
 import { handleMcpAppsChange } from '../../services/agent/session-manager'
@@ -312,6 +312,7 @@ async function initializeAppRuntime(deps: InitAppRuntimeDeps): Promise<AppRuntim
     getAppManager,
     createHaloAppsMcpServer,
     onMcpAppsChange,
+    getConversationSkillCatalog: conversationSkillCatalog,
     getEffectiveSkillCatalog: (spaceId, workDir) => getSkillLibrary().effectiveCatalog(spaceId, workDir),
     getImChannelStatuses: () => getActiveImChannelManager()?.getAllStatuses() ?? [],
     executionWork: createExecutionWorkHost({ runtime: getActiveTeamRuntime }),

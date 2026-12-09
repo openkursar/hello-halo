@@ -478,9 +478,10 @@ export function appToSdkServerConfig(app: InstalledApp): Record<string, unknown>
  */
 export function getDbMcpServers(spaceId: string): Record<string, unknown> | null {
   const manager = getAppManager()
-  if (!manager) return null
+  return manager ? buildInstalledMcpServers(manager.listEffectiveMcpApps(spaceId)) : null
+}
 
-  const mcpApps = manager.listEffectiveMcpApps(spaceId)
+export function buildInstalledMcpServers(mcpApps: readonly InstalledApp[]): Record<string, unknown> | null {
   if (mcpApps.length === 0) return null
 
   const servers: Record<string, unknown> = {}
@@ -502,8 +503,12 @@ export function getDisabledMcpTools(spaceId: string): Record<string, string[]> |
   const manager = getAppManager()
   if (!manager) return null
 
+  return buildDisabledMcpTools(manager.listEffectiveMcpApps(spaceId))
+}
+
+export function buildDisabledMcpTools(apps: readonly InstalledApp[]): Record<string, string[]> | null {
   const disabled: Record<string, string[]> = {}
-  for (const app of manager.listEffectiveMcpApps(spaceId)) {
+  for (const app of apps) {
     const tools = app.userOverrides?.disabledTools
     if (tools?.length) disabled[app.specId] = [...tools]
   }

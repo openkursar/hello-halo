@@ -47,6 +47,15 @@ function access(available: AvailableSkill[], policy: CapabilityPolicy, mode: Cap
 
 const call = (a: ReturnType<typeof access>, name: string) => decideSkillCall(a, { skill: name })
 
+it('never lends plugin instructions or their folder via exact or migrated skill grants', () => {
+  const imported = { ...skill('fixture:workflow'), instructionOnly: true }
+  for (const name of ['fixture:workflow', 'fixture_workflow']) {
+    const turn = access([imported], { allowedTools: ['Skill', 'Read'], allowedSkills: [name] })
+    expect(call(turn, imported.name).allow).toBe(false)
+    expect(grantedSkillFolders(turn)).toEqual([])
+  }
+})
+
 /** A guest allowed to look at files and to run one listed command. */
 const LISTED_COMMANDS: CapabilityPolicy = {
   allowedTools: ['Read', 'Glob', 'Grep', 'Bash'],

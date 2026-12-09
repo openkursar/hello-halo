@@ -1107,7 +1107,7 @@ export function registerAppHandlers(): void {
     // space resource rail) that have a space, not a digital human, in hand.
     appListAvailableSkillsForSpace: async (spaceId: string) => {
       try {
-        return { success: true, data: listAvailableSkills(spaceId) }
+        return { success: true, data: listAvailableSkills(spaceId, true) }
       } catch (error: unknown) {
         const err = error as Error
         console.error('[AppIPC] app:list-available-skills-for-space error:', err.message)

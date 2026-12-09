@@ -3,7 +3,8 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { deflateSync } from 'node:zlib'
 import { join } from 'node:path'
 import { test, expect, acceptance, sendAcceptanceMessage, waitForAcceptanceIdle, readAcceptanceConversation } from '../fixtures/acceptance-app'
-import { createModelGate, modelTool } from '../fixtures/acceptance-model'
+import { createModelGate, modelTool, type ModelRequest } from '../fixtures/acceptance-model'
+import type { HaloAPI } from '../../../src/preload'
 import { navigateToChat } from '../fixtures/helpers'
 
 test.setTimeout(90000)
@@ -48,56 +49,82 @@ test('space messages survive an application restart and remain available to the 
   expect(receivedContext, 'The model must receive the original reference both before and after restart').toEqual([true, true])
 })
 
-test('supplements sent while a real tool is running reach the next model step', acceptance('chat.messages.live-input'), async ({ acceptanceApp, model, window }) => {
-  const ready = join(acceptanceApp.profile, 'command-ready')
-  const released = join(acceptanceApp.profile, 'command-released')
-  const script = join(acceptanceApp.profile, 'wait-for-supplement.cjs')
-  const supplement = `Include this late instruction: ${randomUUID()}`
-  const secondSupplement = `Also preserve this second instruction: ${randomUUID()}`
-  writeFileSync(script, [
-    'const fs = require("node:fs")',
-    `fs.writeFileSync(${JSON.stringify(ready)}, 'ready')`,
-    'const started = Date.now()',
-    `const timer = setInterval(() => { if (fs.existsSync(${JSON.stringify(released)})) { clearInterval(timer); process.stdout.write('ACCEPTANCE_COMMAND_FINISHED'); } else if (Date.now() - started > 20000) { clearInterval(timer); process.stderr.write('The test did not release the command'); process.exitCode = 1; } }, 40)`,
-  ].join('\n'))
-  const command = `"${process.execPath}" "${script}"`
-  let sawSupplement = false
-  model.respond(request => {
-    const result = request.toolResults.find(result => result.id === 'acceptance-wait-tool')
-    if (result) {
-      expect(result.error).toBe(false)
-      expect(result.text).toContain('ACCEPTANCE_COMMAND_FINISHED')
-      expect(request.text).toContain(supplement)
-      expect(request.text).toContain(secondSupplement)
-      expect(request.text.indexOf(supplement)).toBeLessThan(request.text.indexOf(secondSupplement))
-      sawSupplement = true
-      return { text: `Completed with the late instructions. ${supplement}\n${secondSupplement}` }
+for (const { engine, protocol } of [
+  { engine: 'halo', protocol: 'openai' },
+  { engine: 'anthropic', protocol: 'openai' },
+  { engine: 'anthropic', protocol: 'anthropic' },
+] as const) test.describe(`Live supplements on ${engine} through ${protocol}`, () => {
+  test.use({ sdkEngine: engine })
+  if (protocol === 'anthropic') test.use({ aiSource: async ({ model }, use) => use({
+    provider: 'anthropic', apiKey: 'local-scripted-endpoint', apiUrl: model.url, model: 'gpt-4o', apiType: 'anthropic_passthrough',
+  }) })
+  const binding = engine === 'halo' ? acceptance('chat.messages.live-input') : acceptance('chat.messages.cc-live-input', { protocol })
+  test('supplements sent while a real tool is running reach the next model step', binding, async ({ acceptanceApp, model, window }) => {
+    const ready = join(acceptanceApp.profile, 'command-ready')
+    const released = join(acceptanceApp.profile, 'command-released')
+    const script = join(acceptanceApp.profile, 'wait-for-supplement.cjs')
+    const initial = `Begin the work and wait for my supplement: ${randomUUID()}`
+    const firstSupplement = `Include this late instruction: ${randomUUID()}`
+    const secondSupplement = `Also preserve this second instruction: ${randomUUID()}`
+    const answer = 'The controlled tool has finished.'
+    const toolId = 'acceptance-wait-tool'
+    writeFileSync(script, [
+      'const fs = require("node:fs")',
+      `fs.writeFileSync(${JSON.stringify(ready)}, 'ready')`,
+      'const started = Date.now()',
+      `const timer = setInterval(() => { if (fs.existsSync(${JSON.stringify(released)})) { clearInterval(timer); process.stdout.write('ACCEPTANCE_COMMAND_FINISHED'); } else if (Date.now() - started > 20000) { clearInterval(timer); process.stderr.write('The test did not release the command'); process.exitCode = 1; } }, 40)`,
+    ].join('\n'))
+    const command = `"${process.execPath}" "${script}"`
+    const work: ModelRequest[] = []
+    model.respond(request => {
+      if (!request.tools.includes('Bash') || !request.text.includes(initial)) return { text: 'Auxiliary reply.' }
+      work.push(request)
+      if (work.length === 1) return { tools: [modelTool(request, 'Bash', { command, timeout: 30000, run_in_background: false }, toolId)] }
+      return { text: answer }
+    })
+
+    await navigateToChat(window)
+    const turn = await sendAcceptanceMessage(window, initial)
+    try {
+      await expect.poll(() => existsSync(ready), { timeout: 20000 }).toBe(true)
+      await expect(window.getByTitle('Stop generation (Esc)', { exact: true })).toBeVisible()
+      for (const supplement of [firstSupplement, secondSupplement]) {
+        await window.locator('textarea').first().fill(supplement)
+        await window.locator('[data-onboarding="send-button"]').click()
+        await expect(window.locator('textarea').first()).toHaveValue('')
+      }
+      const readHistory = () => readAcceptanceConversation(window, turn.spaceId, turn.conversationId)
+      await expect.poll(async () => (await readHistory()).messages.filter(message => message.role === 'user').map(message => message.content)).toEqual([initial, firstSupplement, secondSupplement])
+      expect(work).toHaveLength(1)
+      writeFileSync(released, 'continue')
+
+      await expect(window.locator('.message-assistant').last()).toContainText(answer, { timeout: 30000 })
+      await waitForAcceptanceIdle(window, turn.conversationId)
+      const toolResult = work[1]?.toolResults.find(result => result.id === toolId)
+      expect(toolResult).toMatchObject({ error: false, text: expect.stringContaining('ACCEPTANCE_COMMAND_FINISHED') })
+      expect(work[1].protocol).toBe(protocol)
+      const nextText = work[1].text
+      expect(nextText.split(firstSupplement)).toHaveLength(2)
+      expect(nextText.split(secondSupplement)).toHaveLength(2)
+      expect(nextText.indexOf(firstSupplement)).toBeLessThan(nextText.indexOf(secondSupplement))
+      if (engine === 'anthropic' && protocol === 'openai') {
+        const supplementRoles = work[1].messages.filter(message => [firstSupplement, secondSupplement].some(text => JSON.stringify(message.content ?? '').includes(text))).map(message => message.role)
+        expect(supplementRoles.every(role => role === 'user' || role === 'tool')).toBe(true)
+      }
+      expect(work).toHaveLength(2)
+      expect(model.errors).toEqual([])
+
+      const history = await window.evaluate(async ({ spaceId, conversationId }) => {
+        const result = await (globalThis as unknown as { halo: HaloAPI }).halo.getConversation(spaceId, conversationId)
+        return result.data as { engineBinding?: { engineId: string }; messages: Array<{ role: string; content: string }> }
+      }, turn)
+      expect(history.engineBinding).toMatchObject({ engineId: engine })
+      expect(history.messages.filter(message => message.role === 'assistant').map(message => message.content)).toEqual([answer])
+      expect(history.messages.filter(message => message.role === 'user').map(message => message.content)).toEqual([initial, firstSupplement, secondSupplement])
+    } finally {
+      writeFileSync(released, 'cleanup')
     }
-    if (request.lastUserText.includes('Begin the work and wait for my supplement.')) return { tools: [modelTool(request, 'Bash', { command, timeout: 30000, run_in_background: false }, 'acceptance-wait-tool')] }
-    throw new Error(`Unexpected live-input request ${request.sequence}`)
   })
-  await navigateToChat(window)
-  const turn = await sendAcceptanceMessage(window, 'Begin the work and wait for my supplement.')
-  try {
-    await expect.poll(() => existsSync(ready), { timeout: 20000 }).toBe(true)
-    await expect(window.getByTitle('Stop generation (Esc)', { exact: true })).toBeVisible()
-    await window.locator('textarea').first().fill(supplement)
-    await window.locator('[data-onboarding="send-button"]').click()
-    await expect(window.locator('textarea').first()).toHaveValue('')
-    await window.locator('textarea').first().fill(secondSupplement)
-    await window.locator('[data-onboarding="send-button"]').click()
-    await expect(window.locator('textarea').first()).toHaveValue('')
-    writeFileSync(released, 'continue')
-    await expect(window.locator('.message-assistant').last()).toContainText(supplement, { timeout: 30000 })
-    await expect(window.locator('.message-assistant').last()).toContainText(secondSupplement)
-    await waitForAcceptanceIdle(window, turn.conversationId)
-    expect(sawSupplement).toBe(true)
-    const history = await readAcceptanceConversation(window, turn.spaceId, turn.conversationId)
-    expect(history.messages.filter(message => message.role === 'user').some(message => message.content.includes(supplement))).toBe(true)
-    expect(history.messages.filter(message => message.role === 'user').some(message => message.content.includes(secondSupplement))).toBe(true)
-  } finally {
-    writeFileSync(released, 'cleanup')
-  }
 })
 
 test('an image selected in the composer reaches the model and remains in message history', acceptance('chat.attachments.image'), async ({ model, window }) => {

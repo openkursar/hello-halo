@@ -90,7 +90,7 @@ export type AnthropicContentBlock =
 // Message Types
 // ============================================================================
 
-export type AnthropicRole = 'user' | 'assistant'
+export type AnthropicRole = 'user' | 'assistant' | 'system'
 
 export interface AnthropicMessage {
   role: AnthropicRole

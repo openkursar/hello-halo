@@ -35,7 +35,8 @@ import {
   getHeadlessElectronPath,
   getWorkingDir,
   getApiCredentialsForSelection,
-  getDbMcpServers
+  getDbMcpServers,
+  buildInstalledMcpServers,
 } from './helpers'
 import { emitAgentEvent, emitHumanRequest } from './events'
 import {
@@ -43,6 +44,7 @@ import {
   v2Sessions,
   getSessionEngineId,
   isSessionBusy,
+  hasDispatchedTurn,
   updateConsumerDisplayModel,
   type V2SessionLease,
 } from './session-manager'
@@ -57,6 +59,7 @@ import { prepareNonVisionImageFallback, OCR_TOOLSET_ID } from './image-attachmen
 import { captureToolsetExecutionOptions, resolveCredentialsForSdk, buildUserSessionSdkOptions } from './sdk-config'
 import { captureDelegatedModelContext, getSessionDelegatedModelContext, setSessionDelegatedModelContext } from './delegated-model'
 import { resolveSpaceMemorySession, buildSpaceMemoryPreamble } from './space-memory'
+import { getProjectMcpMount, type ProjectMcpConfig } from './project-mcp'
 import { applyReasoningEffort, pickReasoningEffort } from './reasoning-effort'
 import { createConversationSink } from './conversation-sink'
 import { prepareGoalInput, setGoalForTurn } from './goal'
@@ -96,18 +99,24 @@ function isCommandEnvironmentFailure(message: string, stderr: string | undefined
 export async function sendMessage(
   request: AgentRequest,
   internal?: InternalSendOptions,
+  requester?: 'desktop-owner',
 ): Promise<void> {
   return runSpaceOperation(request.spaceId, request.conversationId, async signal => {
     try {
-      await sendMessageInner(request, signal, internal)
+      await sendMessageInner(request, signal, internal, requester)
     } catch (error) {
-      if (signal.aborted) emitAgentEvent('agent:complete', request.spaceId, request.conversationId, { type: 'complete', duration: 0 })
+      if (signal.aborted && !hasDispatchedTurn(request.conversationId)) emitAgentEvent('agent:complete', request.spaceId, request.conversationId, { type: 'complete', duration: 0 })
       throw error
     }
   })
 }
 
-async function sendMessageInner(request: AgentRequest, maintenanceSignal: AbortSignal, internal?: InternalSendOptions): Promise<void> {
+async function sendMessageInner(
+  request: AgentRequest,
+  maintenanceSignal: AbortSignal,
+  internal?: InternalSendOptions,
+  requester?: 'desktop-owner',
+): Promise<void> {
   const {
     spaceId,
     conversationId,
@@ -118,6 +127,11 @@ async function sendMessageInner(request: AgentRequest, maintenanceSignal: AbortS
     references,
     task
   } = request
+  const resident = v2Sessions.get(conversationId)
+  if (requester !== 'desktop-owner' && resident && getProjectMcpMount(resident.session) && hasDispatchedTurn(conversationId)) {
+    console.warn(`[Agent][${conversationId}] Separate send refused while a project-tools turn owns the conversation`)
+    throw new Error('This conversation is still working. Add to the current reply or send again when it finishes.')
+  }
   if (!internal) emitHumanRequest(conversationId, randomUUID())
   // Validated before the message is recorded, so a refused goal leaves no trace.
   const originalConversation = getConversation(spaceId, conversationId)
@@ -180,10 +194,7 @@ async function sendMessageInner(request: AgentRequest, maintenanceSignal: AbortS
     ...(task ? { task } : {}),
   }
   const userMessage = addMessage(spaceId, conversationId, {
-    role: 'user',
-    content: message,
-    images: images,
-    ...(Object.keys(messageMetadata).length > 0 ? { metadata: messageMetadata } : {})
+    role: 'user', content: message, images, metadata: messageMetadata,
   })
   let goalApplied = false
   let dispatchAttempted = false
@@ -196,6 +207,10 @@ async function sendMessageInner(request: AgentRequest, maintenanceSignal: AbortS
   const reportFailure = (error: unknown): Promise<void> => {
     if (failureReported || maintenanceSignal.aborted) return Promise.resolve()
     failureReported = true
+    if (hasDispatchedTurn(conversationId) && !dispatchAttempted) {
+      console.warn(`[Agent][${conversationId}] Send failed before dispatch while another turn owns the conversation`)
+      throw error
+    }
     const err = error as Error
     if (err.name === 'AbortError') {
       console.log(`[Agent][${conversationId}] Aborted by user`)
@@ -313,8 +328,8 @@ async function sendMessageInner(request: AgentRequest, maintenanceSignal: AbortS
     // getOrCreateV2Session only when a session is actually created — in-process
     // instances bind to one session, so instantiating them before the
     // reuse/rebuild decision would hand a rebuilt session dead instances.
-    const buildMcpServers = (toolContextMode?: ToolsetContextMode): Record<string, unknown> | null => {
-      const dbMcpServers = getDbMcpServers(spaceId)
+    const buildMcpServers = (toolContextMode?: ToolsetContextMode, projectMcp?: ProjectMcpConfig): Record<string, unknown> | null => {
+      const dbMcpServers = projectMcp ? buildInstalledMcpServers(projectMcp.installed) : getDbMcpServers(spaceId)
       const record: Record<string, unknown> = dbMcpServers ? { ...dbMcpServers } : {}
       Object.assign(record, buildCreationTimeServers({
         spaceId, conversationId, workDir, toolContextMode,
@@ -347,7 +362,8 @@ async function sendMessageInner(request: AgentRequest, maintenanceSignal: AbortS
     // Space memory — not for a KB-chat turn, which works on one KB's documents.
     const spaceMemory = kbChatCtx ? null : resolveSpaceMemorySession(spaceId, conversationId)
 
-    // Build base SDK options
+    const desktopProjectTools = engineId === 'halo' && requester === 'desktop-owner' && !internal && !task && !request.knowledgeBaseId
+
     const sdkOptions = await buildUserSessionSdkOptions({
       engineId,
       // Same switch that loads the halo_api_ref tool: a session without the
@@ -370,6 +386,7 @@ async function sendMessageInner(request: AgentRequest, maintenanceSignal: AbortS
     })
 
     assertSpaceOperationCurrent(maintenanceSignal)
+    if (engineId === 'halo' && !internal && !task) sdkOptions.pluginSkillConversationId = conversationId
     sdkOptions.strictNativeResume = continuation.strictNativeResume
     if (continuation.engineHandoffContent) sdkOptions.engineHandoffContent = continuation.engineHandoffContent
 
@@ -377,6 +394,7 @@ async function sendMessageInner(request: AgentRequest, maintenanceSignal: AbortS
       sdkOptions, thinkingEnabled, resolvedCredentials.capabilities, pickedEffort
     )
 
+    assertSpaceOperationCurrent(maintenanceSignal)
     const t0 = Date.now()
     console.log(`[Agent][${conversationId}] Getting or creating V2 session...`)
 
@@ -393,6 +411,7 @@ async function sendMessageInner(request: AgentRequest, maintenanceSignal: AbortS
       resolveKnowledgeBases,
       {
         maintenanceSignal,
+        desktopProjectTools: desktopProjectTools || undefined,
         creationContext: spaceMemory?.contextKey,
         toolsetInstructions: (mode: ToolsetContextMode) => engineId === 'halo' ? buildToolsetSection(spaceId, conversationId, mode) : '',
         recoverNativeSession: sessionId ? async () => (await prepareConversationContinuation(
@@ -470,7 +489,7 @@ async function sendMessageInner(request: AgentRequest, maintenanceSignal: AbortS
 
   } catch (error: unknown) {
     if (maintenanceSignal.aborted) {
-      if (!dispatchAttempted) emitAgentEvent('agent:complete', spaceId, conversationId, { type: 'complete', duration: 0 })
+      if (!dispatchAttempted && !hasDispatchedTurn(conversationId)) emitAgentEvent('agent:complete', spaceId, conversationId, { type: 'complete', duration: 0 })
     } else if (!dispatchAttempted) {
       if (!sessionLease || sessionLease.isCurrent) {
         await reportFailure(error)
@@ -479,6 +498,7 @@ async function sendMessageInner(request: AgentRequest, maintenanceSignal: AbortS
       }
       sessionLease?.close()
     }
+    if (dispatchAttempted && !failureReported) throw error
   } finally {
     sessionLease?.release()
     await failureSettlement

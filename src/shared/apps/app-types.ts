@@ -563,6 +563,9 @@ export interface AvailableSkill {
   path: string
   /** SKILL.md content (may be truncated); empty when unreadable */
   content: string
+  instructionOnly?: boolean
+  /** Read-only detail reference for imported plugin instructions. */
+  instructionSkillId?: string
 }
 
 // ============================================

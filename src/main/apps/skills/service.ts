@@ -53,19 +53,20 @@ export function createSkillLibrary(deps: SkillLibraryDependencies) {
   const pendingImports = new Map<string, Promise<SkillCopy>>()
   const pendingDeletes = new Set<string>()
 
-  function find(ref: SkillRef): { item: SkillCandidate; context: SkillLibraryContext } {
+  function find(ref: SkillRef, includePluginInstructions = true): { item: SkillCandidate; context: SkillLibraryContext } {
     checkRef(ref)
     const context = deps.context(ref.spaceId)
-    const catalog = buildSkillCatalog(context)
+    const catalog = buildSkillCatalog(includePluginInstructions ? context : { ...context, claudePlugins: undefined })
     const item = catalog.candidates.find(candidate => candidate.copy.id === ref.id || (ref.id.startsWith('app:') && candidate.app?.id === ref.id.slice(4)))
     if (!item) throw new Error('This skill is no longer available in the selected workspace. Refresh the list.')
     if (pendingDeletes.has(item.copy.id)) throw new Error('This skill is being deleted. Wait for deletion to finish.')
     return { item, context }
   }
 
-  /** A tool's own skill is turned on, off or removed with its tool, so the library refuses to do it alone. */
-  function findOutsideTools(ref: SkillRef): { item: SkillCandidate; context: SkillLibraryContext } {
+  function findWritable(ref: SkillRef, allowCliTools = false): { item: SkillCandidate; context: SkillLibraryContext } {
     const found = find(ref)
+    if (found.item.copy.claudePlugin) throw new Error('Claude Code plugin instructions are read-only in Halo.')
+    if (allowCliTools) return found
     if (isCliToolSkill(found.item.copy)) {
       throw new Error('This skill belongs to a command-line tool. Turn the tool on or off, or remove it, under Command-line tools.')
     }
@@ -101,15 +102,15 @@ export function createSkillLibrary(deps: SkillLibraryDependencies) {
     }
   }
 
-  function read(ref: SkillRef): SkillDetail {
-    const { item, context } = find(ref)
+  function read(ref: SkillRef, includePluginInstructions = false): SkillDetail {
+    const { item, context } = find(ref, includePluginInstructions)
     return readCandidate(item, context)
   }
 
   function save(input: SkillSaveInput): SkillDetail {
     checkRevision(input.revision)
     if (typeof input.content !== 'string' || Buffer.byteLength(input.content, 'utf8') > 1024 * 1024) throw new Error('Skill instructions exceed the supported size.')
-    const { item, context } = find(input.ref)
+    const { item, context } = findWritable(input.ref, true)
     const metadata = parseSkillMetadata(input.content, item.copy.name)
     if (metadata.error) throw new Error(metadata.error)
     const original = readSkillPackage(item.filePath)
@@ -188,7 +189,7 @@ export function createSkillLibrary(deps: SkillLibraryDependencies) {
 
   function setEnabled(input: { ref: SkillRef; enabled: boolean }): SkillCopy {
     if (typeof input.enabled !== 'boolean') throw new Error('Invalid skill availability setting.')
-    const { item, context } = findOutsideTools(input.ref)
+    const { item, context } = findWritable(input.ref)
     const missing = skillRootMissing(item.filePath)
     if (input.enabled && missing) throw new Error('The skill file is missing. Restore it before enabling this skill.')
     if (!missing) skillRevision(item.filePath)
@@ -214,12 +215,12 @@ export function createSkillLibrary(deps: SkillLibraryDependencies) {
   }
 
   function movePreview(input: { ref: SkillRef; spaceId: string | null }): SkillMovePreview {
-    return previewMoveFor(findOutsideTools(input.ref).item, input.spaceId)
+    return previewMoveFor(findWritable(input.ref).item, input.spaceId)
   }
 
   function move(input: SkillMoveInput): SkillCopy {
     checkRevision(input.revision)
-    const { item, context } = findOutsideTools(input.ref)
+    const { item, context } = findWritable(input.ref)
     const preview = previewMoveFor(item, input.spaceId)
     if (preview.conflict) throw new Error(preview.conflict)
     if (item.copy.spaceId === input.spaceId) return { ...item.copy, revision: skillRevision(item.filePath) }
@@ -250,7 +251,8 @@ export function createSkillLibrary(deps: SkillLibraryDependencies) {
 
   async function copy(input: SkillCopyInput): Promise<SkillCopy> {
     validateSkillName(input.name)
-    const detail = read(input.ref)
+    const { item, context } = findWritable(input.ref, true)
+    const detail = readCandidate(item, context)
     let spec = personalSpec(withSkillMdName({ ...detail.spec, name: input.name, display_name: undefined }, input.name))
     if (input.content !== undefined) spec = withSkillMdName({ ...spec, skill_files: { ...spec.skill_files, 'SKILL.md': input.content } }, input.name)
     return importSkill({ spaceId: input.spaceId, spec, requestId: randomUUID() })
@@ -258,7 +260,7 @@ export function createSkillLibrary(deps: SkillLibraryDependencies) {
 
   async function remove(input: { ref: SkillRef; revision: string }): Promise<void> {
     checkRevision(input.revision)
-    const { item, context } = findOutsideTools(input.ref)
+    const { item, context } = findWritable(input.ref)
     const missing = skillRootMissing(item.filePath)
     if (!missing && skillRevision(item.filePath) !== input.revision) throw new Error('This skill changed since you opened it. Read it again before deleting.')
     const canonical = canonicalSkillPath(item.filePath)
@@ -288,13 +290,19 @@ export function createSkillLibrary(deps: SkillLibraryDependencies) {
   }
 
   return {
-    list(query: SkillListQuery) { return listSkillInventory(deps.context(query.spaceId), query) },
+    list(query: SkillListQuery, includePluginInstructions = false) {
+      const context = deps.context(query.spaceId)
+      return listSkillInventory(includePluginInstructions ? context : { ...context, claudePlugins: undefined }, query)
+    },
     read, save, import: importSkill, setEnabled, movePreview, move, copy, delete: remove, restoreLegacy, deleteLegacy,
-    effectiveCatalog(spaceId: string, workDir?: string) { return effectiveSkillCatalog(deps.context(spaceId, workDir)) },
+    effectiveCatalog(spaceId: string, workDir?: string, options?: Pick<SkillLibraryContext, 'claudePlugins'>) {
+      return effectiveSkillCatalog({ ...deps.context(spaceId, workDir), ...options })
+    },
     runtimeCopies(spaceId: string | null, workDir?: string) { return buildSkillCatalog(deps.context(spaceId, workDir)).candidates.map(item => item.copy) },
-    openFolder(ref: SkillRef) { const { item } = find(ref); deps.openFolder(dirname(item.filePath)) },
+    openFolder(ref: SkillRef) { const { item } = findWritable(ref, true); deps.openFolder(dirname(item.filePath)) },
     export(ref: SkillRef) {
-      const detail = read(ref)
+      const { item, context } = findWritable(ref, true)
+      const detail = readCandidate(item, context)
       const entries = Object.fromEntries(Object.entries(detail.spec.skill_files ?? {}).map(([path, text]) => [path, strToU8(text)]))
       for (const [path, asset] of Object.entries(detail.spec.skill_assets ?? {})) entries[path] = Buffer.from(asset.content, 'base64')
       return { filename: `${basename(detail.copy.name)}.zip`, base64: Buffer.from(zipSync(entries)).toString('base64') }

@@ -20,7 +20,6 @@ import {
   Check,
   X,
   RefreshCw,
-  ArrowRightLeft,
   Loader2
 } from 'lucide-react'
 import { useTranslation } from '../../i18n'
@@ -28,6 +27,9 @@ import { api } from '../../api'
 import { isElectron } from '../../api/transport'
 import { cn } from '../../lib/utils'
 import { useMigration } from '../../hooks/useMigration'
+import { Disclosure } from '../ui/Disclosure'
+import { ClaudePluginSkillsSettings } from './ClaudePluginSkillsSettings'
+import { ProjectMcpSettings } from './ProjectMcpSettings'
 import type {
   CliConfigPaths,
   CliSkillEntry,
@@ -104,8 +106,19 @@ function StatusChip({ status }: { status: CliMigrateResult['status'] }) {
  * All hook logic lives in the inner component to respect Rules of Hooks.
  */
 export function CLIConfigSection() {
+  const { t } = useTranslation()
   if (!isElectron()) return null
-  return <CLIConfigSectionInner />
+  return (
+    <div className="border-t border-border pt-4">
+      <Disclosure title={t('Claude Code compatibility')} keepMounted>
+        <div className="divide-y divide-border-soft">
+          <ClaudePluginSkillsSettings />
+          <ProjectMcpSettings />
+        </div>
+        <CLIConfigSectionInner />
+      </Disclosure>
+    </div>
+  )
 }
 
 function CLIConfigSectionInner() {
@@ -196,15 +209,8 @@ function CLIConfigSectionInner() {
   // ─────────────────────────────────────────────────────────────────────────
 
   return (
-    <div className="border-t border-border pt-4 mt-4 space-y-3">
-      {/* Section header */}
-      <div className="flex items-center gap-2">
-        <ArrowRightLeft className="w-4 h-4 text-muted-foreground" />
-        <p className="font-medium text-sm">{t('Claude CLI Integration')}</p>
-      </div>
-      <p className="text-xs text-muted-foreground">
-        {t('Manage config directory and migrate skills / MCP servers from your existing Claude CLI installation.')}
-      </p>
+    <div className="space-y-3 border-t border-border-soft pt-4">
+      <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('Configuration and one-time migration')}</h3>
 
       {/* ── 1. Config Directory ─────────────────────────────────────────── */}
       <Panel

@@ -5,7 +5,7 @@ import type { SkillSpec } from '../../../shared/apps/spec-types'
 import type { SkillCopy, SkillGroup, SkillInventory, SkillListQuery, SkillCatalogEntry } from '../../../shared/types/skills'
 import {
   canonicalSkillPath, classifySkillSource, discoverPersonalSkills, inspectSkill,
-  readSkillMetadata, readToolSkillMetadata, skillFileId, skillSearchRoots,
+  readSkillMetadata, readToolSkillMetadata, skillFileId, skillSearchRoots, type SkillMetadata,
 } from '../../services/skills'
 import { readSkillPreference } from '../../services/skills'
 import { migrateSkillRecord, migrateUnregisteredGlobalSkills, type SkillMigrationContext } from './migration'
@@ -13,11 +13,13 @@ import { migrateSkillRecord, migrateUnregisteredGlobalSkills, type SkillMigratio
 export interface SkillLibraryContext extends SkillMigrationContext {
   spaceId: string | null
   manager: AppManagerService
+  claudePlugins?: { candidates: SkillCandidate[]; partial: boolean }
 }
 
 export interface SkillCandidate {
   copy: SkillCopy
   filePath: string
+  metadata?: SkillMetadata
   app?: InstalledApp
 }
 
@@ -30,7 +32,7 @@ export interface SkillCatalog {
 }
 
 function sourceGroup(copies: SkillCopy[]): SkillGroup['source'] {
-  if (copies.some(copy => copy.source === 'personal' || copy.source === 'store')) return 'mine'
+  if (copies.some(copy => copy.source === 'personal' || copy.source === 'store' || copy.claudePlugin)) return 'mine'
   return copies.some(copy => copy.source === 'digital-human') ? 'digital-human' : 'builtin'
 }
 
@@ -43,7 +45,7 @@ export function resolveSkillGroups(copies: SkillCopy[]): SkillGroup[] {
     names.set(key, list)
   }
   return Array.from(names, ([name, entries]) => {
-    const rank = (copy: SkillCopy) => (copy.scope === 'space' ? 2 : 0) + (copy.source === 'personal' ? 1 : 0)
+    const rank = (copy: SkillCopy) => copy.claudePlugin ? -1 : (copy.scope === 'space' ? 2 : 0) + (copy.source === 'personal' ? 1 : 0)
     entries.sort((a, b) => rank(b) - rank(a) || a.id.localeCompare(b.id))
     const available = entries.filter(copy => copy.enabled && copy.availability === 'available')
     const top = available.filter(copy => rank(copy) === rank(available[0]))
@@ -167,6 +169,8 @@ export function buildSkillCatalog(context: SkillLibraryContext): SkillCatalog {
       },
     })
   }
+  for (const item of context.claudePlugins?.candidates ?? []) candidates.push({ ...item, copy: { ...item.copy } })
+  if (context.claudePlugins?.partial) warnings.push('Some Claude Code plugin instructions could not be included.')
   return {
     candidates, groups: resolveSkillGroups(candidates.map(item => item.copy)), warnings,
     truncated: discovered.truncated,
@@ -204,7 +208,7 @@ export function listSkillInventory(context: SkillLibraryContext, query: SkillLis
   const q = (query.q ?? '').trim().toLocaleLowerCase()
   const groups = libraryGroups(catalog.groups).filter(group =>
     (!query.source || query.source === 'all' || group.source === query.source) &&
-    (!q || group.copies.some(copy => `${copy.name} ${copy.displayName} ${copy.description}`.toLocaleLowerCase().includes(q))),
+    (!q || group.copies.some(copy => `${copy.name} ${copy.displayName} ${copy.description} ${copy.claudePlugin?.marketplace ?? ''}`.toLocaleLowerCase().includes(q))),
   )
   return {
     groups: groups.slice(offset, offset + limit), offset, limit, total: groups.length,
@@ -217,7 +221,8 @@ export function effectiveSkillCatalog(context: SkillLibraryContext): SkillCatalo
   const catalog = buildSkillCatalog(context)
   const effective = new Set(catalog.groups.flatMap(group => group.effectiveId ? [group.effectiveId] : []))
   return catalog.candidates.filter(item => effective.has(item.copy.id)).map(item => {
-    const metadata = item.app?.userOverrides.skill?.managedTool ? readToolSkillMetadata(item.filePath) : readSkillMetadata(item.filePath)
-    return { name: item.copy.name, description: item.copy.description, argumentHint: metadata.argumentHint, whenToUse: metadata.whenToUse, source: { kind: 'file', path: item.filePath } }
+    const metadata = item.metadata ?? (item.app?.userOverrides.skill?.managedTool ? readToolSkillMetadata(item.filePath) : readSkillMetadata(item.filePath))
+    return { name: item.copy.name, description: item.copy.description, argumentHint: metadata.argumentHint, whenToUse: metadata.whenToUse,
+      ...(item.copy.claudePlugin ? { haloOnly: true } : {}), source: { kind: 'file', path: item.filePath } }
   })
 }

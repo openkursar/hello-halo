@@ -1,0 +1,66 @@
+version: 1
+id: capabilities.project-mcp
+module: capabilities
+title: Use existing project tools in local Halo chats
+story: As a desktop user, I can turn on compatibility once and use each project's MCP definitions without importing or approving them individually.
+basis: proposed
+references:
+  - src/main/services/agent/project-mcp.ts
+  - src/renderer/components/settings/ProjectMcpSettings.tsx
+  - tests/unit/services/agent/project-mcp.test.ts
+  - tests/unit/services/space-working-dir.test.ts
+promises:
+  compatibility: Project MCP compatibility is off by default. When on, a new local Halo SDK conversation uses the current workspace's project file.
+  entry-point: Settings > Advanced > Claude Code compatibility offers one desktop switch, without a workspace picker or project approval workflow.
+  changes: New conversations use current settings and configuration automatically. Existing conversations keep their project configuration.
+  isolation: Project services do not follow a conversation into another project or an ineligible caller and never replace installed or built-in services.
+  live-input: The owner can still add input using the ordinary chat path.
+scenarios:
+  - id: capabilities.project-mcp.enabled
+    title: Enable project compatibility and call a real project service
+    verifies: [compatibility, entry-point]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      transport: [stdio, http, sse]
+    steps:
+      - Start with a project file and a controlled service that records every process launch or connection.
+      - Send a message with compatibility off and confirm the workspace editor has no project MCP controls.
+      - Turn on the switch under Settings > Advanced > Claude Code compatibility, then ask the assistant to use the tool from the workspace.
+    expected:
+      - The service receives no launch or connection while off or merely upon turning on the switch.
+      - A new eligible conversation uses the project service and returns its result without an extra prompt.
+  - id: capabilities.project-mcp.changes
+    title: Load project tools at conversation initialization
+    verifies: [changes, live-input]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      boundary: [file-edit, switch-off, live-input]
+    expected:
+      - Editing the file or disabling compatibility does not change the tools in an existing conversation. A new conversation observes the new file or setting.
+      - Live messages still reach the model through the usual chat flow.
+  - id: capabilities.project-mcp.isolation
+    title: Keep project services out of other execution scopes
+    verifies: [isolation]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      scope: [other-workspace, same-folder-other-workspace, installed-name, built-in-name, digital-human, automation, guest, cross-conversation, http, self-api]
+    expected:
+      - A workspace with a different folder does not inherit project services. Another local workspace pointing to the same folder uses its own session and reads the same project file.
+      - Ineligible callers never acquire project services, including through a warm session or live delivery.
+      - A conflicting project service never replaces an installed or built-in service.
+      - An authenticated remote client has no project MCP settings.

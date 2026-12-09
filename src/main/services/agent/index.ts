@@ -68,7 +68,7 @@ export type {
 export { sendMessage } from './send-message'
 
 // Inject message into active session mid-turn (Agent Team / deadlock recovery)
-export { injectMessage } from './inject-message'
+export { injectMessage, ProjectTurnInputError } from './inject-message'
 
 // Turn-in-flight probe + persistence-free mid-turn delivery, for callers that
 // own their own record of the message (an app chat's transcript)

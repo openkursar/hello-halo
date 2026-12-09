@@ -6,6 +6,7 @@
 import {
   sendMessage as agentSendMessage,
   injectMessage as agentInjectMessage,
+  ProjectTurnInputError,
   stopGeneration as agentStopGeneration,
   isGenerating,
   getActiveSessions,
@@ -70,14 +71,14 @@ export function toAgentRequest(body: unknown): { ok: true; request: AgentRequest
 /**
  * Send a message to the agent
  */
-export async function sendMessage(body: unknown): Promise<ControllerResponse> {
+export async function sendMessage(body: unknown, requester?: 'desktop-owner'): Promise<ControllerResponse> {
   const parsed = toAgentRequest(body)
   if (!parsed.ok) {
     console.warn(`[Agent] Send refused at the boundary: ${parsed.error}`)
     return { success: false, error: parsed.error }
   }
   try {
-    await agentSendMessage(parsed.request)
+    await agentSendMessage(parsed.request, undefined, requester)
     return { success: true }
   } catch (error: unknown) {
     const err = error as Error
@@ -89,7 +90,7 @@ export async function sendMessage(body: unknown): Promise<ControllerResponse> {
 /**
  * Add a message to the turn a space conversation is running.
  */
-export function injectMessage(body: unknown): ControllerResponse {
+export function injectMessage(body: unknown, requester?: 'desktop-owner'): ControllerResponse & { code?: ProjectTurnInputError['code'] } {
   const fields = (body && typeof body === 'object' ? body : {}) as Partial<Record<keyof AgentInjectRequest, unknown>>
   const references = parseTurnReferences(fields.references)
   if (!references.ok) return { success: false, error: references.error }
@@ -98,10 +99,11 @@ export function injectMessage(body: unknown): ControllerResponse {
     return { success: false, error: 'Missing required fields: conversationId, message' }
   }
   try {
-    agentInjectMessage(fields.conversationId, message, references.references)
+    agentInjectMessage(fields.conversationId, message, references.references, requester)
     return { success: true }
   } catch (error: unknown) {
     const err = error as Error
+    if (error instanceof ProjectTurnInputError) return { success: false, error: error.message, code: error.code }
     console.error('[Agent] inject-message failed:', err)
     return { success: false, error: err.message }
   }

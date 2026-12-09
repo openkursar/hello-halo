@@ -17,6 +17,7 @@ export function skillDisplay(copy: SkillCopy, locale: string) {
 }
 
 export function skillSourceLabel(copy: SkillCopy, t: Translate): string {
+  if (copy.claudePlugin) return `${t('Claude Code')} · ${copy.claudePlugin.plugin}@${copy.claudePlugin.marketplace}`
   if (copy.source === 'builtin') return t('Built-in')
   if (copy.source === 'store') return t('Store')
   if (copy.source === 'digital-human') return copy.owners.map(owner => owner.name).join(', ') || t('Digital human skills')

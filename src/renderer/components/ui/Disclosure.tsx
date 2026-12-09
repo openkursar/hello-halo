@@ -29,6 +29,8 @@ interface DisclosureProps {
   onOpenChange?: (open: boolean) => void
   /** Internal rhythm of the content, where the page's spacing differs. */
   contentClassName?: string
+  /** Mount on first open, then keep the content's local state when folded. */
+  keepMounted?: boolean
   children: React.ReactNode
 }
 
@@ -39,16 +41,18 @@ export function Disclosure({
   persistKey,
   onOpenChange,
   contentClassName,
+  keepMounted = false,
   children,
 }: DisclosureProps) {
-  const [open, setOpen] = useState(() =>
-    persistKey ? localStorage.getItem(persistKey) === 'true' : defaultOpen
-  )
+  const [{ open, opened }, setState] = useState(() => {
+    const open = persistKey ? localStorage.getItem(persistKey) === 'true' : defaultOpen
+    return { open, opened: open }
+  })
   const contentId = useId()
 
   const toggle = () => {
     const next = !open
-    setOpen(next)
+    setState({ open: next, opened: opened || next })
     if (next && persistKey) localStorage.setItem(persistKey, 'true')
     onOpenChange?.(next)
   }
@@ -74,8 +78,8 @@ export function Disclosure({
           )}
         />
       </button>
-      {open && (
-        <div id={contentId} className={cn('mt-4 space-y-5', contentClassName)}>
+      {(open || (keepMounted && opened)) && (
+        <div id={contentId} hidden={!open} className={cn('mt-4 space-y-5', contentClassName)}>
           {children}
         </div>
       )}

@@ -38,7 +38,8 @@ function availableCopies(spaceId: string, effectiveOnly: boolean, workDir?: stri
     if (!copy.enabled || copy.availability === 'missing' || copy.availability === 'invalid' || (effectiveOnly && copy.availability !== 'available')) continue
     try {
       results.push({ name: copy.name, description: copy.description, scope: copy.scope,
-        dirName: copy.name, path: dirname(copy.path), content: readInstructions(copy.path) })
+        dirName: copy.name, path: dirname(copy.path),
+        ...(copy.claudePlugin ? { instructionOnly: true, instructionSkillId: copy.id, content: '' } : { content: readInstructions(copy.path) }) })
     } catch (error) {
       console.warn('[Skills] Available skill could not be inspected', { id: copy.id, reason: (error as Error).message })
     }
@@ -46,8 +47,9 @@ function availableCopies(spaceId: string, effectiveOnly: boolean, workDir?: stri
   return results
 }
 
-export function listAvailableSkills(spaceId: string): AvailableSkill[] {
-  return availableCopies(spaceId, true)
+export function listAvailableSkills(spaceId: string, includePluginInstructions = false): AvailableSkill[] {
+  const skills = availableCopies(spaceId, true)
+  return includePluginInstructions ? skills : skills.filter(skill => !skill.instructionOnly)
 }
 
 /** Permission checks conservatively consider every enabled copy an external engine could discover. */

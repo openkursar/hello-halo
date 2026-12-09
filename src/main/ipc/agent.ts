@@ -37,6 +37,7 @@ import { broadcastToWebSocket, broadcastToAll } from '../http/websocket'
 import { analytics } from '../services/analytics/analytics.service'
 import { agentRpc } from '../../shared/rpc/contracts/agent.contract'
 import { registerRawRpcHandlers } from './rpc'
+import { isDesktopOwner } from './desktop-owner'
 import { ipcMain } from 'electron'
 import { shouldDeliverAgentEvent } from '../../shared/agent-event-visibility'
 import { clearDetailConversations, setDetailConversations } from '../services/conversation-detail'
@@ -150,10 +151,26 @@ export function registerAgentHandlers(): void {
   // IPC Handlers
   // ============================================
 
-  registerRawRpcHandlers(agentRpc, {
-    // Send message to agent; checked and built field by field by the controller (shared with HTTP)
-    sendMessage: (request: AgentSendRequest) => agentController.sendMessage(request),
+  const { sendMessage, injectMessage, setGoal, ensureSessionWarm: warm, ...agentMethods } = agentRpc
+  ipcMain.handle(warm.channel, (event, spaceId: string, conversationId: string) => {
+    if (isDesktopOwner(event)) {
+      ensureSessionWarm(spaceId, conversationId).catch(error => console.error('[IPC] ensureSessionWarm error:', error))
+    }
+    return { success: true }
+  })
+  ipcMain.handle(setGoal.channel, async (event, data: { spaceId: string; conversationId: string; goal: GoalInput | null }) => {
+    try {
+      return { success: true, data: await setConversationGoal(data.spaceId, data.conversationId, data.goal, isDesktopOwner(event) ? 'desktop-owner' : undefined) }
+    } catch (error) {
+      return { success: false, error: (error as Error).message }
+    }
+  })
+  ipcMain.handle(sendMessage.channel, (event, request: AgentSendRequest) =>
+    agentController.sendMessage(request, isDesktopOwner(event) ? 'desktop-owner' : undefined))
+  ipcMain.handle(injectMessage.channel, (event, data: AgentInjectRequest) =>
+    agentController.injectMessage(data, isDesktopOwner(event) ? 'desktop-owner' : undefined))
 
+  registerRawRpcHandlers(agentMethods, {
     // Stop generation for a specific conversation (or all if not specified)
     stopGeneration: async (conversationId?: string) => {
       try {
@@ -180,20 +197,6 @@ export function registerAgentHandlers(): void {
       try {
         const state = getSessionState(conversationId)
         return { success: true, data: state }
-      } catch (error: unknown) {
-        const err = error as Error
-        return { success: false, error: err.message }
-      }
-    },
-
-    // Warm up V2 session - call when switching conversations to prepare for faster message sending
-    ensureSessionWarm: async (spaceId: string, conversationId: string) => {
-      try {
-        // Async initialization, non-blocking IPC call
-        ensureSessionWarm(spaceId, conversationId).catch((error: unknown) => {
-          console.error('[IPC] ensureSessionWarm error:', error)
-        })
-        return { success: true }
       } catch (error: unknown) {
         const err = error as Error
         return { success: false, error: err.message }
@@ -271,10 +274,6 @@ export function registerAgentHandlers(): void {
       }
     },
 
-    // Inject a mid-turn message into an active session.
-    // Called when user sends a message while generation is in progress (Agent Team mode).
-    injectMessage: async (data: AgentInjectRequest) => agentController.injectMessage(data),
-
     // Test MCP server connections
     testMcpConnections: async () => {
       try {
@@ -341,15 +340,5 @@ export function registerAgentHandlers(): void {
       }
     },
 
-    // Set (or clear with goal: null) the goal on the user's behalf; starts no turn
-    setGoal: async (data: { spaceId: string; conversationId: string; goal: GoalInput | null }) => {
-      try {
-        return { success: true, data: await setConversationGoal(data.spaceId, data.conversationId, data.goal) }
-      } catch (error: unknown) {
-        const err = error as Error
-        console.error('[IPC] agent:goal-set error:', err)
-        return { success: false, error: err.message }
-      }
-    },
   })
 }

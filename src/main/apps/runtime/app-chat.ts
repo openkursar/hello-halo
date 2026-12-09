@@ -44,7 +44,8 @@ import { TEAM_TURN_TIMEOUT_ERROR } from '../../../shared/apps/team-turn-timeout'
 import { resolvePermission, type AppChatEngineMetadata, type AppChatTranscriptPage } from '../../../shared/apps/app-types'
 import { getTaskStateService } from '../../platform/task-state'
 import { resolveMemoryLayout, type MemoryCallerScope, type TopicsTree } from '../../platform/memory'
-import { getConfig } from '../../foundation/config.service'
+import { getConfig, getHaloDir } from '../../foundation/config.service'
+import { claudePluginSnapshotRoot } from '../skills'
 import {
   getApiCredentialsForSelection,
   getWorkingDir,
@@ -1042,7 +1043,7 @@ async function runAppChatTurn(
     const reach = delegatedPolicy
       ? colleagueReach(delegatedPolicy, {
           // Opens every skill's file, so read only when the switches leave the answer to it.
-          get skills() { return loadableSkills().map(skill => skill.dirName) },
+          get skills() { return loadableSkills().filter(skill => !skill.instructionOnly).map(skill => skill.dirName) },
           userMcp: Object.keys(dbMcpServers ?? {}),
         })
       : 'full'
@@ -1066,6 +1067,7 @@ async function runAppChatTurn(
   // session variables, its bound tools and what the model is told about it go
   // to a turn serving the owner only, whatever the policy grants anyone else.
   const servesOwner = servedOrigin === undefined
+  const omitClaudePluginSkills = !servesOwner || !!delegation
   // The mailbox tools read the mailboxes on each call, so only this scope is
   // marked on the server: a session reused across owner and colleague turns is rebuilt.
   const mailScope = { organization: servesOwner }
@@ -1278,6 +1280,8 @@ async function runAppChatTurn(
     memoryGuard: appMemoryGuard(memoryScope, `chat:${conversationId.slice(0, 8)}`, memorySettings),
   }))
   preparationSignal?.throwIfAborted()
+  if (omitClaudePluginSkills) sdkOptions.omitClaudePluginSkills = true
+  else if (engineId === 'halo') sdkOptions.pluginSkillConversationId = conversationId
 
   const thinkingBudget = participant?.execution.inheritedReasoning
     ? applyEffectiveReasoning(sdkOptions, participant.execution.inheritedReasoning, resolvedCreds.capabilities, engineId)
@@ -1328,6 +1332,7 @@ async function runAppChatTurn(
     attachedFiles: [...(request.attachedFiles ?? []), ...(imageFallback?.filePaths ?? [])],
     knowledgeFolders: strictFiles && !participant?.execution.fileAccess ? getKnowledgeReadDirsForApp(appId) : [],
   })
+  if (strictFiles) currentFileAccess.closed.push(claudePluginSnapshotRoot(getHaloDir()))
   const inheritedFiles = participant?.execution.fileAccess
   const turnFileAccess = inheritedFiles ? {
     ...currentFileAccess,
@@ -1726,7 +1731,7 @@ async function runAppChatTurn(
       {
         maintenanceSignal: turnContext.start.signal,
         ...(applied?.enforced || memoryActive || borrowedTeamTurn ? { requireFreshInputs: true } : {}),
-        ...(recordsCalls ? { creationContext: RECORDED_SESSION } : {}),
+        creationContext: [recordsCalls ? RECORDED_SESSION : '', omitClaudePluginSkills ? 'without-plugin-instructions' : ''].filter(Boolean).join(':') || undefined,
         ...(sessionPlan.recoverNativeSession ? { recoverNativeSession: sessionPlan.recoverNativeSession } : {}),
       },
       reportPreInitFailure

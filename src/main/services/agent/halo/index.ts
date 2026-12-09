@@ -25,7 +25,7 @@ export function createHaloSdkModule(sdk: typeof NativeSdk) {
     : join(appPath, 'out/main/worker/halo-setup.cjs')
   const setupModule = pathToFileURL(unpack(setupPath)).href
   const prepare = async (options: Record<string, any>) => {
-    const { haloRequestIdentity, workerGroup, ...sessionOptions } = options
+    const { haloRequestIdentity, workerGroup, pluginSkillConversationId: _pluginSkillConversationId, ...sessionOptions } = options
     sessionOptions.collaboration = { mode: 'hosted' }
     const compactionContext = getCompactionContextReader(sessionOptions.mcpServers?.['halo-team'])
     if (compactionContext) {
@@ -43,8 +43,6 @@ export function createHaloSdkModule(sdk: typeof NativeSdk) {
       : callingMode && callingMode !== 'native' ? `all (${callingMode} tool calling)`
         : `all (model ${model} is not on the on-demand list)`
     console.log(`[Agent][Halo] Tool loading requested: ${loading}${haloRequestIdentity?.sessionId ? ` conv=${haloRequestIdentity.sessionId}` : ''}`)
-    const skills = await prepareSessionSkills(options)
-    sessionOptions.skillCatalog = skills.catalog
     if (haloRequestIdentity) delete sessionOptions.requestIdentity
     if (sessionOptions.env?.CLAUDE_CODE_GIT_BASH_PATH && !sessionOptions.env.AGENT_GIT_BASH_PATH) {
       sessionOptions.env = { ...sessionOptions.env, AGENT_GIT_BASH_PATH: sessionOptions.env.CLAUDE_CODE_GIT_BASH_PATH }
@@ -56,6 +54,8 @@ export function createHaloSdkModule(sdk: typeof NativeSdk) {
       updateEnvPath(env, current => current ? `${current}${delimiter}${dirname(ripgrepPath)}` : dirname(ripgrepPath))
       sessionOptions.env = env
     }
+    const skills = await prepareSessionSkills(options)
+    sessionOptions.skillCatalog = skills.catalog
     return {
       options: sessionOptions as Options,
       notice: skills.notice,

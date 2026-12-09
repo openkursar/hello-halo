@@ -299,6 +299,8 @@ export type V2SDKSession = {
  * so no toolset snapshot needs to be tracked here.
  */
 export interface V2SessionInfo {
+  desktopProjectTools?: boolean
+  pluginSkillConversationId?: string
   engineId: EngineId
   /** Whether installed services' loading preferences shape this session (tool-discovery `usesOnDemandToolLoading`). */
   onDemandToolLoading?: boolean

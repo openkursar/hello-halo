@@ -5,6 +5,7 @@
  */
 
 import i18n from '../../i18n'
+import { PROJECT_GOAL_DESKTOP_ONLY } from '../../../shared/constants/agent-errors'
 import { useGoalStore, type Goal, type GoalInput } from '../../stores/goal.store'
 import { useGoalUiStore } from '../../stores/goal-ui.store'
 import { useNotificationStore } from '../../stores/notification.store'
@@ -24,10 +25,12 @@ export function toGoalInput(goal: Goal): GoalInput {
   return { objective: goal.objective, doneWhen: [...goal.doneWhen] }
 }
 
-export function notifyGoalUpdateFailed(): void {
+export function notifyGoalUpdateFailed(error?: string): void {
   useNotificationStore.getState().show({
     id: 'goal-update-failed',
-    title: i18n.t("Couldn't update the goal. Try again."),
+    title: error === PROJECT_GOAL_DESKTOP_ONLY
+      ? i18n.t('Only the desktop app can change the goal while project tools are in use.')
+      : i18n.t("Couldn't update the goal. Try again."),
     variant: 'error',
     duration: 6000,
   })
@@ -40,7 +43,7 @@ export async function saveGoal(spaceId: string, conversationId: string, input: G
   const result = await store.set(spaceId, conversationId, input)
   if (result.success) return true
   rollback()
-  notifyGoalUpdateFailed()
+  notifyGoalUpdateFailed(result.error)
   return false
 }
 
@@ -60,7 +63,7 @@ export async function clearGoal(spaceId: string, conversationId: string, goal: G
   if (result.success) return true
   rollback()
   if (undoable) useGoalUiStore.getState().dropUndo(conversationId)
-  notifyGoalUpdateFailed()
+  notifyGoalUpdateFailed(result.error)
   return false
 }
 

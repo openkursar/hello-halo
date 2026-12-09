@@ -11,6 +11,7 @@ import { v2Sessions } from './session-manager'
 import { sendIntoLiveTurn } from './live-turn'
 import { emitAgentEvent } from './events'
 import { addMessage, updateMessageById, type Message } from '../conversation.service'
+import { getProjectMcpMount } from './project-mcp'
 import { getWorkingDir } from './helpers'
 import { formatReferencesBlock } from './references'
 import type { ContentReference } from '../../../shared/types/content-reference'
@@ -30,10 +31,18 @@ import type { ContentReference } from '../../../shared/types/content-reference'
  * @param references - Places the user pointed at, already checked
  * @throws Error if no active V2 session exists for this conversation
  */
-export function injectMessage(conversationId: string, message: string, references?: ContentReference[]): void {
+export class ProjectTurnInputError extends Error {
+  readonly code = 'PROJECT_TURN_DESKTOP_ONLY' as const
+}
+
+export function injectMessage(conversationId: string, message: string, references?: ContentReference[], requester?: 'desktop-owner'): void {
   const v2SessionInfo = v2Sessions.get(conversationId)
   if (!v2SessionInfo) {
     throw new Error(`No active V2 session for conversation: ${conversationId}`)
+  }
+  if (requester !== 'desktop-owner' && getProjectMcpMount(v2SessionInfo.session)) {
+    console.warn(`[Agent][${conversationId}] Live input refused: project tools require the local desktop owner`)
+    throw new ProjectTurnInputError('Only the desktop app can add to a reply using project tools')
   }
   const { spaceId } = v2SessionInfo
 
@@ -53,7 +62,7 @@ export function injectMessage(conversationId: string, message: string, reference
     }
     emitAgentEvent('agent:input-stopped', spaceId, conversationId, { messages: [stopped] })
   }
-  if (!sendIntoLiveTurn(conversationId, text, undefined, { onWithdrawn })) {
+  if (!sendIntoLiveTurn(conversationId, text, undefined, { onWithdrawn }, requester)) {
     throw new Error('The live turn cannot accept input; send this message through the normal send entry')
   }
   try {

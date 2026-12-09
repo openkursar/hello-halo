@@ -17,8 +17,9 @@ import path from 'path'
 import os from 'os'
 import { app } from 'electron'
 import { createSession, getActiveEngine } from './resolved-sdk'
-import { onApiConfigChange, getCredentialsGeneration, type ApiConfigChange } from '../../foundation/config.service'
+import { isProjectMcpEnabled, onApiConfigChange, getCredentialsGeneration, type ApiConfigChange } from '../../foundation/config.service'
 import { getConversation } from '../conversation.service'
+import { getProjectWorkingDir } from '../space.service'
 import type { McpAppChange } from '../app-bridge'
 import type {
   V2SDKSession,
@@ -29,11 +30,14 @@ import {
   getHeadlessElectronPath,
   getWorkingDir,
   getApiCredentialsForSelection,
-  getDbMcpServers
+  getDbMcpServers,
+  buildInstalledMcpServers,
 } from './helpers'
 import { isImSessionKey, isSpaceConversationId } from '../../../shared/apps/im-keys'
 import { purgeStaleMcpOAuth } from './mcp-auth-state'
 import { onMcpServerRecovered } from './mcp-manager'
+import { conversationProjectMcp, getProjectMcpMount, recordProjectMcpMount, type ProjectMcpConfig } from './project-mcp'
+import { addProjectMcpServers, prepareProjectMcp } from './mcp/space-assembly'
 import { emitAgentEvent } from './events'
 import { registerProcess, unregisterProcess, getCurrentInstanceId } from '../health'
 import { captureToolsetExecutionOptions, resolveCredentialsForSdk, buildUserSessionSdkOptions, computeCredentialsFingerprint, computeSessionInputsFingerprint, delegatedModelPolicyFingerprint, getSdkSourceId } from './sdk-config'
@@ -146,7 +150,7 @@ export function requestSessionRebuild(conversationId: string, reason = 'session 
   }
 
   // Preparation and dispatch precede system:init, so the consumer still looks idle.
-  if (sessionLeases.has(conversationId) || turnsAwaitingInit.has(conversationId)) {
+  if (sessionLeases.has(conversationId) || turnsAwaitingInit.has(conversationId) || hasPendingSessionInput(conversationId)) {
     pendingConsumerRebuilds.add(conversationId)
     return
   }
@@ -311,7 +315,8 @@ function leaseSession(
           }
         }
         try {
-          await session.send(handoff ? prependEngineHandoff(message as any, handoff) : message)
+          const payload = handoff ? prependEngineHandoff(message as any, handoff) : message
+          await session.send(payload)
         } catch (error) {
           if (handoff && lease.isCurrent) pendingEngineHandoffs.set(session, { text: handoff })
           throw error
@@ -395,6 +400,11 @@ export function markTurnInitReceived(conversationId: string): void {
  * agents are still working counts as busy: tearing it down would lose their
  * results.
  */
+export function hasDispatchedTurn(conversationId: string): boolean {
+  return turnsAwaitingInit.has(conversationId) || hasPendingSessionInput(conversationId) ||
+    Boolean(consumers.get(conversationId)?.getActiveSessionState()) || activeSessions.has(conversationId)
+}
+
 export function isSessionBusy(conversationId: string): boolean {
   return turnsAwaitingInit.has(conversationId) || isSessionWorking(conversationId)
 }
@@ -889,7 +899,7 @@ export function getOrCreateV2Session(
   workDir?: string,
   consumer?: SessionConsumerOptions,
   resolvedKbIds?: string[],
-  buildMcpServers?: (mode?: ToolsetContextMode) => Record<string, unknown> | null,
+  buildMcpServers?: (mode?: ToolsetContextMode, projectMcp?: ProjectMcpConfig) => Record<string, unknown> | null,
   resolveKnowledgeBases?: () => KBReference[],
   gates?: SessionGates
 ): Promise<V2SessionInfo['session']> {
@@ -908,7 +918,7 @@ export async function acquireV2Session(
   workDir?: string,
   consumer?: SessionConsumerOptions,
   resolvedKbIds?: string[],
-  buildMcpServers?: (mode?: ToolsetContextMode) => Record<string, unknown> | null,
+  buildMcpServers?: (mode?: ToolsetContextMode, projectMcp?: ProjectMcpConfig) => Record<string, unknown> | null,
   resolveKnowledgeBases?: () => KBReference[],
   gates?: SessionGates,
   onFailureBeforeInit?: (error: Error) => void
@@ -958,7 +968,7 @@ async function getOrCreateSessionResult(
   workDir?: string,
   consumer?: SessionConsumerOptions,
   resolvedKbIds?: string[],
-  buildMcpServers?: (mode?: ToolsetContextMode) => Record<string, unknown> | null,
+  buildMcpServers?: (mode?: ToolsetContextMode, projectMcp?: ProjectMcpConfig) => Record<string, unknown> | null,
   resolveKnowledgeBases?: () => KBReference[],
   gates?: SessionGates,
   leaseRequest?: SessionLeaseRequest
@@ -994,6 +1004,8 @@ async function getOrCreateSessionResult(
     )
     const invalidated = isRebuildPending(conversationId)
     const shareable = !invalidated && sameSource && sameHaloContext && inFlight.engineId === engineId &&
+      inFlight.desktopProjectTools === gates?.desktopProjectTools &&
+      inFlight.pluginSkillConversationId === sdkOptions.pluginSkillConversationId &&
       inFlight.modelPolicyFingerprint === delegatedModelPolicyFingerprint() && (
       !gates?.requireFreshInputs ||
       (inFlight.inputsFingerprint !== undefined &&
@@ -1047,6 +1059,8 @@ async function getOrCreateSessionResult(
     sourceId: getSdkSourceId(sdkOptions),
     selectedModel: sdkOptions.apiCredentials?.model,
     orgSessionEnv: sdkOptions.orgSessionEnv,
+    desktopProjectTools: gates?.desktopProjectTools,
+    pluginSkillConversationId: sdkOptions.pluginSkillConversationId,
   }
   inFlightSessionCreations.set(conversationId, record)
   try {
@@ -1066,6 +1080,8 @@ async function getOrCreateSessionResult(
 }
 
 interface InFlightSessionCreation {
+  desktopProjectTools?: boolean
+  pluginSkillConversationId?: string
   engineId: EngineId
   spaceId: string
   onDemandToolLoading: boolean
@@ -1114,6 +1130,7 @@ export type SessionConsumerOptions = Omit<ConsumerContext, 'spaceId' | 'conversa
 
 /** Conditions a caller needs the returned session to actually meet. */
 export interface SessionGates {
+  desktopProjectTools?: boolean
   /** Cancellation from the caller's preparation; aborted work never waits on a maintenance fence. */
   maintenanceSignal?: AbortSignal
   /** Caller consumes the stream and retains its acquisition lease until explicit release. */
@@ -1202,7 +1219,7 @@ async function getOrCreateV2SessionInner(
   workDir?: string,
   consumerOptions?: SessionConsumerOptions,
   resolvedKbIds?: string[],
-  buildMcpServers?: (mode?: ToolsetContextMode) => Record<string, unknown> | null,
+  buildMcpServers?: (mode?: ToolsetContextMode, projectMcp?: ProjectMcpConfig) => Record<string, unknown> | null,
   resolveKnowledgeBases?: () => KBReference[],
   gates?: SessionGates
 ): Promise<V2SessionInfo['session']> {
@@ -1258,8 +1275,12 @@ async function getOrCreateV2SessionInner(
       // (e.g., warm-up started before config save completed)
       const currentGen = getCredentialsGeneration(existing.sourceId)
       const engineChanged = existing.engineId !== undefined && existing.engineId !== engineId
+      const mountedProjectMcp = getProjectMcpMount(existing.session)
+      const projectMcpChanged = Boolean(mountedProjectMcp && (!gates?.desktopProjectTools || existing.spaceId !== spaceId))
+      const needsDesktopInitialization = Boolean(gates?.desktopProjectTools && !existing.desktopProjectTools && isProjectMcpEnabled() && getProjectWorkingDir(spaceId))
+      const needsPluginInitialization = Boolean(sdkOptions.pluginSkillConversationId && !existing.pluginSkillConversationId)
       const needsCredentialRebuild =
-        engineChanged ||
+        engineChanged || projectMcpChanged || needsDesktopInitialization || needsPluginInitialization ||
         existing.sourceId !== sourceId ||
         existing.credentialsGeneration !== currentGen ||
         existing.credentialsFingerprint !== currentFingerprint ||
@@ -1278,6 +1299,10 @@ async function getOrCreateV2SessionInner(
         // change on the same source still defers. A source switch fails closed.
         const restrictedInputsChanged = gates?.requireFreshInputs === true &&
           existing.inputsFingerprint !== currentInputsFingerprint
+        if ((projectMcpChanged || needsDesktopInitialization) && deferral.any) {
+          console.warn(`[Agent][${conversationId}] Refused to share desktop project tools with a different caller while busy`)
+          throw new Error('This conversation is still working with a different set of project tools. Send your message again when it finishes.')
+        }
         if ((engineChanged || restrictedInputsChanged || existing.sourceId !== sourceId) && deferral.any) {
           pendingConsumerRebuilds.add(conversationId)
           console.warn(
@@ -1423,15 +1448,24 @@ async function getOrCreateV2SessionInner(
   const stopSubscription = onUserStop(id => { if (id === conversationId) creationAbort.abort() })
   sdkOptions = { ...sdkOptions, abortController: creationAbort }
   let creationToolsetMode: ToolsetContextMode | undefined
+  let projectMcpNames: Set<string> | undefined
   const prepareCreationTools = async (): Promise<void> => {
     creationAbort.signal.throwIfAborted()
     if (gates?.toolsetInstructions) {
       creationToolsetMode = 'automatic'
     }
+    projectMcpNames = undefined
+    const snapshot = gates?.desktopProjectTools && workDir ? await conversationProjectMcp(spaceId, conversationId, workDir) : undefined
+    const projectMcp = snapshot && prepareProjectMcp(spaceId, snapshot, (await import('./toolsets/registry')).hasRegisteredToolset)
+    creationAbort.signal.throwIfAborted()
     if (buildMcpServers) {
-      const record = buildMcpServers(creationToolsetMode)
+      const record = buildMcpServers(creationToolsetMode, projectMcp)
       if (record && Object.keys(record).length > 0) sdkOptions.mcpServers = record
       else delete sdkOptions.mcpServers
+    }
+    const legacyOAuthServers = projectMcp && sdkOptions.mcpServers ? { ...sdkOptions.mcpServers } : sdkOptions.mcpServers
+    if (projectMcp) {
+      projectMcpNames = addProjectMcpServers(sdkOptions.mcpServers ??= {}, projectMcp)
     }
     // Programs the session runs share its browser exactly when its tools do,
     // so this follows the final server set.
@@ -1445,7 +1479,7 @@ async function getOrCreateV2SessionInner(
       creation.mcpContextAppIds = getMcpContextAppIds(sdkOptions.mcpServers)
     }
     assertMcpInstancesUnbound(conversationId, sdkOptions.mcpServers)
-    await purgeStaleMcpOAuth(sdkOptions.mcpServers, `session:${conversationId}`)
+    await purgeStaleMcpOAuth(legacyOAuthServers, `session:${conversationId}`)
   }
   const startSession = async (): Promise<V2SDKSession> => {
     if (gates?.toolsetInstructions) {
@@ -1483,6 +1517,7 @@ async function getOrCreateV2SessionInner(
       if (!recordMaintenanceCleanup(spaceId, cleanup)) await cleanup()
       creationAbort.signal.throwIfAborted()
     }
+    if (projectMcpNames?.size) recordProjectMcpMount(session, projectMcpNames)
   } finally {
     gates?.maintenanceSignal?.removeEventListener('abort', onMaintenanceAbort)
     stopSubscription.dispose()
@@ -1512,6 +1547,8 @@ async function getOrCreateV2SessionInner(
   // Keep the credential snapshot's version, even if config changed during creation.
   v2Sessions.set(conversationId, {
     engineId,
+    desktopProjectTools: gates?.desktopProjectTools,
+    pluginSkillConversationId: sdkOptions.pluginSkillConversationId,
     onDemandToolLoading: usesOnDemandToolLoading(engineId, sdkOptions),
     mcpContextAppIds: getMcpContextAppIds(sdkOptions.mcpServers),
     session,
@@ -1587,15 +1624,19 @@ export async function ensureSessionWarm(
   spaceId: string,
   conversationId: string,
   maintenanceSignal?: AbortSignal,
+  purpose: 'speculative' | 'goal' = 'speculative',
 ): Promise<void> {
-  return runSpaceOperation(spaceId, conversationId, signal => ensureSessionWarmInner(spaceId, conversationId, signal), maintenanceSignal)
+  return runSpaceOperation(spaceId, conversationId, signal => ensureSessionWarmInner(spaceId, conversationId, signal, purpose), maintenanceSignal)
 }
 
-async function ensureSessionWarmInner(spaceId: string, conversationId: string, maintenanceSignal: AbortSignal): Promise<void> {
+async function ensureSessionWarmInner(spaceId: string, conversationId: string, maintenanceSignal: AbortSignal, purpose: 'speculative' | 'goal'): Promise<void> {
+  const resident = v2Sessions.get(conversationId)
+  if (resident && getProjectMcpMount(resident.session)) return
   const workDir = getWorkingDir(spaceId)
   const conversation = getConversation(spaceId, conversationId)
   if (!conversation) return
   const engineId = await resolveConversationEngine(conversation, getSessionEngineId(conversationId), isSessionBusy(conversationId))
+  const desktopProjectTools = purpose === 'speculative' && engineId === 'halo'
   const continuation = await prepareConversationContinuation(spaceId, conversationId, conversation, engineId)
   const sessionId = continuation.resumeSessionId
   const electronPath = getHeadlessElectronPath()
@@ -1615,8 +1656,8 @@ async function ensureSessionWarmInner(spaceId: string, conversationId: string, m
 
   // Creation-time MCP servers: assembled lazily at actual session creation
   // (must match sendMessage exactly to avoid a session rebuild on the first message).
-  const buildMcpServers = (toolContextMode?: ToolsetContextMode): Record<string, unknown> | null => {
-    const dbMcpServers = getDbMcpServers(spaceId)
+  const buildMcpServers = (toolContextMode?: ToolsetContextMode, projectMcp?: ProjectMcpConfig): Record<string, unknown> | null => {
+    const dbMcpServers = projectMcp ? buildInstalledMcpServers(projectMcp.installed) : getDbMcpServers(spaceId)
     const record: Record<string, unknown> = dbMcpServers ? { ...dbMcpServers } : {}
     Object.assign(record, buildCreationTimeServers({
       spaceId, conversationId, workDir, toolContextMode,
@@ -1661,6 +1702,7 @@ async function ensureSessionWarmInner(spaceId: string, conversationId: string, m
     memoryGuard: spaceMemory?.guard,
   })
 
+  if (purpose === 'speculative' && engineId === 'halo') sdkOptions.pluginSkillConversationId = conversationId
   sdkOptions.strictNativeResume = continuation.strictNativeResume
   if (continuation.engineHandoffContent) sdkOptions.engineHandoffContent = continuation.engineHandoffContent
 
@@ -1679,6 +1721,7 @@ async function ensureSessionWarmInner(spaceId: string, conversationId: string, m
       resolveKnowledgeBases,
       {
         maintenanceSignal,
+        desktopProjectTools: desktopProjectTools || undefined,
         creationContext: spaceMemory?.contextKey,
         toolsetInstructions: (mode: ToolsetContextMode) => engineId === 'halo' ? buildToolsetSection(spaceId, conversationId, mode) : '',
         recoverNativeSession: sessionId ? async () => (await prepareConversationContinuation(

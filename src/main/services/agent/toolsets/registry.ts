@@ -41,6 +41,10 @@ export function getAvailableToolsets(): ToolsetDefinition[] {
   return definitions.filter(d => d.isAvailable())
 }
 
+export function hasRegisteredToolset(id: string): boolean {
+  return definitions.some(definition => definition.id === id)
+}
+
 /** Look up an available toolset by id */
 export function getToolset(id: string): ToolsetDefinition | undefined {
   return definitions.find(d => d.id === id && d.isAvailable())
