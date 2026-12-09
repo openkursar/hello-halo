@@ -50,7 +50,7 @@ function prepareDistributionStaging(root, declaredFiles = [], declaredDirectorie
     const lineage = new Set(ancestors).add(real)
     const stat = fs.statSync(source)
     if (stat.isDirectory()) {
-      if (relative === 'node_modules/@parcel/watcher/build' && ['watcher-darwin-arm64', 'watcher-darwin-x64', 'watcher-linux-x64-glibc', 'watcher-win32-x64'].some(name => fs.existsSync(path.join(root, 'node_modules/@parcel', name, 'watcher.node')))) return
+      if (relative === 'node_modules/@parcel/watcher/build' && ['watcher-darwin-arm64', 'watcher-darwin-x64', 'watcher-linux-x64-glibc', 'watcher-linux-arm64-glibc', 'watcher-win32-x64'].some(name => fs.existsSync(path.join(root, 'node_modules/@parcel', name, 'watcher.node')))) return
       const parent = path.dirname(source)
       const packageRoot = path.basename(parent) === 'node_modules' || (path.basename(parent).startsWith('@') && path.basename(path.dirname(parent)) === 'node_modules')
       if (relative.startsWith('node_modules/') && packageRoot && fs.existsSync(path.join(source, 'package.json')) && !productionPackages.has(source)) return

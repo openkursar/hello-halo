@@ -32,6 +32,7 @@
     "prepare:all": "node scripts/prepare-binaries.mjs --platform all",
     "build:mac-x64": "node scripts/build-mac-local.cjs --x64",
     "build:linux": "npm run build:sdk && npm run bump-rc && node scripts/prepare-binaries.mjs --platform linux && npm run build && electron-builder --linux --config electron-builder.cjs",
+    "build:linux-arm64": "cross-env HALO_SDK_NATIVE_TARGETS=linux-arm64 npm run build:sdk && node scripts/prepare-binaries.mjs --platform linux-arm64 && npm run build && electron-builder --linux AppImage --arm64 --config electron-builder.cjs --publish never",
     "build:server": "bash scripts/build-server-halo.sh",
     "release": "npm run prepare:all && npm run build && electron-builder --mac --win --config electron-builder.cjs --publish always",
     "release:mac": "npm run prepare:all && npm run build && electron-builder --mac --config electron-builder.cjs --publish always",
@@ -48,6 +49,7 @@
     "test:check:mac-x64": "node tests/check/binaries.mjs --platform mac-x64",
     "test:check:win": "node tests/check/binaries.mjs --platform win",
     "test:check:linux": "node tests/check/binaries.mjs --platform linux",
+    "test:check:linux-arm64": "node tests/check/binaries.mjs --platform linux-arm64",
     "test:unit": "node scripts/run-vitest.mjs run --config tests/vitest.config.ts",
     "test:unit:watch": "node scripts/run-vitest.mjs --config tests/vitest.config.ts",
     "test:e2e": "playwright test --config tests/playwright.config.ts",
@@ -233,10 +235,12 @@
   "optionalDependencies": {
     "@parcel/watcher-darwin-arm64": "^2.5.6",
     "@parcel/watcher-darwin-x64": "^2.5.6",
+    "@parcel/watcher-linux-arm64-glibc": "^2.5.6",
     "@parcel/watcher-linux-x64-glibc": "^2.5.6",
     "@parcel/watcher-win32-x64": "^2.5.6",
     "@vscode/ripgrep-darwin-arm64": "1.18.0",
     "@vscode/ripgrep-darwin-x64": "1.18.0",
+    "@vscode/ripgrep-linux-arm64": "1.18.0",
     "@vscode/ripgrep-linux-x64": "1.18.0",
     "@vscode/ripgrep-win32-x64": "1.18.0"
   },

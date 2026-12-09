@@ -32,6 +32,7 @@ const {
   nativeCompanionsFor,
 } = require('../runtimes/dsh/manifest.cjs');
 const { RIPGREP_TARGETS, ripgrepBinaryPath } = require('./lib/ripgrep.cjs');
+const { linuxElfArch, linuxElfFileArch } = require('./lib/linux-elf.cjs');
 const { signLocalApp } = require('./lib/mac-local-signing.cjs');
 const { assertMacOSDeploymentTargets } = require('./lib/macho-deployment-target.cjs');
 
@@ -45,6 +46,7 @@ const WATCHER_TARGETS = {
   'darwin-x64':   'watcher-darwin-x64',
   'win32-x64':    'watcher-win32-x64',
   'linux-x64':    'watcher-linux-x64-glibc',
+  'linux-arm64':  'watcher-linux-arm64-glibc',
 };
 
 // Maps platform-arch to the @napi-rs/canvas platform package to KEEP. It is an
@@ -55,6 +57,7 @@ const CANVAS_TARGETS = {
   'darwin-x64':   'canvas-darwin-x64',
   'win32-x64':    'canvas-win32-x64-msvc',
   'linux-x64':    'canvas-linux-x64-gnu',
+  'linux-arm64':  'canvas-linux-arm64-gnu',
 };
 
 // Maps platform-arch to the node-pty prebuilds directory name to KEEP.
@@ -65,6 +68,7 @@ const NODE_PTY_PREBUILD_TARGETS = {
   'darwin-x64':   'darwin-x64',
   'win32-x64':    'win32-x64',
   'linux-x64':    'linux-x64',
+  'linux-arm64':  'linux-arm64',
 };
 
 // Maps platform-arch to the cloudflared binary variant stored by
@@ -76,6 +80,7 @@ const CLOUDFLARED_VARIANTS = {
   'darwin-x64':   'cloudflared-darwin-x64',
   'win32-x64':    'cloudflared.exe',
   'linux-x64':    'cloudflared-linux-x64',
+  'linux-arm64':  'cloudflared-linux-arm64',
 };
 
 /**
@@ -337,8 +342,8 @@ function cleanNodePtyPrebuilds(context) {
     throw new Error(`Missing node-pty prebuild for ${key}`);
   }
 
-  if (key === 'linux-x64') {
-    require('./lib/node-pty-prebuild.cjs').verifyLinuxPty(targetBinary, path.join(__dirname, '..'));
+  if (platform === 'linux') {
+    require('./lib/node-pty-prebuild.cjs').verifyLinuxPty(targetBinary, path.join(__dirname, '..'), archStr);
   }
   console.log(`[afterPack] ${key}: keeping node-pty prebuilds/${targetDir}`);
 
@@ -410,19 +415,16 @@ function cleanAndValidateRipgrepPackage(context) {
 
 /**
  * Identify an executable's target platform-arch from its file header.
- * Returns a `${platform}-${arch}` key (win32/linux assume x64, matching the
- * only shipped targets) or null if unrecognized.
+ * Returns a `${platform}-${arch}` key or null if unrecognized.
  */
 function detectExecutableTarget(filePath) {
   const fd = fs.openSync(filePath, 'r');
   try {
-    const header = Buffer.alloc(8);
-    if (fs.readSync(fd, header, 0, 8, 0) < 8) return null;
+    const header = Buffer.alloc(20);
+    if (fs.readSync(fd, header, 0, header.length, 0) !== header.length) return null;
 
-    // ELF: 0x7F 'E' 'L' 'F'
-    if (header[0] === 0x7F && header[1] === 0x45 && header[2] === 0x4C && header[3] === 0x46) {
-      return 'linux-x64';
-    }
+    const linuxArch = linuxElfArch(header);
+    if (linuxArch) return `linux-${linuxArch}`;
     // PE: 'M' 'Z'
     if (header[0] === 0x4D && header[1] === 0x5A) {
       return 'win32-x64';
@@ -878,8 +880,28 @@ function validateOfficeRuntime(context) {
   console.log(`[afterPack] Office runtime present (${libraries.length} libraries, ${fonts.length} font files)`);
 }
 
+function validateLinuxArm64Libraries(context) {
+  if (context.electronPlatformName !== 'linux' || ARCH_NAMES[context.arch] !== 'arm64') return;
+  const target = 'linux-arm64';
+  const modules = path.join(getUnpackedDir(context), 'node_modules');
+  const binaries = [
+    path.join('@parcel', WATCHER_TARGETS[target], 'watcher.node'),
+    ripgrepBinaryPath(target),
+    '@hello-halo/agent-sdk/dist/native/halo-sdk.linux-arm64.node',
+  ];
+  if (process.env.HALO_PRUNE_NODE_CANVAS !== '1') {
+    binaries.push(path.join('@napi-rs', CANVAS_TARGETS[target], 'skia.linux-arm64-gnu.node'));
+  }
+  for (const binary of binaries) {
+    if (linuxElfFileArch(path.join(modules, binary)) !== 'arm64') {
+      throw new Error(`[afterPack] Expected an ARM64 ELF in ${binary}`);
+    }
+  }
+}
+
 function validatePackagedArtifact(context) {
   console.log('[afterPack] Validating packaged artifact...');
+  validateLinuxArm64Libraries(context);
   const pkg = createPackageReader(context);
   validateEngineRuntimes(pkg, context);
   validateOfficeRuntime(context);

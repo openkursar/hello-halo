@@ -8,6 +8,7 @@ export const RIPGREP_PACKAGES: Readonly<Record<string, string>> = {
   'darwin-x64': '@vscode/ripgrep-darwin-x64',
   'win32-x64': '@vscode/ripgrep-win32-x64',
   'linux-x64': '@vscode/ripgrep-linux-x64',
+  'linux-arm64': '@vscode/ripgrep-linux-arm64',
 }
 
 let resolved: string | null | undefined

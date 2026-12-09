@@ -18,6 +18,7 @@ const RIPGREP_TARGETS = {
   'darwin-x64': { packageName: '@vscode/ripgrep-darwin-x64', binary: 'rg' },
   'win32-x64': { packageName: '@vscode/ripgrep-win32-x64', binary: 'rg.exe' },
   'linux-x64': { packageName: '@vscode/ripgrep-linux-x64', binary: 'rg' },
+  'linux-arm64': { packageName: '@vscode/ripgrep-linux-arm64', binary: 'rg' },
 }
 
 /** prepare-binaries.mjs platform names → target keys. */
@@ -26,6 +27,7 @@ const PREPARE_PLATFORM_KEYS = {
   'mac-x64': 'darwin-x64',
   win: 'win32-x64',
   linux: 'linux-x64',
+  'linux-arm64': 'linux-arm64',
 }
 
 /** Path of the binary inside a node_modules root, relative to it. */

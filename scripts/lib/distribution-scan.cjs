@@ -16,13 +16,14 @@ function isPrunedNativeEntry(relative, target) {
     'darwin-arm64': { watcher: 'watcher-darwin-arm64', canvas: 'canvas-darwin-arm64', pty: 'darwin-arm64', cloudflared: 'cloudflared' },
     'darwin-x64': { watcher: 'watcher-darwin-x64', canvas: 'canvas-darwin-x64', pty: 'darwin-x64', cloudflared: 'cloudflared' },
     'win32-x64': { watcher: 'watcher-win32-x64', canvas: 'canvas-win32-x64-msvc', pty: 'win32-x64', cloudflared: 'cloudflared.exe' },
-    'linux-x64': { watcher: 'watcher-linux-x64-glibc', canvas: 'canvas-linux-x64-gnu', pty: null, cloudflared: 'cloudflared' }
+    'linux-x64': { watcher: 'watcher-linux-x64-glibc', canvas: 'canvas-linux-x64-gnu', pty: null, cloudflared: 'cloudflared' },
+    'linux-arm64': { watcher: 'watcher-linux-arm64-glibc', canvas: 'canvas-linux-arm64-gnu', pty: 'linux-arm64', cloudflared: 'cloudflared' }
   }
   const selected = mappings[target]
   if (!selected) return false
-  const watcher = /^node_modules\/@parcel\/(watcher-(?:darwin-arm64|darwin-x64|linux-x64-glibc|win32-x64))\//.exec(relative)
+  const watcher = /^node_modules\/@parcel\/(watcher-(?:darwin-arm64|darwin-x64|linux-x64-glibc|linux-arm64-glibc|win32-x64))\//.exec(relative)
   if (watcher) return watcher[1] !== selected.watcher
-  const canvas = /^node_modules\/@napi-rs\/(canvas-(?:darwin-arm64|darwin-x64|linux-x64-gnu|win32-x64-msvc))\//.exec(relative)
+  const canvas = /^node_modules\/@napi-rs\/(canvas-(?:darwin-arm64|darwin-x64|linux-arm64-gnu|linux-x64-gnu|win32-x64-msvc))\//.exec(relative)
   if (canvas) return canvas[1] !== selected.canvas
   const pty = /^(?:resources\/dsh-runtime\/)?node_modules\/node-pty\/prebuilds\/(darwin-arm64|darwin-x64|win32-arm64|win32-x64|linux-arm64|linux-x64)\//.exec(relative)
   if (pty) return pty[1] !== selected.pty || relative.endsWith('.pdb')
@@ -32,8 +33,8 @@ function isPrunedNativeEntry(relative, target) {
   if (conpty) return target.startsWith('win32-') && target !== `win32-${conpty[1]}`
   const sqlite = /^node_modules\/better-sqlite3\/prebuilds\/(darwin-arm64|darwin-x64|win32-x64|win32-arm64|linux-x64|linux-arm64|linuxmusl-arm64|linuxmusl-x64)\.node$/.exec(relative)
   if (sqlite) return sqlite[1] !== target
-  if (/^node_modules\/cloudflared\/bin\/(?:cloudflared|cloudflared\.exe|cloudflared-darwin-x64|cloudflared-linux-x64)\.version$/.test(relative)) return true
-  const cloudflared = /^node_modules\/cloudflared\/bin\/(cloudflared|cloudflared\.exe|cloudflared-darwin-x64|cloudflared-linux-x64)$/.exec(relative)
+  if (/^node_modules\/cloudflared\/bin\/(?:cloudflared|cloudflared\.exe|cloudflared-darwin-x64|cloudflared-linux-x64|cloudflared-linux-arm64)\.version$/.test(relative)) return true
+  const cloudflared = /^node_modules\/cloudflared\/bin\/(cloudflared|cloudflared\.exe|cloudflared-darwin-x64|cloudflared-linux-x64|cloudflared-linux-arm64)$/.exec(relative)
   if (cloudflared) return cloudflared[1] !== selected.cloudflared
   const { RUNTIME_DIR, allNativeCompanions, nativeCompanionsFor } = require('../../runtimes/dsh/manifest.cjs')
   const privatePrefix = `${RUNTIME_DIR}/node_modules/`

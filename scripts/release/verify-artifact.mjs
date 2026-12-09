@@ -19,6 +19,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { load } from 'js-yaml'
 import engineRuntimes from '../engine-runtimes.cjs'
+import linuxElf from '../lib/linux-elf.cjs'
 import {
   c, log, loadManifest, sha256File, sha256Buffer, getByPath, isEmptyValue,
   asarEntryPath, asarList, asarRead, readRecord, writeRecord,
@@ -52,6 +53,26 @@ const PLATFORM_APP_LABELS = {
   'mac-x64': /^mac\//,
   win: /^win-unpacked$/,
   linux: /^linux-unpacked$/,
+  'linux-arm64': /^linux-arm64-unpacked$/,
+}
+
+const LINUX_ARCHES = { linux: 'x64', 'linux-arm64': 'arm64' }
+
+function checkLinuxArch(file, arch, problems, required = true) {
+  try {
+    const found = linuxElf.linuxElfFileArch(file)
+    if ((required || found) && found !== arch) problems.push(`${file}: expected ${arch} ELF, found ${found ?? 'unsupported binary'}`)
+  } catch (error) {
+    problems.push(`cannot inspect ${file}: ${error.message}`)
+  }
+}
+
+function checkLinuxApp(dir, arch, problems) {
+  checkLinuxArch(path.join(dir, 'chrome_crashpad_handler'), arch, problems)
+  // The app executable may be renamed by the product's builder config.
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isFile() && entry.name !== 'chrome_crashpad_handler') checkLinuxArch(path.join(dir, entry.name), arch, problems, false)
+  }
 }
 
 /** Find every packaged app.asar under dist (mac .app bundles + *-unpacked). */
@@ -154,13 +175,20 @@ function main() {
   // -- 1. Packaged apps: asar-level assertions -------------------------------
   // dist/ accumulates unpacked dirs across builds; only assert the platforms
   // built this run, or a stale dir from another platform fails a valid release.
-  const apps = findPackagedApps(dist).filter((app) =>
-    platformKeys.some((key) => PLATFORM_APP_LABELS[key]?.test(app.label))
-  )
-  if (apps.length === 0) {
-    problems.push(`no packaged app found under ${dist} for platforms [${platformKeys.join(', ')}]`)
+  const apps = findPackagedApps(dist)
+  if (platformKeys.length === 0) problems.push('no platforms selected for artifact verification')
+  for (const key of platformKeys) {
+    if (!Object.hasOwn(PLATFORM_APP_LABELS, key)) {
+      problems.push(`unsupported packaged app platform: ${key}`)
+      continue
+    }
+    const matches = apps.filter(app => PLATFORM_APP_LABELS[key].test(app.label))
+    if (!matches.length) problems.push(`no packaged app found under ${dist} for ${key}`)
+    for (const app of matches) {
+      if (LINUX_ARCHES[key]) checkLinuxApp(path.join(dist, app.label), LINUX_ARCHES[key], problems)
+      checkAsar(app, { manifest, record, problems })
+    }
   }
-  for (const app of apps) checkAsar(app, { manifest, record, problems })
 
   // -- 2. Expected artifact files for the built platforms --------------------
 
@@ -181,6 +209,7 @@ function main() {
         problems.push(`expected artifact missing: ${name} (platform ${key})`)
         continue
       }
+      if (LINUX_ARCHES[key] && name.endsWith('.AppImage')) checkLinuxArch(file, LINUX_ARCHES[key], problems)
       if (name.endsWith('.yml')) {
         const raw = fs.readFileSync(file, 'utf8')
         const ymlVersion = (raw.match(/^version:\s*(.+)$/m) ?? [])[1]?.trim()

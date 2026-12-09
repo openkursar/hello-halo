@@ -8,15 +8,16 @@
  * This prevents shipping broken builds to users.
  *
  * Usage:
- *   node tests/check/binaries.mjs [--platform mac-arm64|mac-x64|win|linux|all]
+ *   node tests/check/binaries.mjs [--platform mac-arm64|mac-x64|win|linux|linux-arm64|all]
  *                                 [--require-engines halo,dsh]
  *
  * Platforms:
  *   mac-arm64 - Mac Apple Silicon (M1/M2/M3/M4)
  *   mac-x64   - Mac Intel
  *   win       - Windows x64
- *   linux     - Linux x64
- *   all       - All platforms (default)
+ *   linux       - Linux x64
+ *   linux-arm64 - Linux ARM64 (explicit target)
+ *   all         - Default release platforms (mac-arm64, mac-x64, win, linux)
  *
  * Halo SDK is required in every build. --require-engines additionally requires
  * optional bundled engines such as DeepSeek Harness. Codex is external.
@@ -31,8 +32,9 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import engineRuntimes from '../../scripts/engine-runtimes.cjs'
-import { BETTER_SQLITE3_TARGETS, getBetterSqlite3PrebuildPath, validateBetterSqlite3Prebuild } from '../../scripts/lib/better-sqlite3-prebuilds.mjs'
-import { CLOUDFLARED_MINIMUM_MACOS } from '../../scripts/lib/cloudflared.mjs'
+import { BETTER_SQLITE3_TARGETS as PLATFORM_TARGETS, getBetterSqlite3PrebuildPath, validateBetterSqlite3Prebuild } from '../../scripts/lib/better-sqlite3-prebuilds.mjs'
+import { CLOUDFLARED_MINIMUM_MACOS, CLOUDFLARED_PATHS } from '../../scripts/lib/cloudflared.mjs'
+import linuxElf from '../../scripts/lib/linux-elf.cjs'
 import deployment from '../../scripts/lib/macho-deployment-target.cjs'
 import ripgrep from '../../scripts/lib/ripgrep.cjs'
 import nodePty from '../../scripts/lib/node-pty-prebuild.cjs'
@@ -41,6 +43,8 @@ const { ENGINE_RUNTIMES, VALID_ENGINES, resolveEngineEntry, engineArtifactPaths,
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PROJECT_ROOT = path.resolve(__dirname, '../..')
+const DEFAULT_PLATFORMS = ['mac-arm64', 'mac-x64', 'win', 'linux']
+const linuxTargets = Object.entries(PLATFORM_TARGETS).filter(([, target]) => target.platform === 'linux')
 
 // ANSI color codes
 const colors = {
@@ -63,7 +67,7 @@ const log = {
  * Binary dependency definitions
  * Each dependency specifies:
  * - path: Relative path from project root
- * - platform: Which platform needs this binary (mac-arm64, mac-x64, win, linux, all)
+ * - platform: Build target that needs this binary
  * - fix: Command to fix if missing
  * - validate: Optional function to validate the binary
  * - macOSFloor: Deployment floor of a separately launched helper, when newer than the app's
@@ -101,22 +105,13 @@ const BINARY_DEPENDENCIES = [
       }
     }
   },
-  {
-    name: 'Linux x64 cloudflared',
-    path: 'node_modules/cloudflared/bin/cloudflared-linux-x64',
-    platform: 'linux',
-    fix: 'npm run prepare:linux-x64',
-    validate: (filePath) => {
-      try {
-        const stats = fs.statSync(filePath)
-        const sizeMB = (stats.size / 1024 / 1024).toFixed(1)
-        // Linux binary should be > 30MB
-        return { valid: stats.size > 30 * 1024 * 1024, info: `${sizeMB} MB` }
-      } catch {
-        return { valid: false, info: 'cannot read file' }
-      }
-    }
-  },
+  ...linuxTargets.map(([platform, { arch }]) => ({
+    name: `Linux ${arch} cloudflared`,
+    path: CLOUDFLARED_PATHS[platform],
+    platform,
+    fix: `node scripts/prepare-binaries.mjs --platform ${platform}`,
+    validate: file => describeLinuxBinary(file, arch, 30 * 1024 * 1024),
+  })),
 
   // Portable Git - bundled into the Windows build for offline Git Bash setup.
   // Downloaded by prepare-binaries.mjs, shipped via win.extraResources.
@@ -187,25 +182,24 @@ const BINARY_DEPENDENCIES = [
       }
     }
   },
+  ...linuxTargets.map(([platform, { arch }]) => ({
+    name: `Linux ${arch} @parcel/watcher`,
+    path: `node_modules/@parcel/watcher-linux-${arch}-glibc/watcher.node`,
+    platform,
+    fix: `node scripts/prepare-binaries.mjs --platform ${platform}`,
+    validate: file => describeLinuxBinary(file, arch),
+  })),
   {
-    name: 'Linux x64 @parcel/watcher',
-    path: 'node_modules/@parcel/watcher-linux-x64-glibc',
-    platform: 'linux',
-    fix: 'npm install @parcel/watcher',
-    validate: (dirPath) => {
-      try {
-        const files = fs.readdirSync(dirPath, { recursive: true }).map(String)
-        const nodeFile = files.find(f => f.endsWith('.node'))
-        return { valid: !!nodeFile, info: nodeFile || 'no .node file found' }
-      } catch {
-        return { valid: false, info: 'cannot read directory' }
-      }
-    }
+    name: 'Linux arm64 PDF canvas',
+    path: 'node_modules/pdfjs-dist/node_modules/@napi-rs/canvas-linux-arm64-gnu/skia.linux-arm64-gnu.node',
+    platform: 'linux-arm64',
+    fix: 'node scripts/prepare-binaries.mjs --platform linux-arm64',
+    validate: file => describeLinuxBinary(file, 'arm64'),
   },
 
   // node-pty - Native PTY (pseudo-terminal) for the terminal panel feature
-  // Mac/Win prebuilds ship with the npm package; the Linux x64 binary is
-  // vendored in resources/ and installed by prepare-binaries.mjs.
+  // Mac/Win prebuilds ship with the npm package; prepare-binaries.mjs installs
+  // the target's vendored Linux prebuild.
   // afterPack.cjs strips non-target platform directories and .pdb debug symbols.
   {
     name: 'Mac arm64 node-pty',
@@ -249,20 +243,20 @@ const BINARY_DEPENDENCIES = [
       }
     }
   },
-  {
-    name: 'Linux x64 node-pty',
-    path: 'node_modules/node-pty/prebuilds/linux-x64/pty.node',
-    platform: 'linux',
-    fix: 'npm run prepare:all',
-    validate: (filePath) => {
+  ...linuxTargets.map(([platform, { arch }]) => ({
+    name: `Linux ${arch} node-pty`,
+    path: `node_modules/node-pty/prebuilds/linux-${arch}/pty.node`,
+    platform,
+    fix: `node scripts/prepare-binaries.mjs --platform ${platform}`,
+    validate: file => {
       try {
-        nodePty.verifyLinuxPty(filePath, PROJECT_ROOT)
-        return { valid: true, info: 'verified linux-x64 prebuild' }
+        nodePty.verifyLinuxPty(file, PROJECT_ROOT, arch)
+        return { valid: true, info: `verified linux-${arch} prebuild` }
       } catch (error) {
         return { valid: false, info: error.message }
       }
-    }
-  },
+    },
+  })),
 
   // ripgrep - the Halo SDK engine's Grep tool runs it; most machines have none.
   ...Object.entries(ripgrep.PREPARE_PLATFORM_KEYS).map(([platform, key]) => ({
@@ -272,6 +266,8 @@ const BINARY_DEPENDENCIES = [
     fix: `node scripts/prepare-binaries.mjs --platform ${platform}`,
     validate: (filePath) => {
       try {
+        const target = PLATFORM_TARGETS[platform]
+        if (target.platform === 'linux') return describeLinuxBinary(filePath, target.arch, 1024 * 1024)
         const stats = fs.statSync(filePath)
         return { valid: stats.size > 1024 * 1024, info: `${(stats.size / 1024 / 1024).toFixed(1)} MB` }
       } catch {
@@ -280,7 +276,7 @@ const BINARY_DEPENDENCIES = [
     }
   })),
 
-  ...Object.entries(BETTER_SQLITE3_TARGETS).map(([platform, target]) => ({
+  ...Object.entries(PLATFORM_TARGETS).map(([platform, target]) => ({
     name: `${platform} better-sqlite3`,
     path: path.relative(PROJECT_ROOT, getBetterSqlite3PrebuildPath(PROJECT_ROOT, target)),
     platform,
@@ -349,9 +345,16 @@ function checkEngine(engineId, platform) {
   }
 
   try {
-    const targets = { 'mac-arm64': ['darwin', 'arm64'], 'mac-x64': ['darwin', 'x64'], win: ['win32', 'x64'], linux: ['linux', 'x64'] };
-    const selected = platform === 'all' ? Object.values(targets) : [targets[platform]];
-    for (const [os, arch] of selected) validateNativeRuntime(engine, file => fs.readFileSync(path.join(PROJECT_ROOT, pkgDir, file)), os, arch);
+    for (const key of platform === 'all' ? DEFAULT_PLATFORMS : [platform]) {
+      const target = PLATFORM_TARGETS[key]
+      validateNativeRuntime(engine, file => {
+        const bytes = fs.readFileSync(path.join(PROJECT_ROOT, pkgDir, file))
+        if (target.platform === 'linux' && file.endsWith('.node') && linuxElf.linuxElfArch(bytes) !== target.arch) {
+          throw new Error(`${file}: expected ${target.arch} ELF`)
+        }
+        return bytes
+      }, target.platform, target.arch)
+    }
   } catch (error) {
     return { engineId, name: engine.name, status: 'invalid', path: label, info: error.message, fix: engine.fix };
   }
@@ -364,6 +367,17 @@ function checkEngine(engineId, platform) {
     status: 'ok',
     path: label,
     info: `v${manifest.version ?? 'unknown'} #${fingerprint}`
+  }
+}
+
+function describeLinuxBinary(file, arch, minimumSize = 0) {
+  try {
+    const found = linuxElf.linuxElfFileArch(file)
+    if (found !== arch) return { valid: false, info: `expected ${arch} ELF, found ${found ?? 'unsupported binary'}` }
+    const size = fs.statSync(file).size
+    return { valid: size > minimumSize, info: `${arch} ELF, ${(size / 1024 / 1024).toFixed(1)} MB` }
+  } catch (error) {
+    return { valid: false, info: error.message }
   }
 }
 
@@ -479,17 +493,12 @@ function runEngineChecks(requiredEngines, platform) {
 function runChecks(targetPlatform = 'all', requiredEngines = []) {
   log.info('Checking binary dependencies...\n')
 
-  const results = []
+  const platforms = targetPlatform === 'all' ? DEFAULT_PLATFORMS : [targetPlatform]
   let hasErrors = false
 
   for (const dep of BINARY_DEPENDENCIES) {
-    // Skip if platform doesn't match
-    if (targetPlatform !== 'all' && dep.platform !== targetPlatform) {
-      continue
-    }
-
+    if (!platforms.includes(dep.platform)) continue
     const result = checkBinary(dep)
-    results.push(result)
 
     if (result.status === 'ok') {
       const info = result.info ? ` (${result.info})` : ''
@@ -509,7 +518,7 @@ function runChecks(targetPlatform = 'all', requiredEngines = []) {
 
   console.log('')
 
-  if (runEngineChecks(requiredEngines, platform)) {
+  if (runEngineChecks(requiredEngines, targetPlatform)) {
     hasErrors = true
   }
 
@@ -528,26 +537,27 @@ function parseArgs() {
   let platform = 'all'
   let requiredEngines = VALID_ENGINES.filter(id => ENGINE_RUNTIMES[id].required)
 
-  const validPlatforms = ['mac-arm64', 'mac-x64', 'win', 'linux', 'all']
+  const validPlatforms = [...Object.keys(PLATFORM_TARGETS), 'all']
 
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--platform' && args[i + 1]) {
-      platform = args[i + 1]
+    if (args[i] === '--platform') {
+      platform = args[++i]
       if (!validPlatforms.includes(platform)) {
         log.error(`Invalid platform: ${platform}`)
         console.log(`Valid platforms: ${validPlatforms.join(', ')}`)
         process.exit(1)
       }
-    }
-
-    if (args[i] === '--require-engines' && args[i + 1]) {
-      requiredEngines = [...new Set([...requiredEngines, ...args[i + 1].split(',').map(e => e.trim()).filter(Boolean)])]
+    } else if (args[i] === '--require-engines' && args[i + 1] && !args[i + 1].startsWith('--')) {
+      requiredEngines = [...new Set([...requiredEngines, ...args[++i].split(',').map(e => e.trim()).filter(Boolean)])]
       const unknown = requiredEngines.filter(e => !VALID_ENGINES.includes(e))
       if (unknown.length > 0) {
         log.error(`Unknown engine(s): ${unknown.join(', ')}`)
         console.log(`Valid engines: ${VALID_ENGINES.join(', ')}`)
         process.exit(1)
       }
+    } else {
+      log.error(`Unknown or incomplete argument: ${args[i]}`)
+      process.exit(1)
     }
   }
 
