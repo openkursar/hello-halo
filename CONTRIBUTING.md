@@ -124,6 +124,8 @@ git checkout -b feat/new-feature-name
 
 💡 **Recommended**: Use **Halo + Claude Opus 4.5** for development!
 
+The repo also ships project configuration for the [pi agent](https://pi.dev): `.pi/` adds project instructions plus `/commit`, `/review`, and `/merge` prompt templates on top of the shared `.agents/skills` skill system — run `pi` in the repo root and the skills, `AGENTS.md` rules, and templates load automatically.
+
 - Follow the [Code Guidelines](#code-guidelines)
 - Write code and comments in English
 - Use `t()` for all user-facing text
