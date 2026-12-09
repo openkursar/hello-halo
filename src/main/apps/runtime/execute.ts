@@ -49,6 +49,7 @@ import {
   unregisterActiveSession,
   explainEngineError,
   createSession,
+  createModelCallTelemetry,
   openAgentExecution,
   captureToolsetExecutionOptions,
   captureDelegatedModelContext,
@@ -773,6 +774,9 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       runId,
       onPendingInputAbandoned: options.onPendingInputAbandoned,
       engineId,
+      appId: app.id,
+      conversationId: sessionKey,
+      displayModel: resolvedCreds.displayModel,
       onSessionId: persistEngineSession,
       reportSaved: () => reportedAt === agentExecution.inputRevision,
       onSent: () => {
@@ -1113,6 +1117,9 @@ interface RunTurnContext {
   runId?: string
   onPendingInputAbandoned?: () => void
   engineId: EngineId
+  appId: string
+  conversationId: string
+  displayModel?: string
   onSessionId: (sessionId: string) => void
   /** A report was saved and no input has arrived since. */
   reportSaved: () => boolean
@@ -1138,7 +1145,19 @@ interface RunTurnContext {
  * Returns the StreamResult shape the completion logic in executeRun expects.
  */
 async function processStream(message: string, turn: RunTurnContext): Promise<StreamResult> {
-  const { execution, abortController, runTag, writer, turnAskedUser, runId, onPendingInputAbandoned, engineId } = turn
+  const {
+    execution,
+    abortController,
+    runTag,
+    writer,
+    turnAskedUser,
+    runId,
+    onPendingInputAbandoned,
+    engineId,
+    appId,
+    conversationId,
+    displayModel,
+  } = turn
   const result: StreamResult = {
     finalText: '',
     aiReportedError: false,
@@ -1152,13 +1171,23 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     return result
   }
 
+  const callTelemetry = createModelCallTelemetry({
+    engineId,
+    conversationId,
+    source: 'app-run',
+    appId,
+    displayModel,
+  })
   let messageCount = 0
   let toolUseCount = 0
+  let streamFailed = false
+  let streamErrorText: string | undefined
   const cutPoint = new TurnCutPoint()
   let stopNoticed = false
 
   const readMessage = (sdkMessage: unknown): 'stop' | void => {
     if (!sdkMessage || typeof sdkMessage !== 'object') return
+    callTelemetry.observe(sdkMessage)
     const msgType = (sdkMessage as { type?: string }).type
 
     // Stopped: nothing more is handled, but the interrupted turn still reports
@@ -1229,6 +1258,8 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     if (abortController.signal.aborted) {
       console.log(`[Runtime][${runTag}] Stream aborted (expected)`)
     } else {
+      streamFailed = true
+      streamErrorText = streamErr instanceof Error ? streamErr.message : String(streamErr)
       console.error(`[Runtime][${runTag}] Stream processing error:`, streamErr)
       throw new RunExecutionError(
         'unknown',
@@ -1240,6 +1271,11 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     // Close acceptance before any asynchronous run finalization can receive a late message.
     if (runId) unregisterActiveRun(runId)
     if (abortController.signal.aborted && execution.session.hasPendingInput?.()) onPendingInputAbandoned?.()
+    callTelemetry.finish({
+      failed: streamFailed || abortController.signal.aborted || result.aiReportedError,
+      errorText: result.aiReportedErrorDetail ?? streamErrorText
+        ?? (abortController.signal.aborted ? 'aborted' : undefined),
+    })
   }
   result.reportToolCalled = turn.reportSaved()
 

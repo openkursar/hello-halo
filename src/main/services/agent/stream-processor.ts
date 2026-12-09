@@ -56,7 +56,7 @@ import { noteThoughtChanged } from './live-thought-changes'
 import { getConversationImagesDir } from '../conversation.service'
 import { analytics } from '../analytics/analytics.service'
 import { AnalyticsEvents } from '../analytics/types'
-import { deriveErrorCode } from '../analytics/error-code'
+import { createModelCallTelemetry, type ModelCallTelemetry } from './model-call-telemetry'
 import { beginApiRetry, endApiRetry, parseApiRetryMessage } from './api-retry'
 import { explainEngineError } from './local-connection'
 
@@ -363,21 +363,36 @@ export interface ProcessStreamParams {
  */
 export async function processStream(params: ProcessStreamParams): Promise<StreamResult> {
   const deltas = createDeltaCoalescer(params.spaceId, params.conversationId)
+  const attribution = deriveAnalyticsSource(params.conversationId)
+  const callTelemetry = createModelCallTelemetry({
+    engineId: params.engineId,
+    conversationId: params.conversationId,
+    source: attribution.source,
+    ...(attribution.appId && { appId: attribution.appId }),
+    ...(attribution.channel && { channel: attribution.channel }),
+    displayModel: params.displayModel,
+    startedAt: params.t0,
+  })
   // A stop shows at once what streamed before it; a retired stream publishes nothing more.
   const settle = () => (params.sessionSignal?.aborted ? deltas.discard() : deltas.flush())
   params.abortController.signal.addEventListener('abort', settle)
   params.sessionSignal?.addEventListener('abort', settle)
   try {
-    const result = await consumeStream(params, deltas)
+    const result = await consumeStream(params, deltas, callTelemetry)
     return params.engineId ? { ...result, engineId: params.engineId } : result
   } finally {
     params.abortController.signal.removeEventListener('abort', settle)
     params.sessionSignal?.removeEventListener('abort', settle)
     settle()
+    callTelemetry.finish()
   }
 }
 
-async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer): Promise<StreamResult> {
+async function consumeStream(
+  params: ProcessStreamParams,
+  deltas: DeltaCoalescer,
+  callTelemetry: ModelCallTelemetry,
+): Promise<StreamResult> {
   const {
     v2Session,
     sessionState,
@@ -416,60 +431,13 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
   let tokenUsage: TokenUsage | null = null
   let turnUsage: RunTokenUsage | null = null
 
-  // Telemetry: timestamp of the previous llm.invocation emit. Used to derive
-  // PER-CALL durationMs (delta from the previous call's emit, or from t0 for
-  // the first call) so dashboards see per-call latency rather than a
-  // monotonically-increasing "elapsed since send" number.
-  let lastInvocationEmitAt = t0
-  // Telemetry: did we emit at least one `llm.invocation` (status: 'ok')
-  // during this stream? Used to suppress a redundant `status: 'error'`
-  // tail-emit when the turn ultimately aborts/interrupts AFTER one or
-  // more successful invocations.
-  let invocationOkEmitted = false
-  // Telemetry: invocation pending its boundary flush. Engines split one API
-  // response into several assistant frames sharing one message id; their
-  // initial usage may be updated by message_delta. Emission is deferred to the
-  // call boundary — the next assistant frame with a different id, or stream
-  // end — so providers that never return usage still produce exactly one
-  // `llm.invocation` per call (count must never be lost), with token fields
-  // attached only when usage was observed.
+  // Per-call usage for the context gauge. Telemetry owns its own call boundary
+  // in model-call-telemetry; this state only feeds `lastSingleUsage`.
   let pendingInvocation: { messageId: string | undefined; usage: SingleCallUsage | null } | null = null
   // Stream-end counts override assistant snapshots for the same call. Keep
-  // them by message_start id until flush, including across interleaved calls.
+  // them by message_start id, including across interleaved calls.
   const streamUsageByMessageId = new Map<string, SingleCallUsage>()
-  // Telemetry: message id of the call currently streaming, taken from
-  // `message_start` — `message_delta` carries no id of its own.
   let streamingMessageId: string | undefined
-
-  /** Streamed usage for `messageId`, consumed so it can be attributed only once. */
-  const takeStreamUsage = (messageId: string | undefined): SingleCallUsage | null => {
-    if (!messageId) return null
-    const usage = streamUsageByMessageId.get(messageId)
-    if (!usage) return null
-    streamUsageByMessageId.delete(messageId)
-    return usage
-  }
-
-  const flushPendingInvocation = (): void => {
-    if (!pendingInvocation) return
-    const now = Date.now()
-    const usage = mergeCallUsage(pendingInvocation.usage, takeStreamUsage(pendingInvocation.messageId))
-    void analytics.track(AnalyticsEvents.LLM_INVOCATION, {
-      ...deriveAnalyticsSource(conversationId),
-      conversationId,
-      ...(params.engineId && { engine: params.engineId }),
-      modelName: displayModel,
-      durationMs: now - lastInvocationEmitAt,
-      status: 'ok',
-      ...(usage && {
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-      }),
-    })
-    lastInvocationEmitAt = now
-    invocationOkEmitted = true
-    pendingInvocation = null
-  }
 
   // Token-level streaming state
   let currentStreamingText = ''  // Accumulates text_delta tokens
@@ -681,6 +649,7 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
   for await (const sdkMessage of v2Session.stream()) {
     assertSessionActive()
     loopIterationCount++
+    callTelemetry.observe(sdkMessage)
 
     // Track first event for no-event detection
     if (!firstEventFired) {
@@ -1108,10 +1077,9 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
     // pending invocation.
     if (sdkMessage.type === 'assistant' && !isSyntheticAssistantMessage(sdkMessage)) {
       const messageId = (sdkMessage as { message?: { id?: string } }).message?.id
-      // A frame with a different message id signals the previous API call's
-      // boundary — flush it (with or without observed usage).
+      // A frame with a different message id starts the next call's usage.
       if (pendingInvocation && pendingInvocation.messageId !== messageId) {
-        flushPendingInvocation()
+        pendingInvocation = null
       }
       if (!pendingInvocation) {
         pendingInvocation = { messageId, usage: null }
@@ -1123,8 +1091,8 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
           pendingInvocation.usage,
           messageId ? streamUsageByMessageId.get(messageId) ?? null : null
         )!
-        // Telemetry counts every call; the context gauge only accepts prompt
-        // accounting, so an output-only frame cannot blank it.
+        // The context gauge only accepts prompt accounting, so an output-only
+        // frame cannot blank it.
         if (hasPromptAccounting(callUsage)) {
           lastSingleUsage = callUsage
         }
@@ -1533,12 +1501,6 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
     })
   }
 
-  // Telemetry: flush the last API call of this stream. Mid-stream calls flush
-  // at the next call's boundary; the final one has no successor, so it flushes
-  // here. This also covers providers that never return usage — the count is
-  // preserved even when token fields are absent.
-  flushPendingInvocation()
-
   // Telemetry: drain tool usage stats for this stream. Emitting here covers
   // both legacy callers (who get agent:complete via line 963 above) and
   // consumer-based callers (who emit agent:complete externally after persistence)
@@ -1552,33 +1514,11 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
       ...toolSummary,
     })
   }
-  // Telemetry: on error/interrupt paths where no successful invocation was
-  // ever emitted in this stream (e.g. session crashed before any assistant
-  // message), surface a single failed invocation so the dashboard reflects
-  // the attempt. Suppress when an `ok` was already emitted — an abort that
-  // hits AFTER successful invocations does not retroactively turn those
-  // calls into failures, and double-emitting `ok` + `error` for the same
-  // turn with no turnId would corrupt dashboard aggregates.
-  if (!invocationOkEmitted && !internalStop && (hasErrorThought || isInterrupted || wasAborted)) {
-    // A failed call is still billed if the provider reported usage for it.
-    // Reaching here means no flush happened yet, so this usage was never
-    // attributed elsewhere. Streams that died before producing output report
-    // nothing by design — nothing is fabricated here to replace it.
-    const usage = takeStreamUsage(streamingMessageId)
-    void analytics.track(AnalyticsEvents.LLM_INVOCATION, {
-      ...deriveAnalyticsSource(conversationId),
-      conversationId,
-      ...(params.engineId && { engine: params.engineId }),
-      modelName: displayModel,
-      durationMs: Date.now() - lastInvocationEmitAt,
-      status: 'error',
-      errorCode: deriveErrorCode(errorThought?.content ?? (wasAborted ? 'aborted' : 'interrupted')),
-      ...(usage && {
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-      }),
-    })
-  }
+
+  callTelemetry.finish({
+    failed: !internalStop && (hasErrorThought || isInterrupted || wasAborted),
+    errorText: errorThought?.content ?? (wasAborted ? 'aborted' : 'interrupted'),
+  })
 
   return result
 }

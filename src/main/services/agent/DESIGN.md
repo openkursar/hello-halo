@@ -10,6 +10,7 @@
 |---|---|---|
 | Session lifecycle (create / reuse / destroy / batch-invalidate on config change) | `session-manager.ts` | Largest file. V2 Session model. Registers callback on `config.service.ts` to auto-clean when API config changes. |
 | SDK stream → Thought[] translation | `stream-processor.ts`, `delta-coalescer.ts` | Second largest. Incremental push, partial tool calls, interruption recovery. Token deltas are published through the coalescer (see §3). |
+| Model-call telemetry | `model-call-telemetry.ts` | Shared observer fed raw frames by both stream consumers (chat and headless runs); emits one `llm.invocation` per call with the engine. Calls settle per message id at turn end, so interleaved sub-agent frames are ordinary calls; synthetic frames are skipped. `modelName` is the call's `message.model` when present, else the session display model. A consumer never emits this event itself. |
 | SDK invocation & configuration | `sdk-config.ts`, `resolved-sdk.ts`, `cc/`, `codex/`, `dsh/`, `halo/` | Provider selection, model resolution, SDK option assembly through two named entries (`buildUserSessionSdkOptions`, `buildInternalTaskSdkOptions`; see §11). Alternate SDK engines are loaded only through `resolved-sdk.ts`; engine-specific translation is isolated under `cc/`, `codex/`, `dsh/` and `halo/`. |
 | User AI settings | `user-agent-settings.ts` | The one reader of the user's global AI settings for a session (`maxTurns`, `disabledTools`, digital-humans switch). Entries never pass them. See §11. |
 | Thinking depth → engine options | `reasoning-effort.ts` | Combines a picked level (conversation / digital human / API send), the per-request thinking flag and the per-model effort level into `effort` / `maxThinkingTokens` / Codex `model_reasoning_effort` / the router's picked level. Every SDK call site goes through `applyReasoningEffort`. See §9. |
@@ -754,6 +755,7 @@ that may be safely rebuilt.
 | Tell an out-of-process engine how large the active model is | `shared/constants/model-runtime-limits.ts` (`clampModelRuntimeLimits`), then name the result in that engine's options module — never an engine-local default |
 | Change shared Halo product context | `system-prompt.ts`; native guidance stays in each engine |
 | Change how SDK events become thoughts | `stream-processor.ts` |
+| Change model-call telemetry, or add a consumer that reads session frames | `model-call-telemetry.ts`; feed it frames, never emit `llm.invocation` at the consumer |
 | Change session lifecycle or invalidation rules | `session-manager.ts` |
 | Add a new field to the system prompt | `system-prompt.ts` |
 | Add a new tool-approval flow | `permission-handler.ts` |
@@ -813,6 +815,12 @@ that may be safely rebuilt.
     would therefore degrade the whitelist to whole-string matching — narrower
     than intended, never wider, never full access. Revalidate the splitting
     behavior when updating the verified CC versions (same as hard rule 5).
+11. **A model call is reported through `model-call-telemetry.ts`, never by a
+    consumer.** A new consumer that reads session frames feeds the shared
+    observer; it does not emit `llm.invocation` itself. Both the chat consumer
+    and the headless run consumer are peers of the same session stream, so a
+    per-consumer emitter leaves the other path invisible and the two counts
+    drift.
 
 ## 9) Reasoning Effort
 

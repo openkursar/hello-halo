@@ -274,9 +274,10 @@ Every emitted run event carries both `appId` (UUID — the dashboard
 aggregation key) and `specId` (human-readable spec.name — display tag,
 gated by the SENSITIVE_KEYS framework). `specId` is reverse-looked-up
 from `appManager.getApp(evt.appId)` because the runtime events do not
-carry it directly. Finished runs also carry `tokensUsed`: automation runs
-drive their own stream loop in `apps/runtime/execute.ts` and never reach
-the `llm.invocation` path, so this is the only cost signal they produce.
+carry it directly. Finished runs also carry `tokensUsed`. Automation runs
+drive their own stream loop in `apps/runtime/execute.ts`; that loop feeds
+the shared model-call observer (see below), so they now produce
+`llm.invocation` too.
 
 All subscribers are `void analytics.track(...)` — never awaited, never
 throw into the business path. Error details are reduced to a short
@@ -287,16 +288,43 @@ the short code is gated by SENSITIVE_KEYS.
 
 ### Model + tool observability
 
-Beyond run-level events, the stream-processor in
-`src/main/services/agent/stream-processor.ts` emits two additional
-telemetry signals so dashboards can correlate model usage and tool
-behaviour with run outcomes:
+`llm.invocation` is emitted by the shared model-call observer in
+`src/main/services/agent/model-call-telemetry.ts`, not by a consumer.
+The chat consumer (`stream-processor.ts`) and the headless automation-run
+consumer (`apps/runtime/execute.ts`) both feed it raw session frames, so
+one call reports once whichever path produced it. Calls are held per
+message id until the turn ends, so interleaved parent/sub-agent frames
+settle separately; synthetic frames are skipped.
+
+Sub-agent calls are ordinary calls: there is no sub-agent field and no
+filter. `modelName` is the model the call's frame reports (`message.model`,
+the engine's model id), falling back to the session display model when the
+frame names none. Engines that report only a vendor id therefore group by
+that id; it is not reinterpreted as a display name. `durationMs` is the
+call's own first-frame (or `message_start`) to last-frame span, not the
+interval since the previous report. A `message_delta` belongs to the latest
+`message_start`; a delta with no id cannot be attributed when sub-agent
+streams interleave — the frame contract's limit, not guessed around.
+
+Failed requests told as assistant frames are skipped. When a turn fails
+without any successful call, one `status:'error'` row is emitted; a call
+without usage still emits its count. Known limitation: dsh gives each
+content block a new message id, so one dsh call can appear as several rows
+(existing chat behavior, now also in runs); failed/retry attempts that
+report usage only on a synthetic error frame are not merged.
 
 | Source point                      | Emitted analytics event   | Rate          |
 |-----------------------------------|---------------------------|---------------|
-| Each assistant SDK message        | `llm.invocation` (status:'ok')   | Per model call |
-| Stream exit when no usage captured| `llm.invocation` (status:'error')| Once per turn  |
+| Each observed model call          | `llm.invocation` (status:'ok')   | Per model call |
+| Turn ends failed before any successful call | `llm.invocation` (status:'error') | Once per turn |
 | processStream end                 | `tool.usage_summary`       | Once per turn  |
+
+`source` is `agent` for space chat, `app-chat` for digital-human chat, and
+`app-run` for a headless run. `appId` is present where the path knows the
+digital human; `channel` separates IM / HTTP / native traffic for the same
+digital human. Sessions created for connection validation, and one-shot
+`query()` work (memory consolidation, MCP connection tests), do not pass
+through either consumer and are outside this event's scope.
 
 `llm.invocation` includes `modelName` and token counts — all sensitive
 and gated. `tool.usage_summary` aggregates `agent:tool-call` and
@@ -306,11 +334,13 @@ invocation. The flush also fires on the `agent:error` path in
 `send-message.ts` so the in-memory stats map can never leak entries
 when a turn aborts before processStream returns.
 
-Both events carry `source` / `appId` / `channel`, derived from the
+Chat events carry `source` / `appId` / `channel`, derived from the
 conversationId via `parseAppChatKey`: digital-human sessions are
 channel-qualified (`app-chat:{appId}:{channel}:{chatType}:{chatId}`), so
 the appId must be parsed out rather than sliced off the prefix, and the
 channel separates IM / HTTP / native traffic for the same digital human.
+A headless run passes `source: 'app-run'` and its `appId` explicitly; its
+`conversationId` is the run's session key.
 
 `tool.usage_summary` additionally carries `skillCalls` — every skill
 invocation arrives as the same `Skill` tool name, so which skill ran is
