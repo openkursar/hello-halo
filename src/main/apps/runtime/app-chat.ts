@@ -1067,7 +1067,9 @@ async function runAppChatTurn(
   // session variables, its bound tools and what the model is told about it go
   // to a turn serving the owner only, whatever the policy grants anyone else.
   const servesOwner = servedOrigin === undefined
-  const omitClaudePluginSkills = !servesOwner || !!delegation
+  // Plugin instructions are desktop-owner-only: IM and team transcripts can be read by
+  // guests or teammates, so they never enter those sessions, not even on the owner's turn.
+  const omitClaudePluginSkills = !servesOwner || !!delegation || !!imSession || !!teamContext
   // The mailbox tools read the mailboxes on each call, so only this scope is
   // marked on the server: a session reused across owner and colleague turns is rebuilt.
   const mailScope = { organization: servesOwner }
