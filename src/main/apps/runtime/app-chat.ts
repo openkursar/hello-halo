@@ -1334,7 +1334,10 @@ async function runAppChatTurn(
     attachedFiles: [...(request.attachedFiles ?? []), ...(imageFallback?.filePaths ?? [])],
     knowledgeFolders: strictFiles && !participant?.execution.fileAccess ? getKnowledgeReadDirsForApp(appId) : [],
   })
-  if (strictFiles) currentFileAccess.closed.push(claudePluginSnapshotRoot(getHaloDir()))
+  if (strictFiles) {
+    const haloDir = getHaloDir()
+    if (haloDir) currentFileAccess.closed.push(claudePluginSnapshotRoot(haloDir))
+  }
   const inheritedFiles = participant?.execution.fileAccess
   const turnFileAccess = inheritedFiles ? {
     ...currentFileAccess,
@@ -1733,7 +1736,9 @@ async function runAppChatTurn(
       {
         maintenanceSignal: turnContext.start.signal,
         ...(applied?.enforced || memoryActive || borrowedTeamTurn ? { requireFreshInputs: true } : {}),
-        creationContext: [recordsCalls ? RECORDED_SESSION : '', omitClaudePluginSkills ? 'without-plugin-instructions' : ''].filter(Boolean).join(':') || undefined,
+        ...(recordsCalls || omitClaudePluginSkills
+          ? { creationContext: [recordsCalls ? RECORDED_SESSION : '', omitClaudePluginSkills ? 'without-plugin-instructions' : ''].filter(Boolean).join(':') }
+          : {}),
         ...(sessionPlan.recoverNativeSession ? { recoverNativeSession: sessionPlan.recoverNativeSession } : {}),
       },
       reportPreInitFailure
