@@ -13,11 +13,14 @@ import {
   getSessionState as agentGetSessionState,
   testMcpConnections as agentTestMcpConnections,
   probeMcpApp as agentProbeMcpApp,
-  resolveQuestion
+  resolveQuestion,
+  getPendingQuestionConversation,
+  hasProjectMcpSession
 } from '../services/agent'
 import type { AgentRequest } from '../services/agent'
 import { analytics } from '../services/analytics/analytics.service'
 import { isReasoningEffortLevel } from '../../shared/constants/reasoning-effort'
+import { PROJECT_ANSWER_DESKTOP_ONLY } from '../../shared/constants/agent-errors'
 import type { AgentInjectRequest, AgentSendRequest } from '../../shared/types/agent-send'
 import { parseCanvasContext, parseTurnReferences } from './chat-turn-input'
 
@@ -184,9 +187,15 @@ export function getSessionState(conversationId: string): ControllerResponse {
 export function answerQuestion(
   conversationId: string,
   id: string,
-  answers: Record<string, string>
+  answers: Record<string, string>,
+  options: { remote?: boolean } = {}
 ): ControllerResponse {
   try {
+    // A remote answer must not steer a turn using desktop-only project tools.
+    const owner = getPendingQuestionConversation(id)
+    if (options.remote && owner && hasProjectMcpSession(owner)) {
+      return { success: false, error: PROJECT_ANSWER_DESKTOP_ONLY }
+    }
     const resolved = resolveQuestion(id, answers)
     if (!resolved) {
       return { success: false, error: 'Question is no longer pending or answers are invalid' }

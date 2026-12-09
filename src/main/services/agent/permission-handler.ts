@@ -122,6 +122,11 @@ export function getActivePendingQuestion(conversationId: string): RecoverablePen
   return null
 }
 
+/** The conversation that owns a still-pending question, or undefined. */
+export function getPendingQuestionConversation(id: string): string | undefined {
+  return pendingQuestions.get(id)?.conversationId
+}
+
 /**
  * Resolve a pending question with user answers.
  * Called by IPC handler when user submits answers.

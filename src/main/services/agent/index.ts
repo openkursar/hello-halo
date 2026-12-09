@@ -147,7 +147,7 @@ export type { McpProbeResult } from './mcp-probe'
 // Re-exports for Internal Use
 // ============================================
 
-export { createCanUseTool, resolveQuestion, rejectQuestion, rejectAllQuestions } from './permission-handler'
+export { createCanUseTool, resolveQuestion, rejectQuestion, rejectAllQuestions, getPendingQuestionConversation } from './permission-handler'
 export type { ToolGate } from './permission-handler'
 export { listToolsets, openToolsetByUser, closeToolsetByUser } from './toolsets'
 /**
@@ -193,7 +193,7 @@ export type { V2SessionLease } from './session-manager'
 /** Headless callers protect manager-owned sessions until their execution reaches its release boundary. */
 export { createSessionState, registerActiveSession, unregisterActiveSession } from './session-manager'
 // Whether a conversation's session must not be disturbed: a turn in flight, or team agents still working between turns.
-export { isSessionBusy, hasPendingSessionInput } from './session-manager'
+export { isSessionBusy, hasPendingSessionInput, hasProjectMcpSession } from './session-manager'
 export { listResidentSessions, evictIdleSession, setResidentSessionLimit, getSessionEvictionCount, getResidentSessionLimit } from './session-manager'
 export type { ResidentSessionInfo } from './session-manager'
 export type { SessionGates } from './session-manager'

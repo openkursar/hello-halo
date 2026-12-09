@@ -1189,6 +1189,12 @@ export function hasPendingSessionInput(conversationId: string): boolean {
   return v2Sessions.get(conversationId)?.session.hasPendingInput?.() === true
 }
 
+/** Whether the conversation's active session was built with project MCP tools. */
+export function hasProjectMcpSession(conversationId: string): boolean {
+  const resident = v2Sessions.get(conversationId)
+  return !!resident && !!getProjectMcpMount(resident.session)
+}
+
 /**
  * The conditions under which a needed rebuild is deferred instead of performed,
  * one per guard in getOrCreateV2SessionInner. requireFreshInputs refuses changed
