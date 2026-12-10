@@ -63,12 +63,12 @@ let cached: { key: string; exporter: ObservabilityExporter } | null = null
 
 function cacheKey(resolved: ResolvedObservability): string {
   const config = resolved.config
-  return [
+  return JSON.stringify([
     resolved.format,
-    config?.baseUrl ?? '',
+    (config?.baseUrl ?? '').trim().replace(/\/+$/, ''),
     config?.publicKey ?? '',
     config?.secretKey ?? '',
-  ].join('|')
+  ])
 }
 
 export function getExporter(resolved: ResolvedObservability): ObservabilityExporter | null {

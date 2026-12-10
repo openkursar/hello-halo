@@ -1,6 +1,6 @@
 /**
- * Turn observer tests — the engine-agnostic [A] mapping from normalized CC
- * frames to the normalized trace model ([B]).
+ * Turn observer tests — the engine-agnostic mapping from normalized CC
+ * frames to the normalized trace model.
  *
  * The exporter and settings modules are mocked: these tests pin the frame
  * mapping, the missing-information contract, id uniqueness/embedding, and the
@@ -335,6 +335,34 @@ describe('engine envelope shapes (regression locks)', () => {
     expect(trace.generations[0].model).not.toBe('sub-1')
     expect(trace.generations[0].output).toBe('top-level answer')
     expect(trace.generations[0].usage).toBeUndefined() // subagent usage never applied
+  })
+
+  it('does not double output when a full snapshot envelope follows multi-block stream events', async () => {
+    // One call: text("First.") → tool_use → text("Second."). Stream events
+    // concatenate blocks directly ("First.Second."); the aggregate envelope
+    // joins them with '\n' ("First.\nSecond."). The snapshot must not append.
+    const obs = createTurnObserver({ spaceId: 's', conversationId: 'c', engineId: 'halo', displayModel: 'm' })
+    obs.onFrame({ type: 'system', subtype: 'init', session_id: 's1' })
+    obs.onFrame({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm1', model: 'm' } } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'First.' } } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'tu-1', name: 'Bash' } } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{}' } } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'content_block_stop', index: 1 } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'content_block_start', index: 2, content_block: { type: 'text', text: '' } } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'content_block_delta', index: 2, delta: { type: 'text_delta', text: 'Second.' } } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'content_block_stop', index: 2 } })
+    obs.onFrame({ type: 'assistant', message: { id: 'm1', model: 'm', content: [{ type: 'text', text: 'First.' }, { type: 'tool_use', id: 'tu-1', name: 'Bash', input: {} }, { type: 'text', text: 'Second.' }], usage: { input_tokens: 3, output_tokens: 2 } } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'message_stop' } })
+    obs.onFrame({ type: 'result', subtype: 'success' })
+    obs.onTurnEnd({ finalContent: 'First.Second.' })
+    await flushed()
+
+    const trace = lastTrace()
+    expect(trace.generations).toHaveLength(1)
+    expect(trace.generations[0].output).toBe('First.Second.') // snapshot must not double
+    expect(trace.toolCalls).toHaveLength(1) // tool_use deduped by id
   })
 
   it('records the turn outcome in metadata.status', async () => {

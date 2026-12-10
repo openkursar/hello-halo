@@ -351,8 +351,10 @@ export interface HaloConfig {
   federation?: FederationConfig;  // Office federation settings (gateway relay)
   /**
    * Observability export (Langfuse primary, OTLP/HTTP second channel).
-   * `langfuse.secretKey` is masked to '***' on read; sending '***' (or omitting
-   * the field) back keeps the stored value.
+   * Remote clients read `langfuse.secretKey` masked as '***'; the desktop
+   * renderer receives the plaintext value per the existing credential
+   * convention so it stays editable. Sending '***' (or omitting the field)
+   * back keeps the stored value.
    */
   observability?: import('../../shared/types/observability').ObservabilityConfig;
   isFirstLaunch: boolean;

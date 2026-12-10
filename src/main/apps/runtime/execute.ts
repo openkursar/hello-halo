@@ -1252,6 +1252,7 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     }
   }
 
+  let submitFailed = false
   try {
     await execution.submit(message, {
       onSent: () => { turn.onSent?.(); if (runId) notifyActiveRunReady(runId) },
@@ -1262,6 +1263,7 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
       console.log(`[Runtime][${runTag}] Stream aborted (expected)`)
     } else {
       console.error(`[Runtime][${runTag}] Stream processing error:`, streamErr)
+      submitFailed = true
       throw new RunExecutionError(
         'unknown',
         'unknown',
@@ -1272,18 +1274,20 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     // Close acceptance before any asynchronous run finalization can receive a late message.
     if (runId) unregisterActiveRun(runId)
     if (abortController.signal.aborted && execution.session.hasPendingInput?.()) onPendingInputAbandoned?.()
+    // Report the turn on every exit path — success, abort, and the throw
+    // above — so a failed run still shows up as interrupted. Best-effort:
+    // observability must never mask the run's own outcome.
+    try {
+      observability.onTurnEnd({
+        finalContent: result.finalText,
+        wasAborted: abortController.signal.aborted,
+        isInterrupted: submitFailed || result.aiReportedError,
+      })
+    } catch (observabilityError) {
+      console.warn(`[Runtime][${runTag}] Observability turn-end failed:`, observabilityError)
+    }
   }
   result.reportToolCalled = turn.reportSaved()
-
-  try {
-    observability.onTurnEnd({
-      finalContent: result.finalText,
-      wasAborted: abortController.signal.aborted,
-      isInterrupted: result.aiReportedError,
-    })
-  } catch (observabilityError) {
-    console.warn(`[Runtime][${runTag}] Observability turn-end failed:`, observabilityError)
-  }
 
   console.log(
     `[Runtime][${runTag}] Stream cycle finished: messages=${messageCount}, ` +

@@ -901,8 +901,10 @@ interface HaloConfig {
   /**
    * Observability export (Langfuse primary, OTLP/HTTP second channel).
    * `langfuse.secretKey` is in the sensitive-field roster: encrypted at rest
-   * when credentialAtRestSafe is on, masked to '***' on every output path.
-   * See services/agent/observability/DESIGN notes in docs/langfuse-observability.md.
+   * when credentialAtRestSafe is on, and masked to '***' on remote-output
+   * paths (HTTP); the desktop renderer receives it in plaintext per the
+   * existing credential convention (editable values round-trip IPC openly).
+   * See docs/langfuse-observability.md.
    */
   observability?: import('../../shared/types/observability').ObservabilityConfig
   // Global layout preferences (panel sizes and visibility)

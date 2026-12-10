@@ -16,7 +16,7 @@ LangSmith 及任何兼容 OTLP 的采集器。
 | 启用 | 总开关，默认关。仅作用于新的回合。 |
 | Base URL | Langfuse 地址（如 `https://cloud.langfuse.com` 或自建实例）或 OTLP 地址（如 `https://api.smith.langchain.com`）。 |
 | Public Key | Langfuse `pk-lf-...`；在 OTLP 格式下作为 `Langsmith-Project` 请求头（项目名）发送。 |
-| Secret Key | Langfuse `sk-lf-...` 或 LangSmith `lsv2_...`。静态加密存储（`gmcred:v2:`），一切输出路径脱敏为 `***`；日志最多显示 public key 前 8 位。 |
+| Secret Key | Langfuse `sk-lf-...` 或 LangSmith `lsv2_...`。静态加密存储（`gmcred:v2:`）；对远端输出路径（HTTP）脱敏为 `***`，桌面端按既有凭据惯例以明文回读以便编辑；日志最多显示 public key 前 8 位。 |
 | 传输格式 | `Langfuse Ingestion API`（默认）或 `OTLP / HTTP`。 |
 
 **生效范围**：数字人级 > 全局 > 不启用。每个数字人可在自身设置 → 高级中

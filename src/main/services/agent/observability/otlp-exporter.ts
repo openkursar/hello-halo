@@ -1,5 +1,5 @@
 /**
- * Observability — OTLP/JSON exporter ([C] optional second channel).
+ * Observability — OTLP/JSON exporter (optional second channel).
  *
  * POSTs an OTLP/JSON trace payload to `${baseUrl}/otel/v1/traces`, which makes
  * it compatible with LangSmith (`https://api.smith.langchain.com`) and any
@@ -23,7 +23,7 @@
 import { createHash } from 'node:crypto'
 import type { LangfuseObservabilityConfig } from '../../../../shared/types/observability'
 import type { NormalizedTrace } from './model'
-import { FETCH_TIMEOUT_MS, type ObservabilityExporter } from './exporter'
+import { FETCH_TIMEOUT_MS, MAX_PENDING_TRACES, type ObservabilityExporter } from './exporter'
 
 /** OTLP ids must be hex: 32 chars for a trace, 16 for a span. Deterministic from our unique ids. */
 function hexId(id: string, bytes: number): string {
@@ -69,6 +69,7 @@ export function buildOtlpPayload(trace: NormalizedTrace): Record<string, unknown
   spans.push(span(trace.id, undefined, trace.name, trace.startedAt, trace.endedAt, [
     ['halo.kind', 'turn'],
     ['halo.engine', trace.metadata.engine],
+    ['halo.status', trace.metadata.status],
     ['halo.engine_version', trace.metadata.engineVersion],
     ['halo.space_id', trace.metadata.spaceId],
     ['halo.app_id', trace.metadata.appId],
@@ -119,6 +120,7 @@ export function buildOtlpPayload(trace: NormalizedTrace): Record<string, unknown
 export class OtlpHttpExporter implements ObservabilityExporter {
   readonly kind = 'otlp' as const
   private queue: Promise<void> = Promise.resolve()
+  private queued = 0
 
   constructor(
     private readonly config: LangfuseObservabilityConfig,
@@ -130,8 +132,16 @@ export class OtlpHttpExporter implements ObservabilityExporter {
   }
 
   export(trace: NormalizedTrace): Promise<void> {
-    // Serialize turns like the ingestion exporter; reporting must never race itself.
-    const run = this.queue.then(() => this.post(trace))
+    // Fire-and-forget (no read-back API), but bounded: a dead endpoint must
+    // not accumulate unbounded queued turn content in memory.
+    if (this.queued >= MAX_PENDING_TRACES) {
+      console.warn(`[Observability] OTLP queue full — dropping trace ${trace.id}`)
+      return Promise.resolve()
+    }
+    this.queued += 1
+    const run = this.queue.then(() => this.post(trace)).finally(() => {
+      this.queued -= 1
+    })
     this.queue = run.catch(() => undefined)
     return run
   }
@@ -143,8 +153,9 @@ export class OtlpHttpExporter implements ObservabilityExporter {
         headers: {
           'Content-Type': 'application/json',
           // LangSmith mapping (see file header). Harmless to generic collectors.
+          // A stored empty string (UI save) must not become an empty header.
           'x-api-key': this.config.secretKey ?? '',
-          'Langsmith-Project': this.config.publicKey ?? 'default',
+          'Langsmith-Project': this.config.publicKey?.trim() || 'default',
         },
         body: JSON.stringify(buildOtlpPayload(trace)),
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),

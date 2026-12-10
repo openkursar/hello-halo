@@ -350,13 +350,19 @@ export async function processStream(params: ProcessStreamParams): Promise<Stream
   // Observability tap: creates a shared no-op observer when disabled, so the
   // per-frame call in the loop costs nothing unless a turn will actually be
   // reported. Owned here so a thrown stream still exports its partial turn.
-  const observability = createTurnObserver({
-    spaceId: params.spaceId,
-    conversationId: params.conversationId,
-    engineId: params.engineId,
-    displayModel: params.displayModel,
-    ...(typeof params.messageContent === 'string' ? { messageContent: params.messageContent } : {}),
-  })
+  // Guarded: an observability failure must never break a conversation.
+  let observability: TurnObserver = { onFrame: () => undefined, onTurnEnd: () => undefined }
+  try {
+    observability = createTurnObserver({
+      spaceId: params.spaceId,
+      conversationId: params.conversationId,
+      engineId: params.engineId,
+      displayModel: params.displayModel,
+      ...(typeof params.messageContent === 'string' ? { messageContent: params.messageContent } : {}),
+    })
+  } catch (error) {
+    console.warn(`[Agent][${params.conversationId}] Observability unavailable for this stream:`, error)
+  }
 
   try {
     const result = await consumeStream(params, deltas, observability)
@@ -499,6 +505,9 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
 
   // Text block merge strategy:
   // AI sometimes splits its final reply across consecutive text blocks. We merge them.
+  // A broken observer must not flood the stream log per frame.
+  let observabilityFrameWarned = false
+
   // A "substantive" tool_use breaks continuity — text before it is transitional
   // ("let me do X…") and should not appear in the final bubble.
   // Transparent tools are bookkeeping/coordination-only and do NOT break continuity.
@@ -682,8 +691,15 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
     loopIterationCount++
 
     // Observability sees every frame, including drain frames, before any
-    // handling: it never throws, and its export fires after the turn ends.
-    observability.onFrame(sdkMessage)
+    // handling; it never throws, and its export fires after the turn ends.
+    try {
+      observability.onFrame(sdkMessage)
+    } catch (observabilityError) {
+      if (!observabilityFrameWarned) {
+        observabilityFrameWarned = true
+        console.warn(`[Agent][${conversationId}] Observability frame failed:`, observabilityError)
+      }
+    }
 
     // Track first event for no-event detection
     if (!firstEventFired) {

@@ -1,5 +1,5 @@
 /**
- * OTLP/JSON exporter tests — the optional second channel ([C]), targeting
+ * OTLP/JSON exporter tests — the optional second channel, targeting
  * LangSmith-compatible endpoints. Covers payload shape (hex ids, span
  * parenting, attributes), endpoint/headers mapping, and failure logging
  * without secret leakage.
@@ -147,4 +147,39 @@ describe('OtlpHttpExporter', () => {
     expect(order).toHaveLength(2)
     expect(new Set(order).size).toBe(2)
   })
+})
+
+describe('oracle review fixes', () => {
+  it('never sends an empty Langsmith-Project header (stored "" falls back to default)', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('', { status: 200 }))
+    const exporter = new OtlpHttpExporter({ baseUrl: 'http://c', secretKey: 'k', publicKey: '' }, fetchMock)
+    await exporter.export(makeTrace())
+    expect(fetchMock.mock.calls[0][1].headers['Langsmith-Project']).toBe('default')
+  })
+
+  it('writes halo.status on the turn span', () => {
+    const payload = buildOtlpPayload({ ...makeTrace(), metadata: { ...makeTrace().metadata, status: 'interrupted' as const } }) as {
+      resourceSpans: Array<{ scopeSpans: Array<{ spans: Array<{ name: string; attributes: Array<{ key: string; value: { stringValue?: string } }> }> }> }>
+    }
+    const turn = payload.resourceSpans[0].scopeSpans[0].spans[0]
+    const attrs = Object.fromEntries(turn.attributes.map(a => [a.key, a.value.stringValue]))
+    expect(attrs['halo.status']).toBe('interrupted')
+  })
+
+  it('bounds the queued traces when the endpoint is dead', async () => {
+    const logs: string[] = []
+    vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => { logs.push(args.map(String).join(' ')) })
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    const fetchMock = vi.fn().mockImplementation(async () => { await gate; return new Response('', { status: 200 }) })
+    const exporter = new OtlpHttpExporter({ baseUrl: 'http://c', secretKey: 'k' }, fetchMock)
+    const exports: Promise<void>[] = []
+    for (let i = 0; i < 60; i++) {
+      exports.push(exporter.export({ ...makeTrace(), id: `t-${i}`, name: `n-${i}`, generations: [], toolCalls: [] }))
+    }
+    await new Promise(r => setTimeout(r, 20))
+    expect(logs.filter(l => l.includes('OTLP queue full')).length).toBeGreaterThanOrEqual(10)
+    release()
+    await Promise.all(exports)
+  }, 15_000)
 })
