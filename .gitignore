@@ -132,3 +132,9 @@ win-update-helper/bin/
 
 # Python bytecode from the perf fixture generator
 __pycache__/
+
+# Relay server runtime artifacts
+relay/relayd
+relay/relayd.exe
+relay/data/
+relay/logs/

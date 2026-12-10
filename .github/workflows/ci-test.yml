@@ -68,3 +68,29 @@ jobs:
           fi
           echo "Checking $(wc -l < "$changed" | tr -d ' ') changed file(s) against $base"
           tr '\n' '\0' < "$changed" | xargs -0 node scripts/precommit-gate.mjs
+
+  relay:
+    name: Relay (go build + test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The relay is a self-contained Go module; skip the job entirely when
+    # the change does not touch it.
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: relay/go.mod
+          cache-dependency-path: relay/go.sum
+
+      - name: Build
+        working-directory: relay
+        run: go build ./...
+
+      - name: Vet
+        working-directory: relay
+        run: go vet ./...
+
+      - name: Test
+        working-directory: relay
+        run: go test ./...
