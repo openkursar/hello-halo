@@ -46,10 +46,24 @@ function byteSize(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value), 'utf8')
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+}
+
 /**
  * Greedy in-order chunking by event count AND byte size. Order is preserved
  * so trace-create stays ahead of its children globally.
+ *
+ * The byte budget is the BATCH on the wire — `{"batch":[...]}` adds 12 bytes
+ * of wrapper plus one comma per additional event — not just the events. The
+ * reserve covers the worst case (a full chunk), so any chunk we emit is
+ * strictly within the receiver's limit.
  */
+const BATCH_WRAPPER_BYTES = 12 // {"batch":[ ... ]}
+const COMMA_RESERVE_BYTES = MAX_EVENTS_PER_CHUNK - 1
+/** Per-event budget: a single event must fit no matter its position in a chunk. */
+export const EFFECTIVE_EVENT_BUDGET = MAX_CHUNK_BYTES - BATCH_WRAPPER_BYTES - COMMA_RESERVE_BYTES
+
 export function chunkEvents(events: IngestionEvent[]): IngestionEvent[][] {
   const chunks: IngestionEvent[][] = []
   let current: IngestionEvent[] = []
@@ -57,7 +71,7 @@ export function chunkEvents(events: IngestionEvent[]): IngestionEvent[][] {
   for (const event of events) {
     const sized = truncateOversizedEvent(event)
     const size = byteSize(sized)
-    if (current.length > 0 && (current.length >= MAX_EVENTS_PER_CHUNK || currentBytes + size > MAX_CHUNK_BYTES)) {
+    if (current.length > 0 && (current.length >= MAX_EVENTS_PER_CHUNK || currentBytes + size > EFFECTIVE_EVENT_BUDGET)) {
       chunks.push(current)
       current = []
       currentBytes = 0
@@ -71,32 +85,49 @@ export function chunkEvents(events: IngestionEvent[]): IngestionEvent[][] {
 
 /**
  * One event larger than the chunk limit would otherwise travel alone, be
- * retried, and be dropped — losing the whole trace. Truncate the payload
- * strings (output first, then input) until the event fits.
+ * retried, and be dropped — losing the whole trace. Shrink the payload
+ * strings (output, input, thinking) until the event fits. Structured inputs
+ * (Write/Edit file contents are the common giant) are serialized to a string
+ * first; what cannot be shrunk travels alone and drops after MAX_ATTEMPTS.
  */
 export function truncateOversizedEvent(event: IngestionEvent): IngestionEvent {
-  if (byteSize(event) <= MAX_CHUNK_BYTES) return event
+  if (byteSize(event) <= EFFECTIVE_EVENT_BUDGET) return event
   const body = { ...event.body }
-  for (const field of ['output', 'input']) {
-    const value = body[field]
+  if (body.input !== undefined && typeof body.input !== 'string') {
+    // A structured tool input (object) is stringify-then-truncate; a truncated
+    // payload is a string by nature, which the receiver accepts as input.
+    try {
+      body.input = JSON.stringify(body.input)
+    } catch {
+      body.input = String(body.input)
+    }
+  }
+  const metadata = asRecord(body.metadata)
+  const slots: Array<{ get: () => unknown; set: (v: string) => void; label: string }> = [
+    { get: () => body.output, set: v => { body.output = v }, label: 'output' },
+    { get: () => body.input, set: v => { body.input = v }, label: 'input' },
+    ...(metadata && typeof metadata.thinking === 'string'
+      ? [{ get: () => metadata.thinking, set: (v: string) => { metadata.thinking = v }, label: 'thinking' }]
+      : []),
+  ]
+  for (const slot of slots) {
+    const value = slot.get()
     if (typeof value !== 'string' || !value) continue
     const marker = (kept: number) => `…[truncated; ${value.length - kept} of ${value.length} chars dropped]`
     let lo = 0
     let hi = value.length
     while (lo < hi) {
       const mid = (lo + hi + 1) >> 1
-      body[field] = value.slice(0, mid) + marker(mid)
-      if (byteSize({ ...event, body }) <= MAX_CHUNK_BYTES) lo = mid
+      slot.set(value.slice(0, mid) + marker(mid))
+      if (byteSize({ ...event, body }) <= EFFECTIVE_EVENT_BUDGET) lo = mid
       else hi = mid - 1
     }
-    body[field] = value.slice(0, lo) + marker(lo)
-    if (byteSize({ ...event, body }) <= MAX_CHUNK_BYTES) {
-      console.warn(`[Observability] Truncated oversized ${event.type} payload (${value.length} chars)`)
+    slot.set(value.slice(0, lo) + marker(lo))
+    if (byteSize({ ...event, body }) <= EFFECTIVE_EVENT_BUDGET) {
+      console.warn(`[Observability] Truncated oversized ${event.type} ${slot.label} (${value.length} chars)`)
       return { ...event, body }
     }
   }
-  // Non-string payloads over the limit (e.g. a huge structured tool input)
-  // cannot be shrunk here; they travel alone and drop after MAX_ATTEMPTS.
   console.warn(`[Observability] Event over ${MAX_CHUNK_BYTES}B is not shrinkable — may be dropped`)
   return { ...event, body }
 }
@@ -209,9 +240,11 @@ export class LangfuseIngestionExporter implements ObservabilityExporter {
       return Promise.resolve()
     }
     if (this.pending.length >= MAX_PENDING_TRACES) {
-      // Full turn content queues in memory; bound it by dropping the oldest.
-      const dropped = this.pending.shift()
-      console.warn(`[Observability] Pending queue full — dropping oldest trace ${dropped?.trace.id}`)
+      // Full turn content queues in memory; bound it. During a drain the head
+      // is in flight — evict the oldest WAITING entry, never the in-flight one.
+      const evictIndex = this.drainPromise && this.pending.length > 1 ? 1 : 0
+      const evicted = this.pending.splice(evictIndex, 1)[0]
+      console.warn(`[Observability] Pending queue full — dropping oldest trace ${evicted?.trace.id}`)
     }
     this.pending.push({ trace, attempts: 0 })
     return this.ensureDrain()
@@ -232,13 +265,18 @@ export class LangfuseIngestionExporter implements ObservabilityExporter {
       const entry = this.pending[0]
       entry.attempts += 1
       const synced = await this.tryExport(entry.trace)
+      // Remove BY REFERENCE: an overflow eviction or a concurrent export may
+      // have reordered the queue while this attempt was in flight, and a
+      // blind shift() could discard an entry that was never attempted.
+      const idx = this.pending.indexOf(entry)
+      if (idx === -1) continue // evicted while in flight — nothing to remove
       if (synced) {
-        this.pending.shift()
+        this.pending.splice(idx, 1)
         continue
       }
       if (entry.attempts >= MAX_ATTEMPTS) {
         console.warn(`[Observability] Dropping trace ${entry.trace.id} after ${entry.attempts} attempts`)
-        this.pending.shift()
+        this.pending.splice(idx, 1)
         continue
       }
       // Not synced: leave at the head; the next export call or dispose retries it.
@@ -292,7 +330,7 @@ export class LangfuseIngestionExporter implements ObservabilityExporter {
 
   /** Write-after-read: a trace the API cannot serve back is not synced. */
   private async confirmPersisted(traceId: string): Promise<boolean> {
-    const response = await this.fetchImpl(`${this.baseUrl}/api/public/traces/${traceId}`, {
+    const response = await this.fetchImpl(`${this.baseUrl}/api/public/traces/${encodeURIComponent(traceId)}`, {
       method: 'GET',
       headers: { Authorization: this.authHeader() },
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),

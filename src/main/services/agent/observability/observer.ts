@@ -278,7 +278,13 @@ class RecordingObserver implements TurnObserver {
         if (!block) return
         if (block.type === 'tool_use') {
           // Attach at block start so streamed input deltas and the later tool_result both bind here.
-          const gen = this.openGen ?? this.newGeneration(undefined, this.model ?? this.ctx.displayModel, this.startedAt)
+          let gen = this.openGen
+          if (!gen) {
+            gen = this.newGeneration(undefined, this.model ?? this.ctx.displayModel, this.startedAt)
+            // A tool_use block with no message_start in sight (aggregate-only
+            // engines): keep the call open so later blocks land in it too.
+            this.openGen = gen
+          }
           const tool: NormalizedToolCall = {
             id: this.nextId('tool'),
             traceId: this.traceId,
@@ -371,18 +377,12 @@ class RecordingObserver implements TurnObserver {
       existing.model ??= model
       // Append text/thinking the envelope carries beyond what stream events
       // already gave (codex emits one envelope per completed block under the
-      // same id); the tail-check keeps the aggregate envelope from doubling
-      // what content_block events already accumulated.
+      // same id); mergeAccumulated keeps the aggregate snapshot of the same
+      // blocks from doubling the accumulated version.
       const text = extractText(content)
-      if (text) {
-        if (!existing.output) existing.output = text
-        else if (!existing.output.endsWith(text)) existing.output += text
-      }
+      if (text) existing.output = this.mergeAccumulated(existing.output, text)
       const existingThinking = this.extractThinking(content)
-      if (existingThinking) {
-        if (!existing.thinking) existing.thinking = existingThinking
-        else if (!existing.thinking.endsWith(existingThinking)) existing.thinking += existingThinking
-      }
+      if (existingThinking) existing.thinking = this.mergeAccumulated(existing.thinking, existingThinking)
       this.ingestToolBlocks(existing, content, now)
       // Never close here: the call may still be streaming (envelopes arrive
       // per block); only message_stop or the turn end closes a generation.
@@ -397,15 +397,9 @@ class RecordingObserver implements TurnObserver {
       if (usage) gen.usage = usage
       gen.model ??= model
       const text = extractText(content)
-      if (text) {
-        if (!gen.output) gen.output = text
-        else if (!gen.output.endsWith(text)) gen.output += text
-      }
+      if (text) gen.output = this.mergeAccumulated(gen.output, text)
       const thinking = this.extractThinking(content)
-      if (thinking) {
-        if (!gen.thinking) gen.thinking = thinking
-        else if (!gen.thinking.endsWith(thinking)) gen.thinking += thinking
-      }
+      if (thinking) gen.thinking = this.mergeAccumulated(gen.thinking, thinking)
       this.ingestToolBlocks(gen, content, now)
       return
     }
@@ -444,6 +438,20 @@ class RecordingObserver implements TurnObserver {
       if (block?.type === 'thinking' && typeof block.thinking === 'string') parts.push(block.thinking)
     }
     return parts.length > 0 ? parts.join('\n') : undefined
+  }
+
+  /**
+   * Fold envelope text into stream-accumulated text without doubling. Stream
+   * events concatenate blocks directly while aggregate envelopes join them
+   * with '\n', so the same content compares unequal by tail — whitespace-
+   * normalised equality catches that snapshot case while genuine new blocks
+   * (codex/dsh per-block envelopes) still append.
+   */
+  private mergeAccumulated(current: string | undefined, incoming: string): string {
+    if (!current) return incoming
+    if (current.endsWith(incoming)) return current
+    if (current.replace(/\s+/g, '') === incoming.replace(/\s+/g, '')) return current
+    return current + incoming
   }
 
   /** Attach envelope tool_use blocks to a generation, deduped by tool id. */
@@ -540,6 +548,9 @@ class RecordingObserver implements TurnObserver {
       toolCalls: this.toolCalls,
     }
 
+    // Re-resolve at export time (the observer resolved at creation too): a
+    // turn that is long-running should honor a mid-turn toggle instead of
+    // reporting a turn the user just switched off.
     const exporter = getExporter(resolveObservability(this.appId))
     if (!exporter) return
     // engineVersion comes from the availability probe (async, cached) — enrich

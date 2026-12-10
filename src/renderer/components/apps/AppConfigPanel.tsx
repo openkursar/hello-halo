@@ -1091,6 +1091,7 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
                   const override = app.userOverrides.observabilityEnabled
                   const active = opt.value === 'inherit' ? override === undefined : opt.value === 'on' ? override === true : override === false
                   const choose = async () => {
+                    if (active) return // already selected — no dialog, no redundant write
                     // Turning this digital human on exports its turns without
                     // the global toggle ever being touched — ask the same
                     // privacy question the global switch asks.

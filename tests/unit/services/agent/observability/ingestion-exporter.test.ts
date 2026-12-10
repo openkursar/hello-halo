@@ -299,3 +299,89 @@ describe('queue bounds and shutdown drain', () => {
     }
   })
 })
+
+describe('overflow race safety (oracle review #1)', () => {
+  it('never evicts the in-flight head; the unsent neighbor is not lost', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    let holdFirstReadBack = true
+    let releaseReadBack: (() => void) | null = null
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (String(url).includes('/ingestion')) return jsonResponse(200, { successes: [] })
+      // Only the FIRST read-back stays in flight while the overflow lands.
+      if (holdFirstReadBack) {
+        holdFirstReadBack = false
+        await new Promise<void>(r => { releaseReadBack = r })
+      }
+      return jsonResponse(200, { id: 'ok' })
+    })
+    const exporter = new LangfuseIngestionExporter({ baseUrl: 'http://lf', publicKey: 'pk', secretKey: 'sk' }, 0, fetchMock)
+
+    const first = exporter.export(makeTrace({ id: 'trace-head' })) // enters drain, read-back in flight
+    await new Promise(r => setTimeout(r, 10)) // let the drain reach the read-back
+    // Push exactly to the cap while the head is in flight. Pushes are
+    // synchronous, so the eviction warning fires before anything awaits.
+    const rest: Promise<void>[] = []
+    for (let i = 0; i < MAX_PENDING_TRACES; i++) {
+      rest.push(exporter.export(makeTrace({ id: `trace-${i}`, generations: [], toolCalls: [] })))
+    }
+    expect(warn.mock.calls.filter(c => String(c[0]).includes('Pending queue full')).length).toBe(1)
+    releaseReadBack!()
+    await Promise.all([first, ...rest]) // head completes, then every survivor drains
+
+    // Regression: the in-flight head was NOT evicted, and the waiting
+    // neighbor that survived the overflow got its attempt after the head
+    // synced. Pre-fix, the blind shift() discarded the new head unattempted.
+    const postedBodies = fetchMock.mock.calls
+      .filter(c => String(c[0]).includes('/ingestion'))
+      .map(c => (c[1]?.body as string | undefined) ?? '')
+    expect(postedBodies.some(b => b.includes('trace-head'))).toBe(true)
+    expect(postedBodies.some(b => b.includes('trace-1'))).toBe(true)
+    // The overflow evicted the oldest WAITING entry, by name and with a warning.
+    expect(postedBodies.some(b => b.includes('trace-0'))).toBe(false)
+    expect(warn.mock.calls.some(c => String(c[0]).includes('trace-0'))).toBe(true)
+  })
+
+})
+
+describe('batch wire-size bound (oracle review #3a)', () => {
+  it('every chunk is within the limit including the batch wrapper', () => {
+    const big = 'x'.repeat(200 * 1024)
+    const events = Array.from({ length: 6 }, (_, i) => ({
+      id: `e${i}`, type: 'span-create' as const, timestamp: 't', body: { payload: big },
+    }))
+    const chunks = chunkEvents(events)
+    expect(chunks.length).toBeGreaterThan(1)
+    for (const chunk of chunks) {
+      const wire = Buffer.byteLength(JSON.stringify({ batch: chunk }), 'utf8')
+      expect(wire).toBeLessThanOrEqual(MAX_CHUNK_BYTES)
+    }
+  })
+})
+
+describe('structured payload truncation (oracle review #3b)', () => {
+  it('shrinks a huge object tool input by serializing then truncating', () => {
+    const trace = makeTrace()
+    trace.toolCalls[0].input = { file_path: 'big.ts', content: 'c'.repeat(600 * 1024) }
+    const events = buildIngestionEvents(trace)
+    const sized = events.map(truncateOversizedEvent)
+    const toolBody = sized[2].body as { input: string }
+    expect(typeof toolBody.input).toBe('string')
+    expect(toolBody.input).toContain('[truncated;')
+    expect(toolBody.input).toContain('file_path')
+    for (const event of sized) {
+      expect(Buffer.byteLength(JSON.stringify(event), 'utf8')).toBeLessThanOrEqual(MAX_CHUNK_BYTES)
+    }
+  })
+
+  it('shrinks an oversized thinking metadata string', () => {
+    const trace = makeTrace()
+    trace.generations[0].thinking = 't'.repeat(500 * 1024)
+    const events = buildIngestionEvents(trace)
+    const sized = events.map(truncateOversizedEvent)
+    const genBody = sized[1].body as { metadata: { thinking: string } }
+    expect(genBody.metadata.thinking).toContain('[truncated;')
+    for (const event of sized) {
+      expect(Buffer.byteLength(JSON.stringify(event), 'utf8')).toBeLessThanOrEqual(MAX_CHUNK_BYTES)
+    }
+  })
+})

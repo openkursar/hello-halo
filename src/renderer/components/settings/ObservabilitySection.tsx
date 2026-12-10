@@ -2,9 +2,11 @@
  * ObservabilitySection — Settings > Advanced > Observability.
  *
  * Langfuse (primary) / OTLP-HTTP (second channel) export settings. The secret
- * key round-trips masked: the config read returns '***', which the save path
- * treats as "keep the stored value"; an empty input also keeps it, and the
- * explicit Clear action sends ''.
+ * key round-trips per the existing credential convention: the desktop config
+ * read returns the plaintext value (editable), while remote clients see the
+ * '***' mask; the save path preserves the stored value when the client sends
+ * the sentinel (or an empty input) back, and the explicit Clear action sends
+ * ''.
  *
  * Enabling shows a one-time privacy confirmation: conversation and tool-call
  * content leaves this machine for a third-party service.
@@ -48,8 +50,25 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
     setClearSecret(false)
   }, [config])
 
+  const missingFields = (): string[] => {
+    const missing: string[] = []
+    if (!baseUrl.trim()) missing.push(t('Base URL'))
+    const hasSecret = secretDraft.length > 0 || (secretConfigured && !clearSecret)
+    if (!hasSecret) missing.push(t('Secret Key'))
+    if (format === 'ingestion' && !publicKey.trim()) missing.push(t('Public Key'))
+    return missing
+  }
+
   const save = async (patch: Record<string, unknown>) => {
     setSaveFailed(false)
+    // Saving an enabled-but-incomplete configuration would show "on" while
+    // every turn is silently skipped — refuse with an inline hint instead.
+    const willBeEnabled = (patch.enabled as boolean | undefined) ?? enabled
+    if (willBeEnabled && missingFields().length > 0) {
+      setEnableHint(t('Set the Base URL, Public Key, and Secret Key before enabling observability.'))
+      return false
+    }
+    setEnableHint(null)
     // Preserve the stored secret unless this save explicitly changes it.
     const preserved = secretConfigured && !clearSecret ? { secretKey: langfuse!.secretKey } : {}
     const cleared = clearSecret ? { secretKey: '' } : {}
@@ -79,13 +98,10 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
   }
 
   const handleToggle = async (checked: boolean) => {
-    setEnableHint(null)
     if (checked) {
       // Enabling without a place to send would show "on" while every turn is
       // silently skipped — say so here instead.
-      const hasSecret = secretDraft.length > 0 || (secretConfigured && !clearSecret)
-      const missing = !baseUrl.trim() || !hasSecret || (format === 'ingestion' && !publicKey.trim())
-      if (missing) {
+      if (missingFields().length > 0) {
         setEnableHint(t('Set the Base URL, Public Key, and Secret Key before enabling observability.'))
         return
       }
