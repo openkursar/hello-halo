@@ -81,6 +81,12 @@ export interface InstalledApp {
     engineId?: import('../types/engine').EngineId
     /** Notification level: 'all' | 'important' | 'none'. Defaults to 'important'. */
     notificationLevel?: 'all' | 'important' | 'none'
+    /**
+     * Observability export override for this digital human: true/false flips the
+     * switch, unset follows the global setting (digital-human > global > off).
+     * Connection fields (baseUrl/keys) stay global; this only scopes the switch.
+     */
+    observabilityEnabled?: boolean
     /** Override AI source for this App. When set, uses this source instead of the global one. */
     modelSourceId?: string
     /** Override model within the selected AI source. Used together with modelSourceId. */

@@ -1,0 +1,489 @@
+/**
+ * Observability — turn observer ([A] in the three-layer design).
+ *
+ * Converts the normalized CC-frame stream of ONE turn into the normalized
+ * trace model ([B], model.ts) and hands it to the exporter ([C]). This module
+ * is engine-agnostic by construction: every engine adapter already translates
+ * its native protocol into the CC frame shape before the stream processor
+ * runs, so a new engine needs NO code here — the frame contract is the
+ * integration surface.
+ *
+ * Hook points (wired in stream-processor.ts):
+ *   onFrame    — every raw SDK message of the turn, including drain frames
+ *   onTurnEnd  — the turn's StreamResult
+ *
+ * The observer never throws and never blocks the stream: export is fire-and-
+ * forget with all failures logged and retried by the exporter.
+ */
+
+import { randomUUID } from 'node:crypto'
+import { isAppChatKey, parseAppChatKey } from '../../../../shared/apps/im-keys'
+import type { EngineId } from '../../../../shared/types/engine'
+import type { NormalizedGeneration, NormalizedToolCall, NormalizedTrace, NormalizedUsage } from './model'
+import { getExporter } from './exporter'
+import { resolveObservability } from './observability-settings'
+import { getEngineAvailability } from '../engine-availability'
+
+export interface TurnContext {
+  spaceId: string
+  conversationId: string
+  engineId?: EngineId
+  /** The user-configured display model (fallback when a frame names no model). */
+  displayModel: string
+  /** Set for legacy callers that own the full send lifecycle; consumer-sent turns leave it undefined. */
+  messageContent?: string
+}
+
+/** Minimal end-of-turn shape — deliberately NOT imported from stream-processor (that would be a cycle). */
+export interface TurnEndInfo {
+  finalContent: string
+  wasAborted?: boolean
+  isInterrupted?: boolean
+  endedQuietly?: boolean
+}
+
+export interface TurnObserver {
+  onFrame(msg: unknown): void
+  onTurnEnd(info: TurnEndInfo): void
+}
+
+/**
+ * Derive the telemetry `source` / `appId` / `channel` for a conversation id.
+ * Moved here from stream-processor so the observer and the analytics events
+ * share one derivation. Digital-human traffic rides virtual conversationIds
+ * under the `app-chat:` namespace; channel-qualified sessions (IM, HTTP,
+ * native multi-session) carry four more segments, so the appId must be parsed
+ * rather than sliced off the prefix.
+ */
+export function deriveAnalyticsSource(
+  conversationId: string
+): { source: 'agent' | 'app-chat'; appId?: string; channel?: string } {
+  if (!isAppChatKey(conversationId)) {
+    return { source: 'agent' }
+  }
+  const parsed = parseAppChatKey(conversationId)
+  if (parsed) {
+    return { source: 'app-chat', appId: parsed.appId, channel: parsed.channel }
+  }
+  // Native default session: "app-chat:{appId}", no channel qualifier.
+  return { source: 'app-chat', appId: conversationId.slice('app-chat:'.length), channel: 'native' }
+}
+
+// ---------------------------------------------------------------------------
+// No-op observer — the hot path when observability is off. Shared instance,
+// frozen so a careless write fails loudly in tests instead of corrupting turns.
+// ---------------------------------------------------------------------------
+
+const NOOP_OBSERVER: TurnObserver = Object.freeze({
+  onFrame: () => undefined,
+  onTurnEnd: () => undefined,
+})
+
+export function createTurnObserver(ctx: TurnContext): TurnObserver {
+  const { appId } = deriveAnalyticsSource(ctx.conversationId)
+  const resolved = resolveObservability(appId)
+  if (!resolved.enabled) return NOOP_OBSERVER
+  return new RecordingObserver(ctx, appId)
+}
+
+// ---------------------------------------------------------------------------
+// Recording observer
+// ---------------------------------------------------------------------------
+
+type AnyRecord = Record<string, any>
+
+function asRecord(value: unknown): AnyRecord | null {
+  return value && typeof value === 'object' ? value as AnyRecord : null
+}
+
+function firstLine(text: string | undefined, max = 100): string | undefined {
+  if (!text) return undefined
+  const line = text.trim().split('\n', 1)[0]?.trim() ?? ''
+  if (!line) return undefined
+  return line.length > max ? `${line.slice(0, max)}…` : line
+}
+
+/** Tolerant usage reader: engines use snake_case; dsh uses camelCase. */
+function readUsage(raw: AnyRecord | null | undefined): NormalizedUsage | undefined {
+  if (!raw) return undefined
+  const num = (v: unknown): number | undefined => typeof v === 'number' && Number.isFinite(v) ? v : undefined
+  const input = num(raw.input_tokens) ?? num(raw.inputTokens)
+  const output = num(raw.output_tokens) ?? num(raw.outputTokens)
+  if (input === undefined && output === undefined) return undefined // no usage reported -> omit, never zeros
+  const cacheRead = num(raw.cache_read_input_tokens) ?? num(raw.cacheReadTokens) ?? num(raw.cached_input_tokens) ?? num(raw.cachedInputTokens)
+  const cacheCreation = num(raw.cache_creation_input_tokens) ?? num(raw.cacheCreationTokens) ?? num(raw.cacheWriteTokens)
+  const inV = input ?? 0
+  const outV = output ?? 0
+  return {
+    input: inV,
+    output: outV,
+    total: inV + outV,
+    // Absent cache fields stay absent — engines that never report them must
+    // not look like they reported zero cache.
+    ...(cacheRead !== undefined && { cacheRead }),
+    ...(cacheCreation !== undefined && { cacheCreation }),
+  }
+}
+
+function extractText(content: unknown): string | undefined {
+  if (typeof content === 'string') return content || undefined
+  if (!Array.isArray(content)) return undefined
+  const parts: string[] = []
+  for (const block of content) {
+    const b = asRecord(block)
+    if (!b) continue
+    if (b.type === 'text' && typeof b.text === 'string') parts.push(b.text)
+    else if (typeof b === 'string') parts.push(b)
+  }
+  return parts.length > 0 ? parts.join('\n') : undefined
+}
+
+function extractToolOutput(block: AnyRecord): string | undefined {
+  // tool_result content: string, or an array of text/image blocks (possibly nested).
+  const direct = extractText(block.content)
+  if (direct) return direct
+  const content = block.content
+  if (typeof content === 'string') return content || undefined
+  return undefined
+}
+
+class RecordingObserver implements TurnObserver {
+  private readonly traceId = randomUUID()
+  private readonly startedAt = new Date().toISOString()
+  private idSeq = 0
+  private inputParts: string[] = []
+  private sessionId?: string
+  private model?: string
+  private readonly generations: NormalizedGeneration[] = []
+  private readonly genByMessageId = new Map<string, NormalizedGeneration>()
+  private openGen: NormalizedGeneration | null = null
+  private openBlock: { kind: 'text' | 'thinking'; buffer: string } | { kind: 'tool_use'; blockId: string; buffer: string; tool: NormalizedToolCall } | null = null
+  private readonly toolCalls: NormalizedToolCall[] = []
+  private readonly toolByBlockId = new Map<string, NormalizedToolCall>()
+  private resultEndedAt?: string
+
+  constructor(
+    private readonly ctx: TurnContext,
+    private readonly appId?: string,
+  ) {
+    if (typeof ctx.messageContent === 'string' && ctx.messageContent.trim()) {
+      this.inputParts.push(ctx.messageContent)
+    }
+  }
+
+  private nextId(prefix: string): string {
+    this.idSeq += 1
+    return `${this.traceId}-${prefix}-${this.idSeq}`
+  }
+
+  private newGeneration(messageId: string | undefined, model: string | undefined, startedAt: string): NormalizedGeneration {
+    const gen: NormalizedGeneration = {
+      id: this.nextId('gen'),
+      traceId: this.traceId,
+      model: model || undefined,
+      startedAt,
+    }
+    if (messageId) this.genByMessageId.set(messageId, gen)
+    this.generations.push(gen)
+    return gen
+  }
+
+  private closeGen(gen: NormalizedGeneration | null, endedAt: string): void {
+    if (gen) gen.endedAt = endedAt
+  }
+
+  onFrame(msg: unknown): void {
+    const frame = asRecord(msg)
+    if (!frame || typeof frame.type !== 'string') return
+    switch (frame.type) {
+      case 'system': this.onSystem(frame); return
+      case 'user': this.onUser(frame); return
+      case 'stream_event': this.onStreamEvent(asRecord(frame.event)); return
+      case 'assistant': this.onAssistant(frame); return
+      case 'result': this.onResult(frame); return
+      default: return
+    }
+  }
+
+  private onSystem(frame: AnyRecord): void {
+    if (frame.subtype !== 'init') return
+    if (typeof frame.session_id === 'string' && frame.session_id) this.sessionId ??= frame.session_id
+    // Some adapters (codex/dsh) stamp the model on their synthesized init.
+    if (typeof frame.model === 'string' && frame.model) this.model ??= frame.model
+  }
+
+  private onUser(frame: AnyRecord): void {
+    const message = asRecord(frame.message)
+    if (!message) return
+    const content = message.content
+    // Tool results delivered by the engine ride `user` frames. Results inside
+    // a parent_tool_use_id frame belong to a Task subagent's own stream —
+    // their ids are not ours to attach.
+    const isSubagentFrame = frame.parent_tool_use_id != null
+    if (Array.isArray(content)) {
+      for (const raw of content) {
+        const block = asRecord(raw)
+        if (!block) continue
+        if (block.type === 'tool_result') {
+          if (isSubagentFrame) continue
+          const tool = typeof block.tool_use_id === 'string' ? this.toolByBlockId.get(block.tool_use_id) : undefined
+          if (tool) {
+            tool.output = extractToolOutput(block)
+            tool.isError = block.is_error === true || block.isError === true || undefined
+            tool.endedAt = new Date().toISOString()
+          }
+          continue
+        }
+        const text = extractText([block])
+        // Skip a prompt echo identical to what messageContent already carried.
+        if (text && text !== this.inputParts.at(-1)) this.inputParts.push(text)
+      }
+    } else {
+      const text = extractText(content)
+      // Engines echo the prompt as a `user` frame; legacy callers also pass it
+      // as messageContent — keep the duplicate echo from doubling the input.
+      if (text && text !== this.inputParts.at(-1)) this.inputParts.push(text)
+    }
+  }
+
+  private onStreamEvent(event: AnyRecord | null): void {
+    if (!event || typeof event.type !== 'string') return
+    switch (event.type) {
+      case 'message_start': {
+        const message = asRecord(event.message)
+        const messageId = typeof message?.id === 'string' ? message.id : undefined
+        const model = (typeof message?.model === 'string' && message.model) ? message.model : (this.model ?? this.ctx.displayModel)
+        this.openGen = this.newGeneration(messageId, model, new Date().toISOString())
+        return
+      }
+      case 'content_block_start': {
+        const block = asRecord(event.content_block)
+        if (!block) return
+        if (block.type === 'tool_use') {
+          // Attach at block start so streamed input deltas and the later tool_result both bind here.
+          const gen = this.openGen ?? this.newGeneration(undefined, this.model ?? this.ctx.displayModel, this.startedAt)
+          const tool: NormalizedToolCall = {
+            id: this.nextId('tool'),
+            traceId: this.traceId,
+            generationId: gen.id,
+            name: typeof block.name === 'string' && block.name ? block.name : 'unknown',
+            startedAt: new Date().toISOString(),
+          }
+          this.toolCalls.push(tool)
+          if (typeof block.id === 'string' && block.id) this.toolByBlockId.set(block.id, tool)
+          this.openBlock = { kind: 'tool_use', blockId: typeof block.id === 'string' ? block.id : '', buffer: '', tool }
+          return
+        }
+        if (block.type === 'text' || block.type === 'thinking') {
+          const initial = typeof block.text === 'string' ? block.text : typeof block.thinking === 'string' ? block.thinking : ''
+          this.openBlock = { kind: block.type, buffer: initial }
+        }
+        return
+      }
+      case 'content_block_delta': {
+        if (!this.openBlock) return
+        const delta = asRecord(event.delta)
+        if (!delta) return
+        if (this.openBlock.kind === 'text' && typeof delta.text === 'string') this.openBlock.buffer += delta.text
+        else if (this.openBlock.kind === 'thinking' && typeof delta.thinking === 'string') this.openBlock.buffer += delta.thinking
+        else if (this.openBlock.kind === 'tool_use' && typeof delta.partial_json === 'string') this.openBlock.buffer += delta.partial_json
+        return
+      }
+      case 'content_block_stop': {
+        this.finishBlock()
+        return
+      }
+      case 'message_delta': {
+        // usage on message_delta is cumulative for its message; the last one wins.
+        const usage = readUsage(asRecord(event.usage))
+        if (usage && this.openGen) this.openGen.usage = usage
+        return
+      }
+      case 'message_stop': {
+        this.finishBlock()
+        this.closeGen(this.openGen, new Date().toISOString())
+        this.openGen = null
+        return
+      }
+      default:
+        return
+    }
+  }
+
+  private finishBlock(): void {
+    const block = this.openBlock
+    this.openBlock = null
+    if (!block) return
+    if (block.kind === 'tool_use') {
+      const trimmed = block.buffer.trim()
+      if (!trimmed) return // no input captured -> leave absent: name+status only (model.ts contract)
+      try {
+        block.tool.input = JSON.parse(trimmed) as unknown
+      } catch {
+        // Unparseable partial JSON: keep the raw string rather than dropping the input.
+        block.tool.input = block.buffer
+      }
+      block.tool.endedAt ??= new Date().toISOString()
+      return
+    }
+    if (!this.openGen) return
+    if (block.kind === 'text') {
+      this.openGen.output = this.openGen.output ? this.openGen.output + block.buffer : block.buffer
+    } else {
+      this.openGen.thinking = this.openGen.thinking ? this.openGen.thinking + block.buffer : block.buffer
+    }
+  }
+
+  private onAssistant(frame: AnyRecord): void {
+    // Aggregated envelope per API response. When stream_event frames already
+    // built this message, the envelope only upgrades (final usage, missing
+    // output); blocks are never rebuilt — that would double-count.
+    const message = asRecord(frame.message)
+    if (!message) return
+    const messageId = typeof message.id === 'string' ? message.id : undefined
+    const usage = readUsage(asRecord(message.usage))
+    const model = (typeof message.model === 'string' && message.model) ? message.model : undefined
+    this.model ??= model
+    const now = new Date().toISOString()
+    const existing = messageId ? this.genByMessageId.get(messageId) : undefined
+
+    if (existing) {
+      if (usage) existing.usage = usage // stream-end counts override mid-stream snapshots
+      existing.model ??= model
+      if (existing.output === undefined || existing.output === '') {
+        existing.output = extractText(message.content)
+      }
+      this.closeGen(existing, now)
+      if (this.openGen === existing) this.openGen = null
+      return
+    }
+
+    // No stream_event preamble: synthesize the generation from the envelope.
+    // Aggregated envelopes carry no timing; approximate with a point in time
+    // (the whole-turn single-generation case gets the turn interval instead —
+    // see onResult/onTurnEnd).
+    const content = Array.isArray(message.content) ? message.content : []
+    const textParts: string[] = []
+    let thinking: string | undefined
+    let sawToolUse = false
+    for (const raw of content) {
+      const block = asRecord(raw)
+      if (!block) continue
+      if (block.type === 'text' && typeof block.text === 'string') textParts.push(block.text)
+      else if (block.type === 'thinking' && typeof block.thinking === 'string') thinking = block.thinking
+      else if (block.type === 'tool_use') sawToolUse = true
+    }
+    // An envelope that carries neither modelled content nor usage (e.g. a
+    // tool_result delivery mislabeled by an adapter) is not a model call —
+    // synthesizing an empty generation here would invent a call that never
+    // happened.
+    if (textParts.length === 0 && !thinking && !sawToolUse && !usage) return
+    const gen = this.newGeneration(messageId, model ?? this.model ?? this.ctx.displayModel, now)
+    gen.endedAt = now
+    gen.usage = usage
+    gen.thinking = thinking
+    for (const raw of content) {
+      const block = asRecord(raw)
+      if (!block || block.type !== 'tool_use') continue
+      const tool: NormalizedToolCall = {
+        id: this.nextId('tool'),
+        traceId: this.traceId,
+        generationId: gen.id,
+        name: typeof block.name === 'string' && block.name ? block.name : 'unknown',
+        startedAt: now,
+        endedAt: now,
+        ...(block.input !== undefined && { input: block.input }),
+      }
+      this.toolCalls.push(tool)
+      if (typeof block.id === 'string' && block.id) this.toolByBlockId.set(block.id, tool)
+    }
+    if (textParts.length > 0) gen.output = textParts.join('\n')
+  }
+
+  private onResult(frame: AnyRecord): void {
+    this.resultEndedAt = new Date().toISOString()
+    if (typeof frame.session_id === 'string' && frame.session_id) this.sessionId ??= frame.session_id
+    const usage = readUsage(asRecord(frame.usage))
+    if (this.generations.length === 0 && usage) {
+      // Whole-turn usage with no per-call split anywhere: synthesize exactly one
+      // generation covering the turn (the spec's no-rounding rule — this is a
+      // faithful representation, not a fallback bug).
+      const gen = this.newGeneration(undefined, this.model ?? this.ctx.displayModel, this.startedAt)
+      gen.endedAt = this.resultEndedAt
+      gen.usage = usage
+    } else if (this.generations.length === 1 && usage && !this.generations[0].usage) {
+      // Whole-output engines deliver one aggregated message and put usage only
+      // on the result frame: adopt it for that single generation, which then
+      // provably spans the turn. With 2+ generations the total cannot be
+      // attributed per call, so it stays unattributed rather than wrong.
+      const lone = this.generations[0]
+      lone.usage = usage
+      lone.startedAt = this.startedAt
+      lone.endedAt ??= this.resultEndedAt
+    }
+  }
+
+  onTurnEnd(info: TurnEndInfo): void {
+    const endedAt = this.resultEndedAt ?? new Date().toISOString()
+    this.finishBlock()
+    if (this.openGen) {
+      this.closeGen(this.openGen, endedAt)
+      this.openGen = null
+    }
+    // For the single-synthesized-generation case the generation spans the turn.
+    if (this.generations.length === 1 && this.generations[0].startedAt === this.startedAt) {
+      this.generations[0].endedAt ??= endedAt
+    }
+
+    const input = this.inputParts.join('\n').trim() || undefined
+    let output = info.finalContent?.trim() || undefined
+    // Output fallback for engines whose reply only exists as accumulated text.
+    if (!output) {
+      const texts = this.generations.map(g => g.output).filter((t): t is string => Boolean(t))
+      output = texts.length > 0 ? texts.join('\n') : undefined
+    }
+    const name = firstLine(output) ?? firstLine(input) ?? 'agent-turn'
+
+    // A turn that wrote nothing and answered nobody has no observability value;
+    // exporting empty traces would pollute every dashboard.
+    if (!input && !output && this.toolCalls.length === 0 && this.generations.every(g => !g.output && !g.usage)) {
+      return
+    }
+
+    const { source, channel } = deriveAnalyticsSource(this.ctx.conversationId)
+    // `source` ('agent' | 'app-chat') folds into channel when no finer channel exists.
+    const traceChannel = channel ?? (source === 'app-chat' ? 'native' : undefined)
+    const trace: NormalizedTrace = {
+      id: this.traceId,
+      name,
+      startedAt: this.startedAt,
+      endedAt,
+      ...(input && { input }),
+      ...(output && { output }),
+      ...(this.sessionId && { sessionId: this.sessionId }),
+      metadata: {
+        engine: this.ctx.engineId ?? 'unknown',
+        ...(this.appId && { appId: this.appId }),
+        spaceId: this.ctx.spaceId,
+        ...(traceChannel && { channel: traceChannel }),
+      },
+      generations: this.generations,
+      toolCalls: this.toolCalls,
+    }
+
+    const exporter = getExporter(resolveObservability(this.appId))
+    if (!exporter) return
+    // engineVersion comes from the availability probe (async, cached) — enrich
+    // off the stream path; the export itself is already fire-and-forget.
+    const engine = this.ctx.engineId
+    if (engine) {
+      void getEngineAvailability([engine]).then(availability => {
+        const version = availability[0]?.version
+        if (version) trace.metadata.engineVersion = version
+        void exporter.export(trace)
+      }).catch(() => { void exporter.export(trace) })
+    } else {
+      void exporter.export(trace)
+    }
+  }
+}

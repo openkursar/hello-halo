@@ -50,7 +50,7 @@ import {
   type ToolMessageContext
 } from './tool-message-handler'
 import { isStopAcknowledgement, isTransparentTool } from './constants'
-import { isAppChatKey, isSpaceConversationId, parseAppChatKey } from '../../../shared/apps/im-keys'
+import { isAppChatKey, isSpaceConversationId } from '../../../shared/apps/im-keys'
 import { hasInlineToolImages } from './tool-result-images'
 import { noteThoughtChanged } from './live-thought-changes'
 import { getConversationImagesDir } from '../conversation.service'
@@ -58,6 +58,7 @@ import { analytics } from '../analytics/analytics.service'
 import { AnalyticsEvents } from '../analytics/types'
 import { deriveErrorCode } from '../analytics/error-code'
 import { beginApiRetry, endApiRetry, parseApiRetryMessage } from './api-retry'
+import { createTurnObserver, deriveAnalyticsSource } from './observability/observer'
 import { explainEngineError } from './local-connection'
 
 // Unified fallback error suffix - guides user to check logs
@@ -185,28 +186,6 @@ export function flushToolStats(conversationId: string): {
     totalErrors,
     durationMs: Date.now() - stats.startedAt,
   }
-}
-
-/**
- * Derive the telemetry `source` / `appId` / `channel` for events emitted
- * from stream-processor. Digital-human traffic rides virtual conversationIds
- * under the `app-chat:` namespace; channel-qualified sessions (IM, HTTP,
- * native multi-session) carry four more segments, so the appId must be
- * parsed rather than sliced off the prefix — otherwise every chat session
- * reports a distinct "appId" and per-digital-human aggregation breaks.
- */
-function deriveAnalyticsSource(
-  conversationId: string
-): { source: 'agent' | 'app-chat'; appId?: string; channel?: string } {
-  if (!isAppChatKey(conversationId)) {
-    return { source: 'agent' }
-  }
-  const parsed = parseAppChatKey(conversationId)
-  if (parsed) {
-    return { source: 'app-chat', appId: parsed.appId, channel: parsed.channel }
-  }
-  // Native default session: "app-chat:{appId}", no channel qualifier.
-  return { source: 'app-chat', appId: conversationId.slice('app-chat:'.length), channel: 'native' }
 }
 
 /**
@@ -397,6 +376,17 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
     console.warn(`[Agent][${conversationId}] Discarded retired session stream: consumer stopped before output could be published`)
     throw Object.assign(new Error('Session consumer stopped'), { name: 'AbortError' })
   }
+
+  // Observability tap ([A] in services/agent/observability): creates a shared
+  // no-op observer when disabled, so the per-frame call in the loop costs
+  // nothing unless a turn will actually be reported.
+  const observability = createTurnObserver({
+    spaceId,
+    conversationId,
+    engineId: params.engineId,
+    displayModel,
+    ...(typeof messageContent === 'string' ? { messageContent } : {}),
+  })
 
   // Consecutive text blocks form one reply; substantive tools break continuity.
   let lastTextContent = ''
@@ -680,6 +670,10 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
   for await (const sdkMessage of v2Session.stream()) {
     assertSessionActive()
     loopIterationCount++
+
+    // Observability sees every frame, including drain frames, before any
+    // handling: it never throws, and its export fires after the turn ends.
+    observability.onFrame(sdkMessage)
 
     // Track first event for no-event detection
     if (!firstEventFired) {
@@ -1577,6 +1571,15 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
       }),
     })
   }
+
+  // Observability: report the finished turn (fire-and-forget inside the
+  // observer; failures retry in the exporter and never reach this path).
+  observability.onTurnEnd({
+    finalContent: result.finalContent,
+    wasAborted: result.wasAborted,
+    isInterrupted: result.isInterrupted,
+    endedQuietly: result.endedQuietly,
+  })
 
   return result
 }

@@ -132,6 +132,13 @@ function visitSensitiveFields(config: Record<string, unknown>, fn: Visitor): voi
   const wecomBot = config.wecomBot as Record<string, unknown> | undefined
   if (wecomBot && typeof wecomBot.secret === 'string') fn(wecomBot, 'secret', 'wecomBot.secret', 'WeCom Bot secret')
 
+  // Observability (Langfuse / OTLP). The field name itself ('secretKey') also
+  // matches SENSITIVE_KEY_PATTERN; listed explicitly so the encrypted/masked
+  // roster stays auditable at review time.
+  const observability = config.observability as Record<string, unknown> | undefined
+  const langfuse = observability?.langfuse as Record<string, unknown> | undefined
+  if (langfuse && typeof langfuse.secretKey === 'string') fn(langfuse, 'secretKey', 'observability.langfuse.secretKey', 'Observability secret key')
+
   // IM channels instances — each instance config may carry brand-specific secrets
   const imChannels = config.imChannels as Record<string, unknown> | undefined
   if (imChannels && Array.isArray((imChannels as Record<string, unknown>).instances)) {

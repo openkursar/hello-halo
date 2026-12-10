@@ -898,6 +898,13 @@ interface HaloConfig {
   imChannels?: import('../../shared/types/notification-channels').ImChannelsConfig
   // Analytics configuration (auto-generated on first launch)
   analytics?: AnalyticsConfig
+  /**
+   * Observability export (Langfuse primary, OTLP/HTTP second channel).
+   * `langfuse.secretKey` is in the sensitive-field roster: encrypted at rest
+   * when credentialAtRestSafe is on, masked to '***' on every output path.
+   * See services/agent/observability/DESIGN notes in docs/langfuse-observability.md.
+   */
+  observability?: import('../../shared/types/observability').ObservabilityConfig
   // Global layout preferences (panel sizes and visibility)
   layout?: {
     sidebarWidth?: number
