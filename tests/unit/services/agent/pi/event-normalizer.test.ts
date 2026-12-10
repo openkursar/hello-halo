@@ -89,6 +89,22 @@ describe('PiEventNormalizer — turn framing', () => {
     const n = createNormalizer()
     n.beginTurn()
     n.handle({ type: 'turn_start' })
+    // Minimal repro: one text_end, then endTurn — stop+aggregate appear once.
+    const frames = [
+      ...n.handle({ type: 'message_update', assistantMessageEvent: { type: 'text_end', content: 'hello world', contentIndex: 0 } }),
+      ...n.endTurn(),
+    ]
+    const stops = frames.filter((f) => f.event?.type === 'content_block_stop')
+    const aggregates = frames.filter((f) => f.type === 'assistant' && f.message?.content?.[0]?.type === 'text')
+    expect(stops).toHaveLength(1)
+    expect(aggregates).toHaveLength(1)
+    expect(aggregates[0].message?.content?.[0]).toEqual({ type: 'text', text: 'hello world' })
+  })
+
+  it('never emits a finished block twice across a full text run plus endTurn', () => {
+    const n = createNormalizer()
+    n.beginTurn()
+    n.handle({ type: 'turn_start' })
     // Across the whole turn — events plus endTurn — the finished block is
     // emitted exactly once: stop+aggregate at text_end, nothing repeated at
     // message close.
