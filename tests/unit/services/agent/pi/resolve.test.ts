@@ -111,15 +111,15 @@ describe('resolvePiExecutable', () => {
 })
 
 describe('probePiVersion', () => {
-  it('parses a semver from pi --version output', () => {
-    const version = probePiVersion('/fake/pi', () => ({ stdout: '1.8.0\n', status: 0 }))
+  it('parses a semver from pi --version output', async () => {
+    const version = await probePiVersion('/fake/pi', async () => ({ stdout: '1.8.0\n', code: 0 }))
     expect(version).toBe('1.8.0')
   })
 
-  it('returns null when the binary fails', () => {
-    expect(probePiVersion('/fake/pi', () => ({ stdout: '', status: 1 }))).toBeNull()
-    expect(probePiVersion('/fake/pi', () => { throw new Error('ENOENT') })).toBeNull()
-    expect(probePiVersion('/fake/pi', () => ({ stdout: 'garbage', status: 0 }))).toBeNull()
+  it('returns null when the binary fails', async () => {
+    expect(await probePiVersion('/fake/pi', async () => ({ stdout: '', code: 1 }))).toBeNull()
+    expect(await probePiVersion('/fake/pi', async () => { throw new Error('ENOENT') })).toBeNull()
+    expect(await probePiVersion('/fake/pi', async () => ({ stdout: 'garbage', code: 0 }))).toBeNull()
   })
 })
 

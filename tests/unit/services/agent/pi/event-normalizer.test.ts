@@ -85,6 +85,50 @@ describe('PiEventNormalizer — turn framing', () => {
     expect(frames[toolResult].message.content[0]).toMatchObject({ type: 'tool_result', tool_use_id: 'call-1', content: 'file.txt', is_error: false })
   })
 
+  it('never emits a finished block twice when the turn ends', () => {
+    const n = createNormalizer()
+    n.beginTurn()
+    n.handle({ type: 'turn_start' })
+    // Across the whole turn — events plus endTurn — the finished block is
+    // emitted exactly once: stop+aggregate at text_end, nothing repeated at
+    // message close.
+    const frames = [
+      ...textRun('hello world').flatMap((event) => n.handle(event)),
+      ...n.endTurn(),
+    ]
+    const stops = frames.filter((f) => f.event?.type === 'content_block_stop')
+    const aggregates = frames.filter((f) => f.type === 'assistant' && f.message?.content?.[0]?.type === 'text')
+    expect(stops).toHaveLength(1)
+    expect(aggregates).toHaveLength(1)
+  })
+
+  it('never emits a finished tool call twice when the turn ends', () => {
+    const n = createNormalizer()
+    n.beginTurn()
+    n.handle({ type: 'turn_start' })
+    const frames = [
+      ...n.handle({ type: 'message_update', assistantMessageEvent: { type: 'toolcall_start', contentIndex: 0, id: 'call-1', toolName: 'bash' } }),
+      ...n.handle({ type: 'message_update', assistantMessageEvent: { type: 'toolcall_end', contentIndex: 0, toolCall: { id: 'call-1', name: 'bash', arguments: '{}' } } }),
+      ...n.endTurn(),
+    ]
+    const toolUses = frames.filter((f) => f.type === 'assistant' && f.message?.content?.[0]?.type === 'tool_use')
+    expect(toolUses).toHaveLength(1)
+  })
+
+  it('reads usage carried only on turn_end.message', () => {
+    const n = createNormalizer()
+    n.beginTurn()
+    n.handle({ type: 'turn_start' })
+    textRun('Hi').forEach((event) => n.handle(event))
+    n.handle({
+      type: 'turn_end',
+      message: { role: 'assistant', stopReason: 'stop', usage: { input: 7, output: 3, cacheRead: 0, cacheWrite: 0, totalTokens: 10 }, content: [{ type: 'text', text: 'Hi' }] },
+      toolResults: [],
+    })
+    const result = n.endTurn().at(-1)!
+    expect(result.usage).toMatchObject({ input_tokens: 7, output_tokens: 3 })
+  })
+
   it('closes the message at turn_end with usage, then endTurn emits one result', () => {
     const n = createNormalizer()
     n.beginTurn()

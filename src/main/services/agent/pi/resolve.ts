@@ -17,9 +17,14 @@
  */
 
 import { existsSync } from 'fs'
-import { spawnSync } from 'child_process'
+import { spawn } from 'child_process'
 import { homedir } from 'os'
 import path from 'path'
+
+/** How long the version probe may run before it reads as broken. */
+const VERSION_PROBE_TIMEOUT_MS = 3_000
+/** Output cap for the probe; a chatty shim is treated as broken. */
+const VERSION_PROBE_MAX_BYTES = 64 * 1024
 
 export interface PiResolveEnv {
   /** The PATH value to search. Defaults to process.env.PATH. */
@@ -102,28 +107,53 @@ export function resolvePiExecutable(
 
 /**
  * The installed pi version (e.g. "1.8.0"), or null when the binary does not
- * run. Spawning `pi --version` is the interface check the availability probe
+ * run. Running `pi --version` is the interface check the availability probe
  * reports: a file that exists but cannot execute (broken shim, wrong arch,
  * truncated download) reads as unavailable here, not at the first message.
- * `runner` is a seam for tests; production uses a plain spawnSync.
+ *
+ * Asynchronous with a short deadline on purpose: this probe answers the
+ * Settings / engine-picker IPC, and a synchronous multi-second spawn would
+ * freeze the main process for machines whose pi shim is broken or slow.
+ * `run` is a seam for tests; production spawns with the deadline below.
  */
-export function probePiVersion(
+export async function probePiVersion(
   executable: string,
-  runner: (command: string, args: string[]) => { stdout: string; status: number | null } = (command, args) => {
-    const result = spawnSync(command, ['--version', ...args], {
-      encoding: 'utf-8',
-      timeout: 10_000,
-      windowsHide: true,
-    })
-    return { stdout: String(result.stdout ?? ''), status: result.status }
-  }
-): string | null {
+  run: (command: string) => Promise<{ stdout: string; code: number | null }> = defaultVersionProbe
+): Promise<string | null> {
   try {
-    const { stdout, status } = runner(executable, [])
-    if (status !== 0) return null
+    const { stdout, code } = await run(executable)
+    if (code !== 0) return null
     const match = /\d+\.\d+\.\d+/.exec(stdout)
     return match ? match[0] : null
   } catch {
     return null
   }
+}
+
+function defaultVersionProbe(command: string): Promise<{ stdout: string; code: number | null }> {
+  return new Promise((resolve) => {
+    let stdout = ''
+    let settled = false
+    const finish = (result: { stdout: string; code: number | null }) => {
+      if (settled) return
+      settled = true
+      resolve(result)
+    }
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(command, ['--version'], {
+        timeout: VERSION_PROBE_TIMEOUT_MS,
+        windowsHide: true,
+      })
+    } catch {
+      finish({ stdout: '', code: null })
+      return
+    }
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString()
+      if (stdout.length > VERSION_PROBE_MAX_BYTES) child.kill('SIGKILL')
+    })
+    child.on('error', () => finish({ stdout: '', code: null }))
+    child.on('close', (code) => finish({ stdout, code }))
+  })
 }

@@ -10,14 +10,26 @@
  *
  * Stdout is reserved for protocol records; pi writes diagnostics to stderr,
  * which this transport logs and never parses as protocol data.
+ *
+ * Failure contract (a dead child must never hang or crash the main process):
+ * - stdin carries an 'error' listener, so a write to a dead child (EPIPE)
+ *   rejects pending commands instead of becoming an uncaught exception;
+ * - a spawn failure emits 'error' without 'exit', so that path marks the
+ *   connection dead itself — isAlive() reads false and close() settles;
+ * - close() takes the whole process tree down (group kill on POSIX, taskkill
+ *   on Windows), because pi's bash/MCP grandchildren outlive a lone child
+ *   signal otherwise.
  */
 
-import { spawn, type ChildProcess } from 'child_process'
+import { spawn, spawnSync, type ChildProcess } from 'child_process'
 import { randomUUID } from 'crypto'
 import type { PiLaunchSpec, PiPromptDisposition, PiRpcClient, PiSessionEvent } from '../types'
 
 /** How long one command may go unanswered before the client fails it. */
 const COMMAND_TIMEOUT_MS = 30_000
+
+/** Grace between SIGTERM and SIGKILL when closing the process tree. */
+const KILL_GRACE_MS = 3_000
 
 interface PendingCommand {
   resolve: (data: any) => void
@@ -45,6 +57,8 @@ class PiRpcConnection implements PiRpcClient {
   private exitNotified = false
   private exitWaiters: Array<() => void> = []
   private exited = false
+  /** Set when spawn itself failed — no 'exit' event will ever arrive. */
+  private startFailed = false
 
   constructor(launch: PiLaunchSpec) {
     this.launch = launch
@@ -56,7 +70,7 @@ class PiRpcConnection implements PiRpcClient {
   }
 
   isAlive(): boolean {
-    return !this.exited && this.child !== null
+    return !this.exited && !this.startFailed && this.child !== null
   }
 
   onEvent(handler: (event: PiSessionEvent) => void): () => void {
@@ -113,19 +127,15 @@ class PiRpcConnection implements PiRpcClient {
     if (this.exited) return
     this.deliberateClose = true
     const child = this.child
-    if (!child || child.exitCode !== null || child.signalCode !== null) {
+    // A child that never started (spawn error) emits 'error' without 'exit';
+    // close() must still settle instead of waiting forever on exitWaiters.
+    if (!child || child.exitCode !== null || child.signalCode !== null || this.startFailed) {
       this.exited = true
       this.notifyExit()
       for (const waiter of this.exitWaiters.splice(0)) waiter()
       return
     }
-    child.kill('SIGTERM')
-    // Windows has no SIGTERM; give the child a moment, then force it.
-    setTimeout(() => {
-      if (!this.exited) {
-        try { child.kill('SIGKILL') } catch { /* already gone */ }
-      }
-    }, 3_000).unref()
+    killProcessTree(child)
     await new Promise<void>((resolve) => {
       this.exitWaiters.push(resolve)
     })
@@ -136,14 +146,30 @@ class PiRpcConnection implements PiRpcClient {
   // --------------------------------------------------------------------------
 
   private spawnChild(): void {
-    const child = spawn(this.launch.command, this.launch.args, {
+    const command = this.launch.command
+    // npm's Windows shims are .cmd/.bat files, which spawn() cannot execute
+    // without a shell — a detected npm-global pi would otherwise read as broken.
+    const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(command)
+    // Own process group on POSIX so close() takes pi's bash/MCP grandchildren
+    // down with it; Windows has no such groups, so taskkill walks the tree.
+    const child = spawn(command, this.launch.args, {
       cwd: this.launch.cwd,
       env: this.launch.env,
       stdio: ['pipe', 'pipe', 'pipe'],
+      shell: useShell,
+      detached: process.platform !== 'win32',
       // Halo-owned launches never surface a background console on Windows.
       windowsHide: true,
     })
     this.child = child
+
+    // A write to a dead child (EPIPE after an unexpected exit) surfaces as an
+    // 'error' on stdin; left unhandled it becomes an uncaught exception in the
+    // main process. It is the same liveness signal the exit handler reports.
+    child.stdin?.on('error', (error) => {
+      this.failAllPending(error)
+      this.notifyExit(error)
+    })
 
     child.stdout?.setEncoding('utf-8')
     child.stdout?.on('data', (chunk: string) => {
@@ -167,8 +193,14 @@ class PiRpcConnection implements PiRpcClient {
     })
 
     child.on('error', (error) => {
+      // Spawn failure emits 'error' but no 'exit': mark the connection dead so
+      // isAlive() reads false and close() settles, fail pending commands, and
+      // release anyone waiting on process exit.
+      this.startFailed = true
+      this.exited = true
       this.failAllPending(error)
       this.notifyExit(error)
+      for (const waiter of this.exitWaiters.splice(0)) waiter()
     })
 
     child.on('exit', (code, signal) => {
@@ -259,4 +291,39 @@ class PiRpcConnection implements PiRpcClient {
       }
     }
   }
+}
+
+/**
+ * Take the child and its grandchildren down. POSIX children are spawned in
+ * their own process group (`detached`), so the group receives the signal;
+ * Windows has no process groups for this, so taskkill walks the tree.
+ */
+function killProcessTree(child: ChildProcess): void {
+  if (process.platform === 'win32') {
+    if (child.pid) {
+      try {
+        spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true })
+      } catch {
+        try { child.kill('SIGKILL') } catch { /* already gone */ }
+      }
+    } else {
+      try { child.kill('SIGKILL') } catch { /* already gone */ }
+    }
+    return
+  }
+  if (child.pid) {
+    try {
+      process.kill(-child.pid, 'SIGTERM')
+    } catch {
+      try { child.kill('SIGTERM') } catch { /* already gone */ }
+    }
+  }
+  setTimeout(() => {
+    try {
+      if (child.exitCode === null && child.signalCode === null) {
+        if (child.pid) process.kill(-child.pid, 'SIGKILL')
+        else child.kill('SIGKILL')
+      }
+    } catch { /* already gone */ }
+  }, KILL_GRACE_MS).unref()
 }

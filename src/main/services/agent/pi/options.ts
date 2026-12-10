@@ -18,9 +18,11 @@
 import { mkdtempSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
+import type { EffectiveReasoning } from '@hello-halo/agent-sdk/collaboration'
 import { encodeBackendConfig, ensureOpenAICompatRouter } from '../../../openai-compat-router'
+import { isReasoningEffortLevel } from '../../../../shared/constants/reasoning-effort'
 import { credentialsToBackendConfig } from '../helpers'
-import { getSdkApiCredentials } from '../sdk-config'
+import { getCleanUserEnv, getSdkApiCredentials } from '../sdk-config'
 import { hostSystemPromptText } from '../system-prompt'
 import { resolvePiExecutable } from './resolve'
 import { PI_PROVIDER, resolvePiModel } from './routing'
@@ -37,7 +39,6 @@ export interface PiResolvedOptions {
    * these options — deleted when the session closes.
    */
   systemPromptFile: string | null
-  includePartialMessages: boolean
 }
 
 export async function resolvePiOptions(
@@ -62,8 +63,22 @@ export async function resolvePiOptions(
 
   // The loopback router is where a backend descriptor becomes a request; the
   // child speaks Anthropic Messages to it and the descriptor travels as the key.
+  // The picked reasoning effort reaches the router through the descriptor, same
+  // as the other router-backed engines — without it the user's reasoning choice
+  // would be silently dropped.
   const router = await ensureOpenAICompatRouter({ debug: false })
-  const apiKey = encodeBackendConfig(credentialsToBackendConfig(credentials))
+  const inheritedReasoning: EffectiveReasoning | undefined = sdkOptions.inheritedReasoning
+    ? { ...sdkOptions.inheritedReasoning }
+    : undefined
+  const backend = credentialsToBackendConfig(credentials)
+  if (inheritedReasoning && !(credentials.isGroup && inheritedReasoning.mode === 'provider-default')) {
+    const effort = inheritedReasoning.mode === 'effort' || inheritedReasoning.mode === 'adaptive'
+      ? inheritedReasoning.effort!
+      : 'off'
+    backend.pickedReasoningEffort = isReasoningEffortLevel(effort) ? effort : undefined
+    backend.reasoningEffort = effort
+  }
+  const apiKey = encodeBackendConfig(backend)
 
   // Halo's layer for engines that write their own guidance: identity and
   // product context, nothing that names a tool (see system-prompt.ts). pi
@@ -79,13 +94,17 @@ export async function resolvePiOptions(
 
   // The child must see the user's own environment — HOME (pi's agent dir with
   // its login and settings) and PATH (the tools pi's bash discovers) are the
-  // point of driving the user's install — with the router variables overriding
-  // whatever a shell profile may have exported.
-  const env: Record<string, string> = {
-    ...(process.env as Record<string, string>),
-    ANTHROPIC_BASE_URL: router.baseUrl,
-    ANTHROPIC_API_KEY: apiKey,
+  // point of driving the user's install — but never ambient AI credentials:
+  // start from the cleaned user env (AI SDK and self-API variables stripped,
+  // exactly what the other engine subprocesses get) and set only the router
+  // variables. An inherited ANTHROPIC_* value would bypass the loopback router
+  // and lose the descriptor, model routing and the encoded key.
+  const env: Record<string, string> = {}
+  for (const [key, value] of Object.entries(getCleanUserEnv())) {
+    if (value !== undefined) env[key] = value
   }
+  env.ANTHROPIC_BASE_URL = router.baseUrl
+  env.ANTHROPIC_API_KEY = apiKey
 
   const args = [
     '--mode', 'rpc',
@@ -112,6 +131,5 @@ export async function resolvePiOptions(
     model,
     provider: PI_PROVIDER,
     systemPromptFile,
-    includePartialMessages: sdkOptions.includePartialMessages !== false,
   }
 }

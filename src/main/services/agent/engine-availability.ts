@@ -48,8 +48,10 @@ const probes = new Map<EngineId, Promise<EngineAvailability>>()
 export async function getEngineAvailability(
   engineIds: readonly EngineId[] = ALL_ENGINE_IDS
 ): Promise<EngineAvailability[]> {
-  // External installations can change while running; cc-runtime owns its stamped cache.
-  const fresh = engineIds.filter(id => id === 'anthropic' || id === 'codex' || !probes.has(id))
+  // External installations can change while running; pi is the user's own
+  // install like CC/Codex, so its probe re-runs instead of being cached for
+  // the process lifetime. Bundled engines stay cached.
+  const fresh = engineIds.filter(id => id === 'anthropic' || id === 'codex' || id === 'pi' || !probes.has(id))
   for (const engineId of fresh) probes.set(engineId,
     (engineId === 'codex' || engineId === 'anthropic') && engineIds.length > 1 ? readExternalStatus(engineId) : probeEngine(engineId))
 
@@ -233,7 +235,7 @@ async function probePi(): Promise<EngineAvailability> {
     return absent('no pi installation found — install pi (https://pi.dev) or set HALO_PI_PATH to its binary')
   }
 
-  const version = resolver.probePiVersion(executable)
+  const version = await resolver.probePiVersion(executable)
   if (!version) {
     return absent(`pi was found at ${executable} but pi --version failed — the install looks broken`)
   }

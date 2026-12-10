@@ -66,6 +66,10 @@ export function AppEngineSelector({ app, onChange }: Props) {
   const defaultEngine = availability?.defaultEngine ?? availability?.activeEngine ?? 'halo'
   const chosen = app.userOverrides.engineId ?? defaultEngine
   const choices = listEngineChoices({ report: availability, remote: api.isRemoteMode(), saved: app.userOverrides.engineId })
+    // pi is the local owner's own coding engine: Halo-managed MCP tools
+    // (features.mcp false) silently disappear on it, and digital humans run
+    // on those tools — offering pi here would produce apps that half-work.
+    .filter(choice => choice.engineId !== 'pi')
   const descriptor = capabilities[chosen]
   const unavailable = availability && !availability.engines.find(item => item.engineId === chosen)?.available
   const compatibility = getEngineSourceCompatibility(chosen, source)

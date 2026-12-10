@@ -28,6 +28,8 @@ interface BlockState {
   index: number
   kind: 'text' | 'thinking' | 'tool'
   opened: boolean
+  /** True once stop+aggregate were emitted; closeMessage must not repeat them. */
+  stopped: boolean
   text: string
   toolId: string
   toolName: string
@@ -161,8 +163,11 @@ export class PiEventNormalizer {
     if (!this.messageOpen) return []
     this.messageOpen = false
     const frames: CcFrame[] = []
+    // Aggregates were already emitted per block at its *_end event; closing the
+    // message only closes blocks the provider never finished, so a finished
+    // block is never emitted twice.
     for (const state of Array.from(this.blocks.values())) {
-      if (!state.opened) continue
+      if (!state.opened || state.stopped) continue
       frames.push(this.stopBlock(state))
       frames.push(this.aggregateBlock(state))
     }
@@ -182,6 +187,7 @@ export class PiEventNormalizer {
       index: this.nextBlockIndex++,
       kind,
       opened: false,
+      stopped: false,
       text: '',
       toolId,
       toolName,
@@ -190,6 +196,7 @@ export class PiEventNormalizer {
   }
 
   private stopBlock(state: BlockState): CcFrame {
+    state.stopped = true
     return streamEvent({ type: 'content_block_stop', index: state.index })
   }
 
@@ -382,6 +389,9 @@ export class PiEventNormalizer {
       if (stopReason) this.stopReason = stopReason
       const finalText = readFinalText(message.content)
       if (finalText) this.finalText = finalText
+      // turn_end carries the authoritative usage when message_update never did.
+      const usage = readUsage(message.usage)
+      if (usage) this.messageUsage = usage
     }
     return []
   }
