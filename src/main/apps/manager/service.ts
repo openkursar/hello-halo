@@ -61,7 +61,6 @@ import { isBuiltinApp } from './types'
 import { sanitizeMemorySettings } from '../../../shared/types/memory'
 import { cleanTag, normalizeTags, requireTag } from '../../../shared/apps/app-tags'
 import { mcpContextPreferencesKey, mergeMcpContextPreferences } from '../../../shared/apps/mcp-context'
-import { registerObservabilityOverrideProvider } from '../../services/agent/observability/observability-settings'
 import { compareDotVersions } from '../../../shared/store/version-compare'
 import type { SpecUpgradeOutcome } from '../../../shared/apps/app-types'
 import { authorVersionPatch, mergeAuthorUpgrade } from './spec-upgrade'
@@ -193,13 +192,6 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
   const dataHolds = new Map<string, number>()
   const retiringSpaces = new Map<string, number>()
   const recoveryRequired = new Set(store.listDataRelocations().filter(relocation => !relocation.committed).map(relocation => relocation.appId))
-
-  // Digital-human observability override (digital-human > global > off).
-  // Registered here rather than read via import in services/agent/observability:
-  // the manager already imports the agent layer, so the reverse import would
-  // close a cycle. The provider is read at turn time, so this registration
-  // just needs to happen before the first reported turn.
-  registerObservabilityOverrideProvider((appId) => store.getById(appId)?.userOverrides.observabilityEnabled)
 
   // Status change event listeners
   const statusChangeHandlers: StatusChangeHandler[] = []

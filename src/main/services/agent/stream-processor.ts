@@ -58,7 +58,7 @@ import { analytics } from '../analytics/analytics.service'
 import { AnalyticsEvents } from '../analytics/types'
 import { deriveErrorCode } from '../analytics/error-code'
 import { beginApiRetry, endApiRetry, parseApiRetryMessage } from './api-retry'
-import { createTurnObserver, deriveAnalyticsSource } from './observability/observer'
+import { createTurnObserver, deriveAnalyticsSource, type TurnObserver } from './observability/observer'
 import { explainEngineError } from './local-connection'
 
 // Unified fallback error suffix - guides user to check logs
@@ -346,9 +346,30 @@ export async function processStream(params: ProcessStreamParams): Promise<Stream
   const settle = () => (params.sessionSignal?.aborted ? deltas.discard() : deltas.flush())
   params.abortController.signal.addEventListener('abort', settle)
   params.sessionSignal?.addEventListener('abort', settle)
+
+  // Observability tap: creates a shared no-op observer when disabled, so the
+  // per-frame call in the loop costs nothing unless a turn will actually be
+  // reported. Owned here so a thrown stream still exports its partial turn.
+  const observability = createTurnObserver({
+    spaceId: params.spaceId,
+    conversationId: params.conversationId,
+    engineId: params.engineId,
+    displayModel: params.displayModel,
+    ...(typeof params.messageContent === 'string' ? { messageContent: params.messageContent } : {}),
+  })
+
   try {
-    const result = await consumeStream(params, deltas)
+    const result = await consumeStream(params, deltas, observability)
     return params.engineId ? { ...result, engineId: params.engineId } : result
+  } catch (error) {
+    // A turn that died mid-stream is still reported (interrupted) — the
+    // observer is best-effort and must never mask the original error.
+    try {
+      observability.onTurnEnd({ finalContent: '', isInterrupted: true })
+    } catch (observabilityError) {
+      console.warn(`[Agent][${params.conversationId}] Observability turn-end failed:`, observabilityError)
+    }
+    throw error
   } finally {
     params.abortController.signal.removeEventListener('abort', settle)
     params.sessionSignal?.removeEventListener('abort', settle)
@@ -356,7 +377,7 @@ export async function processStream(params: ProcessStreamParams): Promise<Stream
   }
 }
 
-async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer): Promise<StreamResult> {
+async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer, observability: TurnObserver): Promise<StreamResult> {
   const {
     v2Session,
     sessionState,
@@ -376,17 +397,6 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
     console.warn(`[Agent][${conversationId}] Discarded retired session stream: consumer stopped before output could be published`)
     throw Object.assign(new Error('Session consumer stopped'), { name: 'AbortError' })
   }
-
-  // Observability tap ([A] in services/agent/observability): creates a shared
-  // no-op observer when disabled, so the per-frame call in the loop costs
-  // nothing unless a turn will actually be reported.
-  const observability = createTurnObserver({
-    spaceId,
-    conversationId,
-    engineId: params.engineId,
-    displayModel,
-    ...(typeof messageContent === 'string' ? { messageContent } : {}),
-  })
 
   // Consecutive text blocks form one reply; substantive tools break continuity.
   let lastTextContent = ''
@@ -1574,12 +1584,16 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
 
   // Observability: report the finished turn (fire-and-forget inside the
   // observer; failures retry in the exporter and never reach this path).
-  observability.onTurnEnd({
-    finalContent: result.finalContent,
-    wasAborted: result.wasAborted,
-    isInterrupted: result.isInterrupted,
-    endedQuietly: result.endedQuietly,
-  })
+  try {
+    observability.onTurnEnd({
+      finalContent: result.finalContent,
+      wasAborted: result.wasAborted,
+      isInterrupted: result.isInterrupted,
+      endedQuietly: result.endedQuietly,
+    })
+  } catch (observabilityError) {
+    console.warn(`[Agent][${conversationId}] Observability turn-end failed:`, observabilityError)
+  }
 
   return result
 }

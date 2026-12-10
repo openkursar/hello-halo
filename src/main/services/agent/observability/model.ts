@@ -1,12 +1,12 @@
 /**
- * Observability — normalized trace model ([B] in the three-layer design).
+ * Observability — normalized trace model.
  *
- * THE single source of truth between the engine-agnostic turn observer ([A],
- * `observer.ts`) and the exporters ([C], `langfuse-exporter.ts` /
- * `otlp-exporter.ts`). Everything here is engine-independent: every engine
- * adapter already normalizes its native protocol into the CC frame shape
- * before the stream processor runs, so the observer never needs to know which
- * engine produced a frame.
+ * The single source of truth between the engine-agnostic turn observer
+ * (observer.ts) and the exporters (langfuse-exporter.ts / otlp-exporter.ts).
+ * Everything here is engine-independent: every engine adapter already
+ * normalizes its native protocol into the CC frame shape before the stream
+ * processor runs, so the observer never needs to know which engine produced
+ * a frame.
  *
  * Missing-information contract (do NOT "fix" these in exporters — the shapes
  * below are deliberate, and the code comments are the spec):
@@ -97,10 +97,12 @@ export interface NormalizedTrace {
   /**
    * Fixed metadata, written on every trace — `engine` is the key filter/
    * debugging field and is always set (falls back to 'unknown' only when a
-   * caller truly never told us the engine).
+   * caller truly never told us the engine). `status` records how the turn
+   * ended for triage.
    */
   metadata: {
     engine: string
+    status?: 'ok' | 'aborted' | 'interrupted' | 'quiet'
     engineVersion?: string
     appId?: string
     spaceId: string

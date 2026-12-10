@@ -368,6 +368,15 @@ export function unmaskSentinels(
   // Device identity
   restore(incoming.deviceIdentity, existing.deviceIdentity, 'deviceSecret')
 
+  // Observability (Langfuse / OTLP) — remote clients read this masked and
+  // send the sentinel back on every save; without the restore, the first
+  // save after loading persists the literal '***' and every export 401s.
+  restore(
+    (incoming.observability as Record<string, unknown> | undefined)?.langfuse,
+    (existing.observability as Record<string, unknown> | undefined)?.langfuse,
+    'secretKey',
+  )
+
   // MCP servers (keyed by name)
   const iMcp = incoming.mcpServers as Record<string, Record<string, unknown>> | undefined
   const eMcp = existing.mcpServers as Record<string, Record<string, unknown>> | undefined

@@ -1,8 +1,8 @@
 /**
- * Langfuse Ingestion exporter tests — the [C] reliability contract:
+ * Langfuse Ingestion exporter tests — the exporter reliability contract:
  * chunking (40 events / 400KB), trace-create ordering, Basic auth, write-after-
- * read confirmation, retry-on-next-round, drop after MAX_ATTEMPTS, and secret
- * redaction in all diagnostics.
+ * read confirmation, retry-on-next-round, drop after MAX_ATTEMPTS, truncation
+ * of oversized payloads, queue bounds, and secret redaction in all diagnostics.
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
@@ -10,9 +10,11 @@ import {
   LangfuseIngestionExporter,
   buildIngestionEvents,
   chunkEvents,
+  truncateOversizedEvent,
   MAX_ATTEMPTS,
   MAX_EVENTS_PER_CHUNK,
   MAX_CHUNK_BYTES,
+  MAX_PENDING_TRACES,
 } from '../../../../../src/main/services/agent/observability/langfuse-exporter'
 import type { NormalizedTrace } from '../../../../../src/main/services/agent/observability/model'
 
@@ -227,5 +229,73 @@ describe('LangfuseIngestionExporter', () => {
     const exporter = new LangfuseIngestionExporter({ baseUrl: 'http://lf', secretKey: 'sk' }, 0, fetchMock)
     await exporter.export(makeTrace())
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('truncateOversizedEvent', () => {
+  it('shrinks an over-limit event so the trace survives', () => {
+    const trace = makeTrace()
+    trace.toolCalls[0].output = 'z'.repeat(500 * 1024)
+    const events = buildIngestionEvents(trace)
+    const sized = events.map(truncateOversizedEvent)
+    for (const event of sized) {
+      expect(Buffer.byteLength(JSON.stringify(event), 'utf8')).toBeLessThanOrEqual(MAX_CHUNK_BYTES)
+    }
+    const toolBody = sized[2].body as { output: string }
+    expect(toolBody.output).toContain('[truncated;')
+    expect(toolBody.output.length).toBeLessThan(MAX_CHUNK_BYTES)
+    // chunking still works after truncation: the trace event leads every chunk
+    const chunks = chunkEvents(sized)
+    expect(chunks[0][0].type).toBe('trace-create')
+  })
+
+  it('leaves within-limit events untouched', () => {
+    const events = buildIngestionEvents(makeTrace())
+    expect(events.every(e => truncateOversizedEvent(e) === e)).toBe(true)
+  })
+})
+
+describe('queue bounds and shutdown drain', () => {
+  it('bounds the pending queue and drops the oldest with a warning', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    // A slow read-back keeps the first drain in flight while the pushes land —
+    // the cap binds exactly when exports arrive faster than retries resolve.
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (String(url).includes('/ingestion')) return jsonResponse(200, { successes: [] })
+      await new Promise(r => setTimeout(r, 50))
+      return jsonResponse(404) // read-back misses: the trace stays pending
+    })
+    const exporter = new LangfuseIngestionExporter({ baseUrl: 'http://lf', publicKey: 'pk', secretKey: 'sk' }, 0, fetchMock)
+    const exports: Promise<void>[] = []
+    for (let i = 0; i < MAX_PENDING_TRACES + 5; i++) {
+      exports.push(exporter.export(makeTrace({ id: `trace-${i}`, generations: [], toolCalls: [] })))
+    }
+    await Promise.all(exports)
+    const dropWarnings = warn.mock.calls.filter(c => String(c[0]).includes('Pending queue full'))
+    expect(dropWarnings.length).toBe(5)
+  })
+
+  it('dispose drains pending retries (bounded by the request timeout)', async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (String(url).includes('/ingestion')) return jsonResponse(200, { successes: [] })
+      return jsonResponse(404)
+    })
+    const exporter = new LangfuseIngestionExporter({ baseUrl: 'http://lf', publicKey: 'pk', secretKey: 'sk' }, 0, fetchMock)
+    await exporter.export(makeTrace()) // pending: read-back missed
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    await exporter.dispose()
+    expect(fetchMock).toHaveBeenCalledTimes(4) // one retry round: ingest + read-back
+  })
+
+  it('requests carry an abort signal with a timeout', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(200, { successes: [] }))
+      .mockResolvedValueOnce(jsonResponse(200, { id: 'trace-1' }))
+    const exporter = new LangfuseIngestionExporter({ baseUrl: 'http://lf', publicKey: 'pk', secretKey: 'sk' }, 0, fetchMock)
+    await exporter.export(makeTrace())
+    for (const call of fetchMock.mock.calls) {
+      const init = call[1] as { signal: AbortSignal }
+      expect(init.signal).toBeInstanceOf(AbortSignal)
+    }
   })
 })

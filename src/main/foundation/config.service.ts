@@ -1606,6 +1606,15 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
   if (config.copilot !== undefined) {
     newConfig.copilot = { ...currentConfig.copilot, ...config.copilot }
   }
+  // observability: shallow merge — a partial patch must not wipe the
+  // connection fields it does not mention (the secret key above all).
+  if (config.observability !== undefined) {
+    newConfig.observability = {
+      ...currentConfig.observability,
+      ...config.observability,
+      langfuse: { ...currentConfig.observability?.langfuse, ...config.observability.langfuse },
+    }
+  }
   // browser: shallow merge
   if (config.browser !== undefined) {
     newConfig.browser = { ...currentConfig.browser, ...config.browser }

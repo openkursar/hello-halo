@@ -17,6 +17,7 @@ import { useState, useEffect, useCallback, lazy, Suspense } from 'react'
 import { Save, RotateCcw, Unplug, Loader2, FileCode, Settings, Code, AlertTriangle, Globe, Bell, Download, ExternalLink, FolderOpen, Send, Trash2, HelpCircle, RefreshCw, X, Activity } from 'lucide-react'
 import { stringify as stringifyYaml, parse as parseYaml } from 'yaml'
 import { useAppsStore } from '../../stores/apps.store'
+import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { useAppsPageStore } from '../../stores/apps-page.store'
 import { useTranslation, getCurrentLanguage } from '../../i18n'
 import { usesWorkdayCalendar, type InputDef, type SubscriptionDef, type AppSpec } from '../../../shared/apps/spec-types'
@@ -407,6 +408,7 @@ interface SettingsTabProps {
 
 function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireRestart, onRestartAgent, restarting, restartedAt }: SettingsTabProps) {
   const { updateAppConfig, updateAppSpec, updateAppOverrides, uninstallApp } = useAppsStore()
+  const { showConfirm, DialogComponent } = useConfirmDialog()
   const [showUninstallConfirm, setShowUninstallConfirm] = useState(false)
   const [showClearMemoryConfirm, setShowClearMemoryConfirm] = useState(false)
   const [clearingMemory, setClearingMemory] = useState(false)
@@ -1088,10 +1090,26 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
                 ] as const).map(opt => {
                   const override = app.userOverrides.observabilityEnabled
                   const active = opt.value === 'inherit' ? override === undefined : opt.value === 'on' ? override === true : override === false
+                  const choose = async () => {
+                    // Turning this digital human on exports its turns without
+                    // the global toggle ever being touched — ask the same
+                    // privacy question the global switch asks.
+                    if (opt.value === 'on') {
+                      const confirmed = await showConfirm({
+                        title: t('Send conversation data to a third-party service?'),
+                        message: t('When observability is on for this digital human, its turns (prompts, replies, tool calls) are sent to the external service configured in Settings > Advanced.'),
+                        confirmLabel: t('Enable'),
+                        cancelLabel: t('Cancel'),
+                        variant: 'warning',
+                      })
+                      if (!confirmed) return
+                    }
+                    await updateAppOverrides(appId, { observabilityEnabled: opt.value === 'inherit' ? undefined : opt.value === 'on' })
+                  }
                   return (
                     <button
                       key={opt.value}
-                      onClick={() => void updateAppOverrides(appId, { observabilityEnabled: opt.value === 'inherit' ? undefined : opt.value === 'on' })}
+                      onClick={() => void choose()}
                       className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
                         active
                           ? 'bg-primary text-primary-foreground'
@@ -1110,6 +1128,7 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
           )}
 
           <UpgradeSection app={app} appId={appId} t={t} />
+          {DialogComponent}
 
           {/* ── Spec Info (read-only summary + data directory) ── */}
           <div className="space-y-2">

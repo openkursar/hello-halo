@@ -23,7 +23,7 @@
 import { createHash } from 'node:crypto'
 import type { LangfuseObservabilityConfig } from '../../../../shared/types/observability'
 import type { NormalizedTrace } from './model'
-import type { ObservabilityExporter } from './langfuse-exporter'
+import { FETCH_TIMEOUT_MS, type ObservabilityExporter } from './exporter'
 
 /** OTLP ids must be hex: 32 chars for a trace, 16 for a span. Deterministic from our unique ids. */
 function hexId(id: string, bytes: number): string {
@@ -147,6 +147,7 @@ export class OtlpHttpExporter implements ObservabilityExporter {
           'Langsmith-Project': this.config.publicKey ?? 'default',
         },
         body: JSON.stringify(buildOtlpPayload(trace)),
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       })
       if (response.status < 200 || response.status >= 300) {
         console.warn(`[Observability] OTLP export rejected: HTTP ${response.status}`)

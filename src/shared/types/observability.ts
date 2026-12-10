@@ -16,8 +16,9 @@ export interface LangfuseObservabilityConfig {
   /** Master switch. Default off. */
   enabled?: boolean
   /**
-   * Langfuse host (e.g. http://10.32.32.77) or an OTLP-compatible host
-   * (e.g. https://api.smith.langchain.com). Trimmed of trailing slash at use.
+   * Langfuse host (e.g. https://cloud.langfuse.com or a self-hosted
+   * installation) or an OTLP-compatible host (e.g.
+   * https://api.smith.langchain.com). Trimmed of trailing slash at use.
    */
   baseUrl?: string
   /**
@@ -27,9 +28,12 @@ export interface LangfuseObservabilityConfig {
   publicKey?: string
   /**
    * Secret key (Langfuse sk-lf-... / LangSmith lsv2_...). Encrypted at rest
-   * (gmcred:v2:) when credentialAtRestSafe is on and masked to '***' on every
-   * output path. Never log it; diagnostics show at most the public key's
-   * first 8 characters.
+   * (gmcred:v2:) when credentialAtRestSafe is on. Masked to '***' on output
+   * paths that serve remote clients (HTTP); the desktop renderer reads it
+   * back in plaintext, following the existing credential convention (the
+   * value must stay editable, and the sentinel round-trips through
+   * `unmaskSentinels` on save). Never log it; diagnostics show at most the
+   * public key's first 8 characters.
    */
   secretKey?: string
   /**

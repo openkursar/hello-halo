@@ -517,10 +517,12 @@ engine needs zero reporting code. It is created per turn
 (`createTurnObserver`); when the setting resolves off (global switch,
 digital-human override, or missing credentials) it is a shared no-op object,
 so the per-frame call costs nothing. Settings are read at the bottom per
-DESIGN.md §11; the digital-human override arrives through a provider
-registered by apps/manager (a direct import would close a cycle). Exporters
-live in `observability/`, are fire-and-forget, and never throw into the
-stream. Full contract: docs/langfuse-observability.md.
+DESIGN.md §11; the digital-human override is read through services/app-bridge
+— the seam services already use for app data — never by importing
+apps/manager. Automation runs read the engine headlessly, so execute.ts wires
+the same observer at its own read loop with the app id and the 'automation'
+channel. Exporters live in `observability/`, are fire-and-forget, and never
+throw into the stream. Full contract: docs/langfuse-observability.md.
 
 ## 4) Collaboration ownership and the agent execution
 
