@@ -14,7 +14,7 @@
  */
 
 import { useState, useEffect, useCallback, lazy, Suspense } from 'react'
-import { Save, RotateCcw, Unplug, Loader2, FileCode, Settings, Code, AlertTriangle, Globe, Bell, Download, ExternalLink, FolderOpen, Send, Trash2, HelpCircle, RefreshCw, X } from 'lucide-react'
+import { Save, RotateCcw, Unplug, Loader2, FileCode, Settings, Code, AlertTriangle, Globe, Bell, Download, ExternalLink, FolderOpen, Send, Trash2, HelpCircle, RefreshCw, X, Activity } from 'lucide-react'
 import { stringify as stringifyYaml, parse as parseYaml } from 'yaml'
 import { useAppsStore } from '../../stores/apps.store'
 import { useAppsPageStore } from '../../stores/apps-page.store'
@@ -1072,6 +1072,43 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
       <div id="settings-group-advanced" className="scroll-mt-4 bg-card border border-border-soft rounded-xl px-4 py-4 sm:px-5">
         <Disclosure title={t('Advanced')} persistKey={ADVANCED_EXPANDED_KEY}>
           {isAutomation && <AppEngineSelector key={appId} app={app} onChange={engineId => saveEngineModelOverrides({ engineId })} />}
+
+          {/* Observability scope: digital-human level beats the global switch. */}
+          {isAutomation && (
+            <div className="space-y-2">
+              <span className="text-sm text-foreground flex items-center gap-1.5">
+                <Activity className="w-3.5 h-3.5 text-muted-foreground" />
+                {t('Observability export')}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {([
+                  { value: 'inherit', label: t('Follow global') },
+                  { value: 'on', label: t('On') },
+                  { value: 'off', label: t('Off') },
+                ] as const).map(opt => {
+                  const override = app.userOverrides.observabilityEnabled
+                  const active = opt.value === 'inherit' ? override === undefined : opt.value === 'on' ? override === true : override === false
+                  return (
+                    <button
+                      key={opt.value}
+                      onClick={() => void updateAppOverrides(appId, { observabilityEnabled: opt.value === 'inherit' ? undefined : opt.value === 'on' })}
+                      className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
+                        active
+                          ? 'bg-primary text-primary-foreground'
+                          : 'bg-secondary text-muted-foreground hover:text-foreground hover:bg-secondary/80'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  )
+                })}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {t('Send this digital human’s turns (prompts, replies, tool calls) to the observability service configured in Settings > Advanced.')}
+              </p>
+            </div>
+          )}
+
           <UpgradeSection app={app} appId={appId} t={t} />
 
           {/* ── Spec Info (read-only summary + data directory) ── */}

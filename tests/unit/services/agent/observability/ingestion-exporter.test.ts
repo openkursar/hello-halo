@@ -1,0 +1,231 @@
+/**
+ * Langfuse Ingestion exporter tests — the [C] reliability contract:
+ * chunking (40 events / 400KB), trace-create ordering, Basic auth, write-after-
+ * read confirmation, retry-on-next-round, drop after MAX_ATTEMPTS, and secret
+ * redaction in all diagnostics.
+ */
+
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import {
+  LangfuseIngestionExporter,
+  buildIngestionEvents,
+  chunkEvents,
+  MAX_ATTEMPTS,
+  MAX_EVENTS_PER_CHUNK,
+  MAX_CHUNK_BYTES,
+} from '../../../../../src/main/services/agent/observability/langfuse-exporter'
+import type { NormalizedTrace } from '../../../../../src/main/services/agent/observability/model'
+
+function makeTrace(overrides: Partial<NormalizedTrace> = {}): NormalizedTrace {
+  return {
+    id: 'trace-1',
+    name: 'trace one',
+    startedAt: '2026-12-10T10:00:00.000Z',
+    endedAt: '2026-12-10T10:00:05.000Z',
+    input: 'do the thing',
+    output: 'done',
+    sessionId: 'sess-1',
+    metadata: { engine: 'halo', engineVersion: '1.0.0', spaceId: 'space-1' },
+    generations: [{
+      id: 'trace-1-gen-1',
+      traceId: 'trace-1',
+      model: 'claude-x',
+      startedAt: '2026-12-10T10:00:00.500Z',
+      endedAt: '2026-12-10T10:00:04.500Z',
+      output: 'done',
+      usage: { input: 10, output: 5, total: 15, cacheRead: 3, cacheCreation: 2 },
+    }],
+    toolCalls: [{
+      id: 'trace-1-tool-1',
+      traceId: 'trace-1',
+      generationId: 'trace-1-gen-1',
+      name: 'Bash',
+      startedAt: '2026-12-10T10:00:01.000Z',
+      endedAt: '2026-12-10T10:00:02.000Z',
+      input: { command: 'ls' },
+      output: 'file.ts',
+    }],
+    ...overrides,
+  }
+}
+
+function jsonResponse(status: number, body: unknown = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+}
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('buildIngestionEvents', () => {
+  it('orders trace-create before generations before tool spans', () => {
+    const events = buildIngestionEvents(makeTrace())
+    expect(events.map(e => e.type)).toEqual(['trace-create', 'generation-create', 'span-create'])
+    expect(events[0].body.id).toBe('trace-1')
+    expect(events[1].body.traceId).toBe('trace-1')
+    expect(events[2].body.parentObservationId).toBe('trace-1-gen-1')
+  })
+
+  it('sends usage with cache fields and omits usage when absent', () => {
+    const withUsage = buildIngestionEvents(makeTrace())[1].body
+    expect(withUsage.usage).toEqual({ input: 10, output: 5, total: 15, unit: 'TOKENS', input_cache_read: 3, input_cache_creation: 2 })
+
+    const noUsage = makeTrace()
+    delete noUsage.generations[0].usage
+    const body = buildIngestionEvents(noUsage)[1].body
+    expect('usage' in body).toBe(false) // no usage reported -> absent, never zeros
+  })
+
+  it('omits tool input when the tool call captured none', () => {
+    const trace = makeTrace()
+    delete trace.toolCalls[0].input
+    const body = buildIngestionEvents(trace)[2].body
+    expect('input' in body).toBe(false)
+    expect(body.name).toBe('Bash')
+  })
+})
+
+describe('chunkEvents', () => {
+  it('chunks by the 40-event limit', () => {
+    const events = Array.from({ length: 41 }, (_, i) => ({ id: `e${i}`, type: 'span-create' as const, timestamp: 't', body: {} }))
+    const chunks = chunkEvents(events)
+    expect(chunks.map(c => c.length)).toEqual([40, 1])
+  })
+
+  it('chunks by the 400KB byte limit', () => {
+    const big = 'x'.repeat(300 * 1024)
+    const events = Array.from({ length: 4 }, (_, i) => ({ id: `e${i}`, type: 'span-create' as const, timestamp: 't', body: { payload: big } }))
+    const chunks = chunkEvents(events)
+    expect(chunks.length).toBe(4) // 300KB each: one per chunk (two would exceed 400KB)
+    expect(chunks.every(c => c.length === 1)).toBe(true)
+  })
+
+  it('lets a single oversize event travel alone but keeps order', () => {
+    const events = [
+      { id: 'small-1', type: 'trace-create' as const, timestamp: 't', body: {} },
+      { id: 'huge', type: 'span-create' as const, timestamp: 't', body: { payload: 'x'.repeat(MAX_CHUNK_BYTES + 1) } },
+      { id: 'small-2', type: 'span-create' as const, timestamp: 't', body: {} },
+    ]
+    const chunks = chunkEvents(events)
+    expect(chunks.flatMap(c => c.map(e => e.id))).toEqual(['small-1', 'huge', 'small-2'])
+    expect(chunks[1]).toHaveLength(1)
+  })
+
+  it('keeps exactly-400KB-within-limit events together', () => {
+    // Build events whose total batch lands just under the limit.
+    const unit = { id: 'u', type: 'span-create' as const, timestamp: 't', body: { payload: 'y'.repeat(1024) } }
+    const count = Math.floor(MAX_CHUNK_BYTES / (unit ? JSON.stringify(unit).length : 1))
+    const events = Array.from({ length: Math.min(count, MAX_EVENTS_PER_CHUNK) }, (_, i) => ({ ...unit, id: `u${i}` }))
+    const chunks = chunkEvents(events)
+    expect(chunks).toHaveLength(1)
+  })
+})
+
+describe('LangfuseIngestionExporter', () => {
+  it('posts with Basic auth, confirms via read-back, and does not retry a synced trace', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(200, { successes: ['ok'] })) // trace-1 ingest
+      .mockResolvedValueOnce(jsonResponse(200, { id: 'trace-1' }))      // trace-1 read-back
+      .mockResolvedValueOnce(jsonResponse(200, { successes: ['ok'] })) // trace-2 ingest
+      .mockResolvedValueOnce(jsonResponse(200, { id: 'trace-2' }))      // trace-2 read-back
+    const exporter = new LangfuseIngestionExporter({ baseUrl: 'http://lf/', publicKey: 'pk-test', secretKey: 'sk-test' }, 0, fetchMock)
+
+    await exporter.export(makeTrace())
+    await exporter.export(makeTrace({ id: 'trace-2', generations: [], toolCalls: [] }))
+
+    // 2 turns × (1 ingest + 1 read-back), no retries: every trace synced.
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    const firstCall = fetchMock.mock.calls[0]
+    expect(firstCall[0]).toBe('http://lf/api/public/ingestion')
+    expect(firstCall[1].headers.Authorization).toBe(`Basic ${Buffer.from('pk-test:sk-test').toString('base64')}`)
+    expect(firstCall[1].body).toContain('"batch"')
+  })
+
+  it('retries on the next export round when the trace read-back 404s', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(200, { successes: ['ok'] })) // t1 ingest attempt 1
+      .mockResolvedValueOnce(jsonResponse(404))                          // t1 read-back miss
+      .mockResolvedValueOnce(jsonResponse(200, { successes: ['ok'] })) // t1 ingest attempt 2 (next round)
+      .mockResolvedValueOnce(jsonResponse(200, { id: 'trace-1' }))     // t1 read-back hit
+      .mockResolvedValue(jsonResponse(200, { successes: ['ok'] }))     // t2 ingest (base)
+    const exporter = new LangfuseIngestionExporter({ baseUrl: 'http://lf', publicKey: 'pk', secretKey: 'sk' }, 0, fetchMock)
+
+    await exporter.export(makeTrace())
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    await exporter.export(makeTrace({ id: 'trace-2', generations: [], toolCalls: [] }))
+    // The pending trace is re-sent BEFORE the new one (head-of-queue retry):
+    // calls 3-4 belong to trace-1, calls 5-6 are trace-2's ingest + read-back.
+    const secondRoundFirstBody = fetchMock.mock.calls[2][1].body as string
+    expect(secondRoundFirstBody).toContain('trace-1')
+    expect(fetchMock).toHaveBeenCalledTimes(6)
+  })
+
+  it('drops a trace after MAX_ATTEMPTS and stops resending it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(500))
+    const exporter = new LangfuseIngestionExporter({ baseUrl: 'http://lf', publicKey: 'pk', secretKey: 'sk' }, 0, fetchMock)
+
+    await exporter.export(makeTrace())
+    for (let i = 0; i < MAX_ATTEMPTS; i++) await exporter.export(makeTrace({ id: `other-${i}`, generations: [], toolCalls: [] }))
+    const ingestCalls = fetchMock.mock.calls.filter(c => String(c[0]).includes('/ingestion'))
+    // 1 initial + (MAX_ATTEMPTS - 1) retries, never more.
+    expect(ingestCalls.filter(c => (c[1].body as string).includes('trace-1'))).toHaveLength(MAX_ATTEMPTS)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Dropping trace'))
+  })
+
+  it('treats a 2xx with a non-empty errors array as a silent drop and retries', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(207, { errors: [{ message: 'bad' }] }))
+      .mockResolvedValueOnce(jsonResponse(200, { successes: ['ok'] }))
+      .mockResolvedValueOnce(jsonResponse(200, { id: 'trace-1' }))
+    const exporter = new LangfuseIngestionExporter({ baseUrl: 'http://lf', publicKey: 'pk', secretKey: 'sk' }, 0, fetchMock)
+
+    await exporter.export(makeTrace())
+    await exporter.export(makeTrace({ id: 'trace-2', generations: [], toolCalls: [] }))
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('rejected event'))
+    expect(fetchMock.mock.calls.filter(c => String(c[0]).includes('/ingestion'))).toHaveLength(3)
+  })
+
+  it('sends large turns in ordered chunks with sleeps between them', async () => {
+    const toolCalls = Array.from({ length: 45 }, (_, i) => ({
+      id: `trace-1-tool-${i}`, traceId: 'trace-1', generationId: 'trace-1-gen-1',
+      name: `Tool${i}`, startedAt: '2026-12-10T10:00:01.000Z', endedAt: '2026-12-10T10:00:01.100Z',
+    }))
+    const sleepSpy = vi.spyOn(globalThis, 'setTimeout')
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(200, { successes: [] }))
+      .mockResolvedValueOnce(jsonResponse(200, { successes: [] }))
+      .mockResolvedValueOnce(jsonResponse(200, { id: 'trace-1' }))
+    const exporter = new LangfuseIngestionExporter({ baseUrl: 'http://lf', publicKey: 'pk', secretKey: 'sk' }, 5, fetchMock)
+
+    await exporter.export(makeTrace({ toolCalls }))
+    const ingests = fetchMock.mock.calls.filter(c => String(c[0]).includes('/ingestion'))
+    expect(ingests).toHaveLength(2) // 47 events → 40 + 7
+    expect(sleepSpy.mock.calls.length).toBeGreaterThanOrEqual(1) // sleep between chunks only
+    const firstBody = ingests[0][1].body as string
+    expect(firstBody.indexOf('trace-create')).toBeGreaterThanOrEqual(0)
+  })
+
+  it('never logs the secret key', async () => {
+    const logs: string[] = []
+    vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => { logs.push(args.map(String).join(' ')) })
+    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { logs.push(args.map(String).join(' ')) })
+    const fetchMock = vi.fn().mockRejectedValue(new Error('network down'))
+    const exporter = new LangfuseIngestionExporter({ baseUrl: 'http://lf', publicKey: 'pk-test', secretKey: 'sk-supersecret' }, 0, fetchMock)
+
+    await exporter.export(makeTrace())
+    const joined = logs.join('\n')
+    expect(joined).not.toContain('sk-supersecret')
+    expect(joined).not.toContain(Buffer.from('sk-supersecret').toString('base64'))
+    expect(joined).not.toContain('c2stc3VwZXJzZWNyZXQ') // base64 prefix of the secret
+  })
+
+  it('skips export without a public key instead of sending a broken auth header', async () => {
+    const fetchMock = vi.fn()
+    const exporter = new LangfuseIngestionExporter({ baseUrl: 'http://lf', secretKey: 'sk' }, 0, fetchMock)
+    await exporter.export(makeTrace())
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
