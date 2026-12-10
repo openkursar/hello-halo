@@ -229,6 +229,10 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
       title: t('DeepSeek dsh'),
       description: t('Powered by the open-source DeepSeek dsh runtime, which upstream is still changing and has not stabilized. Best used with DeepSeek models. Experimental.'),
     },
+    pi: {
+      title: t('Pi'),
+      description: t('Runs the pi agent (pi.dev) installed on this computer — Halo finds your local install and drives it directly, using your own pi login, skills and configuration. Best used with Claude models. Experimental.'),
+    },
   }
 
   // ─── Helpers ────────────────────────────────────────────────────────────────

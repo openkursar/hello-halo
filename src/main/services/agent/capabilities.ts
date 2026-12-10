@@ -187,15 +187,17 @@ export const HALO_CAPABILITIES: EngineCapabilities = {
 }
 
 /**
- * Codex (app-server) and DeepSeek Harness — see the adapter subtrees for the
- * canonical definitions. Re-exported here so callers don't need to reach into
- * an adapter subtree to get a descriptor.
+ * Codex (app-server), DeepSeek Harness and pi — see the adapter subtrees for
+ * the canonical definitions. Re-exported here so callers don't need to reach
+ * into an adapter subtree to get a descriptor.
  */
 export { CODEX_CAPABILITIES } from './codex/capabilities'
 export { DSH_CAPABILITIES } from './dsh/capabilities'
+export { PI_CAPABILITIES } from './pi/capabilities'
 
 import { CODEX_CAPABILITIES } from './codex/capabilities'
 import { DSH_CAPABILITIES } from './dsh/capabilities'
+import { PI_CAPABILITIES } from './pi/capabilities'
 
 /**
  * Resolve capabilities for an engine id. Used by `getEngineCapabilities()`
@@ -207,5 +209,6 @@ export function defaultCapabilitiesFor(engineId: EngineId): EngineCapabilities {
     case 'halo': return HALO_CAPABILITIES
     case 'codex': return CODEX_CAPABILITIES
     case 'dsh': return DSH_CAPABILITIES
+    case 'pi': return PI_CAPABILITIES
   }
 }

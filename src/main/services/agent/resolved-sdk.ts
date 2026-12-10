@@ -76,6 +76,7 @@ async function loadEngine(engineId: EngineId): Promise<SdkModule> {
   }
   if (engineId === 'codex') return (await import('./codex')).createCodexSdkModule() as unknown as SdkModule
   if (engineId === 'dsh') return (await import('./dsh')).createDshSdkModule() as unknown as SdkModule
+  if (engineId === 'pi') return (await import('./pi')).createPiSdkModule() as unknown as SdkModule
   return (await import('./cc')).createCcSdkModule() as SdkModule
 }
 

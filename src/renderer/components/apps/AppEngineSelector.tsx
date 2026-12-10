@@ -35,6 +35,7 @@ export function AppEngineSelector({ app, onChange }: Props) {
     anthropic: t('Claude Code'),
     codex: t('Codex SDK'),
     dsh: t('DeepSeek dsh'),
+    pi: t('Pi'),
   }
 
   const load = async () => {

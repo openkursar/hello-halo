@@ -403,7 +403,7 @@ export interface CreateSpaceInput {
 // Conversation Types
 // ============================================
 
-export type EngineId = 'anthropic' | 'halo' | 'codex' | 'dsh';
+export type EngineId = 'anthropic' | 'halo' | 'codex' | 'dsh' | 'pi';
 
 // Lightweight metadata for conversation list (no messages)
 // Used by listConversations for fast loading

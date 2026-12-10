@@ -53,7 +53,7 @@ export interface ConversationMeta {
   preview?: string
   starred?: boolean
   /** Initial engine for versioned routing; historical records may carry only an origin badge. */
-  engineId?: 'anthropic' | 'halo' | 'codex' | 'dsh' | null
+  engineId?: 'anthropic' | 'halo' | 'codex' | 'dsh' | 'pi' | null
   /** New records keep their initial engine identity even before a native session succeeds. */
   engineRoutingVersion?: 1
   engineBinding?: EngineSessionBinding
@@ -98,7 +98,7 @@ export interface Conversation extends ConversationMeta {
    */
   knowledgeBaseIds?: string[]
   /** Initial engine identity; the current native session is owned by engineBinding. */
-  engineId?: 'anthropic' | 'halo' | 'codex' | 'dsh' | null
+  engineId?: 'anthropic' | 'halo' | 'codex' | 'dsh' | 'pi' | null
   /**
    * Per-conversation model pin (Cursor-style). Pins this conversation to a
    * specific AI source + model independent of the global "current" selection,

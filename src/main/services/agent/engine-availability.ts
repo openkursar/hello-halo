@@ -33,7 +33,7 @@ export interface EngineAvailability {
  * about whether the engine can run. Its real requirement is a selected external
  * installation checked through the runtime service's stamped cache.
  */
-const ENGINE_PACKAGES: Record<Exclude<EngineId, 'codex' | 'dsh' | 'anthropic'>, string> = {
+const ENGINE_PACKAGES: Record<Exclude<EngineId, 'codex' | 'dsh' | 'pi' | 'anthropic'>, string> = {
   halo: '@hello-halo/agent-sdk',
 }
 
@@ -69,6 +69,7 @@ function probeEngine(engineId: EngineId): Promise<EngineAvailability> {
   if (engineId === 'anthropic') return probeCc()
   if (engineId === 'codex') return probeCodex()
   if (engineId === 'dsh') return probeDsh()
+  if (engineId === 'pi') return probePi()
   return Promise.resolve(probePackageEngine(engineId))
 }
 
@@ -76,7 +77,7 @@ function probeEngine(engineId: EngineId): Promise<EngineAvailability> {
 // Probes
 // ============================================
 
-function probePackageEngine(engineId: Exclude<EngineId, 'codex' | 'dsh' | 'anthropic'>): EngineAvailability {
+function probePackageEngine(engineId: Exclude<EngineId, 'codex' | 'dsh' | 'pi' | 'anthropic'>): EngineAvailability {
   const absent: EngineAvailability = { engineId, available: false, version: '', fingerprint: '' }
 
   const pkgDir = findPackageDir(ENGINE_PACKAGES[engineId])
@@ -205,6 +206,39 @@ async function probeDsh(): Promise<EngineAvailability> {
     version: runtime.version,
     fingerprint: fingerprintFile(runtime.entryPath),
   }
+}
+
+/**
+ * pi is the user's own local install, so the probe is a filesystem scan for
+ * the executable plus a `pi --version` run — the same shape as the dsh
+ * interpreter probe, and deliberately not a package check (nothing ships in
+ * the build). The scan mirrors what `pi/resolve.ts` does at launch so
+ * Settings and the session adapter can never disagree about what counts as
+ * installed.
+ */
+async function probePi(): Promise<EngineAvailability> {
+  const absent = (reason: string): EngineAvailability =>
+    ({ engineId: 'pi', available: false, version: '', fingerprint: '', reason })
+
+  let resolver: typeof import('./pi/resolve')
+  try {
+    resolver = await import('./pi/resolve')
+  } catch (error) {
+    console.warn('[SDK] pi availability probe failed:', (error as Error).message)
+    return absent('the pi adapter failed to load')
+  }
+
+  const executable = resolver.resolvePiExecutable()
+  if (!executable) {
+    return absent('no pi installation found — install pi (https://pi.dev) or set HALO_PI_PATH to its binary')
+  }
+
+  const version = resolver.probePiVersion(executable)
+  if (!version) {
+    return absent(`pi was found at ${executable} but pi --version failed — the install looks broken`)
+  }
+
+  return { engineId: 'pi', available: true, version, fingerprint: '' }
 }
 
 // ============================================
