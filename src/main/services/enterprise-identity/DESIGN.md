@@ -129,7 +129,9 @@ them, like any account's logout) when the sign-in ends; for each
 it asks `issueModelAccountCredential`,
 which issues a credential for the account's `audience` while its `capability`
 is ready. That credential is returned to the caller only, never written to the
-credential directory, and is capped at the capability's expiry; a restore in
+credential directory, and is capped at the capability's expiry. It carries the
+provider's `method.id` as `method` when the snapshot names a valid one, so the
+account's server can record, unverified, how the person signed in; a restore in
 progress is waited for briefly. The sign-in result never waits for these
 accounts. An account declared with `directSignIn` is
 passed to `beginSignIn` as an alternative; when the person picks it, the

@@ -8,6 +8,7 @@ import {
   type OrgSignInAlternative,
   type OrgToolCredential,
 } from '../../../shared/interfaces/enterprise-identity-provider'
+import type { OrganizationSignInProof } from '../../../shared/interfaces/ai-source-provider'
 import type { OrgCapabilityView, OrgMailboxRefusalHelp, OrgModelAccountView, OrgSignInRequest, OrgSignInResult, OrgSignInState } from '../../../shared/types/enterprise-identity'
 import { Emitter, type IDisposable } from '../../platform/event'
 import type { LoginWindow, LoginWindowOptions } from '../login-window'
@@ -107,6 +108,10 @@ export function iconName(value: unknown): string | undefined {
   return typeof value === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(value) ? value : undefined
 }
 
+function validMethodId(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(value) ? value : undefined
+}
+
 function isProviderSnapshot(snapshot: unknown): snapshot is OrgProviderSnapshot {
   if (!snapshot || typeof snapshot !== 'object') return false
   const { phase, subject, capabilities, account } = snapshot as Partial<OrgProviderSnapshot>
@@ -183,6 +188,7 @@ export class EnterpriseIdentityService {
   private attempt?: SignInAttempt
   private timer?: ReturnType<typeof setTimeout>
   private subject?: string
+  private methodId?: string
   /** Only the address and sign-in name are kept; the password is read again for each connection. */
   private mailbox?: { key: string; address: string; username: string }
   private mailboxKey?: string
@@ -275,7 +281,7 @@ export class EnterpriseIdentityService {
    * written to disk. Undefined unless the sign-in is active with the
    * capability ready; a restore in progress is waited for briefly.
    */
-  async issueAccountCredential(audience: string, capability: string): Promise<OrgToolCredential | undefined> {
+  async issueAccountCredential(audience: string, capability: string): Promise<OrganizationSignInProof | undefined> {
     if (!AUDIENCE.test(audience) || this.disposed) return undefined
     await this.activate()
     if (this.state.status === 'restoring') await this.leaveRestoring(RESTORE_WAIT_MS)
@@ -288,6 +294,7 @@ export class EnterpriseIdentityService {
     const before = limit()
     if (!provider || before === undefined) return undefined
     const subject = this.subject
+    const method = this.methodId
     let credential: OrgToolCredential
     try {
       credential = await provider.issueCredential(audience)
@@ -302,7 +309,7 @@ export class EnterpriseIdentityService {
       this.log.warn('[EnterpriseIdentity] Provider returned an invalid account credential', { audience })
       return undefined
     }
-    return { token: credential.token, expiresAt }
+    return { token: credential.token, expiresAt, ...(method ? { method } : {}) }
   }
 
   private leaveRestoring(timeoutMs: number): Promise<void> {
@@ -778,6 +785,7 @@ export class EnterpriseIdentityService {
     this.syncMailbox(provider, mailboxKey, mailCapability?.status === 'ready', resetRetries)
     const mailbox = this.mailboxView()
     const methodLabel = displayText(snapshot.method?.label)
+    this.methodId = status === 'active' ? validMethodId(snapshot.method?.id) : undefined
     const username = typeof snapshot.account?.username === 'string' ? snapshot.account.username.trim().slice(0, MAX_DISPLAY_TEXT) : ''
     this.publish({
       ...this.baseState(status),

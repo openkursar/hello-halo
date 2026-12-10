@@ -214,6 +214,8 @@ export interface OrganizationSignInProof {
   token: string
   /** Epoch ms when the organization sign-in ends, not when this proof stops being accepted; the account must not outlive it. */
   expiresAt: number
+  /** How the person signed in (the sign-in provider's `method.id`), when it names one; client-reported and unverified. */
+  method?: string
 }
 
 /**

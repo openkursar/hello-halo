@@ -91,9 +91,11 @@ A build that declares the provider's type in `enterpriseIdentity.modelAccounts`
 signs its account in without a window. The host passes a proof of the
 organization sign-in, issued for the account's `audience` and never stored;
 the provider exchanges it at its own server and returns the same result as
-`completeLogin`. The host calls it again to renew, passing the current access
-token; a renewal may leave out the model list. The account must not outlive
-`proof.expiresAt`, and `logout` receives the account's config (with
+`completeLogin`. `proof.method` names how the person signed in when the
+sign-in provider reports a `method.id`; the client reports it unverified, so
+treat it as a record, not as proof of how the person signed in. The host calls
+it again to renew, passing the current access token; a renewal may leave out
+the model list. The account must not outlive `proof.expiresAt`, and `logout` receives the account's config (with
 `managedBy: 'organization'`) so its token can be revoked. `startLogin` stays
 the provider's own login and is never redirected to the organization; in such a
 build it signs in the organization's account too, whose config then comes

@@ -794,6 +794,14 @@ describe('organization model account credentials', () => {
     await expect(service.issueAccountCredential('bad audience', 'intranet')).resolves.toBeUndefined()
   })
 
+  it('names the way the person signed in only when the provider gives a usable id', async () => {
+    provider.current = { ...active(), method: { label: 'Phone scan', id: 'qr_scan' } }
+    const service = newService({ bindings: [] })
+    await expect(service.issueAccountCredential('model', 'intranet')).resolves.toMatchObject({ token: 'mock-model', method: 'qr_scan' })
+    provider.set({ ...active(), method: { label: 'Phone scan', id: 'not valid!' } })
+    await expect(service.issueAccountCredential('model', 'intranet')).resolves.not.toHaveProperty('method')
+  })
+
   it('issues nothing while signed out, and drops an issue the sign-out overtook', async () => {
     const service = newService({ bindings: [] })
     await expect(service.issueAccountCredential('model', 'intranet')).resolves.toBeUndefined()

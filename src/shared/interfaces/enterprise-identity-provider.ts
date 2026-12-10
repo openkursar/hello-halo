@@ -52,8 +52,13 @@ export interface OrgProviderSnapshot {
   subject?: string
   /** Display only; never given to the model. */
   account?: { displayName: string; username?: string }
-  /** Display only: how the person signed in, when the provider offers more than one way. */
-  method?: { label: string | Record<string, string> }
+  /**
+   * How the person signed in, when the provider offers more than one way. The
+   * label is display only; a valid `id` (1-32 of [A-Za-z0-9_-]; otherwise
+   * ignored) is passed unverified with model account proofs, so the account's
+   * server can tell the ways apart.
+   */
+  method?: { label: string | Record<string, string>; id?: string }
   /** Capabilities obtained in this or an earlier sign-in; an absent id was never obtained. */
   capabilities: Record<string, OrgCapabilityState>
 }
