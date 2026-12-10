@@ -59,7 +59,7 @@ if (TEST_API_KEY && (!TEST_API_URL || !TEST_MODEL || !TEST_PROVIDER)) {
 }
 
 // Types for the fixture
-type TestSdkEngine = 'anthropic' | 'halo' | 'codex' | 'dsh'
+type TestSdkEngine = 'anthropic' | 'halo' | 'codex' | 'dsh' | 'pi'
 
 interface ElectronFixtures {
   appStoreRegistries: RegistrySource[] | undefined

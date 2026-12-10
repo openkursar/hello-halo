@@ -11,8 +11,8 @@ vi.mock('../../../src/renderer/i18n', () => ({
 import { groupIncompatibleEngines } from '../../../src/renderer/components/ai-config/engine-choices'
 import { EngineAccountNotes } from '../../../src/renderer/components/ai-config/EngineAccountNotes'
 
-const ALL: EngineId[] = ['anthropic', 'halo', 'codex', 'dsh']
-const labels: Record<EngineId, string> = { anthropic: 'Claude Code', halo: 'Halo SDK', codex: 'Codex SDK', dsh: 'DeepSeek dsh' }
+const ALL: EngineId[] = ['anthropic', 'halo', 'codex', 'dsh', 'pi']
+const labels: Record<EngineId, string> = { anthropic: 'Claude Code', halo: 'Halo SDK', codex: 'Codex SDK', dsh: 'DeepSeek dsh', pi: 'Pi' }
 const anthropicAccount = { provider: 'halo-cloud', authType: 'oauth', apiType: 'anthropic' }
 const delegatedAccount = { provider: 'claude-code', authType: 'delegated' }
 
@@ -21,7 +21,7 @@ describe('which greyed-out engines get a reason', () => {
     expect(groupIncompatibleEngines(ALL, anthropicAccount, 'halo')).toEqual([{ code: 'codex-unsupported-protocol', engineIds: ['codex'] }])
   })
   it('groups every engine a Claude Code-only account rules out under one reason', () => {
-    expect(groupIncompatibleEngines(ALL, delegatedAccount, 'anthropic')).toEqual([{ code: 'delegated-requires-cc', engineIds: ['halo', 'codex', 'dsh'] }])
+    expect(groupIncompatibleEngines(ALL, delegatedAccount, 'anthropic')).toEqual([{ code: 'delegated-requires-cc', engineIds: ['halo', 'codex', 'dsh', 'pi'] }])
   })
   it('leaves out the chosen engine and its reason, which the picker already explains', () => {
     expect(groupIncompatibleEngines(ALL, delegatedAccount, 'halo')).toEqual([])
@@ -43,7 +43,7 @@ describe('the reason shown under an engine picker', () => {
     expect(render(anthropicAccount, 'halo')).toContain('Codex SDK needs an OpenAI-compatible model account (Chat Completions or Responses).')
   })
   it('names all the engines a Claude Code-only account cannot use in one sentence', () => {
-    expect(render(delegatedAccount, 'anthropic')).toContain('This model account works only with Claude Code, so Halo SDK, Codex SDK, and DeepSeek dsh cannot be used.')
+    expect(render(delegatedAccount, 'anthropic')).toContain('This model account works only with Claude Code, so Halo SDK, Codex SDK, DeepSeek dsh, and Pi cannot be used.')
   })
   it('renders nothing when there is nothing to explain', () => {
     expect(render(null, 'halo')).toBe('')

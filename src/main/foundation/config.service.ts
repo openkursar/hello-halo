@@ -814,9 +814,9 @@ interface HaloConfig {
     configDirMode?: 'halo' | 'cc' | 'custom'
     customConfigDir?: string
     /** Default for new work; an absent legacy choice uses Halo. */
-    sdkEngine?: 'anthropic' | 'halo' | 'codex' | 'dsh'
+    sdkEngine?: 'anthropic' | 'halo' | 'codex' | 'dsh' | 'pi'
     /** Default that legacy sessions used before the first live default-engine change. */
-    legacySdkEngine?: 'anthropic' | 'halo' | 'codex' | 'dsh'
+    legacySdkEngine?: 'anthropic' | 'halo' | 'codex' | 'dsh' | 'pi'
     ccRuntime?: CcRuntimeConfig
     codexRuntime?: RuntimeConfig
     /** Enable Digital Humans MCP tools (automation app management) */

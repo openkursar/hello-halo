@@ -18,6 +18,7 @@ import { useAppStore } from '../../stores/app.store'
 import { DEFAULT_DISABLED_TOOLS } from '../../../shared/constants/disabled-tools'
 import { DEFAULT_MAX_TURNS } from '../../../shared/constants/agent-limits'
 import { hasExplicitCcSelection } from '../../../shared/types/cc-runtime'
+import { ENGINE_IDS } from '../../../shared/types/engine'
 import {
   DEFAULT_MAX_RESIDENT_SESSIONS,
   MAX_MAX_RESIDENT_SESSIONS,
@@ -38,8 +39,9 @@ import { saveTeamCircuitLimitChange } from './team-circuit-limits'
  * Engine order shown in the selector. Labels and descriptions stay at the
  * render site as `t()` literals — i18next-parser only extracts literal keys,
  * so moving the copy into this table would drop the existing translations.
+ * Derived from the shared ENGINE_IDS so a new engine cannot be forgotten here.
  */
-const ENGINE_IDS: readonly EngineId[] = ['halo', 'anthropic', 'codex', 'dsh']
+const ENGINE_ORDER: readonly EngineId[] = ['halo', ...ENGINE_IDS.filter(id => id !== 'halo')]
 
 // ─── Built-in MCP Extensions ────────────────────────────────────────────────────
 
@@ -228,6 +230,10 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
     dsh: {
       title: t('DeepSeek dsh'),
       description: t('Powered by the open-source DeepSeek dsh runtime, which upstream is still changing and has not stabilized. Best used with DeepSeek models. Experimental.'),
+    },
+    pi: {
+      title: t('Pi'),
+      description: t('Runs the pi agent (pi.dev) installed on this computer — Halo finds your local install and drives it directly, using your own pi login, skills and configuration. Best used with Claude models. Experimental.'),
     },
   }
 
@@ -467,7 +473,7 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
           )}
 
           <div className="space-y-2">
-            {ENGINE_IDS.map(engineId => {
+            {ENGINE_ORDER.map(engineId => {
               if (!localRuntimeSetup && (engineId === 'anthropic' || engineId === 'codex')) return null
               const copy = ENGINE_COPY[engineId]
               // The active engine stays selectable even if its runtime went

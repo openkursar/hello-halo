@@ -2797,6 +2797,8 @@
   "Permission control is on by default in this build — you have turned it off, so everyone has full access.": "Le contrôle des permissions est activé par défaut dans cette version — vous l’avez désactivé, tout le monde a donc un accès complet.",
   "Permissions": "Permissions",
   "Persistent memory across runs (memory.md)": "Mémoire persistante entre les exécutions (memory.md)",
+  "Pi": "",
+  "Runs the pi agent (pi.dev) installed on this computer — Halo finds your local install and drives it directly, using your own pi login, skills and configuration. Best used with Claude models. Experimental.": "",
   "Pick a digital human to share": "Choisissez un humain numérique à partager",
   "Pick a skill to share": "Choisissez une compétence à partager",
   "Pick two different members.": "Choisissez deux membres différents.",
