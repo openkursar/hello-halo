@@ -27,9 +27,7 @@ const availabilityMock = vi.hoisted(() => vi.fn().mockResolvedValue([
 vi.mock('../../../../../src/main/services/agent/observability/exporter', () => ({ getExporter: getExporterMock }))
 vi.mock('../../../../../src/main/services/agent/observability/observability-settings', () => ({
   resolveObservability: resolveMock,
-  registerObservabilityOverrideProvider: vi.fn(),
   redactedPublicKey: vi.fn(() => '(pk…)'),
-  __resetObservabilityOverrideProviderForTests: vi.fn(),
 }))
 vi.mock('../../../../../src/main/services/agent/engine-availability', () => ({ getEngineAvailability: availabilityMock }))
 
@@ -265,6 +263,112 @@ describe('createTurnObserver', () => {
       expect(ids.has(trace.id)).toBe(false)
       ids.add(trace.id)
     }
+  })
+})
+
+describe('engine envelope shapes (regression locks)', () => {
+  it('codex: per-block envelopes sharing one message id stay in one open call', async () => {
+    // Real codex order: init → message_start → stream events → one aggregate
+    // envelope per completed block, ALL with the same message id → tool_result.
+    const obs = createTurnObserver({ spaceId: 's', conversationId: 'c', engineId: 'codex', displayModel: 'gpt-x' })
+    obs.onFrame({ type: 'system', subtype: 'init', session_id: 's1', model: 'gpt-x' })
+    obs.onFrame({ type: 'stream_event', event: { type: 'message_start', message: { id: 'M', model: 'gpt-x' } } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Let me look. ' } } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } })
+    obs.onFrame({ type: 'assistant', message: { id: 'M', model: 'gpt-x', content: [{ type: 'text', text: 'Let me look. ' }] } }) // suppressed-live duplicate
+    obs.onFrame({ type: 'assistant', message: { id: 'M', content: [{ type: 'tool_use', id: 'tu-1', name: 'shell', input: { command: 'ls' } }] } })
+    obs.onFrame({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu-1', content: 'a.ts', is_error: false }] } })
+    obs.onFrame({ type: 'assistant', message: { id: 'M', content: [{ type: 'text', text: 'Found it.' }] } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'message_delta', usage: { input_tokens: 30, output_tokens: 12 } } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'message_stop' } })
+    obs.onFrame({ type: 'result', subtype: 'success' })
+    obs.onTurnEnd({ finalContent: 'Let me look. Found it.' })
+    await flushed()
+
+    const trace = lastTrace()
+    expect(trace.generations).toHaveLength(1) // no phantom per-block generations
+    expect(trace.generations[0].output).toBe('Let me look. Found it.') // per-block envelopes append into the call
+    expect(trace.generations[0].usage).toEqual({ input: 30, output: 12, total: 42 }) // message_delta kept
+    expect(trace.toolCalls).toHaveLength(1)
+    expect(trace.toolCalls[0].name).toBe('shell')
+    expect(trace.toolCalls[0].input).toEqual({ command: 'ls' })
+    expect(trace.toolCalls[0].output).toBe('a.ts')
+  })
+
+  it('dsh: per-block envelopes with fresh ids continue the open step', async () => {
+    // Real dsh order: message_start per step → aggregate envelope per block,
+    // each with a NEW id, tool_use included → usage chunk → next step.
+    const obs = createTurnObserver({ spaceId: 's', conversationId: 'c', engineId: 'dsh', displayModel: 'dsh-model' })
+    obs.onFrame({ type: 'system', subtype: 'init', session_id: 's1', model: 'dsh-model' })
+    obs.onFrame({ type: 'stream_event', event: { type: 'message_start', message: { id: 'step-1', model: 'dsh-model' } } })
+    obs.onFrame({ type: 'assistant', message: { id: 'dsh-msg-1', content: [{ type: 'text', text: 'checking… ' }] } })
+    obs.onFrame({ type: 'assistant', message: { id: 'dsh-msg-2', content: [{ type: 'tool_use', id: 'tu-9', name: 'Read', input: { path: 'a.ts' } }] } })
+    obs.onFrame({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu-9', content: 'file text', is_error: false }] } })
+    obs.onFrame({ type: 'assistant', message: { id: 'dsh-msg-3', content: [{ type: 'text', text: 'done' }] } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'message_delta', usage: { input_tokens: 50, output_tokens: 7, cache_read_input_tokens: 4 } } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'message_stop' } })
+    obs.onFrame({ type: 'result', subtype: 'success' })
+    obs.onTurnEnd({ finalContent: 'checking… done' })
+    await flushed()
+
+    const trace = lastTrace()
+    expect(trace.generations).toHaveLength(1) // the single step, no phantom generations
+    expect(trace.generations[0].output).toBe('checking… done')
+    expect(trace.generations[0].usage).toEqual({ input: 50, output: 7, total: 57, cacheRead: 4 })
+    expect(trace.toolCalls).toHaveLength(1)
+    expect(trace.toolCalls[0].generationId).toBe(trace.generations[0].id)
+  })
+
+  it('skips assistant and stream_event frames carrying parent_tool_use_id', async () => {
+    const obs = createTurnObserver({ spaceId: 's', conversationId: 'c', engineId: 'anthropic', displayModel: 'm' })
+    obs.onFrame({ type: 'system', subtype: 'init', session_id: 's1' })
+    obs.onFrame({ type: 'assistant', parent_tool_use_id: 'tu-parent', message: { id: 'sub-1', content: [{ type: 'text', text: 'subagent work' }], usage: { input_tokens: 9, output_tokens: 2 } } })
+    obs.onFrame({ type: 'stream_event', parent_tool_use_id: 'tu-parent', event: { type: 'message_start', message: { id: 'sub-2' } } })
+    obs.onFrame({ type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'top-level answer' }] } })
+    obs.onFrame({ type: 'result', subtype: 'success' })
+    obs.onTurnEnd({ finalContent: 'top-level answer' })
+    await flushed()
+
+    const trace = lastTrace()
+    expect(trace.generations).toHaveLength(1)
+    expect(trace.generations[0].model).not.toBe('sub-1')
+    expect(trace.generations[0].output).toBe('top-level answer')
+    expect(trace.generations[0].usage).toBeUndefined() // subagent usage never applied
+  })
+
+  it('records the turn outcome in metadata.status', async () => {
+    const obs = createTurnObserver({ spaceId: 's', conversationId: 'c', engineId: 'halo', displayModel: 'm' })
+    obs.onFrame({ type: 'system', subtype: 'init', session_id: 's1' })
+    obs.onFrame({ type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'partial' }] } })
+    obs.onFrame({ type: 'result', subtype: 'error_during_execution' })
+    obs.onTurnEnd({ finalContent: 'partial', isInterrupted: true })
+    await flushed()
+    expect(lastTrace().metadata.status).toBe('interrupted')
+  })
+
+  it('honours explicit appId and channel overrides (automation runs)', async () => {
+    const obs = createTurnObserver({
+      spaceId: 'space-9',
+      conversationId: 'app-run:dh-7:run-1',
+      engineId: 'halo',
+      displayModel: 'unknown',
+      messageContent: 'do the scheduled thing',
+      appId: 'dh-7',
+      channel: 'automation',
+    })
+    obs.onFrame({ type: 'system', subtype: 'init', session_id: 's1', model: 'halo-x' })
+    obs.onFrame({ type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'scheduled work done' }] } })
+    obs.onFrame({ type: 'result', subtype: 'success' })
+    obs.onTurnEnd({ finalContent: 'scheduled work done' })
+    await flushed()
+
+    const trace = lastTrace()
+    expect(resolveMock).toHaveBeenCalledWith('dh-7') // scope override applied through the app id
+    expect(trace.metadata.appId).toBe('dh-7')
+    expect(trace.metadata.channel).toBe('automation')
+    expect(trace.metadata.spaceId).toBe('space-9')
+    expect(trace.metadata.status).toBe('ok')
   })
 })
 

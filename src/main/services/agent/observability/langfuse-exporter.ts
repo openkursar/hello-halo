@@ -1,47 +1,38 @@
 /**
- * Observability — exporter contract ([C] in the three-layer design) and the
- * default Langfuse Ingestion API implementation.
+ * Observability — default exporter: Langfuse Ingestion API.
  *
- * Reliability contract (these exist because the failure modes are silent —
- * the pitlist from production, encoded as behavior + tests):
- * 1. Batching is chunked: at most 40 events AND at most 400KB per request.
- *    Langfuse silently drops over-limit batches (success response, nothing
- *    persisted). Chunks are sent in order with a small sleep between them.
- * 2. trace-create for a trace precedes its child observations in the batch
- *    order, otherwise children are accepted but never attached.
- * 3. Observation ids are globally unique and embed the trace id (see
- *    model.ts) because observation-create IGNORES an existing id instead of
- *    updating it — a retried event must carry the same id and never collide
- *    with another trace's.
- * 4. Write-after-read: after a batch is accepted, the trace is fetched back.
- *    Not readable => the turn stays in the pending queue and is retried with
- *    the next export; after MAX_ATTEMPTS it is dropped with a warning.
- * 5. The secret key never appears in any log line; diagnostics show at most
- *    the public key's first 8 characters.
+ * POST /api/public/ingestion with Basic auth (publicKey:secretKey). Chosen as
+ * the primary path because its semantics are explicit and stable — raw
+ * input/output/usage fields — and do not ride on gen_ai semantic-convention
+ * version differences. OTLP is the optional second channel (otlp-exporter.ts).
+ *
+ * Reliability contract lives in exporter.ts and is implemented here:
+ * chunking, trace-create ordering (buildIngestionEvents), retry queue with
+ * write-after-read, and redaction.
  */
 
 import type { LangfuseObservabilityConfig } from '../../../../shared/types/observability'
 import type { NormalizedGeneration, NormalizedToolCall, NormalizedTrace } from './model'
+import {
+  FETCH_TIMEOUT_MS,
+  MAX_ATTEMPTS,
+  MAX_CHUNK_BYTES,
+  MAX_EVENTS_PER_CHUNK,
+  MAX_PENDING_TRACES,
+  type ObservabilityExporter,
+} from './exporter'
 import { redactedPublicKey } from './observability-settings'
 
-export interface ObservabilityExporter {
-  readonly kind: 'ingestion' | 'otlp'
-  /**
-   * Export one turn trace. Resolves when the trace is confirmed persisted
-   * ('synced') or queued for a later retry — never throws into the caller;
-   * the stream must never break because reporting did.
-   */
-  export(trace: NormalizedTrace): Promise<void>
-  /** Flush pending retries (best effort). Called at shutdown. */
-  dispose(): Promise<void>
-}
+export {
+  MAX_ATTEMPTS,
+  MAX_CHUNK_BYTES,
+  MAX_EVENTS_PER_CHUNK,
+  MAX_PENDING_TRACES,
+  type ObservabilityExporter,
+} from './exporter'
 
-export const MAX_EVENTS_PER_CHUNK = 40
-export const MAX_CHUNK_BYTES = 400 * 1024
 /** Pause between chunks so the receiver can drain — the silent-drop pitfall pairs size with rate. */
 const DEFAULT_CHUNK_SLEEP_MS = 100
-/** Attempts (initial send + retries) before a trace is dropped with a warning. */
-export const MAX_ATTEMPTS = 3
 
 interface IngestionEvent {
   id: string
@@ -64,17 +55,50 @@ export function chunkEvents(events: IngestionEvent[]): IngestionEvent[][] {
   let current: IngestionEvent[] = []
   let currentBytes = 0
   for (const event of events) {
-    const size = byteSize(event)
+    const sized = truncateOversizedEvent(event)
+    const size = byteSize(sized)
     if (current.length > 0 && (current.length >= MAX_EVENTS_PER_CHUNK || currentBytes + size > MAX_CHUNK_BYTES)) {
       chunks.push(current)
       current = []
       currentBytes = 0
     }
-    current.push(event)
+    current.push(sized)
     currentBytes += size
   }
   if (current.length > 0) chunks.push(current)
   return chunks
+}
+
+/**
+ * One event larger than the chunk limit would otherwise travel alone, be
+ * retried, and be dropped — losing the whole trace. Truncate the payload
+ * strings (output first, then input) until the event fits.
+ */
+export function truncateOversizedEvent(event: IngestionEvent): IngestionEvent {
+  if (byteSize(event) <= MAX_CHUNK_BYTES) return event
+  const body = { ...event.body }
+  for (const field of ['output', 'input']) {
+    const value = body[field]
+    if (typeof value !== 'string' || !value) continue
+    const marker = (kept: number) => `…[truncated; ${value.length - kept} of ${value.length} chars dropped]`
+    let lo = 0
+    let hi = value.length
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1
+      body[field] = value.slice(0, mid) + marker(mid)
+      if (byteSize({ ...event, body }) <= MAX_CHUNK_BYTES) lo = mid
+      else hi = mid - 1
+    }
+    body[field] = value.slice(0, lo) + marker(lo)
+    if (byteSize({ ...event, body }) <= MAX_CHUNK_BYTES) {
+      console.warn(`[Observability] Truncated oversized ${event.type} payload (${value.length} chars)`)
+      return { ...event, body }
+    }
+  }
+  // Non-string payloads over the limit (e.g. a huge structured tool input)
+  // cannot be shrunk here; they travel alone and drop after MAX_ATTEMPTS.
+  console.warn(`[Observability] Event over ${MAX_CHUNK_BYTES}B is not shrinkable — may be dropped`)
+  return { ...event, body }
 }
 
 function usageBody(gen: NormalizedGeneration): Record<string, unknown> | undefined {
@@ -161,7 +185,8 @@ interface PendingTrace {
 export class LangfuseIngestionExporter implements ObservabilityExporter {
   readonly kind = 'ingestion' as const
   private readonly pending: PendingTrace[] = []
-  private exporting = false
+  /** Serialize drain loops (export calls and dispose share one). */
+  private drainPromise: Promise<void> | null = null
 
   constructor(
     private readonly config: LangfuseObservabilityConfig,
@@ -178,23 +203,31 @@ export class LangfuseIngestionExporter implements ObservabilityExporter {
     return `Basic ${Buffer.from(`${this.config.publicKey ?? ''}:${this.config.secretKey ?? ''}`, 'utf8').toString('base64')}`
   }
 
-  async export(trace: NormalizedTrace): Promise<void> {
+  export(trace: NormalizedTrace): Promise<void> {
     if (!this.config.publicKey) {
       console.warn('[Observability] ingestion format needs a public key — turn reporting skipped')
-      return
+      return Promise.resolve()
+    }
+    if (this.pending.length >= MAX_PENDING_TRACES) {
+      // Full turn content queues in memory; bound it by dropping the oldest.
+      const dropped = this.pending.shift()
+      console.warn(`[Observability] Pending queue full — dropping oldest trace ${dropped?.trace.id}`)
     }
     this.pending.push({ trace, attempts: 0 })
-    // Serialize export rounds: a turn end must never race another turn's retry drain.
-    if (this.exporting) return
-    this.exporting = true
-    try {
-      await this.drain()
-    } finally {
-      this.exporting = false
-    }
+    return this.ensureDrain()
   }
 
-  private async drain(): Promise<void> {
+  /** One drain loop at a time, shared by exports and dispose (re-entrancy-safe). */
+  private ensureDrain(): Promise<void> {
+    if (!this.drainPromise) {
+      this.drainPromise = this.drainLoop().finally(() => {
+        this.drainPromise = null
+      })
+    }
+    return this.drainPromise
+  }
+
+  private async drainLoop(): Promise<void> {
     while (this.pending.length > 0) {
       const entry = this.pending[0]
       entry.attempts += 1
@@ -208,7 +241,7 @@ export class LangfuseIngestionExporter implements ObservabilityExporter {
         this.pending.shift()
         continue
       }
-      // Not synced: leave at the head; the next export call retries it.
+      // Not synced: leave at the head; the next export call or dispose retries it.
       break
     }
   }
@@ -236,6 +269,7 @@ export class LangfuseIngestionExporter implements ObservabilityExporter {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: this.authHeader() },
       body: JSON.stringify({ batch: events }),
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     })
     if (response.status < 200 || response.status >= 300) {
       // 401 here is almost always an organization-level key used where a project key was required.
@@ -261,6 +295,7 @@ export class LangfuseIngestionExporter implements ObservabilityExporter {
     const response = await this.fetchImpl(`${this.baseUrl}/api/public/traces/${traceId}`, {
       method: 'GET',
       headers: { Authorization: this.authHeader() },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     })
     if (response.status === 200) return true
     if (response.status === 404) return false
@@ -268,7 +303,7 @@ export class LangfuseIngestionExporter implements ObservabilityExporter {
     return false
   }
 
-  async dispose(): Promise<void> {
-    await this.drain()
+  dispose(): Promise<void> {
+    return this.ensureDrain()
   }
 }

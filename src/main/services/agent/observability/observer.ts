@@ -1,16 +1,24 @@
 /**
- * Observability — turn observer ([A] in the three-layer design).
+ * Observability — turn observer.
  *
  * Converts the normalized CC-frame stream of ONE turn into the normalized
- * trace model ([B], model.ts) and hands it to the exporter ([C]). This module
- * is engine-agnostic by construction: every engine adapter already translates
+ * trace model (model.ts) and hands it to the exporter. This module is
+ * engine-agnostic by construction: every engine adapter already translates
  * its native protocol into the CC frame shape before the stream processor
  * runs, so a new engine needs NO code here — the frame contract is the
  * integration surface.
  *
- * Hook points (wired in stream-processor.ts):
+ * Hook points (wired in stream-processor.ts and apps/runtime/execute.ts):
  *   onFrame    — every raw SDK message of the turn, including drain frames
- *   onTurnEnd  — the turn's StreamResult
+ *   onTurnEnd  — the turn's result summary
+ *
+ * Envelope semantics worth knowing (locked by replay tests):
+ * - One envelope per API response (cc, halo): the envelope upgrades the
+ *   stream-event-built generation (final usage, missing output) and never
+ *   closes it — some engines emit several envelopes per message id.
+ * - One envelope per completed block (codex reuses one message id, dsh mints
+ *   a fresh id each): while a generation is open, an unknown id continues it
+ *   instead of synthesizing a phantom generation per block.
  *
  * The observer never throws and never blocks the stream: export is fire-and-
  * forget with all failures logged and retried by the exporter.
@@ -32,6 +40,10 @@ export interface TurnContext {
   displayModel: string
   /** Set for legacy callers that own the full send lifecycle; consumer-sent turns leave it undefined. */
   messageContent?: string
+  /** Explicit owning app for surfaces whose conversation id carries no app-chat key (automation runs). */
+  appId?: string
+  /** Explicit channel override (e.g. 'automation'); defaults to the conversation-key derivation. */
+  channel?: string
 }
 
 /** Minimal end-of-turn shape — deliberately NOT imported from stream-processor (that would be a cycle). */
@@ -80,7 +92,8 @@ const NOOP_OBSERVER: TurnObserver = Object.freeze({
 })
 
 export function createTurnObserver(ctx: TurnContext): TurnObserver {
-  const { appId } = deriveAnalyticsSource(ctx.conversationId)
+  const derived = deriveAnalyticsSource(ctx.conversationId)
+  const appId = ctx.appId ?? derived.appId
   const resolved = resolveObservability(appId)
   if (!resolved.enabled) return NOOP_OBSERVER
   return new RecordingObserver(ctx, appId)
@@ -195,6 +208,11 @@ class RecordingObserver implements TurnObserver {
   onFrame(msg: unknown): void {
     const frame = asRecord(msg)
     if (!frame || typeof frame.type !== 'string') return
+    // Frames tagged with a parent tool call belong to a Task subagent's own
+    // stream. Reporting them here would create top-level records that never
+    // receive their results — the same rule onUser applies to tool_result
+    // deliveries, applied symmetrically to every frame kind.
+    if (frame.parent_tool_use_id != null) return
     switch (frame.type) {
       case 'system': this.onSystem(frame); return
       case 'user': this.onUser(frame); return
@@ -216,16 +234,12 @@ class RecordingObserver implements TurnObserver {
     const message = asRecord(frame.message)
     if (!message) return
     const content = message.content
-    // Tool results delivered by the engine ride `user` frames. Results inside
-    // a parent_tool_use_id frame belong to a Task subagent's own stream —
-    // their ids are not ours to attach.
-    const isSubagentFrame = frame.parent_tool_use_id != null
     if (Array.isArray(content)) {
       for (const raw of content) {
         const block = asRecord(raw)
         if (!block) continue
         if (block.type === 'tool_result') {
-          if (isSubagentFrame) continue
+          // parent_tool_use_id frames never reach here (filtered at onFrame).
           const tool = typeof block.tool_use_id === 'string' ? this.toolByBlockId.get(block.tool_use_id) : undefined
           if (tool) {
             tool.output = extractToolOutput(block)
@@ -253,6 +267,9 @@ class RecordingObserver implements TurnObserver {
         const message = asRecord(event.message)
         const messageId = typeof message?.id === 'string' ? message.id : undefined
         const model = (typeof message?.model === 'string' && message.model) ? message.model : (this.model ?? this.ctx.displayModel)
+        // A new message_start is a new call boundary: close the previous open
+        // generation so interleaved calls never share one.
+        if (this.openGen) this.closeGen(this.openGen, new Date().toISOString())
         this.openGen = this.newGeneration(messageId, model, new Date().toISOString())
         return
       }
@@ -335,9 +352,10 @@ class RecordingObserver implements TurnObserver {
   }
 
   private onAssistant(frame: AnyRecord): void {
-    // Aggregated envelope per API response. When stream_event frames already
-    // built this message, the envelope only upgrades (final usage, missing
-    // output); blocks are never rebuilt — that would double-count.
+    // Aggregated envelope per API response (cc, halo) or per completed block
+    // (codex reuses one message id for all blocks of a call; dsh mints a fresh
+    // id per block). Both shapes are folded into the currently tracked call
+    // instead of synthesizing a generation per envelope.
     const message = asRecord(frame.message)
     if (!message) return
     const messageId = typeof message.id === 'string' ? message.id : undefined
@@ -345,24 +363,57 @@ class RecordingObserver implements TurnObserver {
     const model = (typeof message.model === 'string' && message.model) ? message.model : undefined
     this.model ??= model
     const now = new Date().toISOString()
+    const content = Array.isArray(message.content) ? message.content : []
     const existing = messageId ? this.genByMessageId.get(messageId) : undefined
 
     if (existing) {
       if (usage) existing.usage = usage // stream-end counts override mid-stream snapshots
       existing.model ??= model
-      if (existing.output === undefined || existing.output === '') {
-        existing.output = extractText(message.content)
+      // Append text/thinking the envelope carries beyond what stream events
+      // already gave (codex emits one envelope per completed block under the
+      // same id); the tail-check keeps the aggregate envelope from doubling
+      // what content_block events already accumulated.
+      const text = extractText(content)
+      if (text) {
+        if (!existing.output) existing.output = text
+        else if (!existing.output.endsWith(text)) existing.output += text
       }
-      this.closeGen(existing, now)
-      if (this.openGen === existing) this.openGen = null
+      const existingThinking = this.extractThinking(content)
+      if (existingThinking) {
+        if (!existing.thinking) existing.thinking = existingThinking
+        else if (!existing.thinking.endsWith(existingThinking)) existing.thinking += existingThinking
+      }
+      this.ingestToolBlocks(existing, content, now)
+      // Never close here: the call may still be streaming (envelopes arrive
+      // per block); only message_stop or the turn end closes a generation.
       return
     }
 
-    // No stream_event preamble: synthesize the generation from the envelope.
-    // Aggregated envelopes carry no timing; approximate with a point in time
-    // (the whole-turn single-generation case gets the turn interval instead —
+    if (this.openGen) {
+      // A block-completed envelope whose id we have not seen continues the
+      // open call (dsh's per-block ids). Synthesizing a new generation per
+      // envelope would invent model calls that never happened.
+      const gen = this.openGen
+      if (usage) gen.usage = usage
+      gen.model ??= model
+      const text = extractText(content)
+      if (text) {
+        if (!gen.output) gen.output = text
+        else if (!gen.output.endsWith(text)) gen.output += text
+      }
+      const thinking = this.extractThinking(content)
+      if (thinking) {
+        if (!gen.thinking) gen.thinking = thinking
+        else if (!gen.thinking.endsWith(thinking)) gen.thinking += thinking
+      }
+      this.ingestToolBlocks(gen, content, now)
+      return
+    }
+
+    // No open call: synthesize the generation from the envelope. Aggregated
+    // envelopes carry no timing; approximate with a point in time (the
+    // whole-turn single-generation case gets the turn interval instead —
     // see onResult/onTurnEnd).
-    const content = Array.isArray(message.content) ? message.content : []
     const textParts: string[] = []
     let thinking: string | undefined
     let sawToolUse = false
@@ -382,22 +433,37 @@ class RecordingObserver implements TurnObserver {
     gen.endedAt = now
     gen.usage = usage
     gen.thinking = thinking
+    this.ingestToolBlocks(gen, content, now)
+    if (textParts.length > 0) gen.output = textParts.join('\n')
+  }
+
+  private extractThinking(content: unknown[]): string | undefined {
+    const parts: string[] = []
+    for (const raw of content) {
+      const block = asRecord(raw)
+      if (block?.type === 'thinking' && typeof block.thinking === 'string') parts.push(block.thinking)
+    }
+    return parts.length > 0 ? parts.join('\n') : undefined
+  }
+
+  /** Attach envelope tool_use blocks to a generation, deduped by tool id. */
+  private ingestToolBlocks(gen: NormalizedGeneration, content: unknown[], at: string): void {
     for (const raw of content) {
       const block = asRecord(raw)
       if (!block || block.type !== 'tool_use') continue
+      if (typeof block.id === 'string' && block.id && this.toolByBlockId.has(block.id)) continue
       const tool: NormalizedToolCall = {
         id: this.nextId('tool'),
         traceId: this.traceId,
         generationId: gen.id,
         name: typeof block.name === 'string' && block.name ? block.name : 'unknown',
-        startedAt: now,
-        endedAt: now,
+        startedAt: at,
+        endedAt: at,
         ...(block.input !== undefined && { input: block.input }),
       }
       this.toolCalls.push(tool)
       if (typeof block.id === 'string' && block.id) this.toolByBlockId.set(block.id, tool)
     }
-    if (textParts.length > 0) gen.output = textParts.join('\n')
   }
 
   private onResult(frame: AnyRecord): void {
@@ -451,8 +517,10 @@ class RecordingObserver implements TurnObserver {
     }
 
     const { source, channel } = deriveAnalyticsSource(this.ctx.conversationId)
-    // `source` ('agent' | 'app-chat') folds into channel when no finer channel exists.
-    const traceChannel = channel ?? (source === 'app-chat' ? 'native' : undefined)
+    // `source` ('agent' | 'app-chat') folds into channel when no finer channel exists;
+    // an explicit override (e.g. automation runs) wins over the key derivation.
+    const traceChannel = this.ctx.channel ?? channel ?? (source === 'app-chat' ? 'native' : undefined)
+    const status = info.endedQuietly ? 'quiet' : info.wasAborted ? 'aborted' : info.isInterrupted ? 'interrupted' : 'ok'
     const trace: NormalizedTrace = {
       id: this.traceId,
       name,
@@ -463,6 +531,7 @@ class RecordingObserver implements TurnObserver {
       ...(this.sessionId && { sessionId: this.sessionId }),
       metadata: {
         engine: this.ctx.engineId ?? 'unknown',
+        status,
         ...(this.appId && { appId: this.appId }),
         spaceId: this.ctx.spaceId,
         ...(traceChannel && { channel: traceChannel }),

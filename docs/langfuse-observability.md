@@ -17,14 +17,18 @@ OTLP-compatible collector.
 | Field | Meaning |
 |---|---|
 | Enable | Master switch, default off. Applies to new turns. |
-| Base URL | Langfuse host (e.g. `http://10.32.32.77`) or an OTLP host (e.g. `https://api.smith.langchain.com`). |
+| Base URL | Langfuse host (e.g. `https://cloud.langfuse.com` or a self-hosted installation) or an OTLP host (e.g. `https://api.smith.langchain.com`). |
 | Public Key | Langfuse `pk-lf-...`. In OTLP format it is sent as the `Langsmith-Project` header (project name). |
 | Secret Key | Langfuse `sk-lf-...` or LangSmith `lsv2_...`. Encrypted at rest (`gmcred:v2:`) and masked to `***` on every output path; diagnostics show at most the public key's first 8 characters. |
 | Wire format | `Langfuse Ingestion API` (default) or `OTLP / HTTP`. |
 
 **Scope**: digital-human override > global > off. Each digital human can
 follow the global switch, force reporting on, or force it off
-(its settings → Advanced). Connection fields are global only.
+(its settings → Advanced). Connection fields are global only. Turning a
+digital human on asks the same privacy confirmation as the global switch.
+The enable toggle itself is guarded: without a Base URL, Secret Key (and
+Public Key for the ingestion format) it refuses with an inline hint instead
+of silently skipping every turn.
 
 ## Architecture
 
@@ -37,10 +41,12 @@ engine adapters (already normalized to CC frames)
 ```
 
 The tap lives in `processStream` (`stream-processor.ts`), the single point
-where every engine's normalized frames and every surface (space chat,
-digital-human chat, automation runs) already converge. **No engine-specific
+where every engine's normalized frames and the chat surfaces (space chat,
+digital-human chat) already converge; automation runs read the engine
+headlessly, so `apps/runtime/execute.ts` wires the same observer at its read
+loop with the owning app id and the `automation` channel. **No engine-specific
 reporting code exists, by design**: a new engine needs zero changes here — its
-adapter's normalized frames flow through [A][B][C] unchanged. Engine-native
+adapter's normalized frames flow through the pipeline unchanged. Engine-native
 telemetry (e.g. Claude Code's OTEL) remains a possible future acceleration
 channel, never the primary path.
 
@@ -52,8 +58,10 @@ channel, never the primary path.
   engine exposes it), usage `{input, output, total, cacheRead?, cacheCreation?}`.
 - **ToolCall** — one tool execution, parented to its generation: name, input,
   output, duration, error flag.
-- **Metadata on every trace** (the `engine` field is the key filter for
-  triage): `engine`, `engineVersion`, `appId`, `spaceId`, `channel`.
+- Every trace carries `engine`, `engineVersion`, `appId`, `spaceId`, `channel`
+  in metadata, plus `status` (`ok` / `aborted` / `interrupted` / `quiet`)
+  recording how the turn ended. The `engine` field is the key filter for
+  triage.
 
 Missing information is left absent, never fabricated (code comments carry the
 same contract): no usage reported → no `usage` field (never zeros); no tool
@@ -75,6 +83,12 @@ Learned from production pitfalls, encoded and unit-tested:
   the turn in the pending queue and it is retried with the next export (up to
   3 attempts, then dropped with a warning). The OTLP channel has no uniform
   read-back API, so a 2xx accept counts as synced there.
+- Requests carry a timeout (`AbortSignal.timeout`, 10s) and the in-memory
+  pending queue is bounded (50 traces, oldest dropped with a warning) so a
+  hung endpoint cannot wedge reporting or grow memory without limit.
+- A single event over 400 KB (e.g. a huge tool output) is truncated with a
+  marker rather than dropped — otherwise it would fail every retry and lose
+  the whole trace.
 
 ## Per-engine capability matrix
 

@@ -39,6 +39,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
   const [baseUrl, setBaseUrl] = useState(langfuse?.baseUrl ?? '')
   const [publicKey, setPublicKey] = useState(langfuse?.publicKey ?? '')
   const [secretDraft, setSecretDraft] = useState('')
+  const [enableHint, setEnableHint] = useState<string | null>(null)
 
   useEffect(() => {
     setBaseUrl(langfuse?.baseUrl ?? '')
@@ -78,7 +79,16 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
   }
 
   const handleToggle = async (checked: boolean) => {
+    setEnableHint(null)
     if (checked) {
+      // Enabling without a place to send would show "on" while every turn is
+      // silently skipped — say so here instead.
+      const hasSecret = secretDraft.length > 0 || (secretConfigured && !clearSecret)
+      const missing = !baseUrl.trim() || !hasSecret || (format === 'ingestion' && !publicKey.trim())
+      if (missing) {
+        setEnableHint(t('Set the Base URL, Public Key, and Secret Key before enabling observability.'))
+        return
+      }
       const confirmed = await showConfirm({
         title: t('Send conversation data to a third-party service?'),
         message: t('When observability is on, the full content of conversations and tool calls — including code, file contents, and any secrets they mention — is sent to the configured external service for every AI turn.'),
@@ -131,7 +141,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
                 type="text"
                 value={baseUrl}
                 onChange={e => setBaseUrl(e.target.value)}
-                placeholder={t('e.g. http://10.32.32.77 or https://api.smith.langchain.com')}
+                placeholder={t('e.g. https://cloud.langfuse.com or https://api.smith.langchain.com')}
                 className="mt-1 w-full px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg focus:outline-none focus:border-primary/50"
               />
             </label>
@@ -193,6 +203,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
               </button>
               {saveFailed && <p role="alert" className="text-sm text-destructive">{t('Could not save the change. Please try again.')}</p>}
             </div>
+            {enableHint && <p role="alert" className="text-sm text-halo-warning">{enableHint}</p>}
           </div>
         )}
       </div>

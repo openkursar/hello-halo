@@ -1,23 +1,30 @@
 /**
  * Settings resolution tests — scope priority (digital-human > global > off),
  * credential degradation, and format selection.
+ *
+ * The digital-human override is read through services/app-bridge (the seam
+ * services use for app data), so the app manager is mocked there.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const getConfigMock = vi.hoisted(() => vi.fn())
+const overridesByApp = vi.hoisted(() => ({ current: new Map<string, boolean>() }))
+const getAppManagerMock = vi.hoisted(() => vi.fn((): { getSkillRecord: (appId: string) => { userOverrides: { observabilityEnabled: boolean } } | null } | null => ({
+  getSkillRecord: (appId: string) => {
+    const value = overridesByApp.current.get(appId)
+    return value === undefined ? null : { userOverrides: { observabilityEnabled: value } }
+  },
+})))
 
 vi.mock('../../../../../src/main/foundation/config.service', () => ({ getConfig: getConfigMock }))
+vi.mock('../../../../../src/main/services/app-bridge', () => ({ getAppManager: getAppManagerMock }))
 
-import {
-  resolveObservability,
-  registerObservabilityOverrideProvider,
-  __resetObservabilityOverrideProviderForTests,
-} from '../../../../../src/main/services/agent/observability/observability-settings'
+import { resolveObservability, redactedPublicKey } from '../../../../../src/main/services/agent/observability/observability-settings'
 
 beforeEach(() => {
   vi.clearAllMocks()
-  __resetObservabilityOverrideProviderForTests()
+  overridesByApp.current.clear()
   getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: true, baseUrl: 'http://lf', publicKey: 'pk', secretKey: 'sk' } } })
 })
 
@@ -51,44 +58,37 @@ describe('resolveObservability', () => {
     expect(resolveObservability().format).toBe('otlp')
   })
 
-  it('trims trailing slashes from baseUrl at resolution', () => {
-    getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: true, baseUrl: 'http://lf///', publicKey: 'p', secretKey: 's' } } })
-    expect(resolveObservability().config?.baseUrl).toBe('http://lf///') // raw config untouched…
-    // …exporters trim at use; resolution only reports enabled/format.
-  })
-
   it('digital-human override ON beats a global OFF', () => {
     getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: false, baseUrl: 'http://lf', publicKey: 'p', secretKey: 's' } } })
-    registerObservabilityOverrideProvider(() => true)
+    overridesByApp.current.set('dh-1', true)
     expect(resolveObservability('dh-1').enabled).toBe(true)
   })
 
   it('digital-human override OFF beats a global ON', () => {
-    registerObservabilityOverrideProvider(() => false)
+    overridesByApp.current.set('dh-1', false)
     expect(resolveObservability('dh-1').enabled).toBe(false)
   })
 
   it('unset override inherits the global switch', () => {
-    registerObservabilityOverrideProvider(() => undefined)
     expect(resolveObservability('dh-1').enabled).toBe(true)
     getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: false } } })
     expect(resolveObservability('dh-1').enabled).toBe(false)
   })
 
-  it('no provider registered means global applies to everyone', () => {
+  it('no app manager registered means global applies to everyone', () => {
+    getAppManagerMock.mockReturnValueOnce(null)
     expect(resolveObservability('dh-1').enabled).toBe(true)
   })
 
   it('an app-level ON still needs global connection fields', () => {
     getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: false, baseUrl: '', publicKey: '', secretKey: '' } } })
-    registerObservabilityOverrideProvider(() => true)
+    overridesByApp.current.set('dh-1', true)
     expect(resolveObservability('dh-1').enabled).toBe(false)
   })
 })
 
 describe('redactedPublicKey', () => {
-  it('shows at most the first 8 characters', async () => {
-    const { redactedPublicKey } = await import('../../../../../src/main/services/agent/observability/observability-settings')
+  it('shows at most the first 8 characters', () => {
     expect(redactedPublicKey({ publicKey: 'pk-lf-1234567890' })).toBe('pk-lf-12…')
     expect(redactedPublicKey({})).toBe('(none)')
     expect(redactedPublicKey(null)).toBe('(none)')
