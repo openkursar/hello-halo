@@ -8,7 +8,7 @@
  */
 
 import { useState } from 'react'
-import { MoreHorizontal, Sparkles, Search, Settings, ChevronRight, X, Loader2 } from 'lucide-react'
+import { MoreHorizontal, Sparkles, Search, Settings, ChevronRight, X, Loader2, Monitor } from 'lucide-react'
 import { BROWSER_META, TERMINAL_META, CHANGES_META } from '../canvas'
 import { useAppStore } from '../../stores/app.store'
 import { useActiveModelTarget } from '../../hooks/useActiveModelTarget'
@@ -19,6 +19,8 @@ import { ModelSelectSheet } from '../ai-config/ModelSelector'
 import { useSpaceQuickActions } from '../../hooks/useSpaceQuickActions'
 import { trackHome, trackNavigate } from '../../services/home-telemetry'
 import { trackToolOpen } from '../../services/tool-session-telemetry'
+import { isRelayAppShell } from '../../api/transport'
+import { getRelayManageUrl } from '../../api/device-directory.api'
 
 const BrowserIcon = BROWSER_META.icon
 const TerminalIcon = TERMINAL_META.icon
@@ -161,6 +163,23 @@ export function MobileOverflowMenu({ onSearch }: MobileOverflowMenuProps) {
                 <Settings className="w-4 h-4 text-muted-foreground flex-shrink-0" />
                 <span className="text-sm text-foreground">{t('Settings')}</span>
               </button>
+
+              {/* Relay web shell: same escape hatch Capacitor apps have — a
+                  plain menu row, no floating overlay. Goes to the provider's
+                  own manage page (the single device list). */}
+              {isRelayAppShell() && (
+                <button
+                  onClick={() => closeMenu(() => {
+                    const manage = getRelayManageUrl()
+                    if (manage) location.href = manage
+                    else navigate('serverList')
+                  })}
+                  className="w-full px-4 py-3 flex items-center gap-3 hover:bg-secondary/80 transition-colors"
+                >
+                  <Monitor className="w-4 h-4 text-muted-foreground flex-shrink-0" />
+                  <span className="text-sm text-foreground">{t('Back to devices')}</span>
+                </button>
+              )}
 
               {canOpenBrowser && (
                 <button

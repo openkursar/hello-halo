@@ -3454,5 +3454,6 @@
   "Access this device from anywhere through the relay": "透過遠端網路存取這台裝置",
   "Relay tunnel": "遠端中繼",
   "Turn On": "開啟",
-  "Turn Off": "關閉"
+  "Turn Off": "關閉",
+  "Back to devices": "返回裝置"
 }

@@ -558,6 +558,12 @@ function getRemoteLoginPage(): string {
   <title>Halo Remote Access</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
+    .back-devices {
+      position: fixed; top: 12px; right: 12px; display: none;
+      padding: 8px 14px; border: 1px solid #333; border-radius: 8px;
+      background: rgba(20,20,20,.8); color: #ccc; font-size: 13px;
+      cursor: pointer; z-index: 10;
+    }
     body {
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       background: linear-gradient(135deg, #0a0a0a 0%, #1a1a2e 100%);
@@ -673,6 +679,45 @@ function getRemoteLoginPage(): string {
     document.getElementById('token').addEventListener('keypress', (e) => {
       if (e.key === 'Enter') login();
     });
+
+    // Relay mode escape hatch: the relay marks tunneled documents with an
+    // inert meta tag (data, never code). When present, this gate page is
+    // being viewed through the relay's mobile app shell — offer a way back
+    // to the device list. Direct (LAN) access never sees the button.
+    (function () {
+      if (!document.querySelector('meta[name="halo-device-directory-v1"]')) return;
+      var b = document.createElement('button');
+      b.className = 'back-devices';
+      b.type = 'button';
+      b.textContent = 'Devices';
+      b.onclick = function () {
+        // Back to the device list on the relay. The app shell behind this
+        // gate is unreachable before authentication (unauthenticated
+        // / and /index.html both render this same gate page), so the
+        // working destination is the relay's own device page, derived
+        // from the directory meta tag: ./api/relay/ on page / resolves to
+        // the relay base, whose manage page lists, switches, pairs and
+        // unbinds devices.
+        var m = document.querySelector('meta[name="halo-device-directory-v1"]');
+        var base = '';
+        try {
+          // Mirrors src/shared/remote-device-directory discoverDirectoryUrl:
+          // resolve relative to the page, normalize a trailing slash, then
+          // strip the directory segment so 'api/relay/' -> ''. Without the
+          // normalization a './api/relay' (no slash) meta mis-derives the
+          // base; without the final strip a path-prefix mount builds
+          // '/prefix//relay/manage'.
+          var u = new URL(m && m.content ? m.content : './api/relay/', location.href);
+          var p = u.pathname;
+          if (p !== '/' && !p.endsWith('/')) p += '/';
+          base = p.endsWith('api/relay/') ? p.slice(0, -'api/relay/'.length) : p;
+          if (base.endsWith('/') && base !== '/') base = base.slice(0, -1);
+        } catch (e) {}
+        location.href = base + '/relay/manage';
+      };
+      document.body.appendChild(b);
+      b.style.display = 'block';
+    })();
   </script>
 </body>
 </html>

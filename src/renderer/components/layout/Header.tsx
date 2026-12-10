@@ -25,7 +25,9 @@
 import { ReactNode, CSSProperties, createContext, useContext, useLayoutEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Monitor } from 'lucide-react'
-import { isElectron, isCapacitor } from '../../api/transport'
+import { isElectron, isCapacitor, isRelayAppShell } from '../../api/transport'
+import { getRelayManageUrl } from '../../api/device-directory.api'
+import { useTranslation } from '../../i18n'
 import { useAppStore } from '../../stores/app.store'
 import { useServerStore } from '../../stores/server.store'
 import { useIsNarrowShell } from '../../hooks/useIsMobile'
@@ -122,12 +124,14 @@ export function HeaderShell({ children }: HeaderShellProps) {
   const platform = getPlatform()
   const isInElectron = isElectron()
   const isInCapacitor = isCapacitor()
-  // Server switcher in the header is a native-app (Capacitor) affordance. In
-  // relay mode the injected floating ball is on every page and its panel has
-  // a "manage devices" button, so the header button would be redundant.
-  const showServerSwitcher = isInCapacitor
+  // Server switcher in the header is a native-app (Capacitor) affordance,
+  // and the relay web shell gets the same one: the relay no longer injects
+  // anything into tunneled pages, so the app's own header button is the
+  // back-to-devices entry (the overflow menu row covers narrow headers).
+  const showServerSwitcher = isInCapacitor || isRelayAppShell()
   const isNarrow = useIsNarrowShell()
 
+  const { t } = useTranslation()
   const navigate = useAppStore(s => s.navigate)
   const activeServer = useServerStore(s => s.getActive())
 
@@ -217,9 +221,24 @@ export function HeaderShell({ children }: HeaderShellProps) {
             {showServerSwitcher && (
               <div className="no-drag">
                 <button
-                  onClick={() => navigate('serverList')}
-                  className="flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-secondary transition-colors max-w-[120px]"
-                  title={activeServer?.name}
+                  onClick={() => {
+                    // Relay web shell: the device list is the provider's own
+                    // manage page (single source of truth for list / switch /
+                    // pair / unbind). Native Capacitor keeps the in-app list.
+                    const manage = isRelayAppShell() ? getRelayManageUrl() : null
+                    if (manage) location.href = manage
+                    else navigate('serverList')
+                  }}
+                  className={
+                    isInCapacitor
+                      ? // Native app: icon + server-name pill
+                        'flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-secondary transition-colors max-w-[120px]'
+                      : // Relay web shell: icon-only button — equal width/height
+                        // so the press/hover highlight is a circle, not an oval
+                        'flex items-center justify-center w-8 h-8 rounded-full hover:bg-secondary transition-colors'
+                  }
+                  title={activeServer?.name ?? t('Back to devices')}
+                  aria-label={t('Back to devices')}
                 >
                   <Monitor className="w-4 h-4 text-muted-foreground flex-shrink-0" />
                   <span className="text-xs text-muted-foreground truncate hidden sm:block">

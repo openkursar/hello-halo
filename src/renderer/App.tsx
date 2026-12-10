@@ -40,6 +40,8 @@ import { useNotificationStore } from './stores/notification.store'
 import { api } from './api'
 import { syncStatusBarStyle } from './api/safe-area'
 import { isCapacitor, isElectron, isRelayAppShell, onEvent } from './api/transport'
+import { getRelaySession, getRelayManageUrl } from './api/device-directory.api'
+import { mountWatermark } from './watermark'
 import { useTelemetry } from './hooks/useTelemetry'
 import { useWsRecovery } from './hooks/useWsRecovery'
 import type { WsConnectionState } from './api/transport'
@@ -257,8 +259,18 @@ export default function App() {
         console.log('[App] Relay: authenticated, initializing on routed device...')
         initialize().then(() => initializeOnboarding())
       } else {
+        // No usable session on this device — hand the user to the
+        // provider's manage page (list / switch / pair live there).
+        const manage = getRelayManageUrl()
+        if (manage) { location.replace(manage); return }
         navigate('serverList')
       }
+      // App-side watermark: the relay provides identity via its session
+      // endpoint (data only — the relay never injects markup or code into
+      // tunneled pages); the app renders the overlay itself.
+      getRelaySession().then((session) => {
+        if (session) mountWatermark(session.watermark)
+      })
       // Mark the SPA for the relay-injected floating switcher: gate pages
       // (no SPA) auto-open the fab panel instead. The fab's gear now always
       // navigates to the relay's own manage page (pairing/unbinding live

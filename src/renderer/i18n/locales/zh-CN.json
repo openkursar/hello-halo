@@ -3455,5 +3455,6 @@
   "Access this device from anywhere through the relay": "通过远程网络访问这台设备",
   "Relay tunnel": "远程中继",
   "Turn On": "开启",
-  "Turn Off": "关闭"
+  "Turn Off": "关闭",
+  "Back to devices": "返回设备"
 }

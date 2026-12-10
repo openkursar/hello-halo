@@ -151,10 +151,19 @@ could not reach its local server), `TIMEOUT`, `SHUT` (relay shutting down).
 
 ## What the relay MAY add on top
 
-Rate limiting, audit logging, watermarking, request rewriting, path
-prefixing, its own user authentication in front of pairing — all belong to
-the server implementation and are invisible to the protocol. Halo's client
-works against any conforming server.
+Rate limiting, audit logging, path prefixing, its own user authentication
+in front of pairing — all belong to the server implementation and are
+invisible to the protocol. Halo's client works against any conforming
+server.
+
+What the relay MUST NOT do: execute anything in the app's origin. The only
+byte-level change allowed on tunneled HTML documents is inserting the inert
+`halo-device-directory-v1` meta tag (see the browser-facing device
+directory below) — data, not code. Scripts, watermarks and other live
+content are never injected into tunnel responses: injected JS runs inside
+the app's origin and could drive the user's session and, through it, the
+desktop. Relay-owned pages (pairing, offline, manage) may of course run
+their own scripts.
 
 ## Related: the browser-facing device directory
 

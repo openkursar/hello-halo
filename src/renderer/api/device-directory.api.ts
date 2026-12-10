@@ -7,43 +7,47 @@
  * declared meta tag -> getDeviceDirectory() returns null and the caller
  * renders nothing (plain web / Android behavior unchanged).
  */
-import {
-  discoverDirectoryUrl,
-  validateDeviceDirectory,
-  type DeviceDirectory,
-} from '../../shared/remote-device-directory'
+import { discoverDirectoryUrl } from '../../shared/remote-device-directory'
 
-/** Fetch the directory, or null when the page declares none / the call
- *  failed (offline provider, auth wall). Callers treat null as "no entry". */
-export async function getDeviceDirectory(): Promise<DeviceDirectory | null> {
+/**
+ * Provider session identity (watermark source). Same discovery base as
+ * the directory: GET <directory>session -> { relay, user, watermark }.
+ * Null when the page declares no directory or the call failed — callers
+ * then render no watermark.
+ */
+export interface RelaySession {
+  user: string
+  watermark: string
+}
+
+export async function getRelaySession(): Promise<RelaySession | null> {
   const base = discoverDirectoryUrl()
   if (!base) return null
   try {
-    const res = await fetch(`${base}devices`, { credentials: 'same-origin' })
+    const res = await fetch(`${base}session`, { credentials: 'same-origin' })
     if (!res.ok) return null
-    return validateDeviceDirectory(await res.json())
+    const body: unknown = await res.json()
+    if (typeof body !== 'object' || body === null) return null
+    const b = body as Record<string, unknown>
+    if (b.relay !== true) return null
+    if (typeof b.user !== 'string' || typeof b.watermark !== 'string') return null
+    return { user: b.user, watermark: b.watermark }
   } catch {
     return null
   }
 }
 
 /**
- * Ask the provider to route this browser session to a device.
- * True = switched (204; caller reloads). False = not switched — the
- * session stays on the current device; the caller surfaces the failure.
+ * URL of the provider's own device-management page. Derived from the
+ * declared directory base by swapping the trailing `api/relay/` segment
+ * for `relay/manage` — path-prefix mounts are preserved. Null when the
+ * page declares no directory.
  */
-export async function selectDevice(deviceId: string): Promise<boolean> {
+export function getRelayManageUrl(): string | null {
   const base = discoverDirectoryUrl()
-  if (!base) return false
-  try {
-    const res = await fetch(`${base}select`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ deviceId }),
-      credentials: 'same-origin',
-    })
-    return res.ok
-  } catch {
-    return false
-  }
+  if (!base) return null
+  const suffix = 'api/relay/'
+  return base.endsWith(suffix)
+    ? base.slice(0, -suffix.length) + 'relay/manage'
+    : base + 'relay/manage'
 }
