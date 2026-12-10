@@ -50,12 +50,12 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
     setClearSecret(false)
   }, [config])
 
-  const missingFields = (): string[] => {
+  const missingFields = (targetFormat: ObservabilityFormat = format): string[] => {
     const missing: string[] = []
     if (!baseUrl.trim()) missing.push(t('Base URL'))
     const hasSecret = secretDraft.length > 0 || (secretConfigured && !clearSecret)
     if (!hasSecret) missing.push(t('Secret Key'))
-    if (format === 'ingestion' && !publicKey.trim()) missing.push(t('Public Key'))
+    if (targetFormat === 'ingestion' && !publicKey.trim()) missing.push(t('Public Key'))
     return missing
   }
 
@@ -63,8 +63,9 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
     setSaveFailed(false)
     // Saving an enabled-but-incomplete configuration would show "on" while
     // every turn is silently skipped — refuse with an inline hint instead.
+    // The format being saved (not the stale state) decides what is required.
     const willBeEnabled = (patch.enabled as boolean | undefined) ?? enabled
-    if (willBeEnabled && missingFields().length > 0) {
+    if (willBeEnabled && missingFields((patch.format as ObservabilityFormat | undefined) ?? format).length > 0) {
       setEnableHint(t('Set the Base URL, Public Key, and Secret Key before enabling observability.'))
       return false
     }
