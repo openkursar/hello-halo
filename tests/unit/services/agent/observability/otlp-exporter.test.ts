@@ -149,7 +149,7 @@ describe('OtlpHttpExporter', () => {
   })
 })
 
-describe('oracle review fixes', () => {
+describe('OtlpHttpExporter header, status, and queue bounds', () => {
   it('never sends an empty Langsmith-Project header (stored "" falls back to default)', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response('', { status: 200 }))
     const exporter = new OtlpHttpExporter({ baseUrl: 'http://c', secretKey: 'k', publicKey: '' }, fetchMock)

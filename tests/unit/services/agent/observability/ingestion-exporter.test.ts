@@ -300,7 +300,7 @@ describe('queue bounds and shutdown drain', () => {
   })
 })
 
-describe('overflow race safety (oracle review #1)', () => {
+describe('overflow race safety', () => {
   it('never evicts the in-flight head; the unsent neighbor is not lost', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     let holdFirstReadBack = true
@@ -343,7 +343,7 @@ describe('overflow race safety (oracle review #1)', () => {
 
 })
 
-describe('batch wire-size bound (oracle review #3a)', () => {
+describe('batch wire-size bound', () => {
   it('every chunk is within the limit including the batch wrapper', () => {
     const big = 'x'.repeat(200 * 1024)
     const events = Array.from({ length: 6 }, (_, i) => ({
@@ -358,7 +358,7 @@ describe('batch wire-size bound (oracle review #3a)', () => {
   })
 })
 
-describe('structured payload truncation (oracle review #3b)', () => {
+describe('structured payload truncation', () => {
   it('shrinks a huge object tool input by serializing then truncating', () => {
     const trace = makeTrace()
     trace.toolCalls[0].input = { file_path: 'big.ts', content: 'c'.repeat(600 * 1024) }

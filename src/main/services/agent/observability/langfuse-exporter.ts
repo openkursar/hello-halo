@@ -93,6 +93,7 @@ export function chunkEvents(events: IngestionEvent[]): IngestionEvent[][] {
 export function truncateOversizedEvent(event: IngestionEvent): IngestionEvent {
   if (byteSize(event) <= EFFECTIVE_EVENT_BUDGET) return event
   const body = { ...event.body }
+  if (body.metadata) body.metadata = { ...(body.metadata as Record<string, unknown>) }
   if (body.input !== undefined && typeof body.input !== 'string') {
     // A structured tool input (object) is stringify-then-truncate; a truncated
     // payload is a string by nature, which the receiver accepts as input.
