@@ -409,6 +409,19 @@ describe('the capability library wall', () => {
     expect(render().some(node => node.props?.['data-testid'] === 'cli-tools-preparing')).toBe(false)
   })
 
+  it('shows an arriving tool by the name the build gives it, and finds it by that name', async () => {
+    env.capabilities = { cliTools: true }
+    env.cli.overview = overview({ tools: [], preparation: { pending: { 'incoming.tool': 'waiting' }, names: { 'incoming.tool': 'Incoming Tool' } } })
+    const render = await wall()
+    const arriving = () => render().find(node => node.props?.['data-testid'] === 'cli-tool-arriving-incoming.tool')
+    expect(nodes(arriving()).some(node => node.type === 'span' && text(node) === 'Incoming Tool')).toBe(true)
+    render().find(node => node.props?.['aria-label'] === 'Search command-line tools').props.onChange({ target: { value: 'incoming tool' } })
+    expect(arriving()).toBeDefined()
+    const detail = new Runner()
+    const opened = nodes(detail.render(() => CliToolDetail({ toolId: 'incoming.tool' })))
+    expect(opened.some(node => node.type === 'h2' && text(node) === 'Incoming Tool')).toBe(true)
+  })
+
   it('names broken signing keys on the wall', async () => {
     env.cli.overview = overview({ signature: 'broken' })
     const shown = renderToStaticMarkup((await wall())()[0] as never)

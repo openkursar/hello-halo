@@ -138,7 +138,7 @@ export const MODULE: RouteModuleMeta = {
       expose: 'ai',
       group: 'store',
       summary: 'List the command-line tools the store offers and which are installed here',
-      returns: '{success:true,data:{tools:[{id,displayName,source,revoked,latest,versions:[{version,size,platforms,supported,minNode?,sideEffects?,auth?,commands,publishedAt?}],installed:{current,versions,revoked}|null}],preparation?:{pending:{<toolId>:waiting|installing}}}}',
+      returns: '{success:true,data:{tools:[{id,displayName,source,revoked,latest,versions:[{version,size,platforms,supported,minNode?,sideEffects?,auth?,commands,publishedAt?}],installed:{current,versions,revoked}|null}],preparation?:{pending:{<toolId>:waiting|installing},names?:{<toolId>:string}}}}',
       notes: "Empty when the store offers no command-line tools (capabilities.cliTools false). No sign-in is needed. Installing is the user's decision: tell them to install from the store's command-line tools page. A revoked tool is not available to new tasks. While `preparation` is present the built-in tools are still being set up and `installed` may be incomplete: they install on their own, so read again shortly instead of asking the user to install them.",
     },
     'POST /api/store/cli-install': { expose: 'internal' },

@@ -469,7 +469,9 @@ a service), and the store stays the only owner of source transport.
   lists from the catalog and the installed state as it stands, applies no
   status (that needs a prepared store) and adds `preparation`; the page reads
   again on `cli-tools:changed`, and the read after preparation settles applies
-  the status.
+  the status. Reads during preparation reuse the last catalog read from the
+  same source, so once one read has succeeded the setup's steps do not ask
+  the store again; the read after preparation asks the store.
 - **When the catalog is read.** `backend/cli-catalog-sync.ts` decides.
   When a catalog is offered, events ask for a read: the launch idle task
   (not awaited, so downloads never hold the idle queue), window focus, wake

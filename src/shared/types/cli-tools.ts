@@ -72,8 +72,10 @@ export type CliToolPreparationStep = 'waiting' | 'installing'
 
 /** Present while the tool store is being prepared; actions that change tools wait until it settles. */
 export interface CliToolsPreparation {
-  /** Bundled tools not yet installed, by tool id. */
+  /** Bundled tools with no installed version on this device yet, by tool id. */
   pending: Record<string, CliToolPreparationStep>
+  /** Display names the build gives pending tools, by tool id; a tool without one shows its id. */
+  names?: Record<string, string>
 }
 
 /** off: no trust file; on: signatures required; broken: trust file unusable, catalog installs refused. */

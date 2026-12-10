@@ -78,8 +78,8 @@ export interface CatalogToolRecord {
   autoInstall: boolean
 }
 
-/** The last catalog read and its ETag, per source, so an unchanged catalog is not sent again. */
-let cached: { source: string; validator: string; tools: CatalogToolRecord[] } | null = null
+/** The last catalog read, keyed by its source, with its ETag if any; reads during preparation reuse it. */
+let cached: { source: string; validator?: string; tools: CatalogToolRecord[] } | null = null
 
 /**
  * The primary source's implementation of `method`, bound. Null when there is
@@ -214,10 +214,12 @@ export async function cliCatalogOffered(): Promise<CliToolsOffer> {
   return primaryEndpoint('fetchCliCatalog') === null ? 'not-offered' : primaryCliToolsOffer()
 }
 
-async function readCatalog(): Promise<CatalogToolRecord[] | null> {
+/** `reuse` answers from the last read of the same source without asking it again. */
+async function readCatalog(reuse = false): Promise<CatalogToolRecord[] | null> {
   const endpoint = primaryEndpoint('fetchCliCatalog')
   if (!endpoint || (await primaryCliToolsOffer()) !== 'offered') return null
   const key = `${endpoint.source.id} ${endpoint.source.url}`
+  if (reuse && cached?.source === key) return cached.tools
   const validator = cached?.source === key ? cached.validator : undefined
   const result = await endpoint.call(endpoint.source, validator)
   if (result.status === 'absent') {
@@ -225,11 +227,11 @@ async function readCatalog(): Promise<CatalogToolRecord[] | null> {
     return null
   }
   if (result.status === 'unchanged') {
-    if (cached?.source === key) return cached.tools
+    if (validator !== undefined && cached?.source === key) return cached.tools
     throw new CliCatalogError('CLI_CATALOG_INVALID', 'The store answered an unconditional CLI catalog read as unchanged')
   }
   const tools = parseCliCatalog(result.document)
-  cached = result.validator ? { source: key, validator: result.validator, tools } : null
+  cached = { source: key, ...(result.validator ? { validator: result.validator } : {}), tools }
   return tools
 }
 
@@ -276,14 +278,17 @@ export async function applyStatus(tools: CatalogToolRecord[]): Promise<string[]>
 /**
  * The catalog merged with installed state; empty when the store serves none.
  * While the tool store is being prepared this neither waits for it nor applies
- * the catalog's status (installing needs a prepared store); the view then
- * carries `preparation`, and the read after preparation applies the status.
+ * the catalog's status (installing needs a prepared store), and reuses the last
+ * catalog read, since each step of the setup is reported and read again. The
+ * view then carries `preparation`, and the read after preparation asks the
+ * store again and applies the status.
  */
 export async function fetchCliCatalog(): Promise<CliCatalog> {
-  const tools = await readCatalog()
-  if (!tools) return { tools: [] }
+  if ((await cliCatalogOffered()) !== 'offered') return { tools: [] }
   const peeked = isCliToolSnapshotPrepared() ? null : await peekCliToolState()
   const preparation = peeked?.preparation
+  const tools = await readCatalog(!!preparation)
+  if (!tools) return { tools: [] }
   if (!preparation) await applyStatus(tools)
   const state = preparation ? peeked.state : await readCliToolState()
   // Status-only entries (no approved version) have nothing to offer here.

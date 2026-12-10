@@ -25,7 +25,7 @@ export function CliToolDetailSwitcher({ selectedId, onSelect }: CliToolDetailSwi
       dimmed: tool.disabled,
       ...(toolProblem(t, tool) ? { flag: 'attention' as const } : {}),
     })),
-    ...arrivingTools(overview).map(([id, step]) => ({ id, name: id, icon: <CliToolIcon size="xs" />, status: <PreparationBadge step={step} /> })),
+    ...arrivingTools(overview).map(({ id, step, name }) => ({ id, name, icon: <CliToolIcon size="xs" />, status: <PreparationBadge step={step} /> })),
   ], [overview, t])
 
   return (

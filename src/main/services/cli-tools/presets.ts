@@ -12,6 +12,7 @@ import { BUNDLE_MAX_BYTES, type BundleReference } from './contract/bundle'
 import { TRUSTED_KEYS_FILE } from './contract/signature'
 import { importBundleBytes } from './delivery'
 import type { CliToolPreparationStep } from '../../../shared/types/cli-tools'
+import type { CliToolPreparationTool } from './instance'
 
 export async function shipsPresets(presetDir: string | null): Promise<boolean> {
   if (!presetDir || !existsSync(presetDir)) return false
@@ -35,14 +36,16 @@ interface PresetStamp {
  * needs to be newly installed and above the current version, so an older
  * build never takes back a version a newer one or the catalog set. An
  * unchanged preset directory is skipped by its stamp, so later launches
- * re-hash nothing. `onStep` follows each bundle the build catalog names
- * (a plain package's id is unknown until it is read).
+ * re-hash nothing. `onStep` follows each tool with no installed version that
+ * the build catalog ships a bundle for and does not revoke, from its first
+ * bundle to its last; an installed tool stays usable meanwhile, and a plain
+ * package's id is unknown until it is read.
  */
 export async function importPresets(
   cliStore: CliToolStore,
   presetDir: string,
   root: string,
-  onStep: (toolIds: readonly string[], step: CliToolPreparationStep | null) => void = () => undefined,
+  onStep: (tools: readonly CliToolPreparationTool[], step: CliToolPreparationStep | null) => void = () => undefined,
   onVerified: (ref: BundleReference) => void = () => undefined,
 ): Promise<void> {
   if (!existsSync(presetDir)) return
@@ -74,15 +77,22 @@ export async function importPresets(
     }
   }
   const toolOf = (name: string) => name.endsWith('.zip') ? catalog?.bundle(name)?.id : undefined
+  // An unreadable state fails each import below, which reports it.
+  const installed = (await cliStore.readState().catch(() => null))?.tools ?? {}
+  const arriving = new Map<string, CliToolPreparationTool>()
   const lastBundle = new Map<string, string>()
   for (const name of names) {
     const id = toolOf(name)
-    if (id) lastBundle.set(id, name)
+    if (!id || installed[id]?.current || catalog?.revoked(id)) continue
+    const displayName = catalog?.displayName(id)
+    arriving.set(id, displayName ? { id, displayName } : { id })
+    lastBundle.set(id, name)
   }
-  onStep([...lastBundle.keys()], 'waiting')
+  onStep([...arriving.values()], 'waiting')
   for (const name of names) {
     const id = toolOf(name)
-    if (id) onStep([id], 'installing')
+    const pending = id ? arriving.get(id) : undefined
+    if (pending) onStep([pending], 'installing')
     try {
       const state = await cliStore.readState()
       const bundled = name.endsWith('.zip')
@@ -106,7 +116,7 @@ export async function importPresets(
         message: err instanceof Error ? err.message : String(err),
       })
     } finally {
-      if (id) onStep([id], lastBundle.get(id) === name ? null : 'waiting')
+      if (pending) onStep([pending], lastBundle.get(pending.id) === name ? null : 'waiting')
     }
   }
   // A failed preset is retried on the next launch.

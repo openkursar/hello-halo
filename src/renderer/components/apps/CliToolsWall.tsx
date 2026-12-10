@@ -152,7 +152,7 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
   const arriving = arrivingTools(overview)
   const empty = overview.available && overview.tools.length === 0 && !overview.preparation
   const q = query.trim().toLowerCase()
-  const shownArriving = q ? arriving.filter(([id]) => id.toLowerCase().includes(q)) : arriving
+  const shownArriving = q ? arriving.filter(({ id, name }) => id.toLowerCase().includes(q) || name.toLowerCase().includes(q)) : arriving
   const shownTools = q ? overview.tools.filter(tool => matchesQuery(tool, q)) : overview.tools
 
   return (
@@ -229,10 +229,10 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
               <CliToolCard key={tool.id} tool={tool} onOpen={() => onOpen(tool.id)}
                 deliveryFailed={overview.deliveryFailures.some(f => f.id === tool.id)} />
             ))}
-            {shownArriving.map(([id, step]) => (
+            {shownArriving.map(({ id, step, name }) => (
               <button key={id} type="button" onClick={() => onOpen(id)} data-testid={`cli-tool-arriving-${id}`}
                 className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-border-soft bg-card p-4 text-left hover:border-border hover:shadow-sm focus-visible:ring-2 focus-visible:ring-primary">
-                <span className="truncate text-sm font-semibold" title={id}>{id}</span><PreparationBadge step={step} />
+                <span className="truncate text-sm font-semibold" title={id}>{name}</span><PreparationBadge step={step} />
               </button>
             ))}
           </div>

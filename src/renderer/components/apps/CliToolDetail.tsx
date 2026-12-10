@@ -29,9 +29,10 @@ export function CliToolDetail({ toolId }: { toolId: string }) {
   const tool = useCliToolsStore(state => state.overview?.tools.find(item => item.id === toolId))
   const failures = useCliToolsStore(state => state.overview?.deliveryFailures)
   const arriving = useCliToolsStore(state => state.overview?.preparation?.pending[toolId])
+  const arrivingName = useCliToolsStore(state => state.overview?.preparation?.names?.[toolId] ?? toolId)
   if (!tool) return arriving ? (
     <div className="min-w-0 space-y-2 px-4 py-4 sm:px-10 sm:py-6" data-testid={`cli-tool-detail-${toolId}`}>
-      <h2 className="break-all text-lg font-semibold">{toolId}</h2>
+      <h2 className="break-all text-lg font-semibold" title={toolId}>{arrivingName}</h2>
       <PreparationBadge step={arriving} />
       <ToolReadRetry />
     </div>
