@@ -507,6 +507,23 @@ cleanup cannot release a successor.
 about a surface; a branch on conversation kind inside this loop is the smell
 that the sink boundary is being bypassed.
 
+### 3.2) Observability tap
+
+Turn-level observability (Langfuse primary, OTLP/HTTP second channel) is a
+tap inside `processStream`, not a surface: the observer
+(`observability/observer.ts`) reads the same normalized frame stream every
+engine already produces, so it is engine-agnostic by construction and a new
+engine needs zero reporting code. It is created per turn
+(`createTurnObserver`); when the setting resolves off (global switch,
+digital-human override, or missing credentials) it is a shared no-op object,
+so the per-frame call costs nothing. Settings are read at the bottom per
+DESIGN.md §11; the digital-human override is read through services/app-bridge
+— the seam services already use for app data — never by importing
+apps/manager. Automation runs read the engine headlessly, so execute.ts wires
+the same observer at its own read loop with the app id and the 'automation'
+channel. Exporters live in `observability/`, are fire-and-forget, and never
+throw into the stream. Full contract: docs/langfuse-observability.md.
+
 ## 4) Collaboration ownership and the agent execution
 
 Collaboration belongs to the application runtime and reaches every engine as

@@ -349,6 +349,14 @@ export interface HaloConfig {
   network?: NetworkConfig;  // Network settings (proxy, etc.)
   browser?: BrowserConfig;  // Browser settings (user custom allowlist)
   federation?: FederationConfig;  // Office federation settings (gateway relay)
+  /**
+   * Observability export (Langfuse primary, OTLP/HTTP second channel).
+   * Remote clients read `langfuse.secretKey` masked as '***'; the desktop
+   * renderer receives the plaintext value per the existing credential
+   * convention so it stays editable. Sending '***' (or omitting the field)
+   * back keeps the stored value.
+   */
+  observability?: import('../../shared/types/observability').ObservabilityConfig;
   isFirstLaunch: boolean;
   // True when the user deferred model configuration in the first-run wizard.
   // Suppresses the setup re-entry guard so they can reach Home and configure later.

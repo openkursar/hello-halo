@@ -61,6 +61,7 @@ import { setConversationInteropFactory } from '../services/agent/toolsets/broker
 import { followOrganizationSignIn, getAISourceManager, startGroupRouting, watchListedSources } from '../services/ai-sources'
 import { setRequestCredentialResolver } from '../openai-compat-router'
 import { initSpaceMemoryConsolidation, disposeSpaceMemoryConsolidation } from '../services/memory-consolidation'
+import { disposeExporter } from '../services/agent/observability/exporter'
 import { markExtendedServicesReady } from './state'
 import { getMainWindow, sendToRenderer } from '../foundation/window.service'
 import { initializeHealthSystem, setSessionCleanupFn } from '../services/health'
@@ -1834,6 +1835,10 @@ export async function cleanupExtendedServices(): Promise<void> {
     digitalHumanConversations = null
     disposeConversationInterop()
     disposeSpaceMemoryConsolidation()
+
+    // Observability: flush pending turn exports (best effort, bounded by the
+    // per-request timeout) so an accepted-but-unconfirmed trace is not lost.
+    await disposeExporter().catch(error => console.error('[Bootstrap] Observability shutdown failed:', error))
 
     // Team: Tear down the service + runtime accessor and the data layer before
     // the App Manager goes away (the service holds an App Manager reference).

@@ -1,0 +1,139 @@
+# Langfuse / OTLP Observability
+
+Halo can export every AI turn — prompt, reply, tool calls, token usage — to an
+observability backend. The primary target is **Langfuse** (self-hosted or
+cloud); a secondary **OTLP/HTTP** channel reaches LangSmith and any
+OTLP-compatible collector.
+
+> Privacy: enabling this sends the full content of conversations and tool
+> calls — including code, file contents, and any secrets they mention — to the
+> configured third-party service. The settings UI asks for confirmation before
+> the first enable.
+
+## Settings
+
+**Settings → Advanced → Observability (Langfuse / OTLP)**
+
+| Field | Meaning |
+|---|---|
+| Enable | Master switch, default off. Applies to new turns. |
+| Base URL | Langfuse host (e.g. `https://cloud.langfuse.com` or a self-hosted installation) or an OTLP host (e.g. `https://api.smith.langchain.com`). |
+| Public Key | Langfuse `pk-lf-...`. In OTLP format it is sent as the `Langsmith-Project` header (project name). |
+| Secret Key | Langfuse `sk-lf-...` or LangSmith `lsv2_...`. Encrypted at rest (`gmcred:v2:`); masked to `***` on remote-output paths (HTTP), while the desktop renderer reads it back in plaintext per the existing credential convention so it stays editable; diagnostics show at most the public key's first 8 characters. |
+| Wire format | `Langfuse Ingestion API` (default) or `OTLP / HTTP`. |
+
+**Scope**: digital-human override > global > off. Each digital human can
+follow the global switch, force reporting on, or force it off
+(its settings → Advanced). Connection fields are global only. Turning a
+digital human on asks the same privacy confirmation as the global switch.
+The enable toggle itself is guarded: without a Base URL, Secret Key (and
+Public Key for the ingestion format) it refuses with an inline hint instead
+of silently skipping every turn.
+
+## Architecture
+
+```
+engine adapters (already normalized to CC frames)
+  → [A] observability/observer.ts        (engine-agnostic; one implementation)
+  → [B] observability/model.ts           (normalized trace/generation/tool-call)
+  → [C] observability/langfuse-exporter.ts  (default; Ingestion API)
+        observability/otlp-exporter.ts    (optional second channel; OTLP/JSON)
+```
+
+The tap lives in `processStream` (`stream-processor.ts`), the single point
+where every engine's normalized frames and the chat surfaces (space chat,
+digital-human chat) already converge; automation runs read the engine
+headlessly, so `apps/runtime/execute.ts` wires the same observer at its read
+loop with the owning app id and the `automation` channel. **No engine-specific
+reporting code exists, by design**: a new engine needs zero changes here — its
+adapter's normalized frames flow through the pipeline unchanged. Engine-native
+telemetry (e.g. Claude Code's OTEL) remains a possible future acceleration
+channel, never the primary path.
+
+### Normalized model ([B])
+
+- **Trace** — one user turn: name (answer's first line, else the question's),
+  start/end, input, output, session id, metadata.
+- **Generation** — one model call: model, start/end, output, thinking (when the
+  engine exposes it), usage `{input, output, total, cacheRead?, cacheCreation?}`.
+- **ToolCall** — one tool execution, parented to its generation: name, input,
+  output, duration, error flag.
+- Every trace carries `engine`, `engineVersion`, `appId`, `spaceId`, `channel`
+  in metadata, plus `status` (`ok` / `aborted` / `interrupted` / `quiet`)
+  recording how the turn ended. The `engine` field is the key filter for
+  triage.
+
+Missing information is left absent, never fabricated (code comments carry the
+same contract): no usage reported → no `usage` field (never zeros); no tool
+input → name and status only; engines that only produce whole-turn output get
+exactly one generation covering the turn.
+
+### Reliability contract ([C])
+
+Learned from production pitfalls, encoded and unit-tested:
+
+- Batches are chunked to ≤ 40 events and ≤ 400 KB — over-limit batches are
+  **silently dropped** by Langfuse (success response, nothing persisted).
+- `trace-create` precedes its children, otherwise children are accepted but
+  never attached.
+- Observation ids are globally unique and embed the trace id —
+  `observation-create` ignores an existing id instead of updating it, so
+  retries reuse the same id and never collide.
+- Write-after-read: after acceptance the trace is fetched back; a miss keeps
+  the turn in the pending queue and it is retried with the next export (up to
+  3 attempts, then dropped with a warning). The OTLP channel has no uniform
+  read-back API, so a 2xx accept counts as synced there.
+- Requests carry a timeout (`AbortSignal.timeout`, 10s) and the in-memory
+  pending queue is bounded (50 traces, oldest dropped with a warning) so a
+  hung endpoint cannot wedge reporting or grow memory without limit.
+- A single event over 400 KB (e.g. a huge tool output) is truncated with a
+  marker rather than dropped — otherwise it would fail every retry and lose
+  the whole trace.
+
+## Per-engine capability matrix
+
+What the normalized stream currently carries per engine:
+
+| Information | Claude Code | Codex | Halo SDK | DeepSeek (dsh) |
+|---|---|---|---|---|
+| Message deltas & final text | yes (token stream) | yes (item stream) | yes | yes (chunk stream) |
+| Tool name + input + output | yes | yes (some via synthetic mapping) | yes | yes |
+| Token usage (in/out/cache) | yes (read + creation cache) | yes (read cache; creation = 0) | yes (read + creation) | yes (read + write cache) |
+| Model identifier | yes | yes | yes | yes |
+| Native OTEL | yes (not used as the primary path) | experimental, not exposed | no | no |
+
+New engines (e.g. pi) appear here with whatever their normalized frames carry;
+no adapter change is needed for reporting.
+
+## OTLP / LangSmith notes
+
+- Endpoint: `POST {baseUrl}/otel/v1/traces`, headers `x-api-key: <secretKey>`
+  and `Langsmith-Project: <publicKey or "default">`, body OTLP/JSON.
+- The project named by the header is auto-created on first ingest.
+- Verified against LangSmith (2026-12): first delivery answers 200; an
+  identical redelivery answers **409** ("duplicate run create"), which is the
+  ingest layer's proof the trace was stored. Note that on current LangSmith,
+  OTLP-ingested spans are not returned by the classic `GET /api/v1/runs` REST
+  API — visual confirmation is in the LangSmith UI (project → Traces).
+- A live smoke test ships at
+  `tests/unit/services/agent/observability/langsmith-live.test.ts`, skipped
+  unless `OBSERVABILITY_LIVE=1`; credentials come from the environment only.
+
+## Troubleshooting
+
+- **401 on Langfuse ingestion**: almost always an organization-level API key
+  used where a **project** key (pk-lf-... / sk-lf-...) was required. Create
+  project keys in Langfuse → Project → Settings → API Keys.
+- **Traces accepted but nothing shows**: check the 40-events/400KB limits
+  (handled by chunking) and the write-after-read path in the logs
+  (`[Observability] ... not synced` → retried next turn).
+- **Nothing exported at all**: the switch resolves per turn — digital-human
+  override > global > off — and a missing baseUrl/secret degrades to off with a
+  warning instead of breaking turns. Check `[Observability]` log lines.
+
+## Rollback
+
+Disable the switch (globally or per digital human). No session rebuilds, no
+engine protocol changes — the observer becomes a no-op when disabled. To remove
+entirely, revert the PR; the only persisted state is the `observability` config
+section and the per-digital-human override, both inert without the code.

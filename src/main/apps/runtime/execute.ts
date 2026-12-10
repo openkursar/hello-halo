@@ -20,6 +20,7 @@ import { missingConnections, resolveExecutionEnvironment, validateExecutionEnvir
 import { resolvePermission, type ExecutionEnvironment } from '../../../shared/apps/app-types'
 import { prepareWorkspaceNotice } from './workspace-notice'
 import { opensWithSlashCommand } from '../../services/agent/opening-context'
+import { createTurnObserver, type TurnObserver } from '../../services/agent/observability/observer'
 import { resolveMemoryLayout, type MemoryService, type MemoryCallerScope } from '../../platform/memory'
 import type { ActivityStore } from './store'
 import type {
@@ -779,6 +780,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
         orgReminder.delivered()
         if (!opensWithSlashCommand(initialMessage)) workspaceNotice.delivered()
       },
+      appId: app.id,
       spaceId: app.spaceId ?? undefined,
     }
     let streamResult = await processStream(
@@ -1113,6 +1115,9 @@ interface RunTurnContext {
   runId?: string
   onPendingInputAbandoned?: () => void
   engineId: EngineId
+  /** The automation app this run serves — the observability scope key. */
+  appId: string
+  spaceId?: string
   onSessionId: (sessionId: string) => void
   /** A report was saved and no input has arrived since. */
   reportSaved: () => boolean
@@ -1152,12 +1157,39 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     return result
   }
 
+  // Observability: automation runs read the engine headlessly (not through
+  // services/agent/stream-processor), so the shared tap is wired here. The
+  // digital-human scope override applies through appId; failures never
+  // reach the run.
+  let observability: TurnObserver
+  try {
+    observability = createTurnObserver({
+      spaceId: turn.spaceId ?? 'unknown',
+      conversationId: `app-run:${turn.appId}:${runId ?? 'adhoc'}`,
+      engineId,
+      displayModel: 'unknown', // frames carry the real model; runs name none centrally
+      messageContent: message,
+      appId: turn.appId,
+      channel: 'automation',
+    })
+  } catch (error) {
+    console.warn(`[Runtime][${runTag}] Observability unavailable for this turn:`, error)
+    observability = { onFrame: () => undefined, onTurnEnd: () => undefined }
+  }
+
   let messageCount = 0
   let toolUseCount = 0
   const cutPoint = new TurnCutPoint()
   let stopNoticed = false
 
   const readMessage = (sdkMessage: unknown): 'stop' | void => {
+    // Observability sees every message the run reads, mirroring the main
+    // stream tap; it never throws.
+    try {
+      observability.onFrame(sdkMessage)
+    } catch (observabilityError) {
+      console.warn(`[Runtime][${runTag}] Observability frame failed:`, observabilityError)
+    }
     if (!sdkMessage || typeof sdkMessage !== 'object') return
     const msgType = (sdkMessage as { type?: string }).type
 
@@ -1220,6 +1252,7 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     }
   }
 
+  let submitFailed = false
   try {
     await execution.submit(message, {
       onSent: () => { turn.onSent?.(); if (runId) notifyActiveRunReady(runId) },
@@ -1230,6 +1263,7 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
       console.log(`[Runtime][${runTag}] Stream aborted (expected)`)
     } else {
       console.error(`[Runtime][${runTag}] Stream processing error:`, streamErr)
+      submitFailed = true
       throw new RunExecutionError(
         'unknown',
         'unknown',
@@ -1240,6 +1274,18 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     // Close acceptance before any asynchronous run finalization can receive a late message.
     if (runId) unregisterActiveRun(runId)
     if (abortController.signal.aborted && execution.session.hasPendingInput?.()) onPendingInputAbandoned?.()
+    // Report the turn on every exit path — success, abort, and the throw
+    // above — so a failed run still shows up as interrupted. Best-effort:
+    // observability must never mask the run's own outcome.
+    try {
+      observability.onTurnEnd({
+        finalContent: result.finalText,
+        wasAborted: abortController.signal.aborted,
+        isInterrupted: submitFailed || result.aiReportedError,
+      })
+    } catch (observabilityError) {
+      console.warn(`[Runtime][${runTag}] Observability turn-end failed:`, observabilityError)
+    }
   }
   result.reportToolCalled = turn.reportSaved()
 

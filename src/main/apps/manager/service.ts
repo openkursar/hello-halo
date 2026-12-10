@@ -893,6 +893,9 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
         if (key === 'disabledTools' && app.spec.type !== 'mcp') {
           throw new Error('disabledTools applies to MCP servers only')
         }
+        if (key === 'observabilityEnabled' && value != null && typeof value !== 'boolean') {
+          throw new Error('observabilityEnabled must be a boolean')
+        }
         if (value == null) {
           delete merged[key]
         } else if (key === 'chatReasoningEffort' && !isReasoningEffortLevel(value)) {

@@ -898,6 +898,15 @@ interface HaloConfig {
   imChannels?: import('../../shared/types/notification-channels').ImChannelsConfig
   // Analytics configuration (auto-generated on first launch)
   analytics?: AnalyticsConfig
+  /**
+   * Observability export (Langfuse primary, OTLP/HTTP second channel).
+   * `langfuse.secretKey` is in the sensitive-field roster: encrypted at rest
+   * when credentialAtRestSafe is on, and masked to '***' on remote-output
+   * paths (HTTP); the desktop renderer receives it in plaintext per the
+   * existing credential convention (editable values round-trip IPC openly).
+   * See docs/langfuse-observability.md.
+   */
+  observability?: import('../../shared/types/observability').ObservabilityConfig
   // Global layout preferences (panel sizes and visibility)
   layout?: {
     sidebarWidth?: number
@@ -1598,6 +1607,15 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
   // copilot: shallow merge (identity + simulation)
   if (config.copilot !== undefined) {
     newConfig.copilot = { ...currentConfig.copilot, ...config.copilot }
+  }
+  // observability: shallow merge — a partial patch must not wipe the
+  // connection fields it does not mention (the secret key above all).
+  if (config.observability !== undefined) {
+    newConfig.observability = {
+      ...currentConfig.observability,
+      ...config.observability,
+      langfuse: { ...currentConfig.observability?.langfuse, ...config.observability.langfuse },
+    }
   }
   // browser: shallow merge
   if (config.browser !== undefined) {
