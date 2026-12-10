@@ -9,6 +9,7 @@ import { screenshots } from '../fixtures/cli-tools-screenshots'
 const id = 'com.example.reports'
 const arriving = 'com.example.notes'
 const name = 'Example Reports'
+const arrivingName = 'Example Notes'
 
 interface PreparationControl {
   finish(): void
@@ -25,7 +26,7 @@ function uiCase(caseId: string) {
 async function holdPreparation(app: ElectronApplication) {
   const page = await app.firstWindow()
   await expect.poll(() => page.evaluate(async () => (await window.halo.getBootstrapStatus()).data?.extendedReady), { timeout: 30000 }).toBe(true)
-  await app.evaluate(({ ipcMain, BrowserWindow }, { id, arriving, name }) => {
+  await app.evaluate(({ ipcMain, BrowserWindow }, { id, arriving, name, arrivingName }) => {
     let preparing = true
     let disabled = false
     let installed = false
@@ -34,7 +35,12 @@ async function holdPreparation(app: ElectronApplication) {
       for (const win of BrowserWindow.getAllWindows()) win.webContents.send('cli-tools:changed')
     } }
     ;(globalThis as TestProcess).cliPreparation = control
-    const progress = () => preparing ? { preparation: { pending: { [id]: 'installing' as const, [arriving]: 'waiting' as const } } } : {}
+    const progress = () => preparing ? {
+      preparation: {
+        pending: { [arriving]: 'waiting' as const },
+        names: { [arriving]: arrivingName },
+      },
+    } : {}
     const overview = (): CliToolsOverview => ({ available: true, signature: 'off', deliveryFailures: [], ...progress(), tools: [{
       id, name, current: preparing ? '1.0.0' : '2.0.0', status: disabled ? 'disabled' : 'available', disabled,
       revoked: false, delisted: false, hasPreset: true, adminManaged: false, commands: ['reports'],
@@ -56,7 +62,7 @@ async function holdPreparation(app: ElectronApplication) {
     handle('store:get-cli-catalog', () => ({ tools: [catalogTool()], ...progress() }))
     handle('cli-tools:set-disabled', async () => { await waitForRelease(); disabled = true; return { ok: true, data: overview() } })
     handle('store:install-cli-tool', async () => { await waitForRelease(); installed = true; return catalogTool() })
-  }, { id, arriving, name })
+  }, { id, arriving, name, arrivingName })
 }
 
 const finish = (app: ElectronApplication) => app.evaluate(() => (globalThis as TestProcess).cliPreparation.finish())
@@ -65,7 +71,7 @@ const release = (app: ElectronApplication) => app.evaluate(() => (globalThis as 
 
 test.use({ productConfigPath: fileURLToPath(new URL('../../../product.example.json', import.meta.url)), isolatedPath: true })
 
-test('an installed tool remains readable during preparation and can be changed once when ready', uiCase('capabilities.command-line-tools.browse-preparing'), async ({ acceptanceApp, window }, info) => {
+test('an installed tool stays readable and usable during preparation and changes once', uiCase('capabilities.command-line-tools.browse-preparing'), async ({ acceptanceApp, window }, info) => {
   test.setTimeout(120000)
   const { app } = acceptanceApp
   await holdPreparation(app)
@@ -73,25 +79,29 @@ test('an installed tool remains readable during preparation and can be changed o
   await window.getByRole('button', { name: 'Capability library', exact: true }).click()
   await window.getByRole('button', { name: 'Command-line tools', exact: true }).click()
   const card = window.getByTestId(`cli-tool-${id}`)
-  await expect(card).toContainText('Installing')
+  await expect(card).toBeVisible()
+  await expect(card).not.toContainText('Installing')
   const waitingCard = window.getByTestId(`cli-tool-arriving-${arriving}`)
+  await expect(waitingCard).toContainText(arrivingName)
   await expect(waitingCard).toContainText('Waiting to install')
   await screenshots(window, 'cli-preparing-library', card, info)
   await waitingCard.click()
   const waitingDetail = window.getByTestId(`cli-tool-detail-${arriving}`)
+  await expect(waitingDetail).toContainText(arrivingName)
   await expect(waitingDetail).toContainText('Waiting to install')
   await window.getByRole('button', { name: 'Back to capability library', exact: true }).click()
   await card.click()
   const detail = window.getByTestId(`cli-tool-detail-${id}`)
   await expect(detail).toContainText('Print a weekly report.')
+  await expect(detail).not.toContainText('Installing')
   const disable = detail.getByRole('button', { name: 'Disable', exact: true })
-  await expect(disable).toBeDisabled()
+  await expect(disable).toBeEnabled()
   await screenshots(window, 'cli-preparing-library-detail', detail, info)
   expect(await writes(app)).toBe(0)
-  await finish(app)
-  await expect(detail).toContainText('v2.0.0')
   await disable.click()
   await expect.poll(() => writes(app)).toBe(1)
+  await finish(app)
+  await expect(detail).toContainText('v2.0.0')
   await window.getByRole('button', { name: 'Back to capability library', exact: true }).click()
   await card.hover()
   await expect(card.getByRole('button', { name: 'Disable', exact: true })).toBeDisabled()
@@ -107,20 +117,24 @@ test('a marketplace tool detail follows preparation and does not submit an updat
   await window.getByRole('button', { name: 'Store', exact: true }).first().click()
   await window.getByRole('button', { name: 'Command-line tools', exact: true }).click()
   const card = window.getByTestId(`store-cli-tool-${id}`)
-  await expect(card).toContainText('Installing')
+  await expect(card).toContainText('Update available')
+  await expect(card).not.toContainText('Installing')
   await screenshots(window, 'cli-preparing-store', card, info)
   await card.click()
   const detail = window.getByTestId(`store-cli-tool-detail-${id}`)
   const update = detail.getByRole('button', { name: 'Update to v3.0.0', exact: true })
   await expect(detail.getByRole('heading', { name: 'Commands', exact: true })).toBeVisible()
-  await expect(detail).toContainText('Installing')
+  await expect(detail).toContainText('Installed 1.0.0')
+  await expect(detail).not.toContainText('Installing')
+  await expect(update).toBeEnabled()
   await screenshots(window, 'cli-preparing-store-detail', detail, info)
-  await expect(detail.locator('button:enabled').filter({ hasText: 'Update to v3.0.0' })).toHaveCount(0)
   expect(await writes(app)).toBe(0)
-  await finish(app)
-  await expect(detail).toContainText('Installed 2.0.0')
   await update.click()
   await expect.poll(() => writes(app)).toBe(1)
+  await expect(detail).toContainText('Installing')
+  await expect(update).toHaveCount(0)
+  await finish(app)
+  await expect(detail).toContainText('Installed 2.0.0')
   await window.getByRole('button', { name: 'Back to Store', exact: true }).click()
   await card.click()
   await expect(detail).toContainText('Installing')
