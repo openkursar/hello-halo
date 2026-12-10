@@ -232,8 +232,8 @@ GET    /api/store/category-taxonomy                                Get the store
 
 GET    /api/store/cli-catalog                                      List the command-line tools the store offers and which are installed here
      curl -s "$HALO_API_URL/api/store/cli-catalog" -H "Authorization: Bearer $HALO_API_TOKEN"
-     # out: {success:true,data:{tools:[{id,displayName,source,revoked,latest,versions:[{version,size,platforms,supported,minNode?,sideEffects?,auth?,commands,publishedAt?}],installed:{current,versions,revoked}|null}]}}
-     # note: Empty when the store offers no command-line tools (capabilities.cliTools false). No sign-in is needed. Installing is the user's decision: tell them to install from the store's command-line tools page. A revoked tool is not available to new tasks.
+     # out: {success:true,data:{tools:[{id,displayName,source,revoked,latest,versions:[{version,size,platforms,supported,minNode?,sideEffects?,auth?,commands,publishedAt?}],installed:{current,versions,revoked}|null}],preparation?:{pending:{<toolId>:waiting|installing},names?:{<toolId>:string},importing?:true}}}
+     # note: Empty when the store offers no command-line tools (capabilities.cliTools false). No sign-in is needed. Installing is the user's decision: tell them to install from the store's command-line tools page. A revoked tool is not available to new tasks. While `preparation` is present the built-in tools are still being set up and `installed` may be incomplete: they install on their own, so read again shortly instead of asking the user to install them.
 
 GET    /api/store/discover-page                                    Get the curated store home page (featured/trending sections)
      curl -s "$HALO_API_URL/api/store/discover-page" -H "Authorization: Bearer $HALO_API_TOKEN"

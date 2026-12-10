@@ -23,3 +23,9 @@ export const cliToolsRpc = {
   cliToolsRegisterExternal: rpcMethod<[input: CliRegisterExternalInput], CliToolsResult<CliToolsOverview>>('cli-tools:register-external'),
   cliToolsReconfirmExternal: rpcMethod<[input: { id: string }], CliToolsResult<CliToolsOverview>>('cli-tools:reconfirm-external'),
 }
+
+/**
+ * Event channel with no payload: what the tool pages show changed (for now,
+ * startup preparation progress); a page reads its view again.
+ */
+export const CLI_TOOLS_CHANGED_EVENT = 'cli-tools:changed'

@@ -9,6 +9,7 @@
  */
 
 import type { AppType } from '../apps/spec-types'
+import type { CliToolsPreparation } from '../types/cli-tools'
 
 // ============================================
 // Registry Source Configuration
@@ -675,6 +676,8 @@ export interface CliCatalogTool {
 
 export interface CliCatalog {
   tools: CliCatalogTool[]
+  /** Set while this device's tool store is being prepared: installed state may be incomplete and installing waits. */
+  preparation?: CliToolsPreparation
 }
 
 /** What one read of the CLI catalog changed on this device. */

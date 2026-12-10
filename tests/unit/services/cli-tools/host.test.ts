@@ -242,6 +242,155 @@ describe('cli-tools host: bundles shipped with the build', () => {
   })
 })
 
+describe('cli-tools host: preparation progress', () => {
+  it('names each bundled tool while it waits and installs, clears it once settled, and the overview does not wait', async () => {
+    const { bytes, ref } = buildBundle({ hcli: writePackage(pkgs, { version: '1.0.0' }), revision: 1, skill: null })
+    writeFileSync(join(presetDir, `${ID}-1.0.0-r1.zip`), bytes)
+    writeFileSync(join(presetDir, 'catalog.json'), JSON.stringify({
+      schema: 'halo.cli.catalog/2', generatedAt: 'now',
+      tools: [{ id: ID, source: 'builtin', revoked: false, latest: '1.0.0', versions: [{ version: '1.0.0', bundle: { ...ref, url: '/x' } }] }],
+    }))
+    const host = await startHost()
+    const seen: unknown[] = []
+    host.onDidChangePreparation(() => seen.push(host.peekCliToolPreparation()))
+
+    const early = await host.getCliToolsOverview()
+    expect(early.preparation).toBeDefined()
+    await host.prepareCliTools()
+    expect(seen).toEqual([
+      { pending: {}, importing: true },
+      { pending: { [ID]: 'waiting' }, importing: true },
+      { pending: { [ID]: 'installing' }, importing: true },
+      { pending: {}, importing: true },
+      null,
+    ])
+    expect(host.peekCliToolPreparation()).toBeNull()
+    const settled = await host.getCliToolsOverview()
+    expect(settled.preparation).toBeUndefined()
+    expect(settled.tools.map(tool => tool.id)).toEqual([ID])
+
+    // A later launch with nothing to set up settles without naming any tool.
+    const next = await startHost()
+    const later: unknown[] = []
+    next.onDidChangePreparation(() => later.push(next.peekCliToolPreparation()))
+    await next.prepareCliTools()
+    expect(later).toEqual([null])
+  })
+  it('queues all bundled tools with one change', async () => {
+    const other = 'com.example.other'
+    const one = buildBundle({ hcli: writePackage(pkgs, { version: '1.0.0' }), revision: 1, skill: null })
+    const two = buildBundle({ hcli: writePackage(pkgs, { id: other, version: '1.0.0' }), revision: 1, skill: null })
+    writeFileSync(join(presetDir, `${ID}-1.0.0-r1.zip`), one.bytes)
+    writeFileSync(join(presetDir, `${other}-1.0.0-r1.zip`), two.bytes)
+    writeFileSync(join(presetDir, 'catalog.json'), JSON.stringify({
+      schema: 'halo.cli.catalog/2', generatedAt: 'now',
+      tools: [ID, other].map((id, i) => ({
+        id, source: 'builtin', revoked: false, latest: '1.0.0', ...(i === 1 ? { displayName: 'Other Tool' } : {}),
+        versions: [{ version: '1.0.0', bundle: { ...[one, two][i].ref, url: '/x' } }],
+      })),
+    }))
+    const host = await startHost()
+    const seen: unknown[] = []
+    host.onDidChangePreparation(() => seen.push(host.peekCliToolPreparation()))
+    await host.prepareCliTools()
+    expect(seen[1]).toEqual({ pending: { [ID]: 'waiting', [other]: 'waiting' }, names: { [other]: 'Other Tool' }, importing: true })
+    expect(seen).toHaveLength(7)
+  })
+
+  it('names only the tools with no installed version when a newer build ships them again', async () => {
+    const other = 'com.example.other'
+    const ship = (version: string) => {
+      rmPreset()
+      mkdirSync(presetDir, { recursive: true })
+      const one = buildBundle({ hcli: writePackage(pkgs, { version }), revision: 1, skill: null })
+      const two = buildBundle({ hcli: writePackage(pkgs, { id: other, version: '1.0.0' }), revision: 1, skill: null })
+      const shipped = version === '1.0.0' ? [[ID, one]] as const : [[ID, one], [other, two]] as const
+      for (const [id, bundle] of shipped) writeFileSync(join(presetDir, `${id}-${bundle.ref.version}-r1.zip`), bundle.bytes)
+      writeFileSync(join(presetDir, 'catalog.json'), JSON.stringify({
+        schema: 'halo.cli.catalog/2', generatedAt: 'now',
+        tools: shipped.map(([id, bundle]) => ({
+          id, source: 'builtin', revoked: false, latest: bundle.ref.version,
+          versions: [{ version: bundle.ref.version, bundle: { ...bundle.ref, url: '/x' } }],
+        })),
+      }))
+    }
+    ship('1.0.0')
+    await (await startHost()).prepareCliTools()
+
+    ship('1.1.0')
+    const host = await startHost()
+    const seen: unknown[] = []
+    host.onDidChangePreparation(() => seen.push(host.peekCliToolPreparation()))
+    await host.prepareCliTools()
+    expect(seen[1]).toEqual({ pending: { [other]: 'waiting' }, importing: true })
+    expect(seen.every(step => step === null || !(ID in (step as { pending: object }).pending))).toBe(true)
+    expect((await host.readCliToolState())?.tools[ID].current).toBe('1.1.0')
+  })
+
+  function shipCatalog(entries: Array<{ id: string; version: string; revoked?: boolean }>) {
+    const versions = new Map<string, Array<{ version: string; bundle: object }>>()
+    for (const { id, version } of entries) {
+      const { bytes, ref } = buildBundle({ hcli: writePackage(pkgs, { id, version }), revision: 1, skill: null })
+      writeFileSync(join(presetDir, `${id}-${version}-r1.zip`), bytes)
+      versions.set(id, [...(versions.get(id) ?? []), { version, bundle: { ...ref, url: '/x' } }])
+    }
+    writeFileSync(join(presetDir, 'catalog.json'), JSON.stringify({
+      schema: 'halo.cli.catalog/2', generatedAt: 'now',
+      tools: [...versions].map(([id, list]) => ({
+        id, source: 'builtin', revoked: entries.some(e => e.id === id && e.revoked), latest: list[list.length - 1].version, versions: list,
+      })),
+    }))
+  }
+
+  it('holds changes while a newer build updates tools already installed, though it names none', async () => {
+    shipCatalog([{ id: ID, version: '1.0.0' }])
+    await (await startHost()).prepareCliTools()
+
+    rmPreset()
+    mkdirSync(presetDir, { recursive: true })
+    shipCatalog([{ id: ID, version: '1.1.0' }])
+    const host = await startHost()
+    const seen: unknown[] = []
+    host.onDidChangePreparation(() => seen.push(host.peekCliToolPreparation()))
+    await host.prepareCliTools()
+    expect(seen).toEqual([{ pending: {}, importing: true }, null])
+    expect((await host.readCliToolState())?.tools[ID].current).toBe('1.1.0')
+  })
+
+  it('names a tool shipped as several bundles from its first to its last, and never one the build catalog revokes', async () => {
+    const revoked = 'com.example.revoked'
+    shipCatalog([{ id: ID, version: '1.0.0' }, { id: ID, version: '1.1.0' }, { id: revoked, version: '1.0.0', revoked: true }])
+    const host = await startHost()
+    const seen: Array<{ pending: Record<string, string> } | null> = []
+    host.onDidChangePreparation(() => seen.push(host.peekCliToolPreparation()))
+    await host.prepareCliTools()
+    expect(seen.map(step => step?.pending[ID] ?? null)).toEqual([null, 'waiting', 'installing', null, null])
+    expect(seen.every(step => !step || !(revoked in step.pending))).toBe(true)
+  })
+})
+
+describe('cli-tools host: the build catalog', () => {
+  it('ignores a display name it cannot show without refusing the catalog', async () => {
+    const { readPresetCatalog } = await import('../../../../src/main/services/cli-tools/contract/preset-catalog')
+    const bundle = { revision: 1, sha256: 'a'.repeat(64), size: 1, url: '/x' }
+    const file = join(presetDir, 'catalog.json')
+    writeFileSync(file, JSON.stringify({
+      schema: 'halo.cli.catalog/2', generatedAt: 'now',
+      tools: [
+        { id: ID, displayName: '   ', source: 'builtin', revoked: false, latest: '1.0.0', versions: [{ version: '1.0.0', bundle }] },
+        { id: 'com.example.other', displayName: 7, source: 'builtin', revoked: false, latest: '1.0.0', versions: [{ version: '1.0.0', bundle }] },
+        { id: 'com.example.named', displayName: ' Named ', source: 'builtin', revoked: false, latest: '1.0.0', versions: [{ version: '1.0.0', bundle }] },
+      ],
+    }))
+    const catalog = await readPresetCatalog(file)
+    expect(catalog.displayName(ID)).toBeUndefined()
+    expect(catalog.displayName('com.example.other')).toBeUndefined()
+    expect(catalog.displayName('com.example.named')).toBe('Named')
+    expect(catalog.bundle(`${ID}-1.0.0-r1.zip`)).toMatchObject({ id: ID, version: '1.0.0' })
+    expect(catalog.bundle('com.example.other-1.0.0-r1.zip')).toMatchObject({ id: 'com.example.other' })
+  })
+})
+
 describe('cli-tools host: a bundle the version already took', () => {
   function shipBundle(bytes: Uint8Array, ref: { version: string; revision: number; sha256: string; size: number }) {
     rmPreset()

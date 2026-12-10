@@ -16,6 +16,7 @@ const CATALOG_MAX_BYTES = 8 * 1024 * 1024
 
 const builtInTool = z.object({
   id: z.string().max(128).regex(/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/),
+  displayName: z.string().trim().min(1).max(256).optional().catch(undefined),
   revoked: z.boolean(),
   versions: z.array(z.object({
     version: z.string().max(64).regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/),
@@ -33,6 +34,8 @@ export interface PresetCatalog {
   bundle(fileName: string): BundleReference | undefined
   /** Whether the snapshot revokes the tool, which then is not imported from the build. */
   revoked(id: string): boolean
+  /** The display name the snapshot gives the tool, if any. */
+  displayName(id: string): string | undefined
 }
 
 export function presetBundleFileName(ref: Pick<BundleReference, 'id' | 'version' | 'revision'>): string {
@@ -51,6 +54,7 @@ export async function readPresetCatalog(file: string): Promise<PresetCatalog> {
     await handle.close()
   }
   const revoked = new Set<string>()
+  const names = new Map<string, string>()
   const seen = new Set<string>()
   const bundles = new Map<string, BundleReference>()
   for (const item of catalogSchema.parse(raw).tools) {
@@ -61,6 +65,7 @@ export async function readPresetCatalog(file: string): Promise<PresetCatalog> {
     if (seen.has(tool.id)) throw new Error('Bundled CLI catalog repeats a built-in tool')
     seen.add(tool.id)
     if (tool.revoked) revoked.add(tool.id)
+    if (tool.displayName) names.set(tool.id, tool.displayName)
     for (const entry of tool.versions) {
       const ref = { id: tool.id, version: entry.version, ...entry.bundle }
       const name = presetBundleFileName(ref).toLowerCase()
@@ -71,5 +76,6 @@ export async function readPresetCatalog(file: string): Promise<PresetCatalog> {
   return {
     bundle: fileName => bundles.get(fileName.toLowerCase()),
     revoked: id => revoked.has(id),
+    displayName: id => names.get(id),
   }
 }

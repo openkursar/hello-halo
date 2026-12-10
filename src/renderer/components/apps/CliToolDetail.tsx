@@ -12,6 +12,8 @@ import { useTranslation } from '../../i18n'
 import { useCliToolActions } from '../../hooks/useCliToolActions'
 import { useCliToolInstall } from '../../hooks/useCliToolInstall'
 import { useCliToolsStore } from '../../stores/cli-tools.store'
+import { useFollowCliToolChanges } from '../../hooks/useFollowCliToolChanges'
+import { PreparationBadge, PreparationNotice } from '../cli-tools/CliToolPreparation'
 import {
   authLabel, cliToolsErrorText, isBuiltInTool, offersVersionChoice, PROBLEM_TONE_CLASS, sideEffectsLabel, sourceLabel,
   toolProblem, toolSourceLabel, toolVersionLabel,
@@ -34,7 +36,10 @@ function ToolDetail({ tool, failures }: { tool: CliToolView; failures: CliDelive
   const { t } = useTranslation()
   const actions = useCliToolActions(tool)
   const load = useCliToolsStore(state => state.load)
+  const step = useCliToolsStore(state => state.preparing?.[tool.id] ?? null)
+  const preparing = useCliToolsStore(state => state.preparing !== null)
   const { busyId, result, install } = useCliToolInstall()
+  useFollowCliToolChanges()
   const [guide, setGuide] = useState<GuideState>({ status: 'loading' })
   const [guideRevision, setGuideRevision] = useState(0)
   const headerSentinel = useRef<HTMLDivElement>(null)
@@ -64,7 +69,7 @@ function ToolDetail({ tool, failures }: { tool: CliToolView; failures: CliDelive
   const problem = toolProblem(t, tool)
   const version = toolVersionLabel(tool)
   const current = tool.versions.find(v => v.current)
-  const busy = actions.busy || busyId !== null
+  const busy = actions.busy || busyId !== null || preparing
   const failure = actions.error ?? (result && !result.ok ? result.text : null)
   const changed = current?.external?.changed
   const buttonClass = 'inline-flex items-center gap-1.5 rounded-md border border-border-soft bg-background px-3 py-1.5 text-xs font-medium transition-colors hover:border-border hover:bg-secondary disabled:opacity-40'
@@ -80,6 +85,7 @@ function ToolDetail({ tool, failures }: { tool: CliToolView; failures: CliDelive
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="break-words text-base font-semibold text-foreground" title={tool.id}>{tool.name}</h2>
           {tool.disabled && <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-[11px] text-muted-foreground">{t('Disabled')}</span>}
+          {step && <PreparationBadge step={step} className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium" />}
         </div>
         <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span>{toolSourceLabel(t, tool)}</span>
@@ -101,6 +107,7 @@ function ToolDetail({ tool, failures }: { tool: CliToolView; failures: CliDelive
       </div>
     </div>
 
+    {preparing && <PreparationNotice />}
     {failure && <div role="alert" className="rounded-lg border border-halo-error/30 bg-halo-error/5 px-3 py-2.5 text-xs text-halo-error">{failure}</div>}
     {result?.ok && <p role="status" className="text-xs text-halo-success">{result.text}</p>}
     {tool.status === 'revoked' && <p className="text-sm text-halo-error">{t('Revoked by your administrator. It can no longer be run.')}</p>}

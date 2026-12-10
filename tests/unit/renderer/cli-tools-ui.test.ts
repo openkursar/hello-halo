@@ -19,6 +19,7 @@ const env = vi.hoisted(() => ({
   cli: {} as any,
   /** Which computer the client shows; bumped to stand for a switch. */
   device: 0,
+  follow: (() => () => {}) as () => () => void,
 }))
 const api = vi.hoisted(() => ({
   storeGetCliCatalog: vi.fn(),
@@ -54,6 +55,7 @@ vi.mock('../../../src/renderer/stores/apps-page.store', () => ({ useAppsPageStor
 vi.mock('../../../src/renderer/stores/cli-tools.store', () => ({
   useCliToolsStore: (select: (s: any) => unknown) => select(env.cli),
   sameDeviceCheck: () => { const own = env.device; return () => own === env.device },
+  followCliToolChanges: () => env.follow(),
 }))
 vi.mock('../../../src/renderer/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: function MarkdownRenderer() { return null } }))
 
@@ -66,6 +68,8 @@ const { CliImportDialog, CliExternalDialog } = await import('../../../src/render
 const { ConfirmDialog } = await import('../../../src/renderer/components/ui/ConfirmDialog')
 const { Disclosure } = await import('../../../src/renderer/components/ui/Disclosure')
 const { MarkdownRenderer } = await import('../../../src/renderer/components/chat/MarkdownRenderer')
+const { CliToolPendingCard } = await import('../../../src/renderer/components/apps/CliToolCard')
+const { PreparationBadge, PreparationNotice } = await import('../../../src/renderer/components/cli-tools/CliToolPreparation')
 
 class Runner {
   values: any[] = []
@@ -138,7 +142,9 @@ beforeEach(() => {
   env.cli = {
     overview: overview(), loadFailed: false, load: vi.fn(async () => {}), setOverview: vi.fn((next: CliToolsOverview) => { env.cli.overview = next }),
     catalog: null, catalogError: null, loadCatalog: vi.fn(async () => {}), setCatalogTool: vi.fn(),
+    preparing: null, catalogPreparing: null,
   }
+  env.follow = vi.fn(() => () => {})
   api.storeSyncCliCatalog.mockResolvedValue({ success: true, data: null })
   api.cliToolsGuide.mockResolvedValue({ success: true, data: { ok: true, data: { guide: '# Example\nRun it.', truncated: false } } })
 })
@@ -370,6 +376,27 @@ describe('the capability library wall', () => {
     expect(cards()).toHaveLength(2)
   })
 
+  it('while the built-in tools are set up, says so, marks each one, lists one not installed yet, and holds changes', async () => {
+    env.capabilities = { cliTools: true }
+    env.cli.preparing = { 'example.tool': 'waiting', 'example.arriving': 'installing' }
+    const tree = (await wall())()
+    expect(env.follow).toHaveBeenCalled()
+    expect(tree.some(node => node.type === PreparationNotice)).toBe(true)
+    expect(nodes(card(tree)).find(node => node.type === PreparationBadge)?.props.step).toBe('waiting')
+    expect(tree.find(node => node.type === CliToolPendingCard)?.props).toEqual({ id: 'example.arriving', name: 'example.arriving', step: 'installing' })
+    expect(tree.find(node => node.type === 'button' && node.props['aria-label'] === 'Disable')?.props.disabled).toBe(true)
+    expect(tree.find(node => node.type === 'button' && node.props['aria-label'] === 'Refresh')?.props.disabled).toBe(true)
+  })
+
+  it('shows a tool still arriving by its name instead of the empty state, with the toolbar to add others', async () => {
+    env.cli.overview = overview({ tools: [], preparation: { pending: { 'example.arriving': 'waiting' }, names: { 'example.arriving': 'Arriving Tool' } } })
+    env.cli.preparing = { 'example.arriving': 'waiting' }
+    const tree = (await wall())()
+    expect(tree.find(node => node.type === CliToolPendingCard)?.props.name).toBe('Arriving Tool')
+    expect(tree.map(text).join(' ')).not.toContain('No command-line tools yet')
+    expect(tree.some(node => node.type === 'input' && node.props['aria-label'] === 'Search command-line tools')).toBe(true)
+  })
+
   it('names broken signing keys on the wall', async () => {
     env.cli.overview = overview({ signature: 'broken' })
     const shown = renderToStaticMarkup((await wall())()[0] as never)
@@ -440,6 +467,15 @@ describe('a tool\'s detail', () => {
     expect(render().find(node => node.type === MarkdownRenderer)?.props.content).toBe('# Example\nRun it.')
   })
 
+  it('marks a built-in tool being set up and holds its actions until it is', async () => {
+    env.cli.preparing = { 'example.tool': 'installing' }
+    const tree = (await detail())()
+    expect(env.follow).toHaveBeenCalled()
+    expect(tree.some(node => node.type === PreparationNotice)).toBe(true)
+    expect(tree.find(node => node.type === PreparationBadge)?.props.step).toBe('installing')
+    expect(tree.find(node => node.type === 'button' && text(node).includes('Disable'))?.props.disabled).toBe(true)
+  })
+
   it('renders nothing once the tool is gone, so the page returns to the wall', () => {
     env.cli.overview = overview({ tools: [] })
     expect(CliToolDetail({ toolId: 'example.tool' })).toBeNull()
@@ -488,6 +524,16 @@ describe('the store tab', () => {
     expect(tree.some(node => node.props?.['data-testid'] === 'store-cli-tool-example.tool')).toBe(true)
   })
 
+  it('while the built-in tools are set up, says so and marks the one being installed', () => {
+    env.cli.catalog = [catalogTool()]
+    env.cli.catalogPreparing = { 'example.tool': 'installing' }
+    const tree = storeTab()()
+    expect(env.follow).toHaveBeenCalled()
+    expect(tree.some(node => node.type === PreparationNotice)).toBe(true)
+    const card = tree.find(node => node.props?.['data-testid'] === 'store-cli-tool-example.tool')
+    expect(nodes(card).find(node => node.type === PreparationBadge)?.props.step).toBe('installing')
+  })
+
   it('says an update is available instead of installed when the store has a newer version', () => {
     env.cli.catalog = [catalogTool({ installed: { current: '1.0.0', versions: ['1.0.0'], revoked: false } })]
     const shown = text(storeTab()().find(node => node.props?.['data-testid'] === 'store-cli-tool-example.tool'))
@@ -506,6 +552,17 @@ describe('a store tool\'s detail', () => {
     expect(api.storeInstallCliTool).toHaveBeenCalledWith({ id: 'example.tool', version: '1.1.0' })
     expect(render().find(node => node.props?.role === 'alert' && text(node) === 'This version does not run on this computer.')).toBeDefined()
     expect(toast).not.toHaveBeenCalled()
+  })
+
+  it('installs nothing while the built-in tools are set up', () => {
+    env.cli.catalog = [catalogTool(), catalogTool({ id: 'example.other' })]
+    env.cli.catalogPreparing = { 'example.other': 'waiting' }
+    let tree = nodes(new Runner().render(() => StoreCliToolDetail({ toolId: 'example.tool' })))
+    expect(tree.some(node => node.type === PreparationNotice)).toBe(true)
+    expect(tree.find(node => node.type === 'button' && text(node) === 'Install')?.props.disabled).toBe(true)
+    tree = nodes(new Runner().render(() => StoreCliToolDetail({ toolId: 'example.other' })))
+    expect(tree.find(node => node.type === PreparationBadge)?.props.step).toBe('waiting')
+    expect(tree.some(node => node.type === 'button' && text(node) === 'Install')).toBe(false)
   })
 
   it('offers no action for an installed current tool and goes back to the store', () => {

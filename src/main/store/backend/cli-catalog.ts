@@ -31,6 +31,7 @@ import {
   BUNDLE_MAX_BYTES,
   applyCatalogStatus,
   installCatalogBundle,
+  peekCliToolState,
   readCliToolState,
 } from '../../services/cli-tools'
 import type { BundleReference, CatalogToolStatus, CliToolState } from '../../services/cli-tools'
@@ -75,8 +76,8 @@ export interface CatalogToolRecord {
   autoInstall: boolean
 }
 
-/** The last catalog read and its ETag, per source, so an unchanged catalog is not sent again. */
-let cached: { source: string; validator: string; tools: CatalogToolRecord[] } | null = null
+/** The last catalog read and its ETag, if any, per source, so an unchanged catalog is not sent again and reads during preparation can reuse it. */
+let cached: { source: string; validator?: string; tools: CatalogToolRecord[] } | null = null
 
 /**
  * The primary source's implementation of `method`, bound. Null when there is
@@ -211,10 +212,15 @@ export async function cliCatalogOffered(): Promise<CliToolsOffer> {
   return primaryEndpoint('fetchCliCatalog') === null ? 'not-offered' : primaryCliToolsOffer()
 }
 
-async function readCatalog(): Promise<CatalogToolRecord[] | null> {
+/**
+ * `reuse` answers from the last read of the same source without asking it,
+ * for reads repeated while the bundled tools are set up.
+ */
+async function readCatalog(reuse = false): Promise<CatalogToolRecord[] | null> {
   const endpoint = primaryEndpoint('fetchCliCatalog')
   if (!endpoint || (await primaryCliToolsOffer()) !== 'offered') return null
   const key = `${endpoint.source.id} ${endpoint.source.url}`
+  if (reuse && cached?.source === key) return cached.tools
   const validator = cached?.source === key ? cached.validator : undefined
   const result = await endpoint.call(endpoint.source, validator)
   if (result.status === 'absent') {
@@ -222,11 +228,11 @@ async function readCatalog(): Promise<CatalogToolRecord[] | null> {
     return null
   }
   if (result.status === 'unchanged') {
-    if (cached?.source === key) return cached.tools
+    if (validator !== undefined && cached?.source === key) return cached.tools
     throw new CliCatalogError('CLI_CATALOG_INVALID', 'The store answered an unconditional CLI catalog read as unchanged')
   }
   const tools = parseCliCatalog(result.document)
-  cached = result.validator ? { source: key, validator: result.validator, tools } : null
+  cached = { source: key, ...(result.validator ? { validator: result.validator } : {}), tools }
   return tools
 }
 
@@ -270,13 +276,24 @@ export async function applyStatus(tools: CatalogToolRecord[]): Promise<string[]>
   return changed
 }
 
-/** The catalog merged with installed state; empty when the store serves none. */
+/**
+ * The catalog merged with installed state; empty when the store serves none.
+ * While the tool store is being prepared this neither waits for it nor applies
+ * the catalog's status (installing needs a prepared store), and reuses the last
+ * catalog read, since each step of the setup is reported and read again. The
+ * view then carries `preparation`, and the read after preparation asks the
+ * store again and applies the status.
+ */
 export async function fetchCliCatalog(): Promise<CliCatalog> {
-  const tools = (await loadCatalog())?.tools
+  if ((await cliCatalogOffered()) !== 'offered') return { tools: [] }
+  const peeked = await peekCliToolState()
+  const preparation = peeked?.preparation
+  const tools = preparation ? await readCatalog(true) : (await loadCatalog())?.tools
   if (!tools) return { tools: [] }
-  const state = await readCliToolState()
+  const state = preparation ? peeked.state : await readCliToolState()
   // Status-only entries (no approved version) have nothing to offer here.
-  return { tools: tools.filter(tool => tool.versions.length > 0).map(tool => toView(tool, state)) }
+  const listed = tools.filter(tool => tool.versions.length > 0).map(tool => toView(tool, state))
+  return preparation ? { tools: listed, preparation } : { tools: listed }
 }
 
 /**

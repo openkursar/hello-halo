@@ -65,7 +65,7 @@ import { feishuBotRpc } from '../shared/rpc/contracts/feishu-bot.contract'
 import { gitBashRpc } from '../shared/rpc/contracts/git-bash.contract'
 import { appRpc } from '../shared/rpc/contracts/app.contract'
 import { skillsRpc } from '../shared/rpc/contracts/skills.contract'
-import { cliToolsRpc } from '../shared/rpc/contracts/cli-tools.contract'
+import { CLI_TOOLS_CHANGED_EVENT, cliToolsRpc } from '../shared/rpc/contracts/cli-tools.contract'
 import { ENTERPRISE_IDENTITY_CHANGED_EVENT, enterpriseIdentityRpc } from '../shared/rpc/contracts/enterprise-identity.contract'
 import type { OrgSignInState } from '../shared/types/enterprise-identity'
 import { TEAM_IPC, TEAM_EVENTS } from '../shared/apps/team-types'
@@ -670,6 +670,7 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   cliToolsPickExternal: CliToolsRpcClient['cliToolsPickExternal']
   cliToolsRegisterExternal: CliToolsRpcClient['cliToolsRegisterExternal']
   cliToolsReconfirmExternal: CliToolsRpcClient['cliToolsReconfirmExternal']
+  onCliToolsChanged: (callback: () => void) => () => void
 
   // Enterprise identity (company sign-in for command-line tools)
   enterpriseIdentityState: EnterpriseIdentityRpcClient['enterpriseIdentityState']
@@ -1197,6 +1198,7 @@ const api: HaloAPI = {
   ...bindRpc(appRpc),
   ...bindRpc(skillsRpc),
   ...bindRpc(cliToolsRpc),
+  onCliToolsChanged: (callback) => createEventListener(CLI_TOOLS_CHANGED_EVENT, callback),
   ...bindRpc(enterpriseIdentityRpc),
   onEnterpriseIdentityChanged: (callback) => createEventListener(ENTERPRISE_IDENTITY_CHANGED_EVENT, callback),
 

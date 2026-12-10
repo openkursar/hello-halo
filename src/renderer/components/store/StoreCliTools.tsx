@@ -10,8 +10,11 @@
 import { useEffect } from 'react'
 import { AlertCircle, Check, Loader2 } from 'lucide-react'
 import type { CliCatalogTool } from '../../../shared/store/store-types'
+import type { CliToolPreparationStep } from '../../../shared/types/cli-tools'
 import { useAppsPageStore } from '../../stores/apps-page.store'
 import { useCliToolsStore } from '../../stores/cli-tools.store'
+import { useFollowCliToolChanges } from '../../hooks/useFollowCliToolChanges'
+import { PreparationBadge, PreparationNotice } from '../cli-tools/CliToolPreparation'
 import { useTranslation } from '../../i18n'
 import { authLabel, cliCatalogErrorText, installTarget, sideEffectsLabel, toolDescription } from '../../services/cli-tools-labels'
 import { CliToolIcon } from '../apps/CliToolIcon'
@@ -33,6 +36,8 @@ export function StoreCliTools({ reloadKey = 0 }: { reloadKey?: number }) {
   const loadCatalog = useCliToolsStore(s => s.loadCatalog)
   const installed = useCliToolsStore(s => s.overview?.tools)
   const loadOverview = useCliToolsStore(s => s.load)
+  const preparing = useCliToolsStore(s => s.catalogPreparing)
+  useFollowCliToolChanges()
 
   useEffect(() => {
     void loadCatalog()
@@ -71,6 +76,7 @@ export function StoreCliTools({ reloadKey = 0 }: { reloadKey?: number }) {
           <button type="button" onClick={() => void loadCatalog()} className="text-primary">{t('Retry')}</button>
         </p>
       )}
+      {preparing && <PreparationNotice className="mb-3" />}
       {catalog.length === 0 ? (
         <div className="rounded-[10px] border border-border-soft bg-card py-12 text-center text-[13px] text-muted-foreground">
           {t('No command-line tools are available yet')}
@@ -85,7 +91,7 @@ export function StoreCliTools({ reloadKey = 0 }: { reloadKey?: number }) {
             const local = installed?.find(item => item.id === tool.id)
             return (
               <li key={tool.id} className="flex">
-                <CliToolCard tool={tool} description={local ? toolDescription(local) : undefined} onOpen={() => open(tool.id)} />
+                <CliToolCard tool={tool} description={local ? toolDescription(local) : undefined} step={preparing?.[tool.id] ?? null} onOpen={() => open(tool.id)} />
               </li>
             )
           })}
@@ -98,10 +104,11 @@ export function StoreCliTools({ reloadKey = 0 }: { reloadKey?: number }) {
 interface CliToolCardProps {
   tool: CliCatalogTool
   description?: string
+  step: CliToolPreparationStep | null
   onOpen: () => void
 }
 
-function CliToolCard({ tool, description, onOpen }: CliToolCardProps) {
+function CliToolCard({ tool, description, step, onOpen }: CliToolCardProps) {
   const { t } = useTranslation()
   const target = installTarget(tool)
   const current = tool.installed?.current ?? null
@@ -133,7 +140,9 @@ function CliToolCard({ tool, description, onOpen }: CliToolCardProps) {
         {tool.revoked
           ? <span className="text-destructive">{t('Revoked')}</span>
           : !target && <span className="text-halo-warning">{t('Not available for this device')}</span>}
-        {updateAvailable
+        {step
+          ? <PreparationBadge step={step} className="ml-auto" />
+          : updateAvailable
           ? <span className="ml-auto flex-shrink-0 text-halo-success">{t('Update available')}</span>
           : current && (
             <span className="ml-auto flex items-center gap-0.5 flex-shrink-0 text-muted-foreground/60">

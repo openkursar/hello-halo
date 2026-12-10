@@ -15,7 +15,8 @@ import {
   isBuiltInTool, PROBLEM_TONE_CLASS, toolDescription, toolProblem, toolSourceLabel, toolVersionLabel,
 } from '../../services/cli-tools-labels'
 import { CliToolIcon } from './CliToolIcon'
-import type { CliToolView } from '../../../shared/types/cli-tools'
+import { PreparationBadge } from '../cli-tools/CliToolPreparation'
+import type { CliToolPreparationStep, CliToolView } from '../../../shared/types/cli-tools'
 
 interface CliToolCardProps {
   tool: CliToolView
@@ -28,6 +29,8 @@ export function CliToolCard({ tool, deliveryFailed, onOpen }: CliToolCardProps) 
   const { t } = useTranslation()
   const actions = useCliToolActions(tool)
   const load = useCliToolsStore(state => state.load)
+  const step = useCliToolsStore(state => state.preparing?.[tool.id] ?? null)
+  const preparing = useCliToolsStore(state => state.preparing !== null)
   const { busyId, result, install } = useCliToolInstall()
   const [menu, setMenu] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -50,7 +53,7 @@ export function CliToolCard({ tool, deliveryFailed, onOpen }: CliToolCardProps) 
   const description = toolDescription(tool)
   const version = toolVersionLabel(tool)
   const updating = busyId === tool.id
-  const busy = actions.busy || busyId !== null
+  const busy = actions.busy || busyId !== null || preparing
   const failure = actions.error ?? (result && !result.ok ? result.text : null)
   const iconButton = 'rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-40'
   const update = async (target: string) => {
@@ -91,7 +94,9 @@ export function CliToolCard({ tool, deliveryFailed, onOpen }: CliToolCardProps) 
     <div className="mt-auto flex min-w-0 items-center gap-1.5 pt-2.5 text-[11px] text-muted-foreground">
       <span className="truncate">{toolSourceLabel(t, tool)}</span>
       {tool.disabled && <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5">{t('Disabled')}</span>}
-      {problem
+      {step
+        ? <PreparationBadge step={step} />
+        : problem
         ? <span className={`shrink-0 ${PROBLEM_TONE_CLASS[problem.tone]}`}>{problem.text}</span>
         : deliveryFailed && <span className="shrink-0 text-halo-warning">{t('Needs attention')}</span>}
       <span className="ml-auto flex shrink-0 items-center gap-1.5">
@@ -105,5 +110,18 @@ export function CliToolCard({ tool, deliveryFailed, onOpen }: CliToolCardProps) 
       </span>
     </div>
     <div onClick={event => event.stopPropagation()}>{actions.DialogComponent}</div>
+  </div>
+}
+
+/** A bundled tool being installed for the first time: nothing to open or change until it is listed. */
+export function CliToolPendingCard({ id, name, step }: { id: string; name: string; step: CliToolPreparationStep }) {
+  return <div data-testid={`cli-tool-${id}`} className="flex min-w-0 flex-col rounded-lg border border-border-soft bg-card p-4">
+    <div className="flex items-start gap-2.5">
+      <CliToolIcon />
+      <h3 className="min-w-0 flex-1 truncate text-sm font-semibold leading-tight text-foreground" title={name === id ? undefined : id}>{name}</h3>
+    </div>
+    <div className="mt-auto flex items-center pt-2.5 text-[11px]">
+      <PreparationBadge step={step} />
+    </div>
   </div>
 }

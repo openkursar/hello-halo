@@ -10,6 +10,8 @@ import { Check, Download, Loader2 } from 'lucide-react'
 import { useAppsPageStore } from '../../stores/apps-page.store'
 import { useCliToolsStore } from '../../stores/cli-tools.store'
 import { useCliToolInstall } from '../../hooks/useCliToolInstall'
+import { useFollowCliToolChanges } from '../../hooks/useFollowCliToolChanges'
+import { PreparationBadge, PreparationNotice } from '../cli-tools/CliToolPreparation'
 import { useTranslation } from '../../i18n'
 import { authLabel, installTarget, sideEffectsLabel, toolDescription } from '../../services/cli-tools-labels'
 import { CliToolIcon } from '../apps/CliToolIcon'
@@ -24,6 +26,8 @@ export function StoreCliToolDetail({ toolId }: { toolId: string }) {
   const loadCatalog = useCliToolsStore(s => s.loadCatalog)
   const loadOverview = useCliToolsStore(s => s.load)
   const setCatalogTool = useCliToolsStore(s => s.setCatalogTool)
+  const preparing = useCliToolsStore(s => s.catalogPreparing)
+  useFollowCliToolChanges()
   const { busyId, result, install } = useCliToolInstall(updated => {
     setCatalogTool(updated)
     void loadOverview()
@@ -52,14 +56,17 @@ export function StoreCliToolDetail({ toolId }: { toolId: string }) {
   const heading = 'text-xs font-semibold uppercase tracking-wide text-muted-foreground'
   const quiet = 'flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-background border border-border-soft text-muted-foreground rounded-lg cursor-default'
 
-  const action = tool.revoked ? (
+  const step = preparing?.[tool.id]
+  const action = step ? (
+    <PreparationBadge step={step} className="px-4 py-2 text-sm" />
+  ) : tool.revoked ? (
     <button type="button" disabled className={quiet}>{t('Revoked')}</button>
   ) : !target ? (
     <button type="button" disabled className={quiet}>{t('Not available for this device')}</button>
   ) : current === target.version ? (
     <button type="button" disabled className={quiet}><Check className="w-4 h-4" />{t('Installed')}</button>
   ) : (
-    <button type="button" disabled={busyId !== null} onClick={() => void install({ id: tool.id, name: tool.displayName }, target.version)}
+    <button type="button" disabled={busyId !== null || preparing !== null} onClick={() => void install({ id: tool.id, name: tool.displayName }, target.version)}
       className={`flex items-center gap-1.5 px-4 py-2 text-sm rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${current
         ? 'bg-halo-success text-white hover:bg-halo-success/90'
         : 'bg-primary text-primary-foreground hover:bg-primary/90'}`}>
@@ -87,6 +94,7 @@ export function StoreCliToolDetail({ toolId }: { toolId: string }) {
 
       <div className="flex-1 overflow-y-auto">
         <div className="max-w-[880px] mx-auto px-4 sm:px-6 pt-[22px] pb-8 space-y-6">
+          {preparing && <PreparationNotice />}
           {result && (
             <p role={result.ok ? 'status' : 'alert'} className={`text-sm ${result.ok ? 'text-halo-success' : 'text-halo-error'}`}>{result.text}</p>
           )}

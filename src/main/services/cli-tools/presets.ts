@@ -11,6 +11,8 @@ import { PRESET_CATALOG_FILE, readPresetCatalog, type PresetCatalog } from './co
 import { BUNDLE_MAX_BYTES } from './contract/bundle'
 import { TRUSTED_KEYS_FILE } from './contract/signature'
 import { importBundleBytes } from './delivery'
+import type { CliToolPreparationStep } from '../../../shared/types/cli-tools'
+import type { CliToolPreparationTool } from './instance'
 
 export async function shipsPresets(presetDir: string | null): Promise<boolean> {
   if (!presetDir || !existsSync(presetDir)) return false
@@ -19,6 +21,13 @@ export async function shipsPresets(presetDir: string | null): Promise<boolean> {
 
 function isPresetPackage(name: string): boolean {
   return name.endsWith('.hcli') || name.endsWith('.zip')
+}
+
+/** How an import pass is reported while it runs. */
+export interface PresetImportProgress {
+  /** The preset directory changed since the last pass, so its packages are imported now. */
+  started?: () => void
+  step?: (tools: readonly CliToolPreparationTool[], step: CliToolPreparationStep | null) => void
 }
 
 interface PresetStamp {
@@ -34,9 +43,17 @@ interface PresetStamp {
  * needs to be newly installed and above the current version, so an older
  * build never takes back a version a newer one or the catalog set. An
  * unchanged preset directory is skipped by its stamp, so later launches
- * re-hash nothing.
+ * re-hash nothing. `progress.step` follows each tool the build catalog names
+ * a bundle for and that has no installed version yet, from its first bundle
+ * to its last; a tool already installed stays usable meanwhile, and a plain
+ * package's id is unknown until it is read.
  */
-export async function importPresets(cliStore: CliToolStore, presetDir: string, root: string): Promise<void> {
+export async function importPresets(
+  cliStore: CliToolStore,
+  presetDir: string,
+  root: string,
+  progress: PresetImportProgress = {},
+): Promise<void> {
   if (!existsSync(presetDir)) return
   const entries = await fsp.readdir(presetDir)
   const names = entries.filter(isPresetPackage).sort()
@@ -52,6 +69,7 @@ export async function importPresets(cliStore: CliToolStore, presetDir: string, r
   const previous = await fsp.readFile(stampFile, 'utf-8').catch(() => '')
   if (previous === stamp) return
 
+  progress.started?.()
   const started = Date.now()
   let failures = 0
   let catalog: PresetCatalog | undefined
@@ -65,7 +83,21 @@ export async function importPresets(cliStore: CliToolStore, presetDir: string, r
       })
     }
   }
+  const installed = (await cliStore.readState()).tools
+  const arriving = new Map<string, CliToolPreparationTool>()
+  const lastBundle = new Map<string, string>()
   for (const name of names) {
+    const id = name.endsWith('.zip') ? catalog?.bundle(name)?.id : undefined
+    if (!id || installed[id]?.current || catalog?.revoked(id)) continue
+    const displayName = catalog?.displayName(id)
+    arriving.set(name, displayName ? { id, displayName } : { id })
+    lastBundle.set(id, name)
+  }
+  const onStep = progress.step ?? (() => undefined)
+  onStep([...arriving.values()], 'waiting')
+  for (const name of names) {
+    const tool = arriving.get(name)
+    if (tool) onStep([tool], 'installing')
     try {
       const state = await cliStore.readState()
       const bundled = name.endsWith('.zip')
@@ -86,6 +118,8 @@ export async function importPresets(cliStore: CliToolStore, presetDir: string, r
         code: isCliToolError(err) ? err.code : 'UNEXPECTED',
         message: err instanceof Error ? err.message : String(err),
       })
+    } finally {
+      if (tool && lastBundle.get(tool.id) === name) onStep([tool], null)
     }
   }
   // A failed preset is retried on the next launch.
