@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/openkursar/hello-halo/relay/assets"
 	"github.com/openkursar/hello-halo/relay/audit"
 	"github.com/openkursar/hello-halo/relay/auth"
 	"github.com/openkursar/hello-halo/relay/authz"
@@ -99,8 +100,20 @@ func main() {
 		}()
 	}
 
+	// UI mirror: the relay serves the desktop's renderer build from a local
+	// cache (empty dir name = disable and tunnel every page, the v1 behavior).
+	uiCache := (*assets.Cache)(nil)
+	if dir := env("RELAY_UI_CACHE", "data/ui-cache"); dir != "" {
+		uiCache, err = assets.NewCache(dir)
+		if err != nil {
+			log.Fatalf("ui cache: %v", err)
+		}
+		log.Printf("[Relay] UI cache dir: %s", dir)
+	}
+
 	srv := relay.New(relay.Config{
 		Auth:        provider,
+		UI:          uiCache,
 		ACL:         acl,
 		Store:       store,
 		Audit:       auditLog,

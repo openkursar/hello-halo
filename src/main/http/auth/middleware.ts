@@ -39,6 +39,10 @@ declare module 'express-serve-static-core' {
 const PUBLIC_PATHS = new Set([
   '/api/remote/login',
   '/api/remote/status',
+  // Read-only renderer build mirror for the relay's UI cache (see
+  // relay/PROTOCOL.md "UI hosting"). Same bytes as the public static assets.
+  '/api/remote/ui/manifest',
+  '/api/remote/ui/asset',
   // Renderer-safe security policy slice. Read before login so the UI can
   // render the correct gate (e.g. hide tunnel section). Returned shape is
   // built by getPublicSecurityPolicy() and contains no secrets.

@@ -26,6 +26,7 @@ import { getInvitePage } from './invite-page'
 import { isSkillRequest, parseSkillBody } from './skills-body'
 import { isChatRequest, parseChatBody } from './chat-body'
 import { serveRendererAssets } from './renderer-assets'
+import { serveUiAsset, serveUiManifest } from './ui-manifest'
 import { getTeamStore } from '../apps/team'
 import { getLocalIdentity } from './identity/index'
 import { getMainWindow as getMainWindowFromService } from '../foundation/window.service'
@@ -264,6 +265,16 @@ export async function startHttpServer(
         version: '1.0.0'
       }
     })
+  })
+
+  // Relay UI mirroring (public, read-only): the relay caches the renderer
+  // build and serves it to browsers itself — see relay/PROTOCOL.md. Same
+  // bytes the remote static surface already serves, hence no token needed.
+  expressApp.get('/api/remote/ui/manifest', (req: Request, res: Response) => {
+    void serveUiManifest(join(__dirname, '../renderer'))(req, res)
+  })
+  expressApp.get('/api/remote/ui/asset', (req: Request, res: Response) => {
+    void serveUiAsset(join(__dirname, '../renderer'))(req, res)
   })
 
   // Auth middleware for API routes

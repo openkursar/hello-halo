@@ -118,3 +118,28 @@ not reach local Halo), `TIMEOUT`, `SHUT` (relay shutting down).
 - Max 8 concurrent tunneled WebSockets per socket.
 - Text-only frames; the WS connection itself runs over TLS (wss) when the
   relay is exposed, plain ws only on the intranet leg.
+
+## UI hosting (relay-served renderer build)
+
+To keep the browser leg fast and independent of tunnel latency, the relay
+MAY serve Halo's renderer build (the SPA shell and its static assets) from
+a local mirror instead of proxying every document. Only `/api/*` requests
+and WebSocket upgrades always ride the tunnel.
+
+The desktop exposes two read-only endpoints on its loopback HTTP surface,
+which the relay reaches through ordinary `req`/`res` frames — no new frame
+types:
+
+- `GET /api/remote/ui/manifest` →
+  `{ "success": true, "data": { "version": "<16-hex digest of file digests>",
+  "files": [ { "path": "index.html", "size": 1234, "sha256": "…" }, … ] } }`
+- `GET /api/remote/ui/asset?path=<manifest path>` → the raw file bytes.
+
+Both are public on the desktop (the same bytes the remote static surface
+already serves; no session data). Sync policy for v1: on the first
+non-`/api` browser request after tunnel startup (at most once per
+recheck interval per device), the relay pulls the manifest; if `version`
+differs from the mirrored one it re-downloads the whole build (a few MB),
+verifying each file's SHA-256 before installing it atomically. Requests
+are served from the mirror only once a fully verified build is installed;
+otherwise they fall back to plain tunneling.

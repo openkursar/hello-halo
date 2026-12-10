@@ -11,6 +11,11 @@ The desktop keeps a single outbound WebSocket to the relay; the relay maps
 authenticated browser users to their paired desktop (device bindings) and
 forwards HTTP/WS traffic both ways. Full wire format: [PROTOCOL.md](PROTOCOL.md).
 
+**Self-hosted UI**: the relay mirrors each desktop's renderer build (see
+PROTOCOL.md "UI hosting") and serves pages from that cache; only `/api/*`
+and WebSockets ride the tunnel. A desktop on an older client without the
+UI endpoints simply falls back to full tunneling.
+
 ## When you need it
 
 - You want to reach your home/office desktop Halo from a phone or another
@@ -55,6 +60,7 @@ Configuration is environment-only:
 | `RELAY_AUTH_HEADER` | `X-Remote-User` | header carrying the user ID |
 | `RELAY_STATE_FILE` | `data/bindings.json` | persistent user→device bindings |
 | `RELAY_MAX_USERS` | `16` | binding cap |
+| `RELAY_UI_CACHE` | `data/ui-cache` | directory mirroring each desktop's renderer build so the relay serves the UI itself (empty string disables: every page is tunneled, the v1 behavior) |
 | `RELAY_AUDIT_DIR` | `logs` | JSONL audit log directory (who connected which device, when, from where) |
 | `RELAY_TELEMETRY_ENDPOINT` / `RELAY_TELEMETRY_API_KEY` | empty = disabled | optional Halo telemetry backend |
 

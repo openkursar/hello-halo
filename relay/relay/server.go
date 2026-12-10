@@ -24,6 +24,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/openkursar/hello-halo/relay/assets"
 	"github.com/openkursar/hello-halo/relay/audit"
 	"github.com/openkursar/hello-halo/relay/auth"
 	"github.com/openkursar/hello-halo/relay/authz"
@@ -54,6 +55,12 @@ type Config struct {
 	OfflineHTML string
 	// PairingHTML answers an unbound userid (shows the pairing form).
 	PairingHTML string
+
+	// UI, when set, lets the relay serve the renderer build from a local
+	// mirror instead of tunneling every page (see the assets package).
+	// Non-/api requests are served from it once a mirror is synced; /api/*
+	// and WebSockets always go through the tunnel.
+	UI *assets.Cache
 }
 
 // Server is the assembled relay.
@@ -941,6 +948,17 @@ func (s *Server) handleBrowser(w http.ResponseWriter, r *http.Request) {
 	if isUpgrade(r) {
 		s.handleTunneledWS(w, r, conn, info.UserID)
 		return
+	}
+
+	// Self-hosted UI: non-API documents come from the local mirror of the
+	// desktop's renderer build. Only /api/* and upgrades ride the tunnel.
+	if s.cfg.UI != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		!strings.HasPrefix(r.URL.Path, "/api/") {
+		s.cfg.UI.Ensure(slug, assets.TunnelFetcher(conn.RoundTrip))
+		if s.cfg.UI.Serve(w, r, slug, strings.TrimPrefix(r.URL.Path, "/")) {
+			return
+		}
+		// No mirror (yet) — fall through to the tunnel below.
 	}
 
 	// Read one byte over the cap so "exactly MaxFrameBytes" stays legal and
