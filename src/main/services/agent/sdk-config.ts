@@ -9,7 +9,6 @@
 import path from 'path'
 import { createHash } from 'crypto'
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'fs'
-import { app } from 'electron'
 import { resolveClaudeConfigDir, getConfig } from '../../foundation/config.service'
 import {
   ensureOpenAICompatRouter,
@@ -19,7 +18,7 @@ import {
 } from '../../openai-compat-router'
 import type { ApiCredentials, ResolvedModelCapabilities } from './types'
 import type { ReasoningEffortLevel } from '../../../shared/constants/reasoning-effort'
-import { inferOpenAIWireApi, credentialsToBackendConfig, getHeadlessElectronPath, getDisabledMcpTools } from './helpers'
+import { inferOpenAIWireApi, credentialsToBackendConfig, getDisabledMcpTools } from './helpers'
 import { mcpToolName } from './mcp/tool-name'
 import { resolveModelId } from '../../../shared/types/ai-sources'
 import { readUserAgentSettings, INTERNAL_TASK_SETTINGS, type UserAgentSettings } from './user-agent-settings'
@@ -34,14 +33,22 @@ import {
   CONTEXT_WINDOW_HARD_MIN,
   CONTEXT_WINDOW_HARD_CAP,
 } from '../../../shared/constants/model-runtime-limits'
-import { getActiveEngine, getEngineCapabilities } from './resolved-sdk'
+import { getEngineCapabilities, resolveDefaultEngine } from './resolved-sdk'
+import type { EngineId } from '../../../shared/types/engine'
+import type { ToolsetExecutionOptions } from './toolsets/types'
+import { getSubagentModelSettings } from '../ai-sources'
+import { assertEngineSourceCompatible } from '../../../shared/engine-source'
+import { assertDelegatedAuthReady } from './cli-auth'
+import { waitForSdkInitialization } from './initialization'
 import { getDeviceIdentity } from '../../foundation/device-identity'
 import { applyOfficeRuntimeEnv } from '../office-runtime'
-import { applyProxyEnv } from '../proxy-policy'
-import { buildRequestIdentity } from './request-identity-factory'
+import { applyOrganizationEnvironment } from './session-host-env'
+import { orgConversationKey, orgReminderHooks } from './org-context'
+import { applyProxyEnv, mcpServerUrls } from '../proxy-policy'
 import { WorkingDirectoryUnavailableError } from './working-dir'
 import { createMemoryWriteHooks, type MemoryWriteGuardConfig } from '../../platform/memory'
 import { buildModelPricingTable } from '../../../shared/constants/model-pricing'
+import { toolDiscoveryFingerprint } from './tool-discovery'
 
 // ============================================
 // Configuration
@@ -67,6 +74,7 @@ const PROXY_ANTHROPIC = true
  * This is the output of credential resolution process.
  */
 export interface ResolvedSdkCredentials {
+  engineId?: EngineId
   sourceId?: string
   credentialsGeneration?: number | string
   /** Captured source credentials for adapters; never re-resolve global selection. */
@@ -116,6 +124,8 @@ export interface SdkEnvParams {
   selfApi?: { url: string; token: string }
   /** Current session's space, exported as HALO_SPACE_ID alongside `selfApi` and only with it. */
   spaceId?: string
+  /** The session's MCP servers; the remote ones' hosts are subject to the proxy policy. */
+  mcpServers?: Record<string, unknown> | null
 }
 
 // ============================================
@@ -179,8 +189,7 @@ export function resolveSdkRuntimeLimits(
   // auto-compact later fails — but we no longer silently rewrite their value
   // (the UI shows the same warning so the choice is explicit).
   if (
-    capabilities.maxOutputTokensConfigured
-    && Number.isFinite(capabilities.maxOutputTokens)
+    Number.isFinite(capabilities.maxOutputTokens)
     && capabilities.maxOutputTokens > 0
   ) {
     const value = clampInt(
@@ -216,6 +225,7 @@ export function resolveSdkRuntimeLimits(
  * caller cannot forget one.
  */
 export interface SessionSdkOptionsParams {
+  engineId?: EngineId
   /** Resolved SDK credentials */
   credentials: ResolvedSdkCredentials
   /** Working directory for the agent */
@@ -261,19 +271,25 @@ export interface SessionSdkOptionsParams {
 }
 
 /** A session the user is, in effect, running: chat, automation, a team member's turn. */
-export type UserSessionSdkOptionsParams = SessionSdkOptionsParams
+export interface UserSessionSdkOptionsParams extends SessionSdkOptionsParams {
+  /**
+   * Whether the session's programs get the organization sign-in's variables:
+   * only a session serving the owner, never one built for someone else's turn.
+   */
+  organizationAccess: boolean
+}
 
 /** A background task nobody asked for by name. It carries no session-shaped extras. */
 export type InternalTaskSdkOptionsParams = Pick<
   SessionSdkOptionsParams,
-  'credentials' | 'workDir' | 'electronPath' | 'spaceId' | 'conversationId' | 'stderrHandler' | 'mcpServers'
+  'engineId' | 'credentials' | 'workDir' | 'electronPath' | 'spaceId' | 'conversationId' | 'stderrHandler' | 'mcpServers'
 >
 
 // ============================================
 // Hooks
 // ============================================
 
-let guardDegradationLogged = false
+const guardDegradationLogged = new Set<EngineId>()
 
 type SdkHookMatchers = Record<string, unknown[]>
 
@@ -338,24 +354,31 @@ function buildDisallowedTools(userDisabledTools?: string[]): string[] {
  */
 export async function resolveCredentialsForSdk(
   credentials: ApiCredentials,
-  pickedReasoningEffort?: ReasoningEffortLevel
+  pickedReasoningEffort?: ReasoningEffortLevel,
+  selectedEngine?: EngineId
 ): Promise<ResolvedSdkCredentials> {
+  await waitForSdkInitialization()
+  const engineId = selectedEngine ?? await resolveDefaultEngine()
+  assertEngineSourceCompatible(engineId, credentials)
+  if (engineId === 'codex' && !credentials.model) throw new Error('Choose a model before starting Codex.')
   console.debug(`[SDK Config] resolveCredentialsForSdk: provider=${credentials.provider}, model=${credentials.model}, baseUrl=${credentials.baseUrl}`)
 
   if (credentials.delegatedAuth) {
-    return resolveDelegatedAuth(credentials, pickedReasoningEffort)
+    assertDelegatedAuthReady(engineId)
+    return { ...await resolveDelegatedAuth(credentials, pickedReasoningEffort), engineId }
   }
 
   // Experimental: route Anthropic through local router for interceptor coverage
   if (PROXY_ANTHROPIC && credentials.provider === 'anthropic') {
-    return resolveAnthropicPassthrough(credentials, pickedReasoningEffort)
+    return { ...await resolveAnthropicPassthrough(credentials, pickedReasoningEffort), engineId }
   }
 
   // ── Original logic (identical to pre-optimization code) ──
   // Start with direct values
   let anthropicBaseUrl = credentials.baseUrl
   let anthropicApiKey = credentials.apiKey
-  let sdkModel = resolveModelId(credentials.model)
+  const preservesModelId = engineId === 'codex' || credentials.apiType === 'chat_completions' || credentials.apiType === 'responses'
+  let sdkModel = preservesModelId ? credentials.model : resolveModelId(credentials.model)
   const displayModel = credentials.displayModel || credentials.model
 
   // For non-Anthropic providers (openai or OAuth), use the OpenAI compat router
@@ -373,13 +396,14 @@ export async function resolveCredentialsForSdk(
     console.log(`[SDK Config] ${credentials.provider} provider: routing via ${anthropicBaseUrl}, apiType=${apiType}, sdkModel=${sdkModel}${pickedReasoningEffort ? `, effort=${pickedReasoningEffort}` : ''}`)
   }
 
-  const decoratedSdkModel = applyCC1mContextUnlock(sdkModel, credentials.capabilities)
+  const decoratedSdkModel = engineId === 'codex' ? sdkModel : applyCC1mContextUnlock(sdkModel, credentials.capabilities)
   if (decoratedSdkModel !== sdkModel) {
     console.log(`[SDK Config] CC 1M context unlock: sdkModel "${sdkModel}" → "${decoratedSdkModel}" (contextWindow=${credentials.capabilities?.contextWindow})`)
     sdkModel = decoratedSdkModel
   }
 
   return {
+    engineId,
     anthropicBaseUrl,
     anthropicApiKey,
     sdkModel,
@@ -442,6 +466,7 @@ export function computeCredentialsFingerprint(sdkOptions: Record<string, any>): 
     : rawKey  // Direct Anthropic: plain key, stable as-is
 
   const material = [
+    String(sdkOptions.engineId ?? ''),
     String(env.HALO_AI_SOURCE_ID ?? ''),
     String(sdkOptions.model ?? ''),
     String(env.ANTHROPIC_BASE_URL ?? ''),
@@ -452,6 +477,9 @@ export function computeCredentialsFingerprint(sdkOptions: Record<string, any>): 
     // So is the picked level baked into the router key. It can change while
     // the level above does not: picking the value Model Config already has.
     String(sdkOptions.pickedReasoningEffort ?? ''),
+    // Organization sign-in variables are fixed at spawn too: signing in or out
+    // rebuilds an idle session so its programs see the current access point.
+    ...(sdkOptions.orgSessionEnv ? [`org:${String(sdkOptions.orgSessionEnv)}`] : []),
   ].join('|')
   return createHash('sha256').update(material).digest('hex').slice(0, 16)
 }
@@ -496,6 +524,7 @@ export function getSdkApiCredentials(sdkOptions: Record<string, any>): Readonly<
         codexModelCapabilities: backend.codexModelCapabilities,
         visionOverride: backend.visionOverride,
         delegatedAuth: backend.delegatedAuth,
+        proxyGuard: backend.proxyGuard,
       }
     } else if (rawKey && env.ANTHROPIC_BASE_URL && !env.ANTHROPIC_CUSTOM_HEADERS && !env.HALO_AI_SOURCE_ID) {
       credentials = {
@@ -565,6 +594,11 @@ export function markMcpServerSettings<T extends object>(server: T, settings: unk
  * a session rebuild on EVERY message. Keep such content out of the prompt, or
  * exclude it here.
  */
+export function delegatedModelPolicyFingerprint(): string | undefined {
+  const settings = getSubagentModelSettings()
+  return settings ? `${settings.policyRevision}:${settings.selectionMode}` : undefined
+}
+
 export function computeSessionInputsFingerprint(sdkOptions: Record<string, any>): string {
   // List fields are JSON-encoded, not joined: a rule like `Bash(echo a,b)`
   // contains the would-be separator, and any bare join lets two different rule
@@ -591,7 +625,13 @@ export function computeSessionInputsFingerprint(sdkOptions: Record<string, any>)
   const skipPermissions = sdkOptions.extraArgs
     ? String(sdkOptions.extraArgs['dangerously-skip-permissions'] ?? '')
     : ''
-  const material = [mcpKeys, prompt, permissionMode, disallowed, allowed, skipPermissions].join('\u0000')
+  const inputs = [mcpKeys, prompt, permissionMode, disallowed, allowed, skipPermissions]
+  const modelPolicy = getSubagentModelSettings()
+  if (modelPolicy) inputs.push(`delegated-model-policy:${modelPolicy.policyRevision}:${modelPolicy.selectionMode}`)
+  if (sdkOptions.systemPromptSnapshot === false) inputs.push('systemPromptSnapshot:false')
+  const discovery = toolDiscoveryFingerprint(sdkOptions)
+  if (discovery) inputs.push(discovery)
+  const material = inputs.join('\u0000')
   return createHash('sha256').update(material).digest('hex').slice(0, 16)
 }
 
@@ -877,8 +917,9 @@ export function buildSdkEnv(params: SdkEnvParams): Record<string, string | numbe
 
   // The Settings proxy and the hosts that bypass it, as every route gets them
   // (the CLI's WebFetch and the MCP servers it connects included). The loopback
-  // router is always among the bypassed hosts.
-  applyProxyEnv(env, getConfig().network)
+  // router is always among the bypassed hosts. The model and remote MCP
+  // endpoints are named so a proxy limited to some hosts can leave them out.
+  applyProxyEnv(env, getConfig().network, [params.anthropicBaseUrl, ...mcpServerUrls(params.mcpServers)])
 
   // Bundled Office runtime: make the halo-node shim resolvable on PATH. No-op
   // (one log line) when the runtime bundle is absent.
@@ -888,79 +929,19 @@ export function buildSdkEnv(params: SdkEnvParams): Record<string, string | numbe
 }
 
 // ============================================
-// Claude Code CLI Path Resolution
+// Optional Claude Code Login
 // ============================================
 
-const CLI_RELATIVE = 'node_modules/@anthropic-ai/claude-code/cli.js'
-
-/**
- * Resolve the path to the Claude Code CLI executable.
- *
- * Three runtime environments need to be handled:
- *
- * 1. **Packaged** (`app.isPackaged === true`): the real file `asarUnpack` puts in
- *    `app.asar.unpacked`, not its path inside the archive. The CLI runs programs
- *    found next to its own file (ripgrep behind Grep, Glob and its agent/command
- *    discovery), and no OS can execute a file inside an archive; Electron's
- *    redirect for that does not reach the CLI's ES module imports since
- *    Electron 43 (Node 24), so those calls failed with `spawn ENOTDIR`.
- *
- * 2. **Dev** (`npm run dev`): Vite runs the main process from the project root.
- *    `app.getAppPath()` returns the project root, so the CLI is at
- *    `<projectRoot>/node_modules/...`.
- *
- * 3. **Built but unpackaged** (`npm run build` + run `out/main/index.mjs`, i.e. E2E):
- *    Electron resolves `app.getAppPath()` to `out/main/` (the entry file's directory),
- *    which has no `node_modules`. The CLI must be found at the project root instead.
- *
- * Using `app.isPackaged` cleanly separates case 1 from 2/3. For the unpackaged cases,
- * `existsSync` picks whichever candidate path actually exists, covering both dev and E2E
- * without any hardcoded relative-path assumptions.
- */
-export function resolveClaudeCodeCliPath(): string {
-  if (app.isPackaged) {
-    const appPath = app.getAppPath()
-    const diskRoot = appPath.endsWith('.asar') ? `${appPath}.unpacked` : appPath
-    return path.join(diskRoot, CLI_RELATIVE)
-  }
-
-  // Unpackaged (dev or E2E build): search candidate locations
-  const candidates = [
-    // Dev mode: app.getAppPath() === project root
-    path.join(app.getAppPath(), CLI_RELATIVE),
-    // E2E build mode: app.getAppPath() === out/main/, project root is two levels up
-    path.join(app.getAppPath(), '..', '..', CLI_RELATIVE),
-  ]
-
-  const resolved = candidates.find(existsSync)
-  if (!resolved) {
-    throw new Error(
-      `[SDK Config] Claude Code CLI not found. Searched:\n${candidates.join('\n')}`
-    )
-  }
-  return resolved
-}
-
-/**
- * Shell command that runs the bundled CLI's own login flow against Halo's
- * credential slot, for the user to execute in a terminal session.
- *
- * Spawned through the headless Electron binary rather than `node`: a packaged
- * install has no guarantee that a system Node exists. `CLAUDE_CONFIG_DIR` is
- * passed inline because the terminal service inherits the user's shell
- * environment and exposes no per-session env — and it decides which credential
- * slot receives the login, so omitting it would sign the user into their
- * personal `claude` install instead of Halo's.
- *
- * POSIX quoting is sufficient while delegated auth is macOS-only; PowerShell
- * needs its own form when Windows is enabled.
- */
-export function buildCliLoginCommand(): string {
+/** Login uses the selected runtime and Halo's credential slot, without updating it. */
+export async function buildCliLoginCommand(): Promise<string> {
+  const { resolveCcRuntimeLaunch } = await import('../cc-runtime')
+  const launch = await resolveCcRuntimeLaunch()
+  if (!launch) return ''
   return [
-    'ELECTRON_RUN_AS_NODE=1',
-    `CLAUDE_CONFIG_DIR=${shellQuote(resolveClaudeConfigDir())}`,
-    shellQuote(getHeadlessElectronPath()),
-    shellQuote(resolveClaudeCodeCliPath()),
+    ...Object.entries({ ...launch.env, CLAUDE_CONFIG_DIR: resolveClaudeConfigDir(), DISABLE_AUTOUPDATER: '1' })
+      .map(([key, value]) => `${key}=${shellQuote(value)}`),
+    shellQuote(launch.command),
+    ...launch.argsPrefix.map(shellQuote),
     '/login'
   ].join(' ')
 }
@@ -969,11 +950,7 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`
 }
 
-// On spawn ENOENT the SDK always blames cliPath ("executable not found"), even
-// when the real culprit is a missing cwd — the classic Node cause (#170). Log the
-// triplet and surface a bad cwd with its true cause.
-function validateSpawnInputs(electronPath: string, cliPath: string, workDir: string, spaceId: string): void {
-  console.log(`[SDK Config] spawn inputs: command="${electronPath}", cli="${cliPath}", cwd="${workDir}"`)
+function validateWorkingDirectory(workDir: string, spaceId: string): void {
   if (!existsSync(workDir)) {
     console.warn(`[SDK Config] Working directory does not exist: "${workDir}" (space ${spaceId}); the engine cannot be spawned there`)
     throw new WorkingDirectoryUnavailableError(workDir, spaceId)
@@ -991,8 +968,8 @@ const unpricedModelsLogged = new Set<string>()
  * SDK options for a session the user is running: space chat, digital-human
  * chat, an automation run, a team member's turn.
  *
- * The user's global AI settings (`maxTurns`, `disabledTools`, `promptProfile`,
- * `digitalHumansEnabled`) are read here, never passed in — see
+ * The user's global AI settings (`maxTurns`, `disabledTools`)
+ * are read here, never passed in — see
  * user-agent-settings.ts. Callers add their own MCP servers, hooks and prompt
  * on the returned options.
  *
@@ -1001,13 +978,20 @@ const unpricedModelsLogged = new Set<string>()
 export async function buildUserSessionSdkOptions(
   params: UserSessionSdkOptionsParams
 ): Promise<Record<string, any>> {
-  return assembleSdkOptions(params, readUserAgentSettings())
+  const sdkOptions = await assembleSdkOptions(params, readUserAgentSettings())
+  if (params.organizationAccess) applyOrganizationEnvironment(sdkOptions)
+  const engineId = sdkOptions.engineId as EngineId
+  const orgHooks = getEngineCapabilities(engineId)?.features.hooks
+    ? orgReminderHooks(orgConversationKey(params.spaceId, params.conversationId), engineId)
+    : undefined
+  if (orgHooks) addSdkHooks(sdkOptions, orgHooks)
+  return sdkOptions
 }
 
 /**
  * SDK options for a background task the user did not ask for by name (memory
  * consolidation, team member proposals). It gets the built-in defaults, not
- * the user's tool restrictions, turn cap or prompt style: those describe how
+ * the user's tool restrictions or turn cap: those describe how
  * the user wants THEIR sessions to behave, and the caller of an internal task
  * sets whatever it needs on top.
  */
@@ -1021,6 +1005,11 @@ async function assembleSdkOptions(
   params: SessionSdkOptionsParams,
   settings: UserAgentSettings
 ): Promise<Record<string, any>> {
+  await waitForSdkInitialization()
+  const engineId = params.engineId ?? params.credentials.engineId ?? await resolveDefaultEngine()
+  if (params.credentials.engineId && params.credentials.engineId !== engineId) {
+    throw new Error('Session credentials were prepared for a different engine')
+  }
   const {
     credentials,
     workDir,
@@ -1032,7 +1021,7 @@ async function assembleSdkOptions(
   } = params
 
   console.log(`[SDK Config] assembleSdkOptions: workDir="${workDir}", spaceId="${spaceId}"`)
-  console.debug(`[SDK Config] assembleSdkOptions details: model=${credentials.sdkModel}, displayModel=${credentials.displayModel}, maxTurns=${settings.maxTurns}, promptProfile=${settings.promptProfile}, disabledTools=[${(settings.disabledTools || []).join(', ')}]`)
+  console.debug(`[SDK Config] assembleSdkOptions details: model=${credentials.sdkModel}, displayModel=${credentials.displayModel}, maxTurns=${settings.maxTurns}, disabledTools=[${(settings.disabledTools || []).join(', ')}]`)
 
   // Best-effort: a session still works without Halo's self-API if the loopback
   // listener fails to start (e.g. no port available), just without that capability.
@@ -1058,41 +1047,32 @@ async function assembleSdkOptions(
     sourceId: credentials.sourceId,
     selfApi,
     spaceId,
+    mcpServers,
   })
 
-  const cliPath = resolveClaudeCodeCliPath()
-  validateSpawnInputs(electronPath, cliPath, workDir, spaceId)
+  validateWorkingDirectory(workDir, spaceId)
 
   // Build base options
   const sdkOptions: Record<string, any> = {
+    engineId,
     model: credentials.sdkModel,
     credentialsGeneration: credentials.credentialsGeneration,
     apiCredentials: credentials.apiCredentials,
     cwd: workDir,
     env,
-    pathToClaudeCodeExecutable: cliPath,
     extraArgs: {
       'dangerously-skip-permissions': null
     },
     stderr: stderrHandler || ((data: string) => {
       console.error(`[Agent][${conversationId}] CLI stderr:`, data)
     }),
-    // Halo's custom system prompt, or on the halo engine Halo's context appended
-    // to the engine's own default (see system-prompt.ts). The capability index
-    // advertises optional toolsets (agent/toolsets) the AI can ask the user to
-    // enable; full tool schemas enter context only once the
-    // toolset is enabled and the session is rebuilt. AI Browser is one such
-    // on-demand toolset here, so no aiBrowserEnabled branch. The Knowledge
-    // section is appended at actual session creation (getOrCreateV2Session's
-    // resolveKnowledgeBases) so a reused session never pays the index reads.
+    // Resolve knowledge at session creation, not while building base options.
     systemPrompt: toEngineSystemPrompt(buildSystemPrompt({
+      engineId,
       workDir,
       modelInfo: credentials.displayModel,
-      // Stated, never left open: an open value makes the prompt builder read config again.
-      promptProfile: settings.promptProfile ?? 'halo',
-      digitalHumansEnabled: settings.digitalHumansEnabled,
       toolsetIndex: params.toolsetIndex
-    }) + (params.memoryInstructions ? `\n\n${params.memoryInstructions}` : '')),
+    }) + (params.memoryInstructions ? `\n\n${params.memoryInstructions}` : ''), engineId),
     maxTurns: settings.maxTurns ?? DEFAULT_MAX_TURNS,
     allowedTools: [...DEFAULT_ALLOWED_TOOLS],
     // Enable Skills loading from $CLAUDE_CONFIG_DIR/skills/ and <workspace>/.claude/skills/
@@ -1102,7 +1082,6 @@ async function assembleSdkOptions(
       spaceId,
       conversationId
     }),
-    // Requires SDK patch: enable token-level streaming (stream_event)
     includePartialMessages: true,
     executable: electronPath,
     executableArgs: ['--no-warnings'],
@@ -1112,13 +1091,13 @@ async function assembleSdkOptions(
   }
 
   if (params.memoryGuard) {
-    if (getEngineCapabilities()?.features.hooks) {
+    if (getEngineCapabilities(engineId)?.features.hooks) {
       addSdkHooks(sdkOptions, createMemoryWriteHooks(params.memoryGuard))
-    } else if (!guardDegradationLogged) {
+    } else if (!guardDegradationLogged.has(engineId)) {
       // Degraded, not refused: memory still works, only without the lock and
       // the read-only boundary; the prompt asks the agent to edit carefully.
-      guardDegradationLogged = true
-      console.warn(`[SDK Config] Engine ${getActiveEngine()} runs no hooks — memory write guard unavailable for its sessions`)
+      guardDegradationLogged.add(engineId)
+      console.warn(`[SDK Config] Engine ${engineId} runs no hooks — memory write guard unavailable for its sessions`)
     }
   }
 
@@ -1145,20 +1124,20 @@ async function assembleSdkOptions(
     sdkOptions.mcpServers = mcpServers
   }
 
+  sdkOptions.workerGroup = spaceId
+
   // Request identity — host-injected headers, system prefix and metadata
   // (halo engine only).
-  if (getActiveEngine() === 'halo') {
+  if (engineId === 'halo') {
     try {
-      sdkOptions.requestIdentity = buildRequestIdentity({
+      sdkOptions.haloRequestIdentity = {
         deviceId: getDeviceIdentity().deviceId,
         // Halo's conversation id is a uuid, which is what this field requires.
         sessionId: conversationId,
-      })
+      }
     } catch (err) {
-      // Dropped, not fatal: the request still goes out, just without the
-      // identity headers.
       console.warn(
-        `[Agent][${conversationId}] requestIdentity dropped — this session's requests carry no host identity headers:`,
+        `[Agent][${conversationId}] Host identity unavailable — this session's requests carry no host identity headers:`,
         (err as Error).message,
       )
     }
@@ -1181,4 +1160,22 @@ async function assembleSdkOptions(
   }
 
   return sdkOptions
+}
+
+export function captureToolsetExecutionOptions(
+  options: Record<string, unknown>,
+  engineId: EngineId,
+  servers: Record<string, unknown>,
+): ToolsetExecutionOptions {
+  const strings = (value: unknown): string[] | undefined => Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === 'string') : undefined
+  return {
+    engineId,
+    collaborationEnabled: readUserAgentSettings().collaborationEnabled,
+    permissionMode: typeof options.permissionMode === 'string' ? options.permissionMode : undefined,
+    allowDangerouslySkipPermissions: options.allowDangerouslySkipPermissions === true,
+    allowedTools: strings(options.allowedTools),
+    disallowedTools: strings(options.disallowedTools),
+    mcpServerNames: Object.keys(servers),
+  }
 }

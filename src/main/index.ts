@@ -10,7 +10,12 @@
 // This replaces console.log/warn/error globally with electron-log
 // Logs are written to: ~/Library/Logs/Halo/ (macOS), %USERPROFILE%\AppData\Roaming\Halo\logs (Windows)
 import log from 'electron-log/main.js'
-import { createNumberedArchiveFn, MAIN_LOG_ARCHIVES, MAIN_LOG_MAX_BYTES } from './foundation/logging'
+import {
+  createNumberedArchiveFn,
+  MAIN_LOG_ARCHIVES,
+  MAIN_LOG_MAX_BYTES,
+  routeUncaughtErrorsToMainLog,
+} from './foundation/logging'
 
 // Initialize for renderer process support (IPC transport)
 log.initialize()
@@ -94,6 +99,7 @@ log.errorHandler.startCatching({
     if (errorName === 'Unhandled') showUncaughtErrorNotice(error)
   }
 })
+routeUncaughtErrorsToMainLog()
 
 // Replace global console with electron-log (performance: direct replacement, no wrapper)
 Object.assign(console, log.functions)
@@ -118,7 +124,7 @@ net.setDefaultAutoSelectFamily(false)
 // Executed after page load to avoid blocking startup
 // Note: fix-path is ESM-only, loaded dynamically to support both CJS and ESM builds
 
-import { app, autoUpdater as nativeAutoUpdater, BrowserWindow, Menu, crashReporter, nativeImage, shell } from 'electron'
+import { app, autoUpdater as nativeAutoUpdater, BrowserWindow, Menu, crashReporter, nativeImage, nativeTheme, shell } from 'electron'
 
 // GPU compatibility: Disable hardware acceleration on Windows to prevent blank window issues
 // Some Windows GPU configurations cause the GPU process to crash, resulting in a white/blank screen
@@ -141,7 +147,7 @@ app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled')
 // Must be called before app.whenReady() and requestSingleInstanceLock() so that
 // each build variant (e.g. Halo vs Halo-Enterprise) uses its own userData directory.
 // This isolates cookies, sessions, localStorage, Claude SDK config, etc.
-import { getDataFolderName, DEFAULT_DATA_FOLDER_NAME, getMacIconPath, getUpdateChannel, loadProductConfig, getAppUserModelId } from './foundation/product-config'
+import { getDataFolderName, DEFAULT_DATA_FOLDER_NAME, getMacIconPath, getUpdateChannel, loadProductConfig, getAppUserModelId, offersOrgSignIn } from './foundation/product-config'
 import {
   clearRunningInstance,
   explainLostSingleInstanceLock,
@@ -150,7 +156,7 @@ import {
 import { isHostnameTrustedForCertificates } from './services/browser-policy.service'
 import { join as joinPath } from 'path'
 import { isolateLogPath, logFatal } from './foundation/logging'
-const dataFolderName = getDataFolderName()
+const dataFolderName = app.isPackaged ? getDataFolderName() : `${getDataFolderName()}-dev`
 if (dataFolderName !== DEFAULT_DATA_FOLDER_NAME) {
   const appDataPath = app.getPath('appData')
   app.setPath('userData', joinPath(appDataPath, dataFolderName))
@@ -247,9 +253,10 @@ import {
   bootServerMode
 } from './bootstrap'
 import { isServerMode } from './foundation/runtime-mode'
-import { initializeApp } from './foundation/config.service'
+import { getConfig, initializeApp } from './foundation/config.service'
+import { startupWindowColors } from './foundation/window-startup'
 import { applyDisplayScale, currentDisplayScale, nudgeDisplayScale, setDisplayScale, DISPLAY_STEP, registerDisplayHandlers } from './services/display.service'
-import { MAC_TRAFFIC_LIGHT_POSITION } from '../shared/constants/mac-traffic-lights'
+import { macTrafficLightGeometry } from '../shared/constants/mac-traffic-lights'
 import { TITLE_BAR_OVERLAY_HEIGHT } from '../shared/constants/app-header'
 import { flushAllPendingIndexWrites } from './services/conversation.service'
 import { shutdownRemoteAccess } from './services/remote'
@@ -291,7 +298,7 @@ let isAppQuitting = false
  * "The first screen is up" — the cue the deferred startup tier waits on.
  *
  * Kept separate from Electron's first-paint event because a launch that never
- * paints still has to reach this point; see the reveal logic in createWindow.
+ * paints still has to reach this point; see the fallback cues in createWindow.
  */
 let firstScreenReached = false
 const firstScreenListeners: Array<() => void> = []
@@ -475,11 +482,18 @@ function createAppMenu(): void {
 function createWindow(): void {
   // Platform-specific window options
   const isMac = process.platform === 'darwin'
+  // The saved theme, so neither the native window nor the page's first frame
+  // starts out in the other theme before the app applies it.
+  const theme = getConfig().appearance?.theme ?? 'system'
+  const colors = startupWindowColors(theme, nativeTheme.shouldUseDarkColors)
+  const product = loadProductConfig()
+  const additionalArguments = [`--halo-display-scale=${currentDisplayScale()}`, `--halo-boot-theme=${theme}`]
+  if (offersOrgSignIn()) additionalArguments.push('--halo-org-sign-in=1')
 
   // Create the browser window
   mainWindow = new BrowserWindow({
     // Windows shows the window title on taskbar hover; the product name tells installed variants apart.
-    title: loadProductConfig().name,
+    title: product.name,
     width: 1200,
     height: 800,
     minWidth: 900,
@@ -492,18 +506,15 @@ function createWindow(): void {
     titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
     // Sits in NavRail's column above the brand mark; the renderer derives its
     // clearance from the same shared geometry.
-    trafficLightPosition: isMac ? MAC_TRAFFIC_LIGHT_POSITION : undefined,
-    // Windows/Linux: native window controls overlay in content area.
-    // Matches globals.css's dark-theme `--background`/`--foreground` (the
-    // default theme) and index.html's anti-flash color exactly, for the brief
-    // window before the renderer loads and calls setTitleBarOverlay with the
-    // live (possibly light) theme's actual tokens — see App.tsx's applyTheme.
+    trafficLightPosition: isMac ? macTrafficLightGeometry(process.getSystemVersion()).position : undefined,
+    // Windows/Linux: native window controls overlay in content area. App.tsx's
+    // applyTheme keeps it on the live theme's tokens once the page runs.
     titleBarOverlay: !isMac ? {
-      color: '#181b20',
-      symbolColor: '#e7e9ee',
+      color: colors.background,
+      symbolColor: colors.symbol,
       height: TITLE_BAR_OVERLAY_HEIGHT
     } : undefined,
-    backgroundColor: '#181b20',
+    backgroundColor: colors.background,
     webPreferences: {
       preload: join(__dirname, '../preload/index.cjs'),
       sandbox: true,
@@ -514,52 +525,45 @@ function createWindow(): void {
       // the zoom natively, and the CLI arg lets the preload set --display-scale
       // synchronously, so chrome-inset compensation is correct on frame one.
       zoomFactor: currentDisplayScale(),
-      additionalArguments: [`--halo-display-scale=${currentDisplayScale()}`]
+      additionalArguments
     }
   })
+
+  mainWindow.once('show', () => {
+    console.log(`[Main] Main window shown (elapsed=${Math.round(process.uptime() * 1000)}ms)`)
+  })
+  mainWindow.maximize()
+  mainWindow.show()
 
   // The page's own <title> is the same for every product, so it must not replace the product name.
   mainWindow.on('page-title-updated', (event) => event.preventDefault())
 
   registerBrowserHostHandlers(mainWindow)
 
-  // The window is created hidden and revealed on first paint. When the process
-  // was started by something non-interactive — the installer's "run when
-  // finished" box, or the updater relaunching after a swap — Windows may never
-  // give it a foreground paint, so that event never arrives and the app runs
-  // with no window and no tray while its processes sit in Task Manager. The
-  // user's only recourse is launching it again, which merely reveals the
-  // window that was there all along.
-  //
-  // So first paint is the preferred cue, not the only one: a loaded page will
-  // do, and failing that a deadline. Whichever fires first wins.
-  // First paint normally arrives about a second in. The page-loaded cue fires
-  // earlier than that, so it waits a moment rather than revealing an unpainted
-  // window; the outer deadline covers a launch where neither ever arrives.
-  const REVEAL_AFTER_LOAD_MS = 1500
-  const REVEAL_DEADLINE_MS = 8000
-  let revealed = false
-  let revealTimer: NodeJS.Timeout | undefined
-  let loadRevealTimer: NodeJS.Timeout | undefined
-  const reveal = (cue: string) => {
-    if (revealed || !mainWindow || mainWindow.isDestroyed()) return
-    revealed = true
-    clearTimeout(revealTimer)
-    clearTimeout(loadRevealTimer)
-    console.log(`[Main] Showing main window (${cue})`)
-    mainWindow.maximize()
-    mainWindow.show()
+  // Showing the native background is not first paint: deferred services must
+  // wait for the page. Load/deadline fallbacks cover launches without a paint cue.
+  const FIRST_SCREEN_AFTER_LOAD_MS = 1500
+  const FIRST_SCREEN_DEADLINE_MS = 8000
+  let firstScreenAnnounced = false
+  let firstScreenTimer: NodeJS.Timeout | undefined
+  let loadFirstScreenTimer: NodeJS.Timeout | undefined
+  const onFirstScreen = (cue: string) => {
+    if (firstScreenAnnounced || !mainWindow || mainWindow.isDestroyed()) return
+    firstScreenAnnounced = true
+    clearTimeout(firstScreenTimer)
+    clearTimeout(loadFirstScreenTimer)
+    console.log(`[Main] First screen reached (cue=${cue}, elapsed=${Math.round(process.uptime() * 1000)}ms)`)
     announceFirstScreen()
   }
-  revealTimer = setTimeout(() => reveal('deadline'), REVEAL_DEADLINE_MS)
+  firstScreenTimer = setTimeout(() => onFirstScreen('deadline'), FIRST_SCREEN_DEADLINE_MS)
 
-  mainWindow.on('ready-to-show', () => reveal('ready-to-show'))
+  mainWindow.on('ready-to-show', () => onFirstScreen('ready-to-show'))
   mainWindow.webContents.on('did-finish-load', () => {
-    loadRevealTimer ??= setTimeout(() => reveal('page loaded'), REVEAL_AFTER_LOAD_MS)
+    if (!firstScreenAnnounced) loadFirstScreenTimer ??= setTimeout(() => onFirstScreen('page loaded'), FIRST_SCREEN_AFTER_LOAD_MS)
   })
   mainWindow.on('closed', () => {
-    clearTimeout(revealTimer)
-    clearTimeout(loadRevealTimer)
+    clearTimeout(firstScreenTimer)
+    clearTimeout(loadFirstScreenTimer)
   })
 
   // Fix PATH after page loads (avoid blocking startup)
@@ -697,11 +701,6 @@ app.whenReady().then(async () => {
   // Initialize app data directories
   await initializeApp()
 
-  // Initialize SDK engine (must be after config is loaded, before any SDK usage)
-  // This loads the configured engine (halo or anthropic) dynamically.
-  // Hard constraint: if the configured SDK is not available, startup fails.
-  await initSdk()
-
   // Initialize health system instance ID (synchronous, <1ms)
   // Must be called before any subprocess is spawned
   initInstanceId()
@@ -711,6 +710,7 @@ app.whenReady().then(async () => {
   // window's ready-to-show, which never fires here) and force-starts remote
   // access.
   if (isServerMode()) {
+    await initSdk()
     await bootServerMode().catch((err) => {
       // Fail fast with a non-zero exit so the orchestrator restarts the
       // container instead of leaving a process up with no HTTP server.
@@ -741,24 +741,31 @@ app.whenReady().then(async () => {
   // Window reference is managed by window.service.ts
   initializeEssentialServices()
 
-  // Phase 2: Extended Services (deferred until the first screen is up)
-  // This ensures Extended initialization NEVER affects startup speed.
-  //
-  // Tied to the same cue that reveals the window rather than to first paint
-  // alone: a launch that never paints — the installer's "run when finished"
-  // box, the updater relaunching after a swap — would otherwise leave the app
-  // running with no tray, no database and no automation, which is far worse
-  // than merely having no window.
+  // Optional-runtime discovery runs after the window and its basic handlers exist.
+  // Early AI requests wait on this same initialization promise.
+  await initSdk()
+  if (isAppQuitting) return
+
+  // Deferred services wait for the first-screen cue, not native window display.
+  // Its load/deadline fallbacks prevent a missing paint signal from stranding them.
   registerFirstScreenListener(() => {
     // Yield first so the paint (when there was one) is not competing with it.
     setImmediate(() => {
-      initializeExtendedServices()
-
-      // Initialize analytics (after IPC handlers registered and window created),
-      // then performance telemetry, whose next-launch report needs analytics up.
-      initAnalytics()
-        .catch(err => console.warn('[Analytics] Init failed:', err))
-        .finally(() => startPerfTelemetry())
+      // Quitting before the first screen: the shutdown cleanup has run or is
+      // running, and must not be followed by the tray, database and scheduler.
+      if (isAppQuitting) return
+      void initializeExtendedServices()
+        .then(() => {
+          // Initialize analytics (after IPC handlers registered and window created),
+          // then performance telemetry, whose next-launch report needs analytics up.
+          initAnalytics()
+            .catch(err => console.warn('[Analytics] Init failed:', err))
+            .finally(() => startPerfTelemetry())
+        })
+        .catch(err => {
+          console.error('[Main] Extended services failed to start:', err)
+          showUncaughtErrorNotice(err instanceof Error ? err : new Error(String(err)))
+        })
     })
   })
 

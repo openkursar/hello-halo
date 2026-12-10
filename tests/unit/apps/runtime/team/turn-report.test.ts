@@ -33,7 +33,7 @@ interface FakeMember {
 function makeStore(members: FakeMember[], opts?: { sealed?: boolean }) {
   return {
     getTeamById: vi.fn(() => ({ id: TEAM, leadAppId: LEAD, collabMode: 'free' })),
-    getEpochById: vi.fn(() => ({ id: EPOCH, endedAt: opts?.sealed ? Date.now() : null })),
+    getEpochById: vi.fn(() => ({ id: EPOCH, teamId: TEAM, endedAt: opts?.sealed ? Date.now() : null })),
     getMember: vi.fn((_teamId: string, appId: string) => members.find((m) => m.appId === appId) ?? null),
     getTaskById: vi.fn(() => ({ title: 'draft outline' })),
   } as unknown as TeamStore
@@ -117,6 +117,22 @@ describe('turn-end report', () => {
 
   beforeEach(() => {
     ;({ bus, wakes, tripExternal } = makeBus())
+  })
+
+  it.each([false, true])('keeps pending status until an in-flight notice handoff settles (cleared=%s)', async cleared => {
+    let handoff!: () => void
+    vi.mocked(bus.deliverRuntimeWake).mockImplementation(() => new Promise(resolve => { handoff = () => resolve('dispatched') }))
+    const settled = vi.fn()
+    const report = createTurnReport({ store: makeStore(LOCAL_TEAM), bus, onPendingSettled: settled })
+    endCollaboration(report, { appId: 'app-writer', teamId: TEAM, epochId: EPOCH, fate: { kind: 'ended' } })
+    expect(report.hasPendingEpoch(EPOCH)).toBe(true)
+    if (cleared) report.clearEpoch(EPOCH)
+    expect(report.hasPendingEpoch(EPOCH)).toBe(true)
+    expect(settled).not.toHaveBeenCalled()
+    handoff()
+    await vi.waitFor(() => expect(report.hasPendingEpoch(EPOCH)).toBe(false))
+    expect(settled).toHaveBeenCalledWith(TEAM, EPOCH)
+    expect(settled).toHaveBeenCalledTimes(1)
   })
 
   it.each(['ended', 'error', 'stopped', 'timeout'] as const)('unknown-source %s endings never wake the lead or reveal excerpts', async kind => {
@@ -235,6 +251,14 @@ describe('turn-end report', () => {
     })
     await vi.waitFor(() => expect(wakes).toHaveLength(1))
     expect(wakes[0].origin).toBeUndefined()
+  })
+
+  it('carries a confirmed deadline to a local lead and through the peer report reader', async () => {
+    const report = makeReport(LOCAL_TEAM, bus)
+    runTurn(report, 'app-writer', [], { appId: 'app-writer', teamId: TEAM, epochId: EPOCH, fate: { kind: 'timeout', timeoutMs: 300000 } })
+    await vi.waitFor(() => expect(wakes).toHaveLength(1))
+    expect(wakes[0].body).toContain('5 minutes')
+    expect(readTurnEndReport(wakes[0].turnEnded)?.endings[0].fate).toEqual({ kind: 'timeout', timeoutMs: 300000 })
   })
 
   it('a notice about work started here carries no outside origin', async () => {
@@ -410,6 +434,20 @@ describe('turn-end report', () => {
       fate: { kind: 'never_ran', reason: 'owner offline' },
     })
     await vi.waitFor(() => expect(wakes).toHaveLength(1))
+  })
+
+  it('a receipt wait is reported once and does not claim the later owner ending', async () => {
+    const report = makeReport(LOCAL_TEAM, bus)
+    const turn = { appId: 'app-writer', teamId: TEAM, epochId: EPOCH, correlationId: 'delayed' }
+    const wait = { kind: 'error' as const, message: 'No receipt', receiptWaitMs: 300000 }
+    endCollaboration(report, { ...turn, fate: wait })
+    endCollaboration(report, { ...turn, fate: wait })
+    endCollaboration(report, { ...turn, fate: { kind: 'ended' } })
+    await vi.waitFor(() => expect(wakes).toHaveLength(2))
+    expect(readTurnEndReport(wakes[0].turnEnded)).toEqual({ endings: [], receiptWaits: [{ memberName: 'writer', receiptWaitMs: 300000 }], dropped: 0 })
+    expect(wakes[0].body).toContain('They may still be working')
+    expect(wakes[0].body).not.toContain('stopped with an error')
+    expect(wakes[1].body).toContain('writer — stopped with no error reported')
   })
 
   it('one ending is announced once, however many reporters saw it', async () => {

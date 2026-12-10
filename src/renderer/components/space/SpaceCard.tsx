@@ -14,6 +14,7 @@ import { useSpaceStore } from '../../stores/space.store'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { useNotificationStore } from '../../stores/notification.store'
 import { useTranslation } from '../../i18n'
+import { api } from '../../api'
 import { formatTimeAgo } from '../../utils/format-time'
 import { trackHome } from '../../services/home-telemetry'
 
@@ -52,18 +53,34 @@ export function SpaceCard({ space, onOpen }: SpaceCardProps) {
     void openSpaceFolder(space.id)
   }, [space.id, openSpaceFolder])
 
-  // Same project-vs-centralized-space detection SpaceSelector used to use.
   const handleDelete = useCallback(async () => {
     setMenuOpen(false)
-    const lastSegment = space.path.split(/[/\\]/).pop() ?? ''
-    const isCentralizedSpace = space.path.includes('/spaces/') && lastSegment.length === 36
-    const isProjectSpace = !!space.workingDir || !isCentralizedSpace
+    let effect: Space['deletionEffect']
+    let impact: Space['deletionImpact']
+    try {
+      const result = await api.getSpace(space.id, { includeDeletionImpact: true })
+      if (!result.success || !result.data) throw new Error(result.error ?? 'Workspace details unavailable')
+      const details = result.data as Space
+      effect = details.deletionEffect
+      impact = details.deletionImpact
+      if (effect !== 'workspace-files' && effect !== 'halo-data-only') throw new Error('Workspace deletion effect unavailable')
+      if (!impact || !Array.isArray(impact.digitalHumans) || !Number.isInteger(impact.activeWorkCount) || impact.activeWorkCount < 0) throw new Error('Workspace deletion impact unavailable')
+    } catch (error) {
+      console.warn('[SpaceCard] Delete refused: could not determine its impact', { spaceId: space.id, error })
+      notifyFailure(t('Could not delete this workspace. Please try again.'))
+      return
+    }
 
+    const message = [
+      effect === 'halo-data-only'
+        ? t('Halo workspace data, including workspace conversations and any files stored with it, will be deleted. Your project files will be kept in the current project folder.')
+        : t('Workspace conversations and files will be deleted.'),
+      ...(impact.digitalHumans.length ? [t('These digital humans will move to Halo Workspace with their memory and all conversations: {{names}}.', { names: impact.digitalHumans.map(person => person.name).join(', ') })] : []),
+      ...(impact.activeWorkCount > 0 ? [t('Ongoing work that will stop when you confirm: {{count}}.', { count: impact.activeWorkCount })] : []),
+    ].join('\n\n')
     const confirmed = await showConfirm({
       title: t('Delete this workspace?'),
-      message: isProjectSpace
-        ? t('Are you sure you want to delete this workspace?\n\nOnly Halo data (conversation history) will be deleted, your project files will be kept.')
-        : t('Are you sure you want to delete this workspace?\n\nAll conversations and files in the workspace will be deleted.'),
+      message,
       confirmLabel: t('Delete'),
       cancelLabel: t('Cancel'),
       variant: 'danger',
@@ -71,8 +88,7 @@ export function SpaceCard({ space, onOpen }: SpaceCardProps) {
     if (!confirmed) return
     trackHome('home.space.action', { action: 'delete', surface: 'manage' })
     const result = await deleteSpace(space.id)
-    if (result === 'busy') notifyFailure(t('This workspace is still running a reply or task. Stop it or wait for it to finish, then delete again.'))
-    else if (result === 'failed') notifyFailure(t('Could not delete this workspace. Please try again.'))
+    if (result !== 'deleted') notifyFailure(t('Could not delete this workspace. Some work may have stopped. Please try again.'))
   }, [space, showConfirm, t, deleteSpace])
 
   const handleForget = useCallback(async () => {
@@ -98,7 +114,13 @@ export function SpaceCard({ space, onOpen }: SpaceCardProps) {
       role="button"
       tabIndex={0}
       onClick={onOpen}
-      onKeyDown={(e) => { if (e.key === 'Enter') onOpen() }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter' || e.target !== e.currentTarget) return
+        // The opened space focuses its composer within this same keypress,
+        // which would otherwise receive the Enter as a newline.
+        e.preventDefault()
+        onOpen()
+      }}
       className={`group relative flex h-full flex-col text-left bg-card border rounded-lg p-4 transition-all cursor-pointer
         focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary
         ${space.isMissing

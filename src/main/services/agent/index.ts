@@ -47,6 +47,8 @@ export type {
 // ============================================
 
 export {
+  onHumanRequest,
+  emitHumanRequest,
   onAgentEvent,
   onAgentBroadcast,
   emitAgentEvent,
@@ -76,11 +78,14 @@ export type { LiveInputOptions } from './live-turn'
 // Stream processor (shared core for main agent + app chat)
 export { processStream } from './stream-processor'
 export type { ProcessStreamParams, StreamCallbacks, StreamResult } from './stream-processor'
+// A reply that ended before its answer was done, as its record keeps it
+export { replyEndingOf } from './reply-ending'
 
 // Generation control
 export {
   stopGeneration,
   onUserStop,
+  emitUserStop,
   onUserStopSettled,
   isGenerating,
   getActiveSessions,
@@ -102,7 +107,9 @@ export {
 // whether anything in a space is running or about to, and whether anything started since
 export { invalidateSessionsForSpace, isSpaceBusy, countSessionAcquisitions } from './session-manager'
 // Close a space's idle sessions and wait for their processes to exit, before its folder is deleted
-export { closeSpaceSessions } from './session-manager'
+export { closeSpaceSessions, beginSpaceMaintenance, countSpaceWorkspaceWork, closeSessionAndWait } from './session-manager'
+/** For caller-owned sessions: capture pid before close, then require flush and child exit before releasing files. */
+export { waitForSessionCleanup } from './space-maintenance'
 
 // Delete a stored session that will never be resumed (CC-protocol engines);
 // copy a working directory's stored sessions to the one a space moved to
@@ -111,9 +118,16 @@ export { deleteStoredSession, copyStoredSessions } from './stored-session'
 // A session's working directory is missing; the chat offers to choose another.
 // Once a space moves, no session starts in the folders it left.
 export { WorkingDirectoryUnavailableError, workingDirErrorDetail, retireWorkingDirs } from './working-dir'
+export { engineErrorDetail, isEngineSetupError } from './engine-error'
 
 // Conversation goal (engines with features.goal)
 export { getConversationGoal, setConversationGoal } from './goal'
+export { initializeSdkRuntime, closeSdkRuntime, getSdkDiagnostics, getActiveEngine, getDefaultEngine, resolveDefaultEngine, ensureEngineAvailable, getEngineCapabilities, createSession, query, tool, createSdkMcpServer } from './resolved-sdk'
+export { getSessionEngineId } from './session-manager'
+export { resolveCredentialsForSdk, buildUserSessionSdkOptions, buildInternalTaskSdkOptions } from './sdk-config'
+// Whether built session options load tools on demand; per-call gates must agree with the session.
+export { usesOnDemandToolLoading } from './tool-discovery'
+export { buildSystemPrompt, buildSystemPromptWithAIBrowser, toEngineSystemPrompt } from './system-prompt'
 
 // ============================================
 // MCP Management
@@ -141,7 +155,7 @@ export { listToolsets, openToolsetByUser, closeToolsetByUser } from './toolsets'
  */
 export { openToolset, closeToolset, getToolset } from './toolsets'
 export type { ToolsetStatus, ToolsetsChangedEvent } from './toolsets'
-export { getWorkingDir, getApiCredentials, getApiCredentialsForSelection } from './helpers'
+export { getWorkingDir, getApiCredentials, getApiCredentialsForSelection, getHeadlessElectronPath } from './helpers'
 /**
  * The one way to add engine hooks to session options: merges event by event,
  * so no concern that watches tool calls (the memory guard, a delegation audit,
@@ -161,6 +175,8 @@ export { markMcpServerSettings } from './sdk-config'
  */
 export { explainEngineError, isRefusedLocalConnection, checkChildLocalConnection } from './local-connection'
 export { parseSDKMessage, buildMessageContent, formatCanvasContext } from './message-utils'
+// Organization sign-in status as a system reminder ahead of an owner's turn, only when it changed.
+export { orgConversationKey, prepareOrgReminder } from './org-context'
 /**
  * What a user turn carries besides its text, as the model reads it (references
  * and built-in task blocks), and the brief form a cross-conversation reader sees.
@@ -183,3 +199,32 @@ export { broadcastMcpStatus } from './mcp-manager'
 
 /** Materialize accepted input images for the desktop event transport. */
 export { withInputImageFiles } from './image-attachments'
+
+/** Await the process-wide engine decision before caching a capability snapshot. */
+export { waitForSdkInitialization } from './initialization'
+
+export { getLegacyEngine, getConversationEngineMetadata, resolveConversationEngine } from './engine-routing'
+export { resolveHistoricalEngine } from './engine-migration'
+export type { ResolvedSdkCredentials } from './sdk-config'
+
+/** Engine-neutral context transfer; session owners retain their own persistence and permissions. */
+export { planEngineHandoff, serializeEngineHandoff, prependEngineHandoff } from './engine-handoff'
+export type { EngineHandoffPlan, EngineHandoffHistory, SerializedEngineHandoff } from './engine-handoff'
+/** Save-time account/protocol validation without a credential refresh or model request. */
+export { assertEngineSourceSelection } from './source-compatibility'
+
+export { isCollaborationEnabled } from './user-agent-settings'
+export { captureToolsetExecutionOptions } from './sdk-config'
+export { captureDelegatedModelContext } from './delegated-model'
+export type { DelegatedModelContext } from './delegated-model'
+export { createDelegatedModelEndpoint } from './subagent-models'
+export { prepareSubagentModelMetadata } from './subagent-model-metadata'
+export type { DelegatedModelEndpoint } from './subagent-models'
+/** One agent execution for an entry: its delegated work, input, completion, stopping and usage (see execution/). */
+export { openAgentExecution, bindConversationLifecycle } from './execution'
+export type {
+  AgentExecution, AgentExecutionOptions, AuthorizedInput, ChannelOrigin, ConversationWorkHost, ExecutionBinding, ExecutionEngineControl,
+  ExecutionInputPort, ExecutionPrincipal, ExecutionReader, ExecutionRequester, ExecutionSource, ExecutionWorkHost,
+  ExecutionWorkRequest, InputDisposition, MemberTurn, OwnedWork,
+} from './execution'
+export { requestSessionRebuild } from './session-manager'

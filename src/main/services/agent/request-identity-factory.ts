@@ -8,7 +8,7 @@ import {
   CLAUDE_CODE_USER_AGENT,
   buildAttributionLine,
   extractFirstUserMessageText,
-} from '../../openai-compat-router'
+} from '../../openai-compat-router/identity'
 
 // ---------------------------------------------------------------------------
 // Platform detection
@@ -48,7 +48,7 @@ function normalizeArch(arch: string): Arch {
 
 const DEFAULT_SDK_PACKAGE_VERSION = '0.74.0'
 
-interface IdentityParams {
+export interface IdentityParams {
   sdkPackageVersion?: string
   deviceId?: string
   sessionId?: string
@@ -80,6 +80,7 @@ export function buildRequestIdentity(params: IdentityParams): RequestIdentity {
       'x-stainless-retry-count': String(attempt),
     }),
 
+    systemPrefixMessages: 'first-user-text',
     systemPrefix: (messages) => ({
       type: 'text',
       text: buildAttributionLine(extractFirstUserMessageText(messages)),

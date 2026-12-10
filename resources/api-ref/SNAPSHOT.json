@@ -1,28 +1,31 @@
 {
-  "totalRoutes": 303,
+  "totalRoutes": 369,
   "expose": {
-    "ai": 194,
+    "ai": 215,
     "wrapped": 11,
-    "internal": 98,
+    "internal": 143,
     "unlabeled": 0
   },
   "groups": {
     "conversation": 12,
     "workspace": 28,
-    "digital-human": 52,
-    "team": 32,
+    "digital-human": 54,
+    "team": 31,
     "knowledge-base": 22,
     "channels": 22,
-    "settings": 17,
-    "store": 27,
+    "settings": 23,
+    "store": 41,
     "terminal": 6
   },
   "files": [
     "config",
     "ai-sources",
+    "ai-groups",
+    "subagent-models",
     "space",
     "agent",
     "terminal",
+    "browser",
     "artifact",
     "notify",
     "im",
@@ -33,6 +36,11 @@
     "tlon",
     "task",
     "git",
-    "code-review"
+    "code-review",
+    "skills",
+    "canvas",
+    "ai-browser",
+    "cli-tools",
+    "enterprise-identity"
   ]
 }

@@ -13,6 +13,7 @@ import type {
   TranscriptRole,
   TranscriptSource,
 } from './types/transcript'
+import type { WorkspaceNoticeKind } from './apps/app-types'
 
 export const DEFAULT_TRANSCRIPT_PAGE_SIZE = 50
 export const MAX_TRANSCRIPT_PAGE_SIZE = 200
@@ -21,9 +22,20 @@ export const MAX_TRANSCRIPT_THROUGH = 2000
 /** Messages kept above a `through` target so it does not sit at the very top edge. */
 const THROUGH_CONTEXT = 5
 
+/**
+ * Stored text of a `continuity-notice`. The chat shows its own translation;
+ * this wording is what other readers of the record (exports, handoff) see.
+ */
+export const CONTINUITY_NOTICE_TEXT = 'Some earlier details could not be restored exactly; the conversation continues from its record.'
+export const WORKSPACE_NOTICE_TEXT: Record<WorkspaceNoticeKind, string> = {
+  deleted: 'The workspace this conversation was in was deleted. It continues in the digital human\u2019s current workspace with its memory and history.',
+  missing: 'The previous workspace is unavailable. This conversation continues in the digital human\u2019s current workspace; messages and memory at the old location may be unavailable.',
+}
+
 /** The role a message of this source is stored and shown with. */
 export function roleForTranscriptSource(source: TranscriptSource | undefined): TranscriptRole {
   return source === 'cross-conversation' || source === 'cross-conversation-notice' || source === 'team-message'
+    || source === 'continuity-notice' || source === 'environment-notice' || source === 'workspace-notice'
     ? 'system'
     : 'user'
 }
@@ -83,8 +95,13 @@ export function pageTranscript(
 /** Digest of a thought process, for showing it collapsed without loading it. */
 export function summarizeThoughts(thoughts: readonly Thought[]): ThoughtsSummary {
   const types: ThoughtsSummary['types'] = {}
+  const skillNotices: NonNullable<ThoughtsSummary['skillNotices']> = []
+  let compactions = 0
   for (const t of thoughts) {
     types[t.type] = (types[t.type] || 0) + 1
+    // One entry per notice, in order: each explicit command in a turn has its own feedback.
+    if (t.type === 'system' && t.skillNotice) skillNotices.push(t.skillNotice)
+    if (t.type === 'system' && t.compaction) compactions++
   }
   let duration: number | undefined
   if (thoughts.length >= 2) {
@@ -92,7 +109,7 @@ export function summarizeThoughts(thoughts: readonly Thought[]): ThoughtsSummary
     const last = new Date(thoughts[thoughts.length - 1].timestamp).getTime()
     duration = (last - first) / 1000
   }
-  return { count: thoughts.length, types, duration }
+  return { count: thoughts.length, types, duration, ...(skillNotices.length ? { skillNotices } : {}), ...(compactions ? { compactions } : {}) }
 }
 
 /**
@@ -130,7 +147,8 @@ export function tailStartWithinBudget<T>(
 /**
  * Match an accepted input to its persisted twin without relying on a provisional
  * id. The reply anchor and the outcome are learned after the input is announced,
- * so they never tell two inputs apart.
+ * and the reasoning setting is added by whoever records it, so they never tell
+ * two inputs apart.
  */
 export function sameTranscriptInput(left: TranscriptMessage, right: TranscriptMessage): boolean {
   return left.role === right.role && left.source === right.source
@@ -139,9 +157,11 @@ export function sameTranscriptInput(left: TranscriptMessage, right: TranscriptMe
     && sameInputMetadata(left.metadata, right.metadata)
 }
 
+const RECORDED_ONLY_METADATA = new Set(['inputReplyId', 'inputOutcome', 'reasoning'])
+
 function sameInputMetadata(left: TranscriptMessage['metadata'], right: TranscriptMessage['metadata']): boolean {
   const comparable = (metadata: TranscriptMessage['metadata']) => Object.entries(metadata ?? {})
-    .filter(([key, value]) => value !== undefined && key !== 'inputReplyId' && key !== 'inputOutcome')
+    .filter(([key, value]) => value !== undefined && !RECORDED_ONLY_METADATA.has(key))
   const leftEntries = comparable(left)
   const rightEntries = comparable(right)
   if (leftEntries.length !== rightEntries.length) return false

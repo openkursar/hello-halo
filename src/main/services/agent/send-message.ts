@@ -1,3 +1,4 @@
+import { prepareConversationContinuation, resolveConversationEngine } from './engine-routing'
 /**
  * Agent Module - Send Message
  *
@@ -16,12 +17,13 @@
  *     5. Return immediately (no await on stream processing)
  */
 
+import { randomUUID } from 'crypto'
 import { getConfig } from '../../foundation/config.service'
-import { addMessage, updateMessageById } from '../conversation.service'
+import { addMessage, getConversation, updateMessageById } from '../conversation.service'
 import { buildCreationTimeServers, openToolset } from './toolsets/broker'
 import { buildToolsetSection } from './toolsets/capability-index'
-import { getOpenToolsets } from './toolsets/state'
-import { HALO_API_TOOLSET_ID } from '../api-ref'
+import type { ToolsetContextMode } from './toolsets/types'
+import { getToolsetContextMode } from './toolsets/state'
 // The toolset broker (above) supplies AI Browser / web-search / apps as
 // on-demand toolsets; only the knowledge-base helpers are still called directly.
 import { getKBChatContext } from '../tlon'
@@ -35,9 +37,12 @@ import {
   getApiCredentialsForSelection,
   getDbMcpServers
 } from './helpers'
-import { emitAgentEvent } from './events'
+import { emitAgentEvent, emitHumanRequest } from './events'
 import {
   acquireV2Session,
+  v2Sessions,
+  getSessionEngineId,
+  isSessionBusy,
   updateConsumerDisplayModel,
   type V2SessionLease,
 } from './session-manager'
@@ -46,21 +51,39 @@ import {
   buildMessageContent,
 } from './message-utils'
 import { formatTurnAttachments } from './references'
+import { orgConversationKey, prepareOrgReminder } from './org-context'
+import { opensWithSlashCommand } from './opening-context'
 import { prepareNonVisionImageFallback, OCR_TOOLSET_ID } from './image-attachments'
-import { resolveCredentialsForSdk, buildUserSessionSdkOptions } from './sdk-config'
+import { captureToolsetExecutionOptions, resolveCredentialsForSdk, buildUserSessionSdkOptions } from './sdk-config'
+import { captureDelegatedModelContext, getSessionDelegatedModelContext, setSessionDelegatedModelContext } from './delegated-model'
 import { resolveSpaceMemorySession, buildSpaceMemoryPreamble } from './space-memory'
 import { applyReasoningEffort, pickReasoningEffort } from './reasoning-effort'
 import { createConversationSink } from './conversation-sink'
 import { prepareGoalInput, setGoalForTurn } from './goal'
 import { flushToolStats } from './stream-processor'
 import { workingDirErrorDetail } from './working-dir'
+import { engineErrorDetail } from './engine-error'
 import { onAgentError, runPpidScanAndCleanup } from '../health'
 import { analytics } from '../analytics/analytics.service'
 import { AnalyticsEvents } from '../analytics/types'
+import { COMMAND_ENVIRONMENT_NOT_INSTALLED_ERROR } from '../../../shared/constants/agent-errors'
+import type { TranscriptMessageMetadata } from '../../../shared/types/transcript'
+import { assertSpaceOperationCurrent, isSpaceUnderMaintenance, runSpaceOperation } from './space-maintenance'
 
 // ============================================
 // Send Message
 // ============================================
+
+export interface InternalSendOptions {
+  onUserMessageRecorded?: (messageId: string) => void
+  excludedHistoryMessageIds?: readonly string[]
+}
+
+function isCommandEnvironmentFailure(message: string, stderr: string | undefined): boolean {
+  return message.includes('exited with code 1') || message.includes('process exited') ||
+    message.includes('spawn ENOENT') || message.includes('ENOENT') ||
+    !!stderr?.includes('bash') || !!stderr?.includes('ENOENT')
+}
 
 /**
  * Send a user message to the CC subprocess's REPL.
@@ -69,23 +92,52 @@ import { AnalyticsEvents } from '../analytics/types'
  * consumer), persists the user message, and calls v2Session.send().
  * Returns immediately — the session consumer handles the response.
  */
-export async function sendMessage(
-  request: AgentRequest
-): Promise<void> {
 
+export async function sendMessage(
+  request: AgentRequest,
+  internal?: InternalSendOptions,
+): Promise<void> {
+  return runSpaceOperation(request.spaceId, request.conversationId, async signal => {
+    try {
+      await sendMessageInner(request, signal, internal)
+    } catch (error) {
+      if (signal.aborted) emitAgentEvent('agent:complete', request.spaceId, request.conversationId, { type: 'complete', duration: 0 })
+      throw error
+    }
+  })
+}
+
+async function sendMessageInner(request: AgentRequest, maintenanceSignal: AbortSignal, internal?: InternalSendOptions): Promise<void> {
   const {
     spaceId,
     conversationId,
     message,
     resumeSessionId,
     images,
-    thinkingEnabled,
     canvasContext,
     references,
     task
   } = request
+  if (!internal) emitHumanRequest(conversationId, randomUUID())
   // Validated before the message is recorded, so a refused goal leaves no trace.
-  const turnGoal = request.goal ? prepareGoalInput(request.goal) : null
+  const originalConversation = getConversation(spaceId, conversationId)
+  let inheritedReasoning: TranscriptMessageMetadata['reasoning']
+  if (internal) {
+    const messages = originalConversation?.messages ?? []
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const previous = messages[index]
+      if (previous.role === 'user' && !previous.source && previous.metadata?.inputOutcome !== 'stopped'
+        && typeof previous.metadata?.reasoning?.thinkingEnabled === 'boolean') {
+        inheritedReasoning = previous.metadata.reasoning
+        break
+      }
+    }
+  }
+  const thinkingEnabled = request.thinkingEnabled ?? (internal ? inheritedReasoning?.thinkingEnabled ?? true : false)
+  const requestedEffort = pickReasoningEffort(request.reasoningEffort, inheritedReasoning?.effort)
+  const engineId = await resolveConversationEngine(originalConversation, getSessionEngineId(conversationId), isSessionBusy(conversationId))
+  assertSpaceOperationCurrent(maintenanceSignal)
+  const turnGoal = request.goal ? prepareGoalInput(request.goal, engineId) : null
 
   console.log(`[Agent] sendMessage: conv=${conversationId}${images && images.length > 0 ? `, images=${images.length}` : ''}${thinkingEnabled ? ', thinking=ON' : ''}${canvasContext?.isOpen ? `, canvas tabs=${canvasContext.tabCount}` : ''}${references?.length ? `, references=${references.length}` : ''}${task ? `, task=${task.type}/${task.variant}` : ''}`)
 
@@ -121,6 +173,7 @@ export async function sendMessage(
   // Assistant placeholder is NOT created here — it is created by the session
   // consumer when CC emits system:init (unified for user + autonomous turns).
   const messageMetadata = {
+    reasoning: { thinkingEnabled, ...(requestedEffort ? { effort: requestedEffort } : {}) },
     ...(turnGoal ? { goal: turnGoal } : {}),
     ...(references && references.length > 0 ? { references } : {}),
     ...(task ? { task } : {}),
@@ -134,14 +187,18 @@ export async function sendMessage(
   let goalApplied = false
   let dispatchAttempted = false
   let failureReported = false
+  let failureSettlement: Promise<void> | undefined
+  let failureSignal: AbortSignal | undefined
 
-  const reportFailure = (error: unknown): void => {
-    if (failureReported) return
+  // Resolves once the failure is in the chat; the pre-dispatch path awaits it
+  // so a late error cannot land on the user's next send.
+  const reportFailure = (error: unknown): Promise<void> => {
+    if (failureReported || maintenanceSignal.aborted) return Promise.resolve()
     failureReported = true
     const err = error as Error
     if (err.name === 'AbortError') {
       console.log(`[Agent][${conversationId}] Aborted by user`)
-      return
+      return Promise.resolve()
     }
 
     console.error(`[Agent][${conversationId}] Error during send:`, error)
@@ -152,25 +209,31 @@ export async function sendMessage(
       console.warn(`[Agent][${conversationId}] Send failed before its goal was set; dropped the goal from the message`)
     }
 
-    let errorMessage = err.message || 'Unknown error. Check logs in Settings > System > Logs.'
-    if (process.platform === 'win32') {
-      const isExitCode1 = errorMessage.includes('exited with code 1') ||
-                          errorMessage.includes('process exited') ||
-                          errorMessage.includes('spawn ENOENT')
-      const isBashError = stderrBuffer?.includes('bash') ||
-                          stderrBuffer?.includes('ENOENT') ||
-                          errorMessage.includes('ENOENT')
-
-      if (isExitCode1 || isBashError) {
-        const { detectGitBash } = require('../git-bash')
-        const gitBashStatus = detectGitBash()
-        errorMessage = !gitBashStatus.found
-          ? 'Command execution environment not installed. Please restart the app and complete setup, or install manually in settings.'
-          : `Command execution failed. This may be an environment configuration issue, please try restarting the app.\n\nTechnical details: ${err.message}`
-      }
+    const fallbackMessage = err.message || 'Unknown error. Check logs in Settings > System > Logs.'
+    if (process.platform === 'win32' && isCommandEnvironmentFailure(fallbackMessage, stderrBuffer)) {
+      // Loaded on demand: git-bash (and its installer) stays out of the first startup phase.
+      if (isSpaceUnderMaintenance(spaceId)) return Promise.resolve()
+      return failureSettlement = runSpaceOperation(spaceId, conversationId, async signal => {
+        failureSignal = signal
+        await import('../git-bash')
+        .then(({ detectGitBash }) => detectGitBash().found ? fallbackMessage : COMMAND_ENVIRONMENT_NOT_INSTALLED_ERROR)
+        .catch(e => {
+          console.error(`[Agent][${conversationId}] Git Bash check after failed send failed:`, e)
+          return fallbackMessage
+        })
+        .then(message => deliverFailure(error, message))
+        .catch(e => console.error(`[Agent][${conversationId}] Failed to report send failure:`, e))
+      }).catch(e => console.error(`[Agent][${conversationId}] Failure settlement was cancelled:`, e))
     }
+    deliverFailure(error, fallbackMessage)
+    return Promise.resolve()
+  }
 
-    if (stderrBuffer && !errorMessage.includes('Command execution')) {
+  const deliverFailure = (error: unknown, detectedMessage: string): void => {
+    if (maintenanceSignal.aborted || failureSignal?.aborted || isSpaceUnderMaintenance(spaceId)) return
+    const err = error as Error
+    let errorMessage = detectedMessage
+    if (stderrBuffer && errorMessage !== COMMAND_ENVIRONMENT_NOT_INSTALLED_ERROR) {
       const mcpErrorMatch = stderrBuffer.match(/Error: Invalid MCP configuration:[\s\S]*?(?=\n\s*at |$)/m)
       const genericErrorMatch = stderrBuffer.match(/Error: [\s\S]*?(?=\n\s*at |$)/m)
       if (mcpErrorMatch) errorMessage = mcpErrorMatch[0].trim()
@@ -185,7 +248,7 @@ export async function sendMessage(
       })
     }
 
-    emitAgentEvent('agent:error', spaceId, conversationId, { type: 'error', error: errorMessage, ...workingDirErrorDetail(error, spaceId) })
+    emitAgentEvent('agent:error', spaceId, conversationId, { type: 'error', error: errorMessage, ...workingDirErrorDetail(error, spaceId), ...engineErrorDetail(error) })
     try {
       addMessage(spaceId, conversationId, {
         role: 'assistant', content: '', error: errorMessage, toolCalls: [],
@@ -201,21 +264,28 @@ export async function sendMessage(
   }
 
   try {
+    internal?.onUserMessageRecorded?.(userMessage.id)
     // Load the conversation first: it carries both the resume sessionId and the
     // per-conversation model pin used to resolve credentials.
-    const { getConversation } = await import('../conversation.service')
     const conversation = getConversation(spaceId, conversationId)
-    const sessionId = resumeSessionId || conversation?.sessionId
+    if (!conversation) throw new Error('Conversation not found')
+    const continuation = await prepareConversationContinuation(spaceId, conversationId, conversation, engineId, {
+      beforeMessageId: userMessage.id, legacySessionId: resumeSessionId,
+      excludedHistoryMessageIds: internal?.excludedHistoryMessageIds,
+    })
+    assertSpaceOperationCurrent(maintenanceSignal)
+    const sessionId = continuation.resumeSessionId
 
     // The conversation's pinned account, or the global selection when it has
     // no pin or the pinned account was removed.
     const credentials = await getApiCredentialsForSelection(conversation)
-    console.log(`[Agent] sendMessage using: ${credentials.provider}, model: ${credentials.model}, prompt: ${config.agent?.promptProfile ?? 'halo'}`)
+    console.log(`[Agent] sendMessage using: ${credentials.provider}, model: ${credentials.model}`)
     console.log(`[Agent] turn_start conv=${conversationId} model=${credentials.model} ts=${Date.now()}`)
 
     // The conversation's own level wins over one the send carries (API callers).
-    const pickedEffort = pickReasoningEffort(conversation?.reasoningEffort, request.reasoningEffort)
-    const resolvedCredentials = await resolveCredentialsForSdk(credentials, pickedEffort)
+    const pickedEffort = pickReasoningEffort(conversation?.reasoningEffort, requestedEffort)
+    const resolvedCredentials = await resolveCredentialsForSdk(credentials, pickedEffort, engineId)
+    assertSpaceOperationCurrent(maintenanceSignal)
     const electronPath = getHeadlessElectronPath()
 
     // Non-vision models can't receive image blocks: persist images to files and
@@ -228,7 +298,7 @@ export async function sendMessage(
       credentials,
       images
     })
-    if (imageFallback) {
+    if (imageFallback && (engineId !== 'halo' || getToolsetContextMode(conversationId) === 'manual')) {
       const opened = openToolset(toolsetScope, OCR_TOOLSET_ID, 'system')
       if (!opened.ok) {
         // Non-fatal: the paths are still injected; the model can request_toolset.
@@ -242,11 +312,15 @@ export async function sendMessage(
     // getOrCreateV2Session only when a session is actually created — in-process
     // instances bind to one session, so instantiating them before the
     // reuse/rebuild decision would hand a rebuilt session dead instances.
-    const buildMcpServers = (): Record<string, unknown> | null => {
+    const buildMcpServers = (toolContextMode?: ToolsetContextMode): Record<string, unknown> | null => {
       const dbMcpServers = getDbMcpServers(spaceId)
       const record: Record<string, unknown> = dbMcpServers ? { ...dbMcpServers } : {}
       Object.assign(record, buildCreationTimeServers({
-        spaceId, conversationId, workDir,
+        spaceId, conversationId, workDir, toolContextMode,
+        executionOptions: () => captureToolsetExecutionOptions(sdkOptions, engineId, record),
+        modelContext: credentials.sourceId ? () => getSessionDelegatedModelContext(v2Sessions.get(conversationId)?.session) ?? captureDelegatedModelContext(
+          { modelSourceId: credentials.sourceId!, modelId: credentials.model }, engineId, sdkOptions, undefined, credentials.capabilities) : undefined,
+        requiredToolsets: imageFallback ? [OCR_TOOLSET_ID] : undefined,
         modelSelection: credentials.sourceId
           ? { modelSourceId: credentials.sourceId, modelId: credentials.model }
           : undefined,
@@ -274,10 +348,12 @@ export async function sendMessage(
 
     // Build base SDK options
     const sdkOptions = await buildUserSessionSdkOptions({
+      engineId,
       // Same switch that loads the halo_api_ref tool: a session without the
       // manual has no way to discover the API, so the credentials would only
       // widen what an injected instruction can reach.
-      selfApiAccess: getOpenToolsets(spaceId, conversationId).has(HALO_API_TOOLSET_ID),
+      selfApiAccess: true,
+      organizationAccess: true,
       credentials: resolvedCredentials,
       workDir,
       electronPath,
@@ -287,10 +363,14 @@ export async function sendMessage(
         console.error(`[Agent][${conversationId}] CLI stderr:`, data)
         stderrBuffer += data
       },
-      toolsetIndex: buildToolsetSection(spaceId, conversationId),
+      toolsetIndex: engineId === 'halo' ? '' : buildToolsetSection(spaceId, conversationId),
       memoryInstructions: spaceMemory?.instructions,
       memoryGuard: spaceMemory?.guard,
     })
+
+    assertSpaceOperationCurrent(maintenanceSignal)
+    sdkOptions.strictNativeResume = continuation.strictNativeResume
+    if (continuation.engineHandoffContent) sdkOptions.engineHandoffContent = continuation.engineHandoffContent
 
     const thinkingBudget = applyReasoningEffort(
       sdkOptions, thinkingEnabled, resolvedCredentials.capabilities, pickedEffort
@@ -305,15 +385,26 @@ export async function sendMessage(
       {
         displayModel: resolvedCredentials.displayModel,
         contextWindow: resolvedCredentials.capabilities?.contextWindow,
-        sink: createConversationSink(spaceId, conversationId),
+        sink: createConversationSink(spaceId, conversationId, continuation.engineState),
       },
       resolvedKbIds,
       buildMcpServers,
       resolveKnowledgeBases,
-      { creationContext: spaceMemory?.contextKey },
+      {
+        maintenanceSignal,
+        creationContext: spaceMemory?.contextKey,
+        toolsetInstructions: (mode: ToolsetContextMode) => engineId === 'halo' ? buildToolsetSection(spaceId, conversationId, mode) : '',
+        recoverNativeSession: sessionId ? async () => (await prepareConversationContinuation(
+          spaceId, conversationId, conversation, engineId, {
+            beforeMessageId: userMessage.id, forceHandoff: true,
+            excludedHistoryMessageIds: internal?.excludedHistoryMessageIds,
+          }
+        )).engineHandoffContent ?? '' : undefined,
+      },
       reportFailure
     )
 
+    assertSpaceOperationCurrent(maintenanceSignal)
     const v2Session = sessionLease.session
 
     // Ensure consumer's displayModel is up-to-date.
@@ -331,6 +422,8 @@ export async function sendMessage(
       if (v2Session.setMaxThinkingTokens) {
         await v2Session.setMaxThinkingTokens(thinkingBudget)
       }
+      if (credentials.sourceId) setSessionDelegatedModelContext(v2Session, captureDelegatedModelContext(
+        { modelSourceId: credentials.sourceId, modelId: credentials.model }, engineId, sdkOptions, undefined, credentials.capabilities))
     } catch (e) {
       console.error(`[Agent][${conversationId}] Failed to set dynamic params:`, e)
     }
@@ -339,21 +432,24 @@ export async function sendMessage(
     if (!sessionLease.isCurrent) throw new Error('The acquired session is no longer available')
 
     if (turnGoal) {
-      setGoalForTurn(spaceId, conversationId, v2Session, turnGoal, Boolean(sessionId))
+      await setGoalForTurn(spaceId, conversationId, v2Session, turnGoal, Boolean(sessionId))
       goalApplied = true
     }
 
     // Prepare message content (canvas context prefix + multi-modal images).
     // With the non-vision fallback active, image blocks are replaced by the
     // injected attachment-paths block.
-    const canvasPrefix = formatCanvasContext(canvasContext)
+    const canvasPrefix = engineId === 'halo' && opensWithSlashCommand(message) ? '' : formatCanvasContext(canvasContext)
     // The space's memory opens a new conversation only: a resumed one carries
     // it forward in its own transcript.
-    const memoryPreamble = spaceMemory && !sessionId
+    const attachments = formatTurnAttachments({ references, task, taskInstructions: request.taskInstructions, workDir })
+    const orgReminder = prepareOrgReminder(orgConversationKey(spaceId, conversationId), message, true)
+    const turnMessage = canvasPrefix + orgReminder.context + attachments + (imageFallback?.contextBlock ?? '') + message
+    const memoryPreamble = spaceMemory && !sessionId && !opensWithSlashCommand(turnMessage)
       ? await buildSpaceMemoryPreamble(spaceMemory.layout, conversationId)
       : ''
-    const attachments = formatTurnAttachments({ references, task, taskInstructions: request.taskInstructions, workDir })
-    const messageWithContext = memoryPreamble + canvasPrefix + attachments + (imageFallback?.contextBlock ?? '') + message
+    assertSpaceOperationCurrent(maintenanceSignal)
+    const messageWithContext = memoryPreamble + turnMessage
     const messageContent = buildMessageContent(messageWithContext, imageFallback ? undefined : images)
 
     // Dispatch transfers lease protection to awaiting-init before releasing it.
@@ -367,13 +463,16 @@ export async function sendMessage(
       }
       await sessionLease.send(userMessage as any, reportFailure)
     }
+    orgReminder.delivered()
 
     console.log(`[Agent][${conversationId}] Message sent to REPL (${typeof messageContent === 'string' ? messageContent.length : 'multi-modal'} chars). Consumer handles response.`)
 
   } catch (error: unknown) {
-    if (!dispatchAttempted) {
+    if (maintenanceSignal.aborted) {
+      if (!dispatchAttempted) emitAgentEvent('agent:complete', spaceId, conversationId, { type: 'complete', duration: 0 })
+    } else if (!dispatchAttempted) {
       if (!sessionLease || sessionLease.isCurrent) {
-        reportFailure(error)
+        await reportFailure(error)
       } else {
         console.warn(`[Agent][${conversationId}] Discarded retired session's preparation failure`)
       }
@@ -381,5 +480,6 @@ export async function sendMessage(
     }
   } finally {
     sessionLease?.release()
+    await failureSettlement
   }
 }

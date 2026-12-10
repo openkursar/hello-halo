@@ -16,7 +16,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync, renameSync } from 'fs'
 import { join } from 'path'
 import { createDatabaseManager } from '../../../../src/main/platform/store/database-manager'
 import type { DatabaseManager } from '../../../../src/main/platform/store/types'
@@ -33,6 +33,7 @@ import {
   AutomationSpaceRequiredError,
 } from '../../../../src/main/apps/manager/errors'
 import type { AppSpec } from '../../../../src/main/apps/spec/schema'
+import * as configService from '../../../../src/main/foundation/config.service'
 import {
   _resetTlonRegistry,
   createKB,
@@ -57,6 +58,11 @@ vi.mock('@parcel/watcher', () => ({
   },
 }))
 
+vi.mock('node:os', async importOriginal => ({
+  ...await importOriginal<typeof import('node:os')>(),
+  homedir: () => globalThis.__HALO_TEST_DIR__,
+}))
+
 // ============================================
 // Test Fixtures
 // ============================================
@@ -71,6 +77,7 @@ function createTestSpec(overrides?: Partial<AppSpec>): AppSpec {
     description: 'A test app',
     type: 'automation',
     system_prompt: 'You are a test bot.',
+    ...(overrides?.type === 'skill' ? { skill_content: 'Test instructions' } : {}),
     ...overrides,
   } as AppSpec
 }
@@ -100,7 +107,8 @@ describe('AppManager', () => {
     store = new AppManagerStore(db)
 
     // Create space directories in the test temp dir
-    const testDir = globalThis.__HALO_TEST_DIR__
+    const testDir = realpathSync(globalThis.__HALO_TEST_DIR__)
+    globalThis.__HALO_TEST_DIR__ = testDir
     spacePaths = {
       [TEST_SPACE_ID]: join(testDir, 'spaces', TEST_SPACE_ID),
       [TEST_SPACE_ID_2]: join(testDir, 'spaces', TEST_SPACE_ID_2),
@@ -118,6 +126,7 @@ describe('AppManager', () => {
       getSpacePath: (spaceId: string) => spacePaths[spaceId] ?? null,
       getAppDataPath: (spaceId: string) => spacePaths[spaceId] ?? null,
       getGlobalAppDir: () => globalDir,
+      trashItem: async path => { renameSync(path, `${path}.test-trash`) },
     }
 
     service = createAppManagerService(deps)
@@ -134,6 +143,82 @@ describe('AppManager', () => {
   // ===========================================================================
   // Installation
   // ===========================================================================
+
+  describe('tags', () => {
+    it('stores a cleaned tag list on the install, never on the spec, and clears it', async () => {
+      const appId = await service.install(TEST_SPACE_ID, createTestSpec())
+      service.updateOverrides(appId, { tags: [' Ops ', 'ops', 'Daily'] })
+      expect(service.getApp(appId)!.userOverrides.tags).toEqual(['Ops', 'Daily'])
+      expect(JSON.stringify(service.getApp(appId)!.spec)).not.toContain('Daily')
+      service.updateOverrides(appId, { tags: [] })
+      expect(service.getApp(appId)!.userOverrides).not.toHaveProperty('tags')
+    })
+
+    it('rejects a list that is not text or too long, keeping the saved one', async () => {
+      const appId = await service.install(TEST_SPACE_ID, createTestSpec())
+      service.updateOverrides(appId, { tags: ['Ops'] })
+      expect(() => service.updateOverrides(appId, { tags: 'Ops' } as never)).toThrow()
+      expect(() => service.updateOverrides(appId, { tags: Array.from({ length: 13 }, (_, i) => `t${i}`) })).toThrow()
+      expect(service.getApp(appId)!.userOverrides.tags).toEqual(['Ops'])
+    })
+
+    it('renames and removes a tag across the list it belongs to', async () => {
+      const first = await service.install(TEST_SPACE_ID, createTestSpec())
+      service.updateOverrides(first, { tags: ['Ops', 'Daily'] })
+      expect(service.renameTag('automation', 'ops', 'Daily')).toBe(1)
+      expect(service.getApp(first)!.userOverrides.tags).toEqual(['Daily'])
+      expect(service.renameTag('mcp', 'Daily', null)).toBe(0)
+      expect(service.renameTag('automation', 'Daily', null)).toBe(1)
+      expect(service.getApp(first)!.userOverrides).not.toHaveProperty('tags')
+      expect(() => service.renameTag('automation', ' ', 'x')).toThrow()
+      expect(() => service.renameTag('automation', 'x', ' ')).toThrow()
+    })
+  })
+
+  describe('digital human engine preference', () => {
+    it('refuses a known incompatible engine/account pair but permits unrelated preferences', async () => {
+      const appId = await service.install(TEST_SPACE_ID, createTestSpec())
+      const source = { id: 'anthropic-account', name: 'Claude API', provider: 'anthropic', apiUrl: 'https://example.invalid', authType: 'api-key' as const, model: 'claude-test', availableModels: [], createdAt: '', updatedAt: '' }
+      const config = { ...configService.getConfig(), aiSources: { version: 2 as const, currentId: source.id, sources: [source] } }
+      const read = vi.spyOn(configService, 'getConfig').mockReturnValue(config)
+      try {
+        service.updateOverrides(appId, { engineId: 'halo', modelSourceId: source.id })
+        expect(() => service.updateOverrides(appId, { engineId: 'codex' })).toThrow('Codex supports OpenAI-compatible')
+        expect(service.getApp(appId)!.userOverrides.engineId).toBe('halo')
+        store.updateOverrides(appId, { engineId: 'codex', modelSourceId: source.id })
+        service.updateOverrides(appId, { notificationLevel: 'all' })
+        expect(service.getApp(appId)!.userOverrides.notificationLevel).toBe('all')
+      } finally { read.mockRestore() }
+    })
+
+    it('persists an explicit engine without changing status or the model selection', async () => {
+      const appId = await service.install(TEST_SPACE_ID, createTestSpec())
+      service.updateOverrides(appId, { modelSourceId: 'account', modelId: 'model', engineId: 'anthropic' })
+      expect(service.getApp(appId)).toMatchObject({ status: 'active', userOverrides: { engineId: 'anthropic', modelSourceId: 'account', modelId: 'model' } })
+      service.updateOverrides(appId, { engineId: 'halo' })
+      expect(service.getApp(appId)).toMatchObject({ status: 'active', userOverrides: { engineId: 'halo', modelSourceId: 'account', modelId: 'model' } })
+    })
+
+    it.each([undefined, null])('clears an explicit engine with %s while preserving other overrides', async value => {
+      const appId = await service.install(TEST_SPACE_ID, createTestSpec())
+      service.updateOverrides(appId, { engineId: 'anthropic', notificationLevel: 'all' })
+      service.updateOverrides(appId, { engineId: value } as never)
+      expect(service.getApp(appId)!.userOverrides).toEqual({ notificationLevel: 'all' })
+    })
+
+    it('rejects unknown engines without replacing the saved preference', async () => {
+      const appId = await service.install(TEST_SPACE_ID, createTestSpec())
+      service.updateOverrides(appId, { engineId: 'halo' })
+      expect(() => service.updateOverrides(appId, { engineId: 'unknown' } as never)).toThrow('Invalid engineId')
+      expect(service.getApp(appId)!.userOverrides.engineId).toBe('halo')
+    })
+
+    it('does not attach agent engines to an MCP installation', async () => {
+      const appId = await service.install(TEST_SPACE_ID, createTestSpec({ type: 'mcp', mcp_server: { command: 'node', args: [] } } as never))
+      expect(() => service.updateOverrides(appId, { engineId: 'halo' })).toThrow('engineId applies to digital humans only')
+      expect(service.getApp(appId)!.userOverrides.engineId).toBeUndefined()
+    })
+  })
 
   describe('install', () => {
     it('should install an App and return a UUID', async () => {
@@ -211,9 +296,7 @@ describe('AppManager', () => {
       expect(service.getApp(appId)!.spaceId).toBe(TEST_SPACE_ID)
     })
 
-    it('should overwrite an existing active skill instead of throwing', async () => {
-      // Skills are content-only (prompt + files) — re-installing should
-      // refresh the row in place rather than fail with a conflict error.
+    it('requires an explicit replacement for different skill content', async () => {
       const original = {
         spec_version: '1',
         name: 'shared-skill',
@@ -230,16 +313,13 @@ describe('AppManager', () => {
       } as unknown as AppSpec
 
       const id1 = await service.install(TEST_SPACE_ID, original)
-      const id2 = await service.install(TEST_SPACE_ID, updated, { foo: 'bar' })
-
-      // Same DB row reused — overwrite is in place, not a fresh row.
-      expect(id2).toBe(id1)
+      await expect(service.install(TEST_SPACE_ID, updated, { foo: 'bar' })).rejects.toThrow(AppAlreadyInstalledError)
 
       const app = service.getApp(id1)!
-      expect(app.spec.version).toBe('2.0.0')
-      expect(app.spec.description).toBe('second version')
-      expect((app.spec as unknown as { skill_content: string }).skill_content).toBe('updated content')
-      expect(app.userConfig).toEqual({ foo: 'bar' })
+      expect(app.spec.version).toBe('1.0.0')
+      expect(app.spec.description).toBe('first version')
+      expect((app.spec as unknown as { skill_content: string }).skill_content).toContain('original content')
+      expect(app.userConfig).toEqual({})
       expect(app.status).toBe('active')
     })
 
@@ -260,7 +340,7 @@ describe('AppManager', () => {
       const app = service.getApp(id1)!
       // Existing userConfig is preserved when the re-install omits one.
       expect(app.userConfig).toEqual({ keep: 'me' })
-      expect(app.spec.version).toBe('1.1.0')
+      expect(app.spec.version).toBe('1.0.0')
     })
 
     it('should still reject duplicate MCP spec+space (runtime state is not safe to overwrite)', async () => {
@@ -433,9 +513,9 @@ describe('AppManager', () => {
   })
 
   describe('deleteAppsInSpace', () => {
-    it('announces the uninstall of live apps but not of ones already uninstalled', async () => {
-      const liveId = await service.install(TEST_SPACE_ID, createTestSpec({ name: 'live-dh' }))
-      const goneId = await service.install(TEST_SPACE_ID, createTestSpec({ name: 'gone-dh' }))
+    it('announces the uninstall of live resources but not of ones already uninstalled', async () => {
+      const liveId = await service.install(TEST_SPACE_ID, createTestSpec({ name: 'live-mcp', type: 'mcp', mcp_server: { transport: 'stdio', command: 'node', args: [] } }))
+      const goneId = await service.install(TEST_SPACE_ID, createTestSpec({ name: 'gone-mcp', type: 'mcp', mcp_server: { transport: 'stdio', command: 'node', args: [] } }))
       await service.uninstall(goneId)
       const handler = vi.fn()
       service.onAppUninstalled(handler)
@@ -972,6 +1052,21 @@ describe('AppManager', () => {
   // ===========================================================================
 
   describe('permissions', () => {
+    it('announces only effective authority changes, with no late callback after unsubscribe', async () => {
+      const appId = await service.install(TEST_SPACE_ID, createTestSpec())
+      const changed = vi.fn()
+      const unsubscribe = service.onAppAuthorityChanged(changed)
+      service.grantPermission(appId, 'filesystem:read')
+      service.grantPermission(appId, 'filesystem:read')
+      service.revokePermission(appId, 'filesystem:read')
+      service.grantPermission(appId, 'filesystem:read')
+      service.updateOverrides(appId, { spaceMemoryAccess: true })
+      service.updateOverrides(appId, { spaceMemoryAccess: true })
+      expect(changed.mock.calls).toEqual(Array.from({ length: 4 }, () => [appId]))
+      unsubscribe()
+      service.revokePermission(appId, 'filesystem:read')
+      expect(changed).toHaveBeenCalledTimes(4)
+    })
     it('should grant a permission', async () => {
       const appId = await service.install(TEST_SPACE_ID, createTestSpec())
 
@@ -1178,15 +1273,21 @@ describe('AppManager', () => {
   // ===========================================================================
 
   describe('moveToSpace', () => {
-    it('keeps automation identity memory at its original location across moves and reloads', async () => {
+    it('refuses a record-only digital human move so runtime cannot bypass data relocation', async () => {
       const appId = await service.install(TEST_SPACE_ID, createTestSpec({ name: 'stable-person' }))
+      const original = service.getApp(appId)
       const originalPath = service.getAppWorkDir(appId)
-      await service.moveToSpace(appId, TEST_SPACE_ID_2)
-      expect(service.getApp(appId)?.spaceId).toBe(TEST_SPACE_ID_2)
-      expect(service.getApp(appId)?.dataPath).toBe(originalPath)
+      writeFileSync(join(originalPath, 'memory.md'), 'Retained personal memory')
+      const changed = vi.fn()
+      service.onAppAuthorityChanged(changed)
+
+      await expect(service.moveToSpace(appId, TEST_SPACE_ID_2)).rejects.toThrow('runtime workspace relocation')
+
+      expect(service.getApp(appId)).toEqual(original)
       expect(service.getAppWorkDir(appId)).toBe(originalPath)
-      await service.moveToSpace(appId, TEST_SPACE_ID)
-      expect(service.getAppWorkDir(appId)).toBe(originalPath)
+      expect(readFileSync(join(originalPath, 'memory.md'), 'utf8')).toBe('Retained personal memory')
+      expect(existsSync(join(spacePaths[TEST_SPACE_ID_2], '.halo', 'apps', appId))).toBe(false)
+      expect(changed).not.toHaveBeenCalled()
     })
 
     it('should update spaceId from one space to another', async () => {
@@ -1376,7 +1477,7 @@ describe('AppManager', () => {
       expect(seen).toEqual([true])
     })
 
-    it('does not reseed on moveToSpace', async () => {
+    it('does not reseed knowledge-base bindings when relocating a digital human', async () => {
       const originKb = createKB({ name: 'Origin Space KB' })
       bindToSpace(originKb.id, TEST_SPACE_ID)
 
@@ -1386,8 +1487,17 @@ describe('AppManager', () => {
       const targetKb = createKB({ name: 'Target Space KB' })
       bindToSpace(targetKb.id, TEST_SPACE_ID_2)
 
-      await service.moveToSpace(appId, TEST_SPACE_ID_2)
+      const source = service.getAppWorkDir(appId)
+      await service.relocateAutomationData(appId, TEST_SPACE_ID_2, {
+        sources: [{ path: source, spaceId: TEST_SPACE_ID }],
+        commitEnvironments: () => {},
+      })
 
+      expect(service.getApp(appId)!.spaceId).toBe(TEST_SPACE_ID_2)
+      expect(service.getApp(appId)!.knowledgeSeeded).toBe(true)
+      expect(service.getApp(appId)!.dataPath).toBeUndefined()
+      expect(service.getAppWorkDir(appId)).toBe(join(spacePaths[TEST_SPACE_ID_2], '.halo', 'apps', appId))
+      expect(existsSync(source)).toBe(false)
       // Bindings from the original seed persist; the new space's KB is not auto-bound.
       expect(listKBsForApp(appId).map(k => k.id)).toEqual([originKb.id])
     })
@@ -1906,6 +2016,29 @@ describe('AppManager', () => {
       expect(store.getAuthorSpec(appId)?.version).toBe('1.2.0')
     })
 
+    it('announces a rename, whether the owner or an upgrade changed the name', async () => {
+      const appId = await service.install(TEST_SPACE_ID, storeSpec())
+      const handler = vi.fn()
+      service.onAppRenamed(handler)
+
+      service.updateSpec(appId, { system_prompt: 'Mine.' })
+      expect(handler).not.toHaveBeenCalled()
+
+      service.updateSpec(appId, { name: 'Sales digest' })
+      expect(handler).toHaveBeenLastCalledWith(appId, 'daily-report', 'Sales digest')
+    })
+
+    it('announces a rename an author’s new version brings', async () => {
+      const appId = await service.install(TEST_SPACE_ID, storeSpec())
+      const handler = vi.fn()
+      service.onAppRenamed(handler)
+
+      service.upgradeSpec(appId, nextVersion({ name: 'Regional sales' }))
+
+      expect(automationSpec(appId).name).toBe('Regional sales')
+      expect(handler).toHaveBeenCalledWith(appId, 'daily-report', 'Regional sales')
+    })
+
     it('announces every upgrade with what it kept', async () => {
       const appId = await service.install(TEST_SPACE_ID, storeSpec())
       service.updateSpec(appId, { system_prompt: 'Mine.' })
@@ -2015,13 +2148,13 @@ describe('AppManager', () => {
       expect(service.getApp(second)!.specId).toBe('ai-xie-zuo-2')
     })
 
-    it('refreshes in place when the same skill is installed again', async () => {
+    it('reuses identical content without replacing metadata on repeated installation', async () => {
       const first = await service.install(null, skillSpec('AI写作'))
       const second = await service.install(null, skillSpec('AI写作', { description: 'Updated' }))
 
       expect(second).toBe(first)
       expect(service.listApps({ spaceId: null, type: 'skill' })).toHaveLength(1)
-      expect(service.getApp(first)!.spec.description).toBe('Updated')
+      expect(service.getApp(first)!.spec.description).toBe('A test skill')
     })
 
     it('keeps an ASCII name as its own identifier', async () => {
@@ -2034,7 +2167,7 @@ describe('AppManager', () => {
 
     it('moves the skill directory when the command name changes', async () => {
       const appId = await service.install(TEST_SPACE_ID, skillSpec('AI写作'))
-      const skillsDir = join(spacePaths[TEST_SPACE_ID], '.claude', 'skills')
+      const skillsDir = join(spacePaths[TEST_SPACE_ID], '.agents', 'skills')
       expect(existsSync(join(skillsDir, 'ai-xie-zuo'))).toBe(true)
 
       service.updateSpec(appId, { name: 'my-writer' })
@@ -2046,7 +2179,7 @@ describe('AppManager', () => {
 
     it('rewrites the SKILL.md frontmatter when an author-named skill is renamed', async () => {
       const appId = await service.install(TEST_SPACE_ID, skillSpec('code-review'))
-      const skillsDir = join(spacePaths[TEST_SPACE_ID], '.claude', 'skills')
+      const skillsDir = join(spacePaths[TEST_SPACE_ID], '.agents', 'skills')
 
       service.updateSpec(appId, { name: 'code-audit' })
 
@@ -2061,7 +2194,7 @@ describe('AppManager', () => {
     it('refuses a rename onto a name already taken in the same scope', async () => {
       const appId = await service.install(TEST_SPACE_ID, skillSpec('code-review'))
       await service.install(TEST_SPACE_ID, skillSpec('code-audit'))
-      const skillsDir = join(spacePaths[TEST_SPACE_ID], '.claude', 'skills')
+      const skillsDir = join(spacePaths[TEST_SPACE_ID], '.agents', 'skills')
 
       expect(() => service.updateSpec(appId, { name: 'code-audit' })).toThrow(AppAlreadyInstalledError)
 
@@ -2088,7 +2221,7 @@ describe('AppManager', () => {
 
     it('leaves the directory in place when only the display name changes', async () => {
       const appId = await service.install(TEST_SPACE_ID, skillSpec('AI写作'))
-      const skillsDir = join(spacePaths[TEST_SPACE_ID], '.claude', 'skills')
+      const skillsDir = join(spacePaths[TEST_SPACE_ID], '.agents', 'skills')
 
       service.updateSpec(appId, { display_name: '写作助手' })
 

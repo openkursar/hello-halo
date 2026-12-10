@@ -9,17 +9,31 @@
  * Run: node tests/decentralized/checklist-single-machine.mjs
  */
 
-import { clusterStart, clusterStop, apiOk, api, pollUntil, sleep, Reporter } from './_lib.mjs'
+import { PROJECT_ROOT, clusterStart, clusterStop, apiOk, api, pollUntil, sleep, Reporter, latestRunEpochId } from './_lib.mjs'
+import { checkedRunPath, declareClusterCases, isMain, startAcceptanceRun, requiredNativeIds } from './_acceptance.mjs'
+
+export const acceptanceCases = declareClusterCases('single', import.meta.url, [
+  { nativeId: '1.1.1', caseId: 'teams.cluster.create-team', title: 'A confirmed team appears with an assigned lead', nodes: 1 },
+  { nativeId: '1.1.2', caseId: 'teams.cluster.reuse-member', title: 'An existing member can be reused without duplication', nodes: 1, requires: ['1.1.1'] },
+  { nativeId: '1.1.3', caseId: 'teams.cluster.lead-and-roles', title: 'A created team has one usable lead and named roles', nodes: 1, requires: ['1.1.1'] },
+  { nativeId: '1.1.4', caseId: 'teams.cluster.creation-boundaries', title: 'Unusual creation inputs neither crash the host nor create duplicate member names', nodes: 1 },
+  { nativeId: '1.1.5', caseId: 'teams.cluster.multiple-teams', title: 'Multiple created teams retain separate member sets', nodes: 1 },
+])
 
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a)
 const report = new Reporter()
+if (process.argv.includes('--protocol-only')) {
+  const run = report.run.bind(report)
+  report.run = (id, body) => id.startsWith('1.1.')
+    ? run(id, body)
+    : Promise.resolve(report.skip(id, 'Not selected: this run covers creation and assembly only'))
+}
 
-const manifest = clusterStart({ nodes: 1, basePort: 3560, fresh: true, clusterDir: '.cluster-single' })
-const node = manifest.nodes[0]
+let node
 
 const NO_ASK_SUFFIX =
   ' Never ask the user anything, never escalate for clarification — work only with what you are given, ' +
-  'make reasonable assumptions, and call team_complete when done.'
+  'make reasonable assumptions, then return a concise final answer and end your turn. Leave task archival to the person.'
 
 async function newSpace(name) {
   return apiOk(node, 'POST', '/api/spaces', { name, icon: '🧪' })
@@ -70,7 +84,24 @@ async function waitRunning(teamId, timeoutMs = 30_000) {
   )
 }
 
-try {
+async function main() {
+  const value = name => process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : undefined
+  if (process.argv.includes('--list')) { console.log(JSON.stringify(acceptanceCases)); return }
+  const clusterDir = value('--cluster') ?? '.cluster-single'
+  const acceptance = startAcceptanceRun({ root: PROJECT_ROOT, cases: acceptanceCases, selectionFile: value('--acceptance-selection'), eventFile: value('--acceptance-events') })
+  if (acceptance) checkedRunPath(PROJECT_ROOT, clusterDir)
+  const requested = value('--only')?.split(',').filter(Boolean)
+    ?? (process.argv.includes('--protocol-only') ? acceptanceCases.map(test => test.cluster.nativeId) : null)
+  const selected = acceptance?.nativeIds ?? (requested ? requiredNativeIds(acceptanceCases, requested) : null)
+  if (acceptance && (!requested || JSON.stringify([...requested].sort()) !== JSON.stringify([...selected].sort()))) throw new Error('Native cluster selection differs from its acceptance declaration')
+  if (selected) {
+    const run = report.run.bind(report)
+    report.run = (id, body) => selected.includes(id) ? run(id, body) : Promise.resolve()
+  }
+  let failure
+  try {
+  const manifest = clusterStart({ nodes: 1, basePort: 3560, fresh: true, clusterDir })
+  node = manifest.nodes[0]
   // ── 1.1 Creation & assembly ─────────────────────────────────────────────────────────
   let t111
   await report.run('1.1.1', async (mark) => {
@@ -196,8 +227,12 @@ try {
     const running = await waitRunning(team.id)
     const rested = running ? await waitIdle(team.id) : null
     const hasFindings = rested ? (await detail(team.id)).findings.length > 0 : false
-    mark(running && rested && hasFindings ? 'PASS' : 'FAIL',
-      `running=${!!running} rested=${rested?.team?.status} findings=${hasFindings}`)
+    const epochs = await apiOk(node, 'GET', `/api/teams/${team.id}/epochs`)
+    const retained = epochs.find(epoch => epoch.lifecycle === 'run')
+    const board = retained ? await apiOk(node, 'GET', `/api/teams/${team.id}/epochs/${retained.id}/board`) : null
+    const stillOpen = board?.epoch?.endedAt === null && board?.epoch?.workItem?.status === 'open'
+    mark(running && rested?.team?.status === 'idle' && hasFindings && stillOpen ? 'PASS' : 'FAIL',
+      `running=${!!running} rested=${rested?.team?.status} findings=${hasFindings} workStillOpen=${stillOpen}`)
   })
 
   await report.run('1.2.2', async (mark) => {
@@ -215,7 +250,7 @@ try {
     const { team } = await createAiTeam({
       name: 'T123-Pause',
       goal: 'Work slowly: think for a bit, write a short note, then continue working on refinements indefinitely.' + NO_ASK_SUFFIX,
-      proposal: [{ memberName: 'Slow', role: 'worker', responsibility: 'Keep refining a short note, never call team_complete on your own.' }],
+      proposal: [{ memberName: 'Slow', role: 'worker', responsibility: 'Keep refining a short note until the person pauses the work.' }],
     })
     await apiOk(node, 'POST', `/api/teams/${team.id}/run`, {})
     await waitRunning(team.id, 20_000)
@@ -300,11 +335,12 @@ try {
   })
 
   // ── 1.3 Member collaboration & chat ─────────────────────────────────────────────────────
-  let chatTeam, chatMemberAppId
+  // Every message below names the run it is about; none is chosen for the caller.
+  let chatTeam, chatMemberAppId, chatRunEpochId
   await report.run('1.3.setup', async (mark) => {
     const { team } = await createAiTeam({
       name: 'T13-Chat',
-      goal: 'Work slowly and keep refining, never call team_complete on your own.' + NO_ASK_SUFFIX,
+      goal: 'Work slowly and keep refining until the person pauses the work.' + NO_ASK_SUFFIX,
       proposal: [{ memberName: 'Chatty', role: 'worker', responsibility: 'Keep working slowly; reply briefly to any direct message.' }],
     })
     chatTeam = team
@@ -312,18 +348,19 @@ try {
     chatMemberAppId = d.members.find((m) => !m.isLead).appId
     await apiOk(node, 'POST', `/api/teams/${team.id}/run`, {})
     const running = await waitRunning(team.id, 20_000)
-    mark(running ? 'PASS' : 'FAIL', `running=${!!running}`)
+    chatRunEpochId = await latestRunEpochId(node, team.id)
+    mark(running && chatRunEpochId ? 'PASS' : 'FAIL', `running=${!!running} run=${chatRunEpochId}`)
   })
 
   await report.run('1.3.1', async (mark) => {
-    const res = await apiOk(node, 'POST', `/api/teams/${chatTeam.id}/members/${chatMemberAppId}/send`, { message: 'PING-DURING-RUN' })
+    const res = await apiOk(node, 'POST', `/api/teams/${chatTeam.id}/members/${chatMemberAppId}/send`, { message: 'PING-DURING-RUN', epochId: chatRunEpochId })
     mark(res?.ok && res.finalMessage ? 'PASS' : 'FAIL', JSON.stringify(res))
   })
 
   await report.run('1.3.2', async (mark) => {
     await apiOk(node, 'POST', `/api/teams/${chatTeam.id}/pause`, {})
     await sleep(1000)
-    const { status, json } = await api(node, 'POST', `/api/teams/${chatTeam.id}/members/${chatMemberAppId}/send`, { message: 'PING-AFTER-SEAL' })
+    const { status, json } = await api(node, 'POST', `/api/teams/${chatTeam.id}/members/${chatMemberAppId}/send`, { message: 'PING-AFTER-SEAL', epochId: chatRunEpochId })
     const ok = status === 200 && json?.success !== false && json?.data?.ok
     mark(ok ? 'PASS' : 'FAIL', `status=${status} noEpochError=${json?.error !== 'No epoch available'}`)
   })
@@ -363,8 +400,9 @@ try {
 
   await report.run('1.3.4', async (mark) => {
     const longText = 'x'.repeat(20_000)
-    const r1 = await api(node, 'POST', `/api/teams/${chatTeam.id}/members/${chatMemberAppId}/send`, { message: longText })
+    const r1 = await api(node, 'POST', `/api/teams/${chatTeam.id}/members/${chatMemberAppId}/send`, { message: longText, epochId: chatRunEpochId })
     const r2 = await api(node, 'POST', `/api/teams/${chatTeam.id}/members/${chatMemberAppId}/send`, {
+      epochId: chatRunEpochId,
       message: 'describe this image',
       images: [{ data: 'aGVsbG8=', mediaType: 'image/png' }],
     })
@@ -375,7 +413,7 @@ try {
   await report.run('1.3.5', async (mark) => {
     const sends = await Promise.all(
       Array.from({ length: 5 }, (_, i) =>
-        api(node, 'POST', `/api/teams/${chatTeam.id}/members/${chatMemberAppId}/send`, { message: `BURST-${i}` })),
+        api(node, 'POST', `/api/teams/${chatTeam.id}/members/${chatMemberAppId}/send`, { message: `BURST-${i}`, epochId: chatRunEpochId })),
     )
     const allOk = sends.every((r) => r.status === 200 && r.json?.success !== false && r.json?.data?.ok)
     mark(allOk ? 'PASS' : 'FAIL', sends.map((r) => `${r.status}/${r.json?.data?.ok}`).join(','))
@@ -510,7 +548,7 @@ try {
     // Team runs record "activity" in their own epoch/board history, NOT in the
     // generic app_runtime activity_entries table (that table is populated by
     // execute.ts for standalone runs and report-tool.ts for report_to_user —
-    // a team turn that only calls team_post_finding/team_complete writes
+    // a team turn that only publishes shared findings writes
     // neither). The correct proxy for "activity recorded" here is a new epoch.
     const afterEpochs = rested ? await apiOk(node, 'GET', `/api/teams/${team.id}/epochs`) : null
     const epochRecorded = afterEpochs ? afterEpochs.length > beforeEpochs.length : false
@@ -567,6 +605,12 @@ try {
   const tally = report.tally()
   log(`\n=== §1 single-machine: ${tally.PASS}/${tally.total} PASS, ${tally.FAIL} FAIL, ${tally.PARTIAL} PARTIAL, ${tally.SKIP} SKIP ===`)
   if (tally.FAIL > 0) process.exitCode = 1
-} finally {
-  clusterStop('.cluster-single')
+  } catch (error) { failure = error; throw error }
+  finally {
+    try { clusterStop(clusterDir) }
+    catch (error) { failure ??= error; throw error }
+    finally { acceptance?.finish(report.records, failure) }
+  }
 }
+
+if (isMain(import.meta.url)) main().catch(error => { console.error('[single-machine] FATAL:', error.stack ?? error.message); process.exitCode = 1 })

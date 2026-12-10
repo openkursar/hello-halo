@@ -10,7 +10,7 @@ import { join, dirname, basename } from 'path'
 import { existsSync, mkdirSync } from 'fs'
 import { getTempSpacePath, getCredentialsGeneration } from '../../foundation/config.service'
 import { getSpace } from '../space.service'
-import { getAISourceManager } from '../ai-sources'
+import { getAISourceManager, getGroup } from '../ai-sources'
 import { getAppManager } from '../app-bridge'
 import type { McpSpec } from '../../apps/spec/schema'
 import type { InstalledApp } from '../../../shared/apps/app-types'
@@ -22,10 +22,12 @@ import {
 } from '../../../shared/types/ai-sources'
 import { modelCapabilitiesService } from '../model-capabilities.service'
 import { sanitizeCatalogModelCapability } from '../../../shared/model-catalog'
-import { validateModelCapabilityOverride } from '../../../shared/model-capability-overrides'
 import { isMcpCommandBlocked } from '../security-policy'
 import type { ApiCredentials, ResolvedModelCapabilities } from './types'
 import { assertDelegatedAuthReady } from './cli-auth'
+import { resolveGroupCredentials } from './group-credentials'
+import { markInstalledMcpContext } from './tool-discovery'
+import { parseProxyRequired } from '../../../shared/constants/proxy-required'
 
 // ============================================
 // Headless Electron Path Management
@@ -206,20 +208,10 @@ function resolveCapabilitiesFromSource(
     catalogCapability,
     catalogModel?.supportsVision
   )
-  // Same validator resolve() applies, so a malformed override cannot be
-  // honoured here while being discarded there.
-  const overrideValidation = validateModelCapabilityOverride(overrides?.[modelId])
-  const userOverride = overrideValidation.valid ? overrideValidation.value : undefined
   return {
     maxOutputTokens: resolved.maxOutputTokens,
     contextWindow: resolved.contextWindow,
     reasoningEffort: resolved.reasoningEffort,
-    // Whether the number above came from somewhere that actually knows this
-    // model. When nothing does, the caller leaves CLAUDE_CODE_MAX_OUTPUT_TOKENS
-    // unset so CC applies its own default rather than Halo's guess.
-    maxOutputTokensConfigured: userOverride?.maxOutputTokens !== undefined
-      || modelCapabilitiesService.getPreset(modelId) !== null
-      || catalogCapability?.maxOutputTokens !== undefined,
     adaptiveThinking: resolved.adaptiveThinking === true,
   }
 }
@@ -238,7 +230,8 @@ export async function getApiCredentials(): Promise<ApiCredentials> {
 
 /**
  * Credentials for a stored selection — a conversation's pin or a digital
- * human's override. A selection naming an account that no longer exists is
+ * human's override; a group's are the one stand-in the router recognizes. A
+ * selection naming an account or group that no longer exists is
  * the same as no selection and runs on the current global account: signing
  * out removes the account and signing in again creates a new one, so
  * everything pinned to the old account would otherwise be stuck forever. An
@@ -254,9 +247,44 @@ export async function getApiCredentialsForSelection(
   const sourceId = selection?.modelSourceId
   if (sourceId) {
     if (manager.getSourceConfig(sourceId)) return resolveSourceCredentials(manager, sourceId, selection.modelId)
+    const group = getGroup(sourceId)
+    if (group) {
+      return resolveGroupCredentials(group, {
+        readSource: id => manager.getSourceConfig(id),
+        capabilitiesOf: resolveCapabilitiesFromSource,
+        credentialsGeneration: id => getCredentialsGeneration(id),
+      })
+    }
     console.warn(`[AgentService] Selected source ${sourceId} no longer exists; using the current source`)
   }
   return getApiCredentials()
+}
+
+/** Resolve a delegated binding without the ordinary deleted-account fallback. */
+export async function getApiCredentialsForStrictSelection(selection: StoredModelSelection): Promise<ApiCredentials> {
+  const manager = getAISourceManager()
+  await manager.ensureInitialized()
+  const sourceId = selection.modelSourceId
+  if (!sourceId) throw new Error('The delegated model binding has no account identity.')
+  const generation = getCredentialsGeneration(sourceId)
+  const source = manager.getSourceConfig(sourceId)
+  if (source) {
+    const result = await resolveSourceCredentials(manager, sourceId, selection.modelId)
+    const current = manager.getSourceConfig(sourceId)
+    if (!current || current.createdAt !== source.createdAt || getCredentialsGeneration(sourceId) !== generation) {
+      console.warn(`[AgentService] Delegated binding refused: source=${sourceId} reason=changed-during-preparation`)
+      throw new Error('The delegated model account changed during preparation. Try again with the current settings.')
+    }
+    return result
+  }
+  const group = getGroup(sourceId)
+  if (group) return resolveGroupCredentials(group, {
+    readSource: id => manager.getSourceConfig(id),
+    capabilitiesOf: resolveCapabilitiesFromSource,
+    credentialsGeneration: id => getCredentialsGeneration(id),
+  })
+  console.warn(`[AgentService] Delegated binding refused: source=${sourceId} reason=removed`)
+  throw new Error('The delegated model account or group is unavailable. Restore that target before continuing.')
 }
 
 async function resolveSourceCredentials(
@@ -274,7 +302,10 @@ async function resolveSourceCredentials(
   if (source.authType === 'oauth') {
     const tokenResult = await manager.ensureValidToken(sourceId, effectiveModel)
     if (!tokenResult.success) {
-      throw new Error('OAuth token expired or invalid. Please login again.')
+      // A refresh the proxy requirement blocked says so; the account itself is fine.
+      throw new Error(tokenResult.error && parseProxyRequired(tokenResult.error)
+        ? tokenResult.error
+        : 'OAuth token expired or invalid. Please login again.')
     }
     // Refresh may replace the source record, its account metadata and catalog.
     source = manager.getSourceConfig(sourceId)
@@ -289,12 +320,15 @@ async function resolveSourceCredentials(
     console.warn(`[AgentService] Credential resolution refused: source ${sourceId} has no usable backend config`)
     throw new Error(`AI source "${sourceId}" is not configured or unavailable. Please configure it or login again.`)
   }
-  if (backendConfig.delegatedAuth) assertDelegatedAuthReady()
+  if (backendConfig.delegatedAuth) assertDelegatedAuthReady('anthropic')
 
   const provider = source.authType === 'oauth' || source.authType === 'delegated'
     ? 'oauth'
     : source.provider === 'anthropic' ? 'anthropic' : 'openai'
-  const effectiveModelId = resolveModelId(backendConfig.model || modelId || source.model)
+  const backendModel = backendConfig.model || modelId || source.model
+  const effectiveModelId = backendConfig.apiType === 'chat_completions' || backendConfig.apiType === 'responses'
+    ? backendModel
+    : resolveModelId(backendModel)
   const modelOption = source.availableModels?.find(model => model.id === effectiveModelId)
 
   return {
@@ -315,6 +349,7 @@ async function resolveSourceCredentials(
     adapterId: backendConfig.adapterId,
     visionOverride: backendConfig.visionOverride,
     delegatedAuth: backendConfig.delegatedAuth,
+    proxyGuard: backendConfig.proxyGuard,
     capabilities: resolveCapabilitiesFromSource(source, effectiveModelId),
     supportsVision: modelOption?.supportsVision,
   }
@@ -370,6 +405,7 @@ export function credentialsToBackendConfig(
     visionOverride: credentials.visionOverride,
     reasoningEffort: credentials.capabilities?.reasoningEffort,
     delegatedAuth: credentials.delegatedAuth,
+    proxyGuard: credentials.proxyGuard,
     ...overrides
   }
 }
@@ -432,7 +468,7 @@ export function appToSdkServerConfig(app: InstalledApp): Record<string, unknown>
     serverConfig.headers = mcpServer.headers
   }
 
-  return serverConfig
+  return markInstalledMcpContext(serverConfig, app)
 }
 
 /**

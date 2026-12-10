@@ -9,8 +9,9 @@ import { describe, it, expect, vi, afterEach, afterAll } from 'vitest'
 vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
   analytics: { track: vi.fn(), trackErrorSurface: vi.fn() }
 }))
+vi.mock('../../../../src/main/services/space.service', () => ({ hasSpace: () => true }))
 vi.mock('electron', () => ({
-  app: { getPath: vi.fn(() => '/tmp'), getVersion: vi.fn(() => '0.0.0'), isPackaged: false }
+  app: { getPath: vi.fn(() => '/tmp'), getAppPath: vi.fn(() => '/tmp/halo-test-app'), getVersion: vi.fn(() => '0.0.0'), isPackaged: false }
 }))
 const { createSession } = vi.hoisted(() => ({ createSession: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({
@@ -27,12 +28,13 @@ vi.mock('../../../../src/main/services/agent/knowledge-context', () => ({
   resolveConversationKnowledgeBases: vi.fn(() => []),
   resolveConversationKnowledgeBaseIds: vi.fn(() => []),
 }))
-vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({
+vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({ automaticToolsetsKey: () => '',
   setSessionInvalidator: vi.fn(),
   buildCreationTimeServers: vi.fn(() => ({})),
 }))
 vi.mock('../../../../src/main/services/agent/toolsets/capability-index', () => ({ buildToolsetSection: vi.fn(() => '') }))
 vi.mock('../../../../src/main/services/agent/toolsets/state', () => ({
+  getExcludedToolsets: () => new Set(),
   dropConversationState: vi.fn(),
   getOpenToolsets: vi.fn(() => []),
 }))
@@ -90,6 +92,27 @@ afterAll(() => {
 })
 
 describe('closeSpaceSessions', () => {
+  it('awaits execution cleanup for a session that owns no process', async () => {
+    const session = await withSession('space-a', 'conv-worker', 401)
+    session.pid = undefined as unknown as number
+    let release!: () => void
+    Object.assign(session, { flush: () => new Promise<void>(resolve => { release = resolve }) })
+    let settled = false
+    const closing = closeSpaceSessions('space-a', 'space deleted').then(() => { settled = true })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(settled).toBe(false)
+    release()
+    await closing
+    expect(settled).toBe(true)
+  })
+
+  it('refuses folder removal when execution-side persistence has not settled', async () => {
+    const session = await withSession('space-a', 'conv-worker-stuck', 402)
+    session.pid = undefined as unknown as number
+    Object.assign(session, { flush: () => new Promise<void>(() => {}) })
+    await expect(closeSpaceSessions('space-a', 'space deleted', 20)).rejects.toThrow('cleanup has not finished')
+  })
+
   it('closes the space’s idle sessions and returns only after their processes are gone', async () => {
     const session = await withSession('space-a', 'conv-a', 101)
     session.close.mockImplementation(() => setTimeout(() => alive.delete(101), 120))

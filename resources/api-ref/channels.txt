@@ -93,16 +93,17 @@ POST   /api/im-channels/reload                                     Reload all IM
 
 GET    /api/im-channels/status                                     Get connection status for all IM channel instances, or one via ?instanceId=
      curl -s "$HALO_API_URL/api/im-channels/status" -H "Authorization: Bearer $HALO_API_TOKEN"
-     # out: {success:true,data:{id,type,enabled,connected,state?,appId,appName?,reason?,identityResolution?}[] | <single instance object>}
-     # note: No credentials in this response. instanceId not found → {success:false,error}.
+     # out: {success:true,data:{id,type,enabled,connected,state?,link?,appId,appName?,reason?,identityResolution?}[] | <single instance object>}
+     # note: No credentials in this response. state: online | connecting (not up yet since start) | reconnecting (was up, retrying on its own) | standby (another device holds the bot) | offline (disabled, or stopped until someone acts — see link.lastError). link: {attempt (failed attempts in a row), nextRetryAt? (epoch ms), lastError?, viaProxy, drops}. A link that is connecting or reconnecting recovers by itself; reconnect only to retry at once. instanceId not found → {success:false,error}.
 
 GET    /api/im-sessions                                            List every chat thread a digital human has, its own and IM ones
      curl -s "$HALO_API_URL/api/im-sessions" -H "Authorization: Bearer $HALO_API_TOKEN" | head -c 4000
-     # out: {success:true,data:[{appId,channel,source:"local"|"im"|"http",chatType:"direct"|"group",chatId,displayName,customName?,proactive,instanceId,pushLinks?:[{appId,autoSync}]}]}
+     # out: {success:true,data:[{appId,channel,source:"native"|"local"|"im"|"http",chatType:"direct"|"group",chatId,displayName,customName?,title?,proactive,instanceId,pushLinks?:[{appId,autoSync}]}]}
      # note: Optional ?appId= narrows it to one digital human. This is the only listing of its threads — there is no sessions/list beside sessions/create.
-     # note: source says what a thread is: "local" = a named thread the user created in Halo, "im" = a real chat with a person on an IM platform, "http" = created through this API.
-     # note: Reading or writing one thread needs a conversationId, which is not a field here — build it from four fields of the record: app-chat:<appId>:<channel>:<chatType>:<chatId>.
-     # note: Only "local" and "http" threads accept a message from this API. An "im" thread is refused on send — this API must not put words into a real conversation with a person.
+     # note: source says what a thread is: "native" = the digital human's main thread with the user in Halo (chatId "default"), "local" = a named thread the user created in Halo, "im" = a real chat with a person on an IM platform, "http" = created through this API.
+     # note: title (main and "local" threads only) is the name the thread took from the user's first message, empty until one names it; customName, when set, is the user's own name for it and wins.
+     # note: Reading or writing one thread needs a conversationId, which is not a field here — build it from four fields of the record: app-chat:<appId>:<channel>:<chatType>:<chatId>. The "native" main thread is the exception: its conversationId is app-chat:<appId>, or leave conversationId out.
+     # note: The main thread, "local" and "http" threads accept a message from this API. An "im" thread is refused on send — this API must not put words into a real conversation with a person.
 
 GET    /api/im-sessions/linked                                     List the IM chats a digital human pushes to through another digital human's bot
      curl -s "$HALO_API_URL/api/im-sessions/linked?appId=<appId — a uuid from GET /api/apps>" -H "Authorization: Bearer $HALO_API_TOKEN" | head -c 4000

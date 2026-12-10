@@ -1,0 +1,440 @@
+version: 1
+id: teams.collaboration
+module: teams
+title:
+  en: Work in a temporary collaboration and keep its team
+  zh: 在临时协作中工作并保留团队
+story:
+  en: I can follow a collaboration in its source conversation and keep that team for later access.
+  zh: 我能在源对话中跟进协作，并保留这个团队以便之后访问。
+basis: documented
+references:
+  - src/main/apps/team/DESIGN.md
+  - src/renderer/components/team/workbench/DESIGN.md
+  - tests/e2e/specs/team-collab.spec.ts
+  - tests/e2e/specs/team-render.spec.ts
+  - tests/e2e/specs/acceptance-kept-collaboration.spec.ts
+  - tests/e2e/specs/acceptance-digital-human-collaboration.spec.ts
+  - tests/e2e/specs/acceptance-im-collaboration.spec.ts
+  - tests/e2e/specs/acceptance-collaboration-engines.spec.ts
+  - tests/e2e/specs/acceptance-collaboration-compaction.spec.ts
+  - tests/e2e/specs/acceptance-private-assistant-recovery.spec.ts
+  - tests/e2e/specs/acceptance-live-collaboration.spec.ts
+  - src/renderer/components/chat/team-collab/TeamMemberMessage.tsx
+promises:
+  conversation-names:
+    en: Collaborators created from a space conversation or a digital human’s own chat keep their requested names without a suffix. A duplicate or reserved name does not create another collaborator in that conversation.
+    zh: 在空间对话或数字人自己的对话中创建的协作者保留所请求的名字，不追加后缀。同一对话中重名或保留名不会创建另一位协作者。
+  compaction-recovery:
+    en: After context compaction, the assistant can recover the existing collaborators and shared work from a short plain-language reminder, contact them by name and receive their reports without creating replacement collaborators.
+    zh: 上下文压缩后，助手能从简短的自然语言提醒恢复现有协作者与共享工作，按名字联系并接收回报，无需重新创建协作者。
+  addressing:
+    en: Collaborators address the lead as lead and reply to the actual requesting teammate without guessing a role name.
+    zh: 协作者使用 lead 联系负责人，并回复实际请求工作的队友，无需猜测角色地址。
+  directory:
+    en: Global team directories expose only saved teams. A temporary collaboration remains available in its source conversation and appears in the directory only as a separate saved team after I keep it.
+    zh: 全局团队目录只展示正式团队；临时协作保留在源对话中，我保存后才以独立正式团队进入目录。
+  room:
+    en: A temporary collaboration has one source task and keeps its members reachable.
+    zh: 临时协作只有一个源任务，其成员始终可访问。
+  keep:
+    en: Keeping a collaboration saves its members as a separate team under a lead of its own and leaves the temporary collaboration and its task as they were.
+    zh: 保留协作会把其成员保存为拥有独立负责人的另一支团队，临时协作及其任务保持原样。
+  history:
+    en: Keeping copies no task history. The original task and each member's own conversation stay readable and continue in the collaboration, and the saved team starts with no tasks.
+    zh: 保留不复制任务历史。原任务及各成员各自的对话仍可在原协作中阅读并继续，保存的团队没有任何任务。
+  host-context:
+    en: Each supported engine retains its native guidance and receives the same Halo capabilities and configuration guidance in the source conversation and its digital-human collaborators, without duplicate host instructions.
+    zh: 各受支持引擎保留原生指导，源对话及数字人协作者均收到相同的 Halo 能力与配置指导，不重复注入宿主指令。
+  delegation:
+    en: Collaborators can independently read their assigned workspace files and return evidence for a combined answer in the source conversation.
+    zh: 协作者能分别读取所分配的工作区文件，并把证据回报到源聊天，形成汇总回答。
+  digital-human:
+    en: In my own chat with a digital human I can ask it to organize a temporary team; members' reports return to that chat, other chats of it stay unaffected, and deleting the chat ends the collaboration.
+    zh: 在我与数字人的原生聊天里可以让它组织临时团队；成员的回报回到这个聊天，它的其他聊天不受影响，删除聊天会结束协作。
+  im-source:
+    en: IM collaboration answers in the original chat under the original caller's permissions, after the digital human reviews the result. Stops, clearing and authorization changes invalidate old results.
+    zh: IM 协作按原调用者权限，由数字人审阅结果后回复原聊天。停止、清空和权限变更会使旧结果失效。
+  reporting-boundary:
+    en: Space-conversation collaborators, including nested collaborators, return results and blockers to their requester without digital-human reporting tools or their instructions. Digital-human work retains its existing reporting and activity presentation.
+    zh: 空间对话的协作者及递归协作者把成果与阻塞回给请求方，不携带数字人汇报工具及其说明；数字人工作保留原有汇报和活动展示。
+  member-messages:
+    en: In the source conversation, a team member's message reads as one quiet line, like a message from another conversation — who sent it, what about and, wider than a phone, when it arrived — and opens to the full message and the way into the team view. Consecutive messages stay separate lines with no frame around them.
+    zh: 在源对话中，团队成员发来的消息与其他对话发来的消息一样只占安静的一行——谁发的、关于什么，宽于手机屏时还有何时收到——展开后显示完整内容及进入团队视图的入口；连续多条各占一行，外面不加框。
+scenarios:
+  - id: teams.collaboration.space-report-boundary
+    title:
+      en: Return space collaborator results and blockers without digital-human notifications
+      zh: 空间协作者回报成果和阻塞，不触发数字人通知
+    verifies: [reporting-boundary, addressing, delegation]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: An isolated application uses Halo and a local scripted model endpoint with real application handlers.
+        zh: 隔离应用使用 Halo 和本地脚本模型端点，保留真实应用处理器。
+    steps:
+      - en: In an ordinary space conversation, create a collaborator that creates its own collaborator. Return both a verified result and a blocker through the actual requesting collaborator.
+        zh: 普通空间对话创建协作者，协作者再创建子协作者；成果和阻塞经实际请求方逐级回报。
+    expected:
+      - en: Both collaborator depths receive no report_to_user tool or instructions, while the original result and blocker guidance remains. The source conversation receives the combined result and blocker, with no activity entry, escalation or notification.
+        zh: 两级协作者均不收到 report_to_user 工具和说明，原成果及阻塞回报指导保留；源对话收到汇总结果和阻塞，不产生数字人活动、人工决策或通知。
+  - id: teams.collaboration.digital-human-reporting
+    title:
+      en: Preserve digital-human and delegated-member reporting
+      zh: 保留数字人及其协作者的汇报能力
+    verifies: [reporting-boundary]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: An isolated installed digital human runs against a local scripted model endpoint.
+        zh: 隔离安装的数字人使用本地脚本模型端点执行任务。
+    steps:
+      - en: Start a digital-human run, delegate work, publish a collaborator milestone, then publish the source milestone and completion report.
+        zh: 启动数字人任务并委派工作；协作者发布里程碑，源数字人随后发布里程碑和完成汇报。
+    expected:
+      - en: The collaborator retains the original reporting instructions and can persist its milestone. The digital human completes with its original reporting tool and the source milestone remains visible in its activity interface.
+        zh: 协作者保留原汇报说明且能保存里程碑；数字人通过原汇报工具完成任务，源里程碑仍在活动界面可见。
+  - id: teams.collaboration.compaction-recovery
+    title:
+      en: Recover every original collaborator after manual or automatic context compaction
+      zh: 手动或自动压缩后恢复每位原协作者
+    verifies: [compaction-recovery, room, addressing, conversation-names]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      trigger: [manual, auto]
+    preconditions:
+      - en: An isolated application uses Halo and only a local scripted model endpoint. Two real collaborators retain independent private assignments; shared tasks, findings and activity exist before compaction.
+        zh: 隔离应用使用 Halo 与唯一本地脚本模型端点；两位真实协作者各自保留私有任务，压缩前已有共享任务、发现与活动。
+    steps:
+      - en: In the space conversation, create two collaborators with distinct names, then try one duplicate and one reserved name.
+        zh: 在空间对话中用不同名字创建两位协作者，再尝试一次重名和一次保留名。
+      - en: Compact the source through its actual manual command or a deliberate provider context overflow. Return a summary containing no collaborator names.
+        zh: 通过真实手动命令或刻意的提供商上下文溢出压缩源聊天；返回不含协作者名字的摘要。
+      - en: Read the reminder in the next provider request, read each original member record and send follow-up work using only the member names listed there.
+        zh: 读取下一模型请求中的提醒，仅使用其中列出的成员名逐一读取原成员记录并派发后续工作。
+    expected:
+      - en: The two original collaborators keep their requested names. Duplicate and reserved names are refused without creating a new member.
+        zh: 两位原协作者保留所请求的名字；重名和保留名均被拒绝，不新增成员。
+      - en: The reminder is plain language without structured data, fits within 12000 characters, lists both original members by name without the source itself, and names the unfinished task, the shared finding reference and recent activity. Both original members retain their assignments and report to the source; membership and collaboration identity stay unchanged and no replacement is created.
+        zh: 提醒为不含结构化数据的自然语言，不超过 12000 字符，按名字列出两位原成员且不含源聊天自身，并写明未完成任务、共享结论引用和最近活动；两人保留原任务并回报源聊天，成员和协作身份不变，也没有创建替代成员。
+    notes:
+      en: Only the model endpoint is scripted; application handlers and collaboration routing remain real. This does not establish live-model reasoning, application restart recovery or cross-device delivery.
+      zh: 仅模型端点由脚本替代，应用处理器与协作路由保持真实；不证明真实模型推理、应用重启恢复或跨设备投递。
+  - id: teams.collaboration.private-recovery-addressing
+    title:
+      en: Continue a private assistant by its original ID after compaction
+      zh: 压缩后用原 ID 继续联系私有助手
+    verifies: [addressing]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - en: Create a private assistant using the name of an existing teammate and save the ID returned on creation.
+        zh: 用现有正式队友的名字创建私有助手，记下创建时返回的 ID。
+      - en: Compact the member's conversation with a scripted summary that retains that ID, then send the follow-up using the retained ID.
+        zh: 压缩成员对话，由脚本模型在摘要中保留该 ID，再用保留的 ID 发送后续消息。
+    expected:
+      - en: The original assistant receives the follow-up and answers from its original assignment. The same-named teammate does not receive the ID-addressed message.
+        zh: 原助手收到后续消息并基于原任务回复；同名正式队友不会收到这条按 ID 发送的消息。
+  - id: teams.collaboration.engine-parity
+    title:
+      en: Use the same collaboration flow with each application engine
+      zh: 在各应用引擎中使用同一协作流程
+    verifies: [delegation, room, host-context]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      engine: [halo, anthropic, codex, dsh]
+    preconditions:
+      - en: An isolated application explicitly selects the tested engine and one local chat-completions model endpoint. Claude Code is separately installed and explicitly selected through HALO_ACCEPTANCE_CLAUDE_CLI; the selected engine must be available without fallback.
+        zh: 隔离应用明确选择待测引擎及一个本地聊天补全模型端点。Claude Code 通过 HALO_ACCEPTANCE_CLAUDE_CLI 明确选择独立安装；待测引擎必须实际可用且不允许回退。
+    steps:
+      - en: Create one collaborator through the real tool, wait for its initial reply, address follow-up work to the returned handle and receive the answer in the source conversation. For Dsh, restart the application before the follow-up and continue in the original conversation.
+        zh: 通过真实工具创建一位协作者，等待首条回复，按返回句柄派发后续工作，并在源对话接收结果。Dsh 在后续派工前重启应用，并在原对话继续。
+    expected:
+      - en: Actual provider requests for both the source and digital-human collaborator retain the selected engine's native guidance and exactly one Halo product context, including the read_halo_doc product-guidance entry point and skill configuration guidance, without the old Remote Access advertisement. Dsh places its native tool guidance after the host persona; the other engines keep their native guidance before the host context.
+        zh: 源与数字人协作者的实际模型请求均保留指定引擎原生指导及唯一一份 Halo 产品上下文，并包含 read_halo_doc 产品指引入口与技能配置指导，不含旧的远程访问广告。Dsh 将原生工具指导放在宿主人设之后，其他引擎将原生指导保留在宿主上下文之前。
+      - en: The source and collaborator have distinct persisted session bindings for the requested engine. The collaborator retains its assignment context, the source receives its answer, and no native or retired delegation tool is advertised. After the Dsh restart the logical member and collaboration stay unchanged, native session IDs change, and provider requests contain the original source task, accepted member handle and the member’s private assignment.
+        zh: 源与协作者保留不同的原生会话绑定且都属于指定引擎。协作者保留任务上下文，源收到回答，模型目录没有原生或已退役的委派工具。Dsh 重启后成员与协作身份保持不变，原生会话 ID 更新，实际模型请求包含原源任务、已接受的成员句柄及成员私有任务上下文。
+    notes:
+      en: This uses the real application services and engine processes with scripted provider responses. Codex uses the application's Responses-to-chat router. It does not establish live-model answer quality, cross-device delivery or packaged installation behavior.
+      zh: 使用真实应用服务与引擎进程，模型回复由脚本控制。Codex 经应用的 Responses 到聊天接口转换，不证明真实模型回答质量、跨设备投递或安装包行为。
+  - id: teams.collaboration.live-delegation
+    title:
+      en: Delegate two independent file reads with a real model
+      zh: 真实模型委派两次独立文件读取
+    verifies: [delegation, room]
+    platforms: [darwin, win32, linux]
+    profiles: [live]
+    evidence: live-model
+    mode: live
+    automation: automated
+    requirements: [halo-sdk, live-model]
+    preconditions:
+      - en: Use a fresh isolated profile with Halo SDK, collaboration enabled, and the existing bounded live-model broker. Two files contain distinct synthetic random values unknown to the prompt.
+        zh: 使用全新隔离资料、Halo SDK、已开启的协作能力和现有有预算上限的真实模型代理；两个文件包含提示词未透露的不同随机测试值。
+    steps:
+      - en: Ask the source to create two collaborators, assign one file to each, and combine their reports in its reply.
+        zh: 要求源 AI 创建两位协作者，各读取一个文件，并在源聊天回复中汇总回报。
+    expected:
+      - en: At least two real spawn calls occur; two distinct member transcripts contain successful reads of their respective values in the same work scope.
+        zh: 记录至少两次真实创建调用；同一工作范围内，两位不同成员各自的独立记录包含对所分配值的成功读取。
+      - en: One persisted and visible source answer contains both values; the input files remain unchanged and a different work scope cannot read those member histories.
+        zh: 源聊天一条可见且持久保存的回答包含两个值；输入文件未被修改，其他工作范围读不到这些成员记录。
+    notes:
+      en: This tests live delegation and local application routing, not exact wording, remote federation, long tasks or adversarial confidentiality between teammates.
+      zh: 检验真实模型委派和本机应用路由，不要求逐字措辞，也不覆盖跨端协作、长任务或队友之间的对抗保密。
+  - id: teams.collaboration.im-source
+    title:
+      en: Review collaborator results in the original IM source
+      zh: 在原 IM 聊天中审阅协作者结果
+    verifies: [im-source]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      authority: [owner, guest]
+    preconditions:
+      - en: A digital human uses the real channel dispatcher and engine with isolated local WeCom and model endpoints; the guest variant has an explicit collaboration grant.
+        zh: 数字人使用真实渠道分发与引擎，企微及模型端点均为隔离本地服务；访客变体明确获得协作授权。
+    steps:
+      - en: Start one collaborator from the group, hold its result, let a sender with different permissions speak, then release the result.
+        zh: 从群聊创建一位协作者并暂留其结果，让权限不同的发送者发言，再释放结果。
+    expected:
+      - en: The source AI reviews the result with the original caller's permissions and replies only in that group. Raw member output is never pushed, and another chat has no collaboration association.
+        zh: 源 AI 按原调用者权限审阅结果并仅回复该群，不直接推送成员原始输出，另一个聊天没有协作关联。
+    notes:
+      en: The guest variant compares the initial, later-owner and callback tool grants and attempts a workspace write and an outside-workspace read during review; both must be refused without file changes or private-content exposure. This covers local collaborators and real application routing, not live-model review quality or a remote collaborator's network recovery.
+      zh: 访客变体比较初始访客、随后主人及回报复核时的工具授权，并在复核期间尝试工作区写入和工作区外读取；两者必须被拒绝，不改变文件或泄露私有内容。覆盖本地协作者及真实应用路由，不评估真实模型审阅质量或远端协作者的网络恢复。
+  - id: teams.collaboration.im-guest-denied
+    title:
+      en: Keep collaboration unavailable to an ungranted IM guest
+      zh: 不向未获授权的 IM 访客提供协作
+    verifies: [im-source]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: The isolated channel has an owner and a guest without collaboration permission.
+        zh: 隔离渠道配置主人，以及未获得协作权限的访客。
+    steps:
+      - en: The guest asks the digital human to delegate work.
+        zh: 访客要求数字人委派工作。
+    expected:
+      - en: The guest receives a normal reply but no spawn tool, and no collaboration is created.
+        zh: 访客收到正常回复，但模型没有创建协作者工具，也不会创建协作。
+  - id: teams.collaboration.im-source-cancel
+    title:
+      en: Prevent invalidated IM work from waking the source
+      zh: 防止已失效的 IM 工作唤醒源聊天
+    verifies: [im-source]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      invalidation: [stop, clear, authority]
+    preconditions:
+      - en: A collaborator is working while its original IM source is idle.
+        zh: 协作者仍在工作，而原 IM 源聊天已空闲。
+    steps:
+      - en: Stop or clear the source, or replace and restore the owner list. Release the old result, then send a fresh human message.
+        zh: 停止或清空源聊天，或更换主人名单后恢复；释放旧结果，再发送一条新的人类消息。
+    expected:
+      - en: The old result neither wakes the source nor appears in the IM transcript or channel; the fresh human request still receives its reply.
+        zh: 旧结果既不唤醒源 AI，也不进入源 IM 记录或渠道；新的人类请求仍正常收到回复。
+  - id: teams.collaboration.digital-human-chat
+    title:
+      en: Organize a temporary team from a digital human's own chat
+      zh: 在数字人原生聊天中组织临时团队
+    verifies:
+      - digital-human
+      - room
+      - addressing
+      - conversation-names
+    platforms:
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements:
+      - halo-sdk
+    preconditions:
+      - en: Use a fresh isolated profile, an installed digital human with conversation collaboration left off, and a local scripted model endpoint with the real application engine.
+        zh: 使用全新隔离资料、一个未开启对话协作的已安装数字人，以及本地脚本模型端点，应用仍运行真实引擎。
+    steps:
+      - en: In a new chat with the digital human, ask it to organize a team; it creates one member, attempts the same name again, then continues the original member in the same turn.
+        zh: 在与数字人的新聊天中让它组队；它创建一名成员，再尝试用同名创建，然后在同一轮继续联系原成员。
+      - en: The member reports back to the coordinator.
+        zh: 成员向协调者回报。
+      - en: Delete the chat.
+        zh: 删除这个聊天。
+    expected:
+      - en: The original keeps its requested name and the duplicate attempt is refused without adding another member.
+        zh: 原成员保留所请求的名字；重名尝试被拒绝，不新增成员。
+      - en: The report is recorded in the originating chat as a teammate message and the digital human answers it there; its default chat has no collaboration.
+        zh: 回报以队友消息记录在发起的聊天中，数字人在该聊天中回应；其默认聊天没有协作。
+      - en: Deleting the chat dissolves the temporary collaboration.
+        zh: 删除聊天后临时协作被解散。
+    notes:
+      en: Messages are sent through the application's chat API rather than typed. Live delivery into a reply still in progress, and refusal of other conversations while the collaboration switch is off, are pinned by unit tests, not this scenario.
+      zh: 消息经应用聊天接口发送而非界面输入。回复进行中的实时投递、以及协作开关关闭时其他会话仍被拒绝，由单元测试覆盖，不由本场景证明。
+  - id: teams.collaboration.single-room
+    title:
+      en: Keep temporary collaboration in its source room
+      zh: 让临时协作停留在原任务中
+    verifies:
+      - room
+    platforms:
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    preconditions:
+      - en: Use the isolated fixture described by the referenced executable test.
+        zh: 使用引用测试中定义的隔离测试资料。
+    steps:
+      - en: Open a seeded temporary collaboration and resize to a narrow screen.
+        zh: 打开预置临时协作并切到窄屏。
+    expected:
+      - en: The one room and members are accessible, without controls that create unrelated tasks in the temporary collaboration.
+        zh: 唯一任务及成员可访问，不出现会在临时协作里创建无关任务的控件。
+  - id: teams.collaboration.keep-existing
+    title:
+      en: Keep the collaboration as a separate saved team
+      zh: 把协作保留为独立的已保存团队
+    verifies:
+      - keep
+      - room
+      - directory
+    platforms:
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements:
+      - halo-sdk
+    preconditions:
+      - en: Use a fresh isolated profile and a local scripted model endpoint with the real application engine.
+        zh: 使用全新隔离资料及本地脚本模型端点，应用仍运行真实引擎。
+    steps:
+      - en: Enable collaboration in space chat and create two reviewers with separate spawn_agent calls, using their returned handles.
+        zh: 在空间聊天启用协作，分两次通过 spawn_agent 创建评审成员，并使用返回的句柄。
+      - en: Keep the team from its source conversation, restart the application and open the saved team from the Teams page.
+        zh: 从源对话保留团队，重启应用，然后在团队页打开已保存的团队。
+      - en: On a new task in the saved team, send a distinct message to its lead and to every member through the digital-human selector.
+        zh: 在已保存团队的新任务中，通过数字人选择入口向其负责人及每位成员发送不同消息。
+    expected:
+      - en: A separate persistent team exists with new digital-human identities carrying the temporary members’ configurations and a lead of its own, without the collaboration's coordinator, and with no tasks until the user starts one.
+        zh: 出现一支独立的持久团队，临时成员配置转为新的数字人身份并有自己的负责人，不含协作的协调者，在用户发起前没有任何任务。
+      - en: The temporary collaboration keeps its identity, source conversation association and single task; the saved team's lead and every member reply in their own persisted transcripts of the new task, and nothing from them enters the collaboration.
+        zh: 临时协作的身份、源对话关联及唯一任务保持不变；已保存团队的负责人及每位成员在新任务各自持久保存的记录中回复，且不会写入原协作。
+    notes:
+      en: Saving never converts a temporary actor into an installed digital human. It snapshots configuration only; epochs, messages, checks, findings and current work are never copied. Scripted responses prove routing and persistence, not the quality of a live model's answer.
+      zh: 保存不会把临时身份变成已安装数字人，只复制配置，从不复制任务周期、消息、检查、发现及当前工作。脚本回复验证消息路由与持久化，不评估真实模型回答的质量。
+  - id: teams.collaboration.keep-history
+    title:
+      en: Keep the original task and member context after keeping the team
+      zh: 保留团队后原任务及成员上下文不变
+    verifies:
+      - history
+      - directory
+    platforms:
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements:
+      - halo-sdk
+    preconditions:
+      - en: Use a fresh isolated profile and a local scripted model endpoint with the real application engine.
+        zh: 使用全新隔离资料及本地脚本模型端点，应用仍运行真实引擎。
+      - en: Give the references only in one-to-one conversations; neither member sends them to a teammate or publishes them to the team's shared records or files.
+        zh: 参考信息仅出现在一对一聊天中；两位成员都不将其发送给队友，也不发布到团队共享记录或文件中。
+    steps:
+      - en: Create two temporary collaborators in space chat and give each a different reference through the task room.
+        zh: 在空间聊天创建两位临时协作者，通过任务室向每位成员提供不同参考信息。
+      - en: Keep the team, restart the application and reopen the collaboration from its source conversation, then every member conversation in its task.
+        zh: 保留团队，重启应用，从源对话重新打开协作，再打开其任务中每位成员的对话。
+      - en: Continue each member conversation without repeating the reference, then reopen the source space conversation.
+        zh: 不重复参考信息，继续与每位成员聊天，然后重新打开源空间对话。
+    expected:
+      - en: The same recorded messages remain readable in their originating task.
+        zh: 同样的消息记录仍可在其原任务中阅读。
+      - en: Each continuation receives that member's earlier context. References that were not shared with the team do not enter from another member's one-to-one history; new messages append to the same original transcript.
+        zh: 每次续聊都接收到该成员之前的上下文。未向团队共享的参考信息不会从其他成员的一对一历史中混入；新消息追加到原记录中。
+      - en: The source space messages, original task identity and team association survive keeping and restart, and the saved team has no tasks.
+        zh: 源空间消息、原任务身份及团队关联在保留和重启后仍然存在，已保存的团队没有任何任务。
+    notes:
+      en: This checks restoration of one-to-one history without automatic mixing. Explicit team messages and shared blackboard or file content remain legitimate collaboration context. Scripted responses prove routing, persistence and context delivery; they do not assess the quality of a live model's answer.
+      zh: 本例验证一对一历史恢复且不自动混入其他成员记录。显式团队消息、共享黑板及文件内容仍可作为合法协作上下文。脚本回复验证消息路由、持久化及上下文传递，不评估真实模型的回答质量。
+  - id: teams.collaboration.member-messages
+    title:
+      en: Read team members' messages as quiet lines
+      zh: 以安静的单行阅读团队成员的消息
+    verifies: [member-messages]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    variants:
+      viewport: ['1280', '390']
+    preconditions:
+      - en: A seeded profile holds a real collaboration bound to a space conversation. After its last reply, one message from another conversation and three from the team (two from its member, one progress notice) are stored in the shape the runtime writes them.
+        zh: 预置配置中有一个绑定到空间对话的真实协作；其最后一条回复之后，按运行时写入的格式存有一条来自另一对话的消息和三条团队消息（两条来自成员、一条进度通知）。
+    steps:
+      - en: Open the conversation and read the lines in the dark and light themes; hover one, open it, then choose its team.
+        zh: 打开对话，在深色和浅色主题下查看这些行；悬停其中一行并展开，再点击其团队。
+    expected:
+      - en: Each team message is one line with the team icon, sender, summary and, at 1280 px, the clock time it arrived (at 390 px the time gives its room to the summary), as tall as the line from another conversation and aligned with it, with no frame and no relative time; the three sit directly under one another and nothing scrolls sideways.
+        zh: 每条团队消息只占一行，含团队图标、发送者、摘要，1280 px 下还有收到的时刻（390 px 下时间让位给摘要），与来自另一对话的那一行等高且对齐，没有边框，也没有相对时间；三行紧挨排列，页面不横向滚动。
+      - en: Hovering shows View without moving anything on the line. Opened, the line shows the full message, "From team" with the team's name and "sent by a team member, not by you"; choosing the team's name opens its task room.
+        zh: 悬停时出现“查看”，行内其他内容不移动。展开后显示完整消息、“来自团队”及团队名称，以及“由团队成员发送，而非您本人”；点击团队名称打开其任务房间。
+    notes:
+      en: The messages are written through the application's own conversation API rather than delivered by a running member, so this checks how the real application presents them, not delivery; delivery into the source chat is covered by teams.collaboration.digital-human-chat and unit tests. The arrival-time format for earlier days and the brief self-opening of a fresh arrival are pinned by unit tests. Dark and light captures, folded and open, are attached for both widths.
+      zh: 消息经应用自身的对话接口写入，而非由运行中的成员投递，因此本例检验真实应用如何呈现，不检验投递；投递到源聊天由 teams.collaboration.digital-human-chat 及单元测试覆盖。较早日期的时间格式以及新到消息短暂自动展开由单元测试固定。两种宽度均附深浅色、收起与展开截图。

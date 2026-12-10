@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { AlertCircle, ArrowRight, CheckCircle2, ChevronDown, FileText, Loader2, MessageSquare, RefreshCw } from 'lucide-react'
 import { AutomationAvatar } from '../../apps/AutomationAvatar'
 import type { TeamConversation, TeamDetail } from '../../../../shared/apps/team-types'
+import { parseSpaceCoordinatorAppId } from '../../../../shared/apps/team-types'
 import { useTranslation } from '../../../i18n'
 import { useTeamArtifacts } from '../TeamArtifacts'
 import { WorkbenchDrawer } from './WorkbenchDrawer'
@@ -9,6 +10,7 @@ import { useTaskReports } from './useTaskReports'
 import { reportGaps, taskParticipants } from './model'
 import type { TaskBoardState } from './useTaskBoard'
 import { TaskExecutionView } from './TaskExecutionView'
+import { TeamTurnView } from '../../chat/TeamTurnNotice'
 import { TaskActivityTimeline } from './TaskActivityTimeline'
 
 export function TeamActivityDrawer({ detail, task, onClose, onDecision, boardState, activityTarget, executionTarget }: {
@@ -51,7 +53,9 @@ export function TeamActivityDrawer({ detail, task, onClose, onDecision, boardSta
   if (inspected) return <WorkbenchDrawer title={t('Task execution')} onClose={onClose}>
     <div className="space-y-4 p-3 sm:p-5"><button onClick={() => setExecutionMember(null)} className="min-h-9 rounded px-2 text-xs text-primary hover:bg-secondary">← {t('Back to task activity')}</button>
       <div><h2 className="text-base font-semibold">{inspected.memberName}</h2><p className="mt-1 text-xs text-muted-foreground">{task.label}</p></div>
-      <TaskExecutionView key={inspected.appId} teamId={detail.team.id} epochId={task.epochId} appId={inspected.appId} spaceId={inspected.spaceId ?? ''} remote={inspected.sameMachine === false} />
+      <TeamTurnView.Provider value={{ name: inspected.memberName, local: inspected.sameMachine === true }}>
+        <TaskExecutionView key={inspected.appId} teamId={detail.team.id} epochId={task.epochId} appId={inspected.appId} spaceId={inspected.spaceId ?? ''} remote={inspected.sameMachine === false} />
+      </TeamTurnView.Provider>
     </div>
   </WorkbenchDrawer>
   return <WorkbenchDrawer title={t('Task activity')} onClose={onClose}>
@@ -73,7 +77,7 @@ export function TeamActivityDrawer({ detail, task, onClose, onDecision, boardSta
         <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 py-3 text-xs font-medium hover:bg-secondary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"><CheckCircle2 size={14} className="text-muted-foreground" />{t('Progress')}<span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground">{unfinished.length}</span><ChevronDown size={14} className="ml-auto text-muted-foreground -rotate-90 transition-transform group-open/progress:rotate-0" /></summary>
         <div className="max-h-80 space-y-2 overflow-y-auto border-t border-border bg-secondary/20 p-3">
           {unfinished.map(row => {
-            const memberName = detail.roster.find(member => member.appId === row.assigneeAppId)?.memberName
+            const memberName = row.assigneeAppId && parseSpaceCoordinatorAppId(row.assigneeAppId) ? t('Main chat') : detail.roster.find(member => member.appId === row.assigneeAppId)?.memberName
             return <div key={row.id} className="rounded-lg border border-border bg-background p-3">
               <div className="flex items-start gap-2"><p className="min-w-0 flex-1 break-words text-sm leading-5">{row.title}</p><span className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] ${row.status === 'blocked' ? 'bg-halo-warning/10 text-halo-warning' : row.status === 'in_progress' ? 'bg-halo-success/10 text-halo-success' : 'bg-secondary text-muted-foreground'}`}>{statusLabels[row.status]}</span></div>
               {memberName && <div className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground"><AutomationAvatar name={memberName} size={18} /><span className="truncate">{memberName}</span></div>}
@@ -85,7 +89,7 @@ export function TeamActivityDrawer({ detail, task, onClose, onDecision, boardSta
       </details>
       <details className="group/outputs overflow-hidden rounded-xl border border-border">
         <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 py-3 text-xs font-medium hover:bg-secondary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"><FileText size={14} className="text-muted-foreground" />{t('Outputs')}<span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground">{artifacts.list.length}</span>{artifacts.status === 'loading' && <Loader2 size={12} className="animate-spin text-muted-foreground" />}{artifacts.status === 'failed' && <AlertCircle size={13} className="text-destructive" aria-label={t('Could not load outputs.')} />}<ChevronDown size={14} className="ml-auto text-muted-foreground -rotate-90 transition-transform group-open/outputs:rotate-0" /></summary>
-        <div className="max-h-80 space-y-2 overflow-y-auto border-t border-border bg-secondary/20 p-3">{artifacts.list.map(file => <button key={file.path} onClick={() => void artifacts.openEntry(file)} className="group/file flex min-h-12 w-full items-center gap-3 rounded-lg border border-border bg-background p-3 text-left transition-colors hover:border-primary/40 hover:bg-secondary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><span className="rounded-lg bg-primary/5 p-2 text-primary"><FileText size={16} /></span><span className="min-w-0 flex-1"><span className="block break-all text-xs font-medium leading-5">{file.name}</span>{file.memberName && <span className="mt-0.5 block text-[11px] text-muted-foreground">{file.memberName}</span>}</span><ArrowRight size={14} className="shrink-0 text-muted-foreground transition-colors group-hover/file:text-primary" /></button>)}
+        <div className="max-h-80 space-y-2 overflow-y-auto border-t border-border bg-secondary/20 p-3">{artifacts.list.map(file => <button key={file.path} onClick={() => void artifacts.openEntry(file)} className="group/file flex min-h-12 w-full items-center gap-3 rounded-lg border border-border bg-background p-3 text-left transition-colors hover:border-primary/40 hover:bg-secondary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><span className="rounded-lg bg-primary/5 p-2 text-primary"><FileText size={16} /></span><span className="min-w-0 flex-1"><span className="block break-all text-xs font-medium leading-5">{file.name}</span>{file.memberName && <span className="mt-0.5 block text-[11px] text-muted-foreground">{file.appId && parseSpaceCoordinatorAppId(file.appId) ? t('Main chat') : file.memberName}</span>}</span><ArrowRight size={14} className="shrink-0 text-muted-foreground transition-colors group-hover/file:text-primary" /></button>)}
           {artifacts.status === 'loading' && <p className="text-xs text-muted-foreground">{t('Loading outputs…')}</p>}
           {artifacts.status === 'failed' && <p role="alert" className="text-xs text-destructive">{t('Could not load outputs.')} <button className="underline" onClick={retry}>{t('Retry')}</button></p>}
           {artifacts.status === 'ready' && !artifacts.list.length && <p className="py-1 text-xs text-muted-foreground">{t('No outputs recorded yet')}</p>}

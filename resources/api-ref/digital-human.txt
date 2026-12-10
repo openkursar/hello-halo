@@ -32,7 +32,7 @@ operations on this page:
   POST   /api/apps/<appId>/im-chat/stop                              Stop a digital human's in-progress reply in a bound IM chat (keeps history)
   GET    /api/apps/<appId>/memory                                    Read the state of a digital human's memory
   POST   /api/apps/<appId>/memory/consolidate                        Consolidate a digital human's memory now
-  POST   /api/apps/<appId>/move-space                                Set which space a digital human starts new work in
+  POST   /api/apps/<appId>/move-space                                Move a digital human and all its memory and conversations to another space
   PATCH  /api/apps/<appId>/overrides                                 Merge-patch per-installation overrides (notification level, model)
   POST   /api/apps/<appId>/pause                                     Pause a digital human (stops scheduling)
   DELETE /api/apps/<appId>/permanent                                 Permanently delete a digital human and all its data
@@ -54,6 +54,8 @@ operations on this page:
   POST   /api/apps/<appId>/upgrade-strategy                          Set how a store-installed digital human handles version upgrades
   POST   /api/apps/import-spec                                       Install a digital human (or other app type) from a YAML definition (spec) string
   POST   /api/apps/install                                           Install a digital human (or other app type) from its full definition (spec) object
+  GET    /api/apps/tags                                              List the user's tags on one list (digital humans, skills or MCP servers), with how many items carry each
+  POST   /api/apps/tags/rename                                       Rename or remove one of the user's tags across a list (digital humans, skills or MCP servers)   !! destructive
   GET    /api/im-sessions                                            List every chat thread a digital human has, its own and IM ones
   GET    /api/im-sessions/linked                                     List the IM chats a digital human pushes to through another digital human's bot
   POST   /api/im-sessions/remove                                     Remove a chat binding from the IM session registry
@@ -65,9 +67,10 @@ operations on this page:
 
 GET    /api/apps                                                   List digital humans (and other installed apps) in a space
      curl -s "$HALO_API_URL/api/apps" -H "Authorization: Bearer $HALO_API_TOKEN" | head -c 4000
-     # out: {success:true,data:[{id,specId,spaceId,spec,status,userConfig,userOverrides,permissions,installedAt,lastRunAt?,lastRunOutcome?,errorMessage?}]}  — userConfig/spec.mcp_server.env/headers values are redacted to "[redacted]", keys are preserved
+     # out: {success:true,data:[{id,specId,spaceId,spec,status,userConfig,userOverrides,permissions,installedAt,lastRunAt?,lastRunOutcome?,errorMessage?,collaborationOnly?}]}  — userConfig/spec.mcp_server.env/headers values are redacted to "[redacted]", keys are preserved
      # note: Optional query: ?spaceId=, ?status=. Without ?status, uninstalled apps are excluded by default.
      # note: Omitting ?spaceId= lists every space, which is what the Halo app itself shows — pass $HALO_SPACE_ID to narrow it to the one you are working in. Say which of the two you did, since "how many digital humans do I have" has a different answer for each.
+     # note: The people directory, digital-human pickers, and list_automation_apps tool exclude digital humans that belong only to temporary collaborations. Digital humans that also belong to a standing team are not excluded by this rule. This endpoint still returns temporary-only digital humans with collaborationOnly:true for management. When counting digital humans from this endpoint, count only entries with spec.type:"automation" and without collaborationOnly:true.
 
 GET    /api/apps/<appId>                                           Get one installed digital human (or other app) by id
      curl -s "$HALO_API_URL/api/apps/<appId>" -H "Authorization: Bearer $HALO_API_TOKEN"
@@ -220,7 +223,7 @@ POST   /api/apps/<appId>/memory/consolidate                        Consolidate a
      # out: {success:true,data:{started:boolean,reason?:"already-running"|"empty"|"not-found"}}
      # note: Returns once started; runs in the background with the digital human's model. Keeps a restorable snapshot.
 
-POST   /api/apps/<appId>/move-space                                Set which space a digital human starts new work in
+POST   /api/apps/<appId>/move-space                                Move a digital human and all its memory and conversations to another space
      # note: reversible — can be undone or corrected afterward.
      curl -sX POST "$HALO_API_URL/api/apps/<appId>/move-space" \
           -H "Authorization: Bearer $HALO_API_TOKEN" \
@@ -228,7 +231,7 @@ POST   /api/apps/<appId>/move-space                                Set which spa
           -d '{"newSpaceId":"<spaceId — a uuid from GET /api/spaces>"}'
      # body: {"newSpaceId": "<spaceId — a uuid from GET /api/spaces>"}
      # out: {success:true,data:{}}
-     # note: Changes the default only: work already running, existing chat sessions and team work keep the environment they started in. A digital human must belong to a space, so newSpaceId is required — null is rejected. Nothing is stopped or restarted. 404 if appId does not exist; 400 if newSpaceId is an empty string.
+     # note: Confirm the move with the user first: ongoing runs and replies are stopped. Memory, all conversations and pending decisions move together; project files stay in their project folder. Read the destination space before choosing it. A digital human must belong to a space, so newSpaceId is required — null is rejected. 404 if appId does not exist; 400 if newSpaceId is an empty string.
 
 PATCH  /api/apps/<appId>/overrides                                 Merge-patch per-installation overrides (notification level, model)
      # note: reversible — can be undone or corrected afterward.
@@ -238,7 +241,7 @@ PATCH  /api/apps/<appId>/overrides                                 Merge-patch p
           -d '{"notificationLevel":"important"}'
      # body: {"notificationLevel": "important"}
      # out: {success:true}
-     # note: Other fields you can set the same way: modelSourceId, modelId, spaceMemoryAccess (true lets the digital human read its space's memory topics), chatReasoningEffort (off|minimal|low|medium|high|xhigh|max — how hard it thinks everywhere: its chats, IM replies and scheduled or manual runs; unset, the model's configured effort applies), memory ({enabled, autoConsolidate, cadence: "diligent"|"balanced"|"economical"} — sent as a whole object), disabledTools (MCP servers only: tool names, as the server lists them, to leave out of every session — the whole list each time; [] or null turns them all back on). JSON Merge Patch semantics: send null to clear a field (e.g. {"modelSourceId":null} to fall back to the global model). A modelSourceId naming an account that no longer exists is not rejected either: the digital human runs on the current global account until the override is changed. The run schedule is NOT set here — use POST /:appId/frequency.
+     # note: Other fields you can set the same way: modelSourceId, modelId, spaceMemoryAccess (true lets the digital human read its space's memory topics), chatReasoningEffort (off|minimal|low|medium|high|xhigh|max — how hard it thinks everywhere: its chats, IM replies and scheduled or manual runs; unset, the model's configured effort applies), memory ({enabled, autoConsolidate, cadence: "diligent"|"balanced"|"economical"} — sent as a whole object), disabledTools (MCP servers only: tool names, as the server lists them, to leave out of every session — the whole list each time; [] or null turns them all back on), tags (the user's own labels for sorting their lists — the whole list each time, at most 12; rename or remove one everywhere with POST /api/apps/tags/rename). JSON Merge Patch semantics: send null to clear a field (e.g. {"modelSourceId":null} to fall back to the global model). A modelSourceId naming an account that no longer exists is not rejected either: the digital human runs on the current global account until the override is changed. The run schedule is NOT set here — use POST /:appId/frequency.
 
 POST   /api/apps/<appId>/pause                                     Pause a digital human (stops scheduling)
      # note: reversible — can be undone or corrected afterward.
@@ -375,13 +378,29 @@ POST   /api/apps/install                                           Install a dig
      # If that tool is not available to you, this capability is switched off in this build's settings —
      # say that, and do not say Halo cannot do it.
 
+GET    /api/apps/tags                                              List the user's tags on one list (digital humans, skills or MCP servers), with how many items carry each
+     curl -s "$HALO_API_URL/api/apps/tags" -H "Authorization: Bearer $HALO_API_TOKEN" | head -c 4000
+     # out: {success:true, data:[{name:"patrol", count:5}]}
+     # note: Query: ?type=automation|skill|mcp (required). Most used first. Removed items do not count. Tags match whatever their (ASCII) letter case.
+
+POST   /api/apps/tags/rename                                       Rename or remove one of the user's tags across a list (digital humans, skills or MCP servers)
+     !! DESTRUCTIVE: cannot be undone. Confirm with the user in plain language before running this.
+     curl -sX POST "$HALO_API_URL/api/apps/tags/rename" \
+          -H "Authorization: Bearer $HALO_API_TOKEN" \
+          -H "Content-Type: application/json" \
+          -d '{"type":"automation","from":"patrol","to":"monitoring"}'
+     # body: {"type": "automation", "from": "patrol", "to": "monitoring"}
+     # out: {success:true, data:{changed:3}}
+     # note: type is automation, skill or mcp — the list the tag belongs to. to: null removes the tag from every item in that list, and renaming to a tag that already exists merges the two — neither can be undone, so confirm with the person first. Tags match whatever their (ASCII) letter case. A tag over 32 characters is refused, not cut. To tag a single item, PATCH /:appId/overrides with {"tags": ["..."]} (the whole list each time, at most 12, each at most 32 characters; [] or null removes them).
+
 GET    /api/im-sessions                                            List every chat thread a digital human has, its own and IM ones
      curl -s "$HALO_API_URL/api/im-sessions" -H "Authorization: Bearer $HALO_API_TOKEN" | head -c 4000
-     # out: {success:true,data:[{appId,channel,source:"local"|"im"|"http",chatType:"direct"|"group",chatId,displayName,customName?,proactive,instanceId,pushLinks?:[{appId,autoSync}]}]}
+     # out: {success:true,data:[{appId,channel,source:"native"|"local"|"im"|"http",chatType:"direct"|"group",chatId,displayName,customName?,title?,proactive,instanceId,pushLinks?:[{appId,autoSync}]}]}
      # note: Optional ?appId= narrows it to one digital human. This is the only listing of its threads — there is no sessions/list beside sessions/create.
-     # note: source says what a thread is: "local" = a named thread the user created in Halo, "im" = a real chat with a person on an IM platform, "http" = created through this API.
-     # note: Reading or writing one thread needs a conversationId, which is not a field here — build it from four fields of the record: app-chat:<appId>:<channel>:<chatType>:<chatId>.
-     # note: Only "local" and "http" threads accept a message from this API. An "im" thread is refused on send — this API must not put words into a real conversation with a person.
+     # note: source says what a thread is: "native" = the digital human's main thread with the user in Halo (chatId "default"), "local" = a named thread the user created in Halo, "im" = a real chat with a person on an IM platform, "http" = created through this API.
+     # note: title (main and "local" threads only) is the name the thread took from the user's first message, empty until one names it; customName, when set, is the user's own name for it and wins.
+     # note: Reading or writing one thread needs a conversationId, which is not a field here — build it from four fields of the record: app-chat:<appId>:<channel>:<chatType>:<chatId>. The "native" main thread is the exception: its conversationId is app-chat:<appId>, or leave conversationId out.
+     # note: The main thread, "local" and "http" threads accept a message from this API. An "im" thread is refused on send — this API must not put words into a real conversation with a person.
 
 GET    /api/im-sessions/linked                                     List the IM chats a digital human pushes to through another digital human's bot
      curl -s "$HALO_API_URL/api/im-sessions/linked?appId=<appId — a uuid from GET /api/apps>" -H "Authorization: Bearer $HALO_API_TOKEN" | head -c 4000

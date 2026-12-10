@@ -12,6 +12,11 @@ Pure data/persistence layer for App lifecycle management.
 Consumed by `apps/runtime` (activation, status updates) and renderer (IPC for UI).
 Does NOT execute Apps, trigger scheduling, or call Agents.
 
+`onAppAuthorityChanged` announces effective permissions, tool exclusions, space
+memory access or workspace changes after persistence. Runtime consumers may
+invalidate previously granted work; the manager neither executes cancellation
+nor knows the consumer's request identities. No-op saves emit nothing.
+
 ---
 
 ## 2. Key Design Decisions
@@ -89,13 +94,13 @@ breaking the default contract. Runtime should call `deactivate(appId)` before un
 
 ### 2.5 Space Isolation
 
-**Decision**: `(spec_id, space_id)` together uniquely identify an installed App instance.
-Different spaces can install the same spec independently with completely isolated state.
-
-**Implementation**: The `id` (primary key) is a UUID generated at install time. The
-`(spec_id, space_id)` pair has a UNIQUE constraint so you cannot install the same spec
-twice in the same space. Different spaces produce different UUIDs, different rows, different
-work directories.
+**Decision**: the installation UUID identifies an App instance. Install rejects a
+same-spec/scope duplicate; skills and MCP servers also enforce scope uniqueness in
+SQLite. Digital humans moved from different spaces may share a spec name in one
+space: neither a move nor deletion of their previous space may erase or replace
+another person. Their UUIDs, directories, configuration, memories and histories
+remain independent. Migration 11 narrows the scope unique indexes to resources,
+without changing existing installation IDs or definitions.
 
 **Only MCP servers and skills may be global** (`space_id` is nullable for them). A digital
 human (`type: 'automation'`) always belongs to a space: its working directory, memory and
@@ -117,9 +122,13 @@ There is no migration for rows written before this rule.
 
 **Signature**: `onMcpAppsChange((spaceId: string | null, change?: McpAppChange) => void)`
 where `McpAppChange = { appId, specId, action }` and `action` is one of
-`installed | uninstalled | reinstalled | paused | resumed | updated | moved | status | tools`.
+`installed | uninstalled | reinstalled | paused | resumed | updated | moved | status | tools | context`.
 `tools` means only the server's tools were turned on or off (`userOverrides.disabledTools`,
 set from its card): sessions are rebuilt, the connection is not probed again.
+`context` means only the MCP service's Halo SDK loading preference or capability
+description changed (`userOverrides.mcpContext`). Only Halo sessions consume it;
+it does not invalidate other engines or trigger a connection probe. A combined
+tool-permission and context change uses the stronger `tools` event once.
 The `McpAppChange` type lives in `services/app-bridge.ts` (type-only import here,
 erased at runtime) because its consumers are on the services tier.
 
@@ -133,6 +142,28 @@ connection probe on `installed`/`reinstalled`/`resumed`/`updated`/`status`
 space-level handlers can ignore it.
 
 ### 2.6b Applying an App's Own Config Changes to Its Chat
+
+MCP context preferences live in the existing `user_overrides_json`, never in
+`userConfig` (which is passed to MCP processes as environment). The shared
+`mcp-context` contract merges only `loading` and `summary`, rejects unknown
+fields, and clears individual overrides with null. An absent loading preference
+means on demand; blank descriptions restore automatic metadata. Descriptions
+are bounded at 512 Unicode code points. No row backfill or schema migration is
+needed for this optional JSON field. Upgrades, moves and reinstalls retain it
+with the other per-installation overrides.
+
+An optional `userOverrides.engineId` is the digital human's explicit engine
+preference. Only automation apps accept a recognized engine id; clearing it
+restores the default for new sessions. This is a plain override write, with no
+runtime event or forced interruption. Runtime owns the next safe session handoff,
+and a running task retains its original engine.
+
+Engine/account/model writes from IPC and HTTP share `app.controller` preflight:
+the selected engine must accept the account's actual model protocol. It reads
+local source metadata without refreshing credentials, then rejects concurrent
+selection changes before saving. The manager also checks known incompatible
+explicit pairs with the shared protocol policy. Unrelated preferences remain
+editable even when an existing engine/account selection needs repair.
 
 **Decision**: The manager emits no event for this. Changing permissions, user
 config, or a spec field is a plain store write.
@@ -157,15 +188,30 @@ Interrupting an in-flight turn is a separate and explicitly manual concern —
 **Rationale**: Consistent with the test example in `database-manager.test.ts` which already
 uses `'app_manager'` as a namespace. Follows the underscore convention used by other modules.
 
+Version 3 rebuilds `installed_apps`, a parent of runtime and other modules' records.
+Its historical SQL is unchanged, but its execution metadata declares
+`foreignKeys: 'rebuild'` so the store suppresses cascading deletion during the
+atomic copy/drop/rename and rejects newly broken references before commit.
+This protects profiles that have not crossed version 3; it cannot recreate records
+already deleted by an earlier build without restoring a retained backup.
+
 ### 2.8 App Work Directory Structure
 
-Automation identity storage is pinned in `installed_apps.data_path` before a
-default-space change. A nullable column (migration 8) preserves legacy layouts;
-the first move records the existing absolute root without moving files. All
-manager memory/purge operations resolve that root thereafter. Runtime captures
-each run/session's separate working and transcript environment; changing the
-default does not interrupt running work or relocate its files. Skills and MCP
-scope changes retain their existing resource-specific behavior.
+A digital human's memory and transcripts live together in its current space.
+Runtime owns stopping work and closing admission before relocation; the manager
+owns the asynchronous, journalled merge of app-owned directories. The person's
+location and runtime's environment rewrites commit in one synchronous SQLite
+transaction. A failure before that commit restores both directories; an interrupted
+operation is recovered from `app_data_relocations` before work is admitted.
+Committed cleanup may be retried without undoing a completed move. Project folders,
+skill files and knowledge-base bindings are never relocated by this operation.
+
+`data_path` (migration 8) is retained only to read and repair older split layouts.
+A completed relocation clears it. Missing legacy storage falls back to the current
+space rather than making a person unusable; unreadable storage is an error, not
+proof of missing memory. `relocateAutomationData` commits the location and its
+synchronous `commitEnvironments` callback in one transaction, then emits authority
+changes. Skills and MCP scope changes retain their resource-specific behavior.
 
 ```
 {space.path}/.halo/apps/{appId}/          -- App root work directory
@@ -193,32 +239,61 @@ for runtime to record execution results. This is cleaner than overloading `updat
 
 ### 2.11a Install Conflict — Skill vs Automation/MCP
 
-**Decision**: `install()` overwrites an existing **active** skill of the same
-`(specId, spaceId)` in place, but still rejects same-name `automation` /
-`mcp` installs with `AppAlreadyInstalledError`.
+**Decision**: `install()` reuses a skill only when its provenance, command name
+and complete current package bytes match. Different content from that same source
+at the same name/scope is an `AppAlreadyInstalledError`, never an implicit upgrade.
+Every origin shares one skill folder per scope, so a different source (or the
+user's own skill) at the same command name in the same scope is likewise refused
+and never overwritten; an identical package already standing there that no live
+installation owns is adopted. Reuse preserves status, configuration and version. Derived
+localized command-name collisions between different authored names retain their
+numeric suffix behavior. Automation/MCP duplicate installations remain conflicts.
 
-**Rationale**: Skills are content-only artifacts — a prompt plus optional
-files on disk — with no runtime state. Treating a re-install as an
-overwrite matches how skill authors actually iterate: drop the same name
-again with new content and expect the disk + DB to reflect the latest
-version. Forcing an explicit uninstall first creates friction with zero
-safety benefit.
+`spec.name` is the command name; `specId` is the installation key under the existing
+scope uniqueness constraint. New managed keys use `skill:<source-sha256>:<name>`.
+The source hash covers classified origin, slug, registry ID and repository, never
+content or version. Bundled dependencies without a slug share an origin, so unequal
+same-name packages conflict rather than being merged. The built-in skill slug
+namespace remains a separate origin. Personal records use the name unless a legacy
+managed record occupies it, in which case the personal source gets its own namespace.
+Old name-keyed records remain readable and reusable without rewriting their keys;
+matching scans only lightweight records in the requested scope. Edits and moves
+preserve keys unless the command is explicitly renamed or a legacy bare key would
+collide with another source in the destination. Either transition keeps or assigns
+the source namespace. Same-source/name target records, including tombstones and
+legacy keys, block moves. The skill library's stricter name-wide move preview remains
+unchanged.
 
-Automation apps (and MCP apps) carry state the user does not want to
-lose silently:
+Explicit skill replacement is a separate product operation in `apps/skills`:
+validate a selected file and revision, replace the complete package, then commit
+its metadata with `updateSkillRecord`. Legacy `updateSpec` still supports explicit
+edits/replacement. Skill folders are named by command name, never by `specId` or
+installation ID. Effective command priority belongs to `apps/skills`, not to the
+persistence key.
 
-- `userConfig` values entered through the UI
-- Runtime memory and run history
-- Per-subscription `userOverrides` (schedule, frequency)
-- Active sessions, pending escalations
+An explicit reinstall may recreate a deleted managed package from its stored
+content, or install an incoming package into an absent destination. A personal
+record never recreates missing files from SQLite. Registry dependency installation
+checks inactive/deleted choices before calling install, so installing another
+person cannot silently revive them. Unmigrated active records must first pass
+through scope-bounded migration.
 
-Overwriting those silently would discard work the user did, so the
-conflict gate still throws and the caller (UI / IPC / MCP tool) must
-surface a clear message asking the user to uninstall or rename first.
+An explicit import of an MCP connection is different from another `install()`.
+`importMcpConnection(spaceId, spec, userConfig)` takes a normalized MCP spec and
+owns the scope/name conflict decision. A name occupied by another app type is
+an error; a missing or previously uninstalled MCP follows `install()`. For an
+installed MCP it replaces only the complete `mcp_server` object and complete
+user configuration. CLI import forwards the user's **Overwrite** choice to
+this command; transport does not choose between installation and update.
 
-**Uninstalled records** continue to follow the existing "soft-deleted →
-reinstall on next install" path for both skills and apps — that branch
-predates this decision and is unchanged.
+For an installed MCP, the manager validates the resulting spec and applies the
+same command policy as `updateSpec`. One SQLite statement writes both JSON columns, then one
+existing `updated` notification lets consumers read the complete new pair.
+A failed write emits no notification and leaves both values intact. The edit
+preserves identity, scope, status (including paused), permissions, overrides,
+other spec fields, the author's original and associated records. It does not
+uninstall, reinstall or change the duplicate-install policy. User configuration
+retains its existing replacement semantics without new schema validation.
 
 ### 2.11 Built-in Apps (VSCode-style bundled digital humans)
 
@@ -284,6 +359,119 @@ controlled disable) with zero changes to those callers.
 (N = number of bundled apps, typically ≤10). For unchanged builds this is
 ~10–20ms total, all of which runs in the idle queue and never blocks the UI.
 
+### Skill file authority and lifecycle
+
+`skill-lifecycle.ts` owns manager skill file mutations through the public
+`services/skills` API. It writes complete bounded packages before publishing an
+installation record; database failures roll back newly created files or restore the
+previous package. Editing instructions alone uses the content-only writer and
+leaves supporting files untouched. Scope changes move current files with revision
+checks and restore their old location if the record write fails.
+
+Every skill lives in the user's `.agents/skills` of its scope (home for global, the
+workspace folder for a workspace); Halo keeps no private skill folder. Personal skills
+(`manual`, or no slug/source) record metadata only: no `skill_content`, `skill_files`
+or `skill_assets`. `getApp` reads current personal files for legacy detail/publishing;
+missing/unreadable files return metadata with a warning, never stale instructions.
+Store, digital-human dependency and built-in packages also retain their contents in
+the record, so an explicit reinstall can recreate a deleted package. The installation
+state carries a `digest` of the files Halo last wrote; an author upgrade treats files
+that no longer match it as the user's own edit and keeps them. A skill recorded under
+the retired private roots (`<Halo data>/skills`, `<space>/.halo/skills`) is relocated
+lazily by `apps/skills` migration when its scope is read.
+
+`userOverrides.skill` is versioned internal installation metadata. Public
+`updateOverrides` rejects the field, including null; external clients cannot inject
+file paths. `updateSkillRecord(appId, { spec?, skill?, spaceId?, status? })` is a
+record-only atomic commit for `apps/skills` after its validated file operation.
+`listSkillRecords(spaceId)` returns exactly one scope, including tombstones and
+legacy recovery records, with package bodies removed in SQL before deserialization.
+Neither operation scans directories or reads package bodies.
+
+Pause/resume changes availability without deleting or rewriting files. Skill
+uninstall/delete sends only its recorded file/package/link to OS trash, once per
+in-flight deletion, then retains a deleted tombstone; trash failure never falls
+back to permanent deletion. Legacy records without file ownership must use recovery
+before deletion, and no skill record is automatically pruned. Deleting a space
+keeps every skill file, since they sit in the user's folders; only the records go.
+Removing a digital human never cascades into its skill dependencies; recorded
+owner labels may remain as provenance. Owners are identified by `(kind, id)`;
+legacy owner metadata without a kind is read as `digital-human`.
+
+`reconcileManagedToolSkill`, `removeManagedToolSkill` and `listManagedToolSkillIds`
+are the host lifecycle for generated CLI skills. A tool's skill folder is one
+folder in the personal skill folder shared by every Halo installation on the
+computer; each installation keeps its own record of it (one per tool and skill
+name). The folder carries Halo's mark, `.halo-tool-skill.json`, which a skill
+package as read leaves out (services/skills `HALO_SKILL_MARK`): it is in no
+digest, the library never lists, exports or shares it, and a library edit that
+rewrites the whole package drops it, so the folder becomes the user's. The mark
+holds the installations using it (a key derived from each data
+folder, with the files its content depends on), what Halo last wrote (`digest`,
+plus `pending` while a write is under way, so an interrupted write is not taken
+for a user's edit), the content key and the files that content depends on (the
+tool supplies them: its launchers and the runtime they run). A folder
+counts as Halo's only while its files are what the mark says; any other folder
+of that name, edited or foreign, is the user's and is never written or removed
+(the manager logs it and manages nothing). An installation finding a marked
+folder adopts it as it is (another installation, or itself after a data-folder
+reset, wrote it) and takes what another installation wrote as its own baseline.
+A record also takes the folder at its path whenever that folder is exactly what
+its mark says: it joins a folder another installation published while its own
+install waited, and takes back a folder it gave up (an older Halo that does not
+know the mark gives a shared folder up without touching it). This happens only
+during a sync, at its start and before any "files no longer match" decision; a
+folder the user edited never equals its mark, and one the user deleted, moved,
+shares with another owner or has a personal namesake of is never taken.
+It rewrites the folder only when its content key differs or the files the folder
+names are gone (`listStaleToolSkills`, which the tool-skill sync treats as
+changed); otherwise it only adds itself to the mark, and leaves an unchanged
+mark as it is. A new mark is written in the staging folder and renamed in, so
+nothing temporary is ever left in the skill folder. Removal takes this
+installation out of the mark and trashes the folder only when no live
+installation (one whose named files still exist) is left. A record from an
+earlier name or the per-installation scheme is withdrawn only after the shared
+folder is in place, preserving it as the user's if it was changed.
+Reconciliation resolves to the file Halo then manages, or null when
+it manages none (a personal namesake, a customized copy, an unfinished
+operation). They never adopt a same-name personal skill. Update and withdrawal require a matching managed record, sole
+CLI ownership, the original directory identity and a digest matching Halo's
+last write. If verification fails, the manager keeps the skill and drops only
+the CLI owner. Install, update and withdrawal record intent in installation
+metadata before publishing a folder, replacing instructions or trashing the
+verified copy. Recovery reads this intent on the next reconciliation, not by
+scanning skills at startup. The active package is a standard global skill, with
+no owner metadata in its instructions; its record carries the tool's own name
+as `display_name`, and its CLI owner, which keeps it out of the skill library's
+list and switches (`apps/skills/DESIGN.md`). Only the tool turns its skill on
+and off: a pause set on the skill itself is lifted only after verifying its
+files. A copy returned to the user keeps its previous status. An unregistered
+legacy folder has no complete baseline to verify, so reconciliation neither
+scans for nor removes it.
+
+A tool skill may carry files beside SKILL.md (its delivery bundle's `skill/`).
+The digest covers every file but the mark. A change to SKILL.md alone is
+written in place; a change to any other file stages the new package, mark
+included, puts it in place of the verified folder and moves the old folder to
+the trash, so the two never mix. `listStaleToolSkills` reads no skill record on
+a computer without managed tool skills.
+`listManagedToolSkillFolders` returns the folders of active, untouched managed
+copies with nothing in flight, for the runtime's skill gate.
+
+Customized managed packages keep their entire current version during
+`upgradeSpec`/built-in refresh, with `toVersion` unchanged. Untouched packages take
+the complete author package, never a mixture, without changing paused status.
+`replaceSkillFromAuthor(appId, authorSpec)` is the explicit whole-package
+replacement for a customized managed skill: it validates the same source, retains
+paused status, refuses deleted/uninstalled or personal skills, and commits files
+and the retained package together while clearing customization. User edits still
+use `updateSpec`; skill baselines remain their retained packages, not the
+automation-only field-merge original.
+Built-in skill seeding honors deletion/customization/unmigrated records and retains
+packages no longer shipped rather than erasing their tombstones. A shipped skill
+whose name a user skill already holds is left to the user. Manager startup never
+touches live skill files; migration belongs to `apps/skills` and is requested-scope only.
+
 ### 2.12 Knowledge Base Seeding: Once Per App, Ever
 
 **Decision**: An automation app's knowledge-base bindings (space-bound KBs +
@@ -325,7 +513,8 @@ reinstalled app without its knowledge bases.
 
 **Decision**: an author's new version — a store upgrade (automatic, manual, or
 "check for upgrades") or a bundled one — is applied with `upgradeSpec`, never
-`updateSpec`. For a digital human it is merged against the **author's
+`updateSpec`. The explicit managed-skill whole-package replacement uses
+`replaceSkillFromAuthor` instead. For a digital human it is merged against the **author's
 original**: the spec as the author last shipped it, kept in `author_spec_json`,
 written at install and replaced at every upgrade (`spec-upgrade.ts`).
 
@@ -367,8 +556,8 @@ once silently outranked the schedule the settings showed — migration 7).
 
 **Who has one**: digital humans with an upgrade source — `store.slug` (store)
 or `install_source: 'builtin'` (bundle). Locally created ones are never
-upgraded; MCP servers and skills are upgraded as before (`upgradeSpec`
-delegates to `updateSpec`). It is not part of `InstalledApp`: `listApps()`
+upgraded; MCP servers use `updateSpec` on upgrade. Skills use whole-package
+replacement unless customization/deletion requires keeping the current version. It is not part of `InstalledApp`: `listApps()`
 parses every row, so the row reads name their columns and leave it out, and
 only an upgrade reads it (`getAuthorSpec`).
 
@@ -435,11 +624,11 @@ CREATE TABLE installed_apps (
   upgrade_strategy TEXT NOT NULL DEFAULT 'auto', -- auto|notify|manual
   ignored_versions TEXT NOT NULL DEFAULT '[]',   -- versions the user chose to skip
   knowledge_seeded INTEGER NOT NULL DEFAULT 0, -- 1 once install() has seeded KB bindings (see 2.12)
-  data_path TEXT,                         -- pinned work directory (see 2.8)
+  data_path TEXT,                         -- legacy root awaiting relocation (see 2.8)
   author_spec_json TEXT                   -- the author's original, NULL when none is recorded (see 2.13)
 );
--- One app per spec_id per scope: partial unique indexes on (spec_id) WHERE
--- space_id IS NULL and on (spec_id, space_id) WHERE space_id IS NOT NULL.
+-- Resources enforce spec/scope uniqueness; relocated digital humans retain
+-- independent UUIDs even when their authored spec names match.
 CREATE INDEX idx_installed_apps_space ON installed_apps(space_id);
 CREATE INDEX idx_installed_apps_status ON installed_apps(status);
 CREATE INDEX idx_apps_directory ON installed_apps(json_extract(spec_json, '$.type'), installed_at DESC, id ASC);
@@ -458,7 +647,9 @@ src/main/apps/manager/
   service.ts          -- AppManagerService implementation (state machine, builtin guard)
   spec-upgrade.ts     -- Merging an author's new version over the user's edits (pure; see 2.13)
   errors.ts           -- Custom error types (incl. BuiltinAppProtectedError)
-  skill-sync.ts       -- Filesystem sync for skill apps (SDK-discoverable .md files)
+  data-relocation.ts  -- Journalled app-data merge, rollback and interrupted-operation recovery
+  skill-lifecycle.ts  -- File-authoritative skill installation, edits, moves and trash
+  skill-sync.ts       -- Conservative legacy compatibility; no startup relocation
   seed.ts             -- One-shot "Halo 助手" placeholder when no apps exist
   builtin-loader.ts   -- Built-in (bundled) digital human loader; runs as Tier-3 idle task
   builtin-skills.ts   -- Repo-authored global skills seeder; Tier-3 idle task
@@ -477,6 +668,7 @@ interface AppManagerService {
   pause(appId: string): void
   resume(appId: string): void
   updateConfig(appId: string, config: Record<string, unknown>): void
+  importMcpConnection(spaceId: string | null, spec: McpSpec, userConfig: Record<string, unknown>): Promise<string>
   updateFrequency(appId: string, subscriptionId: string, frequency: string): void
   updateSpec(appId: string, specPatch: Record<string, unknown>): void          // user and AI edits
   upgradeSpec(appId: string, authorSpec: AppSpec): SpecUpgradeOutcome          // author's new version (2.13)
@@ -486,6 +678,7 @@ interface AppManagerService {
   recordAuthorSpec(appId: string, authorSpec: AppSpec): boolean                // original for an earlier install
   listStoreInstallsWithoutAuthorSpec(): string[]
   onAppSpecUpgraded(handler: SpecUpgradedHandler): Unsubscribe                 // after every upgradeSpec
+  onAppRenamed(handler: AppRenamedHandler): Unsubscribe                       // spec name changed (updateSpec / upgradeSpec)
   updateStatus(appId: string, status: AppStatus, extra?: { errorMessage?: string; pendingEscalationId?: string }): void
   updateLastRun(appId: string, outcome: RunOutcome, errorMessage?: string): void
   getApp(appId: string): InstalledApp | null
@@ -512,7 +705,8 @@ skills and MCP connection instances. It exposes installation IDs, scope and
 human consumers, never credentials or transcripts. MCP consumers include disabled
 declarations so removing a connection does not erase its dependency record.
 Workspace MCP installations override global installations with the same spec ID;
-active workspace skills override global skill directories. Skill counts describe
+active workspace skills override global ones, matching Halo SDK's project-first
+lookup (see `apps/skill-discovery`). Skill counts describe
 installed-resource scope, not proof that an agent used a skill. Disk-authored
 skills remain owned by skill discovery and are labelled separately in the UI.
 

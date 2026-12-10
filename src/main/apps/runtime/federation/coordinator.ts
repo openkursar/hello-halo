@@ -51,6 +51,12 @@ export interface NodeBoundMember {
   memberIdentity: string | null
 }
 
+export interface WakeReceiptSink {
+  waiting(ms: number): void
+  complete(outcome: TurnCompletion): void
+  discard(): void
+}
+
 export interface FederationCoordinatorDeps {
   context: OfficeContext
   link: FederationLink
@@ -122,7 +128,8 @@ export interface FederationCoordinatorDeps {
    * third node and it never arrived. It must stay distinguishable from a turn
    * that ran and produced nothing, or the original sender is told it was answered.
    */
-  onWake?: (request: SerializedWakeRequest) => Promise<{ finalMessage: string | null; undelivered?: { reason: string } }>
+  onWake?: (request: SerializedWakeRequest, receipts: WakeReceiptSink) => Promise<{ finalMessage: string | null; undelivered?: { reason: string } }> | void
+  onReceiptWait?: (correlationId: string, ms: number, from: NodeId) => void
   /** Current authority, including after an election; queried again while metadata catches up. */
   getWakeAuthority?: () => NodeId | null
   getRosterAuthority?: () => NodeId | null
@@ -261,6 +268,12 @@ export interface FederationCoordinator {
   pendingWakeAdmissions(): number
   /** Client-side helper: send a join-request to the host via the link. */
   requestJoin(req: JoinRequest): void
+  /**
+   * Joiner role: replace the join-request the recovery paths re-send (a host's
+   * rejoin-request, a heartbeat from a host confirmed offline) without sending
+   * it, so a member that left is not brought back with it.
+   */
+  rememberJoinRequest(req: JoinRequest): void
   /** Broadcast one heartbeat for this node. Exposed for deterministic tests. */
   sendHeartbeat(): void
   /**
@@ -369,7 +382,8 @@ export function createFederationCoordinator(
 
   // Joiner-side: the last join-request this node sent, so it can re-send on a
   // host `rejoin-request` (or any future self-driven rejoin) without the manager
-  // re-supplying it. Set by requestJoin; null on a pure host coordinator.
+  // re-supplying it. Set by requestJoin, narrowed by rememberJoinRequest; null
+  // on a pure host coordinator.
   let lastJoinRequest: JoinRequest | null = null
 
   // Joiner-side latch: every JoinReject reason is non-retryable, so once a
@@ -967,33 +981,48 @@ export function createFederationCoordinator(
     })
   }
 
-  function finishWake(from: NodeId, msg: WakeFrame, outcome: TurnCompletion): void {
-    const key = wakeKey(from, msg.correlationId)
+  function finishWake(from: NodeId, correlationId: string, outcome: TurnCompletion): void {
+    const key = wakeKey(from, correlationId)
     inFlightWakes.delete(key)
     pendingAdmissions.delete(key)
     rememberCompleted(key, outcome)
-    try { link.send(from, { kind: 'turn-complete', officeId, correlationId: msg.correlationId, outcome }) } catch (error) {
+    try { link.send(from, { kind: 'turn-complete', officeId, correlationId, outcome }) } catch (error) {
       console.error(`${LOG_TAG} wake receipt send failed office=${officeId} peer=${from}`, error)
     }
   }
 
   function refuseWake(from: NodeId, msg: WakeFrame, reason: string): void {
     console.warn(`${LOG_TAG} wake refused office=${officeId} peer=${from} reason=${reason}`)
-    finishWake(from, msg, { kind: 'undelivered', reason })
+    finishWake(from, msg.correlationId, { kind: 'undelivered', reason })
+  }
+
+  function receiptSink(from: NodeId, correlationId: string, acceptsWait: boolean): WakeReceiptSink {
+    return {
+      waiting: waitMs => {
+        if (!acceptsWait) return
+        try { link.send(from, { kind: 'turn-wait', officeId, correlationId, waitMs }) } catch (error) {
+          console.warn(`${LOG_TAG} Relay wait notice could not be sent office=${officeId} corr=${correlationId}; still awaiting owner`, error)
+        }
+      },
+      complete: outcome => finishWake(from, correlationId, outcome),
+      discard: () => inFlightWakes.delete(wakeKey(from, correlationId)),
+    }
   }
 
   function runAdmittedWake(from: NodeId, msg: WakeFrame): void {
     console.log(`${LOG_TAG} wake admitted office=${officeId} app=${msg.request.appId}`)
     let running: ReturnType<NonNullable<FederationCoordinatorDeps['onWake']>>
-    try { running = onWake!(msg.request) } catch (error) {
-      finishWake(from, msg, { kind: 'error', message: error instanceof Error ? error.message : String(error) })
+    const receipts = receiptSink(from, msg.correlationId, msg.request.acceptsReceiptWait === true)
+    try { running = onWake!(msg.request, receipts) } catch (error) {
+      receipts.complete({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
       return
     }
+    if (!running) return // A relay delivers receipts directly to their original authenticated sender.
     void running.then((result): TurnCompletion => result.undelivered
       ? { kind: 'undelivered', reason: result.undelivered.reason }
       : { kind: 'result', content: result.finalMessage ?? '' })
       .catch((error): TurnCompletion => ({ kind: 'error', message: error instanceof Error ? error.message : String(error) }))
-      .then(outcome => finishWake(from, msg, outcome))
+      .then(receipts.complete)
   }
 
   function scheduleAdmissionCheck(): void {
@@ -1074,6 +1103,9 @@ export function createFederationCoordinator(
         }
         if (revived) notifyPresence()
         onJoinGrant?.(msg.assignedNodeId)
+        // Rejoining can restore the ledger before another heartbeat arrives.
+        // The admitted sender alone proves a live path; other revived rows do not.
+        onNodePresence?.(from, 'online')
         break
       }
       case 'join-reject':
@@ -1140,6 +1172,9 @@ export function createFederationCoordinator(
         break
       case 'wake':
         handleWake(from, msg)
+        break
+      case 'turn-wait':
+        if (msg.officeId === officeId) deps.onReceiptWait?.(msg.correlationId, msg.waitMs, from)
         break
       case 'turn-complete':
         if (msg.officeId !== officeId) { console.warn(`${LOG_TAG} turn completion refused office=${officeId} reason=office mismatch`); break }
@@ -1388,6 +1423,10 @@ export function createFederationCoordinator(
     link.send(req.fromNode, req) // peers resolve the host; in M1a the link routes it.
   }
 
+  function rememberJoinRequest(req: JoinRequest): void {
+    lastJoinRequest = req
+  }
+
   function start(): void {
     link.onMessage(onMessage)
     if (heartbeatTimer) return
@@ -1418,6 +1457,7 @@ export function createFederationCoordinator(
     stop,
     pendingWakeAdmissions: () => pendingAdmissions.size,
     requestJoin,
+    rememberJoinRequest,
     sendHeartbeat,
     sweepPresence,
     notifyResume,

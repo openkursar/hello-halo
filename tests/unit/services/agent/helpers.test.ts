@@ -10,13 +10,16 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import type { AISource, BackendRequestConfig } from '../../../../src/shared/types/ai-sources'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { AIGroup, AISource, BackendRequestConfig } from '../../../../src/shared/types/ai-sources'
 
 const { sourceState, manager } = vi.hoisted(() => {
   const sourceState = {
     currentId: '',
     sources: new Map<string, AISource>(),
     backends: new Map<string, BackendRequestConfig>(),
+    groups: new Map<string, AIGroup>(),
   }
   const manager = {
     ensureInitialized: vi.fn(async () => {}),
@@ -31,7 +34,7 @@ const { sourceState, manager } = vi.hoisted(() => {
   return { sourceState, manager }
 })
 
-vi.mock('../../../../src/main/services/ai-sources', () => ({ getAISourceManager: () => manager }))
+vi.mock('../../../../src/main/services/ai-sources', () => ({ getGroup: (id: string) => sourceState.groups.get(id) ?? null, getAISourceManager: () => manager }))
 
 // Newly reachable via ai-sources/manager.ts or mcp-manager.ts pulling in
 // analytics.service.ts (which statically imports providers/baidu.ts's
@@ -62,7 +65,7 @@ import {
   getDisabledMcpTools,
 } from '../../../../src/main/services/agent/helpers'
 import { getAppManager } from '../../../../src/main/services/app-bridge'
-import { getConfig } from '../../../../src/main/foundation/config.service'
+import { getConfig, resolveClaudeConfigDir } from '../../../../src/main/foundation/config.service'
 
 const ENV_KEYS = ['HALO_OPENAI_API_TYPE', 'HALO_OPENAI_WIRE_API'] as const
 
@@ -147,6 +150,7 @@ describe('account-specific credential resolution', () => {
   beforeEach(() => {
     sourceState.sources.clear()
     sourceState.backends.clear()
+    sourceState.groups.clear()
     sourceState.currentId = 'account-a'
     addAccount('account-a', 100_000)
     addAccount('account-b', 150_000)
@@ -193,6 +197,15 @@ describe('account-specific credential resolution', () => {
     expect(manager.ensureValidToken.mock.calls).toEqual([['account-a', 'gpt-test'], ['account-b', 'gpt-test']])
   })
 
+  it('prepares a delegated source before a target engine is chosen', async () => {
+    const directory = resolveClaudeConfigDir()
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(join(directory, '.claude.json'), JSON.stringify({ oauthAccount: { displayName: 'test' } }))
+    sourceState.backends.set('account-a', { ...sourceState.backends.get('account-a')!, delegatedAuth: true })
+    await expect(getApiCredentialsForSelection({ modelSourceId: 'account-a' }))
+      .resolves.toMatchObject({ sourceId: 'account-a', delegatedAuth: true })
+  })
+
   it('prepares a conversation-pinned alternate model without changing the account default', async () => {
     const source = sourceState.sources.get('account-a')!
     source.availableModels.push({ id: 'alternate-model', name: 'Alternate', capabilities: { contextWindow: 200_000 } })
@@ -203,6 +216,30 @@ describe('account-specific credential resolution', () => {
     expect(manager.getBackendConfigForSource).toHaveBeenCalledWith('account-a', 'alternate-model')
     expect(credentials).toMatchObject({ sourceId: 'account-a', model: 'alternate-model', capabilities: { contextWindow: 200_000 } })
     expect(source.model).toBe('gpt-test')
+  })
+
+  it('resolves a selection that names a group to the group alone, without asking any account for a credential', async () => {
+    sourceState.groups.set('group-1', {
+      id: 'group-1', name: 'Daily', strategy: 'priority', createdAt: '', updatedAt: '',
+      members: [{ sourceId: 'account-a', modelId: 'gpt-test' }, { sourceId: 'account-b', modelId: 'gpt-test' }],
+    })
+    const credentials = await getApiCredentialsForSelection({ modelSourceId: 'group-1', modelId: 'halo-auto' })
+    expect(credentials).toMatchObject({
+      sourceId: 'group-1', isGroup: true, model: 'halo-auto', displayModel: 'Daily',
+      capabilities: { contextWindow: 100_000 },
+    })
+    expect(manager.ensureValidToken).not.toHaveBeenCalled()
+    expect(manager.getBackendConfigForSource).not.toHaveBeenCalled()
+    expect(credentialsToBackendConfig(credentials)).toMatchObject({ sourceId: 'group-1', model: 'halo-auto' })
+  })
+
+  it('fails a group none of whose accounts can serve rather than using the selected account', async () => {
+    sourceState.groups.set('group-1', {
+      id: 'group-1', name: 'Daily', strategy: 'priority', createdAt: '', updatedAt: '',
+      members: [{ sourceId: 'removed-account', modelId: 'old-model' }],
+    })
+    await expect(getApiCredentialsForSelection({ modelSourceId: 'group-1' })).rejects.toThrow('None of the models in "Daily"')
+    expect(manager.getCurrentSourceConfig).not.toHaveBeenCalled()
   })
 
   it('resolves a selection without a source to the selected account', async () => {

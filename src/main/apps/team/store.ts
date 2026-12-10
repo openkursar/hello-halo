@@ -15,8 +15,16 @@
  */
 
 import type Database from 'better-sqlite3'
+import { dirname, join } from 'path'
 import { workItemFromRow, applyWorkItem, updateWorkItem } from './work-items'
+import { createRetainedDuties, type RetainedDuties } from './retained-duties'
+import { createRecipientFences, type RecipientFences } from './recipient-fences'
+import { createCollaborationRequests, type CollaborationRequests } from './collaboration-requests'
+import { createCollaborationSourceBindings, type CollaborationSourceBindings } from './source-bindings'
+import { createTeamParticipants, type TeamParticipants } from './participants'
+import { getWorkMember, findWorkMember, listWorkMembers } from './work-members'
 import type { TeamWorkItem } from '../../../shared/apps/team-types'
+import type { DirectoryMembership } from '../../../shared/apps/people-directory'
 import type {
   Team,
   TeamMember,
@@ -62,6 +70,8 @@ import { capabilityPolicyFromPreset } from '../../../shared/apps/capability-poli
  */
 const JOINED_MEMBER_POLICY_JSON = JSON.stringify(capabilityPolicyFromPreset('read_only'))
 
+const RETAINED_DUTIES_FILE = 'team-retained-duties.json'
+
 // ── Row <-> Domain Mapping ──
 
 function rowToTeam(row: TeamRow): Team {
@@ -81,6 +91,7 @@ function rowToTeam(row: TeamRow): Team {
     hostNodeId: row.host_node_id ?? null,
     ephemeral: row.ephemeral === 1,
     coordinatorConversationId: row.coordinator_conversation_id ?? null,
+    ...(row.saved_team_id ? { savedTeamId: row.saved_team_id } : {}),
   }
 }
 
@@ -274,6 +285,7 @@ export class TeamStore implements ITeamStore {
   private readonly stmtGetMemberByName: Database.Statement
   private readonly stmtGetMember: Database.Statement
   private readonly stmtListMembersByAppId: Database.Statement
+  private stmtListDirectoryMembershipsByAppIds?: Database.Statement
   private readonly stmtSetMemberLead: Database.Statement
   // team_checks
   private readonly stmtUpsertCheck: Database.Statement
@@ -339,7 +351,32 @@ export class TeamStore implements ITeamStore {
     Map<string, { status: TeamMemberRuntimeStatus; taskTitle?: string; busy?: RosterBusyEntry[] }>
   >()
 
+  /** Duties of members that left a joined office, kept beside the database file. */
+  private readonly disposalHolds = new Map<string, number>()
+  private readonly participantRuntime = new Map<string, Map<string, { epochId?: string; status: TeamMemberRuntimeStatus; busy?: RosterBusyEntry[] }>>()
+  private readonly retainedDuties: RetainedDuties
+  private requestStore?: CollaborationRequests
+  get requests(): CollaborationRequests { return this.requestStore ??= createCollaborationRequests(this.db) }
+  private recipientFenceStore?: RecipientFences
+  get recipientFences(): RecipientFences { return this.recipientFenceStore ??= createRecipientFences(this.db) }
+  private sourceBindingStore?: CollaborationSourceBindings
+  get sourceBindings(): CollaborationSourceBindings { return this.sourceBindingStore ??= createCollaborationSourceBindings(this.db) }
+  private onWorkRemoved?: (teamId: string, epochId?: string) => void
+  /** Runs inside the deletion transaction; failures must roll back the removal. */
+  setWorkRemovedHandler(handler: (teamId: string, epochId?: string) => void): void { this.onWorkRemoved = handler }
+  private participantIdentityLookup?: (id: string) => boolean
+  setParticipantIdentityLookup(lookup: (id: string) => boolean): void { this.participantIdentityLookup = lookup }
+  private participantStore?: TeamParticipants
+
+  get participants(): TeamParticipants {
+    return this.participantStore ??= createTeamParticipants(this.db, id => this.participantIdentityLookup?.(id) ?? false)
+  }
+  /** Per team: a renamed member's former names → its appId, so in-flight addressing still lands. */
+  private readonly formerNames = new Map<string, Map<string, string>>()
+
   constructor(private readonly db: Database.Database) {
+    this.retainedDuties = createRetainedDuties(db.memory ? null : join(dirname(db.name), RETAINED_DUTIES_FILE))
+
     // ── teams ─────────────────────────────────────
     this.stmtInsertTeam = db.prepare(`
       INSERT INTO teams (
@@ -641,6 +678,14 @@ export class TeamStore implements ITeamStore {
     })
   }
 
+  getTeamByName(spaceId: string, name: string, ephemeral?: boolean): Team | null {
+    const row = (ephemeral === undefined
+      ? this.db.prepare('SELECT * FROM teams WHERE owning_space_id = ? AND name = ? LIMIT 1').get(spaceId, name)
+      : this.db.prepare('SELECT * FROM teams WHERE owning_space_id = ? AND name = ? AND ephemeral = ? LIMIT 1').get(spaceId, name, ephemeral ? 1 : 0)) as TeamRow | undefined
+    return row ? rowToTeam(row) : null
+  }
+
+
   getTeamById(teamId: string): Team | null {
     const row = this.stmtGetTeamById.get(teamId) as TeamRow | undefined
     return row ? rowToTeam(row) : null
@@ -654,6 +699,13 @@ export class TeamStore implements ITeamStore {
     return (this.stmtListTeamsBySpace.all(spaceId) as TeamRow[]).map(rowToTeam)
   }
 
+  listStandingTeams(spaceId?: string): Team[] {
+    const query = spaceId
+      ? this.db.prepare('SELECT * FROM teams WHERE ephemeral = 0 AND owning_space_id = ? ORDER BY created_at DESC, id ASC').all(spaceId)
+      : this.db.prepare('SELECT * FROM teams WHERE ephemeral = 0 ORDER BY created_at DESC, id ASC').all()
+    return (query as TeamRow[]).map(rowToTeam)
+  }
+
   /**
    * Patch the directly-editable team fields. Builds the SET clause from only
    * the provided keys so omitted fields are preserved. `updated_at` is always
@@ -663,6 +715,10 @@ export class TeamStore implements ITeamStore {
     const sets: string[] = []
     const params: Record<string, unknown> = { id: teamId, updated_at: Date.now() }
 
+    if (fields.owningSpaceId !== undefined) {
+      sets.push('owning_space_id = @owning_space_id')
+      params.owning_space_id = fields.owningSpaceId
+    }
     if (fields.name !== undefined) {
       sets.push('name = @name')
       params.name = fields.name
@@ -707,6 +763,37 @@ export class TeamStore implements ITeamStore {
       .run(Date.now(), teamId)
   }
 
+  repairCollabLead(teamId: string, expectedLeadAppId: string, member: TeamMember, edges?: TeamEdge[]): void {
+    this.db.transaction(() => {
+      const team = this.getTeamById(teamId)
+      if (!team || team.leadAppId !== expectedLeadAppId || member.teamId !== teamId) {
+        throw new Error('The team changed while its lead was being prepared. Please try again.')
+      }
+      this.addMember(member)
+      this.removeMember(teamId, expectedLeadAppId)
+      this.updateTeamLeadAppId(teamId, member.appId)
+      if (edges) this.replaceEdgesForTeam(teamId, edges)
+      this.setCoordinatorConversation(teamId, null)
+    })()
+  }
+
+  attachSavedTeam(sourceTeamId: string, savedTeamId: string): void {
+    this.db.transaction(() => {
+      const source = this.getTeamById(sourceTeamId)
+      const saved = this.getTeamById(savedTeamId)
+      if (!source?.ephemeral || !saved || saved.ephemeral || !saved.leadAppId ||
+        (source.savedTeamId && this.getTeamById(source.savedTeamId))) {
+        throw new Error('The collaboration changed while its configuration was being saved. Please try again.')
+      }
+      this.db.prepare(`UPDATE teams SET saved_team_id = ?, updated_at = ? WHERE id = ?`)
+        .run(savedTeamId, Date.now(), sourceTeamId)
+    })()
+  }
+
+  listSavedTeamSources(savedTeamId: string): Team[] {
+    return (this.db.prepare('SELECT * FROM teams WHERE saved_team_id = ?').all(savedTeamId) as TeamRow[]).map(rowToTeam)
+  }
+
   setCoordinatorConversation(teamId: string, conversationId: string | null): void {
     this.db
       .prepare(`UPDATE teams SET coordinator_conversation_id = ?, updated_at = ? WHERE id = ?`)
@@ -723,8 +810,37 @@ export class TeamStore implements ITeamStore {
     return row ? rowToTeam(row) : null
   }
 
+  listPrivateCollaborations(teamId: string, epochId?: string): Team[] {
+    return (this.db.prepare(`SELECT teams.* FROM teams
+      JOIN team_epochs epochs ON substr(teams.coordinator_conversation_id, 1, 9) = 'app-chat:'
+        AND substr(teams.coordinator_conversation_id, -length(':team:' || epochs.team_id || ':' || epochs.id)) = ':team:' || epochs.team_id || ':' || epochs.id
+      WHERE teams.ephemeral = 1 AND epochs.team_id = ? AND (? IS NULL OR epochs.id = ?)`)
+      .all(teamId, epochId ?? null, epochId ?? null) as TeamRow[]).map(rowToTeam)
+  }
+
   deleteTeam(teamId: string): boolean {
-    return this.stmtDeleteTeam.run(teamId).changes > 0
+    return this.db.transaction(() => {
+      const team = this.getTeamById(teamId)
+      if (!team) return false
+      const sources = this.db.prepare(`SELECT heads.source_key FROM collaboration_request_heads heads
+        JOIN team_epochs epochs ON substr(heads.source_key, 1, 9) = 'app-chat:'
+          AND substr(heads.source_key, -length(':team:' || epochs.team_id || ':' || epochs.id)) = ':team:' || epochs.team_id || ':' || epochs.id
+        WHERE epochs.team_id = ?`).all(teamId) as Array<{ source_key: string }>
+      const keys = new Set(sources.map(row => row.source_key))
+      if (team.coordinatorConversationId) keys.add(team.coordinatorConversationId)
+      for (const source of keys) {
+        this.requests.cancelSource(source)
+        const current = this.requests.current(source)
+        if (current) this.requests.cancel(current)
+        this.sourceBindings.revokeSource(source)
+        this.requests.forget(source)
+      }
+      this.db.prepare('DELETE FROM collaboration_recipient_fences WHERE team_id = ?').run(teamId)
+      this.db.prepare('DELETE FROM collaboration_recipient_epochs WHERE team_id = ?').run(teamId)
+      const removed = this.stmtDeleteTeam.run(teamId).changes > 0
+      if (removed) this.onWorkRemoved?.(teamId)
+      return removed
+    })()
   }
 
   /**
@@ -739,11 +855,21 @@ export class TeamStore implements ITeamStore {
       this.deleteTriggersByTeam(officeId)
       this.db.prepare(`DELETE FROM team_checks WHERE team_id = ?`).run(officeId)
       this.db.prepare(`DELETE FROM team_activity WHERE team_id = ?`).run(officeId)
-      return this.stmtDeleteTeam.run(officeId).changes > 0
+      return this.deleteTeam(officeId)
     })
     const removed = purge()
     this.joinedMemberRuntime.delete(officeId)
     return removed
+  }
+
+  /**
+   * Keep the duties of members this node is taking out of a joined office, so
+   * `materializeJoinedOffice` can give each back when it rejoins that office.
+   * An empty duty keeps nothing and forgets one kept before. While the member
+   * still has a row, its entry follows the row (`updateMemberFields`).
+   */
+  retainMemberDuties(teamId: string, duties: ReadonlyArray<{ appId: string; duty: string | null | undefined }>): number {
+    return this.retainedDuties.keep(teamId, duties)
   }
 
   // ── team_members ────────────────────────────────
@@ -808,9 +934,12 @@ export class TeamStore implements ITeamStore {
       params.awaiting_decision = fields.awaitingDecision ? 1 : 0
     }
     if (sets.length === 0) return
-    this.db
+    const { changes } = this.db
       .prepare(`UPDATE team_members SET ${sets.join(', ')} WHERE team_id = @team_id AND app_id = @app_id`)
       .run(params)
+    // A duty kept for a member that has not left yet (its removal is on the
+    // way, or never arrived) must not hand back an older text than the row's.
+    if (fields.duty !== undefined && changes > 0) this.retainedDuties.follow(teamId, appId, fields.duty)
   }
 
   /** Flip a member's lead flag (used when an existing member is named lead). */
@@ -818,16 +947,37 @@ export class TeamStore implements ITeamStore {
     this.stmtSetMemberLead.run({ team_id: teamId, app_id: appId, is_lead: isLead ? 1 : 0 })
   }
 
-  listMembersByTeam(teamId: string): TeamMember[] {
+  listMembersByTeam(teamId: string, epochId?: string): TeamMember[] {
+    if (epochId) return listWorkMembers(this, teamId, epochId)
     return (this.stmtListMembersByTeam.all(teamId) as TeamMemberRow[]).map(rowToMember)
   }
 
-  getMemberByName(teamId: string, memberName: string): TeamMember | null {
+  getMemberByName(teamId: string, memberName: string, epochId?: string): TeamMember | null {
+    if (epochId) return findWorkMember(this, teamId, epochId, memberName)
     const row = this.stmtGetMemberByName.get(teamId, memberName) as TeamMemberRow | undefined
-    return row ? rowToMember(row) : null
+    if (row) return rowToMember(row)
+    const formerOwner = this.formerNames.get(teamId)?.get(memberName)
+    return formerOwner ? this.getMember(teamId, formerOwner) : null
   }
 
-  getMember(teamId: string, appId: string): TeamMember | null {
+  renameMember(teamId: string, appId: string, memberName: string): boolean {
+    const current = this.getMember(teamId, appId)
+    if (!current || current.memberName === memberName) return false
+    this.db.prepare(`UPDATE team_members SET member_name = ? WHERE team_id = ? AND app_id = ?`)
+      .run(memberName, teamId, appId)
+    this.rememberFormerName(teamId, appId, current.memberName, memberName)
+    return true
+  }
+
+  private rememberFormerName(teamId: string, appId: string, former: string, current: string): void {
+    let names = this.formerNames.get(teamId)
+    if (!names) this.formerNames.set(teamId, names = new Map())
+    names.delete(current)
+    names.set(former, appId)
+  }
+
+  getMember(teamId: string, appId: string, epochId?: string): TeamMember | null {
+    if (epochId) return getWorkMember(this, teamId, epochId, appId)
     const row = this.stmtGetMember.get(teamId, appId) as TeamMemberRow | undefined
     return row ? rowToMember(row) : null
   }
@@ -845,6 +995,17 @@ export class TeamStore implements ITeamStore {
     }))
   }
 
+  listDirectoryMembershipsByAppIds(appIds: readonly string[]): Array<Pick<DirectoryMembership, 'appId' | 'ephemeral'>> {
+    if (appIds.length === 0) return []
+    const statement = this.stmtListDirectoryMembershipsByAppIds ??= this.db.prepare(`
+      SELECT m.app_id AS appId, t.ephemeral
+      FROM team_members m JOIN teams t ON t.id = m.team_id
+      WHERE m.app_id IN (SELECT value FROM json_each(?))
+    `)
+    const rows = statement.all(JSON.stringify(appIds)) as Array<{ appId: string; ephemeral: number }>
+    return rows.map(({ appId, ephemeral }) => ({ appId, ephemeral: ephemeral === 1 }))
+  }
+
   listMembersByAppId(appId: string): TeamMember[] {
     return (this.stmtListMembersByAppId.all(appId) as TeamMemberRow[]).map(rowToMember)
   }
@@ -860,15 +1021,23 @@ export class TeamStore implements ITeamStore {
    * is remapped to local-relative — a member owned by THIS node (ownerNodeId ===
    * selfNodeId) is stored as SELF/origin=local so this node's RelayCapture sees
    * it as its own; every other member is stored remote with the absolute owner.
+   *
+   * A member of this node that (re)enters the office takes back the duty
+   * retained when it left (`retainMemberDuties`); those whose duty that changes
+   * are returned so the caller can tell the office. One in `departed` has not
+   * re-entered: the roster listing it is behind.
    */
   materializeJoinedOffice(input: {
     hostNodeId: string
     selfNodeId: string
     snapshot: JoinedOfficeSnapshot
-  }): void {
-    const { hostNodeId, selfNodeId, snapshot } = input
+    departed?: ReadonlySet<string>
+  }): { dutiesRestored: string[] } {
+    const { hostNodeId, selfNodeId, snapshot, departed } = input
     const officeId = snapshot.team.id
     const now = Date.now()
+    const dutiesRestored: string[] = []
+    const reentered: string[] = []
 
     // The transient runtime-status overlay for this office, rebuilt from the
     // snapshot and published after the row apply succeeds (so a failed apply does
@@ -960,14 +1129,31 @@ export class TeamStore implements ITeamStore {
       // their duty and delegated policy are authored here, and a snapshot taken
       // before the owner's latest edit reached the authority must not undo it.
       const ownRows = new Map<string, TeamMemberRow>()
+      const priorNames = new Map<string, string>()
       for (const row of this.stmtListMembersByTeam.all(officeId) as TeamMemberRow[]) {
         if (row.owner_node_id === SELF_NODE_ID) ownRows.set(row.app_id, row)
+        priorNames.set(row.app_id, row.member_name)
+      }
+      for (const m of snapshot.members) {
+        const prior = priorNames.get(m.appId)
+        if (prior && prior !== m.memberName) this.rememberFormerName(officeId, m.appId, prior, m.memberName)
       }
 
       this.db.prepare(`DELETE FROM team_members WHERE team_id = ?`).run(officeId)
       for (const m of snapshot.members) {
         const ownedHere = m.ownerNodeId === selfNodeId
         const mine = ownedHere ? ownRows.get(m.appId) : undefined
+        let duty = mine ? mine.duty : m.duty ?? null
+        if (ownedHere && !mine && !departed?.has(m.appId)) {
+          reentered.push(m.appId)
+          // Only this node writes its members' duties and the kept copy followed
+          // the row until it left, so a copy the office still holds is never newer.
+          const retained = this.retainedDuties.peek(officeId, m.appId)
+          if (retained && retained !== duty) {
+            duty = retained
+            dutiesRestored.push(m.appId)
+          }
+        }
         if ((m.status && m.status !== 'idle') || (m.busy && m.busy.length > 0)) {
           runtime.set(m.appId, {
             status: m.status ?? 'idle',
@@ -989,7 +1175,7 @@ export class TeamStore implements ITeamStore {
           member_identity: ownedHere ? null : m.memberIdentity,
           scope_json: null,
           owner_display_name: ownedHere ? null : m.ownerDisplayName ?? null,
-          duty: mine ? mine.duty : m.duty ?? null,
+          duty,
           delegated_policy_json: mine ? mine.delegated_policy_json : ownedHere ? JOINED_MEMBER_POLICY_JSON : null,
           accepts_checks: mine ? mine.accepts_checks : m.acceptsChecks === false ? 0 : 1,
           // Only this machine can answer its own members, so its own bit is the
@@ -1011,12 +1197,36 @@ export class TeamStore implements ITeamStore {
     })
     apply()
     this.joinedMemberRuntime.set(officeId, runtime)
+    if (reentered.length > 0) this.retainedDuties.release(officeId, reentered)
+    return { dutiesRestored }
+  }
+
+  applyParticipantStatuses(teamId: string, members: Array<{ appId: string; epochId?: string; status: TeamMemberRuntimeStatus; busy?: RosterBusyEntry[] }>): void {
+    if (members.length === 0) { this.participantRuntime.delete(teamId); return }
+    this.participantRuntime.set(teamId, new Map(members.map(member => [member.appId, { epochId: member.epochId, status: member.status, busy: member.busy }])))
+  }
+
+  getParticipantWorkStates(teamId: string): Map<string, { active: boolean; waitingAppIds: string[] }> {
+    const result = new Map<string, { active: boolean; waitingAppIds: string[] }>()
+    for (const [appId, state] of this.participantRuntime.get(teamId) ?? []) {
+      if (!state.epochId) continue
+      const work = result.get(state.epochId) ?? { active: false, waitingAppIds: [] }
+      if (state.status === 'working') work.active = true
+      if (state.status === 'waiting_user') work.waitingAppIds.push(appId)
+      result.set(state.epochId, work)
+    }
+    return result
+  }
+
+  getParticipantStatus(teamId: string, appId: string): TeamMemberRuntimeStatus | null {
+    return this.participantRuntime.get(teamId)?.get(appId)?.status ?? null
   }
 
   getJoinedMemberStatuses(teamId: string): Map<string, TeamMemberRuntimeStatus> {
     const runtime = this.joinedMemberRuntime.get(teamId)
     const out = new Map<string, TeamMemberRuntimeStatus>()
     if (runtime) for (const [appId, v] of runtime) out.set(appId, v.status)
+    for (const [appId, value] of this.participantRuntime.get(teamId) ?? []) out.set(appId, value.status)
     return out
   }
 
@@ -1026,7 +1236,7 @@ export class TeamStore implements ITeamStore {
 
   /** Live busy assignments from the last snapshot of a joined office. */
   getJoinedMemberBusy(teamId: string, appId: string): RosterBusyEntry[] {
-    return this.joinedMemberRuntime.get(teamId)?.get(appId)?.busy ?? []
+    return this.participantRuntime.get(teamId)?.get(appId)?.busy ?? this.joinedMemberRuntime.get(teamId)?.get(appId)?.busy ?? []
   }
 
   applyJoinedMemberStatus(
@@ -1325,7 +1535,20 @@ export class TeamStore implements ITeamStore {
     updateWorkItem(this.db, epochId, patch)
   }
 
+  beginDisposal(teamId: string): () => void {
+    this.disposalHolds.set(teamId, (this.disposalHolds.get(teamId) ?? 0) + 1)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const remaining = (this.disposalHolds.get(teamId) ?? 1) - 1
+      if (remaining > 0) this.disposalHolds.set(teamId, remaining)
+      else this.disposalHolds.delete(teamId)
+    }
+  }
+
   insertEpoch(epoch: TeamEpoch, triggerType: TeamRunTriggerType = 'manual'): void {
+    if (this.disposalHolds.has(epoch.teamId)) throw new Error('This team is being removed; new work cannot be created.')
     this.db.transaction(() => this.insertEpochRecord(epoch, triggerType))()
   }
 

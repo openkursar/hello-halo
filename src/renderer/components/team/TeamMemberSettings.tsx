@@ -21,6 +21,7 @@ import type { TeamCheckView, TeamDetail, TeamMember, TeamDelegatedPolicy, TeamTo
 import { checksForMember, isRemoteMember } from '../../../shared/apps/team-types'
 import { CapabilityPolicyFields } from '../capability/CapabilityPolicyFields'
 import { api } from '../../api'
+import { orgSignInOffered } from '../../api/enterprise-identity.api'
 import { SystemPromptEditor } from '../apps/SystemPromptEditor'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { Switch, switchRowHover } from '../ui/Switch'
@@ -464,7 +465,9 @@ function DelegatedCapabilities({ teamId, member }: { teamId: string; member: Tea
                 skills={items.skills.map(s => ({ dirName: s.dirName, name: s.name, description: s.description }))}
                 userMcp={items.userMcp.map(server => ({ specId: server.specId, name: server.spec.name }))}
                 note={view.mode === 'permissive'
-                  ? t('With everything on, a request from another computer can use all of the above the way you do — files outside this workspace included.')
+                  ? (orgSignInOffered()
+                    ? t('With everything on, a request from another computer can use all of the above the way you do — files outside this workspace included. Your organization\'s tools and mailbox stay yours; with the browser on, it can still open organization pages you are signed in to, as you.')
+                    : t('With everything on, a request from another computer can use all of the above the way you do — files outside this workspace included.'))
                   : t('A request from another computer can always use memory, and its file access is limited to this workspace.')}
                 onChange={next => save({ ...view.policy, ...next })}
               />

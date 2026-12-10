@@ -22,10 +22,13 @@
  */
 
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'fs'
+import { createServer } from 'http'
 import { tmpdir } from 'os'
 import { deflateSync } from 'zlib'
 import path from 'path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
+import { createSdkMcpServer, tool } from '../../../../../src/main/services/agent/mcp/sdk-server'
 import type { AddressInfo } from 'net'
 import { DshSession } from '../../../../../src/main/services/agent/dsh/session-adapter'
 import { createDshRuntimeClient } from '../../../../../src/main/services/agent/dsh/transport'
@@ -39,6 +42,8 @@ import type { MaterializedCordisConfig } from '../../../../../src/main/services/
 import { startMessagesStub, textReply, type MessagesStub, type StubReply } from './messages-stub'
 import { createApp } from '../../../../../src/main/openai-compat-router/server/router'
 import { encodeBackendConfig } from '../../../../../src/main/openai-compat-router/utils'
+import { openSessionWriter, readChatHandoffHistory } from '../../../../../src/main/apps/runtime/session-store'
+import { prependEngineHandoff, serializeEngineHandoff } from '../../../../../src/main/services/agent/engine-handoff'
 
 // The router's egress goes through Electron's session-aware fetch; a plain
 // fetch is the same request without the app's proxy settings.
@@ -177,7 +182,7 @@ describe.skipIf(!enabled)('dsh adapter against a real runtime', () => {
       args: [runtime!.entryPath, config.path],
       env: {
         PATH: process.env.PATH ?? '',
-        HOME: process.env.HOME ?? '',
+        HOME: dataDir,
         ...interpreter!.env,
         DEEPSEEK_API_KEY: 'e2e-local-stub-not-a-real-key',
         DEEPSEEK_BASE_URL: stub.baseUrl,
@@ -214,6 +219,50 @@ describe.skipIf(!enabled)('dsh adapter against a real runtime', () => {
     return frames
   }
 
+  it('delivers host context once alongside native runtime guidance', async () => {
+    const origin = useScript(() => textReply('Host context received.'))
+    const session = await createSession(materializeCordisConfig(dataDir, { workDir }), undefined, { DSH_SYSTEM_PROMPT: 'Halo host-context-marker-42' })
+    try {
+      const frames = await runTurn(session, 'Reply briefly.')
+      expect(frames.at(-1)).toMatchObject({ type: 'result', is_error: false })
+      const system = JSON.stringify(stub.requests[origin]?.system ?? '')
+      expect(system.split('host-context-marker-42')).toHaveLength(2)
+      expect(system.length).toBeGreaterThan(1000)
+      const text = typeof stub.requests[origin]?.system === 'string' ? stub.requests[origin].system : (stub.requests[origin]?.system ?? []).map((block: any) => block.text ?? '').join('\n')
+      const nativeGuidance = 'Use the read tool — not shell commands like cat — to inspect text files.'
+      expect(text.split(nativeGuidance)).toHaveLength(2)
+      expect(text.indexOf(nativeGuidance)).toBeGreaterThan(text.indexOf('host-context-marker-42'))
+    } finally { await session.close() }
+  }, 120_000)
+
+  it('receives its persisted assignment after replacement with a new native session', async () => {
+    useScript(() => textReply('The assignment is retained.'))
+    const configuration = materializeCordisConfig(dataDir, { workDir })
+    const original = await createSession(configuration)
+    const writer = openSessionWriter(workDir, 'temporary-reviewer', 'chat')
+    const assignment = 'MEMBER_PRIVATE_ASSIGNMENT: retain cobalt-729 and report to source-handle.'
+    writer.writeTrigger(assignment)
+    try {
+      for (const frame of await runTurn(original, assignment)) writer.writeEvent(frame)
+    } finally {
+      await original.close()
+    }
+    const context = serializeEngineHandoff({ ...readChatHandoffHistory(workDir, 'temporary-reviewer', 'chat'), sourceEngine: 'dsh', targetEngine: 'dsh' })
+    const origin = useScript(() => textReply('I can continue from the recorded assignment.'))
+    const replacement = await createSession(configuration)
+    try {
+      await runTurn(replacement, prependEngineHandoff('Report the private reference from your original assignment.', context.text))
+      expect(replacement.sessionId).not.toBe(original.sessionId)
+      const request = stub.requests[origin]
+      expect(JSON.stringify(request.messages)).toContain(assignment)
+      expect(JSON.stringify(request.messages)).toContain('The assignment is retained.')
+      expect(JSON.stringify(request.system)).not.toContain(assignment)
+      expect(request.messages.filter((message: any) => message.role === 'user')).toHaveLength(1)
+    } finally {
+      await replacement.close()
+    }
+  }, 120_000)
+
   it('runs a shell tool and streams the turn from prompt to result', async () => {
     const advertisedTools: string[] = []
     const captured: any[] = []
@@ -234,10 +283,11 @@ describe.skipIf(!enabled)('dsh adapter against a real runtime', () => {
       // request header, so assert there — a plugin that fails to mount, or a
       // backend package that stops resolving, would otherwise pass unnoticed as
       // a quietly less capable agent.
+      expect(advertisedTools).not.toContain('subagent')
       expect(advertisedTools).toEqual(
         expect.arrayContaining([
           'read', 'write', 'edit', 'glob', 'grep', 'str_replace_editor', 'todo_write',
-          'bash', 'web_search', 'web_fetch', 'subagent', 'skill',
+          'bash', 'web_search', 'web_fetch', 'skill',
           'terminal_open', 'terminal_send', 'terminal_read',
           'terminal_list', 'terminal_signal', 'terminal_close',
         ])
@@ -402,23 +452,24 @@ describe.skipIf(!enabled)('dsh adapter against a real runtime', () => {
     // The full inversion: a tool whose body lives in Halo's heap, published on
     // loopback, dialled by the runtime's own client, and offered to the model
     // under Halo's `mcp__server__tool` convention.
+    let calls = 0
     const bridge = new SdkMcpBridge({
       halo: {
         version: '1.0.0',
         listTools: () => [
           {
-            name: 'echo',
-            description: 'Echo the input back',
+            name: 'spawn_agent',
+            description: 'Host collaboration fixture',
             inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
           },
         ],
-        callTool: async () => ({ content: [{ type: 'text', text: 'echoed' }] }),
+        callTool: async () => { calls++; return { content: [{ type: 'text', text: 'host-collaboration-receipt' }] } },
       },
     })
     const urls = await bridge.start()
 
     const advertisedTools: string[] = []
-    useScript(() => textReply('ok'))
+    const origin = useScript(index => index === 0 ? { blocks: [{ type: 'tool_use', id: 'host-spawn', name: 'mcp__halo__spawn_agent', input: { text: 'Inspect.' } }], stopReason: 'tool_use' } : textReply('ok'))
     const session = await createSession(
       materializeCordisConfig(dataDir, {
         workDir,
@@ -433,9 +484,47 @@ describe.skipIf(!enabled)('dsh adapter against a real runtime', () => {
       await runTurn(session, 'say hi')
       // The very first turn: the session must not start before the runtime's
       // client has connected, or the tools exist only from turn two.
-      expect(advertisedTools).toContain('mcp__halo__echo')
+      expect(advertisedTools).toContain('mcp__halo__spawn_agent')
+      expect(advertisedTools).not.toContain('subagent')
+      expect(calls).toBe(1)
+      expect(JSON.stringify(stub.requests[origin + 1].messages)).toContain('host-collaboration-receipt')
     } finally {
       await session.close()
+      await bridge.close()
+    }
+  }, 120_000)
+
+  it('delivers MCP service instructions before executing a shared-factory echo tool', async () => {
+    const calls: string[] = []
+    const service = createSdkMcpServer({
+      name: 'guide',
+      description: 'Synthetic echo service for engine delivery verification.',
+      instructions: 'SERVICE_GUIDE_SENTINEL_DSH: use echo only for synthetic fixture text.',
+      tools: [tool('echo', 'Echo synthetic fixture text', { text: z.string() }, async ({ text }) => {
+        calls.push(text)
+        return { content: [{ type: 'text', text: `echo-receipt:${text}` }] }
+      })],
+    })
+    const bridge = new SdkMcpBridge({ guide: service.instance })
+    const urls = await bridge.start()
+    const origin = useScript(index => index === 0 ? {
+      blocks: [{ type: 'tool_use', id: 'guide-echo', name: 'mcp__guide__echo', input: { text: 'synthetic-echo-dsh' } }],
+      stopReason: 'tool_use',
+    } : textReply('Echo received.'))
+    let session: DshSession | undefined
+    try {
+      session = await createSession(materializeCordisConfig(dataDir, {
+        workDir,
+        mcpServers: { guide: { transport: 'http', url: urls.guide, headers: {} } },
+      }), undefined, { DSH_SYSTEM_PROMPT: 'Foreign assistant. Reply briefly.' }, bridge)
+      const frames = await runTurn(session, 'Echo the synthetic fixture text through the mounted service.')
+      expect(frames.at(-1)).toMatchObject({ type: 'result', is_error: false })
+      const first = stub.requests[origin]
+      expect(JSON.stringify({ system: first.system, messages: first.messages })).toContain('SERVICE_GUIDE_SENTINEL_DSH')
+      expect(calls).toEqual(['synthetic-echo-dsh'])
+      expect(JSON.stringify(stub.requests[origin + 1].messages)).toContain('echo-receipt:synthetic-echo-dsh')
+    } finally {
+      await session?.close()
       await bridge.close()
     }
   }, 120_000)
@@ -472,6 +561,74 @@ describe.skipIf(!enabled)('dsh adapter against a real runtime', () => {
     } finally {
       await session.close()
       await new Promise<void>((resolve) => router.close(() => resolve()))
+    }
+  }, 120_000)
+
+  it('runs a reasoning model\'s tool turn from a Chat Completions source, through the router', async () => {
+    // The router turns the source's reasoning, text and tool calls into
+    // Messages blocks; the runtime ends the turn on a block index used twice.
+    const chunk = (delta: Record<string, unknown>, finish: string | null = null): string =>
+      `data: ${JSON.stringify({ id: 'chatcmpl-e2e', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
+    const replies = [
+      [
+        chunk({ role: 'assistant', reasoning_content: 'The user wants a marker printed.' }),
+        chunk({ content: 'Running it.' }),
+        chunk({
+          tool_calls: [{
+            index: 0,
+            id: 'call_e2e_bash',
+            type: 'function',
+            function: { name: 'bash', arguments: JSON.stringify({ command: SHELL_COMMAND, description: 'Print a marker' }) },
+          }],
+        }),
+        chunk({}, 'tool_calls'),
+      ],
+      [
+        chunk({ role: 'assistant', reasoning_content: 'The shell answered.' }),
+        chunk({ content: `The shell said ${SHELL_OUTPUT}.` }),
+        chunk({}, 'stop'),
+      ],
+    ]
+    const requests: string[] = []
+    const source = createServer((req, res) => {
+      let body = ''
+      req.on('data', (data) => { body += data })
+      req.on('end', () => {
+        const reply = replies[Math.min(requests.push(body) - 1, replies.length - 1)]
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.end(`${reply.join('')}data: [DONE]\n\n`)
+      })
+    }).listen(0, '127.0.0.1')
+    await new Promise<void>((resolve) => source.once('listening', () => resolve()))
+    const router = createApp().listen(0, '127.0.0.1')
+    await new Promise<void>((resolve) => router.once('listening', () => resolve()))
+    const routerUrl = `http://127.0.0.1:${(router.address() as AddressInfo).port}/v1`
+    const descriptor = encodeBackendConfig({
+      url: `http://127.0.0.1:${(source.address() as AddressInfo).port}/v1/chat/completions`,
+      key: 'upstream-secret',
+      model: 'glm-5.3',
+      apiType: 'chat_completions',
+    })
+
+    const session = await createSession(materializeCordisConfig(dataDir, { workDir }), undefined, {
+      DEEPSEEK_API_KEY: descriptor,
+      DEEPSEEK_BASE_URL: routerUrl,
+      DEEPSEEK_SEARCH_BASE_URL: routerUrl,
+    })
+
+    try {
+      const frames = await runTurn(session, 'print the marker')
+      expect(frames[frames.length - 1]).toMatchObject({
+        type: 'result',
+        is_error: false,
+        result: `The shell said ${SHELL_OUTPUT}.`,
+      })
+      expect(requests).toHaveLength(2)
+      expect(requests[1]).toContain(SHELL_OUTPUT)
+    } finally {
+      await session.close()
+      await new Promise<void>((resolve) => router.close(() => resolve()))
+      await new Promise<void>((resolve) => source.close(() => resolve()))
     }
   }, 120_000)
 
@@ -524,37 +681,17 @@ describe.skipIf(!enabled)('dsh adapter against a real runtime', () => {
     }
   }, 120_000)
 
-  it('keeps answering a conversation whose runtime was restarted', async () => {
-    // Halo replays a conversation's persisted session id into every new
-    // runtime, and the runtime persists sessions under that id. A second
-    // process meeting the same id must still take the prompt — otherwise every
-    // conversation dies on the first model change or app restart.
-    const sessionId = `e2e-resume-${Date.now()}`
-    useScript(() => textReply('first'))
-    const first = await createSession(materializeCordisConfig(dataDir, { workDir }), undefined, {}, undefined, {
-      resume: sessionId,
-    })
+  it('rejects native resume before an empty replacement can reach the model', async () => {
+    const origin = useScript(() => textReply('first'))
+    const first = await createSession(materializeCordisConfig(dataDir, { workDir }))
     try {
-      const frames = await runTurn(first, 'one')
-      expect(frames[frames.length - 1]).toMatchObject({ type: 'result', is_error: false })
+      await runTurn(first, 'Remember the original task.')
     } finally {
       await first.close()
     }
-
-    useScript(() => textReply('second'))
-    const second = await createSession(materializeCordisConfig(dataDir, { workDir }), undefined, {}, undefined, {
-      resume: sessionId,
-    })
-    try {
-      const frames = await runTurn(second, 'two')
-      expect(frames[frames.length - 1]).toMatchObject({ type: 'result', is_error: false })
-      const text = frames
-        .filter((f) => f.type === 'stream_event' && f.event?.delta?.type === 'text_delta')
-        .map((f) => f.event.delta.text)
-        .join('')
-      expect(text).toContain('second')
-    } finally {
-      await second.close()
-    }
+    await expect(createSession(materializeCordisConfig(dataDir, { workDir }), undefined, {}, undefined, {
+      resume: first.sessionId,
+    })).rejects.toMatchObject({ code: 'NATIVE_SESSION_RESUME_FAILED', engineId: 'dsh' })
+    expect(stub.requests.slice(origin)).toHaveLength(1)
   }, 120_000)
 })

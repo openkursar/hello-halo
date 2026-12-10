@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { manager, writeOutcome } = vi.hoisted(() => ({ manager: {
   switchCurrentSource: vi.fn(), switchCurrentModel: vi.fn(), addSource: vi.fn(),
-  updateSource: vi.fn(), deleteSource: vi.fn()
+  updateSource: vi.fn(), deleteSource: vi.fn(), connectOrganizationAccount: vi.fn()
 }, writeOutcome: { notSaved: null as Record<string, unknown> | null } }))
 vi.mock('../../../src/main/http/routes/_shared', () => ({
   getAISourceManager: () => manager, modelCapabilitiesService: {},
@@ -41,6 +41,27 @@ describe('AI source HTTP credential boundary', () => {
     expect(config.sources[0].accessToken).toBe('private-access')
   })
 
+  describe('choosing a load-balancing group', () => {
+    const answer = async (selected: Record<string, unknown>, sourceId: string) => {
+      manager.switchCurrentSource.mockReturnValue({ ...config, groups: [{ id: 'g1' }], ...selected })
+      const routes = new Map<string, any>()
+      const app = Object.fromEntries(['get', 'post', 'put', 'delete'].map(verb => [verb, (url: string, handler: any) => routes.set(`${verb} ${url}`, handler)]))
+      registerAiSourcesRoutes(app as any)
+      const res = { json: vi.fn() }
+      await routes.get('post /api/ai-sources/switch-source')({ body: { sourceId } }, res)
+      return res.json.mock.calls[0][0]
+    }
+
+    it('takes a group as the choice while the account in use stays', async () => {
+      expect(await answer({ currentGroupId: 'g1' }, 'g1')).toMatchObject({ success: true, data: { currentId: 'a', currentGroupId: 'g1' } })
+    })
+
+    it('refuses an id that is neither, and the account kept for a chosen group', async () => {
+      expect(await answer({}, 'nope')).toEqual({ success: false, error: 'Source not found: nope' })
+      expect(await answer({ currentGroupId: 'g1' }, 'a')).toMatchObject({ success: false })
+    })
+  })
+
   it.each([
     ['post', '/api/ai-sources/switch-source'],
     ['post', '/api/ai-sources/set-model'],
@@ -60,5 +81,47 @@ describe('AI source HTTP credential boundary', () => {
     } finally {
       writeOutcome.notSaved = null
     }
+  })
+
+  describe('connecting the organization model account', () => {
+    const connect = async () => {
+      const routes = new Map<string, any>()
+      const app = Object.fromEntries(['get', 'post', 'put', 'delete'].map(verb => [verb, (url: string, handler: any) => routes.set(`${verb} ${url}`, handler)]))
+      registerAiSourcesRoutes(app as any)
+      const res = { json: vi.fn(), status: vi.fn() }
+      res.status.mockReturnValue(res)
+      await routes.get('post /api/ai-sources/connect-organization-account')({ body: { providerType: 'cloud' } }, res)
+      return res.json.mock.calls[0][0]
+    }
+    const notSaved = { success: false, code: 'CONFIG_UNREADABLE', error: 'Not saved' }
+
+    it('reports success only once the account is saved, and the manager\'s reason otherwise', async () => {
+      manager.connectOrganizationAccount.mockResolvedValue({ success: true })
+      expect(await connect()).toEqual({ success: true })
+      manager.connectOrganizationAccount.mockResolvedValue({ success: false, error: 'No proof' })
+      expect(await connect()).toEqual({ success: false, error: 'No proof' })
+    })
+
+    it('does not start an exchange it could not keep while the config file cannot be read', async () => {
+      writeOutcome.notSaved = notSaved
+      try {
+        expect(await connect()).toEqual(notSaved)
+        expect(manager.connectOrganizationAccount).not.toHaveBeenCalled()
+      } finally {
+        writeOutcome.notSaved = null
+      }
+    })
+
+    it('reports not saved when the config file became unreadable during the exchange', async () => {
+      manager.connectOrganizationAccount.mockImplementation(async () => {
+        writeOutcome.notSaved = notSaved
+        return { success: true }
+      })
+      try {
+        expect(await connect()).toEqual(notSaved)
+      } finally {
+        writeOutcome.notSaved = null
+      }
+    })
   })
 })

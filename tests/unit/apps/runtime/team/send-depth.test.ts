@@ -4,21 +4,13 @@
  * inherit the depth of the turn it is sending from, or every hop restarts at 0
  * and the limit is never reached.
  *
- * The SDK's tool() wrapper is mocked to expose the handler directly; the bus is
- * a stub because the assertion is about what the tool hands it.
+ * The real shared parser invokes the handler; the bus records inherited depth.
  */
 
 import { describe, it, expect, vi } from 'vitest'
 
-vi.mock('../../../../../src/main/services/agent/resolved-sdk', () => ({
-  tool: (name: string, description: string, inputSchema: unknown, handler: unknown) => ({
-    name,
-    description,
-    inputSchema,
-    handler,
-  }),
-  createSdkMcpServer: (options: { tools: Array<{ name: string }> }) => options,
-}))
+vi.mock('../../../../../src/main/services/agent/resolved-sdk', async () =>
+  import('../../../../../src/main/services/agent/mcp/sdk-server'))
 
 import { createTeamMcpServer } from '../../../../../src/main/apps/runtime/team/team-tools'
 import type { TeamMcpContext } from '../../../../../src/main/apps/runtime/team/team-tools'
@@ -28,7 +20,7 @@ import { TEAM_TOOL_NAMES } from '../../../../../src/shared/apps/team-types'
 
 type ToolReply = { content: Array<{ type: 'text'; text: string }>; isError?: boolean }
 
-function callSend(ctxOverrides: Partial<TeamMcpContext>): {
+function callSend(ctxOverrides: Partial<TeamMcpContext>, result = { messageId: 'm1', delivery: 'delivered', remoteTarget: false }): {
   sends: SendInput[]
   call: () => Promise<ToolReply>
 } {
@@ -38,7 +30,7 @@ function callSend(ctxOverrides: Partial<TeamMcpContext>): {
     assertCanContact: () => {},
     send: async (input: SendInput) => {
       sends.push(input)
-      return { messageId: 'm1' }
+      return result
     },
   } as unknown as MessageBus
 
@@ -51,16 +43,25 @@ function callSend(ctxOverrides: Partial<TeamMcpContext>): {
     bus,
     blackboard: {} as Blackboard,
     callerWorkDir: '/tmp',
-    requestComplete: () => {},
     ...ctxOverrides,
   }
 
-  const server = createTeamMcpServer(ctx) as unknown as {
-    tools: Array<{ name: string; handler: (input: Record<string, unknown>) => Promise<ToolReply> }>
-  }
-  const found = server.tools.find((t) => t.name === TEAM_TOOL_NAMES.send)!
-  return { sends, call: () => found.handler({ to: 'researcher', message: 'go' }) }
+  const server = createTeamMcpServer(ctx)
+  return { sends, call: async () => (await server.instance.callTool(TEAM_TOOL_NAMES.send, { to: 'researcher', message: 'go' })) as ToolReply }
 }
+
+describe('team_send destination', () => {
+  it.each([
+    ['delivered', false, 'Message delivered', true], ['queued', false, 'Message queued', true],
+    ['mid_turn', false, 'while they were working', true], ['delivered', true, 'Message accepted', true],
+    ['undelivered', true, 'NOT delivered', false],
+  ] as const)('keeps the %s receipt and qualifies only accepted messages (remote=%s)', async (delivery, remoteTarget, status, accepted) => {
+    const { call } = callSend({ taskTitle: 'Revisions' }, { messageId: 'm1', delivery, remoteTarget })
+    const text = (await call()).content[0].text
+    expect(text).toContain(status)
+    expect(text.includes('Recorded under task "Revisions".')).toBe(accepted)
+  })
+})
 
 describe('team_send forward depth', () => {
   it('inherits the depth of the turn it is sent from', async () => {

@@ -5,9 +5,21 @@
  * Import from this module for clean access to all AI source functionality.
  */
 
+export { SubagentModelError, getSubagentModelConfigurationSnapshot, type SubagentModelConfigurationSnapshot, getSubagentModelSettings, getSubagentModelProfile, listSubagentModels, createSubagentModel, updateSubagentModel, clearBuiltinSubagentModel, deleteSubagentModel, setSubagentModelSelectionMode } from './subagent-models'
+
 // Manager
 export { getAISourceManager, AISourceManager } from './manager'
-export { watchCatalogSignals, type CatalogSignal } from './catalog-signals'
+export { followOrganizationSignIn, type OrganizationAccountsState } from './organization-accounts'
+export { watchListedSources } from './listed-sources'
+
+// Model list of an OpenAI-compatible endpoint (settings forms and background refresh)
+export { fetchModelList, modelsUrlFor, type FetchedModel, type FetchModelListParams } from './model-list'
+export { noteModelListRead } from './model-list-reads'
+export { withBackendMarks } from './api-key-catalog'
+
+// Load-balancing groups
+export { GroupError, listGroups, getGroup, createGroup, updateGroup, deleteGroup, selectGroup } from './groups'
+export { startGroupRouting, getGroupRoutes, getHealthOfGroup, releaseGroupRest } from './group-routing'
 
 // Auth Loader (for dynamic provider loading)
 export {

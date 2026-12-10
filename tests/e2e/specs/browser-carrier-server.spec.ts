@@ -14,7 +14,7 @@ test.describe('server-mode browser guests', () => {
   test.use({ browserServerMode: true })
   test.setTimeout(120000)
 
-  test('actual headless boot runs watchable contexts, silent automation and temporary search without a main window', async ({ electronApp, browserSite }) => {
+  test('actual headless boot runs watchable contexts, silent automation and temporary search without a main window', { annotation: { type: 'acceptance', description: "{\"caseId\":\"browser.work.headless-runtime\",\"evidence\":\"integration\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ electronApp, browserSite }) => {
     await expect.poll(() => electronApp.evaluate(() => {
       const driver = (globalThis as unknown as { browserServerTest: BrowserServerRuntimeDriver }).browserServerTest
       return { ready: driver.ready, error: driver.error }
@@ -30,6 +30,7 @@ test.describe('server-mode browser guests', () => {
     for (const kind of ['main', 'human', 'automation'] as ContextKind[]) {
       const opened = await serverTool(electronApp, kind, 'browser_navigate', { url: browserSite.pageUrl(`server-${kind}`) })
       expect(opened.viewId).not.toBeNull()
+      await serverTool(electronApp, kind, 'browser_wait_for', { text: 'Draft', timeout: 5000 })
       const snapshot = toolText(await serverTool(electronApp, kind, 'browser_snapshot'))
       const uid = snapshot.split('\n').find(line => line.includes('textbox "Draft"'))?.match(/uid=(\S+)/)?.[1]
       expect(uid).toBeTruthy()

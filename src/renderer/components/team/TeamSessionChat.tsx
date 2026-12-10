@@ -1,4 +1,4 @@
-import { invalidateTeamSessionHistory, loadTeamSessionHistory, matchesTeamHistory, peekTeamSessionHistory, retainTeamSessionHistory } from './session-history'
+import { invalidateTeamSessionHistory, loadTeamSessionHistory, matchesTeamHistory, mergeTeamSessionHistory, peekTeamSessionHistory, retainTeamSessionHistory } from './session-history'
 /**
  * TeamSessionChat — the ONE team session surface, shared by the member panel and
  * the Conversation tab (spec §6.2: "must share one set of session components,
@@ -11,18 +11,25 @@ import { invalidateTeamSessionHistory, loadTeamSessionHistory, matchesTeamHistor
  */
 
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react'
-import { Loader2, AlertCircle, LockKeyhole, MessageSquareMore } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
+import { Loader2, LockKeyhole, MessageSquareMore } from 'lucide-react'
 import { api } from '../../api'
 import { injectTeamSessionMessage } from './session-input'
 import { mergeArrivingMessages, withoutLiveInputs, withStoppedInputs } from '../../utils/live-inputs'
 import { usePeopleViewStore } from '../../stores/people-view.store'
 import { useChatStore } from '../../stores/chat.store'
+import { useAppsStore } from '../../stores/apps.store'
+import { useSelectionAcceptsImages } from '../../hooks/useSelectionAcceptsImages'
 import { MessageRow } from '../chat/MessageRow'
-import { useStickToBottom, transcriptRowClass, captureTranscriptPosition, restoreTranscriptPosition } from '../chat/transcript'
+import { TranscriptTimeLabel } from '../chat/TranscriptTimeLabel'
+import { useStickToBottom, transcriptRowClass, showsTimeLabel, previousDrawn, captureTranscriptPosition, restoreTranscriptPosition } from '../chat/transcript'
 import { CompactNotice } from '../chat/CompactNotice'
 import { StreamingSection } from '../chat/StreamingSection'
+import { WorkViewMemoryProvider, useTranscriptWorkView } from '../chat/work-history/view-memory'
 import { useBrowserToolCalls } from '../chat/useBrowserToolCalls'
 import { InterruptedBubble } from '../chat/InterruptedBubble'
+import { TurnErrorBubble } from '../chat/TurnErrorBubble'
+import { isUnfinishedReply } from '../chat/TeamTurnNotice'
 import { InputArea } from '../chat/InputArea'
 import { useConversationDetail } from '../../hooks/useConversationDetail'
 import { useTranslation } from '../../i18n'
@@ -70,7 +77,8 @@ export interface TeamSessionChatProps {
   ensureEpochId?: (firstMessage: string) => Promise<string | null>
   toolbarSlot?: React.ReactNode
   renderAfterStreaming?: (thoughts: Thought[]) => React.ReactNode
-  renderMessages?: (messages: Message[], liveThoughts: Thought[]) => React.ReactNode
+  /** `endingShownBelow`: the reply whose ending the interruption notice below already states. */
+  renderMessages?: (messages: Message[], liveThoughts: Thought[], endingShownBelow?: string) => React.ReactNode
   isBackgroundTurn?: (messages: Message[]) => boolean
   draftKey?: string
 }
@@ -85,6 +93,14 @@ export function TeamSessionChat({
   const conversationId = buildTeamSessionKey(appId, teamId, epochId ?? 'none')
 
   useConversationDetail(conversationId)
+
+  // Null when this machine does not know the teammate's model: it runs on
+  // another machine, or has no app record here.
+  const memberModel = useAppsStore(useShallow(s => {
+    const app = isRemote ? undefined : s.apps.find(item => item.id === appId)
+    return app ? { modelSourceId: app.userOverrides.modelSourceId, modelId: app.userOverrides.modelId } : null
+  }))
+  const acceptsImages = useSelectionAcceptsImages(memberModel)
 
   // Seeded from the transcript this session last showed (the member panel is
   // remounted per member, so a switch would otherwise always start from blank).
@@ -121,8 +137,20 @@ export function TeamSessionChat({
     .filter(({ message }) => message.source === 'injection')
     .map(({ message }) => ({ message, textBlockVersion: 0, textOffset: 0 })), [liveInputs])
   const visibleMessages = backgroundTurn && isGenerating ? withoutLiveInputs(messages, ownAdditions) : quietMessages
+  const lastAssistant = visibleMessages.findLast(message => message.role === 'assistant')
+  const unfinished = isUnfinishedReply(error)
+  const savedInterruption = unfinished && lastAssistant &&
+    (isUnfinishedReply(lastAssistant.error) || !!lastAssistant.metadata?.teamTurnTimeoutMs) &&
+    session.turnStartedAt !== undefined && Date.parse(lastAssistant.timestamp) >= session.turnStartedAt
+  const interruptedNoticeShown = !isGenerating && !!error && !unfinished && errorType === 'interrupted'
+  const latestReply = interruptedNoticeShown ? lastAssistant : undefined
   const hasLiveInputs = isGenerating && (backgroundTurn ? ownAdditions : liveInputs ?? []).length > 0
   const follower = useStickToBottom({ live: isGenerating && !backgroundTurn })
+  // What the person opened in each reply's work, kept as the running reply is replaced by its saved one.
+  const latestReplyId = lastAssistant?.id
+  const workView = useTranscriptWorkView(isGenerating, latestReplyId)
+  // The steps just streamed stand in for the finished reply's while they load, if its work was left open.
+  const streamedThoughts = !isGenerating && latestReplyId && workView.carriedOpen(latestReplyId) && thoughts.length > 0 ? thoughts : undefined
   const { scroller, scrollToBottom, detach, isFollowing } = follower
 
   const streamingBrowserToolCalls = useBrowserToolCalls(thoughts)
@@ -228,28 +256,7 @@ export function TeamSessionChat({
         const seqOf = (m: Message): number | undefined => (m as { seq?: number }).seq
         const maxSeq = batch.reduce((hi, m) => Math.max(hi, seqOf(m) ?? 0), cursor)
         if (incremental) {
-          if (batch.length > 0) {
-            setMessages((prev) => {
-              const bySeq = new Map<number, Message>()
-              for (const m of batch) {
-                const s = seqOf(m)
-                if (s !== undefined) bySeq.set(s, m)
-              }
-              const appendSeqs = new Set(bySeq.keys())
-              const replaced = prev.map((m) => {
-                const s = seqOf(m)
-                if (s === undefined || !bySeq.has(s)) return m
-                appendSeqs.delete(s)
-                return bySeq.get(s)!
-              })
-              const fresh = batch.filter((m) => { const s = seqOf(m); return s !== undefined && appendSeqs.has(s) })
-              const supersededKeys = new Set(fresh.map((m) => `${m.role}\u0000${m.content}`))
-              const base = replaced.filter(
-                (m) => seqOf(m) !== undefined || !supersededKeys.has(`${m.role}\u0000${m.content}`)
-              )
-              return [...base, ...fresh]
-            })
-          }
+          if (batch.length > 0) setMessages(prev => mergeTeamSessionHistory(prev, batch))
           seqCursorRef.current = maxSeq
           setLoadState('loaded')
         } else if (draftCommit && batch.length === 0) {
@@ -371,6 +378,16 @@ export function TeamSessionChat({
     setMessages(prev => [...prev, userMsg])
     setLoadState('loaded')
 
+    const handleFailure = (reason: string) => {
+      useChatStore.getState().setSessionError(convId, reason)
+      if (isUnfinishedReply(reason)) {
+        // The member had the message; it was the reply that did not finish.
+        ownTurnRef.current = false
+        return true
+      }
+      markSendFailed(userMsg.id, reason)
+      return false
+    }
     const teamContext = { teamId, epochId: eid, correlationId: `user-${Date.now()}`, fromAppId: null, wait: false }
 
     try {
@@ -420,13 +437,14 @@ export function TeamSessionChat({
             case 'TIMEOUT': return t('No reply from {{owner}} in time — they may be busy. Try again shortly.', { owner })
             case 'UNDELIVERED': return t('Couldn\u2019t reach {{owner}} — your message was not delivered. Try again when they\u2019re back online.', { owner })
             case 'MEMBER_NOT_FOUND': return t('{{owner}} is no longer in this team.', { owner })
+            case 'CONVERSATION_NOT_FOUND': return t('This conversation no longer exists in the team.')
             default: return t('Couldn\u2019t send your message just now. Please try again.')
           }
         }
-        const reason = isRemote ? remoteReason() : String(res.error || t('Failed to send message'))
-        useChatStore.getState().setSessionError(convId, reason)
-        markSendFailed(userMsg.id, reason)
-        return false
+        const reason = res.code === 'PAYLOAD_TOO_LARGE'
+          ? res.error || t('Failed to send message')
+          : isRemote ? remoteReason() : String(res.error || t('Failed to send message'))
+        return handleFailure(reason)
       }
       requestAnimationFrame(() => scrollToBottom('auto'))
       return true
@@ -434,9 +452,7 @@ export function TeamSessionChat({
       const reason = isRemote
         ? t('Couldn\u2019t reach {{owner}} just now — your message was not delivered. Try again when they\u2019re back online.', { owner: ownerName || t('this teammate') })
         : String((err as Error).message || t('Failed to send message'))
-      useChatStore.getState().setSessionError(convId, reason)
-      markSendFailed(userMsg.id, reason)
-      return false
+      return handleFailure(reason)
     }
   }, [appId, spaceId, teamId, conversationId, epochId, ensureEpochId, isRemote, ownerName, resetSession, scrollToBottom, markSendFailed, t])
 
@@ -464,9 +480,10 @@ export function TeamSessionChat({
     try {
       // A remote member's turn runs in ITS owner's process; the local app-chat
       // abort would find no session here and report success while the member
-      // kept working. Same split as the send path above.
+      // kept working. Same split as the send path above. A conversation not
+      // created yet runs nothing to stop.
       if (isRemote) {
-        await api.teamStopMember({ teamId, appId, ...(epochId ? { epochId } : {}) })
+        if (epochId) await api.teamStopMember({ teamId, appId, epochId })
       } else {
         await api.appChatStop(appId, conversationId)
       }
@@ -528,8 +545,9 @@ export function TeamSessionChat({
           <span className="text-sm">{t('Loading chat...')}</span>
         </div>
       ) : (
-        <div ref={follower.scrollerRef} tabIndex={-1} className="flex-1 overflow-y-auto focus:outline-none" onScroll={handleScroll}>
-          <div ref={follower.contentRef} className="mx-auto max-w-3xl px-4 py-5">
+        <div ref={epochId ? follower.scrollerRef : undefined} tabIndex={-1} className="flex-1 overflow-y-auto focus:outline-none" onScroll={handleScroll}>
+          <div ref={epochId ? follower.contentRef : undefined} className="mx-auto max-w-3xl px-4 py-5">
+            <WorkViewMemoryProvider memory={workView}>
             {topSlot}
 
             {loadState === 'empty' && !epochId && !hasStreaming && !showRelayedTranscript && (
@@ -561,9 +579,11 @@ export function TeamSessionChat({
               </div>
             )}
 
-            {(loadState !== 'error' || messages.length > 0) && (renderMessages ? renderMessages(visibleMessages, hasStreaming ? thoughts : []) : visibleMessages.map(message => (
+            {(loadState !== 'error' || messages.length > 0) && (renderMessages ? renderMessages(visibleMessages, hasStreaming ? thoughts : [], latestReply?.id) : visibleMessages.map((message, index) => (
               <div key={message.clientKey ?? message.id} className={transcriptRowClass(message)}>
-                <MessageRow message={message} hideBrowserLiveView hideTerminalOpen />
+                {showsTimeLabel(message, previousDrawn(visibleMessages, index)) && <TranscriptTimeLabel timestamp={message.timestamp} />}
+                <MessageRow message={message} hideBrowserLiveView hideTerminalOpen endingShownBelow={interruptedNoticeShown && message === latestReply}
+                  streamedThoughts={message.id === latestReplyId ? streamedThoughts : undefined} />
               </div>
             )))}
 
@@ -603,27 +623,25 @@ export function TeamSessionChat({
             )}
 
             {!backgroundTurn && compactInfo && <CompactNotice trigger={compactInfo.trigger} preTokens={compactInfo.preTokens} />}
-            {!isGenerating && error && errorType === 'interrupted' && (
+            {!isGenerating && unfinished && !savedInterruption && <p className="pb-4 text-sm text-muted-foreground">{t('This reply was interrupted.')}</p>}
+            {interruptedNoticeShown && (
               <div className="pb-4"><InterruptedBubble error={error} /></div>
             )}
-            {!isGenerating && error && errorType !== 'interrupted' && isRemote && (
+            {!isGenerating && error && !unfinished && errorType !== 'interrupted' && isRemote && (
               <div className="flex justify-start pb-4">
                 <div className="w-[85%] rounded-2xl border border-halo-warning/30 bg-halo-warning/5 px-4 py-3">
-                  <p className="text-sm text-foreground">{error}</p>
+                  <p className="text-sm text-foreground whitespace-pre-wrap [overflow-wrap:anywhere]">{error}</p>
                 </div>
               </div>
             )}
-            {!isGenerating && error && errorType !== 'interrupted' && !isRemote && (
+            {!isGenerating && error && !unfinished && errorType !== 'interrupted' && !isRemote && (
               <div className="flex justify-start pb-4">
-                <div className="w-[85%] rounded-2xl border border-destructive/30 bg-destructive/10 px-4 py-3">
-                  <div className="flex items-center gap-2 text-destructive">
-                    <AlertCircle className="h-4 w-4" />
-                    <span className="text-sm font-medium">{t('Something went wrong')}</span>
-                  </div>
-                  <p className="mt-2 text-sm text-destructive/80">{error}</p>
+                <div className="w-[85%]">
+                  <TurnErrorBubble error={error} />
                 </div>
               </div>
             )}
+            </WorkViewMemoryProvider>
           </div>
         </div>
       )}
@@ -679,6 +697,7 @@ export function TeamSessionChat({
             isGenerating={isGenerating}
             placeholder={placeholder ?? t('Type a message…')}
             isCompact
+            imagesViaOcr={!!memberModel && !acceptsImages}
           />
         </div>
       )}

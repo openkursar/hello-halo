@@ -8,11 +8,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EmailDetail } from '../../../../src/main/services/email-mcp/imap-client'
 
-const { fetchOne } = vi.hoisted(() => ({ fetchOne: vi.fn() }))
+const { fetchOne, options, refuse } = vi.hoisted(() => ({
+  fetchOne: vi.fn(), options: [] as Array<{ tls: { rejectUnauthorized: boolean } }>, refuse: { next: false },
+}))
 vi.mock('imapflow', () => ({
   ImapFlow: class {
+    constructor(value: { tls: { rejectUnauthorized: boolean } }) { options.push(value) }
     on() {}
-    async connect() {}
+    async connect() {
+      if (!refuse.next) return
+      refuse.next = false
+      throw Object.assign(new Error('Command failed'), { authenticationFailed: true, responseText: 'Login error or password error' })
+    }
     async getMailboxLock() { return { release() {} } }
     fetchOne = fetchOne
   },
@@ -115,13 +122,16 @@ const requestedParts = () => requested().flatMap(query => (query.bodyParts as st
 const downloadedWhole = () => requested().some(query => query.source)
 
 function client() {
-  return new ImapClient({ smtp: { host: 'imap.example.com', user: 'u', password: 'p' } } as never)
+  return new ImapClient('u@example.com', async () => ({
+    address: 'u@example.com', username: 'u', password: 'p',
+    imap: { host: 'imap.example.com', port: 993 }, smtp: { host: 'smtp.example.com', port: 465, secure: true },
+  }))
 }
 
 /** The message read whole: what email_read returned before reading parts. */
 async function readWhole(format: 'text' | 'html' | 'full'): Promise<EmailDetail> {
   serve(undefined, source, parts)
-  const detail = await client().readEmail('7', 'INBOX', format, 0)
+  const detail = await client().readEmail({ address: 'u@example.com', folder: 'INBOX', uid: 7 }, format, 0)
   expect(downloadedWhole()).toBe(true)
   fetchOne.mockReset()
   return detail
@@ -136,7 +146,7 @@ describe('ImapClient.readEmail', () => {
     const whole = await readWhole('full')
     serve(structure, source, parts)
 
-    const detail = await client().readEmail('7', 'INBOX', 'full', 0)
+    const detail = await client().readEmail({ address: 'u@example.com', folder: 'INBOX', uid: 7 }, 'full', 0)
 
     expect(downloadedWhole()).toBe(false)
     expect(requestedParts()).toEqual(['1.1.mime', '1.1', '1.2.mime', '1.2', '2.mime'])
@@ -159,7 +169,7 @@ describe('ImapClient.readEmail', () => {
   it('downloads only the plain body for the text format', async () => {
     serve(structure, source, parts)
 
-    const detail = await client().readEmail('7', 'INBOX', 'text', 5000)
+    const detail = await client().readEmail({ address: 'u@example.com', folder: 'INBOX', uid: 7 }, 'text', 5000)
 
     expect(requestedParts()).toEqual(['1.1.mime', '1.1', '2.mime'])
     expect(detail.html_body).toBe('')
@@ -169,7 +179,7 @@ describe('ImapClient.readEmail', () => {
   it('truncates the body as before', async () => {
     serve(structure, source, parts)
 
-    const detail = await client().readEmail('7', 'INBOX', 'text', 4)
+    const detail = await client().readEmail({ address: 'u@example.com', folder: 'INBOX', uid: 7 }, 'text', 4)
 
     expect(detail.body).toBe('你好, \n... (truncated)')
   })
@@ -184,7 +194,7 @@ describe('ImapClient.readEmail', () => {
     }
     serve(related, source, parts)
 
-    await client().readEmail('7', 'INBOX', 'html', 0)
+    await client().readEmail({ address: 'u@example.com', folder: 'INBOX', uid: 7 }, 'html', 0)
 
     expect(downloadedWhole()).toBe(true)
   })
@@ -196,7 +206,7 @@ describe('ImapClient.readEmail', () => {
     const whole = await readWhole('text')
     serve(structure, source, { ...parts, [part]: { mime: '', body: parts[part].body } })
 
-    const detail = await client().readEmail('7', 'INBOX', 'text', 0)
+    const detail = await client().readEmail({ address: 'u@example.com', folder: 'INBOX', uid: 7 }, 'text', 0)
 
     expect(downloadedWhole()).toBe(true)
     expect(detail).toEqual(whole)
@@ -211,7 +221,7 @@ describe('ImapClient.readEmail', () => {
       return answer(uid, query)
     })
 
-    const detail = await client().readEmail('7', 'INBOX', 'text', 0)
+    const detail = await client().readEmail({ address: 'u@example.com', folder: 'INBOX', uid: 7 }, 'text', 0)
 
     expect(downloadedWhole()).toBe(true)
     expect(detail).toEqual(whole)
@@ -221,9 +231,40 @@ describe('ImapClient.readEmail', () => {
     const single = lines('From: a@example.com', 'Subject: hi', 'Content-Type: text/plain; charset=utf-8', '', 'Just text.')
     serve({ type: 'text/plain', encoding: '7bit', size: 12 }, single, {})
 
-    const detail = await client().readEmail('7', 'INBOX', 'text', 0)
+    const detail = await client().readEmail({ address: 'u@example.com', folder: 'INBOX', uid: 7 }, 'text', 0)
 
     expect(downloadedWhole()).toBe(true)
     expect(detail.body).toContain('Just text.')
+  })
+})
+
+describe('ImapClient certificates', () => {
+  it('verifies the server only for a mailbox that asks for it', async () => {
+    const connect = (verifyCertificate?: boolean) => new ImapClient('u@example.com', async () => ({
+      address: 'u@example.com', username: 'u', password: 'p',
+      imap: { host: 'imap.example.com', port: 993 }, smtp: { host: 'smtp.example.com', port: 465, secure: true },
+      ...(verifyCertificate === undefined ? {} : { verifyCertificate }),
+    })).connect()
+    options.length = 0
+    await connect(true)
+    await connect()
+    expect(options.map(option => option.tls.rejectUnauthorized)).toEqual([true, false])
+  })
+})
+
+describe('ImapClient refused password', () => {
+  const connection = (hint?: string) => async () => ({
+    address: 'u@example.com', username: 'u', password: 'p',
+    imap: { host: 'imap.example.com', port: 993 }, smtp: { host: 'smtp.example.com', port: 465, secure: true },
+    ...(hint ? { refusedPasswordHint: hint } : {}),
+  })
+
+  it('says what the mailbox asks for instead of the server reply', async () => {
+    refuse.next = true
+    await expect(new ImapClient('u@example.com', connection('Add it with its client password.')).connect())
+      .rejects.toThrow('Add it with its client password.')
+    refuse.next = true
+    await expect(new ImapClient('u@example.com', connection()).connect())
+      .rejects.toThrow('u@example.com refused the sign-in: Login error or password error')
   })
 })

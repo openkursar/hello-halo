@@ -10,7 +10,7 @@ import {
 import type {
   ApiResponse,
 } from './_shared'
-import type { StoreSignInStatus } from '../../shared/store/store-types'
+import type { StoreSignInStatus, SkillDepInspection, CliCatalog, CliCatalogTool, CliCatalogSyncResult } from '../../shared/store/store-types'
 import type { AppType, AppSpec } from '../../shared/apps/spec-types'
 import type { SpecUpgradeOutcome } from '../../shared/apps/app-types'
 
@@ -43,7 +43,7 @@ export const storeApi = {
     if (isElectron()) {
       return window.halo.storeGetAppDetail(slug)
     }
-    return httpRequest('GET', `/api/store/apps/${slug}`)
+    return httpRequest('GET', `/api/store/app-detail?slug=${encodeURIComponent(slug)}`)
   },
 
   storeGetAppDocument: async (slug: string): Promise<ApiResponse<{ content: string | null }>> => {
@@ -62,7 +62,7 @@ export const storeApi = {
     if (isElectron()) {
       return window.halo.storeInstall({ slug, spaceId, userConfig }, onProgress)
     }
-    return httpRequest('POST', `/api/store/apps/${slug}/install`, { spaceId, userConfig })
+    return httpRequest('POST', '/api/store/install', { slug, spaceId, userConfig })
   },
 
   storeRefresh: async (): Promise<ApiResponse> => {
@@ -155,18 +155,18 @@ export const storeApi = {
     return httpRequest('POST', `/api/store/publish/preview`, { appId, author, name })
   },
 
-  storeInspectSkillDeps: async (appId: string): Promise<ApiResponse<Array<{ id: string; declaredBundled: boolean; resolvable: boolean; installed: boolean; appId: string | null; storeName: string | null }>>> => {
+  storeInspectSkillDeps: async (appId: string): Promise<ApiResponse<SkillDepInspection[]>> => {
     if (isElectron()) {
       return window.halo.storeInspectSkillDeps({ appId })
     }
-    return { success: false, error: 'Not supported outside Electron' }
+    return httpRequest('POST', `/api/store/inspect-skill-deps`, { appId })
   },
 
-  storeInspectSkillDepsForSpec: async (spec: AppSpec): Promise<ApiResponse<Array<{ id: string; declaredBundled: boolean; resolvable: boolean; installed: boolean; appId: string | null; storeName: string | null }>>> => {
+  storeInspectSkillDepsForSpec: async (spec: AppSpec): Promise<ApiResponse<SkillDepInspection[]>> => {
     if (isElectron()) {
       return window.halo.storeInspectSkillDepsForSpec({ spec })
     }
-    return { success: false, error: 'Not supported outside Electron' }
+    return httpRequest('POST', `/api/store/inspect-skill-deps-for-spec`, { spec })
   },
 
   storeFindAppByPublishSlug: async (slug: string, type?: AppType, author?: string): Promise<ApiResponse<{ appId: string | null }>> => {
@@ -267,6 +267,27 @@ export const storeApi = {
       return window.halo.storeUnpublish(input)
     }
     return httpRequest('POST', '/api/store/unpublish', input)
+  },
+
+  storeGetCliCatalog: async (): Promise<ApiResponse<CliCatalog>> => {
+    if (isElectron()) {
+      return window.halo.storeGetCliCatalog()
+    }
+    return httpRequest('GET', '/api/store/cli-catalog')
+  },
+
+  storeInstallCliTool: async (input: { id: string; version: string }): Promise<ApiResponse<CliCatalogTool>> => {
+    if (isElectron()) {
+      return window.halo.storeInstallCliTool(input)
+    }
+    return httpRequest('POST', '/api/store/cli-install', input)
+  },
+
+  storeSyncCliCatalog: async (input?: { force?: boolean }): Promise<ApiResponse<CliCatalogSyncResult | null>> => {
+    if (isElectron()) {
+      return window.halo.storeSyncCliCatalog(input)
+    }
+    return httpRequest('POST', '/api/store/cli-sync', input ?? {})
   },
 
   storeIgnoreVersion: async (input: { appId: string; version: string }): Promise<ApiResponse> => {

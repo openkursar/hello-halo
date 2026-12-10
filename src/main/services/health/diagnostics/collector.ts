@@ -12,7 +12,20 @@ import { getConfig, getHaloDir } from '../../../foundation/config.service'
 import { getHealthState } from '../orchestrator'
 import { getRegistryStats } from '../process-guardian'
 import { getRecentEvents } from '../health-checker'
+import { getImChannelStatuses } from '../../app-bridge'
 import { sanitizeReport } from './sanitizer'
+
+// Loaded on demand: the app manager is not part of this module's startup tier.
+async function countMcpServers(): Promise<number> {
+  try {
+    const { getAppManager } = await import('../../../apps/manager')
+    const manager = getAppManager()
+    return manager ? manager.listApps({ type: 'mcp' }).filter(a => a.status !== 'uninstalled').length : 0
+  } catch (error) {
+    console.warn('[Diagnostics] MCP server count unavailable:', error)
+    return 0
+  }
+}
 
 /**
  * Collect full diagnostic report
@@ -22,6 +35,9 @@ export async function collectDiagnosticReport(): Promise<DiagnosticReport> {
   const healthState = getHealthState()
   const registryStats = getRegistryStats()
   const recentEvents = getRecentEvents()
+  let sdk: DiagnosticReport['sdk']
+  try { sdk = (await import('../../agent')).getSdkDiagnostics() }
+  catch (error) { console.warn('[Diagnostics] SDK runtime snapshot unavailable:', error) }
 
   // Get AI source info (sanitized)
   const aiSources = config.aiSources
@@ -50,6 +66,7 @@ export async function collectDiagnosticReport(): Promise<DiagnosticReport> {
 
   // Build raw report
   const rawReport: DiagnosticReport = {
+    sdk,
     timestamp: new Date().toISOString(),
     version: app.getVersion(),
     platform: process.platform,
@@ -60,13 +77,7 @@ export async function collectDiagnosticReport(): Promise<DiagnosticReport> {
       provider,
       hasApiKey,
       apiUrlHost,
-      mcpServerCount: (() => {
-        try {
-          const { getAppManager } = require('../../../apps/manager')
-          const manager = getAppManager()
-          return manager ? manager.listApps({ type: 'mcp' }).filter((a: any) => a.status !== 'uninstalled').length : 0
-        } catch { return 0 }
-      })()
+      mcpServerCount: await countMcpServers()
     },
 
     processes: {
@@ -91,6 +102,17 @@ export async function collectDiagnosticReport(): Promise<DiagnosticReport> {
         source: e.source,
         message: e.message
       })),
+
+    imChannels: getImChannelStatuses().map(s => ({
+      type: s.type,
+      ordinal: s.ordinal,
+      enabled: s.enabled,
+      state: s.state ?? (s.connected ? 'online' : 'offline'),
+      failures: s.link?.attempt,
+      drops: s.link?.drops,
+      viaProxy: s.link?.viaProxy,
+      lastError: s.link?.lastError ?? s.reason,
+    })),
 
     system: {
       memory: {

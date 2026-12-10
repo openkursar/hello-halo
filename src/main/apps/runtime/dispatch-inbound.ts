@@ -18,10 +18,12 @@
  */
 
 import type { InboundMessage, ReplyHandle, ProgressEvent } from '../../../shared/types/inbound-message'
+import { randomUUID } from 'crypto'
 import type { TranscriptMessage } from '../../../shared/types/transcript'
 import { buildTeamSessionKey } from '../../../shared/apps/team-types'
 import { buildTeamChatKey } from '../../../shared/apps/im-keys'
 import { getAppManager } from '../manager'
+import { getTeamService, getTeamStore } from '../team'
 import { getActiveTeamRuntime } from './team'
 import { resolveTeamBacking, type TeamBacking } from './im-team-session'
 import {
@@ -43,8 +45,8 @@ import { setImStreamHandle, getImStreamHandle, clearImStreamHandle } from './im-
 import { analytics } from '../../services/analytics/analytics.service'
 import { AnalyticsEvents } from '../../services/analytics/types'
 import { truncateUtf16Safe } from './text-truncate'
-import { withTurnEndingNote, type AppChatTurnEnding } from './turn-ending'
-import { imErrorReply } from './im-error-reply'
+import type { AppChatTurnEnding } from './turn-ending'
+import { imErrorReply, imTurnReply } from './im-error-reply'
 import { getSpace, getSpaceDir } from '../../services/space.service'
 import {
   getPendingRelayStore,
@@ -241,17 +243,34 @@ function relayOwnerValidator(
 //
 // Reply handles stay with their messages until the shared mailbox accepts them.
 
+interface ImHumanInput {
+  requestId: string
+  conversationId: string
+  team?: { teamId: string; epochId: string; appId: string; recipientFence: string }
+}
+
 interface SupplementEntry {
   msg: InboundMessage
   reply: ReplyHandle
   appId: string
   instanceId: string
   identity: string
+  humanInput: ImHumanInput
   /** Taken back after a stop: its record already stands where it first arrived. */
   inputRecorded?: boolean
+  recordedInputIds?: readonly string[]
 }
 
 const STOPPED_UNREAD = 'stopped before it was read'
+
+function humanInputRefusal(input: ImHumanInput, conversationId = input.conversationId): string | null {
+  if (input.conversationId !== conversationId) return 'conversation changed'
+  const participants = getTeamService()?.participants
+  if (input.team && !participants) return 'collaboration services unavailable'
+  if (participants?.requestAllowed(input.requestId) === false) return 'request cancelled'
+  if (input.team && getTeamStore()?.recipientFences.accepts(input.team, input.team.recipientFence) !== true) return 'recipient changed'
+  return null
+}
 
 /** The reply path of a supplement taken back after a stop: its stream was already closed. */
 function withoutStream(reply: ReplyHandle): ReplyHandle {
@@ -266,6 +285,11 @@ function withoutStream(reply: ReplyHandle): ReplyHandle {
 
 const supplementBuffers = new Map<string, SupplementEntry[]>()
 const supplementDispatches = new Map<string, symbol>()
+
+/** Pending receiver-local records stay out of a replacement engine until their own delivery. */
+export function getPendingSupplementInputIds(conversationId: string): readonly string[] {
+  return (supplementBuffers.get(conversationId) ?? []).flatMap(entry => entry.recordedInputIds ?? [])
+}
 
 function forgetSupplements(conversationId: string, entries: readonly SupplementEntry[]): void {
   const removed = new Set(entries)
@@ -288,12 +312,28 @@ const supplementGate = createTurnGate<SupplementEntry[]>({
   getJobIdentity: entries => entries[0]?.identity,
   getActiveIdentity: getAppChatTurnIdentity,
   mergeJobs: jobs => jobs.flat(),
+  refreshJob: entries => {
+    const rejected = entries.filter(entry => {
+      const reason = humanInputRefusal(entry.humanInput)
+      if (reason) console.warn(`${LOG_TAG} Stale IM input discarded: conversation=${entry.humanInput.conversationId} request=${entry.humanInput.requestId} reason=${reason}`)
+      return reason !== null
+    })
+    if (!rejected.length) return entries
+    for (const entry of rejected) forgetSupplements(entry.humanInput.conversationId, [entry])
+    const kept = entries.filter(entry => !rejected.includes(entry))
+    if (!kept.length) return undefined
+    for (const entry of rejected) {
+      try { entry.reply.streaming?.dispose?.() }
+      catch (error) { console.warn(`${LOG_TAG} Stale supplement stream cleanup failed: conversation=${entry.humanInput.conversationId}`, error) }
+    }
+    return kept
+  },
   deliverMidTurn: (conversationId, entries) => {
     if (entries[0].identity !== 'owner' && entries.some(entry => entry.msg.attachments?.length)) return false
     if (!injectIntoAppChatBatch(conversationId, entries.map(entry => ({
-      text: supplementText(entry), images: entry.msg.images, inputRecorded: entry.inputRecorded,
+      text: supplementText(entry), images: entry.msg.images, inputRecorded: entry.inputRecorded, recordedInputIds: entry.recordedInputIds,
       personal: entry.identity === 'owner',
-    })), indexes => returnSupplements(conversationId, indexes.map(index => entries[index]), true))) return false
+    })), (indexes, recordedInputIds) => returnSupplements(conversationId, indexes.map(index => entries[index]), true, indexes.map(index => recordedInputIds?.[index] ?? [])))) return false
     forgetSupplements(conversationId, entries)
     for (const entry of entries) {
       try { entry.reply.streaming?.dispose?.() } catch (error) {
@@ -317,7 +357,6 @@ const supplementGate = createTurnGate<SupplementEntry[]>({
       .finally(release)
   },
 }, {
-  describeJob: entries => `IM messages=${entries.length}`,
   onDiscard: (entries, reason) => {
     for (const entry of entries) {
       try { entry.reply.streaming?.dispose?.() } catch (error) {
@@ -347,8 +386,12 @@ export function holdSupplementsAfterStop(conversationId: string): void {
 }
 
 /** A guest's messages taken back from a stopped turn wait for the next turn of this chat, answered by a one-shot reply. */
-function returnSupplements(conversationId: string, entries: readonly SupplementEntry[], recorded: boolean): void {
-  const returned = entries.map(entry => ({ ...entry, inputRecorded: entry.inputRecorded || recorded, reply: withoutStream(entry.reply) }))
+function returnSupplements(conversationId: string, entries: readonly SupplementEntry[], recorded: boolean, recordedInputIds: readonly (readonly string[])[] = []): void {
+  const returned = entries.map((entry, index) => ({
+    ...entry, inputRecorded: entry.inputRecorded || recorded,
+    recordedInputIds: [...new Set([...entry.recordedInputIds ?? [], ...recordedInputIds[index] ?? []])],
+    reply: withoutStream(entry.reply),
+  }))
   supplementBuffers.set(conversationId, [...returned, ...(supplementBuffers.get(conversationId) ?? [])])
   supplementGate.putBack(conversationId, [returned])
 }
@@ -358,9 +401,15 @@ function returnSupplements(conversationId: string, entries: readonly SupplementE
  * was written for them meanwhile): the owner's own words are void, kept in the
  * record and marked; a guest's wait for the next turn of this chat.
  */
-function handBackSupplements(conversationId: string, entries: readonly SupplementEntry[], records: readonly TranscriptMessage[]): void {
+function handBackSupplements(conversationId: string, entries: readonly SupplementEntry[], records: readonly TranscriptMessage[], recordedInputIds: readonly (string | undefined)[] = []): void {
   if (entries[0]?.identity !== 'owner') {
-    returnSupplements(conversationId, entries, records.length > 0)
+    let at = 0
+    const ids = entries.map(entry => {
+      if (entry.inputRecorded) return []
+      const inputId = recordedInputIds[at++]
+      return inputId ? [inputId] : []
+    })
+    returnSupplements(conversationId, entries, records.length > 0, ids)
     return
   }
   keepStoppedInputs(conversationId, records, records.length ? [] : entries
@@ -532,11 +581,13 @@ async function dispatchSupplementBatch(conversationId: string, entries: Suppleme
   const ownerList = permEnabled ? cfgForPerm?.owners ?? [] : []
   let effectiveFrom = last.msg.from
   let effectiveFromName = last.msg.fromName
+  let primary = last
   if (last.msg.chatType === 'group' && permEnabled && ownerList.length > 0) {
     const guestEntry = entries.find(
       (e) => e.msg.from && !ownerList.includes(e.msg.from)
     )
     if (guestEntry) {
+      primary = guestEntry
       effectiveFrom = guestEntry.msg.from
       effectiveFromName = guestEntry.msg.fromName ?? guestEntry.msg.from
     }
@@ -586,11 +637,13 @@ async function dispatchSupplementBatch(conversationId: string, entries: Suppleme
   // message arriving in between waits behind it instead of starting beside it.
   await dispatchInboundMessage(merged, last.reply, last.appId, last.instanceId, {
     skipBusyCheck: true,
+    humanInput: primary.humanInput,
     preBuiltMessageText: messageText,
     preBuiltSenderIdentity: senderIdentity,
     recordedMessages: entries.filter(entry => !entry.inputRecorded).map(entry => ({ content: supplementText(entry), images: entry.msg.images })),
     onSessionRetired,
-    onHeldBack: records => handBackSupplements(conversationId, entries, records),
+    recordedInputIds: entries.flatMap(entry => entry.recordedInputIds ?? []),
+    onHeldBack: (records, inputIds) => handBackSupplements(conversationId, entries, records, inputIds),
   }).catch((err) => {
     console.error(`${LOG_TAG} Supplement flush dispatch failed:`, err)
   })
@@ -603,12 +656,14 @@ async function dispatchSupplementBatch(conversationId: string, entries: Suppleme
 /** Internal options used by flushSupplementBuffer() for pre-merged dispatch. */
 interface DispatchOptions {
   skipBusyCheck?: boolean
+  humanInput?: ImHumanInput
   preBuiltMessageText?: string
   preBuiltSenderIdentity?: { id: string; name: string }
   recordedMessages?: import('./app-chat').AppChatRequest['recordedMessages']
+  recordedInputIds?: readonly string[]
   onSessionRetired?: () => void
   /** The pre-merged messages' own handling when a person's stop holds them back on their way. */
-  onHeldBack?: (records: readonly TranscriptMessage[]) => void
+  onHeldBack?: (records: readonly TranscriptMessage[], recordedInputIds?: readonly (string | undefined)[]) => void
 }
 
 /**
@@ -743,6 +798,9 @@ export async function dispatchInboundMessage(
   const conversationId = teamBacking
     ? buildTeamSessionKey(app.id, teamBacking.teamId, teamBacking.epochId)
     : buildImSessionKey(app.id, msg.channel, msg.chatType, msg.chatId)
+  const stopsOwnedCollaboration = isStopCommand(msg.body, msg.chatType) &&
+    resolveImPermission(instanceCfg, msg.from, msg.fromName ?? msg.from).isOwner &&
+    Boolean(getTeamService()?.getCollabForConversation(conversationId))
 
   // ── Reply scope check ──────────────────────────────────────────
   // Stopping a private turn remains possible after its question was answered.
@@ -751,7 +809,7 @@ export async function dispatchInboundMessage(
   const answersInDirectChat = !scopeCoversChat && msg.chatType === 'direct' &&
     resolveImPermission(instanceCfg, msg.from, msg.fromName ?? msg.from).isOwner &&
     (((isStopCommand(msg.body, msg.chatType) || isClearCommand(msg.body, msg.chatType)) &&
-      isAppChatConversationGenerating(conversationId)) ||
+      (isAppChatConversationGenerating(conversationId) || stopsOwnedCollaboration)) ||
       (!!instanceCfg && (instanceCfg.permissionEnabled ||
         receivesImQuestions(instanceCfg, registry?.findSession(app.id, msg.channel, msg.chatId))) &&
         hasOpenImQuestion(app.id, instanceCfg.teamId)))
@@ -804,7 +862,7 @@ export async function dispatchInboundMessage(
     const waiting = supplementBuffers.get(conversationId)?.length ?? 0
     const isActive = isAppChatConversationGenerating(conversationId)
     if (!isActive) holdSupplementsAfterStop(conversationId)
-    if (isActive) {
+    if (isActive || stopsOwnedCollaboration) {
       console.log(
         `${LOG_TAG} Stop command received: channel=${msg.channel}, chatId=${msg.chatId}, ` +
         `session=${conversationId}, waitingSupplements=${waiting}`
@@ -812,8 +870,11 @@ export async function dispatchInboundMessage(
       try {
         // Reaches a message still on its way to the engine as well as a turn
         // already running: both read as busy above, so both must be stoppable.
+        const stream = getImStreamHandle(conversationId)
+        const delivery = stream?.stopLongReply?.()
+        if (delivery) clearImStreamHandle(conversationId)
         await abortAppChatTurn(conversationId, 'user')
-        await reply.send('Generation stopped.')
+        if (!(await delivery)) await reply.send('Generation stopped.')
       } catch (err) {
         console.error(`${LOG_TAG} Failed to stop generation: session=${conversationId}`, err)
         await reply.send('Failed to stop generation.').catch(() => {})
@@ -865,12 +926,33 @@ export async function dispatchInboundMessage(
     return
   }
 
+  let humanInput = options.humanInput
+  if (!humanInput) {
+    const target = teamBacking ? { teamId: teamBacking.teamId, epochId: teamBacking.epochId, appId: app.id } : undefined
+    const store = target ? getTeamStore() : null
+    if (target && !store) {
+      console.warn(`${LOG_TAG} IM input refused: conversation=${conversationId} reason=team store unavailable`)
+      await reply.send('This team is temporarily unavailable. Please try again shortly.').catch(() => {})
+      return
+    }
+    humanInput = { requestId: randomUUID(), conversationId,
+      ...(target ? { team: { ...target, recipientFence: store!.recipientFences.read(target) } } : {}) }
+  }
+  const inputRefusal = humanInputRefusal(humanInput, conversationId)
+  if (inputRefusal) {
+    console.warn(`${LOG_TAG} IM input discarded: conversation=${conversationId} request=${humanInput.requestId} reason=${inputRefusal}`)
+    try { reply.streaming?.dispose?.() }
+    catch (error) { console.warn(`${LOG_TAG} Stale IM stream cleanup failed: conversation=${conversationId}`, error) }
+    return
+  }
+  const acceptedInput = humanInput
+
   // ── Supplement buffering (busy → buffer, flush after generation ends) ──
   // "Busy" covers an autonomous turn too: starting a round while one is running
   // would let that turn claim this message's round and answer the wrong thing.
   if (!options.skipBusyCheck && isAppChatConversationGenerating(conversationId)) {
     const permission = resolveImPermission(instanceCfg, msg.from, msg.fromName ?? msg.from)
-    const entry: SupplementEntry = { msg, reply, appId, instanceId, identity: appChatMessageIdentity(permission) }
+    const entry: SupplementEntry = { msg, reply, appId, instanceId, identity: appChatMessageIdentity(permission), humanInput: acceptedInput }
     const buffer = supplementBuffers.get(conversationId) ?? []
     buffer.push(entry)
     supplementBuffers.set(conversationId, buffer)
@@ -1061,9 +1143,9 @@ export async function dispatchInboundMessage(
   if (processingNotice) pendingProcessingNotices.set(conversationId, settleProcessingNotice)
 
   // A person's stop held this message back before the engine got it.
-  const handBack = (records: readonly TranscriptMessage[]): void => {
-    if (options.onHeldBack) options.onHeldBack(records)
-    else handBackSupplements(conversationId, [{ msg, reply, appId, instanceId, identity: appChatMessageIdentity(imPermission) }], records)
+  const handBack = (records: readonly TranscriptMessage[], inputIds?: readonly (string | undefined)[]): void => {
+    if (options.onHeldBack) options.onHeldBack(records, inputIds)
+    else handBackSupplements(conversationId, [{ msg, reply, appId, instanceId, identity: appChatMessageIdentity(imPermission), humanInput: acceptedInput }], records, inputIds)
   }
 
   // Listener startup may await; the existing hold keeps supplements and stop/clear safe.
@@ -1107,6 +1189,8 @@ export async function dispatchInboundMessage(
       return
     }
     await sendAppChatMessage({
+      humanInput: true,
+      collaborationRequestId: acceptedInput.requestId,
       turnStart,
       onSessionRetired: options.onSessionRetired,
       onHeldBack: handBack,
@@ -1115,6 +1199,7 @@ export async function dispatchInboundMessage(
       message: messageText,
       recorded: { content: recordedMessage },
       recordedMessages: options.recordedMessages,
+      recordedInputIds: options.recordedInputIds,
       conversationId,
       images: msg.images,
       attachedFiles: msg.attachments?.map(a => a.localPath),
@@ -1128,7 +1213,8 @@ export async function dispatchInboundMessage(
       // guest's: whatever this turn sets in motion — a teammate it is handed to,
       // a check, a question — stays a guest's request.
       ...(teamBacking
-        ? { teamContext: isOwner ? teamBacking.teamContext : { ...teamBacking.teamContext, origin: 'guest' as const } }
+        ? { teamContext: { ...teamBacking.teamContext, requestId: acceptedInput.requestId, recipientFence: acceptedInput.team?.recipientFence,
+          ...(!isOwner ? { origin: 'guest' as const } : {}) } }
         : {}),
 
       // IM has no Deep Thinking toggle, so replies take the same extended
@@ -1162,6 +1248,14 @@ export async function dispatchInboundMessage(
           }
         : undefined,
 
+      onWorkProgress: reply.streaming?.updateWork
+        ? event => {
+            reply.streaming!.updateWork!(event).catch((error: Error) => {
+              console.error(`${LOG_TAG} Work update failed: channel=${reply.channel}, chatId=${reply.chatId}`, error)
+            })
+          }
+        : undefined,
+
       // Use streaming.finish when available, else fall back to one-shot send
       onReply: (finalContent: string, ending?: AppChatTurnEnding) => {
         settleProcessingNotice()
@@ -1182,7 +1276,7 @@ export async function dispatchInboundMessage(
         // Handed over whole: what one message can carry is the channel's to
         // know, and it sends a longer answer in parts.
         const replyText = ending
-          ? withTurnEndingNote(finalContent, ending)
+          ? imTurnReply(finalContent, ending)
           : finalContent.trim() ? finalContent : EMPTY_RESPONSE_NOTICE
         const sendFn = reply.streaming
           ? () => reply.streaming!.finish(replyText)
@@ -1217,6 +1311,8 @@ export async function dispatchInboundMessage(
     }
   } finally {
     settleProcessingNotice()
+    // A turn that only asked an out-of-band question can end without a normal text reply.
+    if (reply.streaming?.updateWork) reply.streaming.dispose?.()
     turnStart.end()
   }
 }

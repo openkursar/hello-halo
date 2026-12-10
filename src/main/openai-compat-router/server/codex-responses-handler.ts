@@ -16,23 +16,14 @@ import {
 } from '../converters'
 import { streamOpenAIChatToAnthropic } from '../stream'
 import { proxyFetch } from '../../services/proxy-fetch'
+import { parseProxyRequired } from '../../../shared/constants/proxy-required'
 import { getEndpointUrlError, isValidEndpointUrl } from './api-type'
+import { getUpstreamError } from './error-response'
 import { applyProviderAdapter, type AdapterContext } from './provider-adapters'
 import { deferInputTokensEstimate, fillResponseUsageFallback } from '../utils/usage-estimator'
 import { pickSessionAffinityHeaders, pickSessionId } from '../utils'
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000
-
-const STATUS_ERROR_MAP: Record<number, string> = {
-  400: 'invalid_request_error',
-  401: 'authentication_error',
-  403: 'permission_error',
-  404: 'not_found_error',
-  413: 'request_too_large',
-  429: 'rate_limit_error',
-  500: 'api_error',
-  529: 'overloaded_error'
-}
 
 export interface CodexResponsesRequest {
   model?: string
@@ -52,7 +43,8 @@ async function fetchUpstream(
   body: unknown,
   timeoutMs: number,
   signal?: AbortSignal,
-  customHeaders?: Record<string, string>
+  customHeaders?: Record<string, string>,
+  guarded = false
 ): Promise<globalThis.Response> {
   const controller = new AbortController()
   const timeout = setTimeout(() => {
@@ -68,7 +60,8 @@ async function fetchUpstream(
       }
     }
     headers['Content-Type'] = 'application/json'
-    if (!headers['Authorization']) {
+    // Under any case: fetch would send both spellings as one comma-joined value.
+    if (!Object.keys(headers).some(key => key.toLowerCase() === 'authorization')) {
       headers['Authorization'] = `Bearer ${apiKey}`
     }
 
@@ -77,31 +70,9 @@ async function fetchUpstream(
       headers,
       body: JSON.stringify(body),
       signal: signal ?? controller.signal
-    })
+    }, { guarded })
   } finally {
     clearTimeout(timeout)
-  }
-}
-
-function getErrorTypeFromStatus(status: number): string {
-  return STATUS_ERROR_MAP[status] || 'api_error'
-}
-
-function getUpstreamError(status: number, errorText: string): { type: string; message: string } {
-  try {
-    const json = JSON.parse(errorText)
-    if (json?.error?.type) {
-      return { type: json.error.type, message: json.error.message || '' }
-    }
-    if (json?.error?.message) {
-      return { type: json.error.type || getErrorTypeFromStatus(status), message: json.error.message }
-    }
-  } catch {
-    // Not JSON, ignore.
-  }
-  return {
-    type: getErrorTypeFromStatus(status),
-    message: errorText || `HTTP ${status}`
   }
 }
 
@@ -624,6 +595,13 @@ export async function handleResponsesRequest(
   const { debug = false, timeoutMs = DEFAULT_TIMEOUT_MS, sdkHeaders } = options
   const { url: backendUrl, key: apiKey, headers: customHeaders, apiType: configApiType, adapterId } = config
 
+  if (configApiType !== undefined && configApiType !== 'chat_completions' && configApiType !== 'responses') {
+    console.warn('[CodexResponsesHandler] Unsupported upstream protocol refused', {
+      apiType: configApiType === 'anthropic_passthrough' || configApiType === 'kiro' ? configApiType : 'unknown',
+    })
+    return sendResponsesError(res, 400, 'invalid_request_error', 'Codex supports only OpenAI-compatible Chat Completions and Responses upstream protocols.')
+  }
+
   if (!isValidEndpointUrl(backendUrl)) {
     return sendResponsesError(res, 400, 'invalid_request_error', getEndpointUrlError(backendUrl))
   }
@@ -784,10 +762,10 @@ export async function handleResponsesRequest(
   }
 
   try {
-    const upstreamResp = await fetchUpstream(backendUrl, apiKey, openaiRequest, timeoutMs, undefined, requestHeaders)
+    const upstreamResp = await fetchUpstream(backendUrl, apiKey, openaiRequest, timeoutMs, undefined, requestHeaders, config.proxyGuard === true)
     if (!upstreamResp.ok) {
       const errorText = await upstreamResp.text().catch(() => '')
-      const { type, message } = getUpstreamError(upstreamResp.status, errorText)
+      const { type, message } = getUpstreamError(upstreamResp.status, errorText, apiKey)
       return sendResponsesError(res, upstreamResp.status, type, message)
     }
 
@@ -817,7 +795,10 @@ export async function handleResponsesRequest(
     fillResponseUsageFallback(anthropicResponse, anthropicRequest)
     res.json(anthropicToCodexResponse(anthropicResponse, anthropicRequest.model, toolNamespaceMap))
   } catch (error: any) {
-    return sendResponsesError(res, 500, 'api_error', error?.message || String(error))
+    const message = error?.message || String(error)
+    // A client-error status, so the engine does not retry a refusal only the user can lift.
+    if (parseProxyRequired(message)) return sendResponsesError(res, 403, 'proxy_required_error', message)
+    return sendResponsesError(res, 500, 'api_error', message)
   }
 }
 
@@ -911,7 +892,7 @@ function createCodexAnthropicStreamBridge(
   let tool: { index: number; id: string; name: string; args: string } | null = null
   let textItem: { index: number; id: string; text: string } | null = null
   let reasoning: { index: number; id: string; text: string } | null = null
-  let completed = false
+  let finished = false
 
   const bridge = Object.create(res)
   bridge.write = (chunk: unknown) => {
@@ -919,6 +900,7 @@ function createCodexAnthropicStreamBridge(
     const parts = buffer.split('\n\n')
     buffer = parts.pop() || ''
     for (const part of parts) {
+      if (finished) break
       const dataLine = part.split('\n').find((line) => line.startsWith('data:'))
       const data = dataLine?.slice(5).trim()
       if (!data || data === '[DONE]') continue
@@ -928,7 +910,7 @@ function createCodexAnthropicStreamBridge(
         tool = state.tool
         textItem = state.textItem
         reasoning = state.reasoning
-        if (event.type === 'message_stop') completed = true
+        if (event.type === 'message_stop' || event.type === 'error') finished = true
       } catch {
         // Ignore malformed generated SSE chunks.
       }
@@ -936,11 +918,13 @@ function createCodexAnthropicStreamBridge(
     return true
   }
   bridge.end = () => {
-    if (!completed) {
-      writeCodexSse(res, 'response.completed', {
-        type: 'response.completed',
-        response: { id: `resp_${Date.now()}`, model, status: 'completed' },
+    if (!finished) {
+      console.warn(`[CodexResponsesHandler] Converted stream ended without a terminal event (model=${model})`)
+      writeCodexSse(res, 'response.failed', {
+        type: 'response.failed',
+        response: { error: { message: 'The model response ended before completion. Please retry.' } },
       })
+      finished = true
     }
     res.end()
     return bridge
@@ -994,6 +978,15 @@ function streamAnthropicEventToCodex(
   state: CodexStreamBridgeState,
   toolNamespaceMap: CodexToolNamespaceMap,
 ): CodexStreamBridgeState {
+  if (event.type === 'error') {
+    const error = event.error
+    writeCodexSse(res, 'response.failed', {
+      type: 'response.failed',
+      response: { error: { message: error?.message || 'The model response failed. Please retry.' } },
+    })
+    return { tool: null, textItem: null, reasoning: null }
+  }
+
   if (event.type === 'message_start') {
     writeCodexSse(res, 'response.created', { type: 'response.created', response: { id: event.message?.id || `resp_${Date.now()}`, model } })
     return state

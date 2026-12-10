@@ -39,7 +39,9 @@
 import { createSdkMcpServer } from '../agent/resolved-sdk'
 import { browserContext, type BrowserContext } from './context'
 import { buildAllTools } from './tools'
+import type { ScriptReadRefusal } from './tools/script'
 import { installDownloadHandler } from './download-handler'
+import { AI_BROWSER_DESCRIPTION, AI_BROWSER_INSTRUCTIONS } from './guidance'
 
 /**
  * Create AI Browser SDK MCP Server.
@@ -56,8 +58,9 @@ import { installDownloadHandler } from './download-handler'
  *   relative skill paths (e.g. ".claude/skills/xhs-search/index.js") resolve
  *   correctly. Stored on ctx.workDir; defaults to process.cwd() at use-time
  *   when omitted.
+ * @param scriptReadRefusal - Checks the current turn's permission on a resolved script before it is read.
  */
-export function createAIBrowserMcpServer(scopedContext?: BrowserContext, workDir?: string) {
+export function createAIBrowserMcpServer(scopedContext?: BrowserContext, workDir?: string, scriptReadRefusal?: ScriptReadRefusal) {
   // ── Session-level side effects (idempotent) ──────────────────────
   // Register the will-download handler on persist:browser session so
   // AI-initiated downloads are saved silently (no Save-As dialog).
@@ -68,10 +71,24 @@ export function createAIBrowserMcpServer(scopedContext?: BrowserContext, workDir
   if (workDir !== undefined) {
     ctx.workDir = workDir
   }
-  const tools = buildAllTools(ctx)
-  return createSdkMcpServer({
+  const tools = buildAllTools(ctx, scriptReadRefusal)
+  const server = createSdkMcpServer({
     name: 'ai-browser',
     version: '1.0.0',
+    description: AI_BROWSER_DESCRIPTION,
+    instructions: AI_BROWSER_INSTRUCTIONS,
     tools
   })
+  serverContexts.set(server, ctx)
+  return server
+}
+
+const serverContexts = new WeakMap<object, BrowserContext>()
+
+/**
+ * The browser a mounted AI Browser server acts on, or undefined for any other
+ * value. Lets a session's other capabilities follow the same browser as its tools.
+ */
+export function browserContextOfServer(server: unknown): BrowserContext | undefined {
+  return typeof server === 'object' && server !== null ? serverContexts.get(server) : undefined
 }

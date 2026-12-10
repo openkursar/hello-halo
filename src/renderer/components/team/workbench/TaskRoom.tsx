@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, AlertCircle, ArrowRight, Pencil, Check, X } from 'lucide-react'
 import type { RosterMember, TeamConversation, TeamDetail } from '../../../../shared/apps/team-types'
-import { isRemoteMember } from '../../../../shared/apps/team-types'
+import { parseSpaceCoordinatorAppId } from '../../../../shared/apps/team-types'
 import { useTeamStore } from '../../../stores/team.store'
 import { useAppsStore } from '../../../stores/apps.store'
 import { useTeamViewPrefsStore } from '../../../stores/team-view-prefs.store'
 import { useTranslation } from '../../../i18n'
 import { TeamSessionChat } from '../TeamSessionChat'
+import { TeamTurnView } from '../../chat/TeamTurnNotice'
 import { useTaskDecisions } from './useTaskDecisions'
 import { decisionHasReceipt, isTeamBackgroundTurn } from './model'
 import type { TaskBoardState } from './useTaskBoard'
@@ -14,17 +15,20 @@ import { TaskConversation } from './TaskConversation'
 import { ExecutionStatus } from './ExecutionStatus'
 import { TaskStartGuide } from './TaskStartGuide'
 import { AutomationAvatar } from '../../apps/AutomationAvatar'
+import { ownedTaskMembers } from './members'
+import { navigateToConversation } from '../../../utils/conversation-navigation'
 
-export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreated, onActivity, boardState, decisionTarget, tasks, onTask, onExecution }: {
+export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreated, onActivity, boardState, decisionTarget, tasks, onTask, onExecution, blocked = false }: {
+  blocked?: boolean
   detail: TeamDetail; task: TeamConversation | null; selectedAppId: string | null; onSelectMember: (member: RosterMember) => void
   onCreated: (id: string) => void; onActivity: (activityId?: string) => void; boardState: TaskBoardState; decisionTarget?: string; tasks: TeamConversation[]; onTask: (id: string, decisionEntry?: boolean) => void; onExecution: (appId: string) => void
 }) {
   const { t } = useTranslation()
   const apps = useAppsStore(s => s.apps)
-  const own = useMemo(() => detail.members.filter(m => !isRemoteMember(m) && apps.some(app => app.id === m.appId)), [detail.members, apps])
+  const own = useMemo(() => ownedTaskMembers(detail, apps), [detail, apps])
   const ids = useMemo(() => own.map(m => m.appId), [own])
   const setDefault = useTeamViewPrefsStore(s => s.setDefaultMember)
-  const appId = selectedAppId
+  const appId = selectedAppId && !parseSpaceCoordinatorAppId(selectedAppId) ? selectedAppId : null
   const member = detail.roster.find(m => m.appId === appId)
   const epochId = task?.epochId ?? null
   const [renaming, setRenaming] = useState(false)
@@ -81,8 +85,8 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
     }} className="block min-h-8 rounded text-left text-xs text-primary hover:underline">{t('Return to your conversation with {{name}}', { name: detail.roster.find(item => item.appId === lastConversation.appId)?.memberName ?? t('Former member') })} →</button>}
     {otherDecisions.slice(0, 2).map(entry => <button key={entry.entryId} onClick={() => onTask(entry.epochId!, true)} className="block min-h-8 rounded text-left text-xs text-halo-warning hover:underline">{t('Needs your answer in {{task}}', { task: tasks.find(item => item.epochId === entry.epochId)?.label ?? t('Another task') })} →</button>)}
   </div>
-  const timeline = (messages: import('../../../types').Message[], liveThoughts: import('../../../types').Thought[] = []) => <>
-    <TaskConversation messages={messages} activities={boardState.activities} epochId={epochId} appId={appId ?? undefined} detail={detail} showEmpty={!!appId && !!epochId && !boardState.failed && !!boardState.board} onActivity={onActivity}
+  const timeline = (messages: import('../../../types').Message[], liveThoughts: import('../../../types').Thought[] = [], endingShownBelow?: string) => <>
+    <TaskConversation messages={messages} endingShownBelow={endingShownBelow} activities={boardState.activities} epochId={epochId} appId={appId ?? undefined} detail={detail} showEmpty={!!appId && !!epochId && !boardState.failed && !!boardState.board} onActivity={onActivity}
       taskCompleted={!!task?.completed} emptyActions={emptyActions} onHumanConversation={rememberConversation} focusDecision={focusedDecision} onDecisionFocused={() => setFocusedDecision(null)} decisions={decisions.filter(entry => (entry.appId === appId || !ids.includes(entry.appId)) && !decisionHasReceipt(entry, liveThoughts))} onAnswered={entry => { decisionHistory.answered(entry); refresh() }} />
     {epochId && member && appId && isTeamBackgroundTurn(messages) && <ExecutionStatus teamId={detail.team.id} epochId={epochId} appId={appId} remote={member.sameMachine === false} busy={!!member.busy?.some(row => row.epochId === epochId)} latestResult={[...messages].reverse().find(message => message.role === 'assistant')} onOpen={() => onExecution(appId)} />}
   </>
@@ -91,7 +95,7 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
   </span> : undefined
   const picker = member && !task?.readonly && ids.includes(member.appId) && own.length > 1 ? <label className="flex min-w-0 items-center gap-1.5 rounded-lg border border-border bg-background pl-1.5 text-xs">
     <span className="shrink-0"><AutomationAvatar name={member.memberName} size={20} /></span>
-    <select aria-label={t('Choose which of your digital humans to talk to')} title={member.memberName} value={appId ?? ''} onChange={event => {
+    <select aria-label={t('Choose who to talk to')} title={member.memberName} value={appId ?? ''} onChange={event => {
       setDefault(detail.team.id, event.target.value)
       const target = detail.roster.find(item => item.appId === event.target.value)
       if (target) onSelectMember(target)
@@ -99,7 +103,10 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
       {own.map(m => <option key={m.appId} value={m.appId}>{m.memberName}</option>)}
     </select>
   </label> : memberLabel
-  return <section className="flex h-full min-h-0 min-w-0 flex-col" aria-label={t('Task room')}>
+  const memberName = member?.memberName
+  const localLimit = member?.sameMachine === true
+  const turnView = useMemo(() => memberName ? { name: memberName, local: localLimit } : null, [memberName, localLimit])
+  return <TeamTurnView.Provider value={turnView}><section className="flex h-full min-h-0 min-w-0 flex-col" aria-label={t('Task room')}>
     <header className="flex min-h-14 shrink-0 items-center gap-2 border-b border-border px-4 py-2">
       {renaming ? <form className="flex min-w-0 flex-1 items-center gap-2" onSubmit={event => { event.preventDefault(); void saveTitle() }}>
         <input autoFocus aria-label={t('Task title')} maxLength={200} value={title} onChange={event => setTitle(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); setRenaming(false); setRenameError(false) } }} className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 text-sm" />
@@ -109,14 +116,18 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
       {task?.completed && <span className="text-xs text-muted-foreground">{t('Completed')}</span>}
       {task && <button onClick={() => onActivity()} className={`flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1.5 text-xs ${pending.length ? 'border-halo-warning/30 text-halo-warning' : task.active ? 'border-halo-success/30 text-halo-success' : 'border-border text-muted-foreground'}`}><Activity size={14} />{t('Task activity')}{pending.length > 0 && <span>{pending.length}</span>}</button>}
     </header>
+    {task?.kind === 'collab' && <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2 text-xs text-muted-foreground">
+      <span>{t('Main chat')}</span>
+      {task.sourceConversation && <button onClick={() => navigateToConversation(task.sourceConversation!.spaceId, task.sourceConversation!.conversationId)} className="min-h-8 rounded text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{t('Return to conversation')} →</button>}
+    </div>}
     {boardState.failed && <p role="alert" className="px-4 py-2 text-xs text-halo-warning">{t('Could not load collaboration updates.')} <button className="underline" onClick={boardState.retry}>{t('Retry')}</button></p>}
     {decisionHistory.failed && <p role="alert" className="px-4 py-2 text-xs text-halo-warning">{t('Could not load decision history.')} <button onClick={decisionHistory.retry} className="underline">{t('Retry')}</button></p>}
     {renameError && <p role="alert" className="p-2 text-xs text-destructive">{t('Could not rename this task. Please try again.')}</p>}
-    {task?.readonly && <p className="shrink-0 border-b border-border px-4 py-2 text-xs text-muted-foreground">{task.kind === 'im' ? t('External conversation is read-only. Internal decisions can be answered here.') : t('Run history is read-only. Internal decisions can be answered here.')}</p>}
+    {task?.readonly && task.kind !== 'collab' && <p className="shrink-0 border-b border-border px-4 py-2 text-xs text-muted-foreground">{task.kind === 'im' ? t('External conversation is read-only. Internal decisions can be answered here.') : t('Run history is read-only. Internal decisions can be answered here.')}</p>}
     {(task?.readonly || !appId) && <div className="shrink-0 px-3">{reminder}</div>}
     {appId && member ? <TeamSessionChat key={appId}
       appId={appId} spaceId={apps.find(app => app.id === appId)?.spaceId ?? member.spaceId ?? ''}
-      teamId={detail.team.id} epochId={epochId} isRemote={member.sameMachine === false} ownerName={member.owner} readonly={task?.readonly || member.sameMachine === false}
+      teamId={detail.team.id} epochId={epochId} isRemote={member.sameMachine === false} ownerName={member.owner} readonly={blocked || task?.readonly || !ids.includes(appId)}
       readonlyMessage={member.sameMachine === false
         ? member.owner ? t('Viewing {{name}}’s work. Only {{owner}} can send messages.', { name: member.memberName, owner: member.owner }) : t('Viewing this teammate’s digital human. Only its owner can send messages.')
         : t('This task is read-only.')}
@@ -130,6 +141,6 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
       emptyContent={<TaskStartGuide tasks={tasks} onTask={onTask} />}
       emptyTitle={task ? t('No messages yet') : t('What would you like the team to do?')}
       emptyHint={task ? undefined : t('Send your first message to create a task. Your digital human will coordinate with the team.')}
-    /> : <div className="min-h-0 flex-1 overflow-y-auto p-4">{timeline([])}<p className="mt-6 text-center text-sm text-muted-foreground">{t('Bring one of your digital humans into this team to start talking.')}</p></div>}
-  </section>
+    /> : <div className="min-h-0 flex-1 overflow-y-auto p-4">{timeline([])}<p className="mt-6 text-center text-sm text-muted-foreground">{task && !boardState.board && !boardState.failed ? t('Loading task…') : t('Bring one of your digital humans into this team to start talking.')}</p></div>}
+  </section></TeamTurnView.Provider>
 }

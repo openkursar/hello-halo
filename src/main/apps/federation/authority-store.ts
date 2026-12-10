@@ -57,6 +57,8 @@ export class AuthorityStore implements IAuthorityStore {
   private readonly stmtHasFid: Database.Statement
   private readonly stmtListAfter: Database.Statement
   private readonly stmtPruneBefore: Database.Statement
+  private readonly stmtTruncateAfter: Database.Statement
+  private readonly stmtFirstSeqAboveTerm: Database.Statement
   private readonly stmtCountByTask: Database.Statement
   private readonly stmtLogStats: Database.Statement
   private readonly stmtGetAuthority: Database.Statement
@@ -87,6 +89,12 @@ export class AuthorityStore implements IAuthorityStore {
     `)
     this.stmtPruneBefore = db.prepare(`
       DELETE FROM blackboard_replication_log WHERE office_id = ? AND seq <= ?
+    `)
+    this.stmtTruncateAfter = db.prepare(`
+      DELETE FROM blackboard_replication_log WHERE office_id = ? AND seq > ?
+    `)
+    this.stmtFirstSeqAboveTerm = db.prepare(`
+      SELECT MIN(seq) AS m FROM blackboard_replication_log WHERE office_id = ? AND term > ?
     `)
     this.stmtCountByTask = db.prepare(`
       SELECT COUNT(*) AS c FROM blackboard_replication_log WHERE office_id = ? AND task_id = ?
@@ -145,6 +153,14 @@ export class AuthorityStore implements IAuthorityStore {
 
   pruneLogBefore(officeId: string, beforeSeq: number): number {
     return this.stmtPruneBefore.run(officeId, beforeSeq).changes
+  }
+
+  truncateLogAfter(officeId: string, afterSeq: number): number {
+    return this.stmtTruncateAfter.run(officeId, afterSeq).changes
+  }
+
+  getFirstSeqAboveTerm(officeId: string, term: number): number | null {
+    return (this.stmtFirstSeqAboveTerm.get(officeId, term) as { m: number | null }).m
   }
 
   countByTaskId(officeId: string, taskId: string): number {

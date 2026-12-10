@@ -48,4 +48,13 @@ export class PlaneQueue<T> {
   size(plane: FederationPlane): number {
     return this.items.get(plane)?.length ?? 0
   }
+
+  /** Drop everything queued; returns how many frames were dropped. */
+  clear(): number {
+    let dropped = 0
+    for (const queue of this.items.values()) dropped += queue.length
+    this.items.clear()
+    this.bytes.clear()
+    return dropped
+  }
 }

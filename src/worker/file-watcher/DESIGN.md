@@ -32,7 +32,10 @@ events through `watcher-host.addFsEventsHandler` (automation file triggers).
    worker logs any `unhandledRejection` instead of exiting. A crash that still
    happens is restarted with exponential backoff (1 s doubling, 30 s max) and
    at most 5 restarts per 5 minutes; past that the worker is forked again only
-   when a caller next needs it.
+   when a caller next needs it. When the IPC channel closes without SIGTERM
+   (main crashed or was force-quit) the worker stops its watchers and exits
+   non-zero, so a host that is still alive takes the same backoff restart;
+   a requested stop (SIGTERM / SIGINT) exits 0.
 3. **Bursts are bounded at every hop.**
    - stat: at most 32 in flight (`MAX_CONCURRENT_STATS`), across batches.
    - worker → main: `fs-events` messages of at most 500 events; more than
@@ -70,7 +73,12 @@ events through `watcher-host.addFsEventsHandler` (automation file triggers).
      3 spaces stay cached; beyond that the least recently used, unheld first,
      is evicted — this bounds what a client that never releases leaves.
    - Reconciliation (rescan of loaded directories) runs for the space a client
-     shows when its window regains focus, not for every cached space.
+     shows when its window regains focus, not for every cached space. On the
+     refresh button and on focus (at most every 2 s) the tree then lists the
+     root and every open or loaded folder again and applies only the listings
+     that differ from what it shows, so a tree whose copy drifted from main's
+     (an update lost or applied out of order) is corrected without a restart;
+     when nothing differs nothing is re-rendered.
 7. **File queries never ship the listing.** Each watched space has a path
    index in the worker (`path-index.ts`): built breadth-first in the
    background (8 reads in flight, yielding every 2,000 entries), capped at
@@ -81,5 +89,31 @@ events through `watcher-host.addFsEventsHandler` (automation file triggers).
    on demand while open. `listArtifacts(spaceId, maxDepth)` is served from
    the same index (≤ 20,000 entries).
 8. **The tree holds what is open.** Collapsing a folder drops its loaded
-   subtree (`components/artifact/tree-index.ts` `unloadSubtree`); updates for
-   a collapsed folder are ignored and it is fetched again on expand.
+   subtree, an empty one included (`components/artifact/tree-index.ts`
+   `unloadSubtree`); updates for a collapsed folder are ignored and it is
+   fetched again on expand. A listing that arrives after an update replaced
+   the folder's node fills the node the tree holds then. A loaded folder
+   reported as added again (deleted and made again within one update) is
+   listed again. A row being named (New File / New Folder) is in no listing:
+   updates keep it in place, creating inside a folder not listed yet lists
+   it first, and once the disk has it the row becomes an ordinary unloaded
+   one (`settleCreated`). Row ids carry a per-worker-process token, so a
+   restarted worker never hands out ids the tree still shows.
+9. **A directory that cannot be read is not an empty one.** Clients replace a
+   folder's children with the listing they get, so a failed scan rejects with
+   the OS code and never answers `[]`; listing APIs then report a failure and
+   the tree keeps what it shows. Reconcile keeps the cached listing of a
+   directory it could not read (timeout, permission, busy disk, worker
+   restart), logging one line per run, and drops only one that is gone
+   (`ENOENT` / `ENOTDIR`); a gone space folder lists as empty and stays
+   checked. A listing that failed is not cached but stays on the reconcile
+   list, so the next refresh or window focus reads it again. A folder the
+   tree shows open without children (its listing failed) takes the listing
+   main sends, and a resync re-lists it with the loaded ones.
+10. **Watching never opens a console window.** Every `@parcel/watcher`
+    subscription names its backend (`shared/watcher-backend.ts`, also used by
+    the knowledge-base watcher in main). On Windows the default backend probes
+    for Watchman with `_popen` (cmd.exe), which no `windowsHide` reaches, so a
+    process without a console flashes a window at each first subscription —
+    every return to a space, since holds are released on leave. Guarded by
+    `tests/unit/architecture/windows-console.guard.test.ts`.

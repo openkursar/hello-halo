@@ -96,6 +96,24 @@ describe('owner and authority wake boundary', () => {
       outcome: { kind: 'result', content: 'verified result' } }))
   })
 
+  it.each([true, false])('keeps the original sender and forwards one late outcome after its relay wait (supports notice: %s)', async supportsWait => {
+    const h = harness()
+    let finish!: (response: { finalMessage: string }) => void
+    h.ownerRun.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const wake = h.request()
+    if (supportsWait) Object.assign(wake.request, { acceptsReceiptWait: true })
+    h.send(wake)
+    await vi.advanceTimersByTimeAsync(10 * 60_000 + 1)
+    const receipts = () => h.callerReplies.filter(frame => frame.kind === 'turn-complete' || frame.kind === 'turn-wait')
+    expect(receipts()).toEqual(supportsWait ? [{ kind: 'turn-wait', officeId: OFFICE, correlationId: wake.correlationId, waitMs: 600000 }] : [])
+    h.send(wake)
+    expect(h.ownerRun).toHaveBeenCalledOnce()
+    finish({ finalMessage: 'original result delivered late' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(receipts().filter(frame => frame.kind === 'turn-complete')).toEqual([{ kind: 'turn-complete', officeId: OFFICE, correlationId: wake.correlationId, outcome: { kind: 'result', content: 'original result delivered late' } }])
+    expect(h.hostRun).not.toHaveBeenCalled()
+  })
+
   it('refuses a private default-chat key before local execution or cross-node forwarding', () => {
     const h = harness()
     const frame = h.request()

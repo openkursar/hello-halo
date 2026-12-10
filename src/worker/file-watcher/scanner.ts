@@ -44,9 +44,12 @@ const FILE_ICON_IDS: Record<string, string> = {
 
 // --- Helpers ---
 
+// Unique across worker restarts: clients keep the ids of rows they already
+// show, so a restarted worker counting from 1 again would hand those out twice.
+const ID_PREFIX = `artifact-${Math.random().toString(36).slice(2, 8)}-`
 let idCounter = 0
 export function generateId(): string {
-  return `artifact-${++idCounter}`
+  return `${ID_PREFIX}${++idCounter}`
 }
 
 export function getFileIconId(ext: string): string {
@@ -180,31 +183,30 @@ export function createTreeNodeFromArtifact(
 
 // --- Directory scanning ---
 
+/**
+ * A directory that cannot be read rejects with the read error and its OS
+ * `code` (ENOENT: not there), never resolves as empty: callers apply a
+ * listing as the directory's whole content.
+ */
 export async function scanDirectoryTreeShallow(
   dirPath: string,
   rootPath: string,
   depth: number,
   ig: Ignore | null
 ): Promise<CachedTreeNode[]> {
+  const entries = await fs.readdir(dirPath, { withFileTypes: true })
+  entries.sort((a, b) => {
+    if (a.isDirectory() && !b.isDirectory()) return -1
+    if (!a.isDirectory() && b.isDirectory()) return 1
+    return a.name.localeCompare(b.name)
+  })
+
   const nodes: CachedTreeNode[] = []
-
-  try {
-    const entries = await fs.readdir(dirPath, { withFileTypes: true })
-    entries.sort((a, b) => {
-      if (a.isDirectory() && !b.isDirectory()) return -1
-      if (!a.isDirectory() && b.isDirectory()) return 1
-      return a.name.localeCompare(b.name)
-    })
-
-    for (const entry of entries) {
-      if (shouldHide(entry.name)) continue
-      const entryRelative = relative(rootPath, join(dirPath, entry.name))
-      if (ig && isIgnored(ig, entryRelative)) continue
-      nodes.push(createTreeNodeFromDirent(entry, dirPath, entryRelative, depth))
-    }
-  } catch (error) {
-    console.error(`[Scanner] Failed to scan tree ${dirPath}:`, error)
+  for (const entry of entries) {
+    if (shouldHide(entry.name)) continue
+    const entryRelative = relative(rootPath, join(dirPath, entry.name))
+    if (ig && isIgnored(ig, entryRelative)) continue
+    nodes.push(createTreeNodeFromDirent(entry, dirPath, entryRelative, depth))
   }
-
   return nodes
 }

@@ -1,0 +1,180 @@
+version: 1
+id: settings.network
+module: settings
+title:
+  en: Apply the intended proxy settings
+  zh: 应用预期代理设置
+story:
+  en: I can choose network routing and understand which services use it.
+  zh: 我能选择网络代理，并理解哪些服务会使用。
+basis: observed
+references:
+  - src/renderer/components/settings/SystemSection.tsx
+  - src/renderer/components/settings/ProxyBypassField.tsx
+  - src/main/services/proxy-fetch.ts
+  - src/main/services/proxy-policy.ts
+  - tests/e2e/specs/browser-view-reveal.spec.ts
+  - tests/e2e/specs/acceptance-settings.spec.ts
+  - tests/unit/services/proxy-policy.test.ts
+  - tests/unit/services/proxy-fetch.test.ts
+promises:
+  validation:
+    en: Invalid proxy input is rejected without replacing the last valid setting.
+    zh: 无效代理输入被拒绝，不覆盖最后有效配置。
+  scope:
+    en: AI requests follow the configured proxy and browser traffic follows the available browser proxy choice.
+    zh: AI 请求遵循配置代理，浏览器流量遵循已有的浏览代理选项。
+  private-ranges:
+    en: With a proxy set in Settings, private-network addresses (10.x, 172.16–31.x, 192.168.x) skip it when the proxy is on the internet, so a company gateway stays reachable; a proxy entered as an IP address on this computer or on a private network keeps receiving them, since it may be the way into that network. Halo never looks a proxy name up, so a proxy entered by name counts as on the internet; entering it by its IP address keeps the private addresses on it. An account required to use the proxy keeps using it. Programs Halo starts and the AI Browser, while it follows the Settings proxy, follow the same rule, and Settings states it.
+    zh: 在设置中配置代理后，若代理位于互联网，专用网络地址（10.x、172.16–31.x、192.168.x）不经过该代理，公司网关仍可访问；代理以本机或专用网络中的 IP 地址填写时，这些地址仍交给该代理，因为它可能正是进入该网络的通道。Halo 从不解析代理的名称，因此以名称填写的代理视为位于互联网；改用其 IP 地址填写即可让这些地址继续走代理。被要求必须走代理的账户仍走代理。Halo 启动的程序以及跟随设置代理的 AI 浏览器遵循同一规则，设置页对此有说明。
+scenarios:
+  - id: settings.network.validation
+    title:
+      en: Reject an invalid proxy URL
+      zh: 拒绝无效代理地址
+    verifies:
+      - validation
+    platforms: &a1
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    preconditions:
+      - en: A valid test proxy is configured.
+        zh: 已配置有效测试代理。
+    steps:
+      - en: Enter an invalid protocol or URL and attempt to save.
+        zh: 输入无效协议或地址并保存。
+    expected:
+      - en: The validation error is visible and the previous valid route is retained.
+        zh: 校验错误可见，原有效路由保留。
+  - id: settings.network.scope
+    title:
+      en: Route only selected services through a proxy
+      zh: 仅让选定服务经过代理
+    verifies:
+      - scope
+    platforms: *a1
+    profiles:
+      - regression
+    evidence: integration
+    mode: scripted
+    automation: planned
+    preconditions:
+      - en: A local counting proxy and controlled service endpoints are available.
+        zh: 有本地计数代理及受控服务端点。
+    steps:
+      - en: Change the application proxy and the browser-use-proxy option, then exercise both services.
+        zh: 修改应用代理及浏览器使用代理选项，分别调用两类服务。
+    expected:
+      - en: Observed requests use exactly the configured routing for each service.
+        zh: 观察到的请求恰好遵循各服务配置路由。
+  - id: settings.network.browser-proxy
+    title:
+      en: Use one configured browser route for pages, login and downloads
+      zh: 网页、登录及下载使用同一浏览代理
+    verifies:
+      - scope
+    platforms:
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - regression
+    evidence: integration
+    mode: none
+    automation: automated
+    preconditions:
+      - en: Use a local test website and isolated Electron data.
+        zh: 使用本地测试网站及隔离 Electron 数据。
+    steps:
+      - en: Configure a local browser-session proxy and navigate, log in and download through it.
+        zh: 配置本地浏览会话代理，分别导航、登录及下载。
+    expected:
+      - en: The proxy observes all three requests and the browser shares the intended login state.
+        zh: 代理观察到三种请求，浏览器共享预期登录状态。
+    notes:
+      en: Real browser/MCP production modules run in a dedicated Electron fixture; the full Halo conversation and model path are outside this evidence.
+      zh: 真实浏览器及 MCP 生产模块运行于专用 Electron 测试壳；本证据不包含完整 Halo 对话及模型链路。
+  - id: settings.network.private-ranges.internet-proxy
+    title:
+      en: Reach a company gateway directly while the proxy is on the internet
+      zh: 代理位于互联网时直连公司网关
+    verifies:
+      - private-ranges
+    platforms: *a1
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    variants:
+      proxy: [public-address, hostname]
+    preconditions:
+      - en: A gateway that lists models answers on a private-range address of this machine. The proxy, a public address or a hostname that is never resolved, accepts no connection.
+        zh: 一个可列出模型的网关在本机的专用网络地址上应答；代理（公网地址或从不解析的主机名）不接受任何连接。
+    steps:
+      - en: Enter the proxy in Settings, expand the more-proxy-settings group and read the hint under the skip list, then fetch the gateway's model list as the account form does.
+        zh: 在设置中填入代理，展开“更多代理设置”并阅读跳过列表下的说明，然后像账号表单那样拉取该网关的模型列表。
+    expected:
+      - en: The gateway receives the request directly and the list arrives, and the hint states that private-network addresses skip a proxy on the internet.
+        zh: 网关直接收到请求并返回列表，说明文字写明专用网络地址不经过位于互联网的代理。
+    notes:
+      en: Needs a private-range network address on the test machine; without one the test is skipped, which is not coverage. The main-process route is what the application journey observes.
+      zh: 测试机需有专用网络地址；没有时测试会被跳过，不算覆盖。应用流程观察的是主进程路由。
+  - id: settings.network.private-ranges.local-proxy
+    title:
+      en: Keep sending private addresses to a proxy on this computer or a private network
+      zh: 本机或专用网络上的代理仍接收专用网络地址
+    verifies:
+      - private-ranges
+    platforms: *a1
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    variants:
+      proxy: [loopback, private-address]
+    preconditions:
+      - en: A counting proxy listens on this computer, reached through its loopback or its private-range address, and a gateway answers on a private-range address.
+        zh: 一个计数代理在本机监听，通过回环地址或专用网络地址访问；一个网关在专用网络地址上应答。
+    steps:
+      - en: Enter the proxy in Settings and fetch the gateway's model list as the account form does.
+        zh: 在设置中填入代理，像账号表单那样拉取该网关的模型列表。
+    expected:
+      - en: The proxy receives the request for the private address and the gateway receives nothing directly.
+        zh: 代理收到针对该专用网络地址的请求，网关没有收到任何直连请求。
+    notes:
+      en: Needs a private-range network address on the test machine; without one the test is skipped, which is not coverage.
+      zh: 测试机需有专用网络地址；没有时测试会被跳过，不算覆盖。
+  - id: settings.network.private-ranges.engine-and-browser
+    title:
+      en: Follow the same rule for started programs and the AI Browser
+      zh: 启动的程序与 AI 浏览器遵循同一规则
+    verifies:
+      - private-ranges
+    platforms: *a1
+    profiles:
+      - regression
+    evidence: integration
+    mode: none
+    automation: planned
+    variants:
+      proxy: [public-address, hostname, loopback, private-address]
+    preconditions:
+      - en: A proxy of the kind given by the variant is set, and the AI Browser follows it.
+        zh: 已设置该变体对应类型的代理，且 AI 浏览器跟随该代理。
+    steps:
+      - en: Start an agent engine and open a page in the AI Browser on a private-range address.
+        zh: 启动一个智能体引擎，并在 AI 浏览器中打开专用网络地址上的页面。
+    expected:
+      - en: With a proxy on the internet the engine's environment and the browser skip it for private-network addresses; with a proxy on this computer or a private network they keep sending them to it.
+        zh: 代理位于互联网时，引擎环境与浏览器对专用网络地址不使用该代理；代理位于本机或专用网络时，仍将其交给该代理。
+    notes:
+      en: Not yet run through the application. The rule is covered by unit tests for the shared policy, the browser session rules and the engine environment (tests/unit/services/proxy-policy.test.ts, proxy-fetch.test.ts, agent/sdk-env-proxy.test.ts).
+      zh: 尚未通过应用流程运行。共用策略、浏览器会话规则与引擎环境由单元测试覆盖（tests/unit/services/proxy-policy.test.ts、proxy-fetch.test.ts、agent/sdk-env-proxy.test.ts）。

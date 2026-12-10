@@ -35,7 +35,7 @@
 import { createTurnGate, TurnGateCapacityError } from '../../platform/turn-gate'
 import type { TurnGate } from '../../platform/turn-gate'
 import type { TranscriptProvenanceMetadata, TranscriptSource } from '../../../shared/types/transcript'
-import { AdmissionRefusal, admitSend } from './admission'
+import { AdmissionRefusal, admitOwnWorkReport, admitSend } from './admission'
 import { sourceOfConversation } from './source'
 import type { ConversationSource, DispatchedMessage, DispatchOutcome, SourceConversation } from './source'
 import { circuitBreaker } from './circuit-breaker'
@@ -57,6 +57,7 @@ interface DeliveryJob {
   batch?: DeliveryJob[]
   /** Taken back after a person's stop: the target's transcript already holds its record. */
   inputRecorded?: boolean
+  recordedInputIds?: readonly string[]
   spaceId: string
   fromConversationId: string
   toConversationId: string
@@ -79,6 +80,8 @@ interface DeliveryJob {
   external?: {
     turnInput: string
     persist: { content: string; source: TranscriptSource; metadata: TranscriptProvenanceMetadata }
+    /** Reports on work the target delegated itself, true while it still does; see `admitOwnWorkReport`. */
+    ownWork?: () => boolean
   }
   /**
    * Written by `dispatchToConversation` once the real message is identified
@@ -157,7 +160,7 @@ function requireSource(conversationId: string): ConversationSource {
 function requireAdmitted(target: ConversationSource, job: DeliveryJob): void {
   const meta = target.getMeta(job.spaceId, job.toConversationId)
   if (!meta) throw new ConversationUnavailableError('the conversation no longer exists')
-  const admission = admitSend(target, meta, false)
+  const admission = job.external?.ownWork ? admitOwnWorkReport(target, job.external.ownWork()) : admitSend(target, meta, false)
   if (!admission.ok) throw new AdmissionRefusal(admission.reason, admission.detail)
 }
 
@@ -181,7 +184,10 @@ function tellWaitingSender(job: DeliveryJob, err: unknown): void {
 function jobsOf(job: DeliveryJob): DeliveryJob[] { return job.batch ?? [job] }
 
 function messageOf(job: DeliveryJob): DispatchedMessage {
-  return job.inputRecorded ? { ...renderedMessageOf(job), inputRecorded: true } : renderedMessageOf(job)
+  return job.inputRecorded ? {
+    ...renderedMessageOf(job), inputRecorded: true,
+    ...(job.recordedInputIds?.length ? { recordedInputIds: job.recordedInputIds } : {}),
+  } : renderedMessageOf(job)
 }
 
 function renderedMessageOf(job: DeliveryJob): DispatchedMessage {
@@ -244,10 +250,13 @@ function deliverMidTurn(conversationId: string, job: DeliveryJob): boolean {
   const jobs = jobsOf(job)
   for (const item of jobs) requireAdmitted(target, item)
   if (!target.deliverMidTurn) return false
-  const outcomes = target.deliverMidTurn(job.spaceId, conversationId, jobs.map(messageOf), () => {
+  const outcomes = target.deliverMidTurn(job.spaceId, conversationId, jobs.map(messageOf), (recordedInputIds) => {
     // Unread when a person stopped the turn: it waits for the conversation's next
     // turn, its record standing where it arrived.
-    const returned = jobs.map((item): DeliveryJob => ({ ...item, batch: undefined, inputRecorded: true }))
+    const returned = jobs.map((item, index): DeliveryJob => {
+      const ids = [...new Set([...(item.recordedInputIds ?? []), ...(recordedInputIds?.[index] ?? [])])]
+      return { ...item, batch: undefined, inputRecorded: true, ...(ids.length ? { recordedInputIds: ids } : {}) }
+    })
     turnGate.putBack(conversationId, [returned.length === 1 ? returned[0] : { ...returned[0], batch: returned }])
   })
   if (outcomes === false) return false
@@ -258,6 +267,12 @@ function deliverMidTurn(conversationId: string, job: DeliveryJob): boolean {
 /** A person stopped this conversation: what waits for it neither joins the stopping turn nor starts one. */
 export function holdConversationAfterStop(conversationId: string): void {
   turnGate.park(conversationId)
+}
+
+/** Inputs waiting in this recipient's mailbox must not enter a different entry's history handoff. */
+export function getPendingConversationInputIds(conversationId: string): readonly string[] {
+  return [...new Set(turnGate.bufferedJobs(conversationId).flatMap(job =>
+    (job.batch ?? [job]).flatMap(item => item.recordedInputIds ?? [])))]
 }
 
 function lookupMeta(spaceId: string, conversationId: string): SourceConversation | null {
@@ -375,7 +390,6 @@ const turnGate: TurnGate<DeliveryJob> = createTurnGate<DeliveryJob>(
     onDiscard: (job, reason) => { for (const item of jobsOf(job)) tellWaitingSender(item, new Error(reason)) },
     // A turn opened only by records the transcript already holds would show its opener twice.
     canOpenTurn: (job) => jobsOf(job).some((item) => !item.inputRecorded),
-    describeJob: (job) => `${job.fromConversationId}->${job.toConversationId}`,
   }
 )
 
@@ -652,6 +666,11 @@ export interface ExternalDeliverParams {
   turnInput: string
   /** What the transcript keeps for this message. */
   persist: { content: string; source: TranscriptSource; metadata: TranscriptProvenanceMetadata }
+  /**
+   * The target delegated this work itself, so its collaboration switch does not
+   * refuse the report. Asked again when a queued report leaves the queue.
+   */
+  ownWork?: () => boolean
 }
 
 /**
@@ -668,7 +687,7 @@ export async function deliverExternalMessage(params: ExternalDeliverParams): Pro
   const target = sourceOfConversation(params.toConversationId)
   const meta = target?.getMeta(params.spaceId, params.toConversationId)
   if (!target || !meta) return { ok: false, reason: 'not_found' }
-  const admission = admitSend(target, meta, false)
+  const admission = params.ownWork ? admitOwnWorkReport(target, params.ownWork()) : admitSend(target, meta, false)
   if (!admission.ok) return { ok: false, reason: admission.reason, detail: admission.detail }
   if (bufferedCountFor(params.toConversationId) >= TARGET_MAILBOX_CAP) {
     return { ok: false, reason: 'queue_full' }
@@ -683,7 +702,7 @@ export async function deliverExternalMessage(params: ExternalDeliverParams): Pro
     message: params.persist.content,
     summary: '',
     forwardDepth: 0,
-    external: { turnInput: params.turnInput, persist: params.persist },
+    external: { turnInput: params.turnInput, persist: params.persist, ...(params.ownWork ? { ownWork: params.ownWork } : {}) },
   }
 
   reclaimLeakedReservation(job.toConversationId)

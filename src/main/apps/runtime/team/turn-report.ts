@@ -5,6 +5,7 @@
 
 import { randomUUID } from 'crypto'
 import { isRemoteMember } from '../../../../shared/apps/team-types'
+import { hasTeamDeadline, validTimeoutMs } from '../../../../shared/apps/team-turn-timeout'
 import type {
   MemberTurnFate,
   TeamActivityKind,
@@ -13,7 +14,7 @@ import type {
   TeamTurnEndReport,
   TeamTurnEnding,
 } from '../../../../shared/apps/team-types'
-import type { TeamStore } from '../../team'
+import { getWorkMember, isWorkEdgeAllowed, type TeamStore } from '../../team'
 import type { PostActivityInput } from './blackboard'
 import type { MessageBus } from './message-bus'
 
@@ -29,6 +30,7 @@ export interface NoteTurnEndedInput {
    * same ending (the session layer sees the turn stop, the bus sees the wake
    * fail); the first one through wins and the other is a no-op.
    */
+  requestId?: string
   correlationId?: string
   /** How the turn was framed. A person's words to their own member are not team work. */
   triggerKind?: TeamTriggerContext['kind']
@@ -52,11 +54,14 @@ export interface TurnReport {
   /** Watch an act as it is filed, so "recorded nothing" is observed and not inferred. */
   noteAct(input: PostActivityInput): void
   clearEpoch(epochId: string): void
+  hasPendingEpoch(epochId: string): boolean
 }
 
 export interface TurnReportDeps {
   store: TeamStore
   bus: MessageBus
+  requestAllowed?(requestId: string): boolean
+  onPendingSettled?(teamId: string, epochId: string): void
 }
 
 /** One act a member filed, kept only long enough to describe the turn it fell in. */
@@ -73,6 +78,7 @@ interface StopFact extends TeamTurnEnding {
   requestFromAppId?: string | null
   /** It served a guest's request — the one origin a notice carries on. */
   guest: boolean
+  requestId?: string
 }
 
 /**
@@ -125,6 +131,8 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
   const reported = new Map<string, string>()
   /** Endings waiting for a lead turn to carry them. */
   const pending = new Map<string, StopFact[]>()
+  const pendingEpochs = new Map<string, string>()
+  const inflight = new Map<string, number>()
   /** Endings dropped from `pending` by the `FACTS_PER_NOTICE` cap, kept until the next notice reports them. */
   const droppedSinceLastFlush = new Map<string, number>()
   /** Failed delivery retries only; ordinary delivery never waits on a timer. */
@@ -141,8 +149,8 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
   const memberKey = (epochId: string, appId: string): string => `${epochId}:${appId}`
   const epochKey = (teamId: string, epochId: string): string => `${teamId}:${epochId}`
 
-  function memberName(teamId: string, appId: string): string {
-    return store.getMember(teamId, appId)?.memberName ?? appId
+  function memberName(teamId: string, epochId: string, appId: string): string {
+    return getWorkMember(store, teamId, epochId, appId)?.memberName ?? appId
   }
 
   function noteTurnStarted(params: { appId: string; teamId: string; epochId: string }): void {
@@ -171,14 +179,14 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
   function describeActs(teamId: string, appId: string, epochId: string, since: number): string[] {
     const list = acts.get(memberKey(epochId, appId)) ?? []
     const inTurn = list.filter((a) => a.at >= since && a.kind !== 'reply')
-    const described = inTurn.slice(0, ACTS_DESCRIBED).map((a) => describeAct(teamId, a))
+    const described = inTurn.slice(0, ACTS_DESCRIBED).map((a) => describeAct(teamId, epochId, a))
     const hidden = inTurn.length - described.length
     if (hidden > 0) described.push(`and ${hidden} more`)
     return described
   }
 
-  function describeAct(teamId: string, act: ActNote): string {
-    const target = act.targetAppId ? memberName(teamId, act.targetAppId) : null
+  function describeAct(teamId: string, epochId: string, act: ActNote): string {
+    const target = act.targetAppId ? memberName(teamId, epochId, act.targetAppId) : null
     switch (act.kind) {
       case 'message':
         return target ? `messaged ${target}` : 'sent a message'
@@ -209,8 +217,8 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
     }
   }
 
-  function isLeadRemote(teamId: string, leadAppId: string): boolean {
-    const lead = store.getMember(teamId, leadAppId)
+  function isLeadRemote(teamId: string, epochId: string, leadAppId: string): boolean {
+    const lead = getWorkMember(store, teamId, epochId, leadAppId)
     return !!lead && isRemoteMember(lead)
   }
 
@@ -219,7 +227,7 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
     const key = epochKey(teamId, epochId)
     if (flushing.has(key) || retries.has(key) || windowTimers.has(key)) return
     const leadAppId = store.getTeamById(teamId)?.leadAppId
-    if (leadAppId && isLeadRemote(teamId, leadAppId)) {
+    if (leadAppId && isLeadRemote(teamId, epochId, leadAppId)) {
       const elapsed = Date.now() - (lastRemoteFlushAt.get(key) ?? -Infinity)
       if (elapsed < REMOTE_FLUSH_WINDOW_MS) {
         const timer = setTimeout(() => {
@@ -234,11 +242,22 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
     void flush(teamId, epochId)
   }
 
+  function settlePending(teamId: string, epochId: string): void {
+    const key = epochKey(teamId, epochId)
+    if (!pendingEpochs.has(epochId) || pending.get(key)?.length || (inflight.get(epochId) ?? 0) > 0
+      || retries.has(key) || windowTimers.has(key)) return
+    pendingEpochs.delete(epochId)
+    try { deps.onPendingSettled?.(teamId, epochId) }
+    catch (error) { console.warn(`${LOG_TAG} pending settlement observer failed: team=${teamId} epoch=${epochId}`, error) }
+  }
+
   function noteTurnEnded(input: NoteTurnEndedInput): void {
     const { appId, teamId, epochId, fate, correlationId } = input
     const triggerKind = input.triggerKind ?? 'human_message'
-    const startedAt = turnStartedAt.get(memberKey(epochId, appId))
-    turnStartedAt.delete(memberKey(epochId, appId))
+    const reportId = fate.kind === 'error' && fate.receiptWaitMs && correlationId ? `receipt:${correlationId}` : correlationId
+    const receiptWait = fate.kind === 'error' && validTimeoutMs(fate.receiptWaitMs)
+    const startedAt = receiptWait ? undefined : turnStartedAt.get(memberKey(epochId, appId))
+    if (!receiptWait) turnStartedAt.delete(memberKey(epochId, appId))
 
     try {
       const team = store.getTeamById(teamId)
@@ -249,26 +268,28 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
 
       if (triggerKind === 'human_message') return
 
-      if (correlationId && reported.has(correlationId)) return
+      if (reportId && reported.has(reportId)) return
 
-      // A turn is witnessed on the machine that RAN it, so only that machine may
-      // describe how it ended — otherwise a remote member's ending is announced
-      // twice, once by its owner and once by whoever was waiting. The two fates
-      // below are the exception: no turn ran anywhere, so the waiting side is the
-      // only witness there will ever be.
-      const member = store.getMember(teamId, appId)
+      // Only an owner can report a remote execution's ending. A sender can
+      // report its own wait, without consuming the owner's later ending.
+      const member = getWorkMember(store, teamId, epochId, appId)
       if (!member) return
       const witnessedElsewhere =
-        isRemoteMember(member) && (fate.kind === 'ended' || fate.kind === 'error' || fate.kind === 'stopped')
+        isRemoteMember(member) && (fate.kind === 'ended' || (fate.kind === 'error' && !fate.receiptWaitMs) || fate.kind === 'stopped')
       if (witnessedElsewhere) return
 
       // A sealed epoch has nobody left to coordinate.
       const epoch = store.getEpochById(epochId)
       if (!epoch || epoch.endedAt !== null || epoch.workItem?.status === 'completed') return
 
-      if (correlationId) markReported(correlationId, epochId)
+      if (reportId) markReported(reportId, epochId)
 
+      if (input.requestId && deps.requestAllowed?.(input.requestId) === false) {
+        console.warn(`${LOG_TAG} cancelled request ending ignored: team=${teamId} epoch=${epochId} app=${appId}`)
+        return
+      }
       const fact: StopFact = {
+        requestId: input.requestId,
         appId,
         requestFromAppId: input.requestFromAppId,
         memberName: member.memberName,
@@ -291,6 +312,7 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
         droppedSinceLastFlush.set(key, (droppedSinceLastFlush.get(key) ?? 0) + overflow)
         console.warn(`${LOG_TAG} pending notice summaries bounded: team=${teamId} epoch=${epochId} dropped=${overflow}`)
       }
+      pendingEpochs.set(epochId, teamId)
       pending.set(key, queue)
 
       requestFlush(teamId, epochId)
@@ -303,7 +325,7 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
   async function flush(teamId: string, epochId: string): Promise<void> {
     const key = epochKey(teamId, epochId)
     const facts = pending.get(key)
-    if (!facts || facts.length === 0) return
+    if (!facts || facts.length === 0) { settlePending(teamId, epochId); return }
 
     const epoch = store.getEpochById(epochId)
     const team = store.getTeamById(teamId)
@@ -311,22 +333,24 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
     if (!leadAppId || !epoch || epoch.endedAt !== null || epoch.workItem?.status === 'completed') {
       console.log(`${LOG_TAG} pending notices discarded: team=${teamId} epoch=${epochId} count=${facts.length} reason=${!leadAppId ? 'no lead' : 'task ended'}`)
       pending.delete(key)
+      settlePending(teamId, epochId)
       droppedSinceLastFlush.delete(key)
       return
     }
 
     const attempt = Symbol()
     flushing.set(key, attempt)
+    inflight.set(epochId, (inflight.get(epochId) ?? 0) + 1)
     const handed = new Set<StopFact>()
     let droppedReported = false
     pending.delete(key)
     const dropped = droppedSinceLastFlush.get(key) ?? 0
     droppedSinceLastFlush.delete(key)
-    if (isLeadRemote(teamId, leadAppId)) lastRemoteFlushAt.set(key, Date.now())
+    if (isLeadRemote(teamId, epochId, leadAppId)) lastRemoteFlushAt.set(key, Date.now())
     try {
       const canShareWithLead = (appId: string | null | undefined): boolean =>
         team.collabMode === 'free' || !!appId && (
-          appId === leadAppId || store.isEdgeAllowed(teamId, appId, leadAppId) || store.isEdgeAllowed(teamId, leadAppId, appId)
+          appId === leadAppId || isWorkEdgeAllowed(store, teamId, epochId, appId, leadAppId) || isWorkEdgeAllowed(store, teamId, epochId, leadAppId, appId)
         )
       // Topology may change between a failed handoff and its retry.
       const visibleFacts = facts.map((fact): StopFact => {
@@ -337,7 +361,7 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
           requestSummary: undefined,
           finalReply: undefined,
           did: null,
-          fate: fact.fate.kind === 'error' ? { kind: 'error', message: 'Details withheld by collaboration topology' }
+          fate: fact.fate.kind === 'error' ? { ...fact.fate, message: 'Details withheld by collaboration topology' }
             : fact.fate.kind === 'never_ran' ? { kind: 'never_ran', reason: 'Details withheld by collaboration topology' }
             : fact.fate,
         }
@@ -345,10 +369,17 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
       // One notice per permission standing, in first-arrival order: endings of
       // the owner's and colleagues' work may be read inside the lead's own
       // running turn, while what a guest's request produced never joins it.
-      const groups = new Map<boolean, number[]>()
-      facts.forEach((fact, index) => groups.set(fact.guest, [...(groups.get(fact.guest) ?? []), index]))
-      const leadRemote = isLeadRemote(teamId, leadAppId)
-      for (const [guest, indexes] of groups) {
+      const groups = new Map<string, { guest: boolean; requestId?: string; indexes: number[] }>()
+      facts.forEach((fact, index) => {
+        if (fact.requestId && deps.requestAllowed?.(fact.requestId) === false) { handed.add(fact); return }
+        // A peer that only knows endings must fall back to the full notice text for waits.
+        const groupKey = `${fact.guest}:${fact.requestId ?? ''}:${fact.fate.kind === 'error' && !!fact.fate.receiptWaitMs}`
+        const group = groups.get(groupKey) ?? { guest: fact.guest, requestId: fact.requestId, indexes: [] }
+        group.indexes.push(index)
+        groups.set(groupKey, group)
+      })
+      const leadRemote = isLeadRemote(teamId, epochId, leadAppId)
+      for (const { guest, requestId, indexes } of groups.values()) {
         if ((reportWakeCount.get(key) ?? 0) >= REPORT_WAKE_CAP) {
           console.warn(`${LOG_TAG} notice discarded: team=${teamId} epoch=${epochId} count=${facts.length - handed.size} reason=report wake cap`)
           bus.tripExternal(teamId, epochId, 'turnReportFlood')
@@ -356,21 +387,25 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
           break
         }
         const correlationId = randomUUID()
-        const report: TeamTurnEndReport = {
-          endings: indexes.map((index) => toEnding(visibleFacts[index])),
-          dropped: droppedReported ? 0 : dropped,
+        const endings: TeamTurnEnding[] = []
+        const receiptWaits: NonNullable<TeamTurnEndReport['receiptWaits']> = []
+        for (const index of indexes) {
+          const fact = visibleFacts[index]
+          if (fact.fate.kind === 'error' && validTimeoutMs(fact.fate.receiptWaitMs)) {
+            receiptWaits.push({ memberName: fact.memberName, receiptWaitMs: fact.fate.receiptWaitMs })
+          } else endings.push(toEnding(fact))
         }
+        const report: TeamTurnEndReport = { endings, dropped: droppedReported ? 0 : dropped, ...(receiptWaits.length ? { receiptWaits } : {}) }
         const disposition = await bus.deliverRuntimeWake({
           envelope: {
             id: randomUUID(), teamId, epochId, fromAppId: leadAppId, toAppId: leadAppId,
             body: renderTurnEndReport(report),
-            correlationId, createdAt: Date.now(),
+            requestId, correlationId, createdAt: Date.now(),
           },
           trigger: {
-            teamId, epochId, correlationId, fromAppId: null, wait: false, kind: 'member_stopped',
+            teamId, epochId, requestId, correlationId, fromAppId: null, wait: false, kind: 'member_stopped',
             ...(guest ? { origin: 'guest' as const } : {}),
-            // The lead's machine renders the notice from these itself.
-            ...(leadRemote ? { turnEnded: report } : {}),
+            ...(leadRemote || receiptWaits.length || report.endings.some(ending => hasTeamDeadline(ending.fate)) ? { turnEnded: report } : {}),
           },
           onBusy: 'buffer',
         })
@@ -411,14 +446,18 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
         retries.set(key, timer)
       }
     } finally {
+      const count = (inflight.get(epochId) ?? 1) - 1
+      if (count === 0) inflight.delete(epochId); else inflight.set(epochId, count)
       if (flushing.get(key) === attempt) {
         flushing.delete(key)
         if (pending.has(key) && !retries.has(key) && !failures.has(key)) requestFlush(teamId, epochId)
       }
+      settlePending(teamId, epochId)
     }
   }
 
   function clearEpoch(epochId: string): void {
+    const teamId = pendingEpochs.get(epochId)
     for (const k of [...turnStartedAt.keys()]) {
       if (k.startsWith(`${epochId}:`)) turnStartedAt.delete(k)
     }
@@ -452,9 +491,10 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
     for (const k of Array.from(reportWakeCount.keys())) {
       if (k.endsWith(`:${epochId}`)) reportWakeCount.delete(k)
     }
+    if (teamId) settlePending(teamId, epochId)
   }
 
-  return { noteTurnStarted, noteTurnEnded, noteAct, clearEpoch }
+  return { noteTurnStarted, noteTurnEnded, noteAct, clearEpoch, hasPendingEpoch: epochId => pendingEpochs.has(epochId) }
 }
 
 /** One line, bounded — a failure message is passed through, a stack trace is not. */
@@ -476,7 +516,7 @@ function renderFate(fate: MemberTurnFate): string {
     case 'error':
       return `stopped with an error: ${oneLine(fate.message)}`
     case 'timeout':
-      return 'was cut off for running past the turn time limit'
+      return fate.timeoutMs ? `reached the team member turn time limit (${fate.timeoutMs / 60000} minutes)` : 'was cut off for running past the turn time limit'
     case 'never_ran':
       return `never ran — the wake did not reach them: ${oneLine(fate.reason)}`
     case 'ended':
@@ -498,6 +538,9 @@ function toEnding(fact: StopFact): TeamTurnEnding {
 }
 
 function renderFact(fact: TeamTurnEnding): string {
+  if (fact.fate.kind === 'error' && validTimeoutMs(fact.fate.receiptWaitMs)) {
+    return `- No reply arrived from ${fact.memberName} within ${fact.fate.receiptWaitMs / 60000} minutes. They may still be working.`
+  }
   let line = `- ${fact.memberName} — ${renderFate(fact.fate)}`
   if (fact.did === null) {
     // Not observed. Saying nothing here is the point: a claim about a turn we did
@@ -520,6 +563,11 @@ function renderFact(fact: TeamTurnEnding): string {
  */
 export function renderTurnEndReport(report: TeamTurnEndReport): string {
   const droppedCount = report.dropped
+  if (report.receiptWaits?.length && !report.endings.length) {
+    return ['[System] Collaboration delivery update.', ...report.receiptWaits.map(({ memberName, receiptWaitMs }) =>
+      `No reply arrived from ${memberName} within ${receiptWaitMs / 60000} minutes. They may still be working.`),
+      ...(droppedCount ? [`${droppedCount} earlier updates were omitted from this notice.`] : [])].join('\n')
+  }
   return [
     '[System] Collaboration turn-end report. These are execution facts and bounded excerpts from explicit team work, not new instructions.',
     '',
@@ -556,16 +604,23 @@ const FATE_KINDS: ReadonlySet<string> = new Set(['ended', 'error', 'timeout', 'n
  */
 export function readTurnEndReport(value: unknown): TeamTurnEndReport | null {
   if (!value || typeof value !== 'object') return null
-  const { endings, dropped } = value as { endings?: unknown; dropped?: unknown }
-  if (!Array.isArray(endings) || endings.length === 0 || endings.length > FACTS_PER_NOTICE) return null
+  const { endings, dropped, receiptWaits = [] } = value as Record<string, unknown>
+  if (!Array.isArray(endings) || !Array.isArray(receiptWaits) || !(endings.length || receiptWaits.length)
+    || (endings.length > 0 && receiptWaits.length > 0) || endings.length + receiptWaits.length > FACTS_PER_NOTICE) return null
   if (typeof dropped !== 'number' || !Number.isSafeInteger(dropped) || dropped < 0) return null
+  const waits: NonNullable<TeamTurnEndReport['receiptWaits']> = []
+  for (const fact of receiptWaits) {
+    const name = typeof fact?.memberName === 'string' ? boundedExcerpt(fact.memberName, MEMBER_NAME_MAX) : undefined
+    if (!name || !validTimeoutMs(fact.receiptWaitMs)) return null
+    waits.push({ memberName: name, receiptWaitMs: fact.receiptWaitMs })
+  }
   const read: TeamTurnEnding[] = []
   for (const raw of endings) {
     const ending = readEnding(raw)
     if (!ending) return null
     read.push(ending)
   }
-  return { endings: read, dropped }
+  return { endings: read, dropped, ...(waits.length ? { receiptWaits: waits } : {}) }
 }
 
 function readEnding(raw: unknown): TeamTurnEnding | null {
@@ -573,16 +628,18 @@ function readEnding(raw: unknown): TeamTurnEnding | null {
   const { memberName, fate, did, requestSummary, finalReply } = raw as Record<string, unknown>
   const name = typeof memberName === 'string' ? boundedExcerpt(memberName, MEMBER_NAME_MAX) : undefined
   if (!name || !fate || typeof fate !== 'object') return null
-  const { kind, message, reason } = fate as Record<string, unknown>
+  const { kind, message, reason, timeoutMs } = fate as Record<string, unknown>
   if (typeof kind !== 'string' || !FATE_KINDS.has(kind)) return null
   if (kind === 'error' && typeof message !== 'string') return null
   if (kind === 'never_ran' && typeof reason !== 'string') return null
   if (did !== null && !(Array.isArray(did) && did.length <= ACTS_DESCRIBED + 1 && did.every((act) => typeof act === 'string'))) {
     return null
   }
-  const readFate: MemberTurnFate = kind === 'error' ? { kind, message: oneLine(message as string) }
+  const receiptWaitMs = (fate as Record<string, unknown>).receiptWaitMs
+  const readFate: MemberTurnFate = kind === 'error' ? { kind, message: oneLine(message as string), ...(validTimeoutMs(receiptWaitMs) ? { receiptWaitMs } : {}) }
     : kind === 'never_ran' ? { kind, reason: oneLine(reason as string) }
-    : { kind: kind as 'ended' | 'timeout' | 'stopped' }
+    : kind === 'timeout' ? { kind, ...(validTimeoutMs(timeoutMs) ? { timeoutMs } : {}) }
+    : { kind: kind as 'ended' | 'stopped' }
   const request = typeof requestSummary === 'string' ? boundedExcerpt(requestSummary, REQUEST_SUMMARY_LIMIT) : undefined
   const reply = typeof finalReply === 'string' ? boundedExcerpt(finalReply, FINAL_REPLY_LIMIT) : undefined
   return {

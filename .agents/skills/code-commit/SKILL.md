@@ -9,14 +9,22 @@ description: Must be invoked when the user asks to commit code, submit code, or 
 
 ### 1. Review Changes
 
-Run `git status` and `git diff` in the repository to understand all current changes.
+Run `git status` and `git diff` in the owning Git repository to understand all current changes. For SDK work, read `src/sdk/halo-sdk/AGENTS.md` and `src/sdk/halo-sdk/TESTING.md`.
 
 ### 2. Pre-commit Checks
 
-Start with the automated gate (2.1), then review all changed files by hand (2.2-2.4).
+Start with the checks for the actual scope (2.1), then review all changed files by hand (2.2-2.4).
 **If any issues are found, report them to the user and wait for confirmation before committing.**
 
 #### 2.1 Automated Gate (blocking)
+
+- **SDK-only:** run the required checks in `src/sdk/halo-sdk/TESTING.md` from the SDK directory; the host gate is not a substitute.
+- **Halo-only:** run the root gate below.
+- **Both:** run both scopes and the affected integration checks.
+
+All scopes use this commit workflow in the owning repository. The root gate does not yet invoke SDK suites; documentation does not add that coverage.
+
+Halo root gate:
 
 ```bash
 npm run precommit:gate
@@ -55,6 +63,7 @@ Check whether any files that should not be committed are included in the changes
 - IDE configs: non-shared files under `.idea/`, `.vscode/`, etc.
 - Build artifacts: `node_modules/`, `dist/`, `build/`, etc.
 - Sensitive files: `.env`, `credentials.json`, private keys, etc.
+- Internal working documents (briefs, handoffs, plans, notes on closed code, or anything else not meant for the public): open every new file, including untracked ones that `git diff` hides. If it is internal, do not stage it.
 
 #### 2.4 Internationalization & Open-source Readiness
 
@@ -64,7 +73,8 @@ Ensure the code is suitable for an internationalized, open-source project:
 - **Comments in English** to align with open-source conventions.
 - **No pinyin naming** for variables, functions, or identifiers. Use meaningful English names.
 - **No internal/private information** such as internal IP addresses, intranet domains, personal emails, phone numbers, API keys, or secrets.
-- **No specific company or brand names** in code, comments, or commit messages — this includes but is not limited to Microsoft, Google, Tencent, Alibaba, Apple, Meta, Amazon, Baidu, ByteDance, etc. Use generic terms instead (e.g., "cloud provider", "search engine", "platform").
+- **No company or product names** in code, comments, or commit messages unless the feature needs them, such as the engine, model provider or IM channel the code integrates with. Otherwise use generic terms (e.g., "cloud provider", "search engine", "platform").
+- **No internal story** in code, comments, test names or commit messages. Say what the code does and the technical reason it needs to; leave out internal documents and notes, why or by whom a decision was made, the customer or incident behind a change, release plans and development history. If a sentence only makes sense to someone who was in the discussion, cut it.
 
 ### 3. Generate Commit Message
 
@@ -101,11 +111,17 @@ git add <relevant files>
 git commit -m "<generated commit message>"
 ```
 
-- Only stage files that pass the checks. Do not blindly `git add .`.
+- Only stage files that pass the checks. Stage by explicit file path; never `git add .`, `-A`, or a directory, which sweeps in stray files.
 - Run `git status` after committing to verify.
+
+#### Disclosure Reminders
+
+The repository's `commit-msg` hook scans the lines this commit adds and its message. Any match pauses the commit and lists the file, line and what matched; credential-like values are not printed. It assists your review and does not replace it. Do not skip it with `--no-verify`.
+
+Open each place. If it is fine as is (a name the feature needs per 2.4, test data, a public example), rerun the same commit as `git -c disclosure.reviewed=true commit ...`. Otherwise fix it, restage and commit again; for a real secret, tell the user the file and line without repeating the value.
 
 ## Notes
 
 - If there are no changes, inform the user that there is nothing to commit.
-- Do not run `git push` unless the user explicitly asks.
+- Do not run `git push` unless the user explicitly asks. When pushing, follow the `gh-publish` skill first.
 - When issues are found during checks, list all of them and ask the user how to proceed. Do not skip issues on your own.

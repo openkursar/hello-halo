@@ -35,6 +35,13 @@ const storeMock = {
   removeRegistry: vi.fn(),
   toggleRegistry: vi.fn(),
   updateRegistryAdapterConfig: vi.fn(),
+  fetchCliCatalog: vi.fn(),
+  installCliTool: vi.fn(),
+  requestCliCatalogSync: vi.fn(),
+  syncCliCatalogNow: vi.fn(),
+  CliCatalogError: class CliCatalogError extends Error {
+    constructor(readonly code: string, message: string) { super(message) }
+  },
 }
 
 vi.mock('../../../src/main/store', () => storeMock)
@@ -54,7 +61,7 @@ describe('store controller delegation', () => {
   })
 
   it('getStoreCapabilities reaches the store module instead of itself', async () => {
-    const capabilities = { catalog: true, installs: true, publish: false, reviewWorkflow: false, identity: 'none' }
+    const capabilities = { catalog: true, installs: true, publish: false, reviewWorkflow: false, identity: 'none', cliTools: false }
     storeMock.getStoreCapabilities.mockResolvedValue(capabilities)
 
     const res = await controller.getStoreCapabilities()
@@ -111,5 +118,24 @@ describe('store controller delegation', () => {
     await controller.queryStoreApps({ page: 0, pageSize: -5 })
     expect(storeMock.queryStore).toHaveBeenCalledWith(expect.objectContaining({ page: 1 }))
     expect(storeMock.queryStore.mock.calls[0][0].pageSize).toBeGreaterThan(0)
+  })
+})
+
+describe('store controller: command-line tool failures', () => {
+  it('reports a code the screen translates, never only an English sentence', async () => {
+    const { CliToolError } = await import('../../../src/main/services/cli-tools')
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    storeMock.installCliTool.mockRejectedValueOnce(new storeMock.CliCatalogError('CLI_VERSION_UNSUPPORTED', 'This CLI version does not support this device'))
+    expect(await controller.installStoreCliTool({ id: 'com.example.tool', version: '1.0.0' }))
+      .toMatchObject({ success: false, code: 'CLI_VERSION_UNSUPPORTED' })
+    storeMock.installCliTool.mockRejectedValueOnce(new CliToolError('SIGNATURE_INVALID', 'bad signature'))
+    expect(await controller.installStoreCliTool({ id: 'com.example.tool', version: '1.0.0' }))
+      .toMatchObject({ success: false, code: 'SIGNATURE_INVALID' })
+    expect(await controller.installStoreCliTool({ id: 'com.example.tool', version: 'v1' }))
+      .toMatchObject({ success: false, code: 'CLI_INVALID_REQUEST' })
+    storeMock.syncCliCatalogNow.mockRejectedValueOnce(new Error('socket hang up'))
+    expect(await controller.syncStoreCliCatalog({ force: true })).toMatchObject({ success: false, code: 'UNEXPECTED' })
+    storeMock.fetchCliCatalog.mockRejectedValueOnce(new storeMock.CliCatalogError('CLI_CATALOG_INVALID', 'unsupported'))
+    expect(await controller.getStoreCliCatalog()).toMatchObject({ success: false, code: 'CLI_CATALOG_INVALID' })
   })
 })

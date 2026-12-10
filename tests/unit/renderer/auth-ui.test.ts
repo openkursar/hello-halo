@@ -1,13 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement } from 'react'
 
-const env = vi.hoisted(() => ({ runner: null as any, remote: false, api: {} as any, app: {} as any }))
+const env = vi.hoisted(() => ({ runner: null as any, remote: false, api: {} as any, app: {} as any, orgOffered: false, orgState: null as any }))
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
   useState: (initial: any) => env.runner.state(initial),
   useRef: (initial: any) => env.runner.ref(initial),
   useEffect: (effect: () => void | (() => void), deps: unknown[]) => env.runner.effect(effect, deps),
+  useLayoutEffect: () => {},
 }))
+// Without an organization sign-in in this build, its store is never started.
+vi.mock('../../../src/renderer/stores/org-sign-in.store', () => {
+  const store = () => ({ state: env.orgState, readFailed: false, lastResult: null, deviceCode: null, start: () => {}, signIn: async () => 'cancelled', signOut: async () => {}, retry: async () => {} })
+  return { useOrgSignInStore: Object.assign((select: (value: ReturnType<typeof store>) => unknown) => select(store()), { getState: store }) }
+})
+vi.mock('../../../src/renderer/api/enterprise-identity.api', () => ({ orgSignInOffered: () => env.orgOffered }))
 vi.mock('../../../src/renderer/api', () => ({ api: env.api }))
 vi.mock('../../../src/renderer/i18n', () => ({ useTranslation: () => ({ t: (text: string) => text }), getCurrentLanguage: () => 'en' }))
 vi.mock('../../../src/renderer/stores/app.store', () => ({ useAppStore: () => env.app }))
@@ -19,8 +26,11 @@ vi.mock('../../../src/renderer/components/icons/ProviderIconTile', () => ({ Prov
 vi.mock('../../../src/renderer/components/setup/LoginSelector', () => ({ LoginSelector: () => null }))
 vi.mock('../../../src/renderer/components/setup/SetupProviderConfig', () => ({ SetupProviderConfig: () => null }))
 vi.mock('../../../src/renderer/components/setup/PreferencesStep', () => ({ PreferencesStep: () => null }))
+vi.mock('../../../src/renderer/hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ showConfirm: vi.fn(), DialogComponent: null }) }))
 
 import { AISourcesSection } from '../../../src/renderer/components/settings/AISourcesSection'
+import { AISourceCard } from '../../../src/renderer/components/settings/AISourceCard'
+import { AISourceInlinePanel } from '../../../src/renderer/components/settings/AISourceInlinePanel'
 import { OAuthAccountEditor } from '../../../src/renderer/components/settings/OAuthAccountEditor'
 import { ProviderSelector } from '../../../src/renderer/components/settings/ProviderSelector'
 import { ModelConfigPanel } from '../../../src/renderer/components/settings/ModelConfigPanel'
@@ -62,9 +72,10 @@ class ComponentRunner {
   unmount() { for (const effect of this.effects.values()) effect.cleanup?.() }
 }
 /** Hook-free child components render inline so their markup is part of the tree. */
-const INLINE_COMPONENTS = new Set<unknown>([OAuthRedirectLogin])
+const INLINE_COMPONENTS = new Set<unknown>([OAuthRedirectLogin, AISourceCard, AISourceInlinePanel])
 function children(tree: any): any[] {
-  return INLINE_COMPONENTS.has(tree.type) ? [tree.type(tree.props)] : [tree.props?.children].flat(Infinity)
+  if (INLINE_COMPONENTS.has(tree.type)) return [tree.type(tree.props)]
+  return [tree.props?.children, tree.props?.editor].flat(Infinity)
 }
 function nodes(tree: any): any[] {
   if (!tree || typeof tree !== 'object') return []
@@ -93,6 +104,8 @@ function deferred<T>() {
 
 beforeEach(() => {
   env.remote = false
+  env.orgOffered = false
+  env.orgState = null
   Object.assign(env.api, {
     isRemoteMode: () => env.remote,
     authGetProviders: vi.fn().mockResolvedValue({ success: true, data: [provider('external-pkce'), provider('device-provider'), provider(CLI_DELEGATED_PROVIDER_ID), provider('preset', { baseUrl: 'https://preset.example' })] }),
@@ -115,7 +128,7 @@ afterEach(() => { vi.restoreAllMocks() })
 async function settings() {
   const runner = new ComponentRunner()
   const setConfig = vi.fn()
-  const render = () => runner.render(() => AISourcesSection({ config: config(), setConfig }))
+  const render = () => runner.render(() => AISourcesSection({ config: config(), setConfig, onOpenMailboxSettings: vi.fn() }))
   render()
   await flush()
   return { runner, render, setConfig }
@@ -196,14 +209,18 @@ describe('AI sources OAuth UI', () => {
     const email = config().aiSources.sources[0].user.name
     const node = nodes(render()).find(entry => entry.props?.title === email)
     expect(node.props.className).toContain('truncate')
-    const header = nodes(render()).find(entry => entry.props?.className === 'flex-1 min-w-0' && text(entry).includes(email))
+    const header = nodes(render()).find(entry => {
+      const classes = entry.props?.className?.split(/\s+/) ?? []
+      return classes.includes('flex-1') && classes.includes('min-w-0') && text(entry).includes(email)
+    })
     expect(header).toBeDefined()
   })
 
   it('shows remote manual login and propagates provider and login ID on submission', async () => {
     env.remote = true
     const { render } = await settings()
-    await button(render(), 'external-pkce Add another account').props.onClick()
+    button(render(), 'external-pkce Add another account').props.onClick()
+    await flush()
     let tree = render()
     expect(text(tree)).toContain('Manual login')
     expect(button(tree, 'Open Login Window')).toBeUndefined()
@@ -211,6 +228,17 @@ describe('AI sources OAuth UI', () => {
     tree = render()
     await button(tree, 'Complete Login').props.onClick()
     expect(env.api.authCompleteLogin).toHaveBeenCalledWith('external-pkce', 'code#csrf', 'owned-login')
+  })
+
+  it('keeps a login the organization stands for on a remote client, which cannot sign in to the organization', async () => {
+    env.orgOffered = true
+    env.orgState = { status: 'signed-out', name: 'Example Org', capabilities: [], boundTools: [], signingIn: false, canUnbindDevice: false }
+    env.api.authGetProviders.mockResolvedValue({ success: true, data: [provider('external-pkce'), { ...provider('org-cloud'), organizationSignIn: true }] })
+    const { render } = await settings()
+    expect(button(render(), 'org-cloud description')).toBeDefined()
+
+    env.orgState = { ...env.orgState, status: 'active' }
+    expect(button(render(), 'org-cloud description')).toBeUndefined()
   })
 
   it.each([false, true])('automatically waits for provider-owned login before reloading config (remote=%s)', async remote => {
@@ -245,6 +273,7 @@ describe('AI sources OAuth UI', () => {
     const updated = config()
     loadedConfig.resolve({ success: true, data: updated })
     await pending
+    await flush()
     expect(setConfig).toHaveBeenCalledTimes(1)
     expect(setConfig).toHaveBeenCalledWith(updated)
     expect(text(render())).not.toContain('Waiting for login...')
@@ -275,6 +304,7 @@ describe('AI sources OAuth UI', () => {
     runner.unmount()
     resolveStart(start('late-login'))
     await pending
+    await flush()
     expect(env.api.authCancelLogin).toHaveBeenCalledWith('external-pkce', 'late-login')
     expect(env.api.authCompleteLogin).not.toHaveBeenCalled()
   })
@@ -286,12 +316,12 @@ describe('AI sources OAuth UI', () => {
     if (failure === 'rejected') env.api.authCancelLogin.mockResolvedValue({ success: false, error: 'accessToken=secret' })
     else env.api.authCancelLogin.mockRejectedValue(new Error('accessToken=secret'))
     const { runner, render, setConfig } = await settings()
-    const pending = button(render(), 'external-pkce Add another account').props.onClick()
+    button(render(), 'external-pkce Add another account').props.onClick()
     runner.unmount()
     resolveStart(start('late-login'))
-    await pending
+    await flush()
     expect(warn).toHaveBeenCalledTimes(1)
-    expect(warn).toHaveBeenCalledWith('[OAuthLogin] Could not cancel login for external-pkce')
+    expect(warn).toHaveBeenCalledWith('[AccountLogin] Could not cancel login for external-pkce')
     expect(env.api.authCancelLogin).toHaveBeenCalledWith('external-pkce', 'late-login')
     expect(env.api.authCompleteLogin).not.toHaveBeenCalled()
     expect(setConfig).not.toHaveBeenCalled()
@@ -300,11 +330,13 @@ describe('AI sources OAuth UI', () => {
   it('displays start and completion failures instead of only logging them', async () => {
     env.api.authStartLogin.mockResolvedValue({ success: false, error: 'Provider is busy' })
     const { render } = await settings()
-    await button(render(), 'external-pkce Add another account').props.onClick()
+    button(render(), 'external-pkce Add another account').props.onClick()
+    await flush()
     expect(text(nodes(render()).find(node => node.props?.role === 'alert'))).toContain('Provider is busy')
     env.api.authStartLogin.mockResolvedValue(start('new-login'))
     env.api.authOpenLoginWindow.mockResolvedValue({ success: false, error: 'Login timed out' })
-    await button(render(), 'external-pkce Add another account').props.onClick()
+    button(render(), 'Try again').props.onClick()
+    await flush()
     await button(render(), 'Open Login Window').props.onClick()
     expect(text(nodes(render()).find(node => node.props?.role === 'alert'))).toContain('Login timed out')
   })
@@ -355,11 +387,35 @@ describe('OAuth account editor', () => {
   it('keeps the draft open with the reason when saving fails', async () => {
     env.api.aiSourcesUpdateSource.mockResolvedValue({ success: false, error: 'Settings could not be saved' })
     const { render, onSaved } = editor()
+    nodes(render()).find(node => node.type === 'input').props.onChange({ target: { value: 'Retained account name' } })
     await button(render(), 'Save').props.onClick()
     const tree = render()
     expect(text(nodes(tree).find(node => node.props?.role === 'alert'))).toContain('Settings could not be saved')
+    expect(nodes(tree).find(node => node.type === 'input').props.value).toBe('Retained account name')
     expect(button(tree, 'Save').props.disabled).toBe(false)
     expect(onSaved).not.toHaveBeenCalled()
+  })
+
+  it('offers no name for an account that comes with the organization sign-in, and saves only its overrides', async () => {
+    const { render, onSaved } = editor({ ...account(), managedBy: 'organization', name: 'Example Org' })
+    expect(nodes(render()).some(node => node.type === 'input')).toBe(false)
+    expect(text(render())).not.toContain('Display Name')
+    panel(render()).props.onChange({ 'model-1': { contextWindow: 817000 } })
+    await button(render(), 'Save').props.onClick()
+    expect(env.api.aiSourcesUpdateSource).toHaveBeenCalledWith('account-1', { modelOverrides: { 'model-1': { contextWindow: 817000 } } })
+    expect(onSaved).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps credential details out of the failure log while preserving the visible reason', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const source = { ...account(), accessToken: 'fictional-credential' }
+    env.api.aiSourcesUpdateSource.mockResolvedValue({ success: false, error: 'Settings could not be saved: accessToken=fictional-credential' })
+    const { render } = editor(source)
+    await button(render(), 'Save').props.onClick()
+    expect(text(nodes(render()).find(node => node.props?.role === 'alert'))).toContain('Settings could not be saved')
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls.flat().join(' ')).toContain('Settings could not be saved')
+    expect(warn.mock.calls.flat().join(' ')).not.toContain(source.accessToken)
   })
 
   it('saves on Enter in the name field, but not on the Enter that confirms an IME candidate', async () => {
@@ -389,8 +445,9 @@ describe('first-run setup OAuth ownership', () => {
     env.app.config.isFirstLaunch = true
     const runner = new ComponentRunner()
     const render = () => runner.render(SetupPage)
-    expect(render()!.type).toBe(PreferencesStep)
-    render()!.props.onContinue()
+    const preferences = () => nodes(render()).find(node => node.type === PreferencesStep)
+    expect(preferences()).toBeDefined()
+    preferences().props.onContinue()
     expect(nodes(render()).some(node => node.type === LoginSelector)).toBe(true)
   })
 
@@ -475,7 +532,7 @@ describe('first-run setup OAuth ownership', () => {
     resolveStart(start('late-login'))
     await pending
     expect(warn).toHaveBeenCalledTimes(1)
-    expect(warn).toHaveBeenCalledWith('[OAuthLogin] Could not cancel login for external-pkce')
+    expect(warn).toHaveBeenCalledWith('[AccountLogin] Could not cancel login for external-pkce')
     expect(env.api.authCancelLogin).toHaveBeenCalledWith('external-pkce', 'late-login')
     expect(env.api.authCompleteLogin).not.toHaveBeenCalled()
     expect(env.app.enterApp).not.toHaveBeenCalled()

@@ -32,6 +32,10 @@ Public surface is `index.ts`. Nothing outside the module imports `staged/*` or
 | cost at click | full NSIS install (~30 s) | directory rename + relaunch |
 | applies by | `autoUpdater.quitAndInstall` | native helper swaps directories |
 
+`updateConfig.provider: "disabled"` disables both paths without registering
+listeners or timers. Such products ship no `app-update.yml`; experimental builds
+use this to keep their installers independent from the stable release feed.
+
 Selection happens once at init from `updateConfig.windowsMode` and is cached.
 Re-deriving it per event would let one update start on one path and finish on
 the other.
@@ -54,6 +58,24 @@ belong to `manifestPublicKey`, fails before anything is built
 (`verify-inputs --mode release`, or the hook itself when electron-builder
 publishes) instead of shipping a release whose clients would quietly keep the
 installer path.
+
+**On macOS, "downloaded" is not "ready".** electron-updater's
+`update-downloaded` fires when its own download finishes; it then hands the
+zip to Squirrel.Mac, which unpacks it and rejects it unless its code signature
+satisfies the running app's designated requirement. An ad-hoc signed app (any
+local build) has its own hash as that requirement, so every update is
+rejected. Prompting at electron-updater's event put a Restart button on screen
+that then did nothing, with the failure arriving ~8 s later as an error nobody
+showed. So on macOS the prompt waits for Electron's own `autoUpdater`
+`update-downloaded`, and a failure before it goes to the download page like any
+other update that never arrived. Squirrel only starts by itself because
+`autoInstallOnAppQuit` is on, which it always is on macOS.
+
+Once Squirrel holds a verified release, checks still read the feed but do not
+download it again (`autoDownload` off): a second hand-off makes Squirrel
+unpack and verify the same release again, and two Squirrel jobs at once break
+each other mid-unpack. The same release is re-announced with the feed's
+current `mandatory` flag; a newer one is downloaded and replaces it.
 
 On a staged build electron-updater never installs on quit
 (`autoInstallOnAppQuit` off). It is only a fallback there, and a quit that

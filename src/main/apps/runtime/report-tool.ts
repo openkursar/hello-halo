@@ -16,7 +16,10 @@ import type { ActivityEntry, ActivityEntryType, ActivityEntryContent } from './t
 import { broadcastToAll } from '../../http/websocket'
 import { sendToRenderer } from '../../foundation/window.service'
 import { notifyAppEvent } from '../../services/notification.service'
+import { isServerMode } from '../../foundation/runtime-mode'
+import { reportOutputDir, resolveReportFile } from './report-output'
 import { getActiveTeamRuntime } from './team'
+import { withTeamTaskReceipt } from './team-task-context'
 import { oneLineExcerpt } from './text-truncate'
 import type { TeamTriggerContext } from '../../../shared/apps/team-types'
 
@@ -34,10 +37,15 @@ export interface ReportToolContext {
   sessionKey: string
   /** Notification level: 'all' | 'important' | 'none'. Defaults to 'important'. */
   notificationLevel?: 'all' | 'important' | 'none'
+  workDir?: string
+  refuseFile?: (realPath: string) => string | null
   /** Absolute path to the plans directory for file-based data_path guidance */
   plansDir?: string
   /** Drives team-specific report routing when present. */
   teamContext?: TeamTriggerContext
+  taskTitle?: string
+  canComplete?: () => boolean
+  onReported?: () => void
 }
 
 /** Callback invoked when an escalation entry is created */
@@ -137,14 +145,16 @@ export function createReportToolServer(
     'Plans, proposals and long reports go in a .md file: pass its absolute path ' +
     'as `data_path` and Edit that file to revise.'
 
-  // Inject the concrete plans directory path so the AI knows exactly where to write
-  const plansDirGuidance = runContext.plansDir
-    ? `\nBy default, write files to: ${runContext.plansDir}`
-    : ''
+  const serverMode = isServerMode()
+  const fileGuidance = serverMode
+    ? runContext.workDir ? `\nWrite report files under: ${reportOutputDir(runContext.workDir)}` : '\nNo workspace is available. Provide the report inline.'
+    : runContext.plansDir
+      ? `\nBy default, write files to: ${runContext.plansDir}`
+      : ''
 
   const reportTool = tool(
     'report_to_user',
-    baseDescription + plansDirGuidance,
+    baseDescription + fileGuidance,
     {
       type: z.enum([
         'run_complete',
@@ -213,6 +223,11 @@ export function createReportToolServer(
         ? input.type
         : 'run_complete'
 
+      if ((safeType === 'run_complete' || safeType === 'run_skipped') && runContext.canComplete?.() === false) {
+        console.warn(`[Runtime][${runTag}] Final report refused: collaborators or accepted input still pending`)
+        return textResult('The run still has collaborator work or unread input. Review the reports before publishing the final result. End this turn to receive their updates.', true)
+      }
+
       // Only an escalation offers the user a way to answer, so questions on any
       // other type are dropped. A blank one is dropped for the same reason: it
       // would render a row the Send button then waits on forever.
@@ -248,7 +263,17 @@ export function createReportToolServer(
 
       // Optional fields
       if (input.data) content.data = input.data
-      if (input.data_path) content.dataPath = input.data_path
+      if (input.data_path) {
+        try {
+          content.dataPath = serverMode
+            ? await resolveReportFile(input.data_path, runContext.workDir, runContext.refuseFile)
+            : input.data_path
+        } catch (cause) {
+          const reason = cause instanceof Error ? cause.message : 'Report file unavailable.'
+          console.warn(`[Runtime][${runTag}] Report file rejected: ${reason}`)
+          return textResult(reason, true)
+        }
+      }
       // With several questions each carries its own choices and `message` is
       // the framing, so a top-level `choices` has no question to belong to.
       if (input.choices && askedQuestions.length === 0) content.choices = input.choices
@@ -325,6 +350,8 @@ export function createReportToolServer(
         }
       }
 
+      if (persisted) runContext.onReported?.()
+
       if (persisted && team) {
         try {
           const runtime = getActiveTeamRuntime()
@@ -400,11 +427,12 @@ export function createReportToolServer(
         broadcastToAll('app:escalation:new', escalationEvent)
         sendToRenderer('app:escalation:new', escalationEvent)
 
-        return textResult(
+        return textResult(withTeamTaskReceipt(
           `Escalation sent to user (entry: ${entryId}). ` +
           resumeExpectation(!!team) +
-          describeOpenQuestions(store, runContext, entryId)
-        )
+          describeOpenQuestions(store, runContext, entryId),
+          persisted && team ? runContext.taskTitle : undefined
+        ))
       }
 
       return textResult(`Report saved (entry: ${entryId}).`)

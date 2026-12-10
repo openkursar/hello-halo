@@ -12,7 +12,7 @@
  * IM Sessions are NOT shown here — they live in the digital human config.
  */
 
-import { useState, useCallback, useRef, useEffect, useMemo, type ReactNode } from 'react'
+import { useState, useCallback, useRef, useEffect, useMemo, useId, type ReactNode } from 'react'
 import type { TFunction } from 'i18next'
 import {
   Mail, MessageSquare, Bell, Webhook, Loader2,
@@ -23,8 +23,14 @@ import {
 import { useTranslation, getCurrentLanguage } from '../../i18n'
 import { Switch, switchRowHover } from '../ui/Switch'
 import { api } from '../../api'
+import type { ApiResponse } from '../../api/_shared'
 import { useAppsStore } from '../../stores/apps.store'
 import { useTeamStore } from '../../stores/team.store'
+import { useOrgSignInStore } from '../../stores/org-sign-in.store'
+import { isElectron } from '../../api/transport'
+import { orgSignInOffered } from '../../api/enterprise-identity.api'
+import { OrgMailboxRow } from '../org-sign-in/OrgMailboxRow'
+import { orgMailboxUsesClientPassword } from '../org-sign-in/org-sign-in-view'
 import type { HaloConfig } from '../../types'
 import { resolveLocalizedText } from '../../../shared/types'
 import { NOTIFICATION_CHANNEL_META } from '../../../shared/types/notification-channels'
@@ -36,7 +42,9 @@ import type {
 } from '../../../shared/types/notification-channels'
 import {
   imCredentialId,
+  mergeImChannelInstancePatches,
   type ImChannelInstanceConfig,
+  type ImChannelInstancePatch,
   type ImChannelInstanceStatus,
 } from '../../../shared/types/im-channel'
 import { ChannelBackendSelect, ChannelBackendName } from './ChannelBackendSelect'
@@ -57,7 +65,11 @@ import type { ImPermissionDefaults } from './ImInstancePermissionSection'
 import { Popover, PopoverTrigger, PopoverContent } from '../ui/Popover'
 import { HelpHint } from '../ui/HelpHint'
 import { ImProcessingNoticeRow } from './ImProcessingNoticeRow'
+import { ImLinkStatusNotice, imConnectionState, imLinkView, imSectionSummary } from './ImLinkStatus'
 import { effectiveSmtpPort, parseSmtpPort, smtpPortAfterSecureChange } from './smtp-port'
+import { hasPasteWhitespace, trimPastedValue } from '../../../shared/pasted-value'
+import { useNotifyChannelDraft } from './use-notify-channel-draft'
+import { useAppStore } from '../../stores/app.store'
 
 // ============================================
 // Types
@@ -80,6 +92,7 @@ interface FieldDef {
   type: 'text' | 'password' | 'number' | 'toggle' | 'select'
   placeholder?: string
   required?: boolean
+  whitespace?: 'trim' | 'warn'
   options?: { value: string; label: string }[]
   nested?: string
   /** Optional group for collapsible sections (e.g. 'advanced') */
@@ -110,14 +123,14 @@ function buildNotifyChannelDefs(t: TFunction): NotifyChannelDef[] {
       labelKey: NOTIFICATION_CHANNEL_META.email.labelKey,
       description: t('Send notifications via SMTP email'),
       fields: [
-        { key: 'smtp.host', label: t('SMTP Host'), type: 'text', placeholder: 'smtp.gmail.com', required: true, nested: 'smtp.host' },
+        { key: 'smtp.host', label: t('SMTP Host'), type: 'text', whitespace: 'trim', placeholder: 'smtp.gmail.com', required: true, nested: 'smtp.host' },
         { key: 'smtp.port', label: t('SMTP Port'), type: 'number', required: true, nested: 'smtp.port' },
         { key: 'smtp.secure', label: t('Use SSL/TLS'), type: 'toggle', nested: 'smtp.secure' },
-        { key: 'smtp.user', label: t('Username'), type: 'text', placeholder: 'user@example.com', required: true, nested: 'smtp.user' },
-        { key: 'smtp.password', label: t('Password'), type: 'password', placeholder: t('App password'), required: true, nested: 'smtp.password' },
-        { key: 'defaultTo', label: t('Default Recipient'), type: 'text', placeholder: 'recipient@example.com', required: true },
-        { key: 'caldavUrl', label: t('CalDAV URL'), type: 'text', placeholder: 'https://{host}/dav/users/{email}/calendars/default/', group: 'advanced' },
-        { key: 'tlsCiphers', label: t('TLS Ciphers'), type: 'text', placeholder: t('Auto (system default)'), group: 'advanced' },
+        { key: 'smtp.user', label: t('Username'), type: 'text', whitespace: 'trim', placeholder: 'user@example.com', required: true, nested: 'smtp.user' },
+        { key: 'smtp.password', label: t('Password'), type: 'password', whitespace: 'warn', placeholder: t('App password'), required: true, nested: 'smtp.password' },
+        { key: 'defaultTo', label: t('Default Recipient'), type: 'text', whitespace: 'trim', placeholder: 'recipient@example.com', required: true },
+        { key: 'caldavUrl', label: t('CalDAV URL'), type: 'text', whitespace: 'trim', placeholder: 'https://{host}/dav/users/{email}/calendars/default/', group: 'advanced' },
+        { key: 'tlsCiphers', label: t('TLS Ciphers'), type: 'text', whitespace: 'trim', placeholder: t('Auto (system default)'), group: 'advanced' },
       ],
     },
     {
@@ -127,11 +140,11 @@ function buildNotifyChannelDefs(t: TFunction): NotifyChannelDef[] {
       labelKey: NOTIFICATION_CHANNEL_META.wecom.labelKey,
       description: t('Send notifications via WeChat Work (企业微信)'),
       fields: [
-        { key: 'corpId', label: t('Corp ID'), type: 'text', placeholder: 'ww...', required: true },
+        { key: 'corpId', label: t('Corp ID'), type: 'text', whitespace: 'trim', placeholder: 'ww...', required: true },
         { key: 'agentId', label: t('Agent ID'), type: 'number', placeholder: '1000002', required: true },
         { key: 'secret', label: t('Secret'), type: 'password', required: true },
-        { key: 'defaultToUser', label: t('Default User ID'), type: 'text', placeholder: t('userid (optional)') },
-        { key: 'defaultToParty', label: t('Default Party ID'), type: 'text', placeholder: t('party id (optional)') },
+        { key: 'defaultToUser', label: t('Default User ID'), type: 'text', whitespace: 'trim', placeholder: t('userid (optional)') },
+        { key: 'defaultToParty', label: t('Default Party ID'), type: 'text', whitespace: 'trim', placeholder: t('party id (optional)') },
       ],
     },
     {
@@ -141,11 +154,11 @@ function buildNotifyChannelDefs(t: TFunction): NotifyChannelDef[] {
       labelKey: NOTIFICATION_CHANNEL_META.dingtalk.labelKey,
       description: t('Send notifications via DingTalk (钉钉)'),
       fields: [
-        { key: 'appKey', label: t('App Key'), type: 'text', required: true },
+        { key: 'appKey', label: t('App Key'), type: 'text', whitespace: 'trim', required: true },
         { key: 'appSecret', label: t('App Secret'), type: 'password', required: true },
         { key: 'agentId', label: t('Agent ID'), type: 'number', placeholder: '0', required: true },
-        { key: 'robotCode', label: t('Robot Code'), type: 'text', placeholder: t('Robot code (optional)') },
-        { key: 'defaultChatId', label: t('Default Chat ID'), type: 'text', placeholder: t('Chat ID (optional)') },
+        { key: 'robotCode', label: t('Robot Code'), type: 'text', whitespace: 'trim', placeholder: t('Robot code (optional)') },
+        { key: 'defaultChatId', label: t('Default Chat ID'), type: 'text', whitespace: 'trim', placeholder: t('Chat ID (optional)') },
       ],
     },
     {
@@ -155,10 +168,10 @@ function buildNotifyChannelDefs(t: TFunction): NotifyChannelDef[] {
       labelKey: NOTIFICATION_CHANNEL_META.feishu.labelKey,
       description: t('Send notifications via Feishu/Lark (飞书)'),
       fields: [
-        { key: 'appId', label: t('App ID'), type: 'text', required: true },
+        { key: 'appId', label: t('App ID'), type: 'text', whitespace: 'trim', required: true },
         { key: 'appSecret', label: t('App Secret'), type: 'password', required: true },
-        { key: 'defaultChatId', label: t('Default Chat ID'), type: 'text', placeholder: t('Chat ID (optional)') },
-        { key: 'defaultUserId', label: t('Default User ID'), type: 'text', placeholder: t('User open_id (optional)') },
+        { key: 'defaultChatId', label: t('Default Chat ID'), type: 'text', whitespace: 'trim', placeholder: t('Chat ID (optional)') },
+        { key: 'defaultUserId', label: t('Default User ID'), type: 'text', whitespace: 'trim', placeholder: t('User open_id (optional)') },
       ],
     },
     {
@@ -168,7 +181,7 @@ function buildNotifyChannelDefs(t: TFunction): NotifyChannelDef[] {
       labelKey: NOTIFICATION_CHANNEL_META.webhook.labelKey,
       description: t('Send notifications via HTTP webhook'),
       fields: [
-        { key: 'url', label: t('URL'), type: 'text', placeholder: 'https://example.com/webhook', required: true },
+        { key: 'url', label: t('URL'), type: 'text', whitespace: 'trim', placeholder: 'https://example.com/webhook', required: true },
         {
           key: 'method', label: t('Method'), type: 'select',
           options: [{ value: 'POST', label: 'POST' }, { value: 'PUT', label: 'PUT' }],
@@ -221,12 +234,17 @@ interface ChannelFieldProps {
   field: FieldDef
   value: unknown
   onChange: (value: unknown) => void
+  rejectedPaste?: boolean
+  onRejectedPasteChange?: (rejected: boolean) => void
   /** Help link rendered under the input (product.json `notifyChannels`) */
   docs?: ChannelDocsLink
 }
 
-function ChannelField({ field, value, onChange, docs }: ChannelFieldProps) {
+function ChannelField({ field, value, onChange, rejectedPaste, onRejectedPasteChange, docs }: ChannelFieldProps) {
   const { t } = useTranslation()
+  const inputId = useId()
+  const [inputDraft, setInputDraft] = useState<string | null>(null)
+  const [hasSuspiciousWhitespace, setHasSuspiciousWhitespace] = useState(false)
 
   if (field.type === 'toggle') {
     const checked = Boolean(value)
@@ -259,15 +277,20 @@ function ChannelField({ field, value, onChange, docs }: ChannelFieldProps) {
 
   const inputType = field.type === 'number' ? 'number' : field.type === 'password' ? 'password' : 'text'
 
-  let displayValue: string
-  if (field.key === 'headers' && typeof value === 'object' && value !== null) {
-    displayValue = JSON.stringify(value)
-  } else {
-    displayValue = value != null ? String(value) : ''
-  }
+  const displayValue = inputDraft ?? (field.key === 'headers' && typeof value === 'object' && value !== null
+    ? JSON.stringify(value)
+    : value != null ? String(value) : '')
 
   const handleChange = (raw: string) => {
-    if (field.type === 'number') {
+    if (field.whitespace === 'trim') {
+      setInputDraft(raw)
+      onChange(trimPastedValue(raw))
+    } else if (field.whitespace === 'warn') {
+      setInputDraft(raw)
+      setHasSuspiciousWhitespace(hasPasteWhitespace(raw))
+      onRejectedPasteChange?.(false)
+      onChange(raw)
+    } else if (field.type === 'number') {
       onChange(raw === '' ? 0 : Number(raw))
     } else if (field.key === 'headers') {
       onChange(raw === '' ? undefined : raw)
@@ -277,6 +300,7 @@ function ChannelField({ field, value, onChange, docs }: ChannelFieldProps) {
   }
 
   const handleBlur = () => {
+    setInputDraft(null)
     if (field.key === 'headers' && typeof value === 'string' && value.trim()) {
       try {
         const parsed = JSON.parse(value)
@@ -289,18 +313,35 @@ function ChannelField({ field, value, onChange, docs }: ChannelFieldProps) {
 
   return (
     <div className="space-y-1">
-      <label className="text-sm text-muted-foreground">
+      <label htmlFor={inputId} className="text-sm text-muted-foreground">
         {field.label}
-        {field.required && <span className="text-red-400 ml-0.5">*</span>}
+        {field.required && <span aria-hidden="true" className="text-destructive ml-0.5">*</span>}
       </label>
       <input
+        id={inputId}
         type={inputType}
         value={displayValue}
+        aria-describedby={rejectedPaste || hasSuspiciousWhitespace ? `${inputId}-whitespace` : undefined}
         onChange={(e) => handleChange(e.target.value)}
+        onFocus={(e) => {
+          if (field.whitespace === 'warn' && value === '***') e.currentTarget.select()
+        }}
+        onPaste={field.whitespace === 'warn' ? (e) => {
+          const rejected = /[\r\n]/.test(e.clipboardData.getData('text'))
+          if (rejected) e.preventDefault()
+          onRejectedPasteChange?.(rejected)
+        } : undefined}
         onBlur={handleBlur}
         placeholder={field.placeholder}
         className="w-full bg-secondary border border-transparent rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary"
       />
+      {(rejectedPaste || hasSuspiciousWhitespace) && (
+        <p id={`${inputId}-whitespace`} role="status" className="text-xs text-halo-warning">
+          {rejectedPaste
+            ? t('The pasted password contains a line break. Paste the password on one line.')
+            : t('This password contains spaces or invisible characters. Halo will use it as entered.')}
+        </p>
+      )}
       {docs && (
         <button
           type="button"
@@ -328,14 +369,16 @@ interface SmtpPortFieldProps {
 /** Shows the text being typed so the field can be cleared; only a usable port is saved. */
 function SmtpPortField({ label, value, invalid, onChange, onBlur }: SmtpPortFieldProps) {
   const { t } = useTranslation()
+  const inputId = useId()
   return (
     <div className="space-y-1">
-      <label className="text-sm text-muted-foreground">
+      <label htmlFor={inputId} className="text-sm text-muted-foreground">
         {label}
-        <span className="text-red-400 ml-0.5">*</span>
+        <span aria-hidden="true" className="text-destructive ml-0.5">*</span>
       </label>
       <input
-        type="number"
+        id={inputId}
+        type="text"
         inputMode="numeric"
         value={value}
         onChange={(e) => onChange(e.target.value)}
@@ -357,10 +400,11 @@ function SmtpPortField({ label, value, invalid, onChange, onBlur }: SmtpPortFiel
 interface NameResolutionFieldProps {
   value: string
   onChange: (value: string) => void
+  onBlur: (value: string) => void
   status?: ImChannelInstanceStatus['identityResolution']
 }
 
-function NameResolutionField({ value, onChange, status }: NameResolutionFieldProps) {
+function NameResolutionField({ value, onChange, onBlur, status }: NameResolutionFieldProps) {
   const { t } = useTranslation()
   const [revealed, setRevealed] = useState(false)
   const configured = value.trim().length > 0
@@ -396,6 +440,7 @@ function NameResolutionField({ value, onChange, status }: NameResolutionFieldPro
           type={revealed ? 'text' : 'password'}
           value={value}
           onChange={(e) => onChange(e.target.value)}
+          onBlur={(e) => onBlur(e.currentTarget.value)}
           placeholder="https://qyapi.weixin.qq.com/mcp/v2/bot/msg?apikey=..."
           className="w-full bg-secondary border border-transparent rounded-lg px-3 py-2 pr-10 text-sm focus:outline-none focus:border-primary"
         />
@@ -428,11 +473,13 @@ interface InstanceCardProps {
   teams: ChannelBackendTeam[]
   isExpanded: boolean
   onToggle: () => void
-  onChange: (instance: ImChannelInstanceConfig) => void
+  onChange: (patch: ImChannelInstancePatch) => void
   /** Rebinding goes through main so its validation applies to both binding surfaces. */
   onRebind: (appId: string) => void
   onDelete: () => void
   onReconnect: () => void
+  /** Take message channels off the proxy (offered when the proxy route keeps failing). */
+  onUseDirect: () => void
   /** Warning message when this instance's Bot ID conflicts with another instance */
   duplicateWarning?: string
   /** Product-level permission defaults */
@@ -450,59 +497,54 @@ function InstanceCard({
   onRebind,
   onDelete,
   onReconnect,
+  onUseDirect,
   duplicateWarning,
   permissionDefaults,
 }: InstanceCardProps) {
   const { t } = useTranslation()
-  // Prefer the fine-grained state; fall back to the connected boolean for
-  // providers/statuses that don't report it.
-  const state = status?.state ?? (status?.connected ? 'online' : 'offline')
+  const state = imConnectionState(status)
   const isConnected = state === 'online'
   const isStandby = state === 'standby'
   const isEnabled = instance.enabled
   const cfg = instance.config as Record<string, unknown>
   const botId = (cfg.botId as string) || ''
 
-  // Status indicator. Standby (superseded by another device) is informational
-  // rather than an error, so it gets its own colour.
-  const statusDot = !isEnabled
-    ? 'bg-muted-foreground/30'
-    : isConnected
-      ? 'bg-green-500'
-      : isStandby
-        ? 'bg-sky-500'
-        : 'bg-amber-500'
-
-  const statusText = !isEnabled
-    ? t('Disabled')
-    : isConnected
-      ? t('Connected')
-      : isStandby
-        ? t('Standby')
-        : t('Disconnected')
+  // Standby (superseded by another device) is informational rather than an
+  // error, so it gets its own colour.
+  const { dotClass: statusDot, label: statusText } = imLinkView(status, isEnabled, t)
 
   const [showMenu, setShowMenu] = useState(false)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
 
   // Debounced save for config fields.
-  // pendingSaveRef always holds the most-recent unsaved value so we can
-  // flush it synchronously on unmount (e.g. card collapsed within 500 ms).
+  // pendingSaveRef holds every change not yet sent, so we can flush it
+  // synchronously on unmount (e.g. card collapsed within 500 ms).
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const pendingSaveRef = useRef<ImChannelInstanceConfig | null>(null)
+  const pendingSaveRef = useRef<ImChannelInstancePatch | null>(null)
   // Keep a stable ref to onChange so the unmount cleanup can call it without
   // adding onChange to the flush effect's dependency array.
   const onChangeRef = useRef(onChange)
   useEffect(() => { onChangeRef.current = onChange })
 
-  const scheduleChange = useCallback((updated: ImChannelInstanceConfig) => {
-    pendingSaveRef.current = updated
+  const scheduleChange = useCallback((patch: ImChannelInstancePatch) => {
+    const pending = mergeImChannelInstancePatches(pendingSaveRef.current, patch)
+    pendingSaveRef.current = pending
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
     saveTimerRef.current = setTimeout(() => {
-      onChangeRef.current(updated)
+      onChangeRef.current(pending)
       pendingSaveRef.current = null
       saveTimerRef.current = null
     }, 500)
   }, [])
+
+  /** The changes still waiting for the debounce, taken off the timer. */
+  const takePendingChange = (): ImChannelInstancePatch | null => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+    saveTimerRef.current = null
+    const pending = pendingSaveRef.current
+    pendingSaveRef.current = null
+    return pending
+  }
 
   // Flush any pending debounced save when the card unmounts (e.g. card
   // collapsed or parent component unmounts before the 500 ms timer fires).
@@ -522,60 +564,65 @@ function InstanceCard({
   const currentCfg = draft ?? cfg
 
   const handleConfigChange = (key: string, value: unknown) => {
-    const newCfg = { ...currentCfg, [key]: value }
-    setDraft(newCfg)
-    scheduleChange({ ...instance, config: newCfg })
+    const normalized = typeof value === 'string' && (key === 'botId' || key === 'wsUrl' || key === 'nameResolveUrl')
+      ? trimPastedValue(value) : value
+    setDraft({ ...currentCfg, [key]: value })
+    scheduleChange({ config: { [key]: normalized } })
+  }
+
+  const finishConnectionEdit = (key: string, value: string) => {
+    const normalized = trimPastedValue(value)
+    if (normalized !== value) handleConfigChange(key, normalized)
+  }
+
+  /** Immediate save for toggles/selects; typing still waiting for the debounce goes with it. */
+  const commit = (patch: ImChannelInstancePatch) => {
+    const pending = takePendingChange()
+    setDraft(null)
+    onChange(mergeImChannelInstancePatches(pending, patch))
   }
 
   const handleEnabledChange = () => {
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
-    setDraft(null)
-    onChange({ ...instance, enabled: !isEnabled })
+    commit({ enabled: !isEnabled })
   }
 
   const handleTargetChange = (target: ChannelBackendValue) => {
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
-    setDraft(null)
     // A digital-human target goes through main's rebind, which rejects a target
     // that would silently swallow inbound messages. A team target has no such
     // validator yet, so it takes the plain config write.
-    if (target.teamId) onChange({ ...instance, ...target })
-    else onRebind(target.appId)
+    if (target.teamId) {
+      commit({ appId: target.appId, teamId: target.teamId })
+      return
+    }
+    const pending = takePendingChange()
+    setDraft(null)
+    if (pending) onChange(pending)
+    onRebind(target.appId)
   }
 
   const handleStreamingChange = () => {
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
-    setDraft(null)
-    // Streaming defaults to off (undefined). Toggle on → explicit true; toggle off → undefined.
-    onChange({ ...instance, streaming: instance.streaming === true ? undefined : true })
+    // Streaming defaults to off (absent). Toggle on → explicit true; toggle off → absent.
+    commit({ streaming: instance.streaming === true ? null : true })
   }
 
   const handleQuoteReplyChange = () => {
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
-    setDraft(null)
-    // quoteReply defaults to on (true). Toggle off → explicit false; toggle on → undefined (legacy default).
-    const nextQuote = (cfg.quoteReply as boolean) === false ? undefined : false
-    const nextConfig = { ...cfg, quoteReply: nextQuote }
+    // quoteReply defaults to on (true). Toggle off → explicit false; toggle on → absent (legacy default).
+    const nextQuote = (cfg.quoteReply as boolean) === false ? null : false
     // Disabling Quote Reply also disables Streaming, since streaming in group
     // chats relies on the passive reply path that produces the quote bubble.
-    let nextInstance = { ...instance, config: nextConfig }
-    if (nextQuote === false && instance.streaming === true) {
-      nextInstance = { ...nextInstance, streaming: undefined }
-    }
-    onChange(nextInstance)
+    commit({
+      config: { quoteReply: nextQuote },
+      ...(nextQuote === false && instance.streaming === true ? { streaming: null } : {}),
+    })
   }
 
   const handleReplyScopeChange = (scope: string) => {
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
-    setDraft(null)
-    onChange({ ...instance, replyScope: scope as ImChannelInstanceConfig['replyScope'] })
+    commit({ replyScope: scope as ImChannelInstanceConfig['replyScope'] })
   }
 
   const handleProcessingNoticeChange = () => {
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
-    setDraft(null)
-    // On by default (undefined). Toggle off → explicit false; toggle on → undefined.
-    onChange({ ...instance, processingNotice: instance.processingNotice === false ? undefined : false })
+    // On by default (absent). Toggle off → explicit false; toggle on → absent.
+    commit({ processingNotice: instance.processingNotice === false ? null : false })
   }
 
   const isStreamingEnabled = instance.streaming === true
@@ -688,11 +735,8 @@ function InstanceCard({
               </button>
             </div>
           )}
-          {isEnabled && !isStandby && !isConnected && (
-            <div className="flex items-center gap-1.5 rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-600 theme-dark:text-amber-500">
-              <div className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-              {t('Disconnected')}
-            </div>
+          {isEnabled && (
+            <ImLinkStatusNotice status={status} onReconnect={onReconnect} onUseDirect={onUseDirect} />
           )}
 
           <InstanceSection title={t('Connection')} first>
@@ -704,6 +748,7 @@ function InstanceCard({
                 type="text"
                 value={(currentCfg.botId as string) ?? ''}
                 onChange={(e) => handleConfigChange('botId', e.target.value)}
+                onBlur={(e) => finishConnectionEdit('botId', e.currentTarget.value)}
                 placeholder="aib-xxx"
                 className={`w-full bg-secondary border rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary ${
                   duplicateWarning ? 'border-amber-500' : 'border-transparent'
@@ -730,6 +775,7 @@ function InstanceCard({
                 type="text"
                 value={(currentCfg.wsUrl as string) ?? ''}
                 onChange={(e) => handleConfigChange('wsUrl', e.target.value)}
+                onBlur={(e) => finishConnectionEdit('wsUrl', e.currentTarget.value)}
                 placeholder="wss://openws.work.weixin.qq.com"
                 className="w-full bg-secondary border border-transparent rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary"
               />
@@ -737,6 +783,7 @@ function InstanceCard({
             <NameResolutionField
               value={(currentCfg.nameResolveUrl as string) ?? ''}
               onChange={(v) => handleConfigChange('nameResolveUrl', v)}
+              onBlur={(v) => finishConnectionEdit('nameResolveUrl', v)}
               status={status?.identityResolution}
             />
           </InstanceSection>
@@ -880,12 +927,13 @@ interface NotifyChannelCardProps {
   channelConfig: Record<string, unknown>
   isExpanded: boolean
   onToggleExpand: () => void
-  onSave: (def: NotifyChannelDef, config: Record<string, unknown>) => Promise<void>
-  onTest: (channelType: string) => void
-  isTesting: boolean
-  testResult?: TestResult
+  onSave: (type: NotificationChannelType, config: Record<string, unknown>) => Promise<boolean>
   /** Help link this build declares for the channel, if any */
   docs?: ChannelDocsLink
+  /** The mailbox the organization sign-in brings, shown beside the person's own settings. */
+  signedInMailbox?: ReactNode
+  /** Brought into view each time it grows, for someone sent here to set the channel up. */
+  focus?: number
 }
 
 function NotifyChannelCard({
@@ -894,44 +942,44 @@ function NotifyChannelCard({
   isExpanded,
   onToggleExpand,
   onSave,
-  onTest,
-  isTesting,
-  testResult,
   docs,
+  signedInMailbox,
+  focus = 0,
 }: NotifyChannelCardProps) {
   const { t } = useTranslation()
   const Icon = def.icon
-  const isEnabled = Boolean(channelConfig?.enabled)
+  const { draft, edit, flush, saveFailed } = useNotifyChannelDraft(config => onSave(def.notifyType, config))
+  const currentConfig = draft ?? channelConfig
+  const isEnabled = Boolean(currentConfig.enabled)
+  const [isTesting, setIsTesting] = useState(false)
+  const [passwordPasteRejected, setPasswordPasteRejected] = useState(false)
+  const [testResult, setTestResult] = useState<TestResult>()
+  const editRevision = useRef(0)
+  const card = useRef<HTMLDivElement>(null)
 
-  // The help link answers "where do I get this credential", so it hangs off the
-  // channel's secret input rather than a hard-coded field name.
+  useEffect(() => {
+    if (!focus) return
+    // After the settings page has scrolled to the section.
+    const timer = setTimeout(() => card.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 150)
+    return () => clearTimeout(timer)
+  }, [focus])
+
   const credentialFieldKey = def.fields.find(f => f.type === 'password')?.key
 
-  const [draft, setDraft] = useState<Record<string, unknown> | null>(null)
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const currentConfig = draft ?? channelConfig
+  const update = (config: Record<string, unknown>, immediate = false) => {
+    editRevision.current++
+    setTestResult(undefined)
+    void edit(config, immediate)
+  }
 
-  const scheduleSave = useCallback((updated: Record<string, unknown>) => {
-    setDraft(updated)
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
-    saveTimerRef.current = setTimeout(() => {
-      onSave(def, updated)
-      setDraft(null)
-      saveTimerRef.current = null
-    }, 500)
-  }, [def, onSave])
-
-  const handleToggleEnabled = async () => {
-    const updated = { ...currentConfig, enabled: !isEnabled }
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
-    setDraft(null)
-    await onSave(def, updated)
+  const handleToggleEnabled = () => {
+    update({ ...currentConfig, enabled: !isEnabled }, true)
   }
 
   const handleFieldChange = (fieldKey: string, value: unknown, nested?: string) => {
     const path = nested || fieldKey
-    const updated = setNestedValue({ ...currentConfig }, path, value)
-    scheduleSave(updated)
+    const updated = setNestedValue(currentConfig, path, value)
+    update(updated)
   }
 
   const getFieldValue = (field: FieldDef): unknown => {
@@ -948,6 +996,8 @@ function NotifyChannelCard({
   const portInvalid = def.notifyType === 'email' && parseSmtpPort(portShown) === null
 
   const handlePortChange = (text: string) => {
+    editRevision.current++
+    setTestResult(undefined)
     setPortText(text)
     setPortTestRefused(false)
     const port = parseSmtpPort(text)
@@ -964,15 +1014,30 @@ function NotifyChannelCard({
     }
     setPortText(null)
     setPortTestRefused(false)
-    scheduleSave(updated)
+    update(updated)
   }
 
-  const handleTest = () => {
+  const handleTest = async () => {
+    if (isTesting || passwordPasteRejected) return
     if (portInvalid) {
       setPortTestRefused(true)
       return
     }
-    onTest(def.notifyType)
+    const revision = editRevision.current
+    setIsTesting(true)
+    setTestResult(undefined)
+    try {
+      if (!await flush() || editRevision.current !== revision) return
+      const response = await api.testNotificationChannel(def.notifyType) as ApiResponse<TestResult>
+      if (editRevision.current === revision) {
+        setTestResult(response.success ? response.data : { success: false })
+      }
+    } catch {
+      console.warn('[MessageChannelsSection] Channel test request failed:', def.notifyType)
+      if (editRevision.current === revision) setTestResult({ success: false })
+    } finally {
+      setIsTesting(false)
+    }
   }
 
   const renderField = (field: FieldDef, fieldDocs?: ChannelDocsLink) => {
@@ -996,6 +1061,14 @@ function NotifyChannelCard({
         onChange={(value) => field.key === 'smtp.secure'
           ? handleSecureChange(value)
           : handleFieldChange(field.key, value, field.nested)}
+        rejectedPaste={field.whitespace === 'warn' && passwordPasteRejected}
+        onRejectedPasteChange={field.whitespace === 'warn' ? (rejected) => {
+          if (rejected) {
+            editRevision.current++
+            setTestResult(undefined)
+          }
+          setPasswordPasteRejected(rejected)
+        } : undefined}
         docs={fieldDocs}
       />
     )
@@ -1005,7 +1078,7 @@ function NotifyChannelCard({
   const statusColor = isEnabled ? 'bg-green-500' : 'bg-muted-foreground/30'
 
   return (
-    <div className="border border-border rounded-lg overflow-hidden">
+    <div ref={card} className="border border-border rounded-lg overflow-hidden">
       <button
         type="button"
         onClick={onToggleExpand}
@@ -1029,6 +1102,8 @@ function NotifyChannelCard({
           <ChevronDown className={`w-4 h-4 text-muted-foreground transition-transform duration-200 ${isExpanded ? '' : '-rotate-90'}`} />
         </div>
       </button>
+
+      {signedInMailbox}
 
       {isExpanded && (
         <div className="px-4 pb-4 pt-2 border-t border-border space-y-4 animate-in slide-in-from-top-1 duration-150">
@@ -1061,14 +1136,25 @@ function NotifyChannelCard({
             <button
               type="button"
               onClick={handleTest}
-              disabled={isTesting || !isEnabled}
+              disabled={isTesting || !isEnabled || passwordPasteRejected}
               className="flex items-center gap-2 px-3 py-1.5 text-sm bg-primary/10 text-primary hover:bg-primary/20 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isTesting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Bell className="w-4 h-4" />}
               {isTesting ? t('Testing...') : t('Test')}
             </button>
-            {portTestRefused && portInvalid ? (
-              <div className="flex items-center gap-1.5 text-sm text-red-500">
+            {saveFailed ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <p role="status" className="text-sm text-destructive">
+                  {t('Could not save these settings. Your changes are still here; try again.')}
+                </p>
+                {(!isEnabled || passwordPasteRejected || portInvalid) && (
+                  <button type="button" className="text-sm text-primary underline" onClick={() => void flush()}>
+                    {t('Retry')}
+                  </button>
+                )}
+              </div>
+            ) : portTestRefused && portInvalid ? (
+              <div role="status" className="flex items-center gap-1.5 text-sm text-destructive">
                 <XCircle className="w-4 h-4" />
                 <span>{t('Please enter the SMTP port')}</span>
               </div>
@@ -1095,15 +1181,46 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
 
   const [expandedChannels, setExpandedChannels] = useState<Set<string>>(new Set())
   const [expandedInstances, setExpandedInstances] = useState<Set<string>>(new Set())
-  const [testingChannel, setTestingChannel] = useState<string | null>(null)
-  const [testResults, setTestResults] = useState<Record<string, TestResult>>({})
+  const notifySaveQueue = useRef(Promise.resolve<boolean>(true))
   const [imStatuses, setImStatuses] = useState<ImChannelInstanceStatus[]>([])
-  const [rebindError, setRebindError] = useState<string | null>(null)
+  const [instanceError, setInstanceError] = useState<string | null>(null)
   const rebindBusy = useRef(false)
   const [permissionDefaults, setPermissionDefaults] = useState<ImPermissionDefaults | null>(null)
   const [notifyProductConfig, setNotifyProductConfig] = useState<NotifyChannelsProductConfig | null>(null)
   const [scanDialogOpen, setScanDialogOpen] = useState(false)
   const [feishuScanDialogOpen, setFeishuScanDialogOpen] = useState(false)
+
+  const organization = orgSignInOffered()
+  const orgState = useOrgSignInStore(s => s.state)
+  const startOrgSignIn = useOrgSignInStore(s => s.start)
+  useEffect(() => { if (organization) startOrgSignIn() }, [organization, startOrgSignIn])
+  // Opened from the composer's "needs setup": the Email card shows the work mailbox's row in view.
+  const [focusWorkMailbox] = useState(() => useAppStore.getState().settingsFocus === 'work-mailbox')
+  // Sent here to set mail up by hand, with no mailbox from the sign-in to show: the Email card opens in view.
+  // Read before the settings page clears the request, also while this section is already open.
+  const settingsFocus = useAppStore(s => s.settingsFocus)
+  const [emailFocus, setEmailFocus] = useState(0)
+  useEffect(() => {
+    if (settingsFocus !== 'work-mailbox' || useOrgSignInStore.getState().state?.mailbox) return
+    setExpandedChannels(prev => prev.has('email') ? prev : new Set(prev).add('email'))
+    setEmailFocus(count => count + 1)
+  }, [settingsFocus])
+  const reloadConfig = useCallback(() => {
+    api.getConfig()
+      .then((res) => { if (res.success && res.data) setConfig(res.data as HaloConfig) })
+      .catch((error) => console.warn('[MessageChannelsSection] Settings could not be reloaded', { error }))
+  }, [setConfig])
+  const signedInMailbox = organization && orgState?.mailbox ? (
+    <OrgMailboxRow
+      mailbox={orgState.mailbox}
+      source={orgState.name || t('organization sign-in')}
+      usesClientPassword={orgMailboxUsesClientPassword(orgState, config)}
+      desktop={isElectron()}
+      docs={notifyProductConfig?.email?.docs}
+      focus={focusWorkMailbox}
+      onChanged={reloadConfig}
+    />
+  ) : undefined
 
   // Load automation apps for the digital human selector
   const { apps, loadApps } = useAppsStore()
@@ -1138,64 +1255,100 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
       .catch(() => { /* stays null — no help links */ })
   }, [])
 
-  // Poll IM channel statuses
-  useEffect(() => {
-    let cancelled = false
-    async function fetchStatuses() {
-      try {
-        const res = await api.imChannelsStatus() as { success: boolean; data?: ImChannelInstanceStatus[] }
-        if (!cancelled && res.success && res.data) {
-          setImStatuses(res.data)
-        }
-      } catch { /* ignore */ }
-    }
-    fetchStatuses()
-    const interval = setInterval(fetchStatuses, 10_000)
-    return () => { cancelled = true; clearInterval(interval) }
+  // Poll IM channel statuses; also read at once after an action that changes a link
+  const statusesMountedRef = useRef(true)
+  const fetchStatuses = useCallback(async () => {
+    try {
+      const res = await api.imChannelsStatus() as { success: boolean; data?: ImChannelInstanceStatus[] }
+      if (statusesMountedRef.current && res.success && res.data) {
+        setImStatuses(res.data)
+      }
+    } catch { /* ignore */ }
   }, [])
+  useEffect(() => {
+    statusesMountedRef.current = true
+    void fetchStatuses()
+    const interval = setInterval(fetchStatuses, 10_000)
+    return () => { statusesMountedRef.current = false; clearInterval(interval) }
+  }, [fetchStatuses])
 
-  // Subscribe to main-initiated instance config updates (currently only used
-  // by the IM owner auto-claim flow). When the first direct message binds its
-  // sender as owner while this settings panel is open, the backend writes
-  // owners=[userid] and broadcasts this event — we patch the local config so
-  // the owner ID refreshes without requiring a manual reload. configRef
-  // avoids re-subscribing on every config change.
+  // ── IM Channel instances ────────────────────────────────────────
+  // Main writes instance fields itself — the owner a first direct message
+  // claims — so the list shown is always the one main last reported, and a
+  // change goes to main as just what the person changed (see
+  // im-channels/instance-settings.ts). configRef avoids re-subscribing on
+  // every config change.
   const configRef = useRef(config)
   useEffect(() => { configRef.current = config }, [config])
+
+  const showInstances = useCallback((next: ImChannelInstanceConfig[]) => {
+    const current = configRef.current
+    if (!current) return
+    const updated = { ...current, imChannels: { ...current.imChannels, instances: next } } as HaloConfig
+    configRef.current = updated
+    setConfig(updated)
+  }, [setConfig])
+
+  // The copy loaded at startup misses what main wrote since.
+  useEffect(() => {
+    let cancelled = false
+    api.getConfig()
+      .then((res) => {
+        if (cancelled) return
+        if (!res.success) {
+          console.warn('[MessageChannelsSection] Bot list could not be refreshed', { error: res.error })
+          return
+        }
+        showInstances((res.data as HaloConfig | undefined)?.imChannels?.instances ?? [])
+      })
+      .catch((error) => console.warn('[MessageChannelsSection] Bot list could not be refreshed', { error }))
+    return () => { cancelled = true }
+  }, [showInstances])
+
+  // An owner claimed while this panel is open (the owner auto-claim flow).
   useEffect(() => {
     const unsub = api.onImChannelInstanceUpdated?.((data: unknown) => {
       const update = data as { instanceId?: string; instance?: ImChannelInstanceConfig } | null
-      if (!update?.instanceId || !update?.instance) return
-      const current = configRef.current
-      if (!current) return
-      const list: ImChannelInstanceConfig[] = current.imChannels?.instances ?? []
-      const idx = list.findIndex((i: ImChannelInstanceConfig) => i.id === update.instanceId)
-      if (idx === -1) return
-      const patched = list.slice()
-      patched[idx] = update.instance
-      setConfig({
-        ...current,
-        imChannels: { ...current.imChannels, instances: patched },
-      } as HaloConfig)
+      const claimed = update?.instance
+      if (!update?.instanceId || !claimed) return
+      const list: ImChannelInstanceConfig[] = configRef.current?.imChannels?.instances ?? []
+      if (!list.some(i => i.id === update.instanceId)) return
+      showInstances(list.map(i => (i.id === update.instanceId ? claimed : i)))
     })
     return () => { unsub?.() }
-  }, [setConfig])
+  }, [showInstances])
 
-  // ── IM Channel instances from config ────────────────────────────
   const instances: ImChannelInstanceConfig[] = config?.imChannels?.instances ?? []
 
-  const saveInstances = useCallback(async (newInstances: ImChannelInstanceConfig[]) => {
-    if (!config) return
-    const imChannels = { ...config.imChannels, instances: newInstances }
+  /** Run one instance write in main and show the list it answers with; returns the refusal, if any. */
+  const writeInstances = useCallback(async (
+    action: string,
+    instanceId: string,
+    write: () => Promise<ApiResponse<ImChannelInstanceConfig[]>>,
+  ): Promise<string | null> => {
+    setInstanceError(null)
     try {
-      await api.setConfig({ imChannels })
-      setConfig({ ...config, imChannels } as HaloConfig)
-      // Reload instances in the backend so new config takes effect
-      api.imChannelsReload().catch(() => {})
+      const res = await write()
+      if (res.success && res.data) {
+        showInstances(res.data)
+        return null
+      }
+      console.warn(`[MessageChannelsSection] Bot ${action} was not saved`, { instanceId, error: res.error })
+      const error = res.error ?? t('Failed to save')
+      setInstanceError(error)
+      return error
     } catch (error) {
-      console.error('[MessageChannelsSection] Failed to save IM instances:', error)
+      console.warn(`[MessageChannelsSection] Bot ${action} failed`, { instanceId, error })
+      setInstanceError(t('Failed to save'))
+      return t('Failed to save')
     }
-  }, [config, setConfig])
+  }, [showInstances, t])
+
+  /** Add a new instance; the scan dialogs await this and show a refusal themselves. */
+  const addInstance = useCallback(async (instance: ImChannelInstanceConfig) => {
+    const error = await writeInstances('add', instance.id, () => api.imChannelsAddInstance(instance))
+    if (error) throw new Error(error)
+  }, [writeInstances])
 
   /**
    * Check if a given instance has a duplicate Bot ID among other enabled instances.
@@ -1219,10 +1372,9 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
     return undefined
   }, [t])
 
-  const handleInstanceChange = useCallback((updated: ImChannelInstanceConfig) => {
-    const newInstances = instances.map(i => i.id === updated.id ? updated : i)
-    saveInstances(newInstances)
-  }, [instances, saveInstances])
+  const handleInstanceChange = useCallback((instanceId: string, patch: ImChannelInstancePatch) => {
+    void writeInstances('update', instanceId, () => api.imChannelsUpdateInstance(instanceId, patch))
+  }, [writeInstances])
 
   // Rebinding is owned by main (see im-channels/binding.ts): it validates the
   // target and re-applies the connection, which a plain config write cannot do.
@@ -1232,31 +1384,31 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
     const instance = current?.imChannels?.instances?.find(i => i.id === instanceId)
     if (!current || !instance) {
       console.warn('[MessageChannelsSection] Rebinding skipped: bot configuration no longer exists', { instanceId, appId })
-      setRebindError(t('Failed to bind'))
+      setInstanceError(t('Failed to bind'))
       return
     }
     rebindBusy.current = true
-    setRebindError(null)
+    setInstanceError(null)
     try {
       const res = await api.imChannelsSetInstanceApp(instanceId, appId, instance.appId)
       if (!res.success) {
         if (res.code !== 'BINDING_CHANGED') {
           console.warn('[MessageChannelsSection] Bot binding was rejected', { instanceId, appId, error: res.error })
         }
-        setRebindError(res.code === 'BINDING_CHANGED'
+        setInstanceError(res.code === 'BINDING_CHANGED'
           ? t('The bot binding changed. Refresh and confirm again.')
           : res.error ?? t('Failed to bind'))
       }
       const fresh = await api.getConfig()
       if (!fresh.success || !fresh.data) {
         console.warn('[MessageChannelsSection] Bot configuration could not be refreshed after rebinding', { instanceId, error: fresh.error })
-        setRebindError(t('Failed to load bot connections'))
+        setInstanceError(t('Failed to load bot connections'))
         return
       }
       setConfig(fresh.data as HaloConfig)
     } catch (error) {
       console.warn('[MessageChannelsSection] Bot rebinding failed', { instanceId, appId, error })
-      setRebindError(t('Failed to bind'))
+      setInstanceError(t('Failed to bind'))
     } finally {
       rebindBusy.current = false
     }
@@ -1277,23 +1429,20 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
         guestPolicy: pd.defaultGuestAccess ? defaultGuestPolicy(pd.defaultGuestPolicy) : undefined,
       } : {}),
     }
-    const newInstances = [...instances, newInstance]
-    saveInstances(newInstances)
+    void writeInstances('add', newInstance.id, () => api.imChannelsAddInstance(newInstance))
     setExpandedInstances(prev => new Set(prev).add(newInstance.id))
-  }, [instances, saveInstances, permissionDefaults])
+  }, [writeInstances, permissionDefaults])
 
   const handleDeleteInstance = useCallback((instanceId: string) => {
-    const newInstances = instances.filter(i => i.id !== instanceId)
-    saveInstances(newInstances)
-  }, [instances, saveInstances])
+    void writeInstances('removal', instanceId, () => api.imChannelsRemoveInstance(instanceId))
+  }, [writeInstances])
 
   /**
    * Wire the freshly-scanned credentials into a new IM channel instance.
    *
    * The scan dialog has already installed a dedicated default automation app
-   * via the create-assistant IPC; here we just append the corresponding
-   * ImChannelInstanceConfig and persist. saveInstances() then triggers
-   * imChannelsReload() which starts the WS connection.
+   * via the create-assistant IPC; here we just add the corresponding
+   * ImChannelInstanceConfig, which main persists and starts connecting.
    */
   const handleScanComplete = useCallback(async (result: {
     botId: string; secret: string; appId: string; appName: string
@@ -1313,7 +1462,7 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
       replyScope: 'all',
       permissionEnabled: true,
     }
-    await saveInstances([...instances, newInstance])
+    await addInstance(newInstance)
     // Refresh the apps list so the newly-installed assistant appears in the
     // digital-human selector inside the new instance card.
     loadApps().catch(() => {})
@@ -1324,7 +1473,7 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
       next.add('im-wecom-bot')
       return next
     })
-  }, [instances, saveInstances, loadApps])
+  }, [addInstance, loadApps])
 
   const handleAddFeishuInstance = useCallback(() => {
     const pd = permissionDefaults
@@ -1340,9 +1489,9 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
         guestPolicy: pd.defaultGuestAccess ? defaultGuestPolicy(pd.defaultGuestPolicy) : undefined,
       } : {}),
     }
-    saveInstances([...instances, newInstance])
+    void writeInstances('add', newInstance.id, () => api.imChannelsAddInstance(newInstance))
     setExpandedInstances(prev => new Set(prev).add(newInstance.id))
-  }, [instances, saveInstances, permissionDefaults])
+  }, [writeInstances, permissionDefaults])
 
   /**
    * Persist the app the user just created by scanning.
@@ -1375,7 +1524,7 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
       replyScope: 'all',
       permissionEnabled: true,
     }
-    await saveInstances([...instances, newInstance])
+    await addInstance(newInstance)
     // Refresh the apps list so the newly-installed assistant shows up in the
     // digital-human selector inside the new instance card.
     loadApps().catch(() => {})
@@ -1384,13 +1533,29 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
       next.add('im-feishu-bot')
       return next
     })
-  }, [instances, saveInstances, loadApps])
+  }, [addInstance, loadApps])
 
   const handleReconnectInstance = useCallback(async (instanceId: string) => {
     try {
       await api.imChannelsReconnect(instanceId)
     } catch { /* ignore */ }
-  }, [])
+    void fetchStatuses()
+  }, [fetchStatuses])
+
+  // Same setting as Settings → System → Proxy; every bot redials on the new
+  // route by itself once it is saved.
+  const handleUseDirect = useCallback(async () => {
+    const current = configRef.current
+    if (!current) return
+    const network = { ...current.network, imUseProxy: false }
+    try {
+      await api.setConfig({ network })
+      setConfig({ ...current, network } as HaloConfig)
+    } catch (error) {
+      console.error('[MessageChannelsSection] Failed to take message channels off the proxy:', error)
+    }
+    void fetchStatuses()
+  }, [setConfig, fetchStatuses])
 
   // ── Notification channel handling ──────────────────────────────
   const toggleExpanded = useCallback((channelId: string) => {
@@ -1411,36 +1576,39 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
     })
   }, [])
 
-  const handleSaveNotifyChannel = useCallback(async (def: NotifyChannelDef, channelConfig: Record<string, unknown>) => {
-    if (!config) return
-    const updatedConfig = {
-      ...config,
-      notificationChannels: {
-        ...config.notificationChannels,
-        [def.notifyType]: channelConfig,
-      },
-    } as HaloConfig
-    try {
-      await api.setConfig({ notificationChannels: updatedConfig.notificationChannels })
-      setConfig(updatedConfig)
-      api.clearNotificationChannelCache().catch(() => {})
-    } catch (error) {
-      console.error('[MessageChannelsSection] Failed to save channel config:', error)
-    }
-  }, [config, setConfig])
-
-  const handleTestChannel = useCallback(async (channelType: string) => {
-    setTestingChannel(channelType)
-    setTestResults(prev => { const next = { ...prev }; delete next[channelType]; return next })
-    try {
-      const result = await api.testNotificationChannel(channelType) as { data: TestResult }
-      setTestResults(prev => ({ ...prev, [channelType]: result.data }))
-    } catch {
-      setTestResults(prev => ({ ...prev, [channelType]: { success: false, error: t('Test failed') } }))
-    } finally {
-      setTestingChannel(null)
-    }
-  }, [t])
+  const handleSaveNotifyChannel = useCallback((type: NotificationChannelType, channelConfig: Record<string, unknown>) => {
+    const save = notifySaveQueue.current.then(async () => {
+      try {
+        const current = useAppStore.getState().config
+        if (!current) throw new Error('Settings are unavailable')
+        const response = await api.setConfig({
+          notificationChannels: { ...current.notificationChannels, [type]: channelConfig },
+        }) as ApiResponse<HaloConfig>
+        if (!response.success || !response.data?.notificationChannels?.[type]) {
+          console.warn('[MessageChannelsSection] Channel settings were not saved:', type, response.code)
+          return false
+        }
+        const latest = useAppStore.getState().config ?? current
+        setConfig({
+          ...latest,
+          notificationChannels: {
+            ...latest.notificationChannels,
+            [type]: response.data.notificationChannels[type],
+          },
+        })
+        void api.clearNotificationChannelCache().catch(() => {
+          console.warn('[MessageChannelsSection] Could not clear the notification channel cache')
+        })
+        return true
+      } catch {
+        console.warn('[MessageChannelsSection] Channel settings save request failed:', type)
+        return false
+      }
+    })
+    // The config API replaces the notification-channel map as a whole.
+    notifySaveQueue.current = save
+    return save
+  }, [setConfig])
 
   const getNotifyConfig = (def: NotifyChannelDef): Record<string, unknown> => {
     const channels = config?.notificationChannels as NotificationChannelsConfig | undefined
@@ -1455,51 +1623,12 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
 
   const feishuInstances = (instances as ImChannelInstanceConfig[]).filter(i => i.type === 'feishu-bot')
 
-  const wecomConnectedCount = imStatuses.filter(s => s.type === 'wecom-bot' && s.connected).length
-  const wecomStandbyCount = imStatuses.filter(s => s.type === 'wecom-bot' && s.state === 'standby').length
-  const weixinConnectedCount = imStatuses.filter(s => s.type === 'weixin-ilink-bot' && s.connected).length
-
-  const wecomStatusSummary = wecomInstances.length === 0
-    ? t('Not configured')
-    : wecomConnectedCount > 0
-      ? `${wecomConnectedCount} ${t('connected')}`
-      : wecomStandbyCount > 0
-        ? t('Standby')
-        : t('Disconnected')
-
-  const wecomStatusColor = wecomInstances.length === 0
-    ? 'bg-muted-foreground/30'
-    : wecomConnectedCount > 0
-      ? 'bg-green-500'
-      : wecomStandbyCount > 0
-        ? 'bg-sky-500'
-        : 'bg-amber-500'
-
-  const weixinStatusSummary = weixinIlinkInstances.length === 0
-    ? t('Not configured')
-    : weixinConnectedCount > 0
-      ? `${weixinConnectedCount} ${t('connected')}`
-      : t('Disconnected')
-
-  const weixinStatusColor = weixinIlinkInstances.length === 0
-    ? 'bg-muted-foreground/30'
-    : weixinConnectedCount > 0
-      ? 'bg-green-500'
-      : 'bg-amber-500'
-
-  const feishuConnectedCount = imStatuses.filter(s => s.type === 'feishu-bot' && s.connected).length
-
-  const feishuStatusSummary = feishuInstances.length === 0
-    ? t('Not configured')
-    : feishuConnectedCount > 0
-      ? `${feishuConnectedCount} ${t('connected')}`
-      : t('Disconnected')
-
-  const feishuStatusColor = feishuInstances.length === 0
-    ? 'bg-muted-foreground/30'
-    : feishuConnectedCount > 0
-      ? 'bg-green-500'
-      : 'bg-amber-500'
+  const { label: wecomStatusSummary, dotClass: wecomStatusColor } =
+    imSectionSummary(imStatuses, 'wecom-bot', wecomInstances.length, t)
+  const { label: weixinStatusSummary, dotClass: weixinStatusColor } =
+    imSectionSummary(imStatuses, 'weixin-ilink-bot', weixinIlinkInstances.length, t)
+  const { label: feishuStatusSummary, dotClass: feishuStatusColor } =
+    imSectionSummary(imStatuses, 'feishu-bot', feishuInstances.length, t)
 
   const isFeishuExpanded = expandedChannels.has('im-feishu-bot')
   const isImExpanded = expandedChannels.has('im-wecom-bot')
@@ -1513,10 +1642,9 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
       appId: '',
       config: { botToken: '', baseUrl: '', accountId: '' },
     }
-    const newInstances = [...instances, newInstance]
-    saveInstances(newInstances)
+    void writeInstances('add', newInstance.id, () => api.imChannelsAddInstance(newInstance))
     setExpandedInstances(prev => new Set(prev).add(newInstance.id))
-  }, [instances, saveInstances])
+  }, [writeInstances])
 
   return (
     <section id="message-channels" className="bg-card rounded-xl border border-border-faint p-4 sm:p-6">
@@ -1527,7 +1655,7 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
         </p>
       </div>
 
-      {rebindError && <p role="alert" className="mb-3 text-sm text-destructive">{rebindError}</p>}
+      {instanceError && <p role="alert" className="mb-3 text-sm text-destructive">{instanceError}</p>}
 
       <div className="space-y-3">
         {/* ── WeChat Personal Bot via iLink (multi-instance) ─────────── */}
@@ -1577,9 +1705,12 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
                   teams={teams}
                   isExpanded={expandedInstances.has(inst.id)}
                   onToggle={() => toggleInstanceExpanded(inst.id)}
-                  onChange={handleInstanceChange}
+                  onChange={(patch) => handleInstanceChange(inst.id, patch)}
                   onRebind={(appId) => handleRebindInstance(inst.id, appId)}
                   onDelete={() => handleDeleteInstance(inst.id)}
+                  onReconnect={() => handleReconnectInstance(inst.id)}
+                  onUseDirect={handleUseDirect}
+                  onLinkChanged={() => { void fetchStatuses() }}
                 />
               ))}
 
@@ -1643,10 +1774,11 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
                   teams={teams}
                   isExpanded={expandedInstances.has(inst.id)}
                   onToggle={() => toggleInstanceExpanded(inst.id)}
-                  onChange={handleInstanceChange}
+                  onChange={(patch) => handleInstanceChange(inst.id, patch)}
                   onRebind={(appId) => handleRebindInstance(inst.id, appId)}
                   onDelete={() => handleDeleteInstance(inst.id)}
                   onReconnect={() => handleReconnectInstance(inst.id)}
+                  onUseDirect={handleUseDirect}
                   duplicateWarning={getDuplicateWarning(inst, instances)}
                   permissionDefaults={permissionDefaults}
                 />
@@ -1709,10 +1841,11 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
                   teams={teams}
                   isExpanded={expandedInstances.has(inst.id)}
                   onToggle={() => toggleInstanceExpanded(inst.id)}
-                  onChange={handleInstanceChange}
+                  onChange={(patch) => handleInstanceChange(inst.id, patch)}
                   onRebind={(appId) => handleRebindInstance(inst.id, appId)}
                   onDelete={() => handleDeleteInstance(inst.id)}
                   onReconnect={() => handleReconnectInstance(inst.id)}
+                  onUseDirect={handleUseDirect}
                   duplicateWarning={getDuplicateWarning(inst, instances)}
                   permissionDefaults={permissionDefaults}
                 />
@@ -1736,10 +1869,9 @@ export function MessageChannelsSection({ config, setConfig }: MessageChannelsSec
             isExpanded={expandedChannels.has(def.id)}
             onToggleExpand={() => toggleExpanded(def.id)}
             onSave={handleSaveNotifyChannel}
-            onTest={handleTestChannel}
-            isTesting={testingChannel === def.notifyType}
-            testResult={testResults[def.notifyType]}
             docs={notifyProductConfig?.[def.notifyType]?.docs}
+            signedInMailbox={def.notifyType === 'email' ? signedInMailbox : undefined}
+            focus={def.notifyType === 'email' ? emailFocus : 0}
           />
         ))}
       </div>

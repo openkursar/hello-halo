@@ -1,16 +1,4 @@
-/**
- * Unit tests for temporary space collaborations (apps/team service).
- *
- * A collaboration is an ephemeral team coordinated by a space conversation:
- *   - createCollab: ephemeral team + coordinator member row (sentinel appId,
- *     lead) + AI members, bound to the conversation, one collaboration at a time
- *   - hidden surfaces: directory memberships carry the ephemeral flag,
- *     listTeamItems carries it for renderer filtering
- *   - saveCollab: clears the flag, keeps everything else running
- *   - runTeam: refuses an ephemeral team; provisions the real lead on a saved
- *     collaboration's first standalone run
- *   - completeCollab: seals the collaboration's conversation epoch
- */
+/** Retained installed-member collaborations remain readable and saveable after migration. */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
@@ -32,20 +20,21 @@ import {
   TEAM_EVENTS,
   spaceCoordinatorAppId,
   spaceCollabChatKey,
+  buildTeamSessionKey,
 } from '../../../../src/shared/apps/team-types'
-import type { TeamEpoch } from '../../../../src/shared/apps/team-types'
+import type { TeamEpoch, RosterBusyEntry } from '../../../../src/shared/apps/team-types'
 
 const SPACE = 'space-a'
 const CONVERSATION = 'conv-1'
 
 function makeAppManager() {
-  const apps = new Map<string, { id: string; spaceId: string | null; spec: { name: string }; userOverrides: Record<string, unknown> }>()
+  const apps = new Map<string, { id: string; spaceId: string | null; spec: { name: string; type: string }; userOverrides: Record<string, unknown> }>()
   let counter = 0
   return {
     apps,
-    install: vi.fn(async (spaceId: string | null, spec: { name: string }) => {
+    install: vi.fn(async (spaceId: string | null, spec: { name: string; type?: string }) => {
       const id = `app-${++counter}`
-      apps.set(id, { id, spaceId, spec: { ...spec }, userOverrides: {} })
+      apps.set(id, { id, spaceId, spec: { ...spec, type: spec.type ?? 'automation' }, userOverrides: {} })
       return id
     }),
     getApp: vi.fn((appId: string) => apps.get(appId) ?? null),
@@ -87,11 +76,15 @@ function makeRuntime(store: TeamStore) {
     store.insertEpoch(epoch, 'event')
     return epoch
   })
-  const sealConversationEpoch = vi.fn(async (_teamId: string, epochId: string) => {
-    store.endEpoch(epochId, Date.now(), 'completed', null, null)
+  const sealConversationEpoch = vi.fn(async (_teamId: string, epochId: string, reason: Parameters<TeamStore['endEpoch']>[2] = 'completed') => {
+    store.endEpoch(epochId, Date.now(), reason, null, null)
   })
   return {
-    bus: {} as never,
+    bus: { cancelSession: vi.fn(), continueSession: vi.fn() } as never,
+    stopMemberTurn: vi.fn(async () => false),
+    isMemberReachable: vi.fn(() => true),
+    isMemberStopReachable: vi.fn(() => true),
+    closeEpochResources: vi.fn(async (_teamId: string, _epochId: string) => {}),
     blackboard: { readBoard: vi.fn(() => ({ tasks: [], findings: [], roster: [] })) },
     checks: { viewForTeam: () => [], cancelById: vi.fn() } as never,
     startEpoch,
@@ -100,7 +93,7 @@ function makeRuntime(store: TeamStore) {
     sealEpoch: vi.fn(async () => {}),
     getObservableStatus: vi.fn(() => 'idle'),
     getMemberStatus: vi.fn(() => 'working' as const),
-    getMemberBusy: vi.fn(() => []),
+    getMemberBusy: vi.fn((_appId: string, _teamId: string): RosterBusyEntry[] => []),
   teamFolders: {
     forMember: () => null,
     sharedDir: (teamId: string, epochId: string) => `/halo/team-work/${teamId}/${epochId}`,
@@ -118,7 +111,7 @@ function buildService(overrides?: Partial<TeamServiceDeps>) {
   const appManager = makeAppManager()
   const runtime = makeRuntime(store)
 
-  const service = createTeamService({
+  const deps: TeamServiceDeps = {
     store,
     appManager: appManager as never,
     getRuntime: () => runtime as never,
@@ -126,13 +119,13 @@ function buildService(overrides?: Partial<TeamServiceDeps>) {
       spaceExists: () => true,
       // Mirrors production: a member shares the owning space.
       createMemberSpace: ({ owningSpaceId }) => owningSpaceId,
-      deleteMemberSpace: vi.fn(),
     },
     listArtifacts: vi.fn(async () => []),
     proposeMembersFromGoal: vi.fn(async () => []),
     ...overrides,
-  })
-  return { service, store, appManager, runtime, dbManager }
+  }
+  const service = createTeamService(deps)
+  return { service, store, appManager, runtime, dbManager, deps }
 }
 
 const collabInput = () => ({
@@ -147,6 +140,19 @@ const collabInput = () => ({
   ],
 })
 
+async function seedLegacyCollaboration(ctx: ReturnType<typeof buildService>) {
+  const input = collabInput()
+  const work = await ctx.service.ensureCollaboration({ owningSpaceId: SPACE, conversationId: CONVERSATION, title: input.name })
+  ctx.store.updateTeamFields(work.team.id, { goal: input.goal })
+  for (const proposed of input.members) {
+    const appId = await ctx.appManager.install(SPACE, { name: proposed.memberName })
+    ctx.appManager.updateOverrides(appId, input.modelSelection)
+    ctx.store.addMember({ teamId: work.team.id, appId, memberName: proposed.memberName, role: proposed.role,
+      duty: proposed.responsibility, isLead: false, aiProvisioned: true, addedAt: Date.now() })
+  }
+  return { team: ctx.store.getTeamById(work.team.id)!, epochId: work.epochId }
+}
+
 describe('temporary space collaborations', () => {
   let ctx: ReturnType<typeof buildService>
 
@@ -160,98 +166,127 @@ describe('temporary space collaborations', () => {
     ctx.dbManager.closeAll()
   })
 
-  it('createCollab assembles an ephemeral team with the space conversation as coordinator', async () => {
-    const { team, epochId } = await ctx.service.createCollab(collabInput())
-
-    expect(team.ephemeral).toBe(true)
-    expect(team.coordinatorConversationId).toBe(CONVERSATION)
-    expect(team.leadAppId).toBe(spaceCoordinatorAppId(CONVERSATION))
-    expect(team.collabMode).toBe('free')
-
-    const members = ctx.store.listMembersByTeam(team.id)
-    const coordinator = members.find(m => m.appId === spaceCoordinatorAppId(CONVERSATION))
-    expect(coordinator?.memberName).toBe(SPACE_COORDINATOR_MEMBER_NAME)
-    expect(coordinator?.isLead).toBe(true)
-    // Never cleaned up as an orphan app — there is no app behind it.
-    expect(coordinator?.aiProvisioned).toBe(false)
-    expect(members.filter(m => m.appId !== coordinator!.appId)).toHaveLength(2)
-
-    // Members share the owning space (CC-style shared working directory).
-    for (const m of members.filter(x => x.aiProvisioned)) {
-      expect(ctx.appManager.apps.get(m.appId)?.spaceId).toBe(SPACE)
-    }
-
-    const epoch = ctx.store.getEpochById(epochId)
-    expect(epoch?.lifecycle).toBe('conversation')
-    expect(epoch?.chatKey).toBe(spaceCollabChatKey(CONVERSATION))
-  })
-
-  it('pins every member before dispatch and keeps the captured selection across creation awaits', async () => {
-    const input = collabInput()
-    const originalInstall = ctx.appManager.install.getMockImplementation()!
-    ctx.appManager.install.mockImplementation(async (spaceId, spec) => {
-      input.modelSelection.modelSourceId = 'other-source'
-      input.modelSelection.modelId = 'other-model'
-      return originalInstall(spaceId, spec)
-    })
-    const { team } = await ctx.service.createCollab(input)
-    for (const member of ctx.store.listMembersByTeam(team.id).filter(m => m.aiProvisioned)) {
-      expect(ctx.appManager.getApp(member.appId)?.userOverrides).toEqual({
-        modelSourceId: 'parent-source', modelId: 'parent-model',
-      })
-    }
-    expect(ctx.appManager.updateOverrides).toHaveBeenCalledTimes(2)
-    expect(ctx.appManager.updateOverrides.mock.invocationCallOrder.at(-1))
-      .toBeLessThan(ctx.runtime.ensureConversationEpoch.mock.invocationCallOrder[0])
-    ctx.service.saveCollab(team.id)
-    expect(ctx.appManager.getApp('app-1')?.userOverrides.modelId).toBe('parent-model')
-  })
-
-  it('refuses a missing coordinator model before installing members', async () => {
-    const input = collabInput()
-    input.modelSelection.modelId = ''
-    await expect(ctx.service.createCollab(input)).rejects.toThrow(/coordinator source and model/)
+  it('binds one empty collaboration to a source without requiring a goal or installing people', async () => {
+    const { team, epochId } = await ctx.service.ensureCollaboration({ owningSpaceId: SPACE, conversationId: CONVERSATION, title: 'Review' })
+    expect(team).toMatchObject({ ephemeral: true, goal: '', coordinatorConversationId: CONVERSATION, leadAppId: spaceCoordinatorAppId(CONVERSATION) })
+    expect(ctx.store.listMembersByTeam(team.id)).toEqual([expect.objectContaining({ memberName: SPACE_COORDINATOR_MEMBER_NAME, isLead: true, aiProvisioned: false })])
+    expect(ctx.store.getEpochById(epochId)).toMatchObject({ lifecycle: 'conversation', chatKey: spaceCollabChatKey(CONVERSATION) })
     expect(ctx.appManager.install).not.toHaveBeenCalled()
-    expect(ctx.store.listTeams()).toEqual([])
   })
 
-  it('rolls back all provisioned members when persisting the model fails', async () => {
-    ctx.appManager.updateOverrides.mockImplementationOnce(() => {}).mockImplementationOnce(() => {
-      throw new Error('model write failed')
-    })
-    await expect(ctx.service.createCollab(collabInput())).rejects.toThrow('model write failed')
-    expect(ctx.appManager.apps.size).toBe(0)
-    expect(ctx.store.listTeams()).toEqual([])
-    expect(ctx.runtime.ensureConversationEpoch).not.toHaveBeenCalled()
+  it('invalidates the app list only on adding the first or removing the last standing membership', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    const appId = ctx.store.listMembersByTeam(team.id).find(member => member.aiProvisioned)!.appId
+    const standing = await ctx.service.createTeam({ owningSpaceId: SPACE, name: 'Standing', goal: '', memberSourcing: 'manual',
+      collabMode: 'free', escalationRouting: 'user' })
+    const other = await ctx.service.createTeam({ owningSpaceId: SPACE, name: 'Other', goal: '', memberSourcing: 'manual',
+      collabMode: 'free', escalationRouting: 'user' })
+    const channel = 'app:list_changed'
+    const change = { appId, change: 'updated' }
+
+    await ctx.service.addMember(standing.id, { appId })
+    await ctx.service.addMember(other.id, { appId })
+    await ctx.service.removeMember(standing.id, appId)
+    await ctx.service.updateTeam(other.id, { goal: 'Still standing' })
+    expect(sendToRenderer.mock.calls.filter(([name]) => name === channel)).toEqual([[channel, change]])
+    expect(broadcastToAll.mock.calls.filter(([name]) => name === channel)).toEqual([[channel, change]])
+
+    await ctx.service.removeMember(other.id, appId)
+    expect(sendToRenderer.mock.calls.filter(([name]) => name === channel)).toEqual([[channel, change], [channel, change]])
+    expect(broadcastToAll.mock.calls.filter(([name]) => name === channel)).toEqual([[channel, change], [channel, change]])
   })
 
-  it('refuses a second collaboration while one is live, replaces a finished ephemeral one', async () => {
-    const first = await ctx.service.createCollab(collabInput())
-    await expect(ctx.service.createCollab(collabInput())).rejects.toThrow(/active collaboration/)
+  it('invalidates once when keeping or dissolving a team flips several people at once', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    const channel = 'app:list_changed'
+    const kept = await ctx.service.saveCollab(team.id)
+    expect(sendToRenderer.mock.calls.filter(([name]) => name === channel)).toHaveLength(1)
+    expect(broadcastToAll.mock.calls.filter(([name]) => name === channel)).toHaveLength(1)
 
-    await ctx.service.completeCollab(first.team.id, 'done')
-    const second = await ctx.service.createCollab(collabInput())
-    expect(second.team.id).not.toBe(first.team.id)
-    // The finished ephemeral team dissolved with its members.
-    expect(ctx.store.getTeamById(first.team.id)).toBeNull()
+    await ctx.service.dissolveTeam(kept.id)
+    expect(sendToRenderer.mock.calls.filter(([name]) => name === channel)).toHaveLength(2)
+    expect(broadcastToAll.mock.calls.filter(([name]) => name === channel)).toHaveLength(2)
   })
 
-  it('serializes concurrent createCollab calls for one conversation', async () => {
-    // Without per-conversation serialization the second call would interleave
-    // into the first's member-provisioning awaits and dissolve it mid-assembly.
-    const p1 = ctx.service.createCollab(collabInput())
-    const p2 = ctx.service.createCollab(collabInput())
+  it('keeps the saved team when the post-write visibility read fails', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    const readFailure = new Error('Could not read updated membership visibility')
+    const readMemberships = ctx.store.listDirectoryMembershipsByAppIds.bind(ctx.store)
+    vi.spyOn(ctx.store, 'listDirectoryMembershipsByAppIds')
+      .mockImplementationOnce(readMemberships)
+      .mockImplementationOnce(() => { throw readFailure })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const kept = await ctx.service.saveCollab(team.id)
+      expect(ctx.store.getTeamById(team.id)?.savedTeamId).toBe(kept.id)
+      expect(ctx.store.listMembersByTeam(kept.id)).toHaveLength(3)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`App list invalidation failed after membership change: team=${kept.id}`), readFailure)
+    } finally {
+      warn.mockRestore()
+    }
+  })
 
-    await expect(p2).rejects.toThrow(/active collaboration/)
-    const first = await p1
-    // The first collaboration survived intact: coordinator + two AI members.
-    expect(ctx.store.getTeamById(first.team.id)).not.toBeNull()
-    expect(ctx.store.listMembersByTeam(first.team.id)).toHaveLength(3)
-    expect(ctx.service.getCollabForConversation(CONVERSATION)?.teamId).toBe(first.team.id)
+  it('reads a private scope only for its local parent member and never saves it', async () => {
+    const parent = await seedLegacyCollaboration(ctx)
+    const member = ctx.store.listMembersByTeam(parent.team.id).find(item => item.aiProvisioned)!
+    const key = buildTeamSessionKey(member.appId, parent.team.id, parent.epochId)
+    const scope = await ctx.service.ensureCollaboration({ owningSpaceId: SPACE, conversationId: key, title: 'Private review' })
+    expect(ctx.service.getCollabForConversation(key)).toMatchObject({ teamId: scope.team.id, epochId: scope.epochId })
+    await expect(ctx.service.saveCollab(scope.team.id)).rejects.toThrow(/internal assistants/)
+    ctx.store.removeMember(parent.team.id, member.appId)
+    ctx.store.addMember({ ...member, origin: 'remote', ownerNodeId: 'remote-owner' })
+    expect(ctx.service.getCollabForConversation(key)).toBeNull()
+    ctx.store.removeMember(parent.team.id, member.appId)
+    expect(ctx.service.getCollabForConversation(key)).toBeNull()
+  })
+
+  it('recursively removes private scopes including a removed parent member without deleting independent people', async () => {
+    const parent = await seedLegacyCollaboration(ctx)
+    const member = ctx.store.listMembersByTeam(parent.team.id).find(item => item.aiProvisioned)!
+    const key = buildTeamSessionKey(member.appId, parent.team.id, parent.epochId)
+    const child = await ctx.service.ensureCollaboration({ owningSpaceId: SPACE, conversationId: key, title: 'Private review' })
+    const helper = await ctx.appManager.install(SPACE, { name: 'Independent helper' })
+    ctx.store.addMember({ teamId: child.team.id, appId: helper, memberName: 'helper', role: '', isLead: false, aiProvisioned: false, addedAt: 1 })
+    const nestedKey = buildTeamSessionKey(helper, child.team.id, child.epochId)
+    const nested = await ctx.service.ensureCollaboration({ owningSpaceId: SPACE, conversationId: nestedKey, title: 'Nested review' })
+    ctx.store.removeMember(parent.team.id, member.appId)
+    await ctx.service.dissolveTeam(parent.team.id)
+    expect(ctx.store.getTeamById(child.team.id)).toBeNull()
+    expect(ctx.store.getTeamById(nested.team.id)).toBeNull()
+    expect(ctx.appManager.getApp(helper)).not.toBeNull()
+    expect(ctx.runtime.teamFolders.remove).toHaveBeenCalledWith(child.team.id, [child.epochId])
+    expect(ctx.runtime.teamFolders.remove).toHaveBeenCalledWith(nested.team.id, [nested.epochId])
+  })
+
+  it('closes only the selected parent epoch private scopes and retries failed descendant cleanup', async () => {
+    const parent = await seedLegacyCollaboration(ctx)
+    const member = ctx.store.listMembersByTeam(parent.team.id).find(item => item.aiProvisioned)!
+    const key = buildTeamSessionKey(member.appId, parent.team.id, parent.epochId)
+    const child = await ctx.service.ensureCollaboration({ owningSpaceId: SPACE, conversationId: key, title: 'Private review' })
+    const siblingEpoch = ctx.runtime.ensureConversationEpoch(parent.team.id, 'other-work')
+    const siblingKey = buildTeamSessionKey(member.appId, parent.team.id, siblingEpoch.id)
+    const sibling = await ctx.service.ensureCollaboration({ owningSpaceId: SPACE, conversationId: siblingKey, title: 'Other review' })
+    ctx.store.endEpoch(parent.epochId, Date.now(), 'cleared', null)
+    ctx.runtime.closeEpochResources.mockRejectedValueOnce(new Error('Session busy'))
+    await expect(ctx.service.disposePrivateCollaborations(parent.team.id, parent.epochId)).rejects.toThrow(/retained/)
+    expect(ctx.store.getTeamById(child.team.id)).not.toBeNull()
+    await ctx.service.disposePrivateCollaborations(parent.team.id, parent.epochId)
+    expect(ctx.store.getTeamById(child.team.id)).toBeNull()
+    expect(ctx.store.getTeamById(sibling.team.id)).not.toBeNull()
+    expect(ctx.store.getTeamById(parent.team.id)).not.toBeNull()
+    await expect(ctx.service.ensureCollaboration({ owningSpaceId: SPACE, conversationId: key, title: 'Late scope' })).rejects.toThrow(/parent work is closed/)
+  })
+
+  it('coalesces concurrent source binding without replacing the existing work', async () => {
+    const input = { owningSpaceId: SPACE, conversationId: CONVERSATION, title: 'Review' }
+    const [first, second] = await Promise.all([ctx.service.ensureCollaboration(input), ctx.service.ensureCollaboration(input)])
+    expect(second.team.id).toBe(first.team.id)
+    expect(second.epochId).toBe(first.epochId)
+    expect(ctx.store.listTeams()).toHaveLength(1)
   })
 
   it('the store refuses a second team bound to the same conversation', async () => {
-    await ctx.service.createCollab(collabInput())
+    await seedLegacyCollaboration(ctx)
     const now = Date.now()
     expect(() =>
       ctx.store.insertTeam({
@@ -273,40 +308,32 @@ describe('temporary space collaborations', () => {
     ).toThrow(/UNIQUE constraint failed/)
   })
 
-  it('replacing a finished SAVED collaboration unbinds it and announces the update', async () => {
-    const { team } = await ctx.service.createCollab(collabInput())
-    ctx.service.saveCollab(team.id)
-    await ctx.service.completeCollab(team.id, 'done')
-
-    broadcastToAll.mockClear()
-    const second = await ctx.service.createCollab(collabInput())
+  it('creates an independent source conversation without replacing a saved collaboration', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    await ctx.service.saveCollab(team.id)
+    const second = await ctx.service.ensureCollaboration({ owningSpaceId: SPACE, conversationId: 'another-chat', title: 'Another request' })
     expect(second.team.id).not.toBe(team.id)
-
-    // The old saved team is unbound AND the renderer heard about it — without
-    // the event, its in-chat panel keeps showing the stale team.
-    expect(ctx.store.getTeamById(team.id)?.coordinatorConversationId).toBeNull()
-    const unbindEvent = broadcastToAll.mock.calls.find(
-      ([channel, event]) =>
-        channel === TEAM_EVENTS.updated &&
-        (event as { teamId?: string }).teamId === team.id
-    )
-    expect(unbindEvent).toBeTruthy()
-    expect((unbindEvent![1] as { team?: { coordinatorConversationId: string | null } }).team?.coordinatorConversationId).toBeNull()
+    expect(ctx.service.getCollabForConversation(CONVERSATION)?.teamId).toBe(team.id)
+    expect(ctx.store.getTeamById(team.id)?.coordinatorConversationId).toBe(CONVERSATION)
   })
 
-  it('marks memberships ephemeral for the people directory, and list items for the Teams page', async () => {
-    const { team } = await ctx.service.createCollab(collabInput())
+  it('retains source collaboration while excluding it from global and space team directories', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
 
     const memberships = ctx.store.listDirectoryMemberships().filter(m => m.teamId === team.id)
     expect(memberships.length).toBeGreaterThan(0)
     expect(memberships.every(m => m.ephemeral)).toBe(true)
 
-    const item = ctx.service.listTeamItems(SPACE).find(t => t.id === team.id)
-    expect(item?.ephemeral).toBe(true)
+    expect(ctx.service.listTeamItems(SPACE).some(t => t.id === team.id)).toBe(false)
+    expect(ctx.service.listTeamItems().some(t => t.id === team.id)).toBe(false)
+    expect(ctx.service.getCollabForConversation(CONVERSATION)?.teamId).toBe(team.id)
+    const saved = await ctx.service.saveCollab(team.id)
+    expect(ctx.service.listTeamItems(SPACE).map(t => t.id)).toEqual([saved.id])
+    expect(ctx.service.listTeamItems().map(t => t.id)).toEqual([saved.id])
   })
 
   it('getCollabForConversation projects the live collaboration without the coordinator row', async () => {
-    const { team } = await ctx.service.createCollab(collabInput())
+    const { team } = await seedLegacyCollaboration(ctx)
 
     const collab = ctx.service.getCollabForConversation(CONVERSATION)
     expect(collab?.teamId).toBe(team.id)
@@ -314,93 +341,216 @@ describe('temporary space collaborations', () => {
     expect(collab?.saved).toBe(false)
     expect(collab?.members.map(m => m.memberName).sort()).toEqual(['researcher', 'writer'])
 
-    await ctx.service.completeCollab(team.id, 'done')
+    await ctx.service.archiveConversation(team.id, ctx.service.getCollabForConversation(CONVERSATION)!.epochId!)
     expect(ctx.service.getCollabForConversation(CONVERSATION)?.active).toBe(false)
   })
 
-  it('saveCollab keeps the team and the running collaboration untouched', async () => {
-    const { team, epochId } = await ctx.service.createCollab(collabInput())
-
-    const saved = ctx.service.saveCollab(team.id)
-    expect(saved.ephemeral).toBe(false)
-    // The live epoch is untouched — current work continues.
+  it('saves only configuration into a separate ordinary team and preserves the running source', async () => {
+    const { team, epochId } = await seedLegacyCollaboration(ctx)
+    const workers = ctx.store.listMembersByTeam(team.id).filter(member => member.aiProvisioned)
+    ctx.store.insertFinding({ id: 'finding', teamId: team.id, epochId, authorAppId: workers[0].appId, body: 'Current result', ref: null, createdAt: Date.now() })
+    const saved = await ctx.service.saveCollab(team.id)
+    expect(saved.id).not.toBe(team.id)
+    expect(saved).toMatchObject({ name: team.name, goal: team.goal, ephemeral: false, coordinatorConversationId: null, currentEpochId: null })
+    expect(ctx.service.getTeam(team.id)).toMatchObject({ ephemeral: true, leadAppId: team.leadAppId, savedTeamId: saved.id })
     expect(ctx.store.getEpochById(epochId)?.endedAt).toBeNull()
-    // Members no longer read as ephemeral in the directory projection.
-    expect(
-      ctx.store.listDirectoryMemberships().filter(m => m.teamId === team.id).every(m => !m.ephemeral)
-    ).toBe(true)
+    expect(ctx.service.listConversations(saved.id)).toEqual([])
+    expect(ctx.service.getTeamDetail(saved.id)?.findings).toEqual([])
+    const members = ctx.store.listMembersByTeam(saved.id)
+    expect(members.filter(member => !member.isLead).map(member => member.appId).sort()).toEqual(workers.map(member => member.appId).sort())
+    expect(members.some(member => member.appId === team.leadAppId)).toBe(false)
+    expect(ctx.appManager.getApp(saved.leadAppId!)?.userOverrides).toEqual({ modelSourceId: 'parent-source', modelId: 'parent-model' })
+    ctx.store.updateMemberFields(team.id, workers[0].appId, { duty: 'A new temporary assignment' })
+    expect(ctx.store.getMember(saved.id, workers[0].appId)?.duty).toBe(workers[0].duty)
+    expect(ctx.service.getCollabForConversation(CONVERSATION)).toMatchObject({ teamId: team.id, saved: true, savedTeamId: saved.id, active: true })
+    expect(ctx.runtime.startEpoch).not.toHaveBeenCalled()
+    expect(ctx.service.listTeamItems(SPACE).filter(item => !item.ephemeral).map(item => item.id)).toEqual([saved.id])
   })
 
-  it('runTeam refuses an ephemeral collaboration outright', async () => {
-    const { team } = await ctx.service.createCollab(collabInput())
-    await expect(ctx.service.runTeam(team.id)).rejects.toThrow(/Save it as a team/)
+  it('coalesces concurrent saves and reuses the persisted link after restart', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    const first = ctx.service.saveCollab(team.id)
+    expect(ctx.service.saveCollab(team.id)).toBe(first)
+    const saved = await first
+    const reopened = createTeamService(ctx.deps)
+    expect((await reopened.saveCollab(team.id)).id).toBe(saved.id)
+    expect(ctx.appManager.install).toHaveBeenCalledTimes(3)
+    expect(ctx.store.listTeams()).toHaveLength(2)
   })
 
-  it('a collaboration works in one conversation and cannot open a second', async () => {
-    const { team, epochId } = await ctx.service.createCollab(collabInput())
-
-    // The room is the conversation its space conversation coordinates — the
-    // kind is what lets a surface find it without guessing.
-    expect(ctx.service.listConversations(team.id)).toMatchObject([
-      { epochId, kind: 'collab', label: team.name, readonly: false },
-    ])
-
-    expect(() => ctx.service.openConversation(team.id, 'Side task')).toThrow(/temporary collaboration/)
-    expect(ctx.service.listConversations(team.id)).toHaveLength(1)
+  it.each(['configuration', 'link'])('rolls back a failed %s without changing source work or members', async stage => {
+    const { team, epochId } = await seedLegacyCollaboration(ctx)
+    if (stage === 'configuration') ctx.appManager.updateOverrides.mockImplementationOnce(() => { throw new Error('save failed') })
+    else vi.spyOn(ctx.store, 'attachSavedTeam').mockImplementationOnce(() => { throw new Error('save failed') })
+    await expect(ctx.service.saveCollab(team.id)).rejects.toThrow('save failed')
+    expect(ctx.store.listTeams()).toHaveLength(1)
+    expect(ctx.store.listMembersByTeam(team.id)).toHaveLength(3)
+    expect(ctx.appManager.apps.size).toBe(2)
+    expect(ctx.store.getEpochById(epochId)?.endedAt).toBeNull()
+    expect(ctx.service.getCollabForConversation(CONVERSATION)?.saved).toBe(false)
+    await expect(ctx.service.saveCollab(team.id)).resolves.toMatchObject({ ephemeral: false })
   })
 
-  it('a completed collaboration keeps its room listed for review', async () => {
-    const { team, epochId } = await ctx.service.createCollab(collabInput())
-    await ctx.service.completeCollab(team.id, 'done')
-
-    // The room's record survives the seal: history stays reachable from the
-    // workbench instead of vanishing into an unrecoverable "unavailable" state.
-    const rooms = ctx.service.listConversations(team.id)
-    expect(rooms.find(c => c.epochId === epochId)).toMatchObject({ kind: 'collab' })
-  })
-
-  it('a saved collaboration opens tasks again, and its room still reads as the collaboration it was', async () => {
-    const { team, epochId } = await ctx.service.createCollab(collabInput())
-    ctx.service.saveCollab(team.id)
-
-    const { epochId: taskId } = ctx.service.openConversation(team.id, 'Follow-up')
-    const rooms = ctx.service.listConversations(team.id)
-    expect(rooms).toHaveLength(2)
-    // The room keeps its own identity: saving the team does not rewrite it into
-    // a task, and the task the team opened beside it is an ordinary one.
-    expect(rooms.find(c => c.epochId === epochId)?.kind).toBe('collab')
-    expect(rooms.find(c => c.epochId === taskId)?.kind).toBe('native')
-  })
-
-  it('a saved collaboration provisions its real lead on the first standalone run', async () => {
-    const { team } = await ctx.service.createCollab(collabInput())
-    await ctx.service.completeCollab(team.id, 'done')
-    ctx.service.saveCollab(team.id)
-
-    await ctx.service.runTeam(team.id, { type: 'manual' }, 'Compare pricing this time')
-
-    const after = ctx.service.getTeam(team.id)!
-    expect(after.leadAppId).toBeTruthy()
-    expect(after.leadAppId).not.toBe(spaceCoordinatorAppId(CONVERSATION))
-    // The sentinel member row is gone; the provisioned lead took its place.
-    const members = ctx.store.listMembersByTeam(team.id)
-    expect(members.some(m => m.appId === spaceCoordinatorAppId(CONVERSATION))).toBe(false)
-    expect(members.some(m => m.appId === after.leadAppId && m.isLead)).toBe(true)
-    expect(ctx.runtime.startEpoch).toHaveBeenCalledWith(team.id, { type: 'manual' }, 'Compare pricing this time')
-    // The provisioned lead runs on the model the collaboration was pinned to.
-    expect(ctx.appManager.getApp(after.leadAppId!)?.userOverrides).toEqual({
-      modelSourceId: 'parent-source', modelId: 'parent-model',
+  it('rolls back the saved team if the source was deleted while installing its lead', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    const install = ctx.appManager.install.getMockImplementation()!
+    ctx.appManager.install.mockImplementationOnce(async (spaceId, spec) => {
+      await ctx.service.dissolveTeam(team.id)
+      return install(spaceId, spec)
     })
+    await expect(ctx.service.saveCollab(team.id)).rejects.toThrow(/collaboration changed/)
+    expect(ctx.store.listTeams()).toHaveLength(0)
+    expect(ctx.appManager.apps.size).toBe(0)
   })
 
-  it('a live saved collaboration cannot be run standalone yet', async () => {
-    const { team } = await ctx.service.createCollab(collabInput())
-    ctx.service.saveCollab(team.id)
-    await expect(ctx.service.runTeam(team.id)).rejects.toThrow(/still in progress/)
+  it('retains saved members when the temporary source is removed', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    const saved = await ctx.service.saveCollab(team.id)
+    await ctx.service.dissolveTeam(team.id)
+    expect(ctx.store.getTeamById(saved.id)?.leadAppId).toBe(saved.leadAppId)
+    for (const member of ctx.store.listMembersByTeam(saved.id)) expect(ctx.appManager.getApp(member.appId)).not.toBeNull()
+    await ctx.service.dissolveTeam(saved.id)
+    expect(ctx.appManager.apps.size).toBe(0)
+  })
+
+  it('does not copy someone else’s remote membership into a new office without an invitation', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    ctx.store.addMember({ teamId: team.id, appId: 'remote-app', memberName: 'Remote', role: '', isLead: false, aiProvisioned: false, addedAt: Date.now(), origin: 'remote', ownerNodeId: 'another-node' })
+    await expect(ctx.service.saveCollab(team.id)).rejects.toThrow(/invite/)
+    expect(ctx.store.listTeams()).toHaveLength(1)
+    expect(ctx.appManager.install).toHaveBeenCalledTimes(2)
+  })
+
+  it('copies the collaboration topology as configuration without copying its work', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    await ctx.service.updateTeam(team.id, { collabMode: 'structured' })
+    const edges = ctx.store.listEdgesByTeam(team.id)
+    const saved = await ctx.service.saveCollab(team.id)
+    expect(ctx.store.listEdgesByTeam(saved.id)).toEqual(edges.map(edge => ({ ...edge, teamId: saved.id, fromAppId: saved.leadAppId })))
+    expect(ctx.service.listConversations(saved.id)).toEqual([])
+  })
+
+  it('allows saving again after the previously saved team was deleted', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    const first = await ctx.service.saveCollab(team.id)
+    broadcastToAll.mockClear()
+    await ctx.service.dissolveTeam(first.id)
+    expect(ctx.service.getCollabForConversation(CONVERSATION)?.saved).toBe(false)
+    expect(broadcastToAll.mock.calls.some(([channel, event]) => channel === TEAM_EVENTS.updated && event.teamId === team.id && !event.team.savedTeamId)).toBe(true)
+    const second = await ctx.service.saveCollab(team.id)
+    expect(second.id).not.toBe(first.id)
+    expect(second.name).toBe(team.name)
+  })
+
+  it('a saved configuration runs and opens tasks while its source remains a temporary single room', async () => {
+    const { team, epochId } = await seedLegacyCollaboration(ctx)
+    const saved = await ctx.service.saveCollab(team.id)
+    await expect(ctx.service.openConversation(team.id, 'Side task')).rejects.toThrow(/temporary collaboration/)
+    await expect(ctx.service.runTeam(team.id)).rejects.toThrow(/Save it as a team/)
+    await ctx.service.openConversation(saved.id, 'Next request')
+    await ctx.service.runTeam(saved.id)
+    expect(ctx.service.listConversations(team.id).map(task => task.epochId)).toEqual([epochId])
+    expect(ctx.service.getCollabForConversation(CONVERSATION)?.active).toBe(true)
+  })
+
+  it('normalizes an old saved team in place without starting or copying any work', async () => {
+    const { team, epochId } = await seedLegacyCollaboration(ctx)
+    ctx.store.clearEphemeral(team.id)
+    const notify = vi.fn()
+    ctx.deps.onRosterMutated = notify
+    const service = createTeamService(ctx.deps)
+    const detail = await service.openTeamDetail(team.id)
+    expect(detail?.team.id).toBe(team.id)
+    expect(detail?.team.leadAppId).not.toBe(team.leadAppId)
+    expect(detail?.team.coordinatorConversationId).toBeNull()
+    expect(detail?.legacyCoordinator).toBeUndefined()
+    expect(ctx.store.getMember(team.id, team.leadAppId!)).toBeNull()
+    expect(ctx.store.getEpochById(epochId)).not.toBeNull()
+    expect(service.listConversations(team.id)).toMatchObject([{ kind: 'collab', readonly: true }])
+    expect(ctx.runtime.startEpoch).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledWith(team.id)
+    await service.openTeamDetail(team.id)
+    expect(ctx.appManager.install).toHaveBeenCalledTimes(3)
+  })
+
+  it('defers legacy repair while the original conversation is busy, then repairs on retry', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    ctx.store.clearEphemeral(team.id)
+    const isConversationBusy = vi.fn(() => true)
+    const service = createTeamService({ ...ctx.deps, isConversationBusy })
+    const before = ctx.store.getTeamById(team.id)
+    const detail = await service.openTeamDetail(team.id)
+    expect(detail?.legacyCoordinator).toMatchObject({ ownedHere: true, repairDeferred: true })
+    expect(ctx.store.getTeamById(team.id)).toEqual(before)
+    expect(service.getCollabForConversation(CONVERSATION)?.active).toBe(true)
+    expect(ctx.appManager.install).toHaveBeenCalledTimes(2)
+    isConversationBusy.mockReturnValue(false)
+    expect((await service.openTeamDetail(team.id))?.legacyCoordinator).toBeUndefined()
+  })
+
+  it('defers legacy repair while a member is working in the original task', async () => {
+    const { team, epochId } = await seedLegacyCollaboration(ctx)
+    ctx.store.clearEphemeral(team.id)
+    const member = ctx.store.listMembersByTeam(team.id).find(row => row.aiProvisioned)!
+    ctx.runtime.getMemberBusy.mockImplementation(appId => appId === member.appId ? [{ epochId, kind: 'conversation', label: 'Research' }] : [])
+    const detail = await ctx.service.openTeamDetail(team.id)
+    expect(detail?.legacyCoordinator).toMatchObject({ repairDeferred: true })
+    expect(ctx.store.getTeamById(team.id)?.leadAppId).toBe(team.leadAppId)
+    expect(ctx.appManager.install).toHaveBeenCalledTimes(2)
+  })
+
+  it('rechecks live work after lead preparation and rolls back the unused lead', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    ctx.store.clearEphemeral(team.id)
+    const isConversationBusy = vi.fn().mockReturnValueOnce(false).mockReturnValue(true)
+    const service = createTeamService({ ...ctx.deps, isConversationBusy })
+    const detail = await service.openTeamDetail(team.id)
+    expect(detail?.legacyCoordinator).toMatchObject({ repairDeferred: true })
+    expect(service.getCollabForConversation(CONVERSATION)?.active).toBe(true)
+    expect(ctx.appManager.apps.size).toBe(2)
+    expect(ctx.store.getTeamById(team.id)?.leadAppId).toBe(team.leadAppId)
+  })
+
+  it('keeps failed legacy repair readable and retries without duplicating the lead', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    ctx.store.clearEphemeral(team.id)
+    vi.spyOn(ctx.store, 'setCoordinatorConversation').mockImplementationOnce(() => { throw new Error('repair failed') })
+    const failed = await ctx.service.openTeamDetail(team.id)
+    expect(failed?.legacyCoordinator).toMatchObject({ ownedHere: true, repairFailed: true })
+    expect(failed?.team.leadAppId).toBe(team.leadAppId)
+    expect(ctx.store.getMember(team.id, team.leadAppId!)).not.toBeNull()
+    expect(ctx.appManager.apps.size).toBe(2)
+    expect((await ctx.service.openTeamDetail(team.id))?.legacyCoordinator).toBeUndefined()
+    expect(ctx.store.listMembersByTeam(team.id)).toHaveLength(3)
+  })
+
+  it('names the creator of a joined legacy team without repairing another computer', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    ctx.store.materializeJoinedOffice({ hostNodeId: 'creator-node', selfNodeId: 'viewer-node', snapshot: {
+      team: { id: team.id, name: team.name, goal: team.goal, leadAppId: team.leadAppId, collabMode: 'free', hostNodeId: 'creator-node' },
+      members: [{ appId: team.leadAppId!, memberName: 'coordinator', role: 'Coordinator', isLead: true, ownerNodeId: 'creator-node', memberIdentity: null, ownerDisplayName: 'Alice' }], edges: [],
+    } })
+    ctx.store.clearEphemeral(team.id)
+    const detail = await ctx.service.openTeamDetail(team.id)
+    expect(detail?.legacyCoordinator).toEqual({ ownedHere: false, ownerName: 'Alice' })
+    expect(ctx.appManager.install).toHaveBeenCalledTimes(2)
+    await expect(ctx.service.openConversation(team.id, 'New work')).rejects.toThrow(/creator/)
+  })
+
+  it('does not call the local creator another teammate when only authority moved elsewhere', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    ctx.store.materializeJoinedOffice({ hostNodeId: 'other-authority', selfNodeId: 'creator-node', snapshot: {
+      team: { id: team.id, name: team.name, goal: team.goal, leadAppId: team.leadAppId, collabMode: 'free', hostNodeId: 'other-authority' },
+      members: [{ appId: team.leadAppId!, memberName: 'coordinator', role: 'Coordinator', isLead: true, ownerNodeId: 'creator-node', memberIdentity: null }], edges: [],
+    } })
+    ctx.store.clearEphemeral(team.id)
+    const detail = await ctx.service.openTeamDetail(team.id)
+    expect(detail?.legacyCoordinator).toMatchObject({ ownedHere: true, repairFailed: true })
+    expect(ctx.appManager.install).toHaveBeenCalledTimes(2)
   })
 
   it('dissolving an ephemeral collaboration cleans up its member apps', async () => {
-    const { team } = await ctx.service.createCollab(collabInput())
+    const { team } = await seedLegacyCollaboration(ctx)
     const memberApps = ctx.store
       .listMembersByTeam(team.id)
       .filter(m => m.aiProvisioned)
@@ -419,11 +569,10 @@ describe('temporary space collaborations', () => {
       spaces: {
         spaceExists: () => true,
         createMemberSpace: ({ owningSpaceId }) => owningSpaceId,
-        deleteMemberSpace: vi.fn(),
         resolveWorkDir: (spaceId) => (spaceId === SPACE ? '/work/project' : null),
       },
     })
-    const { team, epochId } = await ctx.service.createCollab(collabInput())
+    const { team, epochId } = await seedLegacyCollaboration(ctx)
     const researcher = ctx.store.listMembersByTeam(team.id).find(m => m.memberName === 'researcher')!
     const finding = (authorAppId: string, ref: string) =>
       ctx.store.insertFinding({ id: randomUUID(), teamId: team.id, epochId, authorAppId, body: null, ref, createdAt: Date.now() })
@@ -434,8 +583,15 @@ describe('temporary space collaborations', () => {
     const byMember = new Map(groups.map(g => [g.memberName, g.artifacts[0]]))
 
     // The coordinator has no app record; its file sits in the owning space's work dir.
-    expect(byMember.get('coordinator')?.path).toBe('/work/project/plan.md')
+    expect(byMember.get('lead')?.path).toBe('/work/project/plan.md')
     expect(byMember.get('researcher')?.path).toBe(`/halo/team-work/${team.id}/${epochId}/researcher/sources.md`)
     expect(byMember.get('researcher')?.relativePath).toBe('team:researcher/sources.md')
+
+    ctx.store.clearEphemeral(team.id)
+    await ctx.service.openTeamDetail(team.id)
+    expect(await ctx.service.listArtifacts(team.id, epochId)).toEqual(groups)
+    ctx.store.removeMember(team.id, researcher.appId)
+    expect((await ctx.service.listArtifacts(team.id, epochId)).flatMap(group => group.artifacts.map(artifact => artifact.relativePath)))
+      .toEqual(['plan.md', 'team:researcher/sources.md'])
   })
 })

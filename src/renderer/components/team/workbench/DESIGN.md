@@ -18,7 +18,34 @@ transport and streaming surface. `TaskExecutionView` reuses the chat thought/too
 components; it does not implement another tool renderer. The task activity drawer
 contains the selected task's team record, not a cross-task notification feed.
 
+A member deadline belongs to one reply, not the whole task. The transcript and
+lead notice use the deadline recorded by the team timer, never the viewer's
+current preference. Only the desktop running that member offers its time-limit
+setting, even in an office hosted elsewhere; Remote Access never offers it.
+Changes take effect on restart. A missing reply establishes neither a member
+timeout nor a failed assignment: the lead can see how long it waited, and a
+later reply is a separate fact.
+
+The open workbench can receive an activity update with the member’s confirmed
+deadline. A cold read of the stored activity has only the timeout receipt: it
+says the wait expired, without claiming the member stopped or naming a duration.
+Closing the drawer alone does not discard a live update the workbench still
+holds. Activity never scans member transcripts or settings to fill in a limit.
+
 ## Interaction contract
+
+A source conversation's coordinator is never a selectable digital human. Its
+activity is labelled as the main conversation, with an owner-local return link.
+Saving keeps this source view open and offers a link to the separately saved
+ordinary team, which has a real lead and no copied tasks or transcripts. Repeated
+saves use the persisted link, never create another copy. Legacy saved teams are
+repaired only on their owner's machine. A joined copy names that owner and tells
+the reader they do not need to update; a failed local repair offers retry or a
+new team while existing records remain readable. Neither case permits new work
+against the broken coordinator address.
+If the source conversation or its members are still working, local repair is
+deferred and the notice offers a return to that conversation and an explicit
+retry. An unfinished historical task alone never triggers this notice.
 
 The renderer has one task selection and a three-column workbench. A temporary
 space collaboration is the exception, and has no task selection at all: its one
@@ -37,7 +64,7 @@ names describe the task source plainly; inbound channel work is labelled as IM
 conversations, while unrelated work in the same team is labelled as other tasks.
 Answers occur in the room, scoped by the persisted question's execution id,
 never by a member-wide waiting flag. The sender picker targets only the viewer's
-own installed digital humans. Member-rail selection is task observation for every
+own digital humans and local temporary collaborators in this work. Member-rail selection is task observation for every
 member and preserves the current task and per-member draft; it never opens a
 separate direct channel. Member details remain a separate explicit action in the
 member summary. One owned member renders a static identity instead of a selector.
@@ -99,7 +126,8 @@ report is shown as unavailable rather than silently treated as empty: a warning
 names the members when they left a trace in the task or failed while reachable;
 otherwise a quiet line names the offline computers. A message that did not arrive
 is drawn as that message, sender to recipient, with whom it was for, what their
-computer is doing now and what can be done; the record keeps no reason.
+computer is doing now and what can be done. Failed receipts retain their reason
+in the activity details; being online never implies successful delivery.
 Task grouping prioritizes the human creator over member involvement. Completion
 is a filter/status within that relationship, not a separate destination.
 
@@ -118,3 +146,28 @@ per page. These are DOM limits, not server-side history pagination: opening a
 large history still incurs its initial full response and in-memory projection.
 The team detail's 500-record live window is a refresh buffer, not the complete
 selected task history.
+
+## Work-scoped collaborators
+
+The selected board supplies its own members and roster. `detailForTask` combines
+that snapshot with team configuration only when both team and epoch match. The
+projection is local to the task room, member rail, activity, decisions and history;
+standing team settings always receive the original permanent roster. A temporary
+participant's details open its work execution instead of a permanent-person editor.
+A local participant needs an explicit local workspace before its composer is
+editable; a remote participant remains read-only.
+
+Task switches retain a requested or remembered member until the matching board
+arrives, then validate it against that roster. Member and status notifications
+refresh only the selected work's `EpochRoster`, with a short burst coalescing
+window and one request in flight. They never reread activity, tasks or findings.
+Full-board reads occur on entry, explicit retry or a gap in the activity buffer.
+A later membership snapshot survives an older full-board response; requests from
+a prior selection cannot replace the current roster. A missing roster from an
+older server retains the standing projection;
+an explicitly empty roster stays empty.
+
+A standing goal is optional. Manual team creation accepts an empty goal; AI roster
+proposals still require a concrete brief. Empty goals have no header popover, and
+starting work without one opens a new task for the user's instructions. Editable
+settings retain the optional goal field so it can be added later.

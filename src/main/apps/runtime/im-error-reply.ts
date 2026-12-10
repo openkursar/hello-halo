@@ -3,21 +3,30 @@
  *
  * Said in place of the answer by every IM path where somebody waits on one: the
  * person's message (dispatch-inbound), a front-desk turn woken by a teammate
- * (team), a reminder (reminder delivery). An autonomous turn answers no one and
- * pushes nothing it did not write. An IM group may hold people from outside, so
- * nothing about the computer Halo runs on goes out: no path, no program.
+ * (team), a reminder (reminder delivery); after the answer when the turn wrote
+ * some before its request failed (imTurnReply). An autonomous turn answers no
+ * one, so a failure pushes nothing unless the turn wrote something first. An
+ * IM group may hold people from outside, so nothing about the computer Halo
+ * runs on goes out: no path, no program.
  * Hardcoded Chinese like the other IM-facing notices.
  */
 
-import { isRefusedLocalConnection } from '../../services/agent'
+import { isEngineSetupError, isRefusedLocalConnection } from '../../services/agent'
 import { truncateUtf16Safe } from './text-truncate'
-import { AppChatTurnInterrupted, withTurnEndingNote } from './turn-ending'
+import { AppChatTurnInterrupted, withTurnEndingNote, type AppChatTurnEnding } from './turn-ending'
 
 /** How much of an error an IM chat is shown. */
 const MAX_ERROR_CHARS = 200
 
 const REFUSED_LOCAL_CONNECTION_NOTE =
   '⚠️ Halo 所在电脑的安全软件拦截了本机连接，这次没能处理。请主人在 Halo 里查看并处理。'
+
+/**
+ * The digital human's engine or account cannot run on this computer. Only its
+ * owner can fix that, in Halo, where the chat says how; the person asking
+ * gets no internals.
+ */
+const ENGINE_SETUP_NOTE = '⚠️ 暂时无法回复，请稍后再试。'
 
 /**
  * A turn's working folder (services/agent working-dir), told by the error's
@@ -54,6 +63,7 @@ export function imErrorReply(error: unknown): string {
   if (error instanceof AppChatTurnInterrupted) return withTurnEndingNote('', { kind: 'interrupted' })
   const folderNote = error instanceof Error ? WORKING_FOLDER_NOTES.get(error.name) : undefined
   if (folderNote) return folderNote
+  if (isEngineSetupError(error)) return ENGINE_SETUP_NOTE
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
   // Its explanation names the program to allow, which is for the owner, in Halo.
   if (isRefusedLocalConnection(message)) return REFUSED_LOCAL_CONNECTION_NOTE
@@ -64,4 +74,22 @@ export function imErrorReply(error: unknown): string {
   if (!stripped) return '⚠️ Error: Unknown error'
   const shown = truncateUtf16Safe(stripped, MAX_ERROR_CHARS)
   return `⚠️ Error: ${shown.length < stripped.length ? `${shown}…` : shown}`
+}
+
+/**
+ * A reply as an IM chat receives it after its turn ended short. A failed
+ * request is noted with the error the chat gets when nothing was written, so
+ * what was written is not taken for the whole answer.
+ */
+export function imTurnReply(content: string, ending: AppChatTurnEnding): string {
+  if (ending.kind !== 'failed') return withTurnEndingNote(content, ending)
+  const note = imErrorReply(ending.error)
+  const reason = ending.error.trim()
+  let written = content.trimEnd()
+  // Codex tells a failure only as reply text, so the last paragraph can be the
+  // reason itself; the note says it once.
+  if (reason && (written.trim() === reason || written.endsWith(`\n${reason}`))) {
+    written = written.slice(0, written.length - reason.length).trimEnd()
+  }
+  return written.trim() ? `${written}\n\n${note}` : note
 }

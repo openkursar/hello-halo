@@ -38,28 +38,38 @@ interface MockMember {
   ownerNodeId?: string
 }
 const listMembersByTeam = vi.fn<[string], MockMember[]>()
+const getEpochById = vi.fn<[string], { id: string; teamId: string } | null>()
 const getCurrentEpochForTeam = vi.fn<[string], { id: string } | null>()
 const getOpenConversationEpoch = vi.fn<[string, string], { id: string } | null>()
 const listEpochsByTeam = vi.fn<[string], Array<{ id: string }>>()
-const getTeamById = vi.fn<[string], { leadAppId: string | null } | null>()
+const getTeamById = vi.fn<[string], { leadAppId: string | null; ephemeral?: boolean } | null>()
 const listEpochs = vi.fn<[string], unknown[]>()
 const getTeamDetail = vi.fn<[string], unknown>()
+const getEpochRoster = vi.fn<[string, string], unknown>()
 const getEpochBoard = vi.fn<[string, string], unknown>()
 const sendToMember = vi.fn<[unknown], Promise<unknown>>()
 const stopMember = vi.fn<[unknown], Promise<unknown>>()
+const listConversations = vi.fn<[string], unknown[]>()
 const listArtifacts = vi.fn<[string, string?], Promise<unknown[]>>()
 
-vi.mock('../../../../src/main/apps/team', () => ({
+vi.mock('../../../../src/main/apps/team', async () => ({
+  workMemberPrincipalId: (await vi.importActual<typeof import('../../../../src/main/apps/team/work-members')>('../../../../src/main/apps/team/work-members')).workMemberPrincipalId,
   getTeamService: () => ({
+    getTeam: (teamId: string) => getTeamById(teamId),
+    openTeamDetail: async (teamId: string) => getTeamDetail(teamId),
     listEpochs: (teamId: string) => listEpochs(teamId),
     getTeamDetail: (teamId: string) => getTeamDetail(teamId),
+    getEpochRoster: (teamId: string, epochId: string) => getEpochRoster(teamId, epochId),
     getEpochBoard: (teamId: string, epochId: string) => getEpochBoard(teamId, epochId),
     sendToMember: (input: unknown) => sendToMember(input),
     stopMember: (input: unknown) => stopMember(input),
+    listConversations: (teamId: string) => listConversations(teamId),
     listArtifacts: (teamId: string, epochId?: string) => listArtifacts(teamId, epochId),
   }),
   getTeamStore: () => ({
     listMembersByTeam: (teamId: string) => listMembersByTeam(teamId),
+    getMember: (teamId: string, appId: string) => listMembersByTeam(teamId).find(member => member.appId === appId) ?? null,
+    getEpochById: (id: string) => getEpochById(id),
     getCurrentEpochForTeam: (teamId: string) => getCurrentEpochForTeam(teamId),
     getOpenConversationEpoch: (teamId: string, chatKey: string) => getOpenConversationEpoch(teamId, chatKey),
     listEpochsByTeam: (teamId: string) => listEpochsByTeam(teamId),
@@ -111,7 +121,7 @@ import { registerTeamRoutes } from '../../../../src/main/http/routes/team.routes
  * defaults to a stable test identity so the scope projection can map it to a
  * member; pass an explicit value to model a different reader.
  */
-function buildApp(officeId: string | null, identity = 'id-reader'): Express {
+function buildApp(officeId: string | null, identity = 'id-reader', assistant = false): Express {
   const app = express()
   app.use(express.json())
   app.use((req, _res, next) => {
@@ -123,13 +133,13 @@ function buildApp(officeId: string | null, identity = 'id-reader'): Express {
     }
     next()
   })
-  registerTeamRoutes(app)
+  registerTeamRoutes(app, { assistant })
   return app
 }
 
 async function withServer(app: Express, fn: (base: string) => Promise<void>): Promise<void> {
   const server: Server = await new Promise((resolve) => {
-    const s = app.listen(0, () => resolve(s))
+    const s = app.listen(0, '127.0.0.1', () => resolve(s))
   })
   try {
     const { port } = server.address() as AddressInfo
@@ -139,21 +149,87 @@ async function withServer(app: Express, fn: (base: string) => Promise<void>): Pr
   }
 }
 
+it('binds the test listener to the IPv4 address used by its client', async () => {
+  const app = express()
+  app.get('/listener', (req, res) => {
+    res.json({ address: req.socket.localAddress, family: req.socket.localFamily })
+  })
+  await withServer(app, async base => {
+    const response = await fetch(`${base}/listener`)
+    expect(await response.json()).toEqual({ address: '127.0.0.1', family: 'IPv4' })
+  })
+})
+
+it('withholds temporary team resources from assistants even when they already know an ID', async () => {
+  getTeamById.mockReturnValue({ leadAppId: 'lead-id', ephemeral: true })
+  await withServer(buildApp(null, 'id-reader', true), async base => {
+    for (const route of ['', '/detail', '/conversations', '/chat-messages?appId=member&epochId=work', '/artifacts']) {
+      const response = await fetch(`${base}/api/teams/temporary${route}`)
+      expect(response.status).toBe(404)
+      expect(await response.json()).toMatchObject({ success: false, error: expect.stringContaining('Team not found') })
+    }
+    for (const route of ['/members/member/send', '/members/member/stop', '/save-collab']) {
+      expect((await fetch(`${base}/api/teams/temporary${route}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(404)
+    }
+  })
+  expect(getTeamDetail).not.toHaveBeenCalled()
+  expect(sendToMember).not.toHaveBeenCalled()
+  expect(stopMember).not.toHaveBeenCalled()
+})
+
+it('keeps standing teams available to assistants and source team records available to owner clients', async () => {
+  getTeamById.mockReturnValue({ leadAppId: 'lead-id', ephemeral: false })
+  await withServer(buildApp(null, 'id-reader', true), async base => {
+    expect((await fetch(`${base}/api/teams/saved`)).status).toBe(200)
+  })
+  getTeamById.mockReturnValue({ leadAppId: 'source-id', ephemeral: true })
+  await withServer(buildApp(null), async base => {
+    expect((await (await fetch(`${base}/api/teams/temporary`)).json()).data).toMatchObject({ ephemeral: true })
+  })
+})
+
 beforeEach(() => {
   vi.clearAllMocks()
   listEpochs.mockReturnValue([])
   listMembersByTeam.mockReturnValue([])
+  getEpochById.mockImplementation(id => ({ id, teamId: 'X' }))
   getCurrentEpochForTeam.mockReturnValue(null)
   getOpenConversationEpoch.mockReturnValue(null)
   listEpochsByTeam.mockReturnValue([])
   getTeamById.mockReturnValue({ leadAppId: null })
   getTeamDetail.mockReturnValue(null)
   getEpochBoard.mockReturnValue(null)
+  getEpochRoster.mockReturnValue(null)
   readTeamMemberMessages.mockReturnValue([])
   fetchMemberHistory.mockResolvedValue({ messages: [], stale: false })
   sendToMember.mockResolvedValue({ ok: true, finalMessage: 'done' })
   stopMember.mockResolvedValue({ ok: true, stopped: true })
+  listConversations.mockReturnValue([])
 })
+
+/** Recent conversations of team X as the service lists them, one already ended. */
+function seedConversations(): void {
+  listConversations.mockReturnValue([
+    { epochId: 'e-release', teamId: 'X', kind: 'native', label: 'Release', readonly: false, completed: false, startedAt: 1, lastActivityAt: 30, active: true },
+    { epochId: 'e-done', teamId: 'X', kind: 'native', label: 'Old bug', readonly: false, completed: true, startedAt: 1, lastActivityAt: 50 },
+    { epochId: 'e-im', teamId: 'X', kind: 'im', label: 'Ops group', readonly: true, completed: false, startedAt: 1, lastActivityAt: 40 },
+  ])
+}
+
+/** A request that names no conversation: refused, with the open ones to choose from unless a teammate asks. */
+async function expectConversationRequired(res: Response, listed: boolean): Promise<void> {
+  expect(res.status).toBe(400)
+  const body = await res.json()
+  expect(body).toMatchObject({ success: false, code: 'halo.team.conversation_required' })
+  if (listed) {
+    expect(body.candidates).toEqual([
+      { epochId: 'e-im', label: 'Ops group', kind: 'im', active: false, lastActivityAt: 40 },
+      { epochId: 'e-release', label: 'Release', kind: 'native', active: true, lastActivityAt: 30 },
+    ])
+  } else {
+    expect(body).not.toHaveProperty('candidates')
+  }
+}
 
 // ── Cross-office isolation ────────────────────────────────────────────────
 
@@ -193,6 +269,7 @@ describe('cross-office isolation on team read routes', () => {
       '/api/teams/Y/artifacts',
       '/api/teams/Y/epochs',
       '/api/teams/Y/epochs/e1/board',
+      '/api/teams/Y/epochs/e1/roster',
       '/api/teams/Y/epochs/e1/artifacts',
     ]
     await withServer(buildApp('X'), async (base) => {
@@ -207,15 +284,14 @@ describe('cross-office isolation on team read routes', () => {
 // ── chat-messages membership validation ──────────────────────────────────────
 
 describe('GET /api/teams/:teamId/chat-messages', () => {
-  it('returns messages for the reader own member appId (200) using the current epoch', async () => {
+  it('returns messages for the reader own member appId (200) in the conversation it names', async () => {
     // The office reader (identity id-reader) owns member-1; reading its OWN
     // transcript is always allowed regardless of scope.
     listMembersByTeam.mockReturnValue([{ appId: 'member-1', memberIdentity: 'id-reader' }])
-    getCurrentEpochForTeam.mockReturnValue({ id: 'epoch-1' })
     readTeamMemberMessages.mockReturnValue([{ id: 'm1', role: 'assistant', content: 'hi' }])
 
     await withServer(buildApp('X'), async (base) => {
-      const res = await fetch(`${base}/api/teams/X/chat-messages?appId=member-1`)
+      const res = await fetch(`${base}/api/teams/X/chat-messages?appId=member-1&epochId=epoch-1`)
       expect(res.status).toBe(200)
       const body = await res.json()
       expect(body.success).toBe(true)
@@ -234,7 +310,7 @@ describe('GET /api/teams/:teamId/chat-messages', () => {
     ])
 
     await withServer(buildApp(null), async (base) => {
-      const res = await fetch(`${base}/api/teams/X/chat-messages?appId=member-1&sinceSeq=2`)
+      const res = await fetch(`${base}/api/teams/X/chat-messages?appId=member-1&epochId=epoch-1&sinceSeq=2`)
       const body = await res.json()
       expect(body.data).toEqual([{ id: 'm3', role: 'user', content: 'c', seq: 3 }])
     })
@@ -273,33 +349,25 @@ describe('GET /api/teams/:teamId/chat-messages', () => {
     })
   })
 
-  it('falls back to the member conversation epoch when no run is open', async () => {
-    // With no open run, the read path resolves the SAME long-lived conversation
-    // epoch the send path uses, so a 1:1 transcript stays readable without a run.
+  it('refuses a read that names no conversation, even with a run open, listing the open ones newest first', async () => {
+    // Reading "the" transcript used to pick the open run, then the member's own
+    // chat, then the newest conversation — another task's words, read as this one's.
     listMembersByTeam.mockReturnValue([{ appId: 'member-1' }])
-    getCurrentEpochForTeam.mockReturnValue(null)
-    getOpenConversationEpoch.mockReturnValue({ id: 'epoch-convo' })
+    getCurrentEpochForTeam.mockReturnValue({ id: 'e-release' })
+    seedConversations()
 
     await withServer(buildApp(null), async (base) => {
-      const res = await fetch(`${base}/api/teams/X/chat-messages?appId=member-1`)
-      expect(res.status).toBe(200)
+      await expectConversationRequired(await fetch(`${base}/api/teams/X/chat-messages?appId=member-1`), true)
     })
-    expect(readTeamMemberMessages).toHaveBeenCalledWith('member-1', 'X', 'epoch-convo')
+    expect(readTeamMemberMessages).not.toHaveBeenCalled()
   })
 
-  it('returns an empty transcript (200) when a local member has no epoch yet', async () => {
-    // 1:1 chat does not require a run first (parity with the IPC surface): no run
-    // and no conversation epoch means nothing has been said yet → empty, not 400.
+  it('refuses a teammate\u2019s credential the same way, without the team\u2019s list', async () => {
     listMembersByTeam.mockReturnValue([{ appId: 'member-1', memberIdentity: 'id-reader' }])
-    getCurrentEpochForTeam.mockReturnValue(null)
-    getOpenConversationEpoch.mockReturnValue(null)
+    seedConversations()
 
     await withServer(buildApp('X'), async (base) => {
-      const res = await fetch(`${base}/api/teams/X/chat-messages?appId=member-1`)
-      expect(res.status).toBe(200)
-      const body = await res.json()
-      expect(body.success).toBe(true)
-      expect(body.data).toEqual([])
+      await expectConversationRequired(await fetch(`${base}/api/teams/X/chat-messages?appId=member-1`), false)
     })
     expect(readTeamMemberMessages).not.toHaveBeenCalled()
   })
@@ -330,7 +398,7 @@ describe('GET /api/teams/:teamId/chat-messages', () => {
     readTeamMemberMessages.mockReturnValue([{ id: 'm', role: 'assistant', content: 'x' }])
 
     await withServer(buildApp('X'), async (base) => {
-      const res = await fetch(`${base}/api/teams/X/chat-messages?appId=member-other`)
+      const res = await fetch(`${base}/api/teams/X/chat-messages?appId=member-other&epochId=epoch-1`)
       expect(res.status).toBe(200)
     })
     expect(readTeamMemberMessages).toHaveBeenCalledWith('member-other', 'X', 'epoch-1')
@@ -346,7 +414,7 @@ describe('GET /api/teams/:teamId/chat-messages', () => {
     fetchMemberHistory.mockResolvedValue({ messages: [{ role: 'assistant', content: 'from owner', ts: 1 }], stale: false })
 
     await withServer(buildApp(null), async (base) => {
-      const res = await fetch(`${base}/api/teams/X/chat-messages?appId=member-remote`)
+      const res = await fetch(`${base}/api/teams/X/chat-messages?appId=member-remote&epochId=epoch-1`)
       expect(res.status).toBe(200)
       const body = await res.json()
       expect(body.success).toBe(true)
@@ -373,7 +441,7 @@ describe('GET /api/teams/:teamId/chat-messages', () => {
     })
 
     await withServer(buildApp(null), async (base) => {
-      const res = await fetch(`${base}/api/teams/X/chat-messages?appId=member-remote`)
+      const res = await fetch(`${base}/api/teams/X/chat-messages?appId=member-remote&epochId=epoch-1`)
       expect(res.status).toBe(200)
       const body = await res.json()
       expect(body.success).toBe(true)
@@ -390,7 +458,7 @@ describe('GET /api/teams/:teamId/chat-messages', () => {
     fetchMemberHistory.mockRejectedValue(new Error('history: office not present or M2 off office=X'))
 
     await withServer(buildApp(null), async (base) => {
-      const res = await fetch(`${base}/api/teams/X/chat-messages?appId=member-remote`)
+      const res = await fetch(`${base}/api/teams/X/chat-messages?appId=member-remote&epochId=epoch-1`)
       expect(res.status).toBe(502)
       const body = await res.json()
       expect(body.success).toBe(false)
@@ -533,12 +601,11 @@ describe('POST /api/teams/:teamId/members/:appId/send scope gating', () => {
     })
   }
 
-  it('PIN request (no credential) may dispatch and resolves the current epoch', async () => {
+  it('PIN request (no credential) may dispatch into the conversation it names', async () => {
     listMembersByTeam.mockReturnValue([{ appId: 'member-1' }])
-    getCurrentEpochForTeam.mockReturnValue({ id: 'epoch-1' })
 
     await withServer(buildApp(null), async (base) => {
-      const res = await post(base, 'X', 'member-1', { message: 'hello' })
+      const res = await post(base, 'X', 'member-1', { message: 'hello', epochId: 'epoch-1' })
       expect(res.status).toBe(200)
       const body = await res.json()
       expect(body.success).toBe(true)
@@ -620,7 +687,7 @@ describe('POST /api/teams/:teamId/members/:appId/send scope gating', () => {
     ])
     getCurrentEpochForTeam.mockReturnValue({ id: 'epoch-1' })
     await withServer(buildApp('X'), async (base) => {
-      const res = await post(base, 'X', 'target', { message: 'hi' })
+      const res = await post(base, 'X', 'target', { message: 'hi', epochId: 'epoch-1' })
       expect(res.status).toBe(200)
     })
     expect(sendToMember).toHaveBeenCalledTimes(1)
@@ -633,7 +700,7 @@ describe('POST /api/teams/:teamId/members/:appId/send scope gating', () => {
     ])
     getCurrentEpochForTeam.mockReturnValue({ id: 'epoch-1' })
     await withServer(buildApp('X'), async (base) => {
-      const res = await post(base, 'X', 'target', { message: 'hi', thinkingEnabled: true })
+      const res = await post(base, 'X', 'target', { message: 'hi', thinkingEnabled: true, epochId: 'epoch-1' })
       expect(res.status).toBe(200)
     })
     expect(sendToMember).toHaveBeenCalledWith({
@@ -657,7 +724,7 @@ describe('POST /api/teams/:teamId/members/:appId/send scope gating', () => {
     listMembersByTeam.mockReturnValue([{ appId: 'member-1' }])
     getCurrentEpochForTeam.mockReturnValue({ id: 'epoch-1' })
     await withServer(buildApp(null), async (base) => {
-      const res = await post(base, 'X', 'member-1', { message: 'hi' })
+      const res = await post(base, 'X', 'member-1', { message: 'hi', epochId: 'epoch-1' })
       expect(res.status).toBe(200)
     })
     expect(sendToMember).toHaveBeenCalledWith(
@@ -679,11 +746,11 @@ describe('POST /api/teams/:teamId/members/:appId/send scope gating', () => {
     getCurrentEpochForTeam.mockReturnValue({ id: 'epoch-1' })
     await withServer(buildApp(null), async (base) => {
       // Cards alone are a message too.
-      expect((await post(base, 'X', 'member-1', { message: '', spaceId: 's1', references: [reference] })).status).toBe(200)
+      expect((await post(base, 'X', 'member-1', { message: '', spaceId: 's1', references: [reference], epochId: 'epoch-1' })).status).toBe(200)
       expect((await post(base, 'X', 'member-1', { message: 'hi', references: [{ id: 1 }] })).status).toBe(400)
     })
     await withServer(buildApp('X'), async (base) => {
-      expect((await post(base, 'X', 'member-1', { message: 'hi', spaceId: 's1', references: [reference] })).status).toBe(200)
+      expect((await post(base, 'X', 'member-1', { message: 'hi', spaceId: 's1', references: [reference], epochId: 'epoch-1' })).status).toBe(200)
     })
     const [own, teammate] = sendToMember.mock.calls.map(([input]) => (input as { message: string }).message)
     expect(own).toMatch(/^<halo_references>\n[\s\S]*\[1\] src\/a\.ts, line 4\n/)
@@ -703,6 +770,30 @@ describe('POST /api/teams/:teamId/members/:appId/send scope gating', () => {
       expect.objectContaining({ epochId: 'epoch-explicit' }),
     )
   })
+
+  it('refuses a message that names no conversation, even with a run open, and lists the open ones', async () => {
+    // The newest task used to catch an unnamed message; that is how a result
+    // landed in a task it had nothing to do with.
+    listMembersByTeam.mockReturnValue([{ appId: 'member-1' }])
+    getCurrentEpochForTeam.mockReturnValue({ id: 'e-release' })
+    seedConversations()
+    await withServer(buildApp(null), async (base) => {
+      await expectConversationRequired(await post(base, 'X', 'member-1', { message: 'Results are in' }), true)
+    })
+    expect(sendToMember).not.toHaveBeenCalled()
+  })
+
+  it('refuses a teammate\u2019s unnamed message without showing it the team\u2019s list', async () => {
+    listMembersByTeam.mockReturnValue([
+      { appId: 'caller', memberIdentity: 'id-reader' },
+      { appId: 'target', memberIdentity: 'id-target' },
+    ])
+    seedConversations()
+    await withServer(buildApp('X'), async (base) => {
+      await expectConversationRequired(await post(base, 'X', 'target', { message: 'hi' }), false)
+    })
+    expect(sendToMember).not.toHaveBeenCalled()
+  })
 })
 
 // ── Member dispatch: POST /members/:appId/stop ────────────────────────────
@@ -716,18 +807,14 @@ describe('POST /api/teams/:teamId/members/:appId/stop scope gating', () => {
     })
   }
 
-  it('PIN request (no credential) may stop, and the epoch is left for the service to resolve', async () => {
+  it('refuses a stop that names no conversation and stops nothing', async () => {
     listMembersByTeam.mockReturnValue([{ appId: 'member-1' }])
+    seedConversations()
 
     await withServer(buildApp(null), async (base) => {
-      const res = await post(base, 'X', 'member-1')
-      expect(res.status).toBe(200)
-      const body = await res.json()
-      expect(body.data).toEqual({ ok: true, stopped: true })
+      await expectConversationRequired(await post(base, 'X', 'member-1'), true)
     })
-    // No epochId invented at the boundary: the service resolves the same session
-    // a send would, so the two can never act on different conversations.
-    expect(stopMember).toHaveBeenCalledWith({ teamId: 'X', appId: 'member-1' })
+    expect(stopMember).not.toHaveBeenCalled()
   })
 
   it('honors an explicit epochId in the body', async () => {
@@ -779,9 +866,23 @@ describe('POST /api/teams/:teamId/members/:appId/stop scope gating', () => {
       { appId: 'target', memberIdentity: 'id-target' },
     ])
     await withServer(buildApp('X'), async (base) => {
-      const res = await post(base, 'X', 'target')
+      const res = await post(base, 'X', 'target', { epochId: 'epoch-1' })
       expect(res.status).toBe(200)
     })
     expect(stopMember).toHaveBeenCalledTimes(1)
+  })
+})
+
+
+describe('GET /api/teams/:teamId/epochs/:epochId/roster', () => {
+  it('reads only scoped membership without loading the board history', async () => {
+    const roster = { members: [{ appId: 'temporary' }], roster: [{ appId: 'temporary', status: 'working' }] }
+    getEpochRoster.mockReturnValue(roster)
+    await withServer(buildApp('X'), async base => {
+      const response = await fetch(`${base}/api/teams/X/epochs/work-a/roster`)
+      expect(await response.json()).toEqual({ success: true, data: roster })
+    })
+    expect(getEpochRoster).toHaveBeenCalledWith('X', 'work-a')
+    expect(getEpochBoard).not.toHaveBeenCalled()
   })
 })

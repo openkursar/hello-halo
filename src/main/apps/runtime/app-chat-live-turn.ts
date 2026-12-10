@@ -25,12 +25,17 @@ import type { ImageAttachment } from '../../../shared/types/image-attachment'
 import type { ImPermissionContext } from './im-permission-registry'
 import type { TeamRequestOrigin, TeamTriggerContext } from '../../../shared/apps/team-types'
 import { createTurnGate } from '../../platform/turn-gate'
+import { pendingWorkspaceChange } from './workspace-admission'
+import { parseAppChatKey, parseNativeChatKey, parseTeamSessionKey } from '../../../shared/apps/im-keys'
 import { hasActiveAppChatRound, onAppChatRoundChange, peekAppChatSink, type PreparedAppChatInput } from './app-chat-sink'
 
 const LOG_TAG = '[AppChatLiveTurn]'
 
 /** A message on its way to the engine: accepted for a new turn, its round not queued yet. */
 interface StartEntry {
+  controller: AbortController
+  done: Promise<void>
+  finish(): void
   cancelled: boolean
   stoppedBy?: StopReason
   reset: boolean
@@ -90,9 +95,11 @@ function followSinkRounds(): void {
 
 /** A message accepted for a new turn; see {@link beginAppChatTurnStart}. */
 export interface AppChatTurnStart {
+  /** Cancels engine acquisition even while it waits behind a workspace fence. */
+  readonly signal: AbortSignal
   /** Stopped on the way: the turn must send nothing to the engine. */
   readonly cancelled: boolean
-  /** Who stopped it on the way: a person's stop voids a person's message. */
+  /** Who stopped preparation, or the person who stopped the round after submission. */
   readonly stoppedBy: StopReason | undefined
   /**
    * The conversation was reset under the message (cleared, restarted, its team
@@ -104,6 +111,8 @@ export interface AppChatTurnStart {
   bindSession(lease: Pick<V2SessionLease, 'isUsable'>, retire: () => void): void
   /** Stops tracking the acquired instance when this caller finishes or retires. */
   releaseSession(): void
+  /** A deadline during setup withdraws only this wake, not the next holder of the conversation. */
+  cancelPreparation?(): void
   /** The round is queued, or the turn gave up. Idempotent. */
   end(): void
 }
@@ -120,17 +129,20 @@ export interface AppChatTurnStart {
  *
  * Called synchronously where the turn is decided, before any await.
  */
-export function beginAppChatTurnStart(conversationId: string): AppChatTurnStart {
-  const entry: StartEntry = { cancelled: false, reset: false }
+export function beginAppChatTurnStart(conversationId: string, originalSignal?: AbortSignal): AppChatTurnStart {
+  let finish!: () => void
+  const done = new Promise<void>(resolve => { finish = resolve })
+  const entry: StartEntry = { controller: new AbortController(), done, finish, cancelled: false, reset: false }
   const entries = startingTurns.get(conversationId) ?? new Set<StartEntry>()
   entries.add(entry)
   startingTurns.set(conversationId, entries)
   return {
+    signal: originalSignal ? AbortSignal.any([entry.controller.signal, originalSignal]) : entry.controller.signal,
     get cancelled() {
-      return entry.cancelled
+      return entry.cancelled || originalSignal?.aborted === true
     },
     get stoppedBy() {
-      return entry.stoppedBy
+      return entry.stoppedBy ?? (originalSignal?.aborted ? 'internal' : undefined)
     },
     get reset() {
       return entry.reset
@@ -148,12 +160,27 @@ export function beginAppChatTurnStart(conversationId: string): AppChatTurnStart 
       if (!bound?.delete(entry)) return
       if (bound.size === 0) boundSessions.delete(conversationId)
     },
+    cancelPreparation: () => {
+      entry.cancelled = true
+      entry.stoppedBy ??= 'internal'
+      entry.controller.abort('Team turn preparation expired')
+      notifyConversationChange(conversationId)
+    },
     end: () => {
       const current = startingTurns.get(conversationId)
       if (!current?.delete(entry)) return
       if (current.size === 0) startingTurns.delete(conversationId)
+      entry.finish()
       notifyConversationChange(conversationId)
     },
+  }
+}
+
+/** A submitted round can still be draining after the person stopped it. Its deadline must not interrupt it again. */
+export function noteSubmittedAppChatStop(conversationId: string): void {
+  const preparing = startingTurns.get(conversationId)
+  for (const entry of boundSessions.get(conversationId) ?? []) {
+    if (!preparing?.has(entry)) entry.stoppedBy = 'user'
   }
 }
 
@@ -183,11 +210,17 @@ export function cancelAppChatTurnStarts(conversationId: string, reason: StopReas
       entry.stoppedBy ??= reason
       // The system stops a message on its way only to reset its conversation.
       if (reason === 'internal') entry.reset = true
+      entry.controller.abort('Chat preparation stopped')
     }
   }
   for (const waiter of liveTurnWaiters.get(conversationId) ?? []) waiter.stopped = true
   notifyConversationChange(conversationId)
   return !!entries
+}
+
+/** Includes holds owned by IM grant preparation and team admission before chat dispatch. */
+export function pendingAppChatTurnStarts(conversationId: string): Promise<void>[] {
+  return [...startingTurns.get(conversationId) ?? []].map(entry => entry.done)
 }
 
 /** Conversations with a message still on its way to the engine. */
@@ -259,12 +292,13 @@ export interface AppChatLiveMessage {
   recordedMessages?: Array<{ content: string; images?: ImageAttachment[]; provenance?: TranscriptProvenance; references?: ContentReference[]; teamOrigin?: Pick<TeamTriggerContext, 'kind' | 'correlationId'> }>
   /** Taken back after a stop and handed over again: its record already stands where it first arrived. */
   inputRecorded?: boolean
+  recordedInputIds?: readonly string[]
   /** The owner's own words: a stop before they are read voids them, marked where they stand. */
   personal?: boolean
 }
 
-/** A person stopped the turn before it read these messages (indexes into the batch), none of them the person's own. */
-export type AppChatBatchTakenBack = (indexes: readonly number[]) => void
+/** Unread non-personal messages; both indexes and the optional ID arrays address the original full batch. */
+export type AppChatBatchTakenBack = (indexes: readonly number[], recordedInputIds?: readonly (readonly string[])[]) => void
 
 /** A person's own message a stop voided before anything was written for it. */
 export interface UnwrittenStoppedInput {
@@ -296,6 +330,8 @@ export function keepStoppedInputs(
 }
 
 function prepareLiveInput(conversationId: string, text: string, images?: ImageAttachment[]): PreparedAppChatInput | false {
+  const appId = parseNativeChatKey(conversationId)?.appId ?? parseAppChatKey(conversationId)?.appId ?? parseTeamSessionKey(conversationId)?.appId
+  if (appId && pendingWorkspaceChange(appId)) return false
   const sink = peekAppChatSink(conversationId)
   if (sink?.prepareLiveInput) return sink.prepareLiveInput(text, images)
   // A text-only engine turn predating this surface needs no image preparation.
@@ -320,17 +356,20 @@ export function injectIntoAppChatBatch(
   const images = messages.flatMap(message => message.images ?? [])
   const prepared = prepareLiveInput(conversationId, text, images.length > 0 ? images : undefined)
   const written: TranscriptMessage[][] = messages.map(() => [])
+  const sink = peekAppChatSink(conversationId)
   const onWithdrawn = (): void => {
     const takenBack: number[] = []
     messages.forEach((message, index) => {
       if (message.personal) keepStoppedInputs(conversationId, written[index])
       else takenBack.push(index)
     })
-    if (takenBack.length) onTakenBack(takenBack)
+    if (takenBack.length) onTakenBack(takenBack, messages.map((message, index) => [
+      ...message.recordedInputIds ?? [],
+      ...(sink?.getRecordedInputIds(written[index]) ?? []).filter((id): id is string => Boolean(id)),
+    ]))
   }
   if (!prepared || !sendIntoLiveTurn(conversationId, prepared.text, prepared.images, { onWithdrawn })) return false
   try {
-    const sink = peekAppChatSink(conversationId)
     messages.forEach((message, index) => {
       if (message.inputRecorded) return
       const originals = message.recordedMessages ?? [{

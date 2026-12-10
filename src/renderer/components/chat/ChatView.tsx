@@ -23,6 +23,8 @@ import { useSpaceStore } from '../../stores/space.store'
 import { useAppStore } from '../../stores/app.store'
 import { ModelSelector } from '../ai-config/ModelSelector'
 import { QuotaPill } from '../ai-config/QuotaPill'
+import { OrgSignInStatus } from '../org-sign-in/OrgSignInStatus'
+import { OrgSignInHomeLine } from '../org-sign-in/OrgSignInHomeLine'
 import { useChatStore, selectActiveConversationId, conversationKind, digitalHumanAppId } from '../../stores/chat.store'
 import { useAppsStore } from '../../stores/apps.store'
 import { useOnboardingStore } from '../../stores/onboarding.store'
@@ -30,6 +32,12 @@ import { useTaskPanelStore } from '../../stores/taskPanel.store'
 import { MessageList } from './MessageList'
 import type { MessageListHandle, MessageListProps } from './MessageList'
 import { InputArea } from './InputArea'
+import { EngineRecoveryNotice } from '../settings/EngineRecoveryNotice'
+import { GroupSwitchNotice } from '../ai-groups/GroupSwitchNotice'
+import { TokenCostContext } from './token-cost-context'
+import { useActiveGroup } from '../../hooks/useActiveGroup'
+import { useActiveModelTarget } from '../../hooks/useActiveModelTarget'
+import { useSelectionAcceptsImages } from '../../hooks/useSelectionAcceptsImages'
 import { useConversationMentionCandidates } from './cross-conversation'
 import { TeamCollabPanel } from './team-collab'
 import { ScrollToBottomButton } from './ScrollToBottomButton'
@@ -41,7 +49,9 @@ import {
   getOnboardingPrompt,
 } from '../onboarding/onboardingData'
 import { api } from '../../api'
+import { orgSignInOffered } from '../../api/enterprise-identity.api'
 import { useConversationDetail } from '../../hooks/useConversationDetail'
+import { useConversationEngineId } from '../../hooks/useConversationEngine'
 import { useVisibleConversation } from '../../hooks/useVisibleConversation'
 import type { ImageAttachment, Thought } from '../../types'
 import type { SlashCommandItem } from '../../types/slash-command'
@@ -106,6 +116,10 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
   useVisibleConversation(isVisible ? activeConversationId : null)
   const isDigitalHuman = !!activeConversationId && conversationKind(activeConversationId) === 'digital-human'
   const activeConversationTitle = useActiveConversationTitle()
+  // A group has no single account whose quota the pill could show.
+  const runsOnGroup = useActiveGroup() !== null
+  const modelTarget = useActiveModelTarget()
+  const acceptsImages = useSelectionAcceptsImages(modelTarget.kind === 'conversation' ? modelTarget.conversation : modelTarget)
   // String identity, so this only re-renders when the selection changes.
   const currentSourceId = useAppStore(state => {
     const src = state.config?.aiSources
@@ -115,6 +129,8 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
   })
   const activeAppId = activeConversationId ? digitalHumanAppId(activeConversationId) : null
   const activeApp = useAppsStore(s => activeAppId ? s.apps.find(app => app.id === activeAppId) : undefined)
+  const engineId = useConversationEngineId(activeConversationId, currentSpaceId, activeApp?.userOverrides.engineId)
+  const requestedEngine = useChatStore(state => activeConversationId ? state.conversationCache.get(activeConversationId)?.engineOverride : undefined)
   const activeAppName = activeApp ? resolveSpecI18n(activeApp.spec, getCurrentLanguage()).name || activeApp.id : undefined
   // The roster, not the conversation list: a digital human you have never
   // talked to has no conversation rows but still has to be selectable.
@@ -341,6 +357,7 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
     },
   } : undefined, [currentSpaceId, selectedAppId, digitalHumanOptions, digitalHumanSelectorLocked, clearAppChatSelection, selectAppChatConversation])
 
+  const composerEngineId = isGenerating ? engineId : (isDigitalHuman ? activeApp?.userOverrides.engineId : requestedEngine) ?? engineId
   const sendWithGoal = useCallback(
     (content: string, images: ImageAttachment[] | undefined, thinkingEnabled: boolean, goal: GoalInput, references?: ContentReference[]) =>
       sendMessage(content, images, thinkingEnabled, { goal, ...(references?.length ? { references } : {}) }),
@@ -348,6 +365,7 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
   )
   // Goals belong to space conversations; a digital human keeps none.
   const goalComposer = useGoalComposer({
+    engineId: composerEngineId,
     spaceId: currentSpaceId,
     conversationId: isDigitalHuman ? null : activeConversationId,
     draftKey: activeConversationId ?? undefined,
@@ -528,12 +546,18 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
   // the digital human's own, read-only).
   const sendControls = (
     <>
-      <QuotaPill sourceId={currentSourceId} />
+      <QuotaPill sourceId={runsOnGroup ? undefined : currentSourceId} />
       <ModelSelector />
     </>
   )
+  // After Knowledge: what the organization sign-in opens, in builds that offer it.
+  const orgTools = orgSignInOffered() ? <OrgSignInStatus /> : undefined
 
   const inputArea = (
+    <>
+    <EngineRecoveryNotice engineId={composerEngineId} spaceId={currentSpaceId} failure={errorType === 'engine_unavailable' ? error : null} />
+    <GroupSwitchNotice />
+    {isFullTakeoverEmpty && <OrgSignInHomeLine />}
     <InputArea
       key={activeConversationId ?? 'none'}
       onSend={handleSend}
@@ -553,13 +577,16 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
       digitalHumanSelector={digitalHumanSelector}
       draftKey={activeConversationId ?? undefined}
       goal={goalComposer}
+      toolbarSlot={orgTools}
       sendSlot={sendControls}
+      imagesViaOcr={!acceptsImages}
     />
+    </>
   )
 
   if (isFullTakeoverEmpty) {
     return (
-      <div className="flex-1 flex flex-col h-full bg-background">
+      <div className="flex-1 flex flex-col h-full bg-background" data-chat-area>
         <EmptyState
           conversationId={activeConversationId}
           // Prototype's chips fill the composer, they don't send — the user
@@ -580,6 +607,7 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
         transition-[padding] duration-300 ease-out
         ${isCompact ? 'bg-background/50' : 'bg-background'}
       `}
+      data-chat-area
     >
       {/* Messages area wrapper - relative for button positioning */}
       <div className="flex-1 relative overflow-hidden">
@@ -622,6 +650,7 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
               <LiveTranscript
                 key={activeConversationId ?? 'empty'}
                 ref={messageListRef}
+                costShown={!runsOnGroup}
                 conversationId={activeConversationId ?? undefined}
                 thoughtsLoader={thoughtsLoader}
                 messages={displayMessages}
@@ -632,6 +661,7 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
                 error={error}
                 errorType={errorType}
                 workDirIssue={workDirIssue}
+                engineNoticeShown
                 onContinue={activeConversationId ? () => continueAfterInterrupt(activeConversationId) : undefined}
                 onStop={handleStop}
                 isCompact={isCompact}
@@ -640,9 +670,14 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
                 onAtBottomStateChange={handleAtBottomStateChange}
                 onLoadEarlier={hasEarlier ? handleLoadEarlier : undefined}
                 footerExtra={isDigitalHuman
-                  ? (realMessages.length > 0 && !isGenerating && activeConversationId
-                    ? <ClearChatControl conversationId={activeConversationId} />
-                    : null)
+                  ? (
+                    <>
+                      <TeamCollabPanel conversationId={activeConversationId ?? undefined} />
+                      {realMessages.length > 0 && !isGenerating && activeConversationId
+                        ? <ClearChatControl conversationId={activeConversationId} />
+                        : null}
+                    </>
+                  )
                   : <TeamCollabPanel conversationId={activeConversationId ?? undefined} />}
               />
             </ConversationReferenceScope>
@@ -667,6 +702,8 @@ const NO_THOUGHTS: Thought[] = []
 type LiveTranscriptProps = Omit<MessageListProps, 'streamingContent' | 'isStreaming' | 'thoughts' | 'textBlockVersion'> & {
   /** Onboarding's simulated reply, shown in place of the live one. */
   mockStreamingContent?: string
+  /** Whether the dollar figures of a reply can be shown; passed down because this component re-renders per token. */
+  costShown?: boolean
 }
 
 /**
@@ -674,7 +711,7 @@ type LiveTranscriptProps = Omit<MessageListProps, 'streamingContent' | 'isStream
  * subscribed here so that streaming re-renders this subtree only.
  */
 const LiveTranscript = forwardRef<MessageListHandle, LiveTranscriptProps>(function LiveTranscript(
-  { mockStreamingContent, ...props },
+  { mockStreamingContent, costShown = true, ...props },
   ref,
 ) {
   const live = useChatStore(useShallow(s => {
@@ -687,15 +724,17 @@ const LiveTranscript = forwardRef<MessageListHandle, LiveTranscriptProps>(functi
     }
   }))
   return (
-    <MessageList
-      ref={ref}
-      {...props}
-      allowViewChanges
-      streamingContent={mockStreamingContent || live.streamingContent}
-      isStreaming={live.isStreaming}
-      thoughts={live.thoughts}
-      textBlockVersion={live.textBlockVersion}
-    />
+    <TokenCostContext.Provider value={costShown}>
+      <MessageList
+        ref={ref}
+        {...props}
+        allowViewChanges
+        streamingContent={mockStreamingContent || live.streamingContent}
+        isStreaming={live.isStreaming}
+        thoughts={live.thoughts}
+        textBlockVersion={live.textBlockVersion}
+      />
+    </TokenCostContext.Provider>
   )
 })
 

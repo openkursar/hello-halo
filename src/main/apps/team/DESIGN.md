@@ -14,8 +14,19 @@ membership, lead provisioning and task projections; execution is delegated to
 the injected `runtime/team` contract. The coordination kernel consumes the store
 through its exported contract.
 
+Publication ownership rules are supplied by the engine-independent
+`@hello-halo/agent-sdk/collaboration` library through the public `artifact-refs`
+facade. The team store remains authoritative; the library stores no mirror of
+published refs and imports no Halo application code.
+
 The store does not execute agents, route messages or own transport handlers.
 Business rules live in the service; live coordination belongs to `runtime/team`.
+
+The global team directory selects standing teams in storage before projecting
+membership and status. Temporary collaboration remains persisted for its source
+conversation, history and explicit saving, but is not a discoverable team. The
+assistant HTTP listener also refuses temporary team IDs across the management
+routes; source UI routes remain available to the owner's clients.
 
 Persistence depends on `platform/store`. The service receives manager and runtime
 behavior through injected contracts; provisioning and artifact services are
@@ -29,6 +40,17 @@ an upward runtime dependency). Live turn mechanics remain in
 
 ---
 
+## Work admission
+
+A standing goal is optional. Creating an AI-sourced team without a goal and without
+an explicit member proposal provisions its lead only; blank-goal proposal requests
+return no roles without calling a model. Concrete work may later add collaborators.
+
+`runTeam` accepts an explicit instruction or falls back to the standing goal. If
+both are absent, it refuses before execution. It returns `{ epochId }` so callers
+follow the work they created instead of guessing from `currentEpochId` or recency.
+Manual work can overlap; automatic triggers retain their existing overlap guard.
+
 ## 2. Table Ownership
 
 All team tables live in the shared app-level database (`halo.db`), versioned
@@ -38,6 +60,7 @@ under the isolated migration namespace `app_team`.
 |-------|-------|----------|
 | `teams` | one row per team | long-lived definition |
 | `team_members` | (team_id, app_id) | long-lived definition |
+| `team_participants` | one temporary identity in one epoch | retained with its work; separate from standing membership |
 | `team_edges` | (team_id, from, to) | long-lived definition (structured mode only) |
 | `blackboard_tasks` | one row per task | per-epoch; retained after seal for history |
 | `blackboard_findings` | append-only | per-epoch; retained after seal for history |
@@ -47,8 +70,87 @@ under the isolated migration namespace `app_team`.
 | `team_checks` | one row per periodic check | per-epoch; deleted when its epoch ends |
 | `team_tool_audit` | append-only | local-only; pruned by age, never replicated |
 
+Not a table: `team-retained-duties.json` beside `halo.db` (see "A duty outlives
+leaving a joined team").
+
 Epoch-scoped rows are never auto-deleted on seal — they remain as the durable,
 observable record of a run (技术 §8.2 persistence layering).
+
+### Member-private scopes
+
+An ephemeral collaboration whose coordinator conversation parses as a team session
+is internal work owned by that exact member session. It has a separate team and
+epoch, never adds participants to the parent's shared roster, and cannot be saved
+as an explicit team. Source conversation keys provide the discriminator; no schema
+migration or public participant purpose field is needed. Ordinary source-chat
+collaboration and existing standing teams keep their shared behavior.
+
+The local owner can read the private scope through its parent member session;
+remote members cannot. `disposePrivateCollaborations(teamId, epochId?)` removes
+these scopes recursively through the normal dissolution path. Parent-epoch
+closure calls it before releasing the parent, and team dissolution covers every
+epoch, including removed members. Failed closes retain rows and leases for retry;
+the shared workspace release keeps dirty checkouts and independent installed people.
+Workspace deletion uses `dissolveTeam(..., { preserveInstalledMembers: true })`
+after its scoped allocation/engine barriers; the option propagates to private
+scopes and skips orphan app removal. Normal explicit team deletion retains its
+existing orphan-cleanup behavior.
+
+Deletion fences admission and cancels requests without sealing business epochs.
+Both host dissolution and joined-office cleanup await descendant disposal, then
+call `TeamRuntime.closeEpochResources` for every epoch, including closed history
+from a failed attempt. Cleanup failure preserves epoch fields, summaries, outcomes
+and task metadata unchanged for retry. Reachable remote owners are stopped with a
+bounded worker pool before dissolution is published; an unreachable owner
+(including a disconnect during stop, judged by the stop path's own
+offline/suspect/unrouted rule) is logged and does not block local deletion. A
+reachable owner's stop error or a local resource-close error still prevents
+deletion.
+
+### Temporary work participants
+
+`participants.ts` owns the indexed participant repository, initialized on first
+use. Its public record identifies the work, creator, addressing name and owning
+node. Local execution configuration is stored separately: model selection,
+engine, environment, assignment and permission floor never appear in a public
+participant projection. A remote record cannot install local execution settings.
+
+Space chats, digital-human chats and team members creating private assistants
+use the requested trimmed name (or `collaborator`) and keep an independent
+stable handle. Creation refuses `lead`, `all` and addresses already used in the
+collaboration receiving the assistant. It never checks the parent's shared
+team roster. The check runs before allocation and again before insertion; a
+late conflict returns the workspace and slot. Automation and channel sessions
+keep suffixed names. Existing records and addressing rules stay unchanged; in
+particular the team member still uses the original handle for a private assistant.
+
+New local execution records also retain the direct parent's normalized
+`inheritedReasoning`. Advanced model selections additionally retain the SDK's
+versioned `modelBinding`; neither field enters participant replication. Missing
+reasoning on legacy records keeps legacy restoration, while explicit bindings
+restore their original logical account/group and model strictly.
+
+Standing membership queries remain unchanged without an epoch argument. Scoped
+queries combine the standing roster with that epoch's participants; a different
+or missing epoch never exposes them. `work-members.ts` owns this projection and
+creator-based contact inheritance. Ambiguous names are refused, while stable
+identity handles remain addressable. Delegation cannot create a new standing
+contact edge.
+
+Participants do not install Apps or enter the people directory. The runtime
+adapts a local execution profile to the existing app-chat executor. Keeping a
+participant record does not keep an engine session alive or grant personal memory.
+
+Explicit workspace maintenance uses `participants.listLocalExecutions` and
+`ParticipantService.beginMaintenance`; neither query participates in startup or
+roster projection. The lease fences only selected local identities and their
+source-private descendants, aborts admitted workspace allocations and waits for
+creation chains before returning the final actor set. Engine-turn and transcript
+flush remains the caller's runtime responsibility. Failed stops or allocation
+cleanup prevent relocation. Release removes admission fences but does not revive
+cancelled requests. Shared epochs, unrelated members and remote profiles remain
+unchanged. App-backed private scopes rehome `owningSpaceId` in the caller's
+transaction alongside their owner-only execution profiles.
 
 ### Member-owned columns (v10, extended in v13)
 
@@ -82,7 +184,7 @@ else:
   and that save lends nothing; a member added to a team that already crosses
   machines carries the answer chosen while adding
   (`TeamMemberInput.delegatedPolicy`), or read-only when none was given — the
-  lead a saved collaboration provisions on its first run included
+  lead prepared while saving or repairing a collaboration included
   (`startingDelegatedPolicy`).
 
   Rows written before these writes existed keep what they hold, NULL included:
@@ -111,6 +213,42 @@ else:
 single writer) but exempts these for members owned by THIS node: a snapshot
 taken before the owner's latest edit reached the authority must not undo it.
 
+### A duty outlives leaving a joined team
+
+Leaving a team hosted elsewhere deletes this node's rows for it, and the host
+removes the members' rows on its side; the duty lived only there, and a member
+without one is mute. So whenever members of this node leave — all of them
+(leaving the team) or one (taken out while the rest stay) — the controller
+keeps each one's duty (`retainMemberDuties`): before a leave, and once a
+withdraw was sent (a refused one keeps nothing). Entries are keyed by (team id,
+app id): the team id is the office id, which every invite to the same team
+carries again, so a different team with the same name never inherits one. An
+empty duty keeps nothing and forgets an entry kept before.
+
+Invariant: while a member still has a row, its entry (if any) follows the row —
+`updateMemberFields` rewrites it on every duty write that changed a row, and an
+empty duty forgets it. An entry and a row coexist only while a removal is on
+its way or after one never arrived; nothing new is kept by an edit.
+
+`materializeJoinedOffice` gives a kept duty back to a member of this node that
+enters the office with no row here, consumes it, and returns those members
+(`dutiesRestored`) so the owner publishes the profile (`member_profile`) — a
+rejoin brings no duty, the join request carries none. Only the owner writes a
+duty and the entry followed the row until it left, so the kept copy is never
+older than one the office may still hold, and it wins. A member in the
+caller's `departed` (it left during this joining; federation DESIGN) has not
+re-entered: a roster still listing it is behind, so its entry is neither given
+back nor used up. Kept only for exits this node starts: a host's removal keeps
+nothing, as before. A team never rejoined keeps its entries — one per member
+that left with a duty.
+
+They live in `team-retained-duties.json` beside `halo.db` (`retained-duties.ts`;
+an in-memory database keeps them in memory), not in a table: a migration copies
+the whole database on every machine's first start and stops older builds that
+share the data folder from opening it, which a few entries written on leaving
+do not justify. Read on first use (entries of the wrong shape are skipped and
+logged), written through on every change.
+
 ### Schema notes / deviations from 技术 §8.2
 
 - `is_system_coordinator` (v16) identifies the dedicated coordinator created
@@ -123,8 +261,13 @@ taken before the owner's latest edit reached the authority must not undo it.
 - `team_members` carries an extra column `ai_provisioned INTEGER NOT NULL
   DEFAULT 0`, present in the frozen `TeamMember` contract but not shown in
   §8.2. It marks members whose app was auto-created for this team (AI sourcing)
-  so the service can clean up orphans on dissolve. Manual members are never
-  auto-deleted.
+  so the service can clean up orphans on dissolve or removal. Only a local app
+  in the team’s owning space and not shared with another team when removal is
+  requested can be deleted. Cleanup rechecks space and references after sessions
+  stop; a change can spare a member, never add one to the deletion. Manual
+  members and all spaces are kept. A legacy per-member space
+  has no ownership record distinguishing it from a user-selected destination;
+  both the member and its space are retained.
   Dissolve also removes the team folders of every epoch the team had
   (`runtime.teamFolders.remove`, see `apps/runtime/team` DESIGN), reading the
   epoch ids before the team row goes.
@@ -140,41 +283,53 @@ taken before the owner's latest edit reached the authority must not undo it.
   - the sentinel has no app record, so anything keyed on "the app's space"
     reads the team's `owning_space_id` for it instead (`listArtifacts`, and the
     runtime's `createMemberWorkDirResolver`).
-  - hidden everywhere person-facing: `listDirectoryMemberships` carries the
-    flag (directory exclusion), `listTeamItems` carries it (Teams page and
-    picker filtering), and one collaboration exists per conversation
-    (`getCollabTeamByConversation`).
-  - `runTeam` refuses an ephemeral team; "save as team" (`saveCollab`) only
-    clears the flag — the real lead is provisioned lazily on the saved team's
-    first standalone run, so saving never disturbs the live collaboration.
-  - collaboration creation requires the coordinator session's captured source and
-    model, passed through the toolset scope (never read again from global selection
-    or a conversation whose picker may have changed mid-turn). Before any member
-    can be dispatched, the service persists both in its existing app overrides.
-    Missing capture refuses creation; no credentials are copied. Saving preserves
-    the pins, and the later standalone lead inherits the saved members' selection.
-    Existing, independently configured digital humans are not rewritten.
-  - a member the team BUILT is disposable: the app dies with the collaboration,
-    so what only pays off over a longer life is withheld from its turns — its
-    memory, and managing other digital humans (it would otherwise be creating
-    artifacts that outlive it). A member the person installed is never
-    disposable. The predicate and its consequences live in the runtime (see
-    `apps/runtime/team` DESIGN, `selfIsDisposable`).
-  - its one epoch is a `'conversation'` epoch keyed
-    `space:{conversationId}` (`spaceCollabChatKey`), so it never occupies
-    `current_epoch_id`, never auto-seals on quiescence, and seals through
-    `completeCollab` (team_complete) as `completed`.
-  - the disposable-member gating (`selfIsDisposable`, stripping memory and the
-    digital-human MCPs from a member's turn) applies to TEAM turns only —
-    `app-chat` is the sole entry point that carries a team context. It is
-    deliberately absent from `apps/runtime/execute.ts`: an ephemeral member's
-    spec declares no subscriptions, so the automation path is unreachable by
-    construction, and a manual out-of-band trigger (HTTP trigger by appId)
-    runs it as a plain app — the same pre-existing semantic every
-    AI-provisioned team member has had. The gating is a token-cost trim on the
-    team hot path, not a security boundary; do not mirror it into execute. That epoch projects as
-    `kind: 'collab'` (`epoch-label`), which is how a surface finds the room its
-    coordinating conversation owns instead of inferring it from the team shape.
+  - `listTeamItems` selects standing teams only. The exclusion rule in
+    `shared/apps/people-directory.ts` hides people who belong only to temporary
+    collaborations from the people directory, digital-human pickers and the
+    conversation tool that lists digital humans. App list and detail APIs keep
+    those records with `collaborationOnly: true`. Local membership edits reuse
+    `app:list_changed` only when a digital human crosses that visibility boundary.
+    One collaboration exists per conversation (`getCollabTeamByConversation`).
+  - Saving snapshots configuration into a separate ordinary team with a real
+    lead. Temporary participants become newly installed members; existing installed
+    members are reused. It copies configuration and duties, never epochs,
+    messages, checks, findings or current work. The original collaboration stays
+    ephemeral and keeps its original coordinator. A local `saved_team_id` link
+    makes repeated saves idempotent; deleting the saved team clears the link.
+    Temporary and persistent team names have separate uniqueness namespaces.
+  - Source coordinator identities never enter the saved team's roster or the
+    federation contract. All peers continue using the existing single-lead
+    protocol. No per-task coordinator selection or protocol upgrade is needed.
+  - Legacy persistent teams still pointing to a source coordinator are repaired
+    once when their owner opens or explicitly uses them: prepare a real lead,
+    remove the sentinel membership and unbind the old conversation atomically.
+    Existing history and invitations stay. Live legacy migration is out of scope;
+    repair checks live source-conversation and member occupancy before preparing
+    the lead and again before committing. Busy work defers repair without changing
+    the source; an idle, unclosed task record does not prevent recovery.
+    Source-task history is read-only even if never sealed. The conversation
+    projection, app send/inject and member-direct send share this rule;
+    history reads and stopping remain available. Repair failure preserves
+    the existing team. Joined copies never repair somebody else's team; their
+    detail names the responsible owner so the UI does not ask the reader to update.
+  - Published outputs are projected from findings and task results, independently
+    of the current roster. Removing a publisher cannot hide its earlier files;
+    opening still requires a known local producer or the existing owner fetch.
+  - The first `spawn_agent` lazily ensures the conversation's scope, then adds
+    a participant. The host captures the source model, engine and effective
+    permissions; the model supplies only its assignment and optional name or
+    workspace isolation. No goal or team choice enters the tool contract.
+  - Temporary participants live in `team_participants`, scoped by team and
+    epoch. Private execution profiles stay on their owner node; shared records
+    carry identity, role and placement only. They are not installed apps, never
+    receive personal memory, and cannot be triggered through app management.
+    Runtime activity references execution actors so their reports and decisions
+    remain durable without an installation record.
+  - Its conversation epoch is keyed `space:{conversationId}` and does not
+    occupy `current_epoch_id`. Idle engine release preserves the participant's
+    identity and history. Stopping cancels the current request; it does not
+    complete a business task. Explicit archive/clear remains a host operation.
+    The epoch projects as `kind: 'collab'` (`epoch-label`).
   - `openConversation` refuses an ephemeral team: the collaboration works in ONE
     conversation, so a second one here would be a context nobody coordinates and
     that `getCollabForConversation` could not find again. Saving the team is what
@@ -191,10 +346,19 @@ taken before the owner's latest edit reached the authority must not undo it.
   `updateTeamFields` (partial: name/goal/strategy enums), `updateTeamStatus`,
   `updateTeamLeadAppId`, `updateTeamCurrentEpoch`, `deleteTeam`.
 - **team_members**: `addMember`, `removeMember`, `listMembersByTeam`,
-  `getMemberByName` (team-unique addressing lookup), `getMember` (by app id),
+  `getMemberByName` (team-unique addressing lookup; also answers a renamed
+  member's former names until restart), `renameMember`, `getMember` (by app id),
   `listMembersByAppId` (cross-team membership lookup), `updateMemberFields`
   (partial: duty / delegated policy / accepts-checks), `setMemberLead`,
-  `setMemberScope`.
+  `setMemberScope`. A member name is set at join; afterwards only a rename of
+  the digital human changes it (`appManager.onAppRenamed` → `followAppRename`):
+  names derived from the app name follow, names chosen for the team stay, only
+  the owning node renames, and a joined office carries it to the authority as
+  `member_profile.memberName`, whose roster then brings it to everyone.
+- **joined offices**: `materializeJoinedOffice` (wholesale roster mirror;
+  returns the members whose kept duty it gave back; optional `departed`),
+  `purgeJoinedOffice`, `retainMemberDuties` (see "A duty outlives leaving a
+  joined team").
 - **team_edges**: `replaceEdgesForTeam` (transactional clear + re-insert),
   `listEdgesByTeam`, `isEdgeAllowed(from, to)` (structured-mode permission).
 - **blackboard_tasks**: `insertTask`, `getTaskById`, `updateTask` (partial
@@ -299,7 +463,51 @@ updates do not move cards under the pointer.
 Rendering, navigation and audience rules are owned by
 [`components/team/workbench/DESIGN.md`](../../../renderer/components/team/workbench/DESIGN.md).
 
-The public store exposes a single lightweight directory-membership projection for
-cross-team people filtering. It returns local app/team IDs, names and coordinator
-flags without loading every team's tasks, transcripts or full member specs.
+The directory and app lists batch-read a membership projection with app and team
+IDs, team names, and coordinator and temporary-membership flags. App details and
+local membership edits use a targeted projection of only the app IDs and flags
+they need for the visibility rule.
 
+
+### Collaboration request ownership
+
+`collaboration-requests.ts` stores host-issued request identities, per-source
+associations, creation budgets and cancellation prefixes. Nested assignments share
+the originating human request's budget. Cancelled branches remain cancelled after
+restart; new human input receives a new identity. Request/controller bookkeeping
+is private to its host and never enters public participant records or snapshots.
+
+`participant-service.ts` admits allocation and continuation against those records.
+A controller may interrupt only its current assignment. Sending a reply does not
+transfer control, and queued model input does not seize an active human turn.
+A stop leaves no lock: the next new request from anyone (person, lead, teammate,
+check) becomes the member's work, while the stopped request and its descendants
+stay refused. When the stop could not record a cancellation, a message from the
+stopped work's request tree is refused only until the member takes new work or
+Halo restarts; after that only recorded cancellations count. New work keeps the
+controller recorded before the stop, so a member woken after a stop can be stopped
+by the same controller as one that was never stopped; a sender becomes controller
+only when it controls the member, and a person's own input clears the record.
+An allocated identity survives uncertain publication or dispatch, so callers can
+retry the same handle without creating duplicate collaborators. Local execution
+profiles and workspace ownership stay separate from portable participant identity.
+
+### Private collaboration source bindings
+
+`source-bindings.ts` stores local routing and authority snapshots under immutable
+request identities. An inherited request resolves its nearest bound ancestor;
+revoked bindings cannot be replaced or revived through another branch. A host-only
+parent-request argument permits a nested team-session return binding after checking
+its request prefix, owner and scope; ordinary source bindings cannot change their
+ancestor's source authority. Nested bindings preserve the parent request and local
+recipient incarnation, and every return revalidates both. Channel
+and app authority invalidations return only affected request IDs so the host can
+cancel those exact requests without touching later human input. The table is
+not part of participant or office replication, and it contains no message body.
+
+
+`recipient-fences.ts` retains receiver incarnations independently of sender
+request ownership for local private work and internal returns. Stop and clear
+rotate them, preventing a late private result from entering a later assignment.
+Ordinary cross-node messages retain the existing protocol and durable delivery;
+they neither query nor transmit these host-local incarnations.

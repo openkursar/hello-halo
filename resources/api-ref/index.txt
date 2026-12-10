@@ -9,6 +9,12 @@ DELETE /api/ai-sources/sources/<sourceId>                          [ai]       se
 POST   /api/model-capabilities/resolve                             [ai]       settings                Resolve a model id to its effective capabilities
 GET    /api/model-capabilities/preset/<modelId>                    [ai]       settings                Read the shipped capability preset for one model
 GET    /api/model-capabilities/all                                 [ai]       settings                List what every known model supports (vision, tools, context)
+GET    /api/subagent-models                                        [ai]       settings                Read model assignments for new subagents
+POST   /api/subagent-models/create                                 [ai]       settings                Create a custom model assignment when the owner requests it
+POST   /api/subagent-models/update                                 [ai]       settings                Update a model assignment when the owner requests it
+POST   /api/subagent-models/clear-builtin                          [ai]       settings                Clear a fixed model assignment target
+POST   /api/subagent-models/delete                                 [ai]       settings                Delete a custom model assignment
+POST   /api/subagent-models/set-selection-mode                     [ai]       settings                Change default subagent model selection only on explicit owner instruction
 GET    /api/spaces/halo                                            [ai]       workspace               Read the built-in temporary space
 GET    /api/spaces/default-path                                    [ai]       workspace               Read the directory new spaces are created under
 GET    /api/spaces                                                 [ai]       workspace               List all spaces
@@ -21,7 +27,7 @@ GET    /api/spaces/$HALO_SPACE_ID/preferences                      [ai]       wo
 PUT    /api/spaces/$HALO_SPACE_ID/preferences                      [ai]       workspace               Change a space's preferences, e.g. turn its shared memory on or off
 GET    /api/spaces/$HALO_SPACE_ID/memory                           [ai]       workspace               Read the state of a space's memory
 POST   /api/spaces/$HALO_SPACE_ID/memory/consolidate               [ai]       workspace               Consolidate a space's memory now
-DELETE /api/spaces/$HALO_SPACE_ID                                  [ai]       workspace               Delete a space and everything inside it
+DELETE /api/spaces/$HALO_SPACE_ID                                  [ai]       workspace               Delete a workspace while preserving its digital humans
 POST   /api/spaces/$HALO_SPACE_ID/open                             [ai]       workspace               Get a space working directory path
 GET    /api/spaces/$HALO_SPACE_ID/conversations                    [ai]       conversation            List conversations in a space
 POST   /api/spaces/$HALO_SPACE_ID/conversations                    [ai]       conversation            Create an empty conversation
@@ -38,7 +44,7 @@ POST   /api/agent/test-mcp                                         [ai]       se
 POST   /api/agent/probe-mcp                                        [ai]       settings                Probe one installed MCP server for connectivity and tools
 GET    /api/agent/engine-capabilities                              [ai]       settings                Read what the running agent engine can do
 GET    /api/agent/engine-availability                              [ai]       settings                List which agent engines are installed and which one is active
-POST   /api/agent/toolsets/list                                    [ai]       conversation            List the on-demand toolsets available to a conversation
+POST   /api/agent/toolsets/list                                    [ai]       conversation            List the capabilities with manual controls in a conversation
 GET    /api/terminal/list                                          [wrapped]  terminal                List open terminal sessions
 POST   /api/terminal/create                                        [wrapped]  terminal                Open a terminal session
 POST   /api/terminal/input                                         [wrapped]  terminal                Send keystrokes to a terminal session
@@ -79,6 +85,8 @@ GET    /api/im-sessions/linked                                     [ai]       ch
 POST   /api/im-sessions/set-push-link                              [ai]       channels,digital-human  Let a digital human push to an IM chat another digital human's bot knows, or stop it
 GET    /api/auth/providers                                         [ai]       settings                List the sign-in and model providers this build offers
 GET    /api/system/version                                         [ai]       settings                Read the running Halo version
+GET    /api/apps/tags                                              [ai]       digital-human           List the user's tags on one list (digital humans, skills or MCP servers), with how many items carry each
+POST   /api/apps/tags/rename                                       [ai]       digital-human           Rename or remove one of the user's tags across a list (digital humans, skills or MCP servers)
 GET    /api/apps                                                   [ai]       digital-human           List digital humans (and other installed apps) in a space
 POST   /api/apps/install                                           [wrapped]  digital-human           Install a digital human (or other app type) from its full definition (spec) object
 GET    /api/apps/<appId>                                           [ai]       digital-human           Get one installed digital human (or other app) by id
@@ -86,7 +94,7 @@ GET    /api/apps/<appId>/available-skills                          [ai]       di
 GET    /api/skills/command-name                                    [ai]       store                   Preview the slash-command name a skill title would install under
 DELETE /api/apps/<appId>                                           [ai]       digital-human           Soft-delete (uninstall) a digital human; recoverable via reinstall
 POST   /api/apps/<appId>/reinstall                                 [ai]       digital-human           Reinstall a previously soft-deleted (uninstalled) digital human
-POST   /api/apps/<appId>/move-space                                [ai]       digital-human,workspace Set which space a digital human starts new work in
+POST   /api/apps/<appId>/move-space                                [ai]       digital-human,workspace Move a digital human and all its memory and conversations to another space
 POST   /api/apps/<appId>/clear-memory                              [ai]       digital-human           Delete all of a digital human's memory files
 GET    /api/apps/<appId>/memory                                    [ai]       digital-human           Read the state of a digital human's memory
 POST   /api/apps/<appId>/memory/consolidate                        [ai]       digital-human           Consolidate a digital human's memory now
@@ -124,23 +132,22 @@ POST   /api/apps/<appId>/im-chat/stop                              [ai]       di
 POST   /api/apps/<appId>/sessions/create                           [ai]       digital-human           Start a new chat thread with a digital human
 POST   /api/apps/<appId>/sessions/fork                             [ai]       digital-human           Branch an existing chat thread into a new one, copying its history
 POST   /api/apps/<appId>/sessions/delete                           [ai]       digital-human           Delete a chat thread with a digital human
-GET    /api/teams                                                  [ai]       team                    List teams, optionally only those owned by one space
+GET    /api/teams                                                  [ai]       team                    List saved teams, optionally only those owned by one space
 POST   /api/teams                                                  [ai]       team                    Create a persistent team, with a lead provisioned for it
 POST   /api/teams/propose-members                                  [ai]       team                    Draft AI member roles for a team goal (creates nothing)
-GET    /api/teams/collab-for-conversation/<conversationId>         [ai]       team                    Get the temporary collaboration started from one conversation
-POST   /api/teams/<teamId>/save-collab                             [ai]       team                    Keep a temporary collaboration as a persistent team
-GET    /api/teams/<teamId>                                         [ai]       team                    Get one team's own record
+GET    /api/teams/<teamId>                                         [ai]       team                    Get one saved team's own record
 GET    /api/teams/<teamId>/detail                                  [ai]       team                    Get a team with members, edges, roster status, board and decisions
-GET    /api/teams/<teamId>/chat-messages                           [ai]       team                    Read one member's transcript within a team
-POST   /api/teams/<teamId>/members/<appId>/send                    [ai]       team                    Send a message to one team member and wait for its reply
-POST   /api/teams/<teamId>/members/<appId>/stop                    [ai]       team                    Stop the turn one team member is running
+GET    /api/teams/<teamId>/chat-messages                           [ai]       team                    Read one member's transcript in one team conversation
+POST   /api/teams/<teamId>/members/<appId>/send                    [ai]       team                    Send a message to one team member in one conversation and wait for its reply
+POST   /api/teams/<teamId>/members/<appId>/stop                    [ai]       team                    Stop the turn one team member is running in one conversation
 GET    /api/teams/<teamId>/artifacts                               [ai]       team                    List files each member produced in the current or latest run
-GET    /api/teams/<teamId>/conversations                           [ai]       team                    List a team's open conversations, newest first
+GET    /api/teams/<teamId>/conversations                           [ai]       team                    List a team's conversations (its tasks and chats), newest first
 POST   /api/teams/<teamId>/conversations                           [ai]       team                    Open a new team conversation
 PATCH  /api/teams/<teamId>/conversations/<epochId>                 [ai]       team                    Rename a team conversation
 DELETE /api/teams/<teamId>/conversations/<epochId>                 [ai]       team                    Archive (close) a team conversation
 GET    /api/teams/<teamId>/epochs                                  [ai]       team                    List a team's runs and conversations (history), newest first
 GET    /api/teams/<teamId>/epochs/<epochId>/board                  [ai]       team                    Get the tasks, findings and members of one run
+GET    /api/teams/<teamId>/epochs/<epochId>/roster                 [ai]       team                    Read the members and live status of one work item without its history
 GET    /api/teams/<teamId>/epochs/<epochId>/artifacts              [ai]       team                    List files produced during one run
 PATCH  /api/teams/<teamId>                                         [ai]       team                    Edit a team's name, goal, mode, escalation routing or lead
 DELETE /api/teams/<teamId>                                         [ai]       team                    Dissolve a team
@@ -149,15 +156,16 @@ PATCH  /api/teams/<teamId>/members/<appId>                         [ai]       te
 DELETE /api/teams/<teamId>/checks/<checkId>                        [ai]       team                    Stop one periodic check a member set inside a team
 DELETE /api/teams/<teamId>/members/<appId>                         [ai]       team                    Remove a member from a team
 PUT    /api/teams/<teamId>/edges                                   [ai]       team                    Replace who hands work to whom in a structured team
-POST   /api/teams/<teamId>/run                                     [ai]       team                    Start a team run on its goal
-POST   /api/teams/<teamId>/pause                                   [ai]       team                    Stop the team's current run
+POST   /api/teams/<teamId>/run                                     [ai]       team                    Start independent work with a standing team
+POST   /api/teams/<teamId>/pause                                   [ai]       team                    Stop all open runs of this team
 GET    /api/teams/<teamId>/triggers                                [ai]       team                    List a team's schedules and other triggers
 POST   /api/teams/<teamId>/triggers                                [ai]       team                    Add a schedule, file or WeCom trigger to a team, or change one
-POST   /api/teams/<teamId>/leave                                   [ai]       team                    Leave a team hosted on someone else's computer
+POST   /api/teams/<teamId>/leave                                   [ai]       team                    Withdraw selected local members or leave a team hosted on another computer
 GET    /api/teams/<teamId>/federation/presence                     [ai]       team                    See which computers of a shared team are online
 DELETE /api/teams/<teamId>/triggers/<triggerId>                    [ai]       team                    Remove a schedule or other trigger from a team
 POST   /api/store/query                                            [ai]       store                   Paginated search over store listings (primary browse endpoint)
 GET    /api/store/apps                                             [ai]       store                   List store listings (legacy, non-paginated; prefer POST /api/store/query)
+GET    /api/store/app-detail                                       [ai]       store                   Get full detail for one store listing by slug (preferred)
 GET    /api/store/apps/<slug>                                      [ai]       store                   Get full detail for one store listing by slug
 GET    /api/store/app-document                                     [ai]       store                   Get a listing's SKILL.md/README document
 POST   /api/store/install                                          [ai]       store                   Install an app from the store by slug
@@ -171,6 +179,7 @@ POST   /api/store/revalidate                                       [ai]       st
 GET    /api/store/discover-page                                    [ai]       store                   Get the curated store home page (featured/trending sections)
 GET    /api/store/my-publications                                  [ai]       store                   List the signed-in creator's own published apps
 POST   /api/store/unpublish                                        [ai]       store                   Take down one of the creator's own published apps
+GET    /api/store/cli-catalog                                      [ai]       store                   List the command-line tools the store offers and which are installed here
 POST   /api/store/ignore-version                                   [ai]       store                   Dismiss an available update so it stops appearing as pending
 POST   /api/store/registries                                       [ai]       store                   Add a new registry source
 DELETE /api/store/registries/<registryId>                          [ai]       store                   Remove a configured registry source
@@ -203,3 +212,15 @@ POST   /api/tlon/<kbId>/resolve-sources                            [ai]       kn
 POST   /api/tlon/<kbId>/ingest                                     [ai]       knowledge-base          Start indexing a collection's documents (fire-and-forget)
 POST   /api/tlon/<kbId>/clear-relearn                              [ai]       knowledge-base          Wipe extracted text and re-index a collection from scratch
 GET    /api/tlon/<kbId>/ingest-status                              [ai]       knowledge-base          Get the current indexing progress for a collection
+POST   /api/skills/list                                            [ai]       store                   List skill copies available in one workspace and global scope
+POST   /api/skills/read                                            [ai]       store                   Read one discovered skill copy and its current file revision
+POST   /api/skills/save                                            [ai]       store                   Save one skill instruction file against the revision just read
+POST   /api/skills/import                                          [ai]       store                   Import a complete personal skill package into an explicit scope
+POST   /api/skills/set-enabled                                     [ai]       store                   Enable or disable one skill copy without deleting its files
+POST   /api/skills/move-preview                                    [ai]       store                   Preview a skill scope move without changing any files
+POST   /api/skills/move                                            [ai]       store                   Move one complete skill package to the selected scope
+POST   /api/skills/copy                                            [ai]       store                   Create an independent personal skill copy under a new name
+POST   /api/skills/delete                                          [ai]       store                   Trash one skill package on the host computer
+POST   /api/skills/export                                          [ai]       store                   Export one discovered skill package as base64 ZIP bytes
+POST   /api/skills/restore-legacy                                  [ai]       store                   Recover an explicitly selected legacy removed skill
+POST   /api/skills/delete-legacy                                   [ai]       store                   Permanently discard one recoverable legacy skill package

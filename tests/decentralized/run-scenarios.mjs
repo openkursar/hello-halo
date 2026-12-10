@@ -18,6 +18,8 @@
 import fs from 'fs'
 import path from 'path'
 import { randomUUID } from 'crypto'
+import { participantScenarioIds, startParticipantModel, runParticipantScenarios } from './participant-scenarios.mjs'
+import { checkedRunPath, declareClusterCases, isMain, startAcceptanceRun } from './_acceptance.mjs'
 import {
   PROJECT_ROOT,
   clusterStart,
@@ -37,10 +39,60 @@ import {
   assertConsistentRoster,
   assertConsistentBoard,
   chatOnAll,
+  latestRunEpochId,
   killNode,
   reviveNode,
   Reporter,
 } from './_lib.mjs'
+
+export const acceptanceCases = declareClusterCases('federation', import.meta.url, [
+  { nativeId: 'P1', caseId: 'offices.cluster.scoped-participant', title: 'A remote member keeps its local assistant private and shares its own summary', mode: 'scripted' },
+  { nativeId: 'P2', caseId: 'offices.cluster.scoped-participant-cancel', title: 'A parent stops its internal assistant without a late wake and continues new human work', mode: 'scripted', variant: { action: 'stop' } },
+  { nativeId: 'P3', caseId: 'offices.cluster.scoped-participant-cancel', title: 'Deleting a shared team closes internal helpers and preserves independent digital humans', mode: 'scripted', variant: { action: 'delete' } },
+  { nativeId: 'A1', caseId: 'offices.cluster.independent-identities', title: 'Independent nodes expose distinct identities and working endpoints' },
+  { nativeId: 'A2', caseId: 'offices.cluster.identity-restart', title: 'A restarted node retains its identity' },
+  { nativeId: 'A3', caseId: 'offices.cluster.profile-isolation', title: 'Node ports and data directories remain isolated' },
+  { nativeId: 'B1', caseId: 'offices.cluster.join-roster', title: 'An invited member joins a roster shared by both nodes' },
+  { nativeId: 'B2', caseId: 'offices.cluster.stable-invite', title: 'Repeated invitation creation retains the same invitation' },
+  { nativeId: 'B3', caseId: 'offices.cluster.revoked-invite', title: 'Revoking an invite blocks new joins without removing seated members' },
+  { nativeId: 'B5', caseId: 'offices.cluster.five-node-roster', title: 'Five joined nodes converge on the same roster', nodes: 5 },
+  { nativeId: 'B6', caseId: 'offices.cluster.invalid-dotted-credential', title: 'An invalid dotted credential is rejected without blocking the host' },
+  { nativeId: 'C1', caseId: 'offices.cluster.member-offline', title: 'A killed member owner is marked offline' },
+  { nativeId: 'C4', caseId: 'offices.cluster.member-rejoin', title: 'A restarted member owner rejoins its office' },
+  { nativeId: 'C5', caseId: 'offices.cluster.host-restart', title: 'A restarted host restores its office' },
+  { nativeId: 'C6', caseId: 'offices.cluster.minority-pauses', title: 'A survivor without quorum does not appoint itself authority', nodes: 2 },
+  { nativeId: 'C6b', caseId: 'offices.cluster.owner-takes-back', title: 'A returning creator takes its office back from the elected survivor' },
+  { nativeId: 'D1', caseId: 'offices.cluster.lead-propagation', title: 'Changing the lead propagates to joined nodes' },
+  { nativeId: 'D2', caseId: 'offices.cluster.member-addition', title: 'Adding a member propagates to joined nodes' },
+  { nativeId: 'D3', caseId: 'offices.cluster.member-removal', title: 'Removing a member propagates to joined nodes' },
+  { nativeId: 'D4', caseId: 'offices.cluster.reporting-lines', title: 'Reporting lines converge across nodes' },
+  { nativeId: 'D5', caseId: 'offices.cluster.concurrent-roster', title: 'Concurrent lead and reporting-line changes both converge' },
+  { nativeId: 'E1', caseId: 'offices.cluster.shared-run', title: 'Starting work shares the active run identity', mode: 'live' },
+  { nativeId: 'E3', caseId: 'offices.cluster.shared-activity', title: 'Run activity is visible consistently across nodes', mode: 'live', requires: ['E1'] },
+  { nativeId: 'E4', caseId: 'offices.cluster.run-settles', title: 'Completing a run clears working state across nodes', mode: 'live', requires: ['E1'] },
+  { nativeId: 'F1', caseId: 'offices.cluster.board-replication', title: 'Work records converge without duplicate task identities', mode: 'live', requires: ['E1'] },
+  { nativeId: 'G1', caseId: 'offices.cluster.owner-history', title: 'Every participating node can read a remote member transcript', mode: 'live' },
+  { nativeId: 'G2', caseId: 'offices.cluster.reply-persistence', title: 'A newly delivered message and real reply persist consistently', mode: 'live' },
+  { nativeId: 'G3', caseId: 'offices.cluster.offline-history', title: 'An offline history owner produces a prompt readable result or unavailable response' },
+  { nativeId: 'G4', caseId: 'offices.cluster.history-isolation', title: 'A nonmember transcript request is refused' },
+  { nativeId: 'H1', caseId: 'offices.cluster.host-to-member', title: 'A host request reaches a remote member and returns a consistent reply', mode: 'live' },
+  { nativeId: 'H2', caseId: 'offices.cluster.member-to-host', title: 'A joined node can contact a host-owned member', mode: 'live' },
+  { nativeId: 'H3', caseId: 'offices.cluster.member-to-member', title: 'A joined node can contact another joined node member', mode: 'live' },
+  { nativeId: 'H4', caseId: 'offices.cluster.contact-after-completion', title: 'A member remains contactable after the previous run completes', mode: 'live' },
+  { nativeId: 'H6', caseId: 'offices.cluster.own-history', title: 'A joined node reads its own member transcript', mode: 'live' },
+  { nativeId: 'H7', caseId: 'offices.cluster.dispatch-receipt', title: 'A remote send receives a bounded backend acknowledgement', mode: 'live' },
+  { nativeId: 'I1', caseId: 'offices.cluster.kick-member', title: 'Removing a remote member converges in the host roster' },
+  { nativeId: 'I2', caseId: 'offices.cluster.leave-office', title: 'Leaving an office removes the joined membership' },
+  { nativeId: 'I3', caseId: 'offices.cluster.dissolve-office', title: 'Dissolving an office removes its joined copies' },
+  { nativeId: 'I5', caseId: 'offices.cluster.dissolve-keeps-local', title: 'Dissolving an office preserves the joined node local teams' },
+  { nativeId: 'K1', caseId: 'offices.cluster.concurrent-dispatch', title: 'Concurrent requests produce distinct consistent replies', mode: 'live' },
+  { nativeId: 'K3', caseId: 'offices.cluster.five-node-consistency', title: 'A five-node office retains a consistent roster', nodes: 5 },
+  { nativeId: 'K7', caseId: 'offices.cluster.office-isolation', title: 'Separate offices do not share member identities' },
+  { nativeId: 'L1', caseId: 'offices.cluster.multiple-offices', title: 'Multiple offices on one host keep distinct replicas' },
+  { nativeId: 'L2', caseId: 'offices.cluster.remote-lead', title: 'A remote member can become lead consistently' },
+  { nativeId: 'M1', caseId: 'offices.cluster.task-creation', title: 'A task created by a joined node is replicated office-wide' },
+  { nativeId: 'M2', caseId: 'offices.cluster.task-rename', title: 'A task rename converges across nodes', requires: ['M1'] },
+])
 
 function parseArgs(argv) {
   const args = { only: null }
@@ -51,6 +103,10 @@ function parseArgs(argv) {
     else if (a === '--only') args.only = (argv[++i] ?? '').split(',').map((s) => s.trim()).filter(Boolean)
     else if (a === '--nodes') args.nodes = Number(argv[++i])
     else if (a === '--cluster') args.cluster = argv[++i]
+    else if (a === '--list') args.list = true
+    else if (a === '--results') args.results = argv[++i]
+    else if (a === '--acceptance-selection') args.acceptanceSelection = argv[++i]
+    else if (a === '--acceptance-events') args.acceptanceEvents = argv[++i]
   }
   return args
 }
@@ -117,7 +173,26 @@ async function buildOffice(host, joiners, label) {
 }
 
 async function main() {
+  if (ARGS.list) { console.log(JSON.stringify(acceptanceCases)); return }
+  const acceptance = startAcceptanceRun({ root: PROJECT_ROOT, cases: acceptanceCases, selectionFile: ARGS.acceptanceSelection, eventFile: ARGS.acceptanceEvents })
+  if (acceptance) {
+    if (ARGS.noStart || ARGS.all || !ARGS.results || !ARGS.cluster) throw new Error('Acceptance cluster runs require isolated output and explicit selection')
+    checkedRunPath(PROJECT_ROOT, ARGS.results)
+    checkedRunPath(PROJECT_ROOT, ARGS.cluster)
+    if (JSON.stringify([...ARGS.only ?? []].sort()) !== JSON.stringify([...acceptance.nativeIds].sort())) throw new Error('Native cluster selection differs from its acceptance declaration')
+  }
+  let failure
   let manifest
+  let participantModel
+  try {
+  const scripted = ARGS.only?.filter(id => participantScenarioIds.includes(id)) ?? []
+  if (scripted.length) {
+    if (ARGS.only.some(id => !participantScenarioIds.includes(id)) || !ARGS.results || ARGS.noStart) {
+      throw new Error('Scripted participant checks require their own fresh cluster selection and an explicit results directory.')
+    }
+    checkedRunPath(PROJECT_ROOT, ARGS.results)
+    participantModel = await startParticipantModel(path.join(path.dirname(path.resolve(ARGS.results)), 'participant-model'))
+  }
   if (ARGS.noStart) {
     manifest = loadManifest(CLUSTER_DIR)
   } else {
@@ -145,9 +220,15 @@ async function main() {
     await categoryK(host, joiners, hasModel)
     await categoryL(host, joiners)
     await categoryM(host, joiners)
+    await runParticipantScenarios({ host, joiners, fixture: participantModel, buildOffice, reporter, want })
   } finally {
     writeResults(manifest, hasModel)
     if (!ARGS.noStart) clusterStop(CLUSTER_DIR)
+  }
+  } catch (error) { failure = error; throw error }
+  finally {
+    try { await participantModel?.close() }
+    finally { acceptance?.finish(reporter.records, failure) }
   }
 }
 
@@ -463,9 +544,74 @@ async function categoryCD(host, joiners, allNodes) {
     await sleep(4000)
   }
 
+  if (want('C6b')) {
+    if (joiners.length < 2) {
+      reporter.skip('C6b', 'needs a host and two joiners')
+    } else {
+      await ownerTakesBack(host, joiners.slice(0, 2))
+    }
+  }
+
   if (want('C7')) {
     reporter.skip('C7', '>24h offline rejoin needs clock injection; shared wall clock on one machine (SCENARIOS §0.3)')
   }
+}
+
+/**
+ * C6b, on the local network only: the creator goes away, the two survivors elect
+ * one of themselves and keep working, the creator comes back. Nobody else is
+ * restarted. The creator must hold the office again, both survivors must follow
+ * it, and a conversation opened on either side while apart must reach every node.
+ */
+async function ownerTakesBack(host, survivors) {
+  const off = await buildOffice(host, survivors, 'C6b')
+  const presence = async (node) => (await api(node, 'GET', `/api/teams/${off.officeId}/federation/presence`)).json?.data
+  const hasConversation = async (node, epochId) => {
+    const r = await api(node, 'GET', `/api/teams/${off.officeId}/conversations`)
+    return r.status === 200 && r.json?.success && (r.json.data ?? []).some((c) => c.epochId === epochId)
+  }
+  const everyNodeHas = async (epochId) => (await Promise.all([host, ...survivors].map((n) => hasConversation(n, epochId)))).every(Boolean)
+
+  killNode(host)
+  const awayAt = Date.now()
+  const elected = await pollUntil(async () => {
+    for (const s of survivors) if ((await presence(s))?.authority?.isSelf) return s
+    return null
+  }, { timeoutMs: 90_000, intervalMs: 2000 })
+  if (!elected) {
+    reporter.fail('C6b', 'no survivor was elected within 90s of the host going away')
+    await reviveNode(host, CLUSTER_DIR)
+    await sleep(4000)
+    return
+  }
+  const electedAfter = Date.now() - awayAt
+  const awayOpen = await api(elected, 'POST', `/api/teams/${off.officeId}/conversations`, { title: 'Opened while the host was away' })
+  const awayEpoch = awayOpen.json?.data?.epochId
+  const awayReplicated = awayEpoch
+    ? await pollUntil(async () => ((await Promise.all(survivors.map((s) => hasConversation(s, awayEpoch)))).every(Boolean) ? true : null), { timeoutMs: 20_000, intervalMs: 1500 })
+    : null
+
+  const backAt = Date.now()
+  await reviveNode(host, CLUSTER_DIR)
+  const followed = await pollUntil(async () => {
+    const own = await presence(host)
+    if (own?.role !== 'host' || !own.authority?.isSelf) return null
+    const views = await Promise.all(survivors.map(presence))
+    return views.every((v) => v?.authority?.authorityNodeId === host.identityId && !v.authority.isSelf) ? own : null
+  }, { timeoutMs: 120_000, intervalMs: 2000 })
+  const followedAfter = Date.now() - backAt
+  const hostHasAway = awayEpoch ? await pollUntil(async () => ((await hasConversation(host, awayEpoch)) ? true : null), { timeoutMs: 20_000, intervalMs: 1500 }) : null
+  const backOpen = followed ? await api(host, 'POST', `/api/teams/${off.officeId}/conversations`, { title: 'Opened after the host came back' }) : null
+  const backEpoch = backOpen?.json?.data?.epochId
+  const backEverywhere = backEpoch ? await pollUntil(async () => ((await everyNodeHas(backEpoch)) ? true : null), { timeoutMs: 30_000, intervalMs: 1500 }) : null
+
+  const ok = Boolean(followed && awayReplicated && hostHasAway && backEverywhere)
+  reporter[ok ? 'pass' : 'fail'](
+    'C6b',
+    `elected=node-${elected.index} after ${electedAfter}ms; host back and followed=${Boolean(followed)} after ${followedAfter}ms ` +
+      `term=${followed?.authority?.term ?? '?'}; away record on survivors=${Boolean(awayReplicated)} on host=${Boolean(hostHasAway)}; ` +
+      `record after return on every node=${Boolean(backEverywhere)}`
+  )
 }
 
 // ── E. Run + run-state, F. Blackboard replication ────────────────────────────
@@ -550,6 +696,8 @@ async function categoryG(host, joiner, hasModel) {
   const office = await buildOffice(host, [joiner], 'G')
   const hostMs = await members(host, office.officeId)
   const remote = hostMs.find((m) => m.origin === 'remote')
+  // The run each history read names; G3 reads whichever ran last.
+  let historyEpochId = null
 
   if (want('G1')) {
     if (!remote) {
@@ -561,8 +709,9 @@ async function categoryG(host, joiner, hasModel) {
       // office reusable for G2), then assert owner-served consistency.
       await apiOk(host, 'POST', `/api/teams/${office.officeId}/run`)
       await sleep(1500)
+      historyEpochId = await latestRunEpochId(host, office.officeId)
       await apiOk(host, 'POST', `/api/teams/${office.officeId}/pause`).catch(() => {})
-      const chats = await chatOnAll([host, joiner], office.officeId, remote.appId)
+      const chats = await chatOnAll([host, joiner], office.officeId, remote.appId, historyEpochId)
       const noNotFound = chats.every((c) => !(c.error && /not.?found/i.test(String(c.error))))
       const bothReturn = chats.every((c) => c.status === 200 && Array.isArray(c.messages))
       // owner-served: both nodes should yield the same transcript (possibly empty)
@@ -580,11 +729,12 @@ async function categoryG(host, joiner, hasModel) {
     } else {
       await apiOk(host, 'POST', `/api/teams/${office.officeId}/run`)
       await sleep(2000)
+      historyEpochId = await latestRunEpochId(host, office.officeId)
       const marker = `[G2 history ${randomUUID()}]`
-      const send = await api(host, 'POST', `/api/teams/${office.officeId}/members/${remote.appId}/send`, { message: `${marker} Hello, please reply briefly.` })
+      const send = await api(host, 'POST', `/api/teams/${office.officeId}/members/${remote.appId}/send`, { message: `${marker} Hello, please reply briefly.`, epochId: historyEpochId })
       const accepted = send.status === 200 && send.json?.success !== false
       const persisted = accepted && await pollUntil(async () => {
-        const chats = await chatOnAll([host, joiner], office.officeId, remote.appId)
+        const chats = await chatOnAll([host, joiner], office.officeId, remote.appId, historyEpochId)
         return consistentReplyAfter(chats, marker)
       }, { timeoutMs: 90_000, intervalMs: 3000 })
       reporter[persisted ? 'pass' : 'fail']('G2', persisted ? `current message+assistant reply content-consistent, both nodes read ${persisted.lengths[0]} msgs, replyChars=${persisted.replyChars}` : `no consistent assistant reply after current message (send status=${send.status})`)
@@ -604,7 +754,8 @@ async function categoryG(host, joiner, hasModel) {
       killNode(joiner)
       await sleep(2000)
       const t0 = Date.now()
-      const r = await api(host, 'GET', `/api/teams/${office.officeId}/chat-messages?appId=${remote.appId}`)
+      // A run nobody started here still names a conversation: the read must fail fast and neutrally.
+      const r = await api(host, 'GET', `/api/teams/${office.officeId}/chat-messages?appId=${remote.appId}&epochId=${historyEpochId ?? 'never-ran'}`)
       const dt = Date.now() - t0
       const quick = dt < 12_000
       const replicaServed =
@@ -640,16 +791,18 @@ async function categoryH(host, joiners, hasModel) {
   const office = await buildOffice(host, parts, 'H')
   await apiOk(host, 'POST', `/api/teams/${office.officeId}/run`)
   await sleep(2000)
+  // Every dispatch below names this run, the conversation it is about.
+  const runEpochId = await latestRunEpochId(host, office.officeId)
   const hostMs = await members(host, office.officeId)
   const remoteA = hostMs.find((m) => m.origin === 'remote') // owned by joiner A
   const localHost = hostMs.find((m) => m.origin !== 'remote' && !m.isLead) ?? hostMs.find((m) => m.origin !== 'remote')
 
   async function dispatchAndCheck(senderNode, targetAppId, label) {
     const marker = `[${label} ${randomUUID()}]`
-    const send = await api(senderNode, 'POST', `/api/teams/${office.officeId}/members/${targetAppId}/send`, { message: `${marker} Please acknowledge briefly.` })
+    const send = await api(senderNode, 'POST', `/api/teams/${office.officeId}/members/${targetAppId}/send`, { message: `${marker} Please acknowledge briefly.`, epochId: runEpochId })
     if (send.status !== 200 || send.json?.success === false) return { ok: false, why: `send status=${send.status} err=${send.json?.error}` }
     const got = await pollUntil(async () => {
-      const chats = await chatOnAll([host, ...parts], office.officeId, targetAppId)
+      const chats = await chatOnAll([host, ...parts], office.officeId, targetAppId, runEpochId)
       return consistentReplyAfter(chats, marker)
     }, { timeoutMs: 90_000, intervalMs: 3000 })
     return { ok: !!got, why: got ? `current message+assistant reply content-consistent len=${got.lengths[0]} across nodes, replyChars=${got.replyChars}` : 'no consistent assistant reply after current message within 90s' }
@@ -678,13 +831,13 @@ async function categoryH(host, joiners, hasModel) {
     if (!remoteA) reporter.skip('H7', 'no remote member')
     else {
       const t0 = Date.now()
-      const send = await api(host, 'POST', `/api/teams/${office.officeId}/members/${remoteA.appId}/send`, { message: 'H7 echo probe' })
+      const send = await api(host, 'POST', `/api/teams/${office.officeId}/members/${remoteA.appId}/send`, { message: 'H7 echo probe', epochId: runEpochId })
       const dt = Date.now() - t0
       reporter[send.status === 200 && dt < 20_000 ? 'pass' : 'partial']('H7', `send acked in ${dt}ms status=${send.status} (server-side dispatch ack; true UI optimistic echo is renderer-only)`)
     }
   }
   if (want('H4')) {
-    // After epoch seal, 1:1 send must still get a reply (not dropped as epoch-sealed).
+    // After epoch seal, a send naming that run must still get a reply (not dropped as epoch-sealed).
     if (!remoteA) reporter.skip('H4', 'no remote member')
     else {
       await api(host, 'POST', `/api/teams/${office.officeId}/pause`) // seal epoch
@@ -700,7 +853,7 @@ async function categoryH(host, joiners, hasModel) {
     // Joiner sees its OWN member's execution + retained transcript after run.
     if (!remoteA || parts.length < 1) reporter.skip('H6', 'no remote member')
     else {
-      const chats = await chatOnAll([parts[0]], office.officeId, remoteA.appId)
+      const chats = await chatOnAll([parts[0]], office.officeId, remoteA.appId, runEpochId)
       const ok = chats[0]?.status === 200 && Array.isArray(chats[0]?.messages)
       reporter[ok ? 'pass' : 'fail']('H6', ok ? `joiner reads its own member transcript (len=${chats[0].messages.length})` : `joiner cannot read own member: status=${chats[0]?.status}`)
     }
@@ -812,7 +965,7 @@ async function categoryK(host, joiners, hasModel) {
       const N = 50
       const t0 = Date.now()
       const sends = await Promise.all(
-        Array.from({ length: N }, (_, i) => api(host, 'POST', `/api/teams/${off.officeId}/members/${remote.appId}/send`, { message: `concurrent #${i}` })),
+        Array.from({ length: N }, (_, i) => api(host, 'POST', `/api/teams/${off.officeId}/members/${remote.appId}/send`, { message: `concurrent #${i}`, epochId: runEpochId })),
       )
       const elapsedMs = Date.now() - t0
       // Concurrent sends to one member coalesce into the turn already running:
@@ -1045,14 +1198,15 @@ function writeResults(manifest, hasModel) {
     lines.push(`| ${r.id} | ${icon[r.status]} ${r.status} | ${String(r.evidence).replace(/\|/g, '\\|')} |`)
   }
   lines.push('')
-  const out = path.join(PROJECT_ROOT, 'tests/decentralized/RESULTS.md')
+  const out = ARGS.results ? path.resolve(ARGS.results) : path.join(PROJECT_ROOT, 'tests/decentralized/RESULTS.md')
+  fs.mkdirSync(path.dirname(out), { recursive: true })
   fs.writeFileSync(out, lines.join('\n'))
   console.log(`\n=== TALLY: total=${t.total} PASS=${t.PASS} FAIL=${t.FAIL} PARTIAL=${t.PARTIAL} SKIP=${t.SKIP} ===`)
   console.log(`=== Wrote ${out} ===`)
   if (t.FAIL > 0) process.exitCode = 1
 }
 
-main().catch((err) => {
+if (isMain(import.meta.url)) main().catch((err) => {
   console.error('[run-scenarios] FATAL:', err.stack || err.message)
   // best-effort stop
   if (!ARGS.noStart) clusterStop(CLUSTER_DIR)

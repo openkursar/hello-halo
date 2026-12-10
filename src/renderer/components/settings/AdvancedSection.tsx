@@ -3,16 +3,21 @@
  * Developer-level settings: SDK engine, extended capabilities, max turns, CLI integration
  */
 
-import { useEffect, useState } from 'react'
-import { AlertTriangle, ChevronDown, ChevronRight, Cpu, Puzzle, RefreshCw, Terminal } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { AlertTriangle, ChevronDown, ChevronRight, Cpu, Puzzle, Terminal } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { api } from '../../api'
 import type { EngineAvailabilityReport, EngineId, HaloConfig } from '../../types'
 import { CLIConfigSection } from './CLIConfigSection'
+import { RuntimeSection } from './external-runtime/RuntimeSection'
+import type { RuntimeId } from '../../../shared/types/external-runtime'
 import { Switch, switchRowHover } from '../ui/Switch'
-import { useConfirmDialog } from '../../hooks/useConfirmDialog'
+import { NumberInput } from '../ui/NumberInput'
+import { useEngineStore } from '../../stores/engine.store'
+import { useAppStore } from '../../stores/app.store'
 import { DEFAULT_DISABLED_TOOLS } from '../../../shared/constants/disabled-tools'
 import { DEFAULT_MAX_TURNS } from '../../../shared/constants/agent-limits'
+import { hasExplicitCcSelection } from '../../../shared/types/cc-runtime'
 import {
   DEFAULT_MAX_RESIDENT_SESSIONS,
   MAX_MAX_RESIDENT_SESSIONS,
@@ -21,9 +26,11 @@ import {
 } from '../../../shared/constants/session-budget'
 import {
   TEAM_CIRCUIT_DEFAULTS,
+  TEAM_CIRCUIT_LIMIT_BOUNDS,
   TEAM_DEFAULT_TURN_TIMEOUT_MS,
   TEAM_DEFAULT_MAX_CONCURRENT_TURNS,
 } from '../../../shared/apps/team-types'
+import { saveTeamCircuitLimitChange } from './team-circuit-limits'
 
 // ─── Agent SDK Engine ───────────────────────────────────────────────────────────
 
@@ -32,7 +39,7 @@ import {
  * render site as `t()` literals — i18next-parser only extracts literal keys,
  * so moving the copy into this table would drop the existing translations.
  */
-const ENGINE_IDS: readonly EngineId[] = ['anthropic', 'halo', 'codex', 'dsh']
+const ENGINE_IDS: readonly EngineId[] = ['halo', 'anthropic', 'codex', 'dsh']
 
 // ─── Built-in MCP Extensions ────────────────────────────────────────────────────
 
@@ -112,21 +119,19 @@ const CAPABILITY_GROUPS: readonly CapabilityGroup[] = [
 // ─── Component ──────────────────────────────────────────────────────────────────
 
 interface AdvancedSectionProps {
+  localRuntimeSetup?: boolean
   config: HaloConfig | null
   setConfig: (config: HaloConfig) => void
 }
 
-export function AdvancedSection({ config, setConfig }: AdvancedSectionProps) {
+export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }: AdvancedSectionProps) {
   const { t } = useTranslation()
-  const { showConfirm, DialogComponent: RestartDialogComponent } = useConfirmDialog()
 
+  const configuredEngine = config?.agent?.sdkEngine === 'anthropic' && !hasExplicitCcSelection(config.agent.ccRuntime, config.aiSources)
+    ? 'halo' : config?.agent?.sdkEngine ?? 'halo'
   const [maxTurns, setMaxTurnsState] = useState(config?.agent?.maxTurns ?? DEFAULT_MAX_TURNS)
   const [sdkEngine, setSdkEngineState] = useState<EngineId>(
-    config?.agent?.sdkEngine ?? 'anthropic'
-  )
-  // Track whether the SDK engine was changed from the initial value (needs restart)
-  const [sdkEngineInitial] = useState<EngineId>(
-    config?.agent?.sdkEngine ?? 'anthropic'
+    configuredEngine
   )
   const [disabledTools, setDisabledToolsState] = useState<string[]>(
     config?.agent?.disabledTools ?? [...DEFAULT_DISABLED_TOOLS]
@@ -142,6 +147,7 @@ export function AdvancedSection({ config, setConfig }: AdvancedSectionProps) {
     return flags
   })
   const [developerMode, setDeveloperModeState] = useState(config?.agent?.developerMode ?? false)
+  const [timeoutSaveFailed, setTimeoutSaveFailed] = useState(false)
   const [teamTurnTimeoutMinutes, setTeamTurnTimeoutMinutesState] = useState(
     Math.round((config?.agent?.teamTurnTimeoutMs ?? TEAM_DEFAULT_TURN_TIMEOUT_MS) / 60000)
   )
@@ -158,8 +164,27 @@ export function AdvancedSection({ config, setConfig }: AdvancedSectionProps) {
   )
   const [capsPanelOpen, setCapsPanelOpen] = useState(false)
   const [engineAvailability, setEngineAvailability] = useState<EngineAvailabilityReport | null>(null)
+  const [focusedRuntime] = useState<RuntimeId | null>(() => {
+    const focus = useAppStore.getState().settingsFocus
+    return focus === 'codex' ? 'codex' : focus === 'claude-code' ? 'anthropic' : null
+  })
+  const [runtimeOpen, setRuntimeOpen] = useState<RuntimeId | null>(() => focusedRuntime
+    ?? (configuredEngine === 'anthropic' || configuredEngine === 'codex' ? configuredEngine : null))
+  const engineChoice = useRef(0)
+  const runtimePanelId = useId()
+  const runtimeDisclosure = useRef<Partial<Record<RuntimeId, HTMLButtonElement | null>>>({})
+  const engineCards = useRef<Partial<Record<EngineId, HTMLDivElement | null>>>({})
+  const pendingReveal = useRef(focusedRuntime)
 
-  const sdkEngineChanged = sdkEngine !== sdkEngineInitial
+  // Waits until the card's setup is laid out. An instant scroll replaces the
+  // page's smooth scroll to this section, and scroll anchoring then keeps the
+  // card in place while sections above finish loading.
+  const revealFocusedCard = (runtimeId: RuntimeId) => {
+    if (pendingReveal.current !== runtimeId) return
+    pendingReveal.current = null
+    engineCards.current[runtimeId]?.scrollIntoView({ block: 'start' })
+  }
+  const [engineError, setEngineError] = useState<string | null>(null)
 
   // Engines absent from this build must not be selectable — picking one used to
   // leave the app unable to start. Until the probe answers, every option stays
@@ -167,9 +192,10 @@ export function AdvancedSection({ config, setConfig }: AdvancedSectionProps) {
   // made in that window still degrades safely at startup rather than failing.
   useEffect(() => {
     let cancelled = false
+    const choice = engineChoice.current
     api.getEngineAvailability()
       .then(result => {
-        if (cancelled || !result?.success || !result.data) return
+        if (cancelled || choice !== engineChoice.current || !result?.success || !result.data) return
         setEngineAvailability(result.data as EngineAvailabilityReport)
       })
       .catch(error => console.warn('[AdvancedSection] Engine availability unavailable:', error))
@@ -188,16 +214,16 @@ export function AdvancedSection({ config, setConfig }: AdvancedSectionProps) {
   // and reaches the extractor.
   const ENGINE_COPY: Record<EngineId, { title: string; description: string }> = {
     anthropic: {
-      title: t('Claude Code SDK'),
-      description: t('Powered by the official Anthropic Claude Code engine. Works with a wide range of frontier models. (Default)'),
+      title: t('Claude Code'),
+      description: t('Optional. Connect your own Claude Code installation or download a compatible version.'),
     },
     halo: {
       title: t('Halo SDK'),
-      description: t('The official Halo agent engine. Lightweight on resources, faster startup, optimized for open-source models. Experimental.'),
+      description: t('Halo’s default agent engine. Optimized for open-source models, with low memory usage and fast startup.'),
     },
     codex: {
-      title: t('Codex SDK'),
-      description: t('Powered by the official OpenAI Codex SDK. Better suited for GPT-family models. Experimental.'),
+      title: t('Codex'),
+      description: t('Optional. Connect your own Codex installation or download a compatible version. Better suited for GPT-family models. Experimental.'),
     },
     dsh: {
       title: t('DeepSeek dsh'),
@@ -215,42 +241,80 @@ export function AdvancedSection({ config, setConfig }: AdvancedSectionProps) {
   }
 
   const saveAgentConfig = async (patch: Partial<NonNullable<HaloConfig['agent']>>) => {
-    const updatedConfig = {
-      ...config,
-      agent: { ...config?.agent, ...patch }
-    } as HaloConfig
-    await api.setConfig({ agent: updatedConfig.agent })
-    setConfig(updatedConfig)
-    return updatedConfig
+    const result = await api.setConfig({ agent: patch })
+    if (!result.success || !result.data) throw new Error(result.error || 'Settings could not be saved')
+    const updated = result.data as HaloConfig
+    setConfig(updated)
+    return updated
   }
-
-  // ─── Handlers ───────────────────────────────────────────────────────────────
 
   const handleSdkEngineChange = async (engine: EngineId) => {
-    if (engine === sdkEngine) return
+    setEngineError(null)
+    const external = engine === 'anthropic' || engine === 'codex'
+    setRuntimeOpen(external ? engine : null)
+    const choice = ++engineChoice.current
+    if (external) {
+      try {
+        const result = await api.recordExternalRuntimeIntent(engine)
+        if (!result.success) throw new Error('Engine intent could not be recorded')
+        if (choice !== engineChoice.current) return
+      } catch (error) {
+        console.warn('[AdvancedSection] Engine intent could not be saved', { engine, name: error instanceof Error ? error.name : 'UnknownError' })
+        if (choice === engineChoice.current) setEngineError(t('The engine selection could not be saved. Please try again.'))
+        return
+      }
+      let availability = engineAvailability
+      if (!availability) {
+        try {
+          const result = await api.getEngineAvailability()
+          if (!result.success || !result.data) throw new Error('Engine availability could not be checked')
+          if (choice !== engineChoice.current) return
+          availability = result.data as EngineAvailabilityReport
+          setEngineAvailability(availability)
+        } catch (error) {
+          console.warn('[AdvancedSection] Claude Code availability could not be checked:', error)
+          if (choice === engineChoice.current) setEngineError(t('Engine availability could not be checked. Please try again.'))
+          return
+        }
+      }
+      if (!availability.engines.find(item => item.engineId === engine)?.available) return
+    }
     setSdkEngineState(engine)
     try {
-      await saveAgentConfig({ sdkEngine: engine })
+      const result = await api.setConfig({ agent: { sdkEngine: engine } })
+      if (!result.success || !result.data) throw new Error(result.error || 'Settings could not be saved')
+      if (choice === engineChoice.current) setConfig(result.data as HaloConfig)
     } catch (error) {
       console.error('[AdvancedSection] Failed to update sdkEngine:', error)
-      setSdkEngineState(config?.agent?.sdkEngine ?? 'anthropic')
+      if (choice !== engineChoice.current) return
+      setSdkEngineState(configuredEngine)
+      setEngineError(t('The engine selection could not be saved. Please try again.'))
+      return
+    }
+    try {
+      const availability = await api.getEngineAvailability()
+      if (!availability.success || !availability.data) throw new Error('Engine availability could not be refreshed')
+      if (choice === engineChoice.current) setEngineAvailability(availability.data as EngineAvailabilityReport)
+      await useEngineStore.getState().reload()
+    } catch (error) {
+      console.warn('[AdvancedSection] Saved engine availability could not be refreshed:', error)
+      if (choice === engineChoice.current) setEngineError(t('The default engine was saved. Reopen settings to refresh its availability.'))
     }
   }
 
-  const handleRelaunch = async () => {
-    const confirmed = await showConfirm({
-      title: t('Restart Halo?'),
-      message: t('All active conversations and background tasks will be interrupted.'),
-      confirmLabel: t('Restart'),
-      cancelLabel: t('Cancel'),
-      variant: 'warning',
-    })
-    if (!confirmed) return
-    try {
-      await api.relaunch()
-    } catch (error) {
-      console.error('[AdvancedSection] Failed to relaunch:', error)
+  const handleRuntimeReady = async (runtimeId: RuntimeId) => {
+    const choice = engineChoice.current
+    const availability = await api.getEngineAvailability()
+    const settings = await api.getConfig({ snapshot: true })
+    if (!settings.success || !settings.data) throw new Error(settings.error || 'Settings could not be read')
+    const updated = settings.data as HaloConfig
+    if (choice === engineChoice.current) {
+      setConfig(updated)
+      setSdkEngineState(updated.agent?.sdkEngine ?? 'halo')
     }
+    if (choice === engineChoice.current && availability.success && availability.data) setEngineAvailability(availability.data as EngineAvailabilityReport)
+    await useEngineStore.getState().reload()
+    return choice === engineChoice.current && updated.agent?.sdkEngine === runtimeId
   }
 
   const handleMaxTurnsChange = async (value: number) => {
@@ -267,10 +331,13 @@ export function AdvancedSection({ config, setConfig }: AdvancedSectionProps) {
   const handleTeamTurnTimeoutChange = async (minutes: number) => {
     const clamped = Math.max(5, Math.min(1440, minutes))
     setTeamTurnTimeoutMinutesState(clamped)
+    if (clamped * 60000 === (config?.agent?.teamTurnTimeoutMs ?? TEAM_DEFAULT_TURN_TIMEOUT_MS)) return
+    setTimeoutSaveFailed(false)
     try {
       await saveAgentConfig({ teamTurnTimeoutMs: clamped * 60000 })
     } catch (error) {
       console.error('[AdvancedSection] Failed to update teamTurnTimeoutMs:', error)
+      setTimeoutSaveFailed(true)
       setTeamTurnTimeoutMinutesState(
         Math.round((config?.agent?.teamTurnTimeoutMs ?? TEAM_DEFAULT_TURN_TIMEOUT_MS) / 60000)
       )
@@ -278,19 +345,16 @@ export function AdvancedSection({ config, setConfig }: AdvancedSectionProps) {
   }
 
   const handleTeamCircuitLimitChange = async (patch: Partial<typeof teamCircuitLimits>) => {
-    const previous = teamCircuitLimits
-    const next = { ...previous, ...patch }
-    setTeamCircuitLimitsState(next)
+    const saved = config?.agent?.teamCircuitLimits
+    setTeamCircuitLimitsState((prev) => ({ ...prev, ...patch }))
     try {
-      await saveAgentConfig({
-        teamCircuitLimits: {
-          maxMessages: next.maxMessages,
-          maxForwardDepth: next.maxForwardDepth,
-        },
-      })
+      await saveTeamCircuitLimitChange(saved, patch, saveAgentConfig)
     } catch (error) {
       console.error('[AdvancedSection] Failed to update teamCircuitLimits:', error)
-      setTeamCircuitLimitsState(previous)
+      setTeamCircuitLimitsState({
+        maxMessages: saved?.maxMessages ?? TEAM_CIRCUIT_DEFAULTS.maxMessages,
+        maxForwardDepth: saved?.maxForwardDepth ?? TEAM_CIRCUIT_DEFAULTS.maxForwardDepth,
+      })
     }
   }
 
@@ -372,7 +436,7 @@ export function AdvancedSection({ config, setConfig }: AdvancedSectionProps) {
       <h2 className="text-lg font-medium mb-4">{t('Advanced')}</h2>
 
       {/* Warning banner */}
-      <div className="flex items-start gap-2 bg-amber-500/10 border border-amber-500/20 rounded-lg p-3 mb-5 text-sm text-amber-600 dark:text-amber-400">
+      <div className="flex items-start gap-2 bg-halo-warning/10 border border-halo-warning/20 rounded-lg p-3 mb-5 text-sm text-halo-warning">
         <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
         <span>{t('Changes here affect all AI agent behavior. New settings take effect on the next conversation.')}</span>
       </div>
@@ -383,85 +447,75 @@ export function AdvancedSection({ config, setConfig }: AdvancedSectionProps) {
           <div className="flex items-center gap-2 mb-1">
             <Cpu className="w-4 h-4 text-muted-foreground shrink-0" />
             <p className="font-medium">{t('AI Agent Engine')}</p>
-            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 shrink-0">
-              {t('Experimental')}
-            </span>
           </div>
           <p className="text-sm text-muted-foreground mb-3">
             {t('Choose the underlying engine that powers the AI agent')}
           </p>
+          <p className="mb-3 text-xs text-muted-foreground">
+            {t('The default applies to new conversations and tasks. Existing conversations and running work keep their engine.')}
+          </p>
 
-          {engineAvailability?.degradedFrom && (
-            <div className="flex items-start gap-2 bg-amber-500/10 border border-amber-500/20 rounded-lg p-3 mb-3 text-sm text-amber-600 dark:text-amber-400">
+          {engineAvailability?.degradedFrom && !(engineAvailability.degradedFrom === 'anthropic' && isEngineAvailable('anthropic')) && (
+            <div className="flex items-start gap-2 bg-halo-warning/10 border border-halo-warning/20 rounded-lg p-3 mb-3 text-sm text-halo-warning">
               <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
               <span>
-                {t('The selected engine is not included in this build, so Halo is running on another engine. Your choice has been kept — reinstall a complete package, or pick an available engine below.')}
+                {engineAvailability.degradedFrom === 'anthropic'
+                  ? t('Your selected Claude Code installation is unavailable, so Halo SDK is running. Connect a compatible installation below to use Claude Code again.')
+                  : t('Your selected engine is unavailable. Halo is using an available engine and has kept your preference.')}
               </span>
             </div>
           )}
 
           <div className="space-y-2">
             {ENGINE_IDS.map(engineId => {
+              if (!localRuntimeSetup && (engineId === 'anthropic' || engineId === 'codex')) return null
               const copy = ENGINE_COPY[engineId]
               // The active engine stays selectable even if its runtime went
               // missing, so the user is never locked out of their own setting.
-              const available = isEngineAvailable(engineId) || sdkEngine === engineId
+              const external = engineId === 'anthropic' || engineId === 'codex'
+              const available = external || isEngineAvailable(engineId) || sdkEngine === engineId
               return (
-                <label
+                <div
                   key={engineId}
-                  className={`flex items-start gap-3 p-3 rounded-lg border border-border transition-colors has-[:checked]:border-primary has-[:checked]:bg-primary/5 ${
-                    available ? 'cursor-pointer hover:bg-muted/50' : 'cursor-not-allowed opacity-60'
-                  }`}
+                  ref={element => { engineCards.current[engineId] = element }}
+                  role="group"
+                  aria-label={copy.title}
+                  className={`min-w-0 scroll-mt-20 sm:scroll-mt-4 overflow-hidden rounded-lg border transition-colors ${sdkEngine === engineId || (external && runtimeOpen === engineId) ? 'border-primary bg-primary/5' : 'border-border'}`}
                 >
-                  <input
-                    type="radio"
-                    name="sdkEngine"
-                    value={engineId}
-                    checked={sdkEngine === engineId}
-                    disabled={!available}
-                    onChange={() => handleSdkEngineChange(engineId)}
-                    className="mt-0.5 accent-primary"
-                  />
-                  <div className="min-w-0">
-                    <p className="font-medium text-sm">
-                      {copy.title}
-                      {!available && (
-                        <span className="ml-2 text-xs font-normal text-muted-foreground">
-                          {t('Not included in this build')}
-                        </span>
-                      )}
-                    </p>
-                    <p className="text-xs text-muted-foreground">{copy.description}</p>
-                    {!available && engineUnavailableReason(engineId) && (
-                      <p className="mt-1 text-xs text-muted-foreground">{engineUnavailableReason(engineId)}</p>
-                    )}
+                  <div className="flex items-start">
+                    <label className={`flex min-w-0 flex-1 items-start gap-3 p-3 ${available ? 'cursor-pointer hover:bg-muted/50' : 'cursor-not-allowed opacity-60'}`}>
+                      <input
+                        type="radio"
+                        name="sdkEngine"
+                        value={engineId}
+                        checked={sdkEngine === engineId}
+                        disabled={!available}
+                        onChange={() => void handleSdkEngineChange(engineId)}
+                        onClick={() => { if (sdkEngine === engineId) void handleSdkEngineChange(engineId) }}
+                        className="mt-0.5 accent-primary"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="font-medium text-sm">
+                          {copy.title}
+                          {engineId === 'halo' && <span className="ml-2 text-xs font-normal text-primary">{t('Default')}</span>}
+                          {!available && <span className="ml-2 text-xs font-normal text-muted-foreground">{t('Not included in this build')}</span>}
+                        </p>
+                        <p className="text-xs text-muted-foreground">{copy.description}</p>
+                        {!available && engineUnavailableReason(engineId) && <p className="mt-1 text-xs text-muted-foreground">{engineUnavailableReason(engineId)}</p>}
+                      </div>
+                    </label>
+                    {external && <button ref={element => { runtimeDisclosure.current[engineId] = element }} type="button" aria-label={engineId === 'codex' ? t('Set up Codex') : t('Set up Claude Code')} aria-expanded={runtimeOpen === engineId} aria-controls={`${runtimePanelId}-${engineId}`} onClick={() => setRuntimeOpen(open => open === engineId ? null : engineId)} className="m-2 shrink-0 rounded p-2 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
+                      {runtimeOpen === engineId ? <ChevronDown aria-hidden="true" className="h-4 w-4" /> : <ChevronRight aria-hidden="true" className="h-4 w-4" />}
+                    </button>}
                   </div>
-                </label>
+                  {external && runtimeOpen === engineId && <RuntimeSection key={engineId} runtimeId={engineId} id={`${runtimePanelId}-${engineId}`} onUse={() => handleRuntimeReady(engineId)} onClose={() => { setRuntimeOpen(null); runtimeDisclosure.current[engineId]?.focus() }} configured={isEngineAvailable(engineId)} onReady={() => revealFocusedCard(engineId)} />}
+                </div>
               )
             })}
           </div>
 
-          {/* Restart required notice */}
-          {sdkEngineChanged && (
-            <div className="mt-3 p-3 bg-blue-500/10 border border-blue-500/20 rounded-lg space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-sm text-blue-600 dark:text-blue-400">
-                  <RefreshCw className="w-4 h-4 shrink-0" />
-                  <span>{t('Restart required for the engine change to take effect.')}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleRelaunch}
-                  className="ml-3 shrink-0 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 text-white hover:bg-blue-700 transition-colors"
-                >
-                  {t('Restart Now')}
-                </button>
-              </div>
-              <p className="text-xs text-blue-600/80 dark:text-blue-400/80">
-                {t('The selected engine only applies to new conversations and new tasks. Existing conversations cannot switch engines.')}
-              </p>
-            </div>
-          )}
+          {engineError && <p role="alert" className="mt-2 text-sm text-destructive">{engineError}</p>}
+
         </div>
 
         {/* Extended Capabilities */}
@@ -486,7 +540,7 @@ export function AdvancedSection({ config, setConfig }: AdvancedSectionProps) {
               <div className="border-t border-border">
                 {/* Hint */}
                 <p className="px-4 pt-3 pb-2 text-xs text-muted-foreground">
-                  {t('Extra tools consume additional tokens per message. Enable only what you need. Please start a new session or restart Halo for changes to take effect.')}
+                  {t('Extra tools consume additional tokens per message. Enable only what you need. Changes apply to new sessions; running work is not interrupted.')}
                 </p>
 
                 {/* Capability toggles */}
@@ -531,23 +585,11 @@ export function AdvancedSection({ config, setConfig }: AdvancedSectionProps) {
               {t('Maximum number of tool call rounds the AI agent can execute per message')}
             </p>
           </div>
-          <input
-            type="number"
+          <NumberInput
             min={10}
             max={9999}
             value={maxTurns}
-            onChange={(e) => {
-              const val = parseInt(e.target.value, 10)
-              if (!isNaN(val)) {
-                setMaxTurnsState(val)
-              }
-            }}
-            onBlur={(e) => {
-              const val = parseInt(e.target.value, 10)
-              if (!isNaN(val)) {
-                handleMaxTurnsChange(val)
-              }
-            }}
+            onValueCommit={handleMaxTurnsChange}
             className="w-24 px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg text-right focus:outline-none focus:border-primary/50"
           />
         </div>
@@ -555,37 +597,20 @@ export function AdvancedSection({ config, setConfig }: AdvancedSectionProps) {
         {/* Team Turn Timeout */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-4 border-t border-border">
           <div className="flex-1">
-            <div className="flex items-center gap-2">
-              <p className="font-medium">{t('Digital Team Turn Timeout')}</p>
-              <span
-                className="inline-flex items-center justify-center w-4 h-4 text-xs rounded-full bg-muted text-muted-foreground cursor-help"
-                title={t('Maximum time a digital team member may spend on one turn before it is stopped, in minutes')}
-              >
-                ?
-              </span>
-            </div>
-            <p className="text-sm text-muted-foreground">
-              {t('Maximum time a digital team member may spend on one turn before it is stopped, in minutes')}
+            <label htmlFor="team-turn-timeout" className="font-medium">{t('Team member turn time limit')}</label>
+            <p id="team-turn-timeout-description" className="text-sm text-muted-foreground">
+              {t('Time limit in minutes for one team member’s turn. Changes take effect after Halo restarts.')}
             </p>
+            {timeoutSaveFailed && <p role="alert" className="mt-1 text-sm text-destructive">{t('Could not save the change. Please try again.')}</p>}
           </div>
-          <input
-            type="number"
+          <NumberInput
+            id="team-turn-timeout"
+            aria-describedby="team-turn-timeout-description"
             min={5}
             max={1440}
             value={teamTurnTimeoutMinutes}
-            onChange={(e) => {
-              const val = parseInt(e.target.value, 10)
-              if (!isNaN(val)) {
-                setTeamTurnTimeoutMinutesState(val)
-              }
-            }}
-            onBlur={(e) => {
-              const val = parseInt(e.target.value, 10)
-              if (!isNaN(val)) {
-                handleTeamTurnTimeoutChange(val)
-              }
-            }}
-            className="w-24 self-end sm:self-auto px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg text-right focus:outline-none focus:border-primary/50"
+            onValueCommit={handleTeamTurnTimeoutChange}
+            className="w-24 self-end sm:self-auto px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg text-right focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/40"
           />
         </div>
 
@@ -608,19 +633,11 @@ export function AdvancedSection({ config, setConfig }: AdvancedSectionProps) {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="flex flex-col gap-1">
               <span className="text-xs text-muted-foreground">{t('Max messages per run')}</span>
-              <input
-                type="number"
-                min={10}
-                max={5000}
+              <NumberInput
+                min={TEAM_CIRCUIT_LIMIT_BOUNDS.maxMessages.min}
+                max={TEAM_CIRCUIT_LIMIT_BOUNDS.maxMessages.max}
                 value={teamCircuitLimits.maxMessages}
-                onChange={(e) => {
-                  const val = parseInt(e.target.value, 10)
-                  if (!isNaN(val)) setTeamCircuitLimitsState((prev) => ({ ...prev, maxMessages: val }))
-                }}
-                onBlur={(e) => {
-                  const val = parseInt(e.target.value, 10)
-                  if (!isNaN(val)) handleTeamCircuitLimitChange({ maxMessages: val })
-                }}
+                onValueCommit={(maxMessages) => handleTeamCircuitLimitChange({ maxMessages })}
                 className="mt-auto w-full px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg text-right focus:outline-none focus:border-primary/50"
               />
             </label>
@@ -629,19 +646,11 @@ export function AdvancedSection({ config, setConfig }: AdvancedSectionProps) {
               <span className="text-[11px] text-muted-foreground/70">
                 {t('Digital humans replying back and forth without pause; resets when a person steps in')}
               </span>
-              <input
-                type="number"
-                min={1}
-                max={100}
+              <NumberInput
+                min={TEAM_CIRCUIT_LIMIT_BOUNDS.maxForwardDepth.min}
+                max={TEAM_CIRCUIT_LIMIT_BOUNDS.maxForwardDepth.max}
                 value={teamCircuitLimits.maxForwardDepth}
-                onChange={(e) => {
-                  const val = parseInt(e.target.value, 10)
-                  if (!isNaN(val)) setTeamCircuitLimitsState((prev) => ({ ...prev, maxForwardDepth: val }))
-                }}
-                onBlur={(e) => {
-                  const val = parseInt(e.target.value, 10)
-                  if (!isNaN(val)) handleTeamCircuitLimitChange({ maxForwardDepth: val })
-                }}
+                onValueCommit={(maxForwardDepth) => handleTeamCircuitLimitChange({ maxForwardDepth })}
                 className="mt-auto w-full px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg text-right focus:outline-none focus:border-primary/50"
               />
             </label>
@@ -664,23 +673,11 @@ export function AdvancedSection({ config, setConfig }: AdvancedSectionProps) {
               {t('Maximum number of digital team member turns that may run at the same time on this machine')}
             </p>
           </div>
-          <input
-            type="number"
+          <NumberInput
             min={1}
             max={100}
             value={teamMaxConcurrentTurns}
-            onChange={(e) => {
-              const val = parseInt(e.target.value, 10)
-              if (!isNaN(val)) {
-                setTeamMaxConcurrentTurnsState(val)
-              }
-            }}
-            onBlur={(e) => {
-              const val = parseInt(e.target.value, 10)
-              if (!isNaN(val)) {
-                handleTeamMaxConcurrentTurnsChange(val)
-              }
-            }}
+            onValueCommit={handleTeamMaxConcurrentTurnsChange}
             className="w-24 self-end sm:self-auto px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg text-right focus:outline-none focus:border-primary/50"
           />
         </div>
@@ -693,23 +690,11 @@ export function AdvancedSection({ config, setConfig }: AdvancedSectionProps) {
               {t('Most conversations kept ready at once. Each one keeps an AI process in memory; beyond the limit the least recently used pause and resume on their next message. Halved automatically when the computer is low on memory.')}
             </p>
           </div>
-          <input
-            type="number"
+          <NumberInput
             min={MIN_MAX_RESIDENT_SESSIONS}
             max={MAX_MAX_RESIDENT_SESSIONS}
             value={maxResidentSessions}
-            onChange={(e) => {
-              const val = parseInt(e.target.value, 10)
-              if (!isNaN(val)) {
-                setMaxResidentSessionsState(val)
-              }
-            }}
-            onBlur={(e) => {
-              const val = parseInt(e.target.value, 10)
-              if (!isNaN(val)) {
-                handleMaxResidentSessionsChange(val)
-              }
-            }}
+            onValueCommit={handleMaxResidentSessionsChange}
             className="w-24 self-end sm:self-auto px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg text-right focus:outline-none focus:border-primary/50"
           />
         </div>
@@ -721,14 +706,14 @@ export function AdvancedSection({ config, setConfig }: AdvancedSectionProps) {
               <div className="flex items-center gap-2 mb-1">
                 <Terminal className="w-4 h-4 text-muted-foreground shrink-0" />
                 <p className="font-medium">{t('Developer Mode')}</p>
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 shrink-0">
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-amber-500/10 text-halo-warning border border-amber-500/20 shrink-0">
                   {t('Dev')}
                 </span>
               </div>
               <p className="text-sm text-muted-foreground">
                 {t('Enable verbose logging for troubleshooting: HTTP request payloads, session lifecycle, stream events, and scheduler diagnostics.')}
               </p>
-              <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
+              <p className="text-xs text-halo-warning mt-1">
                 {t('Generates large log files and may affect performance. Disable after troubleshooting.')}
               </p>
             </div>
@@ -745,8 +730,6 @@ export function AdvancedSection({ config, setConfig }: AdvancedSectionProps) {
         <CLIConfigSection />
       </div>
 
-      {/* Confirm dialog portal */}
-      {RestartDialogComponent}
     </section>
   )
 }

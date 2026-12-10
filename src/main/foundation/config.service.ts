@@ -8,6 +8,7 @@ import { homedir } from 'os'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'fs'
 import { v4 as uuidv4 } from 'uuid'
 import { getDataFolderName, getProductFederationGatewayUrl, getServiceDefaults } from './product-config'
+import { isServerMode } from './runtime-mode'
 
 // Import analytics config type
 import type { AnalyticsConfig } from '../services/analytics/types'
@@ -20,9 +21,16 @@ import type {
   ModelOption
 } from '../../shared/types'
 import { DEFAULT_MODEL } from '../../shared/types'
+import { getGroupEnvelopeSignature, normalizeGroups } from '../../shared/ai-groups'
+import type { CcRuntimeConfig } from '../../shared/types/cc-runtime'
+import type { RuntimeConfig } from '../../shared/types/external-runtime'
 import { BUILTIN_PROVIDERS, getBuiltinProvider } from '../../shared/constants'
 import { applyNewToolsetDefaults } from '../../shared/constants/toolsets'
-import { DEFAULT_MAX_TURNS, LEGACY_DEFAULT_MAX_TURNS } from '../../shared/constants/agent-limits'
+import {
+  DEFAULT_MAX_TURNS,
+  LEGACY_DEFAULT_MAX_TURNS,
+  LEGACY_TEAM_DEFAULT_FORWARD_DEPTH,
+} from '../../shared/constants/agent-limits'
 import { decryptString } from './secure-storage.service'
 import {
   encryptConfigFields,
@@ -424,6 +432,55 @@ function upgradeLegacyMaxTurnsOnDisk(): void {
 }
 
 // ============================================================================
+// LEGACY TEAM FORWARD DEPTH CLEANUP
+// ============================================================================
+// Settings used to write both team circuit limits on every blur, so touching
+// either field stored the then-default 8 without the user choosing it. That
+// value is removed once so it follows the new default; any other stored value
+// is a real choice and stays. The marker keeps a later choice of 8 untouched.
+// ============================================================================
+
+function clearLegacyTeamForwardDepthOnDisk(): void {
+  const configPath = getConfigPath()
+  if (!existsSync(configPath)) return
+
+  let parsed: Record<string, any>
+  try {
+    parsed = JSON.parse(readFileSync(configPath, 'utf-8'))
+  } catch {
+    return
+  }
+
+  if (parsed.teamForwardDepthDefaultCleared) return
+
+  const agent = parsed.agent && typeof parsed.agent === 'object' ? parsed.agent : {}
+  const limits = agent.teamCircuitLimits && typeof agent.teamCircuitLimits === 'object'
+    ? agent.teamCircuitLimits
+    : undefined
+  const cleared = limits?.maxForwardDepth === LEGACY_TEAM_DEFAULT_FORWARD_DEPTH
+
+  if (cleared && limits) {
+    const { maxForwardDepth: _removed, ...rest } = limits
+    if (Object.keys(rest).length > 0) {
+      parsed.agent = { ...agent, teamCircuitLimits: rest }
+    } else {
+      const { teamCircuitLimits: _emptied, ...agentRest } = agent
+      parsed.agent = agentRest
+    }
+  }
+  parsed.teamForwardDepthDefaultCleared = true
+
+  try {
+    writeFileSync(configPath, JSON.stringify(parsed, null, 2))
+    if (cleared) {
+      console.log(`[Config Migration] Cleared legacy team maxForwardDepth ${LEGACY_TEAM_DEFAULT_FORWARD_DEPTH}`)
+    }
+  } catch (error) {
+    console.error('[Config Migration] Failed to clear legacy team maxForwardDepth:', error)
+  }
+}
+
+// ============================================================================
 // EMAIL CHANNEL SEED
 // ============================================================================
 // Enterprise builds declare their corporate SMTP endpoint in product.json
@@ -484,6 +541,15 @@ export interface ApiConfigChange {
 type ApiConfigChangeHandler = (change?: ApiConfigChange) => void
 const apiConfigChangeHandlers: ApiConfigChangeHandler[] = []
 
+type AiSourcesConfigChangeHandler = (sources: AISourcesConfig | undefined) => void
+const aiSourcesConfigChangeHandlers = new Set<AiSourcesConfigChangeHandler>()
+
+/** Saved account/group snapshots for memory-only routing; does not invalidate engine sessions. */
+export function onAiSourcesConfigChange(handler: AiSourcesConfigChangeHandler): () => void {
+  aiSourcesConfigChangeHandlers.add(handler)
+  return () => { aiSourcesConfigChangeHandlers.delete(handler) }
+}
+
 // ============================================================================
 // CREDENTIALS GENERATION COUNTER
 // ============================================================================
@@ -496,7 +562,8 @@ let nextSourceCredentialsGeneration = 0
 const sourceCredentialsGenerations = new Map<string, number>()
 
 function syncSourceCredentialsGenerations(aiSources?: AISourcesConfig): void {
-  const sourceIds = new Set(aiSources?.sources.map(source => source.id) ?? [])
+  // A group's id stands for it the way an account's does: a session on it is stale when what it took from the group changed.
+  const sourceIds = new Set([...(aiSources?.sources.map(source => source.id) ?? []), ...(aiSources?.groups?.map(group => group.id) ?? [])])
   for (const id of sourceCredentialsGenerations.keys()) {
     if (!sourceIds.has(id)) sourceCredentialsGenerations.delete(id)
   }
@@ -615,7 +682,10 @@ export function onApiConfigChange(handler: ApiConfigChangeHandler): () => void {
 export interface NetworkConfigPayload {
   proxy: string | undefined
   browserUseProxy: boolean
+  imUseProxy: boolean
   noProxy: string | undefined
+  proxyOnly: string[] | undefined
+  requireProxyForOAuth: boolean
 }
 
 type NetworkConfigChangeHandler = (network: NetworkConfigPayload) => void
@@ -644,6 +714,11 @@ export function onNetworkConfigChange(handler: NetworkConfigChangeHandler): () =
 
 type AgentConfigChangeHandler = (agent: HaloConfig['agent']) => void
 const agentConfigChangeHandlers: AgentConfigChangeHandler[] = []
+let agentEngineChoiceRevision = 0
+
+/** Explicit settings choices supersede a pending install even when the value is unchanged. */
+export function recordAgentEngineChoice(): void { agentEngineChoiceRevision++ }
+export function getAgentEngineChoiceRevision(): number { return agentEngineChoiceRevision }
 
 /**
  * Register a callback to be notified when agent config changes.
@@ -708,6 +783,11 @@ interface HaloConfig {
    * (`applyNewToolsetDefaultsOnDisk`).
    */
   toolsetDefaultsSeen?: string[]
+  /**
+   * Set once the legacy team chain-depth default has been cleared at startup
+   * (`clearLegacyTeamForwardDepthOnDisk`).
+   */
+  teamForwardDepthDefaultCleared?: boolean
   permissions: {
     fileAccess: 'allow' | 'ask' | 'deny'
     commandExecution: 'allow' | 'ask' | 'deny'
@@ -721,6 +801,7 @@ interface HaloConfig {
   }
   system: {
     autoLaunch: boolean
+    autoLaunchDefaultApplied?: true
   }
   notifications?: {
     taskComplete: boolean
@@ -730,11 +811,14 @@ interface HaloConfig {
     maxTurns: number
     /** Set once `maxTurns` has been checked for the legacy default (`upgradeLegacyMaxTurnsOnDisk`). */
     maxTurnsDefaultUpgraded?: boolean
-    promptProfile?: 'official' | 'halo'
     configDirMode?: 'halo' | 'cc' | 'custom'
     customConfigDir?: string
-    /** Experimental: switch agent engine. 'anthropic' = Claude Code SDK (default), 'halo' = Halo SDK, 'codex' = Codex SDK adapter, 'dsh' = DeepSeek Harness adapter. */
+    /** Default for new work; an absent legacy choice uses Halo. */
     sdkEngine?: 'anthropic' | 'halo' | 'codex' | 'dsh'
+    /** Default that legacy sessions used before the first live default-engine change. */
+    legacySdkEngine?: 'anthropic' | 'halo' | 'codex' | 'dsh'
+    ccRuntime?: CcRuntimeConfig
+    codexRuntime?: RuntimeConfig
     /** Enable Digital Humans MCP tools (automation app management) */
     enableDigitalHumans?: boolean
     /** Master switch for Cross-Conversation Interop (conversation_read/conversation_send). Undefined/true = on. */
@@ -803,6 +887,8 @@ interface HaloConfig {
   modelConfigSkipped?: boolean
   // External notification channels (email, WeCom, DingTalk, Feishu, webhook)
   notificationChannels?: import('../../shared/types/notification-channels').NotificationChannelsConfig
+  /** Client password for the mailbox an organization sign-in brings, when that mailbox requires one. */
+  organizationMailbox?: import('../../shared/types/enterprise-identity').OrgMailboxClientPassword
   /**
    * @deprecated Migrated to imChannels.instances[] on startup.
    * Kept only for backward-compatible migration detection.
@@ -872,7 +958,10 @@ interface HaloConfig {
   network?: {
     proxy?: string  // Manual proxy URL. Empty string or undefined = use system proxy.
     browserUseProxy?: boolean  // When true, AI Browser also uses the Settings proxy. Default false = system proxy.
+    imUseProxy?: boolean  // When false, IM channels (WeCom, Feishu, WeChat) connect directly. Default true = same route as other requests.
     noProxy?: string  // Hosts reached directly, NO_PROXY style ("a.com, .b.com"); local addresses always are.
+    proxyOnly?: string[]  // Server mode only: when non-empty, the only hosts that take the proxy. Replaces product.json networkPolicy.proxyOnly; [] proxies every host.
+    requireProxyForOAuth?: boolean  // When true, Claude and ChatGPT accounts never connect directly: without a usable proxy their requests are refused. Default false.
   }
   // Browser configuration
   browser?: {
@@ -945,7 +1034,7 @@ export function getHaloDir(): string {
   // 2. Auto-detect development mode: use separate directory
   //    app.isPackaged is false when running via electron-vite dev
   if (!app.isPackaged) {
-    return join(homedir(), '.halo-dev')
+    return join(homedir(), `.${getDataFolderName()}-dev`)
   }
 
   // 3. Production: use dataFolderName from product.json for per-variant isolation
@@ -1025,7 +1114,7 @@ const DEFAULT_CONFIG: HaloConfig = {
   },
   agent: {
     maxTurns: DEFAULT_MAX_TURNS,
-    promptProfile: 'halo'
+    sdkEngine: 'halo'
   },
   remoteAccess: {
     enabled: false,
@@ -1067,9 +1156,9 @@ function migrateAiSourcesToV2(parsed: Record<string, any>): AISourcesConfig {
   const raw = parsed?.aiSources
   const now = new Date().toISOString()
 
-  // Already v2 format - return as is
+  // Already v2 format - return as is, with any stored groups repaired of damage
   if (isV2AiSources(raw)) {
-    return raw
+    return raw.groups === undefined ? raw : { ...raw, groups: normalizeGroups(raw.groups) }
   }
 
   // Initialize empty v2 config
@@ -1096,6 +1185,7 @@ function migrateAiSourcesToV2(parsed: Record<string, any>): AISourcesConfig {
   if (hasLegacyApiOnly) {
     const provider = legacyApi.provider === 'openai' ? 'openai' : 'anthropic'
     const builtin = getBuiltinProvider(provider)
+    const builtinModels = builtin?.models ?? []
 
     const source: AISource = {
       id: uuidv4(),
@@ -1105,7 +1195,9 @@ function migrateAiSourcesToV2(parsed: Record<string, any>): AISourcesConfig {
       apiUrl: legacyApi.apiUrl || builtin?.apiUrl || 'https://api.anthropic.com',
       apiKey: legacyApi.apiKey,
       model: legacyApi.model || DEFAULT_MODEL,
-      availableModels: builtin?.models || [{ id: legacyApi.model || DEFAULT_MODEL, name: legacyApi.model || 'Default' }],
+      availableModels: builtinModels.length > 0
+        ? builtinModels
+        : [{ id: legacyApi.model || DEFAULT_MODEL, name: legacyApi.model || 'Default' }],
       createdAt: now,
       updatedAt: now
     }
@@ -1125,6 +1217,7 @@ function migrateAiSourcesToV2(parsed: Record<string, any>): AISourcesConfig {
       const custom = v1Config.custom
       const provider = custom.provider === 'openai' ? 'openai' : 'anthropic'
       const builtin = getBuiltinProvider(provider)
+      const builtinModels = builtin?.models ?? []
 
       const source: AISource = {
         id: custom.id || uuidv4(),
@@ -1135,7 +1228,9 @@ function migrateAiSourcesToV2(parsed: Record<string, any>): AISourcesConfig {
         apiKey: custom.apiKey,
         model: custom.model || DEFAULT_MODEL,
         availableModels: custom.availableModels?.map(id => ({ id, name: id })) ||
-          builtin?.models || [{ id: custom.model || DEFAULT_MODEL, name: custom.model || 'Default' }],
+          (builtinModels.length > 0
+            ? builtinModels
+            : [{ id: custom.model || DEFAULT_MODEL, name: custom.model || 'Default' }]),
         createdAt: now,
         updatedAt: now
       }
@@ -1262,6 +1357,19 @@ function getAiSourcesChange(previous?: AISourcesConfig, next?: AISourcesConfig):
       sourceIds.push(id)
     }
   }
+  // A group's id stands for it the way a source's id stands for an account: sessions on it rebuild when what they took from it changed.
+  const previousGroups = new Map(previous?.groups?.map(group => [group.id, group]) ?? [])
+  const nextGroups = new Map(next?.groups?.map(group => [group.id, group]) ?? [])
+  for (const id of new Set([...previousGroups.keys(), ...nextGroups.keys()])) {
+    const before = previousGroups.get(id)
+    const after = nextGroups.get(id)
+    if (
+      !before || !after ||
+      getGroupEnvelopeSignature(before, previous?.sources) !== getGroupEnvelopeSignature(after, next?.sources)
+    ) {
+      sourceIds.push(id)
+    }
+  }
   const previousModel = previousSources.get(previous?.currentId ?? '')?.model
   const nextModel = nextSources.get(next?.currentId ?? '')?.model
   return {
@@ -1309,6 +1417,8 @@ export async function initializeApp(): Promise<void> {
   applyNewToolsetDefaultsOnDisk()
 
   upgradeLegacyMaxTurnsOnDisk()
+
+  clearLegacyTeamForwardDepthOnDisk()
 
   // Seed the email channel from product.json on first run (enterprise builds)
   seedEmailChannelDefaults()
@@ -1451,8 +1561,9 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
   if (config.appearance) {
     newConfig.appearance = { ...currentConfig.appearance, ...config.appearance }
   }
-  if (config.system) {
+  if (config.system !== undefined) {
     newConfig.system = { ...currentConfig.system, ...config.system }
+    if (currentConfig.system.autoLaunchDefaultApplied) newConfig.system.autoLaunchDefaultApplied = true
   }
   if (config.agent) {
     newConfig.agent = { ...currentConfig.agent, ...config.agent }
@@ -1505,7 +1616,10 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
       const payload: NetworkConfigPayload = {
         proxy: newConfig.network?.proxy,
         browserUseProxy: newConfig.network?.browserUseProxy === true,
+        imUseProxy: newConfig.network?.imUseProxy !== false,
         noProxy: newConfig.network?.noProxy,
+        proxyOnly: newConfig.network?.proxyOnly,
+        requireProxyForOAuth: newConfig.network?.requireProxyForOAuth === true,
       }
       networkConfigChangeHandlers.forEach(handler => {
         try { handler(payload) } catch (e) {
@@ -1558,6 +1672,14 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
   const tmpPath = `${configPath}.tmp`
   writeFileSync(tmpPath, JSON.stringify(toWrite, null, 2))
   renameSync(tmpPath, configPath)
+
+  if (config.aiSources !== undefined) {
+    for (const handler of aiSourcesConfigChangeHandlers) {
+      try { handler(newConfig.aiSources) } catch (error) {
+        console.error('[Config] Saved AI source snapshot could not reach a subscriber:', error)
+      }
+    }
+  }
 
   if (config.api || config.aiSources) {
     const apiChanged = !!config.api && (
@@ -1650,28 +1772,51 @@ export function migrateCredentialEncryption(): void {
   console.log('[Config] Re-encrypted stored credentials under static product key (v2)')
 }
 
-/**
- * Set auto launch on system startup
- */
-export function setAutoLaunch(enabled: boolean): void {
-  app.setLoginItemSettings({
-    openAtLogin: enabled,
-    openAsHidden: true, // Start minimized
-    // On macOS, also set to open at login for all users (requires admin)
-    // path: process.execPath, // Optional: specify executable path
-  })
+function updateLoginItem(enabled: boolean): void {
+  app.setLoginItemSettings({ openAtLogin: enabled, openAsHidden: true })
+}
 
-  // Save to config
-  saveConfig({ system: { autoLaunch: enabled } })
+export function setAutoLaunch(enabled: boolean): void {
+  updateLoginItem(enabled)
+  saveConfig({ system: { autoLaunch: enabled, autoLaunchDefaultApplied: true } })
   console.log(`[Config] Auto launch set to: ${enabled}`)
+}
+
+export function applyAutoLaunchDefault(system: HaloConfig['system']): void {
+  if (system.autoLaunchDefaultApplied || isConfigUnreadable()) return
+  if (!app.isPackaged || process.env.HALO_E2E_TEST || isServerMode()) return
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return
+
+  try {
+    if (process.platform === 'darwin' && !app.isInApplicationsFolder()) return
+    // Claim the attempt before touching the OS: a crash or denied registration
+    // must not turn a later opt-out into another registration on next launch.
+    saveConfig({ system: { ...system, autoLaunchDefaultApplied: true } })
+    if (isConfigUnreadable()) return
+
+    let enabled = getAutoLaunch()
+    if (!enabled) {
+      updateLoginItem(true)
+      enabled = getAutoLaunch()
+    }
+    if (system.autoLaunch !== enabled) saveConfig({ system: { autoLaunch: enabled } })
+    if (enabled) console.log('[Config] Auto launch default applied: login item enabled')
+    else console.warn('[Config] Auto launch default requested but not enabled by the OS; not retrying')
+  } catch (error) {
+    console.warn('[Config] Could not apply the auto launch default:', error)
+  }
 }
 
 /**
  * Get current auto launch status
  */
 export function getAutoLaunch(): boolean {
-  const settings = app.getLoginItemSettings()
-  return settings.openAtLogin
+  if (process.platform === 'win32') {
+    // Electron parses the lookup path as a command line. The effective flag
+    // accounts for Task Manager disabling a still-registered executable.
+    return app.getLoginItemSettings({ path: `"${process.execPath}"` }).executableWillLaunchAtLogin
+  }
+  return app.getLoginItemSettings().openAtLogin
 }
 
 /**

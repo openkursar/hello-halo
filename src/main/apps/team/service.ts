@@ -11,20 +11,25 @@ import { basename, isAbsolute, join } from 'path'
 import { broadcastToAll } from '../../http/websocket'
 import { sendToRenderer } from '../../foundation/window.service'
 import {
+  buildTeamSessionKey,
   TEAM_EVENTS,
   AI_MEMBER_HARD_LIMIT,
-  memberChatKey,
   parseMemberChatKey,
   nativeConversationChatKey,
   spaceCollabChatKey,
   spaceCoordinatorAppId,
   parseSpaceCoordinatorAppId,
+  isLegacyCoordinatorTeam,
+  isReadonlyCollaboration,
   SPACE_COORDINATOR_MEMBER_NAME,
   TEAM_FOLDER_REF_PREFIX,
   isTeamFolderRef,
 } from '../../../shared/apps/team-types'
 import { provisionLeadSpec } from './lead'
-import { conversationKindOf, deriveConversationLabel } from './epoch-label'
+import { conversationKindOf, deriveConversationLabel, deriveConversationTitle } from './epoch-label'
+import { createParticipantService, type ParticipantService } from './participant-service'
+import { releaseParticipantWorkspaces } from './participant-resources'
+import { isWorkEdgeAllowed, listWorkMembers } from './work-members'
 import type { TeamRuntime } from '../runtime/team'
 import type { AppManagerService } from '../manager'
 import type { AppSpec } from '../spec'
@@ -46,10 +51,13 @@ import type {
   TeamListItem,
   TeamUpdatedEvent,
   TeamEpochSummary,
+  TeamEpoch,
   TeamTrigger,
   TeamTriggerInput,
   TeamRunTrigger,
+  TeamRunResult,
   EpochBoard,
+  EpochRoster,
   TeamArtifactGroup,
   TeamArtifactOpenResult,
   TeamArtifact,
@@ -61,11 +69,16 @@ import type {
   TeamStatus,
   TeamToolAudit,
   TeamDelegatedPolicy,
+  TeamParticipant,
 } from '../../../shared/apps/team-types'
 import { isRemoteMember, toLocalMembers } from '../../../shared/apps/team-types'
+import { directoryExcludedIds } from '../../../shared/apps/people-directory'
 import { capabilityPolicyFromPreset } from '../../../shared/apps/capability-policy'
+import { parseSpaceCollabChatKey, parseTeamSessionKey } from '../../../shared/apps/im-keys'
 
 const LOG_TAG = '[TeamService]'
+
+class LegacyTeamBusyError extends Error {}
 
 // ── Dependency injection seam ──
 
@@ -73,6 +86,8 @@ export interface TeamServiceDeps {
   store: TeamStore
   getViewerIdentity?: () => string
   getConversationMember?: (teamId: string, chatKey: string) => string | undefined
+  /** Live occupancy of the original space conversation, including its reserved turn. */
+  isConversationBusy?: (conversationId: string) => boolean
   appManager: AppManagerService
   getRuntime: () => TeamRuntime | null
   spaces: TeamSpaceDeps
@@ -101,6 +116,7 @@ export interface TeamServiceDeps {
 
   /** A membership/edge change occurred → re-project the office roster. */
   onRosterMutated?: (teamId: string) => void
+  onParticipantCreated?: (participant: TeamParticipant) => void | Promise<void>
   /**
    * An owner rewrote one of its own members' duty (or flipped whether it accepts
    * periodic checks). Those are office-shared facts, so on a joined office they
@@ -108,6 +124,8 @@ export interface TeamServiceDeps {
    * other way. Absent (not federated / hosted here) → the roster hook suffices.
    */
   onMemberProfileChanged?: (teamId: string, appId: string) => void
+  /** An owner renamed one of its members → carry the new name to the office like a profile edit. */
+  onMemberRenamed?: (teamId: string, appId: string) => void
   /**
    * A run started or stopped → push the live run-state (team status + the active
    * epoch) to joiners so a remote status board goes live the instant the host
@@ -163,7 +181,6 @@ export interface TeamTriggerSync {
 export interface TeamSpaceDeps {
   spaceExists: (spaceId: string) => boolean
   createMemberSpace: (params: { teamName: string; memberName: string; owningSpaceId: string }) => string
-  deleteMemberSpace?: (spaceId: string) => void
   /**
    * The directory a space's agent works in — where its published artifacts
    * actually live. Not the space's internal bookkeeping path; the two differ for
@@ -199,6 +216,19 @@ function buildRefArtifact(path: string, ref: string, spaceId: string | null, cre
  * `owner` stays null when the name has not been advertised yet; `sameMachine` is
  * the unambiguous test.
  */
+/**
+ * Whether a member name was derived from the app name — as is, or made unique
+ * with a "-N" suffix or a "·owner" tag — rather than chosen for the team.
+ */
+export function memberNameFollowsApp(memberName: string, appName: string): boolean {
+  const base = appName.trim()
+  if (!base) return false
+  if (memberName === base) return true
+  if (!memberName.startsWith(base)) return false
+  const rest = memberName.slice(base.length)
+  return /^-\d+$/.test(rest) || rest.startsWith('·')
+}
+
 function projectOwnership(member: TeamMember): Pick<RosterMember, 'owner' | 'sameMachine'> {
   const remote = isRemoteMember(member)
   return {
@@ -207,35 +237,26 @@ function projectOwnership(member: TeamMember): Pick<RosterMember, 'owner' | 'sam
   }
 }
 
-/** Input for assembling a temporary space collaboration. */
-export interface CreateCollabInput {
-  owningSpaceId: string
-  /** The space conversation that coordinates this collaboration. */
-  conversationId: string
-  name: string
-  goal: string
-  members: ProposedMember[]
-  modelSelection: AgentModelSelection
-}
-
 export interface TeamService {
+  readonly participants: ParticipantService
+  ensureCollaboration(input: { owningSpaceId: string; conversationId: string; title: string }): Promise<{ team: Team; epochId: string }>
   createTeam(input: CreateTeamInput, confirmedProposal?: ProposedMember[]): Promise<Team>
-  /**
-   * Assemble a temporary collaboration for one space conversation: an ephemeral
-   * team whose coordinator is the space agent itself (no lead app). Members are
-   * AI-provisioned into the owning space and hidden from the people directory.
-   */
-  createCollab(input: CreateCollabInput): Promise<{ team: Team; epochId: string }>
+  /** Host execution scope without the task, roster or live-status projection. */
+  getCollaborationScope(conversationId: string): { team: Team; epochId: string } | null
   /** The collaboration bound to a space conversation, compactly. Null when none. */
   getCollabForConversation(conversationId: string): CollabSummary | null
-  /** Keep an ephemeral collaboration: it becomes an ordinary persistent team. */
-  saveCollab(teamId: string, name?: string): Team
-  /** End a collaboration's work: seal its conversation epoch as completed. */
-  completeCollab(teamId: string, summary: string): Promise<void>
+  /** Remove member-private scopes when their parent work closes, retaining failed cleanup for retry. */
+  disposePrivateCollaborations(teamId: string, epochId?: string): Promise<void>
+  /** Save a separate ordinary team from configuration, leaving the current work here. */
+  saveCollab(teamId: string, name?: string): Promise<Team>
+  /** Repair a previously saved conversation-led team on explicit use. */
+  prepareTeam(teamId: string): Promise<void>
   getTeam(teamId: string): Team | null
   listTeams(spaceId?: string): Team[]
   listTeamItems(spaceId?: string): TeamListItem[]
   getTeamDetail(teamId: string): TeamDetail | null
+  /** Open an owned team, normalizing legacy saved collaborations on demand. */
+  openTeamDetail(teamId: string): Promise<TeamDetail | null>
   updateTeam(teamId: string, input: UpdateTeamInput): Promise<Team>
   addMember(teamId: string, member: TeamMemberInput): Promise<TeamMember>
   /**
@@ -244,6 +265,14 @@ export interface TeamService {
    * their duty, not rewrite it.
    */
   updateMember(teamId: string, appId: string, input: UpdateTeamMemberInput): TeamMember
+  /**
+   * A digital human of this computer was renamed: every team where its member
+   * name still follows the app name takes the new one. A name chosen for the
+   * team stays.
+   */
+  followAppRename(appId: string, previousName: string, name: string): void
+  /** Apply a rename the member's owner sent from another computer. */
+  applyMemberRename(teamId: string, appId: string, preferredName: string): void
   removeMember(teamId: string, appId: string): Promise<void>
   /** Stop one periodic check outright, without going through an agent. */
   cancelCheck(teamId: string, checkId: string): void
@@ -252,13 +281,11 @@ export interface TeamService {
   /**
    * Start a saved team on its goal. `instruction` (optional) is this run's
    * concrete brief, appended to the lead's start wake — the delegation path the
-   * space agent uses. A saved collaboration provisions its real lead on its
-   * first standalone run (until then its lead pointer is the space coordinator
-   * sentinel).
+   * space agent uses. Legacy saved collaborations prepare their lead first.
    */
-  runTeam(teamId: string, trigger?: TeamRunTrigger, instruction?: string): Promise<void>
+  runTeam(teamId: string, trigger?: TeamRunTrigger, instruction?: string): Promise<TeamRunResult>
   pauseTeam(teamId: string): Promise<void>
-  dissolveTeam(teamId: string): Promise<void>
+  dissolveTeam(teamId: string, options?: { preserveInstalledMembers?: boolean }): Promise<void>
   listTriggers(teamId: string): TeamTrigger[]
   setTrigger(teamId: string, input: TeamTriggerInput, triggerId?: string): TeamTrigger
   removeTrigger(teamId: string, triggerId: string): void
@@ -278,11 +305,12 @@ export interface TeamService {
   listToolAudit(teamId: string, options?: { appId?: string; limit?: number }): TeamToolAudit[]
   listEpochs(teamId: string): TeamEpochSummary[]
   getEpochBoard(teamId: string, epochId: string): EpochBoard | null
+  getEpochRoster(teamId: string, epochId: string): EpochRoster | null
   /**
    * Drive ONE member turn and return its reply. Position-transparent: a
    * remote-owned target is woken on its owner node over the office link and the
-   * reply refluxes back — the caller never learns position. epochId defaults to
-   * the team's current run when omitted/empty.
+   * reply refluxes back — the caller never learns position. The caller names
+   * the conversation (epochId); none is chosen for it.
    */
   sendToMember(params: SendToMemberParams): Promise<SendToMemberResult>
   /**
@@ -302,7 +330,7 @@ export interface TeamService {
    * Returns the epoch id the renderer chats against. Refused on a temporary
    * collaboration, which has exactly one conversation for its whole life.
    */
-  openConversation(teamId: string, title?: string, memberAppId?: string): { epochId: string }
+  openConversation(teamId: string, title?: string, memberAppId?: string): Promise<{ epochId: string }>
   /** Rename a conversation (office-shared: replicated to every node). */
   renameConversation(teamId: string, epochId: string, title: string | null): void
   /** Archive (seal) a single conversation — it moves to the History archived list. */
@@ -346,12 +374,8 @@ export interface SendToMemberResult {
 export interface StopMemberParams {
   teamId: string
   appId: string
-  /**
-   * The session to stop. Omitted → resolved exactly as the send and history
-   * paths resolve it (open run epoch → the member's long-lived chat → the
-   * latest epoch even when sealed), so all three act on one conversation.
-   */
-  epochId?: string
+  /** The conversation whose turn to stop; never chosen on the caller's behalf. */
+  epochId: string
 }
 
 export interface StopMemberResult {
@@ -367,7 +391,11 @@ export interface StopMemberResult {
 export function createTeamService(deps: TeamServiceDeps): TeamService {
   const { store, appManager, getRuntime, spaces } = deps
 
+  const dissolvingTeams = new Set<string>()
+  const dissolutionTasks = new Map<string, Promise<void>>()
+
   function requireTeam(teamId: string): Team {
+    if (dissolvingTeams.has(teamId)) throw new Error('This team is being deleted.')
     const team = store.getTeamById(teamId)
     if (!team) throw new Error(`Team not found: ${teamId}`)
     return team
@@ -393,14 +421,39 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     sendToRenderer(TEAM_EVENTS.updated, event)
   }
 
+  function collaborationOnlyIds(appIds: readonly string[]): Set<string> {
+    return directoryExcludedIds(store.listDirectoryMembershipsByAppIds(appIds))
+  }
+
+  function emitAppListChangeIfNeeded(teamId: string, appIds: readonly string[], before: ReadonlySet<string>): void {
+    try {
+      const after = collaborationOnlyIds(appIds)
+      const appId = appIds.find(id => {
+        if (before.has(id) === after.has(id)) return false
+        const app = appManager.getApp(id)
+        return app?.spec.type === 'automation' && app.status !== 'uninstalled'
+      })
+      if (!appId) return
+      const event = { appId, change: 'updated' }
+      broadcastToAll('app:list_changed', event)
+      sendToRenderer('app:list_changed', event)
+    } catch (error) {
+      console.warn(`${LOG_TAG} App list invalidation failed after membership change: team=${teamId}`, error)
+    }
+  }
+
   // ── Member-name uniqueness ──
 
-  function uniqueMemberName(teamId: string, preferred: string): string {
+  function uniqueMemberName(teamId: string, preferred: string, selfAppId?: string): string {
     const base = (preferred || 'member').trim() || 'member'
-    if (!store.getMemberByName(teamId, base)) return base
+    const taken = (name: string) => {
+      const holder = store.getMemberByName(teamId, name)
+      return !!holder && holder.appId !== selfAppId
+    }
+    if (!taken(base)) return base
     for (let i = 2; i < 1000; i++) {
       const candidate = `${base}-${i}`
-      if (!store.getMemberByName(teamId, candidate)) return candidate
+      if (!taken(candidate)) return candidate
     }
     return `${base}-${randomUUID().slice(0, 8)}`
   }
@@ -457,8 +510,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
 
   async function createAiMember(
     team: Team,
-    proposed: ProposedMember,
-    modelSelection?: AgentModelSelection
+    proposed: ProposedMember
   ): Promise<TeamMember> {
     const memberName = uniqueMemberName(team.id, proposed.memberName)
     const spaceId = spaces.createMemberSpace({
@@ -485,12 +537,10 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       addedAt: Date.now(),
     }
     store.addMember(member)
-    // Register ownership first so failed configuration is covered by team rollback.
-    if (modelSelection) appManager.updateOverrides(appId, { ...modelSelection })
     return member
   }
 
-  function addManualMember(team: Team, input: TeamMemberInput): TeamMember {
+  function addManualMember(team: Team, input: TeamMemberInput, aiProvisioned = false): TeamMember {
     const app = appManager.getApp(input.appId)
     if (!app) throw new Error(`App not found for member: ${input.appId}`)
     const memberName = uniqueMemberName(team.id, input.memberName || app.spec.name || 'member')
@@ -504,7 +554,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       delegatedPolicy,
       acceptsChecks: delegatedPolicy?.allowChecks !== false,
       isLead: false,
-      aiProvisioned: false,
+      aiProvisioned,
       addedAt: Date.now(),
     }
     store.addMember(member)
@@ -512,6 +562,22 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
   }
 
   // ── Lead provisioning ──
+
+  function leadMember(team: Team, appId: string): TeamMember {
+    const delegatedPolicy = startingDelegatedPolicy(team)
+    return {
+      teamId: team.id,
+      appId,
+      memberName: uniqueMemberName(team.id, 'Lead'),
+      role: 'Team Lead',
+      isLead: true,
+      aiProvisioned: true,
+      isSystemCoordinator: true,
+      addedAt: Date.now(),
+      delegatedPolicy,
+      acceptsChecks: delegatedPolicy?.allowChecks !== false,
+    }
+  }
 
   async function provisionLead(team: Team): Promise<string> {
     const req = provisionLeadSpec({
@@ -522,25 +588,8 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     const leadAppId = await appManager.install(req.spaceId, req.spec as AppSpec, req.userConfig)
     store.updateTeamLeadAppId(team.id, leadAppId)
 
-    // CRITICAL: the lead must also be a member row (isLead:true). The runtime
-    // resolves the lead as a team participant exclusively through team_members
-    // (buildPromptContext / roster / topology); without this row the lead's turn
-    // gets no Team Entry and no halo-team tools, so a run does nothing. The lead
-    // app is system-created, so aiProvisioned:true makes dissolve clean it up as
-    // an orphan (no separate lead-cleanup path needed).
-    // A saved collaboration gets its lead on its first run, possibly after it
-    // was shared, so the lead is held like any member added late.
-    store.addMember({
-      teamId: team.id,
-      appId: leadAppId,
-      memberName: uniqueMemberName(team.id, 'Lead'),
-      role: 'Team Lead',
-      isLead: true,
-      aiProvisioned: true,
-      isSystemCoordinator: true,
-      addedAt: Date.now(),
-      delegatedPolicy: startingDelegatedPolicy(team),
-    })
+    // Membership supplies the lead's tools and owns cleanup when the team dissolves.
+    store.addMember(leadMember(team, leadAppId))
     return leadAppId
   }
 
@@ -568,7 +617,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
   function defaultEdges(teamId: string, leadAppId: string | null, members: TeamMember[]): TeamEdge[] {
     if (!leadAppId) return []
     return members
-      .filter((m) => m.appId !== leadAppId)
+      .filter((m) => m.appId !== leadAppId && !parseSpaceCoordinatorAppId(m.appId))
       .map((m) => ({ teamId, fromAppId: leadAppId, toAppId: m.appId, sync: true }))
   }
 
@@ -583,8 +632,19 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     input: CreateTeamInput,
     confirmedProposal?: ProposedMember[]
   ): Promise<Team> {
+    return createTeamInternal(input, confirmedProposal)
+  }
+
+  async function createTeamInternal(
+    input: CreateTeamInput,
+    confirmedProposal?: ProposedMember[],
+    snapshot?: { ownedApps: Set<string>; model: (AgentModelSelection & { engineId?: import('../../../shared/types/engine').EngineId }) | null; edges: TeamEdge[]; coordinatorAppId: string | null },
+  ): Promise<Team> {
     if (!spaces.spaceExists(input.owningSpaceId)) {
       throw new Error(`Owning space not found: ${input.owningSpaceId}`)
+    }
+    if (!snapshot && store.listTeamsBySpace(input.owningSpaceId).some(team => team.name === input.name)) {
+      throw new Error('A team with this name already exists in this space.')
     }
 
     const now = Date.now()
@@ -592,7 +652,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       id: randomUUID(),
       name: input.name,
       owningSpaceId: input.owningSpaceId,
-      goal: input.goal,
+      goal: input.goal?.trim() ?? '',
       leadAppId: input.leadAppId ?? null,
       memberSourcing: input.memberSourcing,
       collabMode: input.collabMode,
@@ -602,6 +662,9 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       createdAt: now,
       updatedAt: now,
     }
+    const existingAppIds = new Set(input.memberSourcing === 'manual' ? (input.members ?? []).map(member => member.appId) : [])
+    if (team.leadAppId) existingAppIds.add(team.leadAppId)
+    const before = collaborationOnlyIds([...existingAppIds])
     store.insertTeam(team)
     console.log(`${LOG_TAG} createTeam: id=${team.id} name="${team.name}" sourcing=${team.memberSourcing}`)
 
@@ -616,7 +679,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
         }
       } else {
         for (const m of input.members ?? []) {
-          addManualMember(team, m)
+          addManualMember(team, m, snapshot?.ownedApps.has(m.appId))
         }
       }
 
@@ -625,12 +688,19 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       } else {
         promoteExistingLead(team, team.leadAppId)
       }
+      if (snapshot?.model) appManager.updateOverrides(team.leadAppId, snapshot.model)
 
       if (team.collabMode === 'structured') {
-        regenerateStructuredEdges(team)
+        if (snapshot) {
+          store.replaceEdgesForTeam(team.id, snapshot.edges.map(edge => ({
+            ...edge, teamId: team.id,
+            fromAppId: edge.fromAppId === snapshot.coordinatorAppId ? team.leadAppId! : edge.fromAppId,
+            toAppId: edge.toAppId === snapshot.coordinatorAppId ? team.leadAppId! : edge.toAppId,
+          })))
+        } else regenerateStructuredEdges(team)
       }
     } catch (err) {
-      console.error(`${LOG_TAG} createTeam failed, rolling back team=${team.id}:`, err)
+      if (!snapshot) console.error(`${LOG_TAG} createTeam failed, rolling back team=${team.id}:`, err)
       await dissolveTeamInternal(team.id, { silent: true }).catch((cleanupErr) => {
         console.warn(`${LOG_TAG} rollback cleanup error for team=${team.id}:`, cleanupErr)
       })
@@ -638,19 +708,21 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     }
 
     const finalTeam = requireTeam(team.id)
-    emitUpdated(finalTeam.id, { team: finalTeam })
+    // A snapshot is published only after its source link commits.
+    if (!snapshot) emitUpdated(finalTeam.id, { team: finalTeam })
+    if (before.size) emitAppListChangeIfNeeded(finalTeam.id, [...before], before)
     return finalTeam
   }
 
   // ── Temporary space collaborations ──
 
-  function uniqueTeamName(spaceId: string, preferred: string): string {
+  function uniqueTeamName(spaceId: string, preferred: string, ephemeral = true): string {
     const base = (preferred || 'Collaboration').trim() || 'Collaboration'
-    const taken = new Set(store.listTeamsBySpace(spaceId).map((t) => t.name))
-    if (!taken.has(base)) return base
+    const taken = (name: string) => !!store.getTeamByName(spaceId, name, ephemeral ? undefined : false)
+    if (!taken(base)) return base
     for (let i = 2; i < 1000; i++) {
       const candidate = `${base} ${i}`
-      if (!taken.has(candidate)) return candidate
+      if (!taken(candidate)) return candidate
     }
     return `${base} ${randomUUID().slice(0, 8)}`
   }
@@ -674,154 +746,98 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     return store.getOpenConversationEpoch(team.id, chatKey) ?? store.getLatestConversationEpoch(team.id, chatKey)
   }
 
-  // createCollab awaits between reading the previous binding and finishing
-  // assembly, so two concurrent calls for one conversation could both pass the
-  // "previous" check and dissolve each other's half-built team. Serialize per
-  // conversation with a promise chain.
+  // Serialize group binding for one source conversation.
   const collabCreationChain = new Map<string, Promise<unknown>>()
 
-  function createCollab(input: CreateCollabInput): Promise<{ team: Team; epochId: string }> {
-    const capturedInput = { ...input, modelSelection: { ...input.modelSelection } }
+  function ensureCollaboration(input: { owningSpaceId: string; conversationId: string; title: string }): Promise<{ team: Team; epochId: string }> {
     const prior = collabCreationChain.get(input.conversationId) ?? Promise.resolve()
-    const run = prior.then(
-      () => createCollabExclusive(capturedInput),
-      () => createCollabExclusive(capturedInput)
-    )
-    const settled = run.catch(() => undefined)
-    collabCreationChain.set(input.conversationId, settled)
-    void settled.finally(() => {
-      if (collabCreationChain.get(input.conversationId) === settled) {
-        collabCreationChain.delete(input.conversationId)
+    const run = prior.then(() => {
+      const parent = parseTeamSessionKey(input.conversationId)
+      if (parent) {
+        const epoch = store.getEpochById(parent.epochId)
+        if (dissolvingTeams.has(parent.teamId) || epoch?.teamId !== parent.teamId || epoch.endedAt !== null || epoch.workItem?.status === 'completed') {
+          console.warn(`${LOG_TAG} Private collaboration refused: team=${parent.teamId} epoch=${parent.epochId} reason=parent-work-closed`)
+          throw new Error('The parent work is closed. No private assistant scope was created.')
+        }
       }
+      if (!spaces.spaceExists(input.owningSpaceId)) throw new Error('The source workspace is unavailable.')
+      let team = store.getCollabTeamByConversation(input.conversationId)
+      if (team && dissolvingTeams.has(team.id)) throw new Error('This collaboration is being deleted.')
+      if (team && team.owningSpaceId !== input.owningSpaceId) throw new Error('The collaboration belongs to another source workspace.')
+      if (team && !team.ephemeral) {
+        store.setCoordinatorConversation(team.id, null)
+        team = null
+      }
+      if (!team) {
+        const now = Date.now()
+        const title = deriveConversationTitle(input.title)
+        if (!title) throw new Error('A collaborator assignment is required.')
+        const coordinator = spaceCoordinatorAppId(input.conversationId)
+        team = {
+          id: randomUUID(), name: uniqueTeamName(input.owningSpaceId, title), owningSpaceId: input.owningSpaceId,
+          goal: '', leadAppId: coordinator, memberSourcing: 'ai', collabMode: 'free', escalationRouting: 'user',
+          status: 'idle', currentEpochId: null, createdAt: now, updatedAt: now,
+          ephemeral: true, coordinatorConversationId: input.conversationId,
+        }
+        store.insertTeam(team)
+        store.addMember({ teamId: team.id, appId: coordinator, memberName: SPACE_COORDINATOR_MEMBER_NAME,
+          role: '', isLead: true, aiProvisioned: false, isSystemCoordinator: true, addedAt: now })
+      }
+      const epoch = requireRuntime().ensureConversationEpoch(team.id, spaceCollabChatKey(input.conversationId), team.name, deps.getViewerIdentity?.())
+      if (epoch.endReason === 'stopped' && !requireRuntime().noteEpochTurn(team.id, epoch.id, true)) {
+        throw new Error('The collaboration could not resume in its source conversation.')
+      }
+      emitUpdated(team.id, { team })
+      return { team, epochId: epoch.id }
     })
+    const settled = run.catch(() => {})
+    collabCreationChain.set(input.conversationId, settled)
+    void settled.finally(() => { if (collabCreationChain.get(input.conversationId) === settled) collabCreationChain.delete(input.conversationId) })
     return run
   }
 
-  async function createCollabExclusive(input: CreateCollabInput): Promise<{ team: Team; epochId: string }> {
-    if (!spaces.spaceExists(input.owningSpaceId)) {
-      throw new Error(`Owning space not found: ${input.owningSpaceId}`)
-    }
-    if (input.members.length === 0) {
-      throw new Error('A collaboration needs at least one member role.')
-    }
-    if (!input.modelSelection.modelSourceId || !input.modelSelection.modelId) {
-      console.warn(`${LOG_TAG} createCollab refused: conversation=${input.conversationId} missing coordinator model`)
-      throw new Error('A collaboration requires the coordinator source and model.')
-    }
+  const participants = createParticipantService({ store, getRuntime, identityExists: id => !!appManager.getApp(id),
+    onCreated: async participant => {
+      emitUpdated(participant.teamId, { team: requireTeam(participant.teamId), changed: ['members', 'conversations'] })
+      await deps.onParticipantCreated?.(participant)
+    },
+  })
 
-    // One collaboration per conversation. A live one must be completed first; a
-    // finished ephemeral one is replaced (its record dissolves with it); a
-    // finished SAVED one is unbound and kept — it is a persistent team now.
-    const previous = store.getCollabTeamByConversation(input.conversationId)
-    if (previous) {
-      const openEpoch = previous.coordinatorConversationId
-        ? store.getOpenConversationEpoch(previous.id, spaceCollabChatKey(previous.coordinatorConversationId))
-        : null
-      if (openEpoch) {
-        throw new Error(
-          `This conversation already has an active collaboration ("${previous.name}"). ` +
-            'Finish it with team_complete before starting a new one.'
-        )
-      }
-      if (previous.ephemeral) {
-        await dissolveTeamInternal(previous.id)
-      } else {
-        store.setCoordinatorConversation(previous.id, null)
-        emitUpdated(previous.id, { team: requireTeam(previous.id) })
-      }
-    }
+  function readCollaborationContext(conversationId: string): { team: Team; epoch: TeamEpoch } | null {
+    const team = store.getCollabTeamByConversation(conversationId)
+    const epoch = team ? collabEpoch(team) : null
+    return team && epoch ? { team, epoch } : null
+  }
 
-    const now = Date.now()
-    const coordinatorAppId = spaceCoordinatorAppId(input.conversationId)
-    const team: Team = {
-      id: randomUUID(),
-      name: uniqueTeamName(input.owningSpaceId, input.name),
-      owningSpaceId: input.owningSpaceId,
-      goal: input.goal,
-      // The space conversation IS the coordinator: member replies and turn-end
-      // notices route to it, and turn-report resolves "the lead" through this.
-      leadAppId: coordinatorAppId,
-      memberSourcing: 'ai',
-      collabMode: 'free',
-      escalationRouting: 'user',
-      status: 'idle',
-      currentEpochId: null,
-      createdAt: now,
-      updatedAt: now,
-      ephemeral: true,
-      coordinatorConversationId: input.conversationId,
-    }
-    try {
-      store.insertTeam(team)
-    } catch (err) {
-      // The unique index on coordinator_conversation_id is the last line of
-      // defense against a concurrent binding; surface it as a readable error.
-      const message = err instanceof Error ? err.message : String(err)
-      if (message.includes('UNIQUE constraint failed') && message.includes('coordinator_conversation_id')) {
-        throw new Error(
-          'This conversation already has a collaboration bound to it. ' +
-            'Finish it with team_complete before starting a new one.'
-        )
-      }
-      throw err
-    }
-    console.log(
-      `${LOG_TAG} createCollab: id=${team.id} name="${team.name}" conversation=${input.conversationId} ` +
-        `members=${input.members.length}`
-    )
-
-    try {
-      store.addMember({
-        teamId: team.id,
-        appId: coordinatorAppId,
-        memberName: SPACE_COORDINATOR_MEMBER_NAME,
-        role: 'Coordinator',
-        duty: 'Coordinates this collaboration and reports to the user.',
-        isLead: true,
-        aiProvisioned: false,
-        isSystemCoordinator: true,
-        addedAt: now,
-      })
-      for (const proposed of input.members.slice(0, AI_MEMBER_HARD_LIMIT)) {
-        await createAiMember(team, proposed, input.modelSelection)
-      }
-    } catch (err) {
-      console.error(`${LOG_TAG} createCollab failed, rolling back team=${team.id}:`, err)
-      await dissolveTeamInternal(team.id, { silent: true }).catch((cleanupErr) => {
-        console.warn(`${LOG_TAG} rollback cleanup error for team=${team.id}:`, cleanupErr)
-      })
-      throw err
-    }
-
-    const epoch = requireRuntime().ensureConversationEpoch(
-      team.id,
-      spaceCollabChatKey(input.conversationId),
-      team.name,
-      deps.getViewerIdentity?.()
-    )
-
-    const finalTeam = requireTeam(team.id)
-    emitUpdated(finalTeam.id, { team: finalTeam })
-    return { team: finalTeam, epochId: epoch.id }
+  function getCollaborationScope(conversationId: string): { team: Team; epochId: string } | null {
+    const context = readCollaborationContext(conversationId)
+    return context ? { team: context.team, epochId: context.epoch.id } : null
   }
 
   function getCollabForConversation(conversationId: string): CollabSummary | null {
-    const team = store.getCollabTeamByConversation(conversationId)
-    if (!team) return null
-    const epoch = collabEpoch(team)
-    if (!epoch) return null
+    const parent = parseTeamSessionKey(conversationId)
+    if (parent) {
+      const epoch = store.getEpochById(parent.epochId)
+      const member = epoch?.teamId === parent.teamId
+        ? store.getMember(parent.teamId, parent.appId, parent.epochId) : null
+      if (!member || isRemoteMember(member)) return null
+    }
+    const context = readCollaborationContext(conversationId)
+    if (!context) return null
+    const { team, epoch } = context
     const runtime = getRuntime()
     // What each member is on right now, for the in-chat panel: the newest task
     // of theirs that is still open in this collaboration.
     const openTasks = store
       .listTasksByEpoch(team.id, epoch.id)
       .filter((task) => task.status === 'in_progress' || task.status === 'pending')
-    const members = store
-      .listMembersByTeam(team.id)
+    const members = store.listMembersByTeam(team.id, epoch.id)
       .filter((m) => !parseSpaceCoordinatorAppId(m.appId))
       .map((m) => {
         const task = openTasks.filter((tk) => tk.assigneeAppId === m.appId).at(-1)
+        const lastTurnTimeout = runtime?.getLastTurnTimeout?.(team.id, epoch.id, m.appId)
         return {
+          ...(lastTurnTimeout ? { lastTurnTimeout: { timeoutMs: lastTurnTimeout.timeoutMs } } : {}),
           appId: m.appId,
           memberName: m.memberName,
           role: m.role,
@@ -835,32 +851,221 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       goal: team.goal,
       epochId: epoch.id,
       active: epoch.endedAt === null && epoch.workItem?.status !== 'completed',
-      saved: team.ephemeral !== true,
+      stopped: participants.sourceState(conversationId).stopped,
+      saved: !!team.savedTeamId || team.ephemeral !== true,
+      ...(team.savedTeamId ? { savedTeamId: team.savedTeamId } : {}),
       members,
     }
   }
 
-  function saveCollab(teamId: string, name?: string): Team {
-    const team = requireTeam(teamId)
-    if (!team.ephemeral) return team
-    const trimmed = name?.trim()
-    if (trimmed && trimmed !== team.name) {
-      store.updateTeamFields(teamId, { name: uniqueTeamName(team.owningSpaceId, trimmed) })
+  // In-flight work is shared per source and released on either outcome.
+  const collabSaves = new Map<string, Promise<Team>>()
+  const legacyRepairs = new Map<string, Promise<void>>()
+
+  function saveCollab(teamId: string, name?: string): Promise<Team> {
+    const existing = collabSaves.get(teamId)
+    if (existing) return existing
+    const saving = saveConfiguration(teamId, name)
+    collabSaves.set(teamId, saving)
+    void saving.then(() => collabSaves.delete(teamId), () => collabSaves.delete(teamId))
+    return saving
+  }
+
+  async function saveConfiguration(teamId: string, name?: string): Promise<Team> {
+    const source = requireTeam(teamId)
+    if (source.coordinatorConversationId && parseTeamSessionKey(source.coordinatorConversationId)) {
+      throw new Error('A member’s internal assistants cannot be saved as an explicit team.')
     }
-    store.clearEphemeral(teamId)
-    const saved = requireTeam(teamId)
-    console.log(`${LOG_TAG} saveCollab: team=${teamId} name="${saved.name}"`)
-    emitUpdated(teamId, { team: saved })
+    if (source.hostNodeId != null) throw new Error('Only the team creator can keep this configuration.')
+    if (!source.ephemeral) {
+      await prepareTeam(teamId)
+      return requireTeam(teamId)
+    }
+    const existing = source.savedTeamId ? store.getTeamById(source.savedTeamId) : null
+    if (existing) return existing
+    const epoch = collabEpoch(source)
+    if (!epoch) throw new Error('The original collaboration work is unavailable.')
+    const members = store.listMembersByTeam(teamId, epoch.id).filter(member => !parseSpaceCoordinatorAppId(member.appId))
+    if (members.some(isRemoteMember)) {
+      console.warn(`${LOG_TAG} configuration save refused: team=${teamId} reason=remote-members-require-new-invitation`)
+      throw new Error('Create a new team and invite the teammates again to keep this configuration.')
+    }
+    const temporary = members.filter((member): member is TeamParticipant => 'isTemporary' in member && member.isTemporary === true)
+    const profiles = temporary.map(member => {
+      const execution = store.participants.getExecution(teamId, epoch.id, member.appId)
+      if (!execution) {
+        console.warn(`${LOG_TAG} configuration save refused: team=${teamId} member=${member.appId} reason=local-profile-unavailable`)
+        throw new Error(`The local configuration for ${member.memberName} is unavailable.`)
+      }
+      const sourceApp = execution.sourceAppId ? appManager.getApp(execution.sourceAppId) : null
+      if (execution.sourceAppId && (!sourceApp || sourceApp.status === 'uninstalled')) {
+        console.warn(`${LOG_TAG} configuration save refused: team=${teamId} member=${member.appId} reason=source-identity-unavailable`)
+        throw new Error(`The source identity for ${member.memberName} is unavailable.`)
+      }
+      return { member, execution, permissions: sourceApp ? {
+        granted: execution.permissions.granted.filter(value => sourceApp.permissions.granted.includes(value)),
+        denied: [...new Set([...execution.permissions.denied, ...sourceApp.permissions.denied])],
+      } : execution.permissions }
+    })
+    const takenSpecNames = new Set(profiles.length ? appManager.listApps({ spaceId: source.owningSpaceId }).map(app => app.specId) : [])
+    const preferred = name?.trim() || source.name
+    let savedName = uniqueTeamName(source.owningSpaceId, preferred, false)
+    for (let suffix = 2; takenSpecNames.has(`${savedName} Lead`); suffix++) {
+      savedName = uniqueTeamName(source.owningSpaceId, `${preferred} ${suffix}`, false)
+    }
+    const freshSpecName = (base: string) => {
+      let candidate = base
+      for (let suffix = 2; takenSpecNames.has(candidate); suffix++) candidate = `${base} ${suffix}`
+      takenSpecNames.add(candidate)
+      return candidate
+    }
+    const newApps = new Set<string>()
+    const identities = new Map(members.map(member => [member.appId, member.appId]))
+    const ownedApps = new Set(members.filter(member => member.aiProvisioned).map(member => member.appId))
+    const model = profiles[0] ? { ...profiles[0].execution.modelSelection, engineId: profiles[0].execution.engineId } : collabModelSelection(teamId)
+    const sourceEdges = source.collabMode === 'structured' && temporary.length
+      ? [source.leadAppId!, ...members.map(member => member.appId)].flatMap(from => members
+        .filter(member => member.appId !== from && isWorkEdgeAllowed(store, teamId, epoch.id, from, member.appId))
+        .map(member => ({ teamId, fromAppId: from, toAppId: member.appId, sync: true })))
+      : store.listEdgesByTeam(teamId)
+    let saved: Team | undefined
+    try {
+      for (const { member, execution, permissions } of profiles) {
+        const spec = buildMemberSpec({ memberName: member.memberName, role: member.role,
+          responsibility: member.duty?.trim() || member.role }, savedName)
+        spec.name = freshSpecName(spec.name)
+        const appId = await appManager.install(source.owningSpaceId, spec as AppSpec, {})
+        newApps.add(appId)
+        ownedApps.add(appId)
+        identities.set(member.appId, appId)
+        appManager.updateOverrides(appId, { ...execution.modelSelection, engineId: execution.engineId,
+          memory: { enabled: false }, spaceMemoryAccess: false })
+        for (const permission of permissions.granted) if (!permissions.denied.includes(permission)) appManager.grantPermission(appId, permission)
+        for (const permission of permissions.denied) appManager.revokePermission(appId, permission)
+      }
+      const input: CreateTeamInput = {
+        owningSpaceId: source.owningSpaceId, name: savedName, goal: source.goal,
+        memberSourcing: 'manual', collabMode: source.collabMode, escalationRouting: source.escalationRouting,
+        members: members.map(member => ({ appId: identities.get(member.appId)!, memberName: member.memberName,
+          role: member.role, duty: member.duty ?? undefined,
+          delegatedPolicy: member.delegatedPolicy ?? profiles.find(profile => profile.member.appId === member.appId)?.execution.delegatedPolicy ?? undefined })),
+      }
+      saved = await createTeamInternal(input, undefined, {
+        ownedApps, model,
+        edges: sourceEdges.map(edge => ({ ...edge, fromAppId: identities.get(edge.fromAppId) ?? edge.fromAppId,
+          toAppId: identities.get(edge.toAppId) ?? edge.toAppId })),
+        coordinatorAppId: source.leadAppId,
+      })
+      store.attachSavedTeam(teamId, saved.id)
+    } catch (error) {
+      console.error(`${LOG_TAG} configuration save failed: team=${teamId}`, error)
+      if (saved) await dissolveTeamInternal(saved.id, { silent: true }).catch(cleanupError => {
+        console.error(`${LOG_TAG} configuration rollback failed: team=${saved!.id}`, cleanupError)
+      })
+      for (const appId of newApps) if (appManager.getApp(appId)) await cleanupOrphanApp(appId, source.owningSpaceId)
+      const linked = store.getTeamById(teamId)?.savedTeamId
+      const winner = linked ? store.getTeamById(linked) : null
+      if (winner) return winner
+      throw error
+    }
+    emitUpdated(saved.id, { team: saved })
+    emitUpdated(teamId, { team: requireTeam(teamId) })
+    console.log(`${LOG_TAG} configuration saved: source=${teamId} saved=${saved.id}`)
     return saved
   }
 
-  async function completeCollab(teamId: string, summary: string): Promise<void> {
-    const team = requireTeam(teamId)
+  function legacyCoordinator(team: Team): TeamDetail['legacyCoordinator'] {
+    if (!isLegacyCoordinatorTeam(team)) return undefined
+    const coordinator = store.getMember(team.id, team.leadAppId!)
+    return {
+      ownedHere: coordinator ? !isRemoteMember(coordinator) : team.hostNodeId == null,
+      ownerName: coordinator?.ownerDisplayName?.trim() || null,
+    }
+  }
+
+  function assertLegacyTeamIdle(team: Team): void {
     const epoch = collabEpoch(team)
-    if (!epoch || epoch.endedAt !== null) return
-    await requireRuntime().sealConversationEpoch(teamId, epoch.id, 'completed', summary)
-    console.log(`${LOG_TAG} completeCollab: team=${teamId} epoch=${epoch.id}`)
-    emitUpdated(teamId, { team: requireTeam(teamId) })
+    const runtime = getRuntime()
+    const sourceBusy = team.coordinatorConversationId && deps.isConversationBusy?.(team.coordinatorConversationId)
+    const memberBusy = epoch && runtime && store.listMembersByTeam(team.id).some(member =>
+      runtime.getMemberBusy(member.appId, team.id).some(work => work.epochId === epoch.id))
+    if (sourceBusy || memberBusy) {
+      throw new LegacyTeamBusyError('The original collaboration is still working. Finish or stop it in the original conversation, then retry the repair.')
+    }
+  }
+
+  async function repairLegacyTeam(team: Team): Promise<void> {
+    const expectedLead = team.leadAppId!
+    const req = provisionLeadSpec({ teamName: team.name, goal: team.goal, owningSpaceId: team.owningSpaceId })
+    const inherited = collabModelSelection(team.id)
+    if (!inherited) console.warn(`${LOG_TAG} legacy lead model unavailable: team=${team.id}; using the current model selection`)
+    let appId: string | undefined
+    try {
+      assertLegacyTeamIdle(team)
+      appId = await appManager.install(req.spaceId, req.spec as AppSpec, req.userConfig)
+      if (inherited) appManager.updateOverrides(appId, inherited)
+      const current = requireTeam(team.id)
+      if (current.name !== team.name || current.goal !== team.goal) {
+        throw new Error('The team changed while it was being repaired. Please try again.')
+      }
+      assertLegacyTeamIdle(current)
+      const edges = store.listEdgesByTeam(team.id).map(edge => ({
+        ...edge,
+        fromAppId: edge.fromAppId === expectedLead ? appId! : edge.fromAppId,
+        toAppId: edge.toAppId === expectedLead ? appId! : edge.toAppId,
+      }))
+      store.repairCollabLead(team.id, expectedLead, leadMember(current, appId), edges)
+    } catch (error) {
+      if (error instanceof LegacyTeamBusyError) console.warn(`${LOG_TAG} legacy repair deferred: team=${team.id} reason=live-collaboration`)
+      else console.error(`${LOG_TAG} legacy team repair failed: team=${team.id}`, error)
+      if (appId) await appManager.deleteApp(appId).catch(cleanupError => {
+        console.error(`${LOG_TAG} legacy lead rollback failed: team=${team.id} app=${appId}`, cleanupError)
+      })
+      throw error
+    }
+    emitUpdated(team.id, { team: requireTeam(team.id) })
+    deps.onRosterMutated?.(team.id)
+    console.log(`${LOG_TAG} legacy team repaired: team=${team.id} lead=${appId}`)
+  }
+
+  async function prepareTeam(teamId: string): Promise<void> {
+    const team = store.getTeamById(teamId)
+    if (!team) return
+    const legacy = legacyCoordinator(team)
+    if (!legacy) return
+    if (!legacy.ownedHere) {
+      throw new Error('Ask this team’s creator to update their client and reopen the team. Your client does not need an update.')
+    }
+    if (team.hostNodeId != null) {
+      console.warn(`${LOG_TAG} legacy repair refused: team=${teamId} reason=joined-copy`)
+      throw new Error('This copy is hosted on another computer. Create a new team to keep using these members.')
+    }
+    let repairing = legacyRepairs.get(teamId)
+    if (!repairing) {
+      repairing = repairLegacyTeam(team)
+      legacyRepairs.set(teamId, repairing)
+      void repairing.then(() => legacyRepairs.delete(teamId), () => legacyRepairs.delete(teamId))
+    }
+    await repairing
+  }
+
+  async function openTeamDetail(teamId: string): Promise<TeamDetail | null> {
+    const team = store.getTeamById(teamId)
+    if (!team) return null
+    if (legacyCoordinator(team)?.ownedHere) {
+      try {
+        await prepareTeam(teamId)
+      } catch (error) {
+        // The repair boundary already logged the failure; history stays readable.
+        const detail = getTeamDetail(teamId)
+        return detail?.legacyCoordinator
+          ? { ...detail, legacyCoordinator: { ...detail.legacyCoordinator,
+              ...(error instanceof LegacyTeamBusyError ? { repairDeferred: true } : { repairFailed: true }),
+            } }
+          : detail
+      }
+    }
+    return getTeamDetail(teamId)
   }
 
   // ── Reads ──
@@ -883,8 +1088,8 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
   }
 
   function listTeamItems(spaceId?: string): TeamListItem[] {
-    return listTeams(spaceId).map((team) => {
-      const members = store.listMembersByTeam(team.id)
+    return store.listStandingTeams(spaceId).map((team) => {
+      const members = store.listMembersByTeam(team.id).filter(m => !parseSpaceCoordinatorAppId(m.appId))
       // Waiting decisions survive a run seal (P0-5), so a team can be idle yet
       // still have pending escalations — count them independently of run status.
       const waitingCount = pendingEscalationsForTeam(team.id).length
@@ -903,7 +1108,6 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
         leadAppId: team.leadAppId,
         localMembers: toLocalMembers(members),
         hostNodeId: team.hostNodeId,
-        ephemeral: team.ephemeral === true,
         updatedAt: team.updatedAt,
       }
     })
@@ -914,7 +1118,8 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     if (!team) return null
     if (team.hostNodeId != null) deps.onOfficeViewed?.(teamId)
 
-    const members = store.listMembersByTeam(teamId)
+    const legacy = legacyCoordinator(team)
+    const members = store.listMembersByTeam(teamId).filter(m => !parseSpaceCoordinatorAppId(m.appId))
     const edges = store.listEdgesByTeam(teamId)
     // Waiting decisions drive the cross-tab banner (C2) and survive a run seal.
     const pendingEscalations = pendingEscalationsForTeam(teamId)
@@ -940,6 +1145,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       const statuses = store.getJoinedMemberStatuses(teamId)
       return {
         team,
+        ...(legacy ? { legacyCoordinator: legacy } : {}),
         members,
         edges,
         roster: members.map((m) => {
@@ -989,11 +1195,20 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     if (epoch && runtime) {
       const callerAppId = team.leadAppId ?? members[0]?.appId ?? ''
       const board = runtime.blackboard.readBoard(teamId, epoch.id, callerAppId)
+      const boardMembers = new Map(board.roster.map(member => [member.appId, member]))
       return {
         team,
+        ...(legacy ? { legacyCoordinator: legacy } : {}),
         members,
         edges,
-        roster: board.roster,
+        roster: members.map(member => ({
+          ...(boardMembers.get(member.appId) ?? {
+            appId: member.appId, memberName: member.memberName, role: member.role,
+            duty: member.duty ?? null, status: runtime.getMemberStatus(member.appId),
+            ...projectOwnership(member),
+          }),
+          isLead: member.isLead, spaceId: appManager.getApp(member.appId)?.spaceId ?? null,
+        })),
         tasks: board.tasks,
         findings: board.findings,
         // The live projection is bounded; explicit task history reads the full board.
@@ -1007,6 +1222,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
 
     return {
       team,
+      ...(legacy ? { legacyCoordinator: legacy } : {}),
       members,
       edges,
       roster: members.map((m) => {
@@ -1038,6 +1254,9 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
 
   async function updateTeam(teamId: string, input: UpdateTeamInput): Promise<Team> {
     const before = requireTeam(teamId)
+    if (input.leadAppId && parseSpaceCoordinatorAppId(input.leadAppId)) {
+      throw new Error('A saved team needs a digital human as its lead.')
+    }
 
     store.updateTeamFields(teamId, {
       ...(input.name !== undefined ? { name: input.name } : {}),
@@ -1084,7 +1303,10 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
 
   async function addMember(teamId: string, input: TeamMemberInput): Promise<TeamMember> {
     const team = requireTeam(teamId)
+    const appIds = [input.appId]
+    const before = collaborationOnlyIds(appIds)
     const member = addManualMember(team, input)
+    emitAppListChangeIfNeeded(teamId, appIds, before)
     if (team.collabMode === 'structured') {
       regenerateStructuredEdges(team)
     }
@@ -1131,6 +1353,33 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     return updated
   }
 
+  function renameMemberLocally(teamId: string, appId: string, preferredName: string): boolean {
+    const name = uniqueMemberName(teamId, preferredName, appId)
+    if (!store.renameMember(teamId, appId, name)) return false
+    console.log(`${LOG_TAG} member renamed: team=${teamId} app=${appId}`)
+    emitUpdated(teamId, { team: requireTeam(teamId) })
+    deps.onRosterMutated?.(teamId)
+    return true
+  }
+
+  function followAppRename(appId: string, previousName: string, name: string): void {
+    for (const member of store.listMembersByAppId(appId)) {
+      if (isRemoteMember(member) || member.isSystemCoordinator) continue
+      if (!memberNameFollowsApp(member.memberName, previousName)) continue
+      try {
+        if (renameMemberLocally(member.teamId, appId, name)) deps.onMemberRenamed?.(member.teamId, appId)
+      } catch (err) {
+        console.error(`${LOG_TAG} member rename failed: team=${member.teamId} app=${appId}`, err)
+      }
+    }
+  }
+
+  function applyMemberRename(teamId: string, appId: string, preferredName: string): void {
+    const name = preferredName.trim()
+    if (!name || !store.getMember(teamId, appId)) return
+    renameMemberLocally(teamId, appId, name)
+  }
+
   function cancelCheck(teamId: string, checkId: string): void {
     requireTeam(teamId)
     const check = store.getCheckById(checkId)
@@ -1141,20 +1390,27 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
 
   async function removeMember(teamId: string, appId: string): Promise<void> {
     const team = requireTeam(teamId)
+    if (parseSpaceCoordinatorAppId(appId)) {
+      console.warn(`${LOG_TAG} member removal refused: team=${teamId} reason=source-conversation-identity`)
+      throw new Error('The original conversation is not a removable digital human.')
+    }
     const members = store.listMembersByTeam(teamId)
     const target = members.find((m) => m.appId === appId)
     if (!target) throw new Error(`Member not found: ${appId}`)
 
+    const cleanup = canRemoveMemberApp(target, team.owningSpaceId)
+    const appIds = isRemoteMember(target) ? [] : [appId]
+    const before = collaborationOnlyIds(appIds)
     store.removeMember(teamId, appId)
-
-    if (target.aiProvisioned) {
+    if (cleanup) {
       await cleanupOrphanApp(appId, team.owningSpaceId)
     }
+    emitAppListChangeIfNeeded(teamId, appIds, before)
 
     // If the removed member was the lead, reassign so the next run does not
     // resolve a phantom lead (which would wedge orchestration).
     if (team.leadAppId === appId) {
-      const remaining = store.listMembersByTeam(teamId)
+      const remaining = store.listMembersByTeam(teamId).filter(member => !parseSpaceCoordinatorAppId(member.appId))
       const nextLead = remaining.find((m) => m.origin !== 'remote') ?? remaining[0] ?? null
       store.updateTeamLeadAppId(teamId, nextLead?.appId ?? null)
       if (nextLead) store.setMemberLead(teamId, nextLead.appId, true)
@@ -1183,6 +1439,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     if (!spaces.spaceExists(owningSpaceId)) {
       throw new Error(`Owning space not found: ${owningSpaceId}`)
     }
+    if (!goal.trim()) return []
     const proposed = await deps.proposeMembersFromGoal(goal, owningSpaceId)
     const capped = proposed.slice(0, AI_MEMBER_HARD_LIMIT)
     console.log(`${LOG_TAG} proposeMembers: goal-len=${goal.length} proposed=${capped.length}`)
@@ -1195,7 +1452,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     teamId: string,
     trigger: TeamRunTrigger = { type: 'manual' },
     instruction?: string
-  ): Promise<void> {
+  ): Promise<TeamRunResult> {
     const team = requireTeam(teamId)
     if (team.ephemeral) {
       throw new Error(
@@ -1203,30 +1460,11 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
           'Save it as a team first, then it can run on its own.'
       )
     }
-    // A saved collaboration keeps the space-conversation coordinator as its lead
-    // pointer until its first standalone run, which provisions the real lead.
-    if (!team.leadAppId || parseSpaceCoordinatorAppId(team.leadAppId)) {
-      const liveCollab = team.coordinatorConversationId
-        ? store.getOpenConversationEpoch(teamId, spaceCollabChatKey(team.coordinatorConversationId))
-        : null
-      if (liveCollab) {
-        throw new Error('The collaboration this team came from is still in progress. Finish it first.')
-      }
-      // The collaboration's members carry the coordinator's model; read it
-      // before the sentinel row goes so the new lead runs on the same one.
-      const inherited = collabModelSelection(teamId)
-      if (team.leadAppId) store.removeMember(teamId, team.leadAppId)
-      team.leadAppId = await provisionLead(team)
-      if (inherited) {
-        appManager.updateOverrides(team.leadAppId, inherited)
-      } else {
-        console.warn(`${LOG_TAG} runTeam: no member model to inherit for saved collaboration team=${teamId}; lead uses the global selection`)
-      }
-      if (team.collabMode === 'structured') {
-        regenerateStructuredEdges(requireTeam(teamId))
-      }
-      console.log(`${LOG_TAG} runTeam: provisioned lead for saved collaboration team=${teamId}`)
+    if (!instruction?.trim() && !team.goal.trim()) {
+      console.warn(`${LOG_TAG} run refused: team=${teamId} reason=missing-instruction`)
+      throw new Error('Provide an instruction before starting a team without a standing goal.')
     }
+    await prepareTeam(teamId)
     const rt = requireRuntime()
     const epoch = await rt.startEpoch(teamId, trigger, instruction)
     console.log(`${LOG_TAG} runTeam: team=${teamId} epoch=${epoch.id} trigger=${trigger.type}`)
@@ -1234,6 +1472,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     // Push the live run-state (now running + the active epoch) to joiners so a
     // remote status board goes live at run-start, not only on a structural change.
     deps.onRunStateChanged?.(teamId)
+    return { epochId: epoch.id }
   }
 
   async function pauseTeam(teamId: string): Promise<void> {
@@ -1249,27 +1488,20 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
 
   // ── Dissolve (orphan cleanup) ──
 
-  /**
-   * Best-effort: failures logged, never thrown. Skips apps still referenced.
-   *
-   * Deletes the space only when the team provisioned it. A member built by AI
-   * gets a space of its own, so removing it takes back only what the team
-   * created. The lead is provisioned into the team's owning space — the user's
-   * own — where the app must go but the space must stay: deleting it would
-   * take that space's files and every other app living in it, and nothing
-   * restores them.
-   *
-   * This reads the space rather than how the app was flagged, because
-   * aiProvisioned is true for both. It holds as long as the lead is the only
-   * member provisioned into the owning space. Put anything else there, or give
-   * the lead a space of its own, and the two stop meaning the same thing —
-   * silently, since nothing here would fail.
-   */
+  function canRemoveMemberApp(member: TeamMember, owningSpaceId: string): boolean {
+    return member.aiProvisioned && !isRemoteMember(member)
+      && appManager.getApp(member.appId)?.spaceId === owningSpaceId
+      && !store.listMembersByAppId(member.appId).some(ref => ref.teamId !== member.teamId)
+  }
+
   async function cleanupOrphanApp(appId: string, owningSpaceId: string): Promise<void> {
     if (store.listMembersByAppId(appId).length > 0) return
 
-    const app = appManager.getApp(appId)
-    const spaceId = app?.spaceId ?? null
+    // Legacy per-member spaces have no ownership record to distinguish them from a user's move.
+    if (appManager.getApp(appId)?.spaceId !== owningSpaceId) {
+      console.log(`${LOG_TAG} Skipped orphan cleanup: app=${appId} not found in team workspace=${owningSpaceId}`)
+      return
+    }
     try {
       await appManager.uninstall(appId, { purge: true, reason: 'system' })
       await appManager.deleteApp(appId)
@@ -1277,46 +1509,107 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     } catch (err) {
       console.warn(`${LOG_TAG} cleanupOrphanApp failed for app=${appId}:`, err)
     }
-    if (spaceId && spaceId === owningSpaceId) {
-      console.log(`${LOG_TAG} cleanupOrphanApp: kept the team's owning space=${spaceId} (app=${appId})`)
-      return
-    }
-    if (spaceId && spaces.deleteMemberSpace) {
-      try {
-        spaces.deleteMemberSpace(spaceId)
-      } catch (err) {
-        console.warn(`${LOG_TAG} deleteMemberSpace failed for space=${spaceId}:`, err)
-      }
-    }
   }
 
-  async function dissolveTeamInternal(
-    teamId: string,
-    opts: { silent?: boolean } = {}
-  ): Promise<void> {
+  function dissolveTeamInternal(teamId: string, opts: { silent?: boolean; preserveInstalledMembers?: boolean } = {}): Promise<void> {
+    const existing = dissolutionTasks.get(teamId)
+    if (existing) return existing
+    dissolvingTeams.add(teamId)
+    const release = store.beginDisposal(teamId)
+    const pending = performDissolution(teamId, opts).finally(() => {
+      dissolutionTasks.delete(teamId)
+      dissolvingTeams.delete(teamId)
+      release()
+    })
+    dissolutionTasks.set(teamId, pending)
+    return pending
+  }
+
+  async function disposePrivateCollaborations(teamId: string, epochId?: string, options?: { preserveInstalledMembers?: boolean }): Promise<void> {
+    const failures: unknown[] = []
+    for (const team of store.listPrivateCollaborations(teamId, epochId)) {
+      try { await dissolveTeamInternal(team.id, options) } catch (error) { failures.push(error) }
+    }
+    if (failures.length) throw new AggregateError(failures, 'Some private assistants could not be closed. Their parent work was retained for cleanup.')
+  }
+
+  /**
+   * Each stop is one network round trip, and a busy shared office can hold
+   * dozens of open or cleared conversations. A small worker pool keeps deletion
+   * latency low without flooding one peer or the relay; every target settles
+   * before the caller publishes dissolution.
+   */
+  const REMOTE_STOP_CONCURRENCY = 8
+
+  async function settleRemoteStops(
+    rt: TeamRuntime,
+    targets: ReadonlyArray<{ appId: string; teamId: string; epochId: string }>,
+  ): Promise<unknown[]> {
+    const failures: unknown[] = []
+    let next = 0
+    const workers = Array.from({ length: Math.min(REMOTE_STOP_CONCURRENCY, targets.length) }, async () => {
+      while (next < targets.length) {
+        const target = targets[next++]
+        if (!rt.isMemberStopReachable(target.appId, target.teamId)) {
+          console.warn(`${LOG_TAG} Skipped remote stop during deletion: team=${target.teamId} epoch=${target.epochId} app=${target.appId} owner unreachable`)
+          continue
+        }
+        try { await rt.stopMemberTurn(target) } catch (error) {
+          if (!rt.isMemberStopReachable(target.appId, target.teamId)) {
+            console.warn(`${LOG_TAG} Skipped failed remote stop during deletion: team=${target.teamId} epoch=${target.epochId} app=${target.appId} owner became unreachable`, error)
+          } else failures.push(error)
+        }
+      }
+    })
+    await Promise.all(workers)
+    return failures
+  }
+
+  async function performDissolution(teamId: string, opts: { silent?: boolean; preserveInstalledMembers?: boolean }): Promise<void> {
     const team = store.getTeamById(teamId)
     if (!team) return
-
-    // Project office-dissolved to joiners BEFORE any teardown, while the hosted
-    // office's link is still live (bootstrap projects the frame, then tears
-    // down). Skipped on a silent internal dissolve (no user-facing teardown).
-    if (!opts.silent) {
-      deps.onOfficeDissolved?.(teamId)
-    }
-
-    if (team.status === 'running' || team.currentEpochId) {
-      const rt = getRuntime()
-      if (rt) {
-        await rt.sealEpoch(teamId, 'stopped').catch((err) => {
-          console.warn(`${LOG_TAG} dissolve sealEpoch failed for team=${teamId}:`, err)
-        })
+    // A move or membership change while sessions stop may narrow cleanup, never expand it.
+    const cleanupIds = new Set(opts.preserveInstalledMembers ? [] : store.listMembersByTeam(teamId)
+      .filter(member => canRemoveMemberApp(member, team.owningSpaceId)).map(member => member.appId))
+    const rt = getRuntime()
+    const epochs = store.listEpochsByTeam(teamId)
+    const remoteStops: Array<{ appId: string; teamId: string; epochId: string }> = []
+    for (const epoch of epochs) {
+      participants.invalidateRecipientFences(teamId, epoch.id)
+      for (const member of listWorkMembers(store, teamId, epoch.id)) {
+        if (isRemoteMember(member) && (epoch.endedAt === null || epoch.endReason === 'cleared')) remoteStops.push({ appId: member.appId, teamId, epochId: epoch.id })
+        participants.markStopped({ teamId, epochId: epoch.id, callerAppId: member.appId })
+        rt?.bus.cancelSession(buildTeamSessionKey(member.appId, teamId, epoch.id))
       }
     }
+    if (team.coordinatorConversationId) {
+      store.sourceBindings.revokeSource(team.coordinatorConversationId)
+      await participants.stopSource(team.coordinatorConversationId)
+    }
+    const failures: unknown[] = []
+    if (!rt && epochs.length && team.coordinatorConversationId && parseTeamSessionKey(team.coordinatorConversationId)) {
+      failures.push(new Error('Team execution services are unavailable. The private scope was retained for cleanup.'))
+    }
+    try { await disposePrivateCollaborations(teamId, undefined, opts) } catch (error) { failures.push(error) }
+    if (rt) failures.push(...await settleRemoteStops(rt, remoteStops))
+    // Revisit closed scopes too: a prior failed teardown must be retried before its rows or leases disappear.
+    if (rt) for (const epoch of epochs) {
+      try { await rt.closeEpochResources(teamId, epoch.id) } catch (error) { failures.push(error) }
+    }
+    if (failures.length) {
+      const error = new AggregateError(failures, 'Some team sessions could not be closed. The team and its work were retained.')
+      console.error(`${LOG_TAG} Team deletion paused: team=${teamId} failures=${failures.length}`, error)
+      throw error
+    }
+    await releaseParticipantWorkspaces(store, teamId)
+    if (!opts.silent) deps.onOfficeDissolved?.(teamId)
 
     const members = store.listMembersByTeam(teamId)
     // Read before the team row goes: the folders are named after its epochs.
     const epochIds = store.listEpochsByTeam(teamId).map((e) => e.id)
 
+    const appIds = members.filter(member => !isRemoteMember(member)).map(member => member.appId)
+    const before = collaborationOnlyIds(appIds)
     // Remove rows before orphan checks so reference counts reflect post-removal state.
     for (const m of members) {
       store.removeMember(teamId, m.appId)
@@ -1325,25 +1618,27 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     store.deleteTriggersByTeam(teamId)
     // Periodic checks die with the team — including their alarms, which the
     // runtime disarms as each row goes.
-    const rt = getRuntime()
     for (const check of store.listChecksByTeam(teamId)) rt?.checks.cancelById(check.id)
+    const sources = store.listSavedTeamSources(teamId)
     store.deleteTeam(teamId)
+    for (const source of sources) emitUpdated(source.id, { team: requireTeam(source.id) })
     await rt?.teamFolders.remove(teamId, epochIds)
 
     for (const m of members) {
-      if (m.aiProvisioned) {
+      if (cleanupIds.has(m.appId) && m.aiProvisioned && !isRemoteMember(m)) {
         await cleanupOrphanApp(m.appId, team.owningSpaceId)
       }
     }
 
+    emitAppListChangeIfNeeded(teamId, appIds, before)
     console.log(`${LOG_TAG} dissolveTeam: team=${teamId} members=${members.length}`)
     if (!opts.silent) {
       emitUpdated(teamId, { removed: true })
     }
   }
 
-  async function dissolveTeam(teamId: string): Promise<void> {
-    return dissolveTeamInternal(teamId)
+  async function dissolveTeam(teamId: string, options?: { preserveInstalledMembers?: boolean }): Promise<void> {
+    return dissolveTeamInternal(teamId, options)
   }
 
   // ── Artifacts ──
@@ -1380,8 +1675,6 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
 
     const teamFolderDir = getRuntime()?.teamFolders.sharedDir(teamId, epoch.id) ?? null
     for (const { appId, ref } of refs) {
-      const member = memberById.get(appId)
-      if (!member) continue
       // A coordinating space conversation has no app record; it works in the team's own space.
       const spaceId = parseSpaceCoordinatorAppId(appId)
         ? team.owningSpaceId
@@ -1407,13 +1700,12 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       g.artifacts.push(buildRefArtifact(path, ref, spaceId, createdAt))
     }
 
-    // Emit in member order, only members that produced something.
-    return members
-      .filter((m) => groups.get(m.appId)?.artifacts.length)
-      .map((m) => {
-        const g = groups.get(m.appId)!
-        return { appId: m.appId, memberName: m.memberName, spaceId: g.spaceId, epochId: epoch.id, artifacts: g.artifacts }
-      })
+    // Membership changes cannot remove a publication from the historical record.
+    return Array.from(groups, ([appId, g]) => {
+      const memberName = memberById.get(appId)?.memberName ??
+        (parseSpaceCoordinatorAppId(appId) ? SPACE_COORDINATOR_MEMBER_NAME : appManager.getApp(appId)?.spec.name ?? '')
+      return { appId, memberName, spaceId: g.spaceId, epochId: epoch.id, artifacts: g.artifacts }
+    })
   }
 
   /**
@@ -1457,13 +1749,40 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     requireTeam(teamId)
     const epoch = store.getEpochById(epochId)
     if (!epoch || epoch.teamId !== teamId) return null
+    const projection = getEpochRoster(teamId, epochId)!
     return {
       epoch,
       tasks: store.listTasksByEpoch(teamId, epochId),
       findings: store.listFindingsByEpoch(teamId, epochId),
-      members: store.listMembersByTeam(teamId),
+      ...projection,
       activities: store.listActivityByEpoch(teamId, epochId),
     }
+  }
+
+  function getEpochRoster(teamId: string, epochId: string): EpochRoster | null {
+    requireTeam(teamId)
+    if (store.getEpochById(epochId)?.teamId !== teamId) return null
+    const members = store.listMembersByTeam(teamId, epochId).filter(member => !parseSpaceCoordinatorAppId(member.appId))
+    const runtime = getRuntime()
+    const projected = store.getJoinedMemberStatuses(teamId)
+    const roster: RosterMember[] = members.map(member => {
+      const remote = isRemoteMember(member)
+      const localStatus = runtime?.getMemberStatus(member.appId)
+      const status = member.awaitingDecision ? 'waiting_user'
+        : localStatus && localStatus !== 'idle' ? localStatus : store.getParticipantStatus(teamId, member.appId) ?? projected.get(member.appId) ?? 'idle'
+      const busy = runtime?.getMemberBusy(member.appId, teamId) ?? store.getJoinedMemberBusy(teamId, member.appId) ?? []
+      const lastTurnTimeout = runtime?.getLastTurnTimeout?.(teamId, epochId, member.appId)
+      return {
+        ...(lastTurnTimeout ? { lastTurnTimeout: { timeoutMs: lastTurnTimeout.timeoutMs } } : {}),
+        appId: member.appId, memberName: member.memberName, role: member.role, duty: member.duty,
+        isLead: member.isLead, status, ...projectOwnership(member),
+        spaceId: remote ? null : appManager.getApp(member.appId)?.spaceId
+          ?? store.participants.getExecution(teamId, epochId, member.appId)?.environment.spaceId ?? null,
+        presence: remote && runtime?.isMemberReachable?.(member.appId, teamId) === false ? 'offline' : 'online',
+        ...(busy.length ? { busy } : {}),
+      }
+    })
+    return { members, roster }
   }
 
   // ── Triggers ──
@@ -1521,50 +1840,50 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
 
   async function stopMember(params: StopMemberParams): Promise<StopMemberResult> {
     requireTeam(params.teamId)
-    const target = store.listMembersByTeam(params.teamId).find((m) => m.appId === params.appId)
+    // Named by the caller, like a message: a stop aimed at a conversation picked
+    // for it could end the member's work in another one. A sealed conversation
+    // can still hold a running turn, so it stays stoppable when named.
+    if (!params.epochId) throw new Error('Name the conversation whose turn to stop.')
+    if (store.getEpochById(params.epochId)?.teamId !== params.teamId) {
+      console.warn(`${LOG_TAG} stop refused: team=${params.teamId} epoch=${params.epochId} reason=conversation-not-in-team`)
+      return { ok: false, stopped: false, reason: 'CONVERSATION_NOT_FOUND' }
+    }
+    const target = store.getMember(params.teamId, params.appId, params.epochId)
     if (!target) return { ok: false, stopped: false, reason: 'MEMBER_NOT_FOUND' }
-
-    const rt = requireRuntime()
-    // Resolve the SAME epoch the send and history paths resolve, down to the
-    // last step, or stop would aim at a different conversation than the one the
-    // caller is writing to and reading from: the requested epoch, else an open
-    // run epoch, else the member's long-lived chat, else the latest epoch even
-    // when sealed. Sealing does not end a turn that is already running — a
-    // caller can send into a sealed epoch, which reopens it — so a stop that
-    // refused to look there would leave exactly that turn unstoppable.
-    //
-    // Read-only throughout: creating a conversation as a side effect of
-    // stopping nothing would be the opposite of what was asked. Resolving an
-    // epoch with no live turn costs nothing — it answers `stopped: false`.
-    const epochId =
-      params.epochId ||
-      store.getCurrentEpochForTeam(params.teamId)?.id ||
-      store.getOpenConversationEpoch(params.teamId, memberChatKey(params.appId))?.id ||
-      store.listEpochsByTeam(params.teamId)[0]?.id
-    if (!epochId) return { ok: true, stopped: false, reason: 'NO_SESSION' }
-
-    const stopped = await rt.stopMemberTurn({ appId: params.appId, teamId: params.teamId, epochId })
+    const stopped = await requireRuntime().stopMemberTurn({ appId: params.appId, teamId: params.teamId, epochId: params.epochId })
     return { ok: true, stopped }
   }
 
   async function sendToMember(params: SendToMemberParams): Promise<SendToMemberResult> {
-    requireTeam(params.teamId)
-    const target = store.listMembersByTeam(params.teamId).find((m) => m.appId === params.appId)
-    if (!target) return { ok: false, finalMessage: null, reason: 'MEMBER_NOT_FOUND' }
-
+    const team = requireTeam(params.teamId)
+    if (legacyCoordinator(team)) {
+      console.warn(`${LOG_TAG} direct message refused: team=${params.teamId} reason=legacy-team-needs-owner-repair`)
+      throw new Error('Ask the team creator to reopen this legacy team in the updated client before starting new work.')
+    }
+    if (parseSpaceCoordinatorAppId(params.appId)) {
+      console.warn(`${LOG_TAG} direct message refused: team=${params.teamId} reason=source-conversation-target`)
+      throw new Error('Continue this collaboration in its original conversation.')
+    }
     const rt = requireRuntime()
 
-    // 1:1 direct chat must NOT require first starting a run — that leaks the internal
-    // run/epoch mechanism and breaks "remote = local" (local chat needs no run). Ride
-    // an OPEN run epoch when one exists (a message mid-run lands in that context),
-    // else open/reuse a long-lived per-member 'conversation' epoch: a chat container
-    // that does NOT trigger the run orchestration (sets no currentEpochId/status). A
-    // brand-new office therefore chats fine. The history read (team:chat-messages)
-    // resolves the SAME epoch via memberChatKey.
-    const epochId =
-      params.epochId ||
-      store.getCurrentEpochForTeam(params.teamId)?.id ||
-      rt.ensureConversationEpoch(params.teamId, memberChatKey(params.appId)).id
+    // The caller names the conversation. Choosing one for it — a running run,
+    // the member's own chat, the newest — filed messages into work they did not
+    // belong to. A member with no conversation yet gets one opened first
+    // (`openConversation`), as the team view does; naming the member there is
+    // only for one installed on this computer.
+    if (!params.epochId) throw new Error('Name the conversation to send this message in.')
+    const epochId = params.epochId
+    const epoch = store.getEpochById(epochId)
+    if (!epoch || epoch.teamId !== params.teamId) {
+      console.warn(`${LOG_TAG} direct message refused: team=${params.teamId} epoch=${epochId} reason=conversation-not-in-team`)
+      return { ok: false, finalMessage: null, reason: 'CONVERSATION_NOT_FOUND' }
+    }
+    const target = store.getMember(params.teamId, params.appId, epochId)
+    if (!target) return { ok: false, finalMessage: null, reason: 'MEMBER_NOT_FOUND' }
+    if (isReadonlyCollaboration(team, epoch)) {
+      console.warn(`${LOG_TAG} direct message refused: team=${params.teamId} epoch=${epochId} reason=source-task-readonly`)
+      throw new Error('This task is read-only.')
+    }
 
     // A sealed epoch drops completions, so the operator would see "sent, no
     // reply" after a run ended. Note the turn first (wakes a hibernated epoch); a
@@ -1579,9 +1898,12 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     // leaves no trace on the office record — a person's chat is not the team's
     // work, and borrowing the lead's identity to file it would put words in the
     // mouth of a digital human that never ran, in front of the whole office.
+    const requestId = randomUUID()
+    participants.beginRequest(buildTeamSessionKey(params.appId, params.teamId, epochId), requestId)
     const result = await rt.bus.send({
       teamId: params.teamId,
       epochId,
+      requestId,
       fromAppId: null,
       to: target.memberName,
       message: params.message,
@@ -1620,10 +1942,12 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       // a member here" handed those to every office the member belongs to: one
       // office showed another's decision, and a purely solo question lit an
       // office as "waiting for you" with nothing to open.
-      if (e.teamId !== teamId || !nameByApp.has(e.appId)) continue
+      if (e.teamId !== teamId) continue
+      const memberName = nameByApp.get(e.appId) ?? (e.epochId ? store.getMember(teamId, e.appId, e.epochId)?.memberName : undefined)
+      if (!memberName) continue
       out.push({
         appId: e.appId,
-        memberName: nameByApp.get(e.appId)!,
+        memberName,
         entryId: e.entryId,
         entry: e.entry,
         question: e.question,
@@ -1653,7 +1977,9 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     // conversation as idle and its "busy now" list is always empty.
     const isJoined = team.hostNodeId != null
     const rt = getRuntime()
-    const activeEpochIds = new Set<string>()
+    const activeEpochIds = new Set(rt?.getActiveEpochIds?.(teamId))
+    const participantWork = store.getParticipantWorkStates(teamId)
+    for (const [epochId, state] of participantWork) if (state.active) activeEpochIds.add(epochId)
     for (const m of members) {
       const busy = isJoined ? store.getJoinedMemberBusy(teamId, m.appId) : rt?.getMemberBusy(m.appId, teamId) ?? []
       for (const b of busy) activeEpochIds.add(b.epochId)
@@ -1675,6 +2001,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     return openEpochs.map((epoch) => {
       const chatKey = epoch.chatKey ?? ''
       const kind = epoch.lifecycle === 'run' ? 'run' : conversationKindOf(chatKey)
+      const sourceConversationId = parseSpaceCollabChatKey(chatKey)
       const memberAppId = parseMemberChatKey(chatKey) ?? epoch.workItem?.entryAppId ?? deps.getConversationMember?.(teamId, chatKey) ?? (kind === 'run' ? team.leadAppId : undefined) ?? undefined
       const localWaiting = localWaitingMembers.get(epoch.id) ?? []
       const sharedWaiting = (unansweredDecisionMembers.get(epoch.id) ?? []).filter((appId) => {
@@ -1686,6 +2013,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       const waitingMembers = [...new Set([
         ...sharedWaiting,
         ...localWaiting,
+        ...(participantWork.get(epoch.id)?.waitingAppIds ?? []),
       ])].sort((left, right) => {
         const byRoster = (memberOrder.get(left) ?? Number.MAX_SAFE_INTEGER) - (memberOrder.get(right) ?? Number.MAX_SAFE_INTEGER)
         return byRoster || left.localeCompare(right)
@@ -1694,6 +2022,9 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
         epochId: epoch.id,
         teamId,
         kind,
+        ...(sourceConversationId && !isJoined
+          ? { sourceConversation: { spaceId: team.owningSpaceId, conversationId: sourceConversationId } }
+          : {}),
         workItemId: epoch.workItem?.id ?? epoch.id,
         completed: epoch.workItem?.status === 'completed',
         createdByMe: !!epoch.workItem?.createdBy && epoch.workItem.createdBy === deps.getViewerIdentity?.(),
@@ -1703,7 +2034,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
         artifactCount: outputCounts.get(epoch.id) ?? 0,
         label: epoch.workItem?.title || (kind === 'run' ? team.name : deriveConversationLabel(store, epoch, deps.describeChatKey, members)),
         // IM chats are answered in the IM app; native + member chats are writable here.
-        readonly: kind === 'im' || kind === 'run',
+        readonly: kind === 'im' || kind === 'run' || isReadonlyCollaboration(team, epoch),
         ...(memberAppId ? { memberAppId } : {}),
         ...(kind === 'im' ? { channel: 'im' } : {}),
         startedAt: epoch.startedAt,
@@ -1716,7 +2047,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     })
   }
 
-  function openConversation(teamId: string, title?: string, memberAppId?: string): { epochId: string } {
+  async function openConversation(teamId: string, title?: string, memberAppId?: string): Promise<{ epochId: string }> {
     const team = requireTeam(teamId)
     // A collaboration works in ONE conversation, the one its space conversation
     // coordinates; a second one here would be a context nobody coordinates and
@@ -1727,6 +2058,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
           'save it as a team to keep separate tasks.'
       )
     }
+    await prepareTeam(teamId)
     const rt = requireRuntime()
     // A fresh, independent native session. The uuid makes each "New session" its
     // own context (never collapses into a prior one). The lead is the front desk.
@@ -1756,18 +2088,24 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
   }
 
   return {
+    participants,
+    ensureCollaboration,
     createTeam,
-    createCollab,
+    getCollaborationScope,
     getCollabForConversation,
+    disposePrivateCollaborations,
     saveCollab,
-    completeCollab,
+    prepareTeam,
     getTeam,
     listTeams,
     listTeamItems,
     getTeamDetail,
+    openTeamDetail,
     updateTeam,
     addMember,
     updateMember,
+    followAppRename,
+    applyMemberRename,
     removeMember,
     cancelCheck,
     setEdges,
@@ -1783,6 +2121,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     listToolAudit,
     listEpochs,
     getEpochBoard,
+    getEpochRoster,
     sendToMember,
     stopMember,
     listConversations,
@@ -1800,11 +2139,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
  * without them has no credentials and fails with 403.
  */
 export async function proposeMembersViaSdk(goal: string, owningSpaceId: string): Promise<ProposedMember[]> {
-  const [{ query }, helpers, sdkConfig] = await Promise.all([
-    import('../../services/agent/resolved-sdk'),
-    import('../../services/agent/helpers'),
-    import('../../services/agent/sdk-config'),
-  ])
+  const agent = await import('../../services/agent')
 
   const prompt =
     `You are assembling a small digital team to accomplish a goal. Propose at most ` +
@@ -1815,12 +2150,14 @@ export async function proposeMembersViaSdk(goal: string, owningSpaceId: string):
 
   let text = ''
   try {
-    const credentials = await helpers.getApiCredentials()
-    const resolvedCreds = await sdkConfig.resolveCredentialsForSdk(credentials)
-    const workDir = helpers.getWorkingDir(owningSpaceId)
-    const electronPath = helpers.getHeadlessElectronPath()
+    const engineId = await agent.resolveDefaultEngine()
+    const credentials = await agent.getApiCredentials()
+    const resolvedCreds = await agent.resolveCredentialsForSdk(credentials, undefined, engineId)
+    const workDir = agent.getWorkingDir(owningSpaceId)
+    const electronPath = agent.getHeadlessElectronPath()
 
-    const options = await sdkConfig.buildInternalTaskSdkOptions({
+    const options = await agent.buildInternalTaskSdkOptions({
+      engineId,
       credentials: resolvedCreds,
       workDir,
       electronPath,
@@ -1836,7 +2173,7 @@ export async function proposeMembersViaSdk(goal: string, owningSpaceId: string):
     // SDK stream messages overlap; only the `result` message is authoritative.
     let resultText = ''
     let lastAssistant = ''
-    for await (const msg of query({ prompt, options })) {
+    for await (const msg of agent.query({ prompt, options })) {
       const m = msg as { type?: string; result?: unknown }
       if (m?.type === 'result' && typeof m.result === 'string') {
         resultText = m.result

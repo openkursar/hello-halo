@@ -1,10 +1,11 @@
+import type { EngineId } from '../shared/types/engine'
 /**		      	    				  	  	  	 		 		       	 	 	         	 	    					 
  * Preload Script - Exposes IPC to renderer
  */
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { browserHostBridge } from './browser-host-bridge'
-import type { BrowserHostBridge, BrowserPageGone } from '../shared/types/browser-host'
+import type { BrowserHostBridge, BrowserPageGone, BrowserTabOpened } from '../shared/types/browser-host'
 import type { RpcContract, RpcClient } from '../shared/rpc/define'
 import type { CatalogModelCapability, ModelCapabilityOverride } from '../shared/types/model-capabilities'
 import type { ReasoningEffortLevel } from '../shared/constants/reasoning-effort'
@@ -17,11 +18,19 @@ import type { AgentInjectRequest, AgentSendRequest } from '../shared/types/agent
 import type { Thought, TranscriptPage } from '../shared/types/transcript'
 import type { ArtifactChangeBatchEvent, FileQueryResult, ResolvedArtifactPath } from '../shared/types/artifact'
 import type { MemoryPressureEvent } from '../shared/types/memory-pressure'
-import type { AIBrowserActiveView, AIBrowserConversationReleased, AIBrowserLivePage, AIBrowserStopResult, AIBrowserViewGone } from '../shared/types/ai-browser'
+import type { AIBrowserActiveView, AIBrowserConversationReleased, AIBrowserLivePage, AIBrowserOperating, AIBrowserPageOpened, AIBrowserStopResult, AIBrowserViewGone } from '../shared/types/ai-browser'
+import type { CanvasShowReply, CanvasShowRequest } from '../shared/types/canvas-show'
+import type { TerminalSnapshotEntry } from '../shared/types/terminal'
 import type { MemorySettings, MemoryStatus } from '../shared/types/memory'
+import type { SpaceDetailsRequestOptions } from '../shared/types/space'
 import type { ModelCatalogChangedEvent } from '../shared/types/ai-sources'
 import type { PickedLocalEntry } from '../shared/attached-paths'
+import type { KBOptions as TlonKBOptions } from '../shared/types/tlon'
+import type { ProxyRouteInfo } from '../shared/rpc/contracts/system.contract'
+import type { ImChannelInstanceConfig, ImChannelInstancePatch } from '../shared/types/im-channel'
 import { modelCapabilitiesRpc } from '../shared/rpc/contracts/model-capabilities.contract'
+import { ccRuntimeRpc } from '../shared/rpc/contracts/cc-runtime.contract'
+import { externalRuntimeRpc } from '../shared/rpc/contracts/external-runtime.contract'
 import { onboardingRpc } from '../shared/rpc/contracts/onboarding.contract'
 import { securityRpc } from '../shared/rpc/contracts/security.contract'
 import { perfRpc } from '../shared/rpc/contracts/perf.contract'
@@ -43,6 +52,10 @@ import { gitRpc } from '../shared/rpc/contracts/git.contract'
 import { browserRpc } from '../shared/rpc/contracts/browser.contract'
 import { codeReviewRpc } from '../shared/rpc/contracts/code-review.contract'
 import { configRpc } from '../shared/rpc/contracts/config.contract'
+import { aiGroupsRpc } from '../shared/rpc/contracts/ai-groups.contract'
+import { subagentModelsRpc } from '../shared/rpc/contracts/subagent-models.contract'
+import type { SubagentModelsChangedEvent } from '../shared/types/subagent-models'
+import { GROUP_ROUTE_EVENT, type GroupRouteInfo } from '../shared/types/ai-groups-runtime'
 import { agentRpc } from '../shared/rpc/contracts/agent.contract'
 import { terminalRpc } from '../shared/rpc/contracts/terminal.contract'
 import { artifactRpc } from '../shared/rpc/contracts/artifact.contract'
@@ -51,6 +64,10 @@ import { wecomBotRpc } from '../shared/rpc/contracts/wecom-bot.contract'
 import { feishuBotRpc } from '../shared/rpc/contracts/feishu-bot.contract'
 import { gitBashRpc } from '../shared/rpc/contracts/git-bash.contract'
 import { appRpc } from '../shared/rpc/contracts/app.contract'
+import { skillsRpc } from '../shared/rpc/contracts/skills.contract'
+import { cliToolsRpc } from '../shared/rpc/contracts/cli-tools.contract'
+import { ENTERPRISE_IDENTITY_CHANGED_EVENT, enterpriseIdentityRpc } from '../shared/rpc/contracts/enterprise-identity.contract'
+import type { OrgSignInState } from '../shared/types/enterprise-identity'
 import { TEAM_IPC, TEAM_EVENTS } from '../shared/apps/team-types'
 import type {
   CreateTeamInput,
@@ -60,6 +77,8 @@ import type {
   TeamEdge,
   ProposedMember,
   TeamRunTrigger,
+  TeamRunResult,
+  EpochRoster,
   TeamTriggerInput,
 } from '../shared/apps/team-types'
 import { taskRpc } from '../shared/rpc/contracts/task.contract'
@@ -73,12 +92,15 @@ import type {
   ImageAttachment
 } from '../shared/types'
 import type { NotifyChannelsProductConfig } from '../shared/types/notification-channels'
-import type { StoreInstallProgress, StoreCapabilities, CategoryTaxonomy, DiscoverLayout, ResolvedDiscover, MyPublication, StoreCollection, StoreSignInStatus } from '../shared/store/store-types'
+import type { StoreInstallProgress, StoreCapabilities, CategoryTaxonomy, DiscoverLayout, ResolvedDiscover, MyPublication, StoreCollection, StoreSignInStatus, SkillDepInspection, CliCatalog, CliCatalogTool, CliCatalogSyncResult } from '../shared/store/store-types'
 import type { AppType, AppSpec } from '../shared/apps/spec-types'
 
 type GitRpcClient = RpcClient<typeof gitRpc>
 type CodeReviewRpcClient = RpcClient<typeof codeReviewRpc>
 type AuthRpcClient = RpcClient<typeof authRpc>
+type SkillsRpcClient = RpcClient<typeof skillsRpc>
+type CliToolsRpcClient = RpcClient<typeof cliToolsRpc>
+type EnterpriseIdentityRpcClient = RpcClient<typeof enterpriseIdentityRpc>
 
 // Seed --display-scale before the renderer's first paint. The main process
 // passes the persisted scale via additionalArguments at window creation;
@@ -97,8 +119,23 @@ type AuthRpcClient = RpcClient<typeof authRpc>
   }
 }
 
+// The theme saved in config, passed by the main process at window creation.
+// index.html's anti-flash script boots the first frame in it; its own copy in
+// localStorage can lag behind config, e.g. after a reinstall.
+{
+  const arg = process.argv.find((a) => a.startsWith('--halo-boot-theme='))
+  const theme = arg?.slice(arg.indexOf('=') + 1)
+  if (theme === 'light' || theme === 'dark' || theme === 'system') {
+    contextBridge.exposeInMainWorld('haloBootTheme', theme)
+  }
+}
+
+if (process.argv.includes('--halo-org-sign-in=1')) {
+  contextBridge.exposeInMainWorld('haloOrgSignIn', true)
+}
+
 // Type definitions for exposed API
-export interface HaloAPI extends BrowserHostBridge {
+export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRpc>, RpcClient<typeof externalRuntimeRpc> {
   // Generic Auth (provider-agnostic)
   authGetProviders: () => Promise<IpcResponse>
   authGetBuiltinProviders: () => Promise<IpcResponse>
@@ -120,7 +157,7 @@ export interface HaloAPI extends BrowserHostBridge {
   getConfigReadFailure: () => Promise<IpcResponse>
   onCredentialDecryptFailed: (callback: (data: { failures: Array<{ path: string; label: string }> }) => void) => () => void
   validateApi: (apiKey: string, apiUrl: string, provider: string, model?: string) => Promise<IpcResponse>
-  fetchModels: (apiKey: string, apiUrl: string) => Promise<IpcResponse>
+  fetchModels: (apiKey: string, apiUrl: string, modelsPath?: string) => Promise<IpcResponse>
   refreshAISourcesConfig: () => Promise<IpcResponse>
   refreshStaleModelCatalogs: () => Promise<IpcResponse>
   onModelCatalogChanged: (callback: (data: ModelCatalogChangedEvent) => void) => () => void
@@ -139,13 +176,31 @@ export interface HaloAPI extends BrowserHostBridge {
   aiSourcesAddSource: (source: unknown) => Promise<IpcResponse>
   aiSourcesUpdateSource: (sourceId: string, updates: unknown) => Promise<IpcResponse>
   aiSourcesDeleteSource: (sourceId: string) => Promise<IpcResponse>
+  aiSourcesConnectOrganizationAccount: (providerType: string) => Promise<IpcResponse>
+
+  listSubagentModels: RpcClient<typeof subagentModelsRpc>['listSubagentModels']
+  createSubagentModel: RpcClient<typeof subagentModelsRpc>['createSubagentModel']
+  updateSubagentModel: RpcClient<typeof subagentModelsRpc>['updateSubagentModel']
+  clearBuiltinSubagentModel: RpcClient<typeof subagentModelsRpc>['clearBuiltinSubagentModel']
+  deleteSubagentModel: RpcClient<typeof subagentModelsRpc>['deleteSubagentModel']
+  setSubagentModelSelectionMode: RpcClient<typeof subagentModelsRpc>['setSubagentModelSelectionMode']
+  onSubagentModelsChanged: (callback: (data: SubagentModelsChangedEvent) => void) => () => void
+
+  // Load-balancing groups
+  aiGroupsCreate: RpcClient<typeof aiGroupsRpc>['aiGroupsCreate']
+  aiGroupsUpdate: RpcClient<typeof aiGroupsRpc>['aiGroupsUpdate']
+  aiGroupsDelete: RpcClient<typeof aiGroupsRpc>['aiGroupsDelete']
+  aiGroupsHealth: RpcClient<typeof aiGroupsRpc>['aiGroupsHealth']
+  aiGroupsReleaseRest: RpcClient<typeof aiGroupsRpc>['aiGroupsReleaseRest']
+  aiGroupsRoutes: RpcClient<typeof aiGroupsRpc>['aiGroupsRoutes']
+  onAIGroupRoute: (callback: (data: GroupRouteInfo) => void) => () => void
 
   // Space
   getHaloSpace: () => Promise<IpcResponse>
   listSpaces: () => Promise<IpcResponse>
   createSpace: (input: { name: string; icon: string; color?: string; customPath?: string }) => Promise<IpcResponse>
   deleteSpace: (spaceId: string) => Promise<IpcResponse>
-  getSpace: (spaceId: string) => Promise<IpcResponse>
+  getSpace: (spaceId: string, options?: SpaceDetailsRequestOptions) => Promise<IpcResponse>
   openSpaceFolder: (spaceId: string) => Promise<IpcResponse>
   updateSpace: (spaceId: string, updates: { name?: string; icon?: string; color?: string }) => Promise<IpcResponse>
   setSpaceWorkingDir: (spaceId: string, workingDir: string) => Promise<IpcResponse>
@@ -206,7 +261,7 @@ export interface HaloAPI extends BrowserHostBridge {
   probeMcpApp: (appId: string) => Promise<{ success: boolean; result?: unknown; error?: string }>
   answerQuestion: (data: { conversationId: string; id: string; answers: Record<string, string> }) => Promise<IpcResponse>
   injectMessage: (data: AgentInjectRequest) => Promise<IpcResponse>
-  getEngineCapabilities: () => Promise<IpcResponse>
+  getEngineCapabilities: (engineId?: EngineId) => Promise<IpcResponse>
   getEngineAvailability: () => Promise<IpcResponse>
   listToolsets: (data: { spaceId: string; conversationId: string }) => Promise<IpcResponse>
   openToolset: (data: { spaceId: string; conversationId: string; toolsetId: string }) => Promise<IpcResponse>
@@ -215,7 +270,7 @@ export interface HaloAPI extends BrowserHostBridge {
   setGoal: (data: { spaceId: string; conversationId: string; goal: GoalInput | null }) => Promise<IpcResponse>
 
   // Terminal (derived from terminalRpc contract)
-  listTerminals: () => Promise<IpcResponse>
+  listTerminals: () => Promise<IpcResponse<TerminalSnapshotEntry[]>>
   createTerminal: (data: { spaceId: string; shell?: string; cwd?: string; title?: string }) => Promise<IpcResponse>
   terminalInput: (data: { sessionId: string; data: string }) => Promise<IpcResponse>
   terminalResize: (data: { sessionId: string; cols: number; rows: number }) => Promise<IpcResponse>
@@ -249,11 +304,12 @@ export interface HaloAPI extends BrowserHostBridge {
   onToolsetsRequested: (callback: (data: unknown) => void) => () => void
 
   // Tlon (knowledge base)
-  tlonCreate: (input: { name: string; icon?: string; description?: string; linkedDirs?: Array<{ path: string; label: string }> }) => Promise<IpcResponse>
+  tlonCreate: (input: { name: string; icon?: string; description?: string; linkedDirs?: Array<{ path: string; label: string }>; options?: TlonKBOptions }) => Promise<IpcResponse>
   tlonList: () => Promise<IpcResponse>
   tlonListForSpace: (spaceId: string) => Promise<IpcResponse>
   tlonGet: (kbId: string) => Promise<IpcResponse>
-  tlonUpdate: (kbId: string, updates: { name?: string; icon?: string; description?: string; status?: string }) => Promise<IpcResponse>
+  tlonUpdate: (kbId: string, updates: { name?: string; icon?: string; description?: string; status?: string; options?: TlonKBOptions | null }) => Promise<IpcResponse>
+  tlonSetGuestRead: (kbId: string, allow: boolean) => Promise<IpcResponse>
   tlonDelete: (kbId: string) => Promise<IpcResponse>
   tlonSetDefault: (kbId: string | null) => Promise<IpcResponse>
   tlonBindSpace: (kbId: string, spaceId: string) => Promise<IpcResponse>
@@ -261,7 +317,7 @@ export interface HaloAPI extends BrowserHostBridge {
   tlonBindApp: (kbId: string, appId: string) => Promise<IpcResponse>
   tlonUnbindApp: (kbId: string, appId: string) => Promise<IpcResponse>
   tlonAddLinkedDir: (kbId: string, dir: { path: string; label: string }) => Promise<IpcResponse>
-  tlonRemoveLinkedDir: (kbId: string, linkId: string) => Promise<IpcResponse>
+  tlonRemoveLinkedDir: (kbId: string, linkId: string, options?: { forget?: boolean }) => Promise<IpcResponse>
   tlonRetryLinkedDir: (kbId: string, linkId: string) => Promise<IpcResponse>
   tlonAddFiles: (kbId: string, filePaths: string[]) => Promise<IpcResponse>
   tlonListRaw: (kbId: string) => Promise<IpcResponse>
@@ -339,6 +395,7 @@ export interface HaloAPI extends BrowserHostBridge {
   // System Settings
   getAutoLaunch: () => Promise<IpcResponse>
   setAutoLaunch: (enabled: boolean) => Promise<IpcResponse>
+  getProxyRoute: () => Promise<IpcResponse<ProxyRouteInfo>>
   openLogFolder: () => Promise<IpcResponse>
   openCrashReportsFolder: () => Promise<IpcResponse<{ path: string; pending: number }>>
   relaunch: () => Promise<IpcResponse>
@@ -385,6 +442,7 @@ export interface HaloAPI extends BrowserHostBridge {
   getBrowserHomepage: () => Promise<IpcResponse>
   createBrowserView: (viewId: string, url?: string) => Promise<IpcResponse>
   onBrowserPageGone: (callback: (data: BrowserPageGone) => void) => () => void
+  onBrowserTabOpened: (callback: (data: BrowserTabOpened) => void) => () => void
   destroyBrowserView: (viewId: string) => Promise<IpcResponse>
   showBrowserView: (viewId: string, bounds: { x: number; y: number; width: number; height: number }) => Promise<IpcResponse>
   hideBrowserView: (viewId: string) => Promise<IpcResponse>
@@ -419,12 +477,17 @@ export interface HaloAPI extends BrowserHostBridge {
     tabIndex?: number
     tabPath?: string
   }) => void) => () => void
+  // The AI asks to bring something in front of the user; this client answers what it did
+  onCanvasShowRequest: (callback: (data: CanvasShowRequest) => void) => () => void
+  replyCanvasShow: (reply: CanvasShowReply) => Promise<IpcResponse>
 
   // AI Browser
   onAIBrowserActiveViewChanged: (callback: (data: AIBrowserActiveView) => void) => () => void
+  onAIBrowserPageOpened: (callback: (data: AIBrowserPageOpened) => void) => () => void
   onAIBrowserViewGone: (callback: (data: AIBrowserViewGone) => void) => () => void
   listAIBrowserLivePages: () => Promise<IpcResponse<AIBrowserLivePage[]>>
   onAIBrowserConversationReleased: (callback: (data: AIBrowserConversationReleased) => void) => () => void
+  onAIBrowserOperating: (callback: (data: AIBrowserOperating) => void) => () => void
   stopAIBrowserPage: (viewId: string, conversationId: string) => Promise<IpcResponse<AIBrowserStopResult>>
 
   // Performance Monitoring (Developer Tools)
@@ -515,6 +578,9 @@ export interface HaloAPI extends BrowserHostBridge {
   imChannelsSetInstanceApp: (instanceId: string, appId: string, expectedAppId?: string) => Promise<IpcResponse>
   imChannelsCreateInstance: (instance: unknown) => Promise<IpcResponse>
   imChannelsUnbindInstance: (instanceId: string) => Promise<IpcResponse>
+  imChannelsUpdateInstance: (instanceId: string, patch: ImChannelInstancePatch) => Promise<IpcResponse<ImChannelInstanceConfig[]>>
+  imChannelsAddInstance: (instance: ImChannelInstanceConfig) => Promise<IpcResponse<ImChannelInstanceConfig[]>>
+  imChannelsRemoveInstance: (instanceId: string) => Promise<IpcResponse<ImChannelInstanceConfig[]>>
 
   // IM Sessions
   imSessionsList: (appId?: string) => Promise<IpcResponse>
@@ -556,7 +622,8 @@ export interface HaloAPI extends BrowserHostBridge {
   appStartRun: (appId: string) => Promise<IpcResponse<import('../shared/apps/app-types').AppRunStartInfo>>
   appGetState: (appId: string) => Promise<IpcResponse>
   appGetActivity: (input: { appId: string; options?: { limit?: number; offset?: number; type?: string; since?: number; teamId?: string; epochId?: string } }) => Promise<IpcResponse>
-  appGetSession: (input: { appId: string; runId: string }) => Promise<IpcResponse>
+  /** `since` (a cursor from an earlier update, or '' for everything) returns a `TranscriptUpdate` instead of the message list. */
+  appGetSession: (input: { appId: string; runId: string; since?: string }) => Promise<IpcResponse>
   appRespondEscalation: (input: { appId: string; escalationId: string; response: EscalationResponse }) => Promise<IpcResponse>
   appGetRuns: (input: { appId: string; options?: { limit?: number; offset?: number } }) => Promise<IpcResponse<import('../shared/apps/app-types').AutomationRunWithSummary[]>>
   appGetRunStats: (input: { appId: string; window?: number }) => Promise<IpcResponse<import('../shared/apps/app-types').RunStats>>
@@ -566,12 +633,55 @@ export interface HaloAPI extends BrowserHostBridge {
   appUpdateConfig: (input: { appId: string; config: Record<string, unknown> }) => Promise<IpcResponse>
   appUpdateFrequency: (input: { appId: string; subscriptionId: string; frequency: string }) => Promise<IpcResponse>
   appUpdateOverrides: (input: { appId: string; overrides: Record<string, unknown> }) => Promise<IpcResponse>
+  appRenameTag: (input: import('../shared/apps/app-tags').RenameTagInput) => Promise<IpcResponse<{ changed: number }>>
+  appListTags: (type: import('../shared/apps/app-tags').TaggableAppType) => Promise<IpcResponse<import('../shared/apps/app-tags').TagCount[]>>
   appUpdateSpec: (input: { appId: string; specPatch: Record<string, unknown> }) => Promise<IpcResponse>
   appGetAuthorSpec: (appId: string) => Promise<IpcResponse<AppSpec | null>>
   appAdoptAuthorVersion: (input: { appId: string; entryId: string; fields: string[] }) => Promise<IpcResponse<import('../shared/apps/app-types').ActivityEntry>>
   appGrantPermission: (input: { appId: string; permission: string }) => Promise<IpcResponse>
   appRevokePermission: (input: { appId: string; permission: string }) => Promise<IpcResponse>
   appSetUpgradeStrategy: (input: { appId: string; strategy: 'auto' | 'notify' | 'manual' }) => Promise<IpcResponse>
+
+  // Skill management
+  skillsList: SkillsRpcClient['skillsList']
+  skillsRead: SkillsRpcClient['skillsRead']
+  skillsSave: SkillsRpcClient['skillsSave']
+  skillsImport: SkillsRpcClient['skillsImport']
+  skillsSetEnabled: SkillsRpcClient['skillsSetEnabled']
+  skillsMovePreview: SkillsRpcClient['skillsMovePreview']
+  skillsMove: SkillsRpcClient['skillsMove']
+  skillsCopy: SkillsRpcClient['skillsCopy']
+  skillsDelete: SkillsRpcClient['skillsDelete']
+  skillsOpenFolder: SkillsRpcClient['skillsOpenFolder']
+  skillsExport: SkillsRpcClient['skillsExport']
+  skillsRestoreLegacy: SkillsRpcClient['skillsRestoreLegacy']
+  skillsDeleteLegacy: SkillsRpcClient['skillsDeleteLegacy']
+
+  // Local command-line tools
+  cliToolsOverview: CliToolsRpcClient['cliToolsOverview']
+  cliToolsGuide: CliToolsRpcClient['cliToolsGuide']
+  cliToolsSetCurrent: CliToolsRpcClient['cliToolsSetCurrent']
+  cliToolsSetDisabled: CliToolsRpcClient['cliToolsSetDisabled']
+  cliToolsRemoveVersion: CliToolsRpcClient['cliToolsRemoveVersion']
+  cliToolsRemoveTool: CliToolsRpcClient['cliToolsRemoveTool']
+  cliToolsPickPackage: CliToolsRpcClient['cliToolsPickPackage']
+  cliToolsConfirmImport: CliToolsRpcClient['cliToolsConfirmImport']
+  cliToolsCancelImport: CliToolsRpcClient['cliToolsCancelImport']
+  cliToolsPickExternal: CliToolsRpcClient['cliToolsPickExternal']
+  cliToolsRegisterExternal: CliToolsRpcClient['cliToolsRegisterExternal']
+  cliToolsReconfirmExternal: CliToolsRpcClient['cliToolsReconfirmExternal']
+
+  // Enterprise identity (company sign-in for command-line tools)
+  enterpriseIdentityState: EnterpriseIdentityRpcClient['enterpriseIdentityState']
+  enterpriseIdentitySignIn: EnterpriseIdentityRpcClient['enterpriseIdentitySignIn']
+  enterpriseIdentityFocusSignIn: EnterpriseIdentityRpcClient['enterpriseIdentityFocusSignIn']
+  enterpriseIdentitySignOutForSwitch: EnterpriseIdentityRpcClient['enterpriseIdentitySignOutForSwitch']
+  enterpriseIdentityRetry: EnterpriseIdentityRpcClient['enterpriseIdentityRetry']
+  enterpriseIdentitySignOut: EnterpriseIdentityRpcClient['enterpriseIdentitySignOut']
+  enterpriseIdentityMailboxSavePassword: EnterpriseIdentityRpcClient['enterpriseIdentityMailboxSavePassword']
+  enterpriseIdentityMailboxForgetPassword: EnterpriseIdentityRpcClient['enterpriseIdentityMailboxForgetPassword']
+  enterpriseIdentityMailboxReconnect: EnterpriseIdentityRpcClient['enterpriseIdentityMailboxReconnect']
+  onEnterpriseIdentityChanged: (callback: (state: OrgSignInState) => void) => () => void
 
   // App Import / Export
   appExportSpec: (appId: string) => Promise<IpcResponse<{ yaml: string; filename: string }>>
@@ -598,16 +708,17 @@ export interface HaloAPI extends BrowserHostBridge {
   // Add a message to the running turn; delivered:false when no turn was in flight
   appChatInject: (input: { appId: string; conversationId: string; message: string; references?: ContentReference[] }) => Promise<IpcResponse<{ delivered: boolean; stopped?: boolean }>>
   appChatStatus: (appId: string, conversationId?: string) => Promise<IpcResponse<{ isGenerating: boolean; conversationId: string }>>
-  appChatMessages: (input: { appId: string; spaceId: string; conversationId?: string }) => Promise<IpcResponse>
+  appChatMessages: (input: { appId: string; spaceId: string; conversationId?: string }) => Promise<IpcResponse<import('../shared/types/transcript').TranscriptMessage[]> & import('../shared/apps/app-types').AppChatEngineMetadata>
   // Paged read, newest page first; messages carry thoughts:null (see appChatMessageThoughts)
-  appChatTranscript: (input: { appId: string; spaceId: string; conversationId?: string; before?: string; limit?: number; through?: string }) => Promise<IpcResponse<TranscriptPage>>
+  appChatTranscript: (input: { appId: string; spaceId: string; conversationId?: string; before?: string; limit?: number; through?: string }) => Promise<IpcResponse<import('../shared/apps/app-types').AppChatTranscriptPage>>
   appChatMessageThoughts: (input: { appId: string; spaceId: string; conversationId?: string; messageId: string }) => Promise<IpcResponse<Thought[]>>
-  appChatSessionState: (appId: string, conversationId?: string) => Promise<IpcResponse>
+  /** `since` (a `thoughtsRevision` from an earlier read, or '' at first) returns only the thoughts changed since. */
+  appChatSessionState: (appId: string, conversationId?: string, since?: string) => Promise<IpcResponse>
   appChatClear: (input: { appId: string; spaceId: string; conversationId?: string }) => Promise<IpcResponse>
   appChatRestart: (appId: string) => Promise<IpcResponse<{ sessionsClosed: number }>>
   appChatsClearable: (appId: string) => Promise<IpcResponse<{ total: number; im: number; teamIm: number }>>
   appChatsClearAll: (appId: string) => Promise<IpcResponse<{ cleared: number; failed: number }>>
-  appImChatMessages: (input: { appId: string; spaceId: string; channel: string; chatType: 'direct' | 'group'; chatId: string }) => Promise<IpcResponse>
+  appImChatMessages: (input: { appId: string; spaceId: string; channel: string; chatType: 'direct' | 'group'; chatId: string }) => Promise<IpcResponse<import('../shared/types/transcript').TranscriptMessage[]> & import('../shared/apps/app-types').AppChatEngineMetadata>
   appImChatClear: (input: { appId: string; spaceId: string; channel: string; chatType: 'direct' | 'group'; chatId: string }) => Promise<IpcResponse>
   appImChatStop: (input: { appId: string; channel: string; chatType: 'direct' | 'group'; chatId: string }) => Promise<IpcResponse<{ stopped: boolean }>>
 
@@ -641,7 +752,7 @@ export interface HaloAPI extends BrowserHostBridge {
   teamRemoveMember: (input: { teamId: string; appId: string }) => Promise<IpcResponse>
   teamSetEdges: (input: { teamId: string; edges: TeamEdge[] }) => Promise<IpcResponse>
   teamProposeMembers: (input: { goal: string; owningSpaceId: string }) => Promise<IpcResponse>
-  teamRun: (teamId: string, trigger?: TeamRunTrigger) => Promise<IpcResponse>
+  teamRun: (teamId: string, trigger?: TeamRunTrigger, instruction?: string) => Promise<IpcResponse<TeamRunResult>>
   teamPause: (teamId: string) => Promise<IpcResponse>
   teamGetDetail: (teamId: string) => Promise<IpcResponse>
   /** Triggers (team as a first-class triggerable entity). */
@@ -660,6 +771,7 @@ export interface HaloAPI extends BrowserHostBridge {
   teamListEpochs: (teamId: string) => Promise<IpcResponse>
   /** Tasks/findings/members snapshot for one past run. */
   teamEpochBoard: (input: { teamId: string; epochId: string }) => Promise<IpcResponse>
+  teamEpochRoster: (input: { teamId: string; epochId: string }) => Promise<IpcResponse<EpochRoster | null>>
   /** Products produced during one specific run. */
   teamEpochArtifacts: (input: { teamId: string; epochId: string }) => Promise<IpcResponse>
   teamToolAudit: (input: { teamId: string; appId?: string; limit?: number }) => Promise<IpcResponse>
@@ -683,12 +795,12 @@ export interface HaloAPI extends BrowserHostBridge {
   teamRevokeInvite: (input: { jti: string }) => Promise<IpcResponse>
   /** Remote office: join an office hosted elsewhere, bringing local members (joiner). */
   teamJoinOffice: (input: { officeId: string; serverUrl: string; inviteToken: string; bringAppIds: string[] }) => Promise<IpcResponse>
-  /** Remote office: leave a joined office, removing the local shadow (joiner). */
-  teamLeaveOffice: (input: { officeId: string }) => Promise<IpcResponse>
+  /** Remote office: leave a joined office, removing the local shadow (joiner); with `appIds`, take only those members out. */
+  teamLeaveOffice: (input: { officeId: string; appIds?: string[] }) => Promise<IpcResponse>
   /** Send a message to a remote member via the office owner (team wake). */
   teamSendToMember: (input: { teamId: string; appId: string; epochId: string; message: string; images?: ImageAttachment[]; thinkingEnabled?: boolean; spaceId?: string; references?: ContentReference[] }) => Promise<IpcResponse>
   /** Stop a member's running turn, wherever that member runs. */
-  teamStopMember: (input: { teamId: string; appId: string; epochId?: string }) => Promise<IpcResponse>
+  teamStopMember: (input: { teamId: string; appId: string; epochId: string }) => Promise<IpcResponse>
   /** Conversations (office-shared session objects). */
   teamListConversations: (teamId: string) => Promise<IpcResponse>
   teamOpenConversation: (input: { teamId: string; title?: string; memberAppId?: string }) => Promise<IpcResponse>
@@ -737,8 +849,8 @@ export interface HaloAPI extends BrowserHostBridge {
   storePreviewUpgrade: (input: { appId: string }) => Promise<IpcResponse<import('../shared/apps/app-types').SpecUpgradeOutcome>>
   storePublish: (input: { appId: string; author?: string; version?: string; changelog?: string; category?: string; name?: string; description?: string; tags?: string[] }) => Promise<IpcResponse>
   storePublishPreview: (input: { appId: string; author?: string; name?: string }) => Promise<IpcResponse<{ slug: string; localVersion: string; storeVersion: string | null }>>
-  storeInspectSkillDeps: (input: { appId: string }) => Promise<IpcResponse<Array<{ id: string; declaredBundled: boolean; resolvable: boolean; installed: boolean; appId: string | null; storeName: string | null }>>>
-  storeInspectSkillDepsForSpec: (input: { spec: AppSpec }) => Promise<IpcResponse<Array<{ id: string; declaredBundled: boolean; resolvable: boolean; installed: boolean; appId: string | null; storeName: string | null }>>>
+  storeInspectSkillDeps: (input: { appId: string }) => Promise<IpcResponse<SkillDepInspection[]>>
+  storeInspectSkillDepsForSpec: (input: { spec: AppSpec }) => Promise<IpcResponse<SkillDepInspection[]>>
   storeFindAppByPublishSlug: (input: { slug: string; type?: AppType; author?: string }) => Promise<IpcResponse<{ appId: string | null }>>
   storeExportDhpkg: (input: { appId: string }) => Promise<IpcResponse<{ path: string }>>
   storeExportSkill: (input: { appId: string }) => Promise<IpcResponse<{ path: string }>>
@@ -752,6 +864,9 @@ export interface HaloAPI extends BrowserHostBridge {
   storeGetSignInStatus: () => Promise<IpcResponse<StoreSignInStatus>>
   storeGetMyPublications: () => Promise<IpcResponse<MyPublication[]>>
   storeUnpublish: (input: { slug: string }) => Promise<IpcResponse<null>>
+  storeGetCliCatalog: () => Promise<IpcResponse<CliCatalog>>
+  storeInstallCliTool: (input: { id: string; version: string }) => Promise<IpcResponse<CliCatalogTool>>
+  storeSyncCliCatalog: (input?: { force?: boolean }) => Promise<IpcResponse<CliCatalogSyncResult | null>>
   storeIgnoreVersion: (input: { appId: string; version: string }) => Promise<IpcResponse<null>>
   onStoreSyncStatusChanged: (callback: (data: { registryId: string; status: string; appCount: number; error?: string }) => void) => () => void
   onStoreUpgradeAvailable: (callback: (data: { appId: string; currentVersion: string; latestVersion: string; strategy: 'auto' | 'notify' | 'manual'; severity: 'patch' | 'minor' | 'major' }) => void) => () => void
@@ -770,6 +885,8 @@ export interface HaloAPI extends BrowserHostBridge {
 
   // Git (changes view): repositories of a space, status, change lists, writes
   gitListRepositories: GitRpcClient['gitListRepositories']
+  gitDiscoverRepository: GitRpcClient['gitDiscoverRepository']
+  gitOpenRepository: GitRpcClient['gitOpenRepository']
   gitGetStatus: GitRpcClient['gitGetStatus']
   gitGetChanges: GitRpcClient['gitGetChanges']
   gitGetFileContents: GitRpcClient['gitGetFileContents']
@@ -865,12 +982,18 @@ const api: HaloAPI = {
   // Typed-RPC-derived bindings (see shared/rpc/contracts). Channel names and
   // argument shapes come from the contract — no manual sync needed.
   ...bindRpc(modelCapabilitiesRpc),
+  ...bindRpc(ccRuntimeRpc),
+  ...bindRpc(externalRuntimeRpc),
 
   // Generic Auth (provider-agnostic)
   ...bindRpc(authRpc),
 
   // Config + AI Sources CRUD (derived from configRpc contract)
   ...bindRpc(configRpc),
+  ...bindRpc(aiGroupsRpc),
+  ...bindRpc(subagentModelsRpc),
+  onSubagentModelsChanged: (callback) => createEventListener('subagent-models:changed', callback),
+  onAIGroupRoute: (callback) => createEventListener(GROUP_ROUTE_EVENT, callback),
   onCredentialDecryptFailed: (callback) => createEventListener('credential:decrypt-failed', callback),
   onModelCatalogChanged: (callback) => createEventListener('ai-sources:catalog-changed', callback),
 
@@ -971,6 +1094,7 @@ const api: HaloAPI = {
   getBrowserHomepage: () => ipcRenderer.invoke('browser:get-homepage'),
   createBrowserView: (viewId, url) => ipcRenderer.invoke('browser:create', { viewId, url }),
   onBrowserPageGone: (callback) => createEventListener('browser:page-gone', callback),
+  onBrowserTabOpened: (callback) => createEventListener('browser:tab-opened', callback),
   destroyBrowserView: (viewId) => ipcRenderer.invoke('browser:destroy', { viewId }),
   showBrowserView: (viewId, bounds) => ipcRenderer.invoke('browser:show', { viewId, bounds }),
   hideBrowserView: (viewId) => ipcRenderer.invoke('browser:hide', { viewId }),
@@ -994,12 +1118,16 @@ const api: HaloAPI = {
   // Canvas Tab Menu (native Electron menu)
   showCanvasTabContextMenu: (options) => ipcRenderer.invoke('canvas:show-tab-context-menu', options),
   onCanvasTabAction: (callback) => createEventListener('canvas:tab-action', callback),
+  onCanvasShowRequest: (callback) => createEventListener('canvas:show-request', callback),
+  replyCanvasShow: (reply) => ipcRenderer.invoke('canvas:show-reply', reply),
 
   // AI Browser - active view change / view gone notifications from main process
   onAIBrowserActiveViewChanged: (callback) => createEventListener('ai-browser:active-view-changed', callback),
+  onAIBrowserPageOpened: (callback) => createEventListener('ai-browser:page-opened', callback),
   onAIBrowserViewGone: (callback) => createEventListener('ai-browser:view-gone', callback),
   listAIBrowserLivePages: () => ipcRenderer.invoke('ai-browser:list-live-pages'),
   onAIBrowserConversationReleased: (callback) => createEventListener('ai-browser:conversation-released', callback),
+  onAIBrowserOperating: (callback) => createEventListener('ai-browser:operating', callback),
   stopAIBrowserPage: (viewId, conversationId) => ipcRenderer.invoke('ai-browser:stop-page', { viewId, conversationId }),
 
   // Performance Monitoring (Developer Tools)
@@ -1067,6 +1195,10 @@ const api: HaloAPI = {
 
   // Apps Management + Import/Export + Chat (all derived from appRpc contract)
   ...bindRpc(appRpc),
+  ...bindRpc(skillsRpc),
+  ...bindRpc(cliToolsRpc),
+  ...bindRpc(enterpriseIdentityRpc),
+  onEnterpriseIdentityChanged: (callback) => createEventListener(ENTERPRISE_IDENTITY_CHANGED_EVENT, callback),
 
   // App Event Listeners
   onAppStatusChanged: (callback) => createEventListener('app:status_changed', callback),
@@ -1092,7 +1224,7 @@ const api: HaloAPI = {
   teamRemoveMember: (input) => ipcRenderer.invoke(TEAM_IPC.removeMember, input),
   teamSetEdges: (input) => ipcRenderer.invoke(TEAM_IPC.setEdges, input),
   teamProposeMembers: (input) => ipcRenderer.invoke(TEAM_IPC.proposeMembers, input),
-  teamRun: (teamId, trigger) => ipcRenderer.invoke(TEAM_IPC.run, teamId, trigger),
+  teamRun: (teamId, trigger, instruction) => ipcRenderer.invoke(TEAM_IPC.run, teamId, trigger, instruction),
   teamPause: (teamId) => ipcRenderer.invoke(TEAM_IPC.pause, teamId),
   teamGetDetail: (teamId) => ipcRenderer.invoke(TEAM_IPC.getDetail, teamId),
   teamListArtifacts: (teamId) => ipcRenderer.invoke(TEAM_IPC.listArtifacts, teamId),
@@ -1103,6 +1235,7 @@ const api: HaloAPI = {
   teamChatMessages: (input) => ipcRenderer.invoke('team:chat-messages', input),
   teamListEpochs: (teamId) => ipcRenderer.invoke('team:list-epochs', teamId),
   teamEpochBoard: (input) => ipcRenderer.invoke('team:epoch-board', input),
+  teamEpochRoster: (input) => ipcRenderer.invoke('team:epoch-roster', input),
   teamEpochArtifacts: (input) => ipcRenderer.invoke('team:epoch-artifacts', input),
   teamToolAudit: (input) => ipcRenderer.invoke('team:tool-audit', input),
   teamGenerateInvite: (input) => ipcRenderer.invoke(TEAM_IPC.generateInvite, input),
@@ -1203,20 +1336,23 @@ const platformInfo = {
   platform: process.platform as 'darwin' | 'win32' | 'linux',
   isMac: process.platform === 'darwin',
   isWindows: process.platform === 'win32',
-  isLinux: process.platform === 'linux'
+  isLinux: process.platform === 'linux',
+  systemVersion: process.getSystemVersion()
 }
 
 contextBridge.exposeInMainWorld('platform', platformInfo)
 
-// TypeScript declaration for window.halo and window.platform
 declare global {
   interface Window {
     halo: HaloAPI
+    haloOrgSignIn?: true
     platform: {
       platform: 'darwin' | 'win32' | 'linux'
       isMac: boolean
       isWindows: boolean
       isLinux: boolean
+      /** OS version, e.g. "26.1.0" on macOS. */
+      systemVersion?: string
     }
   }
 }

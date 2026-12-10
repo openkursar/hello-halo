@@ -14,6 +14,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import type { Response as ExpressResponse } from 'express'
 import { CLAUDE_CODE_USER_AGENT } from '../../../src/main/openai-compat-router/utils/claude-code-identity'
+import { describeAgentError } from '../../../src/renderer/components/chat/agent-error-text'
+import { modelFetchFailureFromResponse } from '../../../src/shared/model-fetch-error'
+import { describeEndedStream } from '../../../src/main/services/api-validator-failure'
+import { accountReason, gatewayRefusal, privateDiagnostics } from './gateway-refusal.fixture'
 
 const runInterceptors = vi.fn()
 vi.mock('../../../src/main/openai-compat-router/interceptors', () => ({
@@ -209,6 +213,59 @@ beforeEach(() => {
 })
 
 describe('handleMessagesRequest dispatch', () => {
+  it('strips images from an Anthropic text-only request without reusing its original raw body', async () => {
+    const actual = await vi.importActual<typeof import('../../../src/main/openai-compat-router/interceptors')>('../../../src/main/openai-compat-router/interceptors')
+    runInterceptors.mockImplementation(actual.runInterceptors)
+    proxyFetch.mockResolvedValue(fakeResponse({ ok: true, text: '{"ok":true}' }))
+    const req = anthReq({ messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'screenshot', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'original-image' } }] }] }] })
+    const rawBody = Buffer.from(JSON.stringify(req))
+    await handleMessagesRequest(req, baseConfig({ apiType: 'anthropic_passthrough', visionOverride: false }), makeRes() as unknown as ExpressResponse, { rawBody })
+    const sent = String(proxyFetch.mock.calls[0][1].body)
+    expect(sent).not.toContain('original-image')
+    expect(sent).toContain('current model cannot view images')
+    expect(JSON.stringify(req)).toBe(rawBody.toString())
+  })
+
+  it.each([undefined, true])('keeps Anthropic raw-body forwarding when vision capability is %s', async visionOverride => {
+    const actual = await vi.importActual<typeof import('../../../src/main/openai-compat-router/interceptors')>('../../../src/main/openai-compat-router/interceptors')
+    runInterceptors.mockImplementation(actual.runInterceptors)
+    proxyFetch.mockResolvedValue(fakeResponse({ ok: true, text: '{"ok":true}' }))
+    const req = anthReq({ messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'url', url: 'https://example.test/image.png' } }] }] })
+    const rawBody = Buffer.from(JSON.stringify(req))
+    await handleMessagesRequest(req, baseConfig({ apiType: 'anthropic_passthrough', visionOverride }), makeRes() as unknown as ExpressResponse, { rawBody })
+    expect(proxyFetch.mock.calls[0][1].body).toBe(rawBody)
+  })
+
+  it('keeps raw-body forwarding for an Anthropic text-only request with no images', async () => {
+    const actual = await vi.importActual<typeof import('../../../src/main/openai-compat-router/interceptors')>('../../../src/main/openai-compat-router/interceptors')
+    runInterceptors.mockImplementation(actual.runInterceptors)
+    proxyFetch.mockResolvedValue(fakeResponse({ ok: true, text: '{"ok":true}' }))
+    const req = anthReq()
+    const rawBody = Buffer.from(JSON.stringify(req))
+    await handleMessagesRequest(req, baseConfig({ apiType: 'anthropic_passthrough', visionOverride: false }), makeRes() as unknown as ExpressResponse, { rawBody })
+    expect(proxyFetch.mock.calls[0][1].body).toBe(rawBody)
+  })
+
+  it.each(['chat_completions', 'responses'])('leaves non-vision image handling to the existing %s converter', async apiType => {
+    const actual = await vi.importActual<typeof import('../../../src/main/openai-compat-router/interceptors')>('../../../src/main/openai-compat-router/interceptors')
+    runInterceptors.mockImplementation(actual.runInterceptors)
+    convertAnthropicToOpenAIResponses.mockReturnValue({ request: { model: 'x', input: [] } })
+    convertOpenAIResponsesToAnthropic.mockReturnValue({ type: 'message', content: [] })
+    proxyFetch.mockResolvedValue(fakeResponse({ ok: true }))
+    const req = anthReq({ messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'original-image' } }] }] })
+    await handleMessagesRequest(req, baseConfig({ apiType, visionOverride: false }), makeRes() as unknown as ExpressResponse)
+    expect(runInterceptors.mock.calls[0][1]).toMatchObject({ stripImages: false })
+    const convert = apiType === 'responses' ? convertAnthropicToOpenAIResponses : convertAnthropicToOpenAIChat
+    expect(convert.mock.calls[0][0].messages).toBe((req as { messages: unknown }).messages)
+    expect(convert.mock.calls[0][1]).toMatchObject({ visionOverride: false })
+  })
+
+  it('leaves Kiro requests outside the passthrough image policy', async () => {
+    runInterceptors.mockResolvedValue({ intercepted: true, responded: true })
+    await handleMessagesRequest(anthReq(), baseConfig({ apiType: 'kiro', visionOverride: false }), makeRes() as unknown as ExpressResponse)
+    expect(runInterceptors.mock.calls[0][1]).toMatchObject({ stripImages: false })
+  })
+
   it('routes anthropic_passthrough to the passthrough handler (proxyFetch, no conversion)', async () => {
     const req = anthReq()
     runInterceptors.mockResolvedValue({ intercepted: false, request: req })
@@ -224,6 +281,14 @@ describe('handleMessagesRequest dispatch', () => {
     expect(proxyFetch).toHaveBeenCalledTimes(1)
     expect(handleKiroRequest).not.toHaveBeenCalled()
     expect(convertAnthropicToOpenAIChat).not.toHaveBeenCalled()
+  })
+
+  it('passes Kiro separate header and full-response deadlines', async () => {
+    const res = makeRes()
+    await handleMessagesRequest(anthReq(), baseConfig({ apiType: 'kiro' }), res as unknown as ExpressResponse, {
+      timeoutMs: 600_000, headersTimeoutMs: 90_000,
+    })
+    expect(handleKiroRequest.mock.calls[0][3]).toEqual({ timeoutMs: 600_000, headersTimeoutMs: 90_000 })
   })
 
   it('routes kiro to the kiro adapter', async () => {
@@ -257,6 +322,31 @@ describe('handleMessagesRequest dispatch', () => {
     expect(convertAnthropicToOpenAIChat).toHaveBeenCalledTimes(1)
     expect(convertOpenAIChatToAnthropic).toHaveBeenCalledTimes(1)
     expect(handleKiroRequest).not.toHaveBeenCalled()
+  })
+
+  it.each(['authorization', 'Authorization'])('sends a provider %s as the only credential header on the conversion path', async name => {
+    proxyFetch.mockResolvedValue(fakeResponse({ ok: true, json: { id: 'x' } }))
+
+    await handleMessagesRequest(
+      anthReq(),
+      baseConfig({ apiType: 'chat_completions', headers: { [name]: 'Bearer provider' } }),
+      makeRes() as unknown as ExpressResponse,
+    )
+
+    const sent = proxyFetch.mock.calls[0][1].headers as Record<string, string>
+    expect(Object.entries(sent).filter(([key]) => key.toLowerCase() === 'authorization')).toEqual([[name, 'Bearer provider']])
+  })
+
+  it('adds the account key as Authorization when the provider sends none', async () => {
+    proxyFetch.mockResolvedValue(fakeResponse({ ok: true, json: { id: 'x' } }))
+
+    await handleMessagesRequest(
+      anthReq(),
+      baseConfig({ apiType: 'chat_completions', headers: { 'x-other': '1' } }),
+      makeRes() as unknown as ExpressResponse,
+    )
+
+    expect(proxyFetch.mock.calls[0][1].headers).toMatchObject({ Authorization: 'Bearer sk-test', 'x-other': '1' })
   })
 
   it('keeps account-scoped capabilities attached to both an initial Responses request and its retry', async () => {
@@ -625,6 +715,211 @@ describe('upstream error mapping', () => {
   })
 })
 
+describe('upstream error pages', () => {
+  const TOMCAT_404 = '<!doctype html><html lang="en"><head><title>HTTP Status 404 – Not Found</title>'
+    + '<style type="text/css">h1 {color:white}</style></head><body><h1>HTTP Status 404 – Not Found</h1>'
+    + `<p><b>Description</b> ${'The origin server did not find a current representation for the target resource. '.repeat(4)}</p>`
+    + '<h3>Apache Tomcat/9.0.65</h3></body></html>'
+  const GATEWAY_REFUSAL = 'ip blacklist denied: source IP 192.0.2.44 is blocked on this gateway. The test gateway does not serve office or development networks; use a key issued for the office gateway at http://198.51.100.7:8080/ instead, or contact the gateway administrator.'
+
+  async function relay(status: number, text: string, contentType: string, apiType: 'chat_completions' | 'anthropic_passthrough') {
+    const req = anthReq()
+    runInterceptors.mockResolvedValue({ intercepted: false, request: req })
+    proxyFetch.mockResolvedValue(fakeResponse({ ok: false, status, headers: { 'content-type': contentType }, text }))
+    const res = makeRes()
+    await handleMessagesRequest(
+      req,
+      baseConfig(apiType === 'anthropic_passthrough' ? { apiType, url: 'https://third-party/v1/messages' } : { apiType }),
+      res as unknown as ExpressResponse,
+    )
+    return res
+  }
+
+  it.each(['chat_completions', 'anthropic_passthrough'] as const)('answers a %s error page with its summary, not its markup', async (apiType) => {
+    const res = await relay(404, TOMCAT_404, 'text/html;charset=utf-8', apiType)
+
+    expect(res.statusCode).toBe(404)
+    expect(res.headers['content-type']).toBe('application/json')
+    expect(res.jsonBody).toEqual({
+      type: 'error',
+      error: { type: 'not_found_error', message: 'HTTP Status 404 – Not Found' },
+    })
+  })
+
+  it.each(['chat_completions', 'anthropic_passthrough'] as const)('redacts the account key before a %s error page is summarised', async (apiType) => {
+    const key = 'sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+    for (const padding of [150, 185, 195, 199, 205]) {
+      const req = anthReq()
+      runInterceptors.mockResolvedValue({ intercepted: false, request: req })
+      proxyFetch.mockResolvedValue(fakeResponse({
+        ok: false,
+        status: 401,
+        headers: { 'content-type': 'text/html' },
+        text: `<html><body><p>${'x'.repeat(padding)} your key ${key} is invalid</p></body></html>`,
+      }))
+      const res = makeRes()
+      await handleMessagesRequest(
+        req,
+        baseConfig(apiType === 'anthropic_passthrough' ? { apiType, key, url: 'https://third-party/v1/messages' } : { apiType, key }),
+        res as unknown as ExpressResponse,
+      )
+      expect((res.jsonBody as { error: { message: string } }).error.message).not.toMatch(/sk-A|ABCD/)
+    }
+  })
+
+  it('keeps the upstream status of a passthrough error page the error types do not name', async () => {
+    const res = await relay(502, '<html><body><h1>502 Bad Gateway</h1></body></html>', 'text/html', 'anthropic_passthrough')
+
+    expect(res.statusCode).toBe(502)
+    expect((res.jsonBody as { error: { message: string } }).error.message).toBe('502 Bad Gateway')
+  })
+
+  it('falls back to the status line for a page with no text', async () => {
+    const res = await relay(503, '<html><head></head><body></body></html>', 'text/html', 'chat_completions')
+
+    expect((res.jsonBody as { error: { message: string } }).error.message).toBe('HTTP 503')
+  })
+
+  it('still relays a plain-text refusal whole', async () => {
+    const res = await relay(403, GATEWAY_REFUSAL, 'text/plain;charset=UTF-8', 'chat_completions')
+
+    expect(res.statusCode).toBe(403)
+    expect((res.jsonBody as { error: { type: string; message: string } }).error).toEqual({
+      type: 'permission_error',
+      message: GATEWAY_REFUSAL,
+    })
+  })
+
+  it('still forwards a passthrough error body that is not a page untouched', async () => {
+    const res = await relay(403, GATEWAY_REFUSAL, 'text/plain;charset=UTF-8', 'anthropic_passthrough')
+
+    expect(res.statusCode).toBe(403)
+    expect(res.ended).toBe(GATEWAY_REFUSAL)
+  })
+})
+
+describe('the account key stays out of logs and error replies', () => {
+  const KEY = 'sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+  const leak = /sk-A|ABCD/
+
+  function capture() {
+    const logged: unknown[][] = []
+    for (const method of ['log', 'warn', 'error'] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => { logged.push(args) })
+    }
+    return () => JSON.stringify(logged)
+  }
+
+  it.each(['chat_completions', 'anthropic_passthrough'] as const)('keeps the same refusal safe in the catalog, validation, chat and ordinary %s logs', async (apiType) => {
+    const logs = capture()
+    const other = Array.from({ length: 40 }, (_, id) => ({ id, code: 'unchanged' }))
+    const body = JSON.stringify({ type: 'error', error: { type: 'permission_error', message: gatewayRefusal, details: [{ detail: gatewayRefusal }, ...other] } })
+    proxyFetch.mockResolvedValue(fakeResponse({ ok: false, status: 403, text: body }))
+    const res = makeRes()
+    await handleMessagesRequest(anthReq(), baseConfig({ apiType, key: KEY }), res as unknown as ExpressResponse)
+    const wire = res.ended ?? JSON.stringify(res.jsonBody)
+    const payload = JSON.parse(wire)
+    const preview = describeAgentError(`API Error: 403 ${wire}`, key => key).text
+    const card = modelFetchFailureFromResponse(403, body, KEY).detail
+    const validation = describeEndedStream({ status: 403, reason: gatewayRefusal }, KEY)?.detail
+    for (const output of [wire, preview, card, validation, logs()]) {
+      expect.soft(output).toContain(accountReason)
+      expect.soft(output).not.toMatch(privateDiagnostics)
+    }
+    if (apiType === 'anthropic_passthrough') {
+      expect(payload.error.details[0].detail).toBe(payload.error.message)
+      expect(payload.error.details.slice(1)).toEqual(other)
+    }
+  })
+
+  it.each([180, 195, 199, 480, 495, 499])('redacts the key before the logged part of a reply is cut (key at %i)', async (padding) => {
+    const logs = capture()
+    const req = anthReq()
+    runInterceptors.mockResolvedValue({ intercepted: false, request: req })
+    proxyFetch.mockResolvedValue(fakeResponse({ ok: false, status: 401, headers: { 'content-type': 'text/plain' }, text: `${'x'.repeat(padding)}${KEY} was refused` }))
+    const res = makeRes()
+
+    await handleMessagesRequest(req, baseConfig({ apiType: 'chat_completions', key: KEY }), res as unknown as ExpressResponse)
+
+    expect(logs()).not.toMatch(leak)
+    expect(logs()).toContain('upstream_error_detail')
+    expect(JSON.stringify(res.jsonBody)).not.toMatch(leak)
+  })
+
+  it('redacts the key from the log of a request the upstream asked to be sent again as a stream', async () => {
+    const logs = capture()
+    const req = anthReq()
+    runInterceptors.mockResolvedValue({ intercepted: false, request: req })
+    proxyFetch
+      .mockResolvedValueOnce(fakeResponse({ ok: false, status: 400, text: 'stream must be set to true' }))
+      .mockResolvedValueOnce(fakeResponse({ ok: false, status: 401, text: `${'x'.repeat(195)}${KEY} was refused` }))
+    const res = makeRes()
+
+    await handleMessagesRequest(req, baseConfig({ apiType: 'chat_completions', key: KEY }), res as unknown as ExpressResponse)
+
+    expect(logs()).toContain('retry=true')
+    expect(logs()).not.toMatch(leak)
+    expect(JSON.stringify(res.jsonBody)).not.toMatch(leak)
+  })
+
+  it('redacts the key from the log and the forwarded body of a passthrough error', async () => {
+    const logs = capture()
+    const req = anthReq()
+    runInterceptors.mockResolvedValue({ intercepted: false, request: req })
+    proxyFetch.mockResolvedValue(fakeResponse({ ok: false, status: 401, headers: { 'content-type': 'text/plain' }, text: `${'x'.repeat(195)}${KEY} was refused` }))
+    const res = makeRes()
+
+    await handleMessagesRequest(req, baseConfig({ apiType: 'anthropic_passthrough', key: KEY, url: 'https://third-party/v1/messages' }), res as unknown as ExpressResponse)
+
+    expect(logs()).not.toMatch(leak)
+    expect(res.ended).not.toMatch(leak)
+    expect(res.ended).toContain('[REDACTED]')
+  })
+})
+
+describe('request logs name the host, never the address or the challenge', () => {
+  function capture() {
+    const logged: unknown[][] = []
+    for (const method of ['log', 'warn', 'error'] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => { logged.push(args) })
+    }
+    return () => JSON.stringify(logged)
+  }
+  const url = 'https://user:pw@upstream.example:8443/private/path/v1/chat/completions'
+  const challenge = 'Bearer realm="gateway", error="invalid_token", error_description="token sk-leaked-credential expired"'
+
+  it.each(['chat_completions', 'anthropic_passthrough'] as const)('on a refused %s request', async (apiType) => {
+    const logs = capture()
+    const req = anthReq()
+    runInterceptors.mockResolvedValue({ intercepted: false, request: req })
+    proxyFetch.mockResolvedValue(fakeResponse({ ok: false, status: 401, headers: { 'www-authenticate': challenge }, text: 'refused' }))
+
+    await handleMessagesRequest(
+      req,
+      baseConfig(apiType === 'anthropic_passthrough' ? { apiType, url: 'https://user:pw@upstream.example:8443/private/path/v1/messages' } : { apiType, url }),
+      makeRes() as unknown as ExpressResponse,
+    )
+
+    expect(logs()).toContain('host=upstream.example:8443')
+    expect(logs()).toContain('auth_challenge=Bearer error=invalid_token')
+    expect(logs()).not.toMatch(/user:pw|private\/path|sk-leaked-credential|error_description|realm/)
+  })
+
+  it('on a request that goes through', async () => {
+    const logs = capture()
+    const req = anthReq()
+    runInterceptors.mockResolvedValue({ intercepted: false, request: req })
+    proxyFetch.mockResolvedValue(fakeResponse({ ok: true, json: { id: 'x' } }))
+    convertOpenAIChatToAnthropic.mockReturnValue({ id: 'x', type: 'message', role: 'assistant', content: [], model: 'm', stop_reason: 'end_turn', usage: { input_tokens: 0, output_tokens: 0 } })
+
+    await handleMessagesRequest(req, baseConfig({ apiType: 'chat_completions', url }), makeRes() as unknown as ExpressResponse)
+
+    expect(logs()).toContain('upstream_ok')
+    expect(logs()).toContain('host=upstream.example:8443')
+    expect(logs()).not.toMatch(/user:pw|private\/path/)
+  })
+})
+
 describe('retry headers on error replies', () => {
   async function relay(upstream: { status: number; body: unknown; headers?: Record<string, string> }, apiType = 'chat_completions') {
     const req = anthReq()
@@ -666,12 +961,48 @@ describe('retry headers on error replies', () => {
     expect(res.headers['retry-after']).toBeUndefined()
   })
 
+  describe.each(['chat_completions', 'anthropic_passthrough'])('%s retry decisions before display sanitization', apiType => {
+    it.each([
+      { label: 'separate error code', body: { code: 'insufficient_quota', message: 'Request refused' }, stopped: true },
+      { label: 'gateway type outside the message', body: { type: 'billing_error', message: 'Request refused' }, stopped: true },
+      { label: 'reason after the preview limit', body: { error: { type: 'rate_limit_error', message: `${'Please try again. '.repeat(40)}Insufficient balance` } }, stopped: true },
+      { label: 'transient rate limit with diagnostic counters', body: { error: { type: 'rate_limit_error', message: 'Too many requests' }, diagnostics: { quotaRemaining: 40 } }, stopped: false },
+    ])('uses the full failure: $label', async ({ body, stopped }) => {
+      const res = await relay({ status: 429, body, headers: { 'retry-after': '30' } }, apiType)
+      expect(res.statusCode).toBe(429)
+      expect(res.headers['x-should-retry']).toBe(stopped ? 'false' : undefined)
+      expect(res.headers['retry-after']).toBeUndefined()
+      const reply = res.ended ? JSON.parse(res.ended) : res.jsonBody
+      expect((reply.error?.message ?? reply.message).length).toBeLessThanOrEqual(400)
+    })
+  })
+
   it('leaves an ordinary rate limit retryable on the client\'s own backoff', async () => {
     const res = await relay({ status: 429, body: { error: { type: 'rate_limit_error', message: 'Too many requests' } } })
 
     expect(res.statusCode).toBe(429)
     expect(res.headers['x-should-retry']).toBeUndefined()
     expect(res.headers['retry-after']).toBeUndefined()
+  })
+
+  it.each([
+    { status: 429, error: { type: 'rate_limit_error', message: 'Credits limit exceeded' } },
+    { status: 400, error: { type: 'budget_exceeded', message: 'Budget has been exceeded! Current cost: 12.5, Max budget: 10.0' } },
+    { status: 400, error: { type: 'auth_error', message: 'Authentication Error - ExceededBudget: User=u1 over budget. Spend=10.2, Budget=10.0' } },
+  ])('tells the client not to retry a gateway budget that is used up: $error.message', async ({ status, error }) => {
+    const res = await relay({ status, body: { error } })
+
+    expect(res.statusCode).toBe(status)
+    expect(res.headers['x-should-retry']).toBe('false')
+  })
+
+  it.each([
+    { status: 429, error: { type: 'rate_limit_error', message: 'Rate limit exceeded: 60 requests per minute' } },
+    { status: 400, error: { type: 'invalid_request_error', message: '`max_tokens` must be greater than `thinking.budget_tokens`' } },
+  ])('does not take a passing limit or a token budget for a used-up budget: $error.message', async ({ status, error }) => {
+    const res = await relay({ status, body: { error } })
+
+    expect(res.headers['x-should-retry']).toBeUndefined()
   })
 
   it.each(['chat_completions', 'anthropic_passthrough'])(
@@ -729,6 +1060,16 @@ describe('retry headers on error replies', () => {
     },
   )
 
+  it('passthrough: masks secondary credentials in nested diagnostics without changing unrelated fields', async () => {
+    const privateNames = ['api_key', 'apiKey', 'authorization', 'token', 'secret', 'password', 'cookie', 'copilot-session-token', 'accessToken', 'auth_token', 'client-secret', 'x-amz-signature', 'pwd']
+    const credentials = Object.fromEntries(privateNames.map(name => [name, `secondary-${name}`]))
+    const publicFields = { tokenCount: 17, keyId: 'reference', reason: 'Retry tomorrow' }
+    const body = { error: { message: 'Account disabled' }, diagnostics: [{ ...credentials, ...publicFields }] }
+    const res = await relay({ status: 403, body }, 'anthropic_passthrough')
+    expect(JSON.parse(res.ended!)).toEqual({ error: body.error, diagnostics: [{ ...Object.fromEntries(privateNames.map(name => [name, '[REDACTED]'])), ...publicFields }] })
+    expect(res.ended).not.toContain('secondary-')
+  })
+
   it('passthrough: forwards the rest of the error as the upstream sent it', async () => {
     const body = { type: 'error', error: { type: 'rate_limit_error', message: 'slow down' } }
     const res = await relay(
@@ -740,4 +1081,34 @@ describe('retry headers on error replies', () => {
     expect(res.headers['request-id']).toBe('req_upstream')
     expect(res.ended).toBe(JSON.stringify(body))
   })
+})
+
+describe('accounts that must not connect directly', () => {
+  const REFUSAL = 'A proxy is required for this account, but none is configured. [proxy-required:none]'
+
+  it.each(['chat_completions', 'responses', 'anthropic_passthrough'])(
+    '%s: marks the upstream request as guarded only for a guarded account',
+    async (apiType) => {
+      proxyFetch.mockResolvedValue(fakeResponse({ json: {}, text: '{}' }))
+      for (const proxyGuard of [true, undefined]) {
+        proxyFetch.mockClear()
+        await handleMessagesRequest(anthReq(), baseConfig({ apiType, proxyGuard }), makeRes() as unknown as ExpressResponse, {})
+        expect(proxyFetch).toHaveBeenCalled()
+        expect(proxyFetch.mock.calls[0][2]).toEqual({ guarded: proxyGuard === true })
+      }
+    },
+  )
+
+  it.each(['chat_completions', 'anthropic_passthrough'])(
+    '%s: answers a refusal with a service-unavailable error the client will not retry',
+    async (apiType) => {
+      proxyFetch.mockRejectedValue(new Error(REFUSAL))
+      const res = makeRes()
+      await handleMessagesRequest(anthReq(), baseConfig({ apiType, proxyGuard: true }), res as unknown as ExpressResponse, {})
+
+      expect(res.statusCode).toBe(503)
+      expect(res.headers['x-should-retry']).toBe('false')
+      expect((res.jsonBody as { error: { message: string } }).error.message).toBe(REFUSAL)
+    },
+  )
 })

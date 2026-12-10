@@ -10,13 +10,17 @@ import {
   hasAnyAISource
 } from '../../shared/types/ai-sources';
 import { NotificationChannelsConfig }  from '../../shared/types/notification-channels';
+import type { EngineSessionBinding } from '../../shared/types/engine-session';
 import type { KBSource } from '../../shared/types/tlon';
 import type { MemorySettings } from '../../shared/types/memory';
+import type { SpaceDeletionEffect, SpaceDeletionImpact } from '../../shared/types/space';
 // Re-exported below as well, but `export … from` creates no local binding, so the
 // declarations in this file that USE these names need their own import.
 import type { ApiProvider } from '../../shared/types/ai-sources';
 import type { FileChangesSummary } from '../../shared/file-changes';
 import type { GoalInput } from '../../shared/types/goal';
+import type { CcRuntimeConfig } from '../../shared/types/cc-runtime';
+import type { RuntimeConfig } from '../../shared/types/external-runtime';
 import type {
   TranscriptMessage,
   ToolCall,
@@ -35,12 +39,20 @@ export { DEFAULT_MODEL, getCurrentModelName, hasAnyAISource };
 export type {
   AISource,
   AISourcesConfig,
+  AIGroup,
+  AIGroupMember,
+  AIGroupStrategy,
   AISourceUser,
   AISourceType,
   AuthType,
   ProviderId,
   BuiltinProviderId,
   ModelOption,
+  ModelGroup,
+  ModelBadge,
+  ModelPresentation,
+  WithdrawnModel,
+  ModelReplacement,
   ApiProvider,
   BackendRequestConfig,
   LoginStatus,
@@ -64,7 +76,11 @@ export {
   getCurrentSource,
   getModelDisplayName,
   resolveModelSelection,
+  findWithdrawnModel,
+  activeModelReplacement,
   getSourceById,
+  getGroupById,
+  GROUP_MODEL_ID,
   getSourceAccountName,
   isSourceConfigured,
   createSource,
@@ -91,9 +107,6 @@ export {
   getAllProviderIds,
   type BuiltinProvider
 } from '../../shared/constants/providers';
-
-// Re-export model capabilities
-export { resolveModelVision } from '../../shared/constants/model-capabilities';
 
 // Permission Level
 export type PermissionLevel = 'allow' | 'ask' | 'deny';
@@ -147,8 +160,9 @@ export interface SystemConfig {
 // Agent behavior configuration
 export interface AgentConfig {
   maxTurns: number;         // Maximum tool call turns per message
-  promptProfile?: 'official' | 'halo';  // System prompt profile
-  sdkEngine?: 'anthropic' | 'halo' | 'codex' | 'dsh';  // Agent SDK engine (requires restart)
+  sdkEngine?: 'anthropic' | 'halo' | 'codex' | 'dsh';
+  ccRuntime?: CcRuntimeConfig;
+  codexRuntime?: RuntimeConfig;
   configDirMode?: 'halo' | 'cc' | 'custom';  // Claude CLI config directory mode
   customConfigDir?: string;  // Custom config dir path (when configDirMode === 'custom')
   enableDigitalHumans?: boolean; // Enable Digital Humans MCP tools (automation app management)
@@ -298,7 +312,9 @@ export interface LayoutConfig {
 export interface NetworkConfig {
   proxy?: string;  // Manual proxy URL (e.g. http://host:port, socks5://host:port). Empty = use system proxy.
   browserUseProxy?: boolean;  // When true, AI Browser also uses the Settings proxy. Default false = system proxy.
+  imUseProxy?: boolean;  // When false, IM channels (WeCom, Feishu, WeChat) connect directly. Default true.
   noProxy?: string;  // Hosts reached directly, NO_PROXY style ("a.com, .b.com"); local addresses always are.
+  requireProxyForOAuth?: boolean;  // When true, Claude and ChatGPT accounts never connect directly. Default false.
 }
 
 // Browser configuration
@@ -322,6 +338,8 @@ export interface HaloConfig {
   mcpServers: McpServersConfig;  // MCP servers configuration
   notifications?: NotificationConfig;  // Notification preferences
   notificationChannels?: NotificationChannelsConfig;  // External notification channels
+  /** Client password saved for the mailbox an organization sign-in brings; masked when read. */
+  organizationMailbox?: import('../../shared/types/enterprise-identity').OrgMailboxClientPassword
   /** @deprecated Migrated to imChannels.instances[] */
   wecomBot?: import('../../shared/types/notification-channels').WecomBotConfig;
   imChannels?: import('../../shared/types/notification-channels').ImChannelsConfig;  // IM channels (multi-instance)
@@ -368,6 +386,8 @@ export interface Space {
   lastActiveAt?: string;  // Last user activity time (conversations/messages)
   preferences?: SpacePreferences;  // User preferences for this space
   workingDir?: string;  // Project directory for custom spaces (agent cwd, artifacts, file explorer)
+  deletionEffect?: SpaceDeletionEffect;
+  deletionImpact?: SpaceDeletionImpact;
   isMissing?: boolean;  // True when the space data path is currently unavailable
   sortOrder?: number;  // User-defined display order (lower = earlier); absent on legacy spaces
 }
@@ -383,7 +403,6 @@ export interface CreateSpaceInput {
 // Conversation Types
 // ============================================
 
-/** Agent engine that owns a conversation. Used for the EngineBadge UI. */
 export type EngineId = 'anthropic' | 'halo' | 'codex' | 'dsh';
 
 // Lightweight metadata for conversation list (no messages)
@@ -399,6 +418,11 @@ export interface ConversationMeta {
   starred?: boolean; // Pinned conversation for quick access
   /** Engine recorded at conversation creation. Read with `?? 'anthropic'` fallback. */
   engineId?: EngineId | null;
+  engineRoutingVersion?: 1;
+  engineBinding?: EngineSessionBinding;
+  /** Current engine reported by a digital-human history read; not an engine preference. */
+  resolvedEngineId?: EngineId;
+  engineOverride?: EngineId;
   /** User renamed it; the first message no longer sets the title. */
   titleCustomized?: boolean;
 }
@@ -551,7 +575,6 @@ export interface EngineCapabilities {
     shellHeuristics: boolean;
   };
   todo: { states: TodoState[]; hasActiveForm: boolean };
-  subAgent: { model: 'declarative' | 'imperative' | 'none'; visibleLifecycle: boolean };
   features: {
     skills: boolean; mcp: boolean; hooks: boolean; permissionRules: boolean;
     sessionResume: boolean; sessionFork: boolean; interrupt: boolean;
@@ -573,6 +596,7 @@ export interface EngineAvailability {
 
 /** Payload of `agent:get-engine-availability`. */
 export interface EngineAvailabilityReport {
+  defaultEngine?: EngineId | null;
   engines: EngineAvailability[];
   /** Engine actually running; null when no engine could be loaded. */
   activeEngine: EngineId | null;
@@ -734,7 +758,7 @@ export interface AgentToolResultEvent extends AgentEventBase {
 }
 
 // Error type for special handling (e.g., interrupted response)
-export type AgentErrorType = 'interrupted' | 'working_dir_unavailable';
+export type AgentErrorType = 'interrupted' | 'working_dir_unavailable' | 'engine_unavailable';
 
 /** The space whose working directory a turn could not start in, and that folder. */
 export interface WorkDirIssue {
@@ -795,7 +819,9 @@ export interface PendingQuestion {
   id: string;                        // Unique ID (toolUseId or timestamp)
   questions: Question[];             // 1-4 questions
   status: AskQuestionStatus;
-  answers?: Record<string, string>;  // User answers {"0": "JWT Tokens", "1": "PostgreSQL"}
+  answers?: Record<string, string>;  // Answers keyed by the complete question text.
+  submitting?: boolean;
+  error?: boolean;
 }
 
 export interface AgentCompactEvent extends AgentEventBase {

@@ -16,9 +16,12 @@
 import { join } from 'path'
 import { existsSync, statSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, renameSync } from 'fs'
 import { isReasoningEffortLevel, type ReasoningEffortLevel } from '../../shared/constants/reasoning-effort'
-import { getHaloSpace, getSpace, listSpaces, touchSpaceActivity } from './space.service'
+import { getHaloSpace, getSpace, hasSpace, listSpaces, touchSpaceActivity } from './space.service'
 import { getSeedKBIds } from './tlon'
 import { getConfig } from '../foundation/config.service'
+import type { EngineId } from '../../shared/types/engine'
+import { GROUP_MODEL_ID } from '../../shared/types/ai-sources'
+import { isEngineSessionBinding, sameEngineSessionState, type EngineSessionBinding, type EngineSessionState, type EngineHandoffHistory } from '../../shared/types/engine-session'
 import { v4 as uuidv4 } from 'uuid'
 import { previewFromMessages, titleFromFirstMessage } from '../../shared/conversation-title'
 import { DEFAULT_TOOLSETS } from '../../shared/constants/toolsets'
@@ -49,12 +52,12 @@ export interface ConversationMeta {
   messageCount: number
   preview?: string
   starred?: boolean
-  /**
-   * Agent engine that owns this conversation. Mirrored from the full
-   * Conversation object by `toMeta()` so the conversation list can render
-   * the engine badge without loading the full conversation.
-   */
+  /** Initial engine for versioned routing; historical records may carry only an origin badge. */
   engineId?: 'anthropic' | 'halo' | 'codex' | 'dsh' | null
+  /** New records keep their initial engine identity even before a native session succeeds. */
+  engineRoutingVersion?: 1
+  engineBinding?: EngineSessionBinding
+  engineOverride?: EngineId
   /**
    * Set when the title was chosen rather than derived: the user renamed the
    * conversation, or it was created with a title that must stay (a review).
@@ -82,21 +85,19 @@ export interface Conversation extends ConversationMeta {
    */
   toolsets?: string[]
   /**
+   * Toolsets this conversation must never mount, even when they are
+   * context-managed. Host-only: a quick review excludes team collaboration so
+   * it stays one agent.
+   */
+  excludedToolsets?: string[]
+  /**
    * Knowledge bases (Tlon) loaded into THIS conversation. Their index.md is
    * injected into the system prompt for every turn (in addition to any KBs
    * bound at the space level). Optional + read with a `?? []` fallback, so
    * legacy conversations work without migration (same pattern as engineId).
    */
   knowledgeBaseIds?: string[]
-  /**
-   * Agent engine that owns this conversation.
-   *
-   * Recorded on `createConversation` from the active `config.agent.sdkEngine`.
-   * Read with `?? 'anthropic'` fallback so legacy conversations (created
-   * before this field existed) keep working without migration. Used purely
-   * for UI display (EngineBadge) — engine selection at runtime is still
-   * process-bound (see resolved-sdk.ts), changing it requires a restart.
-   */
+  /** Initial engine identity; the current native session is owned by engineBinding. */
   engineId?: 'anthropic' | 'halo' | 'codex' | 'dsh' | null
   /**
    * Per-conversation model pin (Cursor-style). Pins this conversation to a
@@ -110,8 +111,9 @@ export interface Conversation extends ConversationMeta {
    * so legacy conversations (created before these fields existed) and pins
    * whose account was removed keep working without migration.
    *
-   * `modelSourceId` is the `AISource.id`; `modelId` is the wire model id within
-   * that source. Always written together (both set or both absent).
+   * `modelSourceId` is the `AISource.id` or the id of a load-balancing group;
+   * `modelId` is the wire model id within that source (a group has one fixed
+   * model). Always written together (both set or both absent).
    */
   modelSourceId?: string
   modelId?: string
@@ -146,7 +148,7 @@ const CACHE_MAX_SIZE = 3  // Keep at most 3 conversations in memory (~1-6MB)
 
 /**
  * LRU cache for active conversations.
- * - Key: conversationId
+ * - Key: [spaceId, conversationId]
  * - Value: { conversation, filePath, conversationsDir, spaceId }
  *
  * On read: cache hit → 0 IO. Cache miss → disk read + cache store.
@@ -167,18 +169,19 @@ function cachePut(
   conversationsDir: string,
   spaceId: string
 ): void {
+  const key = JSON.stringify([spaceId, conversationId])
   // Evict oldest if at capacity
-  if (conversationCache.size >= CACHE_MAX_SIZE && !conversationCache.has(conversationId)) {
+  if (conversationCache.size >= CACHE_MAX_SIZE && !conversationCache.has(key)) {
     const oldestKey = conversationCache.keys().next().value
     if (oldestKey) {
       conversationCache.delete(oldestKey)
     }
   }
-  conversationCache.set(conversationId, { conversation, filePath, conversationsDir, spaceId })
+  conversationCache.set(key, { conversation, filePath, conversationsDir, spaceId })
 }
 
-function cacheEvict(conversationId: string): void {
-  conversationCache.delete(conversationId)
+function cacheEvict(spaceId: string, conversationId: string): void {
+  conversationCache.delete(JSON.stringify([spaceId, conversationId]))
 }
 
 /**
@@ -189,12 +192,21 @@ function cachedRead(spaceId: string, conversationId: string): { conversation: Co
   // Reject path traversal — conversationId is used as a filename segment below.
   if (conversationId.includes('..')) return null
 
+  if (!hasSpace(spaceId)) {
+    for (const [key, cached] of conversationCache) {
+      if (cached.spaceId === spaceId) conversationCache.delete(key)
+    }
+    console.warn(`[Conversation] Read refused for an unregistered space: space=${spaceId}, conversation=${conversationId}`)
+    return null
+  }
+
   // Cache hit
-  const cached = conversationCache.get(conversationId)
+  const key = JSON.stringify([spaceId, conversationId])
+  const cached = conversationCache.get(key)
   if (cached) {
     // LRU touch
-    conversationCache.delete(conversationId)
-    conversationCache.set(conversationId, cached)
+    conversationCache.delete(key)
+    conversationCache.set(key, cached)
     return cached
   }
 
@@ -304,6 +316,11 @@ function flushIndexWrites(conversationsDir: string): void {
 
   clearTimeout(pending.timer)
   pendingIndexWrites.delete(conversationsDir)
+
+  if (!hasSpace(pending.spaceId)) {
+    console.warn(`[Conversation] Pending index writes discarded for an unregistered space: space=${pending.spaceId}, entries=${pending.entries.size}`)
+    return
+  }
 
   // Read current index once
   const index = readIndex(conversationsDir)
@@ -471,6 +488,9 @@ function toMeta(conversation: Conversation): ConversationMeta {
   if (conversation.engineId) {
     meta.engineId = conversation.engineId
   }
+  if (conversation.engineRoutingVersion === 1) meta.engineRoutingVersion = 1
+  if (conversation.engineBinding) meta.engineBinding = conversation.engineBinding
+  if (conversation.engineOverride) meta.engineOverride = conversation.engineOverride
 
   if (conversation.titleCustomized) {
     meta.titleCustomized = true
@@ -551,6 +571,10 @@ function fullScanConversations(conversationsDir: string, spaceId: string): Conve
 
 function rebuildIndexAsync(conversationsDir: string, spaceId: string): void {
   setImmediate(() => {
+    if (!hasSpace(spaceId)) {
+      console.warn(`[Conversation] Index rebuild discarded for an unregistered space: space=${spaceId}`)
+      return
+    }
     try {
       const metas = fullScanConversations(conversationsDir, spaceId)
       writeIndex(conversationsDir, metas)
@@ -619,7 +643,28 @@ export function listConversations(spaceId: string): ConversationMeta[] {
 
   const index = readIndex(conversationsDir)
   if (index) {
-    return index.conversations.filter(meta => !meta.ephemeral)
+    const pending = pendingIndexWrites.get(conversationsDir)
+    if (!pending?.entries.size) return index.conversations.filter(meta => !meta.ephemeral)
+
+    // Pending metadata is authoritative even while its disk write is coalesced.
+    // Sort only changed entries, then merge with the already-ordered index.
+    const positions = new Map(index.conversations.map((meta, position) => [meta.id, position]))
+    const compare = (left: ConversationMeta, right: ConversationMeta) =>
+      new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime()
+      || (positions.get(left.id) ?? -1) - (positions.get(right.id) ?? -1)
+    const updates = [...pending.entries.values()]
+      .filter((meta): meta is ConversationMeta => meta !== null && !meta.ephemeral)
+      // Return-owned records must not let a caller mutate the delayed write.
+      .map(meta => ({ ...meta }))
+      .sort(compare)
+    const result: ConversationMeta[] = []
+    let next = 0
+    for (const meta of index.conversations) {
+      if (pending.entries.has(meta.id) || meta.ephemeral) continue
+      while (next < updates.length && compare(updates[next], meta) < 0) result.push(updates[next++])
+      result.push(meta)
+    }
+    return result.concat(updates.slice(next))
   }
 
   const metas = fullScanConversations(conversationsDir, spaceId)
@@ -664,20 +709,24 @@ export function deleteEphemeralConversations(createdBefore: number): number {
  * @param options.keepTitle The given title stays: the first message does not
  *        replace it.
  * @param options.ephemeral See `ConversationMeta.ephemeral`.
+ * @param options.excludedToolsets Toolsets kept out of every session of this
+ *        conversation, even context-managed ones. See `Conversation.excludedToolsets`.
  */
 export function createConversation(
   spaceId: string,
   title?: string,
   reasoningEffort?: unknown,
-  options?: { keepTitle?: boolean; ephemeral?: boolean }
+  options?: {
+    keepTitle?: boolean
+    ephemeral?: boolean
+    engineId?: ConversationMeta['engineId']
+    excludedToolsets?: readonly string[]
+  }
 ): Conversation {
   const id = uuidv4()
   const now = new Date().toISOString()
 
-  // Stamp the conversation with the engine that created it. Cheap to read
-  // (single config field) and avoids needing a separate IPC call from
-  // the renderer when displaying the engine badge.
-  let engineId: 'anthropic' | 'halo' | 'codex' | 'dsh' = 'anthropic'
+  const engineId = options?.engineId ?? 'halo'
   // Stamp the active global model selection so a new conversation inherits the
   // last-used source + model (Cursor-style). Left undefined when no source is
   // configured — the credential resolver falls back to the global selection.
@@ -696,11 +745,18 @@ export function createConversation(
   let knowledgeBaseIds: string[] = []
   try {
     const cfg = getConfig()
-    const cfgEngine = cfg?.agent?.sdkEngine
-    if (cfgEngine === 'halo' || cfgEngine === 'codex' || cfgEngine === 'dsh') engineId = cfgEngine
-
     const aiSources = cfg?.aiSources
-    if (aiSources?.version === 2 && aiSources.currentId) {
+    // The group the user chose last starts the conversation, unless the engine cannot use one.
+    const group = aiSources?.version === 2 && aiSources.currentGroupId && engineId !== 'codex'
+      ? aiSources.groups?.find(g => g.id === aiSources.currentGroupId)
+      : undefined
+    if (aiSources?.version === 2 && aiSources.currentGroupId && engineId === 'codex') {
+      console.log('[Conversation] New conversation does not start on the chosen group: the Codex engine cannot use one')
+    }
+    if (group) {
+      modelSourceId = group.id
+      modelId = GROUP_MODEL_ID
+    } else if (aiSources?.version === 2 && aiSources.currentId) {
       const currentSource = aiSources.sources.find(s => s.id === aiSources.currentId)
       if (currentSource) {
         modelSourceId = currentSource.id
@@ -731,12 +787,16 @@ export function createConversation(
     messages: [],
     version: CONVERSATION_FORMAT_VERSION,
     engineId,
+    engineRoutingVersion: 1,
     // Only persist the pin when a source is configured; conditional spread keeps
     // undefined keys out of the JSON so legacy detection stays clean.
     ...(modelSourceId ? { modelSourceId, modelId } : {}),
     // Only persist toolsets when the last-used set is non-empty, so an empty
     // seed leaves the field unset (hydrates to an empty open-set).
     ...(toolsets.length > 0 ? { toolsets: [...toolsets] } : {}),
+    ...(options?.excludedToolsets && options.excludedToolsets.length > 0
+      ? { excludedToolsets: [...options.excludedToolsets] }
+      : {}),
     // Only persist knowledge bases when the space/default seed is non-empty.
     ...(knowledgeBaseIds.length > 0 ? { knowledgeBaseIds: [...knowledgeBaseIds] } : {}),
     ...(isReasoningEffortLevel(reasoningEffort) ? { reasoningEffort } : {}),
@@ -824,6 +884,12 @@ function imageFilesDir(conversationsDir: string, conversationId: string): string
   return join(conversationsDir, `${conversationId}.images`)
 }
 
+/** The folder beside a conversation that holds its saved images; removed with the conversation. */
+export function getConversationImagesDir(spaceId: string, conversationId: string): string {
+  if (conversationId.includes('..') || /[\\/]/.test(conversationId)) throw new Error('Invalid conversation id')
+  return imageFilesDir(getConversationsDir(spaceId), conversationId)
+}
+
 /**
  * The conversation as the desktop renderer receives it: each inline base64
  * image is written once beside the conversation (`<id>.images/`) and sent as a
@@ -866,6 +932,11 @@ export function updateConversation(
   conversationId: string,
   updates: Partial<Conversation>
 ): Conversation | null {
+  if ('engineBinding' in updates || 'sessionId' in updates || 'engineRoutingVersion' in updates || 'engineId' in updates) {
+    console.warn(`[Conversation] Ignored engine-identity fields in a generic update: conversation=${conversationId}`)
+    const { engineBinding: _binding, sessionId: _sessionId, engineRoutingVersion: _routingVersion, engineId: _origin, ...editable } = updates
+    updates = editable
+  }
   const result = cachedRead(spaceId, conversationId)
   if (!result) return null
 
@@ -1153,7 +1224,7 @@ export function deleteConversation(spaceId: string, conversationId: string): boo
 
   if (existsSync(filePath)) {
     // Evict from cache before deleting
-    cacheEvict(conversationId)
+    cacheEvict(spaceId, conversationId)
 
     rmSync(filePath)
 
@@ -1203,13 +1274,130 @@ export function deleteConversation(spaceId: string, conversationId: string): boo
   return false
 }
 
+/** The binding snapshot is captured before session preparation, not immediately before commit. */
+export function getConversationEngineState(spaceId: string, conversationId: string): EngineSessionState | null {
+  const result = cachedRead(spaceId, conversationId)
+  if (!result) return null
+  return conversationEngineState(result.conversation)
+}
+
+function conversationEngineState(conversation: Conversation): EngineSessionState {
+  if (conversation.engineBinding !== undefined && !isEngineSessionBinding(conversation.engineBinding)) {
+    console.warn(`[Conversation] Unsupported engine binding refused: conversation=${conversation.id}`)
+    throw new Error('Unsupported conversation engine binding')
+  }
+  return {
+    ...(conversation.sessionId ? { sessionId: conversation.sessionId } : {}),
+    ...(conversation.engineBinding ? { binding: { ...conversation.engineBinding } } : {}),
+  }
+}
+
+/** Atomically commits one prepared native session; a stale owner cannot replace its successor. */
+export function saveConversationEngineBinding(spaceId: string, conversationId: string, binding: EngineSessionBinding, expected?: EngineSessionState): boolean {
+  if (!isEngineSessionBinding(binding)) throw new TypeError('Invalid engine session binding')
+  const result = cachedRead(spaceId, conversationId)
+  if (!result) {
+    console.warn(`[Conversation] Engine binding dropped for a missing conversation: conversation=${conversationId}`)
+    return false
+  }
+  if (expected && !sameEngineSessionState(conversationEngineState(result.conversation), expected)) {
+    console.warn(`[Conversation] Stale engine binding commit refused: conversation=${conversationId} engine=${binding.engineId}`)
+    return false
+  }
+  if (sameEngineSessionState(conversationEngineState(result.conversation), { sessionId: binding.sessionId, binding })) return true
+  const updated: Conversation = { ...result.conversation, sessionId: binding.sessionId, engineBinding: { ...binding } }
+  try {
+    atomicWriteFileSync(result.filePath, JSON.stringify(updated, null, 2))
+  } catch (error) {
+    console.error(`[Conversation] Engine binding could not be saved: conversation=${conversationId} engine=${binding.engineId}`, error)
+    throw error
+  }
+  cachePut(conversationId, updated, result.filePath, result.conversationsDir, spaceId)
+  debouncedUpdateIndexEntry(result.conversationsDir, spaceId, conversationId, toMeta(updated))
+  return true
+}
+
+/** The readable conversation record; thoughts remain in the separate thoughts file. */
+export function resolveConversationTranscriptPath(spaceId: string, conversationId: string): string | undefined {
+  if (conversationId.includes('..')) return undefined
+  const file = join(getConversationsDir(spaceId), `${conversationId}.json`)
+  return existsSync(file) ? file : undefined
+}
+
+/** Reads the latest neutral records up to a captured boundary, excluding a newly appended input. */
+export function readConversationHandoffHistory(
+  spaceId: string, conversationId: string,
+  options: { throughMessageId?: string; beforeMessageId?: string; limit?: number; maxBytes?: number; excludeMessageIds?: readonly string[] } = {},
+): EngineHandoffHistory {
+  const result = cachedRead(spaceId, conversationId)
+  if (!result) {
+    console.warn(`[Conversation] Handoff history unavailable: conversation=${conversationId}`)
+    throw new Error('Conversation history is unavailable for the engine change')
+  }
+  const { conversation, filePath, conversationsDir } = result
+  let end = conversation.messages.length
+  const boundaryId = options.beforeMessageId ?? options.throughMessageId
+  if (boundaryId) {
+    const index = conversation.messages.findIndex(message => message.id === boundaryId)
+    if (index < 0) {
+      console.warn(`[Conversation] Handoff boundary no longer exists: conversation=${conversationId}`)
+      throw new Error('Conversation history changed while preparing the engine change')
+    }
+    end = index + (options.beforeMessageId ? 0 : 1)
+  }
+  const limit = Math.max(1, Math.min(options.limit ?? 128, 256))
+  const excluded = new Set(options.excludeMessageIds ?? [])
+  let start = end
+  const messages: Message[] = []
+  while (start > 0 && messages.length < limit) {
+    const message = conversation.messages[--start]
+    if (!excluded.has(message.id)) messages.unshift({ ...message })
+  }
+  const thoughtsPath = join(conversationsDir, `${conversationId}.thoughts.json`)
+  const completeRecordPaths = [filePath]
+  let truncated = start > 0
+  const needsThoughts = messages.some(message => message.thoughts === null)
+  if (needsThoughts) {
+    const maxBytes = Math.max(2048, Math.min(options.maxBytes ?? 4 * 1024 * 1024, 8 * 1024 * 1024))
+    try {
+      const size = statSync(thoughtsPath).size
+      completeRecordPaths.push(thoughtsPath)
+      if (size > maxBytes) {
+        truncated = true
+      } else {
+        const stored: ThoughtsFile = JSON.parse(readFileSync(thoughtsPath, 'utf8'))
+        if (!stored.messages || typeof stored.messages !== 'object') throw new Error('Invalid tool-result history')
+        for (const message of messages) {
+          if (message.thoughts === null) message.thoughts = stored.messages[message.id] ?? []
+        }
+      }
+    } catch (error) {
+      console.warn(`[Conversation] Cannot read handoff tool results: conversation=${conversationId}, code=${(error as NodeJS.ErrnoException).code ?? 'invalid-data'}`)
+      throw new Error('Conversation tool history is unavailable for the engine change')
+    }
+  }
+  for (const message of messages) {
+    if (message.thoughts) message.thoughts = message.thoughts.filter(thought => thought.type === 'tool_use' || thought.type === 'tool_result')
+  }
+  return { messages, truncated, transcriptPath: filePath, completeRecordPaths, latestMessageId: messages.at(-1)?.id }
+}
+
+
 // Save session ID for a conversation
-export function saveSessionId(spaceId: string, conversationId: string, sessionId: string): void {
+export function saveSessionId(spaceId: string, conversationId: string, sessionId: string, engineId?: ConversationMeta['engineId']): void {
   const result = cachedRead(spaceId, conversationId)
   if (!result) return
 
   const { conversation, filePath, conversationsDir } = result
+  if (conversation.engineBinding && conversation.engineBinding.sessionId !== sessionId) {
+    console.warn(`[Conversation] Legacy session-id write refused for an engine-bound conversation: conversation=${conversationId}`)
+    return
+  }
+  const firstExecution = !conversation.sessionId && !conversation.messages.some(message => message.role === 'assistant')
+  const originChanged = firstExecution && engineId && conversation.engineId !== engineId
+  if (originChanged) conversation.engineId = engineId
   conversation.sessionId = sessionId
+  if (originChanged) debouncedUpdateIndexEntry(conversationsDir, spaceId, conversationId, toMeta(conversation))
   cachedWrite(conversationId, conversation, filePath, conversationsDir, spaceId)
 }
 

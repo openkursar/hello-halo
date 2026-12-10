@@ -39,6 +39,38 @@ import type { CapabilityPolicy } from '../apps/capability-policy'
  */
 export type GuestPolicy = CapabilityPolicy
 
+/** Metadata of the IM chat a turn runs in. */
+export interface ImSessionContext {
+  /** IM channel type (e.g. 'wecom-bot') */
+  channel: string
+  /** Chat type */
+  chatType: 'direct' | 'group'
+  /** Display name for the session (customName > chatName > chatId) */
+  displayName: string
+  /** Composite session ID: instanceId:chatId (used in notify_bot directory) */
+  sessionId: string
+  /** Sender identity for direct chats */
+  senderIdentity?: { id: string; name: string }
+}
+
+/**
+ * Per-message permission context of an IM sender.
+ *
+ * Updated on every inbound dispatch — always reflects the latest sender.
+ */
+export interface ImPermissionContext {
+  /** Platform-side user ID of the message sender */
+  senderId: string
+  /** Display name of the sender */
+  senderName: string
+  /** Whether this sender is in the channel instance's owners list */
+  isOwner: boolean
+  /** Resolved guest policy (from channel instance config). Only meaningful when !isOwner. */
+  guestPolicy?: GuestPolicy
+  /** Owner user IDs for security prompt injection. Present when owners are configured. */
+  ownerIds?: string[]
+}
+
 // ============================================
 // ImChannelInstanceConfig (Persisted)
 // ============================================
@@ -242,6 +274,35 @@ export interface ImChannelInstanceConfig {
   savedGuestPolicy?: GuestPolicy
 }
 
+type ImChannelInstanceFields = Omit<ImChannelInstanceConfig, 'id' | 'type' | 'config'>
+
+/**
+ * What a person changed on one instance in settings, applied by main onto the
+ * stored instance. Main writes fields of its own (the owner a first direct
+ * message claims, a WeChat token), so a client never writes back its whole copy.
+ *
+ * Only the fields present change; `null` removes an optional field. `config`
+ * changes key by key, `null` removing a key. `id` and `type` never change.
+ */
+export type ImChannelInstancePatch = {
+  [K in keyof ImChannelInstanceFields]?: undefined extends ImChannelInstanceFields[K]
+    ? Exclude<ImChannelInstanceFields[K], undefined> | null
+    : ImChannelInstanceFields[K]
+} & {
+  config?: Record<string, unknown>
+}
+
+/** One patch holding both changes; where they touch the same field or config key, `later` wins. */
+export function mergeImChannelInstancePatches(
+  earlier: ImChannelInstancePatch | null,
+  later: ImChannelInstancePatch,
+): ImChannelInstancePatch {
+  if (!earlier) return later
+  const merged: ImChannelInstancePatch = { ...earlier, ...later }
+  if (earlier.config || later.config) merged.config = { ...earlier.config, ...later.config }
+  return merged
+}
+
 // ============================================
 // ImChannelProvider (Plugin interface)
 // ============================================
@@ -334,12 +395,30 @@ export interface ImChannelProvider {
  * yielded the connection because the same bot credential is active on another
  * device (protocols such as WeCom grant the slot to the newest connection).
  *
- *   'connecting' — starting up / retrying, not yet serving
- *   'online'     — connected and serving messages
- *   'standby'    — yielded; another device holds the bot slot
- *   'offline'    — disabled or stopped
+ *   'connecting'   — not up yet since the channel started
+ *   'online'       — connected and serving messages
+ *   'reconnecting' — was up since the channel started, lost the link, retrying
+ *   'standby'      — yielded; another device holds the bot slot
+ *   'offline'      — disabled, stopped, or given up until the user acts
  */
-export type ImConnectionState = 'connecting' | 'online' | 'standby' | 'offline'
+export type ImConnectionState = 'connecting' | 'online' | 'reconnecting' | 'standby' | 'offline'
+
+/**
+ * How a channel's link is doing, for the settings UI and diagnostics.
+ * Reported by instances whose link is kept up by the shared link supervisor.
+ */
+export interface ImLinkStatus {
+  /** Attempts that failed in a row since the link was last up. */
+  attempt: number
+  /** When the next attempt is due (epoch ms); absent while one is in flight or none is planned. */
+  nextRetryAt?: number
+  /** What the last failed attempt or dropped link reported, verbatim from the transport. */
+  lastError?: string
+  /** Whether the link goes through a proxy. */
+  viaProxy: boolean
+  /** How many times a link that was up dropped since the channel started. */
+  drops: number
+}
 
 /**
  * A running IM channel connection instance.
@@ -377,6 +456,9 @@ export interface ImChannelInstance {
    * falls back to deriving state from isConnected() when it is absent.
    */
   getConnectionState?(): ImConnectionState
+
+  /** Optional link detail; absent while the instance is not running a link. */
+  getLinkStatus?(): ImLinkStatus | undefined
 
   /**
    * Push a message proactively to a specific chat. `text` may be of any
@@ -577,6 +659,8 @@ export interface ImChannelInstanceStatus {
    * derives online/offline from `connected`.
    */
   state?: ImConnectionState
+  /** Link detail, present for instances that report it. */
+  link?: ImLinkStatus
   /** Bound digital human App ID */
   appId: string
   /** Bound digital human App name (resolved at query time) */
@@ -622,6 +706,8 @@ export interface ImChannelInstanceStatus {
  * detail page (AppNotifyChannelsSection).
  */
 export interface ImSessionRecord {
+  /** Persistent context incarnation; reset or recipient changes invalidate delayed work. */
+  contextId?: string
   /** Archive address; independent of the external delivery channel. */
   teamContext?: { teamId: string; epochId: string }
   /** Associated digital human (App) ID */
@@ -659,6 +745,17 @@ export interface ImSessionRecord {
    * Unlike displayName, this IS overwritten as fresher lookups succeed.
    */
   resolvedName?: string
+  /**
+   * The owner's own Halo chats (`'native'`/`'local'` sources) only: the title
+   * the conversation takes once from the owner's first message that names
+   * something, by the rule a space conversation uses (`shared/conversation-title`).
+   * Messages from other conversations and later messages change only
+   * {@link lastMessage}; `customName` still comes first. Empty while untitled;
+   * absent until a message is registered after the chat is created or cleared,
+   * which is how a chat kept from before titles is told apart and keeps the
+   * preview it was listed under.
+   */
+  title?: string
   /** Most recent message sender name */
   lastSender?: string
   /** Most recent message preview (truncated to 50 chars) */

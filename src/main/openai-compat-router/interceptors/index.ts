@@ -23,7 +23,7 @@ import { imageBudgetInterceptor } from './image-budget'
  * Chain order rationale:
  *   1. warmup — exact string match ("Warmup"), cheapest check; terminal (responds)
  *   2. preflight — tools.length check + system prompt match; terminal (responds)
- *   3. image-budget — scans message images, evicts oldest if over 3.5MB; modifies request
+ *   3. image-budget — filters unsupported images or evicts oldest images over 3.5MB
  *
  * warmup and preflight are terminal (send their own response) and never reach
  * image-budget. For normal agent-loop requests, only image-budget runs.
@@ -33,6 +33,17 @@ const defaultInterceptors: RequestInterceptor[] = [
   preflightInterceptor,
   imageBudgetInterceptor,
 ]
+
+/** Interceptors that answer a request themselves, so no model is ever asked. */
+const localAnswerInterceptors: RequestInterceptor[] = [warmupInterceptor, preflightInterceptor]
+
+/**
+ * Whether the request is one the router answers on its own (warmup, preflight).
+ * Such a request needs no model, so no member of a group should be chosen for it.
+ */
+export function answersLocally(request: AnthropicRequest, context: InterceptorContext): boolean {
+  return localAnswerInterceptors.some(interceptor => interceptor.shouldIntercept(request, context))
+}
 
 /**
  * Run request through interceptor chain

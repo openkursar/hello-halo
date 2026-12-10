@@ -10,8 +10,9 @@
  */
 
 import type Database from 'better-sqlite3'
-import type { AppSpec } from '../spec'
+import type { AppSpec, McpSpec } from '../spec'
 import type { InstalledApp, AppStatus, RunOutcome, AppListFilter, UpgradeStrategy } from './types'
+import { renameInTags } from '../../../shared/apps/app-tags'
 
 // ============================================
 // SQLite Row Type (flat DB representation)
@@ -57,6 +58,11 @@ const APP_COLUMNS = `id, spec_id, space_id, spec_json, status, pending_escalatio
  * Convert a database row to an InstalledApp domain object.
  */
 function rowToInstalledApp(row: AppRow): InstalledApp {
+  const userOverrides = JSON.parse(row.user_overrides_json) as InstalledApp['userOverrides']
+  const skill = userOverrides.skill
+  if (skill?.owners) {
+    skill.owners = skill.owners.map(owner => ({ ...owner, kind: owner.kind ?? 'digital-human' }))
+  }
   return {
     id: row.id,
     specId: row.spec_id,
@@ -66,7 +72,7 @@ function rowToInstalledApp(row: AppRow): InstalledApp {
     status: row.status as AppStatus,
     pendingEscalationId: row.pending_escalation_id ?? undefined,
     userConfig: JSON.parse(row.user_config_json) as Record<string, unknown>,
-    userOverrides: JSON.parse(row.user_overrides_json) as InstalledApp['userOverrides'],
+    userOverrides,
     permissions: JSON.parse(row.permissions_json) as InstalledApp['permissions'],
     installedAt: row.installed_at,
     lastRunAt: row.last_run_at ?? undefined,
@@ -111,6 +117,7 @@ export class AppManagerStore {
   private readonly stmtUpdatePermissions: Database.Statement
   private readonly stmtUpdateLastRun: Database.Statement
   private readonly stmtUpdateSpec: Database.Statement
+  private readonly stmtUpdateMcpConnection: Database.Statement
   private readonly stmtUpdateSpaceId: Database.Statement
   private readonly stmtListAll: Database.Statement
   private readonly stmtGetBySpecAndSpace: Database.Statement
@@ -167,16 +174,61 @@ export class AppManagerStore {
     if (filter.excludeIds?.length) { where.push('id NOT IN (SELECT value FROM json_each(?))'); params.push(JSON.stringify(filter.excludeIds)) }
     const { name, description } = directoryDisplayExpressions(filter.language)
     if (filter.q?.trim()) {
-      where.push(`(instr(lower(${name} || ' ' || ${description}), lower(?)) > 0 OR id IN (SELECT value FROM json_each(?)))`)
-      params.push(filter.q.trim(), JSON.stringify(filter.searchTeamMemberIds ?? []))
+      where.push(`(instr(lower(${name} || ' ' || ${description}), lower(?)) > 0 OR id IN (SELECT value FROM json_each(?))
+        OR EXISTS (SELECT 1 FROM json_each(user_overrides_json, '$.tags') WHERE instr(lower(value), lower(?)) > 0))`)
+      params.push(filter.q.trim(), JSON.stringify(filter.searchTeamMemberIds ?? []), filter.q.trim())
+    }
+    if (filter.tag?.trim()) {
+      where.push(`EXISTS (SELECT 1 FROM json_each(user_overrides_json, '$.tags') WHERE lower(value) = lower(?))`)
+      params.push(filter.tag.trim())
     }
     const clause = where.join(' AND ')
     const total = (this.db.prepare(`SELECT COUNT(*) AS count FROM installed_apps WHERE ${clause}`).get(...params) as { count: number }).count
-    const items = this.db.prepare(`SELECT id, spec_id AS specId, space_id AS spaceId, status,
-      installed_at AS installedAt, ${name} AS name, ${description} AS description
+    const rows = this.db.prepare(`SELECT id, spec_id AS specId, space_id AS spaceId, status,
+      installed_at AS installedAt, ${name} AS name, ${description} AS description,
+      json_extract(user_overrides_json, '$.tags') AS tagsJson
       FROM installed_apps WHERE ${clause} ORDER BY installed_at DESC, id ASC LIMIT ? OFFSET ?`)
-      .all(...params, limit, offset) as import('../../../shared/apps/people-directory').PersonDirectoryRecord[]
+      .all(...params, limit, offset) as Array<import('../../../shared/apps/people-directory').PersonDirectoryRecord & { tagsJson: string | null }>
+    const items = rows.map(({ tagsJson, ...item }) => ({ ...item, tags: tagsJson ? JSON.parse(tagsJson) as string[] : [] }))
     return { items, total, offset, limit }
+  }
+
+  /**
+   * Rename a tag (merging into an existing one) or, with `to` null, remove it,
+   * on every installed app of one kind that carries it — removed ones too, so a
+   * reinstalled item comes back sorted the same way. One transaction.
+   *
+   * @returns how many items changed
+   */
+  renameTag(type: string, from: string, to: string | null): number {
+    const rows = this.db.prepare(`SELECT id, user_overrides_json AS json FROM installed_apps
+      WHERE json_extract(spec_json, '$.type') = ?
+        AND EXISTS (SELECT 1 FROM json_each(user_overrides_json, '$.tags') WHERE lower(value) = lower(?))`)
+      .all(type, from) as Array<{ id: string; json: string }>
+    const update = this.db.prepare('UPDATE installed_apps SET user_overrides_json = ? WHERE id = ?')
+    this.db.transaction(() => {
+      for (const row of rows) {
+        const overrides = JSON.parse(row.json) as InstalledApp['userOverrides']
+        const tags = renameInTags(overrides.tags ?? [], from, to)
+        if (tags.length > 0) overrides.tags = tags
+        else delete overrides.tags
+        update.run(JSON.stringify(overrides), row.id)
+      }
+    })()
+    return rows.length
+  }
+
+  /**
+   * The tags on one kind of installed app, most used first. Removed items and
+   * `excludeIds` do not count.
+   */
+  listTagCounts(type: string, excludeIds: readonly string[] = []): import('../../../shared/apps/app-tags').TagCount[] {
+    return this.db.prepare(`SELECT MIN(tag.value) AS name, COUNT(DISTINCT installed_apps.id) AS count
+      FROM installed_apps, json_each(installed_apps.user_overrides_json, '$.tags') AS tag
+      WHERE json_extract(spec_json, '$.type') = ? AND status != 'uninstalled'
+        AND installed_apps.id NOT IN (SELECT value FROM json_each(?))
+      GROUP BY lower(tag.value) ORDER BY count DESC, name ASC`)
+      .all(type, JSON.stringify(excludeIds)) as import('../../../shared/apps/app-tags').TagCount[]
   }
 
   constructor(private readonly db: Database.Database) {
@@ -202,10 +254,12 @@ export class AppManagerStore {
 
     this.stmtGetBySpecAndSpace = db.prepare(`
       SELECT ${APP_COLUMNS} FROM installed_apps WHERE spec_id = ? AND space_id = ?
+      ORDER BY status = 'uninstalled', installed_at DESC, id LIMIT 1
     `)
 
     this.stmtGetBySpecGlobal = db.prepare(`
       SELECT ${APP_COLUMNS} FROM installed_apps WHERE spec_id = ? AND space_id IS NULL
+      ORDER BY status = 'uninstalled', installed_at DESC, id LIMIT 1
     `)
 
     this.stmtListAll = db.prepare(`
@@ -256,6 +310,12 @@ export class AppManagerStore {
       UPDATE installed_apps
       SET spec_json = @spec_json,
           spec_id = @spec_id
+      WHERE id = @id
+    `)
+
+    this.stmtUpdateMcpConnection = db.prepare(`
+      UPDATE installed_apps
+      SET spec_json = @spec_json, user_config_json = @user_config_json
       WHERE id = @id
     `)
 
@@ -345,9 +405,48 @@ export class AppManagerStore {
 
   // ── Read ───────────────────────────────────────
 
-  pinDataPath(appId: string, dataPath: string): void {
-    this.db.prepare('UPDATE installed_apps SET data_path = COALESCE(data_path, ?) WHERE id = ?')
-      .run(dataPath, appId)
+  clearDataPath(appId: string): void {
+    this.db.prepare('UPDATE installed_apps SET data_path = NULL WHERE id = ?').run(appId)
+  }
+
+  listLegacyDataAppIds(): string[] {
+    return (this.db.prepare(`SELECT id FROM installed_apps WHERE data_path IS NOT NULL
+      AND json_extract(spec_json, '$.type') = 'automation'`).all() as Array<{ id: string }>).map(row => row.id)
+  }
+
+  listDataRelocations(): Array<{ appId: string; journalPath: string; targetSpaceId: string; committed: boolean }> {
+    return (this.db.prepare('SELECT app_id, journal_path, target_space_id, committed FROM app_data_relocations').all() as
+      Array<{ app_id: string; journal_path: string; target_space_id: string; committed: number }>).map(row => ({
+      appId: row.app_id, journalPath: row.journal_path, targetSpaceId: row.target_space_id, committed: row.committed === 1,
+    }))
+  }
+
+  getDataRelocation(appId: string): { appId: string; journalPath: string; targetSpaceId: string; committed: boolean } | undefined {
+    const row = this.db.prepare('SELECT journal_path, target_space_id, committed FROM app_data_relocations WHERE app_id = ?')
+      .get(appId) as { journal_path: string; target_space_id: string; committed: number } | undefined
+    return row ? { appId, journalPath: row.journal_path, targetSpaceId: row.target_space_id, committed: row.committed === 1 } : undefined
+  }
+
+  beginDataRelocation(appId: string, journalPath: string, targetSpaceId: string): void {
+    this.db.prepare('INSERT INTO app_data_relocations(app_id, journal_path, target_space_id) VALUES (?, ?, ?)')
+      .run(appId, journalPath, targetSpaceId)
+  }
+
+  commitDataRelocation(appId: string, spaceId: string, commitEnvironments: () => unknown): void {
+    this.db.transaction(() => {
+      const changed = this.db.prepare('UPDATE installed_apps SET space_id = ?, data_path = NULL WHERE id = ?')
+        .run(spaceId, appId).changes
+      if (changed !== 1) throw new Error('Digital human disappeared during relocation')
+      const result = commitEnvironments()
+      if (result && typeof (result as unknown as Promise<unknown>).then === 'function') {
+        throw new Error('Relocation records must commit synchronously')
+      }
+      this.db.prepare('UPDATE app_data_relocations SET committed = 1 WHERE app_id = ?').run(appId)
+    })()
+  }
+
+  finishDataRelocation(appId: string): void {
+    this.db.prepare('DELETE FROM app_data_relocations WHERE app_id = ?').run(appId)
   }
 
   /**
@@ -403,6 +502,32 @@ export class AppManagerStore {
     }
 
     return apps
+  }
+
+  listSkillRecords(spaceId: string | null): InstalledApp[] {
+    const columns = APP_COLUMNS.replace('spec_json',
+      "json_remove(spec_json, '$.skill_files', '$.skill_assets', '$.skill_content') AS spec_json")
+    const rows = this.db.prepare(`SELECT ${columns} FROM installed_apps
+      WHERE space_id IS ? AND json_extract(spec_json, '$.type') = 'skill'
+      ORDER BY installed_at DESC, id ASC`).all(spaceId) as AppRow[]
+    return rows.map(rowToInstalledApp)
+  }
+
+  listManagedToolSkillIds(): string[] {
+    const rows = this.db.prepare(`SELECT DISTINCT owner.value ->> '$.id' AS id
+      FROM installed_apps, json_each(user_overrides_json, '$.skill.owners') AS owner
+      WHERE json_extract(user_overrides_json, '$.skill.managedTool.toolId') = owner.value ->> '$.id'
+        AND owner.value ->> '$.kind' = 'cli-tool'
+      ORDER BY id`).all() as Array<{ id: string }>
+    return rows.map(row => row.id)
+  }
+
+  /** Commit the file operation's metadata without exposing a partly updated record. */
+  updateSkillRecord(app: InstalledApp): void {
+    this.db.prepare(`UPDATE installed_apps SET spec_json = ?, spec_id = ?,
+      user_overrides_json = ?, space_id = ?, status = ?, uninstalled_at = ? WHERE id = ?`)
+      .run(JSON.stringify(app.spec), app.specId, JSON.stringify(app.userOverrides),
+        app.spaceId, app.status, app.status === 'uninstalled' ? (app.uninstalledAt ?? Date.now()) : null, app.id)
   }
 
   // ── Update ─────────────────────────────────────
@@ -462,6 +587,14 @@ export class AppManagerStore {
       id: appId,
       spec_json: JSON.stringify(spec),
       spec_id: spec.name,
+    })
+  }
+
+  updateMcpConnection(appId: string, spec: McpSpec, userConfig: Record<string, unknown>): void {
+    this.stmtUpdateMcpConnection.run({
+      id: appId,
+      spec_json: JSON.stringify(spec),
+      user_config_json: JSON.stringify(userConfig),
     })
   }
 
@@ -562,6 +695,8 @@ export class AppManagerStore {
     const stmt = this.db.prepare(`
       DELETE FROM installed_apps
       WHERE status = 'uninstalled' AND uninstalled_at IS NOT NULL AND uninstalled_at < ?
+        AND json_extract(spec_json, '$.type') != 'skill'
+        AND NOT EXISTS (SELECT 1 FROM app_data_relocations relocation WHERE relocation.app_id = installed_apps.id)
     `)
     const result = stmt.run(cutoff)
     return result.changes

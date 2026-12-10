@@ -1,0 +1,709 @@
+version: 1
+id: models.accounts
+module: models
+title:
+  en: Manage an AI account
+  zh: 管理 AI 账户
+story:
+  en: I can connect an account, test it and correct a failed configuration.
+  zh: 我能连接账户、测试配置，并修正失败配置。
+basis: observed
+references:
+  - src/renderer/components/settings/AISourcesSection.tsx
+  - src/renderer/components/settings/OAuthAccountEditor.tsx
+  - src/main/services/ai-sources/manager.ts
+  - src/renderer/components/settings/ProviderSelector.tsx
+  - src/main/services/api-validator.service.ts
+  - tests/e2e/specs/acceptance-model-settings.spec.ts
+  - src/main/services/ai-sources/api-key-catalog.ts
+  - src/main/services/ai-sources/model-list.ts
+  - src/main/services/ai-sources/catalog-schedule.ts
+  - tests/e2e/specs/acceptance-model-catalog.spec.ts
+promises:
+  save:
+    en: Saved endpoint, model and authentication settings are used by the account’s requests.
+    zh: 请求使用该账户保存的端点、模型和认证设置。
+  auth:
+    en: Expired or rejected authentication is surfaced with a route to reconnect.
+    zh: 认证过期或被拒绝时有提示及重新连接入口。
+  isolation:
+    en: Changing one account does not interrupt unrelated accounts’ active work.
+    zh: 修改一个账户不打断其他账户正在运行的任务。
+  visibility:
+    en: The account editor conceals credentials by default and reveals them only through an explicit visibility action.
+    zh: 账户编辑器默认隐藏凭证，仅通过明确的显隐操作展示。
+  editor-position:
+    en: Account editors open inside the clicked card or row, retaining the same DOM container without an intermediate jump. When the opened body fits below, the container's top stays within one pixel; otherwise the page scrolls smoothly upward just far enough to show the body, never pushing the header above the top margin, and follows the body while its content loads until the person scrolls, clicks or types. Headers identify the account and the first field is visible. Switching discards only the earlier draft and the target moves only with that reveal scroll. Cancel restores entry focus; saved edits remain visible and new accounts are revealed, highlighted once and focused. Escape closes a dropdown, never the inline draft.
+    zh: 账户编辑器在被点卡片或行内展开，保留同一容器，过程中不闪跳。下方放得下时容器顶部误差不超过一像素；放不下时页面平滑上移，刚好露出展开内容，且不把头部推过顶部留白；内容加载变高时继续跟随，直到用户滚动、点击或按键。头部标明账户，首字段可见。切换仅丢弃原草稿，被点目标只随这次露出滚动移动；取消恢复入口焦点，保存后卡片可见，新账户展示并高亮一次、获得焦点。Esc 只关下拉，不丢弃原地草稿。
+  drafts:
+    en: Cancelling account creation, editing or deletion leaves the saved account configuration unchanged.
+    zh: 取消新增、编辑或删除账户时，已保存的账户配置保持不变。
+  current:
+    en: Switching the default account preserves each account’s model; removing the current account selects a remaining account when one exists.
+    zh: 切换默认账户保留各账户的模型；移除当前账户后，仍有其他账户时切换到剩余账户。
+  presets:
+    en: A newly configured official DeepSeek account offers the current Flash model with its working budget and capabilities; preset updates do not rewrite existing accounts or explicit model settings.
+    zh: 新配置的 DeepSeek 官方账户提供当前 Flash 模型及其使用预算与能力；预设更新不改写已有账户或明确的模型设置。
+  availability:
+    en: A rejected model choice produces a visible failure and can be corrected in the account editor.
+    zh: 模型选择被拒绝时显示失败，并可在账户编辑器中修正。
+  settings:
+    en: A model's settings show only what the user changed; the user's values survive every model-list refresh, the account server's values apply where the user set nothing, and a value equal to the server's counts as the server's.
+    zh: 模型配置只把用户改过的值视为自定义；用户的值在每次刷新模型列表后保留，用户未设置之处采用账户服务端的值，与服务端相同的值视为服务端的值。
+  catalog:
+    en: An OpenAI-compatible API-key account's model list follows its gateway without any action. Accounts that speak the Claude protocol, accounts the organization manages and a built-in vendor account still holding Halo's own list for that vendor are not included; the vendor account keeps that list until the person fetches the vendor's models. Models the gateway starts listing appear. A model it stops listing is withdrawn, and when it was the account's own model the account moves to another listed model, with a notice; an account made from a product preset moves to that preset's preferred model first. A model the person typed is never withdrawn or replaced. An account saved by an earlier version cannot tell typed models from listed ones, so on its first read a stored model whose name is just its ID is kept and treated as typed, even if the gateway once listed it, while a model with a display name came from a catalog and is withdrawn like any listed model, and so is a preset's preferred model that was saved before the gateway answered. A read that fails changes nothing.
+    zh: OpenAI 兼容的 API Key 账户的模型列表无需操作即跟随其网关。使用 Claude 协议的账户、由组织管理的账户，以及仍使用 Halo 自带列表的内置厂商账户不在此列；厂商账户保留该列表，直到用户获取该厂商的模型。网关新增的模型会出现；网关不再列出的模型被撤下，若它是账户当前使用的模型，账户会改用另一个已列出的模型并给出提示，由产品预设创建的账户优先改用该预设的首选模型。用户亲手输入的模型不会被撤下或替换。更早版本保存的账户无法区分手输模型与列表模型，因此首次读取时，名称与 ID 相同的已存模型会被保留并视为手输，即使网关曾列出过；带显示名称的模型来自目录，与其他列表模型一样被撤下；在网关应答前保存的预设首选模型同样如此。读取失败不改动任何内容。
+  refusal:
+    en: When a gateway answers an account's key with 401 or 403 as Halo reads its model list, the account's card says the gateway refused its requests, in the gateway's own words, and offers Edit. A refused chat request does not set this notice. Nothing is deleted, and the notice clears at the next read the gateway accepts or when the account's key or address changes.
+    zh: 网关在 Halo 读取模型列表时以 401 或 403 回应某账户的密钥，账户卡片会用网关自己的话说明网关拒绝了它的请求，并提供编辑入口；聊天请求被拒绝不会触发该提示。不删除任何内容；网关在下一次读取时接受该账户，或账户的密钥或地址变更后，提示消失。
+  quiet:
+    en: In the background, a gateway's model list is read only at startup, when a window gains focus, after wake from sleep, or when the model picker opens. After a read that worked, or a refused key, it is not read again for 15 minutes; after any other failure the wait starts at 2 minutes and doubles up to 15; a gateway that answers 404, with no model list, is not asked again until the account's address or key changes. Entering a key in an account form and the person's own refresh ask at once. This waiting is kept while Halo runs, not across restarts, so after a restart each account is asked at most once more.
+    zh: 在后台，网关的模型列表只在启动、窗口获得焦点、从睡眠唤醒或打开模型选择器时读取。读取成功或密钥被拒绝后，15 分钟内不再读取；其他失败后，等待从 2 分钟开始翻倍，最长 15 分钟；返回 404（没有模型列表）的网关，在账户地址或密钥变更前不再询问。在账户表单中输入密钥以及用户自己发起的刷新会立即询问。这些等待只在 Halo 运行期间保留，不跨重启：重启后每个账户最多再被询问一次。
+scenarios:
+  - id: models.accounts.in-place
+    title: Open and dismiss account editors from a long scrolled settings list
+    verifies: [editor-position, drafts]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      width: ['1280', '390']
+    preconditions:
+      - An isolated profile contains only fictional API-key and OAuth accounts in a long list. No real OAuth authentication is performed.
+    steps:
+      - From a nonzero settings scroll position open Add AI Provider at its own row, then Edit Provider and Edit Account inside their cards.
+      - Open and dismiss a provider dropdown with Escape, then press Escape again without discarding the draft; cancel each editor explicitly.
+    expected:
+      - The same clicked DOM container stays within one pixel of its initial top when its body fits, or rises only as far as needed to show the body without passing the top margin; its preceding sibling keeps its distance and its header and first field are visible.
+      - No edit dialog appears. Cancel restores entry focus and position without saving drafts or making provider requests.
+  - id: models.accounts.in-place-save
+    title: Reveal a newly saved account and retain the position when updating it
+    verifies: [editor-position, save, current]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      width: ['1280', '390']
+    steps:
+      - Open a new provider at the add row in a long scrolled account list, save a fictional local account, then rename it and the fictional OAuth account in their own cards.
+    expected:
+      - The newly created account is in the viewport and becomes current according to the existing account selection behavior.
+      - Updating preserves the account identity, current selection and settings position.
+  - id: models.accounts.in-place-failure
+    title: Keep an account draft when a save is refused or still pending
+    verifies: [editor-position, save, drafts]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - An isolated application opens fictional existing API-key and OAuth accounts. Only the account-update IPC handler is replaced with a controlled refusal and deferred refusal.
+    steps:
+      - Change the API account name, save, inspect the visible failure, and retry with two immediate submissions.
+      - Press Escape during the deferred write, then release the refusal and cancel the editor.
+      - Edit the OAuth account name, refuse its save and inspect the retained draft and failure reason before cancelling.
+    expected:
+      - The draft remains visible with an error and is never reported saved; the stored account is unchanged. The OAuth editor preserves the returned failure reason.
+      - Pending writes disable dismissal and duplicate submission. After failure, cancelling restores the entry focus and settings position.
+    notes: The injected application handler makes this UI evidence, not proof of real persistence failures or vendor authentication.
+  - id: models.accounts.in-place-login
+    title: Keep sign-in progress and retryable errors in the clicked provider row
+    verifies: [editor-position, auth, drafts]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      flow: [device, redirect]
+    preconditions:
+      - An isolated application replaces only OAuth start, completion and cancellation handlers with a synthetic login; no real authentication or external browser is used.
+    steps:
+      - Open ChatGPT sign-in from a long scrolled list, inspect the injected error, retry and inspect the device code or authorization input, then cancel explicitly.
+    expected:
+      - Error and progress stay in the clicked row, which rises only as far as needed to show them. Escape leaves the panel open. Opening an account editor does not cancel login, and starting login does not close the account editor. Cancel names the same provider and login, restores entry focus, and changes no accounts.
+    notes: This UI boundary verifies progress rendering and cancellation wiring, not a real vendor sign-in.
+  - id: models.accounts.in-place-switch
+    title: Keep the target from jumping when closing a partially visible upper editor
+    verifies: [editor-position, drafts]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      width: ['1280', '390']
+    expected:
+      - In every sampled animation frame the target keeps the same connected DOM node and never moves down; any upward movement equals the page scroll of that frame, ending where its body is shown without passing the top margin. The earlier draft closes without saving or provider requests.
+  - id: models.accounts.in-place-bottom
+    title: Reveal a bottom-edge editor by scrolling up just enough
+    verifies: [editor-position]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      width: ['1280', '390']
+    expected:
+      - The clicked card remains the same DOM node and rises smoothly, never moving down, until its body is shown or its header reaches the top margin; header and first field end in view.
+  - id: models.accounts.in-place-delete
+    title: Confirm account removal and focus the neighboring card
+    verifies: [drafts, editor-position]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      width: ['1280', '390']
+    expected:
+      - An alertdialog names the account; Escape and Cancel leave it unchanged. Confirm removes it and focuses the neighboring card.
+  - id: models.accounts.in-place-delete-failure
+    title: Show a refused deletion at the retained account card
+    verifies: [drafts]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    notes: The deletion handler is replaced with a refusal; this does not establish real persistence failure behavior.
+    expected:
+      - The card retains the account and shows Delete failed as an alert beside its controls.
+  - id: models.accounts.in-place-partial-save
+    title: Retry a partially saved account without adding a duplicate
+    verifies: [save, drafts]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    notes: Selection is refused by an injected application handler after a real isolated account write.
+    expected:
+      - Both attempts retain the same saved identity and open draft; only one account exists.
+  - id: models.accounts.in-place-preset
+    title: Configure a preset inside its own row
+    verifies: [editor-position, current]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      width: ['1280', '390']
+    notes: A synthetic auth-provider catalog points exclusively to the local endpoint and includes documentation and fallback models; this is not vendor evidence.
+    expected:
+      - The preset row stays still when opened, Cancel restores focus, and Save reveals and highlights its new current account while removing the preset row.
+  - id: models.accounts.in-place-touch
+    title: Focus the inline region on a coarse-pointer device
+    verifies: [editor-position]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    expected:
+      - With touch emulation and pointer coarse confirmed at 390 pixels, opening an editor focuses its region rather than an input.
+  - id: models.accounts.in-place-preset-partial
+    title: Retain the preset row after a partially successful save
+    verifies: [editor-position, save, drafts]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    notes: A synthetic preset catalog and refused selection handler exercise local UI recovery, not live authentication.
+    expected:
+      - A successful account write followed by selection refusal leaves the same preset row and draft mounted; retry updates the same identity with no duplicate account.
+  - id: models.accounts.in-place-login-success
+    title: Reveal a newly reported OAuth account when inline sign-in completes
+    verifies: [editor-position, auth]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    notes: Synthetic login completion and a config response reporting a new fictional OAuth account verify UI placement only. No account is actually authenticated or persisted.
+    expected:
+      - Completion closes the login panel, reveals the new account and gives it focus and a single highlight; the actual stored account configuration remains unchanged.
+  - id: models.accounts.in-place-visual
+    title: Capture the six inline settings states in both themes and widths
+    verifies: [editor-position]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      width: ['1280', '390']
+      theme: [dark, light]
+    notes: Synthetic provider catalog and login handlers render controlled local UI states; screenshots do not establish authentication or persistence.
+    expected:
+      - Edit, add, preset, group-create, device and delete screenshots are produced with no horizontal overflow for owner review.
+  - id: models.accounts.deepseek-preset
+    title:
+      en: Configure current DeepSeek Flash without rewriting an existing account
+      zh: 配置当前 DeepSeek Flash 而不改写已有账户
+    verifies: [presets, save]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: An isolated profile contains an existing DeepSeek account selecting deepseek-v4-flash with explicit 208000/8192 limits and Vision disabled. Use only a local scripted endpoint and fixture credentials.
+        zh: 隔离资料中已有 DeepSeek 账户，选择 deepseek-v4-flash，明确设置 208000/8192 并关闭视觉。仅使用本地脚本端点和测试凭据。
+    steps:
+      - en: Open the new-account form, select the official DeepSeek preset and inspect the selected model and Model Config before fetching a remote catalog.
+        zh: 打开新增账户表单，选择 DeepSeek 官方预设，在获取远端目录前检查所选模型与模型配置。
+      - en: Point the new account at the isolated local endpoint, save, restart and send a message with the new account; reopen the existing account as well.
+        zh: 将新账户指向隔离本地端点，保存、重启并用新账户发送消息；同时重新打开已有账户。
+    expected:
+      - en: The new default model is deepseek-flash with 200000 context, 64000 output, Vision and Thinking enabled; the new conversation sends deepseek-flash to the local endpoint.
+        zh: 新账户默认型号为 deepseek-flash，上下文 200000、输出 64000，视觉与思考均启用；新对话向本地端点发送 deepseek-flash。
+      - en: The existing account keeps its identity, selected model, explicit limits and disabled Vision setting after restart.
+        zh: 重启后已有账户保留标识、所选模型、明确设置的额度及关闭视觉的选择。
+    notes:
+      en: This checks the bundled preset and local request flow, not the live vendor service or a real installer upgrade.
+      zh: 本例验证内置预设与本地请求流程，不证明真实厂商服务或安装包升级行为。
+  - id: models.accounts.model-config
+    title:
+      en: Keep model settings across a catalog refresh
+      zh: 刷新模型列表后保留模型配置
+    verifies:
+      - settings
+    platforms:
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    preconditions:
+      - en: A signed-in account whose server reports per-model limits.
+        zh: 已登录、服务端会返回各模型上限的账户。
+    steps:
+      - en: Open a model's settings without editing, then edit and save one value; restart the application and open the model picker.
+        zh: 打开某模型的配置但不修改，再修改并保存一个值；重启应用并打开模型选择器。
+    expected:
+      - en: The untouched model offers no reset; the saved value is still shown; other values match the server's.
+        zh: 未改动的模型不显示重置；保存的值仍在；其余值与服务端一致。
+  - id: models.accounts.custom
+    title:
+      en: Configure a custom API endpoint
+      zh: 配置自定义 API 端点
+    verifies:
+      - save
+    platforms: &a1
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    preconditions:
+      - en: A local provider supports the selected wire protocol.
+        zh: 本地模型服务支持所选协议。
+    steps:
+      - en: Add a local OpenAI-compatible account through Settings, paste an endpoint with stray whitespace at the edges, fetch models, choose a model and test the connection.
+        zh: 在设置中添加本地 OpenAI 兼容账户，粘贴首尾带多余空白的端点，获取模型、选择模型并测试连接。
+      - en: Paste the same address again, save the account, restart the application and send a message through the normal conversation UI.
+        zh: 再次粘贴同一地址，保存账户并重启应用，然后通过正常对话界面发送消息。
+    expected:
+      - en: Model discovery and connection testing work despite the stray whitespace. The account saves the address without that whitespace, and the restarted conversation sends the saved model and valid authentication to that endpoint.
+        zh: 多余空白不影响获取模型或连接测试。账户保存的地址不带这些空白，重启后的对话向该端点发送已选模型及正确认证。
+      - en: The assistant response appears in the conversation and is present in the real stored history.
+        zh: 助手回复出现在对话中，并保存到真实历史记录。
+    requirements:
+      - halo-sdk
+  - id: models.accounts.expired
+    title:
+      en: Recover expired login
+      zh: 恢复过期登录
+    verifies:
+      - auth
+    platforms: *a1
+    profiles:
+      - external
+    evidence: external
+    mode: live
+    automation: planned
+    preconditions:
+      - en: A disposable test account has an expired credential.
+        zh: 可丢弃测试账户凭证过期。
+    steps:
+      - en: Attempt a request and reconnect through the offered account action.
+        zh: 发起请求，再通过账户入口重新连接。
+    expected:
+      - en: The failure is visible and restored credentials allow another request.
+        zh: 失败可见，恢复凭证后可再次请求。
+    requirements:
+      - test-provider-account
+  - id: models.accounts.unrelated
+    title:
+      en: Change one of two active accounts
+      zh: 修改两个活动账户中的一个
+    verifies:
+      - isolation
+    platforms: *a1
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: scripted
+    automation: planned
+    preconditions:
+      - en: Two conversations use different local test accounts.
+        zh: 两个对话使用不同本地测试账户。
+    steps:
+      - en: Change account A while B is streaming.
+        zh: B 输出时修改 A。
+    expected:
+      - en: B completes on B’s account without credential or transcript crossover.
+        zh: B 仍使用自己的账户完成，无凭证或记录混用。
+  - id: models.accounts.edit
+    title:
+      en: Edit and rotate a saved provider
+      zh: 编辑并更换已保存的服务配置
+    verifies:
+      - save
+    platforms:
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    preconditions:
+      - en: A disposable account uses the first local endpoint.
+        zh: 可丢弃账户使用第一个本地端点。
+    steps:
+      - en: Through the account editor, change its name, endpoint, API key and model, then update it.
+        zh: 通过账户编辑器修改名称、端点、API Key 和模型，再保存更新。
+      - en: Restart, reopen that account and test the stored connection.
+        zh: 重启后重新打开该账户，测试保存的连接。
+    expected:
+      - en: The account keeps its original identity without duplication, and requests use the new endpoint, credential and model after restart.
+        zh: 账户保持原有标识且不重复，重启后的请求使用新端点、凭证与模型。
+    requirements:
+      - halo-sdk
+  - id: models.accounts.credentials
+    title:
+      en: Conceal the API key in account settings
+      zh: 在账户设置中隐藏 API Key
+    verifies:
+      - visibility
+    platforms:
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    preconditions:
+      - en: Use only a generated local-fixture credential.
+        zh: 仅使用本地测试生成的凭证。
+    steps:
+      - en: Enter an API key, reveal and hide it explicitly, save the account, restart and reopen its editor.
+        zh: 输入 API Key，主动显示和隐藏后保存账户，重启并重新打开编辑器。
+    expected:
+      - en: The input starts concealed, follows the explicit visibility action and is concealed again when reopened; account cards do not display the key.
+        zh: 输入框初始隐藏凭证，按主动操作显隐，重开时再次隐藏；账户卡片不显示密钥。
+  - id: models.accounts.rejected-key
+    title:
+      en: Correct a rejected local API key
+      zh: 修正被拒绝的本地 API Key
+    verifies:
+      - auth
+      - save
+    platforms:
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    preconditions:
+      - en: The local endpoint rejects an incorrect key with HTTP 401.
+        zh: 本地端点对错误密钥返回 HTTP 401。
+    steps:
+      - en: Attempt model fetching and connection testing with the incorrect key.
+        zh: 用错误密钥获取模型并测试连接。
+      - en: Correct the key in the same form, test again and save.
+        zh: 在原表单中修正密钥，重新测试并保存。
+    expected:
+      - en: Both failures are visible and cannot appear as successful connections; no account is added before Save, and the corrected credential succeeds.
+        zh: 两次失败均可见且不能显示为连接成功；点击保存前不新增账户，修正后的凭证可以连接成功。
+    requirements:
+      - halo-sdk
+  - id: models.accounts.unavailable-model
+    title:
+      en: Recover from an unavailable custom model
+      zh: 从不可用的自定义模型恢复
+    verifies:
+      - availability
+      - save
+    platforms:
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    preconditions:
+      - en: The local endpoint rejects an unknown model with a deterministic model-unavailable error.
+        zh: 本地端点对未知模型返回确定的模型不可用错误。
+    steps:
+      - en: Test an unavailable custom model ID, then replace it with an available ID and test again.
+        zh: 测试不可用的自定义模型 ID，再换成有效 ID 重新测试。
+    expected:
+      - en: The rejected model is reported as a failed connection; the corrected model succeeds and is the one saved.
+        zh: 被拒绝的模型显示连接失败；修正后的模型测试成功，并保存正确的模型。
+    requirements:
+      - halo-sdk
+  - id: models.accounts.cancel
+    title:
+      en: Cancel account changes without persisting them
+      zh: 取消账户变更而不写入配置
+    verifies:
+      - drafts
+    platforms:
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    preconditions:
+      - en: An isolated profile can add and edit local API-key accounts.
+        zh: 隔离资料可以新增和编辑本地 API Key 账户。
+    steps:
+      - en: Cancel a new account form; then create an account, cancel an edited form and cancel its deletion confirmation.
+        zh: 取消新账户表单；再创建账户，分别取消编辑和删除确认。
+      - en: Restart and inspect the saved account.
+        zh: 重启并检查已保存账户。
+    expected:
+      - en: Cancelled creation adds no account, and cancelled edits or deletion preserve all original account settings after restart.
+        zh: 取消新增不产生账户；取消编辑或删除后，重启仍保留原账户全部设置。
+  - id: models.accounts.current-fallback
+    title:
+      en: Switch the default account and remove it safely
+      zh: 切换默认账户并安全移除
+    verifies:
+      - current
+      - save
+    platforms:
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    preconditions:
+      - en: Two local accounts offer different selected models.
+        zh: 两个本地账户选择了不同模型。
+    steps:
+      - en: Fetch and choose each account’s model, switch the current account through Settings, then delete the selected second account.
+        zh: 获取并选择各账户模型，在设置中切换当前账户，再删除选中的第二个账户。
+      - en: Restart and inspect the remaining selected account and its model.
+        zh: 重启并检查剩余账户的选中状态与模型。
+    expected:
+      - en: The first account becomes current again, retaining its own selected model; the deleted account is absent after restart.
+        zh: 第一个账户重新成为当前账户，保留自己的模型；被删账户在重启后不再出现。
+  - id: models.accounts.catalog-new
+    title:
+      en: Models a gateway starts listing appear without any action
+      zh: 网关新增的模型无需操作即出现
+    verifies: [catalog, quiet]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: An isolated profile holds one API-key account whose stored list is out of date; a local gateway serves a longer list for its key.
+        zh: 隔离资料中有一个 API Key 账户，其已存列表已过时；本地网关为该密钥提供更长的列表。
+    steps:
+      - en: Open the app and wait for its startup read, then open the model picker and its list, then trigger the refresh the model picker triggers.
+        zh: 打开应用并等待启动时的读取，再打开模型选择器及其列表，最后触发模型选择器会触发的刷新。
+    expected:
+      - en: The account lists every model the gateway serves, keeps its own model, and shows no notice; the picker offers the new models. The gateway received exactly one authorized model-list request; the second trigger reaches it no more.
+        zh: 账户列出网关提供的全部模型，保留自己的模型，且没有提示；模型选择器提供新增的模型。网关只收到一次带授权的模型列表请求，第二次触发不再到达网关。
+    notes:
+      en: The real app runs against a local stub gateway that only serves model lists. The result is read from the application's own interface and the picker.
+      zh: 真实应用连接只提供模型列表的本地桩网关；结果从应用自身接口与模型选择器读取。
+  - id: models.accounts.catalog-withdrawn
+    title:
+      en: A model the gateway stopped listing is withdrawn and the account moves on with a notice
+      zh: 网关不再列出的模型被撤下，账户改用其他模型并给出提示
+    verifies: [catalog]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: An API-key account was already read from its gateway and uses a model that the gateway has since stopped listing.
+        zh: 一个 API Key 账户已从网关读取过列表，所用的模型随后不再被网关列出。
+    steps:
+      - en: Open the app, wait for its startup read and open the model picker.
+        zh: 打开应用，等待启动时的读取，并打开模型选择器。
+    expected:
+      - en: The account now uses another listed model, the withdrawn model leaves the list and is recorded as withdrawn, and the picker says the old model is no longer offered and which one the account now uses.
+        zh: 账户改用另一个已列出的模型，被撤下的模型从列表中移除并记为已撤下，模型选择器说明旧模型不再提供以及账户现在使用哪一个。
+    notes:
+      en: This account comes from no product preset, so it moves to the first listed model. The preferred-model choice of a preset account is a separate scenario.
+      zh: 该账户不来自任何产品预设，因此改用列表中的第一个模型；预设账户的首选模型另见独立场景。
+  - id: models.accounts.catalog-preferred
+    title:
+      en: An account made from a preset moves to the preset's preferred model
+      zh: 由预设创建的账户改用该预设的首选模型
+    verifies: [catalog]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    requirements: [halo-sdk]
+    preconditions:
+      - en: The build declares an API-key preset with preferred models whose address is the local gateway's, and an account made from it uses a model the gateway has stopped listing; the account may be stored under the preset's address or under the chat endpoint a connection test normalised it to.
+        zh: 构建声明了一个带首选模型、地址为本地网关的 API Key 预设；由它创建的账户所用的模型已不被网关列出。账户保存的可以是预设地址，也可以是连接测试规范化后的聊天端点地址。
+    steps:
+      - en: Open the app, wait for its startup read and open the model picker.
+        zh: 打开应用，等待启动时的读取，并打开模型选择器。
+    expected:
+      - en: The account uses the first preferred model the gateway lists, not the first model alphabetically, and the picker explains the change.
+        zh: 账户使用网关列出的第一个首选模型，而不是字母序第一的模型，模型选择器说明了这一变化。
+    notes:
+      en: Not bound yet, because the harness cannot give a launched build a product preset that points at a local gateway. The same rules are covered by the unit tests of the account manager and of the catalog rules, including an account stored under the chat endpoint address.
+      zh: 暂未绑定：测试框架无法让已启动的构建拥有指向本地网关的产品预设。相同规则由账户管理器与目录规则的单元测试覆盖，包括按聊天端点地址保存的账户。
+  - id: models.accounts.catalog-typed
+    title:
+      en: A model the person typed stays, even as the account's own model
+      zh: 用户亲手输入的模型会保留，即使它是账户当前使用的模型
+    verifies: [catalog]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      history: [typed-now, saved-before]
+    preconditions:
+      - en: An API-key account uses a model ID the person typed, which its gateway does not list. In one variant the account was saved by this version, which marks the typed model; in the other an earlier version saved it without any mark.
+        zh: 一个 API Key 账户使用用户输入的模型 ID，其网关并未列出该模型。一个变体由本版本保存，会标记手输模型；另一个变体由更早版本保存，没有任何标记。
+    steps:
+      - en: Open the app and wait for its startup read, which also lists a model the account did not have.
+        zh: 打开应用并等待启动时的读取，该读取还会带来账户原本没有的模型。
+    expected:
+      - en: The account keeps the typed model as its own model and in its list, marked as typed; the new model appears; no notice and no withdrawn model are recorded.
+        zh: 账户保留手输模型作为当前模型并留在列表中，且标记为手输；新增模型出现；没有提示，也没有被撤下的模型。
+    notes:
+      en: An account saved by an earlier version cannot tell a typed model from a listed one, so it keeps every stored model whose name is just its ID. Models with a display name were supplied by a catalog and follow the withdrawal rule; that part is covered by unit tests.
+      zh: 更早版本保存的账户无法区分手输模型与列表模型，因此保留所有名称与 ID 相同的已存模型；带显示名称的模型来自目录，按撤下规则处理，该部分由单元测试覆盖。
+  - id: models.accounts.catalog-failing
+    title:
+      en: A failing gateway changes nothing and is not asked at every event
+      zh: 出错的网关不改变任何内容，也不会每次事件都被询问
+    verifies: [catalog, quiet]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: A local gateway answers the model-list request of an API-key account with a server error.
+        zh: 本地网关对某 API Key 账户的模型列表请求返回服务器错误。
+    steps:
+      - en: Open the app and wait for its startup read, trigger the model picker's refresh twice, then refresh models as the person does; let the gateway recover and refresh again.
+        zh: 打开应用并等待启动时的读取，两次触发模型选择器的刷新，再以用户方式刷新模型；让网关恢复后再次刷新。
+    expected:
+      - en: The account's list and model stay as they were and no refusal is recorded; the two triggers reach the gateway no more, the person's refresh asks at once and reports the account as failed, and after recovery the list is updated.
+        zh: 账户的列表与模型保持原样，不记录拒绝；两次触发不再到达网关，用户的刷新立即询问并报告该账户失败，网关恢复后列表更新。
+    notes:
+      en: The doubling of the wait up to 15 minutes, its reset on success and on a changed key or address are covered by unit tests with a controlled clock; this journey shows that the wait exists and that a manual refresh skips it.
+      zh: 等待时间翻倍直至 15 分钟，以及成功或密钥、地址变更后的重置，由使用受控时钟的单元测试覆盖；本旅程展示等待确实存在，且手动刷新会跳过它。
+  - id: models.accounts.catalog-refused
+    title:
+      en: A refused account says so on its card in the gateway's words
+      zh: 被拒绝的账户在卡片上用网关的话说明
+    verifies: [refusal]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: A local gateway refuses an API-key account's model-list request with a plain-text 403.
+        zh: 本地网关以纯文本 403 拒绝某 API Key 账户的模型列表请求。
+    steps:
+      - en: Open the app, wait for its startup read, open Settings and expand the account's card; then let the gateway accept the account and refresh models.
+        zh: 打开应用，等待启动时的读取，进入设置并展开该账户卡片；随后让网关接受该账户并刷新模型。
+    expected:
+      - en: The card says the gateway refused the account's requests and, expanded, shows the gateway's text; the account, its key and its list are unchanged. After the gateway accepts the account, the notice is gone and the list is updated.
+        zh: 卡片说明网关拒绝了该账户的请求，展开后显示网关的原文；账户、密钥与列表均不变。网关重新接受该账户后，提示消失，列表更新。
+  - id: models.accounts.catalog-no-list
+    title:
+      en: A gateway with no model list is not asked again until its key or address changes
+      zh: 没有模型列表的网关在密钥或地址变更前不再被询问
+    verifies: [quiet]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      changed: [key, address]
+    preconditions:
+      - en: A local gateway answers the model-list request of an API-key account with an HTML 404 page.
+        zh: 本地网关以 HTML 404 页面回应某 API Key 账户的模型列表请求。
+    steps:
+      - en: Open the app and wait for its startup read, trigger the model picker's refresh twice, change the account's key or address through the account interface and trigger it again, then twice more.
+        zh: 打开应用并等待启动时的读取，两次触发模型选择器的刷新，通过账户接口更改账户的密钥或地址后再次触发，然后再触发两次。
+    expected:
+      - en: The two triggers after the startup read reach the gateway no more and no refusal is recorded; after the change the next trigger asks once more, and the later ones do not. The account's list is unchanged throughout.
+        zh: 启动读取之后的两次触发不再到达网关，也不记录拒绝；变更后的下一次触发再询问一次，之后的触发不再询问；账户列表始终不变。
+    notes:
+      en: The address variant points the account at the same local stub under a second path prefix, which is a different address.
+      zh: 地址变体把账户指向同一个本地桩服务的另一个路径前缀，即不同的地址。

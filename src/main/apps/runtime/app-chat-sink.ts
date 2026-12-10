@@ -27,12 +27,14 @@
  */
 
 import type { TeamTriggerContext } from '../../../shared/apps/team-types'
+import { TEAM_TURN_TIMEOUT_ERROR } from '../../../shared/apps/team-turn-timeout'
 import type { StreamResult } from '../../services/agent/stream-processor'
 import type { TurnSink } from '../../services/agent/turn-sink'
 import type { ImageAttachment } from '../../services/agent/types'
-import type { ProgressEvent } from '../../../shared/types/inbound-message'
+import type { EngineId } from '../../../shared/types/engine'
+import type { ProgressEvent, WorkProgressEvent } from '../../../shared/types/inbound-message'
 import type { TranscriptMessage, TranscriptProvenance } from '../../../shared/types/transcript'
-import { roleForTranscriptSource } from '../../../shared/transcript'
+import { CONTINUITY_NOTICE_TEXT, roleForTranscriptSource } from '../../../shared/transcript'
 import { randomUUID } from 'crypto'
 import { emitAgentEvent } from '../../services/agent/events'
 import type { ContentReference } from '../../../shared/types/content-reference'
@@ -41,11 +43,13 @@ import { classifySessionSource, LOCAL_SESSION_CHANNEL } from '../../../shared/ty
 import { getImSessionRegistry } from './im-session-registry'
 import { getActiveImChannelManager } from './im-channels'
 import { ReplyTextAccumulator } from './reply-accumulator'
-import { ProgressEventParser } from './progress-formatter'
+import { ProgressEventParser, readWorkProgress } from './progress-formatter'
 import { TurnCutPoint } from './escalation-cut'
-import { openSessionWriter, saveChatSessionId, type RecordedPush, type SessionWriter } from './session-store'
-import { AppChatTurnInterrupted, turnEndingOf, withTurnEndingNote, type AppChatTurnEnding } from './turn-ending'
+import { openSessionWriter, saveChatSessionId, saveChatEngineBinding, type ChatEngineBinding, type ChatEngineState, type RecordedPush, type SessionWriter } from './session-store'
+import { AppChatTurnInterrupted, turnEndingOf, type AppChatTurnEnding } from './turn-ending'
+import { imTurnReply } from './im-error-reply'
 import { stopGeneration } from '../../services/agent/control'
+import { replyEndingOf } from '../../services/agent/reply-ending'
 import { listResidentSessions, hasPendingSessionInput } from '../../services/agent'
 
 // ============================================
@@ -61,12 +65,15 @@ export type PrepareAppChatInput = (text: string, images?: ImageAttachment[]) => 
 
 /** Per-round callbacks supplied by whoever sent the message. */
 export interface AppChatRoundHooks {
+  readTeamTurnTimeoutMs?: () => number | undefined
   onProgress?(event: ProgressEvent): void
+  onWorkProgress?(event: WorkProgressEvent): void
   /**
    * The turn's answer. `ending` says it stopped short (the step limit, or cut
    * off) — then `finalContent` is what was written, possibly nothing.
+   * Return false only when this caller no longer owns delivery of the reply.
    */
-  onReply?(finalContent: string, ending?: AppChatTurnEnding): void
+  onReply?(finalContent: string, ending?: AppChatTurnEnding): boolean | void
   /**
    * The same answer, for a caller that only needs to know it. Fires for every
    * message the reply answers, including those whose `onReply` is withheld
@@ -81,6 +88,7 @@ export interface AppChatRoundHooks {
  * {@link AppChatSink.observeLiveTurn}.
  */
 export interface AppChatRoundHandle {
+  readonly settled: boolean
   /** Settles when the claimed turn finishes; rejects when it fails. */
   readonly done: Promise<void>
   /**
@@ -165,6 +173,9 @@ class AppChatSink implements TurnSink {
   private turn: TurnState = newTurnState()
   private writer: SessionWriter | undefined
   private writerOpened = false
+  private disposed = false
+
+  get isDisposed(): boolean { return this.disposed }
   private turnStartTimer: ReturnType<typeof setTimeout> | null = null
   /**
    * Whether the engine is mid-turn — including a turn it started on its own,
@@ -185,6 +196,7 @@ class AppChatSink implements TurnSink {
 
   /** One detail event for the accepted batch; original records keep their source and arrival order. */
   announceLiveInputs(messages: TranscriptMessage[], live = true): void {
+    if (this.disposed) return
     if (!messages.length) return
     if (!this.spaceId) {
       console.warn(`[AppChat][${this.appId}] Live inputs could not be announced: conversation=${this.conversationId} has no space identity`)
@@ -229,6 +241,7 @@ class AppChatSink implements TurnSink {
 
   /** A live addition awaits the result that consumes it without claiming a new native turn. */
   observeLiveTurn(hooks: AppChatRoundHooks): AppChatRoundHandle {
+    if (this.disposed) throw new Error('The conversation writer was retired')
     let observer!: Round
     const done = new Promise<void>((resolve, reject) => {
       observer = { hooks, resolve, reject, settled: false }
@@ -240,6 +253,7 @@ class AppChatSink implements TurnSink {
     emitRoundChange(this.conversationId)
     return {
       done,
+      get settled() { return observer.settled },
       cancel: () => {
         if (observer.settled) return
         observer.settled = true
@@ -256,6 +270,7 @@ class AppChatSink implements TurnSink {
   }
 
   beginRound(hooks: AppChatRoundHooks): AppChatRoundHandle {
+    if (this.disposed) throw new Error('The conversation writer was retired')
     let resolve!: () => void
     let reject!: (err: Error) => void
     const done = new Promise<void>((res, rej) => {
@@ -275,6 +290,7 @@ class AppChatSink implements TurnSink {
 
     return {
       done,
+      get settled() { return round.settled },
       cancel: () => {
         if (round.settled) return
         round.settled = true
@@ -324,6 +340,11 @@ class AppChatSink implements TurnSink {
     return record
   }
 
+  /** Preserves record order, including a failed write whose stable identity is unavailable. */
+  getRecordedInputIds(records: readonly TranscriptMessage[]): Array<string | undefined> {
+    return records.map(record => this.inputIds.get(record))
+  }
+
   /** A person's additions a stop left unread: marked in the record, and told to whoever shows this chat. */
   markInputsStopped(records: readonly TranscriptMessage[]): void {
     const stopped = records.map((record) => {
@@ -361,9 +382,13 @@ class AppChatSink implements TurnSink {
     }], this.turnRunning || hasPendingSessionInput(this.conversationId))
   }
 
+  onContinuedFromRecord(): void {
+    this.announceLiveInputs([this.writeUserMessage(CONTINUITY_NOTICE_TEXT, undefined, undefined, { source: 'continuity-notice' })], false)
+  }
+
   /** A message failed before the engine created a turn to checkpoint. */
-  writePreInitFailure(error: Error): void {
-    this.getWriter()?.writeEvent({ type: 'turn_snapshot', content: '', thoughts: [], error: error.message })
+  writePreInitFailure(error: Error, teamTurnTimeoutMs?: number): void {
+    this.getWriter()?.writeEvent({ type: 'turn_snapshot', content: '', thoughts: [], error: error.message, ...(teamTurnTimeoutMs ? { teamTurnTimeoutMs } : {}) })
   }
 
   /**
@@ -379,6 +404,7 @@ class AppChatSink implements TurnSink {
   // ── TurnSink ───────────────────────────────────────────
 
   onTurnStart(): void {
+    if (this.disposed) return
     this.turn = newTurnState()
     this.current = this.queue.shift() ?? null
     this.turnRunning = true
@@ -389,6 +415,7 @@ class AppChatSink implements TurnSink {
   }
 
   onRawMessage(sdkMessage: unknown): void {
+    if (this.disposed) return
     const message = sdkMessage as { type?: string }
 
     // The first message of the turn is the earliest proof the engine took our
@@ -440,10 +467,20 @@ class AppChatSink implements TurnSink {
       }
     }
 
+    const onWork = this.current?.hooks.onWorkProgress
+      ?? (this.liveRounds.length ? this.liveRounds.find(round => round.hooks.onWorkProgress)?.hooks.onWorkProgress : undefined)
+    if (onWork) {
+      try {
+        for (const event of readWorkProgress(sdkMessage)) onWork(event)
+      } catch (error) {
+        console.error(`[AppChat][${this.appId}] Work progress callback failed: conversation=${this.conversationId}`, error)
+      }
+    }
     this.cutTurnIfItAskedUser(sdkMessage)
   }
 
   onTurnComplete(result: StreamResult): void {
+    if (this.disposed) return
     try {
       this.completeTurn(result)
     } finally {
@@ -455,6 +492,7 @@ class AppChatSink implements TurnSink {
   }
 
   onTurnError(error: Error, _turnStarted?: boolean, partial?: StreamResult): void {
+    if (this.disposed) return
     try {
       if (partial) this.persistPartial(partial, error.message)
     } finally {
@@ -467,8 +505,13 @@ class AppChatSink implements TurnSink {
     }
   }
 
-  private completeTurn(result: StreamResult): void {
-    this.persistSessionId(result)
+  private completeTurn(reported: StreamResult): void {
+    this.persistSessionId(reported)
+    const result = this.treatOwnCutAsFinished(reported)
+    const timeoutMs = this.current?.hooks.readTeamTurnTimeoutMs?.()
+    const replyEnding = replyEndingOf(result)
+    // Text streamed but cut off reaches no complete block line; the ending keeps what the reply had shown.
+    if (timeoutMs || replyEnding) this.getWriter()?.writeEvent({ type: 'reply_ending', ...(timeoutMs ? { teamTurnTimeoutMs: timeoutMs } : { ending: replyEnding }), ...(result.hasMeaningfulContent ? { content: result.finalContent } : {}) })
 
     // Raw aggregates define delivery independently of the live UI's streaming state.
     const accumulated = this.turn.accumulator.getReply()
@@ -492,20 +535,18 @@ class AppChatSink implements TurnSink {
     // One turn, one chat, one reply: whoever asked first (the round) delivers
     // it; a message that joined the turn is answered by that same reply, so its
     // own onReply fires only when nothing else delivers it.
-    let delivered = !!round?.hooks.onReply
+    let delivered = round ? this.settleReply(round, replyContent, ending, result) : false
     for (const observer of observers) {
       if (delivered && observer.hooks.onReply) {
         this.settleReply({ ...observer, hooks: { ...observer.hooks, onReply: undefined } }, replyContent, ending, result)
         observer.settled = true
         continue
       }
-      if (observer.hooks.onReply) delivered = true
-      this.settleReply(observer, replyContent, ending, result)
+      delivered = this.settleReply(observer, replyContent, ending, result) || delivered
     }
-    if (round) this.settleReply(round, replyContent, ending, result)
   }
 
-  private settleReply(round: Round, replyContent: string, ending: AppChatTurnEnding | undefined, result: StreamResult): void {
+  private settleReply(round: Round, replyContent: string, ending: AppChatTurnEnding | undefined, result: StreamResult): boolean {
     round.settled = true
 
     // Fire onReply whenever content exists — including the whitespace-only
@@ -513,48 +554,52 @@ class AppChatSink implements TurnSink {
     // terminates a streaming IM session. Whether the placeholder is shown or
     // replaced with a notice is the bridge's decision, not ours.
     if (replyContent) {
-      this.reply(round, replyContent, ending)
-      return
+      return this.reply(round, replyContent, ending)
     }
 
     // No content and the turn did not end cleanly: surface it as a failed round
     // so the caller can close out its transport. A user-initiated stop is not a
     // failure — the caller already tore its transport down. A cut-off turn says
     // so in a way its caller can tell from a model error.
-    if (!result.wasAborted && (result.hasErrorThought || result.isInterrupted)) {
-      round.reject(result.hasErrorThought
-        ? new Error(result.errorThought?.content || 'The model response was interrupted.')
-        : new AppChatTurnInterrupted())
-      return
+    if (result.hasErrorThought || (!result.wasAborted && result.isInterrupted)) {
+      round.reject(ending?.kind === 'failed' ? new Error(ending.error) : new AppChatTurnInterrupted())
+      return false
     }
 
     // The step limit came before any text: the reply is that it stopped.
     if (ending) {
-      this.reply(round, '', ending)
-      return
+      return this.reply(round, '', ending)
     }
     round.resolve()
+    return false
   }
 
-  private reply(round: Round, content: string, ending: AppChatTurnEnding | undefined): void {
+  private reply(round: Round, content: string, ending: AppChatTurnEnding | undefined): boolean {
     try {
       if (ending) round.hooks.onResult?.(content, ending)
       else round.hooks.onResult?.(content)
     } catch (err) {
       console.error(`[AppChat][${this.appId}] onResult callback error:`, err)
     }
+    let delivered = false
     try {
-      if (ending) round.hooks.onReply?.(content, ending)
-      else round.hooks.onReply?.(content)
+      if (round.hooks.onReply) delivered = (ending ? round.hooks.onReply(content, ending) : round.hooks.onReply(content)) !== false
     } catch (err) {
       console.error(`[AppChat][${this.appId}] onReply callback error:`, err)
+      delivered = true
     }
     round.resolve()
+    return delivered
   }
 
   onConsumerStopped(partial?: StreamResult): void {
+    if (this.disposed) return
     try {
       if (partial) this.persistPartial(partial, 'Chat session ended before the reply completed.')
+      else {
+        const timeoutMs = (this.current ?? this.queue[0])?.hooks.readTeamTurnTimeoutMs?.()
+        if (timeoutMs) this.writePreInitFailure(new Error(TEAM_TURN_TIMEOUT_ERROR), timeoutMs)
+      }
     } finally {
       this.permissionIdentity = undefined
       this.hasCurrentConfiguration = undefined
@@ -576,6 +621,10 @@ class AppChatSink implements TurnSink {
 
   /** Drop the sink's timer and held pushes so a discarded sink cannot outlive its conversation. */
   dispose(): void {
+    if (this.disposed) return
+    this.onConsumerStopped()
+    this.disposed = true
+    this.writer = undefined
     this.permissionIdentity = undefined
     this.hasCurrentConfiguration = undefined
     this.prepareInput = undefined
@@ -591,6 +640,7 @@ class AppChatSink implements TurnSink {
    */
   private armTurnStartDeadline(): void {
     this.clearTurnStartDeadline()
+    if (this.disposed) return
     if (this.turnRunning || (this.queue.length === 0 && this.liveRounds.length === 0)) return
 
     this.turnStartTimer = setTimeout(() => {
@@ -630,6 +680,19 @@ class AppChatSink implements TurnSink {
   }
 
   /**
+   * A turn this sink stopped once its question had gone out ended as intended,
+   * so an error the engine reports while that stop lands is not its outcome.
+   */
+  private treatOwnCutAsFinished(result: StreamResult): StreamResult {
+    if (!this.turn.cutIssued || result.stopReason !== 'internal' || !result.hasErrorThought) return result
+    console.log(
+      `[AppChat][${this.appId}] Turn ended after its question; engine report while stopping is not a failure: ` +
+      `conversation=${this.conversationId} report="${String(result.errorThought?.content ?? '').slice(0, 200)}"`
+    )
+    return { ...result, hasErrorThought: false, errorThought: undefined }
+  }
+
+  /**
    * End a turn that raised an escalation, once its tool call is complete.
    *
    * Interrupting is what actually stops the engine; the round below settles on
@@ -665,6 +728,10 @@ class AppChatSink implements TurnSink {
   }
 
   private getWriter(): SessionWriter | undefined {
+    if (this.disposed) {
+      console.warn(`[AppChat][${this.appId}] Transcript write rejected after sink disposal: conversation=${this.conversationId}`)
+      return undefined
+    }
     if (!this.writerOpened) {
       this.writerOpened = true
       this.writer = this.spacePath
@@ -682,12 +749,14 @@ class AppChatSink implements TurnSink {
       thoughts: partial.thoughts,
       tokenUsage: partial.tokenUsage,
       error,
+      teamTurnTimeoutMs: this.current?.hooks.readTeamTurnTimeoutMs?.(),
     })
   }
 
   private persistSessionId(result: StreamResult): void {
+    if (this.disposed) return
     if (!result.capturedSessionId || !this.spacePath) return
-    saveChatSessionId(this.spacePath, this.appId, this.runId, result.capturedSessionId)
+    if (!result.engineId) saveChatSessionId(this.spacePath, this.appId, this.runId, result.capturedSessionId)
 
     // A local session created via "continue in client" carries a pending
     // resume-and-fork marker. The captured id is the NEW forked session, so the
@@ -707,7 +776,7 @@ class AppChatSink implements TurnSink {
   private deliverAutonomous(replyContent: string, ending: AppChatTurnEnding | undefined): void {
     const written = replyContent.trim()
     if (!written) return
-    const text = ending ? withTurnEndingNote(written, ending) : written
+    const text = ending ? imTurnReply(written, ending) : written
 
     const parsed = parseAppChatKey(this.conversationId)
     if (!parsed || classifySessionSource(parsed.channel) !== 'im') return
@@ -808,6 +877,42 @@ export function peekAppChatSink(conversationId: string): AppChatSink | undefined
   return sinks.get(conversationId)
 }
 
+/** Binding writes belong to the consumer being created, not the longer-lived chat sink. */
+export function bindAppChatEngine(sink: TurnSink & { readonly isDisposed?: boolean }, options: {
+  spacePath: string
+  appId: string
+  runId: string
+  engineId: EngineId
+  expected: ChatEngineState
+}): TurnSink {
+  let expected = options.expected
+  const persist = (result: StreamResult): StreamResult => {
+    const owned = { ...result, engineId: result.engineId ?? options.engineId }
+    if (sink.isDisposed || !owned.capturedSessionId || !options.spacePath) return owned
+    if (owned.engineId !== options.engineId) {
+      console.warn('[AppChat] Session binding rejected a different consumer engine', { appId: options.appId, runId: options.runId, engineId: owned.engineId })
+      return { ...owned, capturedSessionId: undefined }
+    }
+    if (expected.binding?.engineId === owned.engineId && expected.binding.sessionId === owned.capturedSessionId) return owned
+    const useCurrentInstructions = owned.engineId === 'anthropic' && !!expected.sessionId && expected.useCurrentInstructions
+    const binding: ChatEngineBinding = { version: 1, engineId: owned.engineId, sessionId: owned.capturedSessionId,
+      ...(useCurrentInstructions ? { useCurrentInstructions: true } : {}) }
+    if (!saveChatEngineBinding(options.spacePath, options.appId, options.runId, binding, expected)) {
+      return { ...owned, capturedSessionId: undefined }
+    }
+    expected = { sessionId: binding.sessionId, binding, ...(useCurrentInstructions ? { useCurrentInstructions: true } : {}) }
+    return owned
+  }
+  return {
+    onTurnStart: () => sink.onTurnStart?.(),
+    onRawMessage: message => sink.onRawMessage?.(message),
+    onTurnComplete: result => sink.onTurnComplete(persist(result)),
+    onTurnError: (error, started, partial) => sink.onTurnError?.(error, started, partial ? persist(partial) : undefined),
+    onConsumerStopped: partial => sink.onConsumerStopped?.(partial ? persist(partial) : undefined),
+    onContinuedFromRecord: () => sink.onContinuedFromRecord?.(),
+  }
+}
+
 /** Whether a conversation has a message awaiting its answer. */
 export function hasActiveAppChatRound(conversationId: string): boolean {
   return sinks.get(conversationId)?.hasActiveRound() ?? false
@@ -839,6 +944,11 @@ function emitRoundChange(conversationId: string): void {
 }
 
 /** Conversations that currently have a round in flight. */
+/** Includes idle and push-only writers that relocation must retire as well. */
+export function getAppChatSinkConversationIds(): string[] {
+  return [...sinks.keys()]
+}
+
 export function getConversationsWithActiveRound(): string[] {
   const ids: string[] = []
   for (const [conversationId, sink] of sinks) {

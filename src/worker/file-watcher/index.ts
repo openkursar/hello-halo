@@ -15,6 +15,7 @@ import type {
   MainToWorkerMessage,
   WorkerToMainMessage
 } from '../../shared/protocol/file-watcher.protocol'
+import type { CachedTreeNode } from '../../shared/types/artifact'
 import {
   startWatcher,
   stopWatcher,
@@ -34,8 +35,9 @@ import {
 // --- Messaging ---
 
 function send(message: WorkerToMainMessage): void {
-  if (process.send) {
-    process.send(message)
+  if (process.send && process.connected) {
+    // A write can still fail while the channel is closing; the disconnect handler then exits.
+    process.send(message, undefined, undefined, () => {})
   }
 }
 
@@ -86,9 +88,20 @@ async function handleMessage(msg: MainToWorkerMessage): Promise<void> {
       }
 
       case 'scan-dir': {
-        const nodes = await scanDirectoryTreeShallow(
-          msg.dirPath, msg.rootPath, msg.depth, treeIgnoreRules
-        )
+        let nodes: CachedTreeNode[]
+        try {
+          nodes = await scanDirectoryTreeShallow(msg.dirPath, msg.rootPath, msg.depth, treeIgnoreRules)
+        } catch (error) {
+          // Not logged here: the requester decides what an unreadable directory means.
+          send({
+            type: 'scan-error',
+            requestId: msg.requestId,
+            spaceId: msg.spaceId,
+            error: error instanceof Error ? error.message : String(error),
+            code: (error as NodeJS.ErrnoException | undefined)?.code,
+          })
+          break
+        }
         send({
           type: 'scan-result',
           requestId: msg.requestId,
@@ -161,6 +174,14 @@ process.on('SIGINT', async () => {
   log('info', 'Received SIGINT, shutting down...')
   await stopAll()
   process.exit(0)
+})
+
+// The IPC channel closes without SIGTERM when main crashes or is force-quit;
+// the active watchers would otherwise keep this process alive as an orphan.
+// Non-zero, so a host that is somehow still alive restarts the watcher.
+process.on('disconnect', async () => {
+  await stopAll().catch(() => undefined)
+  process.exit(1)
 })
 
 log('info', 'File watcher worker started')

@@ -11,6 +11,7 @@ import {
 import { isCatalogModelCapability } from '../../../shared/model-catalog'
 import { validateModelCapabilityOverrides } from '../../../shared/model-capability-overrides'
 import { maskConfigFields } from '../../foundation/config-encryption'
+import { isSelected } from '../../../shared/types'
 
 export function registerAiSourcesRoutes(app: Express): void {
   // ===== AI Sources CRUD Routes (atomic operations) =====
@@ -26,7 +27,7 @@ export function registerAiSourcesRoutes(app: Express): void {
         res.json(notSaved)
         return
       }
-      if (result.currentId !== sourceId) {
+      if (!isSelected(result, sourceId)) {
         res.json({ success: false, error: `Source not found: ${sourceId}` })
         return
       }
@@ -77,6 +78,29 @@ export function registerAiSourcesRoutes(app: Express): void {
       res.json(configController.notSavedWhileConfigUnreadable()
         ?? { success: true, data: maskConfigFields({ aiSources: result }).aiSources })
     } catch (error) {
+      res.json({ success: false, error: (error as Error).message })
+    }
+  })
+
+  app.post('/api/ai-sources/connect-organization-account', async (req: Request, res: Response) => {
+    const providerType = req.body?.providerType
+    if (typeof providerType !== 'string' || !providerType) {
+      res.status(400).json({ success: false, error: 'Invalid account type' })
+      return
+    }
+    // A token issued while nothing can be saved would be dropped.
+    const unreadable = configController.notSavedWhileConfigUnreadable()
+    if (unreadable) {
+      res.json(unreadable)
+      return
+    }
+    try {
+      const result = await getAISourceManager().connectOrganizationAccount(providerType)
+      res.json(result.success
+        ? configController.notSavedWhileConfigUnreadable() ?? { success: true }
+        : { success: false, error: result.error })
+    } catch (error) {
+      console.error('[HTTP] POST /api/ai-sources/connect-organization-account failed:', (error as Error).message)
       res.json({ success: false, error: (error as Error).message })
     }
   })

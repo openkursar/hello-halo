@@ -11,7 +11,7 @@
  */
 
 import type { Response as ExpressResponse } from 'express'
-import type { AnthropicContentBlock, AnthropicMessageResponse, AnthropicStopReason, AnthropicUsage } from '../types'
+import type { AnthropicContentBlock, AnthropicMessageResponse, AnthropicRefusalDetails, AnthropicStopReason, AnthropicUsage } from '../types'
 import { safeJsonParse } from '../utils'
 
 export type CollectedMessage =
@@ -43,10 +43,9 @@ class MessageCollector {
   private model = ''
   private stopReason: AnthropicStopReason = 'end_turn'
   private stopSequence: string | null = null
+  private stopDetails: AnthropicRefusalDetails | null = null
   private usage: AnthropicUsage = { input_tokens: 0, output_tokens: 0 }
   private blocks: CollectedBlock[] = []
-  // Handlers reuse an index once its block has stopped (thinking, then text
-  // at the same index), so an index names the latest block started there.
   private blockAt = new Map<number, CollectedBlock>()
   private error: { type: string; message: string } | null = null
 
@@ -75,18 +74,18 @@ class MessageCollector {
     if (!this.started) {
       return { error: { type: 'api_error', message: 'Empty stream from provider' } }
     }
-    return {
-      message: {
-        id: this.id,
-        type: 'message',
-        role: 'assistant',
-        model: this.model,
-        content: this.blocks.map(finalizeBlock),
-        stop_reason: this.stopReason,
-        stop_sequence: this.stopSequence,
-        usage: this.usage
-      }
+    const message: AnthropicMessageResponse = {
+      id: this.id,
+      type: 'message',
+      role: 'assistant',
+      model: this.model,
+      content: this.blocks.map(finalizeBlock),
+      stop_reason: this.stopReason,
+      stop_sequence: this.stopSequence,
+      usage: this.usage
     }
+    if (this.stopDetails) message.stop_details = this.stopDetails
+    return { message }
   }
 
   private feed(text: string): void {
@@ -118,8 +117,8 @@ class MessageCollector {
       }
 
       case 'content_block_delta': {
-        // A delta may follow its block's stop: the Responses handler appends
-        // repaired tool JSON after closing the call.
+        // A tool call another block interrupted can keep receiving arguments
+        // after its stop.
         const collected = this.blockAt.get(event.index)
         if (collected) applyDelta(collected, event.delta)
         break
@@ -128,12 +127,12 @@ class MessageCollector {
       case 'message_delta':
         if (event.delta?.stop_reason) this.stopReason = event.delta.stop_reason
         this.stopSequence = event.delta?.stop_sequence ?? null
+        if (event.delta?.stop_details !== undefined) this.stopDetails = event.delta.stop_details ?? null
         Object.assign(this.usage, event.usage)
         break
 
       case 'error': {
-        // SSEWriter.writeError nests the detail under `message`.
-        const detail = event.error ?? event.message
+        const detail = event.error
         this.error = {
           type: detail?.type || 'api_error',
           message: detail?.message || 'Upstream stream failed'

@@ -80,24 +80,30 @@ describe('buildDisabledCapabilitiesGuidance', () => {
   })
 
   it('never lists always-on capabilities even if named in denied', () => {
-    // web-search / memory / ocr are not toggleable; denying them is a no-op here.
-    const out = buildDisabledCapabilitiesGuidance(makeApp(['web-search', 'ocr', 'memory']))
+    // memory / ocr are not toggleable; denying them is a no-op here.
+    const out = buildDisabledCapabilitiesGuidance(makeApp(['ocr', 'memory']))
     expect(out).toBeNull()
+  })
+
+  it('lists web search once the owner switched it off', () => {
+    const out = buildDisabledCapabilitiesGuidance(makeApp(['web-search']))
+    expect(out).toContain('Web Search')
+    expect(out).toContain('Settings → Capabilities')
   })
 })
 
 describe('buildUnconfiguredCapabilitiesGuidance', () => {
   it('returns null when enabled capabilities are all configured', () => {
     const out = buildUnconfiguredCapabilitiesGuidance(makeApp([]), {
-      emailChannelConfigured: true,
+      mailboxAvailable: true,
       imContactsAvailable: true,
     })
     expect(out).toBeNull()
   })
 
-  it('flags Email when the toggle is ON but no email channel is configured', () => {
+  it('flags Email when the toggle is ON but no mailbox is set up', () => {
     const out = buildUnconfiguredCapabilitiesGuidance(makeApp([]), {
-      emailChannelConfigured: false,
+      mailboxAvailable: false,
       imContactsAvailable: true,
     })
     expect(out).toContain('Email')
@@ -105,9 +111,19 @@ describe('buildUnconfiguredCapabilitiesGuidance', () => {
     expect(out).not.toContain('IM Push')
   })
 
+  it('names a sign-in as a way to a mailbox only where the build brings one', () => {
+    const plain = buildUnconfiguredCapabilitiesGuidance(makeApp([]), { mailboxAvailable: false, imContactsAvailable: true })!
+    expect(plain).not.toMatch(/sign in/i)
+    expect(plain).toContain('Settings → Message Channels → Email.')
+    const withSignIn = buildUnconfiguredCapabilitiesGuidance(makeApp([]), {
+      mailboxAvailable: false, organizationMailboxSignIn: 'Example Org', imContactsAvailable: true,
+    })!
+    expect(withSignIn).toContain('or sign in with Example Org to use their work mailbox.')
+  })
+
   it('flags IM Push when the toggle is ON but no contact is connected', () => {
     const out = buildUnconfiguredCapabilitiesGuidance(makeApp([]), {
-      emailChannelConfigured: true,
+      mailboxAvailable: true,
       imContactsAvailable: false,
     })
     expect(out).toContain('IM Push')
@@ -117,7 +133,7 @@ describe('buildUnconfiguredCapabilitiesGuidance', () => {
 
   it('flags both when neither is configured', () => {
     const out = buildUnconfiguredCapabilitiesGuidance(makeApp([]), {
-      emailChannelConfigured: false,
+      mailboxAvailable: false,
       imContactsAvailable: false,
     })
     expect(out).toContain('Email')
@@ -127,7 +143,7 @@ describe('buildUnconfiguredCapabilitiesGuidance', () => {
   it('does not flag a capability that is turned OFF (that is disabled-guidance territory)', () => {
     // Email denied → its absence is a disabled capability, not an unconfigured one.
     const out = buildUnconfiguredCapabilitiesGuidance(makeApp(['email', 'im-push']), {
-      emailChannelConfigured: false,
+      mailboxAvailable: false,
       imContactsAvailable: false,
     })
     expect(out).toBeNull()
@@ -135,7 +151,7 @@ describe('buildUnconfiguredCapabilitiesGuidance', () => {
 
   it('respects explicit grants the same as defaults', () => {
     const out = buildUnconfiguredCapabilitiesGuidance(makeAppGranted(['email']), {
-      emailChannelConfigured: false,
+      mailboxAvailable: false,
       imContactsAvailable: true,
     })
     expect(out).toContain('Email')

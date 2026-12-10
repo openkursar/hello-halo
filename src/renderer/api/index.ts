@@ -8,6 +8,8 @@
  */
 import { authApi } from './auth.api'
 import { configApi } from './config.api'
+import { aiGroupsApi } from './ai-groups.api'
+import { subagentModelsApi } from './subagent-models.api'
 import { spaceApi } from './space.api'
 import { conversationApi } from './conversation.api'
 import { agentApi } from './agent.api'
@@ -30,6 +32,13 @@ import { taskApi } from './task.api'
 import { canvasApi } from './canvas.api'
 import { gitApi } from './git.api'
 import { codeReviewApi } from './code-review.api'
+import { ccRuntimeApi } from './cc-runtime.api'
+import { externalRuntimeApi } from './external-runtime.api'
+import { skillsApi } from './skills.api'
+import { cliToolsApi } from './cli-tools.api'
+import { enterpriseIdentityApi } from './enterprise-identity.api'
+
+export { onEnterpriseIdentityChanged } from './enterprise-identity.api'
 
 /**
  * Unified api object — drop-in replacement for window.halo, transport-agnostic.
@@ -37,6 +46,8 @@ import { codeReviewApi } from './code-review.api'
 export const api = {
   ...authApi,
   ...configApi,
+  ...aiGroupsApi,
+  ...subagentModelsApi,
   ...spaceApi,
   ...conversationApi,
   ...agentApi,
@@ -59,6 +70,11 @@ export const api = {
   ...canvasApi,
   ...gitApi,
   ...codeReviewApi,
+  ...ccRuntimeApi,
+  ...externalRuntimeApi,
+  ...skillsApi,
+  ...cliToolsApi,
+  ...enterpriseIdentityApi,
 }
 
 // Export type for the API

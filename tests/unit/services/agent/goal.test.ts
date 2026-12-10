@@ -18,9 +18,11 @@ const { emitAgentEvent, getEngineCapabilities, ensureSessionWarm, v2Sessions, ge
   getConversation: vi.fn(),
 }))
 
+vi.mock('../../../../src/main/services/space.service', () => ({ hasSpace: () => true }))
 vi.mock('../../../../src/main/services/agent/events', () => ({ emitAgentEvent }))
 vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({ getEngineCapabilities }))
-vi.mock('../../../../src/main/services/agent/session-manager', () => ({ ensureSessionWarm, v2Sessions }))
+vi.mock('../../../../src/main/services/agent/engine-routing', () => ({ resolveConversationEngine: async () => getEngineCapabilities()?.engineId }))
+vi.mock('../../../../src/main/services/agent/session-manager', () => ({ ensureSessionWarm, v2Sessions, getSessionEngineId: () => undefined, isSessionBusy: () => false }))
 vi.mock('../../../../src/main/services/conversation.service', () => ({ getConversation }))
 
 import {
@@ -122,7 +124,7 @@ describe('no live session', () => {
 
     await setConversationGoal(SPACE, CONV, { objective: 'o' })
 
-    expect(ensureSessionWarm).toHaveBeenCalledWith(SPACE, CONV)
+    expect(ensureSessionWarm).toHaveBeenCalledWith(SPACE, CONV, expect.any(AbortSignal))
     expect(session.setGoal).toHaveBeenCalled()
   })
 
@@ -164,9 +166,9 @@ describe('goal attached to a message', () => {
     expect(() => prepareGoalInput({ objective: 'o' })).toThrow(/does not support goals/)
   })
 
-  it('is set on the session that receives the message, drafted for a new conversation', () => {
+  it('is set on the session that receives the message, drafted for a new conversation', async () => {
     const session = goalSession()
-    const goal = setGoalForTurn(SPACE, CONV, session as never, { objective: 'o', doneWhen: [] }, false)
+    const goal = await setGoalForTurn(SPACE, CONV, session as never, { objective: 'o', doneWhen: [] }, false)
 
     expect(session.setGoal).toHaveBeenCalledWith({ objective: 'o', doneWhen: [] })
     expect(emitAgentEvent).toHaveBeenCalledWith('agent:goal-updated', SPACE, CONV, { goal, source: 'user', seenByModel: false })
@@ -175,8 +177,8 @@ describe('goal attached to a message', () => {
     expect(options.goal).toEqual({ objective: 'o', doneWhen: [] })
   })
 
-  it('leaves no draft for a resumed conversation', () => {
-    setGoalForTurn(SPACE, CONV, goalSession() as never, { objective: 'o' }, true)
+  it('leaves no draft for a resumed conversation', async () => {
+    await setGoalForTurn(SPACE, CONV, goalSession() as never, { objective: 'o' }, true)
     const options: Record<string, unknown> = {}
     applyGoalDraft(options, CONV)
     expect(options.goal).toBeUndefined()

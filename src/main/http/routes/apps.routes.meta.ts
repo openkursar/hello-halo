@@ -37,10 +37,11 @@ export const MODULE: RouteModuleMeta = {
       expose: 'ai',
       group: 'digital-human',
       summary: 'List digital humans (and other installed apps) in a space',
-      returns: '{success:true,data:[{id,specId,spaceId,spec,status,userConfig,userOverrides,permissions,installedAt,lastRunAt?,lastRunOutcome?,errorMessage?}]}  — userConfig/spec.mcp_server.env/headers values are redacted to "[redacted]", keys are preserved',
+      returns: '{success:true,data:[{id,specId,spaceId,spec,status,userConfig,userOverrides,permissions,installedAt,lastRunAt?,lastRunOutcome?,errorMessage?,collaborationOnly?}]}  — userConfig/spec.mcp_server.env/headers values are redacted to "[redacted]", keys are preserved',
       notes: [
         'Optional query: ?spaceId=, ?status=. Without ?status, uninstalled apps are excluded by default.',
         'Omitting ?spaceId= lists every space, which is what the Halo app itself shows — pass $HALO_SPACE_ID to narrow it to the one you are working in. Say which of the two you did, since "how many digital humans do I have" has a different answer for each.',
+        'The people directory, digital-human pickers, and list_automation_apps tool exclude digital humans that belong only to temporary collaborations. Digital humans that also belong to a standing team are not excluded by this rule. This endpoint still returns temporary-only digital humans with collaborationOnly:true for management. When counting digital humans from this endpoint, count only entries with spec.type:"automation" and without collaborationOnly:true.',
       ].join('\n'),
     },
     'GET /api/apps/:appId': {
@@ -240,10 +241,10 @@ export const MODULE: RouteModuleMeta = {
     'POST /api/apps/:appId/move-space': {
       expose: 'ai',
       group: ['digital-human', 'workspace'],
-      summary: 'Set which space a digital human starts new work in',
+      summary: 'Move a digital human and all its memory and conversations to another space',
       body: '{"newSpaceId": "<spaceId — a uuid from GET /api/spaces>"}',
       returns: '{success:true,data:{}}',
-      notes: 'Changes the default only: work already running, existing chat sessions and team work keep the environment they started in. A digital human must belong to a space, so newSpaceId is required — null is rejected. Nothing is stopped or restarted. 404 if appId does not exist; 400 if newSpaceId is an empty string.',
+      notes: 'Confirm the move with the user first: ongoing runs and replies are stopped. Memory, all conversations and pending decisions move together; project files stay in their project folder. Read the destination space before choosing it. A digital human must belong to a space, so newSpaceId is required — null is rejected. 404 if appId does not exist; 400 if newSpaceId is an empty string.',
       impact: 'reversible',
     },
 
@@ -263,8 +264,24 @@ export const MODULE: RouteModuleMeta = {
       summary: 'Merge-patch per-installation overrides (notification level, model)',
       body: '{"notificationLevel": "important"}',
       returns: '{success:true}',
-      notes: 'Other fields you can set the same way: modelSourceId, modelId, spaceMemoryAccess (true lets the digital human read its space\'s memory topics), chatReasoningEffort (off|minimal|low|medium|high|xhigh|max — how hard it thinks everywhere: its chats, IM replies and scheduled or manual runs; unset, the model\'s configured effort applies), memory ({enabled, autoConsolidate, cadence: "diligent"|"balanced"|"economical"} — sent as a whole object), disabledTools (MCP servers only: tool names, as the server lists them, to leave out of every session — the whole list each time; [] or null turns them all back on). JSON Merge Patch semantics: send null to clear a field (e.g. {"modelSourceId":null} to fall back to the global model). A modelSourceId naming an account that no longer exists is not rejected either: the digital human runs on the current global account until the override is changed. The run schedule is NOT set here — use POST /:appId/frequency.',
+      notes: 'Other fields you can set the same way: modelSourceId, modelId, spaceMemoryAccess (true lets the digital human read its space\'s memory topics), chatReasoningEffort (off|minimal|low|medium|high|xhigh|max — how hard it thinks everywhere: its chats, IM replies and scheduled or manual runs; unset, the model\'s configured effort applies), memory ({enabled, autoConsolidate, cadence: "diligent"|"balanced"|"economical"} — sent as a whole object), disabledTools (MCP servers only: tool names, as the server lists them, to leave out of every session — the whole list each time; [] or null turns them all back on), tags (the user\'s own labels for sorting their lists — the whole list each time, at most 12; rename or remove one everywhere with POST /api/apps/tags/rename). JSON Merge Patch semantics: send null to clear a field (e.g. {"modelSourceId":null} to fall back to the global model). A modelSourceId naming an account that no longer exists is not rejected either: the digital human runs on the current global account until the override is changed. The run schedule is NOT set here — use POST /:appId/frequency.',
       impact: 'reversible',
+    },
+    'GET /api/apps/tags': {
+      expose: 'ai',
+      group: 'digital-human',
+      summary: 'List the user\'s tags on one list (digital humans, skills or MCP servers), with how many items carry each',
+      returns: '{success:true, data:[{name:"patrol", count:5}]}',
+      notes: 'Query: ?type=automation|skill|mcp (required). Most used first. Removed items do not count. Tags match whatever their (ASCII) letter case.',
+    },
+    'POST /api/apps/tags/rename': {
+      expose: 'ai',
+      group: 'digital-human',
+      summary: 'Rename or remove one of the user\'s tags across a list (digital humans, skills or MCP servers)',
+      body: '{"type": "automation", "from": "patrol", "to": "monitoring"}',
+      returns: '{success:true, data:{changed:3}}',
+      notes: 'type is automation, skill or mcp — the list the tag belongs to. to: null removes the tag from every item in that list, and renaming to a tag that already exists merges the two — neither can be undone, so confirm with the person first. Tags match whatever their (ASCII) letter case. A tag over 32 characters is refused, not cut. To tag a single item, PATCH /:appId/overrides with {"tags": ["..."]} (the whole list each time, at most 12, each at most 32 characters; [] or null removes them).',
+      impact: 'irreversible',
     },
     'POST /api/apps/:appId/frequency': {
       expose: 'ai',

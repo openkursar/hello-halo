@@ -14,6 +14,7 @@
  * consumption model: a new entry point supplies a sink, never its own loop.
  */
 
+import type { EngineId } from '../../../shared/types/engine'
 import type { StreamResult } from './stream-processor'
 
 export interface TurnSink {
@@ -34,6 +35,14 @@ export interface TurnSink {
   onTurnComplete(result: StreamResult): void
 
   /**
+   * Whether a turn that ended normally without writing anything may simply end
+   * instead of being reported as an empty response: true when no person's
+   * message awaits this turn's answer. Asked only for such a turn, before
+   * `onTurnComplete`; a sink without it keeps the report.
+   */
+  acceptsQuietEnd?(): boolean
+
+  /**
    * The turn threw instead of completing.
    *
    * @param turnStarted whether `onTurnStart` had fired for this turn — false
@@ -50,4 +59,26 @@ export interface TurnSink {
    * a successor can enqueue new rounds.
    */
   onConsumerStopped?(partial?: StreamResult): void
+
+  /**
+   * The engine could not restore its own record of the earlier turns, and the
+   * input about to be sent carries this conversation's transcript instead.
+   * Record a notice for whoever reads the conversation in Halo; never deliver
+   * it to a remote party. Called before that input is sent.
+   */
+  onContinuedFromRecord?(): void
+}
+
+/** Bind completion identity when the consumer is created, including its retirement paths. */
+export function bindSinkToEngine(sink: TurnSink, engineId: EngineId): TurnSink {
+  const stamp = (result: StreamResult): StreamResult => ({ ...result, engineId })
+  return {
+    onTurnStart: () => sink.onTurnStart?.(),
+    onRawMessage: message => sink.onRawMessage?.(message),
+    onTurnComplete: result => sink.onTurnComplete(stamp(result)),
+    acceptsQuietEnd: () => sink.acceptsQuietEnd?.() === true,
+    onTurnError: (error, started, partial) => sink.onTurnError?.(error, started, partial && stamp(partial)),
+    onConsumerStopped: partial => sink.onConsumerStopped?.(partial && stamp(partial)),
+    onContinuedFromRecord: () => sink.onContinuedFromRecord?.(),
+  }
 }

@@ -52,8 +52,8 @@ export const MODULE: RouteModuleMeta = {
       expose: 'ai',
       group: 'channels',
       summary: 'Get connection status for all IM channel instances, or one via ?instanceId=',
-      returns: '{success:true,data:{id,type,enabled,connected,state?,appId,appName?,reason?,identityResolution?}[] | <single instance object>}',
-      notes: 'No credentials in this response. instanceId not found → {success:false,error}.',
+      returns: '{success:true,data:{id,type,enabled,connected,state?,link?,appId,appName?,reason?,identityResolution?}[] | <single instance object>}',
+      notes: 'No credentials in this response. state: online | connecting (not up yet since start) | reconnecting (was up, retrying on its own) | standby (another device holds the bot) | offline (disabled, or stopped until someone acts — see link.lastError). link: {attempt (failed attempts in a row), nextRetryAt? (epoch ms), lastError?, viaProxy, drops}. A link that is connecting or reconnecting recovers by itself; reconnect only to retry at once. instanceId not found → {success:false,error}.',
     },
     'POST /api/im-channels/reconnect': {
       expose: 'ai',
@@ -127,12 +127,13 @@ export const MODULE: RouteModuleMeta = {
       group: ['channels', 'digital-human'],
       summary: 'List every chat thread a digital human has, its own and IM ones',
       returns:
-        '{success:true,data:[{appId,channel,source:"local"|"im"|"http",chatType:"direct"|"group",chatId,displayName,customName?,proactive,instanceId,pushLinks?:[{appId,autoSync}]}]}',
+        '{success:true,data:[{appId,channel,source:"native"|"local"|"im"|"http",chatType:"direct"|"group",chatId,displayName,customName?,title?,proactive,instanceId,pushLinks?:[{appId,autoSync}]}]}',
       notes: [
         'Optional ?appId= narrows it to one digital human. This is the only listing of its threads — there is no sessions/list beside sessions/create.',
-        'source says what a thread is: "local" = a named thread the user created in Halo, "im" = a real chat with a person on an IM platform, "http" = created through this API.',
-        'Reading or writing one thread needs a conversationId, which is not a field here — build it from four fields of the record: app-chat:<appId>:<channel>:<chatType>:<chatId>.',
-        'Only "local" and "http" threads accept a message from this API. An "im" thread is refused on send — this API must not put words into a real conversation with a person.',
+        'source says what a thread is: "native" = the digital human\'s main thread with the user in Halo (chatId "default"), "local" = a named thread the user created in Halo, "im" = a real chat with a person on an IM platform, "http" = created through this API.',
+        'title (main and "local" threads only) is the name the thread took from the user\'s first message, empty until one names it; customName, when set, is the user\'s own name for it and wins.',
+        'Reading or writing one thread needs a conversationId, which is not a field here — build it from four fields of the record: app-chat:<appId>:<channel>:<chatType>:<chatId>. The "native" main thread is the exception: its conversationId is app-chat:<appId>, or leave conversationId out.',
+        'The main thread, "local" and "http" threads accept a message from this API. An "im" thread is refused on send — this API must not put words into a real conversation with a person.',
       ].join('\n'),
     },
     'POST /api/im-sessions/set-proactive': {
@@ -185,5 +186,8 @@ export const MODULE: RouteModuleMeta = {
     'POST /api/im-channels/set-instance-app': { expose: 'internal' },
     'POST /api/im-channels/create-instance': { expose: 'internal' },
     'POST /api/im-channels/unbind-instance': { expose: 'internal' },
+    'POST /api/im-channels/update-instance': { expose: 'internal' },
+    'POST /api/im-channels/add-instance': { expose: 'internal' },
+    'POST /api/im-channels/remove-instance': { expose: 'internal' },
   },
 }

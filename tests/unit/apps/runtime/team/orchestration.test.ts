@@ -35,7 +35,7 @@ import { createMessageBus } from '../../../../../src/main/apps/runtime/team/mess
 import type { MessageBus, TurnCompletion } from '../../../../../src/main/apps/runtime/team/message-bus'
 import { createOrchestration } from '../../../../../src/main/apps/runtime/team/orchestration'
 import type { OrchestrationSessionDeps } from '../../../../../src/main/apps/runtime/team/orchestration'
-import type { NoteTurnEndedInput } from '../../../../../src/main/apps/runtime/team/turn-report'
+import { createTurnReport, type NoteTurnEndedInput } from '../../../../../src/main/apps/runtime/team/turn-report'
 import { buildTeamEntry } from '../../../../../src/main/apps/runtime/team/team-prompt'
 import { buildTeamSessionKey, REMOTE_WAIT_ABANDONED_REASON } from '../../../../../src/shared/apps/team-types'
 import type { TeamTriggerContext } from '../../../../../src/shared/apps/team-types'
@@ -128,6 +128,7 @@ function makeSession(options: { acceptMidTurn?: boolean } = {}) {
   const deps: OrchestrationSessionDeps = {
     sendAppChatMessage: vi.fn((req) => {
       active.add(req.conversationId)
+      req.onTeamTurnSubmitted?.(() => active.has(req.conversationId))
       return new Promise<{ finalMessage: string | null }>((resolve, reject) => {
         pendings.push({
           conversationId: req.conversationId,
@@ -221,6 +222,61 @@ describe('TeamOrchestration', () => {
   // Epoch lifecycle
   // ===========================================================================
 
+  it('projects direct temporary activity without scanning historical rosters and ignores an older ending', async () => {
+    seedTeam(store)
+    const { deps } = makeSession()
+    const orch = build(deps)
+    const epoch = orch.ensureConversationEpoch(TEAM_ID, 'native:temporary-direct')
+    const target = { appId: 'temporary', teamId: TEAM_ID, epochId: epoch.id }
+    const roster = vi.spyOn(store, 'listMembersByTeam')
+    const history = vi.spyOn(store, 'listEpochsByTeam')
+    orch.noteMemberTurnStarted({ ...target, correlationId: 'first' })
+    orch.noteMemberTurnStarted({ ...target, correlationId: 'second' })
+    roster.mockClear(); history.mockClear()
+    expect([...orch.getActiveEpochIds(TEAM_ID)]).toEqual([epoch.id])
+    expect(roster).not.toHaveBeenCalled()
+    expect(history).not.toHaveBeenCalled()
+    orch.noteMemberTurnEnded({ ...target, correlationId: 'first' })
+    expect(orch.getActiveEpochIds(TEAM_ID).has(epoch.id)).toBe(true)
+    orch.noteMemberTurnEnded({ ...target, correlationId: 'second' })
+    expect(orch.getActiveEpochIds(TEAM_ID).size).toBe(0)
+    await new Promise<void>(resolve => setImmediate(resolve))
+  })
+
+  it('includes a temporary member waiting for its concurrency slot in active work', async () => {
+    seedTeam(store, { collabMode: 'free' })
+    const { deps, pendings } = makeSession()
+    deps.getMemberSpaceId = () => SPACE
+    const orch = build(deps, undefined, 1)
+    const first = orch.ensureConversationEpoch(TEAM_ID, 'native:first-active')
+    const second = orch.ensureConversationEpoch(TEAM_ID, 'native:temporary-queued')
+    store.participants.insert({ teamId: TEAM_ID, epochId: second.id, appId: 'temporary', parentAppId: LEAD_APP,
+      memberName: 'temporary', role: '', isLead: false, aiProvisioned: false, isTemporary: true, addedAt: 1 })
+    await bus.send({ teamId: TEAM_ID, epochId: first.id, fromAppId: LEAD_APP, to: 'researcher', message: 'First.' })
+    await bus.send({ teamId: TEAM_ID, epochId: second.id, fromAppId: LEAD_APP, to: 'temporary', message: 'Second.' })
+    expect(pendings).toHaveLength(1)
+    expect([...orch.getActiveEpochIds(TEAM_ID)].sort()).toEqual([first.id, second.id].sort())
+    pendings[0].resolve()
+    await vi.waitFor(() => expect(pendings).toHaveLength(2))
+    pendings[1].resolve()
+    await vi.waitFor(() => expect(orch.getActiveEpochIds(TEAM_ID).size).toBe(0))
+  })
+
+  it('reports closure failures after attempting every member and retries a cleared scope', async () => {
+    seedTeam(store)
+    const { deps } = makeSession()
+    const close = vi.fn(async (appId: string) => { if (appId === RESEARCHER_APP) throw new Error('Could not close') })
+    deps.closeTeamSession = close
+    const orch = build(deps)
+    const epoch = orch.ensureConversationEpoch(TEAM_ID, 'native:closure-failure')
+    await expect(orch.sealConversationEpoch(TEAM_ID, epoch.id, 'cleared')).rejects.toThrow(/retained/)
+    expect(close).toHaveBeenCalledTimes(3)
+    expect(store.getEpochById(epoch.id)?.endReason).toBe('cleared')
+    close.mockImplementation(async () => {})
+    await orch.sealConversationEpoch(TEAM_ID, epoch.id, 'cleared')
+    expect(close).toHaveBeenCalledTimes(6)
+  })
+
   it('reuses a sealed conversation task when the same reception or direct channel returns', () => {
     seedTeam(store)
     const { deps } = makeSession()
@@ -288,12 +344,68 @@ describe('TeamOrchestration', () => {
       expect(pendings[0].teamContext.fromAppId).toBeNull()
     })
 
-    it('rejects a second run while this process is executing one', async () => {
+    it('runs independent manual work concurrently and releases each automatic guard only after its activity ends', async () => {
       seedTeam(store)
-      const { deps } = makeSession()
+      const { deps, pendings } = makeSession()
       const orch = build(deps)
-      await orch.startEpoch(TEAM_ID)
-      await expect(orch.startEpoch(TEAM_ID)).rejects.toThrow(/already has a running epoch/)
+      const first = await orch.startEpoch(TEAM_ID, { type: 'manual' }, 'First work')
+      const second = await orch.startEpoch(TEAM_ID, { type: 'manual' }, 'Second work')
+      expect(first.id).not.toBe(second.id)
+      expect(pendings).toHaveLength(2)
+      await expect(orch.startEpoch(TEAM_ID, { type: 'schedule' })).rejects.toThrow(/automatic runs do not overlap/)
+      pendings[0].resolve('First finished')
+      await flush()
+      expect(orch.activeRunEpochId(TEAM_ID)).toBe(second.id)
+      expect(store.getTeamById(TEAM_ID)?.status).toBe('running')
+      pendings[1].resolve('Second finished')
+      await flush()
+      expect(orch.activeRunEpochId(TEAM_ID)).toBeNull()
+      expect(store.getTeamById(TEAM_ID)?.status).toBe('idle')
+      for (const epoch of [first, second]) expect(store.getEpochById(epoch.id)).toMatchObject({ endedAt: null, workItem: { status: 'open' } })
+      await expect(orch.startEpoch(TEAM_ID, { type: 'schedule' })).resolves.toBeTruthy()
+    })
+
+    it('does not treat a decision-blocked run as idle for automatic triggers', async () => {
+      seedTeam(store)
+      const { deps, pendings } = makeSession()
+      const orch = build(deps)
+      const epoch = await orch.startEpoch(TEAM_ID)
+      orch.captureReport(pendings[0].teamContext.correlationId, { kind: 'escalation', content: 'Need the owner' })
+      pendings[0].resolve('Waiting')
+      await flush()
+      expect(orch.activeRunEpochId(TEAM_ID)).toBe(epoch.id)
+      expect(store.getTeamById(TEAM_ID)?.status).toBe('waiting_user')
+      await expect(orch.startEpoch(TEAM_ID, { type: 'schedule' })).rejects.toThrow(/automatic runs do not overlap/)
+      await expect(orch.startEpoch(TEAM_ID, { type: 'manual' }, 'Independent work')).resolves.toBeTruthy()
+    })
+
+    it('keeps the automatic guard until pending reports have actually left their queue', async () => {
+      seedTeam(store)
+      const { deps, pendings } = makeSession()
+      let pendingReports = true
+      let orch: ReturnType<typeof createOrchestration>
+      const channel = createMessageBus({ store, hooks: { isBusy: key => deps.isSessionActive(key), wakeTarget: request => orch.wakeTarget(request) } })
+      orch = createOrchestration({ store, bus: channel, session: deps, hasPendingTurnReports: () => pendingReports })
+      const epoch = await orch.startEpoch(TEAM_ID)
+      pendings[0].resolve('Result produced')
+      await flush()
+      expect(orch.activeRunEpochId(TEAM_ID)).toBe(epoch.id)
+      await expect(orch.startEpoch(TEAM_ID, { type: 'schedule' })).rejects.toThrow(/automatic runs do not overlap/)
+      pendingReports = false
+      orch.notePendingWorkChanged(TEAM_ID, epoch.id)
+      expect(orch.activeRunEpochId(TEAM_ID)).toBeNull()
+      expect(store.getEpochById(epoch.id)).toMatchObject({ endedAt: null, workItem: { status: 'open' } })
+    })
+
+    it('requires a current instruction or standing goal before any execution', async () => {
+      seedTeam(store)
+      store.updateTeamFields(TEAM_ID, { goal: '' })
+      const { deps, pendings } = makeSession()
+      const orch = build(deps)
+      await expect(orch.startEpoch(TEAM_ID)).rejects.toThrow(/Provide an instruction/)
+      expect(pendings).toHaveLength(0)
+      await orch.startEpoch(TEAM_ID, { type: 'manual' }, 'Inspect this issue only.')
+      expect((deps.sendAppChatMessage as ReturnType<typeof vi.fn>).mock.calls[0][0].message).toContain('Inspect this issue only.')
     })
 
     it('runs for a team whose stored pointer belongs to a process that is gone', async () => {
@@ -350,6 +462,41 @@ describe('TeamOrchestration', () => {
 
       const epoch = await after.startEpoch(TEAM_ID)
       expect(epoch.id).not.toBe(stranded.id)
+    })
+
+    it('does not recover a run that this process is currently executing', async () => {
+      seedTeam(store)
+      const { deps } = makeSession()
+      const orch = build(deps)
+      const epoch = await orch.startEpoch(TEAM_ID)
+      expect(await orch.recoverInterruptedRuns()).toBe(0)
+      expect(store.getEpochById(epoch.id)?.endedAt).toBeNull()
+      expect(orch.activeRunEpochId(TEAM_ID)).toBe(epoch.id)
+    })
+
+    it('does not classify quiet open work as interrupted at restart', async () => {
+      seedTeam(store)
+      const { deps, pendings } = makeSession()
+      const before = build(deps)
+      const epoch = await before.startEpoch(TEAM_ID)
+      pendings[0].resolve('Waiting for the next instruction')
+      await flush()
+      const after = build(makeSession().deps)
+      expect(await after.recoverInterruptedRuns()).toBe(0)
+      expect(store.getEpochById(epoch.id)).toMatchObject({ endedAt: null, outcome: null, workItem: { status: 'open' } })
+    })
+
+    it('restores a recorded decision-blocked run without spending on a duplicate automatic run', async () => {
+      seedTeam(store)
+      const epoch = makeEpoch(store)
+      store.updateTeamStatus(TEAM_ID, 'waiting_user')
+      const { deps } = makeSession()
+      const channel = createMessageBus({ store, hooks: { isBusy: () => false } as never })
+      const orch = createOrchestration({ store, bus: channel, session: deps, hasPendingEscalation: () => true })
+      expect(await orch.recoverInterruptedRuns()).toBe(0)
+      expect(orch.activeRunEpochId(TEAM_ID)).toBe(epoch.id)
+      expect(deps.sendAppChatMessage).not.toHaveBeenCalled()
+      await expect(orch.startEpoch(TEAM_ID, { type: 'schedule' })).rejects.toThrow(/automatic runs do not overlap/)
     })
 
     it('keeps the record of a run that had already produced one', async () => {
@@ -465,7 +612,7 @@ describe('TeamOrchestration', () => {
   })
 
   // ===========================================================================
-  // team_complete deferred seal
+  // Explicit archival and idle resource retirement
   // ===========================================================================
 
   describe('where a turn\u2019s request came from', () => {
@@ -487,6 +634,32 @@ describe('TeamOrchestration', () => {
       expect(pendings[1].teamContext.origin).toBeUndefined()
     })
 
+    it('lets a check and an answered question reach a member whose work was stopped', async () => {
+      seedTeam(store, { collabMode: 'free' })
+      const epoch = makeEpoch(store)
+      const { deps, pendings } = makeSession()
+      const researcherKey = buildTeamSessionKey(RESEARCHER_APP, TEAM_ID, epoch.id)
+      let orch: ReturnType<typeof createOrchestration>
+      const channel = createMessageBus({ store, hooks: { wakeTarget: (p) => orch.wakeTarget(p), isBusy: (k) => orch.isBusy(k) } })
+      const admitWake = vi.fn(() => channel.continueSession(researcherKey))
+      orch = createOrchestration({ store, bus: channel, session: deps, hasPendingEscalation: () => false, admitWake })
+
+      channel.cancelSession(researcherKey)
+      await orch.wakeForCheck({ teamId: TEAM_ID, epochId: epoch.id, appId: RESEARCHER_APP, body: '[Periodic check] look', onBusy: 'buffer' })
+      await flush()
+      expect(admitWake).toHaveBeenCalledWith({ teamId: TEAM_ID, epochId: epoch.id, appId: RESEARCHER_APP })
+      expect(pendings.at(-1)?.teamContext.kind).toBe('periodic_check')
+      pendings.at(-1)!.resolve('Checked.')
+      await flush()
+
+      channel.cancelSession(researcherKey)
+      expect(await orch.resumeFromEscalation({ teamId: TEAM_ID, epochId: epoch.id, appId: RESEARCHER_APP, response: 'Go ahead.' })).toBe(true)
+      await flush()
+      expect(admitWake).toHaveBeenCalledTimes(2)
+      expect(pendings.at(-1)?.conversationId).toBe(researcherKey)
+      expect(vi.mocked(deps.sendAppChatMessage).mock.calls.at(-1)?.[0].message).toContain('Go ahead.')
+    })
+
     it('a check that serves an outside request wakes with that request\u2019s origin', async () => {
       seedTeam(store, { collabMode: 'free' })
       const epoch = makeEpoch(store)
@@ -499,145 +672,69 @@ describe('TeamOrchestration', () => {
     })
   })
 
-  describe('requestSeal (team_complete)', () => {
-    it('completes a direct lead conversation without touching another task', async () => {
+  describe('explicit task archival and idle retirement', () => {
+    it('does not complete a task merely because a member ends its turn', async () => {
       seedTeam(store)
       const { deps, cleared } = makeSession()
+      const orch = build(deps)
+      const epoch = orch.ensureConversationEpoch(TEAM_ID, 'native:direct')
+      orch.noteMemberTurnEnded({ teamId: TEAM_ID, epochId: epoch.id, appId: LEAD_APP })
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(store.getEpochById(epoch.id)).toMatchObject({ endedAt: null, workItem: { status: 'open' } })
+      expect(cleared).toHaveLength(0)
+    })
+
+    it('archives only the work explicitly chosen by the human and discards its pending wakes', async () => {
+      seedTeam(store)
+      const { deps, active, pendings, cleared } = makeSession()
       const orch = build(deps)
       const epoch = orch.ensureConversationEpoch(TEAM_ID, 'native:direct')
       const other = orch.ensureConversationEpoch(TEAM_ID, 'native:other')
-      orch.requestSeal(TEAM_ID, epoch.id, 'direct work complete')
-      orch.noteMemberTurnEnded({ teamId: TEAM_ID, epochId: epoch.id, appId: LEAD_APP })
-      expect(cleared).toHaveLength(0)
-      await new Promise<void>(resolve => setImmediate(resolve))
-      await flush()
-      expect(store.getEpochById(epoch.id)?.workItem?.status).toBe('completed')
-      expect(store.getEpochById(epoch.id)?.endReason).toBe('completed')
-      expect(store.getEpochById(other.id)?.endedAt).toBeNull()
-      expect(store.getEpochById(other.id)?.workItem?.status).toBe('open')
-      expect(cleared).toHaveLength(3)
-    })
-
-    it('does not consume the lead completion when a different member ends', async () => {
-      seedTeam(store)
-      const { deps, cleared } = makeSession()
-      const orch = build(deps)
-      const epoch = orch.ensureConversationEpoch(TEAM_ID, 'native:direct')
-      orch.requestSeal(TEAM_ID, epoch.id, 'all done')
-      orch.noteMemberTurnEnded({ teamId: TEAM_ID, epochId: epoch.id, appId: RESEARCHER_APP })
-      await new Promise<void>(resolve => setImmediate(resolve))
-      expect(store.getEpochById(epoch.id)?.workItem?.status).toBe('open')
-      expect(cleared).toHaveLength(0)
-    })
-
-    it('lets the bus completion consume its seal before the direct fallback', async () => {
-      seedTeam(store)
-      const { deps, pendings, cleared } = makeSession()
-      const orch = build(deps)
-      const epoch = await orch.startEpoch(TEAM_ID)
-      const leadPending = pendings.find(p => p.conversationId === buildTeamSessionKey(LEAD_APP, TEAM_ID, epoch.id))!
-      const completeTurn = vi.spyOn(bus, 'completeTurn')
-      orch.requestSeal(TEAM_ID, epoch.id, 'bus work complete')
-      orch.noteMemberTurnEnded({ teamId: TEAM_ID, epochId: epoch.id, appId: LEAD_APP })
-      leadPending.resolve('done')
-      await new Promise<void>(resolve => setImmediate(resolve))
-      await flush()
-      expect(completeTurn).toHaveBeenCalledWith(expect.objectContaining({ sealPending: true }))
-      expect(cleared).toHaveLength(3)
-      expect(store.getEpochById(epoch.id)?.workItem?.status).toBe('completed')
-    })
-
-    it('waits for a deferred bus session result before sealing and discarding multiple queued messages', async () => {
-      seedTeam(store, { collabMode: 'free' })
-      const { deps, pendings, cleared } = makeSession()
-      const orch = build(deps)
-      const epoch = orch.ensureConversationEpoch(TEAM_ID, 'native:deferred')
-      const receipt = bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: RESEARCHER_APP, to: 'lead', message: 'start', wait: true })
-      await flush()
-      const sessionKey = buildTeamSessionKey(LEAD_APP, TEAM_ID, epoch.id)
-      for (const message of ['queued one', 'queued two']) {
-        await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: TESTER_APP, to: 'lead', message, wait: false })
-      }
-      orch.requestSeal(TEAM_ID, epoch.id, 'done')
-      orch.noteMemberTurnEnded({ teamId: TEAM_ID, epochId: epoch.id, appId: LEAD_APP })
-      // A session may notify its observer before asynchronous finalization resolves its caller.
-      await new Promise<void>(resolve => setImmediate(resolve))
-      await flush()
-      expect(store.getEpochById(epoch.id)?.endedAt).toBeNull()
-      expect(cleared).toHaveLength(0)
-      expect(bus.isSessionOccupied(sessionKey)).toBe(true)
-      pendings[0].resolve('final result')
-      await expect(receipt).resolves.toMatchObject({ message: 'final result', status: 'ok' })
-      await flush()
-      expect(pendings).toHaveLength(1)
-      expect(bus.hasBufferedMessages(epoch.id)).toBe(false)
-      expect(store.getEpochById(epoch.id)?.endReason).toBe('completed')
-    })
-
-    it('discards every queued wake for an explicitly completed task', async () => {
-      seedTeam(store, { collabMode: 'free' })
-      const { deps, active, pendings } = makeSession()
-      const orch = build(deps)
-      const epoch = orch.ensureConversationEpoch(TEAM_ID, 'native:closed')
       const sessionKey = buildTeamSessionKey(LEAD_APP, TEAM_ID, epoch.id)
       active.add(sessionKey)
-      for (const message of ['queued one', 'queued two', 'queued three']) {
-        await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: TESTER_APP, to: 'lead', message, wait: false })
-      }
+      await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: RESEARCHER_APP, to: 'lead', message: 'queued report', wait: false })
       store.updateWorkItem(epoch.id, { status: 'completed' })
+      await orch.sealConversationEpoch(TEAM_ID, epoch.id, 'completed', 'Archived by owner')
       active.delete(sessionKey)
       bus.drainMailbox(sessionKey)
       await flush()
       expect(pendings).toHaveLength(0)
       expect(bus.hasBufferedMessages(epoch.id)).toBe(false)
-      expect(bus.isSessionOccupied(sessionKey)).toBe(false)
       expect(store.getEpochById(epoch.id)?.workItem?.status).toBe('completed')
+      expect(store.getEpochById(other.id)).toMatchObject({ endedAt: null, workItem: { status: 'open' } })
+      expect(cleared).toHaveLength(3)
     })
 
-    it('seals a direct conversation before its queued mailbox can start another turn', async () => {
+    it('releases idle execution objects without closing work, records or periodic checks', async () => {
+      vi.useFakeTimers()
+      try {
+        seedTeam(store)
+        const { deps, pendings } = makeSession()
+        deps.evictIdleSession = vi.fn(() => true)
+        const orch = build(deps)
+        const epoch = await orch.startEpoch(TEAM_ID)
+        pendings[0].resolve('Done for now')
+        await vi.advanceTimersByTimeAsync(121_000)
+        expect(deps.evictIdleSession).toHaveBeenCalledTimes(3)
+        expect(deps.closeTeamSession).not.toHaveBeenCalled()
+        expect(deps.sendAppChatMessage).toHaveBeenCalledTimes(1)
+        expect(store.getEpochById(epoch.id)).toMatchObject({ endedAt: null, workItem: { status: 'open' } })
+        await orch.wakeForCheck({ teamId: TEAM_ID, epochId: epoch.id, appId: LEAD_APP, body: 'Scheduled follow-up', onBusy: 'buffer' })
+        expect(deps.sendAppChatMessage).toHaveBeenCalledTimes(2)
+      } finally { vi.useRealTimers() }
+    })
+
+    it('pauses every open run while preserving independent conversation work', async () => {
       seedTeam(store)
-      const { deps, active, pendings } = makeSession()
+      const { deps } = makeSession()
       const orch = build(deps)
-      const epoch = orch.ensureConversationEpoch(TEAM_ID, 'native:direct')
-      const sessionKey = buildTeamSessionKey(LEAD_APP, TEAM_ID, epoch.id)
-      active.add(sessionKey)
-      await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: RESEARCHER_APP, to: 'lead', message: 'queued report', wait: false })
-      orch.requestSeal(TEAM_ID, epoch.id, 'done')
-      orch.noteMemberTurnEnded({ teamId: TEAM_ID, epochId: epoch.id, appId: LEAD_APP })
-      active.delete(sessionKey)
-      setImmediate(() => bus.drainMailbox(sessionKey))
-      await new Promise<void>(resolve => setImmediate(resolve))
-      await flush()
-      expect(pendings).toHaveLength(0)
-      expect(store.getEpochById(epoch.id)?.endedAt).not.toBeNull()
-      expect(bus.hasBufferedMessages(epoch.id)).toBe(false)
-    })
-
-    it('defers the seal until the lead turn ends, then seals as completed', async () => {
-      seedTeam(store, { collabMode: 'free' })
-      const { deps, pendings, cleared } = makeSession()
-      const orch = build(deps)
-      const epoch = await orch.startEpoch(TEAM_ID)
-
-      // Lead turn is in flight. Lead calls team_complete → requestSeal. The seal
-      // must NOT happen yet (it would abort the in-flight lead turn).
-      orch.requestSeal(TEAM_ID, epoch.id, 'all done')
-      expect(store.getTeamById(TEAM_ID)!.currentEpochId).toBe(epoch.id)
-      expect(cleared).toHaveLength(0)
-
-      // Lead turn ends → the deferred seal fires.
-      const leadPending = pendings.find(
-        (p) => p.conversationId === buildTeamSessionKey(LEAD_APP, TEAM_ID, epoch.id)
-      )!
-      leadPending.resolve('winner declared')
-      await flush()
-
-      const team = store.getTeamById(TEAM_ID)!
-      expect(team.status).toBe('idle')
-      expect(team.currentEpochId).toBeNull()
-      expect(store.getEpochById(epoch.id)?.endReason).toBe('completed')
-      expect(store.getEpochById(epoch.id)?.summary).toBe('all done')
-      expect(cleared.length).toBeGreaterThan(0)
+      const first = await orch.startEpoch(TEAM_ID)
+      const second = await orch.startEpoch(TEAM_ID)
+      const conversation = orch.ensureConversationEpoch(TEAM_ID, 'native:unrelated')
+      await orch.sealEpoch(TEAM_ID, 'stopped')
+      expect(store.getEpochById(first.id)?.endReason).toBe('stopped')
+      expect(store.getEpochById(second.id)?.endReason).toBe('stopped')
+      expect(store.getEpochById(conversation.id)?.endedAt).toBeNull()
     })
   })
 
@@ -716,7 +813,7 @@ describe('TeamOrchestration', () => {
         const orch = build(deps)
         const epoch = orch.ensureConversationEpoch(TEAM_ID, CHAT_A)
 
-        // Drive one lead turn to completion → schedules a quiescence check.
+        // Finish one lead turn without completing its work context.
         await orch.wakeTarget({
           sessionKey: buildTeamSessionKey(LEAD_APP, TEAM_ID, epoch.id),
           appId: LEAD_APP,
@@ -727,7 +824,7 @@ describe('TeamOrchestration', () => {
         })
         pendings[0].resolve('replied; awaiting next message')
 
-        // Past two quiescence windows (nudge + would-be auto-seal).
+        // Quiet work stays open without extra model requests.
         await vi.advanceTimersByTimeAsync(12_000)
 
         // Conversation epochs are never auto-sealed — only the initial wake
@@ -739,7 +836,7 @@ describe('TeamOrchestration', () => {
       }
     })
 
-    it('a run epoch under the same idle conditions DOES nudge (quiescence active)', async () => {
+    it('never nudges or completes a quiet run', async () => {
       vi.useFakeTimers()
       try {
         seedTeam(store)
@@ -759,8 +856,8 @@ describe('TeamOrchestration', () => {
 
         await vi.advanceTimersByTimeAsync(6_000)
 
-        // Run epochs nudge the lead on quiescence → a second wake occurs.
-        expect((deps.sendAppChatMessage as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThanOrEqual(2)
+        expect(deps.sendAppChatMessage).toHaveBeenCalledTimes(1)
+        expect(store.getEpochById(epoch.id)?.endedAt).toBeNull()
       } finally {
         vi.useRealTimers()
       }
@@ -831,7 +928,7 @@ describe('TeamOrchestration', () => {
       // Re-engage: wake the epoch, then the lead delegates wait=true to a member.
       orch.noteEpochTurn(TEAM_ID, epoch.id)
       const pending = bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: LEAD_APP, to: 'researcher', message: 'still there?', wait: true })
-      await flush()
+      await vi.waitFor(() => expect(pendings.some((p) => p.conversationId === buildTeamSessionKey(RESEARCHER_APP, TEAM_ID, epoch.id))).toBe(true))
       const memberWake = pendings.find((p) => p.conversationId === buildTeamSessionKey(RESEARCHER_APP, TEAM_ID, epoch.id))
       expect(memberWake).toBeTruthy()
       memberWake!.resolve('yep, still here')
@@ -886,7 +983,7 @@ describe('TeamOrchestration', () => {
         teamId: TEAM_ID, epochId: epoch.id, fromAppId: null, to: 'researcher',
         message: 'how is it going?', wait: true,
       })
-      await flush()
+      await sentCount(deps, 1)
       const req = (deps.sendAppChatMessage as ReturnType<typeof vi.fn>).mock.calls[0][0]
       expect(req.message).toBe('how is it going?')
       pendings[0].resolve('fine')
@@ -905,7 +1002,7 @@ describe('TeamOrchestration', () => {
         teamId: TEAM_ID, epochId: epoch.id, fromAppId: null, to: 'researcher',
         message: '最近什么时候团建？', wait: true,
       })
-      await flush()
+      await sentCount(deps, 1)
       const req = (deps.sendAppChatMessage as ReturnType<typeof vi.fn>).mock.calls[0][0]
       expect(req.message).toBe('最近什么时候团建？')
       expect(req.message).not.toContain('[Team message from')
@@ -1002,6 +1099,43 @@ describe('TeamOrchestration', () => {
       await flush()
     })
 
+    it('keeps a message out of a turn being stopped and starts the member’s next turn with it', async () => {
+      seedTeam(store, { collabMode: 'free' })
+      const epoch = makeEpoch(store)
+      const { deps, pendings, injected } = makeSession({ acceptMidTurn: true })
+      const stoppedWork = new Set<string>()
+      bus = createMessageBus({
+        store,
+        hooks: {
+          wakeTarget: (p) => orch.wakeTarget(p),
+          getTurnIdentity: (k) => deps.getTurnIdentity?.(k),
+          isBusy: (k) => orch.isBusy(k),
+          deliverMidTurn: (p) => orch.deliverMidTurn(p),
+        },
+      })
+      const orch = createOrchestration({
+        store, bus, session: deps, hasPendingEscalation: () => false,
+        turnStopped: (target) => stoppedWork.has(target.appId),
+      })
+
+      await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: LEAD_APP, to: 'researcher', message: 'do T1', wait: false })
+      await flush()
+      expect(deps.sendAppChatMessage).toHaveBeenCalledTimes(1)
+
+      stoppedWork.add(RESEARCHER_APP)
+      const late = await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: TESTER_APP, to: 'researcher', message: 'my data is ready', wait: false })
+      expect('messageId' in late && late.delivery).not.toBe('mid_turn')
+      expect(injected).toHaveLength(0)
+      expect(bus.hasBufferedMessages(epoch.id)).toBe(true)
+
+      pendings[0].resolve('stopped')
+      await flush()
+      expect(deps.sendAppChatMessage).toHaveBeenCalledTimes(2)
+      expect(vi.mocked(deps.sendAppChatMessage).mock.calls[1][0].message).toContain('my data is ready')
+      pendings[1].resolve('done')
+      await flush()
+    })
+
     it('names a non-lead sender as a teammate', async () => {
       seedTeam(store, { collabMode: 'free' })
       const epoch = makeEpoch(store)
@@ -1056,6 +1190,7 @@ describe('TeamOrchestration', () => {
         message: 'hold on a second', wait: true,
       })
 
+      await vi.waitFor(() => expect(injected).toHaveLength(1))
       expect(injected[0].message).toBe('hold on a second')
       expect(injected[0].messages?.[0].recorded.provenance).toBeUndefined()
       // Delivered, but it started no turn — so the receipt says exactly that
@@ -1192,6 +1327,81 @@ describe('TeamOrchestration', () => {
       expect((outcome as any).message).toContain('session blew up')
     })
 
+    it('keeps the startup limit for running and subsequent turns until the runtime is rebuilt', async () => {
+      vi.useFakeTimers()
+      try {
+        seedTeam(store, { collabMode: 'free' })
+        const epoch = makeEpoch(store)
+        const { deps } = makeSession()
+        const noteTurnEnded = vi.fn()
+        let runtime: ReturnType<typeof createOrchestration>
+        bus = createMessageBus({ store, hooks: { wakeTarget: input => runtime.wakeTarget(input), isBusy: () => false } })
+        const options = { store, session: deps, bus, turnTimeoutMs: 300000, noteTurnEnded }
+        runtime = createOrchestration(options)
+        const send = (to: string) => bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: LEAD_APP, to, message: 'go' })
+        await send('researcher')
+        options.turnTimeoutMs = 600000
+        await vi.advanceTimersByTimeAsync(300000)
+        expect(noteTurnEnded.mock.lastCall?.[0].fate).toEqual({ kind: 'timeout', timeoutMs: 300000 })
+        await send('tester')
+        await vi.advanceTimersByTimeAsync(300000)
+        expect(noteTurnEnded).toHaveBeenCalledTimes(2)
+        expect(noteTurnEnded.mock.lastCall?.[0].fate).toEqual({ kind: 'timeout', timeoutMs: 300000 })
+        runtime = createOrchestration(options)
+        await send('researcher')
+        await vi.advanceTimersByTimeAsync(599999)
+        expect(noteTurnEnded).toHaveBeenCalledTimes(2)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(noteTurnEnded.mock.lastCall?.[0].fate).toEqual({ kind: 'timeout', timeoutMs: 600000 })
+      } finally { vi.useRealTimers() }
+    })
+
+    it.each(['person stops', 'reply settles'] as const)('does not manufacture a timeout when the %s first', async winner => {
+      vi.useFakeTimers()
+      try {
+        seedTeam(store, { collabMode: 'free' })
+        const epoch = makeEpoch(store)
+        const { deps, pendings, active } = makeSession()
+        const note = vi.fn()
+        const orch = build(deps, 1000, undefined, undefined, note)
+        const complete = spyCompleteTurn(bus)
+        await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: LEAD_APP, to: 'researcher', message: 'go' })
+        await vi.advanceTimersByTimeAsync(999)
+        if (winner === 'person stops') active.delete(pendings[0].conversationId)
+        else pendings[0].resolve('final reply')
+        await vi.advanceTimersByTimeAsync(2)
+        if (winner === 'person stops') pendings[0].resolve()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(deps.closeTeamSession).not.toHaveBeenCalled()
+        expect(note).not.toHaveBeenCalled()
+        expect(complete).toHaveBeenCalledTimes(1)
+        expect(lastOutcome(complete, pendings[0].conversationId)?.kind).toBe('result')
+        expect(orch.getLastTurnTimeout(TEAM_ID, epoch.id, RESEARCHER_APP)).toBeUndefined()
+      } finally { vi.useRealTimers() }
+    })
+
+    it('a deadline before engine submission cancels only the original preparation', async () => {
+      vi.useFakeTimers()
+      try {
+        seedTeam(store, { collabMode: 'free' })
+        const epoch = makeEpoch(store)
+        const { deps } = makeSession()
+        const hold = { cancelPreparation: vi.fn(), end: vi.fn() }
+        deps.holdTurn = () => hold as unknown as ReturnType<NonNullable<typeof deps.holdTurn>>
+        deps.sendAppChatMessage = vi.fn(() => new Promise<never>(() => {}))
+        const note = vi.fn()
+        const orch = build(deps, 1000, undefined, undefined, note)
+        const complete = spyCompleteTurn(bus)
+        await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: LEAD_APP, to: 'researcher', message: 'go' })
+        await vi.advanceTimersByTimeAsync(1001)
+        expect(hold.cancelPreparation).toHaveBeenCalledOnce()
+        expect(deps.closeTeamSession).not.toHaveBeenCalled()
+        expect(orch.getLastTurnTimeout(TEAM_ID, epoch.id, RESEARCHER_APP)).toBeUndefined()
+        expect(lastOutcome(complete, buildTeamSessionKey(RESEARCHER_APP, TEAM_ID, epoch.id))?.kind).toBe('undelivered')
+        expect(note).toHaveBeenCalledWith(expect.objectContaining({ fate: { kind: 'never_ran', reason: expect.stringContaining('getting ready') } }))
+      } finally { vi.useRealTimers() }
+    })
+
     it('timeout → timeout completion', async () => {
       vi.useFakeTimers()
       try {
@@ -1207,6 +1417,10 @@ describe('TeamOrchestration', () => {
 
         const outcome = lastOutcome(completeTurn, buildTeamSessionKey(RESEARCHER_APP, TEAM_ID, epoch.id))
         expect(outcome?.kind).toBe('timeout')
+        expect(orch.getLastTurnTimeout(TEAM_ID, epoch.id, RESEARCHER_APP)?.timeoutMs).toBe(1000)
+        expect(orch.getLastTurnTimeout(TEAM_ID, 'another-epoch', RESEARCHER_APP)).toBeUndefined()
+        orch.noteMemberTurnStarted({ appId: RESEARCHER_APP, teamId: TEAM_ID, epochId: epoch.id })
+        expect(orch.getLastTurnTimeout(TEAM_ID, epoch.id, RESEARCHER_APP)).toBeUndefined()
       } finally {
         vi.useRealTimers()
       }
@@ -1227,7 +1441,7 @@ describe('TeamOrchestration', () => {
         })
         await vi.advanceTimersByTimeAsync(1001)
 
-        expect(noteTurnEnded).toHaveBeenCalledWith(expect.objectContaining({ fate: { kind: 'timeout' } }))
+        expect(noteTurnEnded).toHaveBeenCalledWith(expect.objectContaining({ fate: { kind: 'timeout', timeoutMs: 1000 } }))
         expect(noteTurnEnded.mock.calls[0][0].origin).toBe(origin)
       } finally {
         vi.useRealTimers()
@@ -1262,9 +1476,91 @@ describe('TeamOrchestration', () => {
           deliverRemote: (p) => orchestration.deliverRemote(p),
         },
       })
-      const orchestration = createOrchestration({ store, bus, session: deps, hasPendingEscalation: () => false, noteTurnEnded })
-      return { epoch, deps, completions, acts }
+      const orchestration = createOrchestration({ store, bus, session: deps, hasPendingEscalation: () => false, noteTurnEnded, recordLateActivity: act => { acts.push(act) } })
+      return { epoch, deps, completions, acts, orchestration }
     }
+
+    it('keeps a person’s late remote reply off the shared activity record', async () => {
+      const { epoch, deps, acts } = buildRemote(vi.fn())
+      const sent = bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: null, to: 'remote-analyst', message: 'How is it going?', wait: true })
+      await vi.waitFor(() => expect(deps.deliverRemoteMessage).toHaveBeenCalledOnce())
+      const [remote] = vi.mocked(deps.deliverRemoteMessage!).mock.calls[0]
+      expect(remote.teamContext.kind).toBe('human_message')
+      remote.onReceiptWait!(600000)
+      await sent
+      expect(acts).toHaveLength(0)
+      remote.onLateReceipt?.({ kind: 'result', content: 'Private answer' })
+      expect(acts).toHaveLength(0)
+    })
+
+    it.each([
+      { kind: 'message', personalChat: true, shared: false },
+      { kind: undefined, personalChat: undefined, shared: false },
+      { kind: 'run_start', personalChat: undefined, shared: true },
+    ] as const)('uses the original direct trigger for a late remote reply ($kind, personalChat=$personalChat)', async ({ kind, personalChat, shared }) => {
+      const { epoch, deps, acts, orchestration } = buildRemote(vi.fn())
+      deps.getMemberSpaceId = () => SPACE
+      vi.mocked(deps.sendAppChatMessage).mockResolvedValue({ finalMessage: null, receiptWaitMs: 600000 })
+      const trigger = { teamId: TEAM_ID, epochId: epoch.id, correlationId: 'direct-receipt', fromAppId: null, wait: false, kind, personalChat }
+      await orchestration.wakeTarget({ teamId: TEAM_ID, epochId: epoch.id, appId: REMOTE_APP, trigger,
+        sessionKey: buildTeamSessionKey(REMOTE_APP, TEAM_ID, epoch.id),
+        envelope: { id: 'direct-input', teamId: TEAM_ID, epochId: epoch.id, correlationId: trigger.correlationId, fromAppId: null, toAppId: REMOTE_APP, body: 'Hello', createdAt: Date.now() } })
+      await flush()
+      const [remote] = vi.mocked(deps.sendAppChatMessage).mock.calls[0]
+      const before = acts.length
+      remote.onLateReceipt?.({ kind: 'result', content: 'Answer' })
+      expect(acts.slice(before)).toEqual(shared ? [expect.objectContaining({ kind: 'reply', status: 'ok', targetAppId: null })] : [])
+    })
+
+    it.each<TurnCompletion>([{ kind: 'error', message: 'owner failed' }, { kind: 'timeout' }, { kind: 'escalation', content: 'decision' }])('preserves a direct owner $kind across the location adapter and bus', async outcome => {
+      const { makeLocationAwareSessionDeps } = await import('../../../../../src/main/apps/runtime/federation/session-deps')
+      seedTeam(store, { collabMode: 'free' })
+      const epoch = makeEpoch(store)
+      const local = makeSession().deps
+      let receive!: (outcome: TurnCompletion) => void
+      const adapter = makeLocationAwareSessionDeps({ local, resolveOwnerNode: () => 'another-node', selfNodeId: 'here',
+        sendWake: () => true, sendStop: async () => false, getRemoteSpaceId: () => SPACE,
+        registerTurnComplete: (_id, complete) => { receive = complete; return () => {} } })
+      build(adapter)
+      const completed = spyCompleteTurn(bus)
+      await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: LEAD_APP, to: 'researcher', message: 'go' })
+      receive(outcome)
+      await flush()
+      expect(lastOutcome(completed, buildTeamSessionKey(RESEARCHER_APP, TEAM_ID, epoch.id))).toEqual(outcome)
+    })
+
+    it('a missing remote receipt tells the lead how long it waited without claiming the member stopped', async () => {
+      const { epoch, deps, acts } = buildRemote(input => report.noteTurnEnded(input))
+      const report = createTurnReport({ store, bus })
+      const notices = vi.spyOn(bus, 'deliverRuntimeWake')
+      await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: RESEARCHER_APP, to: 'remote-analyst', message: 'go' })
+      const [remote] = vi.mocked(deps.deliverRemoteMessage!).mock.calls[0]
+      remote.onCompletion({ kind: 'error', message: 'No completion signal' }, 120 * 60000)
+      await flush()
+      const notice = notices.mock.calls[0]?.[0]
+      expect(notice?.envelope.toAppId).toBe(LEAD_APP)
+      expect(notice?.envelope.body).toContain('remote-analyst within 120 minutes. They may still be working')
+      expect(acts).toContainEqual(expect.objectContaining({ kind: 'reply', status: 'timeout' }))
+      expect(acts).not.toContainEqual(expect.objectContaining({ kind: 'reply', status: 'error' }))
+      expect(notice?.trigger.turnEnded).toMatchObject({ endings: [], receiptWaits: [{ memberName: 'remote-analyst', receiptWaitMs: 7200000 }] })
+      expect(deps.closeTeamSession).not.toHaveBeenCalled()
+    })
+
+    it.each([true, false])('records a late receipt only for the original open work, not as another wake (open=%s)', async open => {
+      const note = vi.fn()
+      const { epoch, deps, acts } = buildRemote(note)
+      await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: RESEARCHER_APP, to: 'remote-analyst', message: 'go' })
+      const [remote] = vi.mocked(deps.deliverRemoteMessage!).mock.calls[0]
+      remote.onReceiptWait!(600000)
+      if (!open) store.updateWorkItem(epoch.id, { status: 'completed' })
+      remote.onLateReceipt!({ kind: 'result', content: 'private final answer' })
+      remote.onLateReceipt!({ kind: 'result', content: 'duplicate' })
+      expect(note).toHaveBeenCalledTimes(1)
+      expect(acts.filter((row: any) => row.kind === 'reply' && row.status === 'ok')).toHaveLength(open ? 1 : 0)
+      if (open) expect(acts).toContainEqual(expect.objectContaining({ kind: 'reply', status: 'ok', teamId: TEAM_ID, epochId: epoch.id,
+        actorAppId: REMOTE_APP, targetAppId: RESEARCHER_APP, correlationId: remote.teamContext.correlationId }))
+      expect(JSON.stringify(acts)).not.toContain('private final answer')
+    })
 
     it('reports a message that never became a turn there to the lead, with the reason, and still records it', async () => {
       const noteTurnEnded = vi.fn()
@@ -1398,9 +1694,16 @@ describe('TeamOrchestration', () => {
         await vi.advanceTimersByTimeAsync(1001)
 
         const outcome = lastOutcome(completeTurn, buildTeamSessionKey(TESTER_APP, TEAM_ID, epoch.id))
-        expect(outcome?.kind).toBe('timeout')
-        // Still queued behind the held slot — never actually dispatched.
+        expect(outcome).toEqual({ kind: 'undelivered', reason: expect.stringContaining('could not start in time') })
+        expect(vi.mocked(deps.closeTeamSession).mock.calls.some(([app]) => app === TESTER_APP)).toBe(false)
+        expect(orch.getLastTurnTimeout(TEAM_ID, epoch.id, TESTER_APP)).toBeUndefined()
+        pendings[0].resolve('done')
+        await vi.advanceTimersByTimeAsync(0)
         expect(deps.sendAppChatMessage).toHaveBeenCalledTimes(1)
+        await wakeMember(orch, epoch.id, TESTER_APP, 'successor')
+        pendings[1].resolve('received by successor')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(lastOutcome(completeTurn, buildTeamSessionKey(TESTER_APP, TEAM_ID, epoch.id))).toEqual({ kind: 'result', content: 'received by successor' })
       } finally {
         vi.useRealTimers()
       }
@@ -1419,6 +1722,7 @@ describe('TeamOrchestration', () => {
         let ended = false
         held.set(sessionKey, (held.get(sessionKey) ?? 0) + 1)
         const hold = {
+          signal: new AbortController().signal,
           cancelled: false,
           stoppedBy: undefined as 'user' | 'internal' | undefined,
           reset: false,
@@ -1447,6 +1751,34 @@ describe('TeamOrchestration', () => {
       })
     }
 
+    it.each(['retained', 'removed'] as const)('releases a direct remote wait permit exactly once, including a member since %s', async membership => {
+      vi.useFakeTimers()
+      try {
+        seedTeam(store, { collabMode: 'free' })
+        store.addMember({ teamId: TEAM_ID, appId: 'remote', memberName: 'remote', role: 'remote', isLead: false, aiProvisioned: false, addedAt: Date.now(), ownerNodeId: 'peer', origin: 'remote' })
+        const epoch = makeEpoch(store)
+        const { deps, pendings } = makeSession()
+        deps.getMemberSpaceId = () => SPACE
+        const orch = build(deps, 1000, 1)
+        await wakeMember(orch, epoch.id, 'remote', 'receipt')
+        const request = vi.mocked(deps.sendAppChatMessage).mock.calls[0][0]
+        request.onRemoteDispatch?.()
+        if (membership === 'removed') store.removeMember(TEAM_ID, 'remote')
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(request.receiptWaitSignal?.reason).toEqual({ receiptWaitMs: 1000 })
+        await wakeMember(orch, epoch.id, TESTER_APP, 'local')
+        await wakeMember(orch, epoch.id, RESEARCHER_APP, 'queued')
+        expect(pendings.map(p => p.teamContext.correlationId)).toEqual(['receipt', 'local'])
+        pendings[0].resolve('late')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(pendings).toHaveLength(2)
+        expect(deps.closeTeamSession).not.toHaveBeenCalled()
+        pendings[1].resolve('done')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(pendings[2].teamContext.correlationId).toBe('queued')
+      } finally { vi.useRealTimers() }
+    })
+
     it('holds a session while its turn waits for a slot, and hands that hold to the turn', async () => {
       seedTeam(store, { collabMode: 'free' })
       const epoch = makeEpoch(store)
@@ -1474,7 +1806,7 @@ describe('TeamOrchestration', () => {
       expect(isHeld(testerKey)).toBe(false)
     })
 
-    it('a turn given up while queued lets go of the session once it reaches a slot', async () => {
+    it('a turn that expires while queued releases its session without waiting for a slot', async () => {
       vi.useFakeTimers()
       try {
         seedTeam(store, { collabMode: 'free' })
@@ -1487,7 +1819,7 @@ describe('TeamOrchestration', () => {
         await wakeMember(orch, epoch.id, RESEARCHER_APP, 'c1')
         await wakeMember(orch, epoch.id, TESTER_APP, 'c2')
         await vi.advanceTimersByTimeAsync(1001)
-        expect(isHeld(testerKey)).toBe(true)
+        expect(isHeld(testerKey)).toBe(false)
 
         pendings[0].resolve('done')
         await vi.advanceTimersByTimeAsync(0)
@@ -1568,7 +1900,7 @@ describe('TeamOrchestration', () => {
       const { deps } = makeSession()
       const orch = build(deps)
       const testerKey = buildTeamSessionKey(TESTER_APP, TEAM_ID, epoch.id)
-      vi.mocked(deps.sendAppChatMessage).mockImplementationOnce(async () => ({ finalMessage: null, heldBack: { recorded: true } }))
+      vi.mocked(deps.sendAppChatMessage).mockImplementationOnce(async () => ({ finalMessage: null, heldBack: { recorded: true, recordedInputIds: ['receiver-initial-input'] } }))
 
       bus.holdSession(testerKey)
       await wakeMember(orch, epoch.id, TESTER_APP, 'c2')
@@ -1580,6 +1912,34 @@ describe('TeamOrchestration', () => {
       const woken = vi.mocked(deps.sendAppChatMessage).mock.calls[1][0]
       expect(woken.message).toMatch(/go[\s\S]*after the stop/)
       expect(woken.recordedMessages?.map((record) => record.content)).toEqual([expect.stringContaining('after the stop')])
+      expect(woken.recordedInputIds).toEqual(['receiver-initial-input'])
+    })
+
+    it('preserves earlier input identities when a mixed batch is held a second time', async () => {
+      seedTeam(store, { collabMode: 'free' })
+      const epoch = makeEpoch(store)
+      const { deps } = makeSession()
+      const orch = build(deps)
+      const testerKey = buildTeamSessionKey(TESTER_APP, TEAM_ID, epoch.id)
+      vi.mocked(deps.sendAppChatMessage)
+        .mockImplementationOnce(async () => ({ finalMessage: null, heldBack: { recorded: true, recordedInputIds: ['first-record'] } }))
+        .mockImplementationOnce(async () => {
+          bus.holdSession(testerKey)
+          return { finalMessage: null, heldBack: { recorded: true, recordedInputIds: ['second-record'] } }
+        })
+      bus.holdSession(testerKey)
+      await wakeMember(orch, epoch.id, TESTER_APP, 'held-first')
+      await flush()
+      await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: LEAD_APP, to: 'tester', message: 'second input', wait: false })
+      await flush()
+      expect(vi.mocked(deps.sendAppChatMessage).mock.calls[1][0].recordedInputIds).toEqual(['first-record'])
+      expect(bus.getPendingRecordedInputIds(testerKey)).toEqual(['first-record', 'second-record'])
+      await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: LEAD_APP, to: 'tester', message: 'third input', wait: false })
+      await flush()
+      const replay = vi.mocked(deps.sendAppChatMessage).mock.calls[2][0]
+      expect(replay.recordedInputIds).toEqual(['first-record', 'second-record'])
+      expect(replay.recordedMessages?.map(record => record.content)).toEqual([expect.stringContaining('third input')])
+      expect(bus.getPendingRecordedInputIds(testerKey)).toEqual([])
     })
 
     it("voids the person's own 1:1 a stop caught waiting for a slot, keeping it in the record", async () => {
@@ -1593,7 +1953,7 @@ describe('TeamOrchestration', () => {
 
       await wakeMember(orch, epoch.id, RESEARCHER_APP, 'c1')
       const receiptOf = bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: null, to: 'tester', message: 'my own words', wait: true })
-      await flush()
+      await vi.waitFor(() => expect(holds).toHaveLength(2))
       bus.holdSession(testerKey)
       holds[1].cancelled = true
       holds[1].stoppedBy = 'user'
@@ -1758,7 +2118,7 @@ describe('TeamOrchestration', () => {
       pendings[0].resolve()
       await flush()
 
-      orch.resumeFromEscalation({
+      await orch.resumeFromEscalation({
         teamId: TEAM_ID,
         epochId: epoch.id,
         appId: RESEARCHER_APP,
@@ -1776,15 +2136,7 @@ describe('TeamOrchestration', () => {
       expect(body).toContain('use the staging account')
     })
 
-    it('a turn ending with a seal pending starts nothing new from the mailbox', async () => {
-      // The bug this pins: `completeTurn`'s last act is draining the mailbox,
-      // and the caller learns three statements later that this epoch is about
-      // to be sealed. The drained envelope therefore started a turn that the
-      // seal — arriving a millisecond behind it — tore down while it was still
-      // building its session. What that produced was worse than either outcome
-      // on its own: a turn that reached no model (0 tokens), a message neither
-      // delivered nor cleanly dropped, and a sealed epoch woken back to life by
-      // its own doomed turn, so a finished run read as still running forever.
+    it('a human archive during a turn prevents pending mailbox work from starting', async () => {
       seedTeam(store, { collabMode: 'free' })
       const epoch = makeEpoch(store)
       const { deps, pendings } = makeSession()
@@ -1798,9 +2150,9 @@ describe('TeamOrchestration', () => {
       await bus.send({ teamId: TEAM_ID, epochId: epoch.id, fromAppId: TESTER_APP, to: 'lead', message: 'queued behind it', wait: false })
       expect(bus.hasBufferedMessages(epoch.id)).toBe(true)
 
-      // The lead calls team_complete during that turn, so the seal is deferred
-      // to its end — the exact ordering that produced the defect.
-      orch.requestSeal(TEAM_ID, epoch.id, 'done')
+      // The human archives this work while its lead is still finishing.
+      store.updateWorkItem(epoch.id, { status: 'completed' })
+      await orch.sealConversationEpoch(TEAM_ID, epoch.id, 'completed', 'Archived by owner')
       pendings[pendings.length - 1].resolve('wrapping up')
       await flush()
 
@@ -1812,7 +2164,7 @@ describe('TeamOrchestration', () => {
       expect(store.getEpochById(epoch.id)?.endedAt).not.toBeNull()
     })
 
-    it('a turn ending with NO seal pending still drains the mailbox', async () => {
+    it('an ordinary turn ending still drains the mailbox', async () => {
       // The guard must key on this epoch ending, not on "a turn ended" — or the
       // fix would silently strand every queued message behind every turn.
       seedTeam(store, { collabMode: 'free' })
@@ -1884,6 +2236,50 @@ describe('TeamOrchestration', () => {
         vi.useRealTimers()
       }
     })
+
+    it('keeps the person-level working set in memory, settled after each edge', () => {
+      seedTeam(store)
+      const { deps, active } = makeSession()
+      const worked: string[] = []
+      bus = createMessageBus({
+        store,
+        hooks: { wakeTarget: (p) => orch.wakeTarget(p), isBusy: (k) => orch.isBusy(k) },
+      })
+      const orch = createOrchestration({
+        store,
+        bus,
+        session: deps,
+        onMemberWorkChanged: (appId) => worked.push(appId),
+      })
+      const epoch = orch.ensureConversationEpoch(TEAM_ID, 'native:working-set')
+      const sessionKey = buildTeamSessionKey(RESEARCHER_APP, TEAM_ID, epoch.id)
+
+      vi.useFakeTimers()
+      try {
+        orch.noteEpochTurn(TEAM_ID, epoch.id, true)
+        active.add(sessionKey)
+        orch.noteMemberStatusChanged(TEAM_ID, RESEARCHER_APP)
+        orch.noteMemberStatusChanged(TEAM_ID, RESEARCHER_APP)
+        expect(orch.isMemberWorking(RESEARCHER_APP)).toBe(false)
+        vi.advanceTimersByTime(1000)
+        expect(orch.isMemberWorking(RESEARCHER_APP)).toBe(true)
+        expect(worked).toEqual([RESEARCHER_APP])
+
+        // The end edge fires while the slot is still held; the read waits for it to free.
+        orch.noteMemberStatusChanged(TEAM_ID, RESEARCHER_APP)
+        active.delete(sessionKey)
+        vi.advanceTimersByTime(1000)
+        expect(orch.isMemberWorking(RESEARCHER_APP)).toBe(false)
+        expect(worked).toEqual([RESEARCHER_APP, RESEARCHER_APP])
+
+        // An edge that changes nothing pushes nothing.
+        orch.noteMemberStatusChanged(TEAM_ID, RESEARCHER_APP)
+        vi.advanceTimersByTime(1000)
+        expect(worked).toHaveLength(2)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
   })
 
   // ===========================================================================
@@ -1927,16 +2323,43 @@ describe('TeamOrchestration', () => {
   // ===========================================================================
 
   describe('buildPromptContext', () => {
+    it('keeps stable system context when temporary peers join while still resolving a temporary caller', () => {
+      seedTeam(store)
+      makeEpoch(store, EPOCH_ID)
+      const orch = build(makeSession().deps)
+      const before = buildTeamEntry(orch.buildPromptContext(TEAM_ID, LEAD_APP, EPOCH_ID)!)
+      for (const [appId, memberName] of [['temporary-1', 'First helper'], ['temporary-2', 'Second helper']]) {
+        store.participants.insert({ teamId: TEAM_ID, epochId: EPOCH_ID, appId, memberName, parentAppId: LEAD_APP,
+          role: 'Review', isLead: false, aiProvisioned: false, isTemporary: true, addedAt: Date.now() })
+      }
+      expect(buildTeamEntry(orch.buildPromptContext(TEAM_ID, LEAD_APP, EPOCH_ID)!)).toBe(before)
+      const temporary = orch.buildPromptContext(TEAM_ID, 'temporary-1', EPOCH_ID)!
+      expect(temporary.selfMemberName).toBe('First helper')
+      expect(temporary.selfIsDisposable).toBe(true)
+      expect(temporary.roster.some(member => member.memberName === 'Second helper')).toBe(false)
+      expect(store.listMembersByTeam(TEAM_ID, EPOCH_ID)).toHaveLength(5)
+    })
+
+    it('projects the title of the requested task, not another open task or the standing goal', () => {
+      seedTeam(store)
+      const orch = build(makeSession().deps)
+      const first = orch.ensureConversationEpoch(TEAM_ID, 'native:first', 'Check revisions')
+      const second = orch.ensureConversationEpoch(TEAM_ID, 'native:second')
+      store.updateWorkItem(first.id, { title: 'Revised brief' })
+      expect(orch.buildPromptContext(TEAM_ID, LEAD_APP, first.id)?.taskTitle).toBe('Revised brief')
+      expect(orch.buildPromptContext(TEAM_ID, LEAD_APP, second.id)?.taskTitle).toBe('')
+    })
+
     it('projects roster with topology contactability, per member', () => {
       seedTeam(store, { collabMode: 'structured' })
+      makeEpoch(store, EPOCH_ID)
       const { deps } = makeSession()
       const orch = build(deps)
 
       const ctx = orch.buildPromptContext(TEAM_ID, RESEARCHER_APP, EPOCH_ID)!
       expect(ctx.selfMemberName).toBe('researcher')
       expect(ctx.collabMode).toBe('structured')
-      // researcher has no outgoing edges → nobody contactable in structured mode.
-      expect(ctx.roster.every((m) => m.contactable === false)).toBe(true)
+      expect(ctx.roster.filter((m) => m.contactable).map((m) => m.memberName)).toEqual(['lead'])
 
       // The lead, by contrast, may contact researcher + tester.
       const leadCtx = orch.buildPromptContext(TEAM_ID, LEAD_APP, EPOCH_ID)!
@@ -1954,11 +2377,12 @@ describe('TeamOrchestration', () => {
       const native = orch.ensureConversationEpoch(TEAM_ID, 'native:abc')
       expect(orch.buildPromptContext(TEAM_ID, RESEARCHER_APP, chat.id)!.chatKey).toBe('inst-1:direct:user-7')
       expect(orch.buildPromptContext(TEAM_ID, RESEARCHER_APP, native.id)!.chatKey).toBe('native:abc')
-      expect(orch.buildPromptContext(TEAM_ID, RESEARCHER_APP, 'missing')!.chatKey).toBeNull()
+      expect(orch.buildPromptContext(TEAM_ID, RESEARCHER_APP, 'missing')).toBeNull()
     })
 
     it('gives the member its team folder for the epoch its session serves', () => {
       seedTeam(store)
+      makeEpoch(store, 'epoch-9')
       const { deps } = makeSession()
       const asked: Array<[string, string, string]> = []
       const folders = {
@@ -1989,16 +2413,22 @@ describe('TeamOrchestration', () => {
 
       it('is true for a member the temporary collaboration built', () => {
         seedTeam(store, { ephemeral: true, aiProvisioned: true, collabMode: 'free' })
-        expect(make().buildPromptContext(TEAM_ID, RESEARCHER_APP, EPOCH_ID)!.selfIsDisposable).toBe(true)
+        makeEpoch(store, EPOCH_ID)
+        store.renameEpoch(EPOCH_ID, 'Private collaboration')
+        const context = make().buildPromptContext(TEAM_ID, RESEARCHER_APP, EPOCH_ID)!
+        expect(context.selfIsDisposable).toBe(true)
+        expect(context.taskTitle).toBeUndefined()
       })
 
       it('is false for a digital human the person installed, even in a temporary collaboration', () => {
         seedTeam(store, { ephemeral: true, aiProvisioned: false, collabMode: 'free' })
+        makeEpoch(store, EPOCH_ID)
         expect(make().buildPromptContext(TEAM_ID, RESEARCHER_APP, EPOCH_ID)!.selfIsDisposable).toBe(false)
       })
 
       it('is false for an AI-built member of a persistent team — the team outlives the work', () => {
         seedTeam(store, { aiProvisioned: true })
+        makeEpoch(store, EPOCH_ID)
         expect(make().buildPromptContext(TEAM_ID, RESEARCHER_APP, EPOCH_ID)!.selfIsDisposable).toBe(false)
       })
     })
@@ -2054,7 +2484,7 @@ describe('TeamOrchestration', () => {
       const epoch = makeEpoch(store)
       const { deps, pendings } = makeSession()
       const orch = build(deps)
-      const researcherEntry = () => buildTeamEntry(orch.buildPromptContext(TEAM_ID, RESEARCHER_APP, EPOCH_ID)!)
+      const researcherEntry = () => buildTeamEntry(orch.buildPromptContext(TEAM_ID, RESEARCHER_APP, epoch.id)!)
 
       // Turn 1: the lead sends.
       await bus.send({
@@ -2239,8 +2669,8 @@ describe('TeamOrchestration', () => {
 // ============================================
 
 /** Insert a running epoch directly (for tests that don't exercise startEpoch). */
-function makeEpoch(store: TeamStore): TeamEpoch {
-  const epoch: TeamEpoch = { id: 'epoch-1', teamId: TEAM_ID, startedAt: Date.now(), endedAt: null, endReason: null, summary: null, lifecycle: 'run' }
+function makeEpoch(store: TeamStore, id = 'epoch-1'): TeamEpoch {
+  const epoch: TeamEpoch = { id, teamId: TEAM_ID, startedAt: Date.now(), endedAt: null, endReason: null, summary: null, lifecycle: 'run' }
   store.insertEpoch(epoch)
   store.updateTeamCurrentEpoch(TEAM_ID, epoch.id)
   store.updateTeamStatus(TEAM_ID, 'running')
@@ -2269,4 +2699,12 @@ async function flush(): Promise<void> {
   for (let i = 0; i < 5; i++) await Promise.resolve()
   await new Promise((r) => setTimeout(r, 0))
   for (let i = 0; i < 5; i++) await Promise.resolve()
+}
+
+/**
+ * The native bus reaches the target of a waiting send through a queued
+ * callback, a variable number of event-loop turns later than flush() covers.
+ */
+async function sentCount(deps: OrchestrationSessionDeps, count: number): Promise<void> {
+  await vi.waitFor(() => expect(deps.sendAppChatMessage).toHaveBeenCalledTimes(count))
 }

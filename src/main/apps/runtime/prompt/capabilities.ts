@@ -27,18 +27,14 @@ interface ToggleableCapability {
 
 /**
  * The user-toggleable built-in capabilities, in Capabilities-panel order.
- * Always-on capabilities (web search, memory, OCR) are intentionally excluded —
- * they can never be "disabled", so guiding the user to enable them is nonsense.
- *
- * 'halo-api-ref' (Operate Halo) is excluded for the opposite reason: it is off
- * unless granted, so it is absent for nearly every app. Listing it would make
- * this fragment render on every run — the always-on prompt cost the automation
- * path exists to avoid — to advertise a capability the user never asked for.
- * The Capabilities panel is where it is discovered.
+ * Always-on capabilities (memory, OCR, operating Halo) are intentionally
+ * excluded — they can never be "disabled", so guiding the user to enable them
+ * is nonsense.
  */
 const TOGGLEABLE_CAPABILITIES: ToggleableCapability[] = [
   { permission: 'ai-browser', label: 'AI Browser', grants: 'browsing the web, filling forms, scraping pages, and browser automation' },
   { permission: 'ai-terminal', label: 'AI Terminal', grants: 'running shell commands, SSH, and interactive terminals' },
+  { permission: 'web-search', label: 'Web Search', grants: 'searching the internet' },
   { permission: 'email', label: 'Email', grants: 'reading, sending, and managing emails and calendar' },
   { permission: 'im-push', label: 'IM Push', grants: 'sending messages to IM contacts' },
 ]
@@ -79,8 +75,10 @@ export function buildDisabledCapabilitiesGuidance(
  * be switched ON yet still be tool-less until its channel/contact exists.
  */
 export interface CapabilitySetupContext {
-  /** A usable email notification channel is configured & enabled globally. */
-  emailChannelConfigured: boolean
+  /** At least one mailbox, of the person's own or from a sign-in, is usable. */
+  mailboxAvailable: boolean
+  /** The sign-in that would bring a mailbox, when the build has one and the turn may use it. */
+  organizationMailboxSignIn?: string
   /** At least one pushable IM contact exists for this digital human. */
   imContactsAvailable: boolean
 }
@@ -103,11 +101,12 @@ export function buildUnconfiguredCapabilitiesGuidance(
 ): string | null {
   const pending: string[] = []
 
-  if (resolvePermission(app, 'email') && !ctx.emailChannelConfigured) {
+  if (resolvePermission(app, 'email') && !ctx.mailboxAvailable) {
     pending.push(
-      '- Email — enabled, but no email channel is configured, so its tools are ' +
-      'not loaded. To use it, the user must configure an email channel in ' +
-      'Settings → Message Channels.'
+      '- Email — enabled, but no mailbox is set up, so its tools are not ' +
+      'loaded. To use it, the user must add an email account in Settings → ' +
+      'Message Channels → Email' +
+      (ctx.organizationMailboxSignIn ? `, or sign in with ${ctx.organizationMailboxSignIn} to use their work mailbox.` : '.')
     )
   }
   if (resolvePermission(app, 'im-push') && !ctx.imContactsAvailable) {

@@ -11,8 +11,15 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'fs'
 import path from 'path'
+import { createHash } from 'node:crypto'
 
-const ANTHROPIC_PACKAGE = '@anthropic-ai/claude-agent-sdk'
+const runtime = vi.hoisted(() => ({ launch: null as any, config: {} as any, resolve: vi.fn() }))
+vi.mock('../../../../src/main/foundation/config.service', () => ({ getConfig: () => runtime.config }))
+vi.mock('../../../../src/main/services/cc-runtime', () => ({ resolveCcRuntimeLaunch: runtime.resolve }))
+vi.mock('../../../../src/main/services/external-runtime', () => ({
+  resolveExternalRuntimeLaunch: runtime.resolve,
+  getExternalRuntimeStatus: async () => ({ selected: null }),
+}))
 const HALO_PACKAGE = '@hello-halo/agent-sdk'
 
 function appNodeModules(): string {
@@ -24,9 +31,22 @@ function writePackage(
   packageId: string,
   manifest: Record<string, unknown>,
   entries: Record<string, string> = {},
+  includeNative = true,
 ): void {
   const pkgDir = path.join(appNodeModules(), ...packageId.split('/'))
   fs.mkdirSync(pkgDir, { recursive: true })
+  if (packageId === HALO_PACKAGE && includeNative && Object.keys(entries).length) {
+    const source = Object.values(entries).join('\n')
+    const buildId = createHash('sha256').update(source).digest('hex')
+    const platform = `${process.platform}-${process.arch}`
+    const filename = `halo-sdk.${platform}.node`
+    manifest = { ...manifest, exports: { ...(manifest.exports as Record<string, unknown> | undefined),
+      './native': { import: './dist/native/index.js' } } }
+    entries = { ...entries, 'dist/native/index.js': 'export const createNativeRuntime = () => {}',
+      'dist/native/binding.js': '', [`dist/native/${filename}`]: source,
+      'dist/native/build-info.json': JSON.stringify({ implementation: 'rust', abiVersion: 1, buildId,
+        artifacts: [{ platform, filename, sha256: buildId }] }) }
+  }
   fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify(manifest))
   for (const [relPath, content] of Object.entries(entries)) {
     const target = path.join(pkgDir, relPath)
@@ -49,6 +69,9 @@ async function probe(engineId: 'anthropic' | 'halo') {
 
 describe('engine availability', () => {
   beforeEach(() => {
+    runtime.launch = null
+    runtime.config = {}
+    runtime.resolve.mockReset().mockImplementation(async () => runtime.launch)
     fs.mkdirSync(appNodeModules(), { recursive: true })
   })
 
@@ -64,18 +87,62 @@ describe('engine availability', () => {
     expect(result.fingerprint).toBe('')
   })
 
-  it('reports an installed engine with its version and a fingerprint', async () => {
-    writePackage(
-      ANTHROPIC_PACKAGE,
-      { name: ANTHROPIC_PACKAGE, version: '0.2.89', main: 'sdk.mjs' },
-      { 'sdk.mjs': 'export const query = () => {}' },
-    )
+  it.each([undefined, {}, { selectedPath: '/automatic/claude', discoveryCompleted: true }])('does not inspect CC files without explicit selection: %j', async ccRuntime => {
+    runtime.config = { agent: { sdkEngine: 'anthropic', ccRuntime } }
+    const { getEngineAvailability } = await loadProbe()
+    const spies = [vi.spyOn(fs, 'existsSync'), vi.spyOn(fs, 'readFileSync'), vi.spyOn(fs.promises, 'stat'), vi.spyOn(fs.promises, 'realpath'), vi.spyOn(fs.promises, 'readFile'), vi.spyOn(fs.promises, 'opendir')]
+    try {
+      expect((await getEngineAvailability(['anthropic']))[0]).toMatchObject({ available: false, reason: expect.stringContaining('Select an installation once in the Halo desktop app under Settings > Advanced') })
+      expect(runtime.resolve).not.toHaveBeenCalled()
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled()
+    } finally { spies.forEach(spy => spy.mockRestore()) }
+  })
 
-    const result = await probe('anthropic')
+  it.each([true, false])('only the current delegated account authorizes a runtime check: %s', async current => {
+    runtime.config = { agent: { ccRuntime: { selectedPath: '/delegated/claude' } }, aiSources: { version: 2, currentId: current ? 'cli' : 'other', sources: [{ id: 'cli', provider: 'claude-cli', authType: 'delegated' }] } }
+    runtime.launch = { version: '2.1.89' }
+    const { getEngineAvailability } = await loadProbe()
+    expect((await getEngineAvailability(['anthropic']))[0].available).toBe(current)
+    expect(runtime.resolve).toHaveBeenCalledTimes(current ? 1 : 0)
+  })
 
-    expect(result.available).toBe(true)
-    expect(result.version).toBe('0.2.89')
-    expect(result.fingerprint).toMatch(/^[0-9a-f]{12}$/)
+  it('reports a selected external CC and rechecks after its selection changes', async () => {
+    runtime.config = { agent: { ccRuntime: { selectedPath: '/selected/claude', selectionOrigin: 'user' } } }
+    runtime.launch = { version: '2.1.89' }
+    const { getEngineAvailability } = await loadProbe()
+    expect((await getEngineAvailability(['anthropic']))[0]).toMatchObject({ available: true, version: '2.1.89' })
+    runtime.launch = null
+    expect((await getEngineAvailability(['anthropic']))[0].available).toBe(false)
+  })
+
+  it('does not launch or discover an unselected Codex', async () => {
+    const { getEngineAvailability } = await loadProbe()
+    expect((await getEngineAvailability(['codex']))[0].available).toBe(false)
+    expect(runtime.resolve).not.toHaveBeenCalled()
+  })
+
+  it('checks only the selected external Codex and observes changed health', async () => {
+    runtime.config = { agent: { codexRuntime: { selectedPath: '/fixture/codex' } } }
+    runtime.launch = { version: '0.128.0' }
+    const { getEngineAvailability } = await loadProbe()
+    expect((await getEngineAvailability(['codex']))[0]).toMatchObject({ available: true, version: '0.128.0' })
+    expect(runtime.resolve).toHaveBeenCalledWith('codex')
+    runtime.launch = null
+    expect((await getEngineAvailability(['codex']))[0].available).toBe(false)
+  })
+
+  it('does not launch selected CC to render the engine settings list', async () => {
+    runtime.config = { agent: { ccRuntime: { selectedPath: '/fixture/claude', selectionOrigin: 'user' } } }
+    const { getEngineAvailability } = await loadProbe()
+    await getEngineAvailability()
+    expect(runtime.resolve).not.toHaveBeenCalled()
+  })
+
+  it('does not launch Codex to render the engine settings list', async () => {
+    runtime.config = { agent: { codexRuntime: { selectedPath: '/fixture/codex' } } }
+    const { getEngineAvailability } = await loadProbe()
+    await getEngineAvailability()
+    expect(runtime.resolve).not.toHaveBeenCalled()
   })
 
   it('treats a package with no entry file as unavailable', async () => {
@@ -87,6 +154,11 @@ describe('engine availability', () => {
 
     expect(result.available).toBe(false)
     expect(result.version).toBe('')
+  })
+
+  it('rejects a package whose native execution runtime was omitted', async () => {
+    writePackage(HALO_PACKAGE, { main: 'dist/index.js' }, { 'dist/index.js': 'export const query = () => {}' }, false)
+    expect((await probe('halo')).available).toBe(false)
   })
 
   it('resolves the entry through the exports map', async () => {
@@ -106,7 +178,7 @@ describe('engine availability', () => {
     expect(result.version).toBe('1.0.0')
   })
 
-  it('fingerprints entry content, so a static version still identifies the build', async () => {
+  it('uses native build identity, so a static version still identifies the build', async () => {
     // `@hello-halo/agent-sdk` ships version 1.0.0 on every rebuild; without a
     // content hash two different SDK builds are indistinguishable in a log.
     writePackage(
@@ -125,6 +197,20 @@ describe('engine availability', () => {
 
     expect(first.version).toBe(second.version)
     expect(first.fingerprint).not.toBe(second.fingerprint)
+  })
+
+  it('rejects a native manifest without the current platform library', async () => {
+    writePackage(HALO_PACKAGE, { main: 'dist/index.js' }, { 'dist/index.js': 'entry' })
+    fs.unlinkSync(path.join(appNodeModules(), HALO_PACKAGE, 'dist/native', `halo-sdk.${process.platform}-${process.arch}.node`))
+    expect((await probe('halo')).available).toBe(false)
+  })
+
+  it('rejects an incompatible native ABI before loading the implementation', async () => {
+    writePackage(HALO_PACKAGE, { main: 'dist/index.js' }, { 'dist/index.js': 'entry' })
+    const file = path.join(appNodeModules(), HALO_PACKAGE, 'dist/native/build-info.json')
+    const build = JSON.parse(fs.readFileSync(file, 'utf8')); build.abiVersion = 999
+    fs.writeFileSync(file, JSON.stringify(build))
+    expect((await probe('halo')).available).toBe(false)
   })
 
   it('caches the probe so repeated reads do not re-stat the package tree', async () => {

@@ -23,7 +23,7 @@ import {
   FILE_TOOLS,
   type TurnFileAccess,
 } from './turn-file-access'
-import { decideSkillCall, type TurnSkillAccess } from './turn-skills'
+import { decideSkillCall, grantsToolSkill, withheldSkillRefusal, type TurnSkill, type TurnSkillAccess } from './turn-skills'
 import {
   allowsBuiltin,
   allowsBuiltinAtCallTime,
@@ -45,10 +45,18 @@ export type ToolAuditSink = (entry: TeamToolAudit) => void
 export interface ActiveDelegation {
   policy: CapabilityPolicy | undefined
   mode: CapabilityMode
+  /** The captured Halo runtime searches only the already-filtered MCP catalog. */
+  clientToolDiscovery?: boolean
   /** Where this turn's file tools may reach; see turn-file-access. */
   files?: TurnFileAccess
   /** Which skills this turn may load; see turn-skills. */
   skills?: TurnSkillAccess
+  /**
+   * Skills that never load this turn, whatever the policy grants: those of
+   * tools that run with the owner's organization sign-in, on a turn serving
+   * someone else.
+   */
+  withheldSkills?: readonly TurnSkill[]
   /** Identifies the turn in the owner's record. */
   audit?: {
     teamId: string
@@ -67,7 +75,7 @@ export interface ActiveDelegation {
  *
  * An entry is replaced by each turn and outlives it, rather than being cleared
  * at turn end: a turn can leave work running behind it (a background task, a
- * subagent still reporting), and those tool calls arrive after the turn that
+ * retired engine still reporting), and those tool calls arrive after the turn that
  * asked for them is over. Clearing would hand exactly those calls back the full
  * run of the machine. The entry is dropped when the conversation itself goes.
  */
@@ -145,6 +153,7 @@ export function recordExecutedTool(
  * session creation.
  */
 function judge(delegation: ActiveDelegation, toolName: string, input: Record<string, unknown>): ToolDecision {
+  if (toolName === 'ToolSearch' && delegation.clientToolDiscovery) return { allow: true }
   if (toolName.startsWith('mcp__')) {
     const decision = delegation.files ? decideFileAccess(delegation.files, toolName, input, true) : null
     return decision && !decision.allow ? { allow: false, reason: decision.reason } : { allow: true }
@@ -178,11 +187,17 @@ function judge(delegation: ActiveDelegation, toolName: string, input: Record<str
   return { allow: false, reason: `"${toolName}" was not granted for this request.` }
 }
 
-/** A skill is decided by name, and only under a policy that withholds anything at all. */
+/**
+ * A skill is decided by name, and only under a policy that withholds anything
+ * at all. A policy granting no skill still lets command-line tool skills
+ * load; the name decides which.
+ */
 function judgeSkill(delegation: ActiveDelegation, input: Record<string, unknown>): ToolDecision {
   const { policy, mode, skills } = delegation
+  const withheld = delegation.withheldSkills ? withheldSkillRefusal(delegation.withheldSkills, input) : null
+  if (withheld) return { allow: false, reason: withheld }
   if (!isRestrictivePolicy(policy, mode)) return { allow: true }
-  if (!skills || !allowsBuiltin(policy, SKILL_TOOL, mode)) {
+  if (!skills || !(allowsBuiltin(policy, SKILL_TOOL, mode) || grantsToolSkill(skills))) {
     return { allow: false, reason: 'Skills were not granted for this request.' }
   }
   return decideSkillCall(skills, input)

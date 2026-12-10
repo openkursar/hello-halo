@@ -13,13 +13,14 @@
  * subprocess; the session layer is a fake whose send() settles the round.
  */
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi, type MockInstance } from 'vitest'
+import type { ChatEngineState } from '../../../../src/main/apps/runtime/session-store'
 
 // ============================================
 // Mocks (must be declared before importing app-chat)
 // ============================================
 
-const MEMORY_INSTRUCTIONS = '## State | one-line summary'
+const MEMORY_INSTRUCTIONS = '## State | one-line shared-state summary'
 
 const { getPromptInstructions, createHaloAppsMcpServer } = vi.hoisted(() => ({
   getPromptInstructions: vi.fn(),
@@ -64,6 +65,7 @@ vi.mock('../../../../src/main/services/agent/session-manager', () => ({
 }))
 
 vi.mock('../../../../src/main/services/agent/control', () => ({
+  emitUserStop: vi.fn(),
   stopGeneration: vi.fn(async () => {}),
   getSessionState: () => ({ isActive: false, thoughts: [] }),
 }))
@@ -85,6 +87,7 @@ const { sink, beginRound } = vi.hoisted(() => {
   }
 })
 vi.mock('../../../../src/main/apps/runtime/app-chat-sink', () => ({
+  bindAppChatEngine: (sink: unknown) => sink,
   onAppChatRoundChange: () => () => {},
   getAppChatSink: () => sink,
   peekAppChatSink: () => undefined,
@@ -100,9 +103,27 @@ const { buildPromptContext, getDelegatedPolicy } = vi.hoisted(() => ({
 }))
 // Partial: only the accessor is faked, so modules that merely read the runtime
 // (live instances, the board) keep their real implementations.
+const teamRuntimeReady = vi.hoisted(() => ({ current: true }))
+const teamAuthority = vi.hoisted(() => ({ ready: true,
+  current: null as ReturnType<typeof import('./fixtures/participant-service').createScopedParticipantService> | null,
+  // The real participant service, for turns whose admission depends on how a stop left the conversation.
+  real: null as import('../../../../src/main/apps/team/participant-service').ParticipantService | null,
+}))
+const participantFixture = vi.hoisted(() => ({ current: null as import('../../../../src/main/apps/runtime/team/participant-execution').ResolvedParticipant | null }))
+vi.mock('../../../../src/main/apps/runtime/team/participant-execution', () => ({
+  resolveParticipantExecution: () => participantFixture.current,
+}))
+vi.mock('../../../../src/main/apps/team', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../../src/main/apps/team')>()
+  const { createScopedParticipantService } = await import('./fixtures/participant-service')
+  teamAuthority.current = createScopedParticipantService()
+  return { ...actual, getTeamStore: () => participantFixture.current ? { getTeamById: () => ({ ephemeral: true }) } : null,
+    getTeamService: () => teamAuthority.ready
+      ? { participants: teamAuthority.real ?? teamAuthority.current!.service, getCollaborationScope: () => null, getCollabForConversation: () => null } : null }
+})
 vi.mock('../../../../src/main/apps/runtime/team', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  getActiveTeamRuntime: () => ({
+  getActiveTeamRuntime: () => teamRuntimeReady.current ? ({
     buildPromptContext,
     getDelegatedPolicy,
     getTeamName: () => 'Test Team',
@@ -114,15 +135,17 @@ vi.mock('../../../../src/main/apps/runtime/team', async (importOriginal) => ({
     recordToolAudit: () => {},
     maybeAutoNameConversation: () => {},
     bus: { drainMailbox: () => {} },
-  }),
+  }) : null,
 }))
 vi.mock('../../../../src/main/apps/runtime/team/team-tools', () => ({
   createTeamMcpServer: () => ({ _isMcpServer: true, name: 'halo-team' }),
+  createCoordinationMcpServer: (_resolve: unknown, options: unknown) => ({ _isMcpServer: true, name: 'halo-team', coordination: options }),
 }))
 // The base toolset reaches the digital-human tools through the app bridge.
 vi.mock('../../../../src/main/services/app-bridge', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   createHaloAppsMcpServer,
+  getAppManager: () => ({ getApp: () => app, listEffectiveMcpApps, listManagedToolSkillFolders: () => [] }),
 }))
 const { buildUserSessionSdkOptions } = vi.hoisted(() => ({ buildUserSessionSdkOptions: vi.fn((_options: Record<string, unknown>) => ({})) }))
 const { getEngineCapabilities } = vi.hoisted(() => ({ getEngineCapabilities: vi.fn((): unknown => null) }))
@@ -169,7 +192,7 @@ vi.mock('../../../../src/main/services/agent/helpers', () => ({
   getHeadlessElectronPath: vi.fn(() => '/electron'),
   getDbMcpServers: vi.fn(() => null),
 }))
-vi.mock('../../../../src/main/services/agent/events', () => ({ onAgentEvent: () => ({ dispose: () => {} }), emitAgentEvent: vi.fn() }))
+vi.mock('../../../../src/main/services/agent/events', () => ({ onAgentEvent: () => ({ dispose: () => {} }), emitAgentEvent: vi.fn(), emitHumanRequest: vi.fn() }))
 // A borrowed turn lists the skills it could load; none here.
 const { listLoadableSkillCopies } = vi.hoisted(() => ({ listLoadableSkillCopies: vi.fn((_spaceId: string): unknown[] => []) }))
 vi.mock('../../../../src/main/apps/skill-discovery', () => ({ listLoadableSkillCopies }))
@@ -179,12 +202,14 @@ vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
 vi.mock('../../../../src/main/services/ai-browser', () => ({
   createAIBrowserMcpServer: vi.fn(),
   createScopedBrowserContext: vi.fn(() => ({ destroy: vi.fn(), closePages: vi.fn(), ownedViewCount: 0, hasRevealedView: () => false })),
+  AI_BROWSER_DESCRIPTION: 'Browse websites',
   AI_BROWSER_SYSTEM_PROMPT: 'AI browser instructions',
 }))
 vi.mock('../../../../src/main/services/ai-terminal', () => ({
   createTerminalMcpServer: vi.fn(),
   getGlobalTerminalContext: vi.fn(),
   isTerminalAvailable: () => false,
+  AI_TERMINAL_DESCRIPTION: 'Run interactive terminals',
   AI_TERMINAL_SYSTEM_PROMPT: 'AI terminal instructions',
 }))
 vi.mock('../../../../src/main/services/web-search', () => ({
@@ -195,8 +220,15 @@ vi.mock('../../../../src/main/services/ocr', () => ({
 }))
 vi.mock('../../../../src/main/services/api-ref', () => ({
   createApiRefMcpServer: () => ({ _isMcpServer: true, name: 'halo-api-ref' }),
+  HALO_API_DESCRIPTION: 'Operate Halo',
   HALO_API_USAGE_GUIDE: 'Halo API usage',
   HALO_API_TOOLSET_ID: 'halo-api-ref',
+}))
+vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  organizationMailboxSignIn: () => undefined,
+  calendarOffered: () => false,
+  listMailAccounts: async () => [],
+  mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
 }))
 vi.mock('../../../../src/main/services/email-mcp', () => ({
   createEmailMcpServer: () => ({ _isMcpServer: true, name: 'halo-email' }),
@@ -213,13 +245,11 @@ vi.mock('../../../../src/main/apps/runtime/notify-tool', () => ({
 vi.mock('../../../../src/main/apps/runtime/reminders/tool', () => ({
   createRemindersMcpServer: () => ({ _isMcpServer: true, name: 'halo-reminders' }),
 }))
-const { createPersonContextMcpServer } = vi.hoisted(() => ({
-  createPersonContextMcpServer: vi.fn((_caller: unknown) => ({ _isMcpServer: true, name: 'halo-person-context' })),
+vi.mock('../../../../src/main/services/canvas-show', () => ({ createCanvasMcpServer: () => ({}) }))
+const { listStandingTeams } = vi.hoisted(() => ({
+  listStandingTeams: vi.fn((_appId: string): Array<{ teamId: string; name: string; role: string; isLead: boolean; hostedElsewhere: boolean }> => []),
 }))
-vi.mock('../../../../src/main/apps/runtime/person-context-tool', () => ({
-  createPersonContextMcpServer,
-  personContextPrompt: () => 'person-context',
-}))
+vi.mock('../../../../src/main/apps/runtime/standing-teams', () => ({ listStandingTeams }))
 vi.mock('../../../../src/main/apps/runtime/report-tool', () => ({
   createReportToolServer: () => ({ _isMcpServer: true, name: 'halo-report' }),
 }))
@@ -231,14 +261,29 @@ const sessionRegistry = vi.hoisted(() => ({
     getPushableSessions: () => []
   },
 }))
-const { loadChatSessionId } = vi.hoisted(() => ({ loadChatSessionId: vi.fn<[], string | undefined>() }))
+const { loadChatSessionId, loadChatEngineState } = vi.hoisted(() => {
+  const loadChatSessionId = vi.fn<[], string | undefined>()
+  return { loadChatSessionId, loadChatEngineState: vi.fn<[], ChatEngineState>(() => ({ sessionId: loadChatSessionId() })) }
+})
 vi.mock('../../../../src/main/apps/runtime/im-session-registry', () => ({
   getImSessionRegistry: () => sessionRegistry.current,
 }))
+const { prepareAppEngineSession } = vi.hoisted(() => ({
+  prepareAppEngineSession: vi.fn((options: { state: { sessionId?: string }; legacySessionId?: string }): { resumeSessionId?: string; engineHandoffContent?: string } => ({ resumeSessionId: options.state.sessionId ?? options.legacySessionId })),
+}))
+vi.mock('../../../../src/main/apps/runtime/engine-selection', () => ({
+  resolveAppSessionEngine: async (selection: { engineId?: string }) => selection.engineId ?? 'halo',
+  prepareAppEngineSession,
+}))
+
 vi.mock('../../../../src/main/apps/runtime/session-store', () => ({
+  saveChatEngineRouting: (_space: string, _app: string, _run: string, engineId: string, state: any = {}) => state.sessionId || state.binding || state.routingEngine ? state : { routingEngine: engineId },
+  loadChatEngineState,
+  saveChatEngineBinding: vi.fn(() => true),
   loadChatSessionId,
   saveChatSessionId: vi.fn(),
   deleteChatSessionId: vi.fn(),
+  deleteTranscriptImages: vi.fn(),
   copySessionJsonl: vi.fn(),
   readSessionMessages: () => [],
 }))
@@ -249,20 +294,21 @@ vi.mock('../../../../src/main/foundation/config.service', () => ({
   onApiConfigChange: vi.fn(),
   onAgentConfigChange: vi.fn(),
   onNetworkConfigChange: vi.fn(),
+  onAiSourcesConfigChange: vi.fn(),
 }))
 vi.mock('../../../../src/main/services/space.service', () => ({
   getSpace: () => ({ id: 'space-1', path: '/tmp/halo-test/space' }),
   getSpaceDir: () => '/tmp/halo-test/space',
 }))
 
-const { app, environment, activityStore } = vi.hoisted(() => {
+const { app, environment, activityStore, listEffectiveMcpApps } = vi.hoisted(() => {
   const app = {
     id: 'app-member',
     spaceId: 'space-1',
     status: 'active',
     permissions: { granted: [], denied: [] },
     userConfig: {},
-    userOverrides: undefined,
+    userOverrides: undefined as { engineId?: string } | undefined,
     spec: {
       name: 'Tester',
       type: 'automation',
@@ -279,16 +325,28 @@ const { app, environment, activityStore } = vi.hoisted(() => {
       spacePath: '/tmp/halo-test/space',
       workDir: '/tmp/halo-test/space',
       memoryDir: '/tmp/halo-test/memory',
+      mcpBindings: {} as Record<string, string>,
     },
-    activityStore: { getSessionEnvironment: vi.fn(), deleteSessionEnvironment: vi.fn(), pinSessionEnvironment: vi.fn() },
+    listEffectiveMcpApps: vi.fn((): unknown[] => []),
+    activityStore: { getSessionEnvironment: vi.fn(), deleteSessionEnvironment: vi.fn(), pinSessionEnvironment: vi.fn(), registerParticipantActor: vi.fn() },
   }
 })
+const toolSkills = vi.hoisted(() => ({ folders: {} as Record<string, string>, bound: [] as string[] }))
 vi.mock('../../../../src/main/apps/manager', () => ({
-  getAppManager: () => ({ getApp: () => app }),
+  getAppManager: () => ({
+    getApp: (id: string) => participantFixture.current?.app.id === id ? null : app, listEffectiveMcpApps,
+    listManagedToolSkillFolders: (include?: (toolId: string) => boolean) =>
+      Object.entries(toolSkills.folders).filter(([toolId]) => !include || include(toolId)).map(([, folder]) => folder),
+  }),
 }))
-vi.mock('../../../../src/main/apps/runtime/execution-environment', () => ({
+vi.mock('../../../../src/main/services/enterprise-identity', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getToolCredentialBindings: () => toolSkills.bound.map(toolId => ({ toolId })),
+}))
+vi.mock('../../../../src/main/apps/runtime/execution-environment', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../src/main/apps/runtime/execution-environment')>()),
   resolveChatEnvironment: () => environment,
-  validateEnvironmentConnections: vi.fn(),
+  resolveChatRecordEnvironment: () => environment,
   validateExecutionEnvironment: vi.fn(),
   resolveExecutionEnvironment: () => environment,
   legacySessionEnvironmentKey: (appId: string, runId: string) => `legacy:${appId}:${runId}`,
@@ -328,24 +386,52 @@ vi.mock('../../../../src/main/services/memory-consolidation', () => ({
 // Imports (after all mocks)
 // ============================================
 
-import { sendAppChatMessage } from '../../../../src/main/apps/runtime/app-chat'
+import { sendAppChatMessage, deleteNativeChatSession, onNativeChatDeleted } from '../../../../src/main/apps/runtime/app-chat'
 import { hasChatBrowserContext, destroyAllChatBrowserContexts } from '../../../../src/main/apps/runtime/app-chat-browser'
 import { createScopedBrowserContext } from '../../../../src/main/services/ai-browser'
 import { acquireV2Session, updateConsumerDisplayModel } from '../../../../src/main/services/agent/session-manager'
-import { getApiCredentialsForSelection } from '../../../../src/main/services/agent/helpers'
+import { getApiCredentialsForSelection, getDbMcpServers } from '../../../../src/main/services/agent/helpers'
 import { resolveCredentialsForSdk } from '../../../../src/main/services/agent/sdk-config'
 import { requestAppMemoryConsolidation, prepareMemoryForTurn, appMemorySettings, loadSpaceTopicsForTurn } from '../../../../src/main/apps/runtime/turn/memory-lifecycle'
 import { generatePromptInstructions } from '../../../../src/main/platform/memory'
 import { describeSelfInstance, formatInstanceTag } from '../../../../src/main/apps/runtime/live-instances'
-import { setImPermissionContext, clearImPermissionContext } from '../../../../src/main/apps/runtime/im-permission-registry'
+import { setImPermissionContext, clearImPermissionContext, type ImPermissionContext } from '../../../../src/main/apps/runtime/im-permission-registry'
 import { setActiveImChannelManager } from '../../../../src/main/apps/runtime/im-channels'
 import { buildTeamSessionKey } from '../../../../src/shared/apps/team-types'
 import { fullCapabilityPolicy } from '../../../../src/shared/apps/capability-policy'
+import { registerToolset } from '../../../../src/main/services/agent/toolsets'
+import { buildLocalSessionKey, getAppChatConversationId } from '../../../../src/shared/apps/im-keys'
+import * as conversationMcp from '../../../../src/main/apps/conversation-mcp'
+import { registerExecutionHost } from './fixtures/execution-host'
+import { getActiveTeamRuntime } from '../../../../src/main/apps/runtime/team'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createMessageBus } from '@hello-halo/agent-sdk/collaboration'
+import { createDatabaseManager } from '../../../../src/main/platform/store/database-manager'
+import { TeamStore } from '../../../../src/main/apps/team/store'
+import { MIGRATION_NAMESPACE, migrations } from '../../../../src/main/apps/team/migrations'
+import { createParticipantService } from '../../../../src/main/apps/team/participant-service'
+import { createWorkMembership } from '../../../../src/main/apps/runtime/team/membership'
+import type { TeamTriggerContext } from '../../../../src/shared/apps/team-types'
 
 beforeEach(() => {
+  registerExecutionHost(getActiveTeamRuntime as any)
+  teamAuthority.ready = true
+  teamAuthority.current!.reset()
+  participantFixture.current = null
+  for (const epochId of ['epoch-1', 'epoch-context-window', 'policy-snapshot', 'restricted-live-input', 'epoch-outside', 'external-authority-missing', 'external-authority-message']) {
+    teamAuthority.current!.allow('team-1', epochId, 'app-member')
+  }
+  app.userOverrides = undefined
   getPromptInstructions.mockImplementation(generatePromptInstructions)
   send.mockClear()
   loadChatSessionId.mockReset()
+  loadChatEngineState.mockReset().mockImplementation(() => ({ sessionId: loadChatSessionId() }))
+  prepareAppEngineSession.mockReset().mockImplementation(options => ({ resumeSessionId: options.state.sessionId ?? options.legacySessionId }))
+  environment.mcpBindings = {}
+  listEffectiveMcpApps.mockReset().mockReturnValue([])
+  vi.mocked(getDbMcpServers).mockReset().mockReturnValue(null)
   // A chat's browser context lives with its engine session, and the mocked
   // session above never retires; without this, a context from an earlier
   // test would be found held by a live session.
@@ -384,10 +470,10 @@ function memberTurn(opts: { origin?: 'colleague' | 'guest' } = {}): Parameters<t
 /** What the turn handed the session layer, once it had assembled everything. */
 function mountedSurfaces(): { mcpServers: Record<string, unknown>; systemPrompt: string } {
   const call = buildUserSessionSdkOptions.mock.calls.at(-1) as unknown as [{ mcpServers: Record<string, unknown> }]
-  const options = buildUserSessionSdkOptions.mock.results.at(-1)!.value as { systemPrompt?: string }
+  const options = buildUserSessionSdkOptions.mock.results.at(-1)!.value as { systemPrompt?: string | { append: string } }
   return {
     mcpServers: call[0].mcpServers,
-    systemPrompt: options.systemPrompt ?? '',
+    systemPrompt: typeof options.systemPrompt === 'string' ? options.systemPrompt : options.systemPrompt?.append ?? '',
   }
 }
 
@@ -419,7 +505,66 @@ function keptMemberContext(): void {
   })
 }
 
+describe('source authority at dispatch', () => {
+  it.each([true, false])('revalidates a source after engine acquisition (revoked=%s) before recording or sending it', async revoked => {
+    keptMemberContext()
+    beginRound.mockClear()
+    sink.writeUserMessage.mockClear()
+    let current = true, entered = false
+    let release!: () => void
+    const ready = new Promise<void>(resolve => { release = resolve })
+    const acquire = vi.mocked(acquireV2Session).getMockImplementation()!
+    vi.mocked(acquireV2Session).mockImplementationOnce(async (...args) => {
+      entered = true
+      await ready
+      return acquire(...args)
+    })
+    const onAdmitted = vi.fn()
+    const running = sendAppChatMessage({ appId: app.id, spaceId: 'space-1', conversationId: getAppChatConversationId(app.id),
+      message: 'Review this collaborator report before replying.', collaborationRequestId: 'original-request', canStart: () => current, onAdmitted,
+      recorded: { content: 'Original collaborator report.', provenance: { source: 'team-message', metadata: { teamId: 'source-team', epochId: 'source-work' } } },
+    })
+    const settled = running.then(() => undefined, error => error)
+    try {
+      await vi.waitFor(() => expect(entered).toBe(true))
+      expect(sink.writeUserMessage).not.toHaveBeenCalled()
+      current = !revoked
+    } finally { release() }
+    expect(await settled).toBeUndefined()
+    expect(onAdmitted).toHaveBeenCalledOnce()
+    if (revoked) {
+      expect(send).not.toHaveBeenCalled()
+      expect(beginRound).not.toHaveBeenCalled()
+      expect(sink.writeUserMessage).not.toHaveBeenCalled()
+    } else {
+      expect(send).toHaveBeenCalledOnce()
+      expect(beginRound).toHaveBeenCalledOnce()
+      expect(sink.writeUserMessage).toHaveBeenCalledWith('Original collaborator report.', undefined, undefined,
+        expect.objectContaining({ source: 'team-message' }), undefined)
+    }
+  })
+
+  it('refuses a team delivery while collaboration admission is unavailable', async () => {
+    keptMemberContext()
+    vi.mocked(acquireV2Session).mockClear()
+    sink.writeUserMessage.mockClear()
+    teamAuthority.ready = false
+    try {
+      await expect(sendAppChatMessage(memberTurn())).rejects.toThrow(/collaboration|Collaboration/)
+      expect(acquireV2Session).not.toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+      expect(sink.writeUserMessage).not.toHaveBeenCalled()
+    } finally { teamAuthority.ready = true }
+  })
+})
+
 describe('a temporary collaboration member mounts no memory and no digital-human tools', () => {
+  it('passes a digital human explicit engine choice to history preparation', async () => {
+    app.userOverrides = { engineId: 'anthropic' }
+    prepareAppEngineSession.mockClear()
+    await sendAppChatMessage(memberTurn())
+    expect(prepareAppEngineSession).toHaveBeenCalledWith(expect.objectContaining({ engineId: 'anthropic', explicitEngine: true }))
+  })
   beforeEach(() => {
     buildUserSessionSdkOptions.mockClear()
     beginRound.mockClear()
@@ -451,12 +596,99 @@ describe('a temporary collaboration member mounts no memory and no digital-human
     expect(requestAppMemoryConsolidation).not.toHaveBeenCalled()
   })
 
+  it('accepts the next teammate message without a paused inherited MCP and restores it when enabled again', async () => {
+    const connection = {
+      id: 'original-connection', specId: 'messages', status: 'active',
+      spec: { type: 'mcp', mcp_server: { transport: 'http', url: 'https://example.invalid/mcp' } },
+    }
+    const { getDbMcpServers: assembleServers } = await vi.importActual<typeof import('../../../../src/main/services/agent/helpers')>(
+      '../../../../src/main/services/agent/helpers',
+    )
+    vi.mocked(getDbMcpServers).mockImplementation(assembleServers)
+    listEffectiveMcpApps.mockReturnValue([connection])
+    environment.mcpBindings = { messages: connection.id }
+    loadChatSessionId.mockReturnValue('original-sdk-session')
+
+    await sendAppChatMessage(memberTurn())
+    expect(mountedSurfaces().mcpServers).toHaveProperty('messages')
+
+    connection.status = 'paused'
+    await sendAppChatMessage(memberTurn())
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(mountedSurfaces().mcpServers).not.toHaveProperty('messages')
+    expect(mountedSurfaces().mcpServers).toHaveProperty('halo-team')
+    expect(vi.mocked(acquireV2Session).mock.calls.at(-1)!.slice(0, 4)).toEqual([
+      'space-1', CONVERSATION, expect.any(Object), 'original-sdk-session',
+    ])
+    expect(environment.mcpBindings).toEqual({ messages: connection.id })
+
+    connection.status = 'active'
+    await sendAppChatMessage(memberTurn())
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(mountedSurfaces().mcpServers).toHaveProperty('messages')
+  })
+
   it('still gives the member the rest of its turn — the team channel and its work tools', async () => {
     await sendAppChatMessage(memberTurn())
     const servers = mountedSurfaces().mcpServers
     expect(Object.keys(servers)).toContain('halo-team')
     expect(Object.keys(servers)).toContain('web-search')
-    expect(mountedSurfaces().systemPrompt).toContain('Team Session Context')
+    expect(mountedSurfaces().systemPrompt).toContain('## Team work')
+  })
+})
+
+describe('reporting follows the collaborator source', () => {
+  it.each([undefined, 'source-digital-human'])('mounts reporting only with a digital-human source (%s)', async sourceAppId => {
+    disposableMemberContext()
+    participantFixture.current = {
+      app: { ...app, userOverrides: {} },
+      member: { teamId: TEAM_ID, epochId: EPOCH_ID, memberName: 'tester' },
+      execution: { sourceAppId, environment, mcpServerNames: ['web-search', 'ocr'] },
+    } as unknown as NonNullable<typeof participantFixture.current>
+    await sendAppChatMessage(memberTurn())
+    const { mcpServers, systemPrompt } = mountedSurfaces()
+    expect(Boolean(mcpServers['halo-report'])).toBe(Boolean(sourceAppId))
+    expect(systemPrompt.includes('report_to_user')).toBe(Boolean(sourceAppId))
+    expect(systemPrompt.includes('Escalation preference')).toBe(Boolean(sourceAppId))
+    expect(mcpServers).toHaveProperty('halo-team')
+    expect(systemPrompt).toContain('actual requester with `team_send(to, message)`')
+    expect(systemPrompt).toContain('send blockers or missing data to the requester with `team_send`')
+  })
+
+  it('keeps reporting and its existing guidance for an installed team member', async () => {
+    keptMemberContext()
+    await sendAppChatMessage(memberTurn())
+    const { mcpServers, systemPrompt } = mountedSurfaces()
+    expect(mcpServers).toHaveProperty('halo-report')
+    expect(systemPrompt).toContain('Only when you need a HUMAN decision, call')
+    expect(systemPrompt).toContain('report_to_user({type:"escalation", message:"Your question"')
+  })
+})
+
+describe('the owner switched web search off', () => {
+  beforeEach(() => {
+    buildUserSessionSdkOptions.mockClear()
+    keptMemberContext()
+    app.permissions.denied = ['web-search'] as never[]
+  })
+  afterEach(() => {
+    app.permissions.denied = []
+  })
+
+  it('leaves Halo web search out, denies the engine\'s own search and still lets it open a given page', async () => {
+    await sendAppChatMessage(memberTurn())
+    expect(Object.keys(mountedSurfaces().mcpServers)).not.toContain('web-search')
+    const options = buildUserSessionSdkOptions.mock.results.at(-1)!.value as { disallowedTools?: string[] }
+    expect(options.disallowedTools).toEqual(expect.arrayContaining(['WebSearch']))
+    expect(options.disallowedTools).not.toContain('WebFetch')
+  })
+
+  it('gives a request from another computer no more than the owner allows', async () => {
+    await sendAppChatMessage(memberTurn({ origin: 'colleague' }))
+    const options = buildUserSessionSdkOptions.mock.results.at(-1)!.value as { disallowedTools?: string[]; mcpServers?: Record<string, unknown> }
+    expect(Object.keys(mountedSurfaces().mcpServers)).not.toContain('web-search')
+    expect(Object.keys(options.mcpServers ?? {})).not.toContain('web-search')
+    expect(options.disallowedTools).toEqual(expect.arrayContaining(['WebSearch']))
   })
 })
 
@@ -531,7 +763,7 @@ describe('memory context across session lifecycles', () => {
     expect(mountedSurfaces().systemPrompt).toContain(`Your History author tag is \`${tag}\``)
     expect(mountedSurfaces().systemPrompt).toContain('never invent authors for old entries')
     expect(send.mock.calls.flat().join('\n')).not.toMatch(/Running right now|No other instance|You are `team#/)
-    expect(vi.mocked(acquireV2Session).mock.calls.at(-1)?.[9]).toEqual({ requireFreshInputs: true })
+    expect(vi.mocked(acquireV2Session).mock.calls.at(-1)?.[9]).toEqual({ requireFreshInputs: true, maintenanceSignal: expect.any(AbortSignal) })
   })
 
   it('gives a fork its destination author even when resuming the source transcript', async () => {
@@ -547,6 +779,38 @@ describe('memory context across session lifecycles', () => {
     expect(send.mock.calls.at(-1)![0]).toBe('continue')
   })
 
+  it.each([
+    { engineId: 'anthropic' as const, reload: true },
+    { engineId: 'anthropic' as const, reload: false },
+    { engineId: 'halo' as const, reload: true },
+  ])('passes only the inherited CC reload override on a first fork with $engineId and reload=$reload', async ({ engineId, reload }) => {
+    app.userOverrides = { engineId }
+    const conversationId = buildLocalSessionKey(app.id, 'fork-instructions')
+    sessionRegistry.current = { register: vi.fn(), getPendingResume: () => 'source-native', getPushableSessions: () => [] }
+    loadChatEngineState.mockReturnValue(reload ? { sessionId: 'source-native', useCurrentInstructions: true } : {})
+    await sendAppChatMessage({ appId: app.id, spaceId: 'space-1', conversationId, message: 'continue' })
+    const call = vi.mocked(acquireV2Session).mock.calls.at(-1)!
+    expect(call[3]).toBe('source-native')
+    expect(call[2]).toHaveProperty('forkSession', true)
+    if (engineId === 'anthropic' && reload) expect(call[2]).toHaveProperty('systemPromptSnapshot', false)
+    else expect(call[2]).not.toHaveProperty('systemPromptSnapshot')
+    expect(loadChatEngineState.mock.results.at(-1)?.value).not.toHaveProperty('binding')
+  })
+
+  it('does not fork a source native ID when continuation requires neutral history', async () => {
+    app.userOverrides = { engineId: 'halo' }
+    const conversationId = buildLocalSessionKey(app.id, 'handoff-instructions')
+    sessionRegistry.current = { register: vi.fn(), getPendingResume: () => 'source-native', getPushableSessions: () => [] }
+    loadChatEngineState.mockReturnValue({ sessionId: 'source-native', useCurrentInstructions: true })
+    prepareAppEngineSession.mockReturnValueOnce({ engineHandoffContent: 'Retained source history' })
+    await sendAppChatMessage({ appId: app.id, spaceId: 'space-1', conversationId, message: 'continue' })
+    const call = vi.mocked(acquireV2Session).mock.calls.at(-1)!
+    expect(call[3]).toBeUndefined()
+    expect(call[2]).not.toHaveProperty('forkSession')
+    expect(call[2]).not.toHaveProperty('systemPromptSnapshot')
+    expect(call[2]).toHaveProperty('engineHandoffContent', 'Retained source history')
+  })
+
   it('refreshes owner and guest attribution for the same IM session without a repeated roster', async () => {
     const conversationId = `app-chat:${app.id}:wecom-bot:group:group-7`
     const turn = {
@@ -558,12 +822,12 @@ describe('memory context across session lifecycles', () => {
       setImPermissionContext(conversationId, { senderId: 'guest', senderName: 'Guest', isOwner: false, guestPolicy: {} })
       await sendAppChatMessage(turn)
       expect(mountedSurfaces().systemPrompt).toMatch(/Your History author tag is `im-guest#[a-f0-9]{4}`/)
-      expect(mountedSurfaces().systemPrompt).toContain('Do not reveal sensitive')
+      expect(mountedSurfaces().systemPrompt).toContain('or reveal sensitive memory content to guests')
       setImPermissionContext(conversationId, { senderId: 'owner', senderName: 'Owner', isOwner: true, ownerIds: ['owner'] })
       await sendAppChatMessage(turn)
       expect(mountedSurfaces().systemPrompt).toMatch(/Your History author tag is `im#[a-f0-9]{4}`/)
       expect(mountedSurfaces().systemPrompt).not.toMatch(/Your History author tag is `im-guest#/)
-      expect(vi.mocked(acquireV2Session).mock.calls.at(-1)?.[9]).toEqual({ requireFreshInputs: true })
+      expect(vi.mocked(acquireV2Session).mock.calls.at(-1)?.[9]).toEqual({ requireFreshInputs: true, maintenanceSignal: expect.any(AbortSignal) })
       expect(send.mock.calls.map(([message]) => message)).toEqual(['answer', 'answer'])
       expect(send.mock.calls.every(([, onFailure]) => typeof onFailure === 'function')).toBe(true)
     } finally {
@@ -604,10 +868,12 @@ describe('a restricted borrowed turn keeps every tool-call watcher', () => {
   })
 
   it('on an engine that cannot enforce a policy (Codex), a restricted turn does not start at all', async () => {
+    app.userOverrides = { engineId: 'codex' }
     getEngineCapabilities.mockReturnValue({ features: { permissionRules: false, hooks: false } })
     vi.mocked(acquireV2Session).mockClear()
     await expect(sendAppChatMessage(memberTurn({ origin: 'colleague' }))).rejects.toThrow(/cannot hold/)
     expect(acquireV2Session).not.toHaveBeenCalled()
+    expect(getEngineCapabilities).toHaveBeenCalledWith('codex')
   })
 
   it('on an engine that runs no hooks (Codex, dsh), a colleague turn with full reach does not start: nothing would record it', async () => {
@@ -653,13 +919,43 @@ describe('a restricted borrowed turn keeps every tool-call watcher', () => {
       disallowedTools?: string[]
       permissionMode?: string
     }
-    expect(options.hooks.PreToolUse).toEqual([guardSentinel])
+    expect(options.hooks.PreToolUse).toEqual([guardSentinel, expect.objectContaining({ matcher: 'Skill' })])
     expect(options.hooks.PostToolUse).toHaveLength(1)
     expect(options.hooks.PostToolUse[0].matcher).toBeUndefined()
     expect(options.disallowedTools ?? []).not.toContain('Bash')
     expect(options.permissionMode).toBeUndefined()
     // A session records calls only if it was built to.
-    expect(vi.mocked(acquireV2Session).mock.calls.at(-1)?.[9]).toEqual({ requireFreshInputs: true, creationContext: 'delegation-audit' })
+    expect(vi.mocked(acquireV2Session).mock.calls.at(-1)?.[9]).toEqual({ requireFreshInputs: true, creationContext: 'delegation-audit', maintenanceSignal: expect.any(AbortSignal) })
+  })
+
+  it('a colleague whose member grants everything never loads the skill of a tool that runs with the owner\u2019s organization sign-in', async () => {
+    getDelegatedPolicy.mockReturnValue(null as never)
+    const skill = (dirName: string, path: string) => ({ dirName, name: dirName, path, content: '---\nname: x\n---\n' })
+    toolSkills.folders = { 'com.example.tickets': '/skills/tickets-x', 'com.example.notes': '/skills/notes-x' }
+    toolSkills.bound = ['com.example.tickets']
+    listLoadableSkillCopies.mockReturnValue([skill('tickets-x', '/skills/tickets-x'), skill('notes-x', '/skills/notes-x'), skill('weekly-report', '/skills/weekly')])
+    listLoadableSkillCopies.mockClear()
+    try {
+      const turn = memberTurn({ origin: 'colleague' })
+      await sendAppChatMessage(turn)
+      // Known from Halo's own records: no skill file is read for it.
+      expect(listLoadableSkillCopies).not.toHaveBeenCalled()
+      const options = buildUserSessionSdkOptions.mock.results.at(-1)!.value as { hooks: Record<string, Array<{ matcher?: string; hooks: Array<(input: unknown) => Promise<any>> }>> }
+      const gate = options.hooks.PreToolUse.find(hook => hook.matcher === 'Skill')!
+      const ask = (name: string) => gate.hooks[0]({ tool_name: 'Skill', tool_input: { skill: name } })
+      expect((await ask('tickets-x')).hookSpecificOutput).toMatchObject({ permissionDecision: 'deny' })
+      expect((await ask('/tickets-x')).hookSpecificOutput.permissionDecisionReason).toContain('organization sign-in')
+      expect(await ask('notes-x')).toEqual({})
+      expect(await ask('weekly-report')).toEqual({})
+
+      // The owner's own turn on the same chat loads it again.
+      await sendAppChatMessage(memberTurn())
+      expect(await ask('tickets-x')).toEqual({})
+    } finally {
+      toolSkills.folders = {}
+      toolSkills.bound = []
+      listLoadableSkillCopies.mockReturnValue([])
+    }
   })
 
   it('reads what is installed only when the switches leave the answer to it', async () => {
@@ -730,6 +1026,41 @@ describe('the conversation list names a message of cards alone', () => {
         references: [{ id: 'r1', source: { kind: 'file', path: '/spaces/a/src/a.ts', precision: 'lines' }, range: { startLine: 3, endLine: 5 } }],
       }).catch(() => {})
       expect(register.mock.calls[0]?.[5]).toMatchObject({ lastMessage: 'a.ts:3-5' })
+    } finally {
+      sessionRegistry.current = null
+    }
+  })
+
+  it('and offers that name as the chat\'s title, by the space conversation rule', async () => {
+    const register = vi.fn()
+    sessionRegistry.current = { register, getPushableSessions: () => [] }
+    keptMemberContext()
+    try {
+      await sendAppChatMessage({
+        appId: app.id,
+        spaceId: 'space-1',
+        message: '  Read   https://example.org/workspace/notes  ',
+      }).catch(() => {})
+      expect(register.mock.calls[0]?.[5].ownerTitle?.()).toBe('Read example.org › notes')
+    } finally {
+      sessionRegistry.current = null
+    }
+  })
+
+  it('but offers no title for a message another conversation delivered', async () => {
+    const register = vi.fn()
+    sessionRegistry.current = { register, getPushableSessions: () => [], getPendingResume: () => undefined }
+    keptMemberContext()
+    try {
+      await sendAppChatMessage({
+        appId: app.id,
+        spaceId: 'space-1',
+        conversationId: buildLocalSessionKey(app.id, 'fresh-chat'),
+        message: 'Framed delivery for the model',
+        recorded: { content: 'Please summarise the plan', provenance: { source: 'cross-conversation', metadata: { fromConversationId: 'peer' } } },
+      }).catch(() => {})
+      expect(register.mock.calls[0]?.[5]).toMatchObject({ lastMessage: 'Please summarise the plan' })
+      expect(register.mock.calls[0]?.[5].ownerTitle).toBeUndefined()
     } finally {
       sessionRegistry.current = null
     }
@@ -830,7 +1161,6 @@ describe('a request from outside never operates Halo', () => {
   beforeEach(() => {
     keptMemberContext()
     buildUserSessionSdkOptions.mockClear()
-    createPersonContextMcpServer.mockClear()
   })
 
   it.each([undefined, 'message'] as const)('withholds self-API credentials and owner surfaces from a colleague with full reach, kind %s', async kind => {
@@ -843,23 +1173,296 @@ describe('a request from outside never operates Halo', () => {
       const options = buildUserSessionSdkOptions.mock.calls.at(-1)![0] as any
       expect(options.selfApiAccess).toBe(false)
       expect(options.mcpServers).not.toHaveProperty('halo-api-ref')
-      expect(createPersonContextMcpServer).toHaveBeenLastCalledWith(expect.objectContaining({ authority: 'team' }))
     } finally {
       app.permissions = prior
     }
   })
 
-  it('keeps the explicitly enabled self-API for a local owner turn', async () => {
+  it.each([
+    ['nothing saved', { granted: [], denied: [] }],
+    ['an "off" an earlier version saved', { granted: [], denied: ['halo-api-ref'] }],
+  ])('gives a local owner turn the self-API with %s — it is not a switch', async (_case, permissions) => {
     const prior = app.permissions
-    app.permissions = { granted: ['halo-api-ref'], denied: [] } as any
+    app.permissions = permissions as any
     try {
       await sendAppChatMessage({ appId: app.id, spaceId: 'space-1', conversationId: 'app-chat:app-member:local:direct:owner-api', message: 'start' })
       const options = buildUserSessionSdkOptions.mock.calls.at(-1)![0] as any
       expect(options.selfApiAccess).toBe(true)
       expect(options.mcpServers).toHaveProperty('halo-api-ref')
-      expect(createPersonContextMcpServer).toHaveBeenLastCalledWith(expect.objectContaining({ authority: 'owner' }))
     } finally {
       app.permissions = prior
     }
+  })
+})
+
+describe('owned source chats share the collaboration tools with explicit guest grants', () => {
+  let createServer: MockInstance<Parameters<typeof conversationMcp.createSpaceTeamMcpServer>, ReturnType<typeof conversationMcp.createSpaceTeamMcpServer>>
+  const GUIDE = 'Team collaboration guide (test)'
+
+  beforeAll(() => {
+    registerToolset({
+      id: 'halo-team', displayName: 'Team', summary: 'test', usageGuide: GUIDE,
+      isAvailable: () => true, createServer: () => ({ _isMcpServer: true, name: 'halo-team' }) as never,
+    })
+  })
+
+  beforeEach(() => {
+    buildUserSessionSdkOptions.mockClear()
+    createServer = vi.spyOn(conversationMcp, 'createSpaceTeamMcpServer')
+    buildPromptContext.mockReturnValue(null)
+    vi.mocked(getApiCredentialsForSelection).mockResolvedValue({ provider: 'anthropic', sourceId: 'dh-source', model: 'dh-model' } as never)
+  })
+
+  afterEach(() => {
+    createServer.mockRestore()
+    vi.mocked(getApiCredentialsForSelection).mockResolvedValue({ provider: 'anthropic' } as never)
+  })
+
+  const ownerTurn = (conversationId?: string) => ({
+    appId: app.id, spaceId: 'space-1', message: 'organize a team', ...(conversationId ? { conversationId } : {}),
+  })
+
+  it('mounts the same toolset and guide in the default chat and in a local chat, each scoped to its own chat and the digital human\u2019s model', async () => {
+    const local = buildLocalSessionKey(app.id, 'chat-a')
+    const other = buildLocalSessionKey(app.id, 'chat-b')
+    for (const conversationId of [getAppChatConversationId(app.id), local, other]) {
+      await sendAppChatMessage(ownerTurn(conversationId === getAppChatConversationId(app.id) ? undefined : conversationId))
+      expect(mountedSurfaces().mcpServers['halo-team']).toMatchObject({ coordination: { spawn: expect.any(Function) } })
+      expect(mountedSurfaces().systemPrompt).toContain(GUIDE)
+      expect(createServer).toHaveBeenLastCalledWith(expect.objectContaining({
+        spaceId: 'space-1', conversationId, workDir: environment.workDir,
+        modelSelection: { modelSourceId: 'dh-source', modelId: 'dh-model' },
+        collaborationEnabled: true, canSpawn: expect.any(Function),
+      }), expect.any(Function), expect.any(Function))
+    }
+    expect(createServer.mock.calls.map(([scope]) => scope.conversationId)).toEqual([getAppChatConversationId(app.id), local, other])
+  })
+
+  it('offers IM collaboration to its owner and to an explicitly granted guest', async () => {
+    const conversationId = `app-chat:${app.id}:wecom-bot:group:group-7`
+    const turn = {
+      appId: app.id, spaceId: 'space-1', conversationId, message: 'organize a team',
+      imSession: { channel: 'wecom-bot', chatType: 'group' as const, displayName: 'Group', sessionId: 'inst:group-7' },
+    }
+    try {
+      const senders: Array<[ImPermissionContext, boolean]> = [
+        [{ senderId: 'owner', senderName: 'Owner', isOwner: true, ownerIds: ['owner'] }, true],
+        [{ senderId: 'guest', senderName: 'Guest', isOwner: false, guestPolicy: {} }, false],
+        [{ senderId: 'guest', senderName: 'Guest', isOwner: false, guestPolicy: { allowCollaboration: true, allowedTools: [] } }, true],
+      ]
+      for (const [sender, expected] of senders) {
+        setImPermissionContext(conversationId, sender)
+        await sendAppChatMessage(turn)
+        expect(Boolean(mountedSurfaces().mcpServers['halo-team'])).toBe(expected)
+        expect(mountedSurfaces().systemPrompt.includes(GUIDE)).toBe(expected)
+        if (expected) expect(mountedSurfaces().mcpServers['halo-team']).toMatchObject({ coordination: { spawn: expect.any(Function) } })
+      }
+    } finally {
+      clearImPermissionContext(conversationId)
+    }
+    expect(createServer).toHaveBeenCalledTimes(2)
+  })
+
+  it('mounts nothing on a chat key of another digital human', async () => {
+    await sendAppChatMessage(ownerTurn(buildLocalSessionKey('app-other', 'chat-a')))
+    expect(mountedSurfaces().mcpServers).not.toHaveProperty('halo-team')
+    expect(mountedSurfaces().systemPrompt).not.toContain(GUIDE)
+    expect(createServer).not.toHaveBeenCalled()
+  })
+
+  it('mounts nothing while the team runtime is not ready', async () => {
+    teamRuntimeReady.current = false
+    try {
+      await sendAppChatMessage(ownerTurn())
+    } finally {
+      teamRuntimeReady.current = true
+    }
+    expect(mountedSurfaces().mcpServers).not.toHaveProperty('halo-team')
+    expect(mountedSurfaces().systemPrompt).not.toContain(GUIDE)
+    expect(createServer).not.toHaveBeenCalled()
+  })
+
+  it('tells listeners after a local chat is deleted, and only for that chat', async () => {
+    const conversationId = buildLocalSessionKey(app.id, 'chat-gone')
+    const removeSession = vi.fn(() => true)
+    sessionRegistry.current = { register: vi.fn(), getPushableSessions: () => [], removeSession, resetActivity: vi.fn() } as never
+    const deleted: string[] = []
+    const unsubscribe = onNativeChatDeleted(id => deleted.push(id))
+    try {
+      await deleteNativeChatSession(app.id, 'space-1', conversationId)
+      await expect(deleteNativeChatSession(app.id, 'space-1', getAppChatConversationId(app.id))).rejects.toThrow(/Not a deletable/)
+    } finally {
+      unsubscribe()
+    }
+    expect(removeSession).toHaveBeenCalledOnce()
+    expect(deleted).toEqual([conversationId])
+  })
+
+  it('gives a team turn its member channel, not a collaboration of its own, with or without an outside origin', async () => {
+    keptMemberContext()
+    for (const turn of [memberTurn(), memberTurn({ origin: 'colleague' })]) {
+      await sendAppChatMessage(turn)
+      expect(mountedSurfaces().systemPrompt).not.toContain(GUIDE)
+    }
+    expect(createServer).not.toHaveBeenCalled()
+  })
+})
+
+describe('a person asking about team work is told which standing teams it serves', () => {
+  const RELEASE = { teamId: 'team-release', name: 'Release crew', role: 'Tester', isLead: false, hostedElsewhere: false }
+
+  beforeEach(() => {
+    buildUserSessionSdkOptions.mockClear()
+    listStandingTeams.mockReset().mockReturnValue([RELEASE])
+    keptMemberContext()
+  })
+
+  function promptHasTeams(): boolean {
+    return mountedSurfaces().systemPrompt.includes('## Teams\n')
+  }
+
+  it('in its own chat: the teams, how to look into them, and that this chat is none of them', async () => {
+    await sendAppChatMessage({ appId: app.id, spaceId: 'space-1', conversationId: `app-chat:${app.id}:local:direct:ask-team`, message: 'How is the release going?' })
+    const prompt = mountedSurfaces().systemPrompt
+    expect(prompt).toContain('- Release crew (teamId team-release) — role: Tester')
+    expect(prompt).toContain('This chat is outside the conversations of your standing teams.')
+    expect(prompt).toContain('$HALO_API_URL/api/teams/<teamId>/conversations')
+    expect(listStandingTeams).toHaveBeenCalledWith(app.id)
+  })
+
+  it('the owner inside one team conversation is told which one it is, and to keep its team tools for it', async () => {
+    const turn = memberTurn()
+    await sendAppChatMessage({ ...turn, teamContext: { ...turn.teamContext!, kind: undefined, fromAppId: null } })
+    expect(mountedSurfaces().systemPrompt).toContain(`This conversation is one of the conversations of the standing team "Standing team" (epochId ${turn.teamContext!.epochId}).`)
+    expect(mountedSurfaces().systemPrompt).toContain('The team tools reach teammates in this conversation.')
+  })
+
+  it('a teammate waking it in that conversation gets the very same words, so the session is never rebuilt between them', async () => {
+    const turn = memberTurn()
+    await sendAppChatMessage({ ...turn, teamContext: { ...turn.teamContext!, kind: undefined, fromAppId: null } })
+    const fromOwner = mountedSurfaces().systemPrompt
+    await sendAppChatMessage(turn)
+    expect(promptHasTeams()).toBe(true)
+    expect(mountedSurfaces().systemPrompt).toBe(fromOwner)
+  })
+
+  it('a request from another machine gets none of it, having no Operate Halo to follow it with', async () => {
+    const turn = memberTurn({ origin: 'colleague' })
+    await sendAppChatMessage({ ...turn, conversationId: buildTeamSessionKey(app.id, TEAM_ID, 'epoch-outside'), teamContext: { ...turn.teamContext!, epochId: 'epoch-outside', kind: 'human_message' } })
+    expect(promptHasTeams()).toBe(false)
+    expect(mountedSurfaces().mcpServers).not.toHaveProperty('halo-api-ref')
+  })
+
+  it('an IM guest gets none of it', async () => {
+    const conversationId = `app-chat:${app.id}:wecom-bot:group:guest-asks`
+    setImPermissionContext(conversationId, { senderId: 'guest', senderName: 'Guest', isOwner: false, guestPolicy: {} })
+    try {
+      await sendAppChatMessage({
+        appId: app.id, spaceId: 'space-1', conversationId, message: 'How is the release going?',
+        imSession: { channel: 'wecom-bot', chatType: 'group' as const, displayName: 'Group', sessionId: 'inst:guest-asks' },
+      })
+      expect(promptHasTeams()).toBe(false)
+    } finally {
+      clearImPermissionContext(conversationId)
+    }
+  })
+
+  it('a digital human in no team is told nothing about teams', async () => {
+    listStandingTeams.mockReturnValue([])
+    await sendAppChatMessage({ appId: app.id, spaceId: 'space-1', conversationId: `app-chat:${app.id}:local:direct:no-team`, message: 'hi' })
+    expect(promptHasTeams()).toBe(false)
+  })
+
+  it('the same teams give the same words on the next turn', async () => {
+    const conversationId = `app-chat:${app.id}:local:direct:stable`
+    await sendAppChatMessage({ appId: app.id, spaceId: 'space-1', conversationId, message: 'first' })
+    const first = mountedSurfaces().systemPrompt
+    await sendAppChatMessage({ appId: app.id, spaceId: 'space-1', conversationId, message: 'second' })
+    expect(mountedSurfaces().systemPrompt).toBe(first)
+  })
+
+  it('uses the same collaboration guide in native and owner IM chats beside standing memberships', async () => {
+    registerToolset({
+      id: 'halo-team', displayName: 'Team', summary: 'test', usageGuide: 'Team collaboration guide (test)',
+      isAvailable: () => true, createServer: () => ({ _isMcpServer: true, name: 'halo-team' }) as never,
+    })
+    const guide = 'Team collaboration guide (test)'
+    await sendAppChatMessage({ appId: app.id, spaceId: 'space-1', conversationId: buildLocalSessionKey(app.id, 'beside-tools'), message: 'Tell the tester the release is done.' })
+    expect(mountedSurfaces().mcpServers).toHaveProperty('halo-team')
+    const own = mountedSurfaces().systemPrompt
+    expect(own).toContain(guide)
+    expect(own.indexOf('## Teams\n')).toBeLessThan(own.indexOf(guide))
+    expect(own.split(guide)).toHaveLength(2)
+
+    const conversationId = `app-chat:${app.id}:wecom-bot:direct:owner-asks`
+    setImPermissionContext(conversationId, { senderId: 'owner', senderName: 'Owner', isOwner: true, ownerIds: ['owner'] })
+    try {
+      await sendAppChatMessage({
+        appId: app.id, spaceId: 'space-1', conversationId, message: 'Tell the tester the release is done.',
+        imSession: { channel: 'wecom-bot', chatType: 'direct' as const, displayName: 'Owner', sessionId: 'inst:owner-asks' },
+      })
+      expect(mountedSurfaces().mcpServers).toHaveProperty('halo-team')
+      expect(promptHasTeams()).toBe(true)
+      expect(mountedSurfaces().systemPrompt).toContain(guide)
+    } finally {
+      clearImPermissionContext(conversationId)
+    }
+  })
+})
+
+describe('a lead that a person stopped', () => {
+  const STOP_TEAM = 'stop-team'
+  const STOP_WORK = 'stop-work'
+  const leadKey = buildTeamSessionKey(app.id, STOP_TEAM, STOP_WORK)
+  const lead = { teamId: STOP_TEAM, epochId: STOP_WORK, callerAppId: app.id }
+  let directory: string
+  let database: ReturnType<typeof createDatabaseManager>
+  let participants: ReturnType<typeof createParticipantService>
+
+  beforeEach(async () => {
+    keptMemberContext()
+    directory = await mkdtemp(join(tmpdir(), 'halo-stopped-lead-'))
+    database = createDatabaseManager(join(directory, 'state.db'))
+    database.runMigrations(database.getAppDatabase(), MIGRATION_NAMESPACE, migrations)
+    const store = new TeamStore(database.getAppDatabase())
+    store.insertTeam({ id: STOP_TEAM, name: 'Team', owningSpaceId: 'space-1', goal: '', leadAppId: app.id, memberSourcing: 'manual',
+      collabMode: 'free', escalationRouting: 'user', status: 'idle', currentEpochId: null, createdAt: 1, updatedAt: 1 })
+    store.insertEpoch({ id: STOP_WORK, teamId: STOP_TEAM, startedAt: 1, endedAt: null, endReason: null, summary: null, lifecycle: 'conversation' })
+    for (const appId of [app.id, 'app-peer']) store.addMember({ teamId: STOP_TEAM, appId, memberName: appId, role: appId,
+      isLead: appId === app.id, aiProvisioned: false, addedAt: 1 })
+    const bus = createMessageBus({ store: createWorkMembership(store), hooks: { isBusy: () => false, wakeTarget: async () => {} } })
+    participants = createParticipantService({ store, getRuntime: () => ({ bus, stopMemberTurn: vi.fn(async () => false), discardReports: vi.fn() }) })
+    teamAuthority.real = participants
+    participants.beginRequest(leadKey, 'person-request')
+    await participants.stopSource(leadKey)
+    expect(() => participants.capture(lead)).toThrow(/stopped/)
+    send.mockClear()
+  })
+
+  afterEach(async () => {
+    teamAuthority.real = null
+    database.closeAll()
+    await rm(directory, { recursive: true, force: true })
+  })
+
+  function wake(kind: TeamTriggerContext['kind']): Parameters<typeof sendAppChatMessage>[0] {
+    return {
+      appId: app.id, spaceId: 'space-1', message: 'Scheduled follow-up', conversationId: leadKey,
+      teamContext: { teamId: STOP_TEAM, epochId: STOP_WORK, kind, fromAppId: null, wait: false, correlationId: `wake-${kind}` },
+    }
+  }
+
+  it('runs a periodic check as new work that can message teammates', async () => {
+    await sendAppChatMessage(wake('periodic_check'))
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(() => participants.capture(lead)()).not.toThrow()
+    expect(participants.requestAllowed(participants.continueTarget(lead, 'app-peer'))).toBe(true)
+  })
+
+  it('does not let a notice that a member’s turn ended wake it', async () => {
+    const outcome = await sendAppChatMessage(wake('member_stopped')).then(() => 'ran', (error: Error) => error.message)
+    expect(outcome).toMatch(/stopped/)
+    expect(send).not.toHaveBeenCalled()
+    expect(() => participants.capture(lead)).toThrow(/stopped/)
   })
 })

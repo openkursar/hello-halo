@@ -4,16 +4,17 @@
 
 import { z } from 'zod'
 import { tool } from '../../agent/resolved-sdk'
-import type { CalDavClient } from '../caldav-client'
-import { textResult } from '../helpers'
+import type { Mailboxes } from '../mailboxes'
+import { accountParam, failureResult, textResult } from '../helpers'
 
-export function createCalendarCreateTool(caldav: CalDavClient) {
+export function createCalendarCreateTool(mail: Mailboxes) {
   return tool(
     'calendar_create',
     'Create a new calendar event or meeting. Can include attendees for meetings.\n\n' +
     'IMPORTANT: This is a destructive action — the event will be created immediately on the calendar.\n' +
     'Example: { "summary": "Team standup", "start": "2026-04-15 10:00", "end": "2026-04-15 10:30", "location": "Room 508" }',
     {
+      account: accountParam(),
       summary: z.string().describe(
         'Event title. Example: "Team standup"'
       ),
@@ -38,6 +39,7 @@ export function createCalendarCreateTool(caldav: CalDavClient) {
     },
     async (input) => {
       try {
+        const { caldav } = await mail.select(input.account, 'calendar')
         const uid = await caldav.createEvent({
           summary: input.summary,
           start: input.start,
@@ -55,7 +57,7 @@ export function createCalendarCreateTool(caldav: CalDavClient) {
           end: input.end,
         }, null, 2))
       } catch (err) {
-        return textResult(`Failed to create calendar event: ${err instanceof Error ? err.message : String(err)}`, true)
+        return failureResult('Failed to create calendar event', err)
       }
     }
   )

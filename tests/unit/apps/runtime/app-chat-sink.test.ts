@@ -15,11 +15,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
 // ── Collaborators the sink reaches for on delivery / persistence ──
-const { pushToChat, findSession, writeEvent, saveChatSessionId } = vi.hoisted(() => ({
+const { pushToChat, findSession, writeEvent, saveChatSessionId, saveChatEngineBinding } = vi.hoisted(() => ({
   pushToChat: vi.fn(() => true),
   findSession: vi.fn(() => ({ instanceId: 'inst-1' })),
   writeEvent: vi.fn(),
   saveChatSessionId: vi.fn(),
+  saveChatEngineBinding: vi.fn(() => true),
 }))
 
 vi.mock('../../../../src/main/apps/runtime/im-session-registry', () => ({
@@ -33,12 +34,17 @@ vi.mock('../../../../src/main/apps/runtime/im-channels', () => ({
 vi.mock('../../../../src/main/apps/runtime/session-store', () => ({
   openSessionWriter: () => ({ writeEvent, writeTrigger: vi.fn() }),
   saveChatSessionId,
+  saveChatEngineBinding,
 }))
 
 const { stopGeneration } = vi.hoisted(() => ({ stopGeneration: vi.fn(async () => {}) }))
 
 vi.mock('../../../../src/main/services/agent/control', () => ({ stopGeneration }))
-vi.mock('../../../../src/main/services/agent', () => ({ listResidentSessions: () => [], hasPendingSessionInput: () => false }))
+vi.mock('../../../../src/main/services/agent', () => ({
+  listResidentSessions: () => [], hasPendingSessionInput: () => false,
+  // What an IM chat reads of a failure is im-error-reply.test's.
+  isRefusedLocalConnection: () => false, isEngineSetupError: () => false,
+}))
 
 import {
   getAppChatSink,
@@ -47,8 +53,10 @@ import {
   onAppChatRoundChange,
   sweepIdleAppChatSinks,
   SINK_IDLE_RELEASE_MS,
+  bindAppChatEngine,
 } from '../../../../src/main/apps/runtime/app-chat-sink'
 import { AppChatTurnInterrupted } from '../../../../src/main/apps/runtime/turn-ending'
+import { convertEventsToMessages, type StoredEvent } from '../../../../src/main/apps/runtime/session-transcript'
 
 // ============================================
 // Helpers
@@ -99,6 +107,143 @@ function feedThinkingOnly(sink: ReturnType<typeof makeSink>) {
   })
 }
 
+describe('disposed chat writers', () => {
+  it('rejects late output and binding writes after workspace sinks were retired', () => {
+    const sink = makeSink()
+    const bound = bindAppChatEngine(sink, { spacePath: '/tmp/old-space', appId: 'app-1', runId: 'chat', engineId: 'halo', expected: {} })
+    sink.writePreInitFailure(new Error('before close'))
+    disposeAppChatSink(IM_KEY)
+    writeEvent.mockClear()
+    saveChatEngineBinding.mockClear()
+    saveChatSessionId.mockClear()
+    bound.onRawMessage?.({ type: 'assistant', message: { content: [{ type: 'text', text: 'late' }] } })
+    bound.onTurnComplete(makeResult({ capturedSessionId: 'late-session', engineId: 'halo' }))
+    sink.writePreInitFailure(new Error('late failure'))
+    expect(writeEvent).not.toHaveBeenCalled()
+    expect(saveChatEngineBinding).not.toHaveBeenCalled()
+    expect(saveChatSessionId).not.toHaveBeenCalled()
+  })
+})
+
+describe('how a turn ended, as its record keeps it', () => {
+  afterEach(() => disposeAppChatSink(IM_KEY))
+
+  it.each(['retirement', 'interrupt', 'empty interrupt'] as const)('reads a confirmed team deadline on its own round only (%s)', async mode => {
+    writeEvent.mockClear()
+    const sink = makeSink()
+    let expired = false
+    const round = sink.beginRound({ readTeamTurnTimeoutMs: () => expired ? 300_000 : undefined })
+    sink.onTurnStart()
+    sink.onRawMessage({ type: 'system', subtype: 'init' })
+    expired = true
+    const content = mode === 'empty interrupt' ? '' : 'partial answer'
+    const result = makeResult({ finalContent: content, hasMeaningfulContent: !!content, wasAborted: true, stopReason: 'internal' })
+    if (mode === 'retirement') { sink.onConsumerStopped(result); await expect(round.done).rejects.toThrow() }
+    else { sink.onTurnComplete(result); await round.done }
+    const next = sink.beginRound({})
+    sink.onTurnStart()
+    sink.onRawMessage({ type: 'system', subtype: 'init' })
+    sink.onConsumerStopped(makeResult({ finalContent: 'another reply' }))
+    await expect(next.done).rejects.toThrow()
+    const rows = convertEventsToMessages(writeEvent.mock.calls.map(([event]) => event as StoredEvent))
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatchObject({ content, error: 'This team member reached the time limit for one turn.', metadata: { teamTurnTimeoutMs: 300_000 } })
+    expect(rows[1].metadata?.teamTurnTimeoutMs).toBeUndefined()
+    expect(rows[1].error).toContain('session ended')
+  })
+
+  it('keeps one deadline for a submitted input even when the retired consumer never received init', async () => {
+    writeEvent.mockClear()
+    const sink = makeSink()
+    const round = sink.beginRound({ readTeamTurnTimeoutMs: () => 300_000 })
+    sink.onConsumerStopped()
+    await expect(round.done).rejects.toThrow()
+    sink.onConsumerStopped()
+    expect(writeEvent).toHaveBeenCalledTimes(1)
+    const rows = convertEventsToMessages(writeEvent.mock.calls.map(([event]) => event as StoredEvent))
+    expect(rows).toMatchObject([{ content: '', metadata: { teamTurnTimeoutMs: 300_000 } }])
+  })
+
+  it('writes the ending of a reply that was stopped with the words it had shown, and nothing for one that finished', () => {
+    const sink = makeSink()
+    writeEvent.mockClear()
+    sink.onTurnComplete(makeResult({ finalContent: 'checking', hasMeaningfulContent: true, wasAborted: true, isInterrupted: true, stopReason: 'user' }))
+    expect(writeEvent).toHaveBeenCalledWith({ type: 'reply_ending', ending: 'stopped', content: 'checking' })
+
+    writeEvent.mockClear()
+    sink.onTurnComplete(makeResult({ finalContent: '', hasMeaningfulContent: false, wasAborted: true, isInterrupted: true, stopReason: 'user' }))
+    expect(writeEvent).toHaveBeenCalledWith({ type: 'reply_ending', ending: 'stopped' })
+
+    writeEvent.mockClear()
+    sink.onTurnComplete(makeResult({ finalContent: 'done' }))
+    expect(writeEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'reply_ending' }))
+  })
+})
+
+describe('digital human engine binding writes', () => {
+  beforeEach(() => {
+    saveChatEngineBinding.mockReset().mockReturnValue(true)
+    saveChatSessionId.mockReset()
+  })
+
+  it('captures the preparation state and writes the engine that owns the result', () => {
+    const onTurnComplete = vi.fn()
+    const expected = { sessionId: 'previous' }
+    const sink = bindAppChatEngine({ onTurnComplete }, { spacePath: '/space', appId: 'person', runId: 'chat', engineId: 'halo', expected })
+    sink.onTurnComplete(makeResult({ engineId: 'halo', capturedSessionId: 'new-session' }))
+    expect(saveChatEngineBinding).toHaveBeenCalledWith('/space', 'person', 'chat', { version: 1, engineId: 'halo', sessionId: 'new-session' }, expected)
+    sink.onTurnComplete(makeResult({ engineId: 'halo', capturedSessionId: 'new-session' }))
+    expect(saveChatEngineBinding).toHaveBeenCalledTimes(1)
+    expect(onTurnComplete).toHaveBeenCalledTimes(2)
+  })
+
+  it('retains reload intent for an acknowledged CC continuation and not for a different engine', () => {
+    const expected = { sessionId: 'legacy-native', useCurrentInstructions: true as const }
+    const cc = bindAppChatEngine({ onTurnComplete: vi.fn() }, { spacePath: '/space', appId: 'person', runId: 'chat', engineId: 'anthropic', expected })
+    cc.onTurnComplete(makeResult({ engineId: 'anthropic', capturedSessionId: 'legacy-native' }))
+    expect(saveChatEngineBinding).toHaveBeenLastCalledWith('/space', 'person', 'chat',
+      { version: 1, engineId: 'anthropic', sessionId: 'legacy-native', useCurrentInstructions: true }, expected)
+    saveChatEngineBinding.mockClear()
+    const halo = bindAppChatEngine({ onTurnComplete: vi.fn() }, { spacePath: '/space', appId: 'person', runId: 'chat', engineId: 'halo', expected })
+    halo.onTurnComplete(makeResult({ engineId: 'halo', capturedSessionId: 'new-halo-native' }))
+    expect(saveChatEngineBinding).toHaveBeenLastCalledWith('/space', 'person', 'chat',
+      { version: 1, engineId: 'halo', sessionId: 'new-halo-native' }, expected)
+  })
+
+  it('binds a new fork identity while keeping its inherited reload intent', () => {
+    const expected = { sessionId: 'source-native', useCurrentInstructions: true as const }
+    const onTurnComplete = vi.fn()
+    const sink = bindAppChatEngine({ onTurnComplete }, {
+      spacePath: '/space', appId: 'person', runId: 'chat-local-direct-fork', engineId: 'anthropic', expected,
+    })
+    sink.onTurnComplete(makeResult({ engineId: 'anthropic', capturedSessionId: 'destination-native' }))
+    const binding = { version: 1, engineId: 'anthropic', sessionId: 'destination-native', useCurrentInstructions: true }
+    expect(saveChatEngineBinding).toHaveBeenCalledWith('/space', 'person', 'chat-local-direct-fork', binding, expected)
+    sink.onTurnComplete(makeResult({ engineId: 'anthropic', capturedSessionId: 'destination-native' }))
+    expect(saveChatEngineBinding).toHaveBeenCalledTimes(1)
+    expect(onTurnComplete).toHaveBeenCalledTimes(2)
+    expect(expected).toEqual({ sessionId: 'source-native', useCurrentInstructions: true })
+  })
+
+  it('does not fall back to the legacy writer after a late binding was refused', () => {
+    saveChatEngineBinding.mockReturnValue(false)
+    const actual = makeSink('app-chat:binding-rejected')
+    const sink = bindAppChatEngine(actual, { spacePath: '/space', appId: 'person', runId: 'chat', engineId: 'anthropic', expected: {} })
+    sink.onTurnComplete(makeResult({ engineId: 'anthropic', capturedSessionId: 'late' }))
+    expect(saveChatEngineBinding).toHaveBeenCalledTimes(1)
+    expect(saveChatSessionId).not.toHaveBeenCalled()
+    disposeAppChatSink('app-chat:binding-rejected')
+  })
+
+  it('rejects a result stamped with another consumer engine', () => {
+    const onTurnComplete = vi.fn()
+    const sink = bindAppChatEngine({ onTurnComplete }, { spacePath: '/space', appId: 'person', runId: 'chat', engineId: 'halo', expected: {} })
+    sink.onTurnComplete(makeResult({ engineId: 'anthropic', capturedSessionId: 'foreign' }))
+    expect(saveChatEngineBinding).not.toHaveBeenCalled()
+    expect(onTurnComplete).toHaveBeenCalledWith(expect.objectContaining({ capturedSessionId: undefined }))
+  })
+})
+
 // ============================================
 // Tests
 // ============================================
@@ -110,6 +255,7 @@ describe('app-chat sink turn ownership', () => {
     findSession.mockClear()
     writeEvent.mockReset()
     saveChatSessionId.mockReset()
+    saveChatEngineBinding.mockReset().mockReturnValue(true)
   })
 
   it('settles the round with the reply of the turn that follows it', async () => {
@@ -251,6 +397,42 @@ describe('app-chat sink turn ownership', () => {
     await expect(round.done).rejects.toThrow(/interrupted/i)
   })
 
+  it('fails a round whose turn the engine ended by telling a failed model request', async () => {
+    const sink = makeSink()
+    const onReply = vi.fn()
+    const round = sink.beginRound({ onReply })
+    const reason = 'Anthropic API error (403): OAuth authentication is currently not allowed for this organization.'
+
+    sink.onTurnStart()
+    sink.onRawMessage({ type: 'assistant', error: 'authentication_failed', message: { model: '<synthetic>', content: [{ type: 'text', text: reason }] } })
+    sink.onTurnComplete(makeResult({ hasMeaningfulContent: false, hasErrorThought: true, errorThought: { type: 'error', content: reason } }))
+
+    await expect(round.done).rejects.toThrow(reason)
+    expect(onReply).not.toHaveBeenCalled()
+  })
+
+  it('pushes nothing for a turn of its own that the engine ended by telling a failed request', () => {
+    const sink = makeSink()
+
+    sink.onTurnStart()
+    sink.onRawMessage({ type: 'assistant', error: 'rate_limit', message: { content: [{ type: 'text', text: 'API Error: 429 limit reached' }] } })
+    sink.onTurnComplete(makeResult({ hasMeaningfulContent: false, hasErrorThought: true, errorThought: { type: 'error', content: 'API Error: 429 limit reached' } }))
+
+    expect(pushToChat).not.toHaveBeenCalled()
+  })
+
+  it.each(['internal', 'user', 'controller'] as const)('does not settle a failed empty round as successful after a %s stop', async stopReason => {
+    const sink = makeSink()
+    const onReply = vi.fn()
+    const round = sink.beginRound({ onReply })
+    const reason = 'API Error: 429 request quota exceeded'
+    sink.onTurnStart()
+    sink.onTurnComplete(makeResult({ wasAborted: true, stopReason, hasMeaningfulContent: false,
+      hasErrorThought: true, errorThought: { type: 'error', content: reason } }))
+    await expect(round.done).rejects.toThrow(reason)
+    expect(onReply).not.toHaveBeenCalled()
+  })
+
   it('resolves an aborted turn without replying — the caller stopped it on purpose', async () => {
     const sink = makeSink()
     const onReply = vi.fn()
@@ -383,6 +565,64 @@ describe('app-chat sink: a turn that stopped short', () => {
     await expect(round.done).rejects.toBeInstanceOf(AppChatTurnInterrupted)
   })
 
+  it('hands over what was written before a request failed, once, with the failure as its ending', async () => {
+    const sink = makeSink()
+    const onReply = vi.fn()
+    const onResult = vi.fn()
+    const round = sink.beginRound({ onReply, onResult })
+    const reason = 'Anthropic API error (403): OAuth authentication is currently not allowed for this organization.'
+
+    sink.onTurnStart()
+    feedText(sink, 'first half of the work')
+    sink.onRawMessage({ type: 'assistant', error: 'authentication_failed', message: { model: '<synthetic>', content: [{ type: 'text', text: reason }] } })
+    sink.onTurnComplete(makeResult({ hasErrorThought: true, errorThought: { type: 'error', content: reason } }))
+
+    await expect(round.done).resolves.toBeUndefined()
+    expect(onReply.mock.calls).toEqual([['first half of the work', { kind: 'failed', error: reason }]])
+    expect(onResult.mock.calls).toEqual([['first half of the work', { kind: 'failed', error: reason }]])
+  })
+
+  it('pushes a turn of its own that failed after writing something with the failure after the text', () => {
+    const sink = makeSink()
+
+    sink.onTurnStart()
+    feedText(sink, 'background half')
+    sink.onTurnComplete(makeResult({ hasErrorThought: true, errorThought: { type: 'error', content: 'API Error: 529 overloaded' } }))
+
+    expect(pushToChat).toHaveBeenCalledWith('room-1', 'background half\n\n⚠️ Error: API Error: 529 overloaded', 'group')
+  })
+
+  it('includes a racing provider failure with the partial reply after an internal cut', async () => {
+    const sink = makeSink()
+    const onReply = vi.fn()
+    const round = sink.beginRound({ onReply })
+    sink.onTurnStart()
+    feedText(sink, 'Partial answer.')
+    sink.onRawMessage({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'API Error: 529 overloaded' })
+    sink.onTurnComplete(makeResult({ finalContent: 'Partial answer.', wasAborted: true, stopReason: 'internal', hasErrorThought: true,
+      errorThought: { type: 'error', content: 'API Error: 529 overloaded' } }))
+    await expect(round.done).resolves.toBeUndefined()
+    expect(onReply).toHaveBeenCalledWith('Partial answer.', { kind: 'failed', error: 'API Error: 529 overloaded' })
+    const history = convertEventsToMessages(writeEvent.mock.calls.map(([event], index) => ({ ...event, _ts: new Date(index).toISOString() }) as StoredEvent))
+    expect(history).toEqual([expect.objectContaining({ role: 'assistant', content: 'Partial answer.', error: 'API Error: 529 overloaded' })])
+  })
+
+  it('says a failure Codex told only as reply text once, after what was written before it', () => {
+    const reason = 'stream disconnected before completion'
+    for (const before of [[], ['background half']]) {
+      pushToChat.mockClear()
+      const sink = makeSink()
+
+      sink.onTurnStart()
+      for (const text of before) feedText(sink, text)
+      // Codex's terminal error: the reason as plain text, then an error result with the same reason.
+      feedText(sink, reason)
+      sink.onTurnComplete(makeResult({ hasErrorThought: true, errorThought: { type: 'error', content: reason } }))
+
+      expect(pushToChat.mock.calls).toEqual([['room-1', [...before, `⚠️ Error: ${reason}`].join('\n\n'), 'group']])
+    }
+  })
+
   it('adds no ending to a finished answer, nor to one the person stopped', () => {
     const sink = makeSink()
     const onReply = vi.fn()
@@ -422,6 +662,35 @@ describe('app-chat sink: a turn that stopped short', () => {
     await joined.done
     expect(askerReply).toHaveBeenCalledTimes(1)
     expect(joinedReply).not.toHaveBeenCalled()
+    expect(pushToChat).not.toHaveBeenCalled()
+  })
+
+  it('lets an authorized observer deliver when the primary caller explicitly declines', async () => {
+    const sink = makeSink()
+    const primary = vi.fn(() => false)
+    const stale = vi.fn(() => false)
+    const current = vi.fn()
+    const round = sink.beginRound({ onReply: primary })
+    sink.onTurnStart()
+    const a = sink.observeLiveTurn({ onReply: stale })
+    const b = sink.observeLiveTurn({ onReply: current })
+    feedText(sink, 'reviewed answer')
+    sink.onTurnComplete(makeResult())
+    await Promise.all([round.done, a.done, b.done])
+    expect(primary).toHaveBeenCalledOnce()
+    expect(stale).toHaveBeenCalledOnce()
+    expect(current).toHaveBeenCalledOnce()
+    expect(pushToChat).not.toHaveBeenCalled()
+  })
+
+  it('does not bypass declining observers with autonomous delivery', async () => {
+    const sink = makeSink()
+    sink.onTurnStart()
+    const a = sink.observeLiveTurn({ onReply: () => false })
+    const b = sink.observeLiveTurn({ onReply: () => false })
+    feedText(sink, 'no authorized recipient')
+    sink.onTurnComplete(makeResult())
+    await Promise.all([a.done, b.done])
     expect(pushToChat).not.toHaveBeenCalled()
   })
 
@@ -738,6 +1007,76 @@ describe('app-chat sink escalation cut', () => {
     feedToolCall(sink, 'call-2')
     feedToolResult(sink, 'call-2')
 
+    expect(stopGeneration).not.toHaveBeenCalled()
+  })
+
+  /** An error the engine reports while the cut lands, with no text of its own. */
+  const engineStopReport = {
+    wasAborted: true, stopReason: 'internal', isInterrupted: true,
+    hasErrorThought: true, errorThought: { type: 'error', content: '' },
+  }
+
+  function askAndCut(sink: ReturnType<typeof makeSink>) {
+    feedToolCall(sink, 'call-1')
+    sink.noteAskedUser()
+    feedToolResult(sink, 'call-1')
+  }
+
+  it('settles every message of a turn it ended after the question, though the engine calls the stop an error', async () => {
+    const sink = makeSink()
+    const askerReply = vi.fn()
+    const joinedReply = vi.fn()
+    const round = sink.beginRound({ onReply: askerReply })
+    sink.onTurnStart()
+    const joined = sink.observeLiveTurn({ onReply: joinedReply })
+    askAndCut(sink)
+    sink.onTurnComplete(makeResult({ hasMeaningfulContent: false, ...engineStopReport }))
+
+    await expect(round.done).resolves.toBeUndefined()
+    await expect(joined.done).resolves.toBeUndefined()
+    expect(askerReply).not.toHaveBeenCalled()
+    expect(joinedReply).not.toHaveBeenCalled()
+  })
+
+  it('hands over what was written before the question without a failure ending', async () => {
+    const sink = makeSink()
+    const onReply = vi.fn()
+    const onResult = vi.fn()
+    const round = sink.beginRound({ onReply, onResult })
+    sink.onTurnStart()
+    feedText(sink, 'The deploy is live; I asked the owner whether to roll back.')
+    askAndCut(sink)
+    sink.onTurnComplete(makeResult({ finalContent: 'The deploy is live; I asked the owner whether to roll back.', ...engineStopReport }))
+
+    await expect(round.done).resolves.toBeUndefined()
+    expect(onReply.mock.calls).toEqual([['The deploy is live; I asked the owner whether to roll back.']])
+    expect(onResult.mock.calls).toEqual([['The deploy is live; I asked the owner whether to roll back.']])
+  })
+
+  it('leaves a turn the person had already stopped to the usual reading', async () => {
+    const sink = makeSink()
+    const round = sink.beginRound({})
+    const reason = 'API Error: 529 overloaded'
+    sink.onTurnStart()
+    askAndCut(sink)
+    expect(stopGeneration).toHaveBeenCalledWith(IM_KEY, { reason: 'internal' })
+    // A turn keeps the reason of the first stop that reached it.
+    sink.onTurnComplete(makeResult({ hasMeaningfulContent: false, ...engineStopReport, stopReason: 'user',
+      errorThought: { type: 'error', content: reason } }))
+
+    await expect(round.done).rejects.toThrow(reason)
+  })
+
+  it('still fails a turn whose request failed before the question went out', async () => {
+    const sink = makeSink()
+    const round = sink.beginRound({})
+    const reason = 'API Error: 429 request quota exceeded'
+    sink.onTurnStart()
+    feedToolCall(sink, 'call-1')
+    sink.noteAskedUser()
+    sink.onTurnComplete(makeResult({ hasMeaningfulContent: false, hasErrorThought: true, errorThought: { type: 'error', content: reason } }))
+
+    await expect(round.done).rejects.toThrow(reason)
     expect(stopGeneration).not.toHaveBeenCalled()
   })
 })

@@ -15,25 +15,12 @@
  */
 
 import { resolvePublishTarget } from '../publish'
-import { getPrimaryRegistry } from '../registry.service'
-import { getAdapter } from '../adapters'
+import { primaryServerFeatures } from './server-features'
 import { getStoreIdentityProvider } from '../../foundation/product-config'
 import type {
   StoreCapabilities,
   StoreIdentityMode,
-  ServerFeatures,
 } from '../../../shared/store/store-types'
-
-/**
- * Handshake with the primary source. Null when there is no enabled primary
- * source, or its driver has no handshake (catalog-only protocol). Caching and
- * failure policy belong to the driver — see DESIGN.md §3.3.
- */
-async function primaryFeatures(): Promise<ServerFeatures | null> {
-  const primary = getPrimaryRegistry()
-  if (!primary) return null
-  return (await getAdapter(primary).serverFeatures?.(primary)) ?? null
-}
 
 /**
  * Achievable creator-identity strength: the server's binding intersected with
@@ -55,7 +42,7 @@ function resolveIdentity(binding: StoreIdentityMode | undefined): StoreIdentityM
  * to a store that requires an account.
  */
 export async function serverRequiresIdentity(): Promise<boolean> {
-  return (await primaryFeatures())?.identityBinding === 'account'
+  return (await primaryServerFeatures())?.identityBinding === 'account'
 }
 
 /**
@@ -65,12 +52,14 @@ export async function serverRequiresIdentity(): Promise<boolean> {
  */
 export async function getStoreCapabilities(): Promise<StoreCapabilities> {
   const publish = resolvePublishTarget() !== null
-  const features = await primaryFeatures()
+  const features = await primaryServerFeatures()
   return {
     catalog: true,
     installs: features?.installs === true,
     publish,
     reviewWorkflow: features?.reviewWorkflow === true,
     identity: resolveIdentity(features?.identityBinding),
+    // The same switch that decides whether the catalog is read at all (cli-catalog.ts).
+    cliTools: features?.cliTools === true,
   }
 }

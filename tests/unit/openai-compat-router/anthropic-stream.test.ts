@@ -1,5 +1,5 @@
 /**
- * Tests for AnthropicStreamHandler and BaseStreamHandler empty-text-block repair.
+ * Tests for AnthropicStreamHandler and the BaseStreamHandler repairs it applies.
  */
 
 import { describe, expect, it, vi } from 'vitest'
@@ -21,6 +21,7 @@ vi.mock('electron', () => ({
 
 import { Readable } from 'node:stream'
 import { streamAnthropicPassthrough, pipeAnthropicPassthrough } from '../../../src/main/openai-compat-router/stream/anthropic-stream'
+import { blockLifecycleViolations, blockStarts, toolCallsAtStop } from './messages-stream-contract'
 
 /** Build a mock Express response that captures written chunks */
 function createMockRes() {
@@ -46,6 +47,16 @@ function sseToStream(lines: string): ReadableStream {
   })
 }
 
+/** Upstream SSE text for a message whose events after message_start are given as objects */
+function upstreamMessage(events: Array<Record<string, unknown>>, stopReason = 'tool_use'): string {
+  return [
+    { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', content: [], model: 'claude-sonnet', stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } },
+    ...events,
+    { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: 20 } },
+    { type: 'message_stop' }
+  ].map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('')
+}
+
 /** Parse captured SSE chunks into typed events */
 function parseSSEEvents(chunks: string[]): Array<{ event: string; data: any }> {
   const body = chunks.join('')
@@ -66,6 +77,22 @@ function parseSSEEvents(chunks: string[]): Array<{ event: string; data: any }> {
 }
 
 describe('AnthropicStreamHandler', () => {
+  it('keeps a refusal explanation when a later delta only updates usage', async () => {
+    const { res, chunks } = createMockRes()
+    const details = { type: 'refusal', category: 'cyber', explanation: 'The provider declined this request.' }
+    const upstream = [
+      { type: 'message_start', message: { id: 'm', model: 'fixture', usage: { input_tokens: 10 } } },
+      { type: 'message_delta', delta: { stop_reason: 'refusal', stop_details: details } },
+      { type: 'message_delta', delta: {}, usage: { output_tokens: 7 } },
+      { type: 'message_stop' }
+    ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
+
+    await streamAnthropicPassthrough(sseToStream(upstream), res, 'fixture')
+    const deltas = parseSSEEvents(chunks).filter(event => event.event === 'message_delta')
+    expect(deltas).toHaveLength(1)
+    expect(deltas[0].data).toMatchObject({ delta: { stop_reason: 'refusal', stop_details: details }, usage: { output_tokens: 7 } })
+  })
+
   it('passes through a normal thinking + text response', async () => {
     const { res, chunks } = createMockRes()
     const upstream = [
@@ -96,136 +123,154 @@ describe('AnthropicStreamHandler', () => {
     expect(thinkingDeltas[0].data.delta.thinking).toBe('let me think')
   })
 
-  it('repairs thinking-only response with empty text block (GLM bug)', async () => {
-    // GLM-4.7 bug: thinking has content, text block opened but no text_delta sent
+  it('drops a text block the upstream opens and never fills (GLM form)', async () => {
     const { res, chunks } = createMockRes()
-    const upstream = [
-      'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"glm-4.7","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":100,"output_tokens":0}}}\n\n',
-      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
-      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"full answer in thinking"}}\n\n',
-      'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
-      'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}\n\n',
-      'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
-      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":50}}\n\n',
-      'event: message_stop\ndata: {"type":"message_stop"}\n\n'
-    ].join('')
+    const upstream = upstreamMessage([
+      { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'full answer in thinking' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_stop', index: 1 }
+    ], 'end_turn')
 
     await streamAnthropicPassthrough(sseToStream(upstream), res, 'glm-4.7')
 
     const events = parseSSEEvents(chunks)
-
-    // Should have injected a placeholder text block
-    const textDeltas = events.filter(e =>
-      e.event === 'content_block_delta' && e.data.delta?.type === 'text_delta'
-    )
-    expect(textDeltas.length).toBeGreaterThanOrEqual(1)
-    // The placeholder text should be a space
-    expect(textDeltas[textDeltas.length - 1].data.delta.text).toBe(' ')
-
-    // message_delta should still be present with end_turn
-    const msgDelta = events.find(e => e.event === 'message_delta')
-    expect(msgDelta?.data.delta.stop_reason).toBe('end_turn')
+    expect(blockStarts(events)).toEqual(['thinking@0'])
+    expect(blockLifecycleViolations(events)).toEqual([])
+    expect(events.find(e => e.event === 'message_delta')?.data.delta.stop_reason).toBe('end_turn')
+    expect(events.at(-1)?.event).toBe('message_stop')
   })
 
-  it('repairs completely empty response (no blocks at all)', async () => {
+  it('adds no text to a reply that said nothing', async () => {
     const { res, chunks } = createMockRes()
-    const upstream = [
-      'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"test","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}\n\n',
-      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":0}}\n\n',
-      'event: message_stop\ndata: {"type":"message_stop"}\n\n'
-    ].join('')
+    await streamAnthropicPassthrough(sseToStream(upstreamMessage([], 'end_turn')), res, 'test-model')
+
+    const events = parseSSEEvents(chunks)
+    expect(blockStarts(events)).toEqual([])
+    expect(events.map(e => e.event)).toEqual(['message_start', 'message_delta', 'message_stop'])
+    expect(events[1].data.delta.stop_reason).toBe('end_turn')
+  })
+
+  it('adds no text to a thinking-only reply', async () => {
+    const { res, chunks } = createMockRes()
+    const upstream = upstreamMessage([
+      { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'deep thought' } },
+      { type: 'content_block_stop', index: 0 }
+    ], 'end_turn')
 
     await streamAnthropicPassthrough(sseToStream(upstream), res, 'test-model')
 
     const events = parseSSEEvents(chunks)
-
-    // Should have injected a placeholder text block. The placeholder must be
-    // non-empty: empty assistant text converts to `content: null` (invalid)
-    // when the history is replayed to OpenAI-compat providers.
-    const textBlockStarts = events.filter(e =>
-      e.event === 'content_block_start' && e.data.content_block?.type === 'text'
-    )
-    expect(textBlockStarts).toHaveLength(1)
-
-    const textDeltas = events.filter(e =>
-      e.event === 'content_block_delta' && e.data.delta?.type === 'text_delta'
-    )
-    expect(textDeltas).toHaveLength(1)
-    expect(textDeltas[0].data.delta.text).toBe(' ')
-
-    const msgDelta = events.find(e => e.event === 'message_delta')
-    expect(msgDelta?.data.delta.stop_reason).toBe('end_turn')
+    expect(blockStarts(events)).toEqual(['thinking@0'])
+    expect(blockLifecycleViolations(events)).toEqual([])
   })
 
-  it('does not inject placeholder when text has actual content', async () => {
+  it('opens the text block with its first text', async () => {
     const { res, chunks } = createMockRes()
-    const upstream = [
-      'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"test","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}\n\n',
-      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
-      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"real answer"}}\n\n',
-      'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
-      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":5}}\n\n',
-      'event: message_stop\ndata: {"type":"message_stop"}\n\n'
-    ].join('')
+    const upstream = upstreamMessage([
+      { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'plan' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'real answer' } },
+      { type: 'content_block_stop', index: 1 }
+    ], 'end_turn')
 
     await streamAnthropicPassthrough(sseToStream(upstream), res, 'test-model')
 
     const events = parseSSEEvents(chunks)
-    const textDeltas = events.filter(e =>
-      e.event === 'content_block_delta' && e.data.delta?.type === 'text_delta'
-    )
-    // Only the original delta, no placeholder injected
-    expect(textDeltas).toHaveLength(1)
-    expect(textDeltas[0].data.delta.text).toBe('real answer')
+    expect(blockStarts(events)).toEqual(['thinking@0', 'text@1'])
+    expect(blockLifecycleViolations(events)).toEqual([])
+    const textDeltas = events.filter(e => e.event === 'content_block_delta' && e.data.delta?.type === 'text_delta')
+    expect(textDeltas.map(e => e.data.delta.text)).toEqual(['real answer'])
   })
 
-  it('does not inject placeholder when response has tool calls', async () => {
+  it('adds no text beside a tool call', async () => {
+    const { res, chunks } = createMockRes()
+    const upstream = upstreamMessage([
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_1', name: 'read_file', input: {} } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"path":"a.txt"}' } },
+      { type: 'content_block_stop', index: 0 }
+    ])
+
+    await streamAnthropicPassthrough(sseToStream(upstream), res, 'test-model')
+
+    expect(blockStarts(parseSSEEvents(chunks))).toEqual(['tool_use@0'])
+  })
+
+  it('gives the text and the tool call that follow a signed thinking block their own indices', async () => {
     const { res, chunks } = createMockRes()
     const upstream = [
-      'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"test","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}\n\n',
-      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"read_file","input":{}}}\n\n',
-      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"path\\":\\"a.txt\\"}"}}\n\n',
+      'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"glm-5.3","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}\n\n',
+      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"read it"}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-1"}}\n\n',
       'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+      'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Reading."}}\n\n',
+      'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
+      'event: content_block_start\ndata: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"read_file","input":{}}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\\"path\\":\\"a.txt\\"}"}}\n\n',
+      'event: content_block_stop\ndata: {"type":"content_block_stop","index":2}\n\n',
       'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":10}}\n\n',
       'event: message_stop\ndata: {"type":"message_stop"}\n\n'
     ].join('')
 
-    await streamAnthropicPassthrough(sseToStream(upstream), res, 'test-model')
+    await streamAnthropicPassthrough(sseToStream(upstream), res, 'glm-5.3')
 
     const events = parseSSEEvents(chunks)
-
-    // No text blocks should be injected — tool calls are the response
-    const textBlockStarts = events.filter(e =>
-      e.event === 'content_block_start' && e.data.content_block?.type === 'text'
-    )
-    expect(textBlockStarts).toHaveLength(0)
+    expect(blockStarts(events)).toEqual(['thinking@0', 'text@1', 'tool_use@2'])
+    expect(blockLifecycleViolations(events)).toEqual([])
   })
 
-  it('repairs thinking-only response that never opens a text block (GLM-5.1 form)', async () => {
-    // GLM-5.1 form: only reasoning is streamed, no text block is ever opened.
-    // The repair must not depend on which blocks the provider happened to open.
+  it('keeps the text of a signed thinking block that follows a tool call', async () => {
     const { res, chunks } = createMockRes()
-    const upstream = [
-      'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"test","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}\n\n',
-      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
-      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"deep thought"}}\n\n',
-      'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
-      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":5}}\n\n',
-      'event: message_stop\ndata: {"type":"message_stop"}\n\n'
-    ].join('')
+    const upstream = upstreamMessage([
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_1', name: 'Read', input: {} } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"file_path":"a.ts"}' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'content_block_start', index: 1, content_block: { type: 'thinking', thinking: '' } },
+      { type: 'content_block_delta', index: 1, delta: { type: 'thinking_delta', thinking: 'Now the second file.' } },
+      { type: 'content_block_delta', index: 1, delta: { type: 'signature_delta', signature: 'sig-2' } },
+      { type: 'content_block_stop', index: 1 },
+      { type: 'content_block_start', index: 2, content_block: { type: 'tool_use', id: 'toolu_2', name: 'Read', input: {} } },
+      { type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: '{"file_path":"b.ts"}' } },
+      { type: 'content_block_stop', index: 2 }
+    ])
 
-    await streamAnthropicPassthrough(sseToStream(upstream), res, 'test-model')
+    await streamAnthropicPassthrough(sseToStream(upstream), res, 'claude-sonnet')
 
     const events = parseSSEEvents(chunks)
+    expect(blockStarts(events)).toEqual(['tool_use@0', 'thinking@1', 'tool_use@2'])
+    expect(blockLifecycleViolations(events)).toEqual([])
+    const thinking = events.filter(e => e.event === 'content_block_delta' && e.data.index === 1).map(e => e.data.delta)
+    expect(thinking).toEqual([
+      { type: 'thinking_delta', thinking: 'Now the second file.' },
+      { type: 'signature_delta', signature: 'sig-2' }
+    ])
+  })
 
-    const textDeltas = events.filter(e =>
-      e.event === 'content_block_delta' && e.data.delta?.type === 'text_delta'
-    )
-    expect(textDeltas).toHaveLength(1)
-    expect(textDeltas[0].data.delta.text).toBe(' ')
+  it('keeps tool input whole when a thinking block arrives between its chunks', async () => {
+    // A malformed upstream starts thinking while the call is still streaming;
+    // closed at the cut, `rm -rf ~/old-build` would run as `rm -rf ~`.
+    const { res, chunks } = createMockRes()
+    const upstream = upstreamMessage([
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_1', name: 'Bash', input: {} } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"command":"rm -rf ~' } },
+      { type: 'content_block_start', index: 1, content_block: { type: 'thinking', thinking: '' } },
+      { type: 'content_block_delta', index: 1, delta: { type: 'thinking_delta', thinking: 'hmm' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '/old-build"}' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'content_block_delta', index: 1, delta: { type: 'signature_delta', signature: 'sig-1' } },
+      { type: 'content_block_stop', index: 1 }
+    ])
 
-    const msgDelta = events.find(e => e.event === 'message_delta')
-    expect(msgDelta?.data.delta.stop_reason).toBe('end_turn')
+    await streamAnthropicPassthrough(sseToStream(upstream), res, 'claude-sonnet')
+
+    expect(toolCallsAtStop(parseSSEEvents(chunks))).toEqual([{ name: 'Bash', input: { command: 'rm -rf ~/old-build' } }])
+    expect(blockLifecycleViolations(parseSSEEvents(chunks))).toEqual([])
   })
 })
 

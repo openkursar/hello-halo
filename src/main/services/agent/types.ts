@@ -5,12 +5,14 @@
  * This file has no dependencies and is imported by all other agent modules.
  */
 
+import type { EngineId } from '../../../shared/types/engine'
 import type { ReasoningEffortLevel, ReasoningEffortSetting } from '../../../shared/constants/reasoning-effort'
 import type { Goal, GoalInput } from '../../../shared/types/goal'
 import type { ApiRetryState } from '../../../shared/types/api-retry'
 import type { ContentReference } from '../../../shared/types/content-reference'
 import type { MessageTask } from '../../../shared/types/message-task'
 import type { BackendRequestConfig } from '../../../shared/types/ai-sources'
+import type { SkillNotice } from '../../../shared/types/skills'
 
 // ============================================
 // API Credentials
@@ -30,13 +32,6 @@ export interface ResolvedModelCapabilities {
   maxOutputTokens: number
   contextWindow: number
   reasoningEffort?: ReasoningEffortSetting
-  /**
-   * False when `maxOutputTokens` is only Halo's blanket fallback — no preset,
-   * no catalog entry, no user value. Required rather than optional so every
-   * producer has to state it: an absent flag read as "configured" would put a
-   * guess on the wire for exactly the models Halo knows nothing about.
-   */
-  maxOutputTokensConfigured: boolean
   /** The model thinks adaptively instead of against a token budget. */
   adaptiveThinking?: boolean
 }
@@ -79,6 +74,8 @@ export interface ApiCredentials {
    * credential resolution away from every key-bearing path.
    */
   delegatedAuth?: boolean
+  /** The account must not connect directly when Settings requires a proxy (see BackendRequestConfig.proxyGuard). */
+  proxyGuard?: boolean
   /**
    * The source's effective vision capability for this model (per-model override
    * → provider declaration → id heuristic), resolved by AISourceManager and
@@ -102,6 +99,11 @@ export interface ApiCredentials {
    * with HTTP 400. undefined = router falls back to supportsVisionById. (#139)
    */
   supportsVision?: boolean
+  /**
+   * The credentials stand for a load-balancing group, not one account: the
+   * router picks the account and model per request. `sourceId` is the group's id.
+   */
+  isGroup?: boolean
 }
 
 // ============================================
@@ -175,6 +177,7 @@ export interface Thought {
   type: ThoughtType
   content: string
   timestamp: string
+  skillNotice?: SkillNotice
   toolName?: string
   toolInput?: Record<string, unknown>
   toolOutput?: string
@@ -190,17 +193,14 @@ export interface Thought {
     isError: boolean
     timestamp: string
   }
-  // Sub-agent support: links this thought to a parent Task tool_use
-  // Matches SDK's parent_tool_use_id — null/undefined for main agent thoughts
+  // Stored parent thought ID for nested tool messages; absent for top-level messages.
   parentToolUseId?: string
-  // Task/Agent tool progress (updated via task_started/task_progress/task_notification)
   taskProgress?: TaskProgress
+  /** On a `system` step: the engine compacted the context here. */
+  compaction?: { trigger: 'manual' | 'auto' }
 }
 
-/**
- * Progress tracking for a Task/Agent tool_use thought.
- * Updated in real-time via SDK task lifecycle events.
- */
+/** Progress reported by an external engine for a tool's background task. */
 export interface TaskProgress {
   taskId: string
   status: 'running' | 'completed' | 'failed' | 'stopped'
@@ -214,6 +214,9 @@ export interface TaskProgress {
 // ============================================
 // Session State
 // ============================================
+
+/** The host's reason for ending one turn, carried by its AbortSignal. */
+export type StopReason = 'user' | 'internal' | 'controller'
 
 /**
  * Active session state for a conversation
@@ -268,6 +271,8 @@ export type V2SDKSession = {
   withdrawUnreadInput?: () => Promise<number>
   stream: () => AsyncIterable<any>
   close: () => void
+  /** Waits for execution-side cleanup and persistence after close, when the engine supports it. */
+  flush?: () => Promise<void>
   interrupt?: () => Promise<void> | void
   // Dynamic runtime methods forwarded from the SDK Query object to the v2
   // session by patches/@anthropic-ai+claude-agent-sdk (anthropic engine).
@@ -275,9 +280,9 @@ export type V2SDKSession = {
   setMaxThinkingTokens?: (maxThinkingTokens: number | null) => Promise<void>
   setPermissionMode?: (mode: 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan') => Promise<void>
   // Session goal — present on engines advertising `features.goal`.
-  getGoal?: () => Goal | null
+  getGoal?: () => Goal | null | Promise<Goal | null>
   /** Throws TypeError on a blank objective. */
-  setGoal?: (goal: GoalInput | null) => Goal | null
+  setGoal?: (goal: GoalInput | null) => Goal | null | Promise<Goal | null>
   /** The engine's child process, while it runs; lets a caller wait for it to exit after close(). */
   readonly pid?: number | null
 }
@@ -294,6 +299,11 @@ export type V2SDKSession = {
  * so no toolset snapshot needs to be tracked here.
  */
 export interface V2SessionInfo {
+  engineId: EngineId
+  /** Whether installed services' loading preferences shape this session (tool-discovery `usesOnDemandToolLoading`). */
+  onDemandToolLoading?: boolean
+  /** Exact installed instances in the final mounted pool, after entry-level policy filtering. */
+  mcpContextAppIds?: ReadonlySet<string>
   session: V2SDKSession
   spaceId: string
   conversationId: string

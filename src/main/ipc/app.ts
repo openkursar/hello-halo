@@ -57,10 +57,13 @@ import {
   getAppRuntime,
   getAppSpaceChangePreview,
   getAppCapabilityInventory,
+  flagListedApps,
+  flagAppDetail,
   listPeopleDirectory,
   getStudioSummary,
   moveAppDefaultSpace,
   readAppRunMessages,
+  readAppRunUpdate,
   RunProcessClearedError,
   EscalationAnswerValidationError,
   sendAppChatMessage,
@@ -72,6 +75,8 @@ import {
   loadAppChatMessages,
   loadImChatMessages,
   loadChatMessagesForConversation,
+  loadChatEngineMetadata,
+  buildImSessionKey,
   loadChatTranscriptForConversation,
   loadChatMessageThoughts,
   getAppChatSessionState,
@@ -312,7 +317,7 @@ export function registerAppHandlers(): void {
       try {
         const r = requireManager()
         if (!r.success) return r
-        const apps = r.manager.listApps(filter)
+        const apps = flagListedApps(r.manager.listApps(filter))
         return { success: true, data: apps }
       } catch (error: unknown) {
         const err = error as Error
@@ -327,7 +332,7 @@ export function registerAppHandlers(): void {
         const r = requireManager()
         if (!r.success) return r
         const app = r.manager.getApp(appId)
-        return { success: true, data: app }
+        return { success: true, data: flagAppDetail(app) }
       } catch (error: unknown) {
         const err = error as Error
         console.error('[AppIPC] app:get error:', err.message)
@@ -565,7 +570,8 @@ export function registerAppHandlers(): void {
       try {
         const r = requireManager()
         if (!r.success) return r
-        r.manager.updateOverrides(input.appId, input.overrides)
+        const result = await appController.updateOverrides(input.appId, input.overrides)
+        if (!result.success) return result
         console.log(`[AppIPC] app:update-overrides: appId=${input.appId}`)
         return { success: true }
       } catch (error: unknown) {
@@ -574,6 +580,10 @@ export function registerAppHandlers(): void {
         return { success: false, error: err.message }
       }
     },
+
+    // ── app:rename-tag ───────────────────────────────────────────────────────
+    appRenameTag: (input: import('../../shared/apps/app-tags').RenameTagInput) => appOperation('rename-tag', () => appController.renameTag(input)),
+    appListTags: (type: unknown) => appOperation('list-tags', () => appController.listTags(type)),
 
     // ── app:update-spec ──────────────────────────────────────────────────────
     appUpdateSpec: async (input: { appId: string; specPatch: Record<string, unknown> }) => {
@@ -651,7 +661,7 @@ export function registerAppHandlers(): void {
     },
 
     // ── app:get-session ──────────────────────────────────────────────────────
-    appGetSession: async (input: { appId: string; runId: string }) => {
+    appGetSession: async (input: { appId: string; runId: string; since?: string }) => {
       try {
         const r = requireManager()
         if (!r.success) return r
@@ -661,6 +671,9 @@ export function registerAppHandlers(): void {
           return { success: false, error: `App not found: ${input.appId}` }
         }
 
+        if (typeof input.since === 'string') {
+          return { success: true, data: readAppRunUpdate(input.appId, input.runId, input.since) }
+        }
         const messages = readAppRunMessages(input.appId, input.runId)
         return { success: true, data: messages }
       } catch (error: unknown) {
@@ -783,7 +796,7 @@ export function registerAppHandlers(): void {
         const messages = input.conversationId
           ? loadChatMessagesForConversation(space.path, input.appId, input.conversationId)
           : loadAppChatMessages(space.path, input.appId)
-        return { success: true, data: messages }
+        return { success: true, data: messages, ...loadChatEngineMetadata(space.path, input.appId, input.conversationId ?? getAppChatConversationId(input.appId)) }
       } catch (error: unknown) {
         const err = error as Error
         console.error('[AppIPC] app:chat-messages error:', err.message)
@@ -836,9 +849,9 @@ export function registerAppHandlers(): void {
     },
 
     // ── app:chat-session-state ─────────────────────────────────────────────
-    appChatSessionState: async (appId: string, conversationId?: string) => {
+    appChatSessionState: async (appId: string, conversationId?: string, since?: string) => {
       try {
-        const state = getAppChatSessionState(appId, conversationId)
+        const state = getAppChatSessionState(appId, conversationId, typeof since === 'string' ? since : undefined)
         return { success: true, data: state }
       } catch (error: unknown) {
         const err = error as Error
@@ -912,7 +925,7 @@ export function registerAppHandlers(): void {
           return { success: false, error: 'The conversation storage is unavailable.' }
         }
         const messages = loadImChatMessages(space.path, input.appId, input.channel, input.chatType, input.chatId)
-        return { success: true, data: messages }
+        return { success: true, data: messages, ...loadChatEngineMetadata(space.path, input.appId, buildImSessionKey(input.appId, input.channel, input.chatType, input.chatId)) }
       } catch (error: unknown) {
         const err = error as Error
         console.error('[AppIPC] app:im-chat-messages error:', err.message)
@@ -956,7 +969,7 @@ export function registerAppHandlers(): void {
     // Create a fresh native client-side chat session for a digital human.
     appSessionCreate: async (input: { appId: string }) => {
       try {
-        const result = createNativeChatSession(input.appId)
+        const result = await createNativeChatSession(input.appId)
         console.log(`[AppIPC] app:session-create: appId=${input.appId} conversationId=${result.conversationId}`)
         return { success: true, data: result }
       } catch (error: unknown) {
@@ -972,7 +985,7 @@ export function registerAppHandlers(): void {
     // on the engine's sessionFork capability.
     appSessionFork: async (input: { appId: string; spaceId: string; sourceConversationId: string }) => {
       try {
-        const result = forkNativeChatSession(input.appId, input.spaceId, input.sourceConversationId)
+        const result = await forkNativeChatSession(input.appId, input.spaceId, input.sourceConversationId)
         console.log(`[AppIPC] app:session-fork: appId=${input.appId} from=${input.sourceConversationId} to=${result.conversationId}`)
         return { success: true, data: result }
       } catch (error: unknown) {

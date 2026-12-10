@@ -4,6 +4,8 @@ import { useTranslation } from '../../../i18n'
 import { api } from '../../../api'
 import type { Message } from '../../../types'
 import { MessageRow } from '../../chat/MessageRow'
+import { isUnfinishedReply, TeamTurnText } from '../../chat/TeamTurnNotice'
+import { readTeamTurnTimeoutMs } from '../../../../shared/reply-ending'
 import { StreamingSection } from '../../chat/StreamingSection'
 import { useBrowserToolCalls } from '../../chat/useBrowserToolCalls'
 import { executionTurns } from './model'
@@ -54,16 +56,21 @@ export function TaskExecutionView({ teamId, epochId, appId, spaceId, remote }: {
     <p className="text-xs leading-5 text-muted-foreground">{t('Execution records for this member in this task. Expand a record to inspect the original input, thoughts and tool results.')}</p>
     {(failed || state.failed) && <p role="alert" className="text-xs text-halo-warning">{t('Some execution details are unavailable.')} <button onClick={() => setRetry(value => value + 1)} className="underline">{t('Retry')}</button></p>}
     {loading && <p role="status" className="text-sm text-muted-foreground">{t('Loading execution history…')}</p>}
-    {state.active && <section className="min-w-0 rounded-xl border border-primary/20 p-3"><h3 className="mb-3 text-sm font-medium">{t('Current execution')}</h3>{state.thoughts.length ? <StreamingSection streamingContent={state.live.streamingContent} isStreaming={state.live.isStreaming} thoughts={state.thoughts} isThinking={state.live.isThinking} browserToolCalls={browserTools} showBrowserViewButton={false} /> : <p className="text-xs text-muted-foreground">{t('No execution events received yet')}</p>}</section>}
+    {state.active && <section className="min-w-0 rounded-xl border border-primary/20 p-3"><h3 className="mb-3 text-sm font-medium">{t('Current execution')}</h3>{state.thoughts.length ? <StreamingSection textBlockVersion={state.live.textBlockVersion} streamingContent={state.live.streamingContent} isStreaming={state.live.isStreaming} thoughts={state.thoughts} isThinking={state.live.isThinking} browserToolCalls={browserTools} showBrowserViewButton={false} /> : <p className="text-xs text-muted-foreground">{t('No execution events received yet')}</p>}</section>}
     {turns.slice(page * 30, (page + 1) * 30).map(turn => {
       const result = turn.outputs[turn.outputs.length - 1]
+      const timeoutMs = readTeamTurnTimeoutMs(result?.metadata?.teamTurnTimeoutMs)
+      const endedEarly = timeoutMs !== undefined || isUnfinishedReply(result?.error)
+      const preview = endedEarly
+        ? !expanded.has(turn.id) && <TeamTurnText timeoutMs={timeoutMs} />
+        : result?.error || result?.content || t('View execution')
       const trigger = turn.input?.metadata?.teamTriggerKind
       const label = !turn.input ? t('Execution result') : !trigger || trigger === 'human_message' ? t('Human request') : trigger === 'message' || trigger === 'reply' ? t('Team message') : t('System notification')
       return <details key={turn.id} onToggle={event => { const open = event.currentTarget.open; setExpanded(current => { const next = new Set(current); if (open) next.add(turn.id); else next.delete(turn.id); return next }) }} className="rounded-xl border border-border bg-background p-3">
-        <summary className="cursor-pointer text-xs"><span className="font-medium">{label}</span><TaskTimestamp value={turn.input?.timestamp ?? result?.timestamp} recordId={turn.id} format="datetime" className="ml-2 text-muted-foreground" /><span className="mt-2 block line-clamp-2 break-words leading-5 text-muted-foreground">{result?.error || result?.content || t('View execution')}</span></summary>
+        <summary className="cursor-pointer text-xs"><span className="font-medium">{label}</span><TaskTimestamp value={turn.input?.timestamp ?? result?.timestamp} recordId={turn.id} format="datetime" className="ml-2 text-muted-foreground" />{preview && <span className="mt-2 block line-clamp-2 break-words leading-5 text-muted-foreground">{preview}</span>}</summary>
         {expanded.has(turn.id) && <div className="mt-3 min-w-0 space-y-3 border-t border-border pt-3 [overflow-wrap:anywhere]">
           {turn.input && <details className="rounded-lg bg-secondary/30 p-3"><summary className="cursor-pointer text-xs text-muted-foreground">{t('View original input')}</summary>{turn.inputs.map((input, index) => <p key={input.id} className={`mt-2 whitespace-pre-wrap text-xs leading-5 ${index > 0 ? 'border-t border-border-faint pt-2' : ''}`}>{input.content}</p>)}</details>}
-          {turn.outputs.map(message => <MessageRow key={message.id} message={message} hideBrowserLiveView hideTerminalOpen defaultThoughtsExpanded />)}
+          {turn.outputs.map(message => <MessageRow key={message.id} message={message} hideBrowserLiveView hideTerminalOpen defaultThoughtsExpanded showOperations />)}
         </div>}
       </details>
     })}

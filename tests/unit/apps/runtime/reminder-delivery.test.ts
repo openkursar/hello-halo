@@ -43,7 +43,7 @@ vi.mock('../../../../src/main/apps/runtime/im-channels/file-send-resolve', () =>
 vi.mock('../../../../src/main/apps/runtime/im-permission-registry', () => ({ setImPermissionContext: env.setPermission }))
 vi.mock('../../../../src/main/services/space.service', () => ({ getSpaceDir: () => '/work' }))
 // What a chat is told of a refused local connection is im-error-reply.test's.
-vi.mock('../../../../src/main/services/agent', () => ({ isRefusedLocalConnection: () => false }))
+vi.mock('../../../../src/main/services/agent', () => ({ isRefusedLocalConnection: () => false, isEngineSetupError: () => false }))
 
 const { deliverReminder } = await import('../../../../src/main/apps/runtime/reminders/delivery')
 const { AppChatTurnInterrupted, withTurnEndingNote } = await import('../../../../src/main/apps/runtime/turn-ending')
@@ -184,6 +184,10 @@ describe('deliverReminder', () => {
     // A turn cut off before it finished says so, as every IM reply does.
     request.onReply('Time is', { kind: 'interrupted' })
     expect(pushToChat).toHaveBeenLastCalledWith('g-1', expect.stringMatching(/^Time is\n\n（.+）$/), 'group')
+
+    // So does one whose request failed partway, with the error it would have had alone.
+    request.onReply('Time is', { kind: 'failed', error: 'API Error: 529 overloaded' })
+    expect(pushToChat).toHaveBeenLastCalledWith('g-1', 'Time is\n\n⚠️ Error: API Error: 529 overloaded', 'group')
   })
 
   it('tells an IM chat when the reminder\'s turn failed, as the chat is told of a turn of its own', async () => {

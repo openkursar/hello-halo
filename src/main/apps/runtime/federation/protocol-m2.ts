@@ -118,7 +118,8 @@ export type ReplicationOp =
    * responsible for here, whether its owner accepts periodic checks on it, and
    * whether it is currently waiting on its owner to decide something.
    * Only the node that OWNS the member may write them; everyone else reads.
-   * Payload = `{ teamId, appId, duty, acceptsChecks, awaitingDecision }`.
+   * Payload = `{ teamId, appId, duty, acceptsChecks, awaitingDecision }`, plus
+   * `memberName` when the owner renamed the member (older nodes ignore it).
    */
   | 'member_profile'
   /**
@@ -432,6 +433,14 @@ export interface SerializedHistoryMessage {
   thoughtsSummary?: SerializedThoughtsSummary
   /** epoch-ms timestamp; optional for messages that predate timestamping. */
   ts?: number
+  /**
+   * How a reply that ended before its answer was done ended ('stopped',
+   * 'interrupted', 'step-limit'), so a viewer shows what the owner does. Absent
+   * otherwise and from older owners; a viewer accepts only values it knows.
+   */
+  ending?: string
+  teamTurnTimeoutMs?: number
+  teamTurnNotice?: import('../../../../shared/apps/team-turn-timeout').SerializedTeamTimeoutNotice
 }
 
 /** Viewer → owner: request a member's run history for an epoch. */

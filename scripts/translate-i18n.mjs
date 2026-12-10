@@ -13,6 +13,7 @@
  *   HALO_TEST_API_FORMAT - API format: 'anthropic' or 'openai' (default: auto-detect)
  */
 
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -98,16 +99,11 @@ function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf-8'))
 }
 
-// Write JSON file
-function writeJson(filePath, data) {
-  // Sort by key
-  const sorted = Object.keys(data)
-    .sort()
-    .reduce((obj, key) => {
-      obj[key] = data[key]
-      return obj
-    }, {})
-  fs.writeFileSync(filePath, JSON.stringify(sorted, null, 2) + '\n')
+// Extraction owns key order; translation only replaces values in that catalog.
+export function writeJson(filePath, data) {
+  const content = JSON.stringify(data, null, 2) + '\n'
+  if (fs.readFileSync(filePath, 'utf-8') === content) return
+  fs.writeFileSync(filePath, content)
 }
 
 // Find keys that need translation
@@ -140,6 +136,21 @@ function resolveEndpoint(apiUrl, apiFormat) {
     return base.endsWith('/messages') ? base : `${base}/v1/messages`
   }
   return base.endsWith('/chat/completions') ? base : `${base}/v1/chat/completions`
+}
+
+let opencodeSessionId
+
+function getProviderHeaders(endpoint) {
+  const url = new URL(endpoint)
+  if (url.origin !== 'https://opencode.ai' || !/^\/(?:inference|zen)\/go\//.test(url.pathname)) {
+    return {}
+  }
+
+  opencodeSessionId ??= randomUUID()
+  return {
+    'User-Agent': 'halo-i18n/1.0',
+    'x-opencode-session': opencodeSessionId
+  }
 }
 
 // Call LLM API for translation (supports both Anthropic and OpenAI formats)
@@ -204,6 +215,7 @@ ${JSON.stringify(texts, null, 2)}
 `
 
   const endpoint = resolveEndpoint(apiUrl, apiFormat)
+  const providerHeaders = getProviderHeaders(endpoint)
 
   let response
   if (apiFormat === 'anthropic') {
@@ -211,6 +223,7 @@ ${JSON.stringify(texts, null, 2)}
     response = await fetch(endpoint, {
       method: 'POST',
       headers: {
+        ...providerHeaders,
         'Content-Type': 'application/json',
         'x-api-key': apiKey,
         'anthropic-version': '2023-06-01'
@@ -226,6 +239,7 @@ ${JSON.stringify(texts, null, 2)}
     response = await fetch(endpoint, {
       method: 'POST',
       headers: {
+        ...providerHeaders,
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${apiKey}`
       },
@@ -421,7 +435,9 @@ async function main() {
   console.log(`🎉 Translation complete! ${totalTranslated} keys translated.\n`)
 }
 
-main().catch((err) => {
-  console.error('❌ Error:', err.message)
-  process.exit(1)
-})
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error('Error:', err.message)
+    process.exit(1)
+  })
+}

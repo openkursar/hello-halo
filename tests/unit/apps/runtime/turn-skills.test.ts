@@ -12,12 +12,13 @@
 
 import { describe, it, expect } from 'vitest'
 import {
+  opensWithWithheldSkill,
   decideSkillCall,
   grantedSkillFolders,
   inertCommandText,
   turnSkillAccess,
 } from '../../../../src/main/apps/runtime/turn-skills'
-import { applyCapabilityPolicy } from '../../../../src/main/apps/runtime/capability-policy'
+import { applyCapabilityPolicy, describeWithheld } from '../../../../src/main/apps/runtime/capability-policy'
 import { FILE_TOOLS } from '../../../../src/main/apps/runtime/turn-file-access'
 import type { CapabilityMode, CapabilityPolicy } from '../../../../src/shared/apps/capability-policy'
 import type { AvailableSkill } from '../../../../src/shared/apps/app-types'
@@ -61,6 +62,39 @@ describe('which skill a call means', () => {
     expect(call(guest, 'weekly-report')).toEqual({ allow: true })
     expect(call(guest, 'Weekly Report')).toEqual({ allow: true })
     expect(call(guest, '/weekly-report')).toEqual({ allow: true })
+  })
+
+  it('honors an unambiguous legacy directory grant for the current canonical command', () => {
+    const borrowed = access([skill('Ledger App'), skill('Other App')], { allowedSkills: ['Ledger_App'] })
+    expect(call(borrowed, 'Ledger App')).toEqual({ allow: true })
+    expect(call(borrowed, '/Ledger App')).toEqual({ allow: true })
+    expect(call(borrowed, 'Other App').allow).toBe(false)
+    expect(call(borrowed, 'Ledger_App').allow).toBe(false)
+    expect(grantedSkillFolders(borrowed)).toEqual(['/skills/Ledger App'])
+  })
+
+  it('does not spread a legacy alias across unrelated commands or an exact namesake', () => {
+    const first = skill('Ledger App')
+    const other = { ...skill('Ledger@App'), path: '/other-source/ledger' }
+    const ambiguous = access([first, other], { allowedSkills: ['Ledger_App'] })
+    expect(call(ambiguous, 'Ledger App').allow).toBe(false)
+    expect(call(ambiguous, 'Ledger@App').allow).toBe(false)
+    expect(grantedSkillFolders(ambiguous)).toEqual([])
+    const exact = access([first, skill('Ledger_App')], { allowedSkills: ['Ledger_App'] })
+    expect(call(exact, 'Ledger App').allow).toBe(false)
+    expect(call(exact, 'Ledger_App')).toEqual({ allow: true })
+    expect(grantedSkillFolders(exact)).toEqual(['/skills/Ledger_App'])
+    const canonical = access([first, other], { allowedSkills: ['Ledger App'] })
+    expect(call(canonical, 'Ledger App')).toEqual({ allow: true })
+    expect(call(canonical, 'Ledger@App').allow).toBe(false)
+  })
+
+  it('checks every copy and pre-approval even when its grant uses the legacy name', () => {
+    const plain = skill('Ledger App')
+    const reaching = { ...skill('Ledger App', 'allowed-tools: Bash\n'), path: '/other-source/ledger', scope: 'space' as const }
+    const borrowed = access([plain, reaching], { ...LISTED_COMMANDS, allowedSkills: ['Ledger_App'] })
+    expect(call(borrowed, 'Ledger App').allow).toBe(false)
+    expect(grantedSkillFolders(borrowed)).toEqual([])
   })
 
   it('refuses one the owner did not allow, and says which ones it may use', () => {
@@ -157,7 +191,7 @@ describe('a skill cannot bring more than the request was allowed', () => {
   })
 
   it('loads when the tool it pre-approves is withheld outright: the withholding wins', () => {
-    expect(allowedAs('allowed-tools: Bash, WebFetch, Agent\n', { allowedTools: ['Read'] })).toEqual({ allow: true })
+    expect(allowedAs('allowed-tools: Bash, WebFetch\n', { allowedTools: ['Read'] })).toEqual({ allow: true })
   })
 
   it('does not load with a pre-approval for a tool no switch covers', () => {
@@ -171,9 +205,9 @@ describe('a skill cannot bring more than the request was allowed', () => {
     expect(allowedAs(hooks, { allowedTools: ['Read', 'Bash'] })).toEqual({ allow: true })
   })
 
-  it('does not run as a sub-agent unless sub-agents were allowed', () => {
-    expect(allowedAs('context: fork\n')).toMatchObject({ allow: false, reason: expect.stringContaining('sub-agent') })
-    expect(allowedAs('context: fork\n', { ...LISTED_COMMANDS, allowedTools: ['Read', 'Agent'] })).toEqual({ allow: true })
+  it('does not revive native fork execution through an old delegation grant', () => {
+    expect(allowedAs('context: fork\n')).toMatchObject({ allow: false, reason: expect.stringContaining('native fork') })
+    expect(allowedAs('context: fork\n', { ...LISTED_COMMANDS, allowedTools: ['Read', 'Agent'] })).toMatchObject({ allow: false, reason: expect.stringContaining('native fork') })
   })
 
   it('does not load when its settings cannot be read', () => {
@@ -203,5 +237,97 @@ describe('a borrowed turn\'s message never runs as a command', () => {
   it('leaves every other message as it was', () => {
     expect(inertCommandText('please /stop that')).toBe('please /stop that')
     expect(inertCommandText('<msg-sender id="u1" name="A" />\n/place-order')).toBe('<msg-sender id="u1" name="A" />\n/place-order')
+  })
+})
+
+describe('command-line tool skills use the normal allowlist', () => {
+  const tool = skill('cli-com-example-tickets-0123456789ab')
+
+  it.each([undefined, 'listed'] as const)('keeps Skill withheld for Bash access %s without a skill grant', bashScope => {
+    const policy: CapabilityPolicy = { allowedTools: ['Bash'], allowedSkills: [], bashScope, bashRules: ['tickets:*'] }
+    const options: Record<string, any> = {}
+    const applied = applyCapabilityPolicy(options, { policy, mode: 'strict', mcpServers: {}, dbMcpServers: null })
+    const skills = access([tool], policy)
+    expect(options.disallowedTools).toContain('Skill')
+    expect(call(skills, tool.dirName).allow).toBe(false)
+    expect(grantedSkillFolders(skills)).toEqual([])
+    expect(describeWithheld({ policy, mode: 'strict', applied, offered: {}, dbMcpServers: null, fileBoundary: true, skills }))
+      .toContain('skills')
+  })
+
+  it('grants only the listed skill without widening the existing command rules', () => {
+    const policy: CapabilityPolicy = { ...LISTED_COMMANDS, allowedSkills: [tool.dirName] }
+    const options: Record<string, any> = {}
+    applyCapabilityPolicy(options, { policy, mode: 'strict', mcpServers: {}, dbMcpServers: null })
+    const skills = access([tool, skill('weekly-report')], policy)
+    expect(options.disallowedTools).not.toContain('Skill')
+    expect(options.allowedTools).toContain('Bash(npm run:*)')
+    expect(options.allowedTools).not.toContain('Bash')
+    expect(call(skills, tool.dirName)).toEqual({ allow: true })
+    expect(call(skills, 'weekly-report').allow).toBe(false)
+    expect(grantedSkillFolders(skills)).toEqual([tool.path])
+  })
+})
+
+describe('the skills Halo installed for command-line tools follow the shell, not the skill list', () => {
+  const tool = skill('tickets-com-example-tickets-a1b2c3')
+
+  /** A turn whose policy lists no skill, with `tool` among the folders Halo manages. */
+  function managed(policy: CapabilityPolicy, available: AvailableSkill[] = [tool]) {
+    const options: Record<string, any> = {}
+    const applied = applyCapabilityPolicy(options, { policy, mode: 'strict', mcpServers: {}, dbMcpServers: null, keepFileTools: true, keepSkillTool: true })
+    const skills = turnSkillAccess(available, policy, 'strict', {
+      allowedRules: options.allowedTools ?? [],
+      disallowed: options.disallowedTools ?? [],
+      hooked: ['Skill', ...FILE_TOOLS],
+    }, [tool.path])
+    return { options, applied, skills }
+  }
+
+  it('loads whenever the turn may run commands, keeping the skill tool for it alone', () => {
+    const policy: CapabilityPolicy = { ...LISTED_COMMANDS, allowedSkills: [] }
+    const { options, applied, skills } = managed(policy, [tool, skill('weekly-report')])
+    expect(options.disallowedTools).not.toContain('Skill')
+    expect(call(skills, tool.dirName)).toEqual({ allow: true })
+    expect(call(skills, 'weekly-report').allow).toBe(false)
+    expect(grantedSkillFolders(skills)).toEqual([tool.path])
+    expect(describeWithheld({ policy, mode: 'strict', applied, offered: {}, dbMcpServers: null, fileBoundary: true, skills }))
+      .not.toContain('skills')
+  })
+
+  it('does not load when the turn may run no command', () => {
+    const { skills } = managed({ allowedTools: ['Read'], allowedSkills: [] })
+    expect(call(skills, tool.dirName).allow).toBe(false)
+    expect(grantedSkillFolders(skills)).toEqual([])
+  })
+
+  it('does not load by a name another, ungranted skill also answers to', () => {
+    const namesake = { ...skill(tool.dirName), path: '/space/skills/tickets' }
+    const { skills } = managed({ ...LISTED_COMMANDS, allowedSkills: [] }, [tool, namesake])
+    expect(call(skills, tool.dirName).allow).toBe(false)
+  })
+  it('never loads the skill of a tool that runs with the owner\'s organization sign-in, listed or not', () => {
+    const bound = skill('mail-com-example-mail-d4e5f6')
+    const policy: CapabilityPolicy = { ...LISTED_COMMANDS, allowedSkills: [bound.dirName] }
+    const options: Record<string, any> = {}
+    applyCapabilityPolicy(options, { policy, mode: 'strict', mcpServers: {}, dbMcpServers: null, keepFileTools: true, keepSkillTool: true })
+    const skills = turnSkillAccess([tool, bound], policy, 'strict', {
+      allowedRules: options.allowedTools ?? [],
+      disallowed: options.disallowedTools ?? [],
+      hooked: ['Skill', ...FILE_TOOLS],
+    }, [tool.path], [bound.path])
+    expect(call(skills, tool.dirName)).toEqual({ allow: true })
+    expect(call(skills, bound.dirName).allow).toBe(false)
+    expect(grantedSkillFolders(skills)).toEqual([tool.path])
+  })
+})
+
+describe('a message that would run a withheld skill', () => {
+  const withheld = [{ dirName: 'tickets-com-example-tickets-a1', name: 'tickets' }]
+  it('is recognized by either name, and nothing else is', () => {
+    expect(opensWithWithheldSkill('/tickets list mine', withheld)).toBe(true)
+    expect(opensWithWithheldSkill('  /tickets-com-example-tickets-a1', withheld)).toBe(true)
+    expect(opensWithWithheldSkill('/review this', withheld)).toBe(false)
+    expect(opensWithWithheldSkill('please /tickets', withheld)).toBe(false)
   })
 })

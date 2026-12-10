@@ -21,6 +21,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { runtimeAsarUnpackGlob } = require('./runtimes/dsh/manifest.cjs')
 const { createStagedArtifactsHook } = require('./scripts/release/staged-artifacts.cjs')
+const { validateExperimentalProduct } = require('./scripts/lib/experimental-product.cjs')
 
 const ROOT = __dirname
 const PRODUCT_FILE = path.join(ROOT, 'product.json')
@@ -45,6 +46,8 @@ function loadProduct() {
 }
 
 const product = loadProduct()
+const experimental = product.content.appId === 'com.halo.experimental'
+if (experimental) validateExperimentalProduct(product.content)
 
 function field(key) {
   const value = product.content[key]
@@ -70,6 +73,7 @@ function field(key) {
  */
 function resolvePublish() {
   const update = field('updateConfig')
+  if (update.provider === 'disabled') return null
 
   if (update.provider === 'generic') {
     if (!update.url) {
@@ -95,7 +99,7 @@ function resolvePublish() {
 
   throw new Error(
     `[electron-builder] ${product.name} has unknown updateConfig.provider ` +
-      `"${update.provider}" — expected "github" or "generic".`
+      `"${update.provider}" — expected "github", "generic", or "disabled".`
   )
 }
 
@@ -127,17 +131,68 @@ function resolveProviderFiles() {
  * resources/dsh-runtime until runtimes/dsh/build.mjs has run.
  */
 function resolveAsarUnpack(base) {
-  return [...new Set([...(base.asarUnpack || []), runtimeAsarUnpackGlob()])]
+  return [...new Set([...(base.asarUnpack || []), runtimeAsarUnpackGlob(),
+    'node_modules/@hello-halo/agent-sdk/dist/native/*.node',
+    'node_modules/@hello-halo/agent-sdk/dist/worker/entry.js*', 'out/main/worker/halo-setup.cjs'])]
+}
+
+function resolveCliSupportFiles() {
+  const { forbiddenPath, isSourceMapFile } = require('./scripts/lib/distribution-policy.cjs')
+  const files = product.content.cliTools?.supportFiles
+  if (files === undefined) return []
+  if (!Array.isArray(files) || files.length > 32) {
+    console.warn('[electron-builder] CLI support file list ignored', { field: 'cliTools.supportFiles' })
+    return []
+  }
+  const root = fs.realpathSync(ROOT)
+  return [...new Set(files.flatMap((entry, index) => {
+    const source = entry?.source
+    try {
+      if (typeof source !== 'string' || source.length > 512 || forbiddenPath(source)) throw new Error()
+      const segments = source.split('/')
+      let file = root
+      for (const [part, segment] of segments.entries()) {
+        if (!segment || /[\x00-\x1f<>:"|?*\\\[\]{}!]/.test(segment) || /[. ]$/.test(segment) ||
+            /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(segment)) throw new Error()
+        file = path.join(file, segment)
+        const stat = fs.lstatSync(file)
+        if (part < segments.length - 1 ? !stat.isDirectory() : !stat.isFile() || stat.size > 1024 * 1024) throw new Error()
+      }
+      if (path.relative(root, fs.realpathSync(file)).split(path.sep).join('/') !== source || isSourceMapFile(file)) throw new Error()
+      return [source]
+    } catch {
+      console.warn('[electron-builder] CLI support source ignored', { field: `cliTools.supportFiles[${index}].source` })
+      return []
+    }
+  }))]
 }
 
 const base = loadBaseConfig()
+const cliSupportFiles = resolveCliSupportFiles()
+const declaredResourceDirectories = product.content.trayIconDir ? [product.content.trayIconDir.replace(/^\.\//, '').replace(/\/$/, '')] : []
+
+// Staging copies the production dependency tree, so it runs only when a packager
+// reads the app directory, not when a script loads this file for product fields.
+let distributionStage
+function distributionDirectory() {
+  if (!distributionStage) {
+    const { prepareDistributionStaging } = require('./scripts/lib/distribution-staging.cjs')
+    const stage = prepareDistributionStaging(ROOT, [...resolveProviderFiles(), ...cliSupportFiles], declaredResourceDirectories)
+    process.once('exit', () => fs.rmSync(stage, { recursive: true, force: true }))
+    distributionStage = stage
+  }
+  return distributionStage
+}
 
 module.exports = {
   ...base,
-  asarUnpack: resolveAsarUnpack(base),
+  get directories() { return { ...base.directories, app: distributionDirectory() } },
+  asarUnpack: [...resolveAsarUnpack(base), ...cliSupportFiles],
   productName: field('name'),
+  protocols: [{ name: field('name'), schemes: [product.content.deepLinkScheme || 'halo'] }],
+  ...(experimental ? { extraMetadata: { version: field('version') } } : {}),
   appId: field('appId'),
   publish: resolvePublish(),
-  files: [...(base.files ?? []), ...resolveProviderFiles()],
+  files: [...(base.files ?? []), ...resolveProviderFiles(), ...cliSupportFiles, ...declaredResourceDirectories.map(dir => `${dir}/**/*`)],
   afterAllArtifactBuild: createStagedArtifactsHook(product.content)
 }

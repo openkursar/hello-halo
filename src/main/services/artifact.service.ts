@@ -276,11 +276,14 @@ export async function loadTreeChildren(
 
   try {
     const result = await loadDirectoryChildren(spaceId, dirPath, workDir)
-    console.log(`[Artifact] loadTreeChildren result: ${result.length} children for ${dirPath}`)
+    // Per request (the tree re-lists every open folder on refresh and window focus).
+    console.debug(`[Artifact] loadTreeChildren result: ${result.length} children for ${dirPath} (space ${spaceId})`)
     return result
   } catch (error) {
     console.error(`[Artifact] loadTreeChildren error:`, error)
-    return []
+    // A folder that cannot be read is not an empty one: the tree would replace
+    // what it shows with no children.
+    throw error
   }
 }
 
@@ -308,7 +311,6 @@ export async function releaseArtifactSpace(spaceId: string, clientId: string): P
  * Re-scans all loaded directories and broadcasts corrections.
  */
 export async function reconcileArtifacts(spaceId: string): Promise<void> {
-  console.log(`[Artifact] reconcileArtifacts for space: ${spaceId}`)
   await reconcileLoadedDirs(spaceId, 'artifact-api')
 }
 

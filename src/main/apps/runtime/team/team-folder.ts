@@ -23,7 +23,7 @@ import { mkdirSync } from 'fs'
 import { readdir, rm, stat } from 'fs/promises'
 import { join } from 'path'
 import type { TeamStore } from '../../team'
-import { isRemoteMember } from '../../../../shared/apps/team-types'
+import { isRemoteMember, type TeamFolderPaths } from '../../../../shared/apps/team-types'
 
 const LOG_TAG = '[TeamFolder]'
 
@@ -37,12 +37,7 @@ const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i
 // than this is judged; writes inside a sub-folder do not count.
 const PRUNE_MIN_AGE_MS = 60 * 60 * 1000
 
-export interface TeamFolderPaths {
-  /** The folder of this piece of work, shared by the members on this machine. */
-  shared: string
-  /** The caller's own sub-folder: the only place it publishes `team:` refs from. */
-  self: string
-}
+export type { TeamFolderPaths }
 
 export function teamFolderId(teamId: string, epochId: string): string {
   return createHash('sha256').update(`${teamId}\u0000${epochId}`).digest('hex').slice(0, FOLDER_ID_LENGTH)
@@ -65,6 +60,7 @@ interface RosterEntry {
   appId: string
   memberName: string
   addedAt: number
+  isTemporary?: boolean
 }
 
 /**
@@ -73,6 +69,7 @@ interface RosterEntry {
  * member that joined first keeps it and the later one is told apart by its app id.
  */
 export function memberFolderName(self: RosterEntry, roster: readonly RosterEntry[]): string {
+  if (self.isTemporary) return `participant-${createHash('sha256').update(self.appId).digest('hex').slice(0, 24)}`
   const suffix = self.appId.replace(/[^0-9A-Za-z]/g, '').slice(0, 8) || 'member'
   const base = sanitizeMemberName(self.memberName)
   if (!base) return suffix
@@ -82,7 +79,7 @@ export function memberFolderName(self: RosterEntry, roster: readonly RosterEntry
     other.addedAt < self.addedAt || (other.addedAt === self.addedAt && other.appId < self.appId)
   const taken = roster.some(
     (other) =>
-      other.appId !== self.appId && joinedEarlier(other) && sanitizeMemberName(other.memberName).toLowerCase() === key
+      !other.isTemporary && other.appId !== self.appId && joinedEarlier(other) && sanitizeMemberName(other.memberName).toLowerCase() === key
   )
   return taken ? `${base}-${suffix}` : base
 }
@@ -118,7 +115,7 @@ export function createTeamFolders(deps: {
 
   return {
     forMember(teamId, epochId, appId) {
-      const roster = store.listMembersByTeam(teamId)
+      const roster = store.listMembersByTeam(teamId, epochId)
       const self = roster.find((m) => m.appId === appId)
       if (!self) return null
       const shared = teamFolderDir(root, teamId, epochId)
@@ -135,7 +132,7 @@ export function createTeamFolders(deps: {
     ofTaskAssignee(teamId, epochId, taskId) {
       const task = store.getTaskById(taskId)
       if (!task?.assigneeAppId || task.teamId !== teamId || task.epochId !== epochId) return null
-      const roster = store.listMembersByTeam(teamId)
+      const roster = store.listMembersByTeam(teamId, epochId)
       const assignee = roster.find((m) => m.appId === task.assigneeAppId)
       if (!assignee || isRemoteMember(assignee)) return null
       return join(teamFolderDir(root, teamId, epochId), memberFolderName(assignee, roster))

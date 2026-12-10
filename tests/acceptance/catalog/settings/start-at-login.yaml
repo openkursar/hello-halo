@@ -1,0 +1,107 @@
+version: 1
+id: settings.start-at-login
+module: settings
+title:
+  en: Choose whether Halo opens at sign-in
+  zh: 决定登录系统时是否打开 Halo
+story:
+  en: My installed desktop app starts at sign-in by default. Once I turn it off, it stays off.
+  zh: 安装的桌面版默认随系统登录启动；我关闭后，它不会自行开启。
+basis: documented
+references:
+  - src/main/foundation/config.service.ts
+  - src/renderer/components/settings/SystemSection.tsx
+  - tests/e2e/specs/acceptance-start-at-login.spec.ts
+promises:
+  default:
+    en: The first launch after installing or upgrading to the version with this default enables the login item once. An already-enabled item is left alone. Launching at sign-in keeps the existing window behavior.
+    zh: 新装或升级到首次提供此默认行为的版本后，第一次打开会启用登录项；已启用的保持原样。随登录启动时的窗口行为不变。
+  choice:
+    en: Settings shows the system's login-item state. Turning it off in Halo or in the operating system keeps it off on later launches.
+    zh: Halo 设置显示系统登录项的实际状态。在 Halo 或操作系统关闭后，之后启动 Halo 不会重新开启。
+  scope:
+    en: This default applies only to the installed Windows desktop app and the macOS desktop app in Applications. Development, test, server and Linux runs do not register themselves at sign-in.
+    zh: 此默认行为只适用于 Windows 安装桌面版和位于“应用程序”目录的 macOS 桌面版。开发、测试、服务端和 Linux 不会自行登记登录项。
+scenarios:
+  - id: settings.start-at-login.switch
+    title:
+      en: Change the login item from Settings and see a later system change
+      zh: 在 Halo 里切换登录项，随后回到设置查看系统侧的更改
+    verifies: [choice]
+    platforms: &desktop [darwin, win32]
+    profiles: [fast]
+    evidence: integration
+    mode: none
+    automation: automated
+    preconditions:
+      - en: An isolated desktop app uses a simulated login item that is already enabled.
+        zh: 隔离的桌面应用连接到已开启的模拟登录项。
+    steps:
+      - en: Open System settings, turn startup off and then back on. Disable the item outside Halo and reopen Settings.
+        zh: 打开系统设置，把自启开关关闭后重新开启。在 Halo 外部停用登录项，然后重新打开设置。
+    expected:
+      - en: Each deliberate toggle changes the login item once. After the external change, the switch reads off and opening Settings does not enable the item again.
+        zh: 每次手动切换只更改一次登录项。外部关闭后，重新打开设置显示关闭，不会再次启用它。
+    notes:
+      en: The test substitutes Electron's login-item methods before Halo starts. On Windows the externally disabled item is still registered but cannot launch. This does not exercise an installer, change the host account or observe an OS sign-in.
+      zh: 测试在 Halo 启动前替换 Electron 的登录项接口。Windows 模拟系统停用后启动项还在，但不会启动。不运行安装程序、不改动当前系统账户，也不验证实际登录流程。
+  - id: settings.start-at-login.first-launch
+    title:
+      en: Start the installed app at the next sign-in without duplicating a login item
+      zh: 安装版在下次登录时启动，不重复登记已开启的登录项
+    verifies: [default, scope]
+    platforms: *desktop
+    profiles: [regression]
+    evidence: manual
+    mode: none
+    automation: manual
+    reason: &loginSession
+      en: Requires an installed release and a disposable OS account that can sign out and back in.
+      zh: 需要正式安装的版本和可注销后重新登录的专用系统账户。
+    variants:
+      installation: [fresh, upgrade]
+      existing-item: [off, on]
+    steps:
+      - en: Install the desktop release (in Applications on macOS), or upgrade from the previous version retaining its profile. Start with the login item in the specified state. Open Halo for the first time on this version and inspect the system's startup items; then quit Halo and sign out and back in.
+        zh: 新装桌面版（macOS 放在“应用程序”），或保留原配置从旧版升级。按场景准备登录项状态，首次打开新版，查看系统启动项；退出 Halo，注销并重新登录。
+    expected:
+      - en: An off item becomes enabled, and an already-enabled item is neither replaced nor duplicated. Halo starts at sign-in with the same window behavior as when startup was enabled manually.
+        zh: 原本关闭的登录项变为启用；已启用的不会被替换，也不会增加第二项。登录后 Halo 自动启动，窗口行为与过去手动开启自启时一致。
+  - id: settings.start-at-login.stays-off
+    title:
+      en: Keep a later opt-out through relaunch and sign-in
+      zh: 在应用内或系统里关闭后，重开应用和重新登录均保留选择
+    verifies: [choice]
+    platforms: *desktop
+    profiles: [regression]
+    evidence: manual
+    mode: none
+    automation: manual
+    reason: *loginSession
+    variants:
+      disabled-in: [halo, system]
+    steps:
+      - en: After the default has been applied, turn the item off in the indicated place. Quit and manually reopen Halo, inspect both settings, quit again and sign out and back in.
+        zh: 默认开启后，在指定位置关闭。退出后手动再打开 Halo，核对应用和系统设置，再退出、注销并重新登录。
+    expected:
+      - en: Both settings remain off. Halo does not start at the next sign-in.
+        zh: 两处设置保持关闭，下次登录系统时 Halo 不会自行启动。
+  - id: settings.start-at-login.exclusions
+    title:
+      en: Run outside an eligible desktop installation without changing startup items
+      zh: 在不适用的环境中启动，不改动系统登录项
+    verifies: [scope]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: manual
+    mode: none
+    automation: manual
+    reason:
+      en: Requires disposable system accounts with the applicable distributions and launch modes.
+      zh: 需要在专用系统账户中准备相应发行包和运行模式。
+    steps:
+      - en: With no login item enabled, run the development, test and server modes. On Linux also start the packaged desktop app; on macOS open the desktop app from outside Applications. Check the system startup entries after each run.
+        zh: 从没有启用登录项的状态分别运行开发、测试及服务端模式；Linux 同时验证打包桌面版，macOS 同时验证从“应用程序”之外打开的桌面版。每次启动后都检查系统登录项。
+    expected:
+      - en: None of these runs registers Halo to start at sign-in.
+        zh: 这些运行方式均不会登记 Halo 为登录启动项。

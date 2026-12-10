@@ -6,6 +6,7 @@ const conversationGenerations = new Map<string, number>()
 import { createContext, useContext, useMemo } from 'react'
 import { create } from 'zustand'
 import { api } from '../api'
+import { usePeopleViewStore } from './people-view.store'
 import { useTeamViewPrefsStore } from './team-view-prefs.store'
 import { useNotificationStore } from './notification.store'
 import { requestUpdateCheck } from '../services/request-update-check'
@@ -29,6 +30,7 @@ import type {
   TeamEpochSummary,
   EpochBoard,
   TeamConversation,
+  TeamRunResult,
 } from '../../shared/apps/team-types'
 import { isRemoteMember } from '../../shared/apps/team-types'
 
@@ -173,6 +175,8 @@ export interface TeamState {
   dissolveTeam: (teamId: string) => Promise<boolean>
   /** Leave a joined office (joiner): removes this node's local shadow of it. */
   leaveOffice: (teamId: string) => Promise<boolean>
+  /** Take one of this computer's digital humans out of a joined office; the others stay. */
+  withdrawMember: (teamId: string, appId: string) => Promise<boolean>
   addMember: (teamId: string, member: TeamMemberInput) => Promise<boolean>
   /** Rewrite what one of your own members does here, and what teammates may ask of it. */
   updateMember: (teamId: string, appId: string, input: UpdateTeamMemberInput) => Promise<boolean>
@@ -182,7 +186,7 @@ export interface TeamState {
   setEdges: (teamId: string, edges: TeamEdge[]) => Promise<boolean>
 
   // ── Run control ──────────────────────────
-  runTeam: (teamId: string) => Promise<boolean>
+  runTeam: (teamId: string) => Promise<TeamRunResult | null>
   pauseTeam: (teamId: string) => Promise<boolean>
 
   /** Keep a temporary collaboration as a persistent team. */
@@ -372,10 +376,16 @@ export const useTeamStore = create<TeamState>((set, get) => ({
 
   fetchTeams: async (spaceId) => {
     set({ isLoadingList: true, error: null })
+    const selectedTeam = usePeopleViewStore.getState().team
     try {
       const res = await api.teamList(spaceId)
       if (res.success && Array.isArray(res.data)) {
-        set({ teams: res.data as TeamListItem[] })
+        const teams = res.data as TeamListItem[]
+        set({ teams })
+        const prefs = usePeopleViewStore.getState()
+        if (!spaceId && selectedTeam && prefs.team === selectedTeam && !teams.some(team => team.id === selectedTeam)) {
+          prefs.setFilters({ team: '' })
+        }
       } else {
         set({ error: (res.error as string) || i18n.t('Couldn\u2019t load your teams. Please try again.') })
       }
@@ -645,11 +655,7 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     try {
       const res = await api.teamDissolve(teamId)
       if (res.success) {
-        set(s => ({
-          teams: s.teams.filter(t => t.id !== teamId),
-          currentTeamId: s.currentTeamId === teamId ? null : s.currentTeamId,
-          detail: s.currentTeamId === teamId ? null : s.detail,
-        }))
+        get().applyTeamUpdated({ teamId, removed: true })
         return true
       }
       return false
@@ -663,16 +669,41 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     try {
       const res = await api.teamLeaveOffice(teamId)
       if (res.success) {
-        set(s => ({
-          teams: s.teams.filter(t => t.id !== teamId),
-          currentTeamId: s.currentTeamId === teamId ? null : s.currentTeamId,
-          detail: s.currentTeamId === teamId ? null : s.detail,
-        }))
+        get().applyTeamUpdated({ teamId, removed: true })
         return true
       }
       return false
     } catch (err) {
       console.error('[TeamStore] leaveOffice error:', err)
+      return false
+    }
+  },
+
+  withdrawMember: async (teamId, appId) => {
+    try {
+      const name = detailOf(get(), teamId)?.members.find(m => m.appId === appId)?.memberName ?? ''
+      const res = await api.teamLeaveOffice(teamId, [appId])
+      if (res.success) {
+        // The row goes when the team's roster says so; the event it raises reloads again.
+        await get().loadDetail(teamId)
+        return true
+      }
+      // It left already, or the team did: nothing to say, show what is there now.
+      if (res.error === 'MEMBER_NOT_FOUND' || res.error === 'NOT_JOINED') {
+        await get().loadDetail(teamId)
+        return false
+      }
+      notifyError(
+        i18n.t('Could not remove {{name}} from the team', { name }),
+        res.error === 'OFFICE_UNREACHABLE'
+          ? i18n.t('This team can’t be reached right now — its owner may be offline. Try again later.')
+          : res.error === 'DESKTOP_ONLY'
+            ? i18n.t('Taking a digital human out of a team is only available in the desktop app.')
+            : undefined,
+      )
+      return false
+    } catch (err) {
+      console.error('[TeamStore] withdrawMember error:', err)
       return false
     }
   },
@@ -757,30 +788,18 @@ export const useTeamStore = create<TeamState>((set, get) => ({
       const res = await api.teamSaveCollab(teamId, name)
       if (res.success) {
         await get().loadTeams()
-        // The ephemeral workbench showed the collaboration's single room
-        // implicitly (it ignores the selection). Once saved, the Teams page
-        // routes by selection, so every surface showing this team reselects the
-        // room and records it as the team's last task — otherwise the Teams page
-        // lands in the blank new-task state and the conversation "disappears".
-        // A canvas tab keeps showing the room regardless (see TeamView).
+        // The source tab keeps its room; the Teams page opens ready for new work.
         if (get().currentTeamId === teamId || get().views[teamId]) {
           await get().loadDetail(teamId)
           await get().loadConversations(teamId)
         }
-        if (get().currentTeamId === teamId && !get().selectedConversationId) {
-          const room = get().conversations.find(c => c.kind === 'collab')
-          if (room) get().selectConversation(room.epochId)
-        }
-        const view = get().views[teamId]
-        if (view && !view.selectedConversationId) {
-          const room = view.conversations.find(c => c.kind === 'collab')
-          if (room) get().selectViewConversation(teamId, room.epochId)
-        }
         return true
       }
+      notifyError(i18n.t('Could not save the change.'), String(res.error || i18n.t('Please try again.')))
       return false
     } catch (err) {
       console.error('[TeamStore] saveCollab error:', err)
+      notifyError(i18n.t('Could not save the change.'), String((err as Error)?.message ?? err))
       return false
     }
   },
@@ -790,23 +809,22 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   runTeam: async (teamId) => {
     try {
       const res = await api.teamRun(teamId)
-      if (res.success) {
+      if (res.success && res.data?.epochId) {
         set(s => ({
           teams: s.teams.map(t => t.id === teamId ? { ...t, status: 'running' } : t),
           detail: s.detail && s.detail.team.id === teamId
             ? { ...s.detail, team: { ...s.detail.team, status: 'running' } }
             : s.detail,
         }))
-        // Pull fresh detail so the board reflects the lead waking up.
-        void get().loadDetail(teamId)
-        return true
+        await Promise.all([get().loadDetail(teamId), get().loadConversations(teamId)])
+        return res.data
       }
       notifyError(i18n.t('Could not start the team'), (res.error as string) || undefined)
-      return false
+      return null
     } catch (err) {
       console.error('[TeamStore] runTeam error:', err)
       notifyError(i18n.t('Could not start the team'), String((err as Error)?.message ?? err))
-      return false
+      return null
     }
   },
 
@@ -880,6 +898,8 @@ export const useTeamStore = create<TeamState>((set, get) => ({
           duration: 6000,
         })
       }
+      const prefs = usePeopleViewStore.getState()
+      if (prefs.team === teamId) prefs.setFilters({ team: '' })
       set(s => ({
         teams: s.teams.filter(t => t.id !== teamId),
         currentTeamId: s.currentTeamId === teamId ? null : s.currentTeamId,

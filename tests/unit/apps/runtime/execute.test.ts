@@ -22,6 +22,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import * as engineSelection from '../../../../src/main/apps/runtime/engine-selection'
 
 // ── Agent SDK + electron-touching dependencies (mirrors runtime.test.ts) ──
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
@@ -64,34 +65,37 @@ vi.mock('../../../../src/main/services/agent/sdk-config', () => ({
   // Echoes back the caller's `mcpServers` (built by execute.ts from declared
   // requires + always-on built-ins) instead of a fixed `{}` — that merge is
   // exactly what the MCP-wiring tests below observe.
-  buildUserSessionSdkOptions: vi.fn((opts: { mcpServers?: Record<string, unknown> }) => ({
+  buildUserSessionSdkOptions: vi.fn((opts: { mcpServers?: Record<string, unknown>; engineId?: string }) => ({
+    engineId: opts.engineId,
     model: 'test-model',
     cwd: '/tmp/test',
     maxTurns: 999,
     systemPrompt: '',
     mcpServers: opts.mcpServers ?? {},
   })),
+  captureToolsetExecutionOptions: vi.fn((_options: unknown, engineId: string, servers: object) => ({
+    engineId, collaborationEnabled: true, mcpServerNames: Object.keys(servers),
+  })),
 }))
 
 vi.mock('../../../../src/main/foundation/config.service', () => ({
   getConfig: vi.fn().mockReturnValue({ agent: {}, notificationChannels: {} }),
+  onAgentConfigChange: vi.fn(),
+  onNetworkConfigChange: vi.fn(),
+  onAiSourcesConfigChange: vi.fn(),
   resolveClaudeConfigDir: vi.fn().mockReturnValue('/tmp/cc-config'),
 }))
 
 vi.mock('../../../../src/main/apps/manager', () => ({
-  getAppManager: vi.fn(() => ({ getAppWorkDir: () => '/tmp/app-1' })),
+  getAppManager: vi.fn(() => ({ getApp: vi.fn(), getAppWorkDir: () => '/tmp/app-1' })),
 }))
 vi.mock('../../../../src/main/apps/runtime/execution-environment', () => ({
   resolveExecutionEnvironment: vi.fn(() => ({
     spaceId: 'space-1', spacePath: '/tmp/space-1', workDir: '/tmp/space-1', memoryDir: '/tmp/app-1',
   })),
-  validateExecutionEnvironment: vi.fn(),
-  validateEnvironmentConnections: vi.fn(),
+  validateExecutionEnvironment: vi.fn(environment => environment),
+  validateEnvironmentConnections: vi.fn(() => ({ changed: false, changedSpecIds: [] })),
   missingConnections: vi.fn(() => []),
-}))
-vi.mock('../../../../src/main/apps/runtime/person-context-tool', () => ({
-  createPersonContextMcpServer: vi.fn(() => ({ name: 'halo-person-context' })),
-  personContextPrompt: vi.fn(() => ''),
 }))
 
 vi.mock('../../../../src/main/services/space.service', () => ({
@@ -126,6 +130,12 @@ vi.mock('../../../../src/main/services/official-docs-mcp', () => ({
   })),
 }))
 
+vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  organizationMailboxSignIn: () => undefined,
+  calendarOffered: () => false,
+  listMailAccounts: async () => [],
+  mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
+}))
 vi.mock('../../../../src/main/services/email-mcp', () => ({
   createEmailMcpServer: vi.fn().mockReturnValue(null),
 }))
@@ -147,6 +157,20 @@ vi.mock('../../../../src/main/apps/runtime/app-chat-sink', () => ({
 
 // Keep the public surface limited to the runtime's references and session lifecycle.
 vi.mock('../../../../src/main/services/agent', async () => ({
+  ...(await import('../../../../src/main/services/agent/sdk-config')),
+  ...(await import('../../../../src/main/services/agent/resolved-sdk')),
+  ...(await vi.importActual('../../../../src/main/services/agent/engine-handoff')),
+  ...(await import('../../../../src/main/services/agent/execution')),
+  ...(await vi.importActual('../../../../src/main/services/agent/working-dir')),
+  waitForSessionCleanup: vi.fn((await vi.importActual<typeof import('../../../../src/main/services/agent/space-maintenance')>(
+    '../../../../src/main/services/agent/space-maintenance',
+  )).waitForSessionCleanup),
+  ensureEngineAvailable: vi.fn(async () => {}),
+  getLegacyEngine: () => 'halo',
+  resolveHistoricalEngine: (engine: string) => engine,
+  hasLiveTurn: () => false,
+  resolveDefaultEngine: async () => 'halo',
+  toEngineSystemPrompt: (prompt: string) => prompt,
   formatReferencesBlock: (await vi.importActual<typeof import('../../../../src/main/services/agent/references')>(
     '../../../../src/main/services/agent/references',
   )).formatReferencesBlock,
@@ -154,6 +178,15 @@ vi.mock('../../../../src/main/services/agent', async () => ({
     '../../../../src/main/services/agent/local-connection',
   )).explainEngineError,
   ...(await import('../../../../src/main/services/agent/session-manager')),
+  getSessionEngineId: () => undefined,
+  orgConversationKey: (spaceId: string, id: string) => `${spaceId}:${id}`,
+  prepareOrgReminder: () => ({ context: '', delivered: () => undefined }),
+}))
+
+// Every run holds Operate Halo; its server is built by its own module and tested there.
+vi.mock('../../../../src/main/services/api-ref', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../src/main/services/api-ref')>()),
+  createApiRefMcpServer: () => ({ _isMcpServer: true, name: 'halo-api-ref' }),
 }))
 
 // The fake session used by createSession — swapped per test via nextSession.
@@ -185,9 +218,14 @@ vi.mock('../../../../src/main/apps/runtime/memory-control', () => ({
 // Captures the escalation callback so a test can raise one mid-stream, the way
 // the real tool handler does from inside the turn.
 let raiseEscalation: ((entryId: string) => void) | undefined
+let reportSaved: (() => void) | undefined
+let reportContext: { canComplete?: () => boolean } | undefined
 vi.mock('../../../../src/main/apps/runtime/report-tool', () => ({
   createReportToolServer: vi.fn((_store: unknown, _ctx: unknown, onEscalation?: (id: string) => void) => {
-    raiseEscalation = onEscalation
+    reportContext = _ctx as { canComplete?: () => boolean }
+    const saved = (_ctx as { onReported?: () => void }).onReported
+    raiseEscalation = entryId => { saved?.(); onEscalation?.(entryId) }
+    reportSaved = saved
     return { name: 'halo-report', _isMcpServer: true }
   }),
 }))
@@ -201,7 +239,6 @@ vi.mock('../../../../src/main/apps/runtime/notify-tool', () => ({
 vi.mock('../../../../src/main/apps/runtime/notify-availability', () => ({
   resolveNotifyAvailability: vi.fn().mockReturnValue({
     channelsConfigured: false,
-    emailChannelConfigured: false,
     imContactsAvailable: false,
     notifyBotAvailable: false,
     anyNotifyToolAvailable: false,
@@ -221,6 +258,11 @@ vi.mock('../../../../src/main/apps/runtime/im-auto-sync', () => ({
 }))
 
 vi.mock('../../../../src/main/apps/runtime/session-store', () => ({
+  saveChatEngineRouting: (_space: string, _app: string, _run: string, engineId: string, state: any = {}) => state.sessionId || state.binding || state.routingEngine ? state : { routingEngine: engineId },
+  loadChatEngineState: vi.fn(() => ({})),
+  saveChatEngineBinding: vi.fn(() => true),
+  resolveTranscriptPath: () => undefined,
+  readChatHandoffHistory: () => ({ messages: [], truncated: false }),
   openSessionWriter: vi.fn(() => ({
     writeTrigger: vi.fn(),
     writeEvent: vi.fn(),
@@ -242,7 +284,9 @@ vi.mock('../../../../src/main/apps/runtime/prompt', () => ({
 }))
 
 import { executeRun } from '../../../../src/main/apps/runtime/execute'
-import { ENGINE_STOP_GRACE_MS } from '../../../../src/main/apps/runtime/engine-stop'
+import { registerAppBridge } from '../../../../src/main/services/app-bridge'
+import type { ExecutionWorkHost } from '../../../../src/main/services/agent'
+import { ENGINE_STOP_GRACE_MS } from '../../../../src/main/services/agent/execution'
 import { finalizeMemoryAfterTurn, prepareMemoryForTurn, loadSpaceTopicsForTurn, appMemorySettings } from '../../../../src/main/apps/runtime/turn/memory-lifecycle'
 import { generatePromptInstructions } from '../../../../src/main/platform/memory'
 import { buildAppSystemPrompt, buildInitialMessage } from '../../../../src/main/apps/runtime/prompt'
@@ -257,8 +301,12 @@ import {
   unregisterActiveSession,
   closeV2Session,
 } from '../../../../src/main/services/agent/session-manager'
-import { missingConnections, resolveExecutionEnvironment } from '../../../../src/main/apps/runtime/execution-environment'
-import { openSessionWriter } from '../../../../src/main/apps/runtime/session-store'
+import { getAppManager } from '../../../../src/main/apps/manager'
+import { missingConnections, resolveExecutionEnvironment, validateExecutionEnvironment, validateEnvironmentConnections } from '../../../../src/main/apps/runtime/execution-environment'
+import { WORKSPACE_NOTICE_TEXT } from '../../../../src/shared/transcript'
+import { WorkingDirectoryUnavailableError } from '../../../../src/main/services/agent'
+import { openSessionWriter, loadChatEngineState, saveChatEngineBinding } from '../../../../src/main/apps/runtime/session-store'
+import { ensureEngineAvailable, waitForSessionCleanup } from '../../../../src/main/services/agent'
 import { createScopedBrowserContext } from '../../../../src/main/services/ai-browser'
 
 // ============================================
@@ -300,6 +348,7 @@ class FakeSession {
       if (throwOnStream) throw throwOnStream
       for (const m of script) {
         yielded.push(m)
+        if (m.type === 'assistant' && JSON.stringify(m).includes('mcp__halo-report__report_to_user')) reportSaved?.()
         yield m
         onYield?.(m)
       }
@@ -338,6 +387,7 @@ function makeStore() {
     getRun: vi.fn(),
     getEntry: vi.fn(),
     pinRunEnvironment: vi.fn(),
+    replaceRunEnvironment: vi.fn(),
     insertRun: vi.fn(),
     completeRun: vi.fn(),
     updateRunSessionId: vi.fn(),
@@ -353,6 +403,7 @@ function makeMemory() {
 }
 
 function assistantReport(): SdkMessage {
+  reportSaved?.()
   return {
     type: 'assistant',
     message: {
@@ -403,6 +454,199 @@ describe('executeRun — guards', () => {
     await expect(
       executeRun({ app, trigger: baseTrigger, store: makeStore(), memory: makeMemory() }),
     ).rejects.toBeInstanceOf(RunExecutionError)
+  })
+})
+
+describe('executeRun — environment preparation', () => {
+  beforeEach(() => {
+    nextSession = new FakeSession({ script: [assistantReport()] })
+    vi.mocked(createSession).mockClear()
+    vi.mocked(acquireV2Session).mockClear()
+    vi.mocked(getApiCredentialsForSelection).mockClear()
+    vi.mocked(finalizeMemoryAfterTurn).mockClear()
+    vi.mocked(openSessionWriter).mockClear()
+  })
+
+  it('records a workspace resolution failure as a failed run and activity before any model or memory work', async () => {
+    vi.mocked(resolveExecutionEnvironment).mockImplementationOnce(() => { throw new Error('Work space is unavailable for app app-1') })
+    const store = makeStore()
+    const onRunStarted = vi.fn()
+    const result = await executeRun({ app: makeApp(), trigger: baseTrigger, store, memory: makeMemory(), onRunStarted })
+
+    expect(result.outcome).toBe('error')
+    expect(result.errorMessage).toBe('Work space is unavailable for app app-1')
+    expect(store.insertRun).toHaveBeenCalledWith(expect.objectContaining({ runId: result.runId, status: 'running' }))
+    expect(store.completeRun).toHaveBeenCalledWith(result.runId, expect.objectContaining({ status: 'error', errorMessage: result.errorMessage }))
+    expect(store.insertEntry).toHaveBeenCalledWith(expect.objectContaining({
+      runId: result.runId, type: 'run_error', content: expect.objectContaining({ error: result.errorMessage }),
+    }))
+    expect(store.insertRun.mock.invocationCallOrder[0]).toBeLessThan(store.completeRun.mock.invocationCallOrder[0])
+    expect(onRunStarted).toHaveBeenCalledWith(expect.objectContaining({ runId: result.runId, isResuming: false }))
+    expect(getApiCredentialsForSelection).not.toHaveBeenCalled()
+    expect(createSession).not.toHaveBeenCalled()
+    expect(acquireV2Session).not.toHaveBeenCalled()
+    expect(openSessionWriter).not.toHaveBeenCalled()
+    expect(finalizeMemoryAfterTurn).not.toHaveBeenCalled()
+  })
+
+  it('records a missing working directory without creating a replacement native session', async () => {
+    vi.mocked(validateExecutionEnvironment).mockImplementationOnce(() => { throw new WorkingDirectoryUnavailableError('/missing-work', 'space-1') })
+    const store = makeStore()
+    const emitEntry = vi.fn()
+    const result = await executeRun({ app: makeApp(), trigger: baseTrigger, store, memory: makeMemory(), emitEntry })
+
+    expect(result.outcome).toBe('error')
+    expect(store.insertRun).toHaveBeenCalledWith(expect.objectContaining({ runId: result.runId, environment: expect.objectContaining({ spaceId: 'space-1' }) }))
+    expect(store.completeRun).toHaveBeenCalledWith(result.runId, expect.objectContaining({ status: 'error' }))
+    expect(emitEntry).toHaveBeenCalledWith(expect.objectContaining({ runId: result.runId, type: 'run_error', content: expect.objectContaining({ error: result.errorMessage }) }))
+    expect(getApiCredentialsForSelection).not.toHaveBeenCalled()
+    expect(createSession).not.toHaveBeenCalled()
+    expect(acquireV2Session).not.toHaveBeenCalled()
+    expect(openSessionWriter).not.toHaveBeenCalled()
+  })
+
+  it.each(['continue_followup', 'escalation_followup'] as const)('%s recovers through the current installed person while retaining the original run and native session', async type => {
+    const current = makeApp({ spaceId: 'current-space' })
+    const manager = { getApp: vi.fn(() => current), getAppWorkDir: vi.fn(() => '/current-memory') }
+    vi.mocked(getAppManager).mockReturnValueOnce(manager as never)
+    const previous = { spaceId: 'deleted-space', spacePath: '/deleted-storage', workDir: '/deleted-work', memoryDir: '/deleted-memory' }
+    const recovered = { spaceId: 'current-space', spacePath: '/current-storage', workDir: '/current-work', memoryDir: '/current-memory' }
+    vi.mocked(validateExecutionEnvironment).mockImplementationOnce((environment, recovery) => {
+      expect(environment).toBe(previous)
+      expect(recovery).toMatchObject({ app: current, manager })
+      recovery?.onRecovered?.(recovered)
+      return recovered
+    })
+    vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
+    const store = makeStore()
+    store.getRun.mockReturnValue({ environment: previous, sessionId: 'original-native' })
+    const trigger = type === 'continue_followup'
+      ? { type, description: 'Continue', continue: { sessionId: 'original-native' } }
+      : { type, description: 'Answer', escalation: { sessionId: 'original-native', originalQuestion: 'Proceed?', userResponse: { ts: 1, text: 'yes' } } }
+    const result = await executeRun({ app: makeApp({ spaceId: 'stale-default-space' }), trigger, store, memory: makeMemory(), existingRunId: 'original-run', existingSessionKey: 'original-thread' })
+
+    expect(result.outcome).toBe('useful')
+    expect(result.runId).toBe('original-run')
+    expect(result.sessionKey).toBe('original-thread')
+    expect(manager.getApp).toHaveBeenCalledWith('app-1')
+    expect(store.replaceRunEnvironment).toHaveBeenCalledWith('original-run', recovered)
+    expect(vi.mocked(acquireV2Session).mock.calls[0].slice(0, 5)).toEqual(['current-space', 'original-thread', expect.any(Object), 'original-native', '/current-work'])
+    expect(openSessionWriter).toHaveBeenCalledWith('/current-storage', 'app-1', 'original-run')
+    expect(store.insertRun).not.toHaveBeenCalled()
+    expect(createSession).not.toHaveBeenCalled()
+  })
+})
+
+describe('executeRun — environment changes', () => {
+  beforeEach(() => {
+    nextSession = new FakeSession({ script: [assistantReport()] })
+    vi.mocked(openSessionWriter).mockClear()
+  })
+
+  it.each(['changed', 'legacy pending'] as const)('continues without a transcript notice for a %s connection', async state => {
+    const environment = {
+      spaceId: 'space-1', spacePath: '/tmp/space-1', workDir: '/tmp/space-1', memoryDir: '/tmp/app-1',
+      mcpBindings: { docs: state === 'changed' ? 'original' : 'current' },
+      ...(state === 'legacy pending' ? { pendingConnectionNotice: true } : {}),
+    }
+    vi.mocked(resolveExecutionEnvironment).mockReturnValueOnce(environment)
+    if (state === 'changed') {
+      vi.mocked(validateEnvironmentConnections).mockImplementationOnce(current => {
+        current.mcpBindings = { docs: 'current' }
+        return { changed: true, changedSpecIds: ['docs'] }
+      })
+    }
+    const writeTrigger = vi.fn()
+    vi.mocked(openSessionWriter).mockReturnValueOnce({ writeTrigger, writeEvent: vi.fn() } as never)
+    const store = makeStore()
+
+    const result = await executeRun({ app: makeApp(), trigger: baseTrigger, store, memory: makeMemory() })
+
+    expect(result.outcome).toBe('useful')
+    expect(writeTrigger.mock.calls.map(call => call[0])).toEqual(['INITIAL MESSAGE'])
+    if (state === 'changed') {
+      expect(store.replaceRunEnvironment.mock.calls).toEqual([[result.runId, { ...environment, mcpBindings: { docs: 'current' } }]])
+    } else {
+      expect(store.replaceRunEnvironment).not.toHaveBeenCalled()
+    }
+    expect(nextSession.send).toHaveBeenCalledWith('INITIAL MESSAGE')
+  })
+
+  it.each(['deleted', 'missing'] as const)('records a %s workspace notice once, tells the model and clears it after persistence', async kind => {
+    const environment = { spaceId: 'space-1', spacePath: '/tmp/space-1', workDir: '/tmp/space-1', memoryDir: '/tmp/app-1', pendingWorkspaceNotice: { kind } }
+    vi.mocked(resolveExecutionEnvironment).mockReturnValueOnce(environment)
+    const writeTrigger = vi.fn((..._args: unknown[]) => ({ timestamp: '2026-11-17T00:00:00.000Z', inputId: 'workspace-notice' }))
+    vi.mocked(openSessionWriter).mockReturnValueOnce({ writeTrigger, writeEvent: vi.fn() } as never)
+    const saved: unknown[] = []
+    const store = makeStore()
+    store.replaceRunEnvironment.mockImplementation((_id: string, value: object) => saved.push({ ...value }))
+
+    const result = await executeRun({ app: makeApp(), trigger: baseTrigger, store, memory: makeMemory() })
+
+    expect(result.outcome).toBe('useful')
+    expect(writeTrigger.mock.calls[0]).toEqual([WORKSPACE_NOTICE_TEXT[kind], undefined, undefined, { source: 'workspace-notice' }])
+    expect(writeTrigger.mock.calls[1][0]).toBe('INITIAL MESSAGE')
+    expect(environment).not.toHaveProperty('pendingWorkspaceNotice')
+    expect(saved.at(-1)).not.toHaveProperty('pendingWorkspaceNotice')
+    const sent = String(nextSession.send.mock.calls[0][0])
+    expect(sent.startsWith('[Workspace changed]\n')).toBe(true)
+    expect(sent.endsWith('\n\nINITIAL MESSAGE')).toBe(true)
+  })
+
+  it('leaves workspace model context pending when a continued run sends a slash command', async () => {
+    const environment = { spaceId: 'space-1', spacePath: '/tmp/space-1', workDir: '/tmp/space-1', memoryDir: '/tmp/app-1', pendingWorkspaceNotice: { kind: 'deleted' as const } }
+    const store = makeStore()
+    store.getRun.mockReturnValue({ environment })
+    vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
+    const writeTrigger = vi.fn(() => ({ timestamp: 'now', inputId: 'workspace-notice' }))
+    vi.mocked(openSessionWriter).mockReturnValueOnce({ writeTrigger, writeEvent: vi.fn() } as never)
+    await executeRun({ app: makeApp(), store, memory: makeMemory(), existingRunId: 'old-run', existingSessionKey: 'old-thread',
+      trigger: { type: 'continue_followup', description: 'Continue', continue: { sessionId: 'original-native', userMessage: '/compact', interactive: true } } })
+    expect(nextSession.send).toHaveBeenCalledWith('/compact')
+    expect(environment.pendingWorkspaceNotice).toEqual({ kind: 'deleted', recorded: true })
+  })
+
+})
+
+describe('executeRun — per-person engines', () => {
+  it.each(['halo', 'anthropic', 'codex', 'dsh'] as const)('uses %s for credentials, prompt and session creation', async engineId => {
+    const prepare = vi.spyOn(engineSelection, 'prepareAppEngineSession')
+    nextSession = new FakeSession({ script: [systemInit('engine-session'), assistantReport()] })
+    vi.mocked(createSession).mockClear()
+    vi.mocked(resolveCredentialsForSdk).mockClear()
+    vi.mocked(saveChatEngineBinding).mockClear()
+    const result = await executeRun({ app: makeApp({ userOverrides: { engineId } }), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
+    expect(result.outcome).toBe('useful')
+    expect(resolveCredentialsForSdk).toHaveBeenCalledWith(expect.anything(), undefined, engineId)
+    expect(vi.mocked(buildAppSystemPrompt).mock.calls.at(-1)?.[0]).not.toHaveProperty('engineId')
+    expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ engineId }))
+    expect(saveChatEngineBinding).toHaveBeenCalledWith('/tmp/space-1', 'app-1', result.runId, { version: 1, engineId, sessionId: 'engine-session' }, { routingEngine: engineId })
+    expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ engineId, explicitEngine: true }))
+    prepare.mockRestore()
+  })
+
+  it('fails an unavailable explicit engine before credentials or a replacement session', async () => {
+    vi.mocked(createSession).mockClear()
+    vi.mocked(getApiCredentialsForSelection).mockClear()
+    vi.mocked(ensureEngineAvailable).mockRejectedValueOnce(new Error('Claude Code is unavailable'))
+    const result = await executeRun({ app: makeApp({ userOverrides: { engineId: 'anthropic' } }), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
+    expect(result.outcome).toBe('error')
+    expect(result.errorMessage).toContain('Claude Code is unavailable')
+    expect(createSession).not.toHaveBeenCalled()
+    expect(getApiCredentialsForSelection).not.toHaveBeenCalled()
+  })
+
+  it('continues an existing task with its bound engine after the default changes', async () => {
+    nextSession = new FakeSession({ script: [systemInit('saved-cc-session'), assistantReport()] })
+    vi.mocked(acquireV2Session).mockClear()
+    vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
+    vi.mocked(loadChatEngineState).mockReturnValueOnce({ sessionId: 'saved-cc-session', binding: { version: 1, engineId: 'anthropic', sessionId: 'saved-cc-session' } })
+    const store = makeStore()
+    store.getRun.mockReturnValue({ environment: { spaceId: 'space-1', spacePath: '/tmp/space-1', workDir: '/tmp/space-1', memoryDir: '/tmp/app-1' } })
+    const result = await executeRun({ app: makeApp(), trigger: { type: 'continue_followup', description: 'Continue', continue: { sessionId: 'saved-cc-session' } }, existingRunId: 'old-run', existingSessionKey: 'old-thread', store, memory: makeMemory() })
+    expect(result.outcome).toBe('useful')
+    expect(vi.mocked(acquireV2Session).mock.calls[0].slice(0, 5)).toEqual(['space-1', 'old-thread', expect.objectContaining({ engineId: 'anthropic', strictNativeResume: true }), 'saved-cc-session', '/tmp/space-1'])
+    expect(vi.mocked(acquireV2Session).mock.calls[0][9]).toMatchObject({ streamOwner: 'caller', recoverNativeSession: expect.any(Function) })
   })
 })
 
@@ -470,6 +714,21 @@ describe('executeRun — completion branches', () => {
     )
   })
 
+  it('records a failed model request the engine told as an assistant message as the error, never as output', async () => {
+    const reason = 'Anthropic API error (403): OAuth authentication is currently not allowed for this organization.'
+    nextSession = new FakeSession({
+      script: [
+        assistantReport(),
+        { type: 'assistant', error: 'authentication_failed', message: { model: '<synthetic>', content: [{ type: 'text', text: reason }] } },
+        { type: 'result', subtype: 'error_during_execution', is_error: true, result: reason },
+      ],
+    })
+    const result = await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
+    expect(result.outcome).toBe('error')
+    expect(result.errorMessage).toBe(reason)
+    expect(result.finalText).toBe('All done.')
+  })
+
   it('adds up what the model processed over the run, cache included, beside the input and output total', async () => {
     const usage = (input: number, output: number, cacheRead: number, cacheWrite: number) => ({
       type: 'result',
@@ -497,7 +756,7 @@ describe('executeRun — completion branches', () => {
       script: [assistantReport(), { type: 'result', is_error: true, result: 'API Error: Unable to connect to API (EACCES)' }],
     })
 
-    const result = await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
+    const result = await executeRun({ app: makeApp({ userOverrides: { engineId: 'anthropic' } }), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
 
     expect(result.outcome).toBe('error')
     expect(result.errorMessage).toContain("Security software on this computer blocked Halo's internal connection")
@@ -548,6 +807,140 @@ describe('executeRun — completion branches', () => {
     expect(nextSession.streamCalls).toBe(11)
     // A run_error activity entry is surfaced for the no-report case.
     expect(emitEntry).toHaveBeenCalled()
+  })
+})
+
+/** Registers a host for the work a run delegates; the run itself only ever sees its execution. */
+function useWorkHost(host: ExecutionWorkHost | undefined) {
+  registerAppBridge({
+    getAppManager: () => null, createHaloAppsMcpServer: () => null, onMcpAppsChange: () => () => {},
+    executionWork: host,
+  })
+}
+
+describe('executeRun — collaborator failure cleanup', () => {
+  afterEach(() => useWorkHost(undefined))
+
+  it('stops descendants and includes their usage before publishing a parent execution error', async () => {
+    let release!: () => void
+    const stopped = new Promise<void>(resolve => { release = resolve })
+    const close = vi.fn(async () => { await stopped })
+    const tokens = { inputTokens: 7, outputTokens: 3, cacheReadTokens: 11, cacheCreationTokens: 2 }
+    useWorkHost({
+      open: () => ({
+        tools: { 'halo-team': { name: 'halo-team' } }, guidance: 'Delegate carefully.',
+        hasPending: () => true, onChanged: () => ({ dispose() {} }),
+        end: close, takeUsage: vi.fn().mockReturnValueOnce(tokens),
+      }),
+    })
+    nextSession = new FakeSession({ throwOnStream: new Error('parent stream failed') })
+    const store = makeStore()
+    const finalize = vi.mocked(finalizeMemoryAfterTurn)
+    finalize.mockClear()
+    const pending = executeRun({ app: makeApp(), trigger: baseTrigger, store, memory: makeMemory() })
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce())
+    expect(store.completeRun).not.toHaveBeenCalled()
+    expect(finalize).not.toHaveBeenCalled()
+    release()
+    const result = await pending
+    expect(result.outcome).toBe('error')
+    expect(result.errorMessage).toContain('parent stream failed')
+    expect(result.tokensUsed).toBe(10)
+    expect(result.tokenUsage).toEqual(tokens)
+    expect(store.completeRun).toHaveBeenCalledWith(result.runId, expect.objectContaining({ tokensUsed: 10 }))
+    expect(finalize).toHaveBeenCalled()
+  })
+})
+
+describe('executeRun — work the run delegates', () => {
+  afterEach(() => useWorkHost(undefined))
+
+  function workHost(state: { pending: boolean; usage?: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreationTokens: number } }) {
+    const changed = new Set<() => void>()
+    const requests: Parameters<ExecutionWorkHost['open']>[0][] = []
+    const end = vi.fn(async () => {})
+    useWorkHost({
+      open: request => {
+        requests.push(request)
+        return {
+          tools: { 'halo-team': { name: 'halo-team', _isMcpServer: true } }, guidance: 'Delegate carefully.',
+          hasPending: () => state.pending,
+          onChanged: listener => { changed.add(listener); return { dispose: () => { changed.delete(listener) } } },
+          end, takeUsage: () => { const value = state.usage; state.usage = undefined; return value },
+        }
+      },
+    })
+    return { requests, end, settle: () => { state.pending = false; for (const listener of [...changed]) listener() } }
+  }
+
+  it('mounts what the execution offers and tells the model about it; a run without delegation gets neither', async () => {
+    workHost({ pending: false })
+    nextSession = new FakeSession({ script: [assistantReport()] })
+    await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
+    const sdkOptions = vi.mocked(createSession).mock.calls.at(-1)![0] as { mcpServers: Record<string, unknown> }
+    expect(sdkOptions.mcpServers).toHaveProperty('halo-team')
+    expect(vi.mocked(buildAppSystemPrompt).mock.calls.at(-1)?.[0].collaborationGuide).toBe('Delegate carefully.')
+
+    useWorkHost(undefined)
+    nextSession = new FakeSession({ script: [assistantReport()] })
+    await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
+    expect(vi.mocked(createSession).mock.calls.at(-1)![0]).not.toHaveProperty('mcpServers.halo-team')
+    expect(vi.mocked(buildAppSystemPrompt).mock.calls.at(-1)?.[0].collaborationGuide).toBeUndefined()
+  })
+
+  it('holds the run open while its work is unfinished and refuses a final report until it settles', async () => {
+    const state = { pending: true }
+    const host = workHost(state)
+    nextSession = new FakeSession({ script: [assistantReport()] })
+    const store = makeStore()
+    let done = false
+    const running = executeRun({ app: makeApp(), trigger: baseTrigger, store, memory: makeMemory() }).then(result => { done = true; return result })
+    await vi.waitFor(() => expect(nextSession.streamCalls).toBe(1))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(done).toBe(false)
+    expect(store.completeRun).not.toHaveBeenCalled()
+    expect(reportContext?.canComplete?.()).toBe(false)
+
+    host.settle()
+    const result = await running
+    expect(reportContext?.canComplete?.()).toBe(true)
+    expect(result.outcome).not.toBe('error')
+    expect(host.end).toHaveBeenCalledOnce()
+  })
+
+  it('adds the work’s usage to the run’s exactly once, whether it ends cleanly or is stopped', async () => {
+    const usage = { inputTokens: 40, outputTokens: 2, cacheReadTokens: 5, cacheCreationTokens: 1 }
+    workHost({ pending: false, usage })
+    nextSession = new FakeSession({
+      script: [assistantReport(), { type: 'result', usage: { input_tokens: 10, output_tokens: 3 } }],
+    })
+    const result = await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
+    expect(result.tokensUsed).toBe(55)
+    expect(result.tokenUsage).toEqual({ inputTokens: 50, outputTokens: 5, cacheReadTokens: 5, cacheCreationTokens: 1 })
+  })
+
+  it('releases what it opened when the run fails before it has an engine session', async () => {
+    const host = workHost({ pending: false })
+    vi.mocked(buildUserSessionSdkOptions).mockImplementationOnce(() => { throw new Error('options unavailable') })
+    const result = await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
+    expect(result.outcome).toBe('error')
+    expect(result.errorMessage).toContain('options unavailable')
+    expect(host.requests).toHaveLength(1)
+    expect(host.end).toHaveBeenCalledOnce()
+  })
+
+  it('stops what the run owns when it is stopped, and delegates with the run’s own principal and model', async () => {
+    const host = workHost({ pending: true })
+    nextSession = new FakeSession()
+    vi.spyOn(nextSession, 'stream').mockImplementation(async function* () { yield systemInit() })
+    const controller = new AbortController()
+    const running = executeRun({ app: makeApp({ id: 'app-9' }), trigger: baseTrigger, store: makeStore(), memory: makeMemory(), abortSignal: controller.signal })
+    await vi.waitFor(() => expect(nextSession.send).toHaveBeenCalled())
+    controller.abort()
+    await running
+    expect(host.end).toHaveBeenCalledOnce()
+    expect(host.requests[0].principal).toMatchObject({ appId: 'app-9', environment: { spaceId: 'space-1', workDir: '/tmp/space-1' } })
+    expect(host.requests[0].modelSelection).toEqual({ modelSourceId: undefined, modelId: expect.any(String) })
   })
 })
 
@@ -650,7 +1043,7 @@ describe('executeRun — abort handling', () => {
     expect(nextSession.send).not.toHaveBeenCalled()
     expect(nextSession.streamCalls).toBe(0)
     expect(result.outcome).toBe('error')
-    expect(result.errorMessage).toBe('Stopped before reporting results')
+    expect(result.errorMessage).toBe('This operation was aborted')
   })
 })
 
@@ -904,6 +1297,35 @@ describe('executeRun — MCP wiring', () => {
   })
 })
 
+describe('executeRun — web search switch', () => {
+  it('runs without Halo web search and the engine\'s own search, but can still open a given page, when the owner switched it off', async () => {
+    vi.mocked(createSession).mockClear()
+    nextSession = new FakeSession({ script: [assistantReport()] })
+    await executeRun({
+      app: makeApp({ permissions: { granted: [], denied: ['web-search'] } }),
+      trigger: baseTrigger,
+      store: makeStore(),
+      memory: makeMemory(),
+    })
+
+    const sdkOptions = vi.mocked(createSession).mock.calls[0][0] as { mcpServers: Record<string, unknown>; disallowedTools?: string[] }
+    expect(Object.keys(sdkOptions.mcpServers)).not.toContain('web-search')
+    expect(Object.keys(sdkOptions.mcpServers)).toEqual(expect.arrayContaining(['halo-report', 'halo-notify', 'ocr']))
+    expect(sdkOptions.disallowedTools).toEqual(expect.arrayContaining(['WebSearch']))
+    expect(sdkOptions.disallowedTools).not.toContain('WebFetch')
+  })
+
+  it('keeps web search by default', async () => {
+    vi.mocked(createSession).mockClear()
+    nextSession = new FakeSession({ script: [assistantReport()] })
+    await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
+
+    const sdkOptions = vi.mocked(createSession).mock.calls[0][0] as { mcpServers: Record<string, unknown>; disallowedTools?: string[] }
+    expect(Object.keys(sdkOptions.mcpServers)).toContain('web-search')
+    expect(sdkOptions.disallowedTools ?? []).not.toContain('WebFetch')
+  })
+})
+
 describe('executeRun — thinking level', () => {
   async function runWith(userOverrides: Record<string, unknown>) {
     vi.mocked(createSession).mockClear()
@@ -1082,9 +1504,9 @@ describe('executeRun — managed follow-up lifecycle', () => {
     nextSession = new FakeSession({
       throwOnStream: outcome === 'stream-error' ? new Error('stream failed') : undefined,
       script: [assistantReport()],
+      onYield: () => { if (outcome === 'abort') abort.abort() },
     })
     vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
-    if (outcome === 'abort') abort.abort()
     const store = makeStore()
     store.getRun.mockReturnValue({ environment: {
       spaceId: 'space-1', spacePath: '/tmp/space-1', workDir: '/tmp/space-1', memoryDir: '/tmp/app-1',
@@ -1152,16 +1574,173 @@ describe('executeRun — managed follow-up lifecycle', () => {
   })
 })
 
+describe('executeRun — maintenance cancellation during preparation', () => {
+  it.each(['continue_followup', 'escalation_followup', 'schedule'] as const)('%s stops after delayed credentials without waiting on session creation behind maintenance', async type => {
+    let credentials!: (value: Awaited<ReturnType<typeof getApiCredentialsForSelection>>) => void
+    vi.mocked(getApiCredentialsForSelection).mockImplementationOnce(() => new Promise(resolve => { credentials = resolve }))
+    vi.mocked(acquireV2Session).mockClear()
+    vi.mocked(createSession).mockClear()
+    nextSession = new FakeSession({ script: [assistantReport()] })
+    const controller = new AbortController()
+    const store = makeStore()
+    store.getRun.mockReturnValue({ environment: { spaceId: 'space-1', spacePath: '/tmp/space-1', workDir: '/tmp/space-1', memoryDir: '/tmp/app-1' } })
+    const trigger = type === 'continue_followup'
+      ? { type, description: 'Continue', continue: { sessionId: 'original-native' } }
+      : type === 'escalation_followup'
+        ? { type, description: 'Answer', escalation: { sessionId: 'original-native', originalQuestion: 'Proceed?', userResponse: { ts: 1, text: 'yes' } } }
+        : baseTrigger
+    const running = executeRun({ app: makeApp(), store, memory: makeMemory(), trigger, abortSignal: controller.signal, ...(type === 'schedule' ? {} : { existingRunId: 'original-run', existingSessionKey: 'original-thread' }) })
+    await vi.waitFor(() => expect(credentials).toBeTypeOf('function'))
+    controller.abort(new Error('Workspace maintenance stopped this work'))
+    credentials({ provider: 'anthropic', model: 'test-model', apiKey: 'test-key', baseUrl: 'https://api.test.com' } as never)
+
+    const result = await running
+
+    expect(result.outcome).toBe('error')
+    expect(result.errorMessage).toBe('Workspace maintenance stopped this work')
+    expect(acquireV2Session).not.toHaveBeenCalled()
+    expect(createSession).not.toHaveBeenCalled()
+    expect(nextSession.send).not.toHaveBeenCalled()
+  })
+
+  it.each(['continue_followup', 'escalation_followup'] as const)('%s forwards cancellation to an acquisition waiting on the space fence', async type => {
+    const controller = new AbortController()
+    vi.mocked(acquireV2Session).mockClear()
+    vi.mocked(createSession).mockClear()
+    vi.mocked(acquireV2Session).mockImplementationOnce((...args) => {
+      const signal = args[9]?.maintenanceSignal
+      expect(signal).toBe(controller.signal)
+      return new Promise((_resolve, reject) => signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }))
+    })
+    const store = makeStore()
+    store.getRun.mockReturnValue({ environment: { spaceId: 'space-1', spacePath: '/tmp/space-1', workDir: '/tmp/space-1', memoryDir: '/tmp/app-1' } })
+    const trigger = type === 'continue_followup'
+      ? { type, description: 'Continue', continue: { sessionId: 'original-native' } }
+      : { type, description: 'Answer', escalation: { sessionId: 'original-native', originalQuestion: 'Proceed?', userResponse: { ts: 1, text: 'yes' } } }
+    const running = executeRun({ app: makeApp(), store, memory: makeMemory(), trigger, abortSignal: controller.signal, existingRunId: 'original-run', existingSessionKey: 'original-thread' })
+    await vi.waitFor(() => expect(acquireV2Session).toHaveBeenCalledOnce())
+    controller.abort(new Error('Workspace maintenance stopped this work'))
+
+    expect((await running).errorMessage).toBe('Workspace maintenance stopped this work')
+    expect(createSession).not.toHaveBeenCalled()
+  })
+})
+
+describe('executeRun — owned engine cleanup', () => {
+  it('does not settle a transient run until its closed engine has flushed', async () => {
+    let flush!: () => void
+    const flushed = new Promise<void>(resolve => { flush = resolve })
+    nextSession = new FakeSession({ script: [assistantReport()] })
+    const session = nextSession
+    const flushSession = vi.fn(() => flushed)
+    Object.assign(session, { pid: process.pid, flush: flushSession })
+    let settled = false
+    const running = executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
+      .then(result => { settled = true; return result })
+
+    await vi.waitFor(() => expect(flushSession).toHaveBeenCalledOnce())
+    expect(session.close).toHaveBeenCalledOnce()
+    expect(settled).toBe(false)
+    flush()
+
+    expect((await running).outcome).toBe('useful')
+    expect(session.close).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a managed follow-up lease owned until flush and closes it only once', async () => {
+    let flush!: () => void
+    const flushed = new Promise<void>(resolve => { flush = resolve })
+    nextSession = new FakeSession({ script: [assistantReport()] })
+    const flushSession = vi.fn(() => flushed)
+    Object.assign(nextSession, { flush: flushSession })
+    closeManagedSession.mockClear()
+    releaseManagedSession.mockClear()
+    vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
+    const store = makeStore()
+    store.getRun.mockReturnValue({ environment: { spaceId: 'space-1', spacePath: '/tmp/space-1', workDir: '/tmp/space-1', memoryDir: '/tmp/app-1' } })
+    const running = executeRun({ app: makeApp(), store, memory: makeMemory(), existingRunId: 'original-run', existingSessionKey: 'original-thread', trigger: { type: 'continue_followup', description: 'Continue', continue: { sessionId: 'original-native' } } })
+
+    await vi.waitFor(() => expect(flushSession).toHaveBeenCalledOnce())
+    expect(closeManagedSession).toHaveBeenCalledOnce()
+    expect(releaseManagedSession).not.toHaveBeenCalled()
+    flush()
+
+    expect((await running).outcome).toBe('useful')
+    expect(closeManagedSession).toHaveBeenCalledOnce()
+    expect(releaseManagedSession).toHaveBeenCalledOnce()
+  })
+
+  it('captures the child PID before close removes it and passes it to the cleanup wait', async () => {
+    nextSession = new FakeSession({ script: [assistantReport()] })
+    Object.assign(nextSession, { pid: 34567 })
+    nextSession.close.mockImplementation(() => { Object.assign(nextSession, { pid: null }) })
+    vi.mocked(waitForSessionCleanup).mockResolvedValueOnce(undefined)
+    vi.mocked(waitForSessionCleanup).mockClear()
+
+    await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
+
+    expect(waitForSessionCleanup).toHaveBeenCalledWith(nextSession, 34567)
+    expect(nextSession.close).toHaveBeenCalledOnce()
+  })
+
+  it('releases the owned follow-up lease even when persistence cleanup fails', async () => {
+    nextSession = new FakeSession({ script: [assistantReport()] })
+    Object.assign(nextSession, { flush: vi.fn().mockRejectedValue(new Error('native persistence failed')) })
+    closeManagedSession.mockClear()
+    releaseManagedSession.mockClear()
+    vi.mocked(unregisterActiveSession).mockClear()
+    vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
+    const store = makeStore()
+    store.getRun.mockReturnValue({ environment: { spaceId: 'space-1', spacePath: '/tmp/space-1', workDir: '/tmp/space-1', memoryDir: '/tmp/app-1' } })
+    const onCleanupFailure = vi.fn()
+
+    await expect(executeRun({ app: makeApp(), store, memory: makeMemory(), existingRunId: 'original-run', existingSessionKey: 'original-thread', trigger: { type: 'continue_followup', description: 'Continue', continue: { sessionId: 'original-native' } }, onCleanupFailure })).rejects.toThrow('native persistence failed')
+
+    expect(onCleanupFailure).toHaveBeenCalledOnce()
+    expect(closeManagedSession).toHaveBeenCalledOnce()
+    expect(releaseManagedSession).toHaveBeenCalledOnce()
+    expect(unregisterActiveSession).toHaveBeenCalledWith('original-thread')
+  })
+
+  it('propagates failed flush and retains a retry that never closes the engine twice', async () => {
+    nextSession = new FakeSession({ script: [assistantReport()] })
+    const flush = vi.fn().mockRejectedValueOnce(new Error('flush failed')).mockResolvedValue(undefined)
+    Object.assign(nextSession, { flush })
+    const onCleanupFailure = vi.fn()
+    vi.mocked(createScopedBrowserContext).mockClear()
+
+    await expect(executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory(), onCleanupFailure })).rejects.toThrow('flush failed')
+
+    expect(onCleanupFailure).toHaveBeenCalledOnce()
+    expect(nextSession.close).toHaveBeenCalledOnce()
+    expect(vi.mocked(createScopedBrowserContext).mock.results[0].value.destroy).toHaveBeenCalledOnce()
+    await onCleanupFailure.mock.calls[0][0]()
+    expect(flush).toHaveBeenCalledTimes(2)
+    expect(nextSession.close).toHaveBeenCalledOnce()
+  })
+})
+
 describe('executeRun — original continuation context', () => {
-  it('refuses to infer an unpinned old execution environment from the current default', async () => {
+  it('recovers a missing pinned environment from the current workspace while keeping the original task', async () => {
     vi.mocked(resolveExecutionEnvironment).mockClear()
     vi.mocked(createSession).mockClear()
-    await expect(executeRun({
-      app: makeApp({ spaceId: 'new-space' }), store: makeStore(), memory: makeMemory(),
+    vi.mocked(acquireV2Session).mockClear()
+    nextSession = new FakeSession({ script: [assistantReport()] })
+    vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
+    const store = makeStore()
+    store.getRun.mockReturnValue({ runId: 'old-run', sessionKey: 'old-thread', sessionId: 'old-engine' })
+    const result = await executeRun({
+      app: makeApp({ spaceId: 'new-space' }), store, memory: makeMemory(),
       existingRunId: 'old-run', existingSessionKey: 'old-thread',
       trigger: { type: 'continue_followup', description: 'Continue', continue: { sessionId: 'old-engine' } },
-    })).rejects.toThrow('original execution environment is unavailable')
-    expect(resolveExecutionEnvironment).not.toHaveBeenCalled()
+    })
+    expect(result.outcome).toBe('useful')
+    expect(result.runId).toBe('old-run')
+    expect(result.sessionKey).toBe('old-thread')
+    expect(resolveExecutionEnvironment).toHaveBeenCalled()
+    expect(store.replaceRunEnvironment).toHaveBeenCalledWith('old-run', expect.objectContaining({ spaceId: 'space-1' }))
+    expect(vi.mocked(acquireV2Session).mock.calls[0].slice(0, 5)).toEqual(['space-1', 'old-thread', expect.any(Object), 'old-engine', '/tmp/space-1'])
+    expect(store.insertRun).not.toHaveBeenCalled()
     expect(createSession).not.toHaveBeenCalled()
   })
 
@@ -1202,7 +1781,7 @@ describe('executeRun — original continuation context', () => {
     expect(result.outcome).toBe('useful')
     expect(result.runId).toBe('old-run')
     expect(result.sessionKey).toBe('old-thread')
-    expect(acquireV2Session).toHaveBeenCalledWith('old-space', 'old-thread', expect.any(Object), 'old-engine', environment.workDir)
+    expect(vi.mocked(acquireV2Session).mock.calls[0].slice(0, 5)).toEqual(['old-space', 'old-thread', expect.any(Object), 'old-engine', environment.workDir])
     expect(createSession).not.toHaveBeenCalled()
     expect(resolveExecutionEnvironment).not.toHaveBeenCalled()
     expect(store.insertRun).not.toHaveBeenCalled()

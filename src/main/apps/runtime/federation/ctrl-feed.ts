@@ -64,6 +64,7 @@ export interface CtrlFeedDeps {
   onWake: (msg: { correlationId: string; request: SerializedWakeRequest; from: NodeId }) => void
   /** A turn-complete addressed to THIS node arrived (resolve the authority waiter). */
   onTurnComplete: (msg: { correlationId: string; outcome: TurnCompletion; from: NodeId }) => void
+  onReceiptWait?: (id: string, ms: number, from: NodeId) => void
   /**
    * A published wake could not be delivered: the target never acked before the
    * give-up deadline. The authority resolves the sender's completion waiter as
@@ -94,6 +95,7 @@ export interface CtrlFeed {
   publishWake(target: NodeId, correlationId: string, request: SerializedWakeRequest): { seq: number }
   /** Author a turn-complete back to the authority; returns the assigned feed seq. */
   publishTurnComplete(target: NodeId, correlationId: string, outcome: TurnCompletion): { seq: number }
+  publishReceiptWait(target: NodeId, correlationId: string, waitMs: number): void
   /**
    * Start (or restart) consuming a peer's ctrl feed, subscribing from our
    * persisted watermark. For a (re)join; routine inbound traffic uses
@@ -205,14 +207,19 @@ export function createCtrlFeed(deps: CtrlFeedDeps): CtrlFeed {
       onWake({ correlationId: p.correlationId, request: p.request, from: parseFeedIdKey(officeId, feedKey).author })
       return
     }
+    if (entry.type === 'turn-wait') {
+      const p = entry.payload as { target: NodeId; correlationId: string; waitMs: number }
+      if (p.target === selfNodeId) deps.onReceiptWait?.(p.correlationId, p.waitMs, parseFeedIdKey(officeId, feedKey).author)
+      return
+    }
     if (entry.type === ENTRY_TURN_COMPLETE) {
       const p = entry.payload as CtrlTurnCompletePayload
       if (p.target !== selfNodeId) return
       onTurnComplete({ correlationId: p.correlationId, outcome: p.outcome, from: parseFeedIdKey(officeId, feedKey).author })
       return
     }
-    // Unknown ctrl entry types are consumed (cursor advances) but not acted on, so
-    // a forward-compatible sender never stalls an older consumer.
+    // Unknown entries must not strand later wakes behind an unsupported operation.
+    console.warn(`[CtrlFeed] control entry not executed office=${officeId} feed=${feedKey} seq=${entry.seq} type=${entry.type} reason=unsupported-entry`)
   }
 
   const feed: FeedService = createFeedService({
@@ -350,6 +357,12 @@ export function createCtrlFeed(deps: CtrlFeedDeps): CtrlFeed {
   return {
     publishWake,
     publishTurnComplete,
+    publishReceiptWait(target, correlationId, waitMs) {
+      const kind = kindFor(target)
+      const entry = feed.appendLocal(kind, 'turn-wait', { target, correlationId, waitMs })
+      noteAuthored(feedKeyFor(kind), entry.seq)
+      ensureTargetSubscribed(target, kind)
+    },
     subscribePeer,
     ensureSubscribedToPeer,
     ensurePeerSubscribed,

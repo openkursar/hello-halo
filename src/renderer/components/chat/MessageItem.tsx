@@ -33,6 +33,10 @@ import { MessageImages } from './ImageAttachmentPreview'
 import { TokenUsageIndicator } from './TokenUsageIndicator'
 import { truncateText, getToolFriendlyFormat } from './thought-utils'
 import type { Message, Thought, ThoughtsSummary } from '../../types'
+import { TurnErrorBubble } from './TurnErrorBubble'
+import { TeamTurnNotice } from './TeamTurnNotice'
+import { readTeamTurnTimeoutMs } from '../../../shared/reply-ending'
+import { ReplyEndingNote } from './ReplyEndingNote'
 import { useTranslation } from '../../i18n'
 import { useChatStore, selectActiveConversationId } from '../../stores/chat.store'
 import { SourceChips } from './SourceChips'
@@ -56,6 +60,10 @@ interface MessageItemProps {
   hideBrowserLiveView?: boolean  // Hide the "View live feed" button in BrowserTaskCard (no live browser view for this conversation)
   allowViewChanges?: boolean
   hideTerminalOpen?: boolean  // Hide the "Open" button in TerminalTaskCard (no canvas to open a terminal in)
+  /** Show copy and token usage only while the reply (a `group/reply` ancestor) is hovered or focused. */
+  actionsOnHover?: boolean
+  /** The chat shows how this reply ended right below it, so its own note steps aside. */
+  hideEnding?: boolean
 }
 
 // Collapsible thought history component
@@ -250,7 +258,7 @@ function ThoughtItem({ thought }: { thought: Thought }) {
   )
 }
 
-export const MessageItem = memo(function MessageItem({ message, previousCost = 0, hideThoughts = false, isInContainer = false, isWorking = false, isWaitingMore = false, hideBrowserLiveView = false, hideTerminalOpen = false, allowViewChanges = false }: MessageItemProps) {
+export const MessageItem = memo(function MessageItem({ message, previousCost = 0, hideThoughts = false, isInContainer = false, isWorking = false, isWaitingMore = false, hideBrowserLiveView = false, hideTerminalOpen = false, allowViewChanges = false, actionsOnHover = false, hideEnding = false }: MessageItemProps) {
   const isUser = message.role === 'user'
   const isStreaming = (message as any).isStreaming
   const [copied, setCopied] = useState(false)
@@ -339,27 +347,18 @@ export const MessageItem = memo(function MessageItem({ message, previousCost = 0
   // Error-only message (no content): render standalone error block without bubble wrapper.
   // Treat whitespace-only content as empty — the empty-response repair placeholder
   // (a single space) must not mask the error block behind a blank bubble.
-  const isErrorOnly = !isUser && !message.content?.trim() && !!message.error && !isWorking
+  const timeoutMs = !isUser ? readTeamTurnTimeoutMs(message.metadata?.teamTurnTimeoutMs) : undefined
+  const isErrorOnly = !isUser && !message.content?.trim() && (!!message.error || !!timeoutMs) && !isWorking
 
   // Message bubble content
   const bubble = isErrorOnly ? (
     <div className={`${!isInContainer ? 'w-[85%]' : 'w-full'}`}>
-      <div className="rounded-2xl px-4 py-3 bg-destructive/10 border border-destructive/30">
-        <div className="flex items-center gap-2 text-destructive">
-          <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <circle cx="12" cy="12" r="10" />
-            <line x1="12" y1="8" x2="12" y2="12" />
-            <line x1="12" y1="16" x2="12.01" y2="16" />
-          </svg>
-          <span className="text-sm font-medium">{t('Something went wrong')}</span>
-        </div>
-        <p className="mt-1.5 text-sm text-destructive/80">{message.error}</p>
-      </div>
+      {timeoutMs ? <TeamTurnNotice timeoutMs={timeoutMs} /> : <TurnErrorBubble error={message.error ?? ''} />}
     </div>
   ) : (
     <div
       className={`rounded-lg ${
-        isUser ? 'message-user px-3.5 py-2.5' : 'message-assistant px-4 py-3'
+        isUser ? 'message-user px-3.5 py-2.5' : 'message-assistant pb-3'
       } ${isStreaming ? 'streaming-message' : ''} ${isWorking ? 'message-working' : ''} ${
         // Assistant bubbles hold the column width so the layout does not shift when
         // the streaming bubble is replaced; user bubbles shrink to their content
@@ -405,20 +404,12 @@ export const MessageItem = memo(function MessageItem({ message, previousCost = 0
         <SourceChips sources={message.sources} />
       )}
 
-      {/* Persisted error - shown for assistant messages that failed (e.g., 429 rate limit) */}
-      {!isUser && message.error && (
-        <div className="mt-2 rounded-xl px-3 py-2.5 bg-destructive/10 border border-destructive/30">
-          <div className="flex items-center gap-2 text-destructive">
-            <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <circle cx="12" cy="12" r="10" />
-              <line x1="12" y1="8" x2="12" y2="12" />
-              <line x1="12" y1="16" x2="12.01" y2="16" />
-            </svg>
-            <span className="text-sm font-medium">{t('Something went wrong')}</span>
-          </div>
-          <p className="mt-1.5 text-sm text-destructive/80">{message.error}</p>
-        </div>
+      {!isUser && !timeoutMs && !hideEnding && message.metadata?.ending && (
+        <ReplyEndingNote ending={message.metadata.ending} hasAnswer={!!message.content?.trim()} />
       )}
+
+      {timeoutMs ? <TeamTurnNotice timeoutMs={timeoutMs} />
+        : !isUser && message.error && <TurnErrorBubble error={message.error} inline />}
 
       {/* A user message that failed to send carries a compact red marker so a
           non-delivery is never mistaken for delivered — the bubble itself shows the
@@ -479,17 +470,17 @@ export const MessageItem = memo(function MessageItem({ message, previousCost = 0
         />
       )}
 
-      {/* Token usage indicator + copy button - only for completed assistant messages with tokenUsage */}
+      {/* Copy button + token usage - only for completed assistant messages with tokenUsage.
+          The icon sits on the reply's left edge, so the button is pulled left by its own
+          padding; a hover fill would then hang outside that edge, hence colour only.
+          Revealed on hover only where a pointer can hover: touch keeps it in view, and the
+          hidden state takes no pointer so a tap on empty space cannot copy. */}
       {!isUser && !isWorking && message.tokenUsage && (
-        <div className="flex justify-end items-center gap-2 mt-2 pt-1">
-          {/* Token usage indicator */}
-          <TokenUsageIndicator tokenUsage={message.tokenUsage} previousCost={previousCost} />
-
-          {/* Copy button */}
+        <div className={`flex items-center mt-1 ${actionsOnHover ? 'opacity-0 pointer-events-none transition-opacity group-hover/reply:opacity-100 group-hover/reply:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto' : ''}`}>
           <button
             onClick={handleCopyMessage}
-            className="flex items-center gap-1.5 px-2 py-1 text-xs text-faint-foreground
-              hover:text-foreground hover:bg-secondary rounded-md transition-all"
+            className="flex items-center gap-1.5 -ml-1.5 h-6 px-2 text-xs text-faint-foreground
+              hover:text-foreground transition-colors"
             title={t('Copy message')}
           >
             {copied ? (
@@ -501,6 +492,8 @@ export const MessageItem = memo(function MessageItem({ message, previousCost = 0
               <Copy size={14} />
             )}
           </button>
+
+          <TokenUsageIndicator tokenUsage={message.tokenUsage} previousCost={previousCost} />
         </div>
       )}
     </div>

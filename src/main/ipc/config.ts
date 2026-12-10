@@ -2,22 +2,22 @@
  * Config IPC Handlers (v2)
  */
 
-import { getConfig, saveConfig, getCredentialDecodeFailures } from '../foundation/config.service'
+import { getConfig, getCredentialDecodeFailures } from '../foundation/config.service'
 import { getAISourceManager } from '../services/ai-sources'
 import { decryptString } from '../foundation/secure-storage.service'
-import { unmaskSentinels, maskOAuthFields } from '../foundation/config-encryption'
+import { maskDesktopConfigFields, maskOAuthFields } from '../foundation/config-encryption'
 import { validateApiConnection } from '../services/api-validator.service'
 import {
   getConfigReadMetadata,
   fetchModels as controllerFetchModels,
   getConfigReadFailure as controllerGetConfigReadFailure,
   notSavedWhileConfigUnreadable,
-  preserveManagedSources,
-  reloadRequiredBeforeSave,
+  updateConfig,
 } from '../controllers/config.controller'
 import { runConfigProbe, emitConfigChange } from '../services/health'
-import type { AISourcesConfig, AISource } from '../../shared/types'
+import { isSelected, type AISourcesConfig, type AISource } from '../../shared/types'
 import { configRpc } from '../../shared/rpc/contracts/config.contract'
+import { logHost } from '../../shared/log-fields'
 import { registerRawRpcHandlers } from './rpc'
 
 export function registerConfigHandlers(): void {
@@ -45,7 +45,7 @@ export function registerConfigHandlers(): void {
         console.log('[Settings] config:get - Loaded, aiSources v2, currentId:', config.aiSources?.currentId || 'none')
         return {
           success: true,
-          data: maskOAuthFields(config as unknown as Record<string, unknown>),
+          data: maskDesktopConfigFields(config as unknown as Record<string, unknown>),
           ...getConfigReadMetadata(),
         }
       } catch (error: unknown) {
@@ -83,7 +83,7 @@ export function registerConfigHandlers(): void {
           console.log('[Settings] config:set - Current source:', {
             name: currentSource.name,
             provider: currentSource.provider,
-            apiUrl: currentSource.apiUrl,
+            host: logHost(currentSource.apiUrl),
             model: currentSource.model,
             hasApiKey: !!currentSource.apiKey,
             availableModels: currentSource.availableModels?.length || 0
@@ -94,23 +94,12 @@ export function registerConfigHandlers(): void {
       }
 
       try {
-        const processedUpdates = { ...updates }
-
-        const existing = { ...getConfig() }
-        const reloadRequired = reloadRequiredBeforeSave(snapshotEpoch)
-        if (reloadRequired) {
-          console.warn('[Settings] config:set - Not saved: built on settings loaded before a failed config read')
-          return reloadRequired
+        const saved = updateConfig({ ...updates }, snapshotEpoch)
+        if (!saved.success) {
+          console.warn('[Settings] config:set - Not saved:', saved.code || 'CONFIG_WRITE_FAILED')
+          return saved
         }
-        unmaskSentinels(processedUpdates, existing)
-        preserveManagedSources(processedUpdates, existing)
-
-        const config = saveConfig(processedUpdates)
-        const notSaved = notSavedWhileConfigUnreadable()
-        if (notSaved) {
-          console.warn('[Settings] config:set - Not saved: config.json is unreadable')
-          return notSaved
-        }
+        const config = saved.data
         console.log('[Settings] config:set - Saved successfully')
 
         // Check if aiSources changed - run config validation
@@ -128,7 +117,7 @@ export function registerConfigHandlers(): void {
           })
         }
 
-        return { success: true, data: maskOAuthFields(config as unknown as Record<string, unknown>) }
+        return { success: true, data: maskDesktopConfigFields(config as unknown as Record<string, unknown>) }
       } catch (error: unknown) {
         const err = error as Error
         console.error('[Settings] config:set - Failed:', err.message)
@@ -138,7 +127,7 @@ export function registerConfigHandlers(): void {
 
     // Validate API connection via SDK
     validateApi: async (apiKey: string, apiUrl: string, provider: string, model?: string) => {
-      console.log('[Settings] config:validate-api - Validating:', provider, apiUrl ? `(url: ${apiUrl.slice(0, 30)}...)` : '(default url)', model ? `(model: ${model})` : '(no model)')
+      console.log('[Settings] config:validate-api - Validating:', provider, apiUrl ? `(host: ${logHost(apiUrl)})` : '(default url)', model ? `(model: ${model})` : '(no model)')
       try {
         const result = await validateApiConnection({
           apiKey,
@@ -156,9 +145,9 @@ export function registerConfigHandlers(): void {
     },
 
     // Fetch available models from API endpoint
-    fetchModels: async (apiKey: string, apiUrl: string) => {
-      console.log('[Settings] config:fetch-models - Fetching from:', apiUrl ? `${apiUrl.slice(0, 30)}...` : '(no url)')
-      const response = await controllerFetchModels(apiKey, apiUrl)
+    fetchModels: async (apiKey: string, apiUrl: string, modelsPath?: string) => {
+      console.log('[Settings] config:fetch-models - Fetching from:', apiUrl ? logHost(apiUrl) : '(no url)')
+      const response = await controllerFetchModels(apiKey, apiUrl, modelsPath)
       if (response.success) {
         const data = response.data as { models: unknown[] }
         console.log('[Settings] config:fetch-models - Found', data.models.length, 'models')
@@ -176,7 +165,7 @@ export function registerConfigHandlers(): void {
         const modelRefresh = await manager.refreshAllConfigs()
         const config = getConfig()
         console.log('[Settings] config:refresh-ai-sources - Completed:', modelRefresh)
-        return { success: true, data: maskOAuthFields(config as unknown as Record<string, unknown>), modelRefresh }
+        return { success: true, data: maskDesktopConfigFields(config as unknown as Record<string, unknown>), modelRefresh }
       } catch (error: unknown) {
         const err = error as Error
         console.error('[Settings] config:refresh-ai-sources - Failed:', err.message)
@@ -200,10 +189,10 @@ export function registerConfigHandlers(): void {
         const result = manager.switchCurrentSource(sourceId)
         const notSaved = notSavedWhileConfigUnreadable()
         if (notSaved) return notSaved
-        if (result.currentId !== sourceId) {
+        if (!isSelected(result, sourceId)) {
           return { success: false, error: `Source not found: ${sourceId}` }
         }
-        emitConfigChange(['aiSources.currentId'])
+        emitConfigChange([result.currentGroupId === sourceId ? 'aiSources.currentGroupId' : 'aiSources.currentId'])
         runConfigProbe().catch(err => console.error('[Settings] ai-sources:switch-source - Probe failed:', err))
         return { success: true, data: maskOAuthFields({ aiSources: result }).aiSources }
       } catch (error: unknown) {
@@ -279,6 +268,25 @@ export function registerConfigHandlers(): void {
       } catch (error: unknown) {
         const err = error as Error
         console.error('[Settings] ai-sources:delete-source - Failed:', err.message)
+        return { success: false, error: err.message }
+      }
+    },
+
+    aiSourcesConnectOrganizationAccount: async (providerType: unknown) => {
+      if (typeof providerType !== 'string' || !providerType) return { success: false, error: 'Invalid account type' }
+      // A token issued while nothing can be saved would be dropped.
+      const unreadable = notSavedWhileConfigUnreadable()
+      if (unreadable) return unreadable
+      try {
+        const result = await getAISourceManager().connectOrganizationAccount(providerType)
+        if (!result.success) return { success: false, error: result.error }
+        const notSaved = notSavedWhileConfigUnreadable()
+        if (notSaved) return notSaved
+        emitConfigChange(['aiSources.sources'])
+        return { success: true }
+      } catch (error: unknown) {
+        const err = error as Error
+        console.error('[Settings] ai-sources:connect-organization-account - Failed:', err.message)
         return { success: false, error: err.message }
       }
     },

@@ -24,13 +24,44 @@ Does NOT:
 - Install/configure Apps (that's apps/manager)
 - Implement scheduling algorithms (that's platform/scheduler)
 - Filter events (that's platform/event-bus)
-- Directly operate AI Browser DOM (AI does that via MCP tools + Task tool)
+- Directly operate AI Browser DOM (the agent uses the browser MCP tools)
 
 ---
 
 ## 2. Key Design Decisions
 
 ### 2.1 Own Session Assembly on the Shared Engine
+
+Each digital human may select an engine through `userOverrides.engineId`.
+Runtime resolves that preference once per turn, before credentials, prompt and
+permission assembly. A running session keeps its original engine; a changed
+preference applies when it becomes idle. Without an explicit preference, an
+existing session keeps its persisted engine binding, a legacy session uses the
+retained legacy default, and only a new conversation or run reads the current
+default. Historical CC bindings without a recorded user runtime selection are
+resolved to Halo by the shared agent policy; their compatible native history is
+restored lazily before considering neutral history. Explicit app overrides remain
+choices. An unavailable explicitly selected engine fails rather than falling
+back. Team and IM turns enter the same app-chat path, so their capability and
+permission checks use the resolved session engine too.
+
+The first engine choice is persisted before SDK creation, so a failed first start
+still retries on the same engine after a default change or restart. This routing
+record contains no native session ID; the first native acknowledgement replaces
+it with the engine/session binding. A consumer captures
+the prior binding before preparation and writes through compare-and-swap; its
+late completion cannot replace a newer engine's binding. Switching engines uses
+bounded neutral transcript context in the next user input, never native resume
+of another engine's session id or replayed tool calls. Active tasks are not
+interrupted by a preference write.
+
+History reads also report engine ownership without starting a runtime. Paged
+chat transcripts carry optional `engineId` and `engineBinding` metadata; legacy
+full-message IPC/HTTP responses retain their `data` array and add those fields
+to the response envelope. The renderer uses this identity for cold IM views and
+digital-human chat capabilities, rather than borrowing the current global
+default. A failed strict native resume reads bounded history only on that
+failure path and hands it over once to a fresh session on the same engine.
 
 **Decision**: Runtime assembles its own sessions (automation runs in `execute.ts`,
 digital-human chat in `app-chat.ts`) rather than routing through the space chat's
@@ -41,15 +72,19 @@ digital-human chat in `app-chat.ts`) rather than routing through the space chat'
   `userOverrides` — its own account, or the global one when it has none or its
   account was removed — then `resolveCredentialsForSdk`.
 - Options: `buildUserSessionSdkOptions` (sdk-config). It reads the user's global AI
-  settings (`maxTurns`, `disabledTools`, `promptProfile`, digital-humans switch) and
+  settings (`maxTurns`, `disabledTools`, digital-humans switch) and
   the config directory itself, so a run or a chat turn follows them without passing
   anything. Never pass these from here, and never build options by hand.
-- Prompt: `buildSystemPrompt` (system-prompt), which the digital-human prompt layers
-  (`prompt.ts`, `prompt/identity.ts`) start from, so it inherits the same settings.
+- Prompt: `buildSystemPrompt` (system-prompt) supplies one engine-independent Halo
+  product context. Digital-human builders add their own context; adapters retain
+  each engine's native guidance.
 - Tools: `buildBaseToolset` (`toolsets/base.ts`) — web search, Halo documentation and,
   while digital humans are enabled, `halo-apps`. Each entry starts from it and states
   its exclusions where it builds (automation: no `halo-apps`; a disposable team
-  member: no `halo-apps`). Everything else an entry mounts — notify, report,
+  member: no `halo-apps`; web search switched off by the owner: no `web-search` and
+  the engine's `WebSearch` denied, via `web-search-switch.ts`, before any capability
+  policy narrows the turn — opening a given page and the AI browser are separate
+  capabilities and stay). Everything else an entry mounts — notify, report,
   team, browser, terminal, OCR, email, Halo API, person context, IM file send — is
   its own, granted by app permission and caller.
 - Session engine: chat acquires an `acquireV2Session` lease with a `TurnSink`
@@ -75,8 +110,10 @@ digital-human chat in `app-chat.ts`) rather than routing through the space chat'
   release token prevents the old `finally` from releasing a successor. The next
   admission probes a hold whose transport died without an exit notification.
   Abandoned live preparation still releases in `finally`.
-  A manager-owned follow-up holds its lease and active session for the entire
-  execution, including auto-continue, then closes its own instance and releases
+  A manager-owned follow-up sets `streamOwner: 'caller'` and holds its lease and
+  active session for the entire execution, including auto-continue. Sending does
+  not transfer ownership to a chat consumer or leave an unacknowledged-init marker.
+  The caller then closes its own instance and releases
   before unregistering. Its cleanup cannot close a successor; transient runs close directly.
 
 **What is Runtime's own**: session lifecycle and persistence (the run JSONL, not the
@@ -128,6 +165,16 @@ observing it for chat and team turns. The cut waits for every tool call the turn
 have its result: a call left without one is a transcript some engines refuse to resume,
 which would strand the conversation the answer is meant to return to. What the model
 produced after asking is discarded.
+
+The cut is how the turn was meant to end, never its failure. Whatever error the engine
+reports while that stop lands, the chat sink settles a turn it cut after the question as
+finished; otherwise the member's team (on whichever computer ran the turn) records a failed
+turn and the lead reads "stopped with an error" for a member that only asked its owner. That
+includes a request failing at the same moment: it belongs to the output the cut discards,
+the question has already gone out, and a failure that lasts shows again on the turn the
+answer starts. Only the sink's own cut is read this way. A turn that failed before its
+question had a result is still a failure, and one a person had already stopped keeps the
+usual reading.
 
 The two cases differ only in what follows, and the tool result says so: a solo run is
 genuinely suspended on the answer, while a team member keeps being woken by teammates and
@@ -218,6 +265,8 @@ serving that digital human or fronting its team:
 `tool()` + `createSdkMcpServer()`, same pattern as
 `services/ai-browser/sdk-mcp-server.ts`. Memory uses native file tools, not an MCP server.
 
+A server report may link an existing readable file inside the turn's working directory. Team turns also apply their live file-export restrictions before saving a report. A denied or missing file leaves the report unsaved; the tool never copies host files into a workspace. The desktop retains its local file links.
+
 **Rationale**:
 - Consistent with existing Halo patterns for injecting custom tools.
 - SDK MCP servers are first-class citizens in V2 sessions.
@@ -225,13 +274,11 @@ serving that digital human or fronting its team:
 
 ### 2.5 Activity Layer in SQLite
 
-**Decision**: `automation_runs` and `activity_entries` tables in the app-level
-SQLite database, with FOREIGN KEY to `installed_apps` with CASCADE DELETE.
-
-**Rationale**:
-- Structured data enables querying (by app, by type, by time range).
-- FK CASCADE ensures cleanup when an App is uninstalled.
-- Matches the architecture doc's schema design exactly.
+`automation_runs` belong to installed Apps. Activity entries and session
+environments belong to execution actors: an installed App, or a temporary
+participant bound to one team and work context. Installed actors retain the
+App deletion cascade; temporary actor cleanup shares the work-deletion transaction.
+All actor types use the same activity and durable decision tables.
 
 ### 2.6 Concurrency: Simple Counting Semaphore
 
@@ -367,10 +414,14 @@ from the app runtime status — `running` + `runningRunId === runId`, broadcast 
 `app:status_changed`) it **polls** `app:get-session` every 2s so new blocks/steps
 appear incrementally; on live→idle it does one final reload. The poll exists only
 while the view is open AND the run is live, so unwatched and finished runs incur
-zero cost.
+zero cost. Each read after the first passes the previous answer's cursor
+(`since`) and receives only what changed (`readSessionUpdate`, §2.18): a long
+run's earlier steps are neither transferred nor re-rendered again. Without
+`since` the route answers with the whole message list, as before.
 
 **Mid-run injection**: while a run is live it registers an `ActiveRunHandle` in
-`active-runs.ts` (keyed by `runId`, holding the session + JSONL writer). The
+`active-runs.ts` (keyed by `runId`, holding its execution's session handle + JSONL
+writer; input accepted through that handle is counted by the execution). The
 run-detail input box sends a supplement through `app:inject-run` →
 `service.injectIntoRun` → `injectIntoActiveRun`, which persists it to the run
 JSONL and pushes it into the live SDK session (absorbed at the next tool
@@ -394,6 +445,50 @@ turn shows up on the next JSONL poll.
   not token-level typewriter. Sufficient for observing a run's progress. If
   sub-second smoothness for the rare watcher is ever wanted, push JSONL diffs via
   a file-watch while the view is open — still no events for unwatched runs.
+
+### Automation-run collaboration
+
+Automation uses the same host-owned collaboration tools and participant executor
+as chat, across engines. A run is the source of its temporary collaborators, not
+a new chat or an installed team member. Its source address is the full run sender
+key; engine session keys and other runs cannot receive its reports. The temporary
+collaboration outlives the run's turn so a continue or escalation follow-up can
+reuse it; it is dissolved when the run record is retired by transcript retention
+(§2.23) or the digital human is uninstalled.
+
+**The run does not manage collaborators or its engine's stop; its agent execution
+does.** `executeRun` opens an `AgentExecution` (`services/agent/execution`, see its
+DESIGN section) with the run's principal, model and the external abort signal,
+mounts `execution.tools`, binds the engine session (with the engine's interrupt and
+close, which only the run owns), `submit`s each message and `close`s it once. What
+delegation means — when the run may finish, how reports re-enter the session, the
+stop order (admission, the engine turn, the members), the members' usage — lives
+there and in the team runtime's host (`team/run-work.ts`);
+`execute.ts` imports nothing of the team runtime (guarded by
+`tests/unit/architecture/agent-execution-boundary.guard.test.ts`). What stays here
+is the automation's own business: the JSONL transcript, `report_to_user`, the
+escalation cut, auto-continue and the Activity entries.
+
+Normal completion is still the run's decision, made from two facts the execution
+provides. `report_to_user` refuses a final report while `canComplete()` is false
+(owned work unfinished or input unread), and a report counts only while no input
+has been accepted since it was saved (`reportedAt === execution.inputRevision`),
+so an answer to earlier input never stands for later input. Reports retain
+teammate provenance in the run transcript, join the next model step while the
+source is running, or continue the same session between turns; they never become
+human authorization. The ordinary cross-conversation run source remains one-way.
+Global and digital-human tool denials still gate creation. A run that never
+delegates creates no member, request, subscription or model call.
+
+An external stop is the execution's `stop()`: it closes admission, interrupts the
+engine turn being read (the session is closed if it does not end within the grace
+period) and cancels the run's descendants. A failure or an escalation closes the
+execution without interrupting the engine — an escalation ends the run at a
+complete transcript point, and the answer resumes it from there. The run's tokens
+(its turns plus its members') are read only after that, so the last usage of a
+stopped member is not lost and is never counted twice. Old reports cannot enter a later execution or
+continuation. Participants retain their ordinary isolated identity, memory
+protection and inherited tool/permission floor.
 
 ### 2.11 Auto-Continue on Missing report_to_user
 
@@ -443,16 +538,35 @@ incomplete run with no recovery path.
 
 ### 2.12 App Chat Prompt Layering (Three-Layer Assembler)
 
-**Decision**: The App chat system prompt is assembled from three ordered
-layers — **Identity**, **Entry**, **Constraint** — by a channel-agnostic
-assembler. Channel-specific content (IM session metadata, sender identity
-rules, security rules) lives in the channel's module, not in the assembler.
+**Decision**: `prompt/chat.ts` composes the digital-human chat context from
+already authorized, stable facts. It does not select an engine, read runtime
+state or change permission policy. Every engine receives the same Halo-owned
+text: product context, App Instructions, memory and configuration, Digital human
+and place, Teams, Team work, Team communication, Channel, Rules. Engine adapters
+only map that text to their native instruction channel and retain native agent
+guidance. Channel-specific text stays with the IM or team module; the final
+assembler only joins pre-rendered fragments.
+
+Standing membership is either available (including a verified empty list) or
+not supplied. Withheld or unavailable membership never becomes a claim that the
+digital human has no teams. A verified empty list adds no team-specific paragraph
+to an ordinary chat; omission is not evidence of empty membership. System-generated
+memory and team/IM guidance use compact structural contracts, not illustrative
+facts or duplicate delivery rules. Owner-authored persona, goals and duties remain
+intact. Team-specific IM responsibilities precede Channel; reply transport and
+sender identity stay in Channel, with permission constraints in Rules.
+Temporary collaborators have their own work identity,
+not a lasting digital-human identity or memory. Scheduled runs retain their
+separate reporting context and do not acquire standing-team awareness.
 
 ```
 src/main/apps/runtime/
 ├── prompt/
+│   ├── chat.ts             — buildDigitalHumanChatPrompt() — engine-independent scene composition
 │   ├── assembler.ts        — assembleAppChatPrompt(fragments) — joins layers
 │   ├── identity.ts         — buildIdentityFragments() — base + spec + memory + config + capability awareness
+│   ├── self-identity.ts    — digital-human instance and place; temporary work identity
+│   ├── team-guidance.ts    — authorized standing memberships and reads of other conversations
 │   ├── capabilities.ts     — disabled + awaiting-setup capability guidance (Identity layer)
 │   └── entry-native.ts     — NATIVE_CHAT_ENTRY — native UI entry (reply orientation only)
 └── im-channels/
@@ -463,9 +577,9 @@ src/main/apps/runtime/
 
 | Layer | Answers | Examples |
 |---|---|---|
-| Identity | Who am I, what do I do | Base Agent prompt, App spec, memory access, user config, capability awareness (disabled + awaiting-setup). The base prompt opens with "You run on Halo" rather than "You are Halo" (`ownIdentity`), so the App Instructions decide who it is — in chat and in runs alike |
-| Entry | Where am I, how do I reply | IM group/direct session context, native UI reply orientation |
-| Constraint | What I must not do | IM anti-impersonation rules when owners are configured |
+| Identity | Who am I, where am I, which teams do I serve | Halo product context, App Instructions, memory, configuration and capability awareness; one instance-and-place paragraph followed by authorized standing membership. App Instructions remain the persona, not a second runtime identity. |
+| Entry | What work is this conversation for, how do replies arrive | Current team work and communication, then the native or IM channel. The shared SDK collaboration guide appears once where collaboration tools are mounted. |
+| Constraint | What boundaries apply | One Rules section containing applicable team and IM constraints; executable permission enforcement remains separate. |
 
 **Rationale**:
 - The previous flat builder kept growing channel-specific text every time a
@@ -480,8 +594,32 @@ src/main/apps/runtime/
   IM concerns (provider impls, session registry, file-send MCP). Matches the
   hard rule "IM specifics live in im-channels".
 
-**Single call site**: `app-chat.ts` is the only place that decides which
-entry/constraint builder to invoke based on whether `imSession` is present.
+**Single call site**: `app-chat.ts` resolves authorized scene facts and actual
+capability availability, then calls `buildDigitalHumanChatPrompt`. The composer
+selects existing entry and constraint renderers without reading application state.
+IM identity rules do not impose a separate blanket guest policy. They direct
+the model to the current turn's actual capability grants. Notification guidance
+also requires the guest notification grant as well as the app's configured
+tool availability; withdrawing that grant removes the usage instructions.
+
+Temporary collaboration from an IM conversation keeps a private source binding
+per human request. It captures that request's caller and permission terms, the
+exact app/channel/chat address and the session context incarnation; it never
+reads the group's latest sender as the authority of a delayed result. The
+binding contains no message body and is absent from office replication.
+`team/source-delivery` routes the result through the same app-chat mailbox as
+ordinary input. Same-authority work can join a running turn; other authority
+waits. Mailbox admission is acknowledged independently of the model's ending,
+so a collaborator does not wait for the coordinator's full reply to finish its
+own send. Only the source AI's reviewed reply is pushed to the original IM chat.
+
+The IM adapter revalidates the binding before admission, deferred execution,
+file sending and final reply. Channel or app authority changes revoke exactly
+the captured request IDs durably, even when settings are restored afterwards;
+they do not stop unrelated new input in that conversation. Clearing or changing
+the IM recipient replaces its persisted context incarnation. Source stop uses
+the shared request-cancellation fence. IM results never fall back to generic
+cross-conversation delivery when their private binding is unavailable.
 The assembler call itself is one line:
 
 ```ts
@@ -607,7 +745,8 @@ Consequences that matter:
   can tell it from a model error. Every IM exit — the person's reply
   (`dispatch-inbound`), a teammate-woken front-desk turn (`team/index.ts`), a
   reminder, an autonomous turn's push — adds the same note after the text it
-  wrote (`withTurnEndingNote`), naming the step limit the person can raise.
+  wrote (`imTurnReply`, over `withTurnEndingNote`), naming the step limit the
+  person can raise.
   Where somebody waits on the answer (all but the autonomous push) the note also
   comes alone when nothing was written, and a cut-off or a failure is told
   (`imErrorReply`, below); an autonomous turn that wrote nothing pushes nothing,
@@ -632,6 +771,21 @@ Consequences that matter:
   otherwise `⚠️ Error: …` with this computer's paths replaced by `<local path>`
   (POSIX roots, drives, network shares, file URLs — never a web address's path),
   then cut to 200 characters. An IM group may hold people from outside.
+- **A failed model request is the turn's failure, never its answer.** Claude
+  Code and the Halo SDK tell one as an `assistant` frame carrying `error`
+  (services/agent DESIGN, per-turn output contract; Codex and dsh do not yet).
+  The reply accumulator skips it: a turn that wrote nothing fails its round
+  with the turn's error, so every exit above tells a failure (a team records
+  one; an autonomous turn pushes nothing). Text written before the failure is
+  still the round's one reply, ending `failed` (`turn-ending.ts`): an IM chat
+  gets it with the error after it, as `imErrorReply` words it alone
+  (`imTurnReply`; a last paragraph that is the reason itself, as Codex writes
+  it, is said once), and its team records a failure all the same — the turn-end
+  report and the woken turn's result alike. The transcript reads the frame's
+  text as the turn's `error`, so the chat shows a failure card, under any text,
+  as a space conversation does; a run records it as its error, not its output
+  (`execute.ts`). A sub-agent's notice stays with the result of the tool that
+  ran it.
 - Those cover a session that *reports* its death. A session that simply never
   produces a turn — a resume against a transcript a crashed process left broken,
   an engine that failed to launch — reports nothing, and the caller would await a
@@ -712,6 +866,18 @@ default; extra sessions are keyed `app-chat:{appId}:local:direct:{uuid}`.
   (`getAllSessions` / `setCustomName`); only create / fork / delete need
   dedicated lifecycle (`createNativeChatSession` / `forkNativeChatSession` /
   `deleteNativeChatSession` in `app-chat.ts`).
+- A default or local session is titled once, by the owner's first message that
+  names something (`isPersonRequest`), under the space-conversation rule
+  (`shared/conversation-title`), worked out only at that moment. Messages from
+  other conversations or teammates and later messages change only
+  `lastMessage`; `customName` still wins; clearing the chat drops the title.
+  `title` is `''` while untitled and absent only until a message is registered
+  after creation or clearing, so a record from before titles were kept (absent,
+  with a preview, count kept or not) takes the preview it was listed under on
+  its next message. A digital human's "Chat" in the renderer reopens the most
+  recently active of these, read from the records the conversation lists
+  already hold; when no read of them has succeeded it starts a new one, as Chat
+  did before; only "new conversation" always creates one.
 
 **Session fork ("continue in client")**: forking an IM/other session into a
 local one copies the source JSONL transcript (immediate history) and records
@@ -721,9 +887,12 @@ context with `sdkOptions.forkSession = true`, so the SDK branches to a **new**
 sessionId — the two windows evolve independently and the source is never
 polluted. The pending marker is peeked (not consumed) at send start and cleared
 only after the new forked sessionId is captured, so a failed first attempt can
-retry. Fork requires the engine's `sessionFork` capability (CC / Halo SDK:
-true; Codex `thread/resume` cannot branch: false); the UI gates the affordance
-on it.
+retry. A new destination also copies any existing engine binding or explicit
+instruction-reload intent. A reloaded legacy ID stays unbound, so continuing it
+in the client cannot restore old CC instructions or pin a different engine.
+State-copy failure refuses the fork before its registry record is exposed.
+Fork requires the engine's `sessionFork` capability (CC / Halo SDK: true; Codex
+`thread/resume` cannot branch: false); the UI gates the affordance on it.
 
 **Layer split in the renderer**: the default and local sessions render in the
 main chat page — the same `ChatView` as space conversations, with the chat
@@ -1037,6 +1206,45 @@ JSONL storage is unchanged (append-only, written by `session-store`).
   still works but is uncached and logged once.
 - **Codec** (`session-transcript.ts`): the event → message conversion is pure
   and lives apart from the file I/O and the cache in `session-store.ts`.
+- **Reading only what changed.** A conversion asked to `track` records, for
+  every message and thought, the line of the last event that changed it (a
+  thought also changes when it stops being the reply text and joins the
+  process). The cache keeps those lines only once a reader has asked
+  `readSessionUpdate(…, since)`, which answers a reader holding an earlier read
+  with the messages from the first one changed and, in each, only the changed
+  thoughts placed by index (`shared/transcript-update.ts`, applied by
+  `applyTranscriptUpdate`); a cursor names the history it belongs to, so a
+  rewritten or re-parsed file answers whole. A file above 32 MB is converted
+  from the remembered turn start at or before the cursor (below), so a watcher
+  of a long run receives what the run added there too. Equality with a whole
+  read is held by randomized tests over every cut of generated logs, on both
+  sides of the 32 MB limit.
+- **Reading from a message on.** At a native turn's start (`system` init) and
+  after a stopped turn's `turn_snapshot` the conversion state is small
+  (`TranscriptSeed`: thought id count, the provenance replies inherit, an open
+  turn, stopped inputs), and nothing before can change except a stop marking a
+  person's earlier input (`input_outcome`). A `result` is not such a boundary:
+  what follows a turn's result may still revise its reply. `readSessionMessagesFrom(…, from)`
+  equals `readSessionMessages(…).slice(from)`; for a file above 32 MB it
+  remembers the newest boundaries it saw (a file that shrank or changed before
+  one forgets them) and parses only from the last one at or before `from`, never
+  the whole file again. An incremental read whose events mark an input recorded
+  before its starting boundary answers whole. The federation serializer reads a
+  member's tail this way; the same equality tests cover every boundary.
+- **Tool images.** A tool result's images are written to `<runId>.images/`
+  beside the transcript and referenced from the line
+  (`services/agent/tool-result-images.ts`). The writer derives the folder from
+  its own file; the chat entry hands the same folder (`transcriptImagesDir`) to
+  the live stream, so the step on screen and the line name one file. The
+  folder goes with its transcript: `deleteRunTranscript` (run retention)
+  removes it, clearing a chat removes it (and fails like the transcript's own
+  clear when it cannot), `copySessionJsonl` gives the copy its own names for the
+  files (hard links; a copy where links are unavailable), and app data
+  relocation moves it with the `runs/` folder. References are read
+  relative to the transcript's current folder, so a copy shows its own files
+  and a moved record still finds them. The codec keeps a result with
+  references as its blocks' JSON so the step shows the image. Older lines with
+  inline images read as before (text only).
 - **Provenance.** A user-side record may carry `_source`
   (`injection` | `cross-conversation` | `cross-conversation-notice` |
   `team-message`) and `_metadata` (the flat fields space conversations persist:
@@ -1047,6 +1255,23 @@ JSONL storage is unchanged (append-only, written by `session-store`).
   Writers use `SessionWriter.writeTrigger(content, images, teamOrigin, provenance)`
   / `TurnSink.writeUserMessage(...)`, and write the text to *show*, not the
   framed text the model received.
+- **Reply endings.** When a turn ends before its answer was done (stopped,
+  cut off, or at the step limit — `services/agent` `replyEndingOf`, the same
+  decision as the end-of-turn notice), the chat sink appends a `reply_ending`
+  line and the reader sets `metadata.ending` on that turn's last reply, so the
+  chat still says so after a reload. The line also carries the text the reply
+  had shown (`content`): text cut off mid-block never reaches a complete
+  `assistant` line, so the reader makes those words the reply's (a reply
+  started for them when the turn wrote none; earlier saved words stay among
+  its steps). The line ends the native turn, so a later turn that fails before
+  it starts cannot take this reply as its own draft. A turn that showed and
+  wrote nothing marks nothing; a failure stays the reply's `error`. Automation
+  runs keep this on the run's own status instead. Office viewers receive the
+  ending with the member's serialized transcript (`ending`, the only metadata
+  that crosses), and accept only the values they know. Known limit: when a
+  large transcript is read a page at a time and a person's addition lies
+  between a reply and its `reply_ending` line exactly at the page boundary,
+  the earlier page shows that reply without its ending.
 - **Pushes.** A `push` line (§2.14a) reads as an assistant message with
   `source: 'push'`, `metadata.pushVia`, and the sender when it is not the chat's
   own digital human (`pushedByAppId` / `pushedByName`). Its writer never puts one among a
@@ -1056,6 +1281,11 @@ JSONL storage is unchanged (append-only, written by `session-store`).
   `shared/rpc/contracts/app.contract.ts`) and
   `GET /api/apps/:appId/chat/transcript`, `GET /api/apps/:appId/chat/messages/:messageId/thoughts`
   (HTTP, same `resolveAppChatTarget` trust boundary as the other chat routes).
+  Address authorization is independent of permission to start more work:
+  `resolveAppChatSendTarget` additionally refuses new sends/injections to legacy
+  teams awaiting repair and read-only source collaborations, including unsealed
+  source tasks retained by a repaired team. History, state and
+  stopping an existing turn remain accessible through the address-only check.
   `app:chat-messages` keeps its full-array contract. Main-side loaders:
   `loadChatTranscriptForConversation`, `loadChatMessageThoughts`.
 - **Jumping to a message.** `through: <messageId>` returns the newest page widened
@@ -1361,10 +1591,11 @@ not installable connections. Chat keeps inheriting its workspace's connections.
 
 `tokens_used` on a run is each turn's `input + output`, without cache reads and
 writes — on cached runs a fraction of what the model processed, which is what a
-usage quota usually counts. `processStream` therefore also keeps each turn's
-four parts (from the same `cumulative_usage ?? usage` frame), `executeRun` sums
-them over auto-continue cycles into `AppRunResult.tokenUsage`, and at the end of
-the execution the runtime adds them to the run's latest entry as
+usage quota usually counts. The run's execution keeps one ledger: every turn's
+`result` frame (its `cumulative_usage ?? usage`), plus a collaborator's own turn
+from the same `resultUsage` a member's `agent:complete` carries — never the
+per-call context gauge. `executeRun` reports the ledger as
+`AppRunResult.tokenUsage`, and the runtime adds it to the run's latest entry as
 `content.tokenUsage` (§2.22's moment). The card shows the total beside the
 duration, View process the run's total over its entries; the split is on hover.
 `tokens_used` keeps its meaning for analytics and memory summaries. No history
@@ -1513,8 +1744,13 @@ member here or from another machine, a run's Stop or Close) stops everything:
   message stopped on its way to the engine;
 - what others sent and the AI had not read (teammates, reminders, other
   conversations, events, guests, other machines) is taken back into its mailbox
-  (`turn-gate.park` / `putBack`), with records written once (`inputRecorded`),
-  and waits: it neither joins the stopping turn nor starts one, and is released
+  (`turn-gate.park` / `putBack`), with records written once (`inputRecorded`).
+  Receiver-local `recordedInputIds` travel with those queued inputs and are
+  excluded by exact identity from an engine-handoff snapshot before they are
+  delivered again. The persistent transcript is unchanged; identical text in
+  another record remains history. These identities never cross the federation
+  wire and cannot be supplied through the public chat HTTP/IPC request.
+  The queued message waits: it neither joins the stopping turn nor starts one, and is released
   when the conversation's next turn starts or something arrives after the stop.
   A caller awaiting its answer is settled at once with an empty one (the sink
   handle's `cancel`), because the stopped turn's reply answered a different
@@ -1523,6 +1759,16 @@ member here or from another machine, a run's Stop or Close) stops everything:
   `AppChatRequest.onHeldBack` (with the records written so far); chat delivery,
   IM dispatch and the team session layer each void their person's words and
   put the rest back, and no turn-end report is made for a turn that never ran.
+An engine-handoff reader also excludes receiver-local inputs still held in any
+mailbox for that conversation. An owner's new turn can switch engines before a
+guest's held message is delivered separately or injected into the new turn; that
+message must not arrive first through historical context. `app-chat` owns the
+aggregation: it passes a lazy reader to `engine-selection`, which reads existing
+chat, IM, team and cross-conversation queues only when building a handoff. Queue
+owners project stable IDs from their current jobs; consumed or discarded jobs
+stop contributing immediately. No pending-ID mirror or extra persistent state is
+maintained, and healthy native resume does not inspect history or these queues.
+
 The system (`'internal'`: an escalation cut, clear, restart, closing a task,
 shutdown) keeps the earlier behavior: unread input runs after the stop, and a
 clear still keeps waiting reminders and teammates' messages. A system stop of a
@@ -1598,8 +1844,7 @@ CREATE TABLE activity_entries (
   session_key TEXT,
   content_json TEXT NOT NULL,
   user_response_json TEXT,
-  FOREIGN KEY (app_id) REFERENCES installed_apps(id) ON DELETE CASCADE,
-  FOREIGN KEY (run_id) REFERENCES automation_runs(run_id) ON DELETE CASCADE
+  FOREIGN KEY (app_id) REFERENCES runtime_execution_actors(id) ON DELETE CASCADE
 );
 CREATE INDEX idx_entries_app ON activity_entries(app_id, ts DESC);
 ```
@@ -1624,6 +1869,8 @@ src/main/apps/runtime/
   escalation-cut.ts          -- when a turn that asked the user may be ended (§2.3); applied by execute.ts and app-chat-sink.ts
   notify-tool.ts             -- halo-notify SDK MCP tool (notify_channel + notify_bot)
   notify-availability.ts     -- resolveNotifyAvailability() — single source of truth for whether notify tools are actually loaded (mirrors notify-tool injection rules; consumed by chat + automation prompts)
+  mail-accounts.ts           -- The mailboxes the email tools may use: the person's own settings and the mailbox an organization sign-in brings (owner turns only), whether the calendar tools come along, and the client-password actions of the settings screen (exported from index.ts for IPC). The sign-in's password is tried one connection at a time until its server accepts it
+  space-toolsets.ts          -- Registers email as a space-chat toolset with the agent's toolset broker, offered only in a build whose organization sign-in brings a mailbox, so the broker keeps depending downward
   concurrency.ts              -- Counting semaphore
   execute.ts                 -- executeRun() core logic for automation runs
   engine-stop.ts             -- makes a stop reach a run's engine: interrupt, then close after a grace period (§2.22)
@@ -1634,7 +1881,7 @@ src/main/apps/runtime/
   -- Interactive chat with an App (separate from automation runs):
   app-chat.ts                -- sendAppChatMessage() and chat session lifecycle
   app-chat-sink.ts           -- TurnSink for chat: run JSONL + round/autonomous delivery (§2.12a); the record's one writer, announcing accepted inputs and pushes at arrival (§2.14a)
-  turn-ending.ts             -- A turn that stopped short (step limit, cut off): how it is recognized and the note an IM chat gets (§2.12a)
+  turn-ending.ts             -- A turn that stopped short (step limit, cut off, failed request): how it is recognized and the note an IM chat gets (§2.12a)
   im-error-reply.ts          -- What an IM chat is told when its turn failed: no path or program of this computer goes out (§2.12a)
   turn-skills.ts             -- Which skills a borrowed turn may load, what a granted skill may not bring with it, and why its message never runs as a command ("Skills on a borrowed turn")
   app-chat-browser.ts        -- The AI browser context each chat drives: resident for native chats, per-turn for IM/HTTP/team, idle/cap reaping, teardown by reason (§2.19)
@@ -1676,6 +1923,10 @@ src/main/apps/runtime/
   im-channels/
     index.ts                 -- ImChannelManager + provider registration
     manager.ts               -- Generic channel lifecycle (provider-agnostic)
+    instance-settings.ts     -- Settings-page writes (field patch / add / remove)
+                                applied onto the stored instance list
+    binding.ts               -- Bind/unbind/create with target + duplicate-bot checks
+    owner-claim.ts           -- First direct-message sender becomes the owner
     im-prompt.ts             -- IM entry/constraint builders + ImSessionContext
     file-send-mcp.ts         -- send_file_to_chat MCP tool (pre-bound to session)
     file-send-resolve.ts     -- binds that capability to one chat, behind the export
@@ -1688,6 +1939,12 @@ src/main/apps/runtime/
                                 (message_aibot_sessions_list over MCP Streamable HTTP)
     message-parts.ts         -- A text longer than one platform message as ordered
                                 `(i/n)` parts; the limit is each provider's (§4.2)
+    link-supervisor.ts       -- Keeps one instance's long-lived link up: attempt
+                                deadline, backoff, wake/route redials, halt (§4.5)
+    link-route.ts            -- Where IM traffic goes (proxy chain or direct per
+                                `network.imUseProxy`), per-dial abortable routes
+    link-signals.ts          -- Process-wide resume / address-change / route-change
+                                signals and the 30 s tick, held while links run
     *.provider.ts            -- Brand-specific provider implementations
                                 (wecom-bot.provider.ts, weixin-ilink.provider.ts, ...)
 ```
@@ -1700,6 +1957,15 @@ both consume these status reads. `setInstanceApp` accepts an optional
 `expectedAppId`; a mismatched current binding returns `BINDING_CHANGED` without
 writing or reconnecting, so a stale UI confirmation cannot transfer another
 person's newly rebound bot.
+
+Clients never write the instance list back whole. Main writes instance fields of
+its own (owner-claim, the WeChat token), so a settings page's copy goes stale and
+writing it back undoes them — the owner of a claimed bot vanished on the next
+settings save. The settings page sends `ImChannelInstancePatch` (only the changed
+fields, `null` removes; `config` per key, a masked `***` value ignored) or an
+add/remove, `instance-settings.ts` applies it onto the stored list, and the
+answer is that list, which the page shows in place of its copy (HTTP masks its
+secrets). The page also re-reads the list when it opens.
 
 ### 4.1 identityCapability pattern
 
@@ -1798,6 +2064,54 @@ after "Generation stopped." reads as the work starting again. Owners can turn th
 instance (`ImChannelInstanceConfig.processingNotice`, on unless `false`; the
 settings card greys it out while streaming is on).
 
+### 4.5 Keeping a link up
+
+A bot's long-lived link (WeCom WebSocket, Feishu long connection, WeChat
+long-poll) is kept up by `im-channels/link-supervisor.ts`, one per instance. The
+provider owns the protocol — how to dial, what "up" means, what a platform
+error says — and reports `connected()` / `lost(reason)` / `dropped(reason)`
+(the transport is reconnecting by itself) / `halt(reason)`. The supervisor owns
+that a link which is not up is always either being dialled under the
+provider's attempt deadline or waiting for a redial (1 s doubling to 30 s,
+jittered), never stuck: before it, a proxy that accepted the TCP connection and
+then said nothing held four WeCom bots "connecting" for an hour, and Feishu
+waited out the server's 120 s reconnect pace on the agent it was built with.
+Only a halt stops retrying until the user reconnects, changes the credentials
+or restarts Halo: an expired WeChat session, or WeCom / Feishu credentials the
+platform rejected five times, the first a minute or more before (Feishu by the
+platform's own codes, never a network error). The rejections are counted by
+`CredentialRejectionBudget` since the start, the last connection or the user's
+reconnect; network failures in between neither count nor reset them, and the
+minute lets a bot created moments ago come up before the platform knows it.
+Pacing a caller owns (WeCom slot arbitration, `connection-arbiter.ts`) goes
+through `redialIn`, so the supervisor stays the one timer; wake signals leave
+such a redial alone.
+
+Each redial is a fresh `dial()`: a new SDK client (WeCom, with the SDK's own
+reconnect at 0 so it never redials behind the supervisor), a rebuilt channel
+(Feishu, whose `disconnect()` skips a channel that never finished its handshake
+— so teardown also closes its raw WebSocket client, which would otherwise keep
+redialling and take a share of the app's event deliveries with no handler), or
+a new poll session (WeChat). The dial resolves its route through
+`im-channels/link-route.ts`: the app's proxy chain unless the user turned
+"Message channels use the proxy" (`network.imUseProxy`) off — a failing proxy is
+never bypassed on the channel's own initiative; the settings card offers a
+one-click switch instead. A dial's route has a private agent whose sockets die
+with it (`resolveProxyDialAgent`), including one to a proxy that never answered
+CONNECT; a pooled agent cannot reach those. Feishu keeps a replaced channel's
+route open for its in-flight API calls (10 min at most). One-off requests (media,
+lookups, the WeChat QR flow) use `linkFetch` / `resolveLinkAgent` on the same
+route.
+
+`im-channels/link-signals.ts` holds, for the whole process and only while a link
+is supervised, the moments that redial everything at once: system resume (+5 s),
+a change of the machine's external IPv4 addresses (checked on a 30 s tick, which
+also catches a link reported up whose transport is down), and a route change
+(debounced 1 s). State goes out as `getConnectionState()` (`reconnecting` = was
+up since start) and `getLinkStatus()` (failed attempts, next retry, last error,
+via proxy, drops); the manager forwards it, the settings cards show it, and the
+diagnostic report lists it through the app bridge.
+
 Tests live in `tests/unit/apps/runtime/` mirroring the source layout.
 
 ---
@@ -1855,6 +2169,29 @@ The backup is an audit/recovery source, not another live activity store. A rollb
 requires restoring a pre-upgrade database copy before launching an older binary;
 never lower the migration version on a live upgraded database.
 
+Migration 9 introduces `runtime_execution_actors`. Installed actors reference
+`installed_apps`; an insertion trigger and migration backfill cover new and
+existing Apps. Temporary actors hold only identity, display name and exact
+team/epoch scope, never an App installation or copied execution configuration.
+The activity-parent rebuild first preserves and removes the continuation leaf,
+then restores every continuation row against the new parent within the same
+migration transaction. Session environments change to the same actor FK.
+
+App-chat registers an already resolved participant before it can report. A repeat
+registration with unchanged identity/name writes nothing. Temporary reports must
+name the actor's original team and epoch. Their decision answers use the existing
+outbox, resolve the participant from that exact scope, and retain current source
+permission checks. An unavailable source leaves an accepted answer failed and
+retryable; it does not silently choose another task or block other continuations.
+The owner inbox includes temporary questions without listing them as installed
+people. Participant execution environments stay in their private execution profile.
+
+`TeamStore.setWorkRemovedHandler` connects actual work deletion to
+`ActivityStore.deleteParticipantActors` after both stores initialize. The callback
+runs inside the deletion transaction and must propagate failures; deleting a team
+or leaving a joined office cannot leave its activity behind after partial cleanup.
+Stops, idle eviction, archival and saving configuration do not call this cleanup.
+
 An answer and its outbox row commit in one synchronous transaction. Repeating the
 same answer returns the stored answer; a conflicting answer fails. Deadlines and
 closure are checked against authoritative data in that transaction. Answer time is
@@ -1888,31 +2225,94 @@ from a team context or an actual run record; otherwise it remains unknown.
 Question summaries included in a model's report-tool result are scoped to the
 current team task or standalone run, never another team's private question.
 
-Run environments are immutable snapshots captured before new work begins. Chat
-session environments are pinned when native sessions are created or other sessions first run. Forks retain their source environment. A one-time startup backfill pins provable legacy transcripts and registry sessions; a durable marker avoids rescanning their history on each launch. Changing future defaults pins any
-provable legacy environments before moving; existing records keep their old
-working/data/memory paths. Missing original storage blocks continuation rather than recreating empty memory or switching spaces. Connection bindings retain installed instance IDs: chat captures workspace inheritance minus explicit denials, while independent runs capture declared connections. Current revocations still apply, and replacing an original connection with a same-name account blocks continuation. Public runtime activity/state types re-export the shared
-renderer-safe contract rather than maintaining another structural copy.
+Run and chat environments record their storage, working directory and connection
+identities. A workspace move rewrites every environment of the digital human in
+the same SQLite transaction as its installation location; it is not a new-work-only
+default change. Legacy `data_path` installations are repaired before app data
+admission, subscriptions and IM routing. Unchanged installations need no filesystem
+scan. An interrupted journal is recovered first, and an unrecovered app cannot
+write into a partially restored directory.
+
+Missing pinned Halo storage reconnects to the person's current workspace and
+persists that repair. A missing user-selected project directory still produces the
+change-folder error; stored history remains readable independently of that cwd.
+Connection identity and availability remain distinct: pausing an instance does
+not change its identity, while replacement, removal or authorization changes update
+the binding to currently authorized instances without adding a conversation
+notice. Older connection notices do not appear in the transcript. Independent
+runs still enforce declared connection prerequisites. Deletion-related relocation
+and missing-workspace recovery retain a per-conversation workspace notice. It is written as a system
+record in the timeline, not an IM reply, and supplied with the next model input.
+Recording and engine acceptance are separate checkpoints: failed preparation keeps
+the model context pending without rewriting the timeline notice; a slash command
+keeps it pending for the next ordinary turn. Explicit moves add no notice. A missing
+location does not prove that its data was deleted. Public runtime activity/state
+types re-export the shared renderer-safe contract.
 
 `getAppState` is a projection: automatic enablement, active execution, pending
 questions and accepted continuations coexist. Manual execution and answering do
 not enable automatic schedules. The legacy status field no longer closes questions
 or overwrites the user's pause intent when an execution asks for a decision.
+`status` describes the person's own runs only; a team turn it is serving is the
+separate `teamWorking` flag (from the team runtime's member status), so
+"independent execution in progress" surfaces never mistake team work for a run.
+Team turn edges republish the state through `onMemberWorkChanged` →
+`refreshAppState`, coalesced per member; person-level labels fold the two
+(`personRuntimeStatus` in the renderer).
 
 
-### Read-only identity and team awareness
+### Team guidance
 
-`person-context` resolves current identity, membership and role from trusted runtime
-context. Owners can query their digital human's visible teams; a borrowed team turn
-is limited to its current team/task; guests do not receive the tool. A single narrow
-schema exposes this read on demand without waking a team or injecting histories.
-The space assistant's `halo-apps` read tool may query an authorized named digital
-human but does not claim that person's identity. Links use stable team/task/member
-identifiers and the renderer's guarded navigation path.
+`prompt/team-guidance.ts` describes authorized standing membership and reads of
+other team conversations. A standing team is a lasting group of digital humans;
+the same person may serve in several. Collaboration tools act only in this
+conversation. Their shared guide is owned by the SDK collaboration entry and
+consumed unchanged through `conversation-mcp/team-mcp.ts`, not copied into Halo's
+standing-team text. A message to a teammate here uses `team_send`; operations on
+another standing-team conversation use Operate Halo and name that conversation.
 
-Changing the default space uses the runtime facade, pins provable legacy run/session
-environments and rebinds future subscriptions without deactivating current work.
-The manager's persisted data path keeps identity memory stable across the move.
+A digital human that holds Operate Halo and serves on standing teams also gets
+the teams by name, id and role (ten at most), which conversation this chat is,
+and three read-only Operate Halo calls (list a team's conversations, read one's
+board, read a member's messages) as ready-to-run commands to pick from, not a
+procedure. Messaging a member in another conversation is left to the Operate
+Halo manual, whose route notes carry its rules (name the conversation, ask before
+reopening a completed one). Current teammates use `team_send`. Instance and place
+come from `prompt/self-identity.ts`; there is no tool for reading one's own
+identity or memberships. Only stable facts are in the section, so every turn of a session
+carries the same words whether a person or a teammate started it — a fragment
+that followed the trigger would rebuild the warm session and drop its prompt
+cache each time the two alternate. Joining, leaving or renaming a team changes
+it once, and the next turn of each warm chat rebuilds. Guests and requests from
+outside get none of it, because they hold no Operate Halo. Every one of those
+calls names its conversation: the team routes refuse a member message,
+transcript read or stop without `epochId` and list recent conversations
+instead, because choosing one for the caller once filed a reply into an
+unrelated task. A work request is done by the digital human itself; an agent
+team costs tokens and loses detail at each handoff, so it is started only when a
+part can be briefed in writing and separating it buys isolation, parallel work
+or teammates working together. The guide states that criterion, not a list of
+cases, and leaves the decision to the model. A standing team is turned to only
+when the person names it, asks about its work, or asks to hand it a job.
+
+Workspace mutations are serialized by `workspace-mutations`. A digital human move
+holds admission for the person and local descendants, suspends memory consolidation,
+stops queued/running executions and chat preparation, and waits through their full
+cleanup. Retired sinks cannot write into their previous path; delivered push records
+wait for the move and resolve their destination again. Engine history is copied for
+this person's native session IDs, never moved from a project shared with others.
+Manager journals the data merge and commits location plus all runtime/team
+environments atomically; failed staging or database writes restore the original
+files. Pending decisions, configuration, identity and knowledge bindings remain.
+
+Deletion uses the same relocation path before removing workspace files. Residents,
+including uninstalled people, move to Halo Workspace; legacy dependencies of people
+living elsewhere reconnect to their current workspace. Ordinary space work and
+questions stop through the scoped engine maintenance contract. Source-only temporary
+collaborations are closed without deleting installed members; standing teams retain
+their global scratch data. User project files are outside an app move's ownership.
+Deletion impact is computed only on an explicit detail request with
+`includeDeletionImpact`, never for list/page decoration.
 
 
 ### Activity write contract and recovery
@@ -1983,6 +2383,15 @@ Remote, tool-started and scheduled runs keep their pages in the hidden host.
 
 ## Memory and file boundaries of a digital human
 
+Native Halo turns mark the SDK's client `ToolSearch` as metadata discovery in
+`ActiveDelegation`. It reads only the MCP catalog already narrowed by capability
+policy and tool prohibitions, so it does not require a separate business-tool
+grant. The flag is captured per turn and is absent for external engines and
+explicit XML/JSON calling. An explicit SDK `disallowedTools` entry still removes
+the search tool or refuses an incompatible deferred configuration. `CallTool`
+has no delegation exemption: the SDK restores the real target before permission
+checks, file guards, execution and audit records.
+
 - Its own memory: read and written by every turn (owner, team, IM guest), under
   the memory lock; off entirely when the owner turns memory off
   (`userOverrides.memory`).
@@ -2019,6 +2428,15 @@ Remote, tool-started and scheduled runs keep their pages in the hidden host.
   - the folder of each skill the turn may load is readable, read only, whatever
     the reading switches say: a skill reads its own instructions and references
     as it runs, and a global skill lives outside the workspace.
+  - the extracted text of a bound knowledge base is readable the same way, read
+    only, but only when its owner turned on "Let guests read its documents"
+    (`allowGuestRead`, off by default, set through the internal
+    `PUT /api/tlon/:kbId/guest-read`, which the model cannot call); without it
+    the grant adds no read access; the prompt may still include names and
+    short excerpts. The file grant is captured at the start of a restricted
+    turn. Changes affect subsequent turns, not work already in progress or
+    content already delivered. A borrowed turn does
+    not carry this digital human's grant: it reads what its lender could.
   - a file tool (Write, Edit, MultiEdit, NotebookEdit) never writes what an
     engine, or git that it runs, reads as settings, hooks or standing
     instructions, granted Write or not, memory included: `.claude/`,
@@ -2039,7 +2457,9 @@ Remote, tool-started and scheduled runs keep their pages in the hidden host.
     (`BROWSER_GUARDED_TOOLS`, in the pre-tool hook and the gate): a
     snapshot's or screenshot's `filePath` is judged as a write, an upload's
     `filePath` and `browser_run`'s `file` as a read, each an absolute path
-    without `..` (the tools hand it to the filesystem as written).
+    without `..`. An old skill path is judged at the script's current location.
+    The script tool rechecks the active turn's read permission on the final
+    physical file immediately before reading it.
     `browser_navigate` and `browser_tab` `new` open `http:`, `https:` and
     `about:blank` only. A download is never saved under an engine instruction
     file name, in any turn (`services/ai-browser`).
@@ -2062,8 +2482,13 @@ Remote, tool-started and scheduled runs keep their pages in the hidden host.
 
 ## Skills on a borrowed turn
 
-An owner allows skills one by one (`CapabilityPolicy.allowedSkills`, folder
-names): a restricted caller gets none until listed; a colleague whose member
+An owner allows skills one by one (`CapabilityPolicy.allowedSkills`, canonical
+command names). Old grants using `toSkillDirName(command)` remain valid aliases,
+such as `Ledger_App` for `Ledger App`; the stored grant itself is never normalized.
+Runtime accepts an alias only when it identifies one distinct available command;
+an exact command grant does not extend to another command sharing its old alias.
+Aliases affect policy matching, not the names the engine accepts for invocation.
+A restricted caller gets none until listed; a colleague whose member
 grants everything — or was never configured — is not restricted at all. The panel offers one switch per skill the digital human can load
 (`skill-discovery`, global + space), next to the tool switches. The skill tool
 itself has no switch: it exists for a caller exactly when some skill does.
@@ -2076,6 +2501,25 @@ itself has no switch: it exists for a caller exactly when some skill does.
   every skill it could mean must be allowed. A skill Halo does not list (built
   into the engine, from a plugin) has no switch, so no restricted caller may load
   one.
+- **Halo's command-line tool skills follow the shell, not the skill list.**
+  A skill Halo installed for a command-line tool only tells how to run a
+  command, so it loads whenever the turn may run commands (Bash not withheld),
+  listed or not; the skill tool stays mounted for it alone when the policy
+  grants no skill. Only a folder App Manager still manages with exactly the
+  files it wrote counts (`listManagedToolSkillFolders`); a customized or
+  moved copy is an ordinary skill. A name that an ungranted skill also
+  answers to does not load. Granting the skill grants nothing else: every
+  command and file access is judged as usual.
+- **The owner's organization identity is never lent.** A delegation lends
+  Halo's capabilities; the organization sign-in (its tool credentials, its
+  mailbox, its session variables) stays with turns serving the owner, however
+  wide the delegation. On a turn serving anyone else — a restricted one or a
+  colleague with full reach — the skill of a tool bound to the sign-in's
+  credential (`getToolCredentialBindings`) never loads (`withheldSkills`,
+  checked first by the skill gate), and a message opening with its name is not
+  run as a command. Every recorded session carries the skill gate for this,
+  full reach included. A turn that may run any command still runs as the
+  owner's system user, which the guest command setting says.
 - **A skill grants nothing beyond itself.** Each tool call it makes is judged by
   the policy like any other. What the engine lets a loaded skill do without
   asking — run the tools its `allowed-tools` pre-approve for the rest of the
@@ -2109,3 +2553,15 @@ itself has no switch: it exists for a caller exactly when some skill does.
   whatever the owner chose. Aliases live in `shared/apps/capability-policy`, so
   the withheld list is exactly the tools no switch offers.
 
+
+### Engine bindings and handoff reads
+
+`session-store` keeps legacy `_session-ids.json` string rows unchanged during ordinary use. A fresh run first records `{ version: 1, engineId }` before SDK creation, without claiming native context exists. Native acknowledgement replaces it with a versioned `{ engineId, sessionId }` binding in that same row; replacing it uses an expected-state comparison and atomic rename after session preparation. There is no per-engine native-ID cache. Legacy session-ID callbacks cannot overwrite routing records or a different bound session. Run retention removes the corresponding row with its transcript.
+
+A manual digital-human restart also reloads saved instructions without discarding history. Before stopping resident sessions it visits only that person's recorded history locations, deduplicated from existing pinned environments, and atomically marks existing CC chat bindings with `useCurrentInstructions: true`. Legacy string IDs gain an app-private `{ version: 1, legacySessionId, useCurrentInstructions: true }` wrapper without selecting an engine. These app-owned extensions do not change the shared engine identity contract. Routing-only entries, automation runs, other engines and new conversations remain unchanged. Ordinary resumes, startup and automatic rebuilds do not add this marker or scan retained conversations.
+
+A marked CC resume sends `systemPromptSnapshot: false` in the existing initialize request, preserving native guidance, tool permissions and recorded messages while using the currently rendered prompt and tool definitions. No help process or capability query is added. The marker survives subsequent resumes because CC does not replace a stored snapshot when bypassing it. App-level expected-state comparisons include the marker, so a retiring consumer cannot clear a newly saved reload request. A successful binding remains marked only on the same CC continuation; changing engine or clearing history removes it. The session-input fingerprint includes the explicit override, preventing a process created before a reload from being reused afterwards. Snapshot handling belongs to the CC adapter; reload intent remains in the digital-human runtime.
+
+A map that is not a JSON object can only be a torn write from an older release, which truncated before writing. It is renamed to `_session-ids.json.corrupt-<time>` (never deleted) and read as empty, so one bad file cannot stop every chat, IM reply and run of a digital human; each chat then continues from its own transcript (`prepareAppEngineSession` flags an answered chat with no recorded session as a lost record, and the chat shows the continuity notice). A read that fails for another reason (locked, permission) fails that turn and leaves the file alone. A single malformed row is still refused.
+
+`readChatHandoffHistory` reads a bounded JSONL tail for a deliberate engine change or after native history cannot be restored, without building a whole-file index. Its message IDs use byte positions for audit, not UI pagination. It excludes reasoning, keeps completed tool observations, reports omitted or malformed records explicitly, and supplies the full transcript path. Missing history rejects the continuation instead of silently starting empty. Historical automatic CC sessions try Halo's compatible native resume first; successful native resume does not read neutral history.

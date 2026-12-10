@@ -11,7 +11,7 @@ import { useState, useRef, useEffect } from 'react'
 import { ChevronDown, ChevronRight, Plus, Sparkles, X, Check, RefreshCw } from 'lucide-react'
 import { useAppStore } from '../../stores/app.store'
 import { useAppsStore } from '../../stores/apps.store'
-import { useChatStore } from '../../stores/chat.store'
+import { useChatStore, selectActiveConversationId, useIsGenerating } from '../../stores/chat.store'
 import { useActiveModelTarget, type ActiveModelTarget } from '../../hooks/useActiveModelTarget'
 import { openPersonModelSettings } from '../../utils/people-navigation'
 import { api } from '../../api'
@@ -20,18 +20,42 @@ import {
   resolveModelSelection,
   getSourceAccountName,
   AVAILABLE_MODELS,
+  GROUP_MODEL_ID,
+  type AIGroup,
   type AISourcesConfig,
   type AISource,
   type Conversation,
   type ModelOption
 } from '../../types'
 import { ThinkingLevelControl } from './ThinkingLevelControl'
+import { ConversationEngineSection } from './ConversationEngineSelector'
+import { GroupModelCard } from '../ai-groups/GroupModelCard'
+import { GroupRouteStatus } from '../ai-groups/GroupRouteStatus'
+import { AutoTag, GroupIcon } from '../ai-groups/group-parts'
+import { groupTitle } from '../ai-groups/group-text'
+import {
+  groupModels,
+  ModelAvailabilityNotice,
+  ModelBadgePill,
+  ModelGroupHeading,
+  ModelNotice,
+  ModelOfferFacts,
+  ModelRowLabel
+} from './model-list-parts'
 import { useTranslation } from '../../i18n'
 import { useIsMobile } from '../../hooks/useIsMobile'
+import { useDismiss } from '../../hooks/useDismiss'
 import { useFreshModelCatalogs } from '../../hooks/useFreshModelCatalogs'
+import { useConversationGroupRoute } from '../../hooks/useConversationGroupRoute'
+import { useConversationEngineId } from '../../hooks/useConversationEngine'
+import { openGroupEditor } from '../../utils/group-navigation'
+import { getEngineSourceCompatibility } from '../../../shared/engine-source'
 import { trackHome } from '../../services/home-telemetry'
 import { isAnthropicProvider } from '../../types'
 import { validateModelCapabilityOverride } from '../../../shared/model-capability-overrides'
+import { describeModelVision } from '../../../shared/constants/model-capabilities'
+import { orgSignInOffered } from '../../api/enterprise-identity.api'
+import { canOfferFirstModel, OrgFirstModelOffer } from '../org-sign-in/OrgFirstModelOffer'
 
 /** Read v2 aiSources config with empty fallback */
 function useAiSources(): AISourcesConfig {
@@ -53,6 +77,53 @@ function useCurrentConversation(): Conversation | null {
 }
 
 /**
+ * The one choice a group offers. A group a conversation's engine cannot use, or
+ * one with no models left, says so here instead of failing after a send. Mounted
+ * only for an open group, so nobody else pays for the engine lookup.
+ */
+function GroupChoiceRow({ group, selected, conversationId, spaceId, engineOverride, onChoose }: {
+  group: AIGroup
+  selected: boolean
+  conversationId: string | null
+  spaceId: string | null
+  engineOverride?: Conversation['engineOverride']
+  onChoose: () => void
+}) {
+  const { t } = useTranslation()
+  const liveEngine = useConversationEngineId(conversationId, spaceId)
+  const engine = engineOverride ?? liveEngine
+  const blocked = engine ? !getEngineSourceCompatibility(engine, { isGroup: true }).compatible : false
+  const empty = group.members.length === 0
+  const disabled = blocked || empty
+  return (
+    <>
+      <button
+        disabled={disabled}
+        onClick={onChoose}
+        className={`w-full flex items-center gap-2 rounded-md py-2 pl-7 pr-2.5 text-left text-[13px] transition-colors ease-halo ${
+          disabled ? 'cursor-not-allowed text-muted-foreground opacity-60' : 'text-foreground hover:bg-secondary'
+        } ${selected ? 'bg-secondary/60 font-medium' : ''}`}
+      >
+        <GroupIcon className="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 flex-1 truncate">{t('Choose automatically')}</span>
+        <span className="shrink-0 text-[11px] text-muted-foreground">{t('{{count}} models', { count: group.members.length })}</span>
+        {selected && <Check className="w-3.5 h-3.5 shrink-0 text-primary" />}
+      </button>
+      {blocked && (
+        <ModelNotice tone="warning" className="py-1 pl-7 pr-2.5">
+          {t('Codex cannot use a load-balancing group. Choose a single model account or another engine.')}
+        </ModelNotice>
+      )}
+      {empty && !blocked && (
+        <ModelNotice tone="warning" className="py-1 pl-7 pr-2.5">
+          {t('This group has no models left. Edit it to add some before using it.')}
+        </ModelNotice>
+      )}
+    </>
+  )
+}
+
+/**
  * Model list content (sources accordion + footer actions).
  * Shared by the desktop dropdown and the mobile bottom sheet.
  * Calls onDone when a selection/action should close the container.
@@ -62,6 +133,8 @@ function ModelList({ onDone }: { onDone: () => void }) {
   const { config, setConfig, navigate } = useAppStore()
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [refreshStatus, setRefreshStatus] = useState<'success' | 'cached' | 'failed' | null>(null)
+  const [selectionError, setSelectionError] = useState<string | null>(null)
+  const spaceId = useChatStore(state => state.currentSpaceId)
   useFreshModelCatalogs(true)
 
   const aiSources = useAiSources()
@@ -72,9 +145,11 @@ function ModelList({ onDone }: { onDone: () => void }) {
   const conversationId = target.kind === 'conversation' ? target.conversationId : null
   const currentConversation = target.kind === 'conversation' ? target.conversation : null
   const selected = resolveModelSelection(aiSources, currentConversation)
+  const groups = aiSources.groups ?? []
+  const chosenGroup = aiSources.currentGroupId ? groups.find(group => group.id === aiSources.currentGroupId) : undefined
 
   // State for expanded sections (accordion)
-  const [expandedSection, setExpandedSection] = useState<string | null>(selected.source?.id ?? null)
+  const [expandedSection, setExpandedSection] = useState<string | null>(selected.source?.id ?? selected.group?.id ?? null)
 
   const toggleSection = (sourceId: string, e: React.MouseEvent) => {
     e.stopPropagation()
@@ -97,8 +172,10 @@ function ModelList({ onDone }: { onDone: () => void }) {
       await chat.setConversationModel(spaceId, conversationId, sourceId, modelId)
     }
 
-    // 2. Update the global last-used selection (source first if needed, then model)
-    if (aiSources.currentId !== sourceId) {
+    // 2. Update the global last-used selection (source first if needed, then
+    //    model). Picking an account also leaves a chosen group, which the
+    //    switch clears even when the account is already the current one.
+    if (aiSources.currentId !== sourceId || chosenGroup) {
       const switchResult = await api.aiSourcesSwitchSource(sourceId)
       if (!switchResult.success) {
         console.error('[ModelSelector] Failed to switch source:', switchResult.error)
@@ -109,6 +186,30 @@ function ModelList({ onDone }: { onDone: () => void }) {
     const result = await api.aiSourcesSetModel(modelId)
     if (result.success && result.data) {
       setConfig({ ...config, aiSources: result.data as AISourcesConfig })
+    }
+    onDone()
+  }
+
+  // A group is one choice: the conversation is pinned to it and new chats
+  // start on it; which account answers is the router's decision per request.
+  const handleSelectGroup = async (group: AIGroup) => {
+    trackHome('home.composer.model', { action: 'select', kind: 'conversation' })
+    setSelectionError(null)
+    const chat = useChatStore.getState()
+    const spaceId = chat.currentSpaceId
+    if (spaceId && conversationId) {
+      const saved = await chat.setConversationModel(spaceId, conversationId, group.id, GROUP_MODEL_ID)
+      if (!saved) {
+        console.warn('[ModelSelector] Group selection not applied because the conversation pin was not saved', { conversationId, groupId: group.id })
+        setSelectionError(t('The group selection could not be saved. Please try again.'))
+        return
+      }
+    }
+    const switchResult = await api.aiSourcesSwitchSource(group.id)
+    if (switchResult.success && switchResult.data) {
+      setConfig({ ...config, aiSources: switchResult.data as AISourcesConfig })
+    } else {
+      console.error('[ModelSelector] Failed to choose group:', switchResult.error)
     }
     onDone()
   }
@@ -174,12 +275,20 @@ function ModelList({ onDone }: { onDone: () => void }) {
     return t('Custom API')
   }
 
+  if (aiSources.sources.length === 0 && canOfferFirstModel()) {
+    return <>
+      <EmptySourceAction onClick={handleAddSource} />
+      {selected.group && <EditEmptyGroup group={selected.group} />}
+      {currentConversation && spaceId && <ConversationEngineSection key={currentConversation.id} conversation={currentConversation} spaceId={spaceId} />}
+    </>
+  }
+
   return (
     <>
       {/* Iterate all configured sources */}
       {aiSources.sources.map(source => {
         const isExpanded = expandedSection === source.id
-        const isActiveSource = aiSources.currentId === source.id
+        const isActiveSource = !chosenGroup && aiSources.currentId === source.id
         const models = getModelsForSource(source)
         const displayName = getSourceDisplayName(source)
 
@@ -206,27 +315,73 @@ function ModelList({ onDone }: { onDone: () => void }) {
               {isActiveSource && <span className="w-1.5 h-1.5 shrink-0 rounded-full bg-primary" title={t('Active')} />}
             </button>
 
-            {isExpanded && models.map((model) => {
-              const modelId = typeof model === 'string' ? model : model.id
-              const modelName = typeof model === 'string' ? model : (model.name || model.id)
-              const isSelected = selected.source?.id === source.id && selected.modelId === modelId
-
-              return (
-                <button
-                  key={modelId}
-                  onClick={() => handleSelectModel(source.id, modelId)}
-                  className={`w-full flex items-center gap-2 rounded-md py-2 pl-7 pr-2.5 text-left text-[13px] transition-colors ease-halo hover:bg-secondary ${
-                    isSelected ? 'bg-secondary/60 font-medium text-foreground' : 'text-foreground'
-                  }`}
-                >
-                  <span className="min-w-0 flex-1 truncate">{modelName}</span>
-                  {isSelected && <Check className="w-3.5 h-3.5 shrink-0 text-primary" />}
-                </button>
-              )
-            })}
+            {isExpanded && (
+              <>
+                {selected.source?.id === source.id && (
+                  <ModelAvailabilityNotice source={source} modelId={selected.modelId} className="py-1 pl-7 pr-2.5" />
+                )}
+                {groupModels(models).map(section => (
+                  <div key={section.group ?? 'vendor'}>
+                    {section.group && <ModelGroupHeading group={section.group} className="pl-7 pr-2.5" />}
+                    {section.models.map(model => {
+                      const isSelected = selected.source?.id === source.id && selected.modelId === model.id
+                      return (
+                        <button
+                          key={model.id}
+                          onClick={() => handleSelectModel(source.id, model.id)}
+                          className={`w-full flex items-center gap-2 rounded-md py-2 pl-7 pr-2.5 text-left text-[13px] transition-colors ease-halo hover:bg-secondary ${
+                            isSelected ? 'bg-secondary/60 font-medium text-foreground' : 'text-foreground'
+                          }`}
+                        >
+                          <ModelRowLabel model={model} />
+                          {isSelected && <Check className="w-3.5 h-3.5 shrink-0 text-primary" />}
+                        </button>
+                      )
+                    })}
+                  </div>
+                ))}
+              </>
+            )}
           </div>
         )
       })}
+
+      {/* Load-balancing groups sit at the same level as accounts, and offer one choice each. */}
+      {groups.map(group => {
+        const isExpanded = expandedSection === group.id
+        const isSelected = selected.group?.id === group.id
+        return (
+          <div key={group.id} className="px-1.5 pb-1.5">
+            <button
+              type="button"
+              onClick={(e) => toggleSection(group.id, e)}
+              aria-expanded={isExpanded}
+              title={groupTitle(group.name, t)}
+              className={`w-full flex items-center gap-1.5 rounded-md px-2.5 py-2 text-xs hover:bg-secondary hover:text-foreground transition-colors ease-halo ${
+                isExpanded ? 'text-foreground' : 'text-muted-foreground'
+              }`}
+            >
+              <ChevronRight className={`w-3 h-3 shrink-0 transition-transform ease-halo ${isExpanded ? 'rotate-90' : ''}`} />
+              <span className="min-w-0 flex-1 truncate text-left font-medium">{group.name}</span>
+              <AutoTag />
+              {chosenGroup?.id === group.id && <span className="w-1.5 h-1.5 shrink-0 rounded-full bg-primary" title={t('Active')} />}
+            </button>
+
+            {isExpanded && (
+              <GroupChoiceRow
+                group={group}
+                selected={isSelected}
+                conversationId={conversationId}
+                spaceId={spaceId}
+                engineOverride={currentConversation?.engineOverride}
+                onChoose={() => handleSelectGroup(group)}
+              />
+            )}
+          </div>
+        )
+      })}
+
+      {selectionError && <p role="alert" className="px-3 py-2 text-xs text-destructive">{selectionError}</p>}
 
       {refreshStatus && (
         <p role="status" className="px-3 py-2 text-xs text-muted-foreground">
@@ -238,15 +393,11 @@ function ModelList({ onDone }: { onDone: () => void }) {
         </p>
       )}
 
+      {currentConversation && spaceId && <ConversationEngineSection key={currentConversation.id} conversation={currentConversation} spaceId={spaceId} />}
+
       {/* Footer: Add/Manage source + Refresh */}
       {aiSources.sources.length === 0 ? (
-        <button
-          onClick={handleAddSource}
-          className="w-full px-3 py-3 text-left text-sm text-muted-foreground hover:text-foreground hover:bg-secondary/80 transition-colors flex items-center gap-2"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          {t('Configure AI Source')}
-        </button>
+        <EmptySourceAction onClick={handleAddSource} />
       ) : (
         <div className="mt-1 flex items-center justify-between border-t border-border-faint px-4 pt-2.5 pb-1.5">
           <button
@@ -278,7 +429,7 @@ export function ModelSelectSheet({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation()
   const [isAnimatingOut, setIsAnimatingOut] = useState(false)
 
-  const { name: currentModelName } = useConversationModel()
+  const { displayName: currentModelName, model: currentModel, displayGroup: currentGroup } = useComposerModelLabel()
 
   const handleClose = () => {
     setIsAnimatingOut(true)
@@ -339,6 +490,9 @@ export function ModelSelectSheet({ onClose }: { onClose: () => void }) {
 
         {/* Model list */}
         <div className="overflow-auto" style={{ maxHeight: 'calc(60vh - 150px)' }}>
+          {/* Inside the scrolling area: a taller fixed header would push the list's end off the sheet. */}
+          <ModelOfferFacts model={currentModel} className="px-4 pt-3 pb-1" />
+          {currentGroup && <SheetGroupRoute groupId={currentGroup.id} />}
           <ModelList onDone={handleClose} />
         </div>
       </div>
@@ -346,29 +500,23 @@ export function ModelSelectSheet({ onClose }: { onClose: () => void }) {
   )
 }
 
-/**
- * Closes an open dropdown on a click outside `ref` or on Escape. The click
- * path is fixed at dispatch, so a click whose target that same click swaps out
- * (the model card's name opening the list) still counts as inside.
- */
-function useDismiss(ref: React.RefObject<HTMLElement>, open: boolean, close: () => void) {
-  const closeRef = useRef(close)
-  closeRef.current = close
-  useEffect(() => {
-    if (!open) return
-    const handleClick = (event: MouseEvent) => {
-      if (ref.current && !event.composedPath().includes(ref.current)) closeRef.current()
-    }
-    const handleKey = (event: KeyboardEvent) => { if (event.key === 'Escape') closeRef.current() }
-    // Deferred so the click that opened it doesn't close it.
-    const timer = setTimeout(() => document.addEventListener('click', handleClick), 0)
-    document.addEventListener('keydown', handleKey)
-    return () => {
-      clearTimeout(timer)
-      document.removeEventListener('click', handleClick)
-      document.removeEventListener('keydown', handleKey)
-    }
-  }, [open, ref])
+/** Where the open conversation's group is sending it, at the top of the phone sheet; only mounted for a group. */
+function SheetGroupRoute({ groupId }: { groupId: string }) {
+  const conversation = useCurrentConversation()
+  const route = useConversationGroupRoute(conversation, groupId)
+  const live = useIsGenerating()
+  return <GroupRouteStatus route={route} live={live} className="px-4 pt-3 pb-1" />
+}
+
+/** Where the group a digital human runs on is sending its chat; only mounted for a group, so nothing else pays for it. */
+function DigitalHumanGroupRoute({ groupId }: { groupId: string }) {
+  const activeConversationId = useChatStore(selectActiveConversationId)
+  const sessionId = useChatStore(state => activeConversationId
+    ? state.conversationCache.get(activeConversationId)?.engineBinding?.sessionId
+    : undefined)
+  const route = useConversationGroupRoute(activeConversationId ? { id: activeConversationId, sessionId } : null, groupId)
+  const live = useIsGenerating()
+  return <GroupRouteStatus route={route} live={live} center className="mt-2" />
 }
 
 /**
@@ -382,8 +530,9 @@ function DigitalHumanModelButton({ target }: { target: Extract<ActiveModelTarget
   const ref = useRef<HTMLDivElement>(null)
   // Its own account and model, or the global selection when it has none or
   // its account was removed — what its turns actually run on.
-  const { source, modelId } = resolveModelSelection(aiSources, target)
-  const modelName = getModelDisplayName(aiSources, target.modelSourceId, target.modelId)
+  const { source, modelId, own, group } = resolveModelSelection(aiSources, target)
+  const plainName = getModelDisplayName(aiSources, target.modelSourceId, target.modelId)
+  const modelName = group ? groupTitle(plainName, t) : plainName
   const app = useAppsStore(state => state.apps.find(a => a.id === target.appId))
 
   useDismiss(ref, isOpen, () => setIsOpen(false))
@@ -407,6 +556,8 @@ function DigitalHumanModelButton({ target }: { target: Extract<ActiveModelTarget
         <div className="absolute right-0 bottom-full mb-1 w-64 bg-card border border-border rounded-xl shadow-pop z-50 p-3">
           <div className="text-center text-xs text-muted-foreground">{t('{{name}} uses', { name: target.appName })}</div>
           <div className="mt-0.5 text-center text-[15px] font-semibold text-foreground break-words">{modelName}</div>
+          {source && <ModelAvailabilityNotice source={source} modelId={modelId} withReplacement={!own} className="mt-2" />}
+          {group && <DigitalHumanGroupRoute groupId={group.id} />}
           <div className="mt-3">
             {/* One level for the whole digital human, on every entry. */}
             <ThinkingLevelControl
@@ -459,11 +610,20 @@ function formatContextWindow(tokens: number): string {
 function useConversationModel() {
   const aiSources = useAiSources()
   const conversation = useCurrentConversation()
-  const { source, modelId } = resolveModelSelection(aiSources, conversation)
+  const { source, modelId, group } = resolveModelSelection(aiSources, conversation)
   const model = source?.availableModels.find(m => m.id === modelId)
   const name = getModelDisplayName(aiSources, conversation?.modelSourceId, conversation?.modelId)
-  const configuredEffort = modelId ? source?.modelOverrides?.[modelId]?.reasoningEffort : undefined
-  return { aiSources, source, modelId, model, name, configuredEffort }
+  const configuredEffort = modelId && source ? source.modelOverrides?.[modelId]?.reasoningEffort : undefined
+  return { aiSources, source, modelId, model, name, group: group ?? null, configuredEffort }
+}
+
+function useComposerModelLabel() {
+  const { t } = useTranslation()
+  const { aiSources, name, model, group } = useConversationModel()
+  const unconfigured = aiSources.sources.length === 0 && (group ? canOfferFirstModel() : orgSignInOffered())
+  const displayGroup = unconfigured ? null : group
+  const displayName = unconfigured ? t('No model configured') : displayGroup ? groupTitle(name, t) : name
+  return { name, model, displayName, displayGroup, unconfigured }
 }
 
 /** The user's per-model settings win over the catalog, as they do at runtime; a malformed one is ignored there too. */
@@ -472,8 +632,23 @@ function resolveCardFacts(source: AISource | null | undefined, modelId: string |
   const override = validation.valid ? validation.value : undefined
   return {
     contextWindow: override?.contextWindow ?? model?.capabilities?.contextWindow,
-    vision: override?.vision ?? model?.supportsVision
+    vision: describeModelVision(source, modelId)
   }
+}
+
+function EditEmptyGroup({ group }: { group: AIGroup }) {
+  const { t } = useTranslation()
+  return <button type="button" onClick={() => openGroupEditor(group.id)} className="mx-3 mb-3 text-xs text-muted-foreground hover:text-foreground">{t('Edit this group')}</button>
+}
+
+function EmptySourceAction({ onClick }: { onClick: () => void }) {
+  const { t } = useTranslation()
+  const configure = (
+    <button onClick={onClick} className="w-full px-3 py-3 text-left text-sm text-muted-foreground hover:text-foreground hover:bg-secondary/80 transition-colors flex items-center gap-2">
+      <Plus className="w-3.5 h-3.5" />{t('Configure AI Source')}
+    </button>
+  )
+  return canOfferFirstModel() ? <OrgFirstModelOffer onOtherSource={onClick} fallback={configure} /> : configure
 }
 
 /**
@@ -483,13 +658,22 @@ function resolveCardFacts(source: AISource | null | undefined, modelId: string |
 function CurrentModelCard({ onSwitch }: { onSwitch: () => void }) {
   const { t } = useTranslation()
   const navigate = useAppStore(state => state.navigate)
-  const { aiSources, source, modelId, model, name } = useConversationModel()
+  const conversation = useCurrentConversation()
+  const spaceId = useChatStore(state => state.currentSpaceId)
+  const { aiSources, source, modelId, model, name, group } = useConversationModel()
   const { contextWindow, vision } = resolveCardFacts(source, modelId, model)
+  // The card shows cost and offers that change over time, like the list.
+  useFreshModelCatalogs(true)
+  const hasSources = aiSources.sources.length > 0
+  const noSourcesOffer = !hasSources && canOfferFirstModel()
+
+  if (group && !noSourcesOffer) {
+    return <GroupConversationCard group={group} sources={aiSources.sources} conversation={conversation} spaceId={spaceId} onSwitch={onSwitch} />
+  }
 
   // Nothing to run on: no account at all, or none selected.
   if (!source) {
-    const hasSources = aiSources.sources.length > 0
-    return (
+    const configure = (
       <div className="p-3">
         <p className="text-sm text-foreground break-words">
           {hasSources ? t('No model selected') : t('No AI sources configured')}
@@ -504,6 +688,10 @@ function CurrentModelCard({ onSwitch }: { onSwitch: () => void }) {
         </button>
       </div>
     )
+    return noSourcesOffer ? <>
+      <OrgFirstModelOffer onOtherSource={() => navigate('settings')} fallback={configure} />
+      {group && <EditEmptyGroup group={group} />}
+    </> : configure
   }
 
   return (
@@ -517,11 +705,15 @@ function CurrentModelCard({ onSwitch }: { onSwitch: () => void }) {
         className="group flex w-full items-center gap-2 rounded-lg bg-secondary/60 px-3 py-2 text-left hover:bg-secondary transition-colors ease-halo"
       >
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-[15px] font-semibold text-foreground">{name}</span>
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate text-[15px] font-semibold text-foreground">{name}</span>
+            {model && <ModelBadgePill model={model} />}
+          </span>
           <span className="mt-0.5 truncate text-xs text-muted-foreground">{source.name}</span>
         </span>
         <ChevronRight className="w-4 h-4 shrink-0 text-subtle-foreground group-hover:text-foreground transition-colors ease-halo" />
       </button>
+      <ModelAvailabilityNotice source={source} modelId={modelId} className="mt-2 px-1.5" />
       <dl className="mt-2 space-y-1.5 px-1.5 text-xs">
         {contextWindow ? (
           <div className="flex justify-between gap-3">
@@ -536,10 +728,39 @@ function CurrentModelCard({ onSwitch }: { onSwitch: () => void }) {
           </div>
         )}
       </dl>
+      <ModelOfferFacts model={model} className="mt-1.5 px-1.5" />
       <div className="mt-3 px-1.5">
         <ConversationThinkingLevel />
       </div>
+      {conversation && spaceId && <div className="mt-3"><ConversationEngineSection key={conversation.id} conversation={conversation} spaceId={spaceId} /></div>}
     </div>
+  )
+}
+
+/** The card for a conversation on a group; it alone follows the router's reports. */
+function GroupConversationCard({ group, sources, conversation, spaceId, onSwitch }: {
+  group: AIGroup
+  sources: AISource[]
+  conversation: Conversation | null
+  spaceId: string | null
+  onSwitch: () => void
+}) {
+  const route = useConversationGroupRoute(conversation, group.id)
+  const live = useIsGenerating()
+  return (
+    <GroupModelCard
+      group={group}
+      sources={sources}
+      route={route}
+      live={live}
+      onSwitch={onSwitch}
+      onEdit={() => openGroupEditor(group.id)}
+    >
+      <div className="mt-3 px-1.5">
+        <ConversationThinkingLevel />
+      </div>
+      {conversation && spaceId && <div className="mt-3"><ConversationEngineSection key={conversation.id} conversation={conversation} spaceId={spaceId} /></div>}
+    </GroupModelCard>
   )
 }
 
@@ -566,7 +787,6 @@ function ConversationThinkingLevel() {
 }
 
 function ConversationModelSelector() {
-  const { t } = useTranslation()
   const isMobile = useIsMobile()
   const config = useAppStore(s => s.config)
   const [isOpen, setIsOpen] = useState(false)
@@ -575,7 +795,7 @@ function ConversationModelSelector() {
   const [maxHeight, setMaxHeight] = useState<number>()
   const dropdownRef = useRef<HTMLDivElement>(null)
 
-  const { name: currentModelName } = useConversationModel()
+  const { name: modelName, displayName: currentModelName, displayGroup: currentGroup, unconfigured } = useComposerModelLabel()
 
   // The mobile sheet handles its own dismissal.
   useDismiss(dropdownRef, isOpen && !isMobile, () => setIsOpen(false))
@@ -599,15 +819,18 @@ function ConversationModelSelector() {
           quiet; the fill appears on hover. */}
       <button
         onClick={toggle}
-        className="h-8 flex items-center gap-1 pl-1.5 pr-2 rounded-sm text-xs text-foreground hover:bg-secondary transition-colors ease-halo"
+        className="relative h-8 flex items-center gap-1 pl-1.5 pr-2 rounded-sm text-xs text-foreground hover:bg-secondary transition-colors ease-halo"
         title={currentModelName}
         aria-label={currentModelName}
       >
-        {/* Mobile: show Sparkles icon */}
-        <Sparkles className="w-4 h-4 sm:hidden" />
-        {/* Desktop: model name */}
+        {/* The dot leads the name on wide screens and sits on the icon on narrow ones, where the composer has no room to spare. */}
+        {unconfigured && <span aria-hidden="true" className="absolute left-[19px] top-[7px] h-1.5 w-1.5 rounded-full bg-halo-warning sm:static sm:mx-0.5 sm:shrink-0" />}
+        {/* Mobile: show Sparkles icon (a group has its own glyph) */}
+        {currentGroup ? <GroupIcon className="w-4 h-4 sm:hidden" /> : <Sparkles className="w-4 h-4 sm:hidden" />}
+        {/* Desktop: model name; a group keeps its own name and a steady "Auto" mark, whichever model is serving */}
         <div className="hidden sm:flex items-center gap-1.5 min-w-0">
-          <span className="truncate max-w-[140px]">{currentModelName}</span>
+          <span className={`truncate ${currentGroup ? 'max-w-[110px]' : 'max-w-[140px]'}`}>{currentGroup ? modelName : currentModelName}</span>
+          {currentGroup && <AutoTag />}
         </div>
         <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
       </button>

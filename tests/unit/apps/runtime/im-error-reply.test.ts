@@ -10,7 +10,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({ getActiveEngine: () => 'anthropic' }))
+vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({ getActiveEngine: () => 'anthropic', getDefaultEngine: () => 'anthropic' }))
 vi.mock('../../../../src/main/services/agent/helpers', () => ({
   getHeadlessElectronPath: () => '/Applications/Halo.app/Contents/Frameworks/Halo Helper.app/Contents/MacOS/Halo Helper',
 }))
@@ -19,13 +19,17 @@ vi.mock('../../../../src/main/services/agent', async () => {
   const actual = await vi.importActual<typeof import('../../../../src/main/services/agent/local-connection')>(
     '../../../../src/main/services/agent/local-connection'
   )
-  return { isRefusedLocalConnection: actual.isRefusedLocalConnection, explainEngineError: actual.explainEngineError }
+  const engineErrors = await vi.importActual<typeof import('../../../../src/main/services/agent/engine-error')>(
+    '../../../../src/main/services/agent/engine-error'
+  )
+  return { isRefusedLocalConnection: actual.isRefusedLocalConnection, explainEngineError: actual.explainEngineError, isEngineSetupError: engineErrors.isEngineSetupError }
 })
 
-import { imErrorReply } from '../../../../src/main/apps/runtime/im-error-reply'
+import { imErrorReply, imTurnReply } from '../../../../src/main/apps/runtime/im-error-reply'
 import { WorkingDirectoryChangedError, WorkingDirectoryUnavailableError } from '../../../../src/main/services/agent/working-dir'
 import { AppChatTurnInterrupted, withTurnEndingNote } from '../../../../src/main/apps/runtime/turn-ending'
 import { explainEngineError } from '../../../../src/main/services/agent'
+import { EngineSourceCompatibilityError } from '../../../../src/shared/engine-source'
 
 describe('what an IM chat is told when its turn failed', () => {
   it('a turn cut off before writing anything: that it was, and how to carry on', () => {
@@ -86,5 +90,52 @@ describe('what an IM chat is told when its turn failed', () => {
   it('an error with nothing to say', () => {
     expect(imErrorReply(new Error(''))).toBe('⚠️ Error: Unknown error')
     expect(imErrorReply(undefined)).toBe('⚠️ Error: Unknown error')
+  })
+
+  it('tells the person asking only to try later when the engine or account cannot run here', () => {
+    const missing = Object.assign(new Error('Engine "anthropic" is unavailable: The runtime is not installed'), { name: 'EngineUnavailableError', engineId: 'anthropic' })
+    expect(imErrorReply(missing)).toBe('⚠️ 暂时无法回复，请稍后再试。')
+    expect(imErrorReply(new EngineSourceCompatibilityError('halo', 'delegated-requires-cc', 'This account requires Claude Code.'))).toBe('⚠️ 暂时无法回复，请稍后再试。')
+  })
+})
+
+describe('a reply whose turn ended short', () => {
+  const failed = (error: string) => ({ kind: 'failed' as const, error })
+
+  it('a request that failed after some text: the text, then the error the chat gets when nothing was written', () => {
+    const reason = "Anthropic API error (403): OAuth authentication is currently not allowed for this organization. log at '/Users/lin/space/run.log'"
+    expect(imTurnReply('First half of the answer.\n', failed(reason)))
+      .toBe(`First half of the answer.\n\n${imErrorReply(new Error(reason))}`)
+    expect(imTurnReply('First half of the answer.', failed(reason))).not.toContain('/Users')
+  })
+
+  it('a request that failed before any text: the error alone', () => {
+    expect(imTurnReply(' \n', failed('API Error: 529 overloaded'))).toBe('⚠️ Error: API Error: 529 overloaded')
+  })
+
+  it('a refused local connection after some text reads as it does alone, with no program named', () => {
+    const told = imTurnReply('Partial', failed('API Error: Unable to connect to API (EACCES)'))
+    expect(told).toBe(`Partial\n\n${imErrorReply(new Error('API Error: Unable to connect to API (EACCES)'))}`)
+    expect(told).toContain('安全软件拦截了本机连接')
+  })
+
+  it('the step limit and a cut-off turn keep their own notes', () => {
+    expect(imTurnReply('Partial', { kind: 'interrupted' })).toBe(withTurnEndingNote('Partial', { kind: 'interrupted' }))
+    expect(imTurnReply('Partial', { kind: 'max_turns', limit: 3 })).toBe(withTurnEndingNote('Partial', { kind: 'max_turns', limit: 3 }))
+  })
+
+  it('a failure the engine told only as reply text says its reason once', () => {
+    const reason = 'stream disconnected before completion'
+    expect(imTurnReply(reason, failed(reason))).toBe(`⚠️ Error: ${reason}`)
+    expect(imTurnReply(' Codex turn failed\n', failed('Codex turn failed '))).toBe('⚠️ Error: Codex turn failed')
+    const afterAnswer = imTurnReply(`First half of the answer.\n\n${reason}`, failed(reason))
+    expect(afterAnswer).toBe(`First half of the answer.\n\n⚠️ Error: ${reason}`)
+    expect(afterAnswer.split(reason)).toHaveLength(2)
+  })
+
+  it('an answer that only mentions the reason keeps all its text', () => {
+    const answer = 'The upstream said 529 overloaded, so here is what I had so far.'
+    expect(imTurnReply(answer, failed('529 overloaded'))).toBe(`${answer}\n\n⚠️ Error: 529 overloaded`)
+    expect(imTurnReply('Retried: 529 overloaded', failed('529 overloaded'))).toBe('Retried: 529 overloaded\n\n⚠️ Error: 529 overloaded')
   })
 })

@@ -25,12 +25,12 @@ import { useAppStore } from '../../stores/app.store'
 import { useChatStore } from '../../stores/chat.store'
 import { useOnboardingStore } from '../../stores/onboarding.store'
 import { getOnboardingPrompt } from '../onboarding/onboardingData'
-import { LiveSessionsHeader } from './LiveSessionsHeader'
 import { ComposerMenu, type ComposerMenuSection } from './composer-menu/ComposerMenu'
 import { useComposerToolsets } from './composer-menu/useComposerToolsets'
 import { sortToolsets, toolsetDescription, toolsetIcon, toolsetLabel } from './composer-menu/toolset-display'
 import { canAttachPath, type AttachedPath, type PickedLocalEntry } from '../../../shared/attached-paths'
 import { MAX_UPLOAD_FILE_SIZE } from '../../../shared/constants/artifact-upload'
+import { MAX_IMAGES, MAX_IMAGE_SIZE } from '../../../shared/constants/chat-attachments'
 import type { ContentReference } from '../../../shared/types/content-reference'
 import { useComposerReferences, useComposerReferencesStore } from '../../stores/composer-references.store'
 import { useSpaceStore } from '../../stores/space.store'
@@ -40,13 +40,13 @@ import { isElectron } from '../../api/transport'
 import { ImageAttachmentPreview } from './ImageAttachmentPreview'
 import { KnowledgeBaseButton } from './KnowledgeBaseButton'
 import { processImage, isValidImageType, formatFileSize } from '../../utils/imageProcessor'
-import { startDigitalHumanConversation } from '../../utils/conversation-navigation'
+import { continueDigitalHumanConversation } from '../../utils/conversation-navigation'
+import { completeSlashCommand, prefillSkillCommand } from '../../utils/skill-command'
 import type { ImageAttachment } from '../../types'
 import type { FileQueryItem } from '../../../shared/types/artifact'
 import { normalizePathLike } from '../../../shared/file-path-match'
 import { useFileMentionQuery } from '../../hooks/useFileMentionQuery'
 import { useAutoResize } from '../../hooks/useAutoResize'
-import { getCurrentSource, resolveModelVision } from '../../types'
 import { useTranslation } from '../../i18n'
 import { SlashCommandMenu, filterSlashCommands } from './SlashCommandMenu'
 import type { SlashCommandItem } from '../../types/slash-command'
@@ -231,6 +231,12 @@ interface InputAreaProps {
    * that keep goals.
    */
   goal?: GoalComposerConfig
+  /**
+   * The model this composer sends to reads images as text through on-device
+   * OCR (`useSelectionAcceptsImages`). Only the host knows that model, so the
+   * note under attached images shows only when the host says so.
+   */
+  imagesViaOcr?: boolean
 }
 
 // Draft attachments stay in memory; image data must not fill browser storage.
@@ -241,10 +247,6 @@ const inputDrafts = new Map<string, InputDraft>()
 const draftRecoverySubscribers = new Map<string, Set<(draft: InputDraft) => void>>()
 // Cards of a composer with no draft key live under a key of its own, gone with it.
 let composerInstanceSeq = 0
-
-// Image constraints
-const MAX_IMAGE_SIZE = 20 * 1024 * 1024  // 20MB max per image (before compression)
-const MAX_IMAGES = 10  // Max images per message
 
 const COMPOSER_MAX_HEIGHT = 180
 
@@ -269,22 +271,9 @@ interface ImageError {
 }
 
 // Memoized: the composer is large and its parent re-renders on every turn-state change.
-export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isGenerating, placeholder, isCompact = false, toolbarSlot, sendSlot, draftKey, slashCommands = [], mentionSpaceId, mentionConversations = [], hideToolsetControls = false, hideKnowledgeControls = false, standalone = false, digitalHumanSelector, goal }: InputAreaProps) {
+export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isGenerating, placeholder, isCompact = false, toolbarSlot, sendSlot, draftKey, slashCommands = [], mentionSpaceId, mentionConversations = [], hideToolsetControls = false, hideKnowledgeControls = false, standalone = false, digitalHumanSelector, goal, imagesViaOcr = false }: InputAreaProps) {
   const { t } = useTranslation()
   const sendKeyMode = useAppStore(state => state.config?.chat?.sendKeyMode ?? 'enter')
-
-  // Vision support detection — images are always accepted; for non-vision
-  // models the backend persists them to files and routes them through the
-  // on-device OCR tool, so this flag only drives the informational hint.
-  // Shares `resolveModelVision` with the backend so the hint can never claim
-  // OCR while the request still ships image blocks.
-  const aiSources = useAppStore(state => state.config?.aiSources)
-  const visionEnabled = useMemo(() => {
-    if (!aiSources) return true
-    const source = getCurrentSource(aiSources)
-    if (!source) return true
-    return resolveModelVision(source, source.model)
-  }, [aiSources])
   const currentDraftKey = useRef(draftKey)
   currentDraftKey.current = draftKey
   const [content, setContent] = useState(() => draftKey ? inputDrafts.get(draftKey)?.content ?? '' : '')
@@ -406,12 +395,15 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
   const pendingComposerInput = useChatStore(state => state.pendingComposerInput)
   const currentSpaceId = useChatStore(state => state.currentSpaceId)
   useEffect(() => {
-    if (!pendingComposerInput || pendingComposerInput.spaceId !== currentSpaceId) return
+    // A new space briefly mounts a composer before its conversation is created.
+    if (!draftKey || !pendingComposerInput || pendingComposerInput.spaceId !== currentSpaceId) return
     const text = pendingComposerInput.text
     const slashPreview = pendingComposerInput.slashPreview
     useChatStore.setState({ pendingComposerInput: null })
     composerOriginRef.current = takeComposerOrigin()
-    setContent(text)
+    setContent(current => pendingComposerInput.preserveDraft
+      ? prefillSkillCommand(current, text, slashPreviewOverride ? [...slashCommands, slashPreviewOverride] : slashCommands)
+      : text)
     // A prefilled slash command (skill "use" actions always fill one) opens
     // the same autocomplete menu the user would see typing it — it's the
     // only surface that shows the skill's argument hint, and it doubles as
@@ -439,7 +431,13 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
       ta.focus()
       ta.setSelectionRange(ta.value.length, ta.value.length)
     })
-  }, [pendingComposerInput, currentSpaceId])
+  }, [pendingComposerInput, currentSpaceId, draftKey, slashCommands, slashPreviewOverride])
+
+  // A draft restored at mount puts the caret after its text, so typing continues it.
+  useEffect(() => {
+    const textarea = textareaRef.current
+    if (textarea) textarea.setSelectionRange(textarea.value.length, textarea.value.length)
+  }, [])
 
   // Auto-clear error after 3 seconds
   useEffect(() => {
@@ -955,8 +953,7 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
    * effect is switching who this message goes to, which the selector chip
    * already shows, so leaving text behind would say it twice.
    *
-   * It always starts a fresh session: "@" is "start talking to X", distinct
-   * from the selector's "open X's existing conversation".
+   * It continues X's latest conversation, like every other way of turning to X.
    */
   const selectDigitalHumanMention = async (appId: string) => {
     const currentCursor = textareaRef.current?.selectionStart ?? content.length
@@ -969,7 +966,7 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
     setContent(`${prefix}${content.slice(match.end)}`)
     handleMentionClose()
 
-    const conversationId = await startDigitalHumanConversation(appId)
+    const conversationId = await continueDigitalHumanConversation(appId)
     if (conversationId) digitalHumanSelector?.onChange(appId, conversationId)
 
     requestAnimationFrame(() => {
@@ -997,8 +994,7 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
     }
     // A command is not a goal.
     if (goalMode) goal?.exit()
-    const newContent = item.command + ' '
-    setContent(newContent)
+    setContent(current => completeSlashCommand(current, item.command))
     setSlashMenuOpen(false)
     setSlashSelectedIndex(0)
     // Restore focus
@@ -1248,7 +1244,7 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
   const attachedCount = images.length + references.filter(ref => ref.source.kind === 'path').length
 
   // Add → things this message carries; Context → where the work points;
-  // Capabilities → what the AI may use. Unavailable rows stay visible and say why.
+  // Capabilities → what the AI can use. Unavailable rows stay visible and say why.
   const menuSections: ComposerMenuSection[] = [
     {
       id: 'add',
@@ -1297,17 +1293,20 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
     ...(toolsets.list.length > 0 ? [{
       id: 'capabilities',
       title: t('Capabilities'),
+      hint: toolsets.list.some(ts => ts.configurable === false) ? t('AI will automatically use these when needed') : undefined,
       items: sortToolsets(toolsets.list).map(ts => ({
         id: `toolset:${ts.id}`,
         icon: toolsetIcon(ts.id),
         label: toolsetLabel(t, ts),
         description: toolsetDescription(t, ts),
-        toggle: { checked: ts.open, onChange: () => toolsets.toggle(ts) },
-        attention: toolsets.requested.has(ts.id) && !ts.open,
+        ...(ts.configurable === false ? {} : {
+          toggle: { checked: ts.open, onChange: () => toolsets.toggle(ts) },
+          attention: toolsets.requested.has(ts.id) && !ts.open,
+        }),
       })),
     }] : []),
   ]
-  // While a turn runs nothing can be attached; capabilities can change, from the next message on.
+  // While a turn runs nothing can be attached; capabilities stay in view, and a switch takes effect from the next message.
   const panelSections = isGenerating ? menuSections.filter(section => section.id === 'capabilities') : menuSections
 
   return (
@@ -1334,10 +1333,6 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
           className="hidden"
           onChange={handleFileInputChange}
         />
-
-        {/* Live AI sessions — capsule tab adhered to the input's top-left edge.
-            Sibling above the input card; the input box itself is untouched. */}
-        <LiveSessionsHeader />
 
         {/* Inset past the card's corner radius so the shelf sits on its straight top edge. */}
         {goal && <div className={standalone ? 'mx-6' : 'mx-5'}>{goal.shelf}</div>}
@@ -1395,7 +1390,7 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
                       <span className="truncate">{mentionGroupLabel(group.kind, t)}</span>
                       {group.truncated && (
                         <span className="shrink-0 normal-case font-normal tracking-normal text-muted-foreground/40">
-                          {t('Type to see more')}
+                          {t('Keep typing to filter')}
                         </span>
                       )}
                     </div>
@@ -1464,7 +1459,7 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
                 images={images}
                 onRemove={removeImage}
               />
-              {!visionEnabled && (
+              {imagesViaOcr && (
                 <div className="px-4 py-1.5 text-xs text-muted-foreground border-b border-border/30">
                   {t('Current model has no vision — images will be read via local OCR (text only)')}
                 </div>
@@ -1651,14 +1646,15 @@ function InputToolbar({
   sendTitle
 }: InputToolbarProps) {
   const { t } = useTranslation()
+  const compactControls = !!toolbarSlot && !!sendSlot
   return (
-    <div className="flex flex-nowrap items-center justify-between gap-1 px-4 pb-2.5 mt-2">
+    <div className={`flex flex-nowrap items-center justify-between pb-2.5 mt-2 ${compactControls ? 'gap-0 px-1 sm:gap-1 sm:px-4' : 'gap-1 px-4'}`}>
       {/* Left section, ordered by how often a control is reached for:
           the "+" menu (capabilities live only there) and the per-turn toggles sit inboard, and knowledge —
           a one-off binding, not a per-message decision — sits outermost.
           Scrolls horizontally on narrow widths so the fixed Send/Stop group
           is never pushed off. */}
-      <div className="flex flex-nowrap items-center gap-1 min-w-0 overflow-x-auto scrollbar-none">
+      <div className={`flex flex-nowrap items-center min-w-0 overflow-x-auto scrollbar-none ${compactControls ? 'gap-0 sm:gap-1' : 'gap-1'}`}>
         {/* Renders only while a digital human is selected — see its own docs. */}
         {digitalHumanSelector && !isOnboarding && (
           <DigitalHumanSelector {...digitalHumanSelector} />
@@ -1684,13 +1680,13 @@ function InputToolbar({
         )}
 
         {/* Knowledge base loader */}
-        {!isGenerating && !isOnboarding && !hideKnowledgeControls && <KnowledgeBaseButton />}
+        {!isGenerating && !isOnboarding && !hideKnowledgeControls && <KnowledgeBaseButton compact={compactControls} />}
 
-        {toolbarSlot && <div className="shrink-0">{toolbarSlot}</div>}
+        {toolbarSlot && !isOnboarding && <div className="shrink-0">{toolbarSlot}</div>}
       </div>
 
       {/* Right section: Stop (when generating) + Send — fixed, never scrolls */}
-      <div className="flex flex-nowrap items-center gap-1 shrink-0">
+      <div className={`flex flex-nowrap items-center shrink-0 ${compactControls ? 'gap-0 sm:gap-1' : 'gap-1'}`}>
         {sendSlot && !isOnboarding && <div className="flex items-center">{sendSlot}</div>}
         {isGenerating && onStop && (
           <button

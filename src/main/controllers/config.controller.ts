@@ -1,3 +1,5 @@
+import { getDefaultEngine } from '../services/agent'
+import { isEngineId } from '../../shared/types/engine'
 /**		      	    				  	  	  	 		 		       	 	 	         	 	    					 
  * Config Controller - Unified business logic for configuration
  * Used by both IPC handlers and HTTP routes
@@ -10,11 +12,13 @@ import {
   getConfigPath as serviceGetConfigPath,
   getConfigReadFailure as serviceGetConfigReadFailure,
   getConfigReadFailureCount as serviceGetConfigReadFailureCount,
-  isConfigUnreadable as serviceIsConfigUnreadable
+  isConfigUnreadable as serviceIsConfigUnreadable,
+  recordAgentEngineChoice,
 } from '../foundation/config.service'
 import { maskConfigFields, unmaskSentinels } from '../foundation/config-encryption'
 import { getProductFederationGatewayUrl } from '../foundation/product-config'
-import { validateApiConnection, fetchModelsFromApi } from '../services/api-validator.service'
+import { validateApiConnection } from '../services/api-validator.service'
+import { fetchModelList, noteModelListRead, withBackendMarks } from '../services/ai-sources'
 import { ModelFetchError } from '../../shared/model-fetch-error'
 import { CONFIG_RELOAD_REQUIRED_CODE, CONFIG_UNREADABLE_CODE, type ConfigReadMetadata } from '../../shared/rpc/contracts/config.contract'
 import type { AISourcesConfig } from '../../shared/types/ai-sources'
@@ -125,12 +129,15 @@ export function preserveManagedSources(updates: Record<string, unknown>, existin
   if (new Set(incoming.sources.map(source => source.id)).size !== incoming.sources.length) {
     throw new Error('Duplicate AI source ids')
   }
-  const managed = (current?.version === 2 ? current.sources : []).filter(source => source.authType === 'oauth' || source.authType === 'delegated')
+  const managed = (current?.version === 2 ? current.sources : []).filter(source => source.authType === 'oauth' || source.authType === 'delegated' || source.managedBy === 'server-env')
   const byId = new Map(managed.map(source => [source.id, source]))
+  const saved = new Map((current?.version === 2 ? current.sources : []).map(source => [source.id, source]))
   const sources = incoming.sources.flatMap(source => {
     const live = byId.get(source.id)
     if (live) return [live]
-    return source.authType === 'oauth' || source.authType === 'delegated' ? [] : [source]
+    if (source.authType === 'oauth' || source.authType === 'delegated') return []
+    const { managedBy: _clientMarker, ...editable } = source
+    return [withBackendMarks(editable, saved.get(source.id))]
   })
   const includedIds = new Set(sources.map(source => source.id))
   for (const source of managed) {
@@ -139,7 +146,19 @@ export function preserveManagedSources(updates: Record<string, unknown>, existin
   const currentId = sources.some(source => source.id === current?.currentId)
     ? current!.currentId
     : sources.some(source => source.id === incoming.currentId) ? incoming.currentId : sources[0]?.id ?? null
-  updates.aiSources = { ...incoming, sources, currentId }
+  // Groups change only through their own operations. An account this save drops leaves its models out of them.
+  const { groups: _staleGroups, currentGroupId: _staleGroup, subagentModels: _staleSubagentModels, ...rest } = incoming
+  const kept = new Set(sources.map(source => source.id))
+  const groups = (current?.version === 2 ? current.groups : undefined)
+    ?.map(group => ({ ...group, members: group.members.filter(member => kept.has(member.sourceId)) }))
+  updates.aiSources = {
+    ...rest,
+    sources,
+    currentId,
+    ...(groups ? { groups } : {}),
+    ...(current?.subagentModels ? { subagentModels: current.subagentModels } : {}),
+    ...(current?.version === 2 && current.currentGroupId ? { currentGroupId: current.currentGroupId } : {}),
+  }
 }
 
 /**
@@ -147,21 +166,51 @@ export function preserveManagedSources(updates: Record<string, unknown>, existin
  * replaced with the current value so unchanged secrets are preserved.
  * `snapshotEpoch` is the stamp of the settings the client built this save on.
  */
-export function setConfig(updates: Record<string, unknown>, snapshotEpoch?: number): ControllerResponse {
+export function updateConfig(updates: Record<string, unknown>, snapshotEpoch?: number): ControllerResponse {
   try {
     const existing = serviceGetConfig() as unknown as Record<string, unknown>
     const reloadRequired = reloadRequiredBeforeSave(snapshotEpoch)
     if (reloadRequired) return reloadRequired
+    const agent = updates.agent
+    if (agent && typeof agent === 'object') {
+      const preferences = { ...agent } as Record<string, unknown>
+      for (const key of ['ccRuntime', 'codexRuntime'] as const) {
+        if (!(key in preferences)) continue
+        const stored = (existing.agent as Record<string, unknown> | undefined)?.[key]
+        if (JSON.stringify(preferences[key]) !== JSON.stringify(stored)) {
+          console.warn('[Config] Ignored externally supplied runtime settings; preserving the runtime manager selection', { runtime: key })
+        }
+        delete preferences[key]
+      }
+      updates.agent = preferences
+    }
+    if (updates.agent && typeof updates.agent === 'object') {
+      const { legacySdkEngine: _legacyEngine, ...preferences } = updates.agent as Record<string, unknown>
+      const storedAgent = existing.agent as Record<string, unknown> | undefined
+      if ('sdkEngine' in preferences && !isEngineId(preferences.sdkEngine)) throw new Error('Unknown agent engine')
+      if (isEngineId(preferences.sdkEngine) && preferences.sdkEngine !== (storedAgent?.sdkEngine ?? 'halo') && !isEngineId(storedAgent?.legacySdkEngine)) {
+        preferences.legacySdkEngine = getDefaultEngine()
+      }
+      updates.agent = preferences
+    }
     unmaskSentinels(updates, existing)
     preserveManagedSources(updates, existing)
     const config = serviceSaveConfig(updates as any)
     const notSaved = notSavedWhileConfigUnreadable()
     if (notSaved) return notSaved
-    return { success: true, data: maskConfigFields(config as unknown as Record<string, unknown>) }
+    if (agent && typeof agent === 'object' && 'sdkEngine' in agent) recordAgentEngineChoice()
+    return { success: true, data: config }
   } catch (error: unknown) {
     const err = error as Error
     return { success: false, error: err.message }
   }
+}
+
+/** Remote callers receive masked secrets; desktop IPC applies its own response masking. */
+export function setConfig(updates: Record<string, unknown>, snapshotEpoch?: number): ControllerResponse {
+  const result = updateConfig(updates, snapshotEpoch)
+  if (result.success) return { ...result, data: maskConfigFields(result.data as Record<string, unknown>) }
+  return result
 }
 
 /**
@@ -184,7 +233,8 @@ export async function validateApi(
       success: result.valid,
       data: {
         model: result.model,
-        normalizedUrl: result.normalizedUrl
+        normalizedUrl: result.normalizedUrl,
+        detail: result.detail
       },
       error: result.message
     }
@@ -199,11 +249,13 @@ export async function validateApi(
  */
 export async function fetchModels(
   apiKey: string,
-  apiUrl: string
+  apiUrl: string,
+  modelsPath?: string
 ): Promise<ControllerResponse> {
   try {
-    const result = await fetchModelsFromApi({ apiKey, apiUrl })
-    return { success: true, data: result }
+    const models = await fetchModelList({ apiKey, apiUrl, modelsPath })
+    noteModelListRead(apiKey, apiUrl, models)
+    return { success: true, data: { models } }
   } catch (error: unknown) {
     if (error instanceof ModelFetchError) {
       return {

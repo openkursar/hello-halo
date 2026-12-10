@@ -26,9 +26,13 @@ its mirrored rows, so every catalog read of the mirror (list, search, the "All"
 preview, category counts) filters by the enabled source ids; turning it back on
 shows the rows again without a download. Single-entry lookups by slug
 (`findEntry`: details, installs, update checks) are not filtered, so apps
-installed from it keep working. The renderer caches what it read (browse list,
-discover page, category counts), so adding, removing or switching a source in
-Settings drops those and reads the catalog again (`reloadStoreCatalog`).
+installed from it keep working. Asking whether installers can fetch a skill
+dependency from the Store is the exception (`findSkillListing`, used by
+publishing and the digital-human tools): only a skill listing from an enabled
+source counts, the source a local copy came from preferred. The renderer
+caches what it read (browse list, discover page, category counts), so adding,
+removing or switching a source in Settings drops those and reads the catalog
+again (`reloadStoreCatalog`).
 
 Consequence: adding support for a new registry protocol means adding one file
 under `adapters/`, one `case` in `adapters/index.ts`, and one entry in
@@ -51,6 +55,7 @@ catalog
 optional     serverFeatures, openInstallOrder, fetchCollections,
 backend      fetchMyPublications, unpublish              (per source)
              fetchPageTaxonomy, fetchPageLayout          (primary source only)
+             fetchCliCatalog, downloadCliPackage         (primary source only)
 ```
 
 **Optional means the source decides.** The architecture assigns no work: a
@@ -74,6 +79,7 @@ stays in the domain module that owns the resulting shape.
 | my publications / unpublish | **primary only** | one identity token ⇒ one attributing store (§3.4) |
 | category taxonomy | **primary only** | there is one chip row |
 | discover layout | **primary only** | there is one discover page |
+| CLI tool catalog / package download | **primary only** | the store that declares command-line tools; account-free routes (§3.13) |
 
 Merging N discover layouts has no meaning. Someone must decide, and the
 decision follows the existing `isDefault` flag — never a source id or name.
@@ -164,7 +170,7 @@ several `dhp-v2` sources, so a module-level single variable would cross-talk.
 | Outcome | Cache policy |
 |---|---|
 | 200 / 404 / 501 | cache for **1 h** |
-| 5xx / 429 / network error | keep **last-known** value, retry after **5 min** |
+| 5xx / 429 / network error | keep **last-known** value (`undefined` = unknown when nothing is known yet), retry after **5 min** |
 
 The second row is load-bearing: one backend blip must not lock the read-only
 baseline in for an hour.
@@ -174,7 +180,12 @@ baseline in for an hour.
 A build resolves one identity token from the provider declared in
 `product.json.identityProvider`: its selected signed-in account when current,
 otherwise its first configured signed-in account. Failed token renewal never
-substitutes another account, and forced sign-in targets that same source.
+substitutes another account, and forced sign-in targets that same source. When
+the provider's account comes with the organization sign-in, that account is the
+identity: one the sign-in issued signs in again through it (joining an exchange
+under way), one signed in with the account's own login logs in again like any
+account, and with no token the status reads `organization` and the renderer
+opens the organization sign-in, as for any signed-out identity.
 "My publications" reads and unpublishes against the primary store source —
 reads included.
 
@@ -228,8 +239,11 @@ original that upgrades are compared against (`apps/manager/DESIGN.md` §2.13),
 and `previewUpgrade`, which reads the next version for the update dialog to
 name what will keep the user's version: neither installs anything. An upgrade
 itself downloads through `acquireSpec` and hands the spec to
-`AppManager.upgradeSpec`, never `updateSpec`, so the user's edits survive it;
-rescheduling and the activity note are the runtime's reaction to that call.
+`AppManager.upgradeSpec`, never `updateSpec`, so the user's edits survive it.
+An explicitly confirmed complete replacement of a customized managed skill uses
+`replaceSkillFromAuthor`: it replaces the package and author baseline together,
+clears customization and retains availability. Rescheduling and the activity note
+are the runtime's reaction to the manager's upgrade outcome.
 
 `installs` therefore means *authorised* downloads: an order is opened before the
 transfer, so one that then fails locally still counts. A delivery receipt would
@@ -399,6 +413,125 @@ Server side the *mechanism* (`auth.type`: `token` / `introspect` /
 (`identityBinding`). A future mechanism (mTLS, mutual OIDC, …) that also
 reaches account strength changes `auth.type` only; no client changes.
 
+### 3.13 The CLI tool catalog installs through cli-tools
+
+`backend/cli-catalog.ts` reads the primary source's administrator-reviewed CLI
+catalog (`GET /dist/clis.json`, schema `halo.cli.catalog/2`) from the source's
+account-free distribution routes: the catalog and bundles are the same for
+everyone, so no store token is sent and no sign-in is needed. **One switch:**
+the catalog is read only when the primary source's handshake declares
+`features.cliTools` (`backend/server-features.ts`, cached by the driver for an
+hour). The same answer decides whether anything keeps the catalog fresh and
+whether the store shows its command-line tools entry (`capabilities.cliTools`);
+a source without the declaration is never asked for `/dist/clis.json`.
+A handshake that cannot be read with nothing known from before (offline at
+launch) is neither answer: the freshness watchers stay attached and it counts
+as a failed read, backing off until the source answers either way. It is the only store file that depends on
+`services/cli-tools`, and only on its public surface; cli-tools knows nothing of
+stores, URLs or tokens. The dependency points downward (a domain module calling
+a service), and the store stays the only owner of source transport.
+
+- **On demand.** Listing never downloads a package. Partner tools install
+  only when the user asks; administrator-delivered tools are below.
+  Each listed version names one delivery bundle (`bundle: {revision, sha256,
+  size, url}`): the approved `.hcli` and its skill in one zip. `installCliTool({id,
+  version})` re-reads the catalog, refuses a tool that is revoked, missing,
+  withdrawn or unsupported on this platform, downloads the bundle through the
+  driver (capped at its listed size), and hands the bytes with the catalog's
+  reference to cli-tools `installCatalogBundle`, which runs every bundle check
+  (see `services/cli-tools/DESIGN.md` → Delivery bundles) before publishing it
+  as current. An unknown catalog schema, `halo.cli.catalog/1` included, is
+  refused as unsupported and changes nothing installed.
+- **Untrusted paths.** The bundle `url` comes from the catalog body. The driver
+  accepts only a plain absolute path and joins it to the source URL, so a
+  gateway prefix is kept. No token is sent. A redirect the source answers
+  with (for example to its CDN) is followed: where the source serves its
+  files is the deployment's choice, and the bundle digest from the catalog
+  is checked before anything is installed.
+- **Revocation.** Every catalog read applies the catalog's `revoked` flags to
+  the installed tools it lists. A revoked tool is excluded from new
+  executions; running ones finish. A tool that disappears from the catalog
+  is not revoked; it is marked delisted (below). A withdrawn version stays
+  installed.
+- **Status beyond revocation.** A full catalog read calls cli-tools
+  `applyCatalogStatus` with every listed tool and its versions. That sets
+  `delisted` (installed from the catalog, now unlisted or listed with no
+  version: excluded from new executions), `withdrawn` per version (advice only;
+  the version stays usable and an update is suggested) and `catalogUpdate`
+  (a newer listed version this device can install; nothing is downloaded
+  until the user confirms).
+  Parsing keeps zero-version tools for this purpose. `fetchCliCatalog` drops
+  them from the view, and a failed read applies nothing.
+- **When the catalog is read.** `backend/cli-catalog-sync.ts` decides.
+  When a catalog is offered, events ask for a read: the launch idle task
+  (not awaited, so downloads never hold the idle queue), window focus, wake
+  (`watchAppSignals` from `platform/refresh`, as the AI source catalog
+  uses), opening the tools page, and an hourly backstop (±3 min,
+  `startRefreshBackstop`) for machines that only run scheduled work. A
+  `RefreshSchedule` lets an event through only when the
+  last read is older than 15 minutes; a failed read backs off from 2 minutes,
+  doubling to 60. The user's "Sync" ignores freshness. The focus and wake
+  watchers and the backstop are attached the first time a check finds the
+  catalog offered and detached when one finds it no longer is; a build or
+  source without it attaches nothing. Concurrent
+  requests share one read. Each read sends the previous `ETag` as
+  `If-None-Match` (`fetchCliCatalog(source, validator?)` answers
+  `ok | unchanged | absent`); on `304` the cached parse is reused and the
+  status is applied again. There is no server push and no revision endpoint;
+  with this cadence and a cached server response, many
+  clients cost a conditional GET each per quarter hour at most.
+- **Administrator delivery.** A tool the catalog marks `autoInstall` (the
+  registry sets it on built-in tools with an approved version) is installed
+  by the read itself, one tool at a time, through the same download and
+  checks as `installCliTool`. Per tool it takes the highest listed version
+  this device supports (platform, `minNode`) and installs it only when it is
+  above every usable installed version, the preset copy included: it never
+  downgrades. A current version the user imported or registered is left
+  alone. When the current delivered version is withdrawn, the highest
+  remaining one is made current (usually the preset copy); with none it
+  stays, marked withdrawn. The device keeps the `autoInstall` mark while the
+  catalog lists the tool with no version, so that fallback still runs after
+  the last version is withdrawn. Delivered versions cannot be deleted
+  (`ADMIN_MANAGED`); the tool can be disabled and still updates.
+- **Bundle revisions.** A version's bundle changes when the administrator
+  changes its skill or the signing key; the CLI inside stays the same. Every
+  read compares the current preset or catalog version of each listed tool
+  (partner tools included) with the bundle the catalog names for it, and a
+  different one is fetched and installed: identical CLI content is not
+  reinstalled, only the skill and recorded revision change. This is also how
+  a copy installed before bundles (an earlier build's preset, rc.15 and
+  similar) gets its skill after an upgrade, without uninstalling anything.
+- **Delivery failures.** A refusal that would repeat (digest, manifest,
+  path, platform, runtime, signature, `VERSION_CONFLICT`) is recorded per
+  `id@version` with the bundle sha256 and not tried again by background
+  reads until the catalog lists that version with a different bundle or stops
+  listing it. The user's "Sync" tries it once more, since a transfer corrupted
+  on the way looks the same as a bad package; success clears the record, as
+  does a successful manual import. Network and server faults are not recorded
+  and retry at the next read. Failures reach only the log and the tools page,
+  which lists them quietly. A recorded failure survives app upgrades: a build
+  that would now accept the package waits for the catalog to change or for
+  the user's "Sync".
+- **Sync result.** `syncCliCatalogNow()` (the tools page "Sync",
+  `store:sync-cli-catalog` with `force`) returns what was installed, what
+  failed, how many tools changed and how many partner updates wait for the
+  user; the page shows it as one line. Without `force` the call is an event
+  and answers `null` when nothing was read.
+- **Signatures and skills live in the bundle.** The catalog carries neither:
+  `bundle.sig` signs the bundle's own description, and its `skill/` is the
+  tool's skill for that version. Signatures are checked once the bundle is
+  downloaded, when the build ships `cli-preset/trusted-keys.json` with keys;
+  without the file, verification is off and the UI says so. A catalog
+  delivery pass batches the CLI current-set notification; Apps reconciles its
+  static skills after delivery. Skill text never reaches the renderer.
+- **Failures carry codes.** A refused list, install or sync answers with
+  `code` (`CliCatalogErrorCode`, a cli-tools refusal code, or `UNEXPECTED`
+  for network and server faults); the renderer translates the code and never
+  shows the English `error`, which is for logs.
+- **Renderer view.** `CliCatalog` carries no URL, digest or token. The entry is
+  gated on `capabilities.cliTools`, the same handshake answer that decides
+  whether the catalog is read at all (see the one switch above).
+
 ## 5. Persistence
 
 `~/.halo/store-install-orders.pending.json` — the backfill queue, de-duplicated
@@ -433,7 +566,7 @@ adapters/                 source drivers — the only polymorphic layer
   index.ts                sourceType → driver (the discoverable catalogue)
   halo.adapter.ts         DHP static source (GitHub Pages / mirror), catalog only
   dhp-v2.adapter.ts       DHP v2 full protocol: catalog (delegated to Halo)
-                          + 7 backend endpoints + handshake + wire vocabulary
+                          + 9 backend endpoints + handshake + wire vocabulary
   mcp-registry / smithery / skillhub / claude-skills
 
 backend/                  consumers of the backend surface
@@ -443,6 +576,9 @@ backend/                  consumers of the backend surface
   install-orders.ts       install ledger: installId, backfill queue, retry policy
   collections.ts          federated aggregation + payload mapping
   publications.ts         federated read / primary write + NOT_SIGNED_IN semantics
+  cli-catalog.ts          CLI tool catalog: validate, ETag cache, status,
+                          on-demand install via services/cli-tools (§3.13)
+  cli-catalog-sync.ts     when to read the catalog; administrator delivery (§3.13)
   taxonomy.ts             server ?? product.json ?? built-in
   discover.ts             server ?? built-in
   identity.ts             identity-token resolution (product.json → AI-source OAuth)
@@ -488,4 +624,6 @@ it.
   The rule is about the composition layer, not about a single file.)
 - A community build entering the store and installing an app issues **zero**
   requests to `/installs`, `/collections`, `/my/publications`,
-  `/category-taxonomy.json`, `/discover-layout.json`.
+  `/category-taxonomy.json`, `/discover-layout.json`, `/clis.json`.
+- `services/cli-tools` is imported only by `backend/cli-catalog.ts`, through its
+  `index.ts`; no CLI catalog URL, digest or token reaches the renderer (§3.13).

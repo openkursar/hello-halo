@@ -6,8 +6,10 @@ import { useEffect, useRef, useState, useCallback, Suspense, lazy } from 'react'
 import { useAppStore } from './stores/app.store'
 import { useChatStore, initChatMemoryPressureListener } from './stores/chat.store'
 import { useOnboardingStore } from './stores/onboarding.store'
-import { initAIBrowserStoreListeners } from './stores/ai-browser.store'
+import { initAIBrowserStoreListeners, useOldestCredentialRequest } from './stores/ai-browser.store'
 import { initTerminalStoreListeners } from './stores/terminal.store'
+import { startAIWorkTabs } from './services/ai-work-tabs'
+import { startCanvasShowHandler } from './services/canvas-show-handler'
 import { initGoalStoreListeners } from './stores/goal.store'
 import { initPerfStoreListeners } from './stores/perf.store'
 import { useSpaceStore } from './stores/space.store'
@@ -16,7 +18,6 @@ import { useAppsStore } from './stores/apps.store'
 import { useAppsPageStore } from './stores/apps-page.store'
 import { useToolsetsStore, type ToolsetsChangedEvent, type ToolsetsRequestedEvent } from './stores/toolsets.store'
 import { useTlonStore } from './stores/tlon.store'
-import { SplashPage } from './pages/SplashPage'
 import { SetupPage } from './pages/SetupPage'
 import { GitBashSetupPage } from './pages/GitBashSetupPage'
 import { ServerConnectPage } from './pages/ServerConnectPage'
@@ -34,7 +35,7 @@ import { CredentialAlertBanner } from './components/settings/CredentialAlertBann
 import { ConfigUnreadableBanner } from './components/settings/ConfigUnreadableBanner'
 import { NavRail } from './components/layout/NavRail'
 import { HeaderShell, usePlatform } from './components/layout/Header'
-import { MAC_TRAFFIC_LIGHT_BOTTOM, MAC_TRAFFIC_LIGHT_POSITION } from '../shared/constants/mac-traffic-lights'
+import { macTrafficLightGeometry } from '../shared/constants/mac-traffic-lights'
 import { TaskPanel } from './components/layout/TaskPanel'
 import { useTaskPanelStore } from './stores/taskPanel.store'
 import { useNotificationStore } from './stores/notification.store'
@@ -55,6 +56,7 @@ import { openSearchResultConversation } from './utils/conversation-navigation'
 import { useTeamStore } from './stores/team.store'
 import { canvasLifecycle } from './services/canvas-lifecycle'
 import { mountBrowserHost } from './browser-host'
+import { dismissBootSplash } from './lib/boot-splash'
 import { trackNavigate } from './services/home-telemetry'
 import type { TeamUpdatedEvent, TeamBlackboardEvent, TeamMessageEvent, TeamPresenceEvent, TeamOfficeStatusEvent } from '../shared/apps/team-types'
 
@@ -66,18 +68,32 @@ const AppsPage = lazy(() => import('./pages/AppsPage').then(m => ({ default: m.A
 const TlonPage = lazy(() => import('./pages/TlonPage').then(m => ({ default: m.TlonPage })))
 const StorePage = lazy(() => import('./pages/StorePage').then(m => ({ default: m.StorePage })))
 const SpacesPage = lazy(() => import('./pages/SpacesPage').then(m => ({ default: m.SpacesPage })))
+const BrowserCredentialPrompt = lazy(() => import('./components/tool/BrowserCredentialPrompt').then(m => ({ default: m.BrowserCredentialPrompt })))
+
+function RemoteBrowserPrompt() {
+  const request = useOldestCredentialRequest()
+  return request ? <Suspense fallback={null}><BrowserCredentialPrompt request={request} /></Suspense> : null
+}
 
 // Views that render inside the persistent shell (rail visible). Pre-app
-// screens (splash/setup/server connect/...) render full-bleed without it.
+// screens (setup/server connect/...) render full-bleed without it.
 const RAIL_VIEWS: AppView[] = ['space', 'settings', 'apps', 'tlon', 'store', 'spaces']
+
+// Sits next to the current page inside its Suspense boundary, so it mounts
+// once that page has rendered, never while only its loading fallback shows.
+function BootSplashRelease() {
+  useEffect(() => dismissBootSplash(), [])
+  return null
+}
 
 // Page loading fallback - minimal spinner that matches app style
 function PageLoader() {
+  const { t } = useTranslation()
   return (
     <div className="h-full w-full flex items-center justify-center bg-background">
       <div className="flex flex-col items-center gap-4">
         <div className="w-8 h-8 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
-        <span className="text-sm text-muted-foreground">Loading...</span>
+        <span className="text-sm text-muted-foreground">{t('Loading...')}</span>
       </div>
     </div>
   )
@@ -103,13 +119,27 @@ function cssHslVarToHex(varName: string): string {
   return `#${channel(0)}${channel(8)}${channel(4)}`
 }
 
+type ThemeSetting = 'light' | 'dark' | 'system'
+
+// Read by index.html's anti-flash script before any of this code runs.
+const THEME_STORAGE_KEY = 'halo-theme'
+
+/** The theme index.html booted the page with. */
+function storedTheme(): ThemeSetting {
+  try {
+    const value = localStorage.getItem(THEME_STORAGE_KEY)
+    if (value === 'light' || value === 'dark' || value === 'system') return value
+  } catch { /* storage unavailable */ }
+  return 'system'
+}
+
 // Apply theme to document and sync to localStorage (for anti-flash on reload)
-function applyTheme(theme: 'light' | 'dark' | 'system') {
+function applyTheme(theme: ThemeSetting) {
   const root = document.documentElement
 
   // Save to localStorage for anti-flash script
   try {
-    localStorage.setItem('halo-theme', theme)
+    localStorage.setItem(THEME_STORAGE_KEY, theme)
   } catch (e) { /* ignore */ }
 
   let isDark: boolean
@@ -135,7 +165,8 @@ function applyTheme(theme: 'light' | 'dark' | 'system') {
 
 // Draggable strip holding the macOS traffic lights on views without the rail,
 // with the same margin below the lights as above them.
-const MAC_WINDOW_CONTROLS_BAND_PX = MAC_TRAFFIC_LIGHT_BOTTOM + MAC_TRAFFIC_LIGHT_POSITION.y
+const macLights = macTrafficLightGeometry(globalThis.window?.platform?.systemVersion)
+const MAC_WINDOW_CONTROLS_BAND_PX = macLights.bottom + macLights.position.y
 
 export default function App() {
   const browserHostRef = useRef<HTMLDivElement>(null)
@@ -286,9 +317,12 @@ export default function App() {
     }
   }, [initialize, initializeOnboarding, completeDeferredGitBashCheck, navigate])
 
-  // Theme switching
+  // Theme switching. Until config has loaded, keep the theme the page booted
+  // with: assuming 'system' meanwhile flipped anyone whose chosen theme differs
+  // from the OS's to the other theme for the first moments of every launch.
+  const configTheme = config ? (config.appearance?.theme || 'system') : null
   useEffect(() => {
-    const theme = config?.appearance?.theme || 'system'
+    const theme = configTheme ?? storedTheme()
     applyTheme(theme)
 
     // Resolve effective dark/light for the status bar.
@@ -308,7 +342,7 @@ export default function App() {
       mediaQuery.addEventListener('change', handleChange)
       return () => mediaQuery.removeEventListener('change', handleChange)
     }
-  }, [config?.appearance?.theme])
+  }, [configTheme])
 
   // WebSocket connection state for reconnection banner
   const [wsState, setWsState] = useState<WsConnectionState>('connected')
@@ -604,11 +638,16 @@ export default function App() {
     initPerfStoreListeners()
     const cleanupBrowser = initAIBrowserStoreListeners()
     const cleanupTerminal = initTerminalStoreListeners()
+    // The AI's terminals and pages become canvas tabs; it can bring one forward.
+    const cleanupAIWork = startAIWorkTabs()
+    const cleanupCanvasShow = startCanvasShowHandler()
     const cleanupGoal = initGoalStoreListeners()
     const cleanupChatMemory = initChatMemoryPressureListener()
     return () => {
       cleanupBrowser()
       cleanupTerminal()
+      cleanupAIWork()
+      cleanupCanvasShow()
       cleanupGoal()
       cleanupChatMemory()
     }
@@ -999,12 +1038,8 @@ export default function App() {
     && view !== 'serverList'
     && view !== 'splash'
 
-  // Render based on current view
-  // Heavy pages (SpacePage, SettingsPage, AppsPage, TlonPage) are lazy-loaded for better initial performance
-  const renderView = () => {
+  const renderPage = () => {
     switch (view) {
-      case 'splash':
-        return <SplashPage />
       case 'gitBashSetup':
         return <GitBashSetupPage onComplete={completeGitBashSetup} />
       case 'setup':
@@ -1024,44 +1059,33 @@ export default function App() {
           />
         )
       case 'space':
-        return (
-          <Suspense fallback={<PageLoader />}>
-            <SpacePage />
-          </Suspense>
-        )
+        return <SpacePage />
       case 'settings':
-        return (
-          <Suspense fallback={<PageLoader />}>
-            <SettingsPage />
-          </Suspense>
-        )
+        return <SettingsPage />
       case 'apps':
-        return (
-          <Suspense fallback={<PageLoader />}>
-            <AppsPage />
-          </Suspense>
-        )
+        return <AppsPage />
       case 'tlon':
-        return (
-          <Suspense fallback={<PageLoader />}>
-            <TlonPage />
-          </Suspense>
-        )
+        return <TlonPage />
       case 'store':
-        return (
-          <Suspense fallback={<PageLoader />}>
-            <StorePage />
-          </Suspense>
-        )
+        return <StorePage />
       case 'spaces':
-        return (
-          <Suspense fallback={<PageLoader />}>
-            <SpacesPage />
-          </Suspense>
-        )
+        return <SpacesPage />
       default:
-        return <SplashPage />
+        return null
     }
+  }
+
+  // Heavy pages (SpacePage, SettingsPage, AppsPage, TlonPage, ...) are
+  // lazy-loaded. While the view is still 'splash', index.html's boot splash
+  // is the whole screen.
+  const renderView = () => {
+    if (view === 'splash') return null
+    return (
+      <Suspense fallback={<PageLoader />}>
+        {renderPage()}
+        <BootSplashRelease />
+      </Suspense>
+    )
   }
 
   return (
@@ -1118,6 +1142,7 @@ export default function App() {
       <UpdateNotification />
       {/* Unified in-app toast notifications */}
       <NotificationToast />
+      {!isElectron() && <RemoteBrowserPrompt />}
       {/* At-rest credential decode failure alert (enterprise builds only).
           Offset below the reconnection bar when it is showing so they stack. */}
       <CredentialAlertBanner topOffset={showReconnectBanner ? 32 : 0} />

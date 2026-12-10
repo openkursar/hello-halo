@@ -1,0 +1,1 @@
+export { RECOMMENDED_RANGE, RECOMMENDED_VERSION, MINIMUM_VERSION, VERSION_PATTERN, getVerifiedVersionsForPlatform, isVerifiedRuntime, OFFICIAL_SOURCE, compareVersion, isRecommendedVersion } from '../external-runtime/compatibility'
