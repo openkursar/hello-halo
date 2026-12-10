@@ -21,9 +21,12 @@ export function ToolReadRetry({ catalog = false }: { catalog?: boolean }) {
 }
 
 export function arrivingTools(overview: CliToolsOverview | null) {
-  if (!overview?.preparation) return []
+  const preparation = overview?.preparation
+  if (!preparation) return []
   const installedIds = new Set(overview.tools.map(tool => tool.id))
-  return Object.entries(overview.preparation.pending).filter(([id]) => !installedIds.has(id))
+  return Object.entries(preparation.pending)
+    .filter(([id]) => !installedIds.has(id))
+    .map(([id, step]) => ({ id, step, name: preparation.names?.[id] ?? id }))
 }
 
 export function PreparationNotice() {

@@ -328,6 +328,58 @@ describe('cli-tools host: preparation progress', () => {
     expect(seen[0]).toEqual({ pending: { [ID]: 'waiting', [other]: 'waiting' } })
     expect(seen).toHaveLength(6)
   })
+
+  it('lists only tools with no installed version, by the build\'s display name, while a newer build updates an installed one', async () => {
+    const other = 'com.example.other'
+    await directStore().importPackage(writePackage(pkgs, { version: '1.0.0' }), { source: 'preset' })
+    const update = buildBundle({ hcli: writePackage(pkgs, { version: '2.0.0' }), revision: 1, skill: null })
+    const arriving = buildBundle({ hcli: writePackage(pkgs, { id: other, version: '1.0.0' }), revision: 1, skill: null })
+    writeFileSync(join(presetDir, `${ID}-2.0.0-r1.zip`), update.bytes)
+    writeFileSync(join(presetDir, `${other}-1.0.0-r1.zip`), arriving.bytes)
+    writeFileSync(join(presetDir, 'catalog.json'), JSON.stringify({
+      schema: 'halo.cli.catalog/2', generatedAt: 'now',
+      tools: [
+        { id: ID, displayName: 'Example Tool', source: 'builtin', revoked: false, versions: [{ version: '2.0.0', bundle: { ...update.ref, url: '/x' } }] },
+        { id: other, displayName: 'Other Tool', source: 'builtin', revoked: false, versions: [{ version: '1.0.0', bundle: { ...arriving.ref, url: '/x' } }] },
+      ],
+    }))
+    const host = await startHost()
+    const seen: unknown[] = []
+    host.onDidChangePreparation(() => seen.push(host.peekCliToolPreparation()))
+    await host.prepareCliTools()
+    expect(seen).toEqual([
+      { pending: { [other]: 'waiting' }, names: { [other]: 'Other Tool' } },
+      { pending: { [other]: 'installing' }, names: { [other]: 'Other Tool' } },
+      { pending: {} },
+      null,
+    ])
+    const tools = (await directStore().readState()).tools
+    expect(tools[ID].current).toBe('2.0.0')
+    expect(tools[other].current).toBe('1.0.0')
+  })
+
+  it('lists no revoked tool, and imports a tool whose display name the build gives badly', async () => {
+    const other = 'com.example.other'
+    const revoked = buildBundle({ hcli: writePackage(pkgs, { version: '1.0.0' }), revision: 1, skill: null })
+    const unnamed = buildBundle({ hcli: writePackage(pkgs, { id: other, version: '1.0.0' }), revision: 1, skill: null })
+    writeFileSync(join(presetDir, `${ID}-1.0.0-r1.zip`), revoked.bytes)
+    writeFileSync(join(presetDir, `${other}-1.0.0-r1.zip`), unnamed.bytes)
+    writeFileSync(join(presetDir, 'catalog.json'), JSON.stringify({
+      schema: 'halo.cli.catalog/2', generatedAt: 'now',
+      tools: [
+        { id: ID, source: 'builtin', revoked: true, versions: [{ version: '1.0.0', bundle: { ...revoked.ref, url: '/x' } }] },
+        { id: other, displayName: 42, source: 'builtin', revoked: false, versions: [{ version: '1.0.0', bundle: { ...unnamed.ref, url: '/x' } }] },
+      ],
+    }))
+    const host = await startHost()
+    const seen: unknown[] = []
+    host.onDidChangePreparation(() => seen.push(host.peekCliToolPreparation()))
+    await host.prepareCliTools()
+    expect(seen[0]).toEqual({ pending: { [other]: 'waiting' } })
+    const tools = (await directStore().readState()).tools
+    expect(tools[ID]).toBeUndefined()
+    expect(tools[other].current).toBe('1.0.0')
+  })
 })
 
 describe('cli-tools host: a bundle the version already took', () => {

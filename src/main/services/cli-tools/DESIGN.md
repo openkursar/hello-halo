@@ -463,7 +463,10 @@ reports an error and can be retried.
   from "not known yet".
 - **Progress for the pages.** Until preparation settles,
   `peekCliToolPreparation()` gives, from memory, each bundled tool the build
-  catalog names as `waiting` or `installing`; it is null once settled.
+  catalog names that has no installed version and is not revoked, as `waiting`
+  or `installing` until its last bundle is imported, with the display name the
+  build catalog gives it; it is null once settled. A tool already installed is
+  not listed while a newer build updates it: it stays usable meanwhile.
   `onDidChangePreparation` fires when tools are queued, on each tool's start
   and end, and when preparation settles; bootstrap forwards it to the main
   window and the remote clients as the payload-less `cli-tools:changed`, and

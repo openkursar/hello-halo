@@ -36,6 +36,7 @@ let organizationTools: readonly OrganizationTool[] = []
 let usableTools: ReadonlySet<string> = new Set()
 let snapshotPrepared = false
 let preparing: Record<string, CliToolPreparationStep> = {}
+let preparingNames: Record<string, string> = {}
 const preparationChanged = new Emitter<void>()
 
 /** Fires after a committed change to the current usable tool set. */
@@ -100,6 +101,7 @@ export function isCliToolSnapshotPrepared(): boolean {
 export function markCliToolSnapshotPrepared(): void {
   snapshotPrepared = true
   preparing = {}
+  preparingNames = {}
   preparationChanged.fire()
 }
 
@@ -108,16 +110,30 @@ export const onDidChangePreparation = preparationChanged.event
 
 /** Where preparation stands, from memory; null once it has settled. */
 export function peekCliToolPreparation(): CliToolsPreparation | null {
-  return snapshotPrepared ? null : { pending: { ...preparing } }
+  if (snapshotPrepared) return null
+  return Object.keys(preparingNames).length > 0
+    ? { pending: { ...preparing }, names: { ...preparingNames } }
+    : { pending: { ...preparing } }
 }
 
-export function setPreparationStep(toolIds: readonly string[], step: CliToolPreparationStep | null): void {
+/** A bundled tool being installed. */
+export interface CliToolPreparationTool {
+  id: string
+  displayName?: string
+}
+
+export function setPreparationStep(tools: readonly CliToolPreparationTool[], step: CliToolPreparationStep | null): void {
   if (snapshotPrepared) return
   let changed = false
-  for (const id of toolIds) {
+  for (const { id, displayName } of tools) {
     if (preparing[id] === step || (step === null && !(id in preparing))) continue
-    if (step) preparing[id] = step
-    else delete preparing[id]
+    if (step) {
+      preparing[id] = step
+      if (displayName) preparingNames[id] = displayName
+    } else {
+      delete preparing[id]
+      delete preparingNames[id]
+    }
     changed = true
   }
   if (changed) preparationChanged.fire()
