@@ -13,14 +13,15 @@
  * algorithm (NON_VISION_PATTERNS / VISION_KEYWORDS, commit history) over
  * every catalog model id, every JSON preset key, and synthetic ids covering
  * each allowlist/blocklist entry. When the vision data moved into
- * model-capabilities.json, only glm-5.3-flash was allowed to differ (the
- * product fix this migration shipped). If one of these expectations fails,
- * the JSON data drifted and a live model's image handling changed — that is
- * a regression, not a test to update.
+ * model-capabilities.json. glm-5.3-flash and the DeepSeek Flash aliases are
+ * the exceptions, covered by explicit variant tests below; the snapshot
+ * protects the remaining text-only models.
  */
 
 import { describe, it, expect } from 'vitest'
 import {
+  describeModelVision,
+  findModelPresetMatch,
   resolveModelVision,
   supportsVisionById
 } from '../../../src/shared/constants/model-capabilities'
@@ -60,7 +61,7 @@ describe('resolveModelVision', () => {
 
   it('falls back to the id heuristic for a model missing from availableModels', () => {
     const source = { availableModels: [{ id: 'other', name: 'Other' }] }
-    expect(resolveModelVision(source, 'deepseek-v4-flash')).toBe(false)
+    expect(resolveModelVision(source, 'deepseek-v4-flash')).toBe(true)
     expect(resolveModelVision(source, 'gpt-4o')).toBe(true)
   })
 
@@ -75,6 +76,40 @@ describe('resolveModelVision', () => {
   it('degrades to the id heuristic without a source', () => {
     expect(resolveModelVision(null, 'deepseek-chat')).toBe(false)
     expect(resolveModelVision(undefined, 'unknown-model')).toBe(true)
+  })
+
+  it('treats a stored null flag as undeclared and falls back to the id heuristic', () => {
+    const source = { availableModels: [{ id: 'deepseek-chat', name: 'DeepSeek', supportsVision: null as unknown as boolean }] }
+    expect(resolveModelVision(source, 'deepseek-chat')).toBe(false)
+    expect(describeModelVision(source, 'deepseek-chat')).toBe(false)
+    const unknown = { availableModels: [{ id: 'house-model', name: 'House', supportsVision: null as unknown as boolean }] }
+    expect(describeModelVision(unknown, 'house-model')).toBeUndefined()
+  })
+})
+
+describe('describeModelVision — what is stated, for display', () => {
+  it('answers like resolveModelVision wherever the user, the provider or the preset data says something', () => {
+    const source = {
+      modelOverrides: { 'claude-opus-5-5': { vision: false } },
+      availableModels: [
+        { id: 'claude-opus-5-5', name: 'Opus' },
+        { id: 'claude-opus-5-5[1m]', name: 'Opus 1M' },
+        { id: 'gateway-alias', name: 'Alias', supportsVision: true },
+      ]
+    }
+    for (const id of ['claude-opus-5-5', 'claude-opus-5-5[1m]', 'gateway-alias', 'deepseek-chat']) {
+      expect(describeModelVision(source, id)).toBe(resolveModelVision(source, id))
+    }
+    expect(describeModelVision(source, 'claude-opus-5-5')).toBe(false)
+    expect(describeModelVision(source, 'claude-opus-5-5[1m]')).toBe(true)
+    expect(describeModelVision(null, 'deepseek-chat')).toBe(false)
+  })
+
+  it('stays unknown where the sender would only assume images work', () => {
+    const source = { availableModels: [{ id: 'house-model', name: 'House' }] }
+    expect(describeModelVision(source, 'house-model')).toBeUndefined()
+    expect(resolveModelVision(source, 'house-model')).toBe(true)
+    expect(describeModelVision(source, undefined)).toBeUndefined()
   })
 })
 
@@ -114,18 +149,18 @@ const VISION_TRUE = [
   'cogvlm-2', 'glm-ocr-pro', 'gpt-4o-vision',
   'my-model-omni', 'acme-multimodal-1', 'x-vision-turbo',
   'vision-ai/somemodel', 'GPT-4O', 'unknown-model',
-  'some-future-model-9',
+  'some-future-model-9', 'deepseek-v4-flash', 'deepseek-ai/deepseek-v4-flash',
 ]
 
 const VISION_FALSE = [
-  'deepseek-v4-flash', 'deepseek-v4-pro', 'deepseek-chat',
+  'deepseek-v4-pro', 'deepseek-chat',
   'deepseek-reasoner', 'Pro/deepseek-ai/DeepSeek-V3', 'Pro/deepseek-ai/DeepSeek-R1',
   'Pro/zai-org/GLM-4.7', 'qwen3-coder', 'glm-4.7',
   'glm-4.7-flash', 'glm-4-plus', 'glm-5.2',
   'glm-5.1', 'glm-5', 'glm-4.6',
   'glm-4.5', 'MiniMax-M2.7', 'MiniMax-M2.1',
   'MiniMax-M1', 'MiniMax-M2.7-highspeed', 'deepseek/deepseek-v3.2',
-  'deepseek-ai/deepseek-v4-flash', 'deepseek-ai/deepseek-v4-pro', 'deepseek/deepseek-chat',
+  'deepseek-ai/deepseek-v4-pro', 'deepseek/deepseek-chat',
   'llama-3.3-70b-versatile', 'mistral-large-2512', 'mistral-medium-3.1',
   'codestral-2508', 'deepseek-ai/DeepSeek-V3', 'accounts/fireworks/models/deepseek-v3p2',
   'accounts/fireworks/models/deepseek-r1-0528', 'accounts/fireworks/models/qwen3-coder-480b-a35b-instruct', 'glm-4.5-air',
@@ -164,6 +199,110 @@ describe('supportsVisionById — production parity snapshot', () => {
     expect(supportsVisionById(undefined)).toBe(true)
     expect(supportsVisionById(null)).toBe(true)
     expect(supportsVisionById('')).toBe(true)
+  })
+})
+
+describe('DeepSeek Flash vision variants', () => {
+  it.each([
+    'deepseek-flash', 'deepseek-v4.1-flash', 'deepseek-v4-flash',
+    'deepseek-v4-flash-vision-exp', 'DEEPSEEK-V4.1-FLASH',
+    'deepseek/deepseek-flash', 'Pro/deepseek-ai/DeepSeek-V4.1-Flash',
+    'deepseek-ai/deepseek-v4-flash'
+  ])('recognizes %s without enabling every DeepSeek model', (id) => {
+    expect(supportsVisionById(id)).toBe(true)
+    expect(resolveModelVision(null, id)).toBe(true)
+    expect(resolveModelVision({ modelOverrides: { [id]: { vision: false } } }, id)).toBe(false)
+    expect(resolveModelVision({ availableModels: [{ id, name: id, supportsVision: false }] }, id)).toBe(false)
+  })
+
+  it.each(['deepseek-chat', 'deepseek-reasoner', 'deepseek-v4-pro', 'deepseek-v5', 'deepseek-proxy/gpt-4o'])(
+    'keeps the existing non-vision decision for %s', (id) => {
+      expect(supportsVisionById(id)).toBe(false)
+    }
+  )
+})
+
+describe('channel-suffixed gateway ids', () => {
+  it.each([
+    'deepseek-v4.1-flash-acme',
+    'deepseek-v4.1-flash-aliyun',
+    'deepseek-v4-flash-0731-aliyun',
+    'deepseek-v4-flash-acme',
+    'deepseek-v4-flash-hs',
+    'glm-5.3-flash-acme',
+    'glm-5.3-flash-acme-gw',
+    'glm-5.3-flash-zp',
+    'GLM-5.3-Flash-ACME',
+    'kimi-k2.5-aliyun',
+  ])('takes the known model\'s vision through the dash-boundary match for %s', (id) => {
+    expect(supportsVisionById(id)).toBe(true)
+    expect(resolveModelVision(null, id)).toBe(true)
+  })
+
+  it.each([
+    'deepseek-v4-pro-0813-aliyun',
+    'glm-5.1-acme-gw',
+    'glm-4.7-aliyun',
+    'glm-5-turbo-x',
+    'qwen3-coder-acme',
+  ])('keeps a known text-only model text-only behind a suffix: %s', (id) => {
+    expect(supportsVisionById(id)).toBe(false)
+  })
+
+  it('lets an unknown sibling take its family\'s answer', () => {
+    expect(supportsVisionById('glm-5-air-x')).toBe(false)
+    expect(supportsVisionById('gpt-4.1-nano')).toBe(true)
+  })
+
+  it('keeps a known routing prefix and its family signal working', () => {
+    expect(supportsVisionById('deepseek-ai/deepseek-v4.1-flash-acme')).toBe(true)
+    expect(supportsVisionById('Pro/deepseek-ai/DeepSeek-V4.1-Flash-acme')).toBe(true)
+    expect(supportsVisionById('deepseek-proxy/glm-5.3-flash-acme')).toBe(false)
+    expect(supportsVisionById('deepseek-proxy/gpt-4o')).toBe(false)
+  })
+
+  it('requires a dash boundary, not just a shared name', () => {
+    expect(supportsVisionById('deepseek-v4.1-flashx-acme')).toBe(false)
+    expect(findModelPresetMatch('deepseek-v4.1-flashx-acme')?.kind).toBe('pattern')
+  })
+
+  it('lets a suffix that names a vision variant decide', () => {
+    expect(supportsVisionById('deepseek-v4-pro-vision-exp')).toBe(true)
+    expect(supportsVisionById('glm-5-vl')).toBe(true)
+  })
+
+  it('keeps an unknown DeepSeek model text-only', () => {
+    expect(supportsVisionById('deepseek-v3.2-acme')).toBe(false)
+    expect(supportsVisionById('DeepSeek-V3.2-WebSearchtest-acmehs')).toBe(false)
+  })
+
+  it('reaches the same entry the capability lookup reads', () => {
+    expect(findModelPresetMatch('deepseek-v4.1-flash-acme')).toEqual({
+      kind: 'exact',
+      capability: findModelPresetMatch('deepseek-v4.1-flash')?.capability
+    })
+  })
+
+  it('prefers the longest known name over a shorter one it also extends', () => {
+    // glm-4.7-flash (no thinking) and grok-3-mini (thinking) are more specific
+    // than glm-4.7 and grok-3, which say the opposite.
+    expect(findModelPresetMatch('glm-4.7-flash-acme')?.capability.thinking).toBe(false)
+    expect(findModelPresetMatch('glm-4.7-aliyun')?.capability.thinking).toBe(true)
+    expect(findModelPresetMatch('grok-3-mini-fast')?.capability.thinking).toBe(true)
+    expect(findModelPresetMatch('grok-3-fast')?.capability.thinking).toBe(false)
+  })
+})
+
+describe('DeepSeek family after the V3 entry cleanup', () => {
+  it('no longer resolves the V3 ids to an exact entry', () => {
+    expect(findModelPresetMatch('deepseek-chat')?.kind).toBe('pattern')
+    expect(findModelPresetMatch('deepseek-reasoner')?.kind).toBe('pattern')
+  })
+
+  it('keeps every unknown DeepSeek id text-only', () => {
+    for (const id of ['deepseek-chat', 'deepseek-reasoner', 'deepseek-v5', 'deepseek-v3.2-acme']) {
+      expect(supportsVisionById(id), id).toBe(false)
+    }
   })
 })
 

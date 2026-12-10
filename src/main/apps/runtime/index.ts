@@ -33,12 +33,17 @@
 
 import type { DatabaseManager } from '../../platform/store'
 import { getAppManager, type AppManagerService } from '../manager'
-import { previewAppSpaceChange, changeAppDefaultSpace, retainAppEnvironments } from './space-change'
-import { readSessionMessages } from './session-store'
+import { previewAppSpaceChange, changeAppDefaultSpace, retainAppEnvironments, repairLegacyAppWorkspaces } from './space-change'
+import { previewWorkspaceDeletion, deleteWorkspacePreservingPeople } from './workspace-deletion'
+import { readSessionMessages, readSessionUpdate } from './session-store'
 import { RunProcessClearedError } from './errors'
 import { buildAppCapabilityInventory } from './capability-inventory'
-import { buildPeopleDirectory } from './people-directory'
+import { buildPeopleDirectory, flagCollaborationOnly, flagCollaborationOnlyDetail } from './people-directory'
+import { directoryExcludedIds } from '../../../shared/apps/people-directory'
+import type { InstalledApp } from '../../../shared/apps/app-types'
 import { getTeamStore } from '../team'
+import { getActiveTeamRuntime } from './team'
+import { createExecutionWorkHost } from './team/execution-work'
 import type { SchedulerService } from '../../platform/scheduler'
 import type { MemoryService } from '../../platform/memory'
 import type { BackgroundService } from '../../platform/background'
@@ -71,7 +76,9 @@ import { onMcpAppsChange } from '../manager/service'
 import { createHaloAppsMcpServer, createSpaceTeamMcpServer, TEAM_TOOLSET_GUIDE } from '../conversation-mcp'
 import { TEAM_MCP_SERVER_NAME } from '../../../shared/apps/team-types'
 import { registerAppBridge } from '../../services/app-bridge'
+import { getSkillLibrary } from '../skills'
 import { registerToolset } from '../../services/agent/toolsets/registry'
+import { registerSpaceChatToolsets } from './space-toolsets'
 import { handleMcpAppsChange } from '../../services/agent/session-manager'
 import { handleMcpAppsChangeForStatus } from '../../services/agent/mcp-probe'
 import type { AppRuntimeService } from './types'
@@ -95,6 +102,7 @@ export type {
   ActivityEntryType,
   ActivityQueryOptions,
   PendingDecisionQuery,
+  ParticipantActivityActor,
   RunQueryOptions,
   RunStats,
   EscalationResponse,
@@ -117,7 +125,6 @@ export {
 
 // Re-export concurrency for testing
 export { Semaphore } from './concurrency'
-export { createPersonContextTool } from './person-context-tool'
 
 // Re-export app chat functions
 export {
@@ -129,6 +136,7 @@ export {
   loadAppChatMessages,
   loadImChatMessages,
   loadChatMessagesForConversation,
+  loadChatEngineMetadata,
   loadChatTranscriptForConversation,
   loadChatMessageThoughts,
   getAppChatSessionState,
@@ -141,6 +149,7 @@ export {
   createNativeChatSession,
   forkNativeChatSession,
   deleteNativeChatSession,
+  onNativeChatDeleted,
   isNativeChatGone,
   renameChatSession,
 } from './app-chat'
@@ -148,9 +157,16 @@ export type { AppChatRequest, NativeSessionResult } from './app-chat'
 export { injectIntoAppChatWhenLive, getAppChatTurnIdentity } from './app-chat-live-turn'
 export { createDigitalHumanConversationSource } from './conversation-source'
 export { createRunConversationSource } from './run-conversation-source'
+export { deliverRunCollaborationSource } from './team/run-work'
+export { beginWorkspaceRecovery, setWorkspaceInitialization } from './workspace-admission'
+import { pendingWorkspaceInitialization } from './workspace-admission'
+export { mutateWorkspace } from './workspace-mutations'
 
 // Re-export inbound dispatch
 export { dispatchInboundMessage } from './dispatch-inbound'
+
+// What the settings screen does with the mailbox an organization sign-in brings
+export { forgetOrgMailboxClientPassword, reconnectOrgMailbox, saveOrgMailboxClientPassword } from './mail-accounts'
 
 // Re-export intentional-stop marker (called by IPC/HTTP stop handlers, read by app-chat.ts)
 export { markIntentionalStop } from './intentional-stop'
@@ -205,6 +221,20 @@ let imChannelManagerInstance: ImChannelManager | null = null
 let stopReleasingSupplements: (() => void) | null = null
 let imSessionRegistryInstance: ImSessionRegistry | null = null
 let activityStoreRef: ActivityStore | null = null
+let resolveRuntimeReady!: (service: AppRuntimeService) => void
+let rejectRuntimeReady!: (error: unknown) => void
+const runtimeReady = new Promise<AppRuntimeService>((resolve, reject) => {
+  resolveRuntimeReady = resolve
+  rejectRuntimeReady = reject
+})
+void runtimeReady.catch(() => {})
+
+/** Explicit workspace operations wait for team services as well as runtime registration. */
+export async function whenAppRuntimeReady(): Promise<AppRuntimeService> {
+  let initialization: Promise<void> | undefined
+  while ((initialization = pendingWorkspaceInitialization())) await initialization
+  return runtimeService ?? runtimeReady
+}
 
 // ============================================
 // Initialization
@@ -224,6 +254,7 @@ interface InitAppRuntimeDeps {
   background: BackgroundService
   /** Lazy, scoped HTTP access for actions carried by owner relay notes. */
   relayActionAccess?: RelayActionAccess
+  onWorkspaceDataReady?: () => void
 }
 
 /**
@@ -257,9 +288,18 @@ function normalizeWebhookPath(path: string): string {
  * @param deps - Injected dependencies
  * @returns Initialized AppRuntimeService
  */
-export async function initAppRuntime(
-  deps: InitAppRuntimeDeps
-): Promise<AppRuntimeService> {
+export async function initAppRuntime(deps: InitAppRuntimeDeps): Promise<AppRuntimeService> {
+  try {
+    const service = await initializeAppRuntime(deps)
+    resolveRuntimeReady(service)
+    return service
+  } catch (error) {
+    rejectRuntimeReady(error)
+    throw error
+  }
+}
+
+async function initializeAppRuntime(deps: InitAppRuntimeDeps): Promise<AppRuntimeService> {
   const start = performance.now()
   console.log('[Runtime] Initializing App Runtime...')
 
@@ -272,31 +312,25 @@ export async function initAppRuntime(
     getAppManager,
     createHaloAppsMcpServer,
     onMcpAppsChange,
+    getEffectiveSkillCatalog: (spaceId, workDir) => getSkillLibrary().effectiveCatalog(spaceId, workDir),
     getImChannelStatuses: () => getActiveImChannelManager()?.getAllStatuses() ?? [],
+    executionWork: createExecutionWorkHost({ runtime: getActiveTeamRuntime }),
   })
   onMcpAppsChange(handleMcpAppsChange)
 
   // Resident engine sessions are budgeted from here for every chat entry.
   initSessionBudget()
-  // Team collaboration is an opt-in toolset, not an always-on server: its tool
-  // surface (and usage guide) enters a space conversation only when the user
-  // flips the switch, the same shape as ai-browser / ai-terminal. Registered
-  // from the apps tier because the team service lives here; the registry is a
-  // downward import.
+  // Apps owns collaboration execution; registration keeps the broker's dependency downward.
   registerToolset({
     id: TEAM_MCP_SERVER_NAME,
+    contextManaged: true,
     displayName: 'Team Collaboration',
-    summary: 'Assemble a team of AI members to work in parallel, coordinate them, and delegate to saved teams.',
+    summary: 'Create collaborators for independent work, exchange messages, and share useful findings and artifacts.',
     usageGuide: TEAM_TOOLSET_GUIDE,
     isAvailable: () => true,
-    createServer: (scope) =>
-      createSpaceTeamMcpServer({
-        spaceId: scope.spaceId,
-        conversationId: scope.conversationId,
-        workDir: scope.workDir,
-        modelSelection: scope.modelSelection,
-      }),
+    createServer: (scope) => createSpaceTeamMcpServer(scope),
   })
+  registerSpaceChatToolsets()
   // Keep the shared MCP status cache honest: probe on enable/install/update,
   // drop stale entries on pause/uninstall.
   onMcpAppsChange(handleMcpAppsChangeForStatus)
@@ -355,6 +389,8 @@ export async function initAppRuntime(
   setImSessionRegistry(registry)
   imSessionRegistryInstance = registry
 
+  await repairLegacyAppWorkspaces({ manager: deps.appManager, store })
+  deps.onWorkspaceDataReady?.()
   const automationApps = deps.appManager.listApps({ type: 'automation' })
   for (const app of automationApps) {
     if (app.status === 'uninstalled' || store.getSessionEnvironment(`environment-backfill:${app.id}`)) continue
@@ -469,6 +505,9 @@ export async function initAppRuntime(
     },
   })
 
+  runtimeService = service
+  memoryServiceRef = deps.memory
+
   // Activate all active automation Apps (registers event subscriptions)
   await service.activateAll()
 
@@ -540,6 +579,31 @@ export function getStudioSummary(language?: string) {
   return manager.getStudioSummary(language, ephemeral)
 }
 
+/**
+ * The tags on one list, with how many items carry each. Its own read: the
+ * counts span the whole list, whatever page, search or filter is showing.
+ */
+export function listAppTags(type: import('../../../shared/apps/app-tags').TaggableAppType) {
+  const manager = getAppManager()
+  if (!manager) throw new Error('App manager is not initialized')
+  // The directory's own exclusion, so the counts match the people it lists.
+  const excluded = type === 'automation' ? [...directoryExcludedIds(getTeamStore()?.listDirectoryMemberships() ?? [])] : []
+  return manager.listTagCounts(type, excluded)
+}
+
+/**
+ * Installed apps as clients read them: whoever the directory leaves out is
+ * flagged, so every list a person picks from hides the same people.
+ */
+export function flagListedApps<T extends Pick<InstalledApp, 'id' | 'spec'>>(apps: T[]): Array<T & { collaborationOnly?: true }> {
+  return flagCollaborationOnly(apps, getTeamStore())
+}
+
+/** Marks a single app detail without reading unrelated memberships. */
+export function flagAppDetail(app: InstalledApp | null): InstalledApp | null {
+  return app ? flagCollaborationOnlyDetail(app, getTeamStore()) : app
+}
+
 export function listPeopleDirectory(query: import('../../../shared/apps/people-directory').PeopleDirectoryQuery = {}) {
   const deps = spaceChangeDependencies()
   return buildPeopleDirectory(deps.manager, deps.store, deps.runtime, getTeamStore()?.listDirectoryMemberships() ?? [], query)
@@ -556,16 +620,36 @@ export function getAppSpaceChangePreview(appId: string, newSpaceId: string) {
 }
 
 export async function moveAppDefaultSpace(appId: string, newSpaceId: string): Promise<void> {
+  await whenAppRuntimeReady()
   await changeAppDefaultSpace(spaceChangeDependencies(), appId, newSpaceId)
 }
 
-export function readAppRunMessages(appId: string, runId: string) {
+export async function getWorkspaceDeletionImpact(spaceId: string) {
+  await whenAppRuntimeReady()
+  return previewWorkspaceDeletion(spaceChangeDependencies(), spaceId)
+}
+
+export async function removeWorkspacePreservingPeople(spaceId: string, remove: () => Promise<boolean>): Promise<boolean> {
+  await whenAppRuntimeReady()
+  return deleteWorkspacePreservingPeople(spaceChangeDependencies(), spaceId, remove)
+}
+
+function runTranscriptSpacePath(appId: string, runId: string): string {
   const run = activityStoreRef?.getRun(runId)
   if (!run || run.appId !== appId) throw new Error('Execution is unavailable for this digital human')
   if (run.transcriptClearedAt) throw new RunProcessClearedError(runId)
   const spacePath = run.environment?.spacePath
   if (!spacePath) throw new Error('The original execution environment is unavailable')
-  return readSessionMessages(spacePath, appId, runId)
+  return spacePath
+}
+
+export function readAppRunMessages(appId: string, runId: string) {
+  return readSessionMessages(runTranscriptSpacePath(appId, runId), appId, runId)
+}
+
+/** The run's transcript, or what changed since `since` (an earlier update's cursor; empty for the whole). */
+export function readAppRunUpdate(appId: string, runId: string, since: string) {
+  return readSessionUpdate(runTranscriptSpacePath(appId, runId), appId, runId, since)
 }
 
 /**

@@ -17,7 +17,8 @@ Transport (src/main/ipc, src/main/http, src/preload)
 
 Apps Layer (src/main/apps)
   - spec            : App YAML parse + validate
-  - manager         : install/config/status persistence + skill-sync
+  - manager         : install/config/status persistence + skill lifecycle
+  - skills          : scoped skill inventory, effective copies, file-oriented management and legacy migration
   - runtime         : activation/execution/activity/escalation
                       + im-channels/ (IM provider plugins)
                       + sources/ (file-watcher, schedule-bridge, webhook event sources)
@@ -29,16 +30,20 @@ Apps Layer (src/main/apps)
 Services Layer (src/main/services)
   - domain services: agent, ai-browser, ai-sources, space, conversation,
     artifact, analytics, remote, git, etc.
-  - app-bridge.ts   : DI seam so services reach Apps data without importing up
+  - skills         : bounded file discovery, canonical identities, per-file preferences and safe package operations
+  - app-bridge.ts   : DI seam so services reach Apps data, the effective skill catalog and the host of an
+                      agent execution's delegated work without importing up
   - memory-consolidation: background agent that reorganises an oversized memory
                     (digital human or space) into topics; space turns reach it
                     via the onAgentEvent turn-end signal, never from services/agent
   - openai-compat-router (src/main/openai-compat-router) sits in this tier:
     services/agent starts it and encodes backend configs through its index;
     it depends on services only through the standalone proxy-fetch utility,
-    never through a domain service. Its one runtime seam is the request
-    credential resolver ai-sources registers at bootstrap, which gives each
-    proxied request its account's current token. It owns the Claude Code identity sent
+    never through a domain service. Its runtime seams are the request
+    credential resolver, which gives each proxied request its account's
+    current token, and the group plan resolver (`setGroupPlanResolver`), which
+    names the members of a load-balancing group; ai-sources registers both at
+    bootstrap. It owns the Claude Code identity sent
     upstream (utils/claude-code-identity), which services/agent reads
     through the router's index.
 
@@ -51,11 +56,17 @@ Platform Layer (src/main/platform)
                   of consolidation; standing conventions shared across owners
   - background  : keep-alive + tray + daemon browser
   - turn-gate   : generic exclusive turn reservation + permission-aware mailbox
+                  (public facade over the engine-independent SDK `/collaboration`
+                  library; importing it starts no engine or background work)
                   (shared by team, conversation interop, app chat, IM and automation;
                   batches matching authority, isolates different/unknown authority,
                   flushes startup arrivals on readiness; see its DESIGN.md)
   - file-cache  : caches of values derived from files, valid while the file's
                   stamp (size + mtime + inode) is unchanged (`createStampedLru`)
+  - refresh     : the one background-refresh mechanism — RefreshSchedule
+                  (freshness, backoff, one run at a time), app signals (window
+                  focus, wake) and a jittered backstop timer; callers own the
+                  request (model catalogs, CLI catalog). See its DESIGN.md
 
 Foundation Layer (src/main/foundation)  ← bedrock, zero upward deps
   - config.service, config-encryption, crypto-envelope, credential-safety
@@ -83,7 +94,8 @@ Foundation Layer (src/main/foundation)  ← bedrock, zero upward deps
 - **Dependency inversion seams** keep the direction clean where a lower tier needs
   a higher tier's behavior at runtime:
   - `services/app-bridge.ts` — the agent engine and space service reach the App
-    manager / `halo-apps` MCP server / MCP-change events through this seam;
+    manager / `halo-apps` MCP server / MCP-change events, and the host that runs
+    the work an agent execution delegates (`agent/execution`), through this seam;
     `apps/runtime` registers the concrete impls at startup (`registerAppBridge`).
   - `services/conversation-interop/source.ts` — the conversation directory behind
     `conversation_read`/`conversation_send` is a set of registered
@@ -97,8 +109,7 @@ Foundation Layer (src/main/foundation)  ← bedrock, zero upward deps
 ## 3) Engineering Baseline (Non-Negotiable)
 
 - **Modularity and boundary clarity are mandatory.**
-- **High quality and maintainability are first priority.**
-- **Performance must be preserved or improved** — no startup/runtime/memory regressions.
+- **Preserve quality and maintainability; assess performance before implementation** under the `product-principles` §1 human-approval gate.
 - Essential startup path remains minimal; heavy work stays in extended/lazy flows.
 
 ## 4) Directory Structure
@@ -137,7 +148,7 @@ src/
 │   │                                  #   (cross-node offices: coordinator, manager, feed
 │   │                                  #   substrate log/, ctrl-feed, session-feed, authority/),
 │   │                                  #   runtime/im-channels (IM providers)
-│   ├── platform/                      # Platform Layer (store, scheduler, event, memory, background)
+│   ├── platform/                      # Platform Layer (store, scheduler, event, memory, background, refresh, ...)
 │   ├── openai-compat-router/          # Anthropic <-> OpenAI bridge; identity.ts is its pure Node identity surface
 │   └── services/                      # Domain services — grouped by role:
 │       ├── agent/                     # Agent engine — largest subsystem. See agent/DESIGN.md
@@ -147,17 +158,36 @@ src/
 │       ├── ai-browser/                # AI Browser + tools/
 │       ├── ai-terminal/              # AI Terminal (pty + xterm headless + MCP tools). See ai-terminal/DESIGN.md
 │       ├── ai-sources/                # Multi-provider auth + providers/
+│       ├── browser-live/              # Live AI browser for remote owners. See browser-live/DESIGN.md
+│       ├── cli-tools/                 # Pure-JS command-line tools on the bundled runtime: `.hcli`
+│       │                              #   import transaction, immutable content-addressed versions,
+│       │                              #   launchers at a fixed path and a skill per usable tool. Pure
+│       │                              #   Node. host.ts imports bundled tools (resources/cli-preset) in
+│       │                              #   an idle task; sessions and terminals get no PATH change.
+│       │                              #   Catalog delivery lives in store/backend. See cli-tools/DESIGN.md
+│       ├── enterprise-identity/       # Optional company sign-in (QR or browser) from a build-supplied provider;
+│       │                              #   hands short-lived per-audience credentials to bound
+│       │                              #   CLI tools' processes only, and optional browser
+│       │                              #   cookies to the built-in browser. See enterprise-identity/DESIGN.md
+│       ├── browser-program-host/      # Loopback WebCLI host protocol v1: programs a session runs
+│       │                              #   use that session's AI Browser context. See its DESIGN.md
 │       ├── analytics/                 # Usage analytics
 │       ├── api-ref/                   # `halo_api_ref` toolset — the manual for Halo's own
 │       │                              #   HTTP API, generated at build time into
 │       │                              #   resources/api-ref/ by scripts/gen-api-ref.mjs.
 │       │                              #   Reads generated files only: the coupling to the
 │       │                              #   transport layer is build-time, never runtime.
+│       ├── canvas-show/               # `canvas_show`: the AI brings its page, a terminal or a file in front
+│       │                              #   of the user. Main asks every client (canvas:show-request) and takes
+│       │                              #   the best answer; clients decide whether the screen moves. Mounted
+│       │                              #   for space chat (broker) and a digital human's own chat only
 │       ├── code-review/               # The changes view's review buttons: snapshot, background review
 │       │                              #   conversation, built-in review task, latest review per
 │       │                              #   repository. See code-review/DESIGN.md
-│       ├── email-mcp/                 # Email-as-MCP tool server
-│       ├── git/                       # git CLI for a space's repositories (its folder + direct sub-folders):
+│       ├── email-mcp/                 # Email-as-MCP tool server over the mailboxes the caller lists per call
+│       │                              #   (own settings + a sign-in's mailbox, composed in apps/runtime/mail-accounts);
+│       │                              #   message ids name mailbox, folder and UID
+│       ├── git/                       # git CLI for a space's repositories (remembered paths + shallow/opened-file discovery):
 │       │                              #   status, change lists for four compare scopes, file sides,
 │       │                              #   working-tree snapshots, stage/discard/commit/sync. Reads take
 │       │                              #   no index lock. No agent/conversation deps. See git/DESIGN.md
@@ -191,6 +221,7 @@ src/
 │                                      #     server→client push that is not version-coupled),
 │                                      #   protocol, api-validator, model-capabilities,
 │                                      #   secure-storage, browser-view, browser-policy,
+│                                      #   browser-popup, browser-compatibility,
 │                                      #   watcher-host
 │                                      #   (+ utilities: browser-login-pages, proxy-fetch,
 │                                      #    proxy-policy — the one place proxy and NO_PROXY
@@ -236,6 +267,8 @@ src/
     │   ├── chat/                      #   Chat stream + tool-result/ + transcript/ (native
     │   │                              #   transcript scrolling for every chat surface — no
     │   │                              #   list virtualization; see transcript/DESIGN.md)
+    │   │                              #   + work-history/ (a reply's folded work: words first,
+    │   │                              #   operations on request; see work-history/DESIGN.md)
     │   ├── ai-config/                 #   Model/source controls: ModelSelector + thinking
     │   │                              #   slider, quota ring, provider picker
     │   ├── layout/                    #   Header, NavRail, SpaceSelector, TaskPanel, etc.
@@ -348,7 +381,7 @@ source APIs, so stale snapshots cannot delete/revive accounts or roll back edits
 boundaries, and login responses never expose provider token payloads.
 
 **`delegated` auth type** (`claude-cli` source): Halo holds no credential — the
-bundled Claude Code CLI authenticates itself from its own store, keyed by
+selected external Claude Code CLI authenticates itself from its own store, keyed by
 `CLAUDE_CONFIG_DIR`. Consequences for any code touching sources:
 
 - Never gate a delegated source on `apiKey` / `accessToken`; they are absent by design.
@@ -372,7 +405,7 @@ All channels follow `module:action` format. Modules are organized by functional 
 
 | Area | IPC modules |
 |------|-------------|
-| Auth & config | `auth`, `config`, `cli-config`, `model-capabilities` |
+| Auth & config | `auth`, `config`, `cli-config`, `model-capabilities`, `ai-groups` (+ `ai-sources:group-route` event) |
 | Conversation & agent | `conversation`, `agent` (incl. `agent:toolsets-*` + `toolsets:changed` event) |
 | Terminal | `terminal` (`terminal:list/create/input/resize/kill/replay` + `terminal:data`/`terminal:lifecycle` events) |
 | Space & artifact | `space`, `artifact`, `search`, `git` (the changes view: `git:*` typed-RPC channels, failures carry a `GitErrorCode`; remote twin `POST /api/git/*`), `code-review` (the changes view's review buttons: `code-review:start/get-latest/availability`; remote twin `/api/code-review/*`) |
@@ -410,6 +443,37 @@ vendor (never a fallback list) also records `withdrawnModels` and
 account's model clears the replacement. Every picker renders these through
 `renderer/components/ai-config/model-list-parts.tsx`.
 
+**Load-balancing groups** (`aiSources.groups` + `currentGroupId`) are an
+ordered list of account × model pairs offered as one choice. The group's id is
+the `modelSourceId` of a conversation pin or digital-human override and its one
+model id is `GROUP_MODEL_ID` (`halo-auto`); `resolveModelSelection` answers a
+third shape, `{ source: null, group }`. A group holds no credential and is not
+an `AISource`: the engine is started against a placeholder backend
+(`services/agent/group-credentials.ts`, the one agent touch, behind
+`getApiCredentialsForSelection`) whose capabilities are the smallest every
+member offers, and the router picks the member per request — plan from
+`ai-sources/group-plan.ts`, failover and rests from
+`openai-compat-router/balancing` (policy: its DESIGN.md) behind
+`server/group-dispatch.ts`. Group plans read a memory snapshot seeded at startup;
+`foundation/config.service` publishes successful AI-source saves synchronously through
+`onAiSourcesConfigChange`, so account/group edits invalidate that snapshot without
+request-time disk reads or engine-session invalidation. A session bakes only that capability envelope, so
+`getAiSourcesChange` names the group only when the envelope changes: editing
+order, strategy, name or a key never rebuilds a session. Groups are written only
+through `controllers/ai-groups.controller.ts` (`ai-groups:*` IPC and
+`/api/ai-groups*`; whole-config saves can never overwrite them,
+`preserveManagedSources`); deleting an account prunes it from every group. The
+Codex engine and the CLI-delegated account cannot take part
+(`shared/engine-source.ts` `isGroup`). The router reports which member serves
+each conversation as `ai-sources:group-route` (IPC + WS, once per change, to
+every client); the renderer follows it only while a conversation on a group is
+on screen (`stores/ai-group-route.store.ts`). UI lives in
+`renderer/components/ai-groups/`: the editor and cards in settings, the model
+card in the picker, one quiet line above the composer while a switch is waited
+for — nothing is ever added to the chat. Not recorded yet: which model answered
+each reply, the dollar figures of a group chat (the engine prices by one fixed
+model, so they are left out), and rests across restarts.
+
 Two types:
 - **Request/Response** (renderer → main): registered via `ipcMain.handle()`
 - **Events** (main → renderer): pushed via `sendToRenderer()` / `broadcastToAll()`
@@ -433,7 +497,7 @@ When adding a new IPC channel, update these files in sync:
 Renderer (UI)
   → api adapter (IPC in Electron, HTTP in Web/Capacitor)
   → Main Process (controllers/services)
-  → Agent Loop (@anthropic-ai/claude-code)
+  → Agent engine (Halo SDK by default; external Claude Code through its adapter)
   → Events (IPC or WebSocket for remote/Capacitor)
   → UI Update
 ```
@@ -610,7 +674,7 @@ thing the cap exists to prevent.
 
 ### Interface Layout
 
-- **Left sidebar**: Conversation list (collapsible)
+- **Left sidebar**: Conversation list (collapsible). Folded to its icon strip or open is the user's last dragged choice, kept per layout (with / without an open canvas; folded by default only with one) in `stores/conversation-list-prefs.store.ts` — an open canvas does not by itself mean a folded list
 - **Center**: Chat Stream (conversation flow)
 - **Right**: Content Canvas (content preview) + Artifact Rail (file list)
 
@@ -622,10 +686,15 @@ thing the cap exists to prevent.
 ## 10) AI Browser Module
 
 AI-controlled embedded browser for web automation. Uses Electron webview guests + main-process CDP. The browser manager owns policy,
-identity and page state; `services/browser-host` owns fixed guest attachment.
+identity, page state and ordinary website-child tab creation; `services/browser-host` owns fixed guest attachment. `services/browser-compatibility` supplies bounded, best-effort page-world Chrome API compatibility before website scripts and coordinates descendant targets; `services/browser-popup` preserves native POST/opener/sandbox relationships and delegates only proven independent ordinary GETs to Canvas. AI page owners propagate access and lifecycle to child tabs, while Canvas only borrows their presentation.
 Interactive and watchable AI pages share a permanent main-renderer host; pure
 automation and search use a minimal hidden host. Viewers only borrow presentation
 and may unmount without destroying pages. See `services/browser-host/DESIGN.md`.
+A remote client watches rather than hosts the guest: `services/browser-live`
+streams paced frames over WebSocket to an authenticated owner who explicitly
+asked to watch, on both desktop Remote Access and Server. The local desktop
+still displays its own webview.
+See `services/browser-live/DESIGN.md`.
 `services/browser-input` owns keyboard/text delivery and operation-scoped frame
 routing. `BrowserInputOperation` holds the debugger resources and pressed input of
 one operation; opaque iframe DOM references select local isolated worlds or owned
@@ -778,6 +847,11 @@ SDK (Anthropic format)
 
 Location: `src/main/openai-compat-router/`
 
+A request whose backend config names a load-balancing group is served by
+`server/group-dispatch.ts`: members are tried in the order `balancing/` gives,
+each behind a stand-in response, and the engine only sees the reply that carried
+content (contract: `balancing/DESIGN.md`).
+
 ## 15) Local Storage Layout
 
 ```
@@ -793,7 +867,9 @@ Location: `src/main/openai-compat-router/`
             ├── meta.json       # Space metadata (id/name/icon/timestamps/workingDir)
             └── conversations/
                 ├── <id>.json           # Conversation data (lightweight, no thoughts)
-                └── <id>.thoughts.json  # Separated thoughts data (lazy-loaded)
+                ├── <id>.thoughts.json  # Separated thoughts data (lazy-loaded)
+                └── <id>.images/        # Images saved by content: sent images (desktop view) and
+                                        #   tool-result images the thoughts refer to; removed with the conversation
 ```
 
 **Credential master key (enterprise builds only):** when `security.credentialAtRestSafe`
@@ -828,6 +904,14 @@ DESIGN §2.28). One change per space at a time. Nothing in either folder is
 moved, created or deleted; folders inside Halo's and the engine's own data
 cannot be chosen, except the space's own data folder (where a space without a
 project folder works), and the default space's folder cannot be changed.
+
+Digital humans change workspace through `apps/runtime/space-change`, which stops
+and drains their work, journals a merge of memory and transcripts, and atomically
+rewrites all their environments with the installation location. Project files stay.
+Workspace deletion uses `workspace-deletion` to preserve resident and legacy-dependent
+people first. The engine's scoped maintenance fence covers preparation, native
+persistence and process exit; manager remains a data layer, never a runtime caller.
+Startup repairs only legacy split layouts before digital-human data admission.
 
 Notes:
 - **Legacy custom-path spaces**: Created before centralized storage, `path` points to the project directory with `.halo/` inside it. These continue to work without migration.
@@ -948,9 +1032,75 @@ it a finished picture:
 
 ### SDK execution isolation
 
-Halo's SDK adapter uses the independent package's public Worker API. Host
-integration is defined in `src/main/services/agent/DESIGN.md`; execution internals
-and defaults are owned by the SDK.
+`services/agent/resolved-sdk.ts` owns a bounded lazy registry of available engines.
+Every execution entry captures an engine before credentials, prompts and tools are
+prepared. Sessions retain that engine and share the existing resident budget;
+changing the default never closes another conversation's borrowed runtime.
+`shared/types/engine.ts` is the engine identity contract. `engine-session.ts`
+defines versioned native ownership. `agent/engine-routing.ts` and
+`agent/engine-handoff.ts` own space routing and neutral context handoff;
+`apps/runtime/engine-selection.ts` uses the same public agent contracts for
+digital humans, IM, teams and automation. No engine switch imports one engine's
+private session ID into an incompatible engine. See `agent/DESIGN.md` for the
+binding commit, legacy baseline, recovery and resource lifecycle contracts.
+
+
+Halo SDK (`src/sdk/halo-sdk/`) is a host-independent general-purpose Agent runtime
+and npm package; its development entry is `src/sdk/halo-sdk/AGENTS.md`. It must not
+import Halo application code or Electron. Halo consumes its public package entries;
+host policy and UI stay in the application, connected through explicit SDK contracts.
+The adapter uses the public native runtime API and a same-process Rust library; its contract is in
+`src/main/services/agent/DESIGN.md`. Package ownership does not imply public npm
+publication or an independent repository.
+
+### External runtimes and experimental distribution
+
+`services/external-runtime` owns one bounded management workflow for Claude Code
+and Codex: catalogs, discovery, protocol checks, explicit downloads, immutable
+installation and selection. Vendor providers own layouts, metadata and protocol
+messages; the manager never imports the agent engine. `services/agent/cc` and
+`services/agent/codex` consume captured public launch descriptors. The app bundles
+neither external executable nor their SDK carriers. Halo SDK remains required and
+the default when no user preference exists. The legacy `services/cc-runtime`
+entry points delegate to the same manager; they own no second lifecycle.
+
+Claude Code keeps its existing configuration and data directory. Codex records
+its explicit installation separately and retains Halo's isolated Codex data and
+account routing. A missing selected external runtime preserves its preference,
+history and bindings and enters the shared recovery flow, never another engine.
+Codex's former bundled default does not inherit the historical CC migration rule.
+
+Startup never discovers CC. A recorded user runtime selection checks only its saved
+installation; old defaults and automatically selected paths do not prove intent and
+route to Halo without rewriting history. A currently selected `claude-cli` delegated
+account also proves intent because Halo records it only after delegated login;
+this never authorizes discovery or substitutes another installation. Engine initialization has a shared readiness
+promise; the window and essential settings become available before external checks,
+and AI entry points await the same selection. An explicitly selected unavailable CC
+fails without switching engines or overwriting the user's preference. CC-only delegated accounts retain their credentials and
+receive a recovery notice; the app never silently selects a different account.
+CC and Halo saved transcripts are reconciled through `agent/stored-session`.
+
+The desktop-only `external-runtime:*` typed RPC contract exposes management
+operations; `cc-runtime:*` remains a thin compatibility facade. Remote clients
+cannot install or select a host executable. One Settings component/hook serves
+both providers. Settings reads known state and initiates scans only on user
+action; polling exists only while a visible panel observes an active install.
+Bootstrap cancels runtime downloads and probes on shutdown. See
+`services/external-runtime/DESIGN.md`.
+
+Production builds and distribution staging reject source maps and development
+artifacts. Packaging collects a declared runtime dependency closure in an owned
+staging directory, strips only parsed source-map comments, and scans actual ASAR,
+unpacked and extra-resource bytes before signing. This never edits shared
+`node_modules` or changes the independent SDK's development build policy.
+
+Experimental products use their own appId, productName, dataFolderName and
+deepLinkScheme. Development data lives in `.<dataFolderName>-dev`; packaged data
+and Electron userData use the product identity. An update provider of `disabled`
+means no updater timer and no packaged feed. `product:experimental` and
+`build:experimental` create this parallel distribution without publishing it or
+changing the production version. No production profile is imported automatically.
 
 ## 17) Integration Surfaces
 
@@ -968,19 +1118,26 @@ event once, and releases all concurrent reads when registration is complete.
 It does not start domain services or poll for readiness.
 Remote mode: renderer -> HTTP/WS -> main.
 
+### MCP HTTP ingress (server mode)
+
+`http/mcp-proxy.ts` optionally forwards one exact `/mcp/<name>` path to a deployment-configured literal loopback HTTP endpoint. `HALO_MCP_PROXY_CONFIG` names a bounded, credential-free JSON file. It is read in server mode only; a desktop sharing Remote Access logs that it is ignored. Absent means no middleware, listener or timer. Invalid configuration refuses HTTP startup. The ingress is attached before body parsers, management authentication and frontend fallbacks; it forwards raw bounded streams, not Agent calls. Host and browser Origin are explicit allowlists, while the upstream validates the caller's Bearer and owns MCP sessions and tool permissions. Halo management credentials are never substituted. HTTP shutdown disposes active forwarding and its state timer. This does not launch or supervise the upstream. Deployment example: `deploy/server/mcp-proxy.example.json`.
+
 ### 17.1 Self-API (the agent operating Halo)
 
 A third consumer of the same routes: the agent itself, over a loopback-only
 listener (`src/main/http/self-api/`) reached with curl.
 
-- **Capability switch**: the `halo-api-ref` toolset ("Operate Halo"). One switch
-  drives all three halves — the `halo_api_ref` manual tool, the `HALO_API_*`
+- **Capability**: the `halo-api-ref` toolset ("Operate Halo"), a core capability
+  of ordinary conversations, listed without a switch in the **+** menu. One decision drives all three halves — the `halo_api_ref` manual tool, the `HALO_API_*`
   credentials (`selfApiAccess` in `sdk-config.ts`), and the usage guide appended
   to the prompt. Never wire one without the others: a session told to use a tool
   it lacks is the failure this design exists to prevent.
-- **Digital humans**: same capability as an app permission (`halo-api-ref`),
-  **default OFF** — unlike every other built-in capability. Never granted to IM
-  guests.
+- **Digital humans**: **always on, no switch** — it is how a digital human
+  perceives its own environment (its teams and their conversations, its
+  settings). Decided per caller, not per app: never for an IM guest, a request
+  from outside or a disposable team member. A digital human in a team also gets
+  a short list of its teams and the calls that read their conversations
+  (`apps/runtime/prompt/team-guidance.ts`) wherever it holds Operate Halo.
 - **What a session may call** is `resources/api-ref/scope.json`, generated from
   the `expose` field in `*.routes.meta.ts`. That allow-list is the only bound —
   space is not one. The listener once refused any request naming a space other
@@ -1071,7 +1228,7 @@ shapes. The fullscreen chat capsule is ordinary DOM.
 | Diff | @codemirror/merge |
 | HTTP | Express 5 |
 | WebSocket | ws 8 |
-| Agent | @anthropic-ai/claude-code (claude-agent-sdk) |
+| Agent | Halo SDK (default), external Claude Code, Codex and optional dsh adapters |
 | Icons | lucide-react |
 | Build | electron-vite 2 + Vite 5 |
 
@@ -1101,8 +1258,12 @@ When touching a module, read its design doc first:
 - `src/main/services/agent/DESIGN.md` — Agent engine (largest subsystem, read this before any agent-related change)
 - `src/main/services/updater/DESIGN.md` — Auto-update: the two apply paths, why staged update descriptions are signed at build time, and the reversal contract with the native helper
 - `src/main/services/agent/toolsets/DESIGN.md` — Toolset Broker (on-demand in-process MCP loading; how tool capabilities enter a session, including the self-API switch — see §17.1)
-- `src/main/services/ai-terminal/DESIGN.md` — AI Terminal (pty + xterm headless, MCP tools, xterm.js viewer)
+- `src/main/services/ai-terminal/DESIGN.md` — AI Terminal (pty + xterm headless, MCP tools, xterm.js viewer; the AI's terminals as canvas tabs, closing them, "operating" and "a person typed")
+- `src/main/services/browser-live/DESIGN.md` — Remote AI browser on desktop and Server: owner-only access, on-demand streaming, frame pacing, and stop reasons
 - `src/main/services/git/DESIGN.md` — Git for the changes view: how git is run and located (Windows included), the request gate, compare scopes, snapshots, writes, measured costs
+- `src/main/services/cli-tools/DESIGN.md` — CLI tools: the `halo.cli/1` package contract, the pure-JS rule, the import transaction, launchers and skills per usable tool, delivery bundles, and how bundled tools and sessions are wired
+- `src/main/services/enterprise-identity/DESIGN.md` — Enterprise identity: the provider contract, the QR flow, the in-memory session, per-audience tool credentials on disk and how bound tools receive them, and the provider's browser cookies in the built-in browser
+- `src/main/services/browser-program-host/DESIGN.md` — Browser program host: which sessions' programs may use the session's browser, the loopback endpoint and token, one call at a time without a call id, what the person sees
 - `src/main/services/code-review/DESIGN.md` — Starting an AI review of a repository's changes as a background conversation, its built-in task, and the latest review per repository
 - `src/main/services/conversation-interop/DESIGN.md` — Cross-conversation read/send/wait: delivery rules, circuit breaker, and the `ConversationSource` contract (space conversations built in, digital-human chats registered by `apps/runtime`)
 - `src/main/apps/spec/DESIGN.md`
@@ -1114,6 +1275,7 @@ When touching a module, read its design doc first:
 - `src/main/platform/scheduler/DESIGN.md`
 - `src/main/platform/memory/DESIGN.md`
 - `src/main/platform/background/DESIGN.md`
+- `src/main/platform/refresh/DESIGN.md` — Background refresh: when a refresh is due, one at a time, focus/wake signals, the backstop timer
 - `src/main/apps/runtime/federation/DESIGN.md` — cross-node office federation (read before any team/federation change)
 - `src/main/apps/runtime/federation/log/DESIGN.md` — unified feed substrate (durable outbox / replication)
 - `src/renderer/stores/chat/DESIGN.md` — chat store: one page over space and digital-human conversations (conversation sources, active conversation, turn settle, cache)

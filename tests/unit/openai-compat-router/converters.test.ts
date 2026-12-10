@@ -334,6 +334,22 @@ describe('Request Converters', () => {
       expect(msgs[1].tool_calls[0].function.name).toBe('search')
     })
 
+    it('gives a reasoning-only assistant turn empty text content, never null', () => {
+      const request: AnthropicRequest = {
+        model: 'glm-5.1',
+        max_tokens: 1024,
+        messages: [
+          { role: 'user', content: 'Teammate report' },
+          { role: 'assistant', content: [{ type: 'thinking', thinking: 'Nothing to add.' }] },
+          { role: 'user', content: 'Next question' }
+        ]
+      }
+
+      const msgs = convertAnthropicToOpenAIChat(request).request.messages as any[]
+      expect(msgs[1]).toMatchObject({ role: 'assistant', content: '', reasoning_content: 'Nothing to add.' })
+      expect(msgs[1].tool_calls).toBeUndefined()
+    })
+
     it('should not inject reasoning_content when no thinking blocks present', () => {
       const request: AnthropicRequest = {
         model: 'gpt-4',
@@ -938,6 +954,15 @@ describe('Response Converters', () => {
   })
 
   describe('convertOpenAIResponsesToAnthropic', () => {
+    it('keeps an empty response empty without losing its stop reason or usage', () => {
+      const response = { output: [], status: 'completed', usage: { input_tokens: 12, output_tokens: 0 } }
+      expect(convertOpenAIResponsesToAnthropic(response)).toMatchObject({
+        content: [], stop_reason: 'end_turn', usage: { input_tokens: 12, output_tokens: 0 },
+      })
+      expect(convertOpenAIResponsesToAnthropic({ ...response, reasoning: 'Still thinking' }).content)
+        .toEqual([{ type: 'thinking', thinking: 'Still thinking' }])
+    })
+
     it('should convert a simple response', () => {
       const response = {
         id: 'resp_123',

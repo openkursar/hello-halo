@@ -17,6 +17,8 @@ import type { GoalInput } from './goal'
 import type { ImageAttachment } from './image-attachment'
 import type { MessageTask } from './message-task'
 import type { KBSource } from './tlon'
+import type { SkillNotice } from './skills'
+import type { ReasoningEffortLevel } from '../constants/reasoning-effort'
 
 // ============================================
 // Thought process
@@ -24,7 +26,7 @@ import type { KBSource } from './tlon'
 
 export type ThoughtType = 'thinking' | 'text' | 'tool_use' | 'tool_result' | 'system' | 'result' | 'error'
 
-/** Progress tracking for a Task/Agent tool_use thought. */
+/** Progress reported by an external engine for a tool's background task. */
 export interface TaskProgress {
   taskId: string
   status: 'running' | 'completed' | 'failed' | 'stopped'
@@ -40,6 +42,7 @@ export interface Thought {
   type: ThoughtType
   content: string
   timestamp: string
+  skillNotice?: SkillNotice
   toolName?: string
   toolInput?: Record<string, unknown>
   toolOutput?: string
@@ -57,15 +60,20 @@ export interface Thought {
     isError: boolean
     timestamp: string
   }
-  /** Sub-agent support: links this thought to a parent Task tool_use */
+  /** Stored parent thought ID for nested tool messages. */
   parentToolUseId?: string
   taskProgress?: TaskProgress
+  /** On a `system` step: the engine compacted the context here. */
+  compaction?: { trigger: 'manual' | 'auto' }
 }
 
 /** Lightweight digest of a message's thoughts, shown while they are not loaded. */
 export interface ThoughtsSummary {
   count: number
   types: Partial<Record<ThoughtType, number>>
+  skillNotices?: SkillNotice[]
+  /** Context compactions among the `system` steps; absent when none (and in summaries written before they were counted). */
+  compactions?: number
   /** Wall-clock seconds between the first and last thought; absent for a single thought. */
   duration?: number
 }
@@ -87,6 +95,12 @@ export type TranscriptRole = 'user' | 'assistant' | 'system'
  *   delivered to the coordinating conversation
  * - `push`: a message the digital human sent to this chat on its own, outside
  *   the chat's turns (see {@link ChatPushVia}); stored as `role: 'assistant'`
+ * - `environment-notice`: legacy connection notice; no longer written or shown
+ * - `workspace-notice`: records that the conversation's workspace was deleted or
+ *   could not be found and it continues in the digital human's current one
+ * - `continuity-notice`: tells whoever reads this chat in Halo that the engine
+ *   could not restore its own record of earlier turns and the next reply
+ *   continues from this transcript instead; never sent to an IM party
  */
 export type TranscriptSource =
   | 'injection'
@@ -94,6 +108,9 @@ export type TranscriptSource =
   | 'cross-conversation-notice'
   | 'team-message'
   | 'push'
+  | 'continuity-notice'
+  | 'environment-notice'
+  | 'workspace-notice'
 
 /**
  * What sent a pushed message: `notify_bot` (`message`), a run's result sent to
@@ -143,9 +160,13 @@ export interface TranscriptProvenanceMetadata {
   /** Team delivery. `fromMemberName` is null for system-authored notices. */
   teamId?: string
   epochId?: string
+  requestId?: string
   teamName?: string
   fromMemberName?: string | null
   teamTriggerKind?: string
+  teamTurnTimeouts?: Array<{ memberName: string; timeoutMs?: number }>
+  teamTurnReceiptWaits?: Array<{ memberName: string; receiptWaitMs: number }>
+  teamTurnOtherEndings?: Array<{ memberName: string; kind: 'stopped' | 'error' | 'never_ran' | 'ended' }>
   /** Whether a delivered input joined existing work or opened the following turn. */
   inputMode?: 'live' | 'turn'
   /** Reply open at receipt, not a claim about which model step consumed the input. */
@@ -159,7 +180,19 @@ export interface TranscriptProvenance {
   metadata?: TranscriptProvenanceMetadata
 }
 
+/**
+ * How a reply ended before its answer was done: someone stopped it, it was cut
+ * off, or it reached the step limit. A failed model request is `error` instead.
+ */
+export type ReplyEnding = 'stopped' | 'interrupted' | 'step-limit'
+
 export interface TranscriptMessageMetadata extends TranscriptProvenanceMetadata {
+  /** Set on a reply whose turn ended before its answer was done (assistant replies only). */
+  ending?: ReplyEnding
+  /** The enforced deadline for this reply, only when the team timer actually expired. */
+  teamTurnTimeoutMs?: number
+  /** Source input settings inherited by automatic continuations, including explicit off. */
+  reasoning?: { thinkingEnabled: boolean; effort?: ReasoningEffortLevel }
   /** Lightweight file changes for immediate display without loading thoughts */
   fileChanges?: FileChangesSummary
   /** The goal the user set with this message (user messages only). */

@@ -10,7 +10,10 @@
 import type { HaloAPI } from '../../../src/preload'
 import { test, expect } from '../fixtures/people'
 import { navigateToApps, navigateToSettings } from '../fixtures/helpers'
+import { captureEngineSetup, engineSetupVisualOutput, expectSetupCardInView, listOptionsInline } from '../fixtures/engine-setup'
 import type { Page } from '@playwright/test'
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 test.setTimeout(60000)
 test.use({ peopleCount: 2 })
@@ -21,7 +24,160 @@ async function openSettings(page: Page) {
   await page.getByRole('button', { name: 'Capabilities and settings', exact: true }).click()
 }
 
-test('nav entries address the groups they render, and a jump brings its group into view', async ({ window }) => {
+async function digitalHumanEngine(page: Page) {
+  const result = await page.evaluate(async () => (globalThis.window as unknown as { halo: HaloAPI }).halo.appGet('person-000'))
+  expect(result.success).toBe(true)
+  return (result.data as { userOverrides: { engineId?: string } }).userOverrides.engineId
+}
+
+test('digital human engine confirmation preserves the choice until approved and fits 375px', async ({ window }, testInfo) => {
+  await window.setViewportSize({ width: 375, height: 900 })
+  await openSettings(window)
+  const advanced = window.locator('#settings-group-advanced')
+  await advanced.getByRole('button', { name: 'Advanced', exact: true }).click()
+  const engine = advanced.getByRole('combobox', { name: 'Digital human engine', exact: true })
+  await expect(engine).toBeEnabled()
+  await expect(engine).toHaveValue('')
+  await engine.selectOption('halo')
+  const confirmation = window.getByRole('alertdialog', { name: 'Change this digital human’s engine?', exact: true })
+  await expect(confirmation).toBeVisible()
+  expect(await digitalHumanEngine(window)).toBeUndefined()
+  await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(engine).toHaveValue('')
+  await engine.selectOption('halo')
+  await expect(confirmation).toBeVisible()
+  expect(await confirmation.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+  await window.screenshot({ path: testInfo.outputPath('digital-human-engine-confirm-mobile.png') })
+  await confirmation.getByRole('button', { name: 'Change engine', exact: true }).click()
+  await expect.poll(() => digitalHumanEngine(window)).toBe('halo')
+  await expect(engine).toHaveValue('halo')
+  await engine.selectOption('')
+  await expect(confirmation).toContainText('Existing conversations keep their current engine')
+  await confirmation.getByRole('button', { name: 'Change engine', exact: true }).click()
+  await expect.poll(() => digitalHumanEngine(window)).toBeUndefined()
+  expect(await advanced.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+  await engine.scrollIntoViewIfNeeded()
+  await window.screenshot({ path: testInfo.outputPath('digital-human-engine-mobile.png') })
+})
+
+test('digital human engine can use local CC while the application default stays Halo', async ({ window }, testInfo) => {
+  const nativePath = process.env.HALO_E2E_CC_PATH ? resolve(process.env.HALO_E2E_CC_PATH) : ''
+  test.skip(!nativePath || !existsSync(nativePath), 'Requires a real local Claude Code installation')
+  const configured = await window.evaluate(async path => {
+    const halo = (globalThis.window as unknown as { halo: HaloAPI }).halo
+    const selected = await halo.ccRuntimeSelect(path)
+    if (!selected.success) return selected
+    return halo.setConfig({ agent: { sdkEngine: 'halo' } })
+  }, nativePath)
+  expect(configured.success).toBe(true)
+  await openSettings(window)
+  const advanced = window.locator('#settings-group-advanced')
+  await advanced.getByRole('button', { name: 'Advanced', exact: true }).click()
+  const engine = advanced.getByRole('combobox', { name: 'Digital human engine', exact: true })
+  await expect(engine).toBeEnabled()
+  await engine.selectOption('anthropic')
+  await window.getByRole('alertdialog', { name: 'Change this digital human’s engine?', exact: true }).getByRole('button', { name: 'Change engine', exact: true }).click()
+  await expect.poll(() => digitalHumanEngine(window)).toBe('anthropic')
+  const saved = await window.evaluate(async () => {
+    const result = await (globalThis.window as unknown as { halo: HaloAPI }).halo.getConfig()
+    return (result.data as { agent?: { sdkEngine?: string } }).agent?.sdkEngine
+  })
+  expect(saved).toBe('halo')
+  await expect(window.getByRole('button', { name: 'Restart Now', exact: true })).toHaveCount(0)
+  await engine.scrollIntoViewIfNeeded()
+  await window.screenshot({ path: testInfo.outputPath('digital-human-cc-with-halo-default.png') })
+})
+
+test('digital human engine rejects an incompatible Codex account without changing the saved choice', { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: 'models.engines.account-reason', evidence: 'app-e2e', mode: 'none', variant: { entry: 'digital-human' } }) } }, async ({ window }, testInfo) => {
+  const configured = await window.evaluate(async () => {
+    const halo = (globalThis.window as unknown as { halo: HaloAPI }).halo
+    return halo.setConfig({ aiSources: {
+      version: 2, currentId: 'engine-compat-account', sources: [{
+        id: 'engine-compat-account', name: 'Fixture Claude API', provider: 'anthropic', authType: 'api-key',
+        apiUrl: 'https://example.invalid', apiKey: 'fixture-not-a-real-key', model: 'claude-test', availableModels: [], createdAt: '', updatedAt: '',
+      }],
+    } })
+  })
+  expect(configured.success).toBe(true)
+  await window.reload()
+  await openSettings(window)
+  const advanced = window.locator('#settings-group-advanced')
+  await advanced.getByRole('button', { name: 'Advanced', exact: true }).click()
+  const engine = advanced.getByRole('combobox', { name: 'Digital human engine', exact: true })
+  await expect(engine).toBeEnabled()
+  await expect(engine.locator('option[value="codex"]')).toBeDisabled()
+  await expect(engine.locator('option[value="codex"]')).toHaveText('Codex SDK · Incompatible account')
+  await expect(advanced.getByText('Codex SDK needs an OpenAI-compatible model account (Chat Completions or Responses).', { exact: true })).toBeVisible()
+  await expect(advanced.getByText(/cannot be used\.$|cannot use a load-balancing group/)).toHaveCount(0)
+  await engine.scrollIntoViewIfNeeded()
+  await window.screenshot({ path: testInfo.outputPath('digital-human-engine-account-reason.png') })
+  const result = await window.evaluate(async () => (globalThis.window as unknown as { halo: HaloAPI }).halo.appUpdateOverrides({ appId: 'person-000', overrides: { engineId: 'codex' } }))
+  expect(result.success).toBe(false)
+  expect(result.error).toContain('Codex supports OpenAI-compatible')
+  expect(await digitalHumanEngine(window)).toBeUndefined()
+  await expect(engine).toHaveValue('')
+})
+
+test('a digital human whose remembered model account was removed can still change its engine', { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: 'models.engines.removed-account', evidence: 'app-e2e', mode: 'none', variant: { entry: 'digital-human' } }) } }, async ({ window }) => {
+  const account = (id: string, name: string) => ({
+    id, name, provider: 'openai', authType: 'api-key', apiType: 'chat_completions',
+    apiUrl: 'https://example.invalid', apiKey: 'fixture-not-a-real-key', model: `${id}-model`, availableModels: [{ id: `${id}-model`, name: `${id}-model` }], createdAt: '', updatedAt: '',
+  })
+  const outcome = await window.evaluate(async ([current, remembered]) => {
+    const halo = (globalThis.window as unknown as { halo: HaloAPI }).halo
+    const seeded = await halo.setConfig({ aiSources: { version: 2, currentId: current.id, sources: [current, remembered] } })
+    const pinned = await halo.appUpdateOverrides({ appId: 'person-000', overrides: { modelSourceId: remembered.id, modelId: remembered.model } })
+    const removed = await halo.aiSourcesDeleteSource(remembered.id)
+    const changed = await halo.appUpdateOverrides({ appId: 'person-000', overrides: { engineId: 'halo' } })
+    const app = await halo.appGet('person-000')
+    return { seeded: seeded.success, pinned: pinned.success, removed: removed.success, changed, overrides: (app.data as { userOverrides: Record<string, unknown> }).userOverrides }
+  }, [account('kept-account', 'Kept account'), account('removed-account', 'Removed account')] as const)
+  expect(outcome).toMatchObject({ seeded: true, pinned: true, removed: true, changed: { success: true } })
+  expect(outcome.overrides).toMatchObject({ engineId: 'halo', modelSourceId: 'removed-account', modelId: 'removed-account-model' })
+})
+
+test('an engine that is not set up opens its setup from the digital human engine picker', { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: 'models.engines.setup-entry', evidence: 'app-e2e', mode: 'none', variant: { entry: 'digital-human' } }) } }, async ({ window }, testInfo) => {
+  // Phone width, where Settings pins its section bar; the conversation variant runs at desktop width.
+  await window.setViewportSize({ width: 390, height: 844 })
+  await openSettings(window)
+  const advanced = window.locator('#settings-group-advanced')
+  await advanced.getByRole('button', { name: 'Advanced', exact: true }).click()
+  const engine = advanced.getByRole('combobox', { name: 'Digital human engine', exact: true })
+  await expect(engine).toBeEnabled()
+  for (const [id, label] of [['anthropic', 'Claude Code'], ['codex', 'Codex SDK']] as const) {
+    await expect(engine.locator(`option[value="${id}"]`)).toHaveText(`${label} · Set up…`)
+    await expect(engine.locator(`option[value="${id}"]`)).toBeEnabled()
+  }
+  await expect(engine.locator('option', { hasText: 'Unavailable' })).toHaveCount(0)
+  await engine.selectOption('anthropic')
+  const panel = window.getByRole('region', { name: 'Claude Code setup', exact: true })
+  await expectSetupCardInView(window, panel)
+  await expect(window.getByRole('alertdialog')).toHaveCount(0)
+  await window.screenshot({ path: testInfo.outputPath('claude-code-setup-from-digital-human.png') })
+  expect(await digitalHumanEngine(window)).toBeUndefined()
+  const saved = await window.evaluate(async () => {
+    const result = await (globalThis.window as unknown as { halo: HaloAPI }).halo.getConfig()
+    return (result.data as { agent?: { sdkEngine?: string } }).agent?.sdkEngine
+  })
+  expect(saved ?? 'halo').toBe('halo')
+})
+
+test('digital human engine picker diagnostic screenshots', async ({ window }) => {
+  test.skip(!engineSetupVisualOutput, 'Set HALO_ENGINE_SETUP_VISUAL_OUTPUT to take engine setup screenshots')
+  await openSettings(window)
+  const advanced = window.locator('#settings-group-advanced')
+  await captureEngineSetup(window, 'digital-human-engine-picker', async () => {
+    if (!await advanced.isVisible()) await openSettings(window)
+    const toggle = advanced.getByRole('button', { name: 'Advanced', exact: true })
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
+    const engine = advanced.getByRole('combobox', { name: 'Digital human engine', exact: true })
+    await expect(engine).toBeEnabled()
+    await listOptionsInline(engine)
+    return engine
+  })
+})
+
+test('nav entries address the groups they render, and a jump brings its group into view', { annotation: { type: 'acceptance', description: "{\"caseId\":\"people.settings.group-navigation\",\"evidence\":\"app-e2e\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ window }) => {
   await openSettings(window)
   const nav = window.locator('nav').filter({ hasText: 'Identity & Instructions' })
 
@@ -51,7 +207,7 @@ test('nav entries address the groups they render, and a jump brings its group in
   await expect(advanced.getByRole('heading', { name: 'App Spec', exact: true })).toBeVisible()
 })
 
-test('an unsaved edit marks its group in the nav and clears when saved', async ({ window }) => {
+test('an unsaved edit marks its group in the nav and clears when saved', { annotation: { type: 'acceptance', description: "{\"caseId\":\"people.settings.save-identity\",\"evidence\":\"app-e2e\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ window }) => {
   await openSettings(window)
   const nav = window.locator('nav').filter({ hasText: 'Identity & Instructions' })
   const identityEntry = nav.getByRole('button', { name: 'Identity & Instructions', exact: true })
@@ -120,7 +276,7 @@ async function botStatuses(page: Page) {
 }
 
 for (const width of [1280, 375]) {
-  test(`the scan menu dismisses outside, on Escape, and before opening a scan dialog at ${width}px`, async ({ window, electronApp }) => {
+  test(`the scan menu dismisses outside, on Escape, and before opening a scan dialog at ${width}px`, { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: "channels.connect.scan-navigation", evidence: "ui", mode: "none", variant: { width: String(width) } }) } }, async ({ window, electronApp }) => {
     await window.setViewportSize({ width, height: 900 })
     await electronApp.evaluate(({ ipcMain }) => {
       ipcMain.removeHandler('wecom-bot:scan-auth:start')
@@ -153,7 +309,7 @@ for (const width of [1280, 375]) {
     await expect(trigger).toHaveAttribute('aria-expanded', 'false')
   })
 
-  test(`bot numbers and current owners stay consistent, and transfer requires confirmation at ${width}px`, async ({ window }) => {
+  test(`bot numbers and current owners stay consistent, and transfer requires confirmation at ${width}px`, { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: "channels.connect.person-transfer", evidence: "app-e2e", mode: "none", variant: { width: String(width) } }) } }, async ({ window }) => {
     await window.setViewportSize({ width, height: 900 })
     await seedBots(window)
     await openSettings(window)
@@ -192,7 +348,7 @@ for (const width of [1280, 375]) {
     expect(dimensions.content).toBeLessThanOrEqual(dimensions.viewport + 1)
   })
 
-  test(`long digital human names wrap in the picker and confirmation at ${width}px`, async ({ window }) => {
+  test(`long digital human names wrap in the picker and confirmation at ${width}px`, { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: "people.settings.long-names", evidence: "app-e2e", mode: "none", variant: { width: String(width) } }) } }, async ({ window }) => {
     await window.setViewportSize({ width, height: 900 })
     await seedBots(window)
     const name = 'CustomerSupport'.repeat(14)
@@ -211,7 +367,7 @@ for (const width of [1280, 375]) {
     await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click()
   })
 
-  test(`an outdated transfer confirmation cannot take over a bot rebound elsewhere at ${width}px`, async ({ window }) => {
+  test(`an outdated transfer confirmation cannot take over a bot rebound elsewhere at ${width}px`, { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: "channels.connect.stale-transfer", evidence: "app-e2e", mode: "none", variant: { width: String(width) } }) } }, async ({ window }) => {
     await window.setViewportSize({ width, height: 900 })
     await seedBots(window)
     await openSettings(window)
@@ -228,7 +384,7 @@ for (const width of [1280, 375]) {
     await expect(section.getByRole('button', { name: 'WeCom bot 1 Not bound', exact: true })).toBeEnabled()
   })
 
-  test(`global connection settings also confirm before transferring a bot at ${width}px`, async ({ window }) => {
+  test(`global connection settings also confirm before transferring a bot at ${width}px`, { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: "channels.connect.global-transfer", evidence: "app-e2e", mode: "none", variant: { width: String(width) } }) } }, async ({ window }) => {
     await window.setViewportSize({ width, height: 900 })
     await seedBots(window)
     await window.reload()
@@ -250,7 +406,7 @@ for (const width of [1280, 375]) {
     await expect.poll(async () => (await botStatuses(window)).find(bot => bot.id === 'bot-sales')?.appId).toBe('person-000')
   })
 
-  test(`a working-days switch stays reversible outside China at ${width}px`, async ({ window }) => {
+  test(`a working-days switch stays reversible outside China at ${width}px`, { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: "automation.schedule.calendar-toggle", evidence: "app-e2e", mode: "none", variant: { width: String(width) } }) } }, async ({ window }) => {
     const cdp = await window.context().newCDPSession(window)
     await cdp.send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Berlin' })
     await window.setViewportSize({ width, height: 900 })
@@ -293,7 +449,7 @@ for (const width of [1280, 375]) {
   })
 }
 
-test('the nav collapses to a scrolling strip and the panel stays inside the viewport at 375px', async ({ window }) => {
+test('the nav collapses to a scrolling strip and the panel stays inside the viewport at 375px', { annotation: { type: 'acceptance', description: "{\"caseId\":\"people.settings.narrow-groups\",\"evidence\":\"app-e2e\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ window }) => {
   await openSettings(window)
   const nav = window.locator('nav').filter({ hasText: 'Identity & Instructions' })
   const strip = nav.locator('> div')

@@ -175,3 +175,99 @@ describe('GatewayAttachClient (fake gateway over real ws)', () => {
     expect(gateway.evictions[0]).toBe('node-kicked')
   })
 })
+
+describe('GatewayAttachClient — a refused claim kept open (first host returning)', () => {
+  let gateway: FakeGateway
+  let client: GatewayAttachClient | null = null
+
+  afterEach(async () => {
+    client?.close()
+    client = null
+    await gateway?.close()
+  })
+
+  function makeClient(extra: Partial<ConstructorParameters<typeof GatewayAttachClient>[0]> = {}) {
+    const received: FederationMessage[] = []
+    const states: string[] = []
+    const refusals: Array<{ code: string; pinnedTerm: number | null }> = []
+    let term = 0
+    client = new GatewayAttachClient({
+      gatewayUrl: gateway.url,
+      officeId: OFFICE,
+      makeAuthProof: (nonce) => ({ method: 'device-key', identityId: IDENTITY, challenge: nonce }),
+      onFrame: (frame) => received.push(frame),
+      onStateChange: (state) => states.push(state),
+      getTerm: () => term,
+      onAttachRefused: (refusal) => {
+        refusals.push(refusal)
+        return true
+      },
+      ...extra,
+    })
+    return { client, received, states, refusals, setTerm: (t: number) => (term = t) }
+  }
+
+  it('keeps the session, reaches the room holder, and attaches with the raised term when the room frees', async () => {
+    gateway = await startFakeGateway({ rejectAttaches: 1, refusal: { code: 'HOST_CONFLICT', term: 3 } })
+    const { received, states, refusals, setTerm } = makeClient()
+
+    await waitFor(() => refusals.length === 1)
+    expect(refusals[0]).toEqual({ code: 'HOST_CONFLICT', pinnedTerm: 3 })
+    expect(states).toContain('refused')
+    expect(client!.getRefusal()).toEqual({ code: 'HOST_CONFLICT', pinnedTerm: 3 })
+
+    // The refused session carries frames to whoever holds the room, and hears back.
+    expect(client!.sendToRoomHost(heartbeat())).toBe(true)
+    await waitFor(() => gateway.refusedFrames.length === 1)
+    expect(gateway.refusedFrames[0].kind).toBe('heartbeat')
+    gateway.sendToRefused({ type: 'federation', payload: { kind: 'catchup-response', officeId: OFFICE } })
+    await waitFor(() => received.length === 1)
+    expect(received[0].kind).toBe('catchup-response')
+
+    // The holder steps down: the room frees and the client claims it on the same
+    // session with the term it now holds.
+    setTerm(4)
+    gateway.sendToRefused({ type: 'gw:host-lost', payload: {} })
+    await waitFor(() => client!.isAttached())
+    expect(gateway.authPayloads.filter((p) => p.proof)).toHaveLength(1)
+    expect(gateway.attachPayloads.at(-1)).toEqual({ officeId: OFFICE, term: 4 })
+    expect(client!.getRefusal()).toBeNull()
+    expect(client!.sendToRoomHost(heartbeat())).toBe(false)
+  })
+
+  it('drops frames queued for a room another node holds instead of flushing them later', async () => {
+    gateway = await startFakeGateway({ rejectAttaches: 1 })
+    const { refusals } = makeClient()
+    client!.send(null, heartbeat())
+    await waitFor(() => refusals.length === 1)
+
+    gateway.sendToRefused({ type: 'gw:host-lost', payload: {} })
+    await waitFor(() => client!.isAttached())
+    client!.send('node-y', heartbeat())
+    await waitFor(() => gateway.hostFrames.length >= 1)
+    expect(gateway.hostFrames.map((f) => f.to)).toEqual(['node-y'])
+  })
+
+  it('attaches term-less after a stale-term refusal that names no pinned term', async () => {
+    // A gateway from before refusal terms refuses every termed attach to a room
+    // pinned higher; only a term-less one passes once the holder is long gone.
+    gateway = await startFakeGateway({ rejectAttaches: 1, refusal: { code: 'STALE_TERM' } })
+    const { refusals, setTerm } = makeClient()
+    setTerm(2)
+    await waitFor(() => refusals.length === 1)
+    expect(refusals[0]).toEqual({ code: 'STALE_TERM', pinnedTerm: null })
+    expect(gateway.attachPayloads[0]).toEqual({ officeId: OFFICE, term: 2 })
+
+    client!.reattach()
+    await waitFor(() => client!.isAttached())
+    expect(gateway.attachPayloads[1]).toEqual({ officeId: OFFICE })
+  })
+
+  it('closes a refused session when the consumer does not keep it', async () => {
+    gateway = await startFakeGateway({ rejectAttaches: 1 })
+    makeClient({ onAttachRefused: () => false })
+    await waitFor(() => client!.isAttached(), 6000)
+    expect(client!.getRefusal()).toBeNull()
+    expect(gateway.attachCount()).toBe(1)
+  })
+})

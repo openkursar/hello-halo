@@ -68,7 +68,8 @@ import type {
   StreamingHandle,
   ProgressEvent,
 } from '../../../../shared/types/inbound-message'
-import type { ImageAttachment, ImageMediaType } from '../../../../shared/types/image-attachment'
+import type { ImageAttachment } from '../../../../shared/types/image-attachment'
+import { detectImageMediaType } from '../../../../shared/image-media-type'
 import {
   WECOM_MESSAGE_LIMIT,
   WecomStreamSession,
@@ -1072,11 +1073,11 @@ class WecomBotInstance implements ImChannelInstance {
     // issue scope ("群回复可关闭引用气泡").
     const useQuoteReply = chatType === 'direct' || this.config.quoteReply !== false
     let streamSession: WecomStreamSession | null = null
+    let streamClosed = false
     const ensureStream = (): WecomStreamSession | null => {
+      if (streamSession) return streamSession
       if (!this.authenticated) return null
-      if (!streamSession) {
-        streamSession = this.createTrackedStreamSession(frame, chatId, chatType, trace)
-      }
+      streamSession = this.createTrackedStreamSession(frame, chatId, chatType, trace)
       return streamSession
     }
 
@@ -1088,13 +1089,24 @@ class WecomBotInstance implements ImChannelInstance {
     const streaming: StreamingHandle | undefined = useQuoteReply
       ? {
           update: async (event: ProgressEvent) => {
+            if (streamClosed) return
             const s = ensureStream()
             if (s) await s.update(event)
             // No session yet and WS not authenticated: progress events are not
             // critical to deliver. Silent skip is acceptable here — finish()
             // owns the must-deliver guarantee.
           },
+          updateWork: async event => {
+            if (!streamClosed) await ensureStream()?.updateWork(event)
+          },
+          stopLongReply: () => {
+            const delivery = streamSession?.stopLongReply()
+            if (delivery) streamClosed = true
+            return delivery
+          },
           finish: async (finalText: string) => {
+            if (streamClosed) return
+            streamClosed = true
             const s = ensureStream()
             if (s) {
               await s.finish(finalText)
@@ -1107,6 +1119,7 @@ class WecomBotInstance implements ImChannelInstance {
             await this.deliverFinalWithoutSession(chatId, chatType, trace, frame, finalText)
           },
           dispose: () => {
+            streamClosed = true
             if (streamSession) {
               streamSession.dispose()
               streamSession = null
@@ -1600,26 +1613,28 @@ class WecomBotInstance implements ImChannelInstance {
       const { buffer, filename } = await downloadWecomMedia(url, aesKey)
       const staged = await stageMediaFile(TEMP_DIR, filename || `image_${Date.now()}.jpg`, buffer)
 
-      const ext = (url.split('?')[0].split('.').pop() ?? '').toLowerCase()
-      const mimeMap: Record<string, ImageMediaType> = {
-        png: 'image/png',
-        gif: 'image/gif',
-      }
-      const mediaType: ImageMediaType = mimeMap[ext] ?? 'image/jpeg'
+      // The bytes decide: WeCom URLs carry no extension and screenshots are PNG.
+      // A model rejects a mislabeled image for the whole conversation, so an
+      // unrecognized format goes as a file only.
+      const mediaType = detectImageMediaType(buffer)
 
       attachments.push({
         type: 'image',
         filename: staged.filename,
         localPath: staged.localPath,
-        mimeType: 'image/jpeg',
+        ...(mediaType ? { mimeType: mediaType } : {}),
       })
-      images.push({
-        id: `wecom_img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        type: 'image',
-        mediaType,
-        data: buffer.toString('base64'),
-        name: staged.filename,
-      })
+      if (mediaType) {
+        images.push({
+          id: `wecom_img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          type: 'image',
+          mediaType,
+          data: buffer.toString('base64'),
+          name: staged.filename,
+        })
+      } else {
+        logEvent(this.instanceId, 'warn', 'image_format_unrecognized', { filename: staged.filename, bytes: buffer.length })
+      }
       logEvent(this.instanceId, 'info', 'media_download_done', {
         mediaType: 'image',
         filename: staged.filename,

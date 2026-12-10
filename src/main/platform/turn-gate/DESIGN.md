@@ -13,6 +13,16 @@ an exclusivity primitive, not evidence of sender authority. A user-started turn
 may accept messages from another surface only when the caller supplies equal,
 known permission identities. No caller should reimplement that comparison.
 
+## Shared implementation
+
+The implementation lives in the engine-independent
+`@hello-halo/agent-sdk/collaboration/turn-gate` entry. This module retains Halo's public
+facade so callers keep the same admission contract. The library starts no engine
+and imports no application modules. Each existing delivery boundary still owns
+exactly one gate; the shared implementation does not add a second queue.
+The narrow entry avoids loading tool descriptions and board operations on
+ordinary chat admission paths.
+
 ## Public contract
 
 - `dispatch(key, job)` resolves on acceptance, not turn completion. Rejecting means
@@ -39,6 +49,10 @@ known permission identities. No caller should reimplement that comparison.
 - `tryDeliverLive(key, job)` offers caller-owned durable context without taking queue
   ownership. False leaves the caller's spool unchanged. True may also consume queued
   compatible messages that precede it. It never starts a turn.
+- `bufferedJobs(key)` returns a read-only job-only snapshot from that key's
+  current mailbox, excluding exclusive callbacks and already dispatched work.
+  It changes no scheduling state and creates no second queue. Receivers use it
+  to project their own pending-input identities when transferring context.
 - `bufferedCount` is the authority for capacity checks; consumers must not maintain
   an asynchronously incremented mirror of mailbox depth.
 - `park(key)` is for a person stopping the work: what waits for the key, and

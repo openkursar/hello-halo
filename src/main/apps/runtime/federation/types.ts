@@ -143,6 +143,7 @@ export interface RejoinRequest {
  * non-serializable; the owner reconstructs the turn locally from these fields.
  */
 export interface SerializedWakeRequest {
+  acceptsReceiptWait?: boolean
   coalescingKey?: string
   recordedMessages?: Array<{ content: string; teamOrigin?: Pick<TeamTriggerContext, 'kind' | 'correlationId'>; provenance?: TranscriptProvenance }>
   appId: string
@@ -373,6 +374,7 @@ export type FederationMessage =
   | RejoinRequest
   | WakeFrame
   | TurnCompleteFrame
+  | { kind: 'turn-wait'; officeId: string; correlationId: string; waitMs: number }
   | StreamFramesFrame
   | RosterFrame
   | MemberLeaveFrame

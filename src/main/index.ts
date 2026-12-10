@@ -10,7 +10,12 @@
 // This replaces console.log/warn/error globally with electron-log
 // Logs are written to: ~/Library/Logs/Halo/ (macOS), %USERPROFILE%\AppData\Roaming\Halo\logs (Windows)
 import log from 'electron-log/main.js'
-import { createNumberedArchiveFn, MAIN_LOG_ARCHIVES, MAIN_LOG_MAX_BYTES } from './foundation/logging'
+import {
+  createNumberedArchiveFn,
+  MAIN_LOG_ARCHIVES,
+  MAIN_LOG_MAX_BYTES,
+  routeUncaughtErrorsToMainLog,
+} from './foundation/logging'
 
 // Initialize for renderer process support (IPC transport)
 log.initialize()
@@ -94,6 +99,7 @@ log.errorHandler.startCatching({
     if (errorName === 'Unhandled') showUncaughtErrorNotice(error)
   }
 })
+routeUncaughtErrorsToMainLog()
 
 // Replace global console with electron-log (performance: direct replacement, no wrapper)
 Object.assign(console, log.functions)
@@ -141,7 +147,7 @@ app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled')
 // Must be called before app.whenReady() and requestSingleInstanceLock() so that
 // each build variant (e.g. Halo vs Halo-Enterprise) uses its own userData directory.
 // This isolates cookies, sessions, localStorage, Claude SDK config, etc.
-import { getDataFolderName, DEFAULT_DATA_FOLDER_NAME, getMacIconPath, getUpdateChannel, loadProductConfig, getAppUserModelId } from './foundation/product-config'
+import { getDataFolderName, DEFAULT_DATA_FOLDER_NAME, getMacIconPath, getUpdateChannel, loadProductConfig, getAppUserModelId, offersOrgSignIn } from './foundation/product-config'
 import {
   clearRunningInstance,
   explainLostSingleInstanceLock,
@@ -150,7 +156,7 @@ import {
 import { isHostnameTrustedForCertificates } from './services/browser-policy.service'
 import { join as joinPath } from 'path'
 import { isolateLogPath, logFatal } from './foundation/logging'
-const dataFolderName = getDataFolderName()
+const dataFolderName = app.isPackaged ? getDataFolderName() : `${getDataFolderName()}-dev`
 if (dataFolderName !== DEFAULT_DATA_FOLDER_NAME) {
   const appDataPath = app.getPath('appData')
   app.setPath('userData', joinPath(appDataPath, dataFolderName))
@@ -250,7 +256,7 @@ import { isServerMode } from './foundation/runtime-mode'
 import { getConfig, initializeApp } from './foundation/config.service'
 import { startupWindowColors } from './foundation/window-startup'
 import { applyDisplayScale, currentDisplayScale, nudgeDisplayScale, setDisplayScale, DISPLAY_STEP, registerDisplayHandlers } from './services/display.service'
-import { MAC_TRAFFIC_LIGHT_POSITION } from '../shared/constants/mac-traffic-lights'
+import { macTrafficLightGeometry } from '../shared/constants/mac-traffic-lights'
 import { TITLE_BAR_OVERLAY_HEIGHT } from '../shared/constants/app-header'
 import { flushAllPendingIndexWrites } from './services/conversation.service'
 import { shutdownRemoteAccess } from './services/remote'
@@ -480,11 +486,14 @@ function createWindow(): void {
   // starts out in the other theme before the app applies it.
   const theme = getConfig().appearance?.theme ?? 'system'
   const colors = startupWindowColors(theme, nativeTheme.shouldUseDarkColors)
+  const product = loadProductConfig()
+  const additionalArguments = [`--halo-display-scale=${currentDisplayScale()}`, `--halo-boot-theme=${theme}`]
+  if (offersOrgSignIn()) additionalArguments.push('--halo-org-sign-in=1')
 
   // Create the browser window
   mainWindow = new BrowserWindow({
     // Windows shows the window title on taskbar hover; the product name tells installed variants apart.
-    title: loadProductConfig().name,
+    title: product.name,
     width: 1200,
     height: 800,
     minWidth: 900,
@@ -497,7 +506,7 @@ function createWindow(): void {
     titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
     // Sits in NavRail's column above the brand mark; the renderer derives its
     // clearance from the same shared geometry.
-    trafficLightPosition: isMac ? MAC_TRAFFIC_LIGHT_POSITION : undefined,
+    trafficLightPosition: isMac ? macTrafficLightGeometry(process.getSystemVersion()).position : undefined,
     // Windows/Linux: native window controls overlay in content area. App.tsx's
     // applyTheme keeps it on the live theme's tokens once the page runs.
     titleBarOverlay: !isMac ? {
@@ -516,7 +525,7 @@ function createWindow(): void {
       // the zoom natively, and the CLI arg lets the preload set --display-scale
       // synchronously, so chrome-inset compensation is correct on frame one.
       zoomFactor: currentDisplayScale(),
-      additionalArguments: [`--halo-display-scale=${currentDisplayScale()}`, `--halo-boot-theme=${theme}`]
+      additionalArguments
     }
   })
 
@@ -692,11 +701,6 @@ app.whenReady().then(async () => {
   // Initialize app data directories
   await initializeApp()
 
-  // Initialize SDK engine (must be after config is loaded, before any SDK usage)
-  // This loads the configured engine (halo or anthropic) dynamically.
-  // Hard constraint: if the configured SDK is not available, startup fails.
-  await initSdk()
-
   // Initialize health system instance ID (synchronous, <1ms)
   // Must be called before any subprocess is spawned
   initInstanceId()
@@ -706,6 +710,7 @@ app.whenReady().then(async () => {
   // window's ready-to-show, which never fires here) and force-starts remote
   // access.
   if (isServerMode()) {
+    await initSdk()
     await bootServerMode().catch((err) => {
       // Fail fast with a non-zero exit so the orchestrator restarts the
       // container instead of leaving a process up with no HTTP server.
@@ -735,6 +740,11 @@ app.whenReady().then(async () => {
   // These services are needed for the initial UI render
   // Window reference is managed by window.service.ts
   initializeEssentialServices()
+
+  // Optional-runtime discovery runs after the window and its basic handlers exist.
+  // Early AI requests wait on this same initialization promise.
+  await initSdk()
+  if (isAppQuitting) return
 
   // Deferred services wait for the first-screen cue, not native window display.
   // Its load/deadline fallbacks prevent a missing paint signal from stranding them.

@@ -15,62 +15,50 @@
  */
 
 import { browserContext, createScopedBrowserContext } from './context'
-import { createAIBrowserMcpServer } from './sdk-mcp-server'
+import { browserContextOfServer, createAIBrowserMcpServer } from './sdk-mcp-server'
 
 // Re-export public API
 export { createAIBrowserMcpServer }
+// Which browser a mounted AI Browser server acts on, for capabilities that share it.
+export { browserContextOfServer }
 export { createScopedBrowserContext }
 export { getInteractiveBrowserContext, releaseInteractiveBrowserContext } from './context'
 // Every page a conversation holds, for a client that missed the live events.
-export { listLivePages } from './context'
-// A tray stop, refused unless the page is the named conversation's alone.
+export { isLiveConversationPage, listLivePages } from './context'
+// The user closing an AI page, refused unless the page is the named conversation's alone.
 export { stopLivePage } from './context'
+// The page a conversation acts on, for bringing it in front of the user.
+export { conversationPage } from './context'
+// Pages that end with their space.
+export { listSpacePageIds, closeBrowserPages } from './context'
 export type { BrowserContext } from './context'
 
 // View-lifecycle event bus (consumed by ipc/ai-browser.ts transport layer)
 export {
   onBrowserActiveView,
+  onBrowserPageOpened,
   onBrowserViewGone,
   onBrowserConversationReleased,
+  onBrowserCredentialRequest,
+  onBrowserCredentialResolved,
+  onBrowserOperating,
   type BrowserActiveViewEvent,
   type BrowserViewGoneEvent,
   type BrowserConversationReleasedEvent,
+  type BrowserCredentialRequestEvent,
+  type BrowserCredentialResolvedEvent,
+  type BrowserOperatingEvent,
 } from './events'
 
-// ============================================
-// System Prompt
-// ============================================
+// A page waiting on a credential the model must not hold; answered by the user
+// through the transport layer (ipc/ai-browser.ts, http/routes/browser.routes.ts).
+export {
+  submitCredential,
+  declineCredential,
+  listPendingCredentialRequests,
+} from './credential-broker'
 
-/**
- * AI Browser system prompt addition
- * Append this to the system prompt when AI Browser is enabled
- *
- * Note: Tools are exposed via MCP server with prefix "mcp__ai-browser__"
- * e.g., mcp__ai-browser__browser_navigate
- */
-export const AI_BROWSER_SYSTEM_PROMPT = `
-## AI Browser
-
-You can control Halo's embedded real browser. All browser tools are prefixed with mcp__ai-browser__.
-
-### Core Workflow
-1. \`browser_navigate\` — open a URL with \`{ url: "https://..." }\`; the first page is created automatically
-2. \`browser_snapshot\` — see what's on the page (returns element UIDs)
-3. Use UIDs to interact: \`browser_click\`, \`browser_fill\`, \`browser_hover\`, \`browser_press_key\`
-4. \`browser_snapshot\` again — verify the result, get fresh UIDs
-5. Repeat 3-4 until the task is complete
-
-### Key Rules
-- Always use the LATEST snapshot's UIDs. After any action that changes the page, re-snapshot before the next interaction.
-- \`browser_navigate\` only opens URLs. Do not pass history actions like back/forward/reload.
-- \`browser_tab\` only manages tabs (list, new, switch, close). Use it only for explicit multi-tab work.
-- If a page is still loading, use Bash \`sleep 1-2\` then snapshot again. Or use \`browser_wait_for\` to wait for specific text.
-- \`browser_fill\` supports both single fields (uid + value) and batch mode (elements array) for efficient form filling.
-- \`browser_click\` supports drag-and-drop via the dragTo parameter.
-- \`browser_inspect\` reveals network requests and console messages — powerful for finding API endpoints or diagnosing errors.
-- \`browser_evaluate\` is the escape hatch — use it for anything other tools can't handle (scrolling, viewport resize, history actions, direct API calls, DOM manipulation).
-- For pre-built automation scripts, use \`browser_run\`.
-`
+export { AI_BROWSER_DESCRIPTION, AI_BROWSER_INSTRUCTIONS, AI_BROWSER_SYSTEM_PROMPT } from './guidance'
 
 // ============================================
 // Lifecycle

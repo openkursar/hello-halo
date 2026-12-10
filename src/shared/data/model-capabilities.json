@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updatedAt": "2026-10-06",
+  "updatedAt": "2026-12-01",
   "vision": {
     "allowlist": [
       "vision", "-vl", "pixtral", "paligemma", "cogvlm",
@@ -18,6 +18,15 @@
       "minimax", "abab",
       "command-r", "dbrx", "olmo", "starcoder",
       "solar", "mercury", "lfm", "palmyra", "internlm", "baichuan"
+    ]
+  },
+  "onDemandToolLoading": {
+    "families": [
+      { "pattern": "claude-(?:opus|sonnet|haiku|fable)-(?<major>\\d+)(?:[-.](?<minor>\\d{1,2}))?(?=$|[-@])", "minVersion": [4] },
+      { "pattern": "gpt-(?<major>\\d+)(?:\\.(?<minor>\\d+))?(?=$|-)", "minVersion": [5] },
+      { "pattern": "o(?<major>[34])(?=$|-)", "minVersion": [3] },
+      { "pattern": "gemini-(?<major>\\d)(?:\\.(?<minor>\\d+))?(?=$|-)", "minVersion": [2, 5] },
+      { "pattern": "deepseek-v(?<major>\\d+)(?:\\.(?<minor>\\d+))?(?=$|-)", "minVersion": [4, 1] }
     ]
   },
   "patterns": {
@@ -168,8 +177,8 @@
     "qwen-": {
       "displayName": "Qwen",
       "provider": "qwen",
-      "contextWindow": 131072,
-      "maxOutputTokens": 8192,
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
       "vision": true,
       "thinking": false
     },
@@ -184,16 +193,16 @@
     "deepseek-": {
       "displayName": "DeepSeek",
       "provider": "deepseek",
-      "contextWindow": 128000,
-      "maxOutputTokens": 8192,
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
       "vision": false,
-      "thinking": false
+      "thinking": true
     },
     "kimi-": {
       "displayName": "Kimi",
       "provider": "moonshot",
-      "contextWindow": 131072,
-      "maxOutputTokens": 32768,
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
       "vision": true,
       "thinking": true
     },
@@ -201,15 +210,15 @@
       "displayName": "MiniMax",
       "provider": "minimax",
       "contextWindow": 200000,
-      "maxOutputTokens": 16384,
+      "maxOutputTokens": 64000,
       "vision": false,
       "thinking": false
     },
     "grok-": {
       "displayName": "Grok",
       "provider": "xai",
-      "contextWindow": 131072,
-      "maxOutputTokens": 16384,
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
       "vision": true,
       "thinking": false
     },
@@ -217,26 +226,50 @@
       "displayName": "Mistral",
       "provider": "mistral",
       "contextWindow": 200000,
-      "maxOutputTokens": 8192,
+      "maxOutputTokens": 64000,
       "vision": true,
       "thinking": false
     },
     "llama-": {
       "displayName": "Llama",
       "provider": "meta",
-      "contextWindow": 128000,
-      "maxOutputTokens": 16384,
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
       "vision": true,
       "thinking": false
     }
   },
   "models": {
-    "deepseek-v4-flash": {
-      "displayName": "DeepSeek V4 Flash",
+    "deepseek-flash": {
+      "displayName": "DeepSeek V4.1 Flash",
       "provider": "deepseek",
       "contextWindow": 200000,
       "maxOutputTokens": 64000,
-      "vision": false,
+      "vision": true,
+      "thinking": true
+    },
+    "deepseek-v4.1-flash": {
+      "displayName": "DeepSeek V4.1 Flash",
+      "provider": "deepseek",
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
+      "vision": true,
+      "thinking": true
+    },
+    "deepseek-v4-flash": {
+      "displayName": "DeepSeek V4 Flash (Flash Alias)",
+      "provider": "deepseek",
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
+      "vision": true,
+      "thinking": true
+    },
+    "deepseek-v4-flash-vision-exp": {
+      "displayName": "DeepSeek V4 Flash Vision (Flash Alias)",
+      "provider": "deepseek",
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
+      "vision": true,
       "thinking": true
     },
     "deepseek-v4-pro": {
@@ -244,22 +277,6 @@
       "provider": "deepseek",
       "contextWindow": 200000,
       "maxOutputTokens": 64000,
-      "vision": false,
-      "thinking": true
-    },
-    "deepseek-chat": {
-      "displayName": "DeepSeek V3 (Legacy)",
-      "provider": "deepseek",
-      "contextWindow": 128000,
-      "maxOutputTokens": 8192,
-      "vision": false,
-      "thinking": false
-    },
-    "deepseek-reasoner": {
-      "displayName": "DeepSeek R1 (Legacy)",
-      "provider": "deepseek",
-      "contextWindow": 128000,
-      "maxOutputTokens": 65536,
       "vision": false,
       "thinking": true
     },
@@ -463,6 +480,54 @@
       "vision": true,
       "thinking": true
     },
+    "kimi-k2-thinking": {
+      "displayName": "Kimi K2 Thinking",
+      "provider": "moonshot",
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
+      "vision": true,
+      "thinking": true
+    },
+    "kimi-k2-thinking-turbo": {
+      "displayName": "Kimi K2 Thinking Turbo",
+      "provider": "moonshot",
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
+      "vision": true,
+      "thinking": true
+    },
+    "kimi-k2-turbo-preview": {
+      "displayName": "Kimi K2 Turbo",
+      "provider": "moonshot",
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
+      "vision": true,
+      "thinking": true
+    },
+    "kimi-k2-0905-preview": {
+      "displayName": "Kimi K2 0905",
+      "provider": "moonshot",
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
+      "vision": true,
+      "thinking": true
+    },
+    "kimi-k2-0905": {
+      "displayName": "Kimi K2 0905",
+      "provider": "moonshot",
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
+      "vision": true,
+      "thinking": true
+    },
+    "kimi-k2-instruct-0905": {
+      "displayName": "Kimi K2 Instruct 0905",
+      "provider": "moonshot",
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
+      "vision": true,
+      "thinking": true
+    },
     "kimi-k2": {
       "displayName": "Kimi K2",
       "provider": "moonshot",
@@ -482,6 +547,42 @@
     },
     "claude-sonnet-5-5[1m]": {
       "displayName": "Claude Sonnet 5.5 (1M)",
+      "provider": "anthropic",
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "vision": true,
+      "thinking": true,
+      "adaptiveThinking": true
+    },
+    "claude-fable-5-2": {
+      "displayName": "Claude Fable 5.2",
+      "provider": "anthropic",
+      "contextWindow": 200000,
+      "maxOutputTokens": 128000,
+      "vision": true,
+      "thinking": true,
+      "adaptiveThinking": true
+    },
+    "claude-fable-5-2[1m]": {
+      "displayName": "Claude Fable 5.2 (1M)",
+      "provider": "anthropic",
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "vision": true,
+      "thinking": true,
+      "adaptiveThinking": true
+    },
+    "claude-haiku-5-5": {
+      "displayName": "Claude Haiku 5.5",
+      "provider": "anthropic",
+      "contextWindow": 200000,
+      "maxOutputTokens": 128000,
+      "vision": true,
+      "thinking": true,
+      "adaptiveThinking": true
+    },
+    "claude-haiku-5-5[1m]": {
+      "displayName": "Claude Haiku 5.5 (1M)",
       "provider": "anthropic",
       "contextWindow": 1000000,
       "maxOutputTokens": 128000,

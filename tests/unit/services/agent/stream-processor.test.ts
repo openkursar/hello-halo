@@ -40,6 +40,8 @@ vi.mock('../../../../src/main/foundation/logging', () => ({ isDeveloperMode: () 
 import { processStream, type StreamResult } from '../../../../src/main/services/agent/stream-processor'
 import { computeContextUsed } from '../../../../src/main/services/agent/context-usage'
 import type { SessionState, Thought, TokenUsage } from '../../../../src/main/services/agent/types'
+import { convertEventsToMessages, type StoredEvent } from '../../../../src/main/apps/runtime/session-transcript'
+import { turnEndingOf } from '../../../../src/main/apps/runtime/turn-ending'
 
 // ============================================
 // Helpers
@@ -231,6 +233,180 @@ describe('processStream interruption and retirement', () => {
     expect(onComplete).toHaveBeenCalledWith(result)
     expect(readPastResult).toBe(false)
     expect(JSON.stringify(emitAgentEvent.mock.calls)).not.toContain('Drained output')
+  })
+
+  const abortResult = () => ({ type: 'result', subtype: 'error_during_execution', is_error: true,
+    result: 'Operation was aborted', errors: ['Operation was aborted'], session_id: 'sess-1' })
+  const errorEvents = () => emitAgentEvent.mock.calls.filter(([channel]) => channel === 'agent:error').map(([, , , data]) => data)
+
+  it.each(['', 'The saved question is waiting for an answer.'])('does not report an internal turn cut as an error with content %j', async content => {
+    const abortController = new AbortController()
+    const result = await processStream(baseParams({
+      abortController,
+      messageContent: undefined,
+      v2Session: { async *stream() {
+        yield systemInit()
+        if (content) yield assistantText('m1', content)
+        abortController.abort('internal')
+        yield abortResult()
+      } },
+    }))
+    expect(result).toMatchObject({ finalContent: content, stopReason: 'internal', wasAborted: true, hasErrorThought: false, drainTimedOut: false })
+    expect(errorEvents()).toEqual([])
+    expect(track.mock.calls.filter(([event, data]) => event === 'llm.invocation' && data.status === 'error')).toEqual([])
+  })
+
+  it.each(['user', 'controller'] as const)('still reports a %s stop without calling it a provider failure', async reason => {
+    const abortController = new AbortController()
+    const result = await processStream(baseParams({ abortController, messageContent: undefined, v2Session: { async *stream() {
+      yield systemInit()
+      yield assistantText('m1', 'Partial answer.')
+      abortController.abort(reason)
+      yield abortResult()
+    } } }))
+    expect(result).toMatchObject({ stopReason: reason, wasAborted: true, hasErrorThought: false })
+    expect(errorEvents()).toEqual([expect.objectContaining({ errorType: 'interrupted', error: reason === 'user'
+      ? 'Stopped by user.' : 'Stopped by the collaborator that assigned this work.' })])
+  })
+
+  it('retains a question receipt and later committed tool results while draining', async () => {
+    const abortController = new AbortController()
+    const recorded: StoredEvent[] = []
+    const receipt = { type: 'user', message: { role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'question', content: 'Escalation sent to user (entry: decision-1).' },
+    ] } }
+    const result = await processStream(baseParams({ abortController,
+      callbacks: { onRawMessage: message => {
+        recorded.push(message as StoredEvent)
+        if (message === receipt) abortController.abort('internal')
+      } },
+      v2Session: fakeSession([
+        systemInit(),
+        { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'question', name: 'report_to_user' } } },
+        { type: 'stream_event', event: { type: 'content_block_stop', index: 0 } },
+        { type: 'stream_event', event: { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'write', name: 'Write' } } },
+        { type: 'stream_event', event: { type: 'content_block_stop', index: 1 } },
+        { type: 'assistant', message: { id: 'm1', role: 'assistant', content: [
+          { type: 'tool_use', id: 'question', name: 'report_to_user', input: { type: 'escalation', message: 'Approve the release?' } },
+          { type: 'tool_use', id: 'write', name: 'Write', input: { file_path: '/tmp/release.txt', content: 'prepared' } },
+        ] } },
+        receipt,
+        { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'write', content: 'File written.' }] } },
+        assistantText('ignored', 'Late answer must not become a delivered reply.'),
+        abortResult(),
+      ]),
+    }))
+    const messages = convertEventsToMessages(recorded)
+    const tools = messages.flatMap(message => message.thoughts ?? []).filter(thought => thought.type === 'tool_use')
+    expect(tools).toEqual(expect.arrayContaining([
+      expect.objectContaining({ toolName: 'report_to_user', toolResult: expect.objectContaining({ output: 'Escalation sent to user (entry: decision-1).' }) }),
+      expect.objectContaining({ toolName: 'Write', toolResult: expect.objectContaining({ output: 'File written.' }) }),
+    ]))
+    expect(JSON.stringify(messages)).not.toContain('Late answer')
+    expect(JSON.stringify(messages)).not.toContain('Operation was aborted')
+    expect(result).toMatchObject({ stopReason: 'internal', wasAborted: true, hasErrorThought: false })
+    expect(result.thoughts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ toolName: 'Write', toolResult: expect.objectContaining({ output: 'File written.' }) }),
+    ]))
+    expect(errorEvents()).toEqual([])
+  })
+
+  it.each(['internal', 'user', 'controller'] as const)('preserves a real provider failure that arrives after a %s stop', async reason => {
+    const abortController = new AbortController()
+    const recorded: StoredEvent[] = []
+    const failure = 'API Error: 429 request quota exceeded'
+    const result = await processStream(baseParams({ abortController, messageContent: undefined,
+      callbacks: { onRawMessage: message => recorded.push(message as StoredEvent) },
+      v2Session: { async *stream() {
+        yield systemInit()
+        yield assistantText('m1', 'Partial answer.')
+        abortController.abort(reason)
+        yield { type: 'result', subtype: 'error_during_execution', is_error: true, result: failure, errors: [failure] }
+      } },
+    }))
+    expect(result).toMatchObject({ stopReason: reason, wasAborted: true, hasErrorThought: true, errorThought: { content: failure } })
+    expect(errorEvents()).toEqual([expect.objectContaining({ error: failure })])
+    expect(recorded).toContainEqual(expect.objectContaining({ type: 'result', is_error: true, result: failure }))
+    expect(convertEventsToMessages(recorded).some(message => message.error === failure)).toBe(true)
+  })
+
+  /** Claude Code 2.1.310's answer to an interrupt: flagged an error, the abort named only in `terminal_reason`. */
+  const claudeCodeStopAck = (terminalReason = 'aborted_streaming') => ({ type: 'result', subtype: 'error_during_execution',
+    is_error: true, terminal_reason: terminalReason, errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null'],
+    session_id: 'sess-1' })
+
+  it.each(['internal', 'user', 'controller'] as const)('takes Claude Code acknowledging a %s stop as that stop, never a failure', async reason => {
+    const abortController = new AbortController()
+    const recorded: StoredEvent[] = []
+    const result = await processStream(baseParams({ abortController, messageContent: undefined,
+      callbacks: { onRawMessage: message => recorded.push(message as StoredEvent) },
+      v2Session: { async *stream() {
+        yield systemInit()
+        abortController.abort(reason)
+        yield claudeCodeStopAck()
+      } } }))
+    expect(result).toMatchObject({ stopReason: reason, wasAborted: true, hasErrorThought: false })
+    expect(result.thoughts.filter(thought => thought.type === 'error')).toEqual([])
+    expect(turnEndingOf(result)).toBeUndefined()
+    expect(errorEvents()).toEqual([])
+    expect(emitAgentEvent.mock.calls.filter(([channel, , , data]) => channel === 'agent:thought' && data.thought.type === 'error')).toEqual([])
+    expect(JSON.stringify(convertEventsToMessages(recorded))).not.toContain('ede_diagnostic')
+  })
+
+  it.each([['user', 'Stopped by user.'], ['controller', 'Stopped by the collaborator that assigned this work.']] as const)(
+    'says a %s stop of a Claude Code reply stopped, as it does for any engine', async (reason, notice) => {
+      const abortController = new AbortController()
+      const result = await processStream(baseParams({ abortController, messageContent: undefined, v2Session: { async *stream() {
+        yield systemInit()
+        yield assistantText('m1', 'Partial answer.')
+        abortController.abort(reason)
+        yield claudeCodeStopAck('aborted_tools')
+      } } }))
+      expect(result).toMatchObject({ finalContent: 'Partial answer.', stopReason: reason, hasErrorThought: false })
+      expect(errorEvents()).toEqual([expect.objectContaining({ errorType: 'interrupted', error: notice })])
+    })
+
+  it('still counts a failure Claude Code reports while a stop is pending', async () => {
+    const abortController = new AbortController()
+    const recorded: StoredEvent[] = []
+    const failure = 'API Error: 529 overloaded'
+    const result = await processStream(baseParams({ abortController, messageContent: undefined,
+      callbacks: { onRawMessage: message => recorded.push(message as StoredEvent) },
+      v2Session: { async *stream() {
+        yield systemInit()
+        abortController.abort('user')
+        yield { type: 'result', subtype: 'error_during_execution', is_error: true, terminal_reason: 'api_error', errors: [failure] }
+      } } }))
+    expect(result).toMatchObject({ stopReason: 'user', hasErrorThought: true })
+    expect(convertEventsToMessages(recorded).some(message => message.error === failure)).toBe(true)
+  })
+
+  it('does not overwrite a provider failure when a stop races with its result callback', async () => {
+    const abortController = new AbortController()
+    const failure = 'API Error: upstream unavailable'
+    const result = await processStream(baseParams({ abortController,
+      callbacks: { onRawMessage: message => { if ((message as { type?: string }).type === 'result') abortController.abort('user') } },
+      v2Session: fakeSession([systemInit(), assistantText('m1', 'Partial answer.'),
+        { type: 'result', subtype: 'error_during_execution', is_error: true, result: failure }]),
+    }))
+    expect(result).toMatchObject({ stopReason: 'user', wasAborted: true, hasErrorThought: true })
+    expect(errorEvents()).toEqual([expect.objectContaining({ error: failure })])
+  })
+
+  it('finishes normally when an internal cut races with a successful result', async () => {
+    const abortController = new AbortController()
+    const result = await processStream(baseParams({ abortController,
+      callbacks: { onRawMessage: message => { if ((message as { type?: string }).type === 'result') abortController.abort('internal') } },
+      v2Session: fakeSession([systemInit(), assistantText('m1', 'Waiting for the owner.'), resultCarrying('Waiting for the owner.')]),
+    }))
+    expect(result).toMatchObject({ stopReason: 'internal', wasAborted: true, hasErrorThought: false, finalContent: 'Waiting for the owner.' })
+    expect(errorEvents()).toEqual([])
+  })
+
+  it('keeps an unexpected native interruption visible without a host stop', async () => {
+    await processStream(baseParams({ v2Session: fakeSession([systemInit(), assistantText('m1', 'Partial answer.'),
+      { type: 'result', subtype: 'error_during_execution', is_error: false }]) }))
+    expect(errorEvents()).toEqual([expect.objectContaining({ error: 'Model response interrupted unexpectedly.', errorType: 'interrupted' })])
   })
 })
 
@@ -803,7 +979,7 @@ describe('processStream partial snapshot', () => {
     expect(result.finalContent).toBe(expected)
   })
 
-  it.each(['Bash', 'TodoWrite'])('preserves the %s continuity boundary when an open response is replaced by a completed fallback', async toolName => {
+  it.each(['Bash', 'TodoWrite', 'Goal'])('preserves the %s continuity boundary when an open response is replaced by a completed fallback', async toolName => {
     let readSnapshot!: () => StreamResult
     let beforeFallback!: StreamResult
     let snapshot!: StreamResult
@@ -895,7 +1071,7 @@ describe('processStream partial snapshot', () => {
     expect(result.finalContent).toBe('Repeated reply\n\nRepeated reply')
   })
 
-  it.each(['Bash', 'TodoWrite'])('preserves the %s continuity rule when a streamed response also carries its aggregate', async toolName => {
+  it.each(['Bash', 'TodoWrite', 'Goal'])('preserves the %s continuity rule when a streamed response also carries its aggregate', async toolName => {
     const result = await processStream(baseParams({
       messageContent: undefined,
       v2Session: fakeSession([
@@ -1013,5 +1189,43 @@ describe('processStream context gauge', () => {
     ])
 
     expect(tokenUsage).toBeNull()
+  })
+})
+
+describe('processStream: a turn that ends without a word', () => {
+  beforeEach(() => { vi.clearAllMocks() })
+
+  const errorEvents = () => emitAgentEvent.mock.calls.filter(([channel]) => channel === 'agent:error').map(([, , , data]) => data)
+  /** What the engine reports when the model wrote no text and called no tool. */
+  const silentTurn = () => fakeSession([systemInit(), resultCarrying('')])
+
+  it('ends quietly when its caller accepts that', async () => {
+    const acceptsQuietEnd = vi.fn(() => true)
+    const result = await processStream(baseParams({ messageContent: undefined, v2Session: silentTurn(), callbacks: { acceptsQuietEnd } }))
+
+    expect(result).toMatchObject({ endedQuietly: true, hasMeaningfulContent: false, isInterrupted: false, wasAborted: false })
+    expect(acceptsQuietEnd).toHaveBeenCalledTimes(1)
+    expect(errorEvents()).toEqual([])
+  })
+
+  it.each([
+    ['declines', { acceptsQuietEnd: () => false }],
+    ['has no answer', {}],
+  ])('still reports an empty response when its caller %s', async (_case, callbacks) => {
+    const result = await processStream(baseParams({ messageContent: undefined, v2Session: silentTurn(), callbacks }))
+
+    expect(result.endedQuietly).toBeUndefined()
+    expect(errorEvents()).toEqual([expect.objectContaining({ errorType: 'interrupted', error: expect.stringContaining('Unexpected empty response.') })])
+  })
+
+  it('never asks about a turn that was cut off or wrote an answer', async () => {
+    const acceptsQuietEnd = vi.fn(() => true)
+    const cut = await processStream(baseParams({ messageContent: undefined, v2Session: fakeSession([systemInit(), assistantText('m1', ' ')]), callbacks: { acceptsQuietEnd } }))
+    const answered = await processStream(baseParams({ messageContent: undefined, v2Session: fakeSession([systemInit(), assistantText('m2', 'Noted.'), resultCarrying('Noted.')]), callbacks: { acceptsQuietEnd } }))
+
+    expect(acceptsQuietEnd).not.toHaveBeenCalled()
+    expect(cut.endedQuietly).toBeUndefined()
+    expect(answered.endedQuietly).toBeUndefined()
+    expect(errorEvents()).toEqual([expect.objectContaining({ error: 'Model response interrupted unexpectedly.' })])
   })
 })

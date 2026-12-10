@@ -26,6 +26,8 @@ interface AppState {
   // own fallback (e.g. `navigate(returnTo || 'space')`).
   view: AppView
   returnTo: AppView | null
+  /** A place in Settings to open on its next visit; consumed there. */
+  settingsFocus: 'claude-code' | 'codex' | 'proxy' | 'work-mailbox' | 'team-turn-timeout' | null
   isLoading: boolean
   error: string | null
 
@@ -50,6 +52,14 @@ interface AppState {
   // and, unlike navigate(), consumes returnTo so a later back doesn't loop
   // back to where "back" itself was pressed from.
   navigateBack: (fallback: AppView) => void
+  /** Settings, opened at Claude Code's setup. */
+  openClaudeCodeSettings: () => void
+  openExternalRuntimeSettings: (runtimeId: 'anthropic' | 'codex') => void
+  openProxySettings: () => void
+  openTeamTurnTimeoutSettings: () => void
+  /** Settings, at the mailbox that came with the organization sign-in. */
+  openWorkMailboxSettings: () => void
+  clearSettingsFocus: () => void
   // Land in the main app experience: resolves which space to open via
   // space.store's own selection rule (space.store.ts:selectDefaultSpace —
   // kept there since it depends on space-domain knowledge this store has
@@ -89,6 +99,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   // Initial state
   view: 'splash',
   returnTo: null,
+  settingsFocus: null,
   isLoading: true,
   error: null,
   config: null,
@@ -118,6 +129,33 @@ export const useAppStore = create<AppState>((set, get) => ({
   navigateBack: (fallback) => {
     set({ view: get().returnTo || fallback, returnTo: null })
   },
+
+  openClaudeCodeSettings: () => {
+    set({ settingsFocus: 'claude-code' })
+    get().navigate('settings')
+  },
+
+  openExternalRuntimeSettings: runtimeId => {
+    set({ settingsFocus: runtimeId === 'codex' ? 'codex' : 'claude-code' })
+    get().navigate('settings')
+  },
+
+  openProxySettings: () => {
+    set({ settingsFocus: 'proxy' })
+    get().navigate('settings')
+  },
+
+  openTeamTurnTimeoutSettings: () => {
+    set({ settingsFocus: 'team-turn-timeout' })
+    get().navigate('settings')
+  },
+
+  openWorkMailboxSettings: () => {
+    set({ settingsFocus: 'work-mailbox' })
+    get().navigate('settings')
+  },
+
+  clearSettingsFocus: () => set({ settingsFocus: null }),
 
   enterApp: async () => {
     const spaceStore = useSpaceStore.getState()

@@ -26,7 +26,12 @@ import {
   renameSync,
   copyFileSync,
   type Dirent,
+  lstatSync,
+  openSync,
+  readSync,
+  closeSync,
 } from 'fs'
+import { setImmediate as yieldToMain } from 'node:timers/promises'
 import { v4 as uuidv4 } from 'uuid'
 import type {
   KnowledgeBaseId,
@@ -42,6 +47,8 @@ import type {
   CreateKBInput,
   UpdateKBInput,
   AddRawFilesResult,
+  KBOptions,
+  RemoveLinkedDirOptions,
 } from '../../../shared/types/tlon'
 import {
   getTlonRoot,
@@ -55,12 +62,17 @@ import {
   getKBTextDir,
   getKBIngestDir,
   getKBHashesPath,
+  getKBRetainedDir,
+  getKBRetirementMarkerPath,
 } from './paths'
 import {
   DEFAULT_INDEX_MD,
   DEFAULT_LOG_MD,
 } from './defaults'
 import { isExtractable } from './extract'
+import { isExtractionCurrent, ownedTextPath, unchangedProtection } from './extraction-revision'
+import { resolveFolderVersion } from './version'
+import { recoverPublication } from './release-publication'
 import { CPP_LEVEL_IGNORE_DIRS } from '../../../shared/constants/ignore-patterns'
 import { isDiskRoot } from '../../../shared/disk-paths'
 
@@ -138,9 +150,79 @@ function isJunkSourceName(filePath: string): boolean {
  * True when a file can become a source: plain text, or an extractable document
  * (PDF / PPTX / DOCX / XLSX — text is pulled out at ingest time, see extract.ts).
  */
-export function isAcceptedSourceFile(filePath: string): boolean {
+export function isAcceptedSourceFile(filePath: string, extraExtensions?: ReadonlySet<string>): boolean {
   if (isJunkSourceName(filePath)) return false
-  return isAcceptedTextFile(filePath) || isExtractable(filePath)
+  if (isAcceptedTextFile(filePath) || isExtractable(filePath)) return true
+  if (!extraExtensions || extraExtensions.size === 0) return false
+  return extraExtensions.has(extensionOf(filePath))
+}
+
+function extensionOf(filePath: string): string {
+  const base = (filePath.split(/[\\/]/).pop() || filePath).toLowerCase()
+  const dot = base.lastIndexOf('.')
+  return dot > 0 ? base.slice(dot) : ''
+}
+
+// ============================================================================
+// Per-KB options — larger, still bounded limits for curated document sets
+// ============================================================================
+
+/** Highest value each option accepts. */
+export const KB_OPTION_LIMITS = { maxLinkedFiles: 20000, mapMaxDocs: 2000, extraExtensions: 32 } as const
+
+export const DEFAULT_MAP_MAX_DOCS = 200
+
+/** Never learned as plain text, even when asked for. */
+const NEVER_TEXT_EXTENSIONS = new Set([
+  '.exe', '.dll', '.so', '.dylib', '.zip', '.gz', '.tgz', '.tar', '.7z', '.rar', '.jar', '.class', '.bin',
+])
+
+export interface EffectiveKBOptions {
+  maxLinkedFiles: number
+  extraExtensions: ReadonlySet<string>
+  mapMaxDocs: number
+}
+
+export function effectiveKBOptions(entry: Pick<KnowledgeBaseEntry, 'options'> | null | undefined): EffectiveKBOptions {
+  const o = entry?.options
+  return {
+    maxLinkedFiles: o?.maxLinkedFiles ?? MAX_LINKED_DIR_FILES,
+    extraExtensions: new Set(o?.extraExtensions ?? []),
+    mapMaxDocs: o?.mapMaxDocs ?? DEFAULT_MAP_MAX_DOCS,
+  }
+}
+
+/** Validate options from a caller. Throws on any bad value, so nothing partial is stored. */
+export function normalizeKBOptions(input: unknown): KBOptions | undefined {
+  if (input === null || input === undefined) return undefined
+  if (typeof input !== 'object' || Array.isArray(input)) throw new Error('options must be an object')
+  const src = input as Record<string, unknown>
+  const out: KBOptions = {}
+  for (const key of ['maxLinkedFiles', 'mapMaxDocs'] as const) {
+    const v = src[key]
+    if (v === undefined || v === null) continue
+    const max = KB_OPTION_LIMITS[key]
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > max) {
+      throw new Error(`options.${key} must be an integer between 1 and ${max}`)
+    }
+    out[key] = v
+  }
+  const ext = src.extraExtensions
+  if (ext !== undefined && ext !== null) {
+    if (!Array.isArray(ext) || ext.length > KB_OPTION_LIMITS.extraExtensions) {
+      throw new Error(`options.extraExtensions must be an array of at most ${KB_OPTION_LIMITS.extraExtensions} extensions`)
+    }
+    const list: string[] = []
+    for (const e of ext) {
+      if (typeof e !== 'string') throw new Error('options.extraExtensions must hold strings')
+      const norm = (e.startsWith('.') ? e : '.' + e).toLowerCase()
+      if (!/^\.[a-z0-9_+-]{1,16}$/.test(norm)) throw new Error(`options.extraExtensions: invalid extension ${e}`)
+      if (NEVER_TEXT_EXTENSIONS.has(norm)) throw new Error(`options.extraExtensions: ${norm} is not a text format`)
+      if (!list.includes(norm)) list.push(norm)
+    }
+    if (list.length > 0) out.extraExtensions = list
+  }
+  return Object.keys(out).length > 0 ? out : undefined
 }
 
 /** True if the first 8KB of a buffer contains a NUL byte (binary guard). */
@@ -161,7 +243,7 @@ export function sha256(buf: Buffer | string): string {
 /**
  * Content-hash memo keyed by absolute path. Learned-status pulls and ingest
  * scans re-hash every source repeatedly (per progress pull, per boot); an
- * unchanged mtime+size reuses the digest instead of re-reading the bytes.
+ * unchanged filesystem stamp reuses the digest instead of re-reading bytes.
  * Bounded, LRU eviction: Map iteration order tracks insertion order, and a
  * hit re-inserts its entry so the oldest key is always the least recently
  * used one — without this, a KB with more files than the cap would evict
@@ -169,25 +251,25 @@ export function sha256(buf: Buffer | string): string {
  * back to full re-reads.
  */
 const HASH_CACHE_MAX = 4096
-const hashCache = new Map<string, { mtimeMs: number; size: number; hash: string; binary: boolean }>()
+const hashCache = new Map<string, { mtimeMs: number; ctimeMs: number; ino: number; dev: number; size: number; hash: string; binary: boolean }>()
 
 /** For testing only — drop memoized digests so rewritten files re-hash. */
 export function _resetTlonHashCache(): void {
   hashCache.clear()
 }
 
-/** Hash a file's content, reusing the cached digest when mtime+size match. Throws on IO errors. */
-export function hashFileCached(absolutePath: string): { hash: string; size: number; binary: boolean } {
+/** Hash a file's content, reusing the digest while its filesystem identity is unchanged. */
+export function hashFileCached(absolutePath: string): { hash: string; size: number; binary: boolean; dev: number } {
   const st = statSync(absolutePath)
   const cached = hashCache.get(absolutePath)
-  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.ctimeMs === st.ctimeMs && cached.ino === st.ino && cached.dev === st.dev && cached.size === st.size) {
     hashCache.delete(absolutePath)
     hashCache.set(absolutePath, cached)
     return cached
   }
 
   const buf = readFileSync(absolutePath)
-  const entry = { mtimeMs: st.mtimeMs, size: st.size, hash: sha256(buf), binary: looksBinary(buf) }
+  const entry = { mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino, dev: st.dev, size: st.size, hash: sha256(buf), binary: looksBinary(buf) }
   hashCache.delete(absolutePath)
   hashCache.set(absolutePath, entry)
   if (hashCache.size > HASH_CACHE_MAX) {
@@ -249,7 +331,7 @@ function loadIndex(): Map<KnowledgeBaseId, KnowledgeBaseEntry> {
   return map
 }
 
-function persistIndex(map: Map<KnowledgeBaseId, KnowledgeBaseEntry>): void {
+function persistIndex(map: Map<KnowledgeBaseId, KnowledgeBaseEntry>, requireSave = false): void {
   const knowledgeBases: Record<KnowledgeBaseId, KnowledgeBaseEntry> = {}
   for (const [id, entry] of map) {
     knowledgeBases[id] = entry
@@ -266,6 +348,7 @@ function persistIndex(map: Map<KnowledgeBaseId, KnowledgeBaseEntry>): void {
   } catch (error) {
     console.error('[Tlon] Failed to persist index:', error)
     try { if (existsSync(tmpPath)) rmSync(tmpPath) } catch { /* ignore */ }
+    if (requireSave) throw error
   }
 }
 
@@ -274,6 +357,8 @@ function persistIndex(map: Map<KnowledgeBaseId, KnowledgeBaseEntry>): void {
 // ============================================================================
 
 export function createKB(input: CreateKBInput): KnowledgeBaseEntry {
+  // Validated before anything is written: bad options reject the whole request.
+  const options = normalizeKBOptions(input.options)
   const id = uuidv4()
   const now = new Date().toISOString()
   const dir = getKBDir(id)
@@ -310,6 +395,7 @@ export function createKB(input: CreateKBInput): KnowledgeBaseEntry {
     spaceIds: [],
     appIds: [],
     stats: { rawFileCount: 0, indexedCount: 0, rawSizeBytes: 0 },
+    ...(options ? { options } : {}),
   }
 
   writeFileSync(getKBMetaPath(id), JSON.stringify(entry, null, 2), 'utf-8')
@@ -327,8 +413,15 @@ export function createKB(input: CreateKBInput): KnowledgeBaseEntry {
   return entry
 }
 
+const recoveredEntries = new WeakSet<KnowledgeBaseEntry>()
+
 export function getKB(kbId: string): KnowledgeBaseEntry | null {
-  return getRegistry().get(kbId) || null
+  const entry = getRegistry().get(kbId)
+  if (entry && !recoveredEntries.has(entry)) {
+    recoverPublication(kbId)
+    recoveredEntries.add(entry)
+  }
+  return entry ?? null
 }
 
 /**
@@ -393,12 +486,23 @@ function persistEntry(entry: KnowledgeBaseEntry): void {
 export function updateKB(kbId: string, updates: UpdateKBInput): KnowledgeBaseEntry | null {
   const entry = getRegistry().get(kbId)
   if (!entry) return null
+  // Validated before anything changes: a bad option rejects the whole update.
+  const nextOptions = updates.options !== undefined ? normalizeKBOptions(updates.options) : undefined
   const wasActive = entry.status === 'active'
+  const before = effectiveKBOptions(entry)
   if (updates.name !== undefined) entry.name = updates.name
   if (updates.icon !== undefined) entry.icon = updates.icon
   if (updates.description !== undefined) entry.description = updates.description
   if (updates.status !== undefined) entry.status = updates.status
+  let optionsChanged = false
+  if (updates.options !== undefined) {
+    optionsChanged = JSON.stringify(nextOptions) !== JSON.stringify(entry.options)
+    if (nextOptions) entry.options = nextOptions
+    else delete entry.options
+  }
   saveEntry(entry)
+
+  if (optionsChanged) applyOptionsChange(entry, before)
 
   // Paused stops learning: nothing watches the KB until it is turned back on.
   const isActive = entry.status === 'active'
@@ -409,6 +513,31 @@ export function updateKB(kbId: string, updates: UpdateKBInput): KnowledgeBaseEnt
       .catch(err => console.error(`[Tlon] updateKB ${isActive ? 'resume' : 'pause'} watch failed:`, err))
   }
   return entry
+}
+
+/**
+ * New limits change which files are sources. Text of an extension no longer
+ * accepted leaves the corpus now; files a raised cap admits are learned by
+ * a scan; the map is rebuilt for its new size.
+ */
+function applyOptionsChange(entry: KnowledgeBaseEntry, before: EffectiveKBOptions): void {
+  const kbId = entry.id
+  const after = effectiveKBOptions(entry)
+  const dropped = [...before.extraExtensions].filter(e => !after.extraExtensions.has(e))
+  if (dropped.length > 0) retireUnacceptedSources(kbId, dropped, after.extraExtensions)
+  for (const linked of entry.linkedDirs) lastCapWarnStatus.delete(linked.path)
+  import('./ingest')
+    .then(({ rebuildIndexMd, notifyStatsUpdated }) => {
+      if (!getRegistry().get(kbId)) return
+      rebuildIndexMd(kbId)
+      notifyStatsUpdated(kbId)
+    })
+    .catch(err => console.error('[Tlon] updateKB index rebuild failed:', err))
+  if (entry.status === 'active') {
+    import('./watcher')
+      .then(({ rescanKB }) => rescanKB(kbId))
+      .catch(err => console.error('[Tlon] updateKB rescan failed:', err))
+  }
 }
 
 export async function deleteKB(kbId: string): Promise<boolean> {
@@ -428,6 +557,7 @@ export async function deleteKB(kbId: string): Promise<boolean> {
     }
     lastCapWarnStatus.delete(getKBRawDir(kbId))
     lastCapWarnStatus.delete(getKBTextDir(kbId))
+    forgetRetirement(kbId)
 
     const dir = getKBDir(kbId)
     if (existsSync(dir)) {
@@ -523,7 +653,7 @@ export type AddLinkedDirResult =
 
 const lastCapWarnStatus = new Map<string, string>()
 
-function warnLinkedDirIgnored(linkedPath: string, status: 'too-many-files' | 'truncated'): void {
+function warnLinkedDirIgnored(linkedPath: string, status: 'too-many-files' | 'truncated', limit = MAX_LINKED_DIR_FILES): void {
   // Learned-status listing runs at up to 1Hz during ingest; warn once per path
   // per status so a later status change still gets its own warning.
   if (lastCapWarnStatus.get(linkedPath) === status) return
@@ -534,7 +664,7 @@ function warnLinkedDirIgnored(linkedPath: string, status: 'too-many-files' | 'tr
     )
   } else {
     console.warn(
-      `[Tlon] Watched folder is over the ${MAX_LINKED_DIR_FILES}-file cap, ignoring it: ${linkedPath}`
+      `[Tlon] Watched folder is over the ${limit}-file cap, ignoring it: ${linkedPath}`
     )
   }
 }
@@ -567,15 +697,15 @@ type LinkedSourcesOutcome =
  * rejection and every runtime read. Resolves symlinks first so all consumers
  * (add, ingest, listing, stats) classify the same physical tree.
  */
-function walkLinkedSources(linkedPath: string): LinkedSourcesOutcome {
+function walkLinkedSources(linkedPath: string, opts: EffectiveKBOptions): LinkedSourcesOutcome {
   let resolved = linkedPath
   try {
     resolved = realpathSync(linkedPath)
   } catch { /* keep the original path */ }
   const walk = walkFiles(resolved, { skipDir: name => CPP_IGNORED_DIR_NAMES.has(name) })
   if (walk.truncated) return { status: 'truncated' }
-  const files = walk.files.filter(isAcceptedSourceFile)
-  if (files.length > MAX_LINKED_DIR_FILES) {
+  const files = walk.files.filter(f => isAcceptedSourceFile(f, opts.extraExtensions))
+  if (files.length > opts.maxLinkedFiles) {
     return { status: 'too-many-files', count: files.length }
   }
   return { status: 'ok', files }
@@ -589,14 +719,15 @@ function walkLinkedSources(linkedPath: string): LinkedSourcesOutcome {
  * settings say why the folder is not learned.
  */
 function listLinkedSourceFiles(entry: KnowledgeBaseEntry, linked: LinkedDirectory): string[] | null {
-  const outcome = walkLinkedSources(linked.path)
+  const opts = effectiveKBOptions(entry)
+  const outcome = walkLinkedSources(linked.path, opts)
   noteLearningPause(entry, linked, outcome.status === 'ok'
     ? undefined
     : outcome.status === 'too-many-files'
-      ? { reason: 'too-many-files', count: outcome.count, limit: MAX_LINKED_DIR_FILES }
+      ? { reason: 'too-many-files', count: outcome.count, limit: opts.maxLinkedFiles }
       : { reason: 'too-large' })
   if (outcome.status === 'ok') return outcome.files
-  warnLinkedDirIgnored(linked.path, outcome.status)
+  warnLinkedDirIgnored(linked.path, outcome.status, opts.maxLinkedFiles)
   return null
 }
 
@@ -675,16 +806,17 @@ export function addLinkedDir(
   if (entry.linkedDirs.some(d => d.path === dir.path)) {
     return { ok: true, linked: entry.linkedDirs.find(d => d.path === dir.path) as LinkedDirectory }
   }
-  const outcome = walkLinkedSources(resolved)
+  const opts = effectiveKBOptions(entry)
+  const outcome = walkLinkedSources(resolved, opts)
   if (outcome.status === 'truncated') {
     console.warn(`[Tlon] addLinkedDir: folder too large to walk: ${dir.path}`)
     return { ok: false, reason: 'folder-too-large' }
   }
   if (outcome.status === 'too-many-files') {
     console.warn(
-      `[Tlon] addLinkedDir: folder over the ${MAX_LINKED_DIR_FILES}-file cap: ${dir.path}`
+      `[Tlon] addLinkedDir: folder over the ${opts.maxLinkedFiles}-file cap: ${dir.path}`
     )
-    return { ok: false, reason: 'too-many-files', count: outcome.count, limit: MAX_LINKED_DIR_FILES }
+    return { ok: false, reason: 'too-many-files', count: outcome.count, limit: opts.maxLinkedFiles }
   }
   const linked: LinkedDirectory = {
     id: uuidv4(),
@@ -694,6 +826,14 @@ export function addLinkedDir(
   }
   entry.linkedDirs.push(linked)
   saveEntry(entry)
+  const hashes = readHashes(kbId)
+  if (hashes.forget?.length) {
+    if (hashes.forget.includes(dir.path)) {
+      hashes.forget = hashes.forget.filter(p => p !== dir.path)
+      if (!hashes.forget.length) { delete hashes.forget; delete hashes.replacements }
+    } else hashes.replacements = [...new Set([...(hashes.replacements ?? []), dir.path])]
+    writeHashes(kbId, hashes, true)
+  }
 
   // Start watching + initial scan (best-effort, lazy import to avoid cycle).
   import('./watcher')
@@ -703,7 +843,12 @@ export function addLinkedDir(
   return { ok: true, linked }
 }
 
-export function removeLinkedDir(kbId: string, linkId: string): boolean {
+/**
+ * Stop watching a folder. What it taught stays learned unless `forget` is set;
+ * then it leaves with the next learning batch, so a folder swapped for another
+ * (unlink the old release, link the new) is never searched half-empty.
+ */
+export function removeLinkedDir(kbId: string, linkId: string, options: RemoveLinkedDirOptions = {}): boolean {
   const entry = getRegistry().get(kbId)
   if (!entry) return false
   const linked = entry.linkedDirs.find(d => d.id === linkId)
@@ -711,12 +856,31 @@ export function removeLinkedDir(kbId: string, linkId: string): boolean {
   entry.linkedDirs = entry.linkedDirs.filter(d => d.id !== linkId)
   saveEntry(entry)
   lastCapWarnStatus.delete(linked.path)
+  const hashes = readHashes(kbId)
+  if (options.forget || hashes.replacements?.includes(linked.path)) {
+    if (options.forget) hashes.forget = [...new Set([...(hashes.forget ?? []), linked.path])]
+    if (hashes.replacements) hashes.replacements = hashes.replacements.filter(p => p !== linked.path)
+    writeHashes(kbId, hashes, true)
+  }
 
   import('./watcher')
-    .then(({ stopLinkedDirWatch }) => stopLinkedDirWatch(kbId, linked))
+    .then(async ({ stopLinkedDirWatch, rescanKB }) => {
+      await stopLinkedDirWatch(kbId, linked)
+      // A replacement linked within the grace period reschedules this scan
+      // sooner and is learned in the same batch; otherwise the forget applies alone.
+      if (options.forget && entry.status === 'active') rescanKB(kbId, FORGET_GRACE_MS)
+    })
     .catch(err => console.error('[Tlon] removeLinkedDir watch stop failed:', err))
 
   return true
+}
+
+/** How long a forget waits for a replacement folder before applying on its own. */
+export const FORGET_GRACE_MS = 10_000
+
+/** Unlinked folders waiting to be forgotten. */
+export function pendingForgets(kbId: string, hashes: IngestHashesV1 = readHashes(kbId)): string[] {
+  return hashes.forget ?? []
 }
 
 // ============================================================================
@@ -735,6 +899,7 @@ export function addRawFiles(kbId: string, inputPaths: string[]): AddRawFilesResu
 
   const rawDir = getKBRawDir(kbId)
   if (!existsSync(rawDir)) mkdirSync(rawDir, { recursive: true })
+  const { extraExtensions } = effectiveKBOptions(entry)
 
   for (const src of inputPaths) {
     let st
@@ -749,10 +914,10 @@ export function addRawFiles(kbId: string, inputPaths: string[]): AddRawFilesResu
       const folderName = src.split(/[\\/]/).filter(Boolean).pop() || 'imported'
       const walk = walkFiles(src, { skipDir: name => IGNORED_IMPORT_DIRS.has(name) })
       for (const rel of walk.files) {
-        copyRawFile(rawDir, join(src, rel), join(folderName, rel), result)
+        copyRawFile(rawDir, join(src, rel), join(folderName, rel), result, extraExtensions)
       }
     } else if (st.isFile()) {
-      copyRawFile(rawDir, src, src.split(/[\\/]/).pop() || src, result)
+      copyRawFile(rawDir, src, src.split(/[\\/]/).pop() || src, result, extraExtensions)
     }
   }
 
@@ -769,9 +934,10 @@ function copyRawFile(
   rawDir: string,
   src: string,
   destRel: string,
-  result: AddRawFilesResult
+  result: AddRawFilesResult,
+  extraExtensions: ReadonlySet<string>
 ): void {
-  if (!isAcceptedSourceFile(destRel)) {
+  if (!isAcceptedSourceFile(destRel, extraExtensions)) {
     result.rejected.push(destRel)
     return
   }
@@ -869,18 +1035,381 @@ export function removeRawFile(kbId: string, relativePath: string): boolean {
   if (!abs || !existsSync(abs)) return false
   try {
     rmSync(abs)
-    // Drop the learned-status entry so counts stay correct.
-    const hashes = readHashes(kbId)
-    if (hashes.files[relativePath]) {
-      delete hashes.files[relativePath]
-      writeHashes(kbId, hashes)
-    }
-    refreshStats(kbId)
-    return true
   } catch (error) {
     console.error(`[Tlon] Failed to remove raw file ${relativePath}:`, error)
     return false
   }
+  if (retireRemovedSources(kbId, [relativePath]) > 0) {
+    import('./ingest')
+      .then(({ rebuildIndexMd }) => rebuildIndexMd(kbId))
+      .catch(err => console.error(`[Tlon] Index rebuild after removing ${relativePath} failed:`, err))
+  } else {
+    refreshStats(kbId)
+  }
+  return true
+}
+
+// ============================================================================
+// Source retirement — generated text of a removed source leaves the corpus
+// ============================================================================
+
+/** text/ filename holding a source's extracted plaintext. */
+export function generatedTextName(sourcePath: string): string {
+  return sha256(sourcePath).slice(0, 16) + '.txt'
+}
+
+/** First line of every generated text file; names the source it was extracted from. */
+export function generatedTextHeader(sourcePath: string): string {
+  return `<!-- source: ${sourcePath} -->`
+}
+
+const HEADER_READ_BYTES = 8192
+const HEADER_PATTERN = /^<!-- source: (.+) -->$/
+const SWEEP_BATCH = 200
+
+/** The source a regular text file declares it was generated from, or null. */
+function generatedSourceOf(absTextPath: string): string | null {
+  try {
+    if (!lstatSync(absTextPath).isFile()) return null
+    const fd = openSync(absTextPath, 'r')
+    try {
+      const buf = Buffer.alloc(HEADER_READ_BYTES)
+      const bytesRead = readSync(fd, buf, 0, HEADER_READ_BYTES, 0)
+      const firstLine = buf.toString('utf-8', 0, bytesRead).split('\n', 1)[0]
+      return HEADER_PATTERN.exec(firstLine)?.[1] ?? null
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    return null
+  }
+}
+
+/** lstat outcome that only calls a path gone when the filesystem says so. */
+function pathState(path: string): 'present' | 'missing' | 'unknown' {
+  try {
+    lstatSync(path)
+    return 'present'
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    return code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'unknown'
+  }
+}
+
+function isWithin(dir: string, path: string): boolean {
+  const rel = relative(dir, path)
+  return !!rel && !rel.startsWith('..') && !isAbsolute(rel)
+}
+
+type DirProbe = { kind: 'dir'; dev: number } | { kind: 'missing' } | { kind: 'unknown' }
+type RetainReason = 'edited' | 'unowned' | 'unproven' | 'unwatched' | 'unknown-origin'
+
+/** One retirement pass; directory probes are memoized across the files it checks. */
+class Retirement {
+  private readonly dirs = new Map<string, DirProbe>()
+  readonly retained = new Map<RetainReason, number>()
+  readonly failures = new Map<string, { count: number; first: string }>()
+
+  fail(kind: string, error: unknown): void {
+    const current = this.failures.get(kind)
+    if (current) current.count++
+    else this.failures.set(kind, { count: 1, first: error instanceof Error ? error.message : String(error) })
+  }
+
+  /** `forced` keys count as removed even though their files are still there. */
+  constructor(readonly entry: KnowledgeBaseEntry, private readonly forced: ReadonlySet<string> = new Set()) {}
+
+  keep(reason: RetainReason): void {
+    this.retained.set(reason, (this.retained.get(reason) ?? 0) + 1)
+  }
+
+  private probe(dir: string): DirProbe {
+    let probe = this.dirs.get(dir)
+    if (!probe) {
+      try {
+        const st = statSync(dir)
+        probe = st.isDirectory() ? { kind: 'dir', dev: st.dev } : { kind: 'unknown' }
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        probe = code === 'ENOENT' || code === 'ENOTDIR' ? { kind: 'missing' } : { kind: 'unknown' }
+      }
+      this.dirs.set(dir, probe)
+    }
+    return probe
+  }
+
+  /**
+   * Whether a recorded source is provably removed. Short of proof it is
+   * 'unknown' and keeps its knowledge: an unreadable path, a missing watched
+   * folder, a surviving folder on another device than the source was learned
+   * on (an unmounted drive's mount point, nested or not), a watched source
+   * learned before devices were recorded, and sources of folders no longer
+   * watched — unlinking stops watching but keeps what was learned.
+   */
+  presence(key: string, sourceDev: number | undefined): 'present' | 'gone' | 'unknown' {
+    if (this.forced.has(key)) return 'gone'
+    if (!isAbsolute(key)) {
+      const rawDir = getKBRawDir(this.entry.id)
+      const abs = resolveWithinDir(rawDir, key)
+      if (!abs || this.probe(rawDir).kind !== 'dir') return 'unknown'
+      const state = pathState(abs)
+      return state === 'missing' ? 'gone' : state
+    }
+    const root = this.entry.linkedDirs.find(d => isWithin(d.path, key))?.path
+    if (!root) return 'unknown'
+    const state = pathState(key)
+    if (state !== 'missing') return state
+    // The nearest surviving folder must still be the volume the source lived on.
+    let dir = dirname(key)
+    let found: DirProbe = this.probe(dir)
+    while (found.kind === 'missing' && dir !== root && isWithin(root, dir)) {
+      dir = dirname(dir)
+      found = this.probe(dir)
+    }
+    // Without the device it was learned on, nothing proves the source was not
+    // on a volume that is merely unmounted now.
+    return found.kind === 'dir' && sourceDev !== undefined && found.dev === sourceDev ? 'gone' : 'unknown'
+  }
+}
+
+const lastRetainedSummary = new Map<KnowledgeBaseId, string>()
+const lastFailureSummary = new Map<KnowledgeBaseId, string>()
+
+/** One line per KB when what is kept changes — never one line per file or per scan. */
+function reportRetained(kbId: string, run: Retirement): void {
+  const summary = [...run.retained].map(([reason, count]) => `${reason}=${count}`).sort().join(', ')
+  if ((lastRetainedSummary.get(kbId) ?? '') !== summary) {
+    if (summary) lastRetainedSummary.set(kbId, summary)
+    else lastRetainedSummary.delete(kbId)
+    if (summary) console.warn(`[Tlon] Kept knowledge of removed or unprovable sources in ${kbId}: ${summary}`)
+  }
+  const failed = [...run.failures].map(([kind, f]) => `${kind}=${f.count}`).sort().join(', ')
+  if ((lastFailureSummary.get(kbId) ?? '') === failed) return
+  if (failed) lastFailureSummary.set(kbId, failed)
+  else lastFailureSummary.delete(kbId)
+  if (failed) console.error(`[Tlon] Removed-source cleanup failed in ${kbId}, retrying on later scans: ${failed}; first: ${[...run.failures.values()][0].first}`)
+}
+
+function recordPath(kbId: string, key: string): string {
+  return isAbsolute(key) ? key : join(getKBRawDir(kbId), key)
+}
+
+/**
+ * Delete the generated text and record of each key that is still provably
+ * gone, re-checked synchronously against the current hashes.json so a
+ * concurrent extraction's write is never lost or undone.
+ */
+function commitRetirement(kbId: string, run: Retirement, keys: string[], orphans: string[]): number {
+  const textDir = getKBTextDir(kbId)
+  const hashes = readHashes(kbId)
+  let retired = 0
+  let retained = 0
+  for (const key of keys) {
+    const record = hashes.files[key]
+    if (!record || run.presence(key, record.sourceDev) !== 'gone') continue
+    const abs = record.textPath ? ownedTextPath(textDir, record.textPath) : null
+    // Text still there but not Halo's own (a linked file or text/): keep the record.
+    if (!abs && record.textPath && pathState(join(textDir, record.textPath)) !== 'missing') {
+      run.keep('unowned')
+      continue
+    }
+    if (record.protection) {
+      if (abs && !moveOutOfSearch(kbId, abs, run)) continue
+      delete hashes.files[key]
+      if (abs) retained++
+      else retired++
+      continue
+    }
+    if (abs) {
+      if (generatedSourceOf(abs) !== key) {
+        run.keep('edited')
+        continue
+      }
+      try {
+        rmSync(abs)
+      } catch (error) {
+        run.fail('remove-text', error)
+        continue
+      }
+    }
+    delete hashes.files[key]
+    retired++
+  }
+  if (retired + retained > 0) writeHashes(kbId, hashes)
+
+  const referenced = new Set(Object.values(hashes.files).flatMap(r => r.textPath ? [r.textPath] : []))
+  let leftovers = 0
+  for (const name of orphans) {
+    if (referenced.has(name)) continue
+    const abs = ownedTextPath(textDir, name)
+    const source = abs ? generatedSourceOf(abs) : null
+    if (!abs || !source || generatedTextName(source) !== name || run.presence(source, undefined) !== 'gone') continue
+    try {
+      rmSync(abs)
+      leftovers++
+    } catch (error) {
+      run.fail('remove-leftover', error)
+    }
+  }
+
+  if (retired + retained + leftovers > 0) {
+    console.log(`[Tlon] Retired ${retired} removed source(s) and ${leftovers} leftover text file(s) from ${kbId}; moved ${retained} owner-maintained text(s) out of search`)
+    refreshStats(kbId)
+  }
+  reportRetained(kbId, run)
+  return retired + retained + leftovers
+}
+
+/**
+ * Owner-maintained text of a removed source is kept, not deleted: it moves to
+ * a folder inside the KB that knowledge-base chats do not search.
+ */
+function moveOutOfSearch(kbId: string, absTextPath: string, run: Retirement): boolean {
+  const dir = getKBRetainedDir(kbId)
+  const name = absTextPath.split(/[\\/]/).pop() as string
+  try {
+    mkdirSync(dir, { recursive: true })
+    let target = join(dir, name)
+    for (let n = 2; existsSync(target); n++) target = join(dir, `${name.slice(0, -4)}-${n}.txt`)
+    renameSync(absTextPath, target)
+    return true
+  } catch (error) {
+    run.fail('move-retained', error)
+    return false
+  }
+}
+
+/**
+ * Retire the recorded sources at or under the given paths (absolute, or
+ * raw-relative keys) that are proven gone. Cost follows the paths, not the
+ * knowledge base: used for an explicit removal and for the sources a scan no
+ * longer finds. Callers rebuild index.md when this returns a non-zero count.
+ */
+export function retireRemovedSources(kbId: string, removedPaths: string[]): number {
+  const entry = getRegistry().get(kbId)
+  if (!entry || removedPaths.length === 0) return 0
+  const byPath = new Map(Object.keys(readHashes(kbId).files).map(key => [recordPath(kbId, key), key]))
+  const keys = new Set<string>()
+  const folders: string[] = []
+  for (const p of removedPaths) {
+    const target = recordPath(kbId, p)
+    const exact = byPath.get(target)
+    if (exact !== undefined) keys.add(exact)
+    else folders.push(target)
+  }
+  // Only a path that is not itself a record (a removed folder) needs a prefix match.
+  if (folders.length > 0) {
+    for (const [abs, key] of byPath) if (folders.some(t => isWithin(t, abs))) keys.add(key)
+  }
+  if (keys.size === 0) return 0
+  return commitRetirement(kbId, new Retirement(entry), [...keys], [])
+}
+
+/**
+ * Retire sources whose files are still there but are no longer wanted, under
+ * the same rules as a removal: owner-maintained text moves out of search and
+ * edited text stays.
+ */
+function retireUnwanted(kbId: string, keys: string[]): number {
+  const entry = getRegistry().get(kbId)
+  if (!entry || keys.length === 0) return 0
+  return commitRetirement(kbId, new Retirement(entry, new Set(keys)), keys, [])
+}
+
+/** Plan only the generated text that can leave with a replacement; do not touch the published corpus during extraction. */
+export function releaseRetirements(entry: KnowledgeBaseEntry, hashes: IngestHashesV1, unseen: Set<string>): Array<{ key: string; name?: string; retain?: boolean }> {
+  const run = new Retirement(entry)
+  const actions: Array<{ key: string; name?: string; retain?: boolean }> = []
+  const textDir = getKBTextDir(entry.id)
+  for (const [key, record] of Object.entries(hashes.files)) {
+    const forgotten = hashes.forget?.some(dir => isAbsolute(key) && isWithin(dir, key)) && !entryWatches(entry, key)
+    if (!forgotten && !(unseen.has(key) && run.presence(key, record.sourceDev) === 'gone')) continue
+    if (!record.textPath) { actions.push({ key }); continue }
+    if (record.textPath !== generatedTextName(key)) continue
+    const abs = ownedTextPath(textDir, record.textPath)
+    if (!abs) {
+      if (pathState(join(textDir, record.textPath)) === 'missing') actions.push({ key })
+    } else if (record.protection || generatedSourceOf(abs) === key) {
+      actions.push({ key, name: record.textPath, retain: !!record.protection })
+    }
+  }
+  return actions
+}
+
+/** Retire sources of extensions the KB stopped accepting. */
+export function retireUnacceptedSources(kbId: string, dropped: string[], accepted: ReadonlySet<string>): number {
+  const drop = new Set(dropped)
+  const keys = Object.keys(readHashes(kbId).files)
+    .filter(key => drop.has(extensionOf(key)) && !isAcceptedSourceFile(key, accepted))
+  return retireUnwanted(kbId, keys)
+}
+
+/**
+ * Full reconciliation: every record plus generated text left without a
+ * record by earlier removals. Probes run in batches that yield to the event
+ * loop; deletion is re-verified in one synchronous commit. For an explicit
+ * "learn everything" and each KB's one-time migration, never per scan.
+ */
+export async function sweepRemovedSources(kbId: string): Promise<number> {
+  const entry = getRegistry().get(kbId)
+  if (!entry) return 0
+  const run = new Retirement(entry)
+  const gone: string[] = []
+  const records = Object.entries(readHashes(kbId).files)
+  for (let i = 0; i < records.length; i++) {
+    if (i > 0 && i % SWEEP_BATCH === 0) await yieldToMain()
+    const [key, record] = records[i]
+    const presence = run.presence(key, record.sourceDev)
+    if (presence === 'gone') gone.push(key)
+    else if (presence === 'unknown') run.keep(isAbsolute(key) && !entryWatches(entry, key) ? 'unwatched' : 'unproven')
+  }
+
+  const textDir = getKBTextDir(kbId)
+  const referenced = new Set(records.flatMap(([, r]) => r.textPath ? [r.textPath] : []))
+  const orphans: string[] = []
+  let dirents: Dirent[] = []
+  try {
+    // A linked text/ is not Halo's own output; it is never listed or cleaned.
+    const directory = lstatSync(textDir)
+    if (directory.isDirectory() && !directory.isSymbolicLink()) dirents = readdirSync(textDir, { withFileTypes: true })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn(`[Tlon] Cannot list text of ${kbId} for removed sources:`, error)
+  }
+  for (let i = 0; i < dirents.length; i++) {
+    if (i > 0 && i % SWEEP_BATCH === 0) await yieldToMain()
+    const name = dirents[i].name
+    if (!dirents[i].isFile() || !name.endsWith('.txt') || referenced.has(name)) continue
+    const source = generatedSourceOf(join(textDir, name))
+    if (!source || generatedTextName(source) !== name) run.keep('unknown-origin')
+    else if (run.presence(source, undefined) === 'gone') orphans.push(name)
+    else if (isAbsolute(source) && pathState(source) !== 'present') run.keep(entryWatches(entry, source) ? 'unproven' : 'unwatched')
+  }
+
+  if (!getRegistry().get(kbId)) return 0
+  return commitRetirement(kbId, run, gone, orphans)
+}
+
+/** Whether this KB's one-time cleanup of text left by earlier removals has run. */
+export function isRetirementMigrated(kbId: string): boolean {
+  return existsSync(getKBRetirementMarkerPath(kbId))
+}
+
+export function markRetirementMigrated(kbId: string): void {
+  try {
+    writeFileSync(getKBRetirementMarkerPath(kbId), JSON.stringify({ version: 1, at: new Date().toISOString() }), 'utf-8')
+  } catch (error) {
+    console.error(`[Tlon] Failed to record removed-source migration for ${kbId}:`, error)
+  }
+}
+
+function entryWatches(entry: KnowledgeBaseEntry, path: string): boolean {
+  return entry.linkedDirs.some(d => isWithin(d.path, path))
+}
+
+/** Forget per-KB retirement notices (deleted KB). */
+function forgetRetirement(kbId: string): void {
+  lastRetainedSummary.delete(kbId)
+  lastFailureSummary.delete(kbId)
 }
 
 // ============================================================================
@@ -916,6 +1445,7 @@ function stripMarkdownFence(content: string): string {
 }
 
 export function readIndexMd(kbId: string): string | null {
+  if (!getKB(kbId)) return null
   const path = getKBIndexMdPath(kbId)
   if (!existsSync(path)) return null
   try {
@@ -948,6 +1478,7 @@ export function isKBIndexReady(kbId: string): boolean {
  * Filters to sources that map to a real, existing file; dedupes by source.
  */
 export function resolveSources(kbId: string, readPaths: string[]): KBSource[] {
+  const entry = getRegistry().get(kbId)
   const hashes = readHashes(kbId)
   const rawDir = getKBRawDir(kbId)
   const bySource = new Map<string, string>()
@@ -964,7 +1495,9 @@ export function resolveSources(kbId: string, readPaths: string[]): KBSource[] {
     const openPath = isAbsolute(sourcePath) ? sourcePath : join(rawDir, sourcePath)
     if (!existsSync(openPath)) continue
     seen.add(sourcePath)
-    out.push({ name: sourcePath.split(/[\\/]/).pop() || sourcePath, path: openPath })
+    const dir = entry ? linkedDirForSource(entry, sourcePath) : undefined
+    const version = (dir && hashes.versions?.[dir.path]) || hashes.files[sourcePath].version
+    out.push({ name: sourcePath.split(/[\\/]/).pop() || sourcePath, path: openPath, ...(version ? { version } : {}) })
   }
   return out
 }
@@ -1085,6 +1618,43 @@ export function getKBReferenceById(kbId: string): KBReference | null {
   return { id: kb.id, name: kb.name, indexContent }
 }
 
+/**
+ * Let a bound digital human's guest turns read this KB's extracted text, or
+ * stop them. Owner-only: the route is internal, so the model cannot open it.
+ */
+export function setKBGuestRead(kbId: string, allow: boolean): KnowledgeBaseEntry | null {
+  const entry = getRegistry().get(kbId)
+  if (!entry) return null
+  const next = { ...entry, updatedAt: new Date().toISOString() }
+  if (allow) next.allowGuestRead = true
+  else delete next.allowGuestRead
+  // The registry is read at restart; do not change the live grant until its atomic rename succeeds.
+  const registry = getRegistry()
+  persistIndex(new Map(registry).set(kbId, next), true)
+  Object.assign(entry, next)
+  if (!allow) delete entry.allowGuestRead
+  try { writeFileSync(getKBMetaPath(kbId), JSON.stringify(entry, null, 2), 'utf-8') }
+  catch (error) { console.error(`[Tlon] Failed to mirror the saved guest access for ${kbId}:`, error) }
+  return entry
+}
+
+/**
+ * Extracted-text folders a strict (guest) turn of this digital human may read:
+ * bound, active, indexed KBs whose owner allowed guest reading. Read-only; the
+ * turn's file boundary still keeps closed folders closed.
+ */
+export function getKnowledgeReadDirsForApp(appId: string): string[] {
+  const dirs: string[] = []
+  for (const kb of getRegistry().values()) {
+    if (kb.allowGuestRead !== true) continue
+    if (kb.status !== 'active') continue
+    if (!kb.appIds.includes(appId)) continue
+    if (!isKBIndexReady(kb.id)) continue
+    dirs.push(getKBTextDir(kb.id))
+  }
+  return dirs
+}
+
 export function getKBReferencesForApp(appId: string): KBReference[] {
   const refs: KBReference[] = []
   for (const kb of getRegistry().values()) {
@@ -1102,6 +1672,7 @@ export function getKBReferencesForApp(appId: string): KBReference[] {
 // ============================================================================
 
 export function readHashes(kbId: string): IngestHashesV1 {
+  if (!getKB(kbId)) return { version: 1, files: {} }
   const path = getKBHashesPath(kbId)
   if (!existsSync(path)) {
     return { version: 1, files: {} }
@@ -1117,7 +1688,7 @@ export function readHashes(kbId: string): IngestHashesV1 {
   return { version: 1, files: {} }
 }
 
-export function writeHashes(kbId: string, hashes: IngestHashesV1): void {
+export function writeHashes(kbId: string, hashes: IngestHashesV1, requireSave = false): void {
   const dir = getKBIngestDir(kbId)
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
   const path = getKBHashesPath(kbId)
@@ -1128,6 +1699,7 @@ export function writeHashes(kbId: string, hashes: IngestHashesV1): void {
   } catch (error) {
     console.error(`[Tlon] Failed to write hashes.json for ${kbId}:`, error)
     try { if (existsSync(tmp)) rmSync(tmp) } catch { /* ignore */ }
+    if (requireSave) throw error
   }
 }
 
@@ -1162,7 +1734,8 @@ export function refreshStats(kbId: string): KBStats {
       } catch { /* ignore */ }
     }
   }
-  const textWalk = walkKbDir(textDir)
+  const textDirectory = existsSync(textDir) ? lstatSync(textDir) : null
+  const textWalk = textDirectory?.isDirectory() && !textDirectory.isSymbolicLink() ? walkKbDir(textDir) : { files: [] }
   const indexedCount = textWalk.files.filter(r => r.toLowerCase().endsWith('.txt')).length
   // An over-cap watched folder contributes 0 above, but text extracted from it
   // earlier still counts here — floor the total so indexedCount never exceeds it.
@@ -1214,7 +1787,7 @@ export function clearWikiAndHashes(kbId: string): boolean {
 
 /**
  * Live learned-status for all raw files. A file is `learned` IFF hashes.json
- * has an entry whose stored hash equals the current content hash. The refined
+ * has a current extractor revision and matching source content. The refined
  * `state` distinguishes text-less sources and failed extractions (both facts
  * come from the same hashes.json entry, valid only while the hash matches).
  */
@@ -1225,8 +1798,8 @@ export function getRawFileLearnedStatus(kbId: string): RawFileStatus[] {
   const hashes = readHashes(kbId)
   const result: RawFileStatus[] = []
 
-  // A source is learned IFF hashes.json records the current content hash with an
-  // existing textPath; the same entry (valid only while the hash matches) also
+  // A source is learned when hashes.json records the current revision and hash
+  // with an owned textPath; the same entry (valid while the hash matches) also
   // carries the 'no-text'/'failed' refinements. `recordedKey` matches how ingest
   // keys a source: raw-relative for raw/, absolute for watched (linked) folders.
   const derive = (recordedKey: string, abs: string): { size: number; state: RawFileStatus['state']; error?: string } => {
@@ -1236,9 +1809,13 @@ export function getRawFileLearnedStatus(kbId: string): RawFileStatus[] {
     try {
       size = statSync(abs).size
       const recorded = hashes.files[recordedKey]
-      if (recorded && recorded.hash === hashFileCached(abs).hash) {
-        if (recorded.textPath && existsSync(join(textDir, recorded.textPath))) state = 'learned'
-        else if (recorded.empty) state = 'no-text'
+      const currentHash = hashFileCached(abs).hash
+      if (recorded?.protection?.sourceHash === currentHash) {
+        state = 'failed'
+        error = recorded.protection.reason
+      } else if (recorded && recorded.hash === currentHash) {
+        if (isExtractionCurrent(abs, recorded) && recorded.textPath && ownedTextPath(textDir, recorded.textPath)) state = 'learned'
+        else if (isExtractionCurrent(abs, recorded) && recorded.empty) state = 'no-text'
         else if (recorded.lastError) {
           state = 'failed'
           error = recorded.lastError
@@ -1309,32 +1886,55 @@ export function markIngestCompleted(kbId: string): void {
   persistIndex(getRegistry())
 }
 
+type IngestCandidate = { sourcePath: string; absolutePath: string; sourceType: 'raw' | 'linked' }
+
 /** Compute the full list of changed raw + linked source files for a KB. */
-export function collectIngestCandidates(kbId: string): Array<{
-  sourcePath: string
-  absolutePath: string
-  sourceType: 'raw' | 'linked'
-}> {
+export function collectIngestCandidates(kbId: string): IngestCandidate[] {
+  return scanIngestSources(kbId).candidates
+}
+
+/**
+ * One walk of a KB's sources: what changed, plus the recorded sources the walk
+ * did not find in a folder it listed completely. Those are only suspects —
+ * retireRemovedSources proves each one gone before acting — but finding them
+ * costs nothing beyond the walk itself.
+ */
+export function scanIngestSources(kbId: string, hashes = readHashes(kbId)): { candidates: IngestCandidate[]; unseen: string[]; incomplete: boolean } {
   const entry = getRegistry().get(kbId)
-  if (!entry) return []
-  const hashes = readHashes(kbId)
+  if (!entry) return { candidates: [], unseen: [], incomplete: true }
+  let incomplete = false
   const textDir = getKBTextDir(kbId)
-  const candidates: Array<{ sourcePath: string; absolutePath: string; sourceType: 'raw' | 'linked' }> = []
+  const candidates: IngestCandidate[] = []
+  const seen = new Set<string>()
+  const listedRoots: string[] = []
+  const { extraExtensions } = effectiveKBOptions(entry)
+
+  let backfilled = 0
 
   const consider = (sourcePath: string, absolutePath: string, sourceType: 'raw' | 'linked') => {
-    if (!isAcceptedSourceFile(absolutePath)) return
+    seen.add(sourcePath)
+    if (!isAcceptedSourceFile(absolutePath, extraExtensions)) return
     let current: string
+    let dev: number
     try {
       const info = hashFileCached(absolutePath)
       // PDF/Office are binary by nature — only text files get the NUL-byte guard.
       if (!isExtractable(absolutePath) && info.binary) return
       current = info.hash
-    } catch { return }
+      dev = info.dev
+    } catch { incomplete = true; return }
     const recorded = hashes.files[sourcePath]
-    // Skip when the bytes are unchanged and we've already handled them: either
+    // Records learned before devices were kept gain one while their file is
+    // still here, so a later removal can be told from an unmounted drive.
+    if (sourceType === 'linked' && recorded && recorded.hash === current && recorded.sourceDev === undefined) {
+      recorded.sourceDev = dev
+      backfilled++
+    }
+    if (recorded && unchangedProtection(absolutePath, current, recorded, textDir)) return
+    // Skip when the revision and bytes are current and already handled: either
     // the extracted text still exists, or extraction was attempted and yielded
     // nothing (`empty`). A legacy entry (neither field) still re-extracts.
-    if (recorded && recorded.hash === current
+    if (recorded && recorded.hash === current && isExtractionCurrent(absolutePath, recorded)
         && ((recorded.textPath && existsSync(join(textDir, recorded.textPath))) || recorded.empty)) return
     candidates.push({ sourcePath, absolutePath, sourceType })
   }
@@ -1345,11 +1945,13 @@ export function collectIngestCandidates(kbId: string): Array<{
     const sourcePath = rel.split(sep).join('/')
     consider(sourcePath, join(rawDir, rel), 'raw')
   }
+  const rawListed = !rawWalk.truncated && existsSync(rawDir)
 
   for (const linked of entry.linkedDirs) {
-    if (!existsSync(linked.path)) continue
+    if (!existsSync(linked.path)) { incomplete = true; continue }
     const sources = listLinkedSourceFiles(entry, linked)
-    if (sources === null) continue
+    if (sources === null) { incomplete = true; continue }
+    listedRoots.push(linked.path)
     for (const rel of sources) {
       const absolutePath = join(linked.path, rel)
       // Linked files are keyed by absolute path in hashes.json.
@@ -1357,5 +1959,35 @@ export function collectIngestCandidates(kbId: string): Array<{
     }
   }
 
-  return candidates
+  if (backfilled > 0) writeHashes(kbId, hashes)
+
+  const unseen = Object.keys(hashes.files).filter(key => !seen.has(key)
+    && (isAbsolute(key) ? listedRoots.some(root => isWithin(root, key)) : rawListed))
+  return { candidates, unseen, incomplete: incomplete || rawWalk.truncated }
+}
+
+/**
+ * Content version of each watched folder that has one (see version.ts), keyed
+ * by its configured path. A folder unreachable right now keeps its previous
+ * version: its learned text is kept too, so the map and citations go on
+ * naming the version that text came from.
+ */
+export function collectLinkedVersions(kbId: string, previous: Record<string, string> = {}): Record<string, string> {
+  const entry = getRegistry().get(kbId)
+  const out: Record<string, string> = {}
+  for (const dir of entry?.linkedDirs ?? []) {
+    if (!existsSync(dir.path)) {
+      if (previous[dir.path]) out[dir.path] = previous[dir.path]
+      continue
+    }
+    const version = resolveFolderVersion(dir.path)
+    if (version) out[dir.path] = version
+  }
+  return out
+}
+
+/** The watched folder (configured path) a linked source key belongs to, if any. */
+export function linkedDirForSource(entry: KnowledgeBaseEntry, sourcePath: string): LinkedDirectory | undefined {
+  if (!isAbsolute(sourcePath)) return undefined
+  return entry.linkedDirs.find(d => isWithin(d.path, sourcePath))
 }

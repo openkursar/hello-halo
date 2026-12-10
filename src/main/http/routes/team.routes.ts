@@ -1,12 +1,12 @@
 /** Digital Team REST API routes. Thin delegation to TeamService. */
 import type { Express, Request, Response } from 'express'
-import { getTeamService, getTeamStore } from '../../apps/team'
+import { z } from 'zod'
+import { getTeamService, getTeamStore, workMemberPrincipalId } from '../../apps/team'
 import { readTeamMemberHistory } from '../../apps/runtime/app-chat'
 import { getOfficeCredential } from '../auth/middleware'
 import { resolveOfficeMemberAppIds } from '../identity/office-membership'
 import { createScopeGate } from '../../apps/runtime/federation/authority/scope-gate'
 import { getFederationManager } from '../../apps/runtime/federation/manager'
-import { memberChatKey } from '../../../shared/apps/team-types'
 import { CAPABILITY_MCP_TOGGLES } from '../../../shared/apps/capability-policy'
 import {
   generateTeamInvite,
@@ -32,7 +32,25 @@ import type {
   TeamArtifactGroup,
 } from '../../../shared/apps/team-types'
 
-export function registerTeamRoutes(app: Express): void {
+const leaveSelection = z.object({
+  appIds: z.array(z.string().min(1).refine(id => id === id.trim())).min(1).optional(),
+}).strict()
+
+export function registerTeamRoutes(app: Express, options: { assistant?: boolean } = {}): void {
+  if (options.assistant) {
+    app.param('teamId', (_req, res, next, teamId: string) => {
+      const service = getServiceOrFail(res)
+      if (!service) return
+      const team = service.getTeam(teamId)
+      if (!team || team.ephemeral) {
+        console.warn('[TeamRoutes] Assistant team access refused: team is not in the standing directory')
+        res.status(404).json({ success: false, error: 'Team not found. Use a team returned by GET /api/teams.' })
+        return
+      }
+      next()
+    })
+  }
+
   // Resolve the service or respond 503 (it initializes asynchronously).
   function getServiceOrFail(res: Response): ReturnType<typeof getTeamService> {
     const service = getTeamService()
@@ -53,6 +71,38 @@ export function registerTeamRoutes(app: Express): void {
       return false
     }
     return true
+  }
+
+  // A message to a member, a read of its transcript and a stop each name the
+  // conversation they are for. Choosing one for the caller once filed a reply
+  // into an unrelated task, so the request is refused instead — with the
+  // conversations it could mean, unless a teammate's credential is asking,
+  // whose view of the team is narrower than its list.
+  function conversationNamed(req: Request, res: Response, teamId: string, epochId: unknown): epochId is string {
+    if (typeof epochId === 'string' && epochId) return true
+    const candidates = getOfficeCredential(req)
+      ? undefined
+      : (getTeamService()?.listConversations(teamId) ?? [])
+          .filter((conversation) => !conversation.completed)
+          .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+          .slice(0, 10)
+          .map(({ epochId: id, label, kind, active, lastActivityAt }) => ({ epochId: id, label, kind, active: !!active, lastActivityAt }))
+    res.status(400).json({
+      success: false,
+      code: 'halo.team.conversation_required',
+      error: 'Name the conversation with "epochId". Pick it by label from GET /api/teams/:teamId/conversations; if more than one could be meant, ask the user using their labels.',
+      ...(candidates ? { candidates } : {}),
+    })
+    return false
+  }
+
+  function requestedMember(store: NonNullable<ReturnType<typeof getTeamStore>>, teamId: string, appId: string, epochId?: string) {
+    if (epochId) {
+      if (store.getEpochById(epochId)?.teamId !== teamId) return null
+      return store.getMember(teamId, appId, epochId)
+    }
+    // Standing membership preserves the existing permission/missing-conversation error order; it never authorizes a read or send without a scope.
+    return store.getMember(teamId, appId)
   }
 
   // Per-invite scope projection. A request authenticated by an office
@@ -193,6 +243,11 @@ export function registerTeamRoutes(app: Express): void {
   // the literal segment is not read as a team id).
   app.get('/api/teams/collab-for-conversation/:conversationId', async (req: Request, res: Response) => {
     try {
+      if (getOfficeCredential(req)) {
+        console.warn('[TeamRoutes] Source collaboration lookup refused: office credential cannot inspect private source work')
+        res.status(403).json({ success: false, error: 'Forbidden' })
+        return
+      }
       const service = getServiceOrFail(res)
       if (!service) return
       res.json({ success: true, data: service.getCollabForConversation(req.params.conversationId) })
@@ -250,7 +305,7 @@ export function registerTeamRoutes(app: Express): void {
 
   // GET /api/teams/:teamId/chat-messages — a member's team-channel chat history
   // for ONE run. ?appId is required and MUST be a member of the team (prevents
-  // probing arbitrary apps). ?epochId defaults to the team's current epoch.
+  // probing arbitrary apps). ?epochId names the work; no current/latest fallback.
   app.get('/api/teams/:teamId/chat-messages', async (req: Request, res: Response) => {
     try {
       if (!officeGateOk(req, res, req.params.teamId)) return
@@ -265,7 +320,8 @@ export function registerTeamRoutes(app: Express): void {
         res.status(400).json({ success: false, error: 'Missing required query parameter: appId' })
         return
       }
-      const targetMember = store.listMembersByTeam(teamId).find((m) => m.appId === appId)
+      const epochId = typeof req.query.epochId === 'string' ? req.query.epochId : undefined
+      const targetMember = requestedMember(store, teamId, appId, epochId)
       if (!targetMember) {
         res.status(404).json({ success: false, error: 'App is not a member of this team' })
         return
@@ -279,7 +335,8 @@ export function registerTeamRoutes(app: Express): void {
       const cred = getOfficeCredential(req)
       if (cred) {
         const ownAppIds = resolveOfficeMemberAppIds(teamId, cred.identity)
-        if (!ownAppIds.includes(appId)) {
+        const principal = epochId ? workMemberPrincipalId(store, teamId, epochId, appId) : appId
+        if (!ownAppIds.includes(appId) && (!principal || !ownAppIds.includes(principal))) {
           const gate = createScopeGate({ store })
           const members = store.listMembersByTeam(teamId)
           const canSeePeer = ownAppIds.some((own) => {
@@ -294,30 +351,12 @@ export function registerTeamRoutes(app: Express): void {
           }
         }
       }
-      // Resolve the SAME epoch the send path uses so a message and its transcript
-      // never diverge: the requested epoch, else an open run epoch, else the
-      // member's long-lived conversation epoch (read-only — never created here),
-      // else the latest epoch even when sealed. That last step is what the send
-      // path already does; without it a bare read went empty the moment a run
-      // ended, so a caller that omitted epochId could write into the sealed run
-      // (the send path resolves it) and then read nothing back.
-      const epochId =
-        (typeof req.query.epochId === 'string' && req.query.epochId
-          ? req.query.epochId
-          : (store.getCurrentEpochForTeam(teamId)?.id ??
-             store.getOpenConversationEpoch(teamId, memberChatKey(appId))?.id ??
-             store.listEpochsByTeam(teamId)[0]?.id)) ?? ''
+      if (!conversationNamed(req, res, teamId, epochId)) return
       // A remote-owned member's transcript lives on the node that OWNS it, not
       // here. Pull it over the office link from that owner; the owner
       // authorizes and serves only members it owns. A locally-owned member is
       // read straight from local chat storage as before.
       if (targetMember.origin === 'remote' && targetMember.ownerNodeId) {
-        // Nothing sent yet (no run, no conversation epoch) → empty, not an error:
-        // 1:1 chat does not require a run first (parity with the IPC surface).
-        if (!epochId) {
-          res.json({ success: true, data: [] })
-          return
-        }
         const manager = getFederationManager()
         if (!manager) {
           res.status(503).json({ success: false, error: 'Federation is not yet initialized. Please try again shortly.' })
@@ -344,12 +383,7 @@ export function registerTeamRoutes(app: Express): void {
         }
         return
       }
-      // Locally-owned member: its transcript is per-epoch on disk. No epoch yet
-      // means nothing has run for it here → empty (never an error).
-      if (!epochId) {
-        res.json({ success: true, data: [] })
-        return
-      }
+      // Locally-owned member: its transcript is per-epoch on disk.
       const sinceRaw = typeof req.query.sinceSeq === 'string' ? Number(req.query.sinceSeq) : NaN
       const sinceSeq = Number.isInteger(sinceRaw) && sinceRaw > 0 ? sinceRaw : undefined
       res.json({ success: true, data: readTeamMemberHistory(appId, teamId, epochId, sinceSeq) })
@@ -377,8 +411,9 @@ export function registerTeamRoutes(app: Express): void {
         return
       }
 
-      const isMember = store.listMembersByTeam(teamId).some((m) => m.appId === targetAppId)
-      if (!isMember) {
+      const epochId = typeof req.body?.epochId === 'string' ? req.body.epochId : undefined
+      const targetMember = requestedMember(store, teamId, targetAppId, epochId)
+      if (!targetMember) {
         res.status(404).json({ success: false, error: 'App is not a member of this team' })
         return
       }
@@ -396,7 +431,8 @@ export function registerTeamRoutes(app: Express): void {
         // make coordination writes AND contact the target.
         const allowed = callerAppIds.some(
           (callerAppId) =>
-            gate.canCoordinationWrite(teamId, callerAppId) && gate.canContact(teamId, callerAppId, targetAppId),
+            gate.canCoordinationWrite(teamId, callerAppId) && gate.canContact(teamId, callerAppId,
+              epochId ? workMemberPrincipalId(store, teamId, epochId, targetAppId) ?? targetAppId : targetAppId),
         )
         if (!allowed) {
           res.status(403).json({ success: false, error: 'Forbidden' })
@@ -420,19 +456,10 @@ export function registerTeamRoutes(app: Express): void {
         return
       }
       const message = built.message
-      // One chain for send, history and stop (open run epoch → the member's
-      // long-lived chat → the latest epoch even when sealed), so a caller that
-      // omits epochId writes to, reads from and stops the same conversation.
-      // An office where nothing has run yet resolves to none: passed through as
-      // empty, because the service opens the member's long-lived chat itself.
-      // Rejecting it here made a brand-new office unaddressable over HTTP while
-      // the desktop path — same service, same office — worked.
-      const epochId =
-        (typeof req.body?.epochId === 'string' && req.body.epochId
-          ? req.body.epochId
-          : (store.getCurrentEpochForTeam(teamId)?.id ??
-             store.getOpenConversationEpoch(teamId, memberChatKey(targetAppId))?.id ??
-             store.listEpochsByTeam(teamId)[0]?.id)) ?? ''
+      // A member with no conversation yet is reached by opening one first
+      // (POST /api/teams/:teamId/conversations; memberAppId only for a member on
+      // this computer, as one elsewhere cannot be given a one-to-one thread).
+      if (!conversationNamed(req, res, teamId, epochId)) return
 
       // An office credential is a teammate reaching in from their own machine;
       // its absence is the owner using their own remote access. The two look
@@ -454,13 +481,8 @@ export function registerTeamRoutes(app: Express): void {
   })
 
   // POST /api/teams/:teamId/members/:appId/stop — abort the turn one member is
-  // running. Gated exactly like /send: whoever may dispatch work to a member may
-  // stop it, and nobody else.
-  //
-  // An omitted epochId is passed through rather than resolved here: the service
-  // runs the same chain the send and read paths run (open run epoch → the
-  // member's long-lived chat → the latest epoch even when sealed), and resolving
-  // it a second time at this boundary is how the three drift apart.
+  // running in one conversation. Gated exactly like /send: whoever may dispatch
+  // work to a member may stop it, and nobody else.
   app.post('/api/teams/:teamId/members/:appId/stop', async (req: Request, res: Response) => {
     try {
       const teamId = req.params.teamId
@@ -474,8 +496,9 @@ export function registerTeamRoutes(app: Express): void {
         return
       }
 
-      const isMember = store.listMembersByTeam(teamId).some((m) => m.appId === targetAppId)
-      if (!isMember) {
+      const epochId = typeof req.body?.epochId === 'string' ? req.body.epochId : undefined
+      const targetMember = requestedMember(store, teamId, targetAppId, epochId)
+      if (!targetMember) {
         res.status(404).json({ success: false, error: 'App is not a member of this team' })
         return
       }
@@ -490,7 +513,8 @@ export function registerTeamRoutes(app: Express): void {
         const gate = createScopeGate({ store })
         const allowed = callerAppIds.some(
           (callerAppId) =>
-            gate.canCoordinationWrite(teamId, callerAppId) && gate.canContact(teamId, callerAppId, targetAppId),
+            gate.canCoordinationWrite(teamId, callerAppId) && gate.canContact(teamId, callerAppId,
+              epochId ? workMemberPrincipalId(store, teamId, epochId, targetAppId) ?? targetAppId : targetAppId),
         )
         if (!allowed) {
           res.status(403).json({ success: false, error: 'Forbidden' })
@@ -498,8 +522,8 @@ export function registerTeamRoutes(app: Express): void {
         }
       }
 
-      const epochId = typeof req.body?.epochId === 'string' && req.body.epochId ? req.body.epochId : undefined
-      const result = await service.stopMember({ teamId, appId: targetAppId, ...(epochId ? { epochId } : {}) })
+      if (!conversationNamed(req, res, teamId, epochId)) return
+      const result = await service.stopMember({ teamId, appId: targetAppId, epochId })
       res.json({ success: true, data: result })
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
@@ -601,6 +625,18 @@ export function registerTeamRoutes(app: Express): void {
       const projected = projectBoardForCredential(req, req.params.teamId, board.tasks, board.findings, board.activities ?? [])
       res.json({ success: true, data: { ...board, tasks: projected.tasks, findings: projected.findings, activities: projected.activities } })
     } catch (error) {
+      res.json({ success: false, error: (error as Error).message })
+    }
+  })
+
+  app.get('/api/teams/:teamId/epochs/:epochId/roster', async (req: Request, res: Response) => {
+    try {
+      if (!officeGateOk(req, res, req.params.teamId)) return
+      const service = getServiceOrFail(res)
+      if (!service) return
+      res.json({ success: true, data: service.getEpochRoster(req.params.teamId, req.params.epochId) })
+    } catch (error) {
+      console.warn(`[TeamHTTP] Epoch roster read failed team=${req.params.teamId} epoch=${req.params.epochId}:`, (error as Error).message)
       res.json({ success: false, error: (error as Error).message })
     }
   })
@@ -726,8 +762,15 @@ export function registerTeamRoutes(app: Express): void {
     try {
       const service = getServiceOrFail(res)
       if (!service) return
-      await service.runTeam(req.params.teamId, { type: 'http' })
-      res.json({ success: true })
+      const instruction = req.body?.instruction
+      const triggerType = req.body?.trigger?.type ?? 'http'
+      if ((instruction !== undefined && typeof instruction !== 'string') || !['manual', 'http'].includes(triggerType)) {
+        console.warn(`[TeamRoutes] Run arguments rejected: team=${req.params.teamId}`)
+        res.status(400).json({ success: false, error: 'Provide a text instruction and a manual or http trigger.' })
+        return
+      }
+      const data = await service.runTeam(req.params.teamId, { type: triggerType }, instruction)
+      res.json({ success: true, data })
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
     }
@@ -825,10 +868,20 @@ export function registerTeamRoutes(app: Express): void {
   })
 
   // POST /api/teams/:teamId/leave — leave a joined office (control-plane).
-  // Mirrors IPC team:leave-office. PIN-only, same as join.
+  // Mirrors IPC team:leave-office. PIN-only, same as join. Like the IPC, an
+  // optional `appIds` list makes only those members leave; the node stays.
   app.post('/api/teams/:teamId/leave', async (req: Request, res: Response) => {
     try {
-      res.json(await leaveTeamOffice(req.params.teamId))
+      // An unparsed body is not an empty selection: only a truly bodyless
+      // request or an explicit {} can withdraw the whole node.
+      const bodyless = !req.headers['transfer-encoding'] && !Number(req.headers['content-length'])
+      const selection = leaveSelection.safeParse(bodyless && req.body === undefined ? {} : req.body)
+      if (!selection.success) {
+        console.warn('[HTTP] Refused malformed office leave request', { officeId: req.params.teamId })
+        res.status(400).json({ success: false, error: 'Expected an empty object or a non-empty list of member appIds.' })
+        return
+      }
+      res.json(await leaveTeamOffice(req.params.teamId, selection.data.appIds))
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
     }
@@ -865,7 +918,7 @@ export function registerTeamRoutes(app: Express): void {
 }
 
 const POLICY_LIST_KEYS = new Set(['allowedTools', 'allowedSkills', 'bashRules', 'allowedUserMcp'])
-const POLICY_FLAG_KEYS = new Set<string>([...CAPABILITY_MCP_TOGGLES.map((toggle) => toggle.key), 'allowChecks'])
+const POLICY_FLAG_KEYS = new Set<string>([...CAPABILITY_MCP_TOGGLES.map((toggle) => toggle.key), 'allowCollaboration', 'allowChecks'])
 
 /**
  * A delegated policy is persisted as sent and later read as permissions, so a

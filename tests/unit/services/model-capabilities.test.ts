@@ -44,7 +44,7 @@ describe('explicit [1m] suffix opt-in', () => {
   })
 
   it('keeps non-[1m] models on their resolved window', () => {
-    expect(modelCapabilitiesService.resolve('deepseek-chat').contextWindow).toBe(128_000)
+    expect(modelCapabilitiesService.resolve('deepseek-chat').contextWindow).toBe(200_000)
     expect(modelCapabilitiesService.resolve('totally-unknown-model').contextWindow).toBe(200_000)
   })
 
@@ -87,6 +87,141 @@ describe('built-in defaults', () => {
   })
 })
 
+describe('modern family budgets', () => {
+  it.each([
+    'deepseek-future', 'qwen-future', 'kimi-future', 'minimax-future',
+    'grok-future', 'mistral-future', 'llama-future', 'unknown-future'
+  ])('uses 200K / 64K for %s without inventing a model-specific limit', (id) => {
+    expect(modelCapabilitiesService.resolve(id)).toMatchObject({
+      contextWindow: 200_000, maxOutputTokens: 64_000
+    })
+  })
+
+  it.each([
+    ['qwen-max', 32768, 8192],
+    ['kimi-k2', 131072, 32768],
+    ['grok-3', 131072, 16384],
+    ['mistral-large-latest', 200_000, 8192],
+    ['llama-3.3-70b-versatile', 128_000, 32768],
+    ['claude-3-opus-20240229', 200_000, 4096]
+  ])('preserves the known limits of %s', (id, contextWindow, maxOutputTokens) => {
+    expect(modelCapabilitiesService.resolve(id)).toMatchObject({ contextWindow, maxOutputTokens })
+  })
+
+  it('preserves a lower provider limit for an otherwise unknown family member', () => {
+    expect(modelCapabilitiesService.resolve('deepseek-future', undefined, {
+      contextWindow: 128_000, maxOutputTokens: 8192
+    })).toMatchObject({ contextWindow: 128_000, maxOutputTokens: 8192 })
+  })
+
+  it.each([
+    'deepseek-flash', 'deepseek-v4.1-flash', 'deepseek-v4-flash',
+    'deepseek-v4-flash-vision-exp', 'Pro/deepseek-ai/DeepSeek-V4.1-Flash'
+  ])('uses the standard budget and multimodal reasoning capabilities for %s', (id) => {
+    expect(modelCapabilitiesService.resolve(id)).toMatchObject({
+      contextWindow: 200_000, maxOutputTokens: 64_000, vision: true, thinking: true
+    })
+  })
+
+  it('preserves explicit user budgets and capability choices', () => {
+    const id = 'deepseek-v4.1-flash'
+    const override = { contextWindow: 208_000, maxOutputTokens: 8192, vision: false, thinking: false }
+    expect(modelCapabilitiesService.resolve(id, { [id]: override })).toMatchObject(override)
+  })
+})
+
+describe('channel-suffixed model ids', () => {
+  it.each([
+    ['deepseek-v4.1-flash-acme', 200_000, 64_000, true, true],
+    ['deepseek-v4.1-flash-aliyun', 200_000, 64_000, true, true],
+    ['deepseek-v4-flash-0731-aliyun', 200_000, 64_000, true, true],
+    ['deepseek-v4-flash-hs', 200_000, 64_000, true, true],
+    ['deepseek-v4-pro-0813-aliyun', 200_000, 64_000, false, true],
+    ['glm-4.7-aliyun', 200_000, 131_072, false, true],
+    ['glm-5.3-flash-acme', 200_000, 131_072, true, true],
+    ['glm-5.3-flash-zp', 200_000, 131_072, true, true],
+    ['kimi-k2.5-aliyun', 200_000, 65_536, true, true],
+  ])('resolves %s to its known model', (id, contextWindow, maxOutputTokens, vision, thinking) => {
+    expect(modelCapabilitiesService.resolve(id)).toMatchObject({
+      contextWindow, maxOutputTokens, vision, thinking
+    })
+  })
+
+  it.each([
+    'kimi-k2-thinking',
+    'kimi-k2-thinking-turbo',
+    'kimi-k2-turbo-preview',
+    'kimi-k2-0905-preview',
+    'kimi-k2-0905',
+    'kimi-k2-instruct-0905',
+    'moonshotai/Kimi-K2-Instruct-0905',
+  ])('keeps the %s budget of the Kimi family default, not the original K2 entry', (id) => {
+    expect(modelCapabilitiesService.resolve(id)).toMatchObject({
+      contextWindow: 200_000, maxOutputTokens: 64_000, vision: true, thinking: true
+    })
+  })
+
+  it('leaves the original Kimi K2 builds on the K2 entry', () => {
+    expect(modelCapabilitiesService.resolve('kimi-k2-0711-preview')).toMatchObject({
+      contextWindow: 131_072, maxOutputTokens: 32_768
+    })
+  })
+
+  it('takes the longest known name when a shorter one is also a prefix', () => {
+    expect(modelCapabilitiesService.resolve('glm-4.7-flash-acme').thinking).toBe(false)
+    expect(modelCapabilitiesService.resolve('glm-4.7-aliyun').thinking).toBe(true)
+    expect(modelCapabilitiesService.resolve('grok-3-mini-fast').thinking).toBe(true)
+    expect(modelCapabilitiesService.resolve('grok-3-fast').thinking).toBe(false)
+  })
+
+  it('matches only at a dash boundary', () => {
+    // glm-4.7-flashx is a sibling of glm-4.7-flash, not a channel of it.
+    expect(modelCapabilitiesService.resolve('glm-4.7-flashx').thinking).toBe(true)
+    expect(modelCapabilitiesService.resolve('deepseek-v4.1-flashx-acme')).toMatchObject({
+      vision: false, thinking: true
+    })
+  })
+
+  it('answers getPreset for a channel-suffixed id', () => {
+    expect(modelCapabilitiesService.getPreset('deepseek-v4.1-flash-acme')).toMatchObject({
+      contextWindow: 200_000, maxOutputTokens: 64_000, vision: true, thinking: true
+    })
+  })
+
+  it('keeps the built-in defaults for an unmatched id', () => {
+    expect(modelCapabilitiesService.resolve('GLM5.4-hs')).toMatchObject({
+      contextWindow: 200_000, maxOutputTokens: 64_000, thinking: false
+    })
+  })
+
+  it('still lets the gateway\'s own catalog data beat the matched model', () => {
+    expect(modelCapabilitiesService.resolve(
+      'deepseek-v4.1-flash-acme',
+      undefined,
+      { contextWindow: 128_000, maxOutputTokens: 8192 }
+    )).toMatchObject({ contextWindow: 128_000, maxOutputTokens: 8192, vision: true, thinking: true })
+  })
+
+  it('still lets a user override beat the matched model', () => {
+    const id = 'deepseek-v4.1-flash-acme'
+    expect(modelCapabilitiesService.resolve(id, {
+      [id]: { contextWindow: 128_000, thinking: false }
+    })).toMatchObject({ contextWindow: 128_000, vision: true, thinking: false })
+  })
+})
+
+describe('DeepSeek family after the V3 entry cleanup', () => {
+  it.each([
+    ['deepseek-chat', 200_000, 64_000],
+    ['deepseek-reasoner', 200_000, 64_000],
+    ['deepseek-v5', 200_000, 64_000],
+  ])('resolves %s to the V4-like family default', (id, contextWindow, maxOutputTokens) => {
+    expect(modelCapabilitiesService.resolve(id)).toMatchObject({
+      contextWindow, maxOutputTokens, vision: false, thinking: true
+    })
+  })
+})
+
 describe('catalogCapability (provider-declared, live /models data)', () => {
   it('overrides the built-in default for a model with no preset', () => {
     // The reported bug: a custom OpenRouter model id with no bundled preset
@@ -116,18 +251,17 @@ describe('catalogCapability (provider-declared, live /models data)', () => {
     }
   })
 
-  // Catalog data fills what nothing else knows; it does not restate curated
-  // ones. Many OpenAI-compatible proxies report one blanket limit for every
-  // model they front, so letting that outrank a deliberate per-model entry
-  // would silently downgrade a known model to the proxy's house number.
-  it('loses to a built-in exact preset', () => {
+  // The account's server knows its own deployment; a preset is Halo's guess
+  // about the bare id, so the server's value wins even over an exact entry.
+  it('outranks a built-in exact preset', () => {
+    expect(modelCapabilitiesService.getPreset('glm-5.3-flash')).not.toBeNull()
     const cap = modelCapabilitiesService.resolve(
-      'deepseek-chat',
+      'glm-5.3-flash',
       undefined,
       { contextWindow: 999_000, maxOutputTokens: 4096 }
     )
-    expect(cap.contextWindow).toBe(modelCapabilitiesService.getPreset('deepseek-chat')!.contextWindow)
-    expect(cap.maxOutputTokens).toBe(8192)
+    expect(cap.contextWindow).toBe(999_000)
+    expect(cap.maxOutputTokens).toBe(4096)
   })
 
   it('loses to an explicit user override for the same field', () => {
@@ -170,11 +304,11 @@ describe('resolve() result isolation and vision ownership', () => {
   // shared preset table entry would let one caller's edit corrupt the table
   // for the whole process.
   it('never hands back the shared preset object', () => {
-    const preset = modelCapabilitiesService.getPreset('deepseek-chat')!
-    const cap = modelCapabilitiesService.resolve('deepseek-chat')
+    const preset = modelCapabilitiesService.getPreset('glm-5.3-flash')!
+    const cap = modelCapabilitiesService.resolve('glm-5.3-flash')
     expect(cap).not.toBe(preset)
     cap.contextWindow = 1
-    expect(modelCapabilitiesService.getPreset('deepseek-chat')!.contextWindow).not.toBe(1)
+    expect(modelCapabilitiesService.getPreset('glm-5.3-flash')!.contextWindow).not.toBe(1)
   })
 
   // The id chain reads allow/blocklist substring signals the preset blob

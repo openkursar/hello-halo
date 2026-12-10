@@ -31,13 +31,13 @@ import { getSpace } from '../../services/space.service'
 import { getHaloDir } from '../../foundation/config.service'
 import { AppManagerStore } from './store'
 import { createAppManagerService } from './service'
-import { reconcileGlobalSkillsLocation } from './skill-sync'
 import { MIGRATION_NAMESPACE, migrations } from './migrations'
-import type { AppManagerService } from './types'
+import type { AppManagerService, ManagedToolSkillInput } from './types'
 
 // Re-export types for consumers
 export type {
   AppManagerService,
+  ManagedToolSkillInput,
   InstalledApp,
   AppStatus,
   RunOutcome,
@@ -52,6 +52,7 @@ export type {
 // Re-export helpers
 export { isBuiltinApp } from './types'
 export { getCapabilityInventory, getPersonConnectionAccess } from './capability-inventory'
+export { isManagedToolSkillRecordId } from './managed-tool-skill'
 
 // Re-export error types
 export {
@@ -78,6 +79,27 @@ let managerInstance: AppManagerService | null = null
  */
 export function getAppManager(): AppManagerService | null {
   return managerInstance
+}
+
+function requireManager(): AppManagerService {
+  if (!managerInstance) throw new Error('App Manager is not initialized')
+  return managerInstance
+}
+
+export async function reconcileManagedToolSkill(input: ManagedToolSkillInput): Promise<string | null> {
+  return requireManager().reconcileManagedToolSkill(input)
+}
+
+export async function removeManagedToolSkill(toolId: string): Promise<void> {
+  await requireManager().removeManagedToolSkill(toolId)
+}
+
+export function listManagedToolSkillIds(): string[] {
+  return requireManager().listManagedToolSkillIds()
+}
+
+export function listManagedToolSkillFolders(include?: (toolId: string) => boolean): string[] {
+  return requireManager().listManagedToolSkillFolders(include)
 }
 
 // ============================================
@@ -156,17 +178,6 @@ export async function initAppManager(
     }
   } catch (err) {
     console.warn('[AppManager] Failed to prune uninstalled apps:', err)
-  }
-
-  // Move global skills stranded at the legacy fixed path (pre-configDirMode
-  // writes) into the directory the SDK reads. No-op in the default mode.
-  try {
-    reconcileGlobalSkillsLocation(
-      service.listApps({ spaceId: null, type: 'skill' }),
-      getSpacePath
-    )
-  } catch (err) {
-    console.warn('[AppManager] Failed to reconcile global skills location:', err)
   }
 
   const duration = performance.now() - start

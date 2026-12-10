@@ -42,6 +42,7 @@ import { Popover, PopoverTrigger, PopoverContent } from '../ui/Popover'
 import { parse as parseYaml } from 'yaml'
 import { useAppStore } from '../../stores/app.store'
 import { useAppsStore } from '../../stores/apps.store'
+import { pickableDigitalHumans } from '../../utils/people-model'
 import { useAppsPageStore } from '../../stores/apps-page.store'
 import { useNotificationStore } from '../../stores/notification.store'
 import { useTranslation } from '../../i18n'
@@ -52,6 +53,8 @@ import type { StoreAppDetail } from '../../../shared/store/store-types'
 import {
   processMdFile,
   processZipFile,
+  processDirectoryEntry,
+  processFileListAsFolder,
   parseSkillFiles,
   parseMd,
   type ParsedSkill,
@@ -67,6 +70,7 @@ import { readDirectoryEntryToMap, readFileListToMap } from '../apps/file-read-ut
 import { FileImportZone } from '../apps/FileImportZone'
 import { AppTypeIcon } from './AppTypeIcon'
 import { AuthorField } from './AuthorField'
+import { signInToStore } from './store-sign-in'
 import { loadStoredAuthor, saveAuthor } from './publish-author'
 import { publishDraftKey, loadPublishDraft, savePublishDraft, clearPublishDraft } from './publish-draft'
 import { useStoreCategories, categoryDisplay } from '../../hooks/useStoreCategories'
@@ -74,6 +78,9 @@ import { useStoreCapabilities } from '../../hooks/useStoreCapabilities'
 import { useDebouncedValue } from '../../hooks/useDebouncedValue'
 import { compareDotVersions, suggestNextVersion } from '../../../shared/store/version-compare'
 import { useAssociatedSkills } from '../../hooks/useAssociatedSkills'
+import { UndeclaredSkillsNotice } from './UndeclaredSkillsNotice'
+import { withDeclaredSkills } from '../../../shared/apps/skill-references'
+import { ensureSkillMdName } from '../../../shared/skill-frontmatter'
 import { runPublishPreflight, type PreflightFinding } from './publish-preflight'
 
 // ────────────────────────────────────────────────
@@ -85,6 +92,8 @@ type ShareSource = 'installed' | 'import'
 
 /** A staged spec ready for publish (parsed but not yet installed) */
 interface StagedSpec {
+  /** Identifies one import; kept when the staged spec is edited in place. */
+  importId: number
   spec: AppSpec
   /** Display label for the preview card */
   label: string
@@ -92,6 +101,9 @@ interface StagedSpec {
   origin: 'file' | 'folder'
   /** Skill-only: extra files keyed by relative path */
   skillFiles?: Record<string, string>
+  /** Skill-only: SKILL.md declares no `name`, so the command name was only a
+   * file/folder-name fallback and follows the publish name instead. */
+  commandFollowsName?: boolean
   /** Digital-human-only: skills bundled inside the imported package. They are
    * installed alongside the DH at publish time and can be co-listed. */
   bundledSkills?: BundledSkill[]
@@ -139,6 +151,9 @@ interface ReviewFinding {
  * the accepted-format copy, which is translated and names every format. */
 class UnsupportedImport extends Error {}
 
+/** Source of `StagedSpec.importId`. */
+let importCount = 0
+
 // Seeds the digital-human chooser card cycles through — each renders a distinct
 // generated avatar (same style as the home page), one per second.
 const DIGITAL_HUMAN_SEEDS = ['aria', 'nova', 'sol', 'iris', 'max', 'echo', 'luna', 'pip']
@@ -166,6 +181,7 @@ export interface ShareToStoreDialogProps {
    * a detail page's Share action routes into the unified publish flow). */
   initialType?: ShareType
   initialAppId?: string
+  initialSpec?: SkillSpec
   /** Opening surface, for publish telemetry attribution. */
   entry?: PublishEntry
   /** The listing being updated, when the dialog was opened from an existing
@@ -193,7 +209,7 @@ export interface RepublishTarget {
 // Component
 // ────────────────────────────────────────────────
 
-export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, republishTarget }: ShareToStoreDialogProps) {
+export function ShareToStoreDialog({ onClose, initialType, initialAppId, initialSpec, entry, republishTarget }: ShareToStoreDialogProps) {
   const republish = !!republishTarget
   // Read as values, not as an object: the freshness effect below would otherwise
   // key on the prop's identity and re-request on every render of a caller that
@@ -204,6 +220,7 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
   const targetCommandName = republishTarget?.commandName
   const { t } = useTranslation()
   const apps = useAppsStore(s => s.apps)
+  const updateAppSpec = useAppsStore(s => s.updateAppSpec)
   const showToast = useNotificationStore(s => s.show)
   // Post-publish "View" jumps to My Publications so the creator can see the
   // freshly-listed entry. This dialog can be opened from outside StorePage
@@ -225,9 +242,9 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
   // A brief type-choice step precedes the form; picking a type prefills it (and
   // it stays switchable inside the form). A caller-supplied type or app skips
   // straight to the form (e.g. republishing a known publication).
-  const [step, setStep] = useState<'type' | 'form'>(initialAppId || initialType ? 'form' : 'type')
-  const [type, setType] = useState<ShareType>(initialType ?? 'automation')
-  const [source, setSource] = useState<ShareSource>('installed')
+  const [step, setStep] = useState<'type' | 'form'>(initialSpec || initialAppId || initialType ? 'form' : 'type')
+  const [type, setType] = useState<ShareType>(initialSpec?.type ?? initialType ?? 'automation')
+  const [source, setSource] = useState<ShareSource>(initialSpec ? 'import' : 'installed')
 
   // Installed source state
   const installedOfType = useMemo(
@@ -246,7 +263,9 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
   }, [type])
 
   // File / folder source state
-  const [staged, setStaged] = useState<StagedSpec | null>(null)
+  const [staged, setStaged] = useState<StagedSpec | null>(() => initialSpec
+    ? { importId: ++importCount, spec: initialSpec, label: initialSpec.display_name ?? initialSpec.name, origin: 'folder', skillFiles: initialSpec.skill_files }
+    : null)
   const [parseError, setParseError] = useState<string | null>(null)
   const [parsing, setParsing] = useState(false)
 
@@ -277,13 +296,12 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
     return () => { cancelled = true }
   }, [isAccountIdentity])
 
-  // Sign in from inside the dialog (system-browser OAuth), then reveal the form.
+  // Sign in from inside the dialog, then reveal the form.
   const handleSignIn = useCallback(async () => {
     if (signingIn) return
     setSigningIn(true)
     try {
-      const res = await api.storeEnsureSignedIn()
-      if (res.success && res.data) {
+      if (await signInToStore()) {
         const idRes = await api.storeGetIdentity()
         const uid = idRes.success ? idRes.data?.uid : undefined
         if (uid) setAuthor(uid)
@@ -312,6 +330,26 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
     ? apps.find(a => a.id === selectedInstalledId)?.spec
     : staged?.spec
   const sourceTags = sourceSpec?.store?.tags
+  // Keyed by value: refreshing the app (e.g. after declaring a dependency)
+  // hands back a new tags array, which must not re-seed what the user typed.
+  const sourceTagsKey = JSON.stringify(sourceTags ?? [])
+
+  // An imported skill whose SKILL.md names nothing takes its command from the
+  // publish name, as the Add Skill form does. Updating an existing listing
+  // keeps that listing's command, since the slug derives from it.
+  const commandFollowsName = source === 'import' && type === 'skill' && !!staged?.commandFollowsName && !targetCommandName
+  const [derivedCommandName, setDerivedCommandName] = useState('')
+  useEffect(() => {
+    setDerivedCommandName('')
+    const trimmed = debouncedName.trim()
+    if (!commandFollowsName || !trimmed) return
+    let cancelled = false
+    void api.appDeriveSkillCommandName(trimmed).then(res => {
+      if (!cancelled && res.success && res.data) setDerivedCommandName(res.data)
+    })
+    return () => { cancelled = true }
+  }, [commandFollowsName, debouncedName])
+  const commandName = (commandFollowsName && derivedCommandName) || sourceSpec?.name
   const sourceCategory = sourceSpec?.store?.category
   // Where a missing dependency gets installed when the author supplies it
   // locally: the source automation's own space (matching the scope
@@ -352,7 +390,7 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
     }
     // Re-seeding a fresh target is not a user edit.
     draftDirty.current = false
-  }, [sourceSpec?.name, sourceSpec?.display_name, sourceSpec?.description, sourceTags, sourceCategory, draft])
+  }, [sourceSpec?.name, sourceSpec?.display_name, sourceSpec?.description, sourceTagsKey, sourceCategory, draft])
 
   // Updating an existing listing: which installed app a publish would actually
   // land on that slug. It runs the same derivation publish does, so the answer
@@ -368,6 +406,14 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
       .then(res => { if (!cancelled && res.success) setPinnedAppId(res.data?.appId ?? null) })
     return () => { cancelled = true }
   }, [targetSlug, type, debouncedAuthor])
+
+  // A digital human built for one temporary collaboration is not offered, unless
+  // it is already chosen or is the one an update of this listing lands on.
+  const offeredInstalled = useMemo(() => {
+    if (type !== 'automation') return installedOfType
+    const pickable = new Set(pickableDigitalHumans(installedOfType).map(a => a.id))
+    return installedOfType.filter(a => pickable.has(a.id) || a.id === selectedInstalledId || a.id === pinnedAppId)
+  }, [installedOfType, type, selectedInstalledId, pinnedAppId])
 
   // Store version of the target slug — the base the suggested version increments
   // from, and what the pre-flight monotonicity check compares against. Null
@@ -432,7 +478,7 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
     // does not overwrite it; otherwise fall back to the suggested version.
     if (draft?.version) { setVersion(draft.version); setVersionTouched(true) }
     else setVersionTouched(false)
-  }, [selectedInstalledId, staged, draft])
+  }, [selectedInstalledId, staged?.importId, draft])
   const suggestedVersion = useMemo(() => {
     const specVersion = sourceSpec?.version?.trim() || '1.0.0'
     if (!storeVersion) return specVersion
@@ -462,6 +508,18 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
     return assoc.missingSkillIds.filter(id => !bundledIds.has(id))
   }, [source, assoc.missingSkillIds, staged])
 
+  // Installed source: written back to the local app. Imported source: only the
+  // staged spec this publish submits.
+  const declareUndeclaredSkills = useCallback(async (ids: string[]) => {
+    if (sourceSpec?.type !== 'automation') return false
+    const requires = withDeclaredSkills(sourceSpec.requires, ids)
+    if (source === 'installed') {
+      return selectedInstalledId ? updateAppSpec(selectedInstalledId, { requires }) : false
+    }
+    setStaged(prev => prev && prev.spec.type === 'automation' ? { ...prev, spec: { ...prev.spec, requires } } : prev)
+    return true
+  }, [source, selectedInstalledId, sourceSpec, updateAppSpec])
+
   const formSkills = useMemo<FormSkill[]>(() => {
     // assoc.skills covers dependencies satisfied by an already-installed skill
     // app — for an imported (not-yet-installed) automation that includes a
@@ -481,8 +539,9 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
         ]
     const missing: FormSkill[] = missingSkillIds.map(id => ({ key: `missing:${id}`, name: id, published: false, missing: true }))
     const storeLinked: FormSkill[] = assoc.storeLinkedSkills.map(s => ({ key: `store:${s.specId}`, name: s.name, published: false, fromStore: true }))
-    return [...resolved, ...storeLinked, ...missing]
-  }, [source, assoc.skills, assoc.storeLinkedSkills, staged, missingSkillIds])
+    const embedded: FormSkill[] = assoc.embeddedSkillIds.map(id => ({ key: `embedded:${id}`, name: id, published: false, declaredBundled: false }))
+    return [...resolved, ...embedded, ...storeLinked, ...missing]
+  }, [source, assoc.skills, assoc.embeddedSkillIds, assoc.storeLinkedSkills, staged, missingSkillIds])
 
   const preflight = useMemo<PreflightFinding[]>(() => {
     if (!sourceSpec) return []
@@ -497,7 +556,9 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
   const [coPublishIds, setCoPublishIds] = useState<string[]>([])
   // Reset co-list selections when the underlying app/import changes so stale
   // keys never leak into a different publish.
-  useEffect(() => { setCoPublishIds([]) }, [source, selectedInstalledId, staged])
+  useEffect(() => { setCoPublishIds([]) }, [source, selectedInstalledId, staged?.importId])
+  const [untickedSkills, setUntickedSkills] = useState<string[]>([])
+  useEffect(() => { setUntickedSkills([]) }, [source, selectedInstalledId, staged?.importId])
 
   useEffect(() => {
     void api.trackEvent('store.publish.open', entry ? { entry } : {})
@@ -520,8 +581,11 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
     savePublishDraft(draftKey, { name, description, version, changelog, category, tags })
   }, [draftKey, name, description, version, changelog, category, tags, submitSuccess])
 
-  // Reset staged when type/source changes
+  // Preserve the opening snapshot; discard it only when the source actually changes.
+  const previousSource = useRef({ type, source })
   useEffect(() => {
+    if (previousSource.current.type === type && previousSource.current.source === source) return
+    previousSource.current = { type, source }
     setStaged(null)
     setParseError(null)
     setSubmitError(null)
@@ -558,8 +622,10 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
       description: parsed.description || `Skill: ${parsed.name}`,
       type: 'skill',
       skill_files: parsed.skillFiles,
+      skill_assets: parsed.skillAssets,
     }
-    setStaged({ spec, label, origin, skillFiles: parsed.skillFiles })
+    const commandFollowsName = !parseMd(parsed.skillFiles['SKILL.md'] ?? '').name
+    setStaged({ importId: ++importCount, spec, label, origin, skillFiles: parsed.skillFiles, commandFollowsName })
   }
 
   const parseAutomationZip = useCallback(async (file: File) => {
@@ -594,14 +660,14 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
     if (spec.type !== 'automation') {
       throw new Error(t('This YAML is not an automation spec (type must be "automation").'))
     }
-    setStaged({ spec, label: file.name, origin: 'file' })
+    setStaged({ importId: ++importCount, spec, label: file.name, origin: 'file' })
   }, [t])
 
   function stageAutomation(result: ZipParseResult, label: string, origin: 'file' | 'folder') {
     // Re-parse yamlContent into an AutomationSpec. parseDigitalHumanZip already
     // validated structure; here we just need the typed object to ship to install.
     const spec = parseYaml(result.yamlContent) as AutomationSpec
-    setStaged({ spec, label, origin, bundledSkills: result.bundledSkills })
+    setStaged({ importId: ++importCount, spec, label, origin, bundledSkills: result.bundledSkills })
   }
 
   // ── Import failure messages ──────────────────
@@ -678,14 +744,18 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
     // Held outside the try so a failure mid-parse can still be classified.
     let files: Record<string, string> = {}
     try {
-      files = await readDirectoryEntryToMap(entry)
-      await stageFolder(files, entry.name)
+      if (type === 'skill') {
+        stageSkill(await processDirectoryEntry(entry), entry.name, 'folder')
+      } else {
+        files = await readDirectoryEntryToMap(entry)
+        await stageFolder(files, entry.name)
+      }
     } catch (err) {
       setParseError(describeFailure(detectAppType(Object.keys(files)), err))
     } finally {
       setParsing(false)
     }
-  }, [stageFolder, describeFailure])
+  }, [type, stageFolder, describeFailure])
 
   const handleFolderList = useCallback(async (fileList: FileList) => {
     setParseError(null)
@@ -693,15 +763,20 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
     setParsing(true)
     let files: Record<string, string> = {}
     try {
-      const read = await readFileListToMap(fileList)
-      files = read.files
-      await stageFolder(files, read.folderName || t('Folder'))
+      if (type === 'skill') {
+        const parsed = await processFileListAsFolder(fileList)
+        stageSkill(parsed, fileList[0]?.webkitRelativePath.split('/')[0] || t('Folder'), 'folder')
+      } else {
+        const read = await readFileListToMap(fileList)
+        files = read.files
+        await stageFolder(files, read.folderName || t('Folder'))
+      }
     } catch (err) {
       setParseError(describeFailure(detectAppType(Object.keys(files)), err))
     } finally {
       setParsing(false)
     }
-  }, [stageFolder, describeFailure, t])
+  }, [type, stageFolder, describeFailure, t])
 
   // ── Submit ───────────────────────────────────
 
@@ -775,7 +850,12 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
           }
           bundledAppIdByKey[`bundled:${b.name}`] = id
         }
-        const installRes = await api.appInstall({ spaceId: sid, spec: staged.spec })
+        let stagedSpec = staged.spec
+        if (commandFollowsName && stagedSpec.type === 'skill') {
+          const derived = await api.appDeriveSkillCommandName(name.trim())
+          if (derived.success && derived.data) stagedSpec = withDeclaredCommandName(stagedSpec, derived.data)
+        }
+        const installRes = await api.appInstall({ spaceId: sid, spec: stagedSpec })
         const installedId = (installRes.data as { appId?: string } | undefined)?.appId
         if (!installRes.success || !installedId) {
           throw new Error(installRes.error ?? t('Install failed before publish.'))
@@ -839,7 +919,7 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
       if (stagingSpaceId) await api.deleteSpace(stagingSpaceId).catch(() => undefined)
       setSubmitting(false)
     }
-  }, [type, source, selectedInstalledId, staged, author, category, version, changelog, name, description, tags, formSkills, coPublishIds, hasBlockingIssue, draftKey, showToast, t, entry, republish])
+  }, [type, source, selectedInstalledId, staged, commandFollowsName, author, category, version, changelog, name, description, tags, formSkills, coPublishIds, hasBlockingIssue, draftKey, showToast, t, entry, republish])
 
   // Post-publish "View": close the dialog and open My Publications so the
   // creator lands on the freshly-listed entry.
@@ -855,10 +935,9 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
     if (signingIn) return
     setSigningIn(true)
     try {
-      // force: the current token was just rejected (401), so re-run OAuth to mint
-      // a fresh one instead of getting the stale token handed back.
-      const res = await api.storeEnsureSignedIn(true)
-      if (res.success && res.data) {
+      // force: the current token was just rejected (401), so a fresh one is
+      // minted instead of getting the stale token handed back.
+      if (await signInToStore(true)) {
         setAuthExpired(false)
         void handleSubmit()
       }
@@ -998,7 +1077,7 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
           {/* Source body */}
           {source === 'installed' ? (
             <InstalledPicker
-              apps={installedOfType}
+              apps={offeredInstalled}
               selectedId={selectedInstalledId}
               onSelect={id => { setSelectedInstalledId(id); clearInvalid('source') }}
               type={type}
@@ -1057,9 +1136,9 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
                   onChange={e => { draftDirty.current = true; setName(e.target.value); clearInvalid('name'); setSubmitError(null) }}
                   className={`w-full px-3 py-2 text-[13px] bg-muted/40 border rounded-lg focus:outline-none focus:ring-1 focus:ring-primary text-foreground ${invalid.has('name') ? 'border-red-400 ring-1 ring-red-400/40' : 'border-border-soft'}`}
                 />
-                {type === 'skill' && sourceSpec?.name && (
+                {type === 'skill' && commandName && (
                   <p className="text-[11px] text-muted-foreground">
-                    {t('Command')} <span className="font-mono">/{sourceSpec.name}</span>
+                    {t('Command')} <span className="font-mono">/{commandName}</span>
                   </p>
                 )}
               </div>
@@ -1170,11 +1249,27 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
 
           {/* Associated skills — always submitted with the digital human; only the
               "list separately" toggle is the creator's choice. */}
-          {!submitSuccess && formSkills.length > 0 && (
+          {!submitSuccess && sourceSpec?.type === 'automation' && (
             <div className="space-y-2">
               <FormSection>{t('Associated Skills')}</FormSection>
               <div className="rounded-xl bg-background p-4 space-y-4">
 
+              {formSkills.length === 0 && assoc.undeclaredSkillIds.length === 0 && (
+                <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                  {assoc.status === 'loading' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {assoc.status === 'loading'
+                    ? t('Checking associated skills...')
+                    : assoc.status === 'error'
+                      ? t('Could not check associated skills.')
+                      : t('No associated skills: no skill dependencies declared.')}
+                </p>
+              )}
+
+              {assoc.undeclaredSkillIds.length > 0 && (
+                <UndeclaredSkillsNotice skillIds={assoc.undeclaredSkillIds} unticked={untickedSkills} onUntickedChange={setUntickedSkills} onDeclare={declareUndeclaredSkills} />
+              )}
+
+              {formSkills.length > 0 && (
               <div className="flex flex-col gap-1.5">
                 <div className="flex flex-col divide-y divide-border-soft rounded-lg border border-border-soft overflow-hidden bg-background">
                   {formSkills.map(skill => (
@@ -1187,6 +1282,7 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
                       declaredBundled={skill.declaredBundled}
                       missing={skill.missing}
                       fromStore={skill.fromStore}
+                      coListable={!!(skill.appId || skill.bundled)}
                       installSpaceId={missingSkillInstallSpaceId}
                     />
                   ))}
@@ -1195,6 +1291,7 @@ export function ShareToStoreDialog({ onClose, initialType, initialAppId, entry, 
                   {t('These skills are submitted together with this digital human. Turn on "List separately" to also publish the skill as its own entry in the store\'s Skill list; otherwise it stays a private capability of the digital human and is not listed on its own.')}
                 </p>
               </div>
+              )}
               </div>
             </div>
           )}
@@ -1359,12 +1456,15 @@ interface BundledSkillItemProps {
   /** Already resolves from a configured registry under its own listing — not
    * packaged with this DH. No co-list toggle (nothing local to co-publish). */
   fromStore?: boolean
+  /** False for a skill folder with no installed app: it is embedded, but there
+   * is nothing to publish as its own entry. */
+  coListable?: boolean
   /** Space a locally-supplied fix for a `missing` dependency installs into —
    * the source automation's own space, or global (null) when imported. */
   installSpaceId?: string | null
 }
 
-function BundledSkillItem({ name, published, coListed, onToggle, declaredBundled = true, missing = false, fromStore = false, installSpaceId = null }: BundledSkillItemProps) {
+function BundledSkillItem({ name, published, coListed, onToggle, declaredBundled = true, missing = false, fromStore = false, coListable = true, installSpaceId = null }: BundledSkillItemProps) {
   const { t } = useTranslation()
   return (
     <div className="flex items-center gap-2.5 px-3 py-2.5 bg-background text-[13px]">
@@ -1372,7 +1472,7 @@ function BundledSkillItem({ name, published, coListed, onToggle, declaredBundled
         <span className={`truncate ${missing ? 'text-red-400' : 'text-foreground'}`}>{name}</span>
         {missing && (
           <span className="text-[11px] text-red-400/80">
-            {t('Not installed and not resolvable from a registry — publish will fail until this is resolved.')}
+            {t('Not installed, not resolvable from a registry, or its SKILL.md cannot be read — publish will fail until this is resolved.')}
           </span>
         )}
         {fromStore && (
@@ -1401,12 +1501,12 @@ function BundledSkillItem({ name, published, coListed, onToggle, declaredBundled
         <span className="flex-shrink-0 inline-flex items-center whitespace-nowrap px-1.5 py-px rounded text-[10.5px] leading-4 font-medium bg-app-skill/10 text-app-skill">
           {t('Already listed')}
         </span>
-      ) : (
+      ) : coListable ? (
         <>
           <span className="flex-shrink-0 text-[11px] text-muted-foreground whitespace-nowrap">{t('List separately')}</span>
           <Switch checked={coListed} onCheckedChange={onToggle} size="sm" />
         </>
-      )}
+      ) : null}
     </div>
   )
 }
@@ -1444,6 +1544,7 @@ function MissingSkillInstallButton({ depId, spaceId }: MissingSkillInstallButton
         description: parsed.description || depId,
         type: 'skill',
         skill_files: parsed.skillFiles,
+        skill_assets: parsed.skillAssets,
       }
       const appId = await installApp(spaceId, spec)
       if (!appId) throw new Error(t('Install failed.'))
@@ -1471,7 +1572,7 @@ function MissingSkillInstallButton({ depId, spaceId }: MissingSkillInstallButton
   const handleDirEntry = useCallback(async (entry: FileSystemDirectoryEntry) => {
     setError('')
     try {
-      await install(parseSkillFiles(await readDirectoryEntryToMap(entry), entry.name))
+      await install(await processDirectoryEntry(entry))
     } catch (err) {
       setError(err instanceof Error ? err.message : t('Failed to read folder'))
     }
@@ -1480,8 +1581,7 @@ function MissingSkillInstallButton({ depId, spaceId }: MissingSkillInstallButton
   const handleFolderList = useCallback(async (fileList: FileList) => {
     setError('')
     try {
-      const { files, folderName } = await readFileListToMap(fileList)
-      await install(parseSkillFiles(files, folderName))
+      await install(await processFileListAsFolder(fileList))
     } catch (err) {
       setError(err instanceof Error ? err.message : t('Failed to read folder'))
     }
@@ -1510,6 +1610,14 @@ function MissingSkillInstallButton({ depId, spaceId }: MissingSkillInstallButton
       </PopoverContent>
     </Popover>
   )
+}
+
+/** A staged skill renamed to `commandName`, with SKILL.md declaring it so the
+ * published package carries the same command it installs under. */
+function withDeclaredCommandName(spec: SkillSpec, commandName: string): SkillSpec {
+  const skillMd = spec.skill_files?.['SKILL.md']
+  if (skillMd === undefined) return { ...spec, name: commandName }
+  return { ...spec, name: commandName, skill_files: { ...spec.skill_files, 'SKILL.md': ensureSkillMdName(skillMd, commandName) } }
 }
 
 interface TagInputProps {
@@ -1751,7 +1859,9 @@ interface StagedPreviewProps {
 function StagedPreview({ staged, onClear }: StagedPreviewProps) {
   const { t } = useTranslation()
   const Icon = staged.origin === 'folder' ? FolderOpen : staged.label.toLowerCase().endsWith('.zip') || staged.label.toLowerCase().endsWith('.dhpkg') ? Archive : FileText
-  const fileCount = staged.skillFiles ? Object.keys(staged.skillFiles).length : undefined
+  const fileCount = staged.spec.type === 'skill'
+    ? Object.keys(staged.spec.skill_files ?? {}).length + Object.keys(staged.spec.skill_assets ?? {}).length
+    : undefined
 
   return (
     <div className="flex items-start gap-3 p-3 bg-muted/40 rounded-lg border border-border-soft">

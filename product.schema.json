@@ -24,6 +24,11 @@
       "pattern": "^[a-z][a-z0-9-]*$",
       "examples": ["halo", "halo-enterprise"]
     },
+    "deepLinkScheme": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9+.-]*$",
+      "description": "OS deep-link protocol owned by this product. Side-by-side builds must use different schemes. Defaults to halo."
+    },
     "trayIconDir": {
       "type": "string",
       "description": "Custom system tray icon directory, relative to product.json. Lets a brand build ship its own tray icon set (trayTemplate.png, trayTemplate@2x.png, tray-16.png, tray-16@2x.png, tray-24.png, tray-24@2x.png; optionally tray-win-color.ico for Windows and tray-color.png / tray-color@2x.png for Linux). Defaults to 'resources/tray' when omitted.",
@@ -45,7 +50,7 @@
       "properties": {
         "provider": {
           "type": "string",
-          "enum": ["github", "generic"],
+          "enum": ["github", "generic", "disabled"],
           "description": "Update provider type"
         },
         "url": {
@@ -151,6 +156,14 @@
                   }
                 }
               },
+              "preferredModels": {
+                "type": "array",
+                "description": "Model ids in order of preference. Before any list has been read, a new account offers these ids and starts on the first; once the key's live model list arrives it starts on the first one the list contains, and the list shows them first. Ids the list does not contain are ignored.",
+                "items": { "type": "string" }
+              },
+              "accountName": {
+                "description": "Localized name a new account gets (string or { \"en\": ..., \"zh-CN\": ... }). Defaults to the entry's displayName; set it when that title reads badly as an account name."
+              },
               "docs": {
                 "type": "object",
                 "description": "Optional documentation link shown in the form.",
@@ -176,6 +189,27 @@
       "type": "string",
       "description": "iCalendar holiday calendar behind digital-human schedules set to run on mainland China working days only (holidays and make-up workdays included). Omit to use the built-in public calendar; builds whose machines cannot reach it point this at their own copy, which must carry the same special-day markers. An empty string provides no calendar: such schedules then skip their runs and tell the user why.",
       "examples": ["https://intranet.example.com/holidays/cn.ics"]
+    },
+    "claudeCodeDownloadSource": {
+      "type": "object",
+      "description": "Default download source for installing Claude Code from Settings: a mirror with the official release layout (<baseUrl>/<version>/manifest.json and <baseUrl>/<version>/<platform>/claude). Offered beside the official source and preselected; a source the user chooses still wins. It must carry at least the version Halo recommends. Omit to offer the official source only.",
+      "properties": {
+        "name": { "type": "string", "description": "Name shown in the source list." },
+        "baseUrl": { "type": "string", "description": "HTTP or HTTPS base URL without credentials, query or fragment." }
+      },
+      "required": ["baseUrl"],
+      "additionalProperties": false,
+      "examples": [{ "name": "Intranet mirror", "baseUrl": "http://mirror.example.com/claude-code-releases" }]
+    },
+    "codexDownloadSource": {
+      "type": "object",
+      "description": "Default npm-compatible registry for explicitly installing Codex from Settings. Offered beside the official registry and preselected; a source the user chooses still wins. Metadata and tarball URLs must be reachable on the intended network. No fallback to another registry occurs.",
+      "properties": {
+        "name": { "type": "string", "description": "Name shown in the source list." },
+        "baseUrl": { "type": "string", "description": "HTTP or HTTPS npm registry base URL with an optional path prefix, without credentials, query or fragment." }
+      },
+      "required": ["baseUrl"],
+      "additionalProperties": false
     },
     "officialContent": {
       "type": "object",
@@ -218,17 +252,33 @@
       },
       "required": ["mode"]
     },
+    "networkPolicy": {
+      "type": "object",
+      "description": "Network routing defaults (enterprise/custom builds only), for a deployment whose intranet is reached directly and whose public services are reachable only through an egress proxy. Omit for open-source builds — the proxy then covers every host.",
+      "properties": {
+        "proxyOnly": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Server-mode routing for requests made by Halo: unlisted hosts go direct unless an account requires a proxy. Accepts exact hosts, subdomain patterns, host:port and IP ranges. For child processes Halo can only add known model and MCP endpoints to NO_PROXY; other destinations follow the child client. Chromium uses its own browser proxy settings. This is not an egress security boundary. config.json network.proxyOnly or HALO_PROXY_ONLY overrides the product default."
+        },
+        "imScanViaProxy": {
+          "type": "boolean",
+          "description": "When true, WeCom bot QR-code sign-in takes the IM route (the proxy unless IM channels are set to connect directly). Omit/false to connect directly (default)."
+        }
+      },
+      "additionalProperties": false
+    },
     "telemetry": {
       "type": "object",
       "description": "Self-hosted telemetry configuration (enterprise/custom builds only). Endpoint and apiKey ship inside the package (user-readable) — per-variant configuration, not secrets; keep them committed in the variant repo. Omit the whole block for open-source builds — the provider stays disabled and every sensitive field is dropped by default.",
       "properties": {
         "endpoint": {
           "type": "string",
-          "description": "Base URL of the telemetry backend. Client sends POST {endpoint}/v1/events. Empty or omitted disables the provider."
+          "description": "Base URL of the telemetry backend. Client sends POST {endpoint}/v1/events. Empty or omitted disables the provider. In server mode (HALO_SERVER_MODE) HALO_TELEMETRY_ENDPOINT takes precedence, so one container image can receive its backend at deploy time."
         },
         "apiKey": {
           "type": "string",
-          "description": "Bearer token sent with each batch. Spam filtering only — extractable from the shipped package, so real protection must be server-side (rate limiting, rotation)."
+          "description": "Bearer token sent with each batch. Spam filtering only — extractable from the shipped package, so real protection must be server-side (rate limiting, rotation). In server mode HALO_TELEMETRY_API_KEY takes precedence."
         },
         "allowedSensitiveFields": {
           "type": "array",
@@ -293,6 +343,164 @@
           "type": "array",
           "items": { "type": "string", "minLength": 1 },
           "description": "Command-basename blacklist for stdio-transport MCP servers. Each entry is matched case-insensitively against the basename of mcp_server.command with any .exe suffix stripped (so 'rm' matches both '/usr/bin/rm' and 'C:\\Windows\\rm.exe'). Matching installs are rejected with HTTP 403 / IPC error code MCP_COMMAND_BLOCKED at install time and skipped at runtime if a previously installed entry becomes blacklisted later. SSE / streamable-http transports have no command field and are unaffected. Omit or set to an empty array for no enforcement (open-source default)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "enterpriseIdentity": {
+      "type": "object",
+      "description": "Organization sign-in (enterprise builds only): short-lived credentials for bound command-line tools, and when configured the built-in browser's sign-in, model accounts and the person's mailbox. Unrelated to identityProvider. The provider module is loaded on first use; bound tools receive a credential in their own process only while the user is signed in. Omit for no organization sign-in.",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Provider module path relative to product.json; it exports a get...Provider() function implementing EnterpriseIdentityProvider (src/shared/interfaces/enterprise-identity-provider.ts)."
+        },
+        "name": {
+          "description": "Display name of the sign-in, shown in Settings and beside the composer.",
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            { "type": "object", "additionalProperties": { "type": "string" } }
+          ]
+        },
+        "toolCredentials": {
+          "type": "array",
+          "description": "Tools that receive a credential while the user is signed in. Only versions shipped with the build or installed from the enterprise catalog are bound.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "toolId": { "type": "string", "minLength": 1 },
+              "capability": { "type": "string", "minLength": 1, "description": "Session capability required, e.g. intranet." },
+              "audience": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "description": "Audience the provider issues the credential for." },
+              "env": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$", "description": "Variable the tool reads the credential from." },
+              "staticEnv": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Fixed non-secret variables, such as the server address." }
+            },
+            "required": ["toolId", "capability", "audience", "env"],
+            "additionalProperties": false
+          }
+        },
+        "modelAccounts": {
+          "type": "array",
+          "description": "Model accounts that come with this sign-in. Halo offers the sign-in in place of each listed provider's own login and shows the account as part of the sign-in, under the sign-in's `name`, which is then required. Declare one: the organization card presents the first account only.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "aiSourceType": { "type": "string", "minLength": 1, "description": "authProviders[].type whose account this sign-in provides." },
+              "capability": { "type": "string", "minLength": 1, "description": "Session capability that grants the account, e.g. model." },
+              "audience": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "description": "Audience the provider issues the account credential for." },
+              "label": {
+                "description": "Name the organization card lists this account under, after the capabilities, with whether it is connected. Omit to leave the account off that list.",
+                "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }]
+              },
+              "description": {
+                "description": "One short line shown under the label on what the account offers.",
+                "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }]
+              },
+              "signedOutDescription": {
+                "description": "Shown in place of `description` while signed out.",
+                "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }]
+              },
+              "requirement": {
+                "description": "What is needed to access the account, shown only while signed out.",
+                "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }]
+              },
+              "icon": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,31}$",
+                "description": "Generic icon beside the label: server, mail, sparkles or briefcase; other names show a neutral icon."
+              },
+              "directSignIn": {
+                "type": "object",
+                "description": "Lets people without the organization identity sign in to this account directly. The sign-in page offers it as another way in.",
+                "properties": {
+                  "label": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "additionalProperties": { "type": "string" } }] },
+                  "description": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "additionalProperties": { "type": "string" } }] }
+                },
+                "required": ["label"],
+                "additionalProperties": false
+              }
+            },
+            "required": ["aiSourceType", "capability", "audience"],
+            "additionalProperties": false
+          }
+        },
+        "mail": {
+          "type": "object",
+          "description": "The signed-in person's own mailbox on the organization's mail servers. The provider supplies its address and password through mailbox(); Halo keeps only the address, offers the mailbox to the AI's email tools beside the person's own settings and never writes it into the email settings. Omit when the sign-in brings no mailbox.",
+          "properties": {
+            "capability": { "type": "string", "minLength": 1, "description": "Session capability that grants the mailbox, e.g. mail." },
+            "imap": {
+              "type": "object",
+              "description": "IMAP server, always TLS.",
+              "properties": {
+                "host": { "type": "string", "pattern": "^[A-Za-z0-9.-]{1,253}$" },
+                "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+              },
+              "required": ["host", "port"],
+              "additionalProperties": false
+            },
+            "smtp": {
+              "type": "object",
+              "properties": {
+                "host": { "type": "string", "pattern": "^[A-Za-z0-9.-]{1,253}$" },
+                "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                "secure": { "type": "boolean" }
+              },
+              "required": ["host", "port", "secure"],
+              "additionalProperties": false
+            },
+            "caldavUrl": { "type": "string", "pattern": "^https://", "description": "CalDAV URL; {host} (the SMTP host), {email} and {username} are filled in. Without it the calendar tools say no calendar is set up." },
+            "tlsCiphers": { "type": "string", "maxLength": 1024 },
+            "refusal": {
+              "type": "object",
+              "description": "What the mailbox row in Settings and the AI say when the mail server does not accept the sign-in, in place of Halo's generic sentence (\"The mail server did not accept your organization sign-in. If your mailbox has a separate password for mail clients, enter it here.\"), with an optional help link. Omit to use the generic sentence. An invalid block is ignored on its own.",
+              "properties": {
+                "description": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }] },
+                "docs": {
+                  "type": "object",
+                  "properties": {
+                    "url": { "type": "string", "pattern": "^https://\\S+$" },
+                    "label": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }] }
+                  },
+                  "required": ["url"],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["description"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["capability", "imap", "smtp"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["provider"],
+      "dependencies": { "modelAccounts": ["name"] },
+      "additionalProperties": false
+    },
+    "cliTools": {
+      "type": "object",
+      "properties": {
+        "supportFiles": {
+          "type": "array",
+          "maxItems": 32,
+          "description": "Non-secret deployment files copied beside the payload of every managed CLI package. Registered external programs are not affected.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "source": { "type": "string", "minLength": 1, "maxLength": 512, "description": "Regular file (at most 1 MiB), relative to product.json, with no symlink segments." },
+              "target": { "type": "string", "minLength": 1, "maxLength": 512, "description": "Normalized path relative to the tool version root, using forward slashes; package paths are reserved." }
+            },
+            "required": ["source", "target"],
+            "additionalProperties": false
+          }
+        },
+        "browserHost": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "description": "Ids of command-line tools whose programs use the session's built-in browser through the browser program host. A session gets the host's endpoint, token and state directories only while one of these tools is installed and usable; omit it and no session gets them.",
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 }
         }
       },
       "additionalProperties": false

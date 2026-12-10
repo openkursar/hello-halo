@@ -238,9 +238,11 @@ export function convertAnthropicMessagesToOpenAIChat(
         .map((b) => (b as any).thinking as string)
         .join('\n')
 
+      // null only beside tool_calls: providers such as GLM answer every later
+      // turn with nothing after an assistant message that has neither.
       const assistantMessage: OpenAIChatAssistantMessage = {
         role: 'assistant',
-        content: text || null // OpenAI expects null for pure tool_calls
+        content: text || (toolUseBlocks.length > 0 ? null : '')
       }
 
       if (thinkingText) {

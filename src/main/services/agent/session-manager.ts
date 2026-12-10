@@ -1,3 +1,8 @@
+import { NativeSessionResumeError, isNativeSessionResumeError } from '../../../shared/types/engine-session'
+import { prepareConversationContinuation, resolveConversationEngine } from './engine-routing'
+import { prependEngineHandoff } from './engine-handoff'
+import { isEngineId, type EngineId } from '../../../shared/types/engine'
+import { bindSinkToEngine } from './turn-sink'
 /**		      	    				  	  	  	 		 		       	 	 	         	 	    					 
  * Agent Module - Session Manager
  *
@@ -10,11 +15,11 @@
 
 import path from 'path'
 import os from 'os'
-import { existsSync, copyFileSync, mkdirSync } from 'fs'
 import { app } from 'electron'
 import { createSession, getActiveEngine } from './resolved-sdk'
 import { onApiConfigChange, getCredentialsGeneration, type ApiConfigChange } from '../../foundation/config.service'
 import { getConversation } from '../conversation.service'
+import type { McpAppChange } from '../app-bridge'
 import type {
   V2SDKSession,
   V2SessionInfo,
@@ -26,26 +31,34 @@ import {
   getApiCredentialsForSelection,
   getDbMcpServers
 } from './helpers'
-import { isImSessionKey } from '../../../shared/apps/im-keys'
+import { isImSessionKey, isSpaceConversationId } from '../../../shared/apps/im-keys'
 import { purgeStaleMcpOAuth } from './mcp-auth-state'
 import { onMcpServerRecovered } from './mcp-manager'
 import { emitAgentEvent } from './events'
 import { registerProcess, unregisterProcess, getCurrentInstanceId } from '../health'
-import { resolveCredentialsForSdk, buildUserSessionSdkOptions, computeCredentialsFingerprint, computeSessionInputsFingerprint, getSdkSourceId } from './sdk-config'
+import { captureToolsetExecutionOptions, resolveCredentialsForSdk, buildUserSessionSdkOptions, computeCredentialsFingerprint, computeSessionInputsFingerprint, delegatedModelPolicyFingerprint, getSdkSourceId } from './sdk-config'
+import { applySessionHostEnvironment } from './session-host-env'
+import { captureDelegatedModelContext, getSessionDelegatedModelContext } from './delegated-model'
 import { resolveSpaceMemorySession } from './space-memory'
 import { applySessionReasoningEffort, pickReasoningEffort } from './reasoning-effort'
 import { startConsumer, type ConsumerHandle, type ConsumerContext } from './session-consumer'
 import { createConversationSink } from './conversation-sink'
-import { hasActiveTeamTasks } from './subagent-handler'
-import { setSessionInvalidator, buildCreationTimeServers } from './toolsets/broker'
+import { setSessionInvalidator, buildCreationTimeServers, publishToolsetContextMode, automaticToolsetsKey } from './toolsets/broker'
+import type { ToolsetContextMode } from './toolsets/types'
+import { getMcpContextAppIds, usesOnDemandToolLoading } from './tool-discovery'
 import { buildToolsetSection } from './toolsets/capability-index'
-import { dropConversationState, getOpenToolsets } from './toolsets/state'
+import { dropConversationState } from './toolsets/state'
 import { applyGoalDraft } from './goal/draft'
-import { HALO_API_TOOLSET_ID } from '../api-ref'
 import { resolveConversationKnowledgeBases, resolveConversationKnowledgeBaseIds } from './knowledge-context'
 import { appendToSystemPrompt, buildKnowledgeSection } from './system-prompt'
 import { assertWorkingDirCurrent } from './working-dir'
+import { prepareStoredSession } from './stored-session'
 import type { KBReference } from '../../../shared/types/tlon'
+import { getQuestionConversationsForSpace, rejectQuestionsForConversation, rejectQuestionsForSpace } from './permission-handler'
+import {
+  assertSpaceOperationCurrent, beginSpaceOperationMaintenance, getSpaceOperationConversationIds, hasSpaceOperations,
+  recordMaintenanceCleanup, retainSpaceCleanup, runSpaceOperation, waitForSessionCleanup, withDrainTimeout,
+} from './space-maintenance'
 
 /**
  * Mask a secret for a diagnostic log line: report presence + length only, never
@@ -109,7 +122,7 @@ function computeKnowledgeFingerprint(resolvedKbIds?: string[], workDir?: string)
  * credential change); a no-op when no session exists yet, since creation will
  * read the current state anyway.
  */
-function requestSessionRebuild(conversationId: string, reason = 'session rebuild'): void {
+export function requestSessionRebuild(conversationId: string, reason = 'session rebuild'): void {
   const info = v2Sessions.get(conversationId)
   if (!info) {
     // Session mid-creation: it is being seeded with the pre-change state, so flag
@@ -142,12 +155,6 @@ function requestSessionRebuild(conversationId: string, reason = 'session rebuild
   // consumer breaks after the turn and the next sendMessage rebuilds.
   const consumer = consumers.get(conversationId)
   if (consumer?.isRunning && consumer.getActiveSessionState()) {
-    pendingConsumerRebuilds.add(conversationId)
-    return
-  }
-
-  // Team agents report back through this same consumer as later turns.
-  if (consumer?.isRunning && hasActiveTeamTasks(consumer.getTeamLifecycleThoughts())) {
     pendingConsumerRebuilds.add(conversationId)
     return
   }
@@ -213,7 +220,7 @@ const sessionLeases = new Map<string, Set<V2SessionLease>>()
 const pendingSessionTurns = new WeakMap<V2SDKSession, Set<ManagedSessionLease>>()
 const sessionRetirementListeners = new WeakMap<V2SDKSession, Set<() => void>>()
 
-/** Holds the acquired instance through preparation; dispatch transfers protection to the consumer. */
+/** Protects preparation, then transfers to a consumer or stays with a caller-owned stream. */
 export interface V2SessionLease {
   readonly session: V2SDKSession
   /** Instance ownership, independent of whether dispatch released its reservation. */
@@ -231,14 +238,16 @@ export interface V2SessionLease {
 function leaseSession(
   conversationId: string,
   session: V2SDKSession,
-  onFailureBeforeInit?: (error: Error) => void
+  onFailureBeforeInit?: (error: Error) => void,
+  preparedHandoff?: () => string | undefined,
+  callerOwnsStream = false,
 ): V2SessionLease {
   if (v2Sessions.get(conversationId)?.session !== session) {
     console.warn(`[Agent][${conversationId}] Session acquisition discarded: the instance was closed or replaced`)
     throw new Error('The acquired session is no longer available')
   }
   const holders = sessionLeases.get(conversationId) ?? new Set<V2SessionLease>()
-  // Reservations end at SDK acceptance; failure ownership lasts until system:init.
+  // Consumer reservations end at SDK acceptance; caller-owned streams retain theirs.
   const pending = pendingSessionTurns.get(session) ?? new Set<ManagedSessionLease>()
   let dispatched = false
   let acknowledged = false
@@ -263,9 +272,9 @@ function leaseSession(
       sessionRetirementListeners.set(session, listeners)
       return () => { listeners.delete(listener) }
     },
-    get awaitingInit() { return dispatched && !acknowledged },
+    get awaitingInit() { return !callerOwnsStream && dispatched && !acknowledged },
     acknowledge() {
-      if (!dispatched) return false
+      if (!dispatched || callerOwnsStream) return false
       acknowledged = true
       pending.delete(lease)
       return true
@@ -286,11 +295,27 @@ function leaseSession(
         throw new Error('The acquired session is no longer available')
       }
       dispatched = true
-      pending.delete(lease)
-      pending.add(lease)
-      markTurnDispatched(conversationId)
+      if (!callerOwnsStream) {
+        pending.delete(lease)
+        pending.add(lease)
+        markTurnDispatched(conversationId)
+      }
       try {
-        await session.send(message)
+        const pendingHandoff = pendingEngineHandoffs.get(session)
+        const handoff = pendingHandoff ? preparedHandoff?.() ?? pendingHandoff.text : undefined
+        if (handoff) pendingEngineHandoffs.delete(session)
+        // Before the send: the reply this input starts must not be stored ahead of the notice.
+        if (handoff && pendingHandoff?.onSent) {
+          try { pendingHandoff.onSent() } catch (error) {
+            console.error(`[Agent][${conversationId}] Continuity notice could not be recorded:`, error)
+          }
+        }
+        try {
+          await session.send(handoff ? prependEngineHandoff(message as any, handoff) : message)
+        } catch (error) {
+          if (handoff && lease.isCurrent) pendingEngineHandoffs.set(session, { text: handoff })
+          throw error
+        }
       } catch (error) {
         pending.delete(lease)
         if (!failed && lease.isCurrent) {
@@ -305,7 +330,7 @@ function leaseSession(
         lease.close()
         throw error
       } finally {
-        lease.release()
+        if (!callerOwnsStream) lease.release()
       }
     },
     release() {
@@ -327,8 +352,10 @@ function leaseSession(
   }
   holders.add(lease)
   sessionLeases.set(conversationId, holders)
-  pending.add(lease)
-  pendingSessionTurns.set(session, pending)
+  if (!callerOwnsStream) {
+    pending.add(lease)
+    pendingSessionTurns.set(session, pending)
+  }
   return lease
 }
 
@@ -383,10 +410,7 @@ function isSessionWorking(conversationId: string): boolean {
   if (!consumer?.isRunning) return false
   // Actively processing a turn — definitely busy.
   if (consumer.getActiveSessionState()) return true
-  // Consumer is idle between turns (waiting in stream()), but the CC subprocess
-  // may still have team agents running. Their results will arrive as a future turn.
-  // Treat such sessions as busy to prevent the 30-min cleanup from killing them.
-  return hasActiveTeamTasks(consumer.getTeamLifecycleThoughts())
+  return false
 }
 
 // ============================================
@@ -403,11 +427,13 @@ function isSessionWorking(conversationId: string): boolean {
  * @param reason - Reason for cleanup (for logging)
  * @param failure - Unexpected termination to settle pending messages before replacement
  */
-function cleanupSession(conversationId: string, reason: string, failure?: Error): void {
+function cleanupSession(conversationId: string, reason: string, failure?: Error): unknown {
   const info = v2Sessions.get(conversationId)
   if (!info) return
 
   console.log(`[Agent][${conversationId}] Cleaning up session: ${reason}`)
+  const pid = info.session.pid
+  let closeError: unknown
 
   // Stop the persistent consumer first (if any)
   const consumer = consumers.get(conversationId)
@@ -434,9 +460,17 @@ function cleanupSession(conversationId: string, reason: string, failure?: Error)
     try {
       info.session.close()  // Release FDs (stdin/stdout/stderr pipes)
     } catch (e) {
-      // Ignore close errors - session may already be dead
+      closeError = e
+      console.warn(`[Agent][${conversationId}] Session close failed:`, e)
     }
   }
+  recordMaintenanceCleanup(info.spaceId, async () => {
+    if (closeError) {
+      info.session.close()
+      closeError = undefined
+    }
+    await waitForSessionCleanup(info.session, pid)
+  }, Boolean(closeError))
 
   unregisterProcess(conversationId, 'v2-session')
   v2Sessions.delete(conversationId)
@@ -454,6 +488,7 @@ function cleanupSession(conversationId: string, reason: string, failure?: Error)
       console.error(`[Agent][${conversationId}] Retired-session listener failed:`, error)
     }
   }
+  return closeError
 }
 
 // ============================================
@@ -637,7 +672,7 @@ export interface ResidentSessionInfo {
   conversationId: string
   spaceId: string
   lastUsedAt: number
-  /** Mid-turn, awaiting init, holding team agents, or being created — never evicted. */
+  /** Mid-turn, awaiting init, or being created — never evicted. */
   busy: boolean
 }
 
@@ -725,27 +760,14 @@ export function stopSessionCleanup(): void {
 // ============================================
 
 /** Copy legacy history into the session's config directory without replacing its current history. */
-function migrateSessionIfNeeded(workDir: string, sessionId: string, configDir?: string): boolean {
-  const projectDir = workDir.replace(/[^a-zA-Z0-9]/g, '-')
-  const sessionFile = `${sessionId}.jsonl`
+async function migrateSessionIfNeeded(workDir: string, sessionId: string, configDir?: string, engineId?: EngineId, strict = false): Promise<boolean> {
   const haloConfigDir = path.join(app.getPath('userData'), 'claude-config')
-  const targetPath = path.join(configDir || haloConfigDir, 'projects', projectDir, sessionFile)
-  if (existsSync(targetPath)) return true
-
-  const sourcePath = [haloConfigDir, path.join(os.homedir(), '.claude')]
-    .map(directory => path.join(directory, 'projects', projectDir, sessionFile))
-    .find(candidate => candidate !== targetPath && existsSync(candidate))
-  if (!sourcePath) return false
-
-  try {
-    mkdirSync(path.dirname(targetPath), { recursive: true })
-    copyFileSync(sourcePath, targetPath)
-    console.log(`[Agent] Migrated session ${sessionId}: ${sourcePath} -> ${targetPath}`)
-    return true
-  } catch (error) {
-    console.error(`[Agent] Failed to migrate session file: ${sessionId}`, error)
-    return false
-  }
+  return prepareStoredSession({
+    workDir, sessionId, configDir: configDir || haloConfigDir,
+    legacyConfigDirs: [haloConfigDir, path.join(os.homedir(), '.claude')],
+    engine: engineId === 'halo' ? 'halo' : 'anthropic',
+    ...(strict ? { requireCurrentFile: true } : {}),
+  })
 }
 
 /**
@@ -768,7 +790,7 @@ function migrateSessionIfNeeded(workDir: string, sessionId: string, configDir?: 
  * 3. The abort signal also fires SIGTERM via the spawn signal option
  * Both ensure the old process exits promptly before the new one starts.
  */
-function closeV2SessionForRebuild(conversationId: string, reason = 'rebuild required', failure?: Error): void {
+function closeV2SessionForRebuild(conversationId: string, reason = 'rebuild required', failure?: Error): unknown {
   const info = v2Sessions.get(conversationId)
   if (info) {
     try {
@@ -780,13 +802,13 @@ function closeV2SessionForRebuild(conversationId: string, reason = 'rebuild requ
       // AbortController may not be accessible — proceed with cleanup
     }
   }
-  cleanupSession(conversationId, reason, failure)
+  return cleanupSession(conversationId, reason, failure)
 }
 
 /**
  * True when a deferred rebuild is flagged for this conversation AND the session
  * is safely idle (no dispatched-but-unacknowledged turn, no active turn, no
- * running team agents) — i.e. the flag can be applied right now instead of
+ * pending input) — i.e. the flag can be applied right now instead of
  * waiting for the consumer's next turn boundary.
  */
 function hasConsumablePendingRebuild(conversationId: string): boolean {
@@ -795,7 +817,6 @@ function hasConsumablePendingRebuild(conversationId: string): boolean {
   if (turnsAwaitingInit.has(conversationId) || hasPendingSessionInput(conversationId)) return false
   const consumer = consumers.get(conversationId)
   if (consumer?.isRunning && consumer.getActiveSessionState()) return false
-  if (consumer?.isRunning && hasActiveTeamTasks(consumer.getTeamLifecycleThoughts())) return false
   return true
 }
 
@@ -832,8 +853,7 @@ function assertMcpInstancesUnbound(
  * V2 Session enables process reuse: subsequent messages in the same conversation
  * reuse the running CC process, avoiding process restart each time (cold start ~3-5s).
  *
- * Note: Requires SDK patch for full parameter pass-through.
- * When sessionId is provided, CC restores conversation history from disk.
+ * When sessionId is provided, the active engine restores compatible saved history.
  *
  * @param spaceId - Space ID
  * @param conversationId - Conversation ID
@@ -869,14 +889,14 @@ export function getOrCreateV2Session(
   workDir?: string,
   consumer?: SessionConsumerOptions,
   resolvedKbIds?: string[],
-  buildMcpServers?: () => Record<string, unknown> | null,
+  buildMcpServers?: (mode?: ToolsetContextMode) => Record<string, unknown> | null,
   resolveKnowledgeBases?: () => KBReference[],
   gates?: SessionGates
 ): Promise<V2SessionInfo['session']> {
-  return getOrCreateSessionResult(
+  return runSpaceOperation(spaceId, conversationId, maintenanceSignal => getOrCreateSessionResult(
     spaceId, conversationId, sdkOptions, sessionId, workDir,
-    consumer, resolvedKbIds, buildMcpServers, resolveKnowledgeBases, gates
-  )
+    consumer, resolvedKbIds, buildMcpServers, resolveKnowledgeBases, { ...gates, maintenanceSignal }
+  ), gates?.maintenanceSignal)
 }
 
 /** Acquires protection before handoff. Pre-init failure settles before replacement; always release in finally. */
@@ -888,22 +908,46 @@ export async function acquireV2Session(
   workDir?: string,
   consumer?: SessionConsumerOptions,
   resolvedKbIds?: string[],
-  buildMcpServers?: () => Record<string, unknown> | null,
+  buildMcpServers?: (mode?: ToolsetContextMode) => Record<string, unknown> | null,
   resolveKnowledgeBases?: () => KBReference[],
   gates?: SessionGates,
   onFailureBeforeInit?: (error: Error) => void
 ): Promise<V2SessionLease> {
-  const request: SessionLeaseRequest = { onFailureBeforeInit }
-  await getOrCreateSessionResult(
-    spaceId, conversationId, sdkOptions, sessionId, workDir,
-    consumer, resolvedKbIds, buildMcpServers, resolveKnowledgeBases, gates, request
-  )
-  return request.lease!
+  return runSpaceOperation(spaceId, conversationId, async maintenanceSignal => {
+    gates = { ...gates, maintenanceSignal }
+    const request: SessionLeaseRequest = {
+      onFailureBeforeInit,
+      callerOwnsStream: gates?.streamOwner === 'caller',
+      engineHandoffContent: typeof sdkOptions.engineHandoffContent === 'string' ? sdkOptions.engineHandoffContent : undefined,
+    }
+    await getOrCreateSessionResult(
+      spaceId, conversationId, sdkOptions, sessionId, workDir,
+      consumer, resolvedKbIds, buildMcpServers, resolveKnowledgeBases, gates, request
+    )
+    const lease = request.lease!
+    try {
+      if (!request.engineHandoffContent && pendingEngineHandoffs.has(lease.session) && gates?.recoverNativeSession) {
+        const refreshed = await gates.recoverNativeSession()
+        if (!refreshed.trim()) {
+          console.warn(`[Agent][${conversationId}] Input refused: pending engine handoff has no refreshed context`)
+          throw new Error('The conversation history could not be prepared for the engine change')
+        }
+        request.engineHandoffContent = refreshed
+      }
+      assertSpaceOperationCurrent(maintenanceSignal)
+      return lease
+    } catch (error) {
+      lease.release()
+      throw error
+    }
+  }, gates?.maintenanceSignal)
 }
 
 interface SessionLeaseRequest {
+  engineHandoffContent?: string
   lease?: V2SessionLease
   onFailureBeforeInit?: (error: Error) => void
+  callerOwnsStream: boolean
 }
 
 async function getOrCreateSessionResult(
@@ -914,11 +958,14 @@ async function getOrCreateSessionResult(
   workDir?: string,
   consumer?: SessionConsumerOptions,
   resolvedKbIds?: string[],
-  buildMcpServers?: () => Record<string, unknown> | null,
+  buildMcpServers?: (mode?: ToolsetContextMode) => Record<string, unknown> | null,
   resolveKnowledgeBases?: () => KBReference[],
   gates?: SessionGates,
   leaseRequest?: SessionLeaseRequest
 ): Promise<V2SessionInfo['session']> {
+  gates?.maintenanceSignal?.throwIfAborted()
+  const engineId = isEngineId(sdkOptions.engineId) ? sdkOptions.engineId : getActiveEngine() ?? 'halo'
+  sdkOptions = { ...sdkOptions, engineId }
   assertWorkingDirCurrent(spaceId, workDir ?? sdkOptions.cwd)
   sessionAcquisitions.set(spaceId, (sessionAcquisitions.get(spaceId) ?? 0) + 1)
 
@@ -927,10 +974,11 @@ async function getOrCreateSessionResult(
   // createSession: the loser's v2Sessions.set/registerProcess would overwrite
   // the winner's, leaking an orphan CC process whose exit listener then tears
   // down the healthy session by conversationId. Latecomers share the in-flight
-  // result; if their inputs differ (credentials/KB changed mid-flight), the
-  // fingerprint check on the next call reconciles with a rebuild.
+  // result while that creation remains current. An invalidated warm-up must
+  // settle and be re-evaluated before a newly arriving sender acquires it.
   //
   // Account switches never share; a request must not inherit another source.
+  // Halo fixes model-dependent tool loading and the organization's environment at creation.
   // Also, when the latecomer's options are a restriction (requireFreshInputs):
   // "reconciles on the next call" is exactly the deferral that gate exists to
   // refuse — the shared session would run this request with whatever the
@@ -940,21 +988,27 @@ async function getOrCreateSessionResult(
   const inFlight = inFlightSessionCreations.get(conversationId)
   if (inFlight) {
     const sameSource = inFlight.sourceId === getSdkSourceId(sdkOptions)
-    const shareable = sameSource && (
+    const sameHaloContext = engineId !== 'halo' || (
+      inFlight.selectedModel === sdkOptions.apiCredentials?.model &&
+      inFlight.orgSessionEnv === sdkOptions.orgSessionEnv
+    )
+    const invalidated = isRebuildPending(conversationId)
+    const shareable = !invalidated && sameSource && sameHaloContext && inFlight.engineId === engineId &&
+      inFlight.modelPolicyFingerprint === delegatedModelPolicyFingerprint() && (
       !gates?.requireFreshInputs ||
       (inFlight.inputsFingerprint !== undefined &&
         inFlight.inputsFingerprint === computeSessionInputsFingerprint(sdkOptions))
     )
     if (shareable) {
       if (leaseRequest) {
-        if (inFlight.session) leaseRequest.lease = leaseSession(conversationId, inFlight.session, leaseRequest.onFailureBeforeInit)
+        if (inFlight.session) leaseRequest.lease = leaseSession(conversationId, inFlight.session, leaseRequest.onFailureBeforeInit, () => leaseRequest.engineHandoffContent, leaseRequest.callerOwnsStream)
         else inFlight.leaseRequests.add(leaseRequest)
       }
       console.log(`[Agent][${conversationId}] Session creation already in flight, sharing result`)
       return inFlight.promise
     }
     console.warn(
-      `[Agent][${conversationId}] Session creation in flight was built on a different source or restricted inputs; ` +
+      `[Agent][${conversationId}] Session creation in flight ${invalidated ? 'was invalidated' : 'has a different source, model, organization environment or restricted inputs'}; ` +
       `waiting it out instead of sharing`
     )
     await inFlight.promise.catch(() => undefined)
@@ -970,26 +1024,38 @@ async function getOrCreateSessionResult(
   }
 
   const leaseRequests = new Set<SessionLeaseRequest>(leaseRequest ? [leaseRequest] : [])
+  const modelPolicyFingerprint = delegatedModelPolicyFingerprint()
   const promise = getOrCreateV2SessionInner(
     spaceId, conversationId, sdkOptions, sessionId, workDir,
     consumer, resolvedKbIds, buildMcpServers, resolveKnowledgeBases, gates
   ).then(session => {
     record.session = session
-    for (const request of leaseRequests) request.lease = leaseSession(conversationId, session, request.onFailureBeforeInit)
+    for (const request of leaseRequests) request.lease = leaseSession(conversationId, session, request.onFailureBeforeInit, () => request.engineHandoffContent, request.callerOwnsStream)
     return session
   })
   const record: InFlightSessionCreation = {
+    engineId,
     spaceId,
+    onDemandToolLoading: usesOnDemandToolLoading(engineId, sdkOptions),
+    mcpContextAppIds: buildMcpServers ? undefined : getMcpContextAppIds(sdkOptions.mcpServers),
     promise,
     leaseRequests,
     // Same opt-out as the fingerprint stored on the session: a lazy-MCP caller
     // (main chat) has no eager inputs to hash, and no gated caller either.
     inputsFingerprint: buildMcpServers ? undefined : computeSessionInputsFingerprint(sdkOptions),
+    modelPolicyFingerprint,
     sourceId: getSdkSourceId(sdkOptions),
+    selectedModel: sdkOptions.apiCredentials?.model,
+    orgSessionEnv: sdkOptions.orgSessionEnv,
   }
   inFlightSessionCreations.set(conversationId, record)
   try {
     return await promise
+  } catch (error) {
+    if (inFlightSessionCreations.get(conversationId) === record && !v2Sessions.has(conversationId)) {
+      dropConversationState(conversationId)
+    }
+    throw error
   } finally {
     // Identity-checked: a gated latecomer may have already cleared this entry
     // and started its own creation, which must not be deleted underneath it.
@@ -1000,17 +1066,31 @@ async function getOrCreateSessionResult(
 }
 
 interface InFlightSessionCreation {
+  engineId: EngineId
   spaceId: string
+  onDemandToolLoading: boolean
+  /** Undefined until a lazy builder has materialized its final server set. */
+  mcpContextAppIds?: ReadonlySet<string>
   promise: Promise<V2SessionInfo['session']>
   leaseRequests: Set<SessionLeaseRequest>
   session?: V2SDKSession
   sourceId?: string
+  /** The captured credential's selected wire id; it also decides Halo SDK tool loading. */
+  selectedModel?: string
+  orgSessionEnv?: string
+  modelPolicyFingerprint?: string
   /** Inputs the creation was invoked with; undefined for lazy-MCP callers. */
   inputsFingerprint: string | undefined
 }
 
 /** conversationId -> in-flight getOrCreateV2Session creation. */
 const inFlightSessionCreations = new Map<string, InFlightSessionCreation>()
+
+/**
+ * Released with the session; populated only for a context handoff. `onSent`
+ * tells the conversation when the handoff replaces a record the engine lost.
+ */
+const pendingEngineHandoffs = new WeakMap<V2SDKSession, { text: string; onSent?: () => void }>()
 
 /** spaceId -> how many times a session of the space has been asked for. */
 const sessionAcquisitions = new Map<string, number>()
@@ -1034,6 +1114,19 @@ export type SessionConsumerOptions = Omit<ConsumerContext, 'spaceId' | 'conversa
 
 /** Conditions a caller needs the returned session to actually meet. */
 export interface SessionGates {
+  /** Cancellation from the caller's preparation; aborted work never waits on a maintenance fence. */
+  maintenanceSignal?: AbortSignal
+  /** Caller consumes the stream and retains its acquisition lease until explicit release. */
+  streamOwner?: 'caller'
+  /** Space chat's guides depend on the native history format resolved at creation. */
+  toolsetInstructions?: (mode: ToolsetContextMode) => string
+  /**
+   * This conversation's own transcript, prepared as handoff context, for when
+   * the engine cannot restore its record of the earlier turns as it was — the
+   * stored session is gone, unreadable, or would come back with gaps. A bound
+   * resume fails without it; a legacy resume starts fresh, as it always did.
+   */
+  recoverNativeSession?: () => string | Promise<string>
   /**
    * Refuse rather than hand back a busy session built on different inputs
    * (system prompt, MCP set, permission rules — computeSessionInputsFingerprint).
@@ -1061,8 +1154,10 @@ export interface SessionGates {
  * is free.
  */
 export class SessionOptionsStaleError extends Error {
-  constructor(conversationId: string, reason: 'restricted-inputs' | 'source-switch') {
-    super(reason === 'source-switch'
+  constructor(conversationId: string, reason: 'restricted-inputs' | 'source-switch' | 'engine-switch') {
+    super(reason === 'engine-switch'
+      ? 'This conversation is still working with its previous engine. The engine can change after the current task finishes.'
+      : reason === 'source-switch'
       ? 'This conversation is still busy on its previous account (a reply or team task is running), ' +
         'so this message was not sent. Send it again when that finishes, stop the running task, ' +
         'or start a new conversation to use the new account now.'
@@ -1087,21 +1182,15 @@ export function hasPendingSessionInput(conversationId: string): boolean {
 function assessRebuildDeferral(
   conversationId: string,
   consumer: ConsumerHandle | undefined
-): { leased: boolean; awaitingInit: boolean; activeTurn: boolean; idleWithTeamTasks: boolean; any: boolean } {
+): { leased: boolean; awaitingInit: boolean; activeTurn: boolean; any: boolean } {
   const leased = sessionLeases.has(conversationId)
   const awaitingInit = turnsAwaitingInit.has(conversationId)
   const activeTurn = activeSessions.has(conversationId) || hasPendingSessionInput(conversationId) || Boolean(consumer?.isRunning && consumer.getActiveSessionState() !== null)
-  const idleWithTeamTasks = Boolean(
-    consumer?.isRunning &&
-      !consumer.getActiveSessionState() &&
-      hasActiveTeamTasks(consumer.getTeamLifecycleThoughts())
-  )
   return {
     leased,
     awaitingInit,
     activeTurn,
-    idleWithTeamTasks,
-    any: leased || awaitingInit || activeTurn || idleWithTeamTasks,
+    any: leased || awaitingInit || activeTurn,
   }
 }
 
@@ -1113,10 +1202,11 @@ async function getOrCreateV2SessionInner(
   workDir?: string,
   consumerOptions?: SessionConsumerOptions,
   resolvedKbIds?: string[],
-  buildMcpServers?: () => Record<string, unknown> | null,
+  buildMcpServers?: (mode?: ToolsetContextMode) => Record<string, unknown> | null,
   resolveKnowledgeBases?: () => KBReference[],
   gates?: SessionGates
 ): Promise<V2SessionInfo['session']> {
+  const engineId = sdkOptions.engineId as EngineId
   const sourceId = getSdkSourceId(sdkOptions)
   // Capture before any async creation work; never stamp a newer epoch on old options.
   const creationCredentialsGeneration = sdkOptions.credentialsGeneration ?? getCredentialsGeneration(sourceId)
@@ -1129,9 +1219,11 @@ async function getOrCreateV2SessionInner(
     computeKnowledgeFingerprint(resolvedKbIds, workDir) + (gates?.creationContext ? `::${gates.creationContext}` : '')
   // Tool set + system prompt baked in eagerly by app chat / automation runs.
   // Main chat builds MCP servers lazily (buildMcpServers) and drives toolset
-  // changes via requestSessionRebuild, so it opts out to avoid double-handling.
+  // toggles via requestSessionRebuild; what it compares is which automatic
+  // toolsets are available, so one that became available arrives next turn.
+  const modelPolicyFingerprint = delegatedModelPolicyFingerprint()
   const currentInputsFingerprint = buildMcpServers
-    ? undefined
+    ? `${modelPolicyFingerprint}|${automaticToolsetsKey()}`
     : computeSessionInputsFingerprint(sdkOptions)
 
   // Check if we have an existing session for this conversation
@@ -1165,7 +1257,9 @@ async function getOrCreateV2SessionInner(
       // This catches race conditions where session was created with stale credentials
       // (e.g., warm-up started before config save completed)
       const currentGen = getCredentialsGeneration(existing.sourceId)
+      const engineChanged = existing.engineId !== undefined && existing.engineId !== engineId
       const needsCredentialRebuild =
+        engineChanged ||
         existing.sourceId !== sourceId ||
         existing.credentialsGeneration !== currentGen ||
         existing.credentialsFingerprint !== currentFingerprint ||
@@ -1184,14 +1278,14 @@ async function getOrCreateV2SessionInner(
         // change on the same source still defers. A source switch fails closed.
         const restrictedInputsChanged = gates?.requireFreshInputs === true &&
           existing.inputsFingerprint !== currentInputsFingerprint
-        if ((restrictedInputsChanged || existing.sourceId !== sourceId) && deferral.any) {
+        if ((engineChanged || restrictedInputsChanged || existing.sourceId !== sourceId) && deferral.any) {
           pendingConsumerRebuilds.add(conversationId)
           console.warn(
             `[Agent][${conversationId}] Refusing to reuse a busy session: ` +
-            `${restrictedInputsChanged ? 'restricted inputs changed' : `source changed ${existing.sourceId ?? 'legacy'}→${sourceId ?? 'legacy'}`}; ` +
+            `${engineChanged ? `engine changed ${existing.engineId}→${engineId}` : restrictedInputsChanged ? 'restricted inputs changed' : `source changed ${existing.sourceId ?? 'legacy'}→${sourceId ?? 'legacy'}`}; ` +
             `the request was not started.`
           )
-          throw new SessionOptionsStaleError(conversationId, restrictedInputsChanged ? 'restricted-inputs' : 'source-switch')
+          throw new SessionOptionsStaleError(conversationId, engineChanged ? 'engine-switch' : restrictedInputsChanged ? 'restricted-inputs' : 'source-switch')
         }
 
         if (deferral.leased) {
@@ -1231,18 +1325,7 @@ async function getOrCreateV2SessionInner(
           return existing.session
         }
 
-        // Idle team agents still need this receiver for their autonomous completion turns.
-        if (deferral.idleWithTeamTasks) {
-          console.log(
-            `[Agent][${conversationId}] Session rebuild deferred — active team agents still need their receiver ` +
-            `(gen ${existing.credentialsGeneration}→${currentGen}). Will rebuild after team tasks complete.`
-          )
-          pendingConsumerRebuilds.add(conversationId)
-          existing.lastUsedAt = Date.now()
-          return existing.session
-        }
-
-        // No active processing or team agents — safe to rebuild now.
+        // No active processing — safe to rebuild now.
         console.log(`[Agent][${conversationId}] Session inputs changed (gen ${existing.credentialsGeneration}→${currentGen}, fp ${existing.credentialsFingerprint}→${currentFingerprint}, kb ${existing.knowledgeFingerprint}→${currentKnowledgeFingerprint}, tools ${existing.inputsFingerprint ?? '∅'}→${currentInputsFingerprint ?? '∅'}), recreating session`)
         closeV2SessionForRebuild(conversationId)
         // Fall through to create new session
@@ -1261,22 +1344,6 @@ async function getOrCreateV2SessionInner(
   enforceResidentSessionLimit(conversationId)
   console.log(`[Agent][${conversationId}] Creating new V2 session...`)
 
-  if (buildMcpServers) {
-    const record = buildMcpServers()
-    if (record && Object.keys(record).length > 0) {
-      sdkOptions.mcpServers = record
-    } else {
-      delete sdkOptions.mcpServers
-    }
-  }
-  assertMcpInstancesUnbound(conversationId, sdkOptions.mcpServers)
-
-  // A stale CC auth record makes the CLI skip a URL-based MCP server outright —
-  // no request is sent and only an `authenticate` tool is exposed. Clear those
-  // before the process spawns so the session starts with the full tool set.
-  // Chat supplies servers through buildMcpServers and automations set them on
-  // sdkOptions directly; both have converged by this point.
-  await purgeStaleMcpOAuth(sdkOptions.mcpServers, `session:${conversationId}`)
 
   if (resolveKnowledgeBases && sdkOptions.systemPrompt != null) {
     sdkOptions.systemPrompt = appendToSystemPrompt(sdkOptions.systemPrompt, buildKnowledgeSection(resolveKnowledgeBases()))
@@ -1284,24 +1351,57 @@ async function getOrCreateV2SessionInner(
 
   console.debug(`[Agent][${conversationId}] SDK options: model=${sdkOptions.model}, maxTurns=${sdkOptions.maxTurns}, mcpServers=[${Object.keys(sdkOptions.mcpServers || {}).join(', ')}], resume=${!!sessionId}`)
 
+  const baseSystemPrompt = sdkOptions.systemPrompt
+
   // Handle session resumption with migration support
   let effectiveSessionId = sessionId
-  if (sessionId && workDir && getActiveEngine() !== 'codex' && getActiveEngine() !== 'dsh') {
+  let recoveredNativeSession = false
+  const recoverNativeSession = async (error: unknown): Promise<void> => {
+    if (recoveredNativeSession || !gates?.recoverNativeSession) throw error
+    const content = await gates.recoverNativeSession()
+    if (!content.trim()) throw error
+    recoveredNativeSession = true
+    effectiveSessionId = undefined
+    sdkOptions = { ...sdkOptions, resume: undefined, strictResume: undefined, engineHandoffContent: content, engineHandoffRecovered: true }
+    console.warn(`[Agent][${conversationId}] Native ${engineId} session unavailable; continuing from Halo's recorded context`)
+  }
+  // Halo must not silently discard history when both recovery sources fail.
+  const recoverLegacySession = async (error: unknown): Promise<boolean> => {
+    try {
+      await recoverNativeSession(error)
+      return true
+    } catch (recoveryError) {
+      console.warn(`[Agent][${conversationId}] Legacy session ${sessionId} has no transcript to continue from:`, recoveryError instanceof Error ? recoveryError.message : recoveryError)
+      if (engineId === 'halo') throw recoveryError
+      return false
+    }
+  }
+  if (sessionId && engineId === 'dsh') {
+    // A new harness process has no native history, even if given the previous id.
+    await recoverNativeSession(new NativeSessionResumeError(engineId, sessionId))
+  } else if (sessionId && workDir && engineId !== 'codex') {
     // Attempt to migrate session file from old config directory if needed
-    const sessionExists = migrateSessionIfNeeded(workDir, sessionId, sdkOptions.env?.CLAUDE_CONFIG_DIR)
+    const sessionExists = await migrateSessionIfNeeded(workDir, sessionId, sdkOptions.env?.CLAUDE_CONFIG_DIR, engineId, sdkOptions.strictNativeResume === true)
     if (sessionExists) {
       console.log(`[Agent][${conversationId}] With resume: ${sessionId}`)
     } else {
-      console.warn(`[Agent][${conversationId}] Session ${sessionId} unavailable in the configured or legacy directories, starting fresh conversation`)
-      effectiveSessionId = undefined
+      const lost = new NativeSessionResumeError(engineId, sessionId)
+      if (sdkOptions.strictNativeResume) await recoverNativeSession(lost)
+      else if (!await recoverLegacySession(lost)) {
+        console.warn(`[Agent][${conversationId}] Legacy session ${sessionId} unavailable in the configured or legacy directories, starting fresh conversation`)
+        effectiveSessionId = undefined
+      }
     }
   } else if (sessionId) {
     console.log(`[Agent][${conversationId}] With resume: ${sessionId}`)
   }
+  // The halo engine reads the stored record itself; with a transcript to fall
+  // back on, it refuses a record that would come back with gaps.
+  if (effectiveSessionId && engineId === 'halo') {
+    sdkOptions = { ...sdkOptions, strictResume: true }
+  }
   const startTime = Date.now()
 
-  // Requires SDK patch: resume parameter lets CC restore history from disk
-  // Native SDK V2 Session doesn't support resume parameter
   if (effectiveSessionId) {
     sdkOptions.resume = effectiveSessionId
   }
@@ -1313,11 +1413,79 @@ async function getOrCreateV2SessionInner(
   // resolved-sdk handles sdkEngine switch (Halo SDK vs CC SDK) transparently.
   // Mark the creation window so a toolset toggle arriving during this await is
   // not lost (see requestSessionRebuild / sessionsUnderCreation).
+  // Control imports this manager, so subscribe only while a native session is being created.
+  const { onUserStop } = await import('./control')
+  gates?.maintenanceSignal?.throwIfAborted()
   sessionsUnderCreation.add(conversationId)
+  const creationAbort: AbortController = sdkOptions.abortController ?? new AbortController()
+  const onMaintenanceAbort = () => creationAbort.abort(gates?.maintenanceSignal?.reason)
+  gates?.maintenanceSignal?.addEventListener('abort', onMaintenanceAbort, { once: true })
+  const stopSubscription = onUserStop(id => { if (id === conversationId) creationAbort.abort() })
+  sdkOptions = { ...sdkOptions, abortController: creationAbort }
+  let creationToolsetMode: ToolsetContextMode | undefined
+  const prepareCreationTools = async (): Promise<void> => {
+    creationAbort.signal.throwIfAborted()
+    if (gates?.toolsetInstructions) {
+      creationToolsetMode = 'automatic'
+    }
+    if (buildMcpServers) {
+      const record = buildMcpServers(creationToolsetMode)
+      if (record && Object.keys(record).length > 0) sdkOptions.mcpServers = record
+      else delete sdkOptions.mcpServers
+    }
+    // Programs the session runs share its browser exactly when its tools do,
+    // so this follows the final server set.
+    await applySessionHostEnvironment(sdkOptions)
+    if (gates?.toolsetInstructions && creationToolsetMode) {
+      sdkOptions.systemPrompt = appendToSystemPrompt(baseSystemPrompt, gates.toolsetInstructions(creationToolsetMode))
+    }
+    const creation = inFlightSessionCreations.get(conversationId)
+    if (creation) {
+      creation.onDemandToolLoading = usesOnDemandToolLoading(engineId, sdkOptions)
+      creation.mcpContextAppIds = getMcpContextAppIds(sdkOptions.mcpServers)
+    }
+    assertMcpInstancesUnbound(conversationId, sdkOptions.mcpServers)
+    await purgeStaleMcpOAuth(sdkOptions.mcpServers, `session:${conversationId}`)
+  }
+  const startSession = async (): Promise<V2SDKSession> => {
+    if (gates?.toolsetInstructions) {
+      return createSession(sdkOptions, async () => {
+        await prepareCreationTools()
+        return sdkOptions
+      }) as Promise<V2SDKSession>
+    }
+    await prepareCreationTools()
+    return createSession(sdkOptions) as Promise<V2SDKSession>
+  }
   let session: V2SDKSession
   try {
-    session = (await createSession(sdkOptions)) as unknown as V2SDKSession
+    try {
+      session = await startSession()
+    } catch (error) {
+      if (!isNativeSessionResumeError(error)) throw error
+      if (sdkOptions.strictNativeResume) await recoverNativeSession(error)
+      else if (!await recoverLegacySession(error)) {
+        console.warn(`[Agent][${conversationId}] Resuming legacy session ${sessionId} with what the engine can read`)
+        sdkOptions = { ...sdkOptions, strictResume: undefined }
+      }
+      session = await startSession()
+    }
+    if (creationAbort.signal.aborted) {
+      const pid = session.pid
+      let closed = false
+      const cleanup = async () => {
+        if (!closed) {
+          session.close()
+          closed = true
+        }
+        await waitForSessionCleanup(session, pid)
+      }
+      if (!recordMaintenanceCleanup(spaceId, cleanup)) await cleanup()
+      creationAbort.signal.throwIfAborted()
+    }
   } finally {
+    gates?.maintenanceSignal?.removeEventListener('abort', onMaintenanceAbort)
+    stopSubscription.dispose()
     sessionsUnderCreation.delete(conversationId)
   }
 
@@ -1327,7 +1495,7 @@ async function getOrCreateV2SessionInner(
 
   const sdkEnv = ((sdkOptions as Record<string, unknown>).env || {}) as Record<string, string | undefined>
   console.log(`[Agent] session_create conv=${conversationId} pid=${pid ?? ''} model=${sdkOptions.model || ''} base_url=${sdkEnv.ANTHROPIC_BASE_URL || ''}`)
-  console.log(`[SDK Config] session_env conv=${conversationId} ANTHROPIC_BASE_URL=${sdkEnv.ANTHROPIC_BASE_URL || ''} ANTHROPIC_API_KEY=${maskSecretForLog(sdkEnv.ANTHROPIC_API_KEY)} HTTP_PROXY=${sdkEnv.HTTP_PROXY || ''} HTTPS_PROXY=${sdkEnv.HTTPS_PROXY || ''} NO_PROXY=${sdkEnv.NO_PROXY || ''}`)
+  console.log(`[SDK Config] session_env conv=${conversationId} ANTHROPIC_BASE_URL=${sdkEnv.ANTHROPIC_BASE_URL || ''} ANTHROPIC_API_KEY=${maskSecretForLog(sdkEnv.ANTHROPIC_API_KEY)} has_http_proxy=${Boolean(sdkEnv.HTTP_PROXY)} has_https_proxy=${Boolean(sdkEnv.HTTPS_PROXY)} has_no_proxy=${Boolean(sdkEnv.NO_PROXY)}`)
 
   // Register with health system for orphan detection
   const instanceId = getCurrentInstanceId()
@@ -1343,6 +1511,9 @@ async function getOrCreateV2SessionInner(
 
   // Keep the credential snapshot's version, even if config changed during creation.
   v2Sessions.set(conversationId, {
+    engineId,
+    onDemandToolLoading: usesOnDemandToolLoading(engineId, sdkOptions),
+    mcpContextAppIds: getMcpContextAppIds(sdkOptions.mcpServers),
     session,
     spaceId,
     conversationId,
@@ -1366,6 +1537,17 @@ async function getOrCreateV2SessionInner(
     throw new Error('The engine session ended during initialization')
   }
 
+  if (creationToolsetMode) publishToolsetContextMode(spaceId, conversationId, creationToolsetMode)
+
+  if (typeof sdkOptions.engineHandoffContent === 'string' && sdkOptions.engineHandoffContent) {
+    const sink = consumerOptions?.sink
+    pendingEngineHandoffs.set(session, {
+      text: sdkOptions.engineHandoffContent,
+      ...(sdkOptions.engineHandoffRecovered === true && sink?.onContinuedFromRecord
+        ? { onSent: () => sink.onContinuedFromRecord?.() } : {}),
+    })
+  }
+
   // Start cleanup if not already running
   startSessionCleanup()
 
@@ -1373,7 +1555,10 @@ async function getOrCreateV2SessionInner(
   // app chat). Automation runs drive their own processStream() and pass none, so
   // nothing competes for the stream.
   if (consumerOptions) {
-    const consumer = startConsumer(session, { spaceId, conversationId, ...consumerOptions })
+    const consumer = startConsumer(session, {
+      spaceId, conversationId, ...consumerOptions, engineId,
+      sink: bindSinkToEngine(consumerOptions.sink, engineId),
+    })
     consumers.set(conversationId, consumer)
     console.log(`[Agent][${conversationId}] Persistent consumer started`)
   }
@@ -1400,12 +1585,19 @@ async function getOrCreateV2SessionInner(
  */
 export async function ensureSessionWarm(
   spaceId: string,
-  conversationId: string
+  conversationId: string,
+  maintenanceSignal?: AbortSignal,
 ): Promise<void> {
+  return runSpaceOperation(spaceId, conversationId, signal => ensureSessionWarmInner(spaceId, conversationId, signal), maintenanceSignal)
+}
 
+async function ensureSessionWarmInner(spaceId: string, conversationId: string, maintenanceSignal: AbortSignal): Promise<void> {
   const workDir = getWorkingDir(spaceId)
   const conversation = getConversation(spaceId, conversationId)
-  const sessionId = conversation?.sessionId
+  if (!conversation) return
+  const engineId = await resolveConversationEngine(conversation, getSessionEngineId(conversationId), isSessionBusy(conversationId))
+  const continuation = await prepareConversationContinuation(spaceId, conversationId, conversation, engineId)
+  const sessionId = continuation.resumeSessionId
   const electronPath = getHeadlessElectronPath()
 
   // The conversation's pinned account, or the global selection when it has no
@@ -1413,20 +1605,24 @@ export async function ensureSessionWarm(
   // exactly so the warmed session isn't immediately rebuilt on the first
   // message (fingerprint mismatch).
   const credentials = await getApiCredentialsForSelection(conversation)
+  assertSpaceOperationCurrent(maintenanceSignal)
   console.log(`[Agent] Session warm using: ${credentials.provider}, model: ${credentials.model}`)
 
   // Resolve credentials for SDK (handles OpenAI compat router for non-Anthropic providers).
   // The conversation's own level, as the first send will resolve it.
   const pickedEffort = pickReasoningEffort(conversation?.reasoningEffort)
-  const resolvedCredentials = await resolveCredentialsForSdk(credentials, pickedEffort)
+  const resolvedCredentials = await resolveCredentialsForSdk(credentials, pickedEffort, engineId)
 
   // Creation-time MCP servers: assembled lazily at actual session creation
   // (must match sendMessage exactly to avoid a session rebuild on the first message).
-  const buildMcpServers = (): Record<string, unknown> | null => {
+  const buildMcpServers = (toolContextMode?: ToolsetContextMode): Record<string, unknown> | null => {
     const dbMcpServers = getDbMcpServers(spaceId)
     const record: Record<string, unknown> = dbMcpServers ? { ...dbMcpServers } : {}
     Object.assign(record, buildCreationTimeServers({
-      spaceId, conversationId, workDir,
+      spaceId, conversationId, workDir, toolContextMode,
+      executionOptions: () => captureToolsetExecutionOptions(sdkOptions, engineId, record),
+      modelContext: credentials.sourceId ? () => getSessionDelegatedModelContext(v2Sessions.get(conversationId)?.session) ?? captureDelegatedModelContext(
+        { modelSourceId: credentials.sourceId!, modelId: credentials.model }, engineId, sdkOptions, undefined, credentials.capabilities) : undefined,
       modelSelection: credentials.sourceId
         ? { modelSourceId: credentials.sourceId, modelId: credentials.model }
         : undefined,
@@ -1445,10 +1641,12 @@ export async function ensureSessionWarm(
 
   // Build SDK options using shared configuration
   const sdkOptions = await buildUserSessionSdkOptions({
+    engineId,
     // Must match send-message.ts: a warmed session is reused for the first
     // turn, so deriving this differently there would hand that turn a process
     // whose credentials disagree with its tools.
-    selfApiAccess: getOpenToolsets(spaceId, conversationId).has(HALO_API_TOOLSET_ID),
+    selfApiAccess: true,
+    organizationAccess: true,
     credentials: resolvedCredentials,
     workDir,
     electronPath,
@@ -1457,11 +1655,14 @@ export async function ensureSessionWarm(
     stderrHandler: (data: string) => {
       console.error(`[Agent][${conversationId}] CLI stderr (warm):`, data)
     },
-    toolsetIndex: buildToolsetSection(spaceId, conversationId),
+    toolsetIndex: engineId === 'halo' ? '' : buildToolsetSection(spaceId, conversationId),
     // Must match send-message.ts, whose first turn reuses this session.
     memoryInstructions: spaceMemory?.instructions,
     memoryGuard: spaceMemory?.guard,
   })
+
+  sdkOptions.strictNativeResume = continuation.strictNativeResume
+  if (continuation.engineHandoffContent) sdkOptions.engineHandoffContent = continuation.engineHandoffContent
 
   applySessionReasoningEffort(sdkOptions, resolvedCredentials.capabilities, pickedEffort)
 
@@ -1471,12 +1672,19 @@ export async function ensureSessionWarm(
       {
         displayModel: resolvedCredentials.displayModel,
         contextWindow: resolvedCredentials.capabilities?.contextWindow,
-        sink: createConversationSink(spaceId, conversationId),
+        sink: createConversationSink(spaceId, conversationId, continuation.engineState),
       },
       resolvedKbIds,
       buildMcpServers,
       resolveKnowledgeBases,
-      { creationContext: spaceMemory?.contextKey }
+      {
+        maintenanceSignal,
+        creationContext: spaceMemory?.contextKey,
+        toolsetInstructions: (mode: ToolsetContextMode) => engineId === 'halo' ? buildToolsetSection(spaceId, conversationId, mode) : '',
+        recoverNativeSession: sessionId ? async () => (await prepareConversationContinuation(
+          spaceId, conversationId, conversation, engineId, { forceHandoff: true }
+        )).engineHandoffContent ?? '' : undefined,
+      }
     )
 
     // Ensure consumer's displayModel is up-to-date (same as sendMessage)
@@ -1494,6 +1702,7 @@ export async function ensureSessionWarm(
 
       // Send session-info to renderer (same format as system:init message)
       emitAgentEvent('agent:session-info', spaceId, conversationId, {
+        engineId,
         slashCommands,
         skills: [],  // Let frontend/later logic handle classification
         agents: []   // Not available from supportedCommands
@@ -1568,8 +1777,6 @@ export function updateConsumerDisplayModel(
 export function consumePendingRebuild(conversationId: string): boolean {
   if (sessionLeases.has(conversationId) || turnsAwaitingInit.has(conversationId) ||
     inFlightSessionCreations.has(conversationId) || hasPendingSessionInput(conversationId)) return false
-  const consumer = consumers.get(conversationId)
-  if (consumer?.isRunning && hasActiveTeamTasks(consumer.getTeamLifecycleThoughts())) return false
   if (pendingConsumerRebuilds.has(conversationId)) {
     pendingConsumerRebuilds.delete(conversationId)
     return true
@@ -1700,6 +1907,7 @@ export function invalidateSessionsForSpace(spaceId: string, reason = 'MCP change
  * before anything else starts.
  */
 export function isSpaceBusy(spaceId: string): boolean {
+  if (hasSpaceOperations(spaceId)) return true
   for (const state of activeSessions.values()) {
     if (state.spaceId === spaceId) return true
   }
@@ -1711,6 +1919,102 @@ export function isSpaceBusy(spaceId: string): boolean {
     if (isSessionBusy(conversationId) || turnsAwaitingInit.has(conversationId)) return true
   }
   return false
+}
+
+function spaceWorkspaceWork(spaceId: string, activeIds = getSpaceOperationConversationIds(spaceId)): Set<string> {
+  for (const id of getQuestionConversationsForSpace(spaceId)) activeIds.add(id)
+  for (const [id, state] of activeSessions) if (state.spaceId === spaceId) activeIds.add(id)
+  for (const [id, creation] of inFlightSessionCreations) if (creation.spaceId === spaceId) activeIds.add(id)
+  for (const [id, info] of v2Sessions) if (info.spaceId === spaceId && isSessionBusy(id)) activeIds.add(id)
+  return activeIds
+}
+
+/** On-demand maintenance preview; each busy conversation is counted only once. */
+export function countSpaceWorkspaceWork(spaceId: string, options?: { ordinaryOnly?: boolean }): number {
+  const work = spaceWorkspaceWork(spaceId)
+  return options?.ordinaryOnly ? [...work].filter(isSpaceConversationId).length : work.size
+}
+
+/** Synchronously fences one space. Release in finally, after commit or rollback. */
+export function beginSpaceMaintenance(spaceId: string): {
+  readonly activeWorkCount: number
+  stopAndDrain(): Promise<void>
+  release(): void
+} {
+  const fence = beginSpaceOperationMaintenance(spaceId)
+  const activeWorkCount = spaceWorkspaceWork(spaceId, fence.conversationIds).size
+  let draining: Promise<void> | undefined
+  return {
+    activeWorkCount,
+    stopAndDrain() {
+      return draining ??= withDrainTimeout((async () => {
+        rejectQuestionsForSpace(spaceId)
+        for (const state of activeSessions.values()) {
+          if (state.spaceId === spaceId) state.abortController.abort('Workspace maintenance')
+        }
+        for (const [id, info] of [...v2Sessions]) {
+          if (info.spaceId !== spaceId) continue
+          getConsumerHandle(id)?.getActiveSessionState()?.abortController.abort('Workspace maintenance')
+          if (info.session.withdrawUnreadInput) {
+            recordMaintenanceCleanup(spaceId, async () => { await info.session.withdrawUnreadInput!() })
+          }
+          closeV2SessionForRebuild(id, 'workspace maintenance')
+        }
+        await Promise.all(fence.state.operations.map(operation => operation.done))
+        // A cancelled native creation may have returned a session just before its abort was observed.
+        await Promise.all(fence.state.cleanups)
+        console.log(`[Agent] Workspace maintenance drained: space=${spaceId}, activeWork=${activeWorkCount}`)
+      })()).catch(error => {
+        console.error(`[Agent] Workspace maintenance failed; files must be preserved: space=${spaceId}`, error)
+        throw error
+      })
+    },
+    release: fence.release,
+  }
+}
+
+interface PendingSessionClosure {
+  session: V2SDKSession
+  pid: number | null | undefined
+  closeFailed?: boolean
+  forget?: () => void
+}
+const pendingSessionClosures = new Map<string, Set<PendingSessionClosure>>()
+
+/** Closes the current manager-owned instance and requires persistence and process exit. */
+export async function closeSessionAndWait(conversationId: string, reason: string, timeoutMs = 10_000): Promise<void> {
+  rejectQuestionsForConversation(conversationId)
+  const pending = pendingSessionClosures.get(conversationId) ?? new Set<PendingSessionClosure>()
+  const info = v2Sessions.get(conversationId)
+  if (info) {
+    const entry: PendingSessionClosure = { session: info.session, pid: info.session.pid, closeFailed: false }
+    pending.add(entry)
+    pendingSessionClosures.set(conversationId, pending)
+    entry.forget = retainSpaceCleanup(info.spaceId, async () => {
+      if (entry.closeFailed) {
+        entry.session.close()
+        entry.closeFailed = false
+      }
+      await waitForSessionCleanup(entry.session, entry.pid)
+      pending.delete(entry)
+      if (pending.size === 0 && pendingSessionClosures.get(conversationId) === pending) pendingSessionClosures.delete(conversationId)
+    })
+    const closeError = closeV2SessionForRebuild(conversationId, reason)
+    if (closeError) {
+      entry.closeFailed = true
+      throw closeError
+    }
+  }
+  await Promise.all([...pending].map(async entry => {
+    if (entry.closeFailed) {
+      entry.session.close()
+      entry.closeFailed = false
+    }
+    await waitForSessionCleanup(entry.session, entry.pid, timeoutMs)
+    entry.forget?.()
+    pending.delete(entry)
+  }))
+  if (pending.size === 0 && pendingSessionClosures.get(conversationId) === pending) pendingSessionClosures.delete(conversationId)
 }
 
 /**
@@ -2054,13 +2358,31 @@ onApiConfigChange((change?: ApiConfigChange) => {
 /**
  * Invalidate sessions in response to an MCP-apps change.
  * Global changes (`spaceId === null`) invalidate all sessions; space-scoped
- * changes invalidate only that space's sessions.
+ * changes invalidate only that space's sessions. Context-only changes instead
+ * select on-demand Halo sessions by the exact installed service they mounted.
  *
  * The Apps layer owns the `onMcpAppsChange` event and wires this handler to
  * it at startup (see `apps/runtime`), keeping the services→apps dependency
  * direction inverted.
  */
-export function handleMcpAppsChange(spaceId: string | null): void {
+export function handleMcpAppsChange(spaceId: string | null, change?: McpAppChange): void {
+  if (change?.action === 'context') {
+    const affected = new Set<string>()
+    for (const [conversationId, creation] of inFlightSessionCreations) {
+      if (creation.onDemandToolLoading && (spaceId === null || creation.spaceId === spaceId)
+          && (creation.mcpContextAppIds === undefined || creation.mcpContextAppIds.has(change.appId))) {
+        affected.add(conversationId)
+      }
+    }
+    for (const [conversationId, info] of v2Sessions) {
+      if (info.onDemandToolLoading === true && (spaceId === null || info.spaceId === spaceId)
+          && info.mcpContextAppIds?.has(change.appId)) {
+        affected.add(conversationId)
+      }
+    }
+    for (const conversationId of affected) requestSessionRebuild(conversationId, 'MCP context preference change')
+    return
+  }
   mcpRebuildsSpent.clear()
   mcpRebuildRequested.clear()
   if (spaceId === null) {
@@ -2068,4 +2390,9 @@ export function handleMcpAppsChange(spaceId: string | null): void {
   } else {
     invalidateSessionsForSpace(spaceId)
   }
+}
+
+/** The resident session's engine, including while a later preference waits for a safe boundary. */
+export function getSessionEngineId(conversationId: string): EngineId | undefined {
+  return v2Sessions.get(conversationId)?.engineId
 }

@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, ChevronDown, Loader2, CheckCircle2, AlertCircle } from 'lucide-react'
+import { ArrowRight, ChevronDown, Loader2, CheckCircle2, AlertCircle, Clock3 } from 'lucide-react'
 import type { Message } from '../../../types'
 import { useTranslation } from '../../../i18n'
 import { MessageRow } from '../../chat/MessageRow'
+import { isUnfinishedReply, TeamTurnText } from '../../chat/TeamTurnNotice'
+import { readTeamTurnTimeoutMs } from '../../../../shared/reply-ending'
 import { StreamingSection } from '../../chat/StreamingSection'
 import { useBrowserToolCalls } from '../../chat/useBrowserToolCalls'
 import { useExecutionState } from './useExecutionState'
@@ -22,16 +24,21 @@ export function ExecutionStatus({ teamId, epochId, appId, remote, busy, latestRe
   const last = state.thoughts[state.thoughts.length - 1]
   const at = taskTime(last?.timestamp)
   const pendingTool = last?.type === 'tool_use' && !last.toolResult ? last : undefined
-  const executionError = state.live.error || (!state.active ? latestResult?.error : undefined)
+  const error = state.live.error || (!state.active ? latestResult?.error : undefined)
+  const timeoutMs = !state.active && (!state.live.error || isUnfinishedReply(state.live.error))
+    ? readTeamTurnTimeoutMs(latestResult?.metadata?.teamTurnTimeoutMs) : undefined
+  const endedEarly = timeoutMs !== undefined || isUnfinishedReply(error)
+  const executionError = endedEarly ? undefined : error
   const unavailable = state.failed || (busy && !state.available)
-  const label = executionError ? t('Failed') : unavailable ? t('Execution details are currently unavailable')
+  const label = endedEarly ? expanded && latestResult ? t('Execution ended') : <TeamTurnText timeoutMs={timeoutMs} />
+    : executionError ? t('Failed') : unavailable ? t('Execution details are currently unavailable')
     : state.active ? pendingTool ? t('Executing tool: {{name}}', { name: pendingTool.toolName ?? t('Tool') }) : t('Processing this task')
       : t('Execution ended')
   const duration = latestResult?.thoughtsSummary?.duration
   const sinceLast = state.active && at !== null ? Math.max(0, Math.floor((state.now - at) / 1000)) : null
   return <details open={expanded} onToggle={event => setExpanded(event.currentTarget.open)} className="group/execution mt-3 min-w-0 rounded-xl border border-border text-xs">
     <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl px-3 py-3 hover:bg-secondary/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
-      {executionError || unavailable ? <AlertCircle size={14} className="shrink-0 text-halo-warning" /> : state.active ? <Loader2 size={14} className="shrink-0 animate-spin text-primary" /> : <CheckCircle2 size={14} className="shrink-0 text-muted-foreground" />}
+      {endedEarly ? <Clock3 size={14} className="shrink-0 text-muted-foreground" /> : executionError || unavailable ? <AlertCircle size={14} className="shrink-0 text-halo-warning" /> : state.active ? <Loader2 size={14} className="shrink-0 animate-spin text-primary" /> : <CheckCircle2 size={14} className="shrink-0 text-muted-foreground" />}
       <span className="min-w-0 flex-1 truncate font-medium">{label}</span>
       {sinceLast !== null && <span title={t('Last execution event {{seconds}} seconds ago', { seconds: sinceLast })} className="shrink-0 text-[11px] text-muted-foreground">{t('{{seconds}}s ago', { seconds: sinceLast })}</span>}
       {!state.active && duration !== undefined && Number.isFinite(duration) && <span className="text-muted-foreground">{t('{{seconds}}s', { seconds: Math.round(duration) })}</span>}
@@ -42,8 +49,8 @@ export function ExecutionStatus({ teamId, epochId, appId, remote, busy, latestRe
     {expanded && <div className="min-w-0 space-y-3 border-t border-border p-3 [overflow-wrap:anywhere]">
       {state.active ? <>
         {at === null && <p className="text-[11px] text-muted-foreground">{t('No execution events received yet')}</p>}
-        <StreamingSection embedded streamingContent={state.live.streamingContent} isStreaming={state.live.isStreaming} thoughts={state.thoughts} isThinking={state.live.isThinking} browserToolCalls={browserTools} showBrowserViewButton={false} />
-      </> : latestResult ? <MessageRow message={latestResult} hideBrowserLiveView hideTerminalOpen defaultThoughtsExpanded /> : <p className="text-muted-foreground">{t('No execution events received yet')}</p>}
+        <StreamingSection embedded textBlockVersion={state.live.textBlockVersion} streamingContent={state.live.streamingContent} isStreaming={state.live.isStreaming} thoughts={state.thoughts} isThinking={state.live.isThinking} browserToolCalls={browserTools} showBrowserViewButton={false} />
+      </> : latestResult ? <MessageRow message={latestResult} hideBrowserLiveView hideTerminalOpen defaultThoughtsExpanded showOperations /> : <p className="text-muted-foreground">{t('No execution events received yet')}</p>}
       <button onClick={onOpen} className="flex min-h-9 w-full items-center justify-center gap-1 rounded text-primary hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{t('View execution history')}<ArrowRight size={13} /></button>
     </div>}
   </details>

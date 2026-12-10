@@ -14,18 +14,20 @@ import { createBoardDigest } from './board-digest'
 import { createBoardArchive } from './board-archive'
 import { createTurnReport } from './turn-report'
 import { createTeamFolders } from './team-folder'
+import { createWorkMembership, createWorkReachability } from './membership'
 import type { TeamFolders } from './team-folder'
 import type { NoteTurnEndedInput } from './turn-report'
 import type { TeamChecks } from './checks'
 import type { BoardDigest } from './board-digest'
 import type { BoardArchive } from './board-archive'
 import type { Orchestration, OrchestrationSessionDeps } from './orchestration'
-import type { MessageBus, TurnCompletion, CircuitLimits } from './message-bus'
+import type { MessageBus, TurnCompletion, CircuitLimits, TeamDeliveryHooks } from './message-bus'
 import type { Blackboard, BlackboardWriteRecord } from './blackboard'
 import type { TeamPromptContext } from './team-prompt'
 import type { ReadTeamArtifact } from './artifact-read'
 import type { ReadTeamMemberRecord } from './member-record'
-import type { TeamStore } from '../../team'
+import { getTeamService, listWorkMembers, type TeamStore } from '../../team'
+import { Emitter, type Event } from '../../../platform/event'
 import type {
   TeamEpoch,
   EpochEndReason,
@@ -36,10 +38,11 @@ import type {
   TeamCheck,
   TeamDelegatedPolicy,
   TeamRequestOrigin,
+  TeamStopController,
   TeamToolAudit,
   TeamTriggerContext,
 } from '../../../../shared/apps/team-types'
-import { buildTeamSessionKey, TEAM_DEFAULT_TURN_TIMEOUT_MS } from '../../../../shared/apps/team-types'
+import { buildTeamSessionKey, isRemoteMember, TEAM_DEFAULT_TURN_TIMEOUT_MS } from '../../../../shared/apps/team-types'
 import type { SchedulerService } from '../../../platform/scheduler'
 import { parseTeamSessionKey, parseTeamChatKey } from '../../../../shared/apps/im-keys'
 import type { ImSessionContext } from '../im-channels/im-prompt'
@@ -50,7 +53,7 @@ import { beginAppChatTurnStart, isAppChatConversationGenerating, getAppChatTurnI
 import { withTurnEndingNote, type AppChatTurnEnding } from '../turn-ending'
 import { getAppManager } from '../../manager'
 import { getSpaceDir } from '../../../services/space.service'
-import { onAgentEvent } from '../../../services/agent'
+import { onAgentEvent, evictIdleSession } from '../../../services/agent'
 
 const LOG_TAG = '[TeamRuntime]'
 
@@ -121,12 +124,16 @@ async function resolveImRoute(
 
   // Display name for the bridge framing: prefer the registered IM session name.
   let displayName = target.chatId
+  let senderIdentity: ImSessionContext['senderIdentity']
   try {
     const { getImSessionRegistry } = await import('../im-session-registry')
     const sess = getImSessionRegistry()?.findSession(appId, instance.providerType, target.chatId)
-    displayName = sess?.customName || sess?.displayName || target.chatId
+    displayName = sess?.customName || sess?.resolvedName || sess?.displayName || target.chatId
+    if (target.chatType === 'direct' && sess?.contactId) {
+      senderIdentity = { id: sess.contactId, name: sess.resolvedName ?? sess.lastSender ?? sess.contactId }
+    }
   } catch {
-    /* registry optional — fall back to chatId */
+    console.warn(`[TeamRuntime] IM route identity unavailable: conversation=${conversationId}, stage=registry-context, fallback=chat-id`)
   }
 
   return {
@@ -138,6 +145,7 @@ async function resolveImRoute(
       chatType: target.chatType,
       displayName,
       sessionId: `${target.instanceId}:${target.chatId}`,
+      senderIdentity,
     },
     imFileSend: resolveImFileSend({
       instanceId: target.instanceId,
@@ -149,6 +157,10 @@ async function resolveImRoute(
 }
 
 export interface TeamRuntime {
+  /** Includes queued deliveries, pending reports and member-private descendants. */
+  hasPendingWork(teamId: string, epochId: string): boolean
+  onWorkChanged: Event<{ teamId: string; epochId: string }>
+  getPendingRecordedInputIds(conversationId: string): readonly string[]
   bus: MessageBus
   blackboard: Blackboard
   /** Periodic checks: set/stop/inspect the standing instructions in this office. */
@@ -157,12 +169,16 @@ export interface TeamRuntime {
   digest: BoardDigest
   /** The full record behind a bounded board read, exported when one is truncated. */
   archive: BoardArchive
+  discardReports(epochId: string): void
+  isMemberReachable(appId: string, teamId: string): boolean
+  /** Whether a stop request can be sent to the member's owner right now. */
+  isMemberStopReachable(appId: string, teamId: string): boolean
   /**
    * What a TEAMMATE may make this member do, as its owner set it. Null =
    * unrestricted. Read by the chat entry point when a turn was started by
    * someone other than the owner; never shown to teammates.
    */
-  getDelegatedPolicy(teamId: string, appId: string): TeamDelegatedPolicy | null
+  getDelegatedPolicy(teamId: string, appId: string, epochId?: string): TeamDelegatedPolicy | null
   /**
    * File one tool call a member made while somebody else was driving it. Stays
    * on this machine — it describes this computer, not the office.
@@ -181,6 +197,8 @@ export interface TeamRuntime {
    * the host; never mutates orchestration state.
    */
   getMemberStatus(appId: string): TeamMemberRuntimeStatus
+  /** In-memory: a member of this machine is serving a team turn (person-level status). */
+  isMemberWorking(appId: string): boolean
   /**
    * The office's status as a viewer observes it, which is NOT the same as the
    * stored run status: the stored one only tracks the office's own orchestrated
@@ -191,6 +209,8 @@ export interface TeamRuntime {
   getObservableStatus(teamId: string): TeamStatus
   /** Live busy assignments (open run/conversations being served) with human labels. */
   getMemberBusy(appId: string, teamId: string): RosterBusyEntry[]
+  getLastTurnTimeout(teamId: string, epochId: string, appId: string): { correlationId: string; timeoutMs: number } | undefined
+  getActiveEpochIds(teamId: string): ReadonlySet<string>
   /**
    * Announce that a member's live status may have moved, for a turn the team
    * orchestration did not run itself (a 1:1 chat, an IM-backed turn). Status is
@@ -198,19 +218,19 @@ export interface TeamRuntime {
    * until the next re-baseline — which only a HOSTED office gets. Read-through:
    * announce AFTER the ledger write, never before.
    */
-  noteMemberStatusChanged(teamId: string): void
+  noteMemberStatusChanged(teamId: string, appId?: string): void
   /**
    * A member's team-channel turn began on this machine. Opens the window its
    * acts are counted in, so the turn-end report can tell "filed nothing" apart
    * from "was not watched" (see `turn-report.ts`).
    */
-  noteMemberTurnStarted(params: { appId: string; teamId: string; epochId: string }): void
+  noteMemberTurnStarted(params: { appId: string; teamId: string; epochId: string; correlationId?: string }): void
   /**
    * Stop the turn a member is running, wherever that member runs. Resolves with
    * whether one was actually running; rejects only when the member's machine
    * could not be reached at all.
    */
-  stopMemberTurn(params: { appId: string; teamId: string; epochId: string }): Promise<boolean>
+  stopMemberTurn(params: { appId: string; teamId: string; epochId: string; controller?: TeamStopController; expectedRequestId?: string }): Promise<boolean>
   /**
    * A person stopped this member session: what teammates sent waits for its next
    * turn instead of starting one. Returns the person's own messages that were
@@ -224,7 +244,7 @@ export interface TeamRuntime {
    * one point every team turn converges on, so it covers the paths the team
    * orchestration never sees (a person's chat, a relayed turn, an IM-backed one).
    */
-  noteMemberTurnEnded(params: NoteTurnEndedInput): void
+  noteMemberTurnEnded(params: NoteTurnEndedInput, options?: { report?: boolean }): void
   /**
    * Re-derive whether a member owned by this machine still owes its own person
    * an answer, and share the result with the office. Only the owner can see the
@@ -252,16 +272,17 @@ export interface TeamRuntime {
   ensureConversationEpoch(teamId: string, chatKey: string, title?: string, createdBy?: string, entryAppId?: string): TeamEpoch
   /** Rename a conversation epoch (captured + replicated office-wide). */
   renameConversationEpoch(teamId: string, epochId: string, title: string | null): void
-  /** Auto-name an untitled native conversation from the person's first message. */
-  maybeAutoNameConversation(teamId: string, epochId: string, fromHuman: boolean, message: string): void
+  /** Return the newly saved title, if the person's message named this native conversation. */
+  maybeAutoNameConversation(teamId: string, epochId: string, fromHuman: boolean, message: string): string | undefined
   /** A turn is entering this epoch: stamp its activity, and wake it if hibernated. */
   noteEpochTurn(teamId: string, epochId: string, fromHuman?: boolean): boolean
+  /** Release a deleting scope's local resources without changing its business history; caller closes descendants first. */
+  closeEpochResources(teamId: string, epochId: string): Promise<void>
   /** Tear down a replicated closed task locally without publishing another epoch. */
   applyClosedTask(teamId: string, epochId: string): Promise<void>
   sealEpoch(teamId: string, endReason: EpochEndReason, summary?: string | null): Promise<void>
   /** Seal a single conversation epoch (e.g. an IM chat cleared by the user). */
   sealConversationEpoch(teamId: string, epochId: string, endReason?: EpochEndReason, summary?: string | null): Promise<void>
-  requestSeal(teamId: string, epochId: string, summary: string): void
   captureReport(correlationId: string, outcome: TurnCompletion): void
   /** The team layers of a member's system prompt — stable per (team, member, epoch). */
   buildPromptContext(teamId: string, selfAppId: string, epochId: string): TeamPromptContext | null
@@ -336,7 +357,8 @@ export interface CreateTeamRuntimeDeps {
    * raised/resolved). Bootstrap wires it to the federation roster refresh so
    * viewers see pulses start AND stop in step. Absent → no propagation.
    */
-  onMemberStatusChanged?: (teamId: string) => void
+  onMemberStatusChanged?: (teamId: string, appId?: string) => void
+  onMemberWorkChanged?: (appId: string) => void
   /** A member's owner-authored profile changed → share it with the office. */
   onMemberProfileChanged?: (teamId: string, appId: string) => void
   /**
@@ -345,6 +367,14 @@ export interface CreateTeamRuntimeDeps {
    * Absent → all members treated as reachable (non-federated runtime).
    */
   checkMemberReachable?: (appId: string, teamId: string) => boolean
+  /**
+   * Whether a stop request to a member's owner can be sent right now — the stop
+   * path's own rule (offline, suspected-dead, or unrouted owners are refused),
+   * not the send gate above. Dissolution consults it so a silently-dropped peer
+   * does not block deletion during the window before presence marks it offline.
+   * Absent → all members treated as stoppable (non-federated runtime).
+   */
+  checkMemberStopReachable?: (appId: string, teamId: string) => boolean
   /**
    * Location-transparent published-artifact reader (bootstrap wires it to the
    * space service + federation manager). Powers the `team_read_artifact` tool.
@@ -408,6 +438,7 @@ export interface CreateTeamRuntimeDeps {
 
 export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
   const { store } = deps
+  const workChanged = new Emitter<{ teamId: string; epochId: string }>()
   const session = deps.session ?? createDefaultSessionDeps(store)
 
   // Late-bound: bus is created first, orchestration hooks are forwarded once wired.
@@ -429,9 +460,28 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
   archive.sweep()
 
   const bus = createMessageBus({
-    store,
+    store: createWorkMembership(store),
     recordActivity: (input) => board?.postActivity(input),
     hooks: {
+      acquireRecipientFence: target => {
+        const participants = getTeamService()?.participants
+        if (participants?.isMaintaining(target.appId)) throw new Error('This collaborator is changing workspace.')
+        const accept = (fence?: string) => {
+          if (!fence) throw new Error('The recipient owner is unavailable.')
+          if (target.requestId && participants?.requestAllowed(target.requestId) === false) throw new Error('This collaboration request was stopped.')
+          return fence
+        }
+        if (target.requestId && participants?.requestAllowed(target.requestId) === false) throw new Error('This collaboration request was stopped.')
+        if (!store.getTeamById(target.teamId)?.ephemeral) return 'ordinary-team'
+        const member = store.getMember(target.teamId, target.appId, target.epochId)
+        if (member && isRemoteMember(member)) throw new Error('Internal collaborators must execute on their caller’s computer.')
+        return accept(store.recipientFences.read(target))
+      },
+      acceptRecipientFence: (target, fence) => {
+        if (getTeamService()?.participants.isMaintaining(target.appId)) return false
+        const member = store.getMember(target.teamId, target.appId, target.epochId)
+        return !!member && (!store.getTeamById(target.teamId)?.ephemeral || store.recipientFences.accepts(target, fence))
+      },
       wakeTarget: (params) => {
         if (!orchestration) throw new Error('Team orchestration not initialized')
         return orchestration.wakeTarget(params)
@@ -440,7 +490,7 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
       isBusy: (sessionKey) => (orchestration ? orchestration.isBusy(sessionKey) : false),
       deliverRemote: (params) => orchestration?.deliverRemote(params),
       deliverMidTurn: (params) => (orchestration ? orchestration.deliverMidTurn(params) : false),
-      ...(deps.checkMemberReachable ? { checkReachable: deps.checkMemberReachable } : {}),
+      checkReachable: createWorkReachability(store, deps.checkMemberReachable),
       ...(deps.deliverToSpaceCoordinator
         ? { deliverToCoordinator: createCoordinatorDelivery({ store, deliver: deps.deliverToSpaceCoordinator }) }
         : {}),
@@ -453,20 +503,30 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     reservationTtlMs: (deps.turnTimeoutMs ?? TEAM_DEFAULT_TURN_TIMEOUT_MS) * 2,
   })
 
-  const turnReport = createTurnReport({ store, bus })
+  const turnReport = createTurnReport({ store, bus,
+    requestAllowed: requestId => getTeamService()?.participants.requestAllowed(requestId) ?? true,
+    onPendingSettled: (teamId, epochId) => orchestration?.notePendingWorkChanged(teamId, epochId),
+  })
 
   orchestration = createOrchestration({
     store,
     bus,
     session,
+    recordLateActivity: input => { board?.postActivity(input) },
     turnTimeoutMs: deps.turnTimeoutMs,
     maxConcurrentTurns: deps.maxConcurrentTurns,
     onRunStateChanged: deps.onRunStateChanged,
+    onWorkChanged: (teamId, epochId) => workChanged.fire({ teamId, epochId }),
     onMemberStatusChanged: deps.onMemberStatusChanged,
+    onMemberWorkChanged: deps.onMemberWorkChanged,
     onMemberProfileChanged: deps.onMemberProfileChanged,
     onEpochMutation: deps.onEpochMutation,
     hasPendingEscalation: deps.hasPendingEscalation,
+    hasPendingTurnReports: (_teamId, epochId) => turnReport.hasPendingEpoch(epochId),
     onTaskClosed: deps.onTaskClosed,
+    closePrivateCollaborations: (teamId, epochId) => getTeamService()?.disposePrivateCollaborations(teamId, epochId) ?? Promise.resolve(),
+    admitWake: target => getTeamService()?.participants.admitWake(target),
+    turnStopped: target => getTeamService()?.participants.isWorkStopped(target) === true,
     describeChatKey: deps.describeChatKey,
     getMemberDescription: deps.getMemberDescription,
     teamFolders,
@@ -476,6 +536,7 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     // on the next message — so its periodic checks must survive the seal.
     // Every other end reason (completed/timeout/error) really is final.
     onEpochArchived: (teamId, epochId, endReason) => {
+      if (endReason === 'completed' || endReason === 'cleared') store.recipientFences.clearEpoch(teamId, epochId)
       if (endReason !== 'stopped') checks?.clearEpoch(teamId, epochId)
       digest.clearEpoch(epochId)
       archive.clearEpoch(epochId)
@@ -504,6 +565,7 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
   const baseBlackboard = createBlackboard({
     store,
     getMemberStatus: memberStatus,
+    getLastTurnTimeout: (teamId, epochId, appId) => orchestration!.getLastTurnTimeout(teamId, epochId, appId),
     getMemberBusy: (appId, teamId) => orchestration!.getMemberBusy(appId, teamId),
     // Reuse the same reachability seam the bus uses for its honest-delivery gate,
     // so the roster's presence column and delivery decisions agree.
@@ -527,36 +589,67 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
   }
   board = blackboard
 
+  function hasPendingWork(teamId: string, epochId: string): boolean {
+    const visited = new Set<string>()
+    const scopes = [{ teamId, epochId }]
+    while (scopes.length) {
+      const scope = scopes.pop()!
+      const key = `${scope.teamId}:${scope.epochId}`
+      if (visited.has(key)) continue
+      visited.add(key)
+      if (orchestration!.hasPendingWork(scope.teamId, scope.epochId)) return true
+      for (const member of listWorkMembers(store, scope.teamId, scope.epochId)) {
+        const child = getTeamService()?.getCollaborationScope(buildTeamSessionKey(member.appId, scope.teamId, scope.epochId))
+        if (child) scopes.push({ teamId: child.team.id, epochId: child.epochId })
+      }
+    }
+    return false
+  }
+
   console.log(`${LOG_TAG} created`)
 
   return {
+    hasPendingWork,
+    onWorkChanged: workChanged.event,
     bus,
     blackboard,
     checks,
     digest,
     archive,
+    discardReports: epochId => turnReport.clearEpoch(epochId),
+    isMemberReachable: (appId, teamId) => deps.checkMemberReachable?.(appId, teamId) !== false,
+    isMemberStopReachable: (appId, teamId) => deps.checkMemberStopReachable?.(appId, teamId) !== false,
     teamFolders,
-    getDelegatedPolicy: (teamId, appId) => store.getMember(teamId, appId)?.delegatedPolicy ?? null,
+    getDelegatedPolicy: (teamId, appId, epochId) => {
+      const member = store.getMember(teamId, appId)
+      return member ? member.delegatedPolicy ?? null
+        : (epochId ? store.participants?.getExecution(teamId, epochId, appId)?.delegatedPolicy : undefined) ?? null
+    },
     recordToolAudit: (entry) => store.insertToolAudit(entry),
     ...(deps.readArtifact ? { readArtifact: deps.readArtifact } : {}),
     ...(deps.readMemberRecord ? { readMemberRecord: deps.readMemberRecord } : {}),
     getMemberStatus: memberStatus,
+    isMemberWorking: (appId) => orchestration!.isMemberWorking(appId),
+    getActiveEpochIds: teamId => orchestration!.getActiveEpochIds(teamId),
+    getLastTurnTimeout: (teamId, epochId, appId) => orchestration!.getLastTurnTimeout(teamId, epochId, appId),
     getObservableStatus: (teamId) => orchestration!.getObservableStatus(teamId),
     getMemberBusy: (appId, teamId) => orchestration!.getMemberBusy(appId, teamId),
-    noteMemberStatusChanged: (teamId) => orchestration!.noteMemberStatusChanged(teamId),
-    noteMemberTurnStarted: (params) => turnReport.noteTurnStarted(params),
-    stopMemberTurn: ({ appId, teamId, epochId }) => session.stopTeamSession(appId, teamId, epochId),
+    noteMemberStatusChanged: (teamId, appId) => orchestration!.noteMemberStatusChanged(teamId, appId),
+    noteMemberTurnStarted: (params) => { orchestration!.noteMemberTurnStarted(params); turnReport.noteTurnStarted(params) },
+    stopMemberTurn: ({ appId, teamId, epochId, controller, expectedRequestId }) => session.stopTeamSession(appId, teamId, epochId, controller, expectedRequestId),
     holdSessionAfterStop: (sessionKey) => bus.holdSession(sessionKey).map(({ envelope, trigger }) => ({
       text: envelope.body,
       teamOrigin: { kind: trigger.kind, correlationId: trigger.correlationId },
     })),
-    noteMemberTurnEnded: (params) => {
+    noteMemberTurnEnded: (params, options) => {
       orchestration!.noteMemberTurnEnded(params)
-      turnReport.noteTurnEnded(params)
+      if (options?.report !== false) turnReport.noteTurnEnded(params)
+      workChanged.fire({ teamId: params.teamId, epochId: params.epochId })
     },
     reconcileAwaitingDecision: (appId) => orchestration!.reconcileAwaitingDecision(appId),
     activeRunEpochId: (teamId) => orchestration!.activeRunEpochId(teamId),
     recoverInterruptedRuns: () => orchestration!.recoverInterruptedRuns(),
+    getPendingRecordedInputIds: conversationId => bus.getPendingRecordedInputIds(conversationId),
     startEpoch: (teamId, trigger, instruction) => orchestration!.startEpoch(teamId, trigger, instruction),
     ensureConversationEpoch: (teamId, chatKey, title, createdBy, entryAppId) =>
       orchestration!.ensureConversationEpoch(teamId, chatKey, title, createdBy, entryAppId),
@@ -565,9 +658,19 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     maybeAutoNameConversation: (teamId, epochId, fromHuman, message) =>
       orchestration!.maybeAutoNameConversation(teamId, epochId, fromHuman, message),
     noteEpochTurn: (teamId, epochId, fromHuman) => orchestration!.noteEpochTurn(teamId, epochId, fromHuman),
+    closeEpochResources: async (teamId, epochId) => {
+      store.recipientFences.clearEpoch(teamId, epochId)
+      checks?.clearEpoch(teamId, epochId, { replicate: false })
+      await orchestration!.closeEpochResources(teamId, epochId, { disposing: true })
+      digest.clearEpoch(epochId)
+      archive.clearEpoch(epochId)
+      turnReport.clearEpoch(epochId)
+      deps.onEpochSealed?.(teamId, epochId)
+    },
     applyClosedTask: async (teamId, epochId) => {
       const epoch = store.getEpochById(epochId)
       if (epoch?.teamId !== teamId || (epoch.endReason !== 'cleared' && epoch.workItem?.status !== 'completed')) return
+      store.recipientFences.clearEpoch(teamId, epochId)
       checks?.clearEpoch(teamId, epochId, { replicate: false })
       await orchestration!.closeEpochResources(teamId, epochId)
       digest.clearEpoch(epochId)
@@ -580,7 +683,6 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
       if (reason === 'completed' || reason === 'cleared') deps.onTaskClosed?.(teamId, epochId)
       await orchestration!.sealConversationEpoch(teamId, epochId, reason, summary)
     },
-    requestSeal: (teamId, epochId, summary) => orchestration!.requestSeal(teamId, epochId, summary),
     captureReport: (correlationId, outcome) => orchestration!.captureReport(correlationId, outcome),
     buildPromptContext: (teamId, selfAppId, epochId) =>
       orchestration!.buildPromptContext(teamId, selfAppId, epochId),
@@ -597,6 +699,7 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
 
 export function createDefaultSessionDeps(store: TeamStore): OrchestrationSessionDeps {
   return {
+    evictIdleSession: sessionKey => evictIdleSession(sessionKey, 'team idle'),
     async sendAppChatMessage(request) {
       // Deliberately dynamic, and load-bearing: app-chat imports this module
       // statically, as does anything reaching it for team identity. Making this
@@ -619,16 +722,19 @@ export function createDefaultSessionDeps(store: TeamStore): OrchestrationSession
       // Held in a box, not a `let`: the assignments happen inside callbacks, which
       // TypeScript's flow analysis does not see, so a plain local reads as `null`
       // below and silently types the IM push away.
-      const captured: { reply: string | null; ending?: AppChatTurnEnding; delivers: boolean; heldBack?: { recorded: boolean } } = { reply: null, delivers: false }
+      const captured: { reply: string | null; ending?: AppChatTurnEnding; delivers: boolean; heldBack?: { recorded: boolean; recordedInputIds?: readonly (string | undefined)[] } } = { reply: null, delivers: false }
       try {
         await sendAppChatMessage({
           appId: request.appId,
           spaceId: request.spaceId,
           message: request.message,
           recordedMessages: request.recordedMessages,
+          recordedInputIds: request.recordedInputIds,
           coalescingKey: request.coalescingKey,
           conversationId: request.conversationId,
           teamContext: request.teamContext,
+          readTeamTurnTimeoutMs: request.readTeamTurnTimeoutMs,
+          onTeamTurnSubmitted: request.onTeamTurnSubmitted,
           ...(request.turnStart ? { turnStart: request.turnStart } : {}),
           // Both halves of the IM route, or neither: the framing and the tool set
           // must match what dispatch-inbound gives this same session.
@@ -644,8 +750,8 @@ export function createDefaultSessionDeps(store: TeamStore): OrchestrationSession
           },
           // A person's stop held the turn back before the member read it: their
           // own words already written are marked; the bus decides the rest.
-          onHeldBack: (records) => {
-            captured.heldBack = { recorded: records.length > 0 }
+          onHeldBack: (records, recordedInputIds) => {
+            captured.heldBack = { recorded: records.length > 0, recordedInputIds }
             keepStoppedInputs(request.conversationId, (request.recordedMessages ?? []).flatMap((record, index) =>
               records[index] && isPersonsOwnDelivery({ ...request.teamContext, kind: record.teamOrigin?.kind }) ? [records[index]] : []))
           },
@@ -663,9 +769,20 @@ export function createDefaultSessionDeps(store: TeamStore): OrchestrationSession
 
       if (captured.heldBack) return { finalMessage: null, heldBack: captured.heldBack }
       const finalMessage = captured.reply
+      const ending = captured.ending
+      // A request that failed after the member wrote something: the chat reads
+      // the text with the failure after it; the team gets the failure.
+      if (ending?.kind === 'failed') {
+        if (imRoute && captured.delivers) {
+          await import('../im-error-reply')
+            .then(({ imTurnReply }) => pushToFrontDesk(imRoute, imTurnReply(finalMessage ?? '', ending), 'front-desk reply'))
+            .catch(loadError => console.error(`${LOG_TAG} could not tell the IM chat its turn failed:`, loadError))
+        }
+        throw new Error(ending.error)
+      }
       // The chat reads a turn that stopped short the way a person's own turn
       // reads in dispatch-inbound; the team gets the text as written.
-      const pushed = captured.ending ? withTurnEndingNote(finalMessage ?? '', captured.ending) : finalMessage
+      const pushed = ending ? withTurnEndingNote(finalMessage ?? '', ending) : finalMessage
       if (imRoute && captured.delivers && pushed && pushed.trim()) pushToFrontDesk(imRoute, pushed, 'front-desk reply')
       return { finalMessage }
     },
@@ -685,17 +802,30 @@ export function createDefaultSessionDeps(store: TeamStore): OrchestrationSession
         // A person's own 1:1 words: void after their stop; the team's wait for the next turn.
         return { ...item, personal: !!trigger && isPersonsOwnDelivery({ ...trigger, kind }) }
       })
-      return injectIntoAppChatBatch(sessionKey, batch, (indexes) => onTakenBack?.(indexes))
+      return injectIntoAppChatBatch(sessionKey, batch, (indexes, recordedInputIds) => onTakenBack?.(indexes, recordedInputIds))
     },
     recordStoppedInputs(sessionKey, records) {
       keepStoppedInputs(sessionKey, [], records)
     },
-    async closeTeamSession(appId, teamId, epochId) {
+    async closeTeamSession(appId, teamId, epochId, ownsTurn) {
       const { closeTeamSession } = await import('../app-chat')
-      await closeTeamSession(appId, teamId, epochId)
+      await closeTeamSession(appId, teamId, epochId, ownsTurn)
     },
-    async stopTeamSession(appId, teamId, epochId) {
-      const { stopAppChatConversation } = await import('../app-chat')
+    async stopTeamSession(appId, teamId, epochId, controller, expectedRequestId) {
+      const { stopAppChatConversation, abortAppChatTurn } = await import('../app-chat')
+      if (controller || expectedRequestId) {
+        const participants = getTeamService()?.participants
+        if (!participants) throw new Error('Collaboration services are unavailable.')
+        const target = { appId, teamId, epochId }
+        const prepared = controller ? participants.prepareControlledStop(target, controller)
+          : participants.prepareSourceStop(target, expectedRequestId!)
+        let interrupted = false
+        for (const targetId of prepared.appIds) {
+          interrupted = await abortAppChatTurn(buildTeamSessionKey(targetId, teamId, epochId), 'controller',
+            () => prepared.isCurrent(targetId)) || interrupted
+        }
+        return interrupted
+      }
       const sessionKey = buildTeamSessionKey(appId, teamId, epochId)
       // Read before the abort: afterwards the session no longer says it was
       // running, and "was anything interrupted" is what the caller reports.
@@ -703,9 +833,9 @@ export function createDefaultSessionDeps(store: TeamStore): OrchestrationSession
       await stopAppChatConversation(sessionKey)
       return wasRunning
     },
-    getMemberSpaceId(appId) {
+    getMemberSpaceId(appId, teamId, epochId) {
       const app = getAppManager()?.getApp(appId)
-      return app?.spaceId ?? null
+      return app?.spaceId ?? (teamId && epochId ? store.participants?.getExecution(teamId, epochId, appId)?.environment.spaceId : null) ?? null
     },
   }
 }
@@ -779,3 +909,12 @@ export type { BoardArchive } from './board-archive'
 export { createTurnReport, readTurnEndReport, renderTurnEndReport } from './turn-report'
 export type { TurnReport, NoteTurnEndedInput } from './turn-report'
 export { renderBoardMarkdown } from './board-render'
+export { createCoordinationMcpServer } from './team-tools'
+export type { TeamMcpContext } from './team-tools'
+
+export { createConversationWorkHost } from './conversation-work'
+export { deliverOwnedCollaborationSource, deliverTeamCollaborationSource, observeOwnedCollaborationSources } from './source-delivery'
+
+export { disposeJoinedOfficeWork } from './office-disposal'
+export { beginTeamWorkspaceChange, prepareTeamWorkspaceChange } from './workspace-change'
+export type { TeamWorkspaceChangeInput, TeamWorkspaceChange, TeamWorkspaceChangePlan, ParticipantRelocation } from './workspace-change'

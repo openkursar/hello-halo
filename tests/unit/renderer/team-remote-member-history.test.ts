@@ -49,6 +49,36 @@ describe('a team member running on another computer', () => {
     expect(withoutLiveInputs(messages, live)).toEqual(messages)
   })
 
+  it('says how a reply ended as its owner recorded it, and takes nothing else from the owner’s metadata', async () => {
+    const stopped = { ...wire(2, 'assistant', 'Plan draf'), ending: 'stopped' }
+    const forged = { ...wire(4, 'assistant', 'Rollout added'), ending: 'deleted-everything', metadata: { source: 'team-message', teamId: 'other' } } as SerializedHistoryMessage
+    const { messages } = await openRemoteMember([wire(1, 'user', 'Draft the plan'), stopped, wire(3, 'user', 'Add the rollout section'), forged])
+    expect(messages[1].metadata).toEqual({ ending: 'stopped' })
+    expect(messages[3].metadata).toBeUndefined()
+  })
+
+  it('restores a remote lead’s system notice inside the requested team, without importing the peer’s routing metadata', async () => {
+    const notice = { source: 'team-message', teamTriggerKind: 'member_stopped', fromMemberName: null, teamTurnTimeouts: [{ memberName: 'Research', timeoutMs: 420_000 }], teamId: 'wrong' } as const
+    const rows = [
+      { ...wire(1, 'system', 'Member update'), teamTurnNotice: { ...notice, teamTurnTimeouts: [...notice.teamTurnTimeouts] } },
+      { ...wire(2, 'user', 'Ordinary message'), teamTurnNotice: { ...notice, teamTurnTimeouts: [...notice.teamTurnTimeouts] } },
+    ]
+    const { epochId, messages } = await openRemoteMember(rows)
+    expect(messages[0]).toMatchObject({ source: 'team-message', metadata: { teamId: 'team', epochId, teamTurnTimeouts: notice.teamTurnTimeouts } })
+    expect(messages[1].metadata).toBeUndefined()
+  })
+
+  it('uses a confirmed time limit only on the owner’s assistant reply', async () => {
+    const rows = [
+      { ...wire(1, 'user', 'Start'), teamTurnTimeoutMs: 30_000 },
+      { ...wire(2, 'assistant', ''), teamTurnTimeoutMs: 12 * 60_000 },
+      { ...wire(3, 'assistant', 'Partial'), teamTurnTimeoutMs: -1 },
+      { ...wire(4, 'assistant', ''), metadata: { teamTurnTimeoutMs: 60_000 } },
+    ]
+    const { messages } = await openRemoteMember(rows)
+    expect(messages.map(row => row.metadata?.teamTurnTimeoutMs)).toEqual([undefined, 720_000, undefined, undefined])
+  })
+
   it('gives every row its own id, kept across a tail read and never one its owner could assign', async () => {
     const { epochId, messages } = await openRemoteMember()
     const ids = messages.map(message => message.id)

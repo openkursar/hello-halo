@@ -23,8 +23,43 @@ vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
 
 import { computeSessionInputsFingerprint, markMcpServerSettings } from '../../../../src/main/services/agent/sdk-config'
 import { generatePromptInstructions } from '../../../../src/main/platform/memory/prompt'
+import { markInstalledMcpContext } from '../../../../src/main/services/agent/tool-discovery'
+import type { InstalledApp } from '../../../../src/shared/apps/app-types'
 
 describe('computeSessionInputsFingerprint', () => {
+  const withDiscovery = (engineId: string, summary: string, loading: 'eager' | 'deferred' = 'deferred', model = 'claude-sonnet-4-6') => ({
+    engineId,
+    apiCredentials: { model },
+    mcpServers: { customer: markInstalledMcpContext({}, {
+      id: 'customer', spec: { type: 'mcp', description: 'Customers' },
+      userOverrides: { mcpContext: { loading, summary } },
+    } as InstalledApp) },
+  })
+
+  it('rebuilds Halo sessions for changed effective discovery preferences', () => {
+    const initial = computeSessionInputsFingerprint(withDiscovery('halo', 'Orders'))
+    expect(initial).toBe(computeSessionInputsFingerprint(withDiscovery('halo', 'Orders')))
+    expect(initial).not.toBe(computeSessionInputsFingerprint(withDiscovery('halo', 'Invoices')))
+    expect(initial).not.toBe(computeSessionInputsFingerprint(withDiscovery('halo', 'Orders', 'eager')))
+  })
+
+  it.each(['anthropic', 'codex', 'dsh'])('does not change %s inputs for Halo-only preferences', engineId => {
+    expect(computeSessionInputsFingerprint(withDiscovery(engineId, 'Orders')))
+      .toBe(computeSessionInputsFingerprint(withDiscovery(engineId, 'Invoices', 'eager')))
+  })
+
+  it('rebuilds a Halo session whose model crosses the on-demand list, and ignores preferences off it', () => {
+    expect(computeSessionInputsFingerprint(withDiscovery('halo', 'Orders')))
+      .not.toBe(computeSessionInputsFingerprint(withDiscovery('halo', 'Orders', 'deferred', 'glm-5.3-flash')))
+    expect(computeSessionInputsFingerprint(withDiscovery('halo', 'Orders', 'deferred', 'glm-5.3-flash')))
+      .toBe(computeSessionInputsFingerprint(withDiscovery('halo', 'Invoices', 'eager', 'kimi-k2.5')))
+  })
+
+  it.each(['xml', 'json'])('does not apply discovery preferences to explicit %s tool calling', toolCallingMode => {
+    expect(computeSessionInputsFingerprint({ ...withDiscovery('halo', 'Orders'), toolCallingMode }))
+      .toBe(computeSessionInputsFingerprint({ ...withDiscovery('halo', 'Invoices', 'eager'), toolCallingMode }))
+  })
+
   it('is stable for identical inputs', () => {
     const opts = { systemPrompt: 'You are Ada.', mcpServers: { 'web-search': {}, 'halo-docs': {} } }
     expect(computeSessionInputsFingerprint(opts)).toBe(computeSessionInputsFingerprint({ ...opts }))
@@ -62,6 +97,14 @@ describe('computeSessionInputsFingerprint', () => {
     const before = { systemPrompt: 'You are Ada.', mcpServers: { 'web-search': {} } }
     const after = { systemPrompt: 'You are Ada. Disabled: Email.', mcpServers: { 'web-search': {} } }
     expect(computeSessionInputsFingerprint(before)).not.toBe(computeSessionInputsFingerprint(after))
+  })
+
+  it('keeps ordinary fingerprints unchanged and rebuilds only for an explicit snapshot bypass', () => {
+    const options = { systemPrompt: 'p', mcpServers: {} }
+    const ordinary = computeSessionInputsFingerprint(options)
+    expect(computeSessionInputsFingerprint({ ...options, systemPromptSnapshot: undefined })).toBe(ordinary)
+    expect(computeSessionInputsFingerprint({ ...options, systemPromptSnapshot: true })).toBe(ordinary)
+    expect(computeSessionInputsFingerprint({ ...options, systemPromptSnapshot: false })).not.toBe(ordinary)
   })
 
   it('changes when the appended context of a preset prompt changes (halo engine)', () => {

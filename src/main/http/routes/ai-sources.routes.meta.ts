@@ -21,8 +21,8 @@ export const MODULE: RouteModuleMeta = {
       expose: 'ai',
       group: 'settings',
       summary: 'Switch the model within the current source',
-      body: '{"modelId":"deepseek-chat"}',
-      returns: '{"success":true,"data":{"currentId":"<uuid>","currentModel":"deepseek-chat"}}',
+      body: '{"modelId":"deepseek-flash"}',
+      returns: '{"success":true,"data":{"currentId":"<uuid>","currentModel":"deepseek-flash"}}',
       impact: 'reversible',
       notes: 'Applies to what Halo runs next, including this assistant. Switch back the same way.',
     },
@@ -40,6 +40,7 @@ export const MODULE: RouteModuleMeta = {
       impact: 'reversible',
       notes: [
         'Merges field by field, so send only what changes. Leave apiKey out and the stored one is untouched — renaming a source or pointing it at a different model never needs the key.',
+        'A source with managedBy "organization" always carries the organization sign-in\'s name; a name sent for it is ignored.',
         'Do not send apiKey through here. The route would take it, but a key typed into a conversation is a key the user cannot take back; changing one is Settings > AI Model.',
       ].join('\n'),
     },
@@ -54,6 +55,9 @@ export const MODULE: RouteModuleMeta = {
       notes: 'The stored API key goes with it, and no endpoint here can put one back — only the user can, in Settings > AI Model. Confirm before deleting.',
     },
 
+    // The person's retry from the organization sign-in card.
+    'POST /api/ai-sources/connect-organization-account': { expose: 'internal' },
+
     // A model picker opening; the result arrives as an event, never in the reply.
     'POST /api/ai-sources/refresh-stale-catalogs': { expose: 'internal' },
 
@@ -61,11 +65,11 @@ export const MODULE: RouteModuleMeta = {
       expose: 'ai',
       group: 'settings',
       summary: 'Resolve a model id to its effective capabilities',
-      body: '{"modelId":"deepseek-chat","overrides":{"deepseek-chat":{"contextWindow":128000}},"catalogCapability":{"contextWindow":128000,"maxOutputTokens":8192},"catalogSupportsVision":true}',
-      returns: '{"success":true,"data":{"displayName":"...","provider":"...","contextWindow":128000,"maxOutputTokens":8192,"vision":false,"thinking":false}}',
+      body: '{"modelId":"deepseek-flash","overrides":{"deepseek-flash":{"contextWindow":128000}},"catalogCapability":{"contextWindow":128000,"maxOutputTokens":8192},"catalogSupportsVision":true}',
+      returns: '{"success":true,"data":{"displayName":"...","provider":"...","contextWindow":128000,"maxOutputTokens":8192,"vision":true,"thinking":true}}',
       notes: [
         'All optional inputs are validated. Catalog data accepts only positive integer contextWindow and maxOutputTokens values within Halo runtime limits; catalogSupportsVision must be a boolean.',
-        'Priority, highest first: user override, then a [1m] model-id suffix (contextWindow only), then an exact preset entry, then catalog data, then a model-family pattern entry, then built-in defaults. A pattern entry is only a family guess and ranks below the provider catalog; an exact entry is curated and ranks above it.',
+        'Priority, highest first: user override, then a [1m] model-id suffix (contextWindow only), then catalog data reported by the account server, then a preset entry (exact or model-family), then built-in defaults.',
         'A context window above 200K is what opts the SDK into extended context — there is no separate switch. A model id ending in [1m] does the same.',
         'Returns 400 for a missing modelId or malformed capability data.',
       ].join('\n'),

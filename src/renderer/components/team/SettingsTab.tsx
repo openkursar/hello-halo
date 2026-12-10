@@ -6,12 +6,13 @@ import {
   Trash2, Plus, Info, Crown, Star, LogOut, Users, Network,
 } from 'lucide-react'
 import type { TeamDetail, TeamTrigger, TeamScheduleConfig, TeamTriggerInput } from '../../../shared/apps/team-types'
-import { isRemoteMember, leadAppIdSet } from '../../../shared/apps/team-types'
+import { isRemoteMember } from '../../../shared/apps/team-types'
 import { capabilityPolicyFromPreset } from '../../../shared/apps/capability-policy'
 import type { CapabilityPresetId } from '../../../shared/apps/capability-policy'
 import { useTeamStore } from '../../stores/team.store'
 import { useOfficeSkin, useTeamViewPrefsStore } from '../../stores/team-view-prefs.store'
 import { useAppsStore } from '../../stores/apps.store'
+import { teamMemberCandidates } from '../../utils/people-model'
 import { useTranslation } from '../../i18n'
 import { useAutosaveDraft } from '../../hooks/useAutosaveDraft'
 import { api } from '../../api'
@@ -35,6 +36,11 @@ interface SettingsTabProps {
 }
 
 // ── Helpers ──
+
+function mayDeleteMember(member: TeamDetail['members'][number], app: { spaceId: string | null } | undefined, owningSpaceId: string): boolean {
+  // A missing local app may still be loading. Warn about deletion rather than promise it is kept.
+  return member.aiProvisioned && !isRemoteMember(member) && (!app || app.spaceId === owningSpaceId)
+}
 
 function configToValue(config: TeamScheduleConfig): ScheduleValue {
   if (config.cron) return { type: 'cron', cron: config.cron }
@@ -123,8 +129,8 @@ function GoalSection({ team, first, readOnly }: { team: TeamDetail['team']; firs
           className="w-full rounded-lg border border-border bg-secondary px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary disabled:opacity-60"
         />
       </label>
-      <label className="mt-3 block space-y-1">
-        <span className="text-xs text-muted-foreground">{t('Goal')}</span>
+      {(!readOnly || draft.trim()) && <label className="mt-3 block space-y-1">
+        <span className="text-xs text-muted-foreground">{t('Goal (optional)')}</span>
         {/* A joined office keeps the plain disabled field: the editor exists to
             open a dialog, and there is nothing here to open. */}
         {readOnly ? (
@@ -146,10 +152,10 @@ function GoalSection({ team, first, readOnly }: { team: TeamDetail['team']; firs
         )}
         {!readOnly && (
           <p className="text-xs text-muted-foreground/70">
-            {t('The lead will decompose this goal into tasks for the team.')}
+            {t('Add a standing goal, or give the team instructions when starting work.')}
           </p>
         )}
-      </label>
+      </label>}
     </Section>
   )
 }
@@ -330,9 +336,6 @@ function MembersSection({ detail, readOnly, onOpenMember }: {
   const teams = useTeamStore(s => s.teams)
   const allApps = useAppsStore(s => s.apps)
   const appMap = useMemo(() => new Map(allApps.map(a => [a.id, a])), [allApps])
-  // Lead apps are an internal coordination role, never addable as a member
-  // (mirrors the same exclusion in TeamCreateDialog).
-  const leadAppIds = useMemo(() => leadAppIdSet(teams), [teams])
   const [showAdd, setShowAdd] = useState(false)
   const [showInlineCreate, setShowInlineCreate] = useState(false)
   // Asked again for every member added to a team that reaches other computers:
@@ -344,23 +347,9 @@ function MembersSection({ detail, readOnly, onOpenMember }: {
     asksForPreset ? { appId, delegatedPolicy: capabilityPolicyFromPreset(preset) } : { appId },
   )
   const [promote, setPromote] = useState<{ appId: string; name: string } | null>(null)
-  // What removal actually does decides what the confirmation may promise, and
-  // it differs three ways: a member you added keeps everything; a member AI
-  // built loses itself and its own space; the lead loses itself but not the
-  // space, which is the team's owning space and therefore the user's own.
-  const [remove, setRemove] = useState<{
-    appId: string
-    name: string
-    aiProvisioned: boolean
-    /**
-     * The app lives in the team's owning space, so removal leaves the space
-     * behind — the demoted lead's case. False when the app record cannot be
-     * read at all: a member on a teammate's machine has none, and neither does
-     * any member while the app list is still loading. Both are answered with
-     * the more destructive wording rather than a promise that anything stays.
-     */
-    inOwningSpace: boolean
-  } | null>(null)
+  const [remove, setRemove] = useState<string | null>(null)
+  const removeTarget = remove && detail.members.find(member => member.appId === remove)
+  const deleteTarget = !!removeTarget && mayDeleteMember(removeTarget, appMap.get(removeTarget.appId), detail.team.owningSpaceId)
   // In a team joined from elsewhere, each digital human of this computer can be
   // taken out on its own. The last one going is this computer leaving the team.
   // The roster can change under an open dialog (an earlier removal lands, the
@@ -379,17 +368,9 @@ function MembersSection({ detail, readOnly, onOpenMember }: {
       : withdrawMemberConfirm(detail.team.name, withdrawTarget.name, t)
     : null
 
-  // Apps not already in this team (candidates for adding). Excludes uninstalled
-  // apps and every team's lead — both would otherwise slip through despite
-  // being unusable/forbidden, the same gap TeamCreateDialog already closes.
   const candidates = useMemo(() =>
-    allApps.filter(a =>
-      a.spec.type === 'automation' &&
-      a.status !== 'uninstalled' &&
-      !leadAppIds.has(a.id) &&
-      !detail.members.some(m => m.appId === a.id)
-    ),
-  [allApps, leadAppIds, detail.members])
+    teamMemberCandidates(allApps, teams).filter(a => !detail.members.some(m => m.appId === a.id)),
+  [allApps, teams, detail.members])
 
   return (
     <Section title={t('Members')}>
@@ -403,18 +384,10 @@ function MembersSection({ detail, readOnly, onOpenMember }: {
               duty={member.duty ?? ''}
               description={app?.spec.description ?? ''}
               isLead={member.isLead}
-              aiProvisioned={member.aiProvisioned}
+              mayDelete={mayDeleteMember(member, app, detail.team.owningSpaceId)}
               onOpen={() => onOpenMember(member.appId)}
               onMakeLead={readOnly || member.isLead ? undefined : () => setPromote({ appId: member.appId, name: member.memberName })}
-              onRemove={readOnly || member.isLead ? undefined : () => setRemove({
-                appId: member.appId,
-                name: member.memberName,
-                aiProvisioned: member.aiProvisioned,
-                // Spelled out rather than app?.spaceId === …, so that "we could
-                // not tell" stays a decision made here instead of a value that
-                // falls out of optional chaining somewhere else.
-                inOwningSpace: app !== undefined && app.spaceId === detail.team.owningSpaceId,
-              })}
+              onRemove={readOnly || member.isLead ? undefined : () => setRemove(member.appId)}
               onWithdraw={readOnly && !isRemoteMember(member)
                 ? () => setWithdraw({ appId: member.appId, name: member.memberName })
                 : undefined}
@@ -457,29 +430,16 @@ function MembersSection({ detail, readOnly, onOpenMember }: {
         />
       )}
 
-      {remove && (
+      {removeTarget && (
         <ConfirmDialog
-          // The verb names the worst outcome the press authorises, not the one
-          // that is certain — the worst outcome always has a single value,
-          // "what actually happens" does not.
-          title={!remove.aiProvisioned
-            ? t('Remove {{name}} from this team?', { name: remove.name })
-            : remove.inOwningSpace
-              ? t('Delete {{name}}?', { name: remove.name })
-              : t('Delete {{name}} permanently?', { name: remove.name })}
-          message={!remove.aiProvisioned
-            ? t('{{name}} stays yours — the digital human, its own instructions, and everything in its space are untouched. What it loses is what it had here: the duty you wrote for this team, and what this team was allowed to ask of it. Add it back later and you write those again.', { name: remove.name })
-            : remove.inOwningSpace
-              ? t('Removing it deletes the digital human itself, and that cannot be undone. The space it works in is shared with the rest of the team and stays, along with everything in it. (If you have also added it to another team, it stays there and nothing is deleted.)', { name: remove.name })
-              : t('Removing it from this team deletes the digital human, its space, and every file it produced, and that cannot be undone. (If you have also added it to another team, it stays there and nothing is deleted.) If there is anything you want to keep, close this and copy it out first.')}
-          // Lighter when the app's space is the team's shared owning space: that
-          // space survives removal, so one rung down from "permanently".
-          confirmLabel={!remove.aiProvisioned
-            ? t('Remove')
-            : remove.inOwningSpace ? t('Delete') : t('Delete permanently')}
+          title={deleteTarget ? t('Delete {{name}}?', { name: removeTarget.memberName }) : t('Remove {{name}} from this team?', { name: removeTarget.memberName })}
+          message={deleteTarget
+            ? t('Removing it deletes the digital human and its own data, and that cannot be undone. The space it works in stays, along with everyone else’s files in it. (If you have also added it to another team, it stays there and nothing is deleted.)')
+            : t('{{name}} stays yours — the digital human, its own instructions, and everything in its space are untouched. What it loses is what it had here: the duty you wrote for this team, and what this team was allowed to ask of it. Add it back later and you write those again.', { name: removeTarget.memberName })}
+          confirmLabel={deleteTarget ? t('Delete') : t('Remove')}
           cancelLabel={t('Cancel')}
-          variant={remove.aiProvisioned ? 'danger' : 'default'}
-          onConfirm={() => { const r = remove; setRemove(null); void removeMember(detail.team.id, r.appId) }}
+          variant={deleteTarget ? 'danger' : 'default'}
+          onConfirm={() => { setRemove(null); void removeMember(detail.team.id, removeTarget.appId) }}
           onCancel={() => setRemove(null)}
         />
       )}
@@ -566,13 +526,12 @@ function MembersSection({ detail, readOnly, onOpenMember }: {
   )
 }
 
-function MemberCard({ memberName, duty, description, isLead, aiProvisioned, onOpen, onMakeLead, onRemove, onWithdraw }: {
+function MemberCard({ memberName, duty, description, isLead, mayDelete, onOpen, onMakeLead, onRemove, onWithdraw }: {
   memberName: string
   duty: string
   description: string
   isLead: boolean
-  /** Decides the delete button's wording: this is the only text read before pressing. */
-  aiProvisioned: boolean
+  mayDelete: boolean
   onOpen: () => void
   onMakeLead?: () => void
   onRemove?: () => void
@@ -608,8 +567,8 @@ function MemberCard({ memberName, duty, description, isLead, aiProvisioned, onOp
             <button
               onClick={onRemove}
               className="rounded p-1 text-muted-foreground/50 transition-colors hover:text-destructive"
-              title={aiProvisioned ? t('Delete member') : t('Remove member')}
-              aria-label={aiProvisioned ? t('Delete member') : t('Remove member')}
+              title={mayDelete ? t('Delete member') : t('Remove member')}
+              aria-label={mayDelete ? t('Delete member') : t('Remove member')}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
@@ -634,34 +593,17 @@ function MemberCard({ memberName, duty, description, isLead, aiProvisioned, onOp
 
 function DangerSection({ detail }: { detail: TeamDetail }) {
   const dissolveTeam = useTeamStore(s => s.dissolveTeam)
-  const allApps = useAppsStore(s => s.apps)
+  const apps = useAppsStore(s => s.apps)
   const { t } = useTranslation()
   const [confirm, setConfirm] = useState(false)
-
-  // The members dissolve actually deletes. The lead is excluded on purpose: it
-  // is hidden from the Digital Humans list, so naming it here would show a name
-  // the user has never seen, inside an irreversible confirmation.
-  const doomed = useMemo(
-    () => detail.members.filter(m => !m.isLead && m.aiProvisioned),
-    [detail.members]
-  )
-  // One source for both the count and the names, so the two can never disagree.
-  // The lead stays out of both and is disclosed in its own sentence instead —
-  // putting it in the count would split the two apart again.
-  const names = doomed.map(m => m.memberName).join(', ')
-  // Whether the lead dies with the team depends on who made it, not on its
-  // being the lead: one the team provisioned is deleted, one the user promoted
-  // from their own is not (service.ts provisionLead vs promoteExistingLead).
-  const leadDeleted = detail.members.find(m => m.isLead)?.aiProvisioned === true
-  // A newly AI-provisioned member's space is the team's owning space, so
-  // dissolving never touches its files. Members provisioned before that
-  // change still have their own separate spaces, which dissolving does
-  // delete; check every one rather than assume, so a mixed-age team gets
-  // the cautious wording instead of a false promise.
-  const allSpacesSurvive = doomed.length > 0 && doomed.every(m => {
-    const app = allApps.find(a => a.id === m.appId)
-    return app !== undefined && app.spaceId === detail.team.owningSpaceId
-  })
+  const candidates = useMemo(() => {
+    const byId = new Map(apps.map(app => [app.id, app]))
+    return detail.members.filter(member => mayDeleteMember(member, byId.get(member.appId), detail.team.owningSpaceId))
+  }, [apps, detail.members, detail.team.owningSpaceId])
+  // The team’s own lead is described separately from the named members and their count.
+  const doomed = candidates.filter(member => !member.isLead)
+  const names = doomed.map(member => member.memberName).join(', ')
+  const leadDeleted = candidates.some(member => member.isLead)
 
   return (
     <>
@@ -673,9 +615,6 @@ function DangerSection({ detail }: { detail: TeamDetail }) {
           {t('Dissolve team')}
         </button>
         <p className="mt-1 text-xs text-muted-foreground/60">
-          {/* Read before the button, so it has to survive being read alone:
-              it used to promise no digital human was deleted, and the dialog's
-              correction arrived only after the user had already been reassured. */}
           {doomed.length > 0
             ? (leadDeleted
               ? t('Deletes the team and its run history, along with {{count}} digital humans AI created for it and the team\u2019s own lead. The digital humans you added stay yours.', { count: doomed.length })
@@ -691,25 +630,14 @@ function DangerSection({ detail }: { detail: TeamDetail }) {
           title={doomed.length > 0
             ? t('Dissolve {{name}} and delete {{count}} digital humans?', { name: detail.team.name, count: doomed.length })
             : t('Dissolve {{name}}?', { name: detail.team.name })}
-          // The lead sentence sits before "cannot be undone", which closes off
-          // everything listed above it — anything added after would fall outside it.
           message={doomed.length > 0
-            ? (allSpacesSurvive
-              ? (leadDeleted
-                ? t('{{names}} were created by AI for this team. Dissolving deletes them, and that cannot be undone. The team\u2019s own lead is deleted with it. The space they all worked in is yours and stays, along with everything in it.', { names })
-                : t('{{names}} were created by AI for this team. Dissolving deletes them, and that cannot be undone. The space they worked in is yours and stays, along with everything in it.', { names }))
-              : (leadDeleted
-                ? t('{{names}} were created by AI for this team. Dissolving deletes them, and deletes their spaces from your space list — including any files you put there yourself. The team\u2019s own lead is deleted with it. This cannot be undone. If you need anything out of those spaces, close this and copy it first.', { names })
-                : t('{{names}} were created by AI for this team. Dissolving deletes them, and deletes their spaces from your space list — including any files you put there yourself. This cannot be undone. If you need anything out of those spaces, close this and copy it first.', { names })))
+            ? (leadDeleted
+              ? t('{{names}} were created by AI for this team. Dissolving deletes them and their own data unless another team also uses them. The same applies to the team’s own lead. Every space is kept. This cannot be undone.', { names, count: doomed.length })
+              : t('{{names}} were created by AI for this team. Dissolving deletes them and their own data unless another team also uses them. Every space is kept. This cannot be undone.', { names, count: doomed.length }))
             : (leadDeleted
               ? t('The team and its whole run history are deleted, along with the team\u2019s own lead, and that cannot be undone. The digital humans you added are not deleted — they go back to being ordinary digital humans, with everything they have made.')
               : t('The team and its whole run history are deleted, and that cannot be undone. The digital humans you added are not deleted — they go back to being ordinary digital humans, with everything they have made.'))}
-          // A lead the team provisioned is deleted too, so even with no AI
-          // members the verb cannot be a bare "Dissolve" — unless the lead is
-          // one the user promoted, in which case nothing of theirs goes.
-          confirmLabel={doomed.length > 0
-            ? t('Dissolve and delete permanently')
-            : leadDeleted ? t('Dissolve and delete') : t('Dissolve')}
+          confirmLabel={doomed.length > 0 ? t('Dissolve and delete permanently') : leadDeleted ? t('Dissolve and delete') : t('Dissolve')}
           cancelLabel={t('Cancel')}
           variant="danger"
           onConfirm={() => { setConfirm(false); void dissolveTeam(detail.team.id) }}

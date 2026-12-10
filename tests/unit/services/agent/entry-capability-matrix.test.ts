@@ -25,6 +25,14 @@ import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
+const authority = vi.hoisted(() => ({ current: null as ReturnType<typeof import('../../apps/runtime/fixtures/participant-service').createScopedParticipantService> | null }))
+vi.mock('../../../../src/main/apps/team', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../../src/main/apps/team')>()
+  const { createScopedParticipantService } = await import('../../apps/runtime/fixtures/participant-service')
+  authority.current = createScopedParticipantService()
+  return { ...actual, getTeamService: () => ({ participants: authority.current!.service, getCollabForConversation: () => null, getCollaborationScope: () => null }) }
+})
+
 // ============================================
 // Shared, mutable test state
 // ============================================
@@ -36,11 +44,16 @@ const state = vi.hoisted(() => ({
   ccConfigDir: '',
   /** Options the session layer received, most recent last. */
   sessions: [] as Array<Record<string, any>>,
+  engineId: 'anthropic',
+  /** The model the user selected, as the captured credential carries it. */
+  selectedModel: 'test-model',
   engine: { features: { permissionRules: true, hooks: true } } as unknown,
   teamContext: null as unknown,
   memoryEnabled: true,
   sent: [] as string[],
   disabledMcpTools: null as Record<string, string[]> | null,
+  onReported: undefined as (() => void) | undefined,
+  appDisabledTools: undefined as string[] | undefined,
 }))
 
 const { createHaloAppsMcpServer } = vi.hoisted(() => ({
@@ -65,11 +78,14 @@ vi.mock('../../../../src/main/foundation/config.service', () => ({
   onApiConfigChange: vi.fn(),
   onAgentConfigChange: vi.fn(),
   onNetworkConfigChange: vi.fn(),
+  onAiSourcesConfigChange: vi.fn(),
   resolveClaudeConfigDir: () => (state.config.agent?.configDirMode === 'cc' ? state.ccConfigDir : state.haloConfigDir),
 }))
 
 vi.mock('../../../../src/main/services/agent/resolved-sdk', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../../src/main/services/agent/resolved-sdk')>()),
+  getDefaultEngine: () => state.engineId, getStartupEngine: () => 'anthropic',
+  resolveDefaultEngine: async () => state.engineId, ensureEngineAvailable: async () => {},
   getActiveEngine: () => null,
   getEngineCapabilities: () => state.engine,
   createSession: vi.fn(async () => {
@@ -78,6 +94,8 @@ vi.mock('../../../../src/main/services/agent/resolved-sdk', async (importOrigina
         type: 'assistant',
         message: { content: [{ type: 'tool_use', name: 'mcp__halo-report__report_to_user', input: {} }] },
       }
+      state.onReported?.()
+      yield { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'matrix-report', content: 'Report saved' }] } }
     }
     return { send: vi.fn((message: string) => state.sent.push(message)), close: vi.fn(), stream }
   }),
@@ -93,6 +111,7 @@ vi.mock('../../../../src/main/services/agent/sdk-config', async (importOriginal)
     anthropicApiKey: 'key',
     anthropicBaseUrl: 'https://example.invalid',
     capabilities: {},
+    apiCredentials: { provider: 'anthropic', baseUrl: 'https://example.invalid', apiKey: 'key', model: state.selectedModel },
   })),
 }))
 
@@ -101,6 +120,7 @@ vi.mock('../../../../src/main/services/agent/sdk-config', async (importOriginal)
 // ============================================
 
 vi.mock('../../../../src/main/services/agent/session-manager', () => ({
+  getSessionEngineId: () => undefined, isSessionBusy: () => false,
   v2Sessions: new Map(),
   closeV2Session: vi.fn(),
   getConsumerHandle: () => null,
@@ -128,7 +148,7 @@ vi.mock('../../../../src/main/services/agent/control', () => ({
   stopGeneration: vi.fn(async () => {}),
   getSessionState: () => ({ isActive: false, thoughts: [] }),
 }))
-vi.mock('../../../../src/main/services/agent/events', () => ({
+vi.mock('../../../../src/main/services/agent/events', () => ({ emitHumanRequest: vi.fn(),
   emitAgentEvent: vi.fn(),
   onAgentEvent: () => ({ dispose: () => {} }),
 }))
@@ -154,9 +174,10 @@ vi.mock('../../../../src/main/services/agent/helpers', () => ({
   getMcpServersForRequires: vi.fn(() => ({})),
   getDisabledMcpTools: vi.fn(() => state.disabledMcpTools),
 }))
-vi.mock('../../../../src/main/services/agent/permission-handler', () => ({
-  createCanUseTool: vi.fn(() => vi.fn()),
-}))
+vi.mock('../../../../src/main/services/agent/permission-handler', async original => {
+  const actual = await original<typeof import('../../../../src/main/services/agent/permission-handler')>()
+  return { ...actual, createCanUseTool: vi.fn(actual.createCanUseTool) }
+})
 vi.mock('../../../../src/main/services/agent/knowledge-context', () => ({
   resolveConversationKnowledgeBases: vi.fn(() => []),
   resolveConversationKnowledgeBaseIds: vi.fn(() => []),
@@ -170,12 +191,13 @@ vi.mock('../../../../src/main/services/agent/stream-processor', () => ({ flushTo
 // ============================================
 
 vi.mock('../../../../src/main/services/agent/toolsets/registry', () => ({
-  getAvailableToolsets: vi.fn(() => [{ id: 'ai-browser' }]),
+  getAvailableToolsets: vi.fn(() => [{ id: 'ai-browser' }, { id: 'halo-team', contextManaged: true }]),
   getToolset: vi.fn((id: string) =>
-    id === 'ai-browser' ? { id, createServer: () => ({ _isMcpServer: true, name: id }) } : undefined
+    ['ai-browser', 'halo-team'].includes(id) ? { id, contextManaged: id === 'halo-team', createServer: () => ({ _isMcpServer: true, name: id }) } : undefined
   ),
 }))
 vi.mock('../../../../src/main/services/agent/toolsets/state', () => ({
+  getExcludedToolsets: () => new Set(),
   getOpenToolsets: vi.fn(() => new Set<string>()),
   markOpen: vi.fn(),
   markClosed: vi.fn(),
@@ -201,6 +223,7 @@ vi.mock('../../../../src/main/services/ocr', () => ({
 }))
 vi.mock('../../../../src/main/services/api-ref', () => ({
   createApiRefMcpServer: () => ({ _isMcpServer: true, name: 'halo-api-ref' }),
+  HALO_API_DESCRIPTION: 'Operate Halo',
   HALO_API_USAGE_GUIDE: 'Halo API usage',
   HALO_API_TOOLSET_ID: 'halo-api-ref',
 }))
@@ -209,23 +232,32 @@ vi.mock('../../../../src/main/services/api-ref', () => ({
 vi.mock('../../../../src/main/services/conversation-interop', () => ({
   createConversationInteropMcpServer: vi.fn((_scope: { spaceId: string; conversationId: string }) => ({ _isMcpServer: true, name: 'halo-conversations' })),
 }))
+vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  organizationMailboxSignIn: () => undefined,
+  calendarOffered: () => false,
+  listMailAccounts: async () => [],
+  mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
+}))
 vi.mock('../../../../src/main/services/email-mcp', () => ({
   createEmailMcpServer: () => ({ _isMcpServer: true, name: 'halo-email' }),
 }))
 vi.mock('../../../../src/main/services/ai-browser', () => ({
   createAIBrowserMcpServer: () => ({ _isMcpServer: true, name: 'ai-browser' }),
   createScopedBrowserContext: () => ({ destroy: vi.fn(), ownedViewCount: 0 }),
+  AI_BROWSER_DESCRIPTION: 'Browse websites',
   AI_BROWSER_SYSTEM_PROMPT: 'AI browser instructions',
 }))
 vi.mock('../../../../src/main/services/ai-terminal', () => ({
   createTerminalMcpServer: vi.fn(),
   getGlobalTerminalContext: vi.fn(),
   isTerminalAvailable: () => false,
+  AI_TERMINAL_DESCRIPTION: 'Run interactive terminals',
   AI_TERMINAL_SYSTEM_PROMPT: 'AI terminal instructions',
 }))
 vi.mock('../../../../src/main/services/tlon', () => ({
   getKBChatContext: vi.fn(() => null),
   getKBReferencesForApp: vi.fn(() => []),
+  getKnowledgeReadDirsForApp: vi.fn(() => []),
 }))
 vi.mock('../../../../src/main/services/health', () => ({
   onAgentError: vi.fn(),
@@ -237,11 +269,13 @@ vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
 vi.mock('../../../../src/main/services/conversation.service', () => ({
   addMessage: vi.fn((_s: string, _c: string, msg: Record<string, unknown>) => ({ id: 'msg-1', timestamp: 't', ...msg })),
   updateMessageById: vi.fn(),
-  getConversation: vi.fn(() => ({ id: 'conv-1', sessionId: undefined })),
+  getConversation: vi.fn(() => ({ id: 'conv-1', sessionId: undefined, messages: [] })),
+  getConversationEngineState: () => ({}),
 }))
 vi.mock('../../../../src/main/services/space.service', async () => {
   const { resolveMemoryLayout } = await import('../../../../src/main/platform/memory/paths')
   return {
+    hasSpace: () => true,
     getSpace: () => ({ id: 'space-1', path: state.workDir }),
     getSpaceDir: () => state.workDir,
     isSpaceMemoryEnabled: () => state.memoryEnabled,
@@ -259,19 +293,19 @@ vi.mock('../../../../src/main/apps/runtime/notify-tool', () => ({
 vi.mock('../../../../src/main/apps/runtime/reminders/tool', () => ({
   createRemindersMcpServer: () => ({ _isMcpServer: true, name: 'halo-reminders' }),
 }))
+vi.mock('../../../../src/main/services/canvas-show', () => ({ createCanvasMcpServer: () => ({ _isMcpServer: true, name: 'canvas' }) }))
 vi.mock('../../../../src/main/apps/runtime/notify-availability', () => ({
   resolveNotifyAvailability: () => ({
-    channelsConfigured: false, emailChannelConfigured: false, imContactsAvailable: false,
+    channelsConfigured: false, imContactsAvailable: false,
     notifyBotAvailable: false, anyNotifyToolAvailable: false,
   }),
 }))
 vi.mock('../../../../src/main/apps/runtime/file-export-gate', () => ({ FileExportGate: vi.fn().mockImplementation(() => ({})) }))
-vi.mock('../../../../src/main/apps/runtime/person-context-tool', () => ({
-  createPersonContextMcpServer: () => ({ _isMcpServer: true, name: 'halo-person-context' }),
-  personContextPrompt: () => 'person-context',
-}))
 vi.mock('../../../../src/main/apps/runtime/report-tool', () => ({
-  createReportToolServer: () => ({ _isMcpServer: true, name: 'halo-report' }),
+  createReportToolServer: (_store: unknown, context: { onReported?: () => void }) => {
+    state.onReported = context.onReported
+    return { _isMcpServer: true, name: 'halo-report' }
+  },
 }))
 vi.mock('../../../../src/main/apps/runtime/im-session-registry', () => ({ getImSessionRegistry: () => null }))
 vi.mock('../../../../src/main/apps/runtime/im-auto-sync', () => ({ autoSyncRunResult: vi.fn(async () => ({})) }))
@@ -279,6 +313,9 @@ vi.mock('../../../../src/main/apps/runtime/active-runs', () => ({
   registerActiveRun: vi.fn(), unregisterActiveRun: vi.fn(), notifyActiveRunReady: vi.fn(), listActiveRuns: vi.fn(() => []),
 }))
 vi.mock('../../../../src/main/apps/runtime/session-store', () => ({
+  saveChatEngineRouting: (_space: string, _app: string, _run: string, engineId: string, state: any = {}) => state.sessionId || state.binding || state.routingEngine ? state : { routingEngine: engineId },
+  loadChatEngineState: () => ({}), saveChatEngineBinding: vi.fn(() => true),
+  resolveTranscriptPath: () => '', readChatHandoffHistory: () => ({ messages: [], truncated: false }),
   openSessionWriter: vi.fn(() => ({ writeTrigger: vi.fn(), writeEvent: vi.fn() })),
   loadChatSessionId: () => undefined,
   saveChatSessionId: vi.fn(),
@@ -316,6 +353,7 @@ const sink = vi.hoisted(() => ({
   dispose: vi.fn(),
 }))
 vi.mock('../../../../src/main/apps/runtime/app-chat-sink', () => ({
+  bindAppChatEngine: vi.fn(),
   getAppChatSink: () => sink,
   peekAppChatSink: () => undefined,
   hasActiveAppChatRound: () => false,
@@ -341,6 +379,9 @@ vi.mock('../../../../src/main/apps/runtime/team', async (importOriginal) => ({
   }),
 }))
 vi.mock('../../../../src/main/apps/runtime/team/team-tools', () => ({
+  createCoordinationMcpServer: (_resolve: unknown, operations?: { spawn?: unknown }) => ({
+    _isMcpServer: true, name: 'halo-team', tools: operations?.spawn ? [{ name: 'spawn_agent' }] : [],
+  }),
   createTeamMcpServer: () => ({ _isMcpServer: true, name: 'halo-team' }),
 }))
 
@@ -351,7 +392,7 @@ const { app, environment } = vi.hoisted(() => {
     status: 'active',
     permissions: { granted: [], denied: [] },
     userConfig: {},
-    userOverrides: undefined,
+    userOverrides: {},
     spec: {
       name: 'Tester',
       type: 'automation',
@@ -367,13 +408,14 @@ const { app, environment } = vi.hoisted(() => {
   }
 })
 vi.mock('../../../../src/main/apps/manager', () => ({
-  getAppManager: () => ({ getApp: () => app, getAppWorkDir: () => '/tmp/halo-matrix/app' }),
+  // A run reads the installed record, so overrides live there, not only on the caller's copy.
+  getAppManager: () => ({ getApp: () => ({ ...app, userOverrides: { disabledTools: state.appDisabledTools } }), getAppWorkDir: () => '/tmp/halo-matrix/app', listManagedToolSkillFolders: () => [] }),
 }))
 vi.mock('../../../../src/main/apps/runtime/execution-environment', () => ({
   resolveChatEnvironment: () => environment,
   resolveExecutionEnvironment: () => environment,
-  validateExecutionEnvironment: vi.fn(),
-  validateEnvironmentConnections: vi.fn(),
+  validateExecutionEnvironment: vi.fn(environment => environment),
+  validateEnvironmentConnections: vi.fn(() => ({ changed: false, changedSpecIds: [] })),
   missingConnections: vi.fn(() => []),
   legacySessionEnvironmentKey: (appId: string, runId: string) => `legacy:${appId}:${runId}`,
   appChatRunId: (conversationId: string, appId: string) => `run-${conversationId}-${appId}`,
@@ -416,11 +458,14 @@ import { sendMessage } from '../../../../src/main/services/agent/send-message'
 import { sendAppChatMessage } from '../../../../src/main/apps/runtime/app-chat'
 import { executeRun } from '../../../../src/main/apps/runtime/execute'
 import { registerAppBridge } from '../../../../src/main/services/app-bridge'
+import { createExecutionWorkHost } from '../../../../src/main/apps/runtime/team/execution-work'
+import { getActiveTeamRuntime } from '../../../../src/main/apps/runtime/team'
 import { createConversationInteropMcpServer } from '../../../../src/main/services/conversation-interop'
 import { setConversationInteropFactory } from '../../../../src/main/services/agent/toolsets/broker'
 import { setImPermissionContext, clearImPermissionContext } from '../../../../src/main/apps/runtime/im-permission-registry'
 import { buildImSessionKey, buildTeamSessionKey } from '../../../../src/shared/apps/im-keys'
 import { createSession } from '../../../../src/main/services/agent/resolved-sdk'
+import { usesOnDemandToolLoading } from '../../../../src/main/services/agent/tool-discovery'
 import { DEFAULT_DISABLED_TOOLS } from '../../../../src/shared/constants/disabled-tools'
 import { generatePromptInstructions, MEMORY_FILE_FORMAT, TOPIC_FILE_FORMAT } from '../../../../src/main/platform/memory'
 import { describeSelfInstance, formatInstanceTag } from '../../../../src/main/apps/runtime/live-instances'
@@ -436,6 +481,8 @@ interface Observed {
   disallowedTools: string[]
   systemPrompt: string
   configDir: string
+  /** Whether the session requests on-demand tool loading. */
+  onDemandToolLoading: boolean
 }
 
 function observe(options: Record<string, any>): Observed {
@@ -446,6 +493,7 @@ function observe(options: Record<string, any>): Observed {
     disallowedTools: options.disallowedTools ?? [],
     systemPrompt: typeof prompt === 'string' ? prompt : (prompt?.append ?? ''),
     configDir: options.env?.CLAUDE_CONFIG_DIR,
+    onDemandToolLoading: usesOnDemandToolLoading(options.engineId, options),
   }
 }
 
@@ -523,7 +571,7 @@ const ROW_DRIVERS = {
     const memory = { getPromptInstructions: generatePromptInstructions, saveSessionSummary: vi.fn(async () => {}) } as any
     vi.mocked(createSession).mockClear()
     const result = await executeRun({
-      app: { ...app, userOverrides: {} } as any,
+      app: { ...app, userOverrides: { disabledTools: state.appDisabledTools } } as any,
       trigger: { type: 'manual', description: 'run' } as any,
       store,
       memory,
@@ -547,29 +595,37 @@ const ROWS = Object.keys(ROW_DRIVERS) as Row[]
  * default, digital humans enabled, no external MCP apps, no email channel.
  */
 const EXPECTED_SERVERS: Record<Row, readonly string[]> = {
-  'space chat': ['capabilities', 'halo-apps', 'halo-conversations', 'halo-docs', 'web-search'],
+  // A conversation someone has on screen can bring its work in front of them.
+  'space chat': ['canvas', 'capabilities', 'halo-apps', 'halo-conversations', 'halo-docs', 'halo-team', 'web-search'],
+  // Operating Halo is no switch for a digital human: the owner's own turns and runs hold it.
   'digital human chat (owner)': [
-    'ai-browser', 'halo-apps', 'halo-docs', 'halo-notify', 'halo-person-context', 'halo-reminders', 'ocr', 'web-search',
+    'ai-browser', 'canvas', 'halo-api-ref', 'halo-apps', 'halo-docs', 'halo-notify', 'halo-reminders', 'halo-team', 'ocr', 'web-search',
   ],
   // Only what the strict policy classes as safe survives the guest filter
   // (reminders included: a guest is offered no switch for them).
   'digital human chat (IM guest)': ['web-search'],
   'team member': [
-    'ai-browser', 'halo-apps', 'halo-docs', 'halo-notify', 'halo-person-context', 'halo-report',
+    'ai-browser', 'halo-api-ref', 'halo-apps', 'halo-docs', 'halo-notify', 'halo-report',
     'halo-team', 'ocr', 'web-search',
   ],
+  // Like halo-apps, operating Halo would create what outlives the team.
   'team member (disposable)': [
-    'ai-browser', 'halo-docs', 'halo-notify', 'halo-person-context', 'halo-report', 'halo-team', 'ocr', 'web-search',
+    'ai-browser', 'halo-docs', 'halo-notify', 'halo-report', 'halo-team', 'ocr', 'web-search',
   ],
   // The same guest filter, plus the team channel the member is reached on.
   'team-fronted IM chat (guest)': ['halo-report', 'halo-team', 'web-search'],
   'automation run': [
-    'ai-browser', 'halo-docs', 'halo-notify', 'halo-person-context', 'halo-report', 'ocr', 'web-search',
+    'ai-browser', 'halo-api-ref', 'halo-docs', 'halo-notify', 'halo-report', 'halo-team', 'ocr', 'web-search',
   ],
 }
 
-/** Entries that never mount halo-apps, so their prompt must not offer it. */
-const NO_HALO_APPS_BY_DESIGN: ReadonlySet<Row> = new Set<Row>(['automation run', 'team member (disposable)'])
+/** Entries that never mount halo-apps, even when digital humans are enabled. */
+const NO_HALO_APPS_BY_DESIGN: ReadonlySet<Row> = new Set<Row>([
+  'automation run',
+  'team member (disposable)',
+  'digital human chat (IM guest)',
+  'team-fronted IM chat (guest)',
+])
 const DIGITAL_HUMANS_LINE = 'Halo Digital Humans: Create and manage'
 
 // ============================================
@@ -586,6 +642,7 @@ beforeAll(() => {
     getAppManager: () => null,
     createHaloAppsMcpServer,
     onMcpAppsChange: () => () => {},
+    executionWork: createExecutionWorkHost({ runtime: getActiveTeamRuntime }),
   })
   // Bootstrap wires this seam in the running app; without it space chat never mounts halo-conversations.
   setConversationInteropFactory(createConversationInteropMcpServer)
@@ -596,13 +653,20 @@ afterAll(() => {
 })
 
 beforeEach(() => {
+  authority.current!.reset()
+  authority.current!.allow('team-1', 'epoch-1', 'app-1')
+  authority.current!.allow('team-1', 'epoch-im', 'app-1')
   app.permissions = { granted: [], denied: [] } as any
   state.config = { agent: {}, notificationChannels: {} }
+  state.engineId = 'anthropic'
+  state.selectedModel = 'test-model'
   state.teamContext = null
   state.engine = { features: { permissionRules: true, hooks: true } }
   state.memoryEnabled = true
   state.sent.length = 0
   state.disabledMcpTools = null
+  state.onReported = undefined
+  state.appDisabledTools = undefined
 })
 
 // ============================================
@@ -615,6 +679,42 @@ describe('entry x capability: servers each entry starts with', () => {
       const observed = await ROW_DRIVERS[row]()
       expect(observed.servers).toEqual([...EXPECTED_SERVERS[row]].sort())
     })
+  }
+})
+
+describe('entry x tool loading', () => {
+  it.each(ROWS)('%s: requests on-demand loading only for the Halo engine on a listed model', async row => {
+    for (const [engineId, model, onDemand] of [
+      ['halo', 'claude-sonnet-4-6', true], ['halo', 'glm-5.3-flash', false], ['anthropic', 'claude-sonnet-4-6', false],
+    ] as const) {
+      state.engineId = engineId
+      state.selectedModel = model
+      expect((await ROW_DRIVERS[row]()).onDemandToolLoading, `${engineId} ${model}`).toBe(onDemand)
+    }
+  })
+})
+
+describe('independent run delegation across engines', () => {
+  for (const engine of ['halo', 'anthropic', 'codex', 'dsh']) {
+    it(`${engine}: mounts hosted collaboration without enabling native delegation`, async () => {
+      state.engineId = engine
+      const observed = await ROW_DRIVERS['automation run']()
+      expect(observed.servers).toContain('halo-team')
+      expect(observed.disallowedTools).toEqual(expect.arrayContaining(['Agent', 'Task']))
+    })
+    for (const scope of ['global', 'app'] as const) {
+      it(`${engine}: ${scope} restriction preserves native delegation denies`, async () => {
+        state.engineId = engine
+        if (scope === 'global') state.config.agent = { disabledTools: ['Task', 'spawn_agent'] }
+        else state.appDisabledTools = ['Task', 'spawn_agent']
+        const observed = await ROW_DRIVERS['automation run']()
+        expect(observed.disallowedTools).toEqual(expect.arrayContaining(['Agent', 'Task']))
+        if (scope === 'global') expect(observed.disallowedTools).toContain('spawn_agent')
+        const mounted = vi.mocked(createSession).mock.calls.at(-1)![0] as Record<string, any>
+        const tools = mounted.mcpServers['halo-team'].tools as Array<{ name: string }>
+        expect(tools.some(tool => tool.name === 'spawn_agent')).toBe(false)
+      })
+    }
   }
 })
 
@@ -691,12 +791,12 @@ describe('entry x global setting: every entry follows the user\'s AI settings', 
       for (const tool of DEFAULT_DISABLED_TOOLS) expect(disallowedTools).toContain(tool)
     })
 
-    it('promptProfile picks the prompt template', async () => {
+    it('legacy promptProfile cannot replace the shared Halo context', async () => {
       state.config.agent = { promptProfile: 'halo' }
       const halo = (await ROW_DRIVERS[row]()).systemPrompt
       state.config.agent = { promptProfile: 'official' }
       const official = (await ROW_DRIVERS[row]()).systemPrompt
-      expect(official).not.toBe(halo)
+      expect(official.split('\n\n---\n\n')[0]).toBe(halo.split('\n\n---\n\n')[0])
     })
 
     it('enableDigitalHumans: false removes halo-apps', async () => {
@@ -704,13 +804,15 @@ describe('entry x global setting: every entry follows the user\'s AI settings', 
       expect((await ROW_DRIVERS[row]()).servers).not.toContain('halo-apps')
     })
 
-    it('the prompt offers digital-human management only where it is on and halo-apps is mounted', async () => {
+    it('gates digital-human management by mounted servers without advertising it in the shared prompt', async () => {
       state.config.agent = { enableDigitalHumans: true }
-      const on = (await ROW_DRIVERS[row]()).systemPrompt
+      const on = await ROW_DRIVERS[row]()
       state.config.agent = { enableDigitalHumans: false }
-      const off = (await ROW_DRIVERS[row]()).systemPrompt
-      expect(on.includes(DIGITAL_HUMANS_LINE)).toBe(!NO_HALO_APPS_BY_DESIGN.has(row))
-      expect(off).not.toContain(DIGITAL_HUMANS_LINE)
+      const off = await ROW_DRIVERS[row]()
+      expect(on.servers.includes('halo-apps')).toBe(!NO_HALO_APPS_BY_DESIGN.has(row))
+      expect(on.systemPrompt).not.toContain(DIGITAL_HUMANS_LINE)
+      expect(off.servers).not.toContain('halo-apps')
+      expect(off.systemPrompt).not.toContain(DIGITAL_HUMANS_LINE)
     })
 
     it('configDirMode decides the engine config directory', async () => {
@@ -800,3 +902,20 @@ describe('entry x conversation collaboration: halo-conversations', () => {
  * - The system prompt names the halo config directory whatever `configDirMode`
  *   is; only the subprocess's CLAUDE_CONFIG_DIR follows it.
  */
+
+
+describe('borrowed entry client discovery permissions', () => {
+  it.each(['digital human chat (IM guest)', 'team-fronted IM chat (guest)'] as const)('%s captures the execution engine and model for its metadata gate', async row => {
+    for (const [engineId, model, onDemand] of [
+      ['halo', 'claude-sonnet-4-6', true], ['halo', 'glm-5.3-flash', false], ['anthropic', 'claude-sonnet-4-6', false],
+    ] as const) {
+      state.engineId = engineId
+      state.selectedModel = model
+      await ROW_DRIVERS[row]()
+      const options = state.sessions.at(-1)!
+      const control = { signal: new AbortController().signal }
+      expect(await options.canUseTool('ToolSearch', { query: 'customer' }, control)).toMatchObject({ behavior: onDemand ? 'allow' : 'deny' })
+      expect(await options.canUseTool('CallTool', { tool: 'Bash', arguments: '{}' }, control)).toMatchObject({ behavior: 'deny' })
+    }
+  })
+})

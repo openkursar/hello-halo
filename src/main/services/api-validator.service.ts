@@ -1,7 +1,7 @@
 /**
  * API Validator Service
  *
- * Validates API connections by sending a test message through the Claude Code SDK.
+ * Validates the selected API connection through Halo SDK, independently of the default engine.
  * This ensures the entire pipeline (router, SDK, upstream API) works correctly.
  *
  * Why use SDK instead of direct HTTP?
@@ -12,116 +12,26 @@
  * Uses the same SDK pattern as the agent module (session-manager.ts)
  */
 
-import { proxyFetch } from './proxy-fetch'
 import { createSession } from './agent/resolved-sdk'
 import { ensureOpenAICompatRouter, encodeBackendConfig, normalizeApiUrl } from '../openai-compat-router'
 import type { BackendConfig } from '../openai-compat-router'
-import { buildSdkEnv, resolveClaudeCodeCliPath } from './agent/sdk-config'
+import { buildSdkEnv } from './agent/sdk-config'
 import { getTempSpacePath } from '../foundation/config.service'
 import { DEFAULT_MODEL } from '../../shared/types/ai-sources'
-import {
-  ModelFetchError,
-  modelFetchFailureFromError,
-  modelFetchFailureFromResponse
-} from '../../shared/model-fetch-error'
-import { parseCatalogModelOption } from '../../shared/model-catalog'
-import type { CatalogModelCapability } from '../../shared/types/model-capabilities'
 import { getHeadlessElectronPath } from './agent/helpers'
+import { normalizeApiKey } from '../../shared/api-key'
+import { redactApiKey } from '../../shared/gateway-error-text'
+import {
+  EngineFailure,
+  describeConnectionFailure,
+  describeEndedStream,
+  noticeFromEngineTexts,
+  type ConnectionFailure,
+  type FailureNotice
+} from './api-validator-failure'
 
 // Re-export normalizeApiUrl for external use (moved to router module)
 export { normalizeApiUrl } from '../openai-compat-router'
-
-export interface FetchModelsParams {
-  apiKey: string
-  apiUrl: string
-}
-
-export interface FetchedModel {
-  id: string
-  name: string
-  supportsVision?: boolean
-  capabilities?: CatalogModelCapability
-}
-
-export interface FetchModelsResult {
-  models: FetchedModel[]
-}
-
-/**
- * Fetch available models from an OpenAI-compatible API endpoint.
- *
- * Runs in the main process (Node.js) to avoid CORS restrictions
- * that block direct renderer fetch() calls to external APIs.
- */
-export async function fetchModelsFromApi(params: FetchModelsParams): Promise<FetchModelsResult> {
-  const { apiKey, apiUrl } = params
-
-  if (!apiKey || !apiUrl) {
-    throw new Error('API key and URL are required')
-  }
-
-  // Normalize URL: strip trailing slashes, known path suffixes, and auto-append /v1
-  let baseUrl = apiUrl.replace(/\/+$/, '')
-  const suffixes = ['/chat/completions', '/completions', '/responses', '/v1/chat']
-  for (const suffix of suffixes) {
-    if (baseUrl.endsWith(suffix)) {
-      baseUrl = baseUrl.slice(0, -suffix.length)
-      break
-    }
-  }
-
-  // Only auto-append /v1 when the URL has no explicit API version segment.
-  // Gateways like Zhipu's Coding Plan already end in /v4 (…/api/coding/paas/v4),
-  // and blindly appending /v1 corrupts the path (…/v4/v1/models → 404 once the
-  // key authenticates), which silently degrades the model list to the static
-  // fallback.
-  const hasVersionSuffix = /\/v\d+$/.test(baseUrl)
-  if (!hasVersionSuffix && !baseUrl.includes('/v1') && !baseUrl.includes('/api/paas')) {
-    baseUrl = `${baseUrl}/v1`
-  }
-
-  const modelsUrl = `${baseUrl}/models`
-
-  console.log('[API Validator] Fetching models from:', modelsUrl)
-
-  try {
-    const response = await proxyFetch(modelsUrl, {
-      method: 'GET',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      signal: AbortSignal.timeout(15000)
-    })
-
-    if (!response.ok) {
-      const body = await response.text()
-      throw new ModelFetchError(modelFetchFailureFromResponse(response.status, body, apiKey))
-    }
-
-    const data = await response.json() as { data?: unknown }
-
-    if (!Array.isArray(data.data)) {
-      throw new Error('Invalid API response format')
-    }
-
-    const models: FetchedModel[] = data.data
-      .map(parseCatalogModelOption)
-      .filter((model): model is FetchedModel => model !== undefined)
-      .sort((a, b) => a.id.localeCompare(b.id))
-
-    if (models.length === 0) {
-      throw new Error('No models found')
-    }
-
-    console.log(`[API Validator] Found ${models.length} models`)
-
-    return { models }
-  } catch (error) {
-    if (error instanceof ModelFetchError) throw error
-    throw new ModelFetchError(modelFetchFailureFromError(error))
-  }
-}
 
 export interface ValidateApiParams {
   apiKey: string
@@ -133,8 +43,45 @@ export interface ValidateApiParams {
 export interface ValidateApiResult {
   valid: boolean
   message?: string
+  /** The gateway's own words about a refusal: key redacted, bounded, never markup. */
+  detail?: string
   model?: string
   normalizedUrl: string
+}
+
+interface ValidationFrame {
+  type?: string
+  subtype?: string
+  is_error?: boolean
+  error?: unknown
+  errors?: unknown
+  result?: unknown
+  error_status?: unknown
+  error_message?: unknown
+  message?: { content?: Array<{ type?: string; text?: unknown }> }
+}
+
+interface ValidationSession {
+  send(message: string): void | Promise<void>
+  stream(): AsyncIterable<ValidationFrame>
+  close(): void
+}
+
+function validationFrameError(frame: ValidationFrame, apiKey: string): EngineFailure {
+  const details = [frame.error, ...(Array.isArray(frame.errors) ? frame.errors : []), frame.result]
+  if (frame.type === 'assistant' && frame.error) {
+    details.push(...(frame.message?.content ?? []).filter(block => block.type === 'text').map(block => block.text))
+  }
+  const texts = details.filter((value): value is string => typeof value === 'string').map(value => redactApiKey(value, apiKey).slice(0, 2000))
+  return new EngineFailure(texts.join('\n') || 'Connection failed', noticeFromEngineTexts(texts))
+}
+
+/** What the engine says it is retrying: the gateway's status and words, when it gave any. */
+function retryNotice(frame: ValidationFrame, apiKey: string): FailureNotice {
+  return {
+    status: typeof frame.error_status === 'number' ? frame.error_status : undefined,
+    reason: typeof frame.error_message === 'string' ? redactApiKey(frame.error_message, apiKey).slice(0, 2000) : undefined
+  }
 }
 
 /**
@@ -150,7 +97,9 @@ export interface ValidateApiResult {
  * Uses the same SDK pattern as session-manager.ts: send() + stream()
  */
 export async function validateApiConnection(params: ValidateApiParams): Promise<ValidateApiResult> {
-  const { apiKey, apiUrl, provider, model } = params
+  const { apiUrl, provider, model } = params
+  // The string a saved account chats with; a key padded by a paste is tested, and redacted, without its padding.
+  const apiKey = normalizeApiKey(params.apiKey)
 
   // Step 1: Normalize URL
   const normalizedUrl = normalizeApiUrl(apiUrl, provider)
@@ -197,13 +146,38 @@ export async function validateApiConnection(params: ValidateApiParams): Promise<
   // Step 5: Create temporary SDK session with same pattern as session-manager.ts
   const abortController = new AbortController()
 
-  // Set timeout for validation (15 seconds)
-  const timeoutId = setTimeout(() => {
-    abortController.abort()
-  }, 15000)
+  let session: ValidationSession | undefined
+  let sessionClosed = false
+  let cleanupFailed = false
+  let timedOut = false
+  let timeoutId: ReturnType<typeof setTimeout> | undefined
+  const closeSession = () => {
+    if (!session || sessionClosed) return
+    sessionClosed = true
+    try { session.close() }
+    catch {
+      cleanupFailed = true
+      console.warn('[API Validator] Temporary validation session close failed; cleanup may be incomplete')
+    }
+  }
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timeoutId = setTimeout(() => {
+      timedOut = true
+      abortController.abort()
+      reject(new Error('Connection timeout'))
+    }, 15000)
+  })
+  let lastRetry: FailureNotice | undefined
+  let failureStatus: number | undefined
+  let outcome: ValidateApiResult
+  const failed = (failure: ConnectionFailure): ValidateApiResult => {
+    failureStatus = failure.status
+    return { valid: false, normalizedUrl, message: failure.message, ...(failure.detail && { detail: failure.detail }) }
+  }
 
   try {
     const sdkOptions: Record<string, unknown> = {
+      engineId: 'halo',
       model: testModel,
       apiCredentials: { baseUrl: normalizedUrl, apiKey, model: testModel, provider },
       // Halo's own temp space, never the OS temp dir: on macOS the latter is the
@@ -219,9 +193,9 @@ export async function validateApiConnection(params: ValidateApiParams): Promise<
       }),
       systemPrompt: 'Reply with exactly: OK',
       maxTurns: 1,
+      tools: [],
       allowedTools: [],
       permissionMode: 'bypassPermissions' as const,
-      pathToClaudeCodeExecutable: resolveClaudeCodeCliPath(),
       executable: electronPath,
       executableArgs: ['--no-warnings'],
       extraArgs: {
@@ -229,95 +203,51 @@ export async function validateApiConnection(params: ValidateApiParams): Promise<
       }
     }
 
-    console.log('[API Validator] Creating SDK session for validation...')
-    const session = await createSession(sdkOptions) as any
-
-    // Step 6: Send test message using correct SDK pattern: send() + stream()
-    console.log('[API Validator] Sending test message...')
-    session.send('test')
-
-    // Step 7: Stream response and check for valid reply
-    let hasResponse = false
-    let responseContent = ''
-
-    for await (const msg of session.stream()) {
-      // Check for abort
+    const validate = async () => {
+      session = await createSession(sdkOptions) as ValidationSession
       if (abortController.signal.aborted) {
-        break
+        // Creation can finish after the deadline even when the adapter ignores cancellation.
+        closeSession()
+        throw new Error('Connection timeout')
       }
-
-      // Look for assistant message or result
-      if (msg.type === 'assistant') {
-        hasResponse = true
-        const content = (msg as any).message?.content
-        if (Array.isArray(content)) {
-          for (const block of content) {
-            if (block.type === 'text') {
-              responseContent += block.text || ''
-            }
-          }
+      await session.send('test')
+      if (abortController.signal.aborted) throw new Error('Connection timeout')
+      let answered = false
+      for await (const msg of session.stream()) {
+        if (abortController.signal.aborted) throw new Error('Connection timeout')
+        if (msg.type === 'system' && msg.subtype === 'api_retry') {
+          lastRetry = retryNotice(msg, apiKey)
+          continue
         }
-      } else if (msg.type === 'result') {
-        hasResponse = true
-        break
+        if (msg.type === 'error' || (msg.type === 'assistant' && msg.error)) throw validationFrameError(msg, apiKey)
+        if (msg.type === 'assistant') answered = true
+        if (msg.type === 'result') {
+          if (msg.subtype !== 'success' || msg.is_error !== false || (Array.isArray(msg.errors) && msg.errors.length > 0)) {
+            throw validationFrameError(msg, apiKey)
+          }
+          // A gateway that refuses with a success status leaves a turn that ended without any reply.
+          return answered ? 'answered' : 'empty'
+        }
       }
+      return 'ended'
     }
-
-    // Step 8: Close session
-    clearTimeout(timeoutId)
-    try {
-      session.close()
-    } catch {
-      // Ignore close errors
-    }
-
-    console.log(`[API Validator] Validation complete: hasResponse=${hasResponse}, content="${responseContent.substring(0, 50)}"`)
-
-    if (hasResponse) {
-      return {
-        valid: true,
-        normalizedUrl,
-        model: testModel,
-        message: 'Connection successful'
-      }
+    const verdict = await Promise.race([validate(), timeout])
+    if (verdict === 'answered') {
+      outcome = { valid: true, normalizedUrl, model: testModel, message: 'Connection successful' }
     } else {
-      return {
-        valid: false,
-        normalizedUrl,
-        message: 'No response received from API'
-      }
+      const failure = verdict === 'ended' ? describeEndedStream(lastRetry, apiKey) : undefined
+      outcome = failure ? failed(failure) : { valid: false, normalizedUrl, message: 'No response received from API' }
     }
   } catch (error) {
+    outcome = failed(describeConnectionFailure(error, { timedOut, lastRetry }, apiKey))
+  } finally {
     clearTimeout(timeoutId)
-
-    const err = error as Error
-    const errorMessage = err.message || 'Connection failed'
-
-    console.error('[API Validator] Validation error:', errorMessage)
-
-    // Parse common error patterns for better user feedback
-    let userFriendlyMessage = errorMessage
-
-    if (err.name === 'AbortError' || errorMessage.includes('aborted')) {
-      userFriendlyMessage = 'Connection timeout - server may be slow or unreachable'
-    } else if (errorMessage.includes('401') || errorMessage.includes('Unauthorized')) {
-      userFriendlyMessage = 'Invalid API key'
-    } else if (errorMessage.includes('403') || errorMessage.includes('Forbidden')) {
-      userFriendlyMessage = 'Access denied - check API key permissions'
-    } else if (errorMessage.includes('404') || errorMessage.includes('Not Found')) {
-      userFriendlyMessage = 'API endpoint not found - check URL'
-    } else if (errorMessage.includes('429') || errorMessage.includes('rate limit')) {
-      userFriendlyMessage = 'Rate limited - try again later'
-    } else if (errorMessage.includes('ECONNREFUSED') || errorMessage.includes('ENOTFOUND')) {
-      userFriendlyMessage = 'Cannot connect to API server - check URL'
-    } else if (errorMessage.includes('timeout')) {
-      userFriendlyMessage = 'Connection timeout - server may be slow or unreachable'
-    }
-
-    return {
-      valid: false,
-      normalizedUrl,
-      message: userFriendlyMessage
-    }
+    abortController.abort()
+    closeSession()
   }
+  if (cleanupFailed) outcome = { valid: false, normalizedUrl, message: 'Connection failed' }
+  const log = outcome.valid ? console.log : console.warn
+  // The gateway's words stay out of the log: the router already records the reply it saw.
+  log('[API Validator] Validation complete:', { valid: outcome.valid, message: outcome.message, ...(failureStatus !== undefined && { status: failureStatus }) })
+  return outcome
 }

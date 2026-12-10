@@ -16,13 +16,14 @@ vi.mock('../../../../src/main/foundation/config.service', () => ({
   onApiConfigChange: vi.fn(),
   onAgentConfigChange: vi.fn(),
   onNetworkConfigChange: vi.fn(),
+  onAiSourcesConfigChange: vi.fn(),
   resolveClaudeConfigDir: () => state.configDir,
 }))
 vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
   analytics: { track: vi.fn(), trackErrorSurface: vi.fn() },
 }))
 vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({
-  getActiveEngine: () => 'anthropic',
+  getDefaultEngine: () => 'anthropic', resolveDefaultEngine: async () => 'anthropic',
   getEngineCapabilities: () => ({ features: { hooks: true } }),
 }))
 

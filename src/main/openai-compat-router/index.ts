@@ -40,9 +40,25 @@ export {
   getRouterInfo,
   isRouterRunning,
   createApp,
-  setRequestCredentialResolver
+  setRequestCredentialResolver,
+  setGroupPlanResolver,
+  onGroupRouteFact,
+  getGroupHealth,
+  clearGroupRest,
+  resetGroupSource,
+  getGroupSessionMember,
+  forgetGroup
 } from './server'
-export type { RequestCredentials, RequestCredentialResolver } from './server'
+export type {
+  RequestCredentials,
+  RequestCredentialResolver,
+  GroupPlan,
+  GroupMemberPlan,
+  GroupPlanResolver,
+  GroupRouteFact,
+  GroupRouteMember
+} from './server'
+export type { MemberHealth, MemberRef, GroupShape } from './balancing'
 
 // ============================================================================
 // Converters
@@ -50,6 +66,7 @@ export type { RequestCredentials, RequestCredentialResolver } from './server'
 
 export {
   // Request converters
+  resolveOpenAIReasoning,
   convertAnthropicToOpenAIChat,
   convertAnthropicToOpenAIResponses,
   // Response converters
@@ -82,6 +99,7 @@ export {
 // ============================================================================
 
 export {
+  resolveAnthropicReasoning,
   // Config encoding
   encodeBackendConfig,
   decodeBackendConfig,

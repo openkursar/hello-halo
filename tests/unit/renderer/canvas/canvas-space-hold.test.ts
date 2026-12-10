@@ -10,10 +10,12 @@ const releaseArtifactSpace = vi.fn(async (_spaceId: string, _clientId: string) =
 
 vi.mock('../../../../src/renderer/api', () => ({
   api: {
+    onBrowserTabOpened: () => () => {},
     onBrowserPageGone: () => () => {}, onBrowserStateChange: () => () => {},
     onArtifactChangedBatch: () => () => {},
     onMemoryPressure: () => () => {},
     getMemoryPressure: async () => 'normal',
+    gitDiscoverRepository: vi.fn(async () => ({ success: true, data: null })),
     readArtifactContent: async () => ({ success: true, data: { content: 'x', mimeType: 'text/plain' } }),
     isRemoteMode: () => false,
     hideBrowserView: vi.fn(async () => ({ success: true })),

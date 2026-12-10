@@ -162,7 +162,7 @@ test.describe('Team render — §2 automatable subset', () => {
 test.describe('Task workbench interaction', () => {
   test.setTimeout(60000)
 
-  test('bounded collaboration previews preserve task and member boundaries', async ({ electronApp, window }) => {
+  test('bounded collaboration previews preserve task and member boundaries', { annotation: { type: 'acceptance', description: "{\"caseId\":\"teams.decisions.preview-scope\",\"evidence\":\"ui\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ electronApp, window }) => {
     await openTeamWorkbench(electronApp, window)
     const room = window.getByRole('region', { name: 'Task room' })
     const segment = room.locator('details').filter({ hasText: '100 collaboration messages' })
@@ -194,7 +194,7 @@ test.describe('Task workbench interaction', () => {
     await window.screenshot({ path: 'tests/e2e/results/team-workbench-desktop-light.png' })
   })
 
-  test('malformed collaboration timestamps preserve the conversation and complete activity', async ({ electronApp, window }) => {
+  test('malformed collaboration timestamps preserve the conversation and complete activity', { annotation: { type: 'acceptance', description: "{\"caseId\":\"teams.decisions.unknown-time\",\"evidence\":\"ui\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ electronApp, window }) => {
     const pageErrors: string[] = []
     window.on('pageerror', error => pageErrors.push(error.message))
     await openTeamWorkbench(electronApp, window, { timestampAnomalies: true })
@@ -231,7 +231,7 @@ test.describe('Task workbench interaction', () => {
     await expect(room.locator('textarea')).toBeVisible()
   })
 
-  test('system input stays out of human bubbles while the requested answer remains visible', async ({ electronApp, window }) => {
+  test('system input stays out of human bubbles while the requested answer remains visible', { annotation: { type: 'acceptance', description: "{\"caseId\":\"teams.decisions.audience\",\"evidence\":\"ui\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ electronApp, window }, testInfo) => {
     await openTeamWorkbench(electronApp, window, { provenanceMessages: true })
     const room = window.getByRole('region', { name: 'Task room' })
     await expect(room.getByText('[System] A teammate stopped its work. Internal notification.', { exact: true })).toHaveCount(0)
@@ -245,26 +245,26 @@ test.describe('Task workbench interaction', () => {
     const notification = dialog.locator('details[data-system-notification-id]').filter({ has: window.locator('[data-message-id="stopped-system"]') })
     await expect(notification).not.toHaveAttribute('open', '')
     await notification.scrollIntoViewIfNeeded()
-    await window.screenshot({ path: '/tmp/halo-audience-review/notifications-collapsed.png' })
+    await window.screenshot({ path: testInfo.outputPath('notifications-collapsed.png') })
     await expect(notification.getByText('[System] A teammate stopped its work. Internal notification.', { exact: true })).toBeHidden()
     await notification.locator(':scope > summary').click()
     const notificationRecord = notification.locator('article[data-message-id="stopped-system"]')
     await expect(notificationRecord.getByText('[System] A teammate stopped its work. Internal notification.', { exact: true })).toBeVisible()
     await expect(notificationRecord.locator('[class*="bg-primary"]')).toHaveCount(0)
     await notificationRecord.scrollIntoViewIfNeeded()
-    await window.screenshot({ path: '/tmp/halo-audience-review/notifications-expanded.png' })
+    await window.screenshot({ path: testInfo.outputPath('notifications-expanded.png') })
     await window.setViewportSize({ width: 375, height: 812 })
     await expect(notificationRecord).toBeVisible()
     expect(await window.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBeTruthy()
-    await window.screenshot({ path: '/tmp/halo-audience-review/notifications-mobile-expanded.png' })
+    await window.screenshot({ path: testInfo.outputPath('notifications-mobile-expanded.png') })
     await expect(dialog.getByText('[System] This is my literal message, not a system event.', { exact: true })).toHaveCount(0)
     await expect(dialog.getByText('[System] This older human message has no origin metadata.', { exact: true })).toHaveCount(0)
   })
 
-  test('delegated answers return to the requester without exposing another member’s prior internal results', async ({ electronApp, window }) => {
+  test('delegated answers return to the requester without exposing another member’s prior internal results', { annotation: { type: 'acceptance', description: "{\"caseId\":\"teams.decisions.delegated-audience\",\"evidence\":\"ui\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ electronApp, window }) => {
     await openTeamWorkbench(electronApp, window, { collaborationJourney: true })
     const room = window.getByRole('region', { name: 'Task room' })
-    const picker = room.getByRole('combobox', { name: 'Choose which of your digital humans to talk to' })
+    const picker = room.getByRole('combobox', { name: 'Choose who to talk to' })
     await expect(room.getByText('Final research conclusion after consulting Research.', { exact: true })).toBeVisible()
     await expect(room.getByText('[Team message from Research] The investigation is complete.', { exact: true })).toHaveCount(0)
     await room.getByRole('button', { name: 'Task activity', exact: true }).click()
@@ -295,7 +295,7 @@ test.describe('Task workbench interaction', () => {
   test('avatar selection matches the composer and preserves per-member drafts', async ({ electronApp, window }) => {
     await openTeamWorkbench(electronApp, window)
     const room = window.getByRole('region', { name: 'Task room' })
-    const picker = room.getByRole('combobox', { name: 'Choose which of your digital humans to talk to' })
+    const picker = room.getByRole('combobox', { name: 'Choose who to talk to' })
     await room.locator('textarea').fill('Keep this Lead draft')
     await window.getByRole('button', { name: 'View Research’s work in this task', exact: true }).click()
     await expect(picker).toHaveValue('research')
@@ -317,7 +317,7 @@ test.describe('Task workbench interaction', () => {
     await window.screenshot({ path: 'tests/e2e/results/team-workbench-single-member.png' })
   })
 
-  test('a teammate digital human opens the full task view read-only and keeps member details separate', async ({ electronApp, window }) => {
+  test('a teammate digital human opens the full task view read-only and keeps member details separate', { annotation: { type: 'acceptance', description: "{\"caseId\":\"teams.tasks.readonly\",\"evidence\":\"ui\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ electronApp, window }) => {
     await openTeamWorkbench(electronApp, window)
     const room = window.getByRole('region', { name: 'Task room' })
     await window.getByRole('button', { name: 'View Remote Analyst’s work in this task', exact: true }).click()
@@ -329,7 +329,7 @@ test.describe('Task workbench interaction', () => {
     await expect(window.getByRole('dialog', { name: 'Member details', exact: true })).toBeVisible()
   })
 
-  test('a teammate decision is visible in context without becoming my action item', async ({ electronApp, window }) => {
+  test('a teammate decision is visible in context without becoming my action item', { annotation: { type: 'acceptance', description: "{\"caseId\":\"teams.decisions.teammate-question\",\"evidence\":\"ui\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ electronApp, window }) => {
     await openTeamWorkbench(electronApp, window, { remoteDecision: true })
     const room = window.getByRole('region', { name: 'Task room' })
     await expect(window.getByRole('navigation', { name: 'Tasks', exact: true }).getByText('Waiting for Taylor’s decision', { exact: true })).toBeVisible()
@@ -339,7 +339,7 @@ test.describe('Task workbench interaction', () => {
     await expect(room.getByRole('button', { name: /Approve/ })).toHaveCount(0)
   })
 
-  test('task selection changes both conversation and activity without losing drafts', async ({ electronApp, window }) => {
+  test('task selection changes both conversation and activity without losing drafts', { annotation: { type: 'acceptance', description: "{\"caseId\":\"teams.tasks.task-switch\",\"evidence\":\"ui\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ electronApp, window }) => {
     await openTeamWorkbench(electronApp, window)
     const room = window.getByRole('region', { name: 'Task room' })
     const sidebar = window.getByRole('navigation', { name: 'Tasks', exact: true })
@@ -357,7 +357,7 @@ test.describe('Task workbench interaction', () => {
     await expect(room.locator('textarea')).toHaveValue('Unsent product question')
   })
 
-  test('a decision links back to its single answering surface', async ({ electronApp, window }) => {
+  test('a decision links back to its single answering surface', { annotation: { type: 'acceptance', description: "{\"caseId\":\"teams.decisions.answer-location\",\"evidence\":\"ui\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ electronApp, window }) => {
     await openTeamWorkbench(electronApp, window, { withDecision: true })
     const room = window.getByRole('region', { name: 'Task room' })
     await room.getByRole('button', { name: /^Task activity/ }).click()
@@ -370,10 +370,10 @@ test.describe('Task workbench interaction', () => {
     await expect(room.getByText('Approve the research scope?', { exact: true })).toHaveCount(0)
   })
 
-  test('a rejected send restores the draft after switching members', async ({ electronApp, window }) => {
+  test('a rejected send restores the draft after switching members', { annotation: { type: 'acceptance', description: "{\"caseId\":\"teams.tasks.send-rejected\",\"evidence\":\"ui\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ electronApp, window }) => {
     await openTeamWorkbench(electronApp, window, { sendFailure: true })
     const room = window.getByRole('region', { name: 'Task room' })
-    const picker = room.getByRole('combobox', { name: 'Choose which of your digital humans to talk to' })
+    const picker = room.getByRole('combobox', { name: 'Choose who to talk to' })
     await room.locator('textarea').fill('Keep this message if delivery fails')
     await room.locator('textarea').press('Enter')
     await picker.selectOption('research')
@@ -383,10 +383,10 @@ test.describe('Task workbench interaction', () => {
     await expect(room.locator('textarea')).toHaveValue('Keep this message if delivery fails')
   })
 
-  test('a rejection refreshes the composer when returning before the send settles', async ({ electronApp, window }) => {
+  test('a rejection refreshes the composer when returning before the send settles', { annotation: { type: 'acceptance', description: "{\"caseId\":\"teams.tasks.pending-rejection\",\"evidence\":\"ui\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ electronApp, window }) => {
     await openTeamWorkbench(electronApp, window, { sendFailure: true, sendFailureDelay: 1500 })
     const room = window.getByRole('region', { name: 'Task room' })
-    const picker = room.getByRole('combobox', { name: 'Choose which of your digital humans to talk to' })
+    const picker = room.getByRole('combobox', { name: 'Choose who to talk to' })
     await room.locator('textarea').fill('Restore this after a quick round trip')
     await room.locator('textarea').press('Enter')
     await picker.selectOption('research')
@@ -395,7 +395,7 @@ test.describe('Task workbench interaction', () => {
     await expect(room.locator('textarea')).toHaveValue('Restore this after a quick round trip')
   })
 
-  test('a draft creates exactly one task on its first send', async ({ electronApp, window }) => {
+  test('a draft creates exactly one task on its first send', { annotation: { type: 'acceptance', description: "{\"caseId\":\"teams.tasks.first-send\",\"evidence\":\"ui\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ electronApp, window }) => {
     await openTeamWorkbench(electronApp, window, { allowCreate: true })
     const sidebar = window.getByRole('navigation', { name: 'Tasks', exact: true })
     const room = window.getByRole('region', { name: 'Task room' })
@@ -408,7 +408,7 @@ test.describe('Task workbench interaction', () => {
     await expect(room.getByText('Prepare a launch checklist', { exact: true })).toHaveCount(2)
   })
 
-  test('a rejected first message remains recoverable in the newly created task', async ({ electronApp, window }) => {
+  test('a rejected first message remains recoverable in the newly created task', { annotation: { type: 'acceptance', description: "{\"caseId\":\"teams.tasks.first-send-rejected\",\"evidence\":\"ui\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ electronApp, window }) => {
     await openTeamWorkbench(electronApp, window, { allowCreate: true, sendFailure: true })
     const sidebar = window.getByRole('navigation', { name: 'Tasks', exact: true })
     const room = window.getByRole('region', { name: 'Task room' })
@@ -422,7 +422,7 @@ test.describe('Task workbench interaction', () => {
     await expect(room.locator('textarea')).toHaveValue('Draft requiring a retry')
   })
 
-  test('renaming supports cancel and updates the room and task list together', async ({ electronApp, window }) => {
+  test('renaming supports cancel and updates the room and task list together', { annotation: { type: 'acceptance', description: "{\"caseId\":\"teams.tasks.rename\",\"evidence\":\"ui\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ electronApp, window }) => {
     await openTeamWorkbench(electronApp, window)
     const room = window.getByRole('region', { name: 'Task room' })
     await room.getByRole('button', { name: 'Rename task', exact: true }).click()
@@ -436,7 +436,7 @@ test.describe('Task workbench interaction', () => {
     await expect(window.getByRole('navigation', { name: 'Tasks', exact: true }).getByRole('button', { name: /Research brief/ })).toBeVisible()
   })
 
-  test('history failure is distinguishable from empty and can recover', async ({ electronApp, window }) => {
+  test('history failure is distinguishable from empty and can recover', { annotation: { type: 'acceptance', description: "{\"caseId\":\"teams.decisions.history-retry\",\"evidence\":\"ui\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ electronApp, window }) => {
     await openTeamWorkbench(electronApp, window, { historyFailure: true })
     const room = window.getByRole('region', { name: 'Task room' })
     await expect(room.getByText('Couldn’t load the chat history right now.', { exact: true })).toBeVisible()
@@ -446,7 +446,7 @@ test.describe('Task workbench interaction', () => {
   })
 
   for (const kind of ['im', 'run'] as const) {
-    test(`${kind} history is readable without an editable composer`, async ({ electronApp, window }) => {
+    test(`${kind} history is readable without an editable composer`, { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: "teams.tasks.readonly-kind", evidence: "ui", mode: "none", variant: { kind } }) } }, async ({ electronApp, window }) => {
       await openTeamWorkbench(electronApp, window, { readonlyKind: kind })
       const room = window.getByRole('region', { name: 'Task room' })
       await expect(room.locator('textarea')).toHaveCount(0)
@@ -457,7 +457,7 @@ test.describe('Task workbench interaction', () => {
     })
   }
 
-  test('a viewer without owned members can inspect teammate work but cannot send', async ({ electronApp, window }) => {
+  test('a viewer without owned members can inspect teammate work but cannot send', { annotation: { type: 'acceptance', description: "{\"caseId\":\"teams.tasks.observer-only\",\"evidence\":\"ui\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ electronApp, window }) => {
     await openTeamWorkbench(electronApp, window, { ownCount: 0 })
     const room = window.getByRole('region', { name: 'Task room' })
     await expect(room.locator('textarea')).toHaveCount(0)
@@ -467,7 +467,74 @@ test.describe('Task workbench interaction', () => {
     await expect(window.getByRole('dialog', { name: 'Task activity' })).toBeVisible()
   })
 
-  test('mobile drawers, composer and expanded previews fit in both themes', async ({ electronApp, window }) => {
+  test('a manually assembled standing team needs no standing goal', { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: 'teams.tasks.optional-goal', evidence: 'ui', mode: 'none', variant: {} }) } }, async ({ electronApp, window }) => {
+    await openTeamWorkbench(electronApp, window, { goalFreeCreation: true })
+    await window.getByRole('button', { name: 'Back to teams', exact: true }).click()
+    await window.getByRole('button', { name: 'New team', exact: true }).click()
+    const dialog = window.getByRole('dialog', { name: 'New team', exact: true })
+    await dialog.getByPlaceholder('e.g. Competitor Analysis Team').fill('Flexible team')
+    await expect(dialog.getByText('Goal (optional)', { exact: true })).toBeVisible()
+    await dialog.getByRole('button', { name: 'Add a digital human', exact: true }).click()
+    await window.getByRole('button', { name: /^Research/ }).click()
+    const submit = dialog.getByRole('button', { name: 'Create', exact: true }).and(dialog.locator(':scope > div > button'))
+    await expect(submit).toHaveCount(1)
+    await submit.click()
+    await expect(dialog).toHaveCount(0)
+    const inputs = await electronApp.evaluate(() => (globalThis as any).goalFreeTeamCreationInputs)
+    expect(inputs).toEqual([expect.objectContaining({ name: 'Flexible team', goal: '', memberSourcing: 'manual', members: [{ appId: 'research' }] })])
+    await expect(window.getByTitle('View team goal', { exact: true })).toHaveCount(0)
+  })
+
+  test('temporary collaborators stay in their task and preserve local and remote ownership', { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: 'teams.tasks.temporary-participants', evidence: 'ui', mode: 'none', variant: {} }) } }, async ({ electronApp, window }) => {
+    await openTeamWorkbench(electronApp, window, { temporaryParticipants: true })
+    const room = window.getByRole('region', { name: 'Task room' })
+    const composer = room.getByPlaceholder('Type a message…', { exact: true })
+    const sidebar = window.getByRole('navigation', { name: 'Tasks', exact: true })
+    await expect(window.getByTitle('View team goal', { exact: true })).toHaveCount(0)
+    await window.getByRole('button', { name: 'View Investigator’s work in this task', exact: true }).click()
+    await expect(room.getByText('temporary evidence for Product research.', { exact: true })).toBeVisible()
+    await expect(composer).toBeVisible()
+    await composer.fill('Unsent investigation follow-up')
+    await expect(room.getByRole('textbox', { name: 'Approve this investigation?', exact: true })).toBeVisible()
+    await expect(room.getByRole('button', { name: 'Approve investigation', exact: true })).toBeVisible()
+    const before = await electronApp.evaluate(() => ({ ...(globalThis as any).workbenchReads }))
+    await electronApp.evaluate(({ BrowserWindow }) => {
+      for (let i = 0; i < 12; i++) BrowserWindow.getAllWindows()[0].webContents.send('team:updated', { teamId: 'render-team', epochId: 'epoch-0', changed: ['members'] })
+    })
+    await expect.poll(() => electronApp.evaluate(() => (globalThis as any).workbenchReads.roster)).toBeGreaterThan(before.roster)
+    expect(await electronApp.evaluate(() => (globalThis as any).workbenchReads.board), 'Status refreshes must not reload the activity history').toBe(before.board)
+    await sidebar.getByRole('button', { name: /Release notes/ }).click()
+    await expect(window.getByRole('button', { name: 'View Investigator’s work in this task', exact: true })).toHaveCount(0)
+    await expect(room.getByText('temporary evidence for Product research.', { exact: true })).toHaveCount(0)
+    await sidebar.getByRole('button', { name: /Product research/ }).click()
+    await expect(composer).toHaveValue('Unsent investigation follow-up')
+    await window.getByRole('button', { name: 'View Remote Collaborator’s work in this task', exact: true }).click()
+    await expect(room.getByText('temporary-remote evidence for Product research.', { exact: true })).toBeVisible()
+    await expect(composer).toHaveCount(0)
+    await window.getByRole('button', { name: 'View Remote Collaborator’s member details', exact: true }).click()
+    await expect(window.getByRole('dialog', { name: 'Task execution', exact: true })).toBeVisible()
+    await expect(window.getByRole('dialog', { name: 'Member details', exact: true })).toHaveCount(0)
+    await window.keyboard.press('Escape')
+    await window.getByRole('button', { name: 'Team settings', exact: true }).click()
+    const settings = window.getByRole('dialog', { name: 'Team settings', exact: true })
+    await expect(settings.getByText('Investigator', { exact: true })).toHaveCount(0)
+    await expect(settings.getByText('Remote Collaborator', { exact: true })).toHaveCount(0)
+    await window.keyboard.press('Escape')
+    await window.setViewportSize({ width: 375, height: 812 })
+    for (const theme of ['light', 'dark'] as const) {
+      await setTheme(window, theme)
+      await window.getByRole('button', { name: 'Members', exact: true }).click()
+      const members = window.getByRole('dialog', { name: 'Members', exact: true })
+      await members.getByRole('button', { name: 'View Investigator’s work in this task', exact: true }).click()
+      await expect(members).toHaveCount(0)
+      await expect(window.getByRole('dialog', { name: 'Investigator member summary', exact: true })).toHaveCount(0)
+      await expect(composer).toHaveValue('Unsent investigation follow-up')
+      expect(await window.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+      await window.screenshot({ path: `tests/e2e/results/team-temporary-participants-${theme}.png` })
+    }
+  })
+
+  test('mobile drawers, composer and expanded previews fit in both themes', { annotation: { type: 'acceptance', description: "{\"caseId\":\"teams.tasks.narrow-drawers\",\"evidence\":\"ui\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ electronApp, window }) => {
     await openTeamWorkbench(electronApp, window)
     await window.setViewportSize({ width: 375, height: 812 })
     const room = window.getByRole('region', { name: 'Task room' })

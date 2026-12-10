@@ -5,7 +5,7 @@
  * between the header (search/filter), grid/detail views, and install dialog.
  */
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AlertCircle } from 'lucide-react'
 import { api } from '../../api'
 import { useAppsPageStore } from '../../stores/apps-page.store'
@@ -17,6 +17,8 @@ import { StoreGrid } from './StoreGrid'
 import { StoreDiscover } from './StoreDiscover'
 import { StoreDetail } from './StoreDetail'
 import { StoreMine } from './StoreMine'
+import { StoreCliTools } from './StoreCliTools'
+import { StoreCliToolDetail } from './StoreCliToolDetail'
 import { StoreSkeletonGrid } from './StoreSkeletonGrid'
 import { useTranslation } from '../../i18n'
 
@@ -26,16 +28,19 @@ export function StoreView() {
   const storeError = useAppsPageStore(state => state.storeError)
   const storeSelectedSlug = useAppsPageStore(state => state.storeSelectedSlug)
   const storeMineOpen = useAppsPageStore(state => state.storeMineOpen)
+  const storeCliOpen = useAppsPageStore(state => state.storeCliOpen)
+  const storeCliSelectedId = useAppsPageStore(state => state.storeCliSelectedId)
   const storeApps = useAppsPageStore(state => state.storeApps)
   const storeTypeFilter = useAppsPageStore(state => state.storeTypeFilter)
   const storeSearchQuery = useAppsPageStore(state => state.storeSearchQuery)
   const loadStoreApps = useAppsPageStore(state => state.loadStoreApps)
   const checkUpdates = useAppsPageStore(state => state.checkUpdates)
   const didInitRef = useRef(false)
+  const [cliReloadKey, setCliReloadKey] = useState(0)
 
   // Only while the store is the view in front of the user — a background tab has
   // nothing to keep fresh.
-  useStoreRevalidation(!storeSelectedSlug && !storeMineOpen)
+  useStoreRevalidation(!storeSelectedSlug && !storeMineOpen && !storeCliOpen)
 
   // Store funnel: entering the store and every tab switch.
   useEffect(() => {
@@ -57,6 +62,26 @@ export function StoreView() {
     }
     void checkUpdates()
   }, [storeApps.length, storeLoading, loadStoreApps, checkUpdates])
+
+  // Command-line tools tab: its own catalog, so no category bar and no store
+  // loading or error states.
+  if (storeCliOpen && !storeSelectedSlug && !storeMineOpen) {
+    if (storeCliSelectedId) {
+      return (
+        <div className="flex-1 flex flex-col overflow-hidden">
+          <StoreCliToolDetail toolId={storeCliSelectedId} />
+        </div>
+      )
+    }
+    return (
+      <div className="flex-1 flex flex-col overflow-hidden">
+        <StoreHeader onRefresh={() => setCliReloadKey(key => key + 1)} />
+        <div className="flex-1 overflow-y-auto bg-muted/20">
+          <StoreCliTools reloadKey={cliReloadKey} />
+        </div>
+      </div>
+    )
+  }
 
   // Error state
   if (storeError && !storeLoading && storeApps.length === 0) {

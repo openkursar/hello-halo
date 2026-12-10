@@ -107,12 +107,19 @@ vi.mock('../../../../src/main/services/agent/stream-processor', () => ({ process
 vi.mock('../../../../src/main/services/agent/message-utils', () => ({ buildMessageContent: vi.fn(), formatCanvasContext: () => '' }))
 
 vi.mock('../../../../src/main/services/ai-browser', () => ({
+  AI_BROWSER_DESCRIPTION: 'Browse websites',
   AI_BROWSER_SYSTEM_PROMPT: '',
   createAIBrowserMcpServer: vi.fn(),
   createScopedBrowserContext: vi.fn(),
 }))
 vi.mock('../../../../src/main/services/web-search', () => ({
   createWebSearchMcpServer: vi.fn().mockReturnValue({ _isMcpServer: true }),
+}))
+vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  organizationMailboxSignIn: () => undefined,
+  calendarOffered: () => false,
+  listMailAccounts: async () => [],
+  mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
 }))
 vi.mock('../../../../src/main/services/email-mcp', () => ({
   createEmailMcpServer: vi.fn().mockReturnValue(null),
@@ -124,6 +131,7 @@ vi.mock('../../../../src/main/foundation/config.service', () => ({
   onApiConfigChange: vi.fn(),
   onAgentConfigChange: vi.fn(),
   onNetworkConfigChange: vi.fn(),
+  onAiSourcesConfigChange: vi.fn(),
 }))
 // The space the chat's record is kept in, so the clear empties it (on a held write).
 vi.mock('../../../../src/main/services/space.service', () => ({
@@ -131,7 +139,7 @@ vi.mock('../../../../src/main/services/space.service', () => ({
 }))
 
 vi.mock('../../../../src/main/apps/manager', () => ({
-  getAppManager: vi.fn().mockReturnValue({ getApp: (id: string) => ({ id, spaceId: 'new-space' }) }),
+  getAppManager: vi.fn().mockReturnValue({ getApp: (id: string) => ({ id, spec: { type: 'automation' }, spaceId: 'new-space' }) }),
 }))
 const { environment, activityStore, resolveChatEnvironment, copySessionJsonl } = vi.hoisted(() => {
   const environment = { spaceId: 'old-space', spacePath: '/original-space', workDir: '/original-cwd', memoryDir: '/original-memory' }
@@ -144,13 +152,23 @@ const { environment, activityStore, resolveChatEnvironment, copySessionJsonl } =
 })
 vi.mock('../../../../src/main/apps/runtime/execution-environment', () => ({
   resolveChatEnvironment,
+  resolveChatRecordEnvironment: () => environment,
   appChatRunId: (conversationId: string, appId: string) => conversationId === `app-chat:${appId}` ? 'chat' : `chat-${conversationId.slice(`app-chat:${appId}:`.length).replace(/:/g, '-')}`,
   legacySessionEnvironmentKey: (appId: string, runId: string) => `legacy-file:${appId}:${runId}`,
 }))
+vi.mock('../../../../src/main/apps/runtime/engine-selection', () => ({
+  resolveAppSessionEngine: async (selection: { engineId?: string }) => selection.engineId ?? 'halo',
+  prepareAppEngineSession: (options: { state: { sessionId?: string }; legacySessionId?: string }) => ({ resumeSessionId: options.state.sessionId ?? options.legacySessionId }),
+}))
+
 vi.mock('../../../../src/main/apps/runtime/session-store', () => ({
+  saveChatEngineRouting: (_space: string, _app: string, _run: string, engineId: string, state: any = {}) => state.sessionId || state.binding || state.routingEngine ? state : { routingEngine: engineId },
+  loadChatEngineState: () => ({ sessionId: 'original-sdk-session' }),
+  saveChatEngineBinding: vi.fn(() => true),
   copySessionJsonl,
   loadChatSessionId: vi.fn(() => 'original-sdk-session'),
   deleteChatSessionId: vi.fn(),
+  deleteTranscriptImages: vi.fn(),
 }))
 vi.mock('../../../../src/main/apps/conversation-mcp', () => ({
   createHaloAppsMcpServer: vi.fn(),

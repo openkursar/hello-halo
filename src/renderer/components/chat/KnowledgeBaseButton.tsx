@@ -29,7 +29,7 @@ import { trackNavigate } from '../../services/home-telemetry'
 
 const NO_IDS: string[] = []
 
-export function KnowledgeBaseButton() {
+export function KnowledgeBaseButton({ compact = false }: { compact?: boolean } = {}) {
   const { t } = useTranslation()
   const currentSpace = useSpaceStore(s => s.currentSpace)
   const kbs = useTlonStore(s => s.kbs)
@@ -101,14 +101,14 @@ export function KnowledgeBaseButton() {
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         title={t('Load knowledge bases into this conversation')}
-        className={`h-8 shrink-0 items-center gap-[5px] px-[9px] rounded-sm cursor-pointer transition-colors ease-halo ${
+        className={`h-8 items-center rounded-sm cursor-pointer transition-colors ease-halo ${compact ? 'min-w-8 gap-1 px-1 sm:shrink-0 sm:gap-[5px] sm:px-[9px]' : 'shrink-0 gap-[5px] px-[9px]'} ${
           active
             ? 'bg-primary/[0.12] text-accent-on-dark'
             : 'text-muted-foreground hover:text-foreground hover:bg-secondary'
         }`}
       >
         <BookOpen size={17} className="flex-shrink-0" />
-        <span className="text-xs whitespace-nowrap">{t('Knowledge')}</span>
+        <span className={compact ? 'truncate text-xs' : 'text-xs whitespace-nowrap'}>{t('Knowledge')}</span>
         {count > 0 && (
           <span className="text-[10px] leading-none min-w-[15px] h-[15px] px-1 rounded-full bg-primary/20 text-primary inline-flex items-center justify-center tabular-nums">
             {count}

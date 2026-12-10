@@ -31,6 +31,7 @@ import { createScopeGate, type ScopeGate } from './scope-gate'
 import { createArtifactService, type ArtifactService } from './artifact-fetch'
 import { createHistoryService, type HistoryService, type ReadMemberHistory } from './history-fetch'
 import { createStopTurnService, type StopTurnService, type StopMemberTurn } from './stop-turn'
+import { createOwnerTenure, type OwnerTenure } from './owner-tenure'
 import { handleShadowWriteReject, confirmShadowWrite } from './location-aware-blackboard'
 import type { ArtifactRef } from '../protocol-m2'
 
@@ -134,6 +135,20 @@ export interface OfficeAuthorityDeps {
    */
   onReplicaApplied?: (officeId: string, applied: ReplicaAppliedBatch) => void
 
+  // ── first host ──
+  /**
+   * Present only on the node that created the office. It never follows another
+   * tenure and takes the office back from one elected while it was away (see
+   * owner-tenure.ts).
+   */
+  owner?: {
+    /** `to` null: whoever holds the relay room, reachable while this node's claim is refused. */
+    sendTo: (to: NodeId | null, frame: M2Frame) => boolean
+    onTermRaised: (term: number) => void
+    /** Claim the relay room with at least this term (its holder is gone). */
+    claimRoom: (term: number) => void
+  }
+
   // ── test seams ──
   schedule?: (ms: number, fn: () => void) => () => void
   jitter?: (ms: number) => number
@@ -172,6 +187,8 @@ export interface OfficeAuthority {
   artifact: ArtifactService
   history: HistoryService
   stopTurn: StopTurnService
+  /** Null except on the office's first host. */
+  ownerTenure: OwnerTenure | null
   isAuthoritySelf: () => boolean
   isPaused: () => boolean
   getTerm: () => number
@@ -258,6 +275,10 @@ export function createOfficeAuthority(deps: OfficeAuthorityDeps): OfficeAuthorit
       // author fields to borrow the open default.
       const payload = frame.payload as { teamId?: string }
       const teamId = typeof payload.teamId === 'string' ? payload.teamId : officeId
+      if (teamId !== officeId) {
+        console.warn(`${LOG_TAG} member write denied: office=${officeId} team=${teamId} op=${frame.op} reason=office-mismatch`)
+        return false
+      }
       const subjectAppId =
         resolveWriteSubjectAppId(teamId, frame) ??
         (NODE_SCOPED_WRITE_OPS.has(frame.op) ? resolveWritingMemberOfNode(teamId, frame.fromNode) : null)
@@ -290,6 +311,7 @@ export function createOfficeAuthority(deps: OfficeAuthorityDeps): OfficeAuthorit
       ? (applied) => deps.onReplicaApplied!(officeId, applied)
       : undefined,
     onCatchupComplete: (from, term) => handover.confirmAuthority(from, term),
+    deferCatchup: (from, answer) => ownerTenure?.deferCatchup(from, answer) ?? false,
     onCatchupTimeout: (from) => {
       if (handover.isPaused() && from === termState.getAuthorityNodeId()
         && federationStore.getNode(officeId, from)?.status === 'online') {
@@ -316,10 +338,30 @@ export function createOfficeAuthority(deps: OfficeAuthorityDeps): OfficeAuthorit
     onAuthorityChange: deps.onAuthorityChange,
     onStepdown: deps.onStepdown,
     onPausedChange: deps.onPausedChange,
+    ...(deps.owner ? { onHigherTenure: (from: NodeId, term: number) => ownerTenure?.onHigherTenure(from, term) } : {}),
     now,
     schedule: deps.schedule,
     jitter: deps.jitter,
   })
+
+  const owner = deps.owner
+  const ownerTenure: OwnerTenure | null = owner
+    ? createOwnerTenure({
+        officeId,
+        selfNodeId,
+        termState,
+        replication,
+        authorityStore,
+        sendTo: owner.sendTo,
+        broadcast: (frame) => deps.broadcast(frame),
+        listOtherNodes: () =>
+          federationStore.listNodesByOffice(officeId).map((n) => n.nodeId).filter((n) => n !== selfNodeId),
+        onTermRaised: owner.onTermRaised,
+        claimRoom: owner.claimRoom,
+        now,
+        schedule: deps.schedule,
+      })
+    : null
 
   const artifact = createArtifactService({
     officeId,
@@ -496,13 +538,22 @@ export function createOfficeAuthority(deps: OfficeAuthorityDeps): OfficeAuthorit
         // An established authority writing at a higher tenure → a handover I
         // missed → re-align / step down if I was the old authority.
         handover.observeFrameTerm(from, frame.term)
+        // The first host is never another authority's standby; the observed
+        // term already set it taking the office back.
+        if (ownerTenure && frame.kind === 'blackboard-replicate') {
+          ownerTenure.noteForeignReplicate(from, frame.seq, frame.term)
+          break
+        }
         replication.handleM2Frame(from, frame)
         break
       case 'ack':
         replication.handleM2Frame(from, frame)
         break
       case 'catchup-request':
+        replication.handleM2Frame(from, frame)
+        break
       case 'catchup-response':
+        if (ownerTenure?.handleResponse(from, frame)) break
         // Only the requested peer's accepted catch-up can confirm recovery;
         // a voter we pull from is not necessarily the authority it knows.
         replication.handleM2Frame(from, frame)
@@ -547,11 +598,13 @@ export function createOfficeAuthority(deps: OfficeAuthorityDeps): OfficeAuthorit
     artifact,
     history,
     stopTurn,
+    ownerTenure,
     isAuthoritySelf: () => handover.isAuthoritySelf(),
     isPaused: () => handover.isPaused(),
     getTerm: () => termState.getTerm(),
     getCommittedSeq: () => termState.getCommittedSeq(),
     stop: () => {
+      ownerTenure?.stop()
       replication.cancelCatchup()
       handover.stop()
     },

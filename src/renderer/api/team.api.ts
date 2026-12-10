@@ -11,6 +11,8 @@ import type {
   ProposedMember,
   TeamTriggerInput,
   TeamArtifactOpenResult,
+  TeamRunResult,
+  EpochRoster,
 } from '../../shared/apps/team-types'
 import type { ImageAttachment } from '../../shared/types/image-attachment'
 import type { ContentReference } from '../../shared/types/content-reference'
@@ -111,7 +113,7 @@ export const teamApi = {
    * because a member owned by another machine runs its turn there: aborting here
    * would find no session and quietly succeed while the member kept working.
    */
-  teamStopMember: async (input: { teamId: string; appId: string; epochId?: string }): Promise<ApiResponse> => {
+  teamStopMember: async (input: { teamId: string; appId: string; epochId: string }): Promise<ApiResponse> => {
     if (isElectron()) return window.halo.teamStopMember(input)
     return httpRequest('POST', `/api/teams/${input.teamId}/members/${input.appId}/stop`, {
       epochId: input.epochId,
@@ -153,6 +155,11 @@ export const teamApi = {
   teamEpochBoard: async (teamId: string, epochId: string): Promise<ApiResponse> => {
     if (isElectron()) return window.halo.teamEpochBoard({ teamId, epochId })
     return httpRequest('GET', `/api/teams/${teamId}/epochs/${epochId}/board`)
+  },
+
+  teamEpochRoster: async (teamId: string, epochId: string): Promise<ApiResponse<EpochRoster | null>> => {
+    if (isElectron()) return window.halo.teamEpochRoster({ teamId, epochId })
+    return httpRequest('GET', `/api/teams/${encodeURIComponent(teamId)}/epochs/${encodeURIComponent(epochId)}/roster`)
   },
 
   /** Products produced during one specific run. */
@@ -232,9 +239,9 @@ export const teamApi = {
     return httpRequest('POST', '/api/teams/propose-members', { goal, owningSpaceId })
   },
 
-  teamRun: async (teamId: string): Promise<ApiResponse> => {
-    if (isElectron()) return window.halo.teamRun(teamId)
-    return httpRequest('POST', `/api/teams/${teamId}/run`)
+  teamRun: async (teamId: string, instruction?: string): Promise<ApiResponse<TeamRunResult>> => {
+    if (isElectron()) return window.halo.teamRun(teamId, { type: 'manual' }, instruction)
+    return httpRequest('POST', `/api/teams/${teamId}/run`, { trigger: { type: 'manual' }, ...(instruction !== undefined ? { instruction } : {}) })
   },
 
   teamPause: async (teamId: string): Promise<ApiResponse> => {
@@ -273,7 +280,9 @@ export const teamApi = {
 
   /**
    * Join an office hosted elsewhere, bringing local digital humans (joiner).
-   * Desktop-only: it needs local apps and an outbound federation connection.
+   * The apps and the outbound federation connection belong to the node, not to
+   * the client driving it, so a remotely driven (e.g. headless) node joins over
+   * HTTP.
    */
   teamJoinOffice: async (input: {
     officeId: string
@@ -282,7 +291,8 @@ export const teamApi = {
     bringAppIds: string[]
   }): Promise<ApiResponse> => {
     if (isElectron()) return window.halo.teamJoinOffice(input)
-    return { success: false, error: 'DESKTOP_ONLY' }
+    const { officeId, ...body } = input
+    return httpRequest('POST', `/api/teams/${encodeURIComponent(officeId)}/join`, body)
   },
 
   /**
@@ -291,7 +301,7 @@ export const teamApi = {
    */
   teamLeaveOffice: async (officeId: string, appIds?: string[]): Promise<ApiResponse> => {
     if (isElectron()) return window.halo.teamLeaveOffice({ officeId, ...(appIds ? { appIds } : {}) })
-    return { success: false, error: 'DESKTOP_ONLY' }
+    return httpRequest('POST', `/api/teams/${encodeURIComponent(officeId)}/leave`, appIds ? { appIds } : undefined)
   },
 
   /**

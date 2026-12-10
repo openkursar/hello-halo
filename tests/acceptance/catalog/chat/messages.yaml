@@ -1,0 +1,343 @@
+version: 1
+id: chat.messages
+module: chat
+title:
+  en: Send, continue and supplement work
+  zh: 发送、继续和补充任务
+story:
+  en: I can tell the AI what I need and add information while it is working.
+  zh: 我能告诉 AI 要做什么，并在它工作时补充信息。
+basis: documented
+references:
+  - .agents/skills/product-principles/SKILL.md
+  - src/main/services/agent/DESIGN.md
+  - src/renderer/components/chat/InputArea.tsx
+  - tests/e2e/specs/digital-human-chat.spec.ts
+  - tests/e2e/specs/chat.spec.ts
+  - tests/e2e/specs/acceptance-chat-recovery.spec.ts
+  - tests/e2e/specs/acceptance-chat-slash-text.spec.ts
+  - tests/e2e/specs/acceptance-manual-compact.spec.ts
+  - src/main/services/agent/opening-context.ts
+promises:
+  persist:
+    en: Messages and completed replies remain readable after restart and support a follow-up.
+    zh: 消息和完整回复在重启后仍可读，并能继续追问。
+  live:
+    en: A compatible supplement reaches ongoing work before its next step after the current tool returns.
+    zh: 权限兼容的补充在当前工具返回后、下一步工作前送达。
+  separate:
+    en: Separate conversations do not receive each other’s replies or supplements.
+    zh: 不同对话不会收到彼此的回复或补充。
+  slash-text:
+    en: A message that starts with "/" but is not an available command, such as a file path, reaches the AI unchanged and gets its reply instead of an "Unknown command" error.
+    zh: 以“/”开头但不是可用命令的消息（如文件路径）原样送达 AI 并得到回复，不会报“Unknown command”。
+  slash-command:
+    en: An available command typed in the composer still runs as a command rather than being sent to the AI as text.
+    zh: 在输入框输入的可用命令仍按命令执行，不会作为文字发给 AI。
+scenarios:
+  - id: chat.messages.persist
+    title:
+      en: Continue a conversation after restarting
+      zh: 重启后继续对话
+    verifies:
+      - persist
+    platforms: &a1
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - fast
+      - regression
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    preconditions:
+      - en: A fresh isolated workspace uses a scripted model.
+        zh: 隔离空间使用脚本化模型。
+    steps:
+      - en: Send two messages through the UI, restart the app and continue the same conversation.
+        zh: 通过界面发送两轮消息，重启后继续同一对话。
+    expected:
+      - en: Prior messages remain visible and the next model request receives their context.
+        zh: 之前消息仍可见，下一模型请求携带原上下文。
+    requirements:
+      - halo-sdk
+  - id: chat.messages.live-input
+    title:
+      en: Supplement a real running tool
+      zh: 真实工具执行时补充信息
+    verifies:
+      - live
+    platforms: *a1
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    preconditions:
+      - en: A scripted model starts a controllable real tool.
+        zh: 脚本化模型启动可控制的真实工具。
+    steps:
+      - en: Send a supplement in the UI while the tool runs, then let it finish.
+        zh: 工具运行时通过界面补充信息，再让工具结束。
+    expected:
+      - en: The next model step receives the supplement and the final record includes it once.
+        zh: 下一模型步骤收到补充，最终记录中仅保留一次。
+    requirements:
+      - halo-sdk
+  - id: chat.messages.isolation
+    title:
+      en: Switch conversations while one is working
+      zh: 一边工作一边切换对话
+    verifies:
+      - separate
+    platforms: *a1
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements:
+      - halo-sdk
+    preconditions:
+      - en: Two conversations have distinct marker tasks.
+        zh: 两个对话包含不同标记的任务。
+    steps:
+      - en: Start real tools in A and B, supplement B, finish A while B is still running, then finish B.
+        zh: 在 A 和 B 中启动真实工具，向 B 补充消息，让 A 先结束且 B 仍运行，再结束 B。
+    expected:
+      - en: Messages, live state and final replies stay with their originating conversation.
+        zh: 消息、运行状态及最终回复各归原对话。
+  - id: chat.messages.person-input-routing
+    title:
+      en: Send a supplement and continue from the person chat UI
+      zh: 在数字人界面补充并继续
+    verifies:
+      - live
+    platforms:
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - regression
+    evidence: ui
+    mode: none
+    automation: automated
+    preconditions:
+      - en: Use the isolated fixture described by the referenced executable test.
+        zh: 使用引用测试中定义的隔离测试资料。
+    steps:
+      - en: Use a live-turn renderer fixture, submit a supplement, then expose and activate Continue.
+        zh: 使用运行轮次界面测试资料，提交补充，再显示并点击继续。
+    expected:
+      - en: The UI calls inject once for the running turn and send once for continuation, with the intended conversation identity.
+        zh: 运行时调用一次补充，继续时调用一次发送，携带正确对话身份。
+    notes:
+      en: Recording IPC handlers verify renderer routing only; no real engine receives these messages.
+      zh: 记录型 IPC 处理器仅验证界面路由，没有真实引擎接收这些消息。
+  - id: chat.messages.live-reply
+    title:
+      en: Complete and persist a real model reply
+      zh: 完成并保存真实模型回复
+    verifies:
+      - persist
+    platforms: &a2
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - live
+    evidence: live-model
+    mode: live
+    automation: automated
+    preconditions:
+      - en: Use isolated seeded data and the production UI with the fixture boundary stated below.
+        zh: 使用隔离预置数据及真实界面，测试替换边界见说明。
+    steps:
+      - en: Send a simple message to the configured live model and wait for actual completion and clean app exit.
+        zh: 向配置的真实模型发送简单消息，等待真实完成并正常退出应用。
+    expected:
+      - en: UI and stored transcript agree, the turn is inactive and the application closes normally.
+        zh: 界面与保存记录一致，轮次已结束，应用正常关闭。
+    requirements:
+      - live-model
+  - id: chat.messages.live-sequence
+    title:
+      en: Receive two distinct live replies
+      zh: 收到两轮不同的真实回复
+    verifies:
+      - persist
+    platforms: *a2
+    profiles:
+      - live
+    evidence: live-model
+    mode: live
+    automation: automated
+    preconditions:
+      - en: Use isolated seeded data and the production UI with the fixture boundary stated below.
+        zh: 使用隔离预置数据及真实界面，测试替换边界见说明。
+    steps:
+      - en: Send one marked request, wait until it settles, then send another.
+        zh: 发送一个标记请求并等待结束，再发送另一个。
+    expected:
+      - en: Both replies remain separately visible in order.
+        zh: 两轮回复按顺序分别可见。
+    requirements:
+      - live-model
+    notes:
+      en: This evidence checks visible sequential replies; it does not independently prove cross-restart context.
+      zh: 证据检查界面连续回复，不独立证明重启后的上下文。
+  - id: chat.messages.slash-text
+    title:
+      en: Send slash-leading text that is not a command
+      zh: 发送以“/”开头但不是命令的文字
+    verifies:
+      - slash-text
+    platforms: *a1
+    profiles:
+      - fast
+      - regression
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements:
+      - halo-sdk
+    preconditions:
+      - en: A fresh isolated workspace on the Halo SDK engine uses a scripted model, and a conversation already has one completed turn.
+        zh: 隔离空间使用 Halo SDK 引擎与脚本化模型，对话已完成一轮。
+    steps:
+      - en: In the same conversation send "/uer/dsds", "/tmp/example.txt" and "/Users/me/app.log 看一下这个日志", waiting for each reply.
+        zh: 在同一对话中依次发送“/uer/dsds”“/tmp/example.txt”和“/Users/me/app.log 看一下这个日志”，逐条等待回复。
+    expected:
+      - en: Each message causes exactly one model request whose newest user text equals the message, the model's reply is shown and saved, and no error or "Unknown command" appears.
+        zh: 每条消息只产生一次模型请求，其最新用户文字与消息完全一致；模型回复被显示并保存，不出现错误或“Unknown command”。
+    notes:
+      en: Fixes https://github.com/openkursar/hello-halo/issues/510. The real app runs with only the model endpoint scripted. The messages are follow-ups so each one opens the engine's payload; on a new conversation's first turn the space memory may ride ahead of the text, which this does not exercise. Other engines and digital-human chats are not covered.
+      zh: 修复 https://github.com/openkursar/hello-halo/issues/510。真实应用，仅替换模型端点。消息均为追问，使其位于引擎输入开头；新对话首轮可能先带空间记忆，此处未覆盖。其他引擎与数字人对话未覆盖。
+  - id: chat.messages.slash-command
+    title:
+      en: Run an available command from the composer
+      zh: 在输入框执行可用命令
+    verifies:
+      - slash-command
+    platforms: *a1
+    profiles:
+      - fast
+      - regression
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements:
+      - halo-sdk
+    preconditions:
+      - en: A fresh isolated workspace on the Halo SDK engine uses a scripted model, and a conversation already has one completed turn.
+        zh: 隔离空间使用 Halo SDK 引擎与脚本化模型，对话已完成一轮。
+    steps:
+      - en: Type "/help", confirm the command menu offers it, then send it with the send button.
+        zh: 输入“/help”，确认命令菜单提供该命令，然后用发送按钮发送。
+    expected:
+      - en: The model receives no request, and the reply shows and saves the command's list of available commands without an error.
+        zh: 模型未收到请求，回复显示并保存该命令列出的可用命令，且无错误。
+    notes:
+      en: Exercises a built-in command answered locally by the engine. Choosing the command from the menu with Enter, commands that expand into a prompt (skills, /compact) and commands the app handles itself are not covered.
+      zh: 验证由引擎本地应答的内置命令；用回车从菜单选择命令、展开为提示词的命令（技能、/compact）及应用自行处理的命令未覆盖。
+
+  - id: chat.messages.manual-compact
+    title:
+      en: Compact an existing Halo SDK conversation with a canvas open
+      zh: 在画布打开时手动压缩已有 Halo SDK 对话
+    verifies:
+      - slash-command
+    platforms: *a1
+    profiles:
+      - fast
+      - regression
+    evidence: app-e2e
+    mode: scripted
+    automation: planned
+    requirements:
+      - halo-sdk
+    preconditions:
+      - en: An isolated Halo SDK conversation has enough completed history to reduce, a latest user constraint, and an open canvas tab.
+        zh: 隔离的 Halo SDK 对话有足够可压缩的已完成历史、最新用户约束，且画布中打开了一个标签页。
+    steps:
+      - en: Send "/compact retain the verified facts" from the composer, then continue the conversation and reopen it.
+        zh: 在输入框发送“/compact retain the verified facts”，随后继续对话并重开会话。
+    expected:
+      - en: The SDK performs a maintenance summary rather than sending the slash command to the ordinary work model. The command reports completion and a manual compact boundary only after the checkpoint commits.
+        zh: SDK 执行维护摘要，不把斜杠命令发送为普通模型任务；检查点提交后才报告完成及手动压缩边界。
+      - en: Summary usage is accounted once, the latest constraint and discovered tool access survive resume, and completed actions are not replayed.
+        zh: 摘要用量仅计入一次，最新约束和已发现工具权限在恢复后保留，已完成操作不被重放。
+      - en: Summary failure, cancellation or checkpoint failure preserves the prior history and the session can accept another message.
+        zh: 摘要失败、取消或检查点失败均保留原历史，会话仍可接收下一条消息。
+    notes:
+      en: Native SDK command and host input unit checks exist; the complete application journey remains unexecuted until this planned binding runs.
+      zh: 已有原生 SDK 命令与宿主输入单元检查；完整应用流程仍需执行此计划中的绑定，不能由单元结果替代。
+
+  - id: chat.messages.manual-compact-mixed-history
+    title:
+      en: Compact reopened conversation history when the current model rejects earlier reasoning
+      zh: 重开对话后，当前模型拒收旧推理时仍能手动压缩
+    verifies: [slash-command, persist]
+    platforms: *a1
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - A reopened isolated conversation has enough saved history, a latest constraint, and an unsigned reasoning block representing a previous provider.
+    steps:
+      - Send "/compact retain the verified facts" from the composer, then restart the app and ask about the retained fact in that same conversation.
+    expected:
+      - A model endpoint that rejects the unsigned block receives one corrected summary request, still containing the evidence, latest constraint, and instructions. The slash command is never sent as ordinary work.
+      - One summary checkpoint is appended without rewriting the original record. The original chat stays readable, and after restart the next request uses the summary and the latest constraint without that rejected block.
+    notes: The real app resumes a seeded SDK journal and uses a local Anthropic-compatible endpoint. This isolates history compatibility without requiring live credentials or testing model selection UI.
+
+  - id: chat.messages.command-first-restart
+    title:
+      en: Continue after a restart a conversation that began with a command
+      zh: 以命令开头的对话在重启后继续
+    verifies: [slash-command, persist]
+    platforms: *a1
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: A fresh isolated workspace on the Halo SDK engine uses a scripted model.
+        zh: 隔离空间使用 Halo SDK 引擎与脚本化模型。
+    steps:
+      - en: Start a new conversation by sending "/compact", restart the app, reopen that conversation and send an ordinary message.
+        zh: 新建对话并发送“/compact”，重启应用，重新打开该对话后发送一条普通消息。
+    expected:
+      - en: The command reports the context unchanged without a model request. After the restart the reply arrives in the same engine session, without the "Some earlier details could not be restored exactly" notice and without a recovered-history block in the model request.
+        zh: 命令提示上下文未变，且不产生模型请求；重启后在同一引擎会话中得到回复，不出现“部分早期细节无法精确恢复”提示，模型请求中也没有恢复历史块。
+    notes:
+      en: The restart makes the app resume the engine session from disk, the same path a rebuild after an MCP connection failure or idle cleanup takes. Other local commands such as /help share that path but are not exercised here; digital-human chats are not covered.
+      zh: 重启使应用从磁盘恢复引擎会话，与 MCP 连接失败或空闲回收后的重建路径相同。/help 等其他本地命令同路径但此处未覆盖；数字人对话未覆盖。
+
+  - id: chat.messages.lost-record-restart
+    title:
+      en: Continue after a restart when the engine's saved session is missing
+      zh: 引擎保存的会话丢失后，重启仍能继续对话
+    verifies: [persist]
+    platforms: *a1
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: A fresh isolated workspace on the Halo SDK engine uses a scripted model, and a conversation has one completed turn.
+        zh: 隔离空间使用 Halo SDK 引擎与脚本化模型，对话已完成一轮。
+    steps:
+      - en: Quit the app, remove the engine's saved session file for that conversation, restart, reopen the conversation and send a follow-up.
+        zh: 退出应用，删除该对话对应的引擎会话文件，重启后重新打开该对话并继续追问。
+    expected:
+      - en: The follow-up is answered. One "Some earlier details could not be restored exactly" notice precedes it, and the model request carries the earlier exchange as recovered history.
+        zh: 追问得到回复；回复前出现一条“部分早期细节无法精确恢复”提示，模型请求携带之前的对话作为恢复历史。
+    notes:
+      en: Guards the opposite side of chat.messages.command-first-restart, where nothing was lost and no notice may appear.
+      zh: 与 chat.messages.command-first-restart 相对：后者没有丢失，不应出现提示。

@@ -12,7 +12,7 @@ import {
 import type {
   ApiResponse,
 } from './_shared'
-import type { ActivityEntry, AutomationAppState, AvailableSkill, EscalationAnswerPayload, InstalledApp, PendingDecisionQuery } from '../../shared/apps/app-types'
+import type { ActivityEntry, AutomationAppState, AvailableSkill, EscalationAnswerPayload, InstalledApp, PendingDecisionQuery, AppChatEngineMetadata, AppChatTranscriptPage } from '../../shared/apps/app-types'
 import type { AppSpec } from '../../shared/apps/spec-types'
 import type { CapabilityInventory } from '../../shared/apps/capability-inventory'
 import type { AppSpaceChangePreview } from '../../shared/apps/app-environment'
@@ -22,7 +22,7 @@ import type { ContentReference } from '../../shared/types/content-reference'
 import type { ReasoningEffortLevel } from '../../shared/constants/reasoning-effort'
 import type { MemoryStatus } from '../../shared/types/memory'
 import type { ConversationReminderView } from '../../shared/apps/conversation-reminders'
-import type { Thought, TranscriptPage } from '../../shared/types/transcript'
+import type { Thought, TranscriptMessage } from '../../shared/types/transcript'
 import { ensureExtendedServicesReady } from './bootstrap-ready'
 
 export const appsApi = {
@@ -188,11 +188,17 @@ export const appsApi = {
     return httpRequest('GET', `/api/apps/${appId}/activity${qs ? '?' + qs : ''}`)
   },
 
-  appGetSession: async (appId: string, runId: string): Promise<ApiResponse> => {
+  /**
+   * A run's transcript. With `since` (an earlier update's cursor, or '' for
+   * everything) the answer is a `TranscriptUpdate` carrying only what changed;
+   * a desktop that does not know `since` still answers with the message list.
+   */
+  appGetSession: async (appId: string, runId: string, since?: string): Promise<ApiResponse> => {
     if (isElectron()) {
-      return window.halo.appGetSession({ appId, runId })
+      return window.halo.appGetSession(since === undefined ? { appId, runId } : { appId, runId, since })
     }
-    return httpRequest('GET', `/api/apps/${appId}/runs/${runId}/session`)
+    const query = since === undefined ? '' : `?since=${encodeURIComponent(since)}`
+    return httpRequest('GET', `/api/apps/${appId}/runs/${runId}/session${query}`)
   },
 
   appGetRuns: async (appId: string, options?: { limit?: number; offset?: number }): Promise<ApiResponse> => {
@@ -272,6 +278,16 @@ export const appsApi = {
       patch[key] = value === undefined ? null : value
     }
     return httpRequest('PATCH', `/api/apps/${appId}/overrides`, patch)
+  },
+
+  appListTags: async (type: import('../../shared/apps/app-tags').TaggableAppType): Promise<ApiResponse<import('../../shared/apps/app-tags').TagCount[]>> => {
+    if (isElectron()) return window.halo.appListTags(type)
+    return httpRequest('GET', `/api/apps/tags?type=${encodeURIComponent(type)}`)
+  },
+
+  appRenameTag: async (input: import('../../shared/apps/app-tags').RenameTagInput): Promise<ApiResponse<{ changed: number }>> => {
+    if (isElectron()) return window.halo.appRenameTag(input)
+    return httpRequest('POST', '/api/apps/tags/rename', { ...input })
   },
 
   appUpdateSpec: async (appId: string, specPatch: Record<string, unknown>): Promise<ApiResponse> => {
@@ -472,7 +488,7 @@ export const appsApi = {
     return httpRequest('GET', `/api/apps/${appId}/chat/status${qs}`)
   },
 
-  appChatMessages: async (appId: string, spaceId: string, conversationId?: string): Promise<ApiResponse> => {
+  appChatMessages: async (appId: string, spaceId: string, conversationId?: string): Promise<ApiResponse<TranscriptMessage[]> & AppChatEngineMetadata> => {
     if (isElectron()) {
       return window.halo.appChatMessages({ appId, spaceId, conversationId })
     }
@@ -481,7 +497,7 @@ export const appsApi = {
   },
 
   /** One page of the transcript, newest first; messages carry `thoughts: null` (see appChatMessageThoughts). */
-  appChatTranscript: async (input: { appId: string; spaceId: string; conversationId?: string; before?: string; limit?: number; through?: string }): Promise<ApiResponse<TranscriptPage>> => {
+  appChatTranscript: async (input: { appId: string; spaceId: string; conversationId?: string; before?: string; limit?: number; through?: string }): Promise<ApiResponse<AppChatTranscriptPage>> => {
     if (isElectron()) {
       return window.halo.appChatTranscript(input)
     }
@@ -503,12 +519,22 @@ export const appsApi = {
     return httpRequest('GET', `/api/apps/${input.appId}/chat/messages/${encodeURIComponent(input.messageId)}/thoughts?${params}`)
   },
 
-  appChatSessionState: async (appId: string, conversationId?: string): Promise<ApiResponse> => {
+  /**
+   * A chat's running turn. With `since` (the previous answer's
+   * `thoughtsRevision`, or '' at first) the thoughts are only those changed
+   * since, placed by `thoughtsDelta`; without it, all of them.
+   */
+  appChatSessionState: async (appId: string, conversationId?: string, since?: string): Promise<ApiResponse> => {
     if (isElectron()) {
-      return window.halo.appChatSessionState(appId, conversationId)
+      return since === undefined
+        ? window.halo.appChatSessionState(appId, conversationId)
+        : window.halo.appChatSessionState(appId, conversationId, since)
     }
-    const qs = conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : ''
-    return httpRequest('GET', `/api/apps/${appId}/chat/session-state${qs}`)
+    const query = [
+      ...(conversationId ? [`conversationId=${encodeURIComponent(conversationId)}`] : []),
+      ...(since !== undefined ? [`since=${encodeURIComponent(since)}`] : []),
+    ].join('&')
+    return httpRequest('GET', `/api/apps/${appId}/chat/session-state${query ? `?${query}` : ''}`)
   },
 
   appChatClear: async (appId: string, spaceId: string, conversationId?: string): Promise<ApiResponse> => {
@@ -539,7 +565,7 @@ export const appsApi = {
     return httpRequest('POST', `/api/apps/${appId}/chats/clear-all`)
   },
 
-  appImChatMessages: async (appId: string, spaceId: string, channel: string, chatType: 'direct' | 'group', chatId: string): Promise<ApiResponse> => {
+  appImChatMessages: async (appId: string, spaceId: string, channel: string, chatType: 'direct' | 'group', chatId: string): Promise<ApiResponse<TranscriptMessage[]> & AppChatEngineMetadata> => {
     if (isElectron()) {
       return window.halo.appImChatMessages({ appId, spaceId, channel, chatType, chatId })
     }

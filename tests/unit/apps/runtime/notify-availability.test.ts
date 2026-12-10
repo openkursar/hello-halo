@@ -37,24 +37,21 @@ describe('resolveNotifyAvailability', () => {
     const a = resolveNotifyAvailability(makeApp(), undefined, sessions(0))
     expect(a).toEqual({
       channelsConfigured: false,
-      emailChannelConfigured: false,
       imContactsAvailable: false,
       notifyBotAvailable: false,
       anyNotifyToolAvailable: false,
     })
   })
 
-  it('flags notify_channel + email when the email channel is enabled', () => {
+  it('flags notify_channel when the email channel is enabled', () => {
     const a = resolveNotifyAvailability(makeApp(), { email: { enabled: true } } as any, sessions(0))
     expect(a.channelsConfigured).toBe(true)
-    expect(a.emailChannelConfigured).toBe(true)
     expect(a.anyNotifyToolAvailable).toBe(true)
   })
 
-  it('flags a non-email channel without marking email configured', () => {
+  it('flags a non-email channel', () => {
     const a = resolveNotifyAvailability(makeApp(), { webhook: { enabled: true } } as any, sessions(0))
     expect(a.channelsConfigured).toBe(true)
-    expect(a.emailChannelConfigured).toBe(false)
     expect(a.anyNotifyToolAvailable).toBe(true)
   })
 

@@ -16,6 +16,7 @@ import type {
   ActivityEntryType,
   ActivityQueryOptions,
   PendingDecisionQuery,
+  ParticipantActivityActor,
   EscalationResponse,
   RunQueryOptions,
   RunStats,
@@ -25,7 +26,7 @@ import type {
 import type { AppStatus } from '../manager'
 import { BLOCKED_STATUSES, blockedReason } from './app-state'
 import { EscalationAnswerValidationError } from './errors'
-import type { EscalationAnswer, EscalationAnswerPayload, RunTokenUsage } from '../../../shared/apps/app-types'
+import type { EscalationAnswer, EscalationAnswerPayload, RunTokenUsage, WorkspaceNoticeKind } from '../../../shared/apps/app-types'
 import { addRunTokenUsage, getEscalationAnswers, getEscalationQuestions } from '../../../shared/apps/app-types'
 
 // ============================================
@@ -486,9 +487,39 @@ export class ActivityStore {
 
   // ── Entry Operations ──────────────────────────
 
+  registerParticipantActor(actor: ParticipantActivityActor): void {
+    if (!actor.appId || !actor.teamId || !actor.epochId) throw new Error('A participant activity identity needs its exact work context.')
+    this.db.transaction(() => {
+      const current = this.db.prepare('SELECT installed_app_id, team_id, epoch_id, name FROM runtime_execution_actors WHERE id = ?')
+        .get(actor.appId) as { installed_app_id: string | null; team_id: string | null; epoch_id: string | null; name: string | null } | undefined
+      if (current && (current.installed_app_id !== null || current.team_id !== actor.teamId || current.epoch_id !== actor.epochId)) {
+        throw new Error('The execution identity already belongs to another owner or work context.')
+      }
+      if (current && current.name === (actor.name ?? null)) return
+      this.db.prepare(`INSERT INTO runtime_execution_actors(id, team_id, epoch_id, name) VALUES (?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET name = excluded.name`).run(actor.appId, actor.teamId, actor.epochId, actor.name ?? null)
+    })()
+  }
+
+  getParticipantActor(appId: string): ParticipantActivityActor | null {
+    const row = this.db.prepare(`SELECT id AS appId, team_id AS teamId, epoch_id AS epochId, name
+      FROM runtime_execution_actors WHERE id = ? AND installed_app_id IS NULL`).get(appId) as (Omit<ParticipantActivityActor, 'name'> & { name: string | null }) | undefined
+    return row ? { appId: row.appId, teamId: row.teamId, epochId: row.epochId, ...(row.name !== null ? { name: row.name } : {}) } : null
+  }
+
+  deleteParticipantActors(teamId: string, epochId?: string): number {
+    return this.db.prepare(`DELETE FROM runtime_execution_actors WHERE installed_app_id IS NULL AND team_id = ?
+      ${epochId === undefined ? '' : 'AND epoch_id = ?'}`).run(...(epochId === undefined ? [teamId] : [teamId, epochId])).changes
+  }
+
   /** Insert an activity entry */
   insertEntry(entry: ActivityEntry): void {
     const team = entry.content.teamContext
+    const actor = this.getParticipantActor(entry.appId)
+    if (actor && (team?.teamId !== actor.teamId || team.epochId !== actor.epochId)) {
+      console.warn('[Runtime] Participant activity rejected outside its work context', { appId: entry.appId, entryId: entry.id })
+      throw new Error('Participant activity must name its original team and work context.')
+    }
     const run = this.getRun(entry.runId)
     entry.content.source ??= team?.teamId && team?.epochId
       ? { kind: 'team', appId: entry.appId, teamId: team.teamId, epochId: team.epochId, taskId: team.taskId, memberId: entry.appId, sessionKey: entry.sessionKey }
@@ -640,15 +671,17 @@ export class ActivityStore {
     const limit = Math.min(500, Math.max(1, Math.floor(options?.limit ?? 100)))
     const filter = `e.type = 'escalation' AND e.user_response_json IS NULL
       AND json_extract(e.content_json, '$.resolution') IS NULL
-      AND a.status != 'uninstalled' AND a.uninstalled_at IS NULL`
+      AND (actor.installed_app_id IS NULL OR (a.status != 'uninstalled' AND a.uninstalled_at IS NULL))`
     const cursor = options?.afterTs !== undefined && options.afterId
       ? 'AND (e.ts > ? OR (e.ts = ? AND e.id > ?))' : ''
     const values: (string | number)[] = []
     if (cursor) values.push(options!.afterTs!, options!.afterTs!, options!.afterId!)
     values.push(limit)
-    const rows = this.db.prepare(`SELECT e.*, json_extract(a.spec_json, '$.name') AS app_name FROM activity_entries e JOIN installed_apps a ON a.id = e.app_id
+    const rows = this.db.prepare(`SELECT e.*, COALESCE(json_extract(a.spec_json, '$.name'), actor.name) AS app_name FROM activity_entries e
+      JOIN runtime_execution_actors actor ON actor.id = e.app_id LEFT JOIN installed_apps a ON a.id = actor.installed_app_id
       WHERE ${filter} ${cursor} ORDER BY e.ts, e.id LIMIT ?`).all(...values) as (EntryRow & { app_name: string | null })[]
-    const total = (this.db.prepare(`SELECT COUNT(*) AS count FROM activity_entries e JOIN installed_apps a ON a.id = e.app_id
+    const total = (this.db.prepare(`SELECT COUNT(*) AS count FROM activity_entries e JOIN runtime_execution_actors actor ON actor.id = e.app_id
+      LEFT JOIN installed_apps a ON a.id = actor.installed_app_id
       WHERE ${filter}`).get() as { count: number }).count
     const blocked = (this.db.prepare(`SELECT id, status, error_message AS message,
       json_extract(spec_json, '$.name') AS name FROM installed_apps
@@ -908,6 +941,56 @@ export class ActivityStore {
       .run(JSON.stringify(environment), runId)
   }
 
+  replaceRunEnvironment(runId: string, environment: ExecutionEnvironment): void {
+    this.db.prepare('UPDATE automation_runs SET environment_json = ? WHERE run_id = ?')
+      .run(JSON.stringify(environment), runId)
+  }
+
+  /**
+   * Rewrite every historical environment in the caller's relocation transaction.
+   * Rows that were in `notice.fromSpacePath` are marked to announce the change; unannounced notices carry over.
+   */
+  relocateAppEnvironments(
+    appId: string,
+    chatEnvironment: ExecutionEnvironment,
+    automationEnvironment: ExecutionEnvironment,
+    notice?: { kind: WorkspaceNoticeKind; fromSpacePath: string },
+  ): number {
+    const replacement = `CASE
+      WHEN @noticeFrom IS NOT NULL AND json_extract(environment_json, '$.spacePath') = @noticeFrom
+        THEN json_set(@environment, '$.pendingWorkspaceNotice', json_object('kind', @noticeKind))
+      WHEN json_extract(environment_json, '$.pendingWorkspaceNotice') IS NOT NULL
+        THEN json_set(@environment, '$.pendingWorkspaceNotice', json_extract(environment_json, '$.pendingWorkspaceNotice'))
+      ELSE @environment END`
+    const noticeFrom = notice?.fromSpacePath ?? null
+    const noticeKind = notice?.kind ?? null
+    return this.db.transaction(() =>
+      this.db.prepare(`UPDATE app_session_environments SET environment_json = ${replacement} WHERE app_id = @appId`)
+        .run({ environment: JSON.stringify(chatEnvironment), appId, noticeFrom, noticeKind }).changes
+      + this.db.prepare(`UPDATE automation_runs SET environment_json = ${replacement} WHERE app_id = @appId`)
+        .run({ environment: JSON.stringify(automationEnvironment), appId, noticeFrom, noticeKind }).changes
+    )()
+  }
+
+  listAppNativeSessionIds(appId: string): string[] {
+    return (this.db.prepare(`SELECT DISTINCT session_id FROM automation_runs
+      WHERE app_id = ? AND session_id IS NOT NULL`).all(appId) as Array<{ session_id: string }>).map(row => row.session_id)
+  }
+
+  listAppEnvironments(appId: string): ExecutionEnvironment[] {
+    const rows = this.db.prepare(`SELECT environment_json FROM app_session_environments WHERE app_id = ?
+      UNION SELECT environment_json FROM automation_runs WHERE app_id = ? AND environment_json IS NOT NULL`)
+      .all(appId, appId) as Array<{ environment_json: string }>
+    return rows.map(row => JSON.parse(row.environment_json))
+  }
+
+  listAppIdsPinnedInSpace(spaceId: string): string[] {
+    const rows = this.db.prepare(`SELECT app_id FROM app_session_environments WHERE ${PINNED_IN_SPACE}
+      UNION SELECT app_id FROM automation_runs WHERE environment_json IS NOT NULL AND ${PINNED_IN_SPACE}`)
+      .all({ spaceId }) as Array<{ app_id: string }>
+    return rows.map(row => row.app_id)
+  }
+
   getSessionEnvironment(sessionKey: string): ExecutionEnvironment | undefined {
     const row = this.db.prepare('SELECT environment_json FROM app_session_environments WHERE session_key = ?').get(sessionKey) as { environment_json: string } | undefined
     return row ? JSON.parse(row.environment_json) : undefined
@@ -915,6 +998,14 @@ export class ActivityStore {
 
   pinSessionEnvironment(sessionKey: string, appId: string, environment: ExecutionEnvironment): ExecutionEnvironment {
     this.db.prepare('INSERT OR IGNORE INTO app_session_environments VALUES (?, ?, ?)').run(sessionKey, appId, JSON.stringify(environment))
+    return this.getSessionEnvironment(sessionKey)!
+  }
+
+  replaceSessionEnvironment(sessionKey: string, appId: string, environment: ExecutionEnvironment): ExecutionEnvironment {
+    const result = this.db.prepare(`INSERT INTO app_session_environments (session_key, app_id, environment_json) VALUES (?, ?, ?)
+      ON CONFLICT(session_key) DO UPDATE SET environment_json = excluded.environment_json
+      WHERE app_session_environments.app_id = excluded.app_id`).run(sessionKey, appId, JSON.stringify(environment))
+    if (!result.changes) throw new Error('The session environment belongs to another execution actor')
     return this.getSessionEnvironment(sessionKey)!
   }
 

@@ -4,10 +4,10 @@
 
 import { z } from 'zod'
 import { tool } from '../../agent/resolved-sdk'
-import type { ImapClient } from '../imap-client'
-import { textResult } from '../helpers'
+import type { Mailboxes } from '../mailboxes'
+import { accountParam, failureResult, textResult } from '../helpers'
 
-export function createEmailSearchTool(imap: ImapClient) {
+export function createEmailSearchTool(mail: Mailboxes) {
   return tool(
     'email_search',
     'Search for emails matching specific criteria. Supports searching by subject, sender, recipient, and date range.\n\n' +
@@ -18,6 +18,7 @@ export function createEmailSearchTool(imap: ImapClient) {
     '- Find by subject: { "subject": "meeting notes" }\n' +
     '- Find recent emails: { "since": "2026-04-01" }',
     {
+      account: accountParam(),
       folder: z.string().default('INBOX').describe(
         'Folder to search in. Defaults to INBOX.'
       ),
@@ -50,6 +51,7 @@ export function createEmailSearchTool(imap: ImapClient) {
       }
 
       try {
+        const { account, imap } = await mail.select(input.account)
         const result = await imap.searchEmails(
           input.folder,
           {
@@ -62,11 +64,12 @@ export function createEmailSearchTool(imap: ImapClient) {
           input.limit
         )
         return textResult(JSON.stringify({
+          account: account.address,
           found: result.emails.length,
           emails: result.emails,
         }, null, 2))
       } catch (err) {
-        return textResult(`Failed to search emails: ${err instanceof Error ? err.message : String(err)}`, true)
+        return failureResult('Failed to search emails', err)
       }
     }
   )

@@ -1,0 +1,67 @@
+import { describe, expect, it } from 'vitest'
+import {
+  cliSkillDescription,
+  cliSkillName,
+  renderCliSkill,
+  resolveSkillDescription,
+  splitGuide,
+} from '../../../../src/main/services/cli-tools/skills'
+
+const names = { toolName: 'Example' }
+
+describe('CLI skill descriptions', () => {
+  it('reads only the description from guide frontmatter', () => {
+    const guide = '---\ndescription: |\n  Query example\n  tickets.\nallowed-tools: Bash(*)\nname: test\n---\n\n# Example\nRun `example list`.\n'
+    expect(splitGuide(guide)).toEqual({ description: 'Query example tickets.', body: '# Example\nRun `example list`.\n' })
+    expect(splitGuide('\uFEFF# Tool\n---\nnot frontmatter\n')).toEqual({ body: '# Tool\n---\nnot frontmatter\n' })
+    expect(splitGuide('---\ndescription: [unclosed\n---\nbody\n')).toEqual({ body: 'body\n' })
+    expect(splitGuide('---\n---\nbody\n')).toEqual({ body: 'body\n' })
+    expect(splitGuide('---\ndescription: 42\n---\nbody\n')).toEqual({ body: 'body\n' })
+    expect(splitGuide('---\r\ndescription: Windows\r\n---\r\nbody\r\n')).toEqual({ description: 'Windows', body: 'body\r\n' })
+  })
+
+  it('chooses override, package, manifest, then generated description', () => {
+    expect(resolveSkillDescription({ ...names, admin: 'A', package: 'P', manifest: 'M' })).toEqual({ description: 'A', source: 'admin' })
+    expect(resolveSkillDescription({ ...names, admin: '  ', package: 'P', manifest: 'M' })).toEqual({ description: 'P', source: 'package' })
+    expect(resolveSkillDescription({ ...names, manifest: 'M' })).toEqual({ description: 'M', source: 'manifest' })
+    expect(resolveSkillDescription(names)).toEqual({ description: 'Use the Example command-line tool.', source: 'default' })
+  })
+
+  it('normalizes whitespace and never shortens a long description', () => {
+    const long = '工'.repeat(1200)
+    expect(resolveSkillDescription({ ...names, package: `${long}\n\nmore` }).description).toBe(`${long} more`)
+    expect(resolveSkillDescription({ ...names, admin: ' a\n\tb ' }).description).toBe('a b')
+  })
+})
+
+describe('CLI tool skills', () => {
+  it('names the command and the tool after Halo, the same on every installation, within the length limit', () => {
+    expect(cliSkillName('itsm', 'npm.example.itsm-cli')).toBe('halo-itsm-npm-example-itsm-cli')
+    expect(cliSkillName('tool', 'com.example.tool')).toBe('halo-tool-com-example-tool')
+    const long = cliSkillName('tool', `com.example.${'very-long-name.'.repeat(8)}a`)
+    const other = cliSkillName('tool', `com.example.${'very-long-name.'.repeat(8)}b`)
+    expect(long.length).toBeLessThanOrEqual(64)
+    expect(long).toMatch(/^halo-tool-com-example-very-long-name-.*-[0-9a-f]{8}$/)
+    expect(long).not.toBe(other)
+  })
+
+  it('says which command a description belongs to', () => {
+    expect(cliSkillDescription('tickets', 'Query tickets.')).toBe('Companion skill for the tickets command-line tool. Query tickets.')
+    expect(cliSkillDescription('tickets', '工'.repeat(1200))).toBe(`Companion skill for the tickets command-line tool. ${'工'.repeat(1200)}`)
+  })
+
+  it('names the launcher by absolute path ahead of the guide, and nothing about sessions', () => {
+    const body = renderCliSkill({
+      toolId: 'com.example.tool',
+      launches: [{ command: 'tool', path: '/data/cli/tools/com.example.tool/bin/tool', cmdPath: 'C:\\data\\tool.cmd' }],
+      guide: '# Example\nRun `tool list`.\n',
+    })
+    expect(body).toContain('- `tool`: `/data/cli/tools/com.example.tool/bin/tool`')
+    expect(body).toContain('(cmd.exe and PowerShell: `C:\\data\\tool.cmd`)')
+    expect(body.indexOf('/bin/tool')).toBeLessThan(body.indexOf('Run `tool list`.'))
+    expect(body).toContain('<!-- Installed by Halo for com.example.tool. Halo rewrites this file when the tool changes. -->')
+    expect(body).not.toContain('(install')
+    expect(body).not.toMatch(/HALO_CLI_TOOLS_BIN|TOOLS\.md|PATH/)
+    expect(renderCliSkill({ toolId: 'x', launches: [{ command: 'x', path: '/x' }] })).toContain('`--help`')
+  })
+})

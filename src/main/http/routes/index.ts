@@ -9,9 +9,12 @@
 import type { Express } from 'express'
 import { registerConfigRoutes } from './config.routes'
 import { registerAiSourcesRoutes } from './ai-sources.routes'
+import { registerAiGroupsRoutes } from './ai-groups.routes'
+import { registerSubagentModelsRoutes } from './subagent-models.routes'
 import { registerSpaceRoutes } from './space.routes'
 import { registerAgentRoutes } from './agent.routes'
 import { registerTerminalRoutes } from './terminal.routes'
+import { registerBrowserRoutes } from './browser.routes'
 import { registerArtifactRoutes } from './artifact.routes'
 import { registerNotifyRoutes } from './notify.routes'
 import { registerImRoutes } from './im.routes'
@@ -23,27 +26,40 @@ import { registerTlonRoutes } from './tlon.routes'
 import { registerTaskRoutes } from './task.routes'
 import { registerGitRoutes } from './git.routes'
 import { registerCodeReviewRoutes } from './code-review.routes'
+import { registerSkillsRoutes } from './skills.routes'
+import { registerCanvasRoutes } from './canvas.routes'
+import { registerAIBrowserRoutes } from './ai-browser.routes'
+import { registerCliToolsRoutes } from './cli-tools.routes'
+import { registerEnterpriseIdentityRoutes } from './enterprise-identity.routes'
 
 /**
  * Register all API routes.
  */
-export function registerApiRoutes(app: Express): void {
+export function registerApiRoutes(app: Express, options: { assistant?: boolean } = {}): void {
   registerConfigRoutes(app)
   registerAiSourcesRoutes(app)
+  registerAiGroupsRoutes(app)
+  registerSubagentModelsRoutes(app)
   registerSpaceRoutes(app)
   registerAgentRoutes(app)
   registerTerminalRoutes(app)
+  registerBrowserRoutes(app)
   registerArtifactRoutes(app)
   registerNotifyRoutes(app)
   registerImRoutes(app)
   registerSystemRoutes(app)
   registerAppsRoutes(app)
-  registerTeamRoutes(app)
+  registerTeamRoutes(app, options)
   registerStoreRoutes(app)
   registerTlonRoutes(app)
   registerTaskRoutes(app)
   registerGitRoutes(app)
   registerCodeReviewRoutes(app)
+  registerSkillsRoutes(app)
+  registerCanvasRoutes(app)
+  registerAIBrowserRoutes(app)
+  registerCliToolsRoutes(app)
+  registerEnterpriseIdentityRoutes(app)
 
   console.log('[HTTP] API routes registered')
 }

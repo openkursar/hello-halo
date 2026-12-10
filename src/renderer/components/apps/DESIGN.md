@@ -2,7 +2,7 @@
 
 `AppsPage` owns navigation between the people directory, an installed person's
 work/teams/settings, the existing team workbench, the capability walls (skills,
-MCP), and marketplace. Resource installation and the marketplace retain their
+MCP, command-line tools), and marketplace. Resource installation and the marketplace retain their
 existing entry points. A system coordinator is hidden only when the team summary
 explicitly identifies it; being a leader or having “Lead” in a name is not
 sufficient.
@@ -24,9 +24,25 @@ stops one by its key, the form the remote transport accepts for it, and offers n
 clear: its context belongs to the backend calling it.
 
 Capability surfaces are two-level: a wall is the first level and one card opens a
-full-width detail behind a back link. The walls carry the scope and install-source
-filters; the disk-scanned "unmanaged" group stays unfiltered by design, since
-those skills have no install record to filter on. The settings tab groups its
+detail behind a back link, with the existing searchable, resizable/foldable
+`DetailSwitcher` beside it on desktop. Skill rows use the same scoped inventory
+as the wall; opening a detail never scans every workspace for the switcher.
+The switcher's explicit paging and search keep large libraries bounded. Skills use the shared `skills` inventory,
+not installed-app records: one selected workspace plus global files, paged and
+searched together. `useSkillInventory` discards obsolete responses without polling
+or scanning other workspaces. Cards retain the existing scope badge, quick enable
+control, resource menu and version/update row, grouped by source. One command may
+have several file sources, but paths, copy counts and engine compatibility tables
+are not everyday library content. Details retain the author/version/scope header,
+Use action and rendered instruction/editor hierarchy. Alternate sources appear
+only under Other versions. `useSkillActions` owns the shared card/detail mutations
+and their concise scope/fallback/Trash confirmations; saves carry the read revision.
+Backend diagnostics stay in logs, while an affected skill offers a localized,
+actionable error rather than exposing filesystem exceptions. Legacy removed
+content has a recovery entry only when present. Digital-human settings retain
+inline instruction previews and load content only after expansion. Copies between
+workspaces are independent, not a per-person binding.
+The settings tab groups its
 sections behind `AppSettingsNav`, whose entries double as a status board (dirty
 edits, empty required config, trigger interval) — a group id is the anchor a deep
 link (`openAppConfigAt`) scrolls to. `RunsSummaryBand` at the top of
@@ -115,6 +131,27 @@ without hover. Errors are explicit and retain the last useful records and drafts
 No view claims that a connection failure, missing event or absent team implies a
 closed request or a stalled execution.
 
+Command-line tools follow the same two levels: `CliToolsWall` cards (name,
+commands, what the AI uses the tool for, source, version, a quick on/off and,
+for a tool the user brought, delete) open `CliToolDetail` beside
+`CliToolDetailSwitcher`. The wall, the detail and the switcher share one
+management overview (`stores/cli-tools.store`), so opening a tool reads only
+its guide. The overview and the store's catalog belong to the device shown: a
+phone or remote client switching computers drops them, their reads in flight
+and the tool picked in the store, and ignores what the previous computer still
+answers. A tool shipped with Halo or delivered by the administrator reads as
+"Built-in" and offers no version choice; normal state carries no badge, only a
+problem the user may act on. The store's command-line tools tab draws the
+store's card and opens `StoreCliToolDetail` to install from.
+
+An MCP connection's detail card exposes Halo SDK tool loading and a capability
+description through `McpContextSettings`, independently of connection health or
+an active conversation. It uses the existing shared-resource impact dialog and
+override API; unchanged fields are omitted from the patch. Failed saves retain
+the draft. Loading choices do not grant tools, and the card explains that older
+conversations retain their original context and other engines keep their own
+loading behavior.
+
 `PeopleInbox` reads a bounded aggregate pending query, including team coordinators
 that are intentionally absent from the people directory. Stopped people ride the
 same response, unpaginated — one row each, held until the owner acts — and are
@@ -125,10 +162,6 @@ ascending `(ts,id)`; history uses descending `(ts,id)`. Canonical activity event
 update existing records across surfaces. Notification links first resolve the
 record when possible, then navigate to its source and exact activity anchor.
 Source snapshots retain historical team and task titles when a target is gone.
-
-The authorized `read_digital_human_context` tool can return structured team
-references. The tool-result renderer validates their shape and offers navigation
-buttons; prose and arbitrary tool output never become application commands.
 
 `PersonTeamWork` queries only the currently open person's memberships, six teams
 at a time and at most three requests concurrently. It projects roster busy labels
@@ -143,3 +176,14 @@ must not prepopulate the full installed-app cache before the directory opens.
 the full inventory only after a consumer has actually requested that inventory.
 The global request inbox receives page-local display names with its entries, so
 opening it does not require loading every person's complete specification.
+
+The extensions lists share one tagging ability (`components/tags/`, rules in
+`shared/apps/app-tags`). A tag is the user's own label stored on the install
+(`userOverrides.tags`) — never in the spec, an export or the store. Each list
+has its own vocabulary: the directory reads it through its own call
+(`appListTags`, one grouped SQL query, fetched on open and after a tag change —
+not per page) and filters/searches tags server-side; a wall that already holds
+its apps counts them itself. Letter case is folded for ASCII only, everywhere,
+matching SQLite's lower(). Rename and delete act on one list in one transaction
+(`appRenameTag`). The tag row appears only once a tag exists. Tags stay with a
+removed item and come back if it is reinstalled; deleting it for good drops them.

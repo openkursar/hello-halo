@@ -25,13 +25,14 @@ vi.mock('../../../../src/main/foundation/config.service', () => ({
   onApiConfigChange: vi.fn(),
   onAgentConfigChange: vi.fn(),
   onNetworkConfigChange: vi.fn(),
+  onAiSourcesConfigChange: vi.fn(),
   resolveClaudeConfigDir: () => (state.config.agent?.configDirMode === 'cc' ? state.ccConfigDir : state.haloConfigDir),
 }))
 vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
   analytics: { track: vi.fn(), trackErrorSurface: vi.fn() },
 }))
 vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({
-  getActiveEngine: () => state.engine,
+  getDefaultEngine: () => state.engine, resolveDefaultEngine: async () => state.engine,
   getEngineCapabilities: () => ({ features: { hooks: true } }),
 }))
 vi.mock('../../../../src/main/foundation/device-identity', () => ({
@@ -44,7 +45,11 @@ import {
   type ResolvedSdkCredentials,
 } from '../../../../src/main/services/agent/sdk-config'
 import { generatePromptInstructions, resolveMemoryLayout } from '../../../../src/main/platform/memory'
+import { modelCapabilitiesService } from '../../../../src/main/services/model-capabilities.service'
 import { DEFAULT_MAX_TURNS } from '../../../../src/shared/constants/agent-limits'
+import { isCollaborationEnabled, readUserAgentSettings } from '../../../../src/main/services/agent/user-agent-settings'
+import { hostSystemPromptText } from '../../../../src/main/services/agent/system-prompt'
+import { usesOnDemandToolLoading } from '../../../../src/main/services/agent/tool-discovery'
 import { DEFAULT_DISABLED_TOOLS, TEAM_TOOLS } from '../../../../src/shared/constants/disabled-tools'
 
 const credentials: ResolvedSdkCredentials = {
@@ -62,6 +67,7 @@ const params = () => ({
   electronPath: '/electron',
   spaceId: 'space-1',
   conversationId: 'conv-1',
+  organizationAccess: false,
 })
 
 const DIGITAL_HUMANS_LINE = 'Halo Digital Humans: Create and manage'
@@ -82,6 +88,29 @@ beforeEach(() => {
 })
 
 describe('buildUserSessionSdkOptions', () => {
+  it('captures an explicit engine for prompts, hooks and identity despite a different default', async () => {
+    state.engine = 'halo'
+    const cc = await buildUserSessionSdkOptions({ ...params(), engineId: 'anthropic' })
+    state.engine = 'anthropic'
+    const halo = await buildUserSessionSdkOptions({ ...params(), engineId: 'halo' })
+    expect(cc.engineId).toBe('anthropic')
+    expect(cc.systemPrompt).toMatchObject({ type: 'preset', preset: 'default' })
+    expect(hostSystemPromptText(cc.systemPrompt)).toBe(hostSystemPromptText(halo.systemPrompt))
+    expect(cc.workerGroup).toBe('space-1')
+    expect(cc).not.toHaveProperty('haloRequestIdentity')
+    expect(halo.engineId).toBe('halo')
+    expect(halo.systemPrompt).toMatchObject({ type: 'preset', preset: 'default' })
+    expect(halo.workerGroup).toBe('space-1')
+    expect(halo.haloRequestIdentity).toMatchObject({ sessionId: 'conv-1' })
+  })
+
+  it('retains the credential engine after defaults change and rejects an explicit mismatch', async () => {
+    state.engine = 'anthropic'
+    const captured = { ...credentials, engineId: 'halo' as const }
+    expect((await buildInternalTaskSdkOptions({ ...params(), credentials: captured })).engineId).toBe('halo')
+    await expect(buildUserSessionSdkOptions({ ...params(), credentials: captured, engineId: 'anthropic' }))
+      .rejects.toThrow('different engine')
+  })
   it('reads the user AI settings from config once per build', async () => {
     const reads = { promptProfile: 0, enableDigitalHumans: 0 }
     state.config.agent = {
@@ -96,14 +125,14 @@ describe('buildUserSessionSdkOptions', () => {
     }
     await buildUserSessionSdkOptions(params())
 
-    expect(reads).toEqual({ promptProfile: 1, enableDigitalHumans: 1 })
+    expect(reads).toEqual({ promptProfile: 0, enableDigitalHumans: 1 })
   })
 
   it('carries the source and credential snapshot version through both entries', async () => {
     const apiCredentials = {
       sourceId: 'account-a', credentialsGeneration: 'captured-before-async', provider: 'oauth' as const,
       baseUrl: 'https://example.invalid', apiKey: 'test-a', model: 'test-model',
-      capabilities: { contextWindow: 100_000, maxOutputTokens: 64_000, maxOutputTokensConfigured: true },
+      capabilities: { contextWindow: 100_000, maxOutputTokens: 64_000 },
       customHeaders: { 'ChatGPT-Account-Id': 'workspace-a' },
     }
     const snapshot = { ...credentials, sourceId: 'account-a', credentialsGeneration: 'captured-before-async', apiCredentials }
@@ -122,7 +151,7 @@ describe('buildUserSessionSdkOptions', () => {
     expect(options.maxTurns).toBe(12)
     expect(options.disallowedTools).toContain('Foo')
     expect(options.disallowedTools).not.toContain(DEFAULT_DISABLED_TOOLS[0])
-    expect(options.systemPrompt).not.toContain(DIGITAL_HUMANS_LINE)
+    expect(hostSystemPromptText(options.systemPrompt)).not.toContain(DIGITAL_HUMANS_LINE)
   })
 
   it('uses the defaults for a user who never configured anything', async () => {
@@ -130,7 +159,7 @@ describe('buildUserSessionSdkOptions', () => {
 
     expect(options.maxTurns).toBe(DEFAULT_MAX_TURNS)
     for (const tool of DEFAULT_DISABLED_TOOLS) expect(options.disallowedTools).toContain(tool)
-    expect(options.systemPrompt).toContain(DIGITAL_HUMANS_LINE)
+    expect(hostSystemPromptText(options.systemPrompt)).not.toContain(DIGITAL_HUMANS_LINE)
   })
 
   it('carries the memory instructions and native write guards without a memory MCP server', async () => {
@@ -161,25 +190,43 @@ describe('buildInternalTaskSdkOptions', () => {
     state.config.agent = { maxTurns: 12, disabledTools: ['Foo'], promptProfile: 'official', enableDigitalHumans: true }
   })
 
-  it('ignores the user\'s turn cap, disabled tools and prompt style', async () => {
+  it('ignores user restrictions and keeps internal capability defaults despite legacy profile config', async () => {
     const options = await buildInternalTaskSdkOptions(params())
     const asUser = await buildUserSessionSdkOptions(params())
 
     expect(options.maxTurns).toBe(DEFAULT_MAX_TURNS)
     expect(options.disallowedTools).not.toContain('Foo')
     for (const tool of DEFAULT_DISABLED_TOOLS) expect(options.disallowedTools).toContain(tool)
-    // The 'official' template the user picked is not the one an internal task gets.
-    expect(options.systemPrompt).not.toBe(asUser.systemPrompt)
+    expect(hostSystemPromptText(options.systemPrompt)).not.toContain(DIGITAL_HUMANS_LINE)
+    expect(hostSystemPromptText(asUser.systemPrompt)).not.toContain(DIGITAL_HUMANS_LINE)
+    expect(hostSystemPromptText(options.systemPrompt)).toBe(hostSystemPromptText(asUser.systemPrompt))
+    expect(options.systemPrompt).toMatchObject({ type: 'preset', preset: 'default' })
   })
 
   it('does not tell the model it can manage digital humans', async () => {
     const options = await buildInternalTaskSdkOptions(params())
-    expect(options.systemPrompt).not.toContain(DIGITAL_HUMANS_LINE)
+    expect(hostSystemPromptText(options.systemPrompt)).not.toContain(DIGITAL_HUMANS_LINE)
   })
 
   it('still withholds the native team tools', async () => {
     const options = await buildInternalTaskSdkOptions(params())
     for (const tool of TEAM_TOOLS) expect(options.disallowedTools).toContain(tool)
+  })
+})
+
+describe('resolved fallback limits', () => {
+  it.each(['halo', 'anthropic'] as const)('passes unknown-model defaults to %s through both entries', async engineId => {
+    const capabilities = modelCapabilitiesService.resolve('unknown-future-model')
+    for (const build of [buildUserSessionSdkOptions, buildInternalTaskSdkOptions]) {
+      const options = await build({ ...params(), engineId, credentials: { ...credentials, capabilities } })
+      if (engineId === 'halo') {
+        expect(options.contextWindow).toBe(200_000)
+        expect(options.maxOutputTokens).toBe(64_000)
+      } else {
+        expect(options.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('200000')
+        expect(options.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe('64000')
+      }
+    }
   })
 })
 
@@ -197,7 +244,7 @@ describe('the halo engine', () => {
   // model at its 200K default, so a 1M model is compacted early.
   it('is given the model\'s context window and output cap through both entries', async () => {
     state.engine = 'halo'
-    const capabilities = { contextWindow: 1_000_000, maxOutputTokens: 64_000, maxOutputTokensConfigured: true }
+    const capabilities = { contextWindow: 1_000_000, maxOutputTokens: 64_000 }
     for (const build of [buildUserSessionSdkOptions, buildInternalTaskSdkOptions]) {
       const options = await build({ ...params(), credentials: { ...credentials, capabilities } })
       expect(options.contextWindow).toBe(1_000_000)
@@ -208,6 +255,22 @@ describe('the halo engine', () => {
   it('leaves the window to the engine when the model declares none', async () => {
     state.engine = 'halo'
     expect(await buildUserSessionSdkOptions(params())).not.toHaveProperty('contextWindow')
+  })
+
+  // Tool loading follows the selected model; `sdkModel` can carry a `[1m]` decoration.
+  it('decides tool loading by the plain captured model through both entries', async () => {
+    const apiCredentials = { baseUrl: 'https://example.invalid', apiKey: 'key', model: 'Pro/deepseek-ai/DeepSeek-V4.1', provider: 'openai' as const }
+    const selected = { ...credentials, sdkModel: 'Pro/deepseek-ai/DeepSeek-V4.1[1m]', displayModel: 'DeepSeek V4.1', apiCredentials }
+    const glm = { ...credentials, sdkModel: 'glm-5.3-flash', apiCredentials: { ...apiCredentials, model: 'glm-5.3-flash' } }
+    for (const build of [buildUserSessionSdkOptions, buildInternalTaskSdkOptions]) {
+      const halo = await build({ ...params(), engineId: 'halo', credentials: selected })
+      expect(halo.apiCredentials).toBe(apiCredentials)
+      expect(usesOnDemandToolLoading(halo.engineId, halo)).toBe(true)
+      expect(usesOnDemandToolLoading('halo', await build({ ...params(), engineId: 'halo', credentials: glm }))).toBe(false)
+      const external = await build({ ...params(), engineId: 'anthropic', credentials: selected })
+      expect(usesOnDemandToolLoading(external.engineId, external)).toBe(false)
+      expect(usesOnDemandToolLoading('halo', await build({ ...params(), engineId: 'halo' }))).toBe(false)
+    }
   })
 })
 
@@ -220,5 +283,33 @@ describe('the engine config directory', () => {
     state.config.agent = { configDirMode: 'halo' }
     expect((await buildUserSessionSdkOptions(params())).env.CLAUDE_CONFIG_DIR).toBe(state.haloConfigDir)
     expect((await buildInternalTaskSdkOptions(params())).env.CLAUDE_CONFIG_DIR).toBe(state.haloConfigDir)
+  })
+})
+
+
+describe('explicit collaboration settings', () => {
+  it('does not mistake mandatory native-tool denial for a user choice', async () => {
+    state.config = { agent: { disabledTools: [] } }
+    const options = await buildUserSessionSdkOptions(params())
+    expect(options.disallowedTools).toContain('Agent')
+    expect(isCollaborationEnabled()).toBe(true)
+    expect(readUserAgentSettings().collaborationEnabled).toBe(true)
+  })
+
+  it.each(['Agent', 'Task', 'spawn_agent', 'mcp__halo-team__spawn_agent'])('preserves an explicit %s denial', name => {
+    state.config = { agent: { disabledTools: [name] } }
+    expect(isCollaborationEnabled()).toBe(false)
+  })
+
+  it.each(['Agent', 'Task', 'spawn_agent', 'mcp__halo-team__spawn_agent'])('also preserves a digital human’s raw %s denial', name => {
+    state.config = { agent: { disabledTools: [] } }
+    expect(isCollaborationEnabled([name])).toBe(false)
+    state.config = { agent: { disabledTools: [name] } }
+    expect(isCollaborationEnabled([])).toBe(false)
+  })
+
+  it('keeps background command output and stopping independent of collaboration', () => {
+    state.config = { agent: { disabledTools: ['Read'] } }
+    expect(isCollaborationEnabled(['TaskOutput', 'TaskStop'])).toBe(true)
   })
 })

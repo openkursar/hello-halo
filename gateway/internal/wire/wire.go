@@ -83,6 +83,10 @@ const (
 type GwError struct {
 	Code   string `json:"code"`
 	Detail string `json:"detail,omitempty"`
+	// The room's pinned term, on a refused gw:host-attach (HOST_CONFLICT /
+	// STALE_TERM). Present even when it is 0, so a client can tell "pinned
+	// term-less" from a gateway that does not report it.
+	Term *int64 `json:"term,omitempty"`
 }
 
 // AuthPayload is the payload of an auth envelope (leg 1 and leg 2).
@@ -208,4 +212,10 @@ func NewEnvelope(msgType string, payload any) *Envelope {
 // NewGwError builds a gw:error envelope.
 func NewGwError(code, detail string) *Envelope {
 	return NewEnvelope(TypeGwError, GwError{Code: code, Detail: detail})
+}
+
+// NewAttachRefusal builds the gw:error answering a refused gw:host-attach,
+// carrying the term the room is pinned at.
+func NewAttachRefusal(code, detail string, pinnedTerm int64) *Envelope {
+	return NewEnvelope(TypeGwError, GwError{Code: code, Detail: detail, Term: &pinnedTerm})
 }

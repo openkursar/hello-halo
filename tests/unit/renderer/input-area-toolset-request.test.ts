@@ -39,12 +39,11 @@ vi.mock('../../../src/renderer/components/chat/composer-menu/useComposerToolsets
     return { list: env.toolsets.list, requested: env.toolsets.requested, toggle: env.toggle }
   },
 }))
-vi.mock('../../../src/renderer/components/chat/LiveSessionsHeader', () => ({ LiveSessionsHeader: () => null }))
 vi.mock('../../../src/renderer/components/chat/KnowledgeBaseButton', () => ({ KnowledgeBaseButton: () => null }))
 vi.mock('../../../src/renderer/components/chat/DigitalHumanSelector', () => ({ DigitalHumanSelector: () => null }))
 vi.mock('../../../src/renderer/components/chat/cross-conversation', () => ({ ConversationMentionRow: () => null }))
 vi.mock('../../../src/renderer/components/apps/AutomationAvatar', () => ({ AutomationAvatar: () => null }))
-vi.mock('../../../src/renderer/utils/conversation-navigation', () => ({ startDigitalHumanConversation: vi.fn() }))
+vi.mock('../../../src/renderer/utils/conversation-navigation', () => ({ continueDigitalHumanConversation: vi.fn() }))
 
 import { InputArea } from '../../../src/renderer/components/chat/InputArea'
 
@@ -99,6 +98,38 @@ describe('a toolset request while the turn is running', () => {
     render()
     env.onRequested!()
     expect(panel(render()).props.sections.map((section: any) => section.id)).toEqual(['add', 'context', 'capabilities'])
+  })
+})
+
+describe('automatic capabilities in the panel', () => {
+  const browser = { id: 'ai-browser', displayName: 'Web Control', summary: '', open: true, configurable: false }
+
+  it('are listed with their name and use, without a switch, under a line saying Halo picks them', () => {
+    env.toolsets = { list: [terminal, browser], requested: new Set(['ai-browser']) }
+    const render = mount(false)
+    toolbar(render()).props.onAttachMenuToggle()
+    const capabilities = panel(render()).props.sections.find((section: any) => section.id === 'capabilities')
+    expect(capabilities.hint).toBe('AI will automatically use these when needed')
+    const row = capabilities.items.find((item: any) => item.id === 'toolset:ai-browser')
+    expect(row).toEqual(expect.objectContaining({ label: 'Web Control', description: 'AI works in your browser, with your signed-in sessions' }))
+    expect(row).not.toHaveProperty('toggle')
+    expect(row).not.toHaveProperty('onSelect')
+    expect(row).not.toHaveProperty('attention')
+    expect(capabilities.items.find((item: any) => item.id === 'toolset:ai-terminal').toggle).toBeDefined()
+  })
+
+  it('stay in view while a turn runs', () => {
+    env.toolsets = { list: [browser], requested: new Set() }
+    const render = mount(true)
+    expect(toolbar(render()).props.canOpenMenu).toBe(true)
+    toolbar(render()).props.onAttachMenuToggle()
+    expect(panel(render()).props.sections.map((section: any) => section.id)).toEqual(['capabilities'])
+  })
+
+  it('add no hint when every capability has its switch', () => {
+    const render = mount(false)
+    toolbar(render()).props.onAttachMenuToggle()
+    expect(panel(render()).props.sections.find((section: any) => section.id === 'capabilities').hint).toBeUndefined()
   })
 })
 

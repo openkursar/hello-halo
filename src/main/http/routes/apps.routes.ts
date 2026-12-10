@@ -25,6 +25,7 @@ import {
   loadAppChatMessages,
   loadImChatMessages,
   loadChatMessagesForConversation,
+  loadChatEngineMetadata,
   loadChatTranscriptForConversation,
   loadChatMessageThoughts,
   createNativeChatSession,
@@ -50,9 +51,9 @@ import type {
 } from './_shared'
 import { resolveAppChatTarget, resolveUserInjectTarget, type AppChatTarget } from '../../controllers/app-chat-target.controller'
 import type { EscalationAnswerPayload } from '../../../shared/apps/app-types'
-import { resolveHttpImChat } from '../../../shared/apps/im-keys'
+import { resolveHttpImChat, buildImSessionKey } from '../../../shared/apps/im-keys'
 import { parseTurnReferences, toAppChatRequest } from '../../controllers/chat-turn-input'
-import { getStudioSummary, listPeopleDirectory, getAppCapabilityInventory, getAppSpaceChangePreview, moveAppDefaultSpace, readAppRunMessages, RunProcessClearedError, getDigitalHumanMemoryStatus, consolidateDigitalHumanMemoryNow, listAppReminders, cancelAppReminder, countClearableChats, clearAllChats } from '../../apps/runtime'
+import { getStudioSummary, listPeopleDirectory, flagListedApps, flagAppDetail, getAppCapabilityInventory, getAppSpaceChangePreview, moveAppDefaultSpace, readAppRunMessages, readAppRunUpdate, RunProcessClearedError, getDigitalHumanMemoryStatus, consolidateDigitalHumanMemoryNow, listAppReminders, cancelAppReminder, countClearableChats, clearAllChats } from '../../apps/runtime'
 
 async function respondOperation(res: Response, name: string, operation: () => unknown | Promise<unknown>): Promise<void> {
   try {
@@ -122,10 +123,19 @@ export function registerAppsRoutes(app: Express): void {
       language: typeof req.query.language === 'string' ? req.query.language : undefined,
       spaceId: typeof req.query.spaceId === 'string' ? req.query.spaceId : undefined,
       teamId: typeof req.query.teamId === 'string' ? req.query.teamId : undefined,
+      tag: typeof req.query.tag === 'string' ? req.query.tag : undefined,
       attention: req.query.attention === 'true', removed: req.query.removed === 'true',
       limit: req.query.limit === undefined ? undefined : Number(req.query.limit),
       offset: req.query.offset === undefined ? undefined : Number(req.query.offset),
     }))
+  })
+  app.get('/api/apps/tags', async (req: Request, res: Response) => {
+    res.json(appController.listTags(req.query.type))
+  })
+  app.post('/api/apps/tags/rename', async (req: Request, res: Response) => {
+    const result = appController.renameTag(req.body)
+    if (result.success) console.log('[HTTP] POST /api/apps/tags/rename')
+    res.json(result)
   })
   app.get('/api/apps/pending-inbox', async (req: Request, res: Response) => {
     const runtime = getRuntimeOrFail(res)
@@ -217,7 +227,7 @@ export function registerAppsRoutes(app: Express): void {
         apps = apps.filter(app => app.status !== 'uninstalled')
       }
       console.log('[HTTP] GET /api/apps: count=%d', apps.length)
-      res.json({ success: true, data: apps })
+      res.json({ success: true, data: flagListedApps(apps) })
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
     }
@@ -291,7 +301,7 @@ export function registerAppsRoutes(app: Express): void {
       const manager = getManagerOrFail(res)
       if (!manager) return
       const appData = manager.getApp(appId)
-      res.json({ success: true, data: appData })
+      res.json({ success: true, data: flagAppDetail(appData) })
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
     }
@@ -761,6 +771,11 @@ export function registerAppsRoutes(app: Express): void {
         return
       }
 
+      // `since` asks for only what changed after an earlier read (empty: everything, with a cursor).
+      if (typeof req.query.since === 'string') {
+        res.json({ success: true, data: readAppRunUpdate(appId, runId, req.query.since) })
+        return
+      }
       const messages = readAppRunMessages(appId, runId)
       res.json({ success: true, data: messages })
     } catch (error) {
@@ -802,7 +817,11 @@ export function registerAppsRoutes(app: Express): void {
       const manager = getManagerOrFail(res)
       if (!manager) return
       const patch = req.body as Record<string, unknown>
-      manager.updateOverrides(appId, patch as InstalledApp['userOverrides'])
+      const result = await appController.updateOverrides(appId, patch)
+      if (!result.success) {
+        res.json(result)
+        return
+      }
       console.log('[HTTP] PATCH /api/apps/%s/overrides', appId)
       res.json({ success: true })
     } catch (error) {
@@ -1204,11 +1223,11 @@ export function registerAppsRoutes(app: Express): void {
         const target = resolveTargetOrFail(appId, rawConvId, res)
         if (!target) return
         const messages = loadChatMessagesForConversation(space.path, appId, target.conversationId)
-        res.json({ success: true, data: messages })
+        res.json({ success: true, data: messages, ...loadChatEngineMetadata(space.path, appId, target.conversationId) })
         return
       }
       const messages = loadAppChatMessages(space.path, appId)
-      res.json({ success: true, data: messages })
+      res.json({ success: true, data: messages, ...loadChatEngineMetadata(space.path, appId, getAppChatConversationId(appId)) })
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
     }
@@ -1286,7 +1305,8 @@ export function registerAppsRoutes(app: Express): void {
         if (!target) return
         conversationId = target.conversationId
       }
-      const state = getAppChatSessionState(appId, conversationId)
+      const since = typeof req.query.since === 'string' ? req.query.since : undefined
+      const state = getAppChatSessionState(appId, conversationId, since)
       res.json({ success: true, data: state })
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
@@ -1325,7 +1345,7 @@ export function registerAppsRoutes(app: Express): void {
         return
       }
       const messages = loadImChatMessages(space.path, appId, channel, chatType, chatId)
-      res.json({ success: true, data: messages })
+      res.json({ success: true, data: messages, ...loadChatEngineMetadata(space.path, appId, buildImSessionKey(appId, channel, chatType, chatId)) })
     } catch (error) {
       console.error('[AppsHTTP] IM history failed', { appId: req.params.appId, error })
       res.json({ success: false, error: (error as Error).message })
@@ -1462,7 +1482,7 @@ export function registerAppsRoutes(app: Express): void {
         res.status(400).json({ success: false, error: 'Missing appId' })
         return
       }
-      const result = createNativeChatSession(appId)
+      const result = await createNativeChatSession(appId)
       console.log('[HTTP] POST /api/apps/%s/sessions/create → %s', appId, result.conversationId)
       res.json({ success: true, data: result })
     } catch (error) {
@@ -1483,7 +1503,7 @@ export function registerAppsRoutes(app: Express): void {
         res.status(400).json({ success: false, error: 'Missing required body params: spaceId, sourceConversationId' })
         return
       }
-      const result = forkNativeChatSession(appId, spaceId, sourceConversationId)
+      const result = await forkNativeChatSession(appId, spaceId, sourceConversationId)
       console.log('[HTTP] POST /api/apps/%s/sessions/fork from=%s → %s', appId, sourceConversationId, result.conversationId)
       res.json({ success: true, data: result })
     } catch (error) {

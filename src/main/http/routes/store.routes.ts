@@ -20,6 +20,16 @@ import {
   findAppByPublishSlug,
 } from '../../store'
 import type { AppType } from '../../../shared/apps/spec-types'
+import type { AppSpec } from '../../apps/spec'
+
+/**
+ * Read a slug carried by a wildcard path segment. Scoped slugs ("owner/repo")
+ * contain "/", so the routes below match one or more segments and Express hands
+ * them over already split and percent-decoded.
+ */
+export function slugFromPath(raw: unknown): string {
+  return Array.isArray(raw) ? raw.join('/') : typeof raw === 'string' ? raw : ''
+}
 
 export function registerStoreRoutes(app: Express): void {
   // ===== Store (App Registry) Routes =====
@@ -65,10 +75,29 @@ export function registerStoreRoutes(app: Express): void {
     }
   })
 
-  // GET /api/store/apps/:slug — get store app detail
-  app.get('/api/store/apps/:slug', async (req: Request, res: Response) => {
+  // GET /api/store/app-detail?slug=... — preferred detail route. The slug is a
+  // query parameter, so scoped slugs ("owner/repo") need no path wildcard and
+  // the self-API classifier matches the documented URL as-is.
+  app.get('/api/store/app-detail', async (req: Request, res: Response) => {
+    const slug = req.query.slug
+    if (typeof slug !== 'string' || !slug.trim()) {
+      console.warn('[HTTP] Store detail request rejected: missing or invalid slug')
+      res.status(400).json({ success: false, error: 'Missing required query parameter: slug' })
+      return
+    }
     try {
-      const result = await storeController.getStoreAppDetail(req.params.slug)
+      const result = await storeController.getStoreAppDetail(slug)
+      res.json(result)
+    } catch (error) {
+      console.error('[HTTP] Store detail query failed:', (error as Error).message)
+      res.json({ success: false, error: (error as Error).message })
+    }
+  })
+
+  // GET /api/store/apps/:slug — get store app detail (scoped slugs included)
+  app.get('/api/store/apps/*slug', async (req: Request, res: Response) => {
+    try {
+      const result = await storeController.getStoreAppDetail(slugFromPath(req.params.slug))
       res.json(result)
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
@@ -119,15 +148,15 @@ export function registerStoreRoutes(app: Express): void {
     }
   })
 
-  // POST /api/store/apps/:slug/install — REST-style install route
-  app.post('/api/store/apps/:slug/install', async (req: Request, res: Response) => {
+  // POST /api/store/apps/:slug/install — REST-style install route (scoped slugs included)
+  app.post('/api/store/apps/*slug/install', async (req: Request, res: Response) => {
     try {
-      const slug = req.params.slug
+      const slug = slugFromPath(req.params.slug)
       const { spaceId, userConfig } = req.body as {
         spaceId?: string | null
         userConfig?: Record<string, unknown>
       }
-      if (!slug || typeof slug !== 'string') {
+      if (!slug) {
         res.status(400).json({ success: false, error: 'Missing required param: slug' })
         return
       }
@@ -242,6 +271,33 @@ export function registerStoreRoutes(app: Express): void {
     }
   })
 
+  // GET /api/store/cli-catalog — CLI tool catalog merged with installed state
+  app.get('/api/store/cli-catalog', async (_req: Request, res: Response) => {
+    try {
+      res.json(await storeController.getStoreCliCatalog())
+    } catch (error) {
+      res.json({ success: false, error: (error as Error).message })
+    }
+  })
+
+  // POST /api/store/cli-install — install one verified catalog version of a CLI tool
+  app.post('/api/store/cli-install', async (req: Request, res: Response) => {
+    try {
+      res.json(await storeController.installStoreCliTool(req.body))
+    } catch (error) {
+      res.json({ success: false, error: (error as Error).message })
+    }
+  })
+
+  // POST /api/store/cli-sync — read the CLI catalog and install administrator-delivered tools
+  app.post('/api/store/cli-sync', async (req: Request, res: Response) => {
+    try {
+      res.json(await storeController.syncStoreCliCatalog(req.body))
+    } catch (error) {
+      res.json({ success: false, error: (error as Error).message })
+    }
+  })
+
   // POST /api/store/ignore-version — skip an available update version for an app
   app.post('/api/store/ignore-version', async (req: Request, res: Response) => {
     try {
@@ -265,7 +321,7 @@ export function registerStoreRoutes(app: Express): void {
   // DELETE /api/store/registries/:registryId — remove a registry source
   app.delete('/api/store/registries/:registryId', async (req: Request, res: Response) => {
     try {
-      const result = storeController.removeStoreRegistry(req.params.registryId)
+      const result = storeController.removeStoreRegistry(req.params.registryId as string)
       res.json(result)
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
@@ -280,7 +336,7 @@ export function registerStoreRoutes(app: Express): void {
         res.status(400).json({ success: false, error: 'Missing required field: enabled' })
         return
       }
-      const result = storeController.toggleStoreRegistry(req.params.registryId, enabled)
+      const result = storeController.toggleStoreRegistry(req.params.registryId as string, enabled)
       res.json(result)
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
@@ -295,7 +351,7 @@ export function registerStoreRoutes(app: Express): void {
         res.status(400).json({ success: false, error: 'Request body must be a JSON object' })
         return
       }
-      const result = storeController.updateStoreRegistryAdapterConfig(req.params.registryId, adapterConfig)
+      const result = storeController.updateStoreRegistryAdapterConfig(req.params.registryId as string, adapterConfig)
       res.json(result)
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
@@ -321,7 +377,7 @@ export function registerStoreRoutes(app: Express): void {
         res.status(400).json({ success: false, error: 'Missing appId' })
         return
       }
-      const result = await applyUpgrade(appId, mode ?? 'force')
+      const result = await applyUpgrade(appId as string, mode ?? 'force')
       res.json({ success: true, data: result })
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
@@ -331,7 +387,7 @@ export function registerStoreRoutes(app: Express): void {
   // GET /api/store/updates/:appId/preview — what the available update would keep at the user's version
   app.get('/api/store/updates/:appId/preview', async (req: Request, res: Response) => {
     try {
-      res.json({ success: true, data: await previewUpgrade(req.params.appId) })
+      res.json({ success: true, data: await previewUpgrade(req.params.appId as string) })
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
     }
@@ -361,6 +417,34 @@ export function registerStoreRoutes(app: Express): void {
         return
       }
       res.json({ success: true, data: { appId: findAppByPublishSlug(slug, type, author) } })
+    } catch (error) {
+      res.json({ success: false, error: (error as Error).message })
+    }
+  })
+
+  // POST /api/store/inspect-skill-deps — how publishing handles each skill an installed digital human uses
+  app.post('/api/store/inspect-skill-deps', async (req: Request, res: Response) => {
+    try {
+      const { appId } = req.body as { appId?: string }
+      if (!appId) {
+        res.status(400).json({ success: false, error: 'Missing appId' })
+        return
+      }
+      res.json(storeController.inspectAppSkillDeps({ appId }))
+    } catch (error) {
+      res.json({ success: false, error: (error as Error).message })
+    }
+  })
+
+  // POST /api/store/inspect-skill-deps-for-spec — same, for a spec not installed yet (global skills only)
+  app.post('/api/store/inspect-skill-deps-for-spec', async (req: Request, res: Response) => {
+    try {
+      const { spec } = req.body as { spec?: AppSpec }
+      if (!spec) {
+        res.status(400).json({ success: false, error: 'Missing spec' })
+        return
+      }
+      res.json(storeController.inspectAppSkillDeps({ spec }))
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
     }

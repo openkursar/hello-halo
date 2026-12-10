@@ -1,3 +1,4 @@
+import type { EngineId } from '../../shared/types/engine'
 /**
  * agentApi — agent domain slice of the unified api object.
  * Split from the monolithic api/index.ts; transport branch (IPC vs HTTP) preserved.
@@ -12,6 +13,7 @@ import type {
   ApiResponse,
 } from './_shared'
 import type { Goal, GoalInput } from '../../shared/types/goal'
+import type { TerminalSnapshotEntry } from '../../shared/types/terminal'
 import type { AgentInjectRequest, AgentSendRequest } from '../../shared/types/agent-send'
 
 export const agentApi = {
@@ -113,11 +115,11 @@ export const agentApi = {
 
   // Get the active engine's capability descriptor. Renderer caches this in
   // a Zustand store and uses the flags to drive engine-aware UI affordances.
-  getEngineCapabilities: async (): Promise<ApiResponse> => {
+  getEngineCapabilities: async (engineId?: EngineId): Promise<ApiResponse> => {
     if (isElectron()) {
-      return window.halo.getEngineCapabilities()
+      return window.halo.getEngineCapabilities(engineId)
     }
-    return httpRequest('GET', '/api/agent/engine-capabilities')
+    return httpRequest('GET', `/api/agent/engine-capabilities${engineId ? `?engineId=${encodeURIComponent(engineId)}` : ''}`)
   },
 
   // Engines this build can run, the active one, and the configured engine when
@@ -169,7 +171,7 @@ export const agentApi = {
   },
 
   // ===== Terminal (user-facing viewer operations) =====
-  listTerminals: async (): Promise<ApiResponse> => {
+  listTerminals: async (): Promise<ApiResponse<TerminalSnapshotEntry[]>> => {
     if (isElectron()) return window.halo.listTerminals()
     return httpRequest('GET', '/api/terminal/list')
   },

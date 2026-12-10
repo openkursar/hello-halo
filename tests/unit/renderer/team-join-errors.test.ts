@@ -9,12 +9,17 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const env = vi.hoisted(() => ({ runner: null as any, join: vi.fn() }))
+const env = vi.hoisted(() => ({
+  runner: null as any,
+  join: vi.fn(),
+  apps: [{ id: 'app-writer', spaceId: null, status: 'active', spec: { type: 'automation', name: 'Writer' } }] as any[],
+}))
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
   useState: (value: any) => env.runner.state(value),
   useMemo: (compute: () => unknown) => compute(),
   useEffect: () => {},
+  useRef: (current: unknown) => ({ current }),
 }))
 vi.mock('react-dom', async original => ({
   ...await original<typeof import('react-dom')>(),
@@ -23,10 +28,10 @@ vi.mock('react-dom', async original => ({
 vi.mock('../../../src/renderer/api', () => ({ api: { teamJoinOffice: env.join } }))
 vi.mock('../../../src/renderer/i18n', () => ({ useTranslation: () => ({ t: (text: string) => text }) }))
 vi.mock('../../../src/renderer/stores/apps.store', () => ({
-  useAppsStore: (select: (s: unknown) => unknown) => select({
-    apps: [{ id: 'app-writer', spaceId: null, status: 'active', spec: { type: 'automation', name: 'Writer' } }],
-    loadApps: async () => {},
-  }),
+  useAppsStore: (select: (s: unknown) => unknown) => select({ apps: env.apps, loadApps: async () => {} }),
+}))
+vi.mock('../../../src/renderer/stores/space.store', () => ({
+  useSpaceStore: (select: (s: unknown) => unknown) => select({ haloSpace: null, spaces: [] }),
 }))
 vi.mock('../../../src/renderer/stores/team.store', () => ({
   useTeamStore: (select: (s: unknown) => unknown) => select({ teams: [], loadTeams: async () => {}, updateMember: async () => true }),
@@ -74,6 +79,38 @@ function readyToJoin() {
     },
   }
 }
+
+describe('the join dialog when Join is pressed too early', () => {
+  beforeEach(() => {
+    env.join.mockReset()
+    vi.stubGlobal('document', { body: {} })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  const pressJoin = async (initialLink?: string) => {
+    const runner = new ComponentRunner()
+    const render = () => runner.render(() => TeamJoinDialog({ onClose: () => {}, initialLink }))
+    await button(render(), 'Join').props.onClick()
+    return texts(render())
+  }
+
+  it('says, at each step, what is still missing instead of doing nothing', async () => {
+    const shown = await pressJoin('http://host:3017/?office=team-1&invite=tok')
+
+    expect(env.join).not.toHaveBeenCalled()
+    expect(shown).toContain('Select at least one digital human to bring.')
+    expect(shown).toContain('Please confirm you understand what teammates will see.')
+    expect(shown).not.toContain(TIPS)
+  })
+
+  it('asks for the link when none was pasted, and calls a pasted one invalid only when it is', async () => {
+    expect(await pressJoin()).toContain('Paste the invite link you were sent.')
+    expect(await pressJoin('not a link')).toContain('That invite link is not valid.')
+  })
+})
 
 describe('the join dialog’s refusal text', () => {
   it('says a link to this computer’s own team is the person’s own team, already here', () => {
@@ -124,5 +161,34 @@ describe('the join dialog after a refused join', () => {
 
     expect(shown).toContain('Could not join the team. Check the link and that the person who invited you is online.')
     expect(shown).toContain(TIPS)
+  })
+})
+
+describe('the join dialog’s search', () => {
+  const writerOnly = env.apps
+
+  beforeEach(() => {
+    vi.stubGlobal('document', { body: {} })
+  })
+
+  afterEach(() => {
+    env.apps = writerOnly
+    vi.unstubAllGlobals()
+  })
+
+  it('stops filtering once the list is short enough to lose its search field', () => {
+    env.apps = Array.from({ length: 9 }, (_, i) => ({ id: `app-${i}`, spaceId: null, status: 'active', spec: { type: 'automation', name: `Helper ${i}` } }))
+    const runner = new ComponentRunner()
+    const render = () => runner.render(() => TeamJoinDialog({ onClose: () => {} }))
+    const search = (tree: any) => nodes(tree).find(node => node.type === 'input' && node.props['aria-label'] === 'Search digital humans')
+    const rows = (tree: any) => nodes(tree).filter(node => node.type === 'button' && 'aria-pressed' in node.props)
+
+    search(render()).props.onChange({ target: { value: 'Helper 3' } })
+    expect(rows(render())).toHaveLength(1)
+
+    env.apps = env.apps.slice(0, 8)
+    const shown = render()
+    expect(search(shown)).toBeUndefined()
+    expect(rows(shown)).toHaveLength(8)
   })
 })

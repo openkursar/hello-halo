@@ -32,11 +32,20 @@ vi.mock('@parcel/watcher', () => ({
 const enqueueFiles = vi.fn()
 const processQueue = vi.fn<unknown[], Promise<void>>(async () => {})
 const rebuildIndexMd = vi.fn()
-vi.mock('../../../../src/main/services/tlon/ingest', () => ({
-  enqueueFiles: (...args: unknown[]) => enqueueFiles(...args),
-  processQueue: (...args: unknown[]) => processQueue(...args),
-  rebuildIndexMd: (...args: unknown[]) => rebuildIndexMd(...args),
-}))
+const scans = vi.fn((_kbId: string) => {})
+vi.mock('../../../../src/main/services/tlon/ingest', async () => {
+  const service = await vi.importActual<typeof import('../../../../src/main/services/tlon/service')>('../../../../src/main/services/tlon/service')
+  return {
+    enqueueFiles: (...args: unknown[]) => enqueueFiles(...args),
+    processQueue: (...args: unknown[]) => processQueue(...args),
+    rebuildIndexMd: (...args: unknown[]) => rebuildIndexMd(...args),
+    hasPendingCommit: () => false,
+    collectCandidatesRetiringRemoved: (kbId: string) => {
+      scans(kbId)
+      return service.collectIngestCandidates(kbId)
+    },
+  }
+})
 
 import {
   _resetTlonRegistry,
@@ -52,6 +61,8 @@ import {
   stopLinkedDirWatch,
   initTlonWatchers,
   shutdownTlon,
+  refreshLinkedWatches,
+  rescanKB,
 } from '../../../../src/main/services/tlon/watcher'
 import { getKBRawDir } from '../../../../src/main/services/tlon/paths'
 import { initializeApp } from '../../../../src/main/foundation/config.service'
@@ -184,7 +195,7 @@ describe('Tlon Watcher', () => {
       expect(enqueueFiles).toHaveBeenCalledWith(kb.id, expect.arrayContaining([
         expect.objectContaining({ sourcePath: path.join(linked, 'while-paused.md'), sourceType: 'linked' }),
         expect.objectContaining({ sourcePath: 'added-while-paused.md', sourceType: 'raw' }),
-      ]))
+      ]), { automatic: true })
       expect(processQueue).toHaveBeenCalledWith(kb.id)
     })
 
@@ -199,7 +210,7 @@ describe('Tlon Watcher', () => {
       await vi.dynamicImportSettled()
       await vi.waitFor(() => expect(subscriptions.has(getKBRawDir(kb.id))).toBe(true))
       await vi.advanceTimersByTimeAsync(500)
-      expect(enqueueFiles).toHaveBeenCalledWith(kb.id, [expect.objectContaining({ sourcePath: 'doc.md' })])
+      expect(enqueueFiles).toHaveBeenCalledWith(kb.id, [expect.objectContaining({ sourcePath: 'doc.md' })], { automatic: true })
     })
 
     it('off and straight back on leaves the knowledge base watched', async () => {
@@ -277,7 +288,8 @@ describe('Tlon Watcher', () => {
       expect(enqueueFiles).toHaveBeenCalledTimes(1)
       expect(enqueueFiles).toHaveBeenCalledWith(
         kb.id,
-        expect.arrayContaining([expect.objectContaining({ sourcePath: 'new.md', sourceType: 'raw' })])
+        expect.arrayContaining([expect.objectContaining({ sourcePath: 'new.md', sourceType: 'raw' })]),
+        { automatic: true }
       )
       expect(processQueue).toHaveBeenCalledTimes(1)
       expect(processQueue).toHaveBeenCalledWith(kb.id)
@@ -288,10 +300,13 @@ describe('Tlon Watcher', () => {
       vi.useFakeTimers()
       const { cb } = subscriptions.get(getKBRawDir(kb.id))!
 
-      // No candidate files at all.
-      cb(null, [{ type: 'update', path: 'x' }])
+      // No candidate files at all — the scan (which also retires removed
+      // sources) still runs; nothing is processed.
+      scans.mockClear()
+      cb(null, [{ type: 'delete', path: 'x' }])
       await vi.advanceTimersByTimeAsync(500)
       expect(processQueue).not.toHaveBeenCalled()
+      expect(scans).toHaveBeenCalledWith(kb.id)
 
       // Candidates exist but the KB is paused.
       fs.writeFileSync(path.join(getKBRawDir(kb.id), 'doc.md'), 'content')
@@ -340,6 +355,60 @@ describe('Tlon Watcher', () => {
 
       await startWatchersForKB(kb.id)
       expect(subscriptions.has(getKBRawDir(kb.id))).toBe(true)
+    })
+  })
+
+  describe('symlinked folders and rescans', () => {
+    it('re-aims the watch of a symlinked folder once it points at a new target', async () => {
+      const base = makeScratchDir()
+      const v1 = path.join(base, 'v1')
+      const v2 = path.join(base, 'v2')
+      fs.mkdirSync(v1)
+      fs.mkdirSync(v2)
+      const current = path.join(base, 'current')
+      fs.symlinkSync(v1, current)
+      const kb = await createKbAndSettle('Symlink', [{ path: current, label: 'docs' }])
+      const first = subscriptions.get(current)!
+      const before = subscribeMock.mock.calls.filter(c => c[0] === current).length
+      expect(before).toBe(1)
+
+      await refreshLinkedWatches(kb.id)
+      expect(subscribeMock.mock.calls.filter(c => c[0] === current).length).toBe(1)
+
+      fs.unlinkSync(current)
+      fs.symlinkSync(v2, current)
+      await refreshLinkedWatches(kb.id)
+      expect(first.unsubscribe).toHaveBeenCalled()
+      expect(subscribeMock.mock.calls.filter(c => c[0] === current).length).toBe(2)
+      expect(subscriptions.has(current)).toBe(true)
+    })
+
+    it('leaves the watch of a folder that is currently missing alone', async () => {
+      const base = makeScratchDir()
+      const kb = await createKbAndSettle('GoneLink', [{ path: base, label: 'docs' }])
+      const handle = subscriptions.get(base)!
+      fs.rmSync(base, { recursive: true })
+      await refreshLinkedWatches(kb.id)
+      expect(handle.unsubscribe).not.toHaveBeenCalled()
+    })
+
+    it('a delayed rescan is replaced by a sooner one', async () => {
+      const kb = await createKbAndSettle('Rescan')
+      vi.useFakeTimers()
+      scans.mockClear()
+      rescanKB(kb.id, 10_000)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(scans).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(scans).toHaveBeenCalledTimes(1)
+
+      scans.mockClear()
+      rescanKB(kb.id, 10_000)
+      rescanKB(kb.id)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(scans).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(scans).toHaveBeenCalledTimes(1)
     })
   })
 })

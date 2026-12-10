@@ -47,6 +47,9 @@ interface OAuthAISourceProvider extends AISourceProvider {
 
   // Optional: metered quota (see below)
   getQuota?(config: AISourcesConfig): Promise<ProviderResult<AuthQuotaSnapshot>>
+
+  // Optional: sign in through the organization sign-in (see below)
+  signInWithOrganization?(proof: OrganizationSignInProof, previousAccessToken?: string): Promise<ProviderResult<OAuthCompleteResult>>
 }
 ```
 
@@ -81,6 +84,49 @@ The manager renews an expired OAuth token before calling `getQuota`, so the
 `config` you receive already carries a valid, decrypted access token. On failure
 return `{ success: false, error }` — the app keeps the previous value and marks
 it stale rather than surfacing an error.
+
+#### Optional: `signInWithOrganization?` (organization sign-in)
+
+A build that declares the provider's type in `enterpriseIdentity.modelAccounts`
+signs its account in without a window. The host passes a proof of the
+organization sign-in, issued for the account's `audience` and never stored;
+the provider exchanges it at its own server and returns the same result as
+`completeLogin`. The host calls it again to renew, passing the current access
+token; a renewal may leave out the model list. The account must not outlive
+`proof.expiresAt`, and `logout` receives the account's config (with
+`managedBy: 'organization'`) so its token can be revoked. `startLogin` stays
+the provider's own login and is never redirected to the organization; in such a
+build it signs in the organization's account too, whose config then comes
+without `managedBy`, like any account's. The type has only that one account:
+its sign-in takes the place of the personal accounts of the type.
+
+Declare one model account per build: the organization card presents the first
+one. The account carries the sign-in's `enterpriseIdentity.name`, which is then
+required, and people cannot rename it. With a `label`, the card also lists the
+account after the sign-in's capabilities, with whether it is connected and a
+retry while it is not. The organization sign-in takes the place and prominence
+of the login it stands for, including `recommended`, so a build that wants
+another login to lead (an API-key preset, for example) keeps that one marked
+`recommended`.
+
+When the organization sign-in also brings a mailbox (`enterpriseIdentity.mail`),
+the build may say in its own words why a mail server refuses the sign-in and
+what to do about it. Halo shows `enterpriseIdentity.mail.refusal` in the
+mailbox's row in Settings and gives the same text to the AI; without it both
+use a generic sentence. `description` and `docs.label` are a string or a map of
+locale to string, like other product texts; `docs.url` must be `https://`.
+
+```json
+"mail": {
+  "capability": "mail",
+  "imap": { "host": "mail.example.com", "port": 993 },
+  "smtp": { "host": "mail.example.com", "port": 465, "secure": true },
+  "refusal": {
+    "description": { "en": "Your mailbox uses a password for mail clients. Enter it here.", "zh-CN": "你的邮箱使用客户端密码，请在这里填写。" },
+    "docs": { "url": "https://help.example.com/mail-client-password", "label": { "en": "How to get it" } }
+  }
+}
+```
 
 ## Required Types Reference
 

@@ -11,12 +11,17 @@
  * in index.ts and returned as the AppManagerService interface.
  */
 
-import { existsSync, mkdirSync, readdirSync, rmSync, unlinkSync } from 'fs'
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, unlinkSync } from 'fs'
 import { join } from 'path'
+import { mkdir } from 'fs/promises'
 import { v4 as uuidv4 } from 'uuid'
 import { isReasoningEffortLevel } from '../../../shared/constants/reasoning-effort'
+import { isEngineId } from '../../../shared/types/engine'
+import { assertEngineSourceCompatible } from '../../../shared/engine-source'
+import { resolveModelSelection } from '../../../shared/types/ai-sources'
+import { getConfig } from '../../foundation/config.service'
 
-import type { AppSpec, SkillSpec } from '../spec'
+import type { AppSpec, SkillSpec, McpSpec } from '../spec'
 import { validateAppSpec } from '../spec'
 import type {
   AppManagerService,
@@ -28,6 +33,8 @@ import type {
   AppInstalledHandler,
   AppUninstalledHandler,
   SpecUpgradedHandler,
+  AppRenamedHandler,
+  AppAuthorityChangedHandler,
   AppUninstallReason,
   Unsubscribe,
   UninstallOptions,
@@ -48,13 +55,16 @@ import { isMcpCommandBlocked } from '../../services/security-policy'
 import { seedAppKnowledgeBases, unbindAppFromAllKBs } from '../../services/tlon'
 import { getTaskStateService } from '../../platform/task-state'
 import type { McpAppChange } from '../../services/app-bridge'
-import { syncSkillToFilesystem, removeSkillFromFilesystem } from './skill-sync'
-import { withSkillMdName } from '../../../shared/skill-frontmatter'
+import { createSkillLifecycle, readPersonalSkill } from './skill-lifecycle'
+import { classifySkillSource } from '../../services/skills'
 import { isBuiltinApp } from './types'
 import { sanitizeMemorySettings } from '../../../shared/types/memory'
+import { cleanTag, normalizeTags, requireTag } from '../../../shared/apps/app-tags'
+import { mcpContextPreferencesKey, mergeMcpContextPreferences } from '../../../shared/apps/mcp-context'
 import { compareDotVersions } from '../../../shared/store/version-compare'
 import type { SpecUpgradeOutcome } from '../../../shared/apps/app-types'
 import { authorVersionPatch, mergeAuthorUpgrade } from './spec-upgrade'
+import { prepareAppDataRelocation, recoverAppDataRelocation } from './data-relocation'
 
 // ============================================
 // MCP Apps Change Event
@@ -164,6 +174,9 @@ export interface AppManagerDeps {
    * Global apps store work data at `{haloDir}/apps/{appId}/`.
    */
   getGlobalAppDir: () => string
+
+  /** Injectable OS trash for isolated tests; production uses Electron shell. */
+  trashItem?: (path: string) => Promise<void>
 }
 
 /**
@@ -174,6 +187,11 @@ export interface AppManagerDeps {
  */
 export function createAppManagerService(deps: AppManagerDeps): AppManagerService {
   const { store, getSpacePath, getAppDataPath, getGlobalAppDir } = deps
+  const skills = createSkillLifecycle(deps)
+  const relocating = new Set<string>()
+  const dataHolds = new Map<string, number>()
+  const retiringSpaces = new Map<string, number>()
+  const recoveryRequired = new Set(store.listDataRelocations().filter(relocation => !relocation.committed).map(relocation => relocation.appId))
 
   // Status change event listeners
   const statusChangeHandlers: StatusChangeHandler[] = []
@@ -184,6 +202,8 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
   const appInstalledHandlers: AppInstalledHandler[] = []
   const appUninstalledHandlers: AppUninstalledHandler[] = []
   const specUpgradedHandlers: SpecUpgradedHandler[] = []
+  const appRenamedHandlers: AppRenamedHandler[] = []
+  const appAuthorityChangedHandlers: AppAuthorityChangedHandler[] = []
 
   /**
    * Notify all registered status change handlers.
@@ -232,6 +252,24 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
     }
   }
 
+  function notifyAuthorityChanged(appId: string): void {
+    for (const handler of appAuthorityChangedHandlers) {
+      try { handler(appId) }
+      catch (error) { console.error(`[AppManager] Authority-change handler failed: appId=${appId}`, error) }
+    }
+  }
+
+  function notifyRenamed(appId: string, previousName: string, name: string): void {
+    if (previousName === name) return
+    for (const handler of appRenamedHandlers) {
+      try {
+        handler(appId, previousName, name)
+      } catch (error) {
+        console.error('[AppManager] Rename handler error:', error)
+      }
+    }
+  }
+
   /**
    * What an author's new version makes of an App, without writing anything.
    * A digital human is merged over the user's edits (spec-upgrade.ts); any
@@ -244,6 +282,11 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
   } {
     const next = validateAppSpec(authorSpec)
     const fromVersion = app.spec.version
+    if (app.spec.type === 'skill' && next.type === 'skill' &&
+      (classifySkillSource(app.spec) === 'personal' || app.userOverrides.skill?.customized || app.userOverrides.skill?.deleted || app.status === 'uninstalled'
+        || skills.editedOutside(app))) {
+      return { next, merged: null, outcome: { fromVersion, toVersion: fromVersion, kept: ['skill_files', 'skill_assets', 'skill_content'], editsKnown: true } }
+    }
     if (next.type !== 'automation' || app.spec.type !== 'automation') {
       return { next, merged: null, outcome: { fromVersion, toVersion: next.version, kept: [], editsKnown: true } }
     }
@@ -368,17 +411,10 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
     return effective
   }
 
-  /**
-   * Two skill records are the same skill when they publish under the same
-   * registry slug, or — for unpublished ones — when their authored names match.
-   * An occupant of another type is never the same skill: installing over it
-   * would replace an MCP or automation record with skill content.
-   */
+  /** Only different authored names may receive a derived-name collision suffix. */
   function isSameSkill(occupant: InstalledApp, spec: SkillSpec): boolean {
     if (occupant.spec.type !== 'skill') return false
     const occupantSpec = occupant.spec
-    const slug = spec.store?.slug
-    if (slug && occupantSpec.store?.slug) return occupantSpec.store.slug === slug
     return (occupantSpec.display_name ?? occupantSpec.name) === (spec.display_name ?? spec.name)
   }
 
@@ -412,6 +448,7 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       spec: AppSpec,
       userConfig?: Record<string, unknown>
     ): Promise<string> {
+      if (spaceId && retiringSpaces.has(spaceId)) throw new Error('This workspace is being deleted. Choose another workspace for the installation.')
       // For space-scoped installs, validate space exists
       if (spaceId !== null) {
         const spacePath = getSpacePath(spaceId)
@@ -442,12 +479,20 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
         }
       }
 
+      if (installSpec.type === 'skill') {
+        const result = skills.install(spaceId, installSpec, userConfig)
+        if (!result.reused) notifyInstalled(result.app)
+        console.log(`[AppManager] ${result.reused ? 'Reused' : 'Installed'} skill ${result.app.id}`)
+        return result.app.id
+      }
+
       const authorSpec = hasUpgradeSource(installSpec) ? installSpec : null
 
       // Check for duplicate installation
       const specId = installSpec.name // Use spec name as the canonical spec identifier
       const existing = store.getBySpecAndSpace(specId, spaceId)
       if (existing) {
+        if (existing.spec.type === 'skill') throw new AppAlreadyInstalledError(specId, spaceId)
         // If the existing record is uninstalled, reinstall it with the new spec
         if (existing.status === 'uninstalled') {
           // Update spec in case it changed
@@ -472,28 +517,6 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
             seedKnowledgeIfNeeded(reinstalled)
             notifyInstalled(reinstalled)
           }
-          return existing.id
-        }
-
-        // Skills are content-only artifacts (prompt + files on disk) with no
-        // runtime state; reinstalling the same skill should refresh content
-        // rather than fail. Automation/MCP apps retain userConfig, memory,
-        // schedule overrides and runtime sessions, so duplicates still throw
-        // and the caller must explicitly uninstall before reinstalling.
-        // The refresh only applies between two skills; an occupant of another
-        // type would be replaced wholesale by skill content.
-        if (installSpec.type === 'skill' && existing.spec.type === 'skill') {
-          store.updateSpec(existing.id, installSpec)
-          if (userConfig) {
-            store.updateConfig(existing.id, userConfig)
-          }
-          const refreshed = store.getById(existing.id)
-          if (refreshed) {
-            syncSkillToFilesystem(refreshed, getSpacePath)
-          }
-          console.log(
-            `[AppManager] Overwrote existing skill '${specId}' (${existing.id})`
-          )
           return existing.id
         }
 
@@ -554,11 +577,6 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
         `[AppManager] Installed app '${specId}' (${appId}) in ${scope}`
       )
 
-      // Sync skill file to filesystem for Claude Code auto-loading
-      if (installSpec.type === 'skill') {
-        syncSkillToFilesystem(app, getSpacePath)
-      }
-
       // Notify session-manager to invalidate affected sessions
       if (installSpec.type === 'mcp') {
         emitMcpChange(spaceId, { appId, specId, action: 'installed' })
@@ -571,8 +589,41 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       return appId
     },
 
+    async importMcpConnection(spaceId: string | null, spec: McpSpec, userConfig: Record<string, unknown>): Promise<string> {
+      const incoming = validateAppSpec(spec)
+      if (incoming.type !== 'mcp') throw new Error('Only MCP connections can be imported')
+
+      const existing = store.getBySpecAndSpace(incoming.name, spaceId)
+      if (existing && existing.spec.type !== 'mcp') {
+        throw new AppAlreadyInstalledError(incoming.name, spaceId)
+      }
+      if (!existing || existing.status === 'uninstalled') {
+        return service.install(spaceId, incoming, userConfig)
+      }
+
+      const nextSpec = validateAppSpec({ ...existing.spec, mcp_server: incoming.mcp_server }) as McpSpec
+      if (isMcpCommandBlocked(nextSpec.mcp_server.command)) {
+        throw new McpCommandBlockedError(nextSpec.mcp_server.command)
+      }
+
+      // Notify only after both the connection and its credentials are committed.
+      store.updateMcpConnection(existing.id, nextSpec, userConfig)
+      emitMcpChange(existing.spaceId, { appId: existing.id, specId: existing.specId, action: 'updated' })
+      console.log(`[AppManager] Updated MCP connection ${existing.id}`)
+      return existing.id
+    },
+
     async uninstall(appId: string, options?: UninstallOptions): Promise<void> {
       const app = requireApp(appId)
+      if (dataHolds.has(appId) || relocating.has(appId) || store.getDataRelocation(appId)) throw new Error('This digital human is moving to another workspace. Retry the move before removing or changing its data.')
+      if (app.spec.type === 'skill') {
+        await skills.trash(app)
+        if (app.status !== 'uninstalled') {
+          notifyStatusChange(appId, app.status, 'uninstalled')
+          notifyUninstalled(app, options?.reason ?? 'user')
+        }
+        return
+      }
 
       // Soft-delete: transition to 'uninstalled' status and record timestamp
       const oldStatus = app.status
@@ -586,39 +637,9 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       store.updateUninstalledAt(appId, Date.now())
       notifyStatusChange(appId, oldStatus, newStatus)
 
-      // Remove skill file from filesystem on uninstall
-      if (app.spec.type === 'skill') {
-        removeSkillFromFilesystem(app, getSpacePath)
-      }
-
       // Notify session-manager to invalidate affected sessions
       if (app.spec.type === 'mcp') {
         emitMcpChange(app.spaceId, { appId, specId: app.specId, action: 'uninstalled' })
-      }
-
-      // Cascade-delete bundled skills when parent is uninstalled.
-      // Bundled skills exist solely as dependencies of this app. Removing
-      // them prevents stale DB records from blocking future reinstallation.
-      const skills = app.spec.requires?.skills
-      if (skills) {
-        for (const dep of skills) {
-          if (typeof dep === 'string' || !dep.bundled) continue
-
-          const skillApp = store.getBySpecAndSpace(dep.id, app.spaceId)
-          if (!skillApp) continue
-
-          // Remove skill files from filesystem
-          if (skillApp.spec.type === 'skill') {
-            removeSkillFromFilesystem(skillApp, getSpacePath)
-          }
-
-          // Hard-delete the DB record so reinstall gets a clean slate
-          store.delete(skillApp.id)
-
-          console.log(
-            `[AppManager] Cascade-deleted bundled skill "${dep.id}" (${skillApp.id})`
-          )
-        }
       }
 
       console.log(
@@ -639,16 +660,13 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
         throw new InvalidStatusTransitionError(appId, oldStatus, newStatus)
       }
 
-      store.updateStatus(appId, newStatus, null, null)
-      store.updateUninstalledAt(appId, null)
-      notifyStatusChange(appId, oldStatus, newStatus)
-
-      // Re-sync skill file to filesystem on reinstall. `app` is the
-      // pre-transition snapshot, so hand the sync the new status — it refuses to
-      // write for a record that still reads 'uninstalled'.
       if (app.spec.type === 'skill') {
-        syncSkillToFilesystem({ ...app, status: newStatus }, getSpacePath)
+        skills.reinstall(app)
+      } else {
+        store.updateStatus(appId, newStatus, null, null)
+        store.updateUninstalledAt(appId, null)
       }
+      notifyStatusChange(appId, oldStatus, newStatus)
 
       // Notify session-manager to invalidate affected sessions
       if (app.spec.type === 'mcp') {
@@ -660,6 +678,11 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
 
     async deleteApp(appId: string, options?: DeleteAppOptions): Promise<void> {
       const app = requireApp(appId)
+      if (dataHolds.has(appId) || relocating.has(appId) || store.getDataRelocation(appId)) throw new Error('This digital human is moving to another workspace. Retry the move before removing or changing its data.')
+      if (app.spec.type === 'skill') {
+        await service.uninstall(appId)
+        return
+      }
 
       // Built-in apps are bundled with the build itself and cannot be permanently
       // deleted by user-initiated paths — the loader would just re-create them on
@@ -677,11 +700,6 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
           'uninstalled' as AppStatus,
           'App must be uninstalled before permanent deletion'
         )
-      }
-
-      // Ensure skill file is removed from filesystem (idempotent)
-      if (app.spec.type === 'skill') {
-        removeSkillFromFilesystem(app, getSpacePath)
       }
 
       // The row is gone after this, so any KB still bound to it would be a
@@ -718,14 +736,9 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
         throw new InvalidStatusTransitionError(appId, oldStatus, newStatus)
       }
 
+      if (app.spec.type === 'skill') skills.setAvailability(app, false)
       store.updateStatus(appId, newStatus, null, null)
       notifyStatusChange(appId, oldStatus, newStatus)
-
-      // Skills live as .md files on disk that the SDK auto-loads.
-      // Removing the file is the only way to prevent injection when paused.
-      if (app.spec.type === 'skill') {
-        removeSkillFromFilesystem(app, getSpacePath)
-      }
 
       // MCP paused = no longer available in sessions
       if (app.spec.type === 'mcp') {
@@ -744,16 +757,14 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
         throw new InvalidStatusTransitionError(appId, oldStatus, newStatus)
       }
 
+      if (app.spec.type === 'skill') {
+        skills.assertAvailable(app)
+        skills.setAvailability(app, true)
+      }
+
       // Clear error-related fields on resume
       store.updateStatus(appId, newStatus, null, null)
       notifyStatusChange(appId, oldStatus, newStatus)
-
-      // Restore the skill file so the SDK picks it up again. `app` is the
-      // pre-transition snapshot, so hand the sync the new status — it refuses to
-      // write for a record that still reads 'paused'.
-      if (app.spec.type === 'skill') {
-        syncSkillToFilesystem({ ...app, status: newStatus }, getSpacePath)
-      }
 
       // MCP resumed = available again in sessions
       if (app.spec.type === 'mcp') {
@@ -770,6 +781,10 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
     ): void {
       const app = requireApp(appId)
       const oldStatus = app.status
+      if (app.spec.type === 'skill') {
+        if (status === 'uninstalled') throw new Error('Use skill deletion to remove a skill')
+        if (status === 'active') skills.assertAvailable(app)
+      }
 
       if (oldStatus === status) {
         // No-op: already in the target status.
@@ -854,12 +869,27 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
     },
 
     updateOverrides(appId: string, partial: Partial<InstalledApp['userOverrides']>): void {
+      if (Object.hasOwn(partial, 'skill')) {
+        console.warn('[AppManager] External skill installation metadata was rejected', { appId })
+        throw new Error('Skill installation metadata cannot be changed through user overrides')
+      }
       const app = requireApp(appId)
       // JSON Merge Patch semantics: null or undefined removes the key.
       // This ensures both the IPC path (undefined via structured clone) and the
       // HTTP path (null via JSON serialization) correctly clear optional fields.
       const merged: Record<string, unknown> = { ...app.userOverrides }
       for (const [key, value] of Object.entries(partial as Record<string, unknown>)) {
+        if (key === 'mcpContext') {
+          if (app.spec.type !== 'mcp') throw new Error('mcpContext applies to MCP servers only')
+          const context = mergeMcpContextPreferences(app.userOverrides.mcpContext, value)
+          if (context) merged.mcpContext = context
+          else delete merged.mcpContext
+          continue
+        }
+        if (key === 'engineId' && value != null && (app.spec.type !== 'automation' || !isEngineId(value))) {
+          console.warn('[AppManager] Engine preference was rejected', { appId, reason: app.spec.type !== 'automation' ? 'not-automation' : 'unknown-engine' })
+          throw new Error(app.spec.type !== 'automation' ? 'engineId applies to digital humans only' : 'Invalid engineId')
+        }
         if (key === 'disabledTools' && app.spec.type !== 'mcp') {
           throw new Error('disabledTools applies to MCP servers only')
         }
@@ -867,6 +897,10 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
           delete merged[key]
         } else if (key === 'chatReasoningEffort' && !isReasoningEffortLevel(value)) {
           throw new Error(`Invalid chatReasoningEffort: ${String(value)}`)
+        } else if (key === 'tags') {
+          const tags = normalizeTags(value)
+          if (tags.length > 0) merged[key] = tags
+          else delete merged[key]
         } else if (key === 'disabledTools') {
           if (
             !Array.isArray(value) || value.length > MAX_DISABLED_TOOLS ||
@@ -885,14 +919,28 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
             : value
         }
       }
+      if (isEngineId(merged.engineId) && ['engineId', 'modelSourceId', 'modelId'].some(key => Object.hasOwn(partial, key))) {
+        const sources = getConfig().aiSources
+        const selected = sources?.version === 2 ? resolveModelSelection(sources, merged as InstalledApp['userOverrides']) : null
+        if (selected?.source) assertEngineSourceCompatible(merged.engineId, selected.source)
+        else if (selected?.group) assertEngineSourceCompatible(merged.engineId, { isGroup: true })
+      }
       store.updateOverrides(appId, merged as InstalledApp['userOverrides'])
+
+      if (app.userOverrides.engineId !== merged.engineId) {
+        console.log('[AppManager] Digital human engine preference saved', { appId, engineId: merged.engineId ?? 'default' })
+      }
 
       // Sessions were given the server's tools when they were built.
       const before = JSON.stringify([...(app.userOverrides.disabledTools ?? [])].sort())
       const after = JSON.stringify([...((merged.disabledTools as string[] | undefined) ?? [])].sort())
+      if (before !== after || (app.userOverrides.spaceMemoryAccess === true) !== (merged.spaceMemoryAccess === true)) notifyAuthorityChanged(appId)
       if (before !== after) {
         console.log(`[AppManager] App ${appId}: ${(merged.disabledTools as string[] | undefined)?.length ?? 0} MCP tool(s) turned off`)
         emitMcpChange(app.spaceId, { appId, specId: app.specId, action: 'tools' })
+      } else if (mcpContextPreferencesKey(app.userOverrides.mcpContext) !==
+        mcpContextPreferencesKey((merged as InstalledApp['userOverrides']).mcpContext)) {
+        emitMcpChange(app.spaceId, { appId, specId: app.specId, action: 'context' })
       }
     },
 
@@ -915,6 +963,12 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
 
     updateSpec(appId: string, specPatch: Record<string, unknown>): void {
       const app = requireApp(appId)
+      if (dataHolds.has(appId) || relocating.has(appId) || store.getDataRelocation(appId)) throw new Error('This digital human is moving to another workspace. Retry the move before removing or changing its data.')
+      if (app.spec.type === 'skill') {
+        skills.update(app, specPatch)
+        return
+      }
+      if (specPatch.type === 'skill') throw new Error('Install a skill independently instead of changing an app type')
 
       // JSON Merge Patch: merge top-level fields, null = delete
       const currentSpec = app.spec as unknown as Record<string, unknown>
@@ -941,38 +995,8 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
         }
       }
 
-      // Renaming a skill repoints its identity: the directory moves and the
-      // slash command changes with it. The target name must therefore be free,
-      // and the shipped SKILL.md must declare it — the SDK reads the command
-      // from that frontmatter and would otherwise keep answering to the old
-      // one from a directory that no longer exists.
-      const renamedSkill =
-        validatedSpec.type === 'skill' &&
-        app.spec.type === 'skill' &&
-        app.specId !== validatedSpec.name
-
-      let nextSpec = validatedSpec
-      if (renamedSkill) {
-        const occupant = store.getBySpecAndSpace(validatedSpec.name, app.spaceId)
-        if (occupant && occupant.id !== appId) {
-          throw new AppAlreadyInstalledError(validatedSpec.name, app.spaceId)
-        }
-        nextSpec = withSkillMdName(validatedSpec, validatedSpec.name)
-      }
-
-      // Persist
-      store.updateSpec(appId, nextSpec)
-
-      // Re-sync skill file so Claude Code auto-loads the updated content, and
-      // drop the directory the rename vacated — the SDK would otherwise keep
-      // loading it as a second, stale skill.
-      if (nextSpec.type === 'skill') {
-        if (renamedSkill) {
-          removeSkillFromFilesystem(app, getSpacePath)
-        }
-        const updatedApp = { ...app, specId: nextSpec.name, spec: nextSpec } as InstalledApp
-        syncSkillToFilesystem(updatedApp, getSpacePath)
-      }
+      store.updateSpec(appId, validatedSpec)
+      notifyRenamed(appId, app.spec.name, validatedSpec.name)
 
       // MCP server definition may have changed (command/args/env/etc.):
       // invalidate affected sessions so they reconnect with the new config.
@@ -983,10 +1007,40 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       console.log(`[AppManager] Updated spec for app ${appId}`)
     },
 
+    updateSkillRecord(appId, change): void {
+      const app = requireApp(appId)
+      skills.updateRecord(app, change)
+      if (change.status && change.status !== app.status) notifyStatusChange(appId, app.status, change.status)
+    },
+
+    listSkillRecords(spaceId): InstalledApp[] {
+      return store.listSkillRecords(spaceId)
+    },
+
+    getSkillRecord(appId): InstalledApp | null {
+      const app = store.getById(appId)
+      return app?.spec.type === 'skill' ? app : null
+    },
+
+    reconcileManagedToolSkill: skills.reconcileManagedToolSkill,
+    removeManagedToolSkill: skills.removeManagedToolSkill,
+    listStaleToolSkills: skills.listStaleToolSkills,
+    listManagedToolSkillIds: () => store.listManagedToolSkillIds(),
+    listManagedToolSkillFolders: skills.listManagedToolSkillFolders,
+
     upgradeSpec(appId: string, authorSpec: AppSpec): SpecUpgradeOutcome {
-      const { next, merged, outcome } = planUpgrade(requireApp(appId), authorSpec)
-      if (merged) {
+      if (dataHolds.has(appId) || relocating.has(appId) || store.getDataRelocation(appId)) throw new Error('This digital human is moving to another workspace. Retry after the move finishes.')
+      const app = requireApp(appId)
+      const { next, merged, outcome } = planUpgrade(app, authorSpec)
+      if (app.spec.type === 'skill') {
+        if (outcome.kept.length > 0) {
+          console.log('[AppManager] Kept customized or deleted skill at its current version', { appId, version: app.spec.version })
+          return outcome
+        }
+        skills.update(app, next as unknown as Record<string, unknown>, true)
+      } else if (merged) {
         store.updateSpecAndAuthorSpec(appId, merged, next)
+        notifyRenamed(appId, app.spec.name, merged.name)
         const keptNote = outcome.kept.length > 0
           ? ` keeping ${outcome.editsKnown ? 'edited' : 'undetermined'} fields: ${outcome.kept.join(', ')}`
           : ''
@@ -994,6 +1048,23 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       } else {
         service.updateSpec(appId, next as unknown as Record<string, unknown>)
       }
+      notifySpecUpgraded(appId, outcome)
+      return outcome
+    },
+
+    replaceSkillFromAuthor(appId: string, authorSpec: SkillSpec): SpecUpgradeOutcome {
+      const app = requireApp(appId)
+      const next = validateAppSpec(authorSpec)
+      if (app.spec.type !== 'skill' || next.type !== 'skill' || classifySkillSource(app.spec) === 'personal') {
+        console.warn('[AppManager] Author package replacement requires a managed skill', { appId })
+        throw new Error('Only a managed skill can take an author package replacement')
+      }
+      if (app.status === 'uninstalled' || app.userOverrides.skill?.deleted) {
+        console.warn('[AppManager] Author package replacement refused a deleted skill', { appId })
+        throw new Error('This skill was deleted. Explicitly reinstall it before changing its files.')
+      }
+      skills.update(app, next as unknown as Record<string, unknown>, true)
+      const outcome = { fromVersion: app.spec.version, toVersion: next.version, kept: [], editsKnown: true }
       notifySpecUpgraded(appId, outcome)
       return outcome
     },
@@ -1037,6 +1108,7 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
     },
 
     async moveToSpace(appId: string, newSpaceId: string | null): Promise<void> {
+      if (newSpaceId && retiringSpaces.has(newSpaceId)) throw new Error('This workspace is being deleted. Choose another workspace.')
       const app = requireApp(appId)
 
       // Cannot move an uninstalled app
@@ -1054,8 +1126,9 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
         return
       }
 
-      if (app.spec.type === 'automation' && newSpaceId === null) {
-        throw new AutomationSpaceRequiredError(app.spec.name)
+      if (app.spec.type === 'automation') {
+        if (newSpaceId === null) throw new AutomationSpaceRequiredError(app.spec.name)
+        throw new Error('Digital humans must move through the runtime workspace relocation')
       }
 
       // Validate that the target space exists (if non-global)
@@ -1064,6 +1137,11 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
         if (!spacePath) {
           throw new SpaceNotFoundError(newSpaceId)
         }
+      }
+
+      if (app.spec.type === 'skill') {
+        skills.move(app, newSpaceId)
+        return
       }
 
       // Guard: reject if the same specId is already installed (and active) in the target scope.
@@ -1076,6 +1154,7 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       }
       // If there's an uninstalled conflict, hard-delete it first to make room
       if (conflict && conflict.status === 'uninstalled') {
+        if (conflict.spec.type === 'skill') throw new AppAlreadyInstalledError(app.specId, newSpaceId)
         store.delete(conflict.id)
         console.log(
           `[AppManager] Removed stale uninstalled record '${conflict.specId}' (${conflict.id}) to make room for move`
@@ -1084,28 +1163,9 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
 
       const oldSpaceId = app.spaceId
 
-      // Freeze identity storage before the default environment can change.
-      if (app.spec.type === 'automation') {
-        store.pinDataPath(appId, resolveWorkDir(appId, oldSpaceId))
-      }
-
-      // For skill apps: remove from the old FS location before updating the DB.
-      // If the DB update fails below, the skill file is already gone — this is
-      // acceptable because the DB is authoritative; a re-sync can restore the file.
-      // We do it in this order so the file never exists in two locations simultaneously.
-      if (app.spec.type === 'skill') {
-        removeSkillFromFilesystem(app, getSpacePath)
-      }
-
       // Persist the new spaceId. The DB unique-index guards against races.
       store.updateSpaceId(appId, newSpaceId)
-
-      // For skill apps: write files to the new location.
-      // Build a synthetic InstalledApp with the updated spaceId for the sync call.
-      if (app.spec.type === 'skill') {
-        const movedApp: InstalledApp = { ...app, spaceId: newSpaceId }
-        syncSkillToFilesystem(movedApp, getSpacePath)
-      }
+      notifyAuthorityChanged(appId)
 
       // For MCP apps: notify both old and new scopes so session-manager
       // can invalidate the affected sessions on both sides.
@@ -1120,6 +1180,103 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       const fromScope = oldSpaceId === null ? 'global' : `space ${oldSpaceId}`
       const toScope   = newSpaceId === null ? 'global' : `space ${newSpaceId}`
       console.log(`[AppManager] Moved app ${appId} from ${fromScope} to ${toScope}`)
+    },
+
+    holdWorkspaceData(appIds, retiringSpaceId): () => void {
+      const ids = [...new Set(appIds)]
+      for (const id of ids) dataHolds.set(id, (dataHolds.get(id) ?? 0) + 1)
+      if (retiringSpaceId) retiringSpaces.set(retiringSpaceId, (retiringSpaces.get(retiringSpaceId) ?? 0) + 1)
+      let released = false
+      return () => {
+        if (released) return
+        released = true
+        for (const id of ids) {
+          const count = dataHolds.get(id)! - 1
+          if (count > 0) dataHolds.set(id, count)
+          else dataHolds.delete(id)
+        }
+        if (retiringSpaceId) {
+          const count = retiringSpaces.get(retiringSpaceId)! - 1
+          if (count > 0) retiringSpaces.set(retiringSpaceId, count)
+          else retiringSpaces.delete(retiringSpaceId)
+        }
+      }
+    },
+
+    async relocateAutomationData(appId, spaceId, options): Promise<{ fileCount: number }> {
+      const app = requireApp(appId)
+      if (app.spec.type !== 'automation') throw new Error('Only digital humans have workspace data to relocate')
+      const spacePath = getAppDataPath(spaceId)
+      if (!spacePath) throw new SpaceNotFoundError(spaceId)
+      if (relocating.has(appId)) throw new Error('This digital human is already moving to another workspace')
+      const journalPath = join(getGlobalAppDir(), 'app-relocations', appId)
+      const target = join(spacePath, '.halo', 'apps', appId)
+      relocating.add(appId)
+      let committed = false
+      let began = false
+      let transfer: Awaited<ReturnType<typeof prepareAppDataRelocation>> | undefined
+      try {
+        const previous = store.getDataRelocation(appId)
+        if (previous) {
+          await recoverAppDataRelocation(previous.journalPath, previous.committed)
+          store.finishDataRelocation(appId)
+        }
+        await mkdir(join(getGlobalAppDir(), 'app-relocations'), { recursive: true })
+        store.beginDataRelocation(appId, journalPath, spaceId)
+        began = true
+        transfer = await prepareAppDataRelocation({ appId, target, sources: options.sources, journalPath, reloadInstructions: true })
+        store.commitDataRelocation(appId, spaceId, options.commitEnvironments)
+        committed = true
+        recoveryRequired.delete(appId)
+        notifyAuthorityChanged(appId)
+        try {
+          await transfer.commit()
+          store.finishDataRelocation(appId)
+        } catch (error) {
+          console.error('[AppManager] Workspace relocation committed; cleanup will be retried', { appId, spaceId, error })
+        }
+        return { fileCount: transfer.fileCount }
+      } catch (error) {
+        if (began && !committed) {
+          try {
+            if (transfer) await transfer.rollback()
+            else await recoverAppDataRelocation(journalPath, false)
+            store.finishDataRelocation(appId)
+          } catch (rollbackError) {
+            recoveryRequired.add(appId)
+            console.error('[AppManager] Workspace relocation rollback failed; recovery retained', { appId, spaceId, error, rollbackError })
+            throw new AggregateError([error, rollbackError], 'The workspace move could not finish or restore all files. Retained data will be recovered before work resumes.')
+          }
+        }
+        console.error('[AppManager] Workspace relocation failed', { appId, spaceId, error })
+        throw error
+      } finally {
+        relocating.delete(appId)
+      }
+    },
+
+    assertAppDataAvailable(appId: string): void {
+      if (recoveryRequired.has(appId)) throw new Error('A workspace move needs file recovery before this digital human can write again. Retry the move or restart Halo.')
+    },
+
+    listLegacyDataAppIds(): string[] {
+      return store.listLegacyDataAppIds()
+    },
+
+    async recoverDataRelocations(): Promise<string[]> {
+      const failed: string[] = []
+      for (const relocation of store.listDataRelocations()) {
+        try {
+          await recoverAppDataRelocation(relocation.journalPath, relocation.committed)
+          store.finishDataRelocation(relocation.appId)
+          recoveryRequired.delete(relocation.appId)
+          console.warn('[AppManager] Interrupted workspace relocation recovered', { appId: relocation.appId, committed: relocation.committed })
+        } catch (error) {
+          failed.push(relocation.appId)
+          console.error('[AppManager] Workspace relocation recovery failed; files retained for retry', { appId: relocation.appId, error })
+        }
+      }
+      return failed
     },
 
     // ── Knowledge Base ────────────────────────
@@ -1139,12 +1296,23 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
     // ── Queries ───────────────────────────────
 
     getApp(appId: string): InstalledApp | null {
-      return store.getById(appId)
+      const app = store.getById(appId)
+      return app ? readPersonalSkill(app) : null
     },
 
     getStudioSummary(language, excludeIds) { return store.getStudioSummary(language, excludeIds) },
 
     listPeopleDirectory(filter) { return store.listPeopleDirectory(filter) },
+    listTagCounts(type, excludeIds) { return store.listTagCounts(type, excludeIds) },
+
+    renameTag(type, from, to) {
+      const source = cleanTag(from)
+      if (!source) throw new Error('Name the tag to change')
+      const target = to == null ? null : requireTag(to)
+      const changed = store.renameTag(type, source, target)
+      if (changed > 0) console.log(`[AppManager] Tag ${target ? 'renamed' : 'removed'} on ${changed} ${type} item(s)`)
+      return changed
+    },
 
     listPersonIdsByStatus(statuses) { return store.listPersonIdsByStatus(statuses) },
 
@@ -1157,7 +1325,11 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
     },
 
     listEffectiveSkillApps(spaceId: string): InstalledApp[] {
-      return listEffectiveByType('skill', spaceId)
+      const local = store.listSkillRecords(spaceId).filter(app => app.status === 'active' && !app.userOverrides.skill?.deleted)
+      const names = new Set(local.map(app => app.spec.name))
+      return [...local, ...store.listSkillRecords(null).filter(app =>
+        app.status === 'active' && !app.userOverrides.skill?.deleted && !names.has(app.spec.name))]
+        .map(app => service.getApp(app.id)!)
     },
 
     // ── Permissions ───────────────────────────
@@ -1178,6 +1350,7 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       permissions.denied = permissions.denied.filter(p => p !== permission)
 
       store.updatePermissions(appId, permissions)
+      notifyAuthorityChanged(appId)
     },
 
     revokePermission(appId: string, permission: string): void {
@@ -1196,18 +1369,32 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       }
 
       store.updatePermissions(appId, permissions)
+      notifyAuthorityChanged(appId)
     },
 
     // ── File System ───────────────────────────
 
     getAppWorkDir(appId: string): string {
-      const app = requireApp(appId)
-      const workDir = resolveWorkDir(appId, app.spaceId)
-
-      if (app.dataPath && !existsSync(workDir)) {
-        console.warn('[AppManager] Pinned digital human storage is unavailable', { appId })
-        throw new Error('The digital human memory directory is unavailable. Restore it before continuing.')
+      if (relocating.has(appId)) throw new Error('This digital human is moving to another workspace. Its storage will be available when the move finishes.')
+      service.assertAppDataAvailable(appId)
+      let app = requireApp(appId)
+      if (app.spec.type === 'automation' && (!app.spaceId || !getAppDataPath(app.spaceId))) {
+        if (!getAppDataPath('halo-temp')) throw new SpaceNotFoundError('halo-temp')
+        store.updateSpaceId(appId, 'halo-temp')
+        console.warn('[AppManager] Digital human reconnected to Halo workspace after its workspace disappeared', { appId, previousSpaceId: app.spaceId })
+        notifyAuthorityChanged(appId)
+        app = requireApp(appId)
       }
+      if (app.dataPath) {
+        try {
+          if (!statSync(app.dataPath).isDirectory()) throw new Error('The digital human memory location is not a directory')
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+          store.clearDataPath(appId)
+          console.warn('[AppManager] Missing legacy digital human storage reset to current workspace', { appId, spaceId: app.spaceId })
+        }
+      }
+      const workDir = resolveWorkDir(appId, app.spaceId)
 
       // Auto-create if missing (contract: returned path always exists)
       ensureDir(workDir)
@@ -1219,6 +1406,7 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
     },
 
     clearAppMemory(appId: string): number {
+      if (dataHolds.has(appId) || relocating.has(appId) || store.getDataRelocation(appId)) throw new Error('This digital human is moving to another workspace. Retry after the move finishes.')
       const app = requireApp(appId)
       const workDir = resolveWorkDir(appId, app.spaceId)
       let removed = 0
@@ -1291,11 +1479,31 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       }
     },
 
+    onAppRenamed(handler: AppRenamedHandler): Unsubscribe {
+      appRenamedHandlers.push(handler)
+      return () => {
+        const index = appRenamedHandlers.indexOf(handler)
+        if (index > -1) appRenamedHandlers.splice(index, 1)
+      }
+    },
+
+    onAppAuthorityChanged(handler: AppAuthorityChangedHandler): Unsubscribe {
+      appAuthorityChangedHandlers.push(handler)
+      return () => {
+        const index = appAuthorityChangedHandlers.indexOf(handler)
+        if (index > -1) appAuthorityChangedHandlers.splice(index, 1)
+      }
+    },
+
     // ── Space Cleanup ────────────────────────
 
     async deleteAppsInSpace(spaceId: string): Promise<number> {
       // Get all apps in this space (including uninstalled)
       const apps = store.list({ spaceId })
+      if (apps.some(app => app.spec.type === 'automation')) {
+        console.error('[AppManager] Space cleanup refused before digital humans were relocated', { spaceId })
+        throw new Error('Digital humans must be relocated before deleting their workspace')
+      }
       let deleted = 0
       let builtinCount = 0
 
@@ -1312,10 +1520,7 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
           // outcome of destroying a space.
           if (isBuiltinApp(app)) builtinCount++
 
-          // Remove skill files from filesystem
-          if (app.spec.type === 'skill') {
-            removeSkillFromFilesystem(app, getSpacePath)
-          }
+          // A skill's files sit in the user's own skill folder, so only its record goes with the space.
 
           // Purge the work directory
           try {

@@ -1,12 +1,12 @@
 /**
  * How each toolset presents itself in the composer: icon, name and the one
- * line that tells a newcomer what switching it on lets the AI do.
+ * line that tells a newcomer what it lets the AI do.
  *
  * Literal t('...') calls (not t(ts.displayName)) so the i18n extractor sees
  * every key; a toolset missing here falls back to its registry text.
  */
 
-import { Wrench, Globe, TerminalSquare, ScanText, Settings2, Users } from 'lucide-react'
+import { Wrench, Globe, TerminalSquare, ScanText, Settings2, Users, Mail } from 'lucide-react'
 import type { ToolsetStatus } from '../../../stores/toolsets.store'
 
 type Translate = (key: string) => string
@@ -23,6 +23,8 @@ export function toolsetIcon(id: string, size = 16) {
       return <Settings2 size={size} />
     case 'halo-team':
       return <Users size={size} />
+    case 'halo-email':
+      return <Mail size={size} />
     default:
       return <Wrench size={size} />
   }
@@ -40,6 +42,8 @@ export function toolsetLabel(t: Translate, ts: ToolsetStatus): string {
       return t('Operate Halo')
     case 'halo-team':
       return t('Team Collaboration')
+    case 'halo-email':
+      return t('Email')
     default:
       return ts.displayName
   }
@@ -57,6 +61,8 @@ export function toolsetDescription(t: Translate, ts: ToolsetStatus): string {
       return t('AI operates Halo for you: spaces, digital humans, knowledge bases, settings')
     case 'halo-team':
       return t('For bigger tasks, AI assembles a team that works in parallel')
+    case 'halo-email':
+      return t('AI reads and sends email and manages your calendar with your mailboxes')
     default:
       return ts.summary
   }

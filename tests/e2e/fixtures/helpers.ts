@@ -10,16 +10,17 @@ import { expect, type Page } from '@playwright/test'
 /**
  * Wait for the app to finish loading and show its shell.
  *
- * The rail is the shell's persistent furniture on every view, so it is what a
- * loaded app can be recognised by.
+ * Narrow layouts replace the rail with a navigation menu.
  */
 export async function waitForHomePage(window: Page) {
   await window.waitForSelector('#root', { timeout: 15000 })
   await window.waitForLoadState('domcontentloaded')
   const skip = window.getByRole('button', { name: 'Skip for now', exact: true })
-  await skip.or(window.locator('nav button').first()).first().waitFor({ state: 'visible', timeout: 15000 })
+  const navigation = window.locator('nav button:visible').first()
+    .or(window.getByRole('button', { name: 'Navigate', exact: true })).first()
+  await skip.or(navigation).first().waitFor({ state: 'visible', timeout: 15000 })
   if (await skip.isVisible()) await skip.click()
-  await window.waitForSelector('nav button', { timeout: 15000 })
+  await navigation.waitFor({ state: 'visible', timeout: 15000 })
 }
 
 /**
@@ -57,10 +58,25 @@ export async function openDigitalHumanConversation(window: Page, name: string, r
   const section = window.getByTitle('Conversations with digital humans available in this workspace', { exact: true })
   await section.waitFor({ state: 'visible', timeout: 15000 })
   if (await section.getAttribute('aria-expanded') !== 'true') await section.click()
-  const group = window.getByRole('button', { name, exact: true }).first()
+  // The composer's recipient chip carries the same name; only the group header folds.
+  const group = window.getByRole('button', { name, exact: true }).and(window.locator('[aria-expanded]')).first()
   await group.waitFor({ state: 'visible' })
   if (await group.getAttribute('aria-expanded') !== 'true') await group.click()
   await window.getByText(rowText).first().click()
+}
+
+/**
+ * Start a new conversation with a digital human from its group in the sidebar
+ * (desktop layouts) — the explicit "new" action, where its "Chat" elsewhere
+ * continues the latest one. The button shows while the group is hovered.
+ */
+export async function startNewDigitalHumanConversation(window: Page, name: string) {
+  const section = window.getByTitle('Conversations with digital humans available in this workspace', { exact: true })
+  await section.waitFor({ state: 'visible', timeout: 15000 })
+  if (await section.getAttribute('aria-expanded') !== 'true') await section.click()
+  const create = window.getByRole('button', { name: `New conversation with ${name}`, exact: true })
+  await create.locator('xpath=..').hover()
+  await create.click()
 }
 
 /** Navigate through the persistent rail and wait for the settings content. */
@@ -80,10 +96,23 @@ export async function navigateToWorkspaces(window: Page) {
 /** Navigate to the Apps page through the rail's Digital Humans entry. */
 export async function navigateToApps(window: Page) {
   await waitForHomePage(window)
+  const enter = async () => {
+    const navigation = window.getByRole('button', { name: 'Navigate', exact: true })
+    const narrow = await navigation.isVisible()
+    if (narrow) await navigation.click()
+    await window.getByRole('button', { name: 'Digital Humans', exact: true }).first().click()
+    if (narrow) await expect(window.getByRole('heading', { name: 'Navigate', exact: true })).toHaveCount(0)
+  }
+  await enter()
+  await expect(window.getByRole('banner').getByText('Digital Humans · Extensions', { exact: true })).toBeVisible()
 
-  await window.getByRole('button', { name: 'Digital Humans', exact: true }).first().click()
+  const directory = window.getByText('My Digital Humans', { exact: true })
+  const back = window.getByRole('button', { name: 'All digital humans', exact: true })
+  // Returning from another page restores the prior tab; a second navigation opens the directory.
+  if (!await directory.isVisible() && !await back.isVisible()) await enter()
+  await expect(directory.or(back).first()).toBeVisible()
+  if (await back.isVisible()) await back.click()
 
-  // Wait for Apps page tab bar to render
   await window.waitForSelector(
     'text=/My Digital Humans|我的数字人/i',
     { timeout: 10000 }
@@ -133,9 +162,9 @@ export async function waitForAIResponse(window: Page, timeout = 45000) {
   // Wait for AI response to start
   await window.waitForSelector('.message-assistant', { timeout: 30000 })
 
-  // Wait for AI to finish working (supports both EN and CN)
+  // Wait for the live reply to settle into the saved one
   await window.waitForSelector(
-    'text=/Halo 工作中|Halo is working/i',
+    '.message-working',
     { state: 'hidden', timeout }
   ).catch(() => {
     // Indicator might have already disappeared

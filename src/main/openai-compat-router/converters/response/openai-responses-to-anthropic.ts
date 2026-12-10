@@ -269,9 +269,6 @@ export function convertOpenAIResponsesToAnthropic(
   const stopReasonRaw = resp.stop_reason || resp.status || 'end_turn'
   const stopReason = mapStatusToStopReason(stopReasonRaw)
 
-  // Ensure content is not empty
-  const finalContent = content.length > 0 ? content : [{ type: 'text' as const, text: '' }]
-
   const usage = normalizeOpenAIUsage(resp.usage) ?? createEmptyUsage()
 
   return {
@@ -279,7 +276,7 @@ export function convertOpenAIResponsesToAnthropic(
     type: 'message',
     role: 'assistant',
     model,
-    content: finalContent,
+    content,
     stop_reason: stopReason,
     stop_sequence: null,
     usage: {

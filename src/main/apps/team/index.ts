@@ -40,14 +40,23 @@ export type {
 } from './types'
 
 export type { TeamService, TeamServiceDeps } from './service'
+export type { TeamParticipants, ParticipantExecution } from './participants'
+export type { ParticipantService, ParticipantSource, CollaborationCaller, ParticipantMaintenance, ParticipantMaintenanceScope } from './participant-service'
+export { participantName } from './participant-names'
+export type { CollaborationSourceBinding, CollaborationSourceBindings } from './source-bindings'
+export type { TeamParticipant } from '../../../shared/apps/team-types'
+export { getWorkMember, findWorkMember, listWorkMembers, isWorkEdgeAllowed, workMemberPrincipalId } from './work-members'
+export type { WorkMember } from './work-members'
 export type { TeamArtifactGroup, TeamArtifact } from '../../../shared/apps/team-types'
 
 export { MIGRATION_NAMESPACE, migrations } from './migrations'
+export { collabReportOwnership, releaseCollaboration, releaseCollaborationsOfApp, releaseRunCollaboration } from './collab-binding'
 
 // ── Module State ──
 
 let storeInstance: TeamStore | null = null
 let serviceInstance: TeamService | null = null
+let unsubscribeAppRenamed: (() => void) | null = null
 
 export function getTeamStore(): TeamStore | null {
   return storeInstance
@@ -120,7 +129,9 @@ interface InitTeamServiceDeps {
   // to office peers by the injected federation layer (the service itself imports
   // no federation). Optional — absent in a non-federated build.
   onRosterMutated?: TeamServiceDeps['onRosterMutated']
+  onParticipantCreated?: TeamServiceDeps['onParticipantCreated']
   onMemberProfileChanged?: TeamServiceDeps['onMemberProfileChanged']
+  onMemberRenamed?: TeamServiceDeps['onMemberRenamed']
   onRunStateChanged?: TeamServiceDeps['onRunStateChanged']
   onMemberRemoved?: TeamServiceDeps['onMemberRemoved']
   onOfficeDissolved?: TeamServiceDeps['onOfficeDissolved']
@@ -147,7 +158,9 @@ export function initTeamService(deps: InitTeamServiceDeps): TeamService {
     proposeMembersFromGoal: deps.proposeMembersFromGoal ?? proposeMembersViaSdk,
     getTriggerSync: deps.getTriggerSync,
     onRosterMutated: deps.onRosterMutated,
+    onParticipantCreated: deps.onParticipantCreated,
     onMemberProfileChanged: deps.onMemberProfileChanged,
+    onMemberRenamed: deps.onMemberRenamed,
     onRunStateChanged: deps.onRunStateChanged,
     onMemberRemoved: deps.onMemberRemoved,
     onOfficeDissolved: deps.onOfficeDissolved,
@@ -160,6 +173,8 @@ export function initTeamService(deps: InitTeamServiceDeps): TeamService {
     isConversationBusy: deps.isConversationBusy,
   })
   serviceInstance = service
+  unsubscribeAppRenamed = deps.appManager.onAppRenamed((appId, previousName, name) =>
+    service.followAppRename(appId, previousName, name))
   reconcileCoordinatorIdentity(deps.store, deps.appManager)
 
   const duration = performance.now() - start
@@ -168,6 +183,14 @@ export function initTeamService(deps: InitTeamServiceDeps): TeamService {
 }
 
 export function shutdownTeamService(): void {
+  unsubscribeAppRenamed?.()
+  unsubscribeAppRenamed = null
   serviceInstance = null
   console.log('[TeamService] Shutdown complete')
 }
+
+
+
+export type { RecipientAddress, RecipientFences } from './recipient-fences'
+
+export { releaseParticipantWorkspaces } from './participant-resources'

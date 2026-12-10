@@ -110,19 +110,22 @@ type hostPin struct {
 
 // pinHost enforces room pinning (§9.2) with the v2-gw term lock: the first
 // gw:host-attach pins the office to that identity; the same identity may
-// always replace its own connection; a DIFFERENT identity takes over either
-// immediately with a strictly HIGHER term (an election concluded — the term is
-// opaque and only compared monotonically) or, term-less (v1), after the
-// previous host has been disconnected for the full retention window. A stale
-// term can never reclaim an elected-over room, connected or not.
-func (h *Hub) pinHost(officeID string, s *session.Session, term int64) (ok bool, reason string) {
+// always replace its own connection; a DIFFERENT identity takes over a room
+// whose host is gone, either immediately with a strictly HIGHER term (an
+// election concluded — the term is opaque and only compared monotonically) or,
+// term-less (v1), after the previous host has been disconnected for the full
+// retention window. A stale term can never reclaim an elected-over room,
+// connected or not. A connected host is never displaced: a successor asks it
+// to step down over the federation plane and the room frees when it leaves.
+// A refusal reports the pinned term, the tenure the refused node must exceed.
+func (h *Hub) pinHost(officeID string, s *session.Session, term int64) (ok bool, reason string, pinnedTerm int64) {
 	identity := s.IdentityID()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	pin, present := h.pins[officeID]
 	if !present {
 		h.pins[officeID] = &hostPin{identity: identity, sess: s, connected: true, term: term}
-		return true, ""
+		return true, "", 0
 	}
 	if pin.identity == identity {
 		pin.sess = s
@@ -130,24 +133,28 @@ func (h *Hub) pinHost(officeID string, s *session.Session, term int64) (ok bool,
 		if term > pin.term {
 			pin.term = term
 		}
-		return true, ""
+		return true, "", 0
 	}
 	takeover := false
 	switch {
+	case term != 0 && term <= pin.term:
+		// A termed attach that LOST the tenure race (e.g. a resurrected old
+		// authority): explicit stale-term rejection, even after retention.
+		return false, wire.CodeStaleTerm, pin.term
+	case pin.connected:
+		// The room's host is still attached, so the room would refuse this
+		// attach anyway; re-pinning first left the pin naming a node that never
+		// held the room, and counted a takeover that did not happen.
 	case term > pin.term:
 		// A higher tenure won an election; the room follows the new authority
 		// immediately — waiting out retention would strand the survivors.
 		takeover = true
-	case term != 0 && term <= pin.term:
-		// A termed attach that LOST the tenure race (e.g. a resurrected old
-		// authority): explicit stale-term rejection, even after retention.
-		return false, wire.CodeStaleTerm
-	case !pin.connected && time.Since(pin.lostAt) >= h.cfg.HostRetention:
+	case time.Since(pin.lostAt) >= h.cfg.HostRetention:
 		// v1 path: term-less takeover after the retention window.
 		takeover = true
 	}
 	if !takeover {
-		return false, wire.CodeHostConflict
+		return false, wire.CodeHostConflict, pin.term
 	}
 	h.log.Warn("host takeover: office re-pinned to a new identity",
 		"office", officeID, "previous", pin.identity, "new", identity, "term", term)
@@ -160,7 +167,7 @@ func (h *Hub) pinHost(officeID string, s *session.Session, term int64) (ok bool,
 	// tenure, and inheriting it would STALE_TERM-lock out a legitimate current
 	// authority reattaching at that same term.
 	pin.term = term
-	return true, ""
+	return true, "", 0
 }
 
 // releasePin marks the pin disconnected when its holding session goes away
@@ -253,8 +260,8 @@ func (h *Hub) handleHostAttach(s *session.Session, env *wire.Envelope) {
 		s.SendGwError(wire.CodeMalformed, "officeId does not match session office")
 		return
 	}
-	if ok, reason := h.pinHost(s.OfficeID(), s, p.Term); !ok {
-		s.SendGwError(reason, "office is pinned to another host identity")
+	if ok, reason, pinnedTerm := h.pinHost(s.OfficeID(), s, p.Term); !ok {
+		s.SendEnvelope(wire.NewAttachRefusal(reason, "office is pinned to another host identity", pinnedTerm))
 		return
 	}
 	if !h.roomFor(s.OfficeID()).attachHost(s) {

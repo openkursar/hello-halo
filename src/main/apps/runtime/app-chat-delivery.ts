@@ -13,7 +13,8 @@ import {
   type UnwrittenStoppedInput,
 } from './app-chat-live-turn'
 import { getImPermissionContext } from './im-permission-registry'
-import { getAppChatConversationId } from '../../../shared/apps/im-keys'
+import { getAppChatConversationId, parseAppChatKey, parseNativeChatKey, parseTeamSessionKey } from '../../../shared/apps/im-keys'
+import { onWorkspaceChangeReleased, pendingWorkspaceChange } from './workspace-admission'
 import { peekAppChatSink, type AppChatRoundHandle } from './app-chat-sink'
 import { isBorrowedTeamTurn } from './capability-policy'
 
@@ -34,14 +35,21 @@ const STOPPED_UNREAD = 'stopped before it was read'
 /** The owner's own words to this chat; anything a teammate, a reminder, a guest or another machine sent is not. */
 export function isPersonRequest(request: AppChatRequest): boolean {
   const team = request.teamContext
-  return (!team || (team.kind === 'human_message' && !team.origin)) && !request.refreshBeforeDelivery
+  const ownerTeamInput = !!team && !team.origin && (team.kind === 'human_message'
+    || (team.kind === undefined && request.humanInput === true))
+  return (!team || ownerTeamInput) && !request.refreshBeforeDelivery
     && !request.recorded?.provenance && request.imPermission?.isOwner !== false
+    && !request.recordedMessages?.some(message => message.provenance
+      || (message.teamOrigin?.kind && message.teamOrigin.kind !== 'human_message'))
 }
 
 /** Handed back after a stop: delivered again later, recorded once, its earlier callers already answered. */
-function takenBack(message: PendingChatMessage, recorded: boolean): PendingChatMessage {
+function takenBack(message: PendingChatMessage, recorded: boolean, recordedInputIds: readonly string[] = []): PendingChatMessage {
   return {
-    request: recorded ? { ...message.request, inputRecorded: true } : message.request,
+    request: recorded ? {
+      ...message.request, inputRecorded: true,
+      recordedInputIds: [...new Set([...message.request.recordedInputIds ?? [], ...recordedInputIds])],
+    } : message.request,
     resolve: () => {},
     reject: () => {},
   }
@@ -73,6 +81,7 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
     })
   }
   const dispatches = new Map<string, symbol>()
+  const workspaceWaiters = new Map<string, Set<string>>()
   const releaseDispatch = (conversationId: string, generation: symbol): void => {
     if (dispatches.get(conversationId) !== generation) return
     dispatches.delete(conversationId)
@@ -81,7 +90,10 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
   }
   const authorityOf = (request: AppChatRequest): string => {
     const team = request.teamContext
-    return appChatMessageIdentity(request.imPermission, team && isBorrowedTeamTurn(team, !!request.imSession) ? team.origin : undefined)
+    const authority = appChatMessageIdentity(request.imPermission, team && isBorrowedTeamTurn(team, !!request.imSession) ? team.origin : undefined)
+    // A resumed wake can still be withdrawn on its own. Merging before submission would lose that ownership.
+    return request.preparationSignal && request.onTeamTurnSubmitted && team
+      ? `resumed:${authority}:${team.correlationId}` : authority
   }
   const stillRelevant = (message: PendingChatMessage): boolean => {
     if (message.cancelled) return false
@@ -92,7 +104,16 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
     return false
   }
   const gate = createTurnGate<ChatDelivery>({
-    isBusy: isAppChatConversationGenerating,
+    isBusy: conversationId => {
+      const appId = parseNativeChatKey(conversationId)?.appId ?? parseAppChatKey(conversationId)?.appId ?? parseTeamSessionKey(conversationId)?.appId
+      if (appId && pendingWorkspaceChange(appId)) {
+        const conversations = workspaceWaiters.get(appId) ?? new Set<string>()
+        conversations.add(conversationId)
+        workspaceWaiters.set(appId, conversations)
+        return true
+      }
+      return isAppChatConversationGenerating(conversationId)
+    },
     getJobIdentity: job => job.identity,
     getActiveIdentity: getAppChatTurnIdentity,
     mergeJobs: jobs => ({ identity: jobs[0].identity, messages: jobs.flatMap(job => job.messages) }),
@@ -115,7 +136,7 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
             message.resolve()
             return false
           }
-          message.request = { ...current, refreshBeforeDelivery: refresh, inputRecorded: message.request.inputRecorded }
+          message.request = { ...current, refreshBeforeDelivery: refresh, inputRecorded: message.request.inputRecorded, recordedInputIds: message.request.recordedInputIds }
         }
         return stillRelevant(message)
       })
@@ -123,6 +144,7 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
       return { identity: messages[0].request.refreshBeforeDelivery ? authorityOf(messages[0].request) : job.identity, messages }
     },
     deliverMidTurn: (conversationId, job) => {
+      if (job.messages.some(message => pendingWorkspaceChange(message.request.appId))) return false
       const messages = job.messages.filter(stillRelevant)
       if (messages.length === 0) return true
       const sink = peekAppChatSink(conversationId)
@@ -137,14 +159,18 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
         images: request.images,
         recordedMessages: request.recordedMessages,
         inputRecorded: request.inputRecorded,
+        recordedInputIds: request.recordedInputIds,
         personal: isPersonRequest(request),
-      })), indexes => {
+      })), (indexes, recordedInputIds) => {
         // The stopped turn never read these: its reply is not their answer.
         for (const index of indexes) observations[index]?.cancel()
-        gate.putBack(conversationId, [{ identity: job.identity, messages: indexes.map(index => takenBack(messages[index], true)) }])
+        gate.putBack(conversationId, [{ identity: job.identity, messages: indexes.map(index => takenBack(messages[index], true, recordedInputIds?.[index])) }])
       })) return false
       for (const message of messages) {
-        const observation = sink.observeLiveTurn({ onReply: message.request.onReply, onResult: message.request.onResult, onProgress: message.request.onProgress })
+        const observation = sink.observeLiveTurn({
+          onReply: message.request.onReply, onResult: message.request.onResult,
+          onProgress: message.request.onProgress, onWorkProgress: message.request.onWorkProgress,
+        })
         observations.push(observation)
         void observation.done.then(message.resolve, message.reject)
         try {
@@ -167,7 +193,7 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
       }
       // A person's stop held the batch back before the engine got it: the
       // person's own words are void, everything else waits for the next turn.
-      const heldBack = (records: readonly TranscriptMessage[]): void => {
+      const heldBack = (records: readonly TranscriptMessage[], recordedInputIds: readonly (string | undefined)[] = []): void => {
         const returned: PendingChatMessage[] = []
         const voided: TranscriptMessage[] = []
         const unwritten: UnwrittenStoppedInput[] = []
@@ -175,8 +201,9 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
         for (const message of live) {
           const count = recordCount(message.request)
           const written = records.slice(at, at + count)
+          const inputIds = recordedInputIds.slice(at, at + count).filter((id): id is string => Boolean(id))
           at += count
-          if (!isPersonRequest(message.request)) returned.push(takenBack(message, written.length > 0))
+          if (!isPersonRequest(message.request)) returned.push(takenBack(message, written.length > 0, inputIds))
           else if (written.length) voided.push(...written)
           else if (!message.request.inputRecorded) unwritten.push(unwrittenInput(message.request))
         }
@@ -206,15 +233,22 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
           teamOrigin: item.teamContext,
         }]),
         inputRecorded: undefined,
+        recordedInputIds: requests.flatMap(item => item.recordedInputIds ?? []),
         onMessageAccepted: () => notify(item => item.onMessageAccepted?.()),
         onProgress: event => notify(item => item.onProgress?.(event)),
+        onWorkProgress: requests.find(item => item.onWorkProgress)?.onWorkProgress,
         onResult: (content, ending) => notify(item => item.onResult?.(content, ending)),
         // Every merged item shares this conversation's chat: push the one reply once.
         onReply: (content, ending) => {
-          const target = requests.find(item => item.onReply)
-          try { target?.onReply?.(content, ending) } catch (error) {
-            console.error(`[AppChatDelivery] Delivery callback failed: conversation=${conversationId}`, error)
+          for (const target of requests) {
+            if (!target.onReply) continue
+            try { if (target.onReply(content, ending) !== false) return true }
+            catch (error) {
+              console.error(`[AppChatDelivery] Delivery callback failed: conversation=${conversationId}`, error)
+              return true
+            }
           }
+          return false
         },
       }
       void run({ ...request, onHeldBack: heldBack, onSessionRetired: () => releaseDispatch(conversationId, generation) }).then(
@@ -224,7 +258,6 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
     },
   }, {
     getCoalescingKey: job => job.messages.length === 1 ? job.messages[0].request.coalescingKey : undefined,
-    describeJob: job => `messages=${job.messages.length}`,
     onDiscard: (job, reason) => {
       for (const message of job.messages) {
         if (reason === 'superseded' || reason === 'no longer valid' || reason === STOPPED_UNREAD) message.resolve()
@@ -233,6 +266,11 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
     },
   })
 
+  const stopWorkspaceChanges = onWorkspaceChangeReleased(appId => {
+    const conversations = workspaceWaiters.get(appId)
+    workspaceWaiters.delete(appId)
+    for (const conversationId of conversations ?? []) gate.drain(conversationId)
+  })
   const events = onAgentEvent(event => {
     if (event.channel === 'agent:turn-start' && !event.relayed) gate.notifyReady(event.conversationId)
   })
@@ -242,6 +280,9 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
   })
 
   return {
+    pendingRecordedInputIds(conversationId: string): readonly string[] {
+      return gate.bufferedJobs(conversationId).flatMap(job => job.messages.flatMap(message => message.request.recordedInputIds ?? []))
+    },
     send(request: AppChatRequest): Promise<void> {
       if (disposed) {
         const error = new Error('Chat delivery is shut down')
@@ -257,6 +298,9 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
         void gate.deliver(conversationId, {
           identity,
           messages: [{ request: { ...request, imPermission }, resolve, reject }],
+        }).then(disposition => {
+          try { request.onAdmitted?.(disposition) }
+          catch (error) { console.error(`[AppChatDelivery] Admission callback failed: conversation=${conversationId}`, error) }
         }).catch(error => {
           reportAdmissionFailure(request, error)
           reject(error)
@@ -291,6 +335,8 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
       disposed = true
       events.dispose()
       stopChanges()
+      stopWorkspaceChanges()
+      workspaceWaiters.clear()
       gate.discard(() => true, 'runtime shut down')
       dispatches.clear()
     },

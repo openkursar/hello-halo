@@ -68,9 +68,9 @@ const CONT_INDENT = '          '
  * endpoints answer 404 "no such path"; and order, for the reason above.
  */
 const ROUTE_FILES = [
-  'config', 'ai-sources', 'space', 'agent', 'terminal', 'artifact',
+  'config', 'ai-sources', 'ai-groups', 'subagent-models', 'space', 'agent', 'terminal', 'browser', 'artifact',
   'notify', 'im', 'system', 'apps', 'team', 'store', 'tlon', 'task',
-  'git', 'code-review',
+  'git', 'code-review', 'skills', 'canvas', 'ai-browser', 'cli-tools', 'enterprise-identity',
 ]
 
 /**
@@ -88,7 +88,7 @@ function assertRouteFilesMatchRegistrationOrder() {
   }
 
   const body = source.slice(source.indexOf('export function registerApiRoutes'))
-  const registered = [...body.matchAll(/^\s*(\w+)\(app\)/gm)]
+  const registered = [...body.matchAll(/^\s*(\w+)\(app(?:\s*,\s*options)?\)/gm)]
     .map(([, fn]) => moduleOf.get(fn))
     .filter(Boolean)
 
@@ -205,7 +205,9 @@ function scanRoutesFile(file) {
   const routes = []
   lines.forEach((line, i) => {
     const m = line.match(re)
-    if (m) routes.push({ method: m[1].toUpperCase(), path: m[2], file, line: i + 1 })
+    // A wildcard segment ('*slug') is a param whose value may span several
+    // segments. Callers still see one param, so document it as ':slug'.
+    if (m) routes.push({ method: m[1].toUpperCase(), path: m[2].replace(/\*(\w+)/g, ':$1'), file, line: i + 1 })
   })
   routes.forEach((r, i) => {
     const end = i + 1 < routes.length ? routes[i + 1].line - 1 : lines.length
@@ -745,7 +747,7 @@ function looksLikeListResponse(returns) {
  */
 function buildCurl(method, path, query, jsonBody, truncate) {
   const url = `$HALO_API_URL${toDisplayPath(path)}${query ?? ''}`
-  const pipe = truncate ? ' | head -c 4000' : ''
+  const pipe = truncate ? ` | ${truncate} -c 4000` : ''
   if (jsonBody === undefined) {
     const flag = method === 'GET' ? '-s' : `-sX ${method}`
     return `${BASE_INDENT}curl ${flag} "${url}" -H "Authorization: Bearer $HALO_API_TOKEN"${pipe}`
@@ -791,7 +793,7 @@ function renderEntry(r, pathWidth) {
     ].join('\n')
   }
   const jsonBody = r.method !== 'GET' ? r.meta.__derivedBody : undefined
-  const truncate = r.method === 'GET' && looksLikeListResponse(r.meta.returns)
+  const truncate = r.method === 'GET' && looksLikeListResponse(r.meta.returns) ? (r.meta.newestLast ? 'tail' : 'head') : null
   const lines = [header, ...renderImpactLines(r.meta), buildCurl(r.method, r.path, r.meta.query, jsonBody, truncate)]
   if (r.meta.body !== undefined) lines.push(`${BASE_INDENT}# body: ${r.meta.body}`)
   if (r.meta.returns) lines.push(`${BASE_INDENT}# out: ${r.meta.returns}`)

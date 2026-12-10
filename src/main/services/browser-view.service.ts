@@ -1,10 +1,16 @@
 /** Browser page state and policy, independent of the guest's DOM host. */
 
-import { BrowserWindow, session, webContents as electronWebContents, type Session, type WebContents } from 'electron'
-import { browserHostManager, captureBrowserPage } from './browser-host'
+import { BrowserWindow, screen, session, webContents as electronWebContents, type Session, type WebContents } from 'electron'
+import { browserHostManager, captureBrowserPage, MainHostAttachError } from './browser-host'
 import { isUrlAllowedByPolicy } from './browser-policy.service'
-import { resolveUserAgent } from './user-agent-resolver'
+import { configureBrowserSession, resolveUserAgent } from './user-agent-resolver'
+import { randomUUID } from 'node:crypto'
+import { configureBrowserPopups, type BrowserTabRequest } from './browser-popup'
+import type { BrowserTabOpened } from '../../shared/types/browser-host'
+import { ensureBrowserCompatibility } from './browser-compatibility'
+import { TouchPointerController } from './browser-touch-pointer'
 import { getConfig, onBrowserConfigChange } from '../foundation/config.service'
+import { isServerMode } from '../foundation/runtime-mode'
 
 // ============================================
 // Types
@@ -31,6 +37,8 @@ export interface BrowserViewState {
    *  redirect block keeps the pre-redirect URL), so the overlay's
    *  "allow and retry" action needs the real target. */
   blockedUrl?: string
+  blockedPopupHost?: string
+  blockedPopupSequence?: number
 }
 
 export interface BrowserViewBounds {
@@ -40,19 +48,30 @@ export interface BrowserViewBounds {
   height: number
 }
 
+export interface BrowserPageOwner {
+  isActive(): boolean
+  reserve(viewId: string, background: boolean): void
+  ready(viewId: string): void
+  childOpened(viewId: string, openerViewId: string): boolean
+  release(viewId: string): void
+}
+
 export interface BrowserViewCreateOptions {
   /** Background-only pages cannot be displayed or transferred to the main host. */
   offscreen?: boolean
   /** Initial device emulation mode. Defaults to 'pc'. */
   deviceMode?: DeviceMode
+  /** Child documents inherit the caller's access and lifetime, not Canvas ownership. */
+  owner?: BrowserPageOwner
+  /** Referrer policy supplied by a native target-blank GET handoff. */
+  referrer?: Electron.Referrer
 }
 
 // ============================================
 // Constants
 // ============================================
 
-// Re-exported for backward compatibility with existing importers.
-export { CHROME_USER_AGENT, H5_USER_AGENT } from './user-agent-resolver'
+export { H5_USER_AGENT } from './user-agent-resolver'
 
 /**
  * Logical viewport width for H5 mode (iPhone 16 Pro Max points).
@@ -104,23 +123,41 @@ function buildBlockedMessage(url: string): string {
   }
 }
 
-function schemeOf(url: string): string {
-  try {
-    return new URL(url).protocol
-  } catch {
-    return ''
-  }
-}
+/** Upper bound on a navigation in server mode, see loadUrlBounded. */
+const LOAD_URL_TIMEOUT = 30_000
 
 /**
- * What a page may open in its own view: a web address from any page, a local
- * file only from a local page — the rule browsers apply. A popup is loaded by
- * the main process, which the renderer's own check never sees.
+ * loadURL() with an upper bound.
+ *
+ * loadURL resolves on did-finish-load, so its duration is whatever Chromium's
+ * network stack decides — minutes, for a single slow subresource, while the DOM
+ * the caller wanted has been readable since the first second. On timeout the
+ * load is stopped so the page settles on whatever already rendered, and the
+ * rejection travels the same path a real did-fail-load takes.
+ *
+ * Without a bound this is plain loadURL(). Only server mode passes one: there
+ * no person watches the spinner, so an agent would wait on the load for as long
+ * as Chromium does. The desktop keeps its existing unbounded wait.
  */
-export function popupTargetAllowed(target: string, opener: string): boolean {
-  const scheme = schemeOf(target)
-  if (scheme === 'http:' || scheme === 'https:' || target === 'about:blank') return true
-  return scheme === 'file:' && schemeOf(opener) === 'file:'
+async function loadUrlBounded(webContents: WebContents, url: string, timeoutMs?: number): Promise<void> {
+  if (timeoutMs === undefined) return webContents.loadURL(url)
+  let timer: NodeJS.Timeout | undefined
+  try {
+    await Promise.race([
+      webContents.loadURL(url),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`Load timed out after ${Math.round(timeoutMs / 1e3)}s: ${url}`)),
+          timeoutMs,
+        )
+      }),
+    ])
+  } catch (error) {
+    if (!webContents.isDestroyed() && webContents.isLoading()) webContents.stop()
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 function wasNavigationCancelled(error: unknown): boolean {
@@ -141,6 +178,7 @@ function navigationFailureDetails(error: unknown): unknown {
 class BrowserPageManager {
   private views = new Map<string, { webContents: WebContents }>()
   private pendingCreates = new Map<string, Promise<BrowserViewState>>()
+  private pageOwners = new Map<string, BrowserPageOwner>()
   private states: Map<string, BrowserViewState> = new Map()
   private mainWindow: BrowserWindow | null = null
   private activeViewId: string | null = null
@@ -150,6 +188,8 @@ class BrowserPageManager {
   private lastBounds: Map<string, BrowserViewBounds> = new Map()
 
   private destroyedListeners: Set<(viewId: string, webContentsId?: number) => void> = new Set()
+  private stateListeners: Set<(viewId: string) => void> = new Set()
+  private userInputListeners: Set<(viewId: string) => void> = new Set()
 
   // Debounce timers for state change events
   // This prevents flooding the renderer with too many IPC messages during rapid navigation
@@ -167,6 +207,33 @@ class BrowserPageManager {
   // every open page to reload.
   private lastAppliedUserAgent: string | undefined
 
+  /** Owns the window-wide mouse-as-touch switch for H5 pages (see browser-touch-pointer.ts). */
+  private touchPointer = new TouchPointerController({
+    getPageBounds: () => {
+      const viewId = this.displayedViewId
+      const state = viewId ? this.states.get(viewId) : undefined
+      const bounds = viewId ? this.lastBounds.get(viewId) : undefined
+      if (!viewId || !state || !bounds || state.deviceMode !== 'h5' || state.blockedByPolicy) return null
+      return this.resolveBounds(viewId, bounds)
+    },
+    getHost: () => {
+      const win = this.mainWindow
+      if (!win || win.isDestroyed() || win.webContents.isDestroyed() || win.isMinimized()) return null
+      const content = win.getContentBounds()
+      return { x: content.x, y: content.y, zoom: win.webContents.getZoomFactor(), focused: win.isFocused() }
+    },
+    getCursor: () => screen.getCursorScreenPoint(),
+    setEmit: async enabled => {
+      const wc = this.mainWindow && !this.mainWindow.isDestroyed() ? this.mainWindow.webContents : null
+      if (!wc || wc.isDestroyed()) return
+      if (!wc.debugger.isAttached()) wc.debugger.attach('1.3')
+      await wc.debugger.sendCommand('Emulation.setEmitTouchEventsForMouse', {
+        enabled,
+        configuration: enabled ? 'mobile' : 'desktop',
+      })
+    },
+  })
+
   /**
    * Initialize the manager with the main window
    */
@@ -178,8 +245,14 @@ class BrowserPageManager {
 
     // Clean up views when window is closed
     mainWindow.on('closed', () => {
+      this.touchPointer.stop()
       this.destroyAll()
     })
+    const syncTouchPointer = () => this.touchPointer.sync()
+    mainWindow.on('focus', syncTouchPointer)
+    mainWindow.on('blur', syncTouchPointer)
+    mainWindow.on('minimize', syncTouchPointer)
+    mainWindow.on('restore', syncTouchPointer)
 
     // Issue #124: apply a newly-saved custom User-Agent to all active views
     // immediately, without requiring a page reload or app restart. Only fires
@@ -206,20 +279,21 @@ class BrowserPageManager {
    * `setDeviceMode()`, which also reloads after changing the UA.
    */
   applyUserAgentToAll(customUserAgent: string | undefined): void {
+    const browserSession = session.fromPartition('persist:browser')
+    configureBrowserSession(browserSession, customUserAgent)
+    const modes = new Map<number, DeviceMode>()
     for (const [viewId, view] of this.views) {
       const state = this.states.get(viewId)
-      if (!state || view.webContents.isDestroyed()) continue
+      if (state && !view.webContents.isDestroyed()) modes.set(view.webContents.id, state.deviceMode)
+    }
+    for (const contents of electronWebContents.getAllWebContents()) {
+      if (contents.isDestroyed() || contents.session !== browserSession) continue
       try {
-        view.webContents.setUserAgent(
-          resolveUserAgent(customUserAgent, state.deviceMode)
-        )
-        // Reload: setUserAgent() updates HTTP headers but navigator.userAgent
-        // is cached at page-init (see method JSDoc).
-        if (state.url && state.url !== 'about:blank') {
-          view.webContents.reload()
-        }
-      } catch (e) {
-        console.error(`[Browser] Failed to apply UA to view ${viewId}:`, e)
+        contents.setUserAgent(resolveUserAgent(customUserAgent, modes.get(contents.id) ?? 'pc'))
+        const url = contents.getURL()
+        if (url && url !== 'about:blank' && !url.startsWith('data:')) contents.reload()
+      } catch (error) {
+        console.error('[Browser] Failed to apply browser identity', { webContentsId: contents.id }, navigationFailureDetails(error))
       }
     }
   }
@@ -248,11 +322,18 @@ class BrowserPageManager {
       isDevToolsOpen: false,
       deviceMode,
     }
+    if (options?.owner && !options.owner.isActive()) throw new Error('Browser page owner was released')
     this.states.set(viewId, state)
+    if (options?.owner) {
+      this.pageOwners.set(viewId, options.owner)
+      options.owner.reserve(viewId, options.offscreen ?? false)
+    }
     let promise!: Promise<BrowserViewState>
     promise = Promise.resolve().then(async () => {
       try {
         if (this.states.get(viewId) !== state) throw new Error('Browser page closed before creation')
+        const customUserAgent = getConfig().browser?.userAgent
+        configureBrowserSession(session.fromPartition('persist:browser'), customUserAgent)
         const webContents = await browserHostManager.create(viewId, options?.offscreen ?? false)
         if (this.states.get(viewId) !== state || webContents.isDestroyed()) {
           throw new Error('Browser page closed during creation')
@@ -262,11 +343,30 @@ class BrowserPageManager {
         webContents.once('destroyed', () => {
           if (this.views.get(viewId) === view) this.cleanupStaleView(viewId)
         })
-        webContents.setUserAgent(resolveUserAgent(getConfig().browser?.userAgent, deviceMode))
+        configureBrowserSession(webContents.session, customUserAgent)
+        webContents.setUserAgent(resolveUserAgent(customUserAgent, deviceMode))
         webContents.setZoomFactor(state.zoomLevel)
         this.bindEvents(viewId, view)
+        configureBrowserPopups(webContents, {
+          visible: !options?.offscreen,
+          canOpenTab: () => this.pageOwners.get(viewId)?.isActive() ?? browserHostManager.isVisible(viewId),
+          openTab: request => this.openWebsiteTab(viewId, request, options?.offscreen ?? false),
+          onBlocked: target => this.reportBlockedPopup(viewId, target),
+        })
+        try {
+          await ensureBrowserCompatibility(webContents)
+        } catch (error) {
+          console.warn('[Browser] Compatibility setup failed; continuing without optional APIs', { viewId, errorType: error instanceof Error ? error.name : typeof error })
+        }
+        if (webContents.isDestroyed() || this.states.get(viewId) !== state || options?.owner?.isActive() === false) throw new Error('Browser page closed during compatibility setup')
+        try {
+          options?.owner?.ready(viewId)
+        } catch (error) {
+          this.pageOwners.delete(viewId)
+          throw error
+        }
         if (url) {
-          void webContents.loadURL(url).catch(error => {
+          void webContents.loadURL(url, options?.referrer ? { httpReferrer: options.referrer } : undefined).catch(error => {
             if (webContents.isDestroyed() || this.states.get(viewId) !== state || wasNavigationCancelled(error)) return
             console.warn('[Browser] Initial navigation failed', { viewId }, navigationFailureDetails(error))
           })
@@ -275,6 +375,7 @@ class BrowserPageManager {
         return state
       } catch (error) {
         if (this.states.get(viewId) === state) this.destroy(viewId)
+        else this.pageOwners.delete(viewId)
         console.warn('[Browser] Page creation failed', { viewId }, error)
         throw error
       } finally {
@@ -283,6 +384,50 @@ class BrowserPageManager {
     })
     this.pendingCreates.set(viewId, promise)
     return promise
+  }
+
+  private async openWebsiteTab(openerViewId: string, request: BrowserTabRequest, offscreen: boolean): Promise<void> {
+    const opener = this.views.get(openerViewId)
+    if (!opener || opener.webContents.isDestroyed()) throw new Error('Browser opener is unavailable')
+    const owner = this.pageOwners.get(openerViewId)
+    if (owner?.isActive() === false) throw new Error('Browser page owner was released')
+    const viewId = `browser-${randomUUID()}`
+    const deviceMode = this.states.get(openerViewId)?.deviceMode
+    if (!isUrlAllowedByPolicy(request.url)) {
+      this.reportBlockedPopup(openerViewId, request.url)
+      throw new Error('Browser tab refused by navigation policy')
+    }
+    let childOffscreen = offscreen
+    let state: BrowserViewState
+    try {
+      state = await this.create(viewId, request.url, { offscreen: childOffscreen, deviceMode, owner, referrer: request.referrer })
+    } catch (error) {
+      if (offscreen || !(error instanceof MainHostAttachError) || owner?.isActive() === false) throw error
+      childOffscreen = true
+      state = await this.create(viewId, request.url, { offscreen: true, deviceMode, owner, referrer: request.referrer })
+    }
+    if (this.views.get(openerViewId) !== opener || owner?.isActive() === false) {
+      this.destroy(viewId)
+      throw new Error('Browser opener closed during tab creation')
+    }
+    const contents = this.getWebContents(viewId)
+    if (!contents) throw new Error('Browser tab closed during creation')
+    this.updateState(viewId, { url: request.url, isLoading: true })
+    if (childOffscreen || owner?.childOpened(viewId, openerViewId)) return
+    if (this.mainWindow && !this.mainWindow.isDestroyed() && !this.mainWindow.webContents.isDestroyed()) {
+      const opened: BrowserTabOpened = { viewId, openerViewId, url: request.url, title: state.title, background: request.background, borrowed: !!owner }
+      this.mainWindow.webContents.send('browser:tab-opened', opened)
+    }
+  }
+
+  private reportBlockedPopup(viewId: string, target: string): void {
+    const state = this.states.get(viewId)
+    if (!state || !browserHostManager.isVisible(viewId)) return
+    let hostname: string
+    try { hostname = new URL(target).hostname } catch { return }
+    if (!hostname) return
+    this.updateState(viewId, { blockedPopupHost: hostname, blockedPopupSequence: (state.blockedPopupSequence ?? 0) + 1 })
+    this.emitStateChangeImmediate(viewId)
   }
 
   show(viewId: string, bounds: BrowserViewBounds): boolean {
@@ -297,6 +442,7 @@ class BrowserPageManager {
     if (result) {
       this.activeViewId = viewId
       this.displayedViewId = viewId
+      this.touchPointer.sync()
     }
     return result
   }
@@ -306,6 +452,7 @@ class BrowserPageManager {
     const result = this.applyBounds(viewId, this.lastBounds.get(viewId) ?? { x: 0, y: 0, width: 1280, height: 720 }, false)
     if (this.activeViewId === viewId) this.activeViewId = null
     if (this.displayedViewId === viewId) this.displayedViewId = null
+    this.touchPointer.sync()
     return result
   }
 
@@ -314,10 +461,43 @@ class BrowserPageManager {
     return browserHostManager.isVisible(viewId)
   }
 
+  releaseOwner(viewId: string, owner: BrowserPageOwner): void {
+    if (this.pageOwners.get(viewId) === owner) this.pageOwners.delete(viewId)
+  }
+
   /** Subscribe to view destruction, whichever path destroyed it. Returns an unsubscribe. */
   onViewDestroyed(listener: (viewId: string, webContentsId?: number) => void): () => void {
     this.destroyedListeners.add(listener)
     return () => this.destroyedListeners.delete(listener)
+  }
+
+  /**
+   * Subscribe to a view's state changes (url, title, loading), debounced like the
+   * renderer's. Fires without a main window, so server mode hears them too.
+   */
+  onViewStateChanged(listener: (viewId: string) => void): () => void {
+    this.stateListeners.add(listener)
+    return () => this.stateListeners.delete(listener)
+  }
+
+  /**
+   * Subscribe to a person operating a page through a path other than its own
+   * window, such as a remote live view, so an AI working the same page knows
+   * its last look is stale.
+   */
+  onUserInput(listener: (viewId: string) => void): () => void {
+    this.userInputListeners.add(listener)
+    return () => this.userInputListeners.delete(listener)
+  }
+
+  noteUserInput(viewId: string): void {
+    for (const listener of this.userInputListeners) {
+      try {
+        listener(viewId)
+      } catch (error) {
+        console.error(`[Browser] user-input listener failed for ${viewId}:`, error)
+      }
+    }
   }
 
   private emitViewDestroyed(viewId: string, webContentsId?: number, reason: 'closed' | 'lost' = 'closed') {
@@ -344,9 +524,11 @@ class BrowserPageManager {
   }
 
   /**
-   * Navigate to a URL
+   * Navigate to a URL. `timeoutMs` bounds the load (see loadUrlBounded); in
+   * server mode it defaults to LOAD_URL_TIMEOUT, so a caller that waits longer
+   * should say so, or the navigation gives up before the caller does.
    */
-  async navigate(viewId: string, input: string): Promise<boolean> {
+  async navigate(viewId: string, input: string, timeoutMs = isServerMode() ? LOAD_URL_TIMEOUT : undefined): Promise<boolean> {
     const view = this.views.get(viewId)
     if (!view) return false
 
@@ -379,7 +561,13 @@ class BrowserPageManager {
     }
 
     try {
-      await view.webContents.loadURL(url)
+      try {
+        await ensureBrowserCompatibility(view.webContents)
+      } catch (error) {
+        console.warn('[Browser] Compatibility setup failed; continuing navigation without optional APIs', { viewId, errorType: error instanceof Error ? error.name : typeof error })
+      }
+      if (this.views.get(viewId) !== view || view.webContents.isDestroyed()) return false
+      await loadUrlBounded(view.webContents, url, timeoutMs)
 
       return true
     } catch (error) {
@@ -565,14 +753,18 @@ class BrowserPageManager {
     this.states.delete(viewId)
     this.lastBounds.delete(viewId)
     this.pendingCreates.delete(viewId)
+    const owner = this.pageOwners.get(viewId)
+    this.pageOwners.delete(viewId)
     browserHostManager.destroy(viewId)
 
     if (this.activeViewId === viewId) {
       this.activeViewId = null
     }
     if (this.displayedViewId === viewId) this.displayedViewId = null
+    this.touchPointer.sync()
 
     this.emitViewDestroyed(viewId, view?.webContents.id)
+    owner?.release(viewId)
   }
 
   /**
@@ -631,8 +823,17 @@ class BrowserPageManager {
         error: undefined,
         blockedByPolicy: false,
         blockedUrl: undefined,
+        blockedPopupHost: undefined,
       })
       // Use immediate emit for navigation start - user needs to see loading indicator
+      this.emitStateChangeImmediate(viewId)
+    })
+
+    // The attachment page's late did-finish-load can arrive after the real
+    // navigation started, so only did-stop-loading may clear the loading flag.
+    wc.on('did-stop-loading', () => {
+      if (!isCurrent()) return
+      this.updateState(viewId, { isLoading: false })
       this.emitStateChangeImmediate(viewId)
     })
 
@@ -641,7 +842,6 @@ class BrowserPageManager {
       if (!isCurrent()) return
       removeAttachmentHistory()
       this.updateState(viewId, {
-        isLoading: false,
         canGoBack: wc.navigationHistory.canGoBack(),
         canGoForward: wc.navigationHistory.canGoForward(),
         error: undefined,
@@ -705,28 +905,6 @@ class BrowserPageManager {
       this.emitStateChange(viewId) // debounced
     })
 
-    // Handle new window requests - open in same view (with policy check)
-    wc.setWindowOpenHandler(({ url }) => {
-      if (!isCurrent()) return { action: 'deny' }
-      if (!popupTargetAllowed(url, wc.getURL())) {
-        console.warn('[Browser] Popup to a local address refused', { viewId, scheme: schemeOf(url) })
-        return { action: 'deny' }
-      }
-      if (isUrlAllowedByPolicy(url)) {
-        void wc.loadURL(url).catch(error => {
-          if (!isCurrent()) return
-          if (wasNavigationCancelled(error)) return
-          console.warn('[Browser] Popup navigation failed', { viewId }, navigationFailureDetails(error))
-          this.updateState(viewId, { error: (error as Error).message, isLoading: false })
-          this.emitStateChangeImmediate(viewId)
-        })
-      } else {
-        this.updateState(viewId, { error: buildBlockedMessage(url), blockedByPolicy: true, blockedUrl: url })
-        this.emitStateChangeImmediate(viewId)
-      }
-      return { action: 'deny' }
-    })
-
     // Handle external protocol links & browser policy
     wc.on('will-navigate', (event, url) => {
       if (!isCurrent()) { event.preventDefault(); return }
@@ -784,7 +962,9 @@ class BrowserPageManager {
     const contents = this.views.get(viewId)?.webContents
     // Standard webviews inherit host zoom; page zoom must remain independent of UI scale.
     if (contents && !contents.isDestroyed() && state && contents.getZoomFactor() !== state.zoomLevel) contents.setZoomFactor(state.zoomLevel)
-    return browserHostManager.present(viewId, this.resolveBounds(viewId, bounds), visible && !state?.blockedByPolicy, state?.deviceMode === 'h5' ? H5_VIEWPORT_WIDTH : undefined)
+    const presented = browserHostManager.present(viewId, this.resolveBounds(viewId, bounds), visible && !state?.blockedByPolicy, state?.deviceMode === 'h5' ? H5_VIEWPORT_WIDTH : undefined)
+    this.touchPointer.sync()
+    return presented
   }
 
   /**
@@ -828,11 +1008,19 @@ class BrowserPageManager {
    */
   private doEmitStateChange(viewId: string) {
     const state = this.states.get(viewId)
-    if (state && this.mainWindow && !this.mainWindow.isDestroyed()) {
+    if (!state) return
+    if (this.mainWindow && !this.mainWindow.isDestroyed()) {
       this.mainWindow.webContents.send('browser:state-change', {
         viewId,
         state: { ...state },
       })
+    }
+    for (const listener of this.stateListeners) {
+      try {
+        listener(viewId)
+      } catch (error) {
+        console.error(`[Browser] view-state listener failed for ${viewId}:`, error)
+      }
     }
   }
 
@@ -887,6 +1075,8 @@ class BrowserPageManager {
     }
     if (!this.states.has(viewId)) return
     const contentsId = this.views.get(viewId)?.webContents.id
+    const owner = this.pageOwners.get(viewId)
+    this.pageOwners.delete(viewId)
     this.pendingCreates.delete(viewId)
     this.views.delete(viewId)
     this.states.delete(viewId)
@@ -895,7 +1085,9 @@ class BrowserPageManager {
       this.activeViewId = null
     }
     if (this.displayedViewId === viewId) this.displayedViewId = null
+    this.touchPointer.sync()
     this.emitViewDestroyed(viewId, contentsId, 'lost')
+    owner?.release(viewId)
   }
 
   // ============================================
@@ -965,7 +1157,7 @@ class BrowserPageManager {
    *   - Emulation.setDeviceMetricsOverride (viewport + mobile flag)
    *   - WebContents.setUserAgent          (UA string)
    *   - Emulation.setTouchEmulationEnabled
-   *   - Emulation.setEmitTouchEventsForMouse
+   *   - (mouse-as-touch is scoped to the cursor by TouchPointerController)
    *   - Emulation.setEmulatedMedia        (hover:none / pointer:coarse for h5)
    *
    * Then reloads the page so the server sees the new UA on the next request
@@ -990,6 +1182,7 @@ class BrowserPageManager {
       state.deviceMode = mode
       const bounds = this.lastBounds.get(viewId)
       if (bounds) this.applyBounds(viewId, bounds)
+      this.touchPointer.sync()
       this.emitStateChangeImmediate(viewId)
 
       // 4. Reload so the server receives the new UA and the page re-renders
@@ -1030,10 +1223,9 @@ class BrowserPageManager {
         enabled: isH5,
         maxTouchPoints: isH5 ? 5 : 0,
       })
-      await wc.debugger.sendCommand('Emulation.setEmitTouchEventsForMouse', {
-        enabled: isH5,
-        configuration: isH5 ? 'mobile' : 'desktop',
-      })
+      // Mouse-as-touch is NOT set here: Chromium applies it to the whole Halo
+      // window, so TouchPointerController turns it on only while the cursor is
+      // over this page.
 
       // CSS media features — hover and pointer must be set explicitly;
       // they are NOT automatically updated by setDeviceMetricsOverride.
@@ -1060,7 +1252,23 @@ class BrowserPageManager {
 // Singleton instance
 export const browserViewManager = new BrowserPageManager()
 
+/** The shared session every built-in browser page uses: its cookies, storage and network. */
+export function getBrowserSession(): Electron.Session {
+  return session.fromPartition('persist:browser')
+}
+
 let browserDataCleanup: Promise<void> | null = null
+const restoresAfterClear = new Set<() => Promise<void>>()
+const RESTORE_AFTER_CLEAR_MS = 10_000
+
+/**
+ * Puts back what Halo itself keeps in the shared browser (not the person's
+ * own browsing) after its data is cleared, before open pages reload.
+ */
+export function onBrowserDataCleared(restore: () => Promise<void>): () => void {
+  restoresAfterClear.add(restore)
+  return () => { restoresAfterClear.delete(restore) }
+}
 
 /** Clears only the shared browser session; concurrent callers share completion or failure. */
 export function clearBrowserData(): Promise<void> {
@@ -1070,6 +1278,15 @@ export function clearBrowserData(): Promise<void> {
     const browserSession = session.fromPartition('persist:browser')
     await browserSession.clearStorageData()
     await browserSession.clearCache()
+    await Promise.all([...restoresAfterClear].map(restore => new Promise<void>(resolve => {
+      const timer = setTimeout(() => {
+        console.warn('[Browser] Restoring after clearing browser data is still running; pages reload without waiting')
+        resolve()
+      }, RESTORE_AFTER_CLEAR_MS)
+      restore().catch(error => {
+        console.warn('[Browser] Could not restore after clearing browser data', { message: error instanceof Error ? error.message : String(error) })
+      }).finally(() => { clearTimeout(timer); resolve() })
+    })))
     // A page left running keeps its session in memory and would write the
     // cleared cookies/storage straight back, so every open page starts over.
     const reloaded = browserViewManager.reloadSessionPages(browserSession)

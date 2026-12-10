@@ -39,6 +39,38 @@ import type { CapabilityPolicy } from '../apps/capability-policy'
  */
 export type GuestPolicy = CapabilityPolicy
 
+/** Metadata of the IM chat a turn runs in. */
+export interface ImSessionContext {
+  /** IM channel type (e.g. 'wecom-bot') */
+  channel: string
+  /** Chat type */
+  chatType: 'direct' | 'group'
+  /** Display name for the session (customName > chatName > chatId) */
+  displayName: string
+  /** Composite session ID: instanceId:chatId (used in notify_bot directory) */
+  sessionId: string
+  /** Sender identity for direct chats */
+  senderIdentity?: { id: string; name: string }
+}
+
+/**
+ * Per-message permission context of an IM sender.
+ *
+ * Updated on every inbound dispatch — always reflects the latest sender.
+ */
+export interface ImPermissionContext {
+  /** Platform-side user ID of the message sender */
+  senderId: string
+  /** Display name of the sender */
+  senderName: string
+  /** Whether this sender is in the channel instance's owners list */
+  isOwner: boolean
+  /** Resolved guest policy (from channel instance config). Only meaningful when !isOwner. */
+  guestPolicy?: GuestPolicy
+  /** Owner user IDs for security prompt injection. Present when owners are configured. */
+  ownerIds?: string[]
+}
+
 // ============================================
 // ImChannelInstanceConfig (Persisted)
 // ============================================
@@ -674,6 +706,8 @@ export interface ImChannelInstanceStatus {
  * detail page (AppNotifyChannelsSection).
  */
 export interface ImSessionRecord {
+  /** Persistent context incarnation; reset or recipient changes invalidate delayed work. */
+  contextId?: string
   /** Archive address; independent of the external delivery channel. */
   teamContext?: { teamId: string; epochId: string }
   /** Associated digital human (App) ID */
@@ -711,6 +745,17 @@ export interface ImSessionRecord {
    * Unlike displayName, this IS overwritten as fresher lookups succeed.
    */
   resolvedName?: string
+  /**
+   * The owner's own Halo chats (`'native'`/`'local'` sources) only: the title
+   * the conversation takes once from the owner's first message that names
+   * something, by the rule a space conversation uses (`shared/conversation-title`).
+   * Messages from other conversations and later messages change only
+   * {@link lastMessage}; `customName` still comes first. Empty while untitled;
+   * absent until a message is registered after the chat is created or cleared,
+   * which is how a chat kept from before titles is told apart and keeps the
+   * preview it was listed under.
+   */
+  title?: string
   /** Most recent message sender name */
   lastSender?: string
   /** Most recent message preview (truncated to 50 chars) */

@@ -30,7 +30,7 @@ import { ChatCapsule } from '../components/layout/ChatCapsule'
 import { SpaceSelector } from '../components/layout/SpaceSelector'
 import { MobileOverflowMenu } from '../components/layout/MobileOverflowMenu'
 import { HeaderMoreMenu } from '../components/layout/HeaderMoreMenu'
-import { CanvasTableOpener, CanvasToggleButton, ContentCanvas, TerminalCloseGuard, viewerBringsFileList } from '../components/canvas'
+import { CanvasTableOpener, CanvasToggleButton, ContentCanvas, CanvasCloseGuard, viewerBringsFileList } from '../components/canvas'
 import { GoalCanvasSupport } from '../components/goal'
 import { ReferenceLayer } from '../components/references'
 import { GitBashWarningBanner } from '../components/setup/GitBashWarningBanner'
@@ -272,6 +272,9 @@ export function SpacePage() {
       if (pendingNav) {
         useChatStore.setState({ pendingPulseNavigation: null })
         useChatStore.getState().selectConversation(pendingNav)
+      } else if (spaceState.selectedAppChat) {
+        // Same-space links select the digital human before this page mounts.
+        return
       } else if (spaceState.conversations.length > 0) {
         // If no conversation selected, select the first one
         if (!spaceState.currentConversationId) {
@@ -363,10 +366,10 @@ export function SpacePage() {
   return (
     <CanvasTableOpener>
       <div className="h-full w-full flex flex-col">
-        {/* Terminal pty close policy — mounted here (not in the canvas) so it stays
-            active for closeAll/space-switch teardown even when the canvas is
-            collapsed. Renders its prompt via a portal; no layout footprint. */}
-        <TerminalCloseGuard />
+        {/* What closing tabs ends — mounted here (not in the canvas) so it holds
+            while the canvas is collapsed. Renders its question via a portal; no
+            layout footprint. */}
+        <CanvasCloseGuard />
         <GoalCanvasSupport />
         {/* Selections in the canvas and the chat become cards in this conversation's composer. */}
         <ReferenceLayer
@@ -437,6 +440,9 @@ export function SpacePage() {
                 </button>
               </div>
 
+              {/* Mobile: the way back to collapsed tabs, the same handle as the desktop's edge one */}
+              {isMobile && <CanvasToggleButton placement="header" />}
+
               <HeaderMoreMenu />
 
               {/* Mobile: overflow menu collapses model/search/settings */}
@@ -456,11 +462,12 @@ export function SpacePage() {
         {/* Main content */}
         <div ref={mainRowRef} className="flex-1 flex overflow-hidden">
           {/* Conversation list sidebar - always visible on desktop (prototype has
-              no "fully hidden" state, only the canvas-open narrow one); width
-              drag-resize and the canvas-open collapse still apply. Unmounted
-              when the canvas is maximized (matches the chat view) or on mobile. */}
+              no "fully hidden" state, only the narrow icon strip, which it
+              starts as beside an open canvas); the list keeps its own width and
+              fold choices. Unmounted when the canvas is maximized (matches the
+              chat view) or on mobile. */}
           {!isMobile && !isCanvasMaximized && (
-            <ConversationList collapsed={isCanvasOpen} />
+            <ConversationList canvasOpen={isCanvasOpen} />
           )}
 
           {/* Desktop Layout */}

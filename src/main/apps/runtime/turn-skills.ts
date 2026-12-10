@@ -18,16 +18,25 @@
  * asking — run the tools its `allowed-tools` pre-approve for the rest of the
  * turn, run its own hooks, run itself as a sub-agent — must already be within
  * the policy, or the skill does not load.
+ *
+ * The skill Halo installed for a command-line tool is the exception to the
+ * skill list: it only tells how to run a command, and every command is still
+ * judged as one, so it loads whenever the turn may run commands, listed or
+ * not. Only a folder whose files are exactly what Halo wrote counts, and a
+ * skill of the same name that is not granted still blocks the name. A tool
+ * that runs with the owner's organization sign-in is the exception to that:
+ * its skill never loads for someone else's request, listed or not.
  */
 
 import { parse as parseYaml } from 'yaml'
-import { allowsSkill, canonicalBuiltinTool } from '../../../shared/apps/capability-policy'
+import { SKILL_TOOL, allowsBuiltin, allowsSkill, canonicalBuiltinTool, resolveBashAccess } from '../../../shared/apps/capability-policy'
 import type { CapabilityMode, CapabilityPolicy } from '../../../shared/apps/capability-policy'
 import type { AvailableSkill } from '../../../shared/apps/app-types'
+import { toSkillDirName } from '../../../shared/skill-naming'
 
 /** A skill the engine can load for this turn. */
 export interface TurnSkill {
-  /** Its folder name: what the engine registers it as, and what a policy lists */
+  /** Its registered command name; older callers may still supply a folder name. */
   dirName: string
   /** Its frontmatter name, which the engine answers to as well */
   name: string
@@ -37,6 +46,8 @@ export interface TurnSkill {
   granted: boolean
   /** Why it may not load here even so, or null */
   refusal: string | null
+  /** The skill Halo installed for a command-line tool */
+  tool?: boolean
 }
 
 export interface TurnSkillAccess {
@@ -62,12 +73,57 @@ export interface SkillCeiling {
   hooked: readonly string[]
 }
 
-/** The skills of this turn: which are granted, and which of those still cannot load. */
+/**
+ * Whether a turn may load command-line tool skills: it may run commands under
+ * the policy, and the session does not withhold the shell altogether.
+ */
+export function allowsToolSkills(
+  policy: CapabilityPolicy | undefined,
+  mode: CapabilityMode,
+  disallowed: readonly string[]
+): boolean {
+  return resolveBashAccess(policy, mode).scope !== 'none'
+    && !disallowed.some(entry => !entry.includes('(') && canonicalBuiltinTool(entry) === 'Bash')
+}
+
+/** Told to the model when it asks for a skill whose tool runs with the owner's organization sign-in. */
+const OWNER_SIGN_IN_SKILL = 'runs with the owner\'s organization sign-in, which is never lent to someone else\'s request, however much else it may use.'
+
+/**
+ * Why a skill may not load in a turn serving someone other than the owner, or
+ * null: it is among `withheld`, by either name the engine answers to.
+ */
+export function withheldSkillRefusal(withheld: readonly Pick<TurnSkill, 'dirName' | 'name'>[], input: Record<string, unknown>): string | null {
+  const raw = typeof input.skill === 'string' ? input.skill.trim() : ''
+  const requested = raw.startsWith('/') ? raw.slice(1) : raw
+  const skill = withheld.find(item => item.dirName === requested || item.name === requested)
+  return skill ? `The skill "${requested}" ${OWNER_SIGN_IN_SKILL}` : null
+}
+
+/** Whether a message would run, as a command, a skill among `withheld`. */
+export function opensWithWithheldSkill(text: string, withheld: readonly Pick<TurnSkill, 'dirName' | 'name'>[]): boolean {
+  const command = /^\/(\S+)/.exec(text.trimStart())?.[1]
+  return !!command && withheld.some(skill => skill.dirName === command || skill.name === command)
+}
+
+/** Whether any command-line tool skill may load this turn. */
+export function grantsToolSkill(access: TurnSkillAccess | undefined): boolean {
+  return !!access?.skills.some(skill => skill.tool && skill.granted)
+}
+
+/**
+ * Which skills are granted and which of those still cannot load.
+ * `toolSkillFolders` are the folders of the command-line tool skills Halo
+ * manages; the skills in them follow {@link allowsToolSkills} instead of the
+ * skill list. The skills in `withheldToolFolders` never load.
+ */
 export function turnSkillAccess(
   available: readonly AvailableSkill[],
   policy: CapabilityPolicy | undefined,
   mode: CapabilityMode,
-  ceiling: SkillCeiling
+  ceiling: SkillCeiling,
+  toolSkillFolders: readonly string[] = [],
+  withheldToolFolders: readonly string[] = []
 ): TurnSkillAccess {
   const allowed = new Set(ceiling.allowedRules.map(normalizeRule))
   const denied = new Set(ceiling.disallowed.filter(entry => !entry.includes('(')).map(canonicalBuiltinTool))
@@ -79,8 +135,38 @@ export function turnSkillAccess(
     return content !== undefined && allowed.has(`${tool}(${content})`)
   }
 
+  const legacyNames = new Map<string, Set<string>>()
+  if (policy?.allowedSkills) {
+    for (const skill of available) {
+      const alias = toSkillDirName(skill.dirName)
+      const names = legacyNames.get(alias) ?? new Set<string>()
+      names.add(skill.dirName)
+      legacyNames.set(alias, names)
+    }
+  }
+  // Without the skill tool itself only command-line tool skills may load.
+  const skillTool = allowsBuiltin(policy, SKILL_TOOL, mode)
+  const toolFolders = new Set(toolSkillFolders)
+  const withheld = new Set(withheldToolFolders)
+  const commands = toolFolders.size > 0 && allowsToolSkills(policy, mode, ceiling.disallowed)
   const skills = available.map((skill): TurnSkill => {
-    const granted = allowsSkill(policy, skill.dirName, mode)
+    if (withheld.has(skill.path)) {
+      return { dirName: skill.dirName, name: skill.name, path: skill.path, granted: false, refusal: null, tool: true }
+    }
+    if (toolFolders.has(skill.path)) {
+      return {
+        dirName: skill.dirName,
+        name: skill.name,
+        path: skill.path,
+        granted: commands,
+        refusal: commands ? preApprovalRefusal(skill, covered, allowed) : null,
+        tool: true,
+      }
+    }
+    const exact = policy?.allowedSkills?.includes(skill.dirName)
+    const unambiguous = legacyNames.get(toSkillDirName(skill.dirName))?.size === 1
+    const granted = skillTool && allowsSkill(policy, skill.dirName, mode)
+      && (policy?.allowedSkills === undefined || exact || unambiguous)
     return {
       dirName: skill.dirName,
       name: skill.name,
@@ -168,8 +254,8 @@ function preApprovalRefusal(
   if (hasContent(frontmatter.hooks) && !allowed.has('Bash')) {
     reasons.push('it runs commands of its own (hooks), and running any command is not allowed for this request')
   }
-  if (frontmatter.context === 'fork' && !allowed.has('Agent')) {
-    reasons.push('it runs as a sub-agent, which this request is not allowed')
+  if (frontmatter.context === 'fork') {
+    return `The skill "${skill.dirName}" requires a native fork, which this application does not run. Remove its fork setting and load the skill in the current conversation or a host collaborator.`
   }
   if (reasons.length === 0) return null
   return `The skill "${skill.dirName}" cannot run here: ${reasons.join('; ')}. ` +

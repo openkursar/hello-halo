@@ -29,18 +29,23 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
 
+const teamAuthority = vi.hoisted(() => ({
+  store: null as import('../../../../../src/main/apps/team/store').TeamStore | null,
+  participants: null as ReturnType<typeof import('../../../../../src/main/apps/team/participant-service').createParticipantService> | null,
+}))
+vi.mock('../../../../../src/main/apps/team', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../../../src/main/apps/team')>()),
+  getTeamService: () => teamAuthority.participants ? { participants: teamAuthority.participants, getCollaborationScope: () => null, disposePrivateCollaborations: async () => {} } : null,
+  getTeamStore: () => teamAuthority.store,
+}))
+
 // ============================================
 // Captured turns (hoisted: the mocks below write into them)
 // ============================================
 
-interface ToolDef {
-  name: string
-  handler: (input: Record<string, unknown>) => Promise<{ content?: Array<{ text: string }>; isError?: boolean }>
-}
-
 interface CapturedServer {
   context: Record<string, any>
-  server: { tools: ToolDef[] }
+  server: import('../../../../../src/main/services/agent/mcp/types').SdkMcpServerConfig
 }
 
 /** One turn as the engine received it. */
@@ -169,13 +174,14 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 
 vi.mock('../../../../../src/main/services/agent/resolved-sdk', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../../../src/main/services/agent/resolved-sdk')>()),
+  getDefaultEngine: () => 'anthropic', getStartupEngine: () => 'anthropic',
+  resolveDefaultEngine: async () => 'anthropic', ensureEngineAvailable: async () => {},
   getEngineCapabilities: () => h.engine,
-  // The team tools and the report tool keep their handlers, so a turn can call them.
-  tool: (name: string, description: string, inputSchema: unknown, handler: unknown) => ({ name, description, inputSchema, handler }),
-  createSdkMcpServer: (options: { name: string; tools?: unknown[] }) => ({ name: options.name, tools: options.tools ?? [], _isMcpServer: true }),
+  ...(await import('../../../../../src/main/services/agent/mcp/sdk-server')),
 }))
 
 vi.mock('../../../../../src/main/services/agent/session-manager', () => ({
+  getSessionEngineId: () => undefined, isSessionBusy: () => false,
   activeSessions: new Map(),
   hasPendingSessionInput: () => false,
   v2Sessions: new Map(),
@@ -206,6 +212,7 @@ vi.mock('../../../../../src/main/services/agent/control', () => ({
 // A round settles as soon as its message reaches the engine: these tests ask
 // what a turn was allowed to do, not how its reply streams back.
 vi.mock('../../../../../src/main/apps/runtime/app-chat-sink', () => ({
+  bindAppChatEngine: vi.fn(),
   onAppChatRoundChange: () => () => {},
   getAppChatSink: (opts: { conversationId: string }) => h.sinkFor(opts.conversationId),
   peekAppChatSink: (conversationId: string) => h.sinkFor(conversationId),
@@ -222,7 +229,7 @@ vi.mock('../../../../../src/main/apps/runtime/team/team-tools', async (importOri
       const server = actual.createTeamMcpServer(context)
       h.teamTools.set(`app-chat:${context.callerAppId}:team:${context.teamId}:${context.epochId}`, {
         context: context as unknown as Record<string, any>,
-        server: server as { tools: ToolDef[] },
+        server,
       })
       return server
     },
@@ -237,7 +244,7 @@ vi.mock('../../../../../src/main/apps/runtime/report-tool', async (importOrigina
       const server = actual.createReportToolServer(...args)
       h.reports.set(args[1].sessionKey ?? '', {
         context: args[1] as unknown as Record<string, any>,
-        server: server as { tools: ToolDef[] },
+        server,
       })
       return server
     },
@@ -304,7 +311,7 @@ vi.mock('../../../../../src/main/services/agent/helpers', () => ({
   getHeadlessElectronPath: vi.fn(() => '/electron'),
   getDbMcpServers: vi.fn(() => ({ ...h.userMcp })),
 }))
-vi.mock('../../../../../src/main/services/agent/events', () => ({ onAgentEvent: () => ({ dispose: () => {} }), emitAgentEvent: vi.fn() }))
+vi.mock('../../../../../src/main/services/agent/events', () => ({ onAgentEvent: () => ({ dispose: () => {} }), emitAgentEvent: vi.fn(), emitHumanRequest: vi.fn() }))
 vi.mock('../../../../../src/main/services/analytics/analytics.service', () => ({
   analytics: { track: vi.fn(), trackErrorSurface: vi.fn() },
 }))
@@ -322,12 +329,14 @@ vi.mock('../../../../../src/main/foundation/window.service', async (importOrigin
 vi.mock('../../../../../src/main/services/ai-browser', () => ({
   createAIBrowserMcpServer: vi.fn(() => ({ _isMcpServer: true, name: 'ai-browser' })),
   createScopedBrowserContext: vi.fn(() => ({ destroy: vi.fn(), ownedViewCount: 0, hasRevealedView: () => false })),
+  AI_BROWSER_DESCRIPTION: 'Browse websites',
   AI_BROWSER_SYSTEM_PROMPT: 'AI browser instructions',
 }))
 vi.mock('../../../../../src/main/services/ai-terminal', () => ({
   createTerminalMcpServer: vi.fn(),
   getGlobalTerminalContext: vi.fn(),
   isTerminalAvailable: () => false,
+  AI_TERMINAL_DESCRIPTION: 'Run interactive terminals',
   AI_TERMINAL_SYSTEM_PROMPT: 'AI terminal instructions',
 }))
 vi.mock('../../../../../src/main/services/web-search', () => ({
@@ -338,8 +347,16 @@ vi.mock('../../../../../src/main/services/ocr', () => ({
 }))
 vi.mock('../../../../../src/main/services/api-ref', () => ({
   createApiRefMcpServer: () => ({ _isMcpServer: true, name: 'halo-api-ref' }),
+  HALO_API_DESCRIPTION: 'Operate Halo',
   HALO_API_USAGE_GUIDE: 'Halo API usage',
   HALO_API_TOOLSET_ID: 'halo-api-ref',
+}))
+// The mailbox from settings (see getConfig below) is listed for every turn.
+vi.mock('../../../../../src/main/apps/runtime/mail-accounts', () => ({
+  organizationMailboxSignIn: () => undefined,
+  calendarOffered: () => false,
+  listMailAccounts: async () => [{ address: 'owner@example.com' }],
+  mailAccountSource: () => ({ list: async () => [{ address: 'owner@example.com' }], setupHint: '' }),
 }))
 vi.mock('../../../../../src/main/services/email-mcp', () => ({
   createEmailMcpServer: () => ({ _isMcpServer: true, name: 'halo-email' }),
@@ -356,14 +373,14 @@ vi.mock('../../../../../src/main/apps/runtime/notify-tool', () => ({
 vi.mock('../../../../../src/main/apps/runtime/reminders/tool', () => ({
   createRemindersMcpServer: () => ({ _isMcpServer: true, name: 'halo-reminders' }),
 }))
-vi.mock('../../../../../src/main/apps/runtime/person-context-tool', () => ({
-  createPersonContextMcpServer: () => ({ _isMcpServer: true, name: 'halo-person-context' }),
-  personContextPrompt: () => 'person-context',
-}))
+vi.mock('../../../../../src/main/services/canvas-show', () => ({ createCanvasMcpServer: () => ({}) }))
 vi.mock('../../../../../src/main/apps/runtime/im-session-registry', () => ({
   getImSessionRegistry: () => null,
 }))
 vi.mock('../../../../../src/main/apps/runtime/session-store', () => ({
+  saveChatEngineRouting: (_space: string, _app: string, _run: string, engineId: string, state: any = {}) => state.sessionId || state.binding || state.routingEngine ? state : { routingEngine: engineId },
+  loadChatEngineState: () => ({}), saveChatEngineBinding: vi.fn(() => true),
+  resolveTranscriptPath: () => '', readChatHandoffHistory: () => ({ messages: [], truncated: false }),
   loadChatSessionId: vi.fn(() => undefined),
   saveChatSessionId: vi.fn(),
   deleteChatSessionId: vi.fn(),
@@ -377,6 +394,7 @@ vi.mock('../../../../../src/main/foundation/config.service', () => ({
   onApiConfigChange: vi.fn(),
   onAgentConfigChange: vi.fn(),
   onNetworkConfigChange: vi.fn(),
+  onAiSourcesConfigChange: vi.fn(),
 }))
 vi.mock('../../../../../src/main/services/space.service', () => ({
   getSpace: () => ({ id: 'space-1', path: '/tmp/halo-test/space' }),
@@ -427,11 +445,11 @@ const { apps, environment, activityStore } = vi.hoisted(() => {
   }
 })
 vi.mock('../../../../../src/main/apps/manager', () => ({
-  getAppManager: () => ({ getApp: (id: string) => apps.get(id) }),
+  getAppManager: () => ({ getApp: (id: string) => apps.get(id), listManagedToolSkillFolders: () => [] }),
 }))
 vi.mock('../../../../../src/main/apps/runtime/execution-environment', () => ({
   resolveChatEnvironment: () => environment,
-  validateEnvironmentConnections: vi.fn(),
+  validateEnvironmentConnections: vi.fn(() => ({ changed: false, changedSpecIds: [] })),
   validateExecutionEnvironment: vi.fn(),
   resolveExecutionEnvironment: () => environment,
   legacySessionEnvironmentKey: (appId: string, runId: string) => `legacy:${appId}:${runId}`,
@@ -472,16 +490,19 @@ vi.mock('../../../../../src/main/apps/skill-discovery', () => ({
 import { createDatabaseManager } from '../../../../../src/main/platform/store/database-manager'
 import type { DatabaseManager } from '../../../../../src/main/platform/store/types'
 import { TeamStore } from '../../../../../src/main/apps/team/store'
+import { createParticipantService } from '../../../../../src/main/apps/team/participant-service'
 import { MIGRATION_NAMESPACE, migrations } from '../../../../../src/main/apps/team/migrations'
 import {
   createTeamRuntime,
   createDefaultSessionDeps,
   setActiveTeamRuntime,
+  getActiveTeamRuntime,
   TEAM_CHECK_JOB_KIND,
   type TeamRuntime,
   type OrchestrationSessionDeps,
 } from '../../../../../src/main/apps/runtime/team'
 import { sendAppChatMessage } from '../../../../../src/main/apps/runtime/app-chat'
+import { registerExecutionHost } from '../fixtures/execution-host'
 import { withExternalOrigin, withOwnerResolvedSpace } from '../../../../../src/main/apps/runtime/federation/session-deps'
 import type { SerializedWakeRequest } from '../../../../../src/main/apps/runtime/federation/types'
 import { beginDelegatedTurn, decideDelegatedTool } from '../../../../../src/main/apps/runtime/delegation-gate'
@@ -606,6 +627,8 @@ function sessionOf(appId: string, epoch = epochId): string {
 /** The runtime as bootstrap builds it, over whatever the database already holds. */
 function startRuntime(): void {
   store = new TeamStore(db)
+  teamAuthority.store = store
+  teamAuthority.participants = createParticipantService({ store, getRuntime: () => runtime ?? null })
   scheduler = fakeScheduler()
   const local = createDefaultSessionDeps(store)
   session = {
@@ -629,6 +652,7 @@ async function restart(): Promise<void> {
 }
 
 beforeEach(() => {
+  registerExecutionHost(getActiveTeamRuntime)
   h.reset()
   folderRoot = mkdtempSync(join(tmpdir(), 'halo-team-permission-'))
   const dbManager = createDatabaseManager(':memory:')
@@ -741,9 +765,8 @@ function duringNextTurnOf(appId: string, run: (turn: TurnCapture) => Promise<voi
 }
 
 async function callTool(server: CapturedServer | undefined, name: string, input: Record<string, unknown>): Promise<string> {
-  const definition = server?.server.tools.find((candidate) => candidate.name === name)
-  if (!definition) throw new Error(`the turn has no ${name}`)
-  const result = await definition.handler(input)
+  const result = await server?.server.instance.callTool(name, input) as { content?: Array<{ text: string }>; isError?: boolean } | undefined
+  if (!result) throw new Error(`the turn has no ${name}`)
   const text = result.content?.map((part) => part.text).join('\n') ?? ''
   if (result.isError) throw new Error(`${name} failed: ${text}`)
   return text
@@ -836,13 +859,13 @@ function recordOf(appId: string) {
  * Exactly the owner's own reach — nothing withheld, nothing re-asked, no file
  * boundary, every server, the session the engine builds for the owner.
  */
-function expectOwnersReach(turn: TurnCapture): void {
+function expectOwnersReach(turn: TurnCapture, servers: readonly string[] = OWNER_SERVERS, preToolHooks: readonly unknown[] = []): void {
   expect(turn.options.permissionMode).toBe('bypassPermissions')
   expect(turn.options.extraArgs).toHaveProperty('dangerously-skip-permissions')
   expect(turn.options.disallowedTools).toBeUndefined()
   expect(turn.options.allowedTools).toEqual(h.ownerAutoAllowed)
-  expect(serversOf(turn)).toEqual(OWNER_SERVERS)
-  expect(hookMatchers(turn, 'PreToolUse')).toEqual([])
+  expect(serversOf(turn)).toEqual(servers)
+  expect(hookMatchers(turn, 'PreToolUse')).toEqual(preToolHooks)
   expect(turn.delegation?.files).toBeUndefined()
   expect(turn.delegation?.skills).toBeUndefined()
   expect(gateAllows(turn, 'Bash', { command: 'npm test' })).toBe(true)
@@ -867,7 +890,9 @@ async function expectTheOwnersOwn(turn: TurnCapture): Promise<void> {
  * has, yet on the owner's record and never merged into the owner's own turn.
  */
 async function expectEverythingOnTheRecord(turn: TurnCapture): Promise<void> {
-  expectOwnersReach(turn)
+  // The skill gate keeps the owner's organization sign-in out of it; it allows every other skill.
+  expectOwnersReach(turn, COLLEAGUE_FULL_SERVERS, ['Skill'])
+  expect(gateAllows(turn, 'Skill', { skill: 'weekly-report' })).toBe(true)
   expect(hookMatchers(turn, 'PostToolUse')).toEqual([undefined])
   expect(turn.identity).toBe('colleague')
   expect(turn.delegation?.audit).toMatchObject({ appId: turn.appId, external: true })
@@ -911,35 +936,38 @@ function expectNothingGranted(turn: TurnCapture): void {
 
 /** Every server a turn on this machine assembles when nothing narrows it. */
 const OWNER_SERVERS = [
-  'ai-browser', 'halo-docs', 'halo-email', 'halo-notify', 'halo-person-context', 'halo-report', 'halo-team', 'ocr', 'user-jira', 'web-search',
+  'ai-browser', 'halo-api-ref', 'halo-docs', 'halo-email', 'halo-notify', 'halo-report', 'halo-team', 'ocr', 'user-jira', 'web-search',
 ]
 
-/** What these readings resolved to before this change, recorded from that code. They must not move. */
+/** A teammate elsewhere with everything saved: the owner's servers, never operating Halo. */
+const COLLEAGUE_FULL_SERVERS = OWNER_SERVERS.filter((server) => server !== 'halo-api-ref')
+
+/** Effective capabilities for each saved permission policy. */
 const BEFORE = {
   readOnly: {
-    withheld: ['Agent', 'AskUserQuestion', 'Bash', 'CronCreate', 'CronDelete', 'CronList', 'EnterPlanMode', 'EnterWorktree', 'ExitPlanMode', 'ExitWorktree', 'Skill', 'Task', 'TaskOutput', 'TaskStop'],
+    withheld: ['AskUserQuestion', 'Bash', 'CronCreate', 'CronDelete', 'CronList', 'EnterPlanMode', 'EnterWorktree', 'ExitPlanMode', 'ExitWorktree', 'Skill', 'TaskOutput', 'TaskStop'],
     autoAllowed: ['TodoWrite', 'Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch'],
-    servers: ['halo-person-context', 'halo-report', 'halo-team', 'web-search'],
+    servers: ['halo-report', 'halo-team', 'web-search'],
   },
   workspace: {
     withheld: ['AskUserQuestion', 'Bash', 'CronCreate', 'CronDelete', 'CronList', 'EnterPlanMode', 'EnterWorktree', 'ExitPlanMode', 'ExitWorktree', 'Skill', 'TaskOutput', 'TaskStop'],
-    autoAllowed: ['TodoWrite', 'Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Agent', 'Write', 'Edit', 'NotebookEdit'],
-    servers: ['halo-person-context', 'halo-report', 'halo-team', 'ocr', 'web-search'],
+    autoAllowed: ['TodoWrite', 'Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Write', 'Edit', 'NotebookEdit'],
+    servers: ['halo-report', 'halo-team', 'ocr', 'web-search'],
   },
   nothing: {
-    withheld: ['Agent', 'AskUserQuestion', 'Bash', 'CronCreate', 'CronDelete', 'CronList', 'EnterPlanMode', 'EnterWorktree', 'ExitPlanMode', 'ExitWorktree', 'Skill', 'Task', 'TaskOutput', 'TaskStop', 'WebFetch', 'WebSearch'],
+    withheld: ['AskUserQuestion', 'Bash', 'CronCreate', 'CronDelete', 'CronList', 'EnterPlanMode', 'EnterWorktree', 'ExitPlanMode', 'ExitWorktree', 'Skill', 'TaskOutput', 'TaskStop', 'WebFetch', 'WebSearch'],
     autoAllowed: ['TodoWrite'],
-    servers: ['halo-person-context', 'halo-report', 'halo-team', 'web-search'],
+    servers: ['halo-report', 'halo-team', 'web-search'],
   },
   /** A stranger reaching a member whose owner saved "everything". */
   strangerEverything: {
     withheld: ['AskUserQuestion', 'CronCreate', 'CronDelete', 'CronList', 'EnterPlanMode', 'EnterWorktree', 'ExitPlanMode', 'ExitWorktree', 'Skill', 'TaskOutput', 'TaskStop'],
-    autoAllowed: ['TodoWrite', 'Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Agent', 'Write', 'Edit', 'NotebookEdit', 'Bash'],
-    servers: ['ai-browser', 'halo-email', 'halo-notify', 'halo-person-context', 'halo-report', 'halo-team', 'ocr', 'web-search'],
+    autoAllowed: ['TodoWrite', 'Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Write', 'Edit', 'NotebookEdit', 'Bash'],
+    servers: ['ai-browser', 'halo-email', 'halo-notify', 'halo-report', 'halo-team', 'ocr', 'web-search'],
   },
   /** The front desk serving the guest under the chat's guest policy. */
   desk: {
-    withheld: ['Agent', 'AskUserQuestion', 'Bash', 'CronCreate', 'CronDelete', 'CronList', 'EnterPlanMode', 'EnterWorktree', 'ExitPlanMode', 'ExitWorktree', 'Skill', 'Task', 'TaskOutput', 'TaskStop', 'WebFetch', 'WebSearch'],
+    withheld: ['AskUserQuestion', 'Bash', 'CronCreate', 'CronDelete', 'CronList', 'EnterPlanMode', 'EnterWorktree', 'ExitPlanMode', 'ExitWorktree', 'Skill', 'TaskOutput', 'TaskStop', 'WebFetch', 'WebSearch'],
     autoAllowed: ['TodoWrite', 'Read', 'Glob', 'Grep'],
     servers: ['halo-report', 'halo-team', 'web-search'],
     identity: 'guest:1783b3cd807b74eedbf805f875caef2b4a912e924361716d865f3343c345f495',
@@ -957,6 +985,20 @@ const BEFORE = {
 // ============================================
 
 describe('a teammate on another machine asks one of the owner\u2019s digital humans directly', () => {
+  it('accepts fresh protocol-4 colleague input after a stop without reviving the cancelled request', async () => {
+    await fromAnotherMachine(DEV, 'Draft the first solution.')
+    const caller = { teamId: TEAM_ID, epochId, callerAppId: DEV }
+    const oldRequest = teamAuthority.participants!.requestId(caller)
+    teamAuthority.participants!.markStopped(caller)
+    expect(teamAuthority.participants!.requestAllowed(oldRequest)).toBe(false)
+    const before = turnsOf(DEV).length
+    await fromAnotherMachine(DEV, 'Draft a new solution after the stop.')
+    expect(turnsOf(DEV)).toHaveLength(before + 1)
+    expect(lastTurnOf(DEV).message).toContain('Draft a new solution after the stop.')
+    expect(teamAuthority.participants!.requestAllowed(oldRequest)).toBe(false)
+    expect(teamAuthority.participants!.requestId(caller)).not.toBe(oldRequest)
+  })
+
   it('with nothing ever saved, the turn has everything the owner has — on the owner\u2019s record, and apart from the owner\u2019s own turn', async () => {
     saveDelegatedPolicy(DEV, NOT_SET)
     await fromAnotherMachine(DEV, 'Draft the solution design for the import job.')
@@ -1000,7 +1042,7 @@ describe('a teammate on another machine asks one of the owner\u2019s digital hum
     expect(serversOf(turn)).toContain('user-jira')
     // Nothing withheld and no permission prompt, so background results and
     // skills run exactly as in the owner's own session.
-    for (const tool of ['TaskOutput', 'TaskStop', 'Skill', 'Agent']) expect(turn.options.disallowedTools ?? []).not.toContain(tool)
+    for (const tool of ['TaskOutput', 'TaskStop', 'Skill']) expect(turn.options.disallowedTools ?? []).not.toContain(tool)
     expect(turn.options.allowedTools).toContain('Skill')
     expect(gateAllows(turn, 'Skill', { skill: 'place-order' })).toBe(true)
   })
@@ -1017,7 +1059,7 @@ describe('a teammate on another machine asks one of the owner\u2019s digital hum
     ['the owner\u2019s own server left out', { ...EVERYTHING, allowedUserMcp: [] }],
     ['commands narrowed to a list', { ...EVERYTHING, bashScope: 'listed' as const, bashRules: ['npm test'] }],
     ['one switch off', { ...EVERYTHING, allowAiBrowser: false }],
-    ['one tool off', { ...EVERYTHING, allowedTools: EVERYTHING.allowedTools!.filter((tool) => tool !== 'Agent') }],
+    ['one tool off', { ...EVERYTHING, allowedTools: EVERYTHING.allowedTools!.filter((tool) => tool !== 'Write') }],
   ])('anything short of everything is read strictly (%s)', async (_case, policy) => {
     saveDelegatedPolicy(DEV, policy)
     await fromAnotherMachine(DEV, 'Draft the solution design for the import job.')
@@ -1123,14 +1165,11 @@ describe('operating Halo itself stays with the owner', () => {
       promptOf(turn).includes('Halo API usage')
   }
 
-  beforeEach(() => {
-    for (const appId of [LEAD, DEV, TESTER]) apps.get(appId)!.permissions.granted.push(OPERATE_HALO)
-  })
   afterEach(() => {
-    for (const appId of [LEAD, DEV, TESTER]) apps.get(appId)!.permissions.granted.length = 0
+    for (const appId of [LEAD, DEV, TESTER]) apps.get(appId)!.permissions.denied.length = 0
   })
 
-  it('the owner, and the owner\u2019s own digital humans asking each other, have it where it is switched on', async () => {
+  it('the owner, and the owner\u2019s own digital humans asking each other, have it with no switch to turn on', async () => {
     await fromTheOwner(DEV, 'Check my Halo settings.')
     expect(canOperateHalo(lastTurnOf(DEV))).toBe(true)
 
@@ -1139,6 +1178,12 @@ describe('operating Halo itself stays with the owner', () => {
     })
     await fromTheOwner(LEAD, 'Have tester check the settings.')
     expect(canOperateHalo(await nextTurnOf(TESTER, 0))).toBe(true)
+  })
+
+  it('an "off" saved by an earlier version no longer takes it away', async () => {
+    apps.get(DEV)!.permissions.denied.push(OPERATE_HALO)
+    await fromTheOwner(DEV, 'Check my Halo settings.')
+    expect(canOperateHalo(lastTurnOf(DEV))).toBe(true)
   })
 
   it.each([
@@ -1236,18 +1281,22 @@ describe('a frame from another machine can narrow its own reach, never widen it'
       expect(notice.message).not.toContain('a guest in an IM chat')
     })
 
-    it('…and what a lead with nothing saved hands out from its message is the owner\u2019s own work', async () => {
+    it('preserves colleague identity when an unrestricted lead delegates the external request', async () => {
       saveDelegatedPolicy(LEAD, NOT_SET)
       saveDelegatedPolicy(DEV, NOT_SET)
+      const recorded: string[] = []
       duringNextTurnOf(LEAD, async (turn) => {
+        await expectEverythingOnTheRecord(turn)
+        recorded.push(LEAD)
         await callTool(turn.teamTools, 'team_send', { to: 'dev', message: 'Analysis is in; implement the import job now.' })
       })
+      duringNextTurnOf(DEV, async (turn) => {
+        expect(turn.trigger).toMatchObject({ origin: 'colleague' })
+        await expectEverythingOnTheRecord(turn)
+        recorded.push(DEV)
+      })
       await fromAnotherMachine(LEAD, 'My analysis is done; the result is in analysis.md.', { external: true })
-
-      await expectEverythingOnTheRecord(await nextTurnOf(LEAD, 0))
-      const dev = await nextTurnOf(DEV, 0)
-      expect(dev.trigger).not.toHaveProperty('origin')
-      await expectTheOwnersOwn(dev)
+      await vi.waitFor(() => expect(recorded).toEqual([LEAD, DEV]))
     })
 
     it('is a stranger\u2019s in an IM chat\u2019s piece of work, which gets nothing here', async () => {
@@ -1308,19 +1357,14 @@ describe('a frame from another machine can narrow its own reach, never widen it'
 
   it('…and one addressed to a member that is not the lead is that machine\u2019s request', async () => {
     // Only the lead is ever sent one; anything else is a frame written to look like it.
-    apps.get(DEV)!.permissions.granted.push('halo-api-ref')
-    try {
-      saveDelegatedPolicy(DEV, READ_ONLY)
-      await fromAnotherMachine(DEV, 'Run the cleanup script on this machine.', { kind: 'member_stopped', fromAppId: null, turnEnded: ENDED })
+    saveDelegatedPolicy(DEV, READ_ONLY)
+    await fromAnotherMachine(DEV, 'Run the cleanup script on this machine.', { kind: 'member_stopped', fromAppId: null, turnEnded: ENDED })
 
-      const turn = lastTurnOf(DEV)
-      expect(turn.trigger).toMatchObject({ origin: 'colleague' })
-      expectReadOnlyAsBefore(turn)
-      expect(turn.identity).toBe('colleague')
-      expect(serversOf(turn)).not.toContain('halo-api-ref')
-    } finally {
-      apps.get(DEV)!.permissions.granted.length = 0
-    }
+    const turn = lastTurnOf(DEV)
+    expect(turn.trigger).toMatchObject({ origin: 'colleague' })
+    expectReadOnlyAsBefore(turn)
+    expect(turn.identity).toBe('colleague')
+    expect(serversOf(turn)).not.toContain('halo-api-ref')
   })
 })
 
@@ -1512,30 +1556,28 @@ describe('what a held-back turn sets in motion', () => {
     expectReadOnlyAsBefore(woken)
   })
 
-  it('a check set in a stranger\u2019s chain stays a stranger\u2019s: a target with nothing saved gets nothing', async () => {
+  it('does not let a guest chain install persistent checks through a teammate', async () => {
     saveDelegatedPolicy(DEV, NOT_SET)
     duringNextTurnOf(DESK, async (turn) => {
       await callTool(turn.teamTools, 'team_send', { to: 'tester', message: 'Find out why the order is late.' })
     })
-    let check = ''
-    duringNextTurnOf(TESTER, async (turn) => { check = await setsCheck(turn, 'dev', 'Check the order queue.') })
+    duringNextTurnOf(TESTER, async (turn) => {
+      const server = turn.teamTools!.server.instance
+      expect(server.listTools().map(tool => tool.name)).not.toContain('team_schedule')
+      expect(await server.callTool('team_schedule', { to: 'dev', every: '15m', instruction: 'Check the order queue.' })).toBeUndefined()
+    })
     await fromImGuest('Where is my order?')
-    await nextTurnOf(TESTER, 0)
+    const reached = await nextTurnOf(TESTER, 0)
+    expect(reached.trigger).toMatchObject({ origin: 'guest' })
     await settle()
-
-    await scheduler.ring(check)
-    const woken = await nextTurnOf(DEV, 0)
-    expect(woken.trigger).toMatchObject({ origin: 'guest' })
-    expectNothingGranted(woken)
-    expect(woken.identity).toBe('guest')
+    expect(store.listAllChecks()).toEqual([])
+    expect(turnsOf(DEV)).toEqual([])
   })
 
-  // The owner's own digital humans asking each other is the owner's own work,
-  // whoever's request the sender serves; only a stranger's travels on a message.
   it.each([
     ['"read only"', READ_ONLY],
     ['nothing', NOT_SET],
-  ])('a message a teammate\u2019s held-back turn sends to a member here is the owner\u2019s own work, with %s saved for that member', async (_case, saved) => {
+  ])('preserves a colleague request across a local hop, with %s saved for the recipient', async (_case, saved) => {
     saveDelegatedPolicy(DEV, READ_ONLY)
     saveDelegatedPolicy(TESTER, saved)
     duringNextTurnOf(DEV, async (turn) => {
@@ -1545,8 +1587,9 @@ describe('what a held-back turn sets in motion', () => {
     expectReadOnlyAsBefore(lastTurnOf(DEV))
 
     const reached = await nextTurnOf(TESTER, 0)
-    expect(reached.trigger).not.toHaveProperty('origin')
-    await expectTheOwnersOwn(reached)
+    expect(reached.trigger).toMatchObject({ origin: 'colleague' })
+    if (saved === READ_ONLY) expectReadOnlyAsBefore(reached)
+    else await expectEverythingOnTheRecord(reached)
   })
 })
 
@@ -1604,6 +1647,31 @@ describe('a question asked in a held-back turn', () => {
 // ============================================
 
 describe('the owner and the owner\u2019s own digital humans', () => {
+  it.each([
+    { kind: 'named native task', chatKey: 'native:named', initialTitle: 'Review revisions', title: 'Review revisions' },
+    { kind: 'auto-named native task', chatKey: 'native:fresh', initialTitle: undefined, title: 'Check the revisions.' },
+    { kind: 'untitled member chat', chatKey: `direct:${LEAD}`, initialTitle: undefined, title: '' },
+  ])('names the $kind in its first-turn prompt and all three coordination receipts', async ({ chatKey, initialTitle, title }) => {
+    const task = runtime.ensureConversationEpoch(TEAM_ID, chatKey, initialTitle)
+    runtime.ensureConversationEpoch(TEAM_ID, 'native:unrelated', 'Unrelated work')
+    const receipts: string[] = []
+    duringNextTurnOf(LEAD, async turn => {
+      receipts.push(await callTool(turn.teamTools, 'team_send', { to: 'tester', message: 'Review the revisions.' }))
+      receipts.push(await callTool(turn.teamTools, 'team_schedule', { to: 'lead', every: '15m', instruction: 'Check for revisions.' }))
+      receipts.push(await callTool(turn.report, 'report_to_user', { type: 'escalation', message: 'Approve the revisions?' }))
+    })
+    await fromTheOwner(LEAD, 'Check\nthe revisions.', task.id)
+
+    expect(store.getEpochById(task.id)?.workItem?.title).toBe(title || null)
+    const prompt = promptOf(turnsOf(LEAD)[0])
+    expect(prompt).toContain(title ? `Current team task: "${title}".` : 'You are working in an untitled team task.')
+    expect(prompt).not.toContain('Unrelated work')
+    const landing = title ? `Recorded under task "${title}".` : 'Recorded under this task.'
+    expect(receipts).toHaveLength(3)
+    for (const receipt of receipts) expect(receipt).toContain(landing)
+    expect(h.entries.find(entry => entry.type === 'escalation')?.content.teamContext).toMatchObject({ teamId: TEAM_ID, epochId: task.id })
+  })
+
   it('the owner\u2019s own message has the owner\u2019s reach, right after a teammate\u2019s held-back turn on the same conversation', async () => {
     saveDelegatedPolicy(DEV, READ_ONLY)
     await fromAnotherMachine(DEV, 'Draft the solution design for the import job.')
@@ -1625,7 +1693,7 @@ describe('the owner and the owner\u2019s own digital humans', () => {
     await expectTheOwnersOwn(reached)
   })
 
-  it('a teammate\u2019s result reaching a lead that holds the first invite\u2019s "read only": the lead\u2019s turn is held to it, the work it hands out here is the owner\u2019s own', async () => {
+  it('keeps delegated work under the recipient policy after a restricted lead receives an external result', async () => {
     // What the first invite link saves for every member of this machine, the lead included.
     for (const appId of [LEAD, DEV, TESTER, DESK]) saveDelegatedPolicy(appId, READ_ONLY)
     let check = ''
@@ -1641,8 +1709,8 @@ describe('the owner and the owner\u2019s own digital humans', () => {
     expectReadOnlyAsBefore(lead)
 
     const dev = await nextTurnOf(DEV, 0)
-    expect(dev.trigger).not.toHaveProperty('origin')
-    await expectTheOwnersOwn(dev)
+    expect(dev.trigger).toMatchObject({ origin: 'colleague' })
+    expectReadOnlyAsBefore(dev)
 
     // A standing instruction set in that turn stays the teammate's request.
     await scheduler.ring(check)
@@ -1651,16 +1719,18 @@ describe('the owner and the owner\u2019s own digital humans', () => {
     expectReadOnlyAsBefore(woken)
   })
 
-  it('a teammate with everything still adds no reach to what it hands on: the member it reaches is the owner\u2019s own', async () => {
+  it('cannot launder an unrestricted colleague request into an owner turn at the next member', async () => {
     saveDelegatedPolicy(DEV, NOT_SET)
     saveDelegatedPolicy(TESTER, READ_ONLY)
     duringNextTurnOf(DEV, async (turn) => {
-      expect(turn.teamTools?.context.origin).toBeUndefined()
+      expect(turn.teamTools?.context.origin).toBe('colleague')
       await callTool(turn.teamTools, 'team_send', { to: 'tester', message: 'Run the import suite.' })
     })
     await fromAnotherMachine(DEV, 'Keep the import suite green.')
 
-    await expectTheOwnersOwn(await nextTurnOf(TESTER, 0))
+    const reached = await nextTurnOf(TESTER, 0)
+    expect(reached.trigger).toMatchObject({ origin: 'colleague' })
+    expectReadOnlyAsBefore(reached)
   })
 })
 
@@ -1679,7 +1749,7 @@ describe('a stranger in an IM group the team answers', () => {
     expect(serversOf(desk)).toEqual(BEFORE.desk.servers)
     expect(desk.identity).toBe(BEFORE.desk.identity)
     expect(desk.teamTools?.context).toMatchObject({ origin: 'guest', servesGuest: true })
-    expect(desk.teamTools?.server.tools.map((tool) => tool.name)).not.toContain('team_schedule')
+    expect(desk.teamTools?.server.instance.listTools().map((tool) => tool.name)).not.toContain('team_schedule')
   })
 
   it('reaches a member with nothing saved, which then has nothing — two hops on, still', async () => {

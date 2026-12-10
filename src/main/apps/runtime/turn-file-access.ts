@@ -45,38 +45,11 @@ import {
   physicalPath,
   resolveToolPath,
 } from '../../foundation/path-containment'
+import { relocatedSkillFile } from '../../services/skills'
 import { isEngineControlFileName, isEngineControlFolderName } from '../../../shared/engine-control-files'
 
-export interface TurnFileAccess {
-  /** The session's working directory; relative paths resolve against it */
-  cwd: string
-  /** Memory content this turn may write — also readable */
-  memoryWritable: string[]
-  /** Memory content this turn may only read */
-  memoryReadable: string[]
-  /** Exact files handed to this turn */
-  attachedFiles: string[]
-  /** Folders of the skills granted to this turn, readable only */
-  skillFolders?: string[]
-  /** Where a granted file tool may reach */
-  workspaceRoots: string[]
-  /** Folders inside the workspace that stay closed except for memory */
-  closed: string[]
-  /**
-   * Closed folders the Claude engine's deny rules leave out, because a file of
-   * this turn may live there (persisted images). The hook still refuses every
-   * other file in them.
-   */
-  hookGuarded: string[]
-  /** System records inside the memory folders, closed even to recursion */
-  memorySystemPaths: string[]
-  /**
-   * An engine's own configuration folders, under whatever name they have — a
-   * configuration folder set by the owner may sit inside the workspace. Never
-   * written by a file tool, like the engine folders by name.
-   */
-  engineConfigDirs?: string[]
-}
+import type { TurnFileAccess } from '../../../shared/apps/capability-policy'
+export type { TurnFileAccess } from '../../../shared/apps/capability-policy'
 
 export const READ_FILE_TOOLS: readonly string[] = ['Read', 'Glob', 'Grep']
 export const WRITE_FILE_TOOLS: readonly string[] = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']
@@ -118,6 +91,7 @@ interface Canonical {
   readable: string[]
   attached: Set<string>
   skills: string[]
+  knowledge: string[]
   workspace: string[]
   closed: string[]
   engineConfig: string[]
@@ -133,6 +107,7 @@ function canonicalOf(access: TurnFileAccess): Canonical {
       readable: [...access.memoryWritable, ...access.memoryReadable].map(canonicalPath),
       attached: new Set(access.attachedFiles.map(canonicalPath)),
       skills: (access.skillFolders ?? []).map(canonicalPath),
+      knowledge: (access.knowledgeFolders ?? []).map(canonicalPath),
       workspace: access.workspaceRoots.map(canonicalPath),
       closed: access.closed.map(canonicalPath),
       engineConfig: (access.engineConfigDirs ?? []).map(canonicalPath),
@@ -212,7 +187,12 @@ function decideBrowserFiles(
       reason: `"${toolName.slice(BROWSER_TOOL.length)}" needs a full path inside this workspace, without "..".`,
     }
   }
-  return judgeTargets(access, toolName, paths.map(p => resolve(p)), reading, true)
+  const targets = paths.map(p => resolve(p))
+  if (toolName === `${BROWSER_TOOL}browser_run`) {
+    try { return judgeTargets(access, toolName, targets.map(p => relocatedSkillFile(p) ?? p), reading, true) }
+    catch { return { allow: false, reason: 'The script location could not be verified.' } }
+  }
+  return judgeTargets(access, toolName, targets, reading, true)
 }
 
 /** Only a web page: a local address would show the computer's files through the page. */
@@ -253,9 +233,13 @@ function judgeTargets(
         reason: "An engine's own settings and instructions (.claude, .agents, .codex, .git, CLAUDE.md, AGENTS.md, .mcp.json) cannot be changed here.",
       }
     }
+    if (!reading && withinAny(target, c.knowledge)) {
+      return { allow: false, reason: 'Shared knowledge documents are read-only.' }
+    }
     if (withinAny(target, memory)) continue
     if (reading && c.attached.has(target)) continue
     if (reading && withinAny(target, c.skills) && !withinAny(target, c.closed)) continue
+    if (reading && withinAny(target, c.knowledge) && !withinAny(target, c.closed)) continue
     if (!granted) {
       return {
         allow: false,
@@ -445,9 +429,14 @@ function noMatches(toolName: string, input: Record<string, unknown>, cwd: string
   const pattern = String(input.pattern ?? '')
   const raw = typeof input.path === 'string' && input.path ? input.path : null
   const root = raw ? (isAbsolute(raw) ? raw : resolve(cwd, raw)) : cwd
-  return toolName === 'Grep'
-    ? `No matches found for pattern "${pattern}" in ${root}. Check the pattern syntax (ripgrep regex), broaden the pattern, or search a different path.`
-    : `No files matched pattern "${pattern}" in ${root}`
+  if (toolName !== 'Grep') return `No files matched pattern "${pattern}" in ${root}`
+  const filters = ['glob', 'type']
+    .filter(name => typeof input[name] === 'string' && input[name] !== '')
+    .map(name => `${name} "${input[name]}"`)
+    .join(' and ')
+  return filters
+    ? `No matches found for pattern "${pattern}" in ${root} with ${filters}. Check the pattern syntax (ripgrep regex), broaden the pattern or the filters, or search a different path. A glob is matched against paths relative to the search path.`
+    : `No matches found for pattern "${pattern}" in ${root}. Check the pattern syntax (ripgrep regex), broaden the pattern, or search a different path.`
 }
 
 /**

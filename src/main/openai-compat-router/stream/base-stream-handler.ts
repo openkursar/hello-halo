@@ -11,7 +11,7 @@ import { Readable } from 'node:stream'
 import type { Response as ExpressResponse } from 'express'
 import { jsonrepair } from 'jsonrepair'
 import { SSEWriter } from './sse-writer'
-import type { AnthropicStopReason, AnthropicWebSearchResult, StreamToolCallState } from '../types'
+import type { AnthropicStopReason, AnthropicRefusalDetails, AnthropicWebSearchResult, StreamToolCallState } from '../types'
 import { safeJsonParse } from '../utils'
 import { estimateUsageTokens } from '../utils/usage-estimator'
 import { createEmptyUsage, type NormalizedUsage } from '../converters/response/usage'
@@ -38,6 +38,8 @@ export interface StreamState {
   reasoningClosed: boolean
   usage: NormalizedUsage
   stopReason: AnthropicStopReason | null
+  /** The provider's explanation, when it stopped with a refusal. */
+  stopDetails: AnthropicRefusalDetails | null
   // Debug: accumulated content
   accumulatedText: string
   accumulatedThinking: string
@@ -67,6 +69,7 @@ export function createInitialState(model: string): StreamState {
     reasoningClosed: false,
     usage: createEmptyUsage(),
     stopReason: null,
+    stopDetails: null,
     accumulatedText: '',
     accumulatedThinking: ''
   }
@@ -203,9 +206,16 @@ export abstract class BaseStreamHandler {
     // (state.finished is set when finish_reason is received, but we still need to send final events)
     if (this.writer.isClosed) return
 
+    // A stream that errored already holds pendingError, so this is a clean
+    // close. Some gateways send no stop events at all; parseable tool input
+    // is then whole, and only closing brackets would be guesswork.
+    let stopInferred = false
     if (!this.pendingError && this.state.stopReason === null) {
       if (this.toolCallMap.size === 0) this.state.stopReason = 'end_turn'
-      else this.writeError('The model response ended before completion. Please retry.', 'missing_completion')
+      else if (this.hasOnlyCompleteToolInputs()) {
+        this.state.stopReason = 'tool_use'
+        stopInferred = true
+      } else this.writeError('The model response ended before completion. Please retry.', 'missing_completion')
     }
 
     if (!this.pendingError) {
@@ -246,7 +256,8 @@ export abstract class BaseStreamHandler {
         const dropped = this.droppedToolCallWhitespace
           ? ` (dropped ${this.droppedToolCallWhitespace} whitespace text chunks inside tool calls)`
           : ''
-        console.log(`[LLM] model=${this.state.model} stop=${this.state.stopReason} → tool_calls=[${tools.join(',')}]${dropped}`)
+        const inferred = stopInferred ? ' (upstream sent no stop reason)' : ''
+        console.log(`[LLM] model=${this.state.model} stop=${this.state.stopReason}${inferred} → tool_calls=[${tools.join(',')}]${dropped}`)
         if (this.debug) {
           for (const [idx, tc] of this.toolCallMap) {
             console.log(`[LLM] tool[${idx}] ${tc.name} args (${tc.arguments.length} chars): ${tc.arguments}`)
@@ -259,37 +270,14 @@ export abstract class BaseStreamHandler {
       }
     }
 
-    // Repair turns that produced no actual text and no tool calls, regardless
-    // of which blocks the provider happened to open (truly empty, thinking-only,
-    // empty text block — all observed in the wild from GLM-4.7/5.1 et al.):
-    //
-    //   1. SDK contract: isResultSuccessful requires a terminal 'text' /
-    //      'thinking' / 'redacted_thinking' block, else the turn is treated as
-    //      an execution error and the agent loop aborts.
-    //   2. History round-trip: the placeholder must be NON-empty. An empty
-    //      assistant text persists into the session transcript and converts to
-    //      `{role:'assistant', content: null}` without tool_calls on the next
-    //      request (messages.ts `text || null`) — an invalid history message
-    //      that makes providers like GLM return empty responses for every
-    //      subsequent turn in the session.
-    //
-    if (this.state.stopReason === 'end_turn' && this.state.started) {
-      const hasActualText = this.state.accumulatedText.length > 0
-      const hasToolCalls = this.toolCallMap.size > 0
-
-      if (!hasActualText && !hasToolCalls) {
-        const idx = this.state.nextBlockIndex++
-        this.writer.writeTextBlockStart(idx)
-        this.writer.writeTextDelta(idx, ' ')
-        this.writer.writeBlockStop(idx)
-        console.log(`[StreamHandler] Injected placeholder text block at index ${idx} (model=${this.state.model}, stop=${this.state.stopReason ?? 'null'}, thinking_len=${this.state.accumulatedThinking.length})`)
-      }
-    }
+    // A reply that said nothing stays without text. The engine keeps every
+    // block in its history, so filler written here would be replayed to every
+    // later model as if this one had said it.
 
     await this.applyUsageFallback()
 
     // Write message_delta
-    this.writer.writeMessageDelta(this.state.stopReason || 'end_turn', this.state.usage)
+    this.writer.writeMessageDelta(this.state.stopReason || 'end_turn', this.state.usage, this.state.stopDetails)
 
     // Write message_stop
     this.writer.writeMessageStop()
@@ -404,6 +392,13 @@ export abstract class BaseStreamHandler {
     } catch {
       return false
     }
+  }
+
+  private hasOnlyCompleteToolInputs(): boolean {
+    for (const tool of this.toolCallMap.values()) {
+      if (!tool.complete && !this.hasCompleteToolInput(tool)) return false
+    }
+    return true
   }
 
   /** Normal stops may omit closing brackets, but never part of a value. */
@@ -657,6 +652,10 @@ export abstract class BaseStreamHandler {
 
   protected setStopReason(reason: AnthropicStopReason): void {
     this.state.stopReason = reason
+  }
+
+  protected setStopDetails(details: AnthropicRefusalDetails | null | undefined): void {
+    this.state.stopDetails = details ?? null
   }
 
   // ============================================================================

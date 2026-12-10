@@ -1,0 +1,292 @@
+name: Halo acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_repository:
+        description: Source owner/repository, either the configured source or the configured private development source (blank uses repository variable)
+        type: string
+      source_ref:
+        description: Branch of the configured source repository (blank uses repository variable or main)
+        type: string
+      sdk_ref:
+        description: SDK branch or commit to test with (blank uses the repository variable)
+        type: string
+      profile:
+        description: Acceptance profile
+        type: choice
+        options: [fast, regression]
+        default: regression
+      full:
+        description: Ignore baseline and select the full profile
+        type: boolean
+        default: false
+      modules:
+        description: Comma-separated module ids (blank selects by impact)
+        type: string
+      cases:
+        description: Comma-separated scenario ids (blank selects the profile)
+        type: string
+      request_id:
+        description: Correlation identifier supplied by the dispatch helper
+        type: string
+  schedule:
+    - cron: '23 19 * * *'
+
+permissions:
+  contents: read
+  actions: read
+
+run-name: Acceptance ${{ inputs.request_id || 'nightly' }} · ${{ inputs.source_ref || vars.HALO_SOURCE_REF || 'main' }}
+
+concurrency:
+  group: acceptance-${{ inputs.source_repository || vars.HALO_SOURCE_REPOSITORY || github.repository }}-${{ inputs.source_ref || vars.HALO_SOURCE_REF || 'main' }}
+  cancel-in-progress: false
+
+jobs:
+  controller:
+    name: Verify private controller
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Require private repository visibility
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            let controller;
+            try {
+              const response = await github.rest.repos.get(context.repo);
+              controller = response.data;
+            } catch (error) {
+              const status = Number.isInteger(error.status) ? ` (HTTP ${error.status})` : '';
+              throw new Error(`Could not verify controller repository visibility${status}; acceptance has not started.`);
+            }
+            if (controller?.private !== true || controller.visibility !== 'private') {
+              throw new Error('This workflow requires a private controller repository. Complete SDK identity and execution evidence must not be published.');
+            }
+  acceptance:
+    needs: controller
+    runs-on: ${{ fromJSON(vars.HALO_ACCEPTANCE_RUNNER || '["self-hosted","acceptance","macOS"]') }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: halo
+    env:
+      HALO_SOURCE_REPOSITORY: ${{ inputs.source_repository || vars.HALO_SOURCE_REPOSITORY || github.repository }}
+      HALO_SOURCE_REF: ${{ inputs.source_ref || vars.HALO_SOURCE_REF || 'main' }}
+      HALO_ACCEPTANCE_PROFILE: ${{ inputs.profile || vars.HALO_ACCEPTANCE_PROFILE || 'regression' }}
+      HALO_ACCEPTANCE_FULL: ${{ inputs.full || false }}
+      HALO_ACCEPTANCE_MODULES: ${{ inputs.modules }}
+      HALO_ACCEPTANCE_CASES: ${{ inputs.cases }}
+      HALO_DEFAULT_SOURCE_REF: ${{ vars.HALO_SOURCE_REF || 'main' }}
+      HALO_COMPARISON_REPOSITORY: ${{ vars.HALO_SOURCE_REPOSITORY || github.repository }}
+    steps:
+      - name: Resolve an authorized source branch
+        id: source
+        uses: actions/github-script@v7
+        env:
+          HALO_CONFIGURED_SOURCE: ${{ vars.HALO_SOURCE_REPOSITORY || github.repository }}
+          HALO_CONFIGURED_PRIVATE_SOURCE: ${{ vars.HALO_PRIVATE_SOURCE_REPOSITORY }}
+          HALO_PRIVATE_SOURCE_KEY_PRESENT: ${{ secrets.HALO_PRIVATE_SOURCE_READ_SSH_KEY != '' }}
+          HALO_ALLOWED_SOURCE_BRANCHES: ${{ vars.HALO_ALLOWED_SOURCE_BRANCHES }}
+          HALO_ALLOWED_PRIVATE_SOURCE_BRANCHES: ${{ vars.HALO_ALLOWED_PRIVATE_SOURCE_BRANCHES }}
+        with:
+          github-token: ${{ secrets.HALO_SOURCE_READ_TOKEN || github.token }}
+          script: |
+            const repository = process.env.HALO_SOURCE_REPOSITORY;
+            const ref = process.env.HALO_SOURCE_REF;
+            const privateSource = repository !== process.env.HALO_CONFIGURED_SOURCE && Boolean(process.env.HALO_CONFIGURED_PRIVATE_SOURCE) && repository === process.env.HALO_CONFIGURED_PRIVATE_SOURCE;
+            if (repository !== process.env.HALO_CONFIGURED_SOURCE && !privateSource) throw new Error('This controller only executes its configured source repository, or its configured private development repository.');
+            if (privateSource && process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch') throw new Error('The private development repository can only be tested by a manual dispatch.');
+            if (privateSource && process.env.HALO_PRIVATE_SOURCE_KEY_PRESENT !== 'true') throw new Error('The private development repository has no read key configured (HALO_PRIVATE_SOURCE_READ_SSH_KEY).');
+            if (!/^[A-Za-z0-9][A-Za-z0-9._\/-]*$/.test(ref)) throw new Error('The requested branch name is not supported.');
+            const allowed = privateSource ? process.env.HALO_ALLOWED_PRIVATE_SOURCE_BRANCHES : process.env.HALO_ALLOWED_SOURCE_BRANCHES;
+            const restricted = allowed ? JSON.parse(allowed) : null;
+            if (restricted !== null && (!Array.isArray(restricted) || !restricted.includes(ref))) throw new Error('The requested branch has not been authorized for this runner.');
+            if (privateSource) {
+              // The deploy key is the only credential that can read this repository; the branch is resolved by the checkout.
+              core.setOutput('private', 'true');
+              return;
+            }
+            const [owner, repo] = repository.split('/');
+            const branch = await github.rest.repos.getBranch({owner, repo, branch: ref});
+            const sha = branch.data.commit.sha;
+            if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error('The source branch did not resolve to a commit.');
+            try {
+              await github.rest.repos.getContent({owner, repo, path: 'scripts/acceptance/cli.mjs', ref: sha});
+            } catch (error) {
+              if (error.status === 404) throw new Error('The selected branch does not contain the acceptance harness (scripts/acceptance/cli.mjs); merge it before testing this branch.');
+              throw error;
+            }
+            core.setOutput('revision', sha);
+      - name: Check out source
+        if: steps.source.outputs.private != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.HALO_SOURCE_REPOSITORY }}
+          ref: ${{ steps.source.outputs.revision }}
+          path: halo
+          fetch-depth: 0
+          persist-credentials: false
+          token: ${{ secrets.HALO_SOURCE_READ_TOKEN || github.token }}
+
+      - name: Check out private development source
+        if: steps.source.outputs.private == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.HALO_SOURCE_REPOSITORY }}
+          ref: refs/heads/${{ env.HALO_SOURCE_REF }}
+          path: halo
+          fetch-depth: 0
+          persist-credentials: false
+          ssh-key: ${{ secrets.HALO_PRIVATE_SOURCE_READ_SSH_KEY }}
+
+      - name: Verify the private development checkout
+        if: steps.source.outputs.private == 'true'
+        run: |
+          revision="$(git rev-parse HEAD)"
+          case "$revision" in *[!a-f0-9]*|"") echo "::error::The private checkout did not resolve to a commit"; exit 1;; esac
+          if [ "${#revision}" -ne 40 ]; then echo "::error::The private checkout did not resolve to a full commit"; exit 1; fi
+          if [ ! -f scripts/acceptance/cli.mjs ]; then echo "::error::The selected branch does not contain the acceptance harness (scripts/acceptance/cli.mjs); merge it before testing this branch."; exit 1; fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Capture source identity
+        id: initial
+        run: node scripts/acceptance/ci-state.mjs context
+
+      - name: Refuse an SDK reference without an SDK repository
+        if: vars.HALO_SDK_REPOSITORY == '' && inputs.sdk_ref != ''
+        run: echo "::error::sdk_ref was given but this controller has no HALO_SDK_REPOSITORY"; exit 1
+
+      - name: Select the SDK source
+        id: sdk-select
+        if: vars.HALO_SDK_REPOSITORY != ''
+        env:
+          SDK_REF_INPUT: ${{ inputs.sdk_ref }}
+          SDK_REF_VARIABLE: ${{ vars.HALO_SDK_REF }}
+          SDK_PIN: ${{ vars.HALO_SDK_REVISION }}
+        run: |
+          selected="${SDK_REF_INPUT:-${SDK_REF_VARIABLE:-$SDK_PIN}}"
+          if [ -z "$selected" ]; then echo "::error::Set HALO_SDK_REF to follow a branch or HALO_SDK_REVISION to pin a commit"; exit 1; fi
+          case "$selected" in -*|refs/*|*[!A-Za-z0-9._/-]*) echo "::error::The SDK reference must be a branch name or a commit"; exit 1;; esac
+          echo "ref=$selected" >> "$GITHUB_OUTPUT"
+
+      - name: Check out optional SDK
+        if: vars.HALO_SDK_REPOSITORY != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.HALO_SDK_REPOSITORY }}
+          ref: ${{ steps.sdk-select.outputs.ref }}
+          path: halo/src/sdk/halo-sdk
+          persist-credentials: false
+          ssh-key: ${{ secrets.HALO_SDK_READ_SSH_KEY }}
+          token: ${{ secrets.HALO_SDK_READ_SSH_KEY != '' && github.token || secrets.HALO_SDK_READ_TOKEN || github.token }}
+
+      - name: Fix the SDK revision
+        if: vars.HALO_SDK_REPOSITORY != ''
+        run: |
+          revision="$(git -C src/sdk/halo-sdk rev-parse HEAD)"
+          case "$revision" in *[!a-f0-9]*|"") echo "::error::The SDK checkout did not resolve to a commit"; exit 1;; esac
+          if [ "${#revision}" -ne 40 ]; then echo "::error::The SDK checkout did not resolve to a full commit"; exit 1; fi
+          echo "HALO_SDK_REVISION=$revision" >> "$GITHUB_ENV"
+
+      - name: Build optional SDK
+        id: sdk
+        if: vars.HALO_SDK_REPOSITORY != ''
+        run: node scripts/acceptance/ci-prepare.mjs sdk
+
+      - name: Install application dependencies
+        id: install
+        run: node scripts/acceptance/ci-prepare.mjs install
+
+      - name: Check the runner graphical session
+        id: gui
+        run: node scripts/acceptance/cli.mjs doctor --level gui --json --output tests/acceptance/output/ci/host-readiness-install
+
+      - name: Verify the SDK link
+        id: bind
+        if: vars.HALO_SDK_REPOSITORY != ''
+        run: node scripts/acceptance/ci-prepare.mjs bind-sdk
+
+      - name: Build application
+        id: build
+        run: node scripts/acceptance/cli.mjs build
+
+      - name: Capture complete runtime identity
+        id: context
+        run: node scripts/acceptance/ci-state.mjs context
+
+      - name: Find last successful validation
+        id: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/acceptance/ci-state.mjs find-baseline
+
+      - name: Restore baseline
+        id: restore
+        if: steps.baseline.outputs.run-id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.baseline.outputs.artifact-name }}
+          run-id: ${{ steps.baseline.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/acceptance-baseline-${{ github.run_id }}
+
+      - name: Plan and execute acceptance
+        id: execute
+        env:
+          HALO_ACCEPTANCE_BASELINE: ${{ runner.temp }}/acceptance-baseline-${{ github.run_id }}/baseline.json
+          HALO_ACCEPTANCE_CLAUDE_CLI: ${{ vars.HALO_ACCEPTANCE_CLAUDE_CLI }}
+        run: exec node scripts/acceptance/ci-run.mjs
+
+      - name: Finalize and freeze acceptance evidence
+        id: finalize
+        if: always() && steps.initial.outcome == 'success'
+        env:
+          HALO_CI_STAGE_OUTCOMES: ${{ toJSON(steps) }}
+          HALO_ACCEPTANCE_BASELINE: ${{ runner.temp }}/acceptance-baseline-${{ github.run_id }}/baseline.json
+        run: exec node scripts/acceptance/ci-finalize.mjs
+
+      - name: Archive acceptance evidence locally
+        id: archive
+        if: always() && steps.initial.outcome == 'success'
+        env:
+          HALO_ACCEPTANCE_ARCHIVE_ROOT: ${{ vars.HALO_ACCEPTANCE_ARCHIVE_ROOT }}
+        run: exec node scripts/acceptance/ci-archive.mjs
+
+      - name: Publish the quality summary
+        if: always() && steps.archive.outputs.snapshot-directory != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ steps.archive.outputs.snapshot-directory }}/ci/quality.json
+            ${{ steps.archive.outputs.snapshot-directory }}/ci/summary.md
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Preserve acceptance report and evidence
+        if: always() && steps.archive.outputs.snapshot-directory != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.archive.outputs.snapshot-directory }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish successful baseline
+        if: success() && steps.source.outputs.private != 'true' && steps.execute.outcome == 'success' && steps.finalize.outputs.final == 'true' && steps.archive.outputs.source-final == 'true' && steps.finalize.outputs.baseline-file != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.context.outputs.artifact-name }}
+          path: ${{ steps.finalize.outputs.baseline-file }}
+          if-no-files-found: error
+          retention-days: 90

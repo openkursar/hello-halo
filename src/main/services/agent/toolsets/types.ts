@@ -1,13 +1,18 @@
-/**
- * Toolset Broker - Types
- *
- * A "toolset" is a built-in in-process MCP server (ai-browser, ai-terminal, ...)
- * that is loaded into a session on demand instead of at session creation.
- * The broker keeps the resident context cost constant (a one-line summary per
- * toolset in the system prompt) regardless of how many toolsets exist.
- */
+/** Contracts for built-in capabilities, context loading and manual grants. */
 
 import type { AgentModelSelection } from '../../../../shared/types/ai-sources'
+import type { EngineId } from '../../../../shared/types/engine'
+import type { DelegatedModelContext } from '../delegated-model'
+
+export interface ToolsetExecutionOptions {
+  engineId: EngineId
+  collaborationEnabled: boolean
+  permissionMode?: string
+  allowDangerouslySkipPermissions?: boolean
+  allowedTools?: string[]
+  disallowedTools?: string[]
+  mcpServerNames: string[]
+}
 
 /**
  * Who triggered a toolset open/close. 'system' marks an automatic open by the
@@ -16,13 +21,22 @@ import type { AgentModelSelection } from '../../../../shared/types/ai-sources'
  */
 export type ToolsetOpener = 'user' | 'ai' | 'restore' | 'system'
 
+export type ToolsetContextMode = 'manual' | 'automatic'
+
 /** Per-session scope passed to toolset server factories */
 export interface ToolsetScope {
   spaceId: string
   conversationId: string
   workDir: string
+  toolContextMode?: ToolsetContextMode
+  /** Capabilities needed by this input, resolved only when creating its session. */
+  requiredToolsets?: readonly string[]
   /** Captured with the session, not the next turn's pending model selection. */
   modelSelection?: AgentModelSelection
+  modelContext?: () => DelegatedModelContext
+  /** Read the captured execution's effective grants when work is delegated. */
+  executionOptions?: () => ToolsetExecutionOptions
+  collaborationEnabled?: boolean
 }
 
 /**
@@ -35,25 +49,33 @@ export interface ToolsetDefinition {
   id: string
   /** English display name (renderer translates via t()) */
   displayName: string
-  /** One-line capability summary — the only resident context cost */
+  /** One-line capability summary shared with its owning service metadata. */
   summary: string
-  /**
-   * Full usage guide for the toolset. Appended to the system prompt only while
-   * the toolset is enabled (buildToolsetSection); a rich system-prompt fragment.
-   */
+  /** Short host guidance for a mounted capability; detailed instructions belong to MCP metadata. */
   usageGuide: string
-  /** Platform/capability gate. Unavailable toolsets are hidden everywhere. */
+  /** The host supplies this capability without manual enablement; the engine manages its tool context. */
+  contextManaged?: boolean
+  /** Platform/capability gate. Unavailable toolsets are hidden everywhere. Asked at every space-conversation turn, so it must be cheap. */
   isAvailable: () => boolean
+  /**
+   * What the server it builds depends on besides being available, such as
+   * which of its tools it includes. Asked like `isAvailable`; for a
+   * context-managed toolset a change rebuilds a space conversation's session at
+   * its next turn.
+   */
+  variant?: () => string
   /** Build the in-process SDK MCP server instance for a session scope */
   createServer: (scope: ToolsetScope) => unknown
 }
 
-/** Toolset state exposed to the composer's "+" menu */
+/** Platform availability and manual controls exposed to the renderer. */
 export interface ToolsetStatus {
   id: string
   displayName: string
   summary: string
   open: boolean
+  /** False when the capability is available without a manual loading control. */
+  configurable?: boolean
 }
 
 /** Payload of the `toolsets:changed` event */
@@ -66,4 +88,6 @@ export interface ToolsetsChangedEvent {
   openedBy?: ToolsetOpener
   /** Full current open set after the change */
   open: string[]
+  /** Replaces the displayed controls when the actual session mode becomes known. */
+  statuses?: ToolsetStatus[]
 }

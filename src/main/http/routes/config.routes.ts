@@ -11,6 +11,7 @@ import {
   rejectIfRemoteMcpForbidden,
   rejectIfRemoteBrowserAllowlistForbidden,
 } from './_shared'
+import { offersOrgSignIn } from '../../foundation/product-config'
 
 export function registerConfigRoutes(app: Express): void {
   // ===== Security Policy =====
@@ -25,7 +26,7 @@ export function registerConfigRoutes(app: Express): void {
   // ===== Config Routes =====
   app.get('/api/config', async (req: Request, res: Response) => {
     const result = configController.getConfig()
-    res.json(result)
+    res.json({ ...result, orgSignIn: offersOrgSignIn() })
   })
 
   app.post('/api/config', async (req: Request, res: Response) => {
@@ -53,8 +54,8 @@ export function registerConfigRoutes(app: Express): void {
   })
 
   app.post('/api/config/fetch-models', async (req: Request, res: Response) => {
-    const { apiKey, apiUrl } = req.body
-    const result = await configController.fetchModels(apiKey, apiUrl)
+    const { apiKey, apiUrl, modelsPath } = req.body
+    const result = await configController.fetchModels(apiKey, apiUrl, modelsPath)
     res.json(result)
   })
 

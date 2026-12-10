@@ -8,6 +8,8 @@ import { rawRpcMethod, type RpcResponse } from '../define'
 /** Read-only build defaults stay outside the persisted user configuration. */
 export interface ConfigReadMetadata {
   configEpoch?: number
+  /** Remote bootstrap capability; desktop reads its preload flag instead. */
+  orgSignIn?: boolean
   productDefaults?: {
     federation: {
       gatewayUrl: string | null
@@ -35,7 +37,7 @@ export const configRpc = {
   getCredentialFailures: rawRpcMethod('config:get-credential-failures'),
   getConfigReadFailure: rawRpcMethod('config:get-read-failure'),
   validateApi: rawRpcMethod('config:validate-api'),
-  fetchModels: rawRpcMethod('config:fetch-models'),
+  fetchModels: rawRpcMethod<[apiKey: string, apiUrl: string, modelsPath?: string]>('config:fetch-models'),
   refreshAISourcesConfig: rawRpcMethod('config:refresh-ai-sources'),
   /** Returns at once; changed lists arrive as `ai-sources:catalog-changed`. */
   refreshStaleModelCatalogs: rawRpcMethod('ai-sources:refresh-stale-catalogs'),
@@ -44,4 +46,6 @@ export const configRpc = {
   aiSourcesAddSource: rawRpcMethod('ai-sources:add-source'),
   aiSourcesUpdateSource: rawRpcMethod('ai-sources:update-source'),
   aiSourcesDeleteSource: rawRpcMethod('ai-sources:delete-source'),
+  /** Signs in now the model account of this type that comes with the organization sign-in. */
+  aiSourcesConnectOrganizationAccount: rawRpcMethod('ai-sources:connect-organization-account'),
 }

@@ -1,0 +1,266 @@
+version: 1
+id: channels.connect
+module: channels
+title:
+  en: Connect and reassign a bot
+  zh: 连接并重新分配机器人
+story:
+  en: I can connect a messaging account to the intended digital human without accidentally taking over another binding.
+  zh: 我能把消息账户连接到指定数字人，不会误抢其他绑定。
+basis: observed
+references:
+  - src/renderer/components/settings/WecomScanAuthDialog.tsx
+  - src/renderer/components/settings/WeixinIlinkScanDialog.tsx
+  - src/renderer/components/settings/FeishuScanAuthDialog.tsx
+  - src/renderer/components/settings/ChannelBackendSelect.tsx
+  - tests/e2e/specs/people-settings.spec.ts
+  - tests/e2e/specs/acceptance-channel-backend-choices.spec.ts
+promises:
+  binding:
+    en: Existing bot ownership is visible and reassignment requires confirmation.
+    zh: 现有机器人归属可见，转移前需确认。
+  fresh:
+    en: An outdated transfer confirmation cannot overwrite a newer binding.
+    zh: 过期转移确认不能覆盖后来建立的绑定。
+  login:
+    en: Login success, cancellation and expiry leave a truthful connection state.
+    zh: 登录成功、取消及过期均留下真实连接状态。
+  choices:
+    en: Choosing who answers a bot offers only digital humans and saved teams I set up, never the members a temporary collaboration built for one piece of work, unless I keep that collaboration as a team. A bot already bound to such a member keeps its stored binding.
+    zh: 为机器人选择接待者时，只列出我自己设置的数字人和保存的团队，不列出临时协作为某项工作建出的成员，除非我把该协作保留为团队。已绑定到这类成员的机器人保留其已保存的绑定。
+questions:
+  - en: "Known inconsistency: a bot bound to a member inside a temporary collaboration reads Binding unavailable in Settings, because Settings lists saved teams only, yet by the code (not verified in a run) it still answers messages through that member. Should such a binding stop answering, or should Settings show that it still works (for example the member's name marked as belonging to a temporary collaboration, not offered to others)? Until decided, channels.connect.choices records today's display, not the intended behavior."
+    zh: 已知不一致：绑定在临时协作中某成员上的机器人，设置页显示「绑定已失效」（设置页只列出保存的团队），但从代码看（未实际运行验证）它仍通过该成员接待消息。这类绑定应停止接待，还是设置页应如实显示其仍在工作（例如显示成员名并标明属于临时协作，不作为他人候选）？决定之前，channels.connect.choices 记录的是当前显示，而非期望行为。
+scenarios:
+  - id: channels.connect.transfer
+    title:
+      en: Confirm before transferring a bot
+      zh: 转移机器人前确认
+    verifies:
+      - binding
+    platforms: &a1
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    preconditions:
+      - en: A test bot is already bound to person A.
+        zh: 测试机器人已绑定数字人 A。
+    steps:
+      - en: Choose person B, inspect the transfer confirmation, cancel then confirm.
+        zh: 选择 B，查看转移确认，先取消再确认。
+    expected:
+      - en: Cancel keeps A; confirm rebinds to B consistently in both settings views.
+        zh: 取消仍归 A，确认后两处设置均显示归 B。
+  - id: channels.connect.stale
+    title:
+      en: Reject a stale transfer confirmation
+      zh: 拒绝过期的转移确认
+    verifies:
+      - fresh
+    platforms: *a1
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    preconditions:
+      - en: A transfer dialog is open while another operation changes the bot binding.
+        zh: 转移弹窗打开时，另一操作修改了机器人绑定。
+    steps:
+      - en: Confirm the stale dialog.
+        zh: 确认旧弹窗。
+    expected:
+      - en: The latest binding is preserved and the user is asked to refresh or reconsider.
+        zh: 最新绑定保留，用户需刷新或重新确认。
+  - id: channels.connect.qr-consent
+    title:
+      en: Approve a real platform login
+      zh: 完成真实平台登录授权
+    verifies:
+      - login
+    platforms: *a1
+    profiles:
+      - external
+    evidence: manual
+    mode: none
+    automation: manual
+    preconditions:
+      - en: A human owns a dedicated external messaging test account.
+        zh: 真人拥有专用外部消息测试账户。
+    steps:
+      - en: Open the platform QR login, have that human scan and approve, then inspect connection state.
+        zh: 打开平台扫码登录，由该真人扫码授权，再检查连接状态。
+    expected:
+      - en: The intended test account connects; rejected or expired scans do not appear connected.
+        zh: 目标测试账户连接；拒绝或过期扫码不显示为已连接。
+    requirements:
+      - external-im
+    reason:
+      en: The external platform requires the account holder to approve login on their own trusted device. This record covers that consent step only; surrounding connection handling remains automatable.
+      zh: 外部平台要求账户主人在自己的可信设备上批准登录。仅此授权步骤需人工，前后的连接处理仍可自动化。
+  - id: channels.connect.expire
+    title:
+      en: Recover an expired channel session
+      zh: 恢复过期的渠道会话
+    verifies:
+      - login
+    platforms: *a1
+    profiles:
+      - regression
+    evidence: integration
+    mode: scripted
+    automation: planned
+    preconditions:
+      - en: A simulated provider reports expired credentials after connection.
+        zh: 模拟服务在连接后报告凭证过期。
+    steps:
+      - en: Observe status, reconnect with new test credentials and send a message.
+        zh: 查看状态，用新测试凭证重连并发送消息。
+    expected:
+      - en: Status explains reconnection needs and a restored session routes messages once.
+        zh: 状态说明需要重连，恢复后消息只路由一次。
+  - id: channels.connect.scan-navigation
+    title:
+      en: Open and dismiss the scan flow safely
+      zh: 正常打开并关闭扫码流程
+    verifies:
+      - login
+    platforms: &a2
+      - darwin
+      - win32
+      - linux
+    profiles:
+      - regression
+    evidence: ui
+    mode: none
+    automation: automated
+    preconditions:
+      - en: Use isolated seeded data and the production UI with the fixture boundary stated below.
+        zh: 使用隔离预置数据及真实界面，测试替换边界见说明。
+    steps:
+      - en: Open the scan menu, dismiss outside and with Escape, then enter and close the scan dialog.
+        zh: 打开扫码菜单，点外部及 Escape 关闭，再进入并关闭扫码弹窗。
+    expected:
+      - en: The menu does not remain over the dialog and all controls fit each width.
+        zh: 菜单不残留遮挡弹窗，各宽度控件均适配。
+    variants:
+      width:
+        - "1280"
+        - "375"
+    notes:
+      en: The scan-start IPC handler returns a controlled failure; this proves navigation only, never real platform login.
+      zh: 扫码启动 IPC 返回受控失败；仅证明导航，不证明真实平台登录。
+  - id: channels.connect.person-transfer
+    title:
+      en: Confirm a bot transfer from a person’s settings
+      zh: 从个人设置确认机器人转移
+    verifies:
+      - binding
+    platforms: *a2
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    preconditions:
+      - en: Use isolated seeded data and the production UI with the fixture boundary stated below.
+        zh: 使用隔离预置数据及真实界面，测试替换边界见说明。
+    steps:
+      - en: Choose a bound bot, cancel both confirmation paths, then rebind it and bind an unused bot.
+        zh: 选择已绑定机器人，取消两种确认路径，再转绑并绑定空闲机器人。
+    expected:
+      - en: Stable bot labels and actual owner records agree; cancellation keeps the owner and confirmed changes persist.
+        zh: 机器人标识与实际归属一致；取消保留主人，确认后的变更保存。
+    variants:
+      width:
+        - "1280"
+        - "375"
+  - id: channels.connect.stale-transfer
+    title:
+      en: Refuse a stale transfer from person settings
+      zh: 拒绝个人设置中的过期转移
+    verifies:
+      - fresh
+    platforms: *a2
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    preconditions:
+      - en: Use isolated seeded data and the production UI with the fixture boundary stated below.
+        zh: 使用隔离预置数据及真实界面，测试替换边界见说明。
+    steps:
+      - en: Open transfer confirmation, change the bot binding externally, then submit the old confirmation.
+        zh: 打开转移确认，从外部改变绑定，再提交旧确认。
+    expected:
+      - en: The new binding is preserved and refresh/reconfirmation guidance appears.
+        zh: 新绑定保留，并出现刷新或重新确认提示。
+    variants:
+      width:
+        - "1280"
+        - "375"
+  - id: channels.connect.global-transfer
+    title:
+      en: Confirm a bot transfer from global settings
+      zh: 从全局设置确认机器人转移
+    verifies:
+      - binding
+    platforms: *a2
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    preconditions:
+      - en: Use isolated seeded data and the production UI with the fixture boundary stated below.
+        zh: 使用隔离预置数据及真实界面，测试替换边界见说明。
+    steps:
+      - en: Change the bound person in global channel settings, cancel, then confirm.
+        zh: 在全局渠道设置修改绑定数字人，先取消再确认。
+    expected:
+      - en: Cancellation restores the original choice; confirmation updates the actual binding.
+        zh: 取消恢复原选择，确认修改真实绑定。
+    variants:
+      width:
+        - "1280"
+        - "375"
+  - id: channels.connect.choices
+    title:
+      en: Offer only the people I set up as a bot's backend
+      zh: 只把我设置的数字人作为机器人的接待者候选
+    verifies:
+      - choices
+    platforms: *a2
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    preconditions:
+      - en: Seed a digital human, a temporary collaboration with one member, and three test bots, bound to that member on its own, to that member inside the collaboration, and to no one.
+        zh: 预置一位数字人、一个含一名成员的临时协作，以及三个测试机器人：分别单独绑定该成员、绑定协作中的该成员、未绑定。
+    steps:
+      - en: Open Settings → Message channels, expand each bot and open its backend list.
+        zh: 打开设置 → 消息通道，展开每个机器人并打开其接待者列表。
+      - en: Keep the collaboration as a team, then open every list again.
+        zh: 把协作保留为团队，再次打开每个列表。
+    expected:
+      - en: The bot bound to the member on its own shows the member's name. The bot bound to the member inside the collaboration currently shows Binding unavailable before and after keeping, a known inconsistency recorded in this story's open question. Both stored bindings stay unchanged throughout.
+        zh: 单独绑定该成员的机器人显示成员名称。绑定协作中该成员的机器人目前在保留前后都显示「绑定已失效」，这是已知不一致，见本故事的待决问题。两个已保存的绑定全程不变。
+      - en: Before keeping, every list offers the digital human and none offers the temporary collaboration or its member.
+        zh: 保留前，每个列表都提供该数字人，均不提供临时协作或其成员。
+      - en: After keeping, every list offers the member on its own and under the saved team, and still never under the temporary collaboration.
+        zh: 保留后，每个列表都单独提供该成员并在保存的团队下提供，仍不在临时协作下提供。
+    variants:
+      width:
+        - "1280"
+        - "375"
+    notes:
+      en: The collaboration is seeded through the real team store; the digital human, bots and keeping go through the application's own API. Bots stay disabled, so no messaging platform is contacted. A static-render unit test also pins the offered options but is not acceptance evidence.
+      zh: 协作通过真实团队存储预置；数字人、机器人及保留操作经应用自身接口完成。机器人保持停用，不连接任何消息平台。静态渲染单元测试同样固定了选项，但不作为验收证据。

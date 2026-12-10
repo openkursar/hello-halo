@@ -1,27 +1,24 @@
 /**
- * ShareCurrentAppDialog
- *
- * "Share this installed app" chooser opened from a Digital Human / Skill detail
- * page (AutomationHeader, SkillInfoCard). Two actions:
- *   - Export: save the app as a .dhpkg file to share by hand (desktop only).
- *   - Share:  jump to the store and open the unified publish dialog
- *             (ShareToStoreDialog) pre-selected on this app.
- *
- * Publishing itself lives entirely in ShareToStoreDialog so there is a single
- * publish flow (author/version/category/review) rather than a second inline one.
+ * Detail-page sharing delegates publication to ShareToStoreDialog. Skills may
+ * supply a current filesystem snapshot independently of an installed app record.
  */
 
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { X, Share2, Loader2, AlertCircle, CheckCircle2, Bot, BookOpen, Puzzle, Wrench, Download } from 'lucide-react'
 import { useAppsStore } from '../../stores/apps.store'
 import { useAppsPageStore } from '../../stores/apps-page.store'
 import { useTranslation } from '../../i18n'
 import { api } from '../../api'
 import { isElectron } from '../../api/transport'
-import type { AppType } from '../../../shared/apps/spec-types'
+import { UndeclaredSkillsNotice } from './UndeclaredSkillsNotice'
+import { withDeclaredSkills } from '../../../shared/apps/skill-references'
+import type { AppType, SkillSpec } from '../../../shared/apps/spec-types'
+import type { SkillRef } from '../../../shared/types/skills'
 
 export interface ShareCurrentAppDialogProps {
-  appId: string
+  appId?: string
+  specOverride?: SkillSpec
+  skillRef?: SkillRef
   onClose: () => void
 }
 
@@ -48,31 +45,68 @@ function typeLabel(type: AppType, t: (s: string) => string): string {
   }
 }
 
-export function ShareCurrentAppDialog({ appId, onClose }: ShareCurrentAppDialogProps) {
+export function ShareCurrentAppDialog({ appId, specOverride, skillRef, onClose }: ShareCurrentAppDialogProps) {
   const { t } = useTranslation()
   const app = useAppsStore(s => s.apps.find(a => a.id === appId))
   const openStorePublish = useAppsPageStore(s => s.openStorePublish)
+  const spec = specOverride ?? app?.spec
 
   const [exporting, setExporting] = useState(false)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
 
+  // Export packages only declared skills, so surface the ones the prompt
+  // mentions without declaring before the user saves a package missing them.
+  const updateAppSpec = useAppsStore(s => s.updateAppSpec)
+  const [undeclaredSkillIds, setUndeclaredSkillIds] = useState<string[]>([])
+  const [untickedSkills, setUntickedSkills] = useState<string[]>([])
+  useEffect(() => {
+    setUndeclaredSkillIds([])
+    if (!appId || spec?.type !== 'automation') return
+    let cancelled = false
+    void api.storeInspectSkillDeps(appId).then(res => {
+      if (!cancelled && res.success && res.data) setUndeclaredSkillIds(res.data.filter(d => !d.declared).map(d => d.id))
+    })
+    return () => { cancelled = true }
+  }, [appId, spec])
+
+  const declareUndeclaredSkills = useCallback(async (ids: string[]) => {
+    if (!appId || spec?.type !== 'automation') return false
+    return updateAppSpec(appId, { requires: withDeclaredSkills(spec.requires, ids) })
+  }, [appId, spec, updateAppSpec])
+
   const handleShareToMarket = useCallback(() => {
-    if (!app) return
-    // Only digital humans and skills are publishable; the store publish dialog
-    // is scoped to those two types.
-    const shareType: AppType = app.spec.type === 'skill' ? 'skill' : 'automation'
+    if (!spec) return
+    const shareType = spec.type === 'skill' ? 'skill' : 'automation'
     onClose()
-    openStorePublish(shareType, appId)
-  }, [app, appId, onClose, openStorePublish])
+    openStorePublish(shareType, appId, specOverride)
+  }, [spec, specOverride, appId, onClose, openStorePublish])
 
   const handleExport = useCallback(async () => {
-    if (!app) return
+    if (!spec || (!skillRef && !appId)) return
     setExporting(true)
     setFeedback(null)
     try {
+      if (spec.type === 'skill' && skillRef) {
+        const res = await api.skillsExport(skillRef)
+        if (!res.success || !res.data) throw new Error(res.error || t('Export failed.'))
+        const bytes = Uint8Array.from(atob(res.data.base64), char => char.charCodeAt(0))
+        const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }))
+        const link = document.createElement('a')
+        link.href = url
+        link.download = res.data.filename
+        document.body.appendChild(link)
+        try {
+          link.click()
+        } finally {
+          link.remove()
+          setTimeout(() => URL.revokeObjectURL(url), 1000)
+        }
+        return
+      }
+      if (!appId) return
       // Skills distribute as a `.zip` of their file tree; digital humans as a
       // `.dhpkg` (spec.yaml package). Each type gets its own export format.
-      const res = app.spec.type === 'skill'
+      const res = spec.type === 'skill'
         ? await api.storeExportSkill(appId)
         : await api.storeExportDhpkg(appId)
       if (res.success && res.data?.path) {
@@ -81,14 +115,14 @@ export function ShareCurrentAppDialog({ appId, onClose }: ShareCurrentAppDialogP
         setFeedback({ kind: 'error', text: res.error })
       }
     } catch (err) {
+      console.warn('[ShareCurrentAppDialog] Package export failed', err)
       setFeedback({ kind: 'error', text: (err as Error).message })
     } finally {
       setExporting(false)
     }
-  }, [app, appId, t])
+  }, [spec, skillRef, appId, t])
 
-  // App may have been uninstalled between mount and render — guard gracefully.
-  if (!app) {
+  if (!spec) {
     return (
       <div
         className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
@@ -106,7 +140,6 @@ export function ShareCurrentAppDialog({ appId, onClose }: ShareCurrentAppDialogP
     )
   }
 
-  const spec = app.spec
   const Icon = iconForType(spec.type)
   const label = typeLabel(spec.type, t)
 
@@ -116,11 +149,11 @@ export function ShareCurrentAppDialog({ appId, onClose }: ShareCurrentAppDialogP
       onMouseDown={onClose}
     >
       <div
-        className="relative w-full max-w-md bg-background border border-border rounded-xl shadow-xl flex flex-col"
+        className="relative w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-hidden bg-background border border-border rounded-xl shadow-xl flex flex-col"
         onMouseDown={e => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+        <div className="flex shrink-0 items-center justify-between px-4 py-3 border-b border-border">
           <div className="flex items-center gap-2 min-w-0">
             <Share2 className="w-4 h-4 text-primary flex-shrink-0" />
             <h2 className="text-sm font-semibold truncate">{t('Share')}</h2>
@@ -135,7 +168,7 @@ export function ShareCurrentAppDialog({ appId, onClose }: ShareCurrentAppDialogP
         </div>
 
         {/* Body */}
-        <div className="px-4 py-4 space-y-3">
+        <div className="min-h-0 overflow-y-auto px-4 py-4 space-y-3">
           <div className="flex items-start gap-3 p-3 bg-secondary/60 rounded-lg border border-border">
             <Icon className="w-5 h-5 text-primary flex-shrink-0 mt-0.5" />
             <div className="min-w-0 flex-1">
@@ -157,6 +190,10 @@ export function ShareCurrentAppDialog({ appId, onClose }: ShareCurrentAppDialogP
             {t('Share opens the store publish dialog pre-filled with this app, where you review and publish it.')}
           </p>
 
+          {undeclaredSkillIds.length > 0 && (
+            <UndeclaredSkillsNotice skillIds={undeclaredSkillIds} unticked={untickedSkills} onUntickedChange={setUntickedSkills} onDeclare={declareUndeclaredSkills} />
+          )}
+
           {feedback && (
             <div className={`flex items-start gap-2 px-3 py-2 rounded-lg border text-xs ${
               feedback.kind === 'success'
@@ -172,8 +209,8 @@ export function ShareCurrentAppDialog({ appId, onClose }: ShareCurrentAppDialogP
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-border">
-          {isElectron() && (
+        <div className="flex shrink-0 items-center justify-end gap-2 px-4 py-3 border-t border-border">
+          {((spec.type === 'skill' && skillRef) || (isElectron() && appId)) && (
             <button
               onClick={handleExport}
               disabled={exporting}

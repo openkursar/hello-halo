@@ -47,6 +47,7 @@ interface Harness {
   authStore: FeedStore
   wakesAtOwner: Array<{ correlationId: string; from: string; appId: string }>
   completionsAtAuth: Array<{ correlationId: string; outcome: TurnCompletion }>
+  waitsAtAuth: Array<{ id: string; ms: number; from: string }>
   undeliverablesAtAuth: Array<{ correlationId: string; target: string; reason: string }>
   /** Drop the next frame delivered to `to` matching pred. */
   dropOnce: (to: string, pred: (f: FeedSyncFrame) => boolean) => void
@@ -66,6 +67,7 @@ function makeHarness(): Harness {
 
   const wakesAtOwner: Harness['wakesAtOwner'] = []
   const completionsAtAuth: Harness['completionsAtAuth'] = []
+  const waitsAtAuth: Harness['waitsAtAuth'] = []
   const undeliverablesAtAuth: Harness['undeliverablesAtAuth'] = []
   let drop: { to: string; pred: (f: FeedSyncFrame) => boolean } | null = null
   let authClock = 1_000_000
@@ -88,6 +90,7 @@ function makeHarness(): Harness {
       sendToPeer: (peer, frame) => deliver(peer, AUTH, frame),
       // The authority never receives a wake; it receives turn-completes.
       onWake: () => {},
+      onReceiptWait: (id, ms, from) => waitsAtAuth.push({ id, ms, from }),
       onTurnComplete: (m) => completionsAtAuth.push({ correlationId: m.correlationId, outcome: m.outcome }),
       onUndeliverable: (m) =>
         undeliverablesAtAuth.push({ correlationId: m.correlationId, target: m.target, reason: m.reason }),
@@ -117,6 +120,7 @@ function makeHarness(): Harness {
     authStore,
     wakesAtOwner,
     completionsAtAuth,
+    waitsAtAuth,
     undeliverablesAtAuth,
     dropOnce: (to, pred) => {
       drop = { to, pred }
@@ -150,6 +154,29 @@ describe('ctrl-feed — reliable control-plane delivery', () => {
     h.authFeed.publishWake(OWNER, 'corr-1', makeRequest('app-a'))
     expect(h.wakesAtOwner).toHaveLength(1)
     expect(h.wakesAtOwner[0]).toMatchObject({ correlationId: 'corr-1', from: AUTH, appId: 'app-a' })
+  })
+
+  it('delivers a directed wait and its later genuine completion as separate feed events', () => {
+    h.ownerFeed.publishReceiptWait(AUTH, 'work', 600000)
+    expect(h.waitsAtAuth).toEqual([{ id: 'work', ms: 600000, from: OWNER }])
+    expect(h.completionsAtAuth).toEqual([])
+    h.ownerFeed.publishTurnComplete(AUTH, 'work', { kind: 'result', content: 'verified late answer' })
+    expect(h.completionsAtAuth).toEqual([{ correlationId: 'work', outcome: { kind: 'result', content: 'verified late answer' } }])
+  })
+
+  it('consumes retired participant entries without executing them or blocking the next ordinary wake', () => {
+    const frame: FeedSyncFrame = {
+      kind: 'feed-entries', officeId: OFFICE, feedKey: AUTH_CTRL_KEY, more: false, upToSeq: 2,
+      entries: [
+        { seq: 1, hlc: '0'.repeat(16), fid: 'retired-participant', type: 'participant', ts: 1,
+          payload: { target: OWNER, message: { kind: 'publish', participant: { appId: 'private' } } } },
+        { seq: 2, hlc: '0'.repeat(16), fid: 'ordinary-wake', type: 'wake', ts: 2,
+          payload: { target: OWNER, from: AUTH, correlationId: 'after-retired', request: makeRequest() } },
+      ],
+    }
+    h.ownerFeed.handleFrame(AUTH, frame)
+    h.ownerFeed.handleFrame(AUTH, frame)
+    expect(h.wakesAtOwner).toEqual([{ correlationId: 'after-retired', from: AUTH, appId: 'app-x' }])
   })
 
   it('refuses a peer publishing entries under another author identity', () => {

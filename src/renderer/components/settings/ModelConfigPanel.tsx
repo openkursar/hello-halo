@@ -21,6 +21,7 @@ import { useState, useEffect, useRef } from 'react'
 import { ChevronDown, ChevronRight, RotateCcw, Info, AlertTriangle, Loader2 } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { api } from '../../api'
+import { NumberInput } from '../ui/NumberInput'
 import type {
   CatalogModelCapability,
   ModelCapability,
@@ -32,6 +33,9 @@ import {
   validateModelCapabilityOverride
 } from '../../../shared/model-capability-overrides'
 import {
+  CONTEXT_WINDOW_HARD_CAP,
+  CONTEXT_WINDOW_HARD_MIN,
+  MAX_OUTPUT_TOKENS_HARD_CAP,
   MAX_OUTPUT_TOKENS_HARD_MIN,
   RECOMMENDED_MIN_MAX_OUTPUT_TOKENS,
 } from '../../../shared/constants/model-runtime-limits'
@@ -51,6 +55,7 @@ interface ModelConfigPanelProps {
   catalogCapability?: CatalogModelCapability
   /** `ModelOption.supportsVision` for this model, when the source states one. */
   catalogSupportsVision?: boolean
+  variant?: 'panel' | 'inline'
 }
 
 type ActiveTab = 'visual' | 'json'
@@ -60,7 +65,8 @@ export function ModelConfigPanel({
   overrides,
   onChange,
   catalogCapability,
-  catalogSupportsVision
+  catalogSupportsVision,
+  variant = 'panel'
 }: ModelConfigPanelProps) {
   const { t } = useTranslation()
 
@@ -192,12 +198,6 @@ export function ModelConfigPanel({
     jsonLoadedForModel.current = ''
   }
 
-  const handleNumberField = (field: 'contextWindow' | 'maxOutputTokens', raw: string) => {
-    const n = Number(raw)
-    if (!Number.isSafeInteger(n) || n <= 0) return
-    updateField(field, n)
-  }
-
   const handleBoolField = (field: 'vision' | 'thinking', checked: boolean) => {
     updateField(field, checked)
   }
@@ -304,12 +304,11 @@ export function ModelConfigPanel({
 
   // ── Main render ───────────────────────────────────────────────────────
   return (
-    <div className="border border-border rounded-lg overflow-hidden">
+    <div className={variant === 'inline' ? 'min-w-0' : 'border border-border rounded-lg overflow-hidden'}>
       {/* Collapse header */}
       <button
         onClick={() => setIsOpen(o => !o)}
-        className="w-full flex items-center justify-between px-3 py-2.5 bg-secondary/40 hover:bg-secondary/60
-                   transition-colors text-sm font-medium text-foreground"
+        className={`w-full flex items-center justify-between py-2.5 transition-colors text-sm font-medium text-foreground ${variant === 'inline' ? 'text-left hover:text-primary' : 'px-3 bg-secondary/40 hover:bg-secondary/60'}`}
       >
         <span>{t('Model Configuration')}</span>
         {isOpen
@@ -320,7 +319,7 @@ export function ModelConfigPanel({
 
       {/* Collapsible body */}
       {isOpen && (
-        <div className="p-3 space-y-3 border-t border-border bg-background">
+        <div className={variant === 'inline' ? 'space-y-3 pt-2' : 'p-3 space-y-3 border-t border-border bg-background'}>
           {loading ? (
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground py-2">
               <Loader2 className="w-3 h-3 animate-spin" />
@@ -374,10 +373,11 @@ export function ModelConfigPanel({
                         {t('Context Window')}
                       </label>
                       <div className="flex items-center gap-2">
-                        <input
-                          type="number"
+                        <NumberInput
+                          min={CONTEXT_WINDOW_HARD_MIN}
+                          max={CONTEXT_WINDOW_HARD_CAP}
                           value={effective.contextWindow}
-                          onChange={e => handleNumberField('contextWindow', e.target.value)}
+                          onValueChange={value => updateField('contextWindow', value)}
                           className="flex-1 min-w-0 px-2.5 py-1.5 text-sm bg-input border border-border
                                      rounded-lg text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
                         />
@@ -391,11 +391,11 @@ export function ModelConfigPanel({
                         {t('Max Output Tokens')}
                       </label>
                       <div className="flex items-center gap-2">
-                        <input
-                          type="number"
+                        <NumberInput
                           min={MAX_OUTPUT_TOKENS_HARD_MIN}
+                          max={MAX_OUTPUT_TOKENS_HARD_CAP}
                           value={effective.maxOutputTokens}
-                          onChange={e => handleNumberField('maxOutputTokens', e.target.value)}
+                          onValueChange={value => updateField('maxOutputTokens', value)}
                           className="flex-1 min-w-0 px-2.5 py-1.5 text-sm bg-input border border-border
                                      rounded-lg text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
                         />

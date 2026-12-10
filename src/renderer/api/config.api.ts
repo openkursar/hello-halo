@@ -9,6 +9,7 @@ import {
 import type {
   ApiResponse,
 } from './_shared'
+import { setRemoteOrgSignIn } from './enterprise-identity.api'
 import type { ModelOption, ModelRefreshSummary } from '../../shared/types'
 import type { CatalogModelCapability, ModelCapabilityOverride } from '../../shared/types/model-capabilities'
 import { CONFIG_RELOAD_REQUIRED_CODE, CONFIG_UNREADABLE_CODE, type ConfigReadMetadata } from '../../shared/rpc/contracts/config.contract'
@@ -45,6 +46,8 @@ let snapshotEpoch: number | undefined
 export interface ValidateApiResult {
   valid: boolean
   message?: string
+  /** The gateway's own words about a refusal, already sanitized. */
+  detail?: string
   /** Server-canonicalized base URL; callers adopt it when it differs. */
   normalizedUrl?: string
 }
@@ -61,8 +64,9 @@ export const configApi = {
     const response: ApiResponse & ConfigReadMetadata = isElectron()
       ? await window.halo.getConfig()
       : await httpRequest('GET', '/api/config')
-    if (options?.snapshot && response?.success && typeof response.configEpoch === 'number') {
-      snapshotEpoch = response.configEpoch
+    if (options?.snapshot && response?.success) {
+      if (typeof response.configEpoch === 'number') snapshotEpoch = response.configEpoch
+      if (!isElectron()) setRemoteOrgSignIn(response.orgSignIn === true)
     }
     return response
   },
@@ -103,14 +107,16 @@ export const configApi = {
     return httpRequest('POST', '/api/config/validate', { apiKey, apiUrl, provider, model })
   },
 
+  /** `modelsPath` (a preset's) replaces the model-list path derived from `apiUrl`. */
   fetchModels: async (
     apiKey: string,
-    apiUrl: string
+    apiUrl: string,
+    modelsPath?: string
   ): Promise<ApiResponse<FetchModelsResult>> => {
     if (isElectron()) {
-      return window.halo.fetchModels(apiKey, apiUrl) as Promise<ApiResponse<FetchModelsResult>>
+      return window.halo.fetchModels(apiKey, apiUrl, modelsPath) as Promise<ApiResponse<FetchModelsResult>>
     }
-    return httpRequest('POST', '/api/config/fetch-models', { apiKey, apiUrl })
+    return httpRequest('POST', '/api/config/fetch-models', { apiKey, apiUrl, modelsPath })
   },
 
   refreshAISourcesConfig: async (): Promise<ApiResponse & { modelRefresh?: ModelRefreshSummary }> => {
@@ -166,6 +172,13 @@ export const configApi = {
     return reportIfNotSaved(await httpRequest('DELETE', `/api/ai-sources/sources/${sourceId}`))
   },
 
+  aiSourcesConnectOrganizationAccount: async (providerType: string): Promise<ApiResponse> => {
+    if (isElectron()) {
+      return reportIfNotSaved(await window.halo.aiSourcesConnectOrganizationAccount(providerType))
+    }
+    return reportIfNotSaved(await httpRequest('POST', '/api/ai-sources/connect-organization-account', { providerType }))
+  },
+
   // ===== CLI Config (desktop-only) =====
   cliConfigGetPaths: async (): Promise<ApiResponse> => {
     if (isElectron()) return window.halo.cliConfigGetPaths()
@@ -214,6 +227,16 @@ export const configApi = {
       return window.halo.getSecurityPolicy()
     }
     return httpRequest('GET', '/api/security/policy')
+  },
+
+  // ===== Runtime =====
+  // Whether the backend is a headless server. The desktop window is never
+  // one (server mode opens no window), so only a web client asks.
+  getRuntimeInfo: async (): Promise<ApiResponse<{ serverMode: boolean }>> => {
+    if (isElectron()) {
+      return { success: true, data: { serverMode: false } }
+    }
+    return httpRequest('GET', '/api/system/runtime')
   },
 
   // ===== Model Capabilities =====

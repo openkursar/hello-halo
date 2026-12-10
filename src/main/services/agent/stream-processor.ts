@@ -1,3 +1,4 @@
+import type { EngineId } from '../../../shared/types/engine'
 /**
  * Agent Module - Stream Processor
  *
@@ -22,12 +23,15 @@ import type {
   ToolCall,
   TokenUsage,
   SingleCallUsage,
-  SessionState
+  SessionState,
+  StopReason
 } from './types'
 import type { Goal, GoalChangeSource } from '../../../shared/types/goal'
+import type { RunTokenUsage } from '../../../shared/apps/app-types'
 import { emitAgentEvent } from './events'
 import { createDeltaCoalescer, type DeltaCoalescer } from './delta-coalescer'
 import { parseSDKMessage } from './message-utils'
+import { readResultUsage } from './result-usage'
 import {
   extractRealAssistantUsage,
   extractStreamDeltaUsage,
@@ -39,14 +43,17 @@ import {
 import { broadcastMcpStatus } from './mcp-manager'
 import { probeUnhealthyServers } from './mcp-probe'
 import {
-  handleSubAgentMessage,
+  handleToolMessage,
   handleTaskStarted,
   handleTaskProgress,
   handleTaskNotification,
-  type SubAgentContext
-} from './subagent-handler'
-import { isTransparentTool } from './constants'
-import { isAppChatKey, parseAppChatKey } from '../../../shared/apps/im-keys'
+  type ToolMessageContext
+} from './tool-message-handler'
+import { isStopAcknowledgement, isTransparentTool } from './constants'
+import { isAppChatKey, isSpaceConversationId, parseAppChatKey } from '../../../shared/apps/im-keys'
+import { hasInlineToolImages } from './tool-result-images'
+import { noteThoughtChanged } from './live-thought-changes'
+import { getConversationImagesDir } from '../conversation.service'
 import { analytics } from '../analytics/analytics.service'
 import { AnalyticsEvents } from '../analytics/types'
 import { deriveErrorCode } from '../analytics/error-code'
@@ -202,6 +209,22 @@ function deriveAnalyticsSource(
   return { source: 'app-chat', appId: conversationId.slice('app-chat:'.length), channel: 'native' }
 }
 
+/**
+ * Where this stream's display copies save tool-result images: the folder its
+ * entry named (a digital human's transcript folder, so the step on screen and
+ * the stored line refer to one file), or the folder beside a space
+ * conversation. Null otherwise; images then stay inline, as before.
+ */
+function toolImagesDirFor(spaceId: string, conversationId: string, given: (() => string) | undefined): string | null {
+  try {
+    if (given) return given()
+    return isSpaceConversationId(conversationId) ? getConversationImagesDir(spaceId, conversationId) : null
+  } catch (error) {
+    console.warn(`[Agent][${conversationId}] Tool images stay inline: no folder for space ${spaceId}`, error)
+    return null
+  }
+}
+
 // ============================================
 // Types
 // ============================================
@@ -226,6 +249,9 @@ export interface StreamCallbacks {
   onTurnInit?(): void
   /** Supplies a lazy authoritative snapshot for synchronous retirement or thrown streams. */
   onSnapshotReady?(readSnapshot: () => StreamResult): void
+  /** Whether a turn that ended normally without writing anything may simply end
+   *  instead of being reported as an empty response. Asked only for such a turn. */
+  acceptsQuietEnd?(): boolean
 }
 
 /**
@@ -233,6 +259,8 @@ export interface StreamCallbacks {
  * Contains all data needed by callers for post-stream handling.
  */
 export interface StreamResult {
+  /** Fixed by the session owner, never inferred from the current default. */
+  engineId?: EngineId
   /** Final text content (last text block or streaming fallback) */
   finalContent: string
   /** Whether finalContent carries real text (non-whitespace). False when the
@@ -244,12 +272,16 @@ export interface StreamResult {
   thoughts: Thought[]
   /** Token usage from the result message */
   tokenUsage: TokenUsage | null
+  /** The turn's cumulative usage from its result frame; null when the engine reported none. */
+  turnUsage?: RunTokenUsage | null
   /** Captured session ID (from system/result messages, for session persistence) */
   capturedSessionId?: string
   /** Whether the stream was interrupted (no result message or error_during_execution) */
   isInterrupted: boolean
-  /** Whether the user aborted via AbortController */
+  /** Whether the host aborted this turn via its AbortController. */
   wasAborted: boolean
+  /** Explicit host cause, absent for legacy or unspecified aborts. */
+  stopReason?: StopReason
   /** Whether an error thought was received (e.g., rate limit, auth failure) */
   hasErrorThought: boolean
   /** The error thought itself, if any */
@@ -264,6 +296,8 @@ export interface StreamResult {
    *  When true, the REPL pipe is dirty — the session must be closed and rebuilt.
    *  Consumer uses this to break its loop and trigger session rebuild. */
   drainTimedOut: boolean
+  /** The turn ended normally without writing anything, and its caller accepted that (`acceptsQuietEnd`). */
+  endedQuietly?: boolean
 }
 
 /**
@@ -271,6 +305,7 @@ export interface StreamResult {
  * All data needed to process a V2 SDK session stream.
  */
 export interface ProcessStreamParams {
+  engineId?: EngineId
   /** The V2 SDK session (already created by caller) */
   v2Session: any
   /** Session state (holds thoughts array — shared with session-manager) */
@@ -297,6 +332,12 @@ export interface ProcessStreamParams {
   t0: number
   /** Strategy callbacks for caller-specific behavior */
   callbacks: StreamCallbacks
+  /**
+   * Where the display copy saves tool-result images, named by the entry that
+   * stores the transcript and asked only when an image arrives. Absent: beside
+   * a space conversation, else inline.
+   */
+  toolImagesDir?: () => string
 }
 
 // ============================================
@@ -327,7 +368,8 @@ export async function processStream(params: ProcessStreamParams): Promise<Stream
   params.abortController.signal.addEventListener('abort', settle)
   params.sessionSignal?.addEventListener('abort', settle)
   try {
-    return await consumeStream(params, deltas)
+    const result = await consumeStream(params, deltas)
+    return params.engineId ? { ...result, engineId: params.engineId } : result
   } finally {
     params.abortController.signal.removeEventListener('abort', settle)
     params.sessionSignal?.removeEventListener('abort', settle)
@@ -372,6 +414,7 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
   // The `result` frame is never a source: it carries the turn total.
   let lastSingleUsage: SingleCallUsage | null = null
   let tokenUsage: TokenUsage | null = null
+  let turnUsage: RunTokenUsage | null = null
 
   // Telemetry: timestamp of the previous llm.invocation emit. Used to derive
   // PER-CALL durationMs (delta from the previous call's emit, or from t0 for
@@ -476,6 +519,12 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
 
   // Tool ID to Thought ID mapping - for merging tool_result into tool_use
   const toolIdToThoughtId = new Map<string, string>()
+  // Resolved when the first tool image arrives; most turns never need it.
+  let toolImagesDir: string | null | undefined
+  const toolImagesDirOf = (message: unknown): string | null => {
+    if (toolImagesDir === undefined && hasInlineToolImages(message)) toolImagesDir = toolImagesDirFor(spaceId, conversationId, params.toolImagesDir)
+    return toolImagesDir ?? null
+  }
   let nextStreamThoughtId = 0
   const attemptTools = new Map<string, string>()
   let attemptTextBaseline = lastTextContent
@@ -601,14 +650,19 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
       (isStreamingTextBlock ? currentStreamingText : lastTextContent || currentStreamingText) || ''
     const errorThought = thoughts.find(thought => thought.type === 'error')
     const wasAborted = abortController.signal.aborted
+    const reason = abortController.signal.reason
+    const stopReason: StopReason | undefined = wasAborted && (reason === 'user' || reason === 'internal' || reason === 'controller')
+      ? reason : undefined
     return {
       finalContent,
       hasMeaningfulContent: finalContent.trim().length > 0,
       thoughts,
       tokenUsage,
+      turnUsage,
       capturedSessionId,
       isInterrupted: !receivedResult || hadErrorDuringExecution,
       wasAborted,
+      ...(stopReason ? { stopReason } : {}),
       hasErrorThought: !!errorThought,
       errorThought,
       reachedMaxTurns: hadMaxTurnsReached,
@@ -658,23 +712,56 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
         break
       }
 
+      // Committed tool outcomes still belong to this turn's recoverable record.
+      // Late answer text stays out of both the partial reply and its sink.
+      if (sdkMessage.type === 'user' && Array.isArray(sdkMessage.message?.content)
+        && sdkMessage.message.content.some((block: { type?: string }) => block.type === 'tool_result')) {
+        const blocks = sdkMessage.parent_tool_use_id == null ? sdkMessage.message.content : []
+        for (const block of blocks) {
+          if (block.type !== 'tool_result') continue
+          const outcome = parseSDKMessage({ ...sdkMessage, message: { ...sdkMessage.message, content: [block] } }, displayModel, toolImagesDirOf(sdkMessage))
+          if (!outcome || outcome.type !== 'tool_result') continue
+          const tool = sessionState.thoughts.find(thought => thought.id === toolIdToThoughtId.get(outcome.id))
+          if (tool) {
+            tool.toolResult = { output: outcome.toolOutput || '', isError: outcome.isError || false, timestamp: outcome.timestamp }
+            noteThoughtChanged(sessionState, tool.id)
+          } else sessionState.thoughts.push(outcome)
+        }
+        callbacks.onRawMessage?.(sdkMessage)
+        assertSessionActive()
+      }
+
       // Consume the result and exit cleanly
       if (sdkMessage.type === 'result') {
         receivedResult = true
-        hadErrorDuringExecution = true
+        hadErrorDuringExecution = sdkMessage.subtype === 'error_during_execution'
         // Extract session ID for persistence
         const msg = sdkMessage as Record<string, unknown>
+        // A racing provider failure still matters; the stop's own acknowledgement does not.
+        if (!isStopAcknowledgement(msg)) {
+          const failure = parseSDKMessage(sdkMessage, displayModel)
+          if (failure?.type === 'error') {
+            failure.content = explainEngineError(failure.content, params.engineId)
+            sessionState.thoughts.push(failure)
+            callbacks.onRawMessage?.(sdkMessage)
+            assertSessionActive()
+            console.warn(`[Agent][${conversationId}] Engine failure received while draining a stopped turn: ${failure.content}`)
+            emitAgentEvent('agent:thought', spaceId, conversationId, { thought: failure })
+            emitAgentEvent('agent:error', spaceId, conversationId, { type: 'error', error: failure.content, errorCode: failure.errorCode })
+          }
+        }
         if (!capturedSessionId) {
           const sessionIdFromMsg = msg.session_id || (msg.message as Record<string, unknown>)?.session_id
           capturedSessionId = sessionIdFromMsg as string
         }
         // Extract token usage
         tokenUsage = buildTokenUsage(msg, lastSingleUsage, displayModel, contextWindow)
+        turnUsage = readResultUsage(msg) ?? null
         console.log(`[Agent][${conversationId}] Drain complete — result consumed after ${Date.now() - drainStartTime}ms`)
         break
       }
 
-      // Skip all processing (no UI events, no thought accumulation) — just drain
+      // Other drained frames cannot extend the reply or start further work.
       continue
     }
 
@@ -876,10 +963,6 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
         // Send to renderer for immediate display (shows tool name + preparing state)
         emitAgentEvent('agent:thought', spaceId, conversationId, { thought })
 
-        // Agent Team: detect Agent tool_use with name + team_name (team mode spawn)
-        // Note: full input JSON is not available yet at content_block_start,
-        // so team spawn detection is deferred to content_block_stop when input is parsed.
-        // We track the toolId here so we can check when the block completes.
       }
 
       // Tool use input JSON delta - accumulate partial JSON. Nothing is published:
@@ -999,15 +1082,13 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
       continue  // stream_event handled, skip normal processing
     }
 
-    // ========== Sub-agent message routing ==========
-    // SDK emits sub-agent assistant/user messages with parent_tool_use_id set.
-    // Route these to the dedicated handler — they must NOT enter the main agent
-    // processing path (which expects stream_event-created tool_use thoughts).
+    // Tool-owned messages have no stream-event-created thoughts and must not
+    // enter the main conversation's processing path.
     const parentToolUseId = (sdkMessage as any).parent_tool_use_id as string | null | undefined
     if (parentToolUseId != null && (sdkMessage.type === 'assistant' || sdkMessage.type === 'user')) {
-      const subCtx: SubAgentContext = { spaceId, conversationId, sessionState, toolIdToThoughtId }
-      handleSubAgentMessage(sdkMessage, parentToolUseId, subCtx)
-      continue  // Sub-agent message handled, skip main processing
+      const subCtx: ToolMessageContext = { spaceId, conversationId, sessionState, toolIdToThoughtId, toolImagesDir: toolImagesDirOf(sdkMessage) }
+      handleToolMessage(sdkMessage, parentToolUseId, subCtx)
+      continue
     }
 
     // DEBUG: Log all SDK messages with timestamp (ms since send).
@@ -1051,8 +1132,8 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
 
     // Parse SDK message into Thought and send to renderer
     // Pass credentials.model to display the user's actual configured model
-    const thought = parseSDKMessage(sdkMessage, displayModel)
-    if (thought?.type === 'error') thought.content = explainEngineError(thought.content)
+    const thought = parseSDKMessage(sdkMessage, displayModel, toolImagesDirOf(sdkMessage))
+    if (thought?.type === 'error') thought.content = explainEngineError(thought.content, params.engineId)
 
     if (thought) {
       // Handle tool_result specially - merge into corresponding tool_use thought
@@ -1270,11 +1351,9 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
         )
       }
 
-      // Task lifecycle events — update sub-agent progress + forward to Agent Team
       if (subtype === 'task_started' || subtype === 'task_progress' || subtype === 'task_notification') {
-        const subCtx: SubAgentContext = { spaceId, conversationId, sessionState, toolIdToThoughtId }
+        const subCtx: ToolMessageContext = { spaceId, conversationId, sessionState, toolIdToThoughtId }
 
-        // Update the Task thought's taskProgress for sub-agent timeline display
         if (subtype === 'task_started') {
           handleTaskStarted(msg, subCtx)
         } else if (subtype === 'task_progress') {
@@ -1284,40 +1363,22 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
         }
       }
 
-      // Forward slash_commands / skills / agents to renderer for input autocomplete.
+      // Forward slash_commands and skills to renderer for input autocomplete.
       // These are only present on the init subtype message.
       if (subtype === 'init') {
         const sdkSlashCommands = msg.slash_commands as string[] | undefined
         const sdkSkills = msg.skills as string[] | undefined
-        const sdkAgents = msg.agents as string[] | undefined
-        if (sdkSlashCommands || sdkSkills || sdkAgents) {
+        if (params.engineId || sdkSlashCommands || sdkSkills) {
           emitAgentEvent('agent:session-info', spaceId, conversationId, {
+            ...(params.engineId ? { engineId: params.engineId } : {}),
             slashCommands: sdkSlashCommands ?? [],
             skills: sdkSkills ?? [],
-            agents: sdkAgents ?? []
           })
         }
       }
     } else if (sdkMessage.type === 'result') {
       receivedResult = true  // Mark that we received a result message
       resultReceivedAt = Date.now()
-
-      // Which teammates were still mid-task when the turn ended — the shape a
-      // stalled team turn leaves behind.
-      if (isDeveloperMode()) {
-        const teamThoughts = sessionState.thoughts.filter(
-          t => t.type === 'tool_use' && t.toolName === 'Agent' && (t.toolInput as any)?.team_name
-        )
-        const summary = teamThoughts.length > 0
-          ? `team agents: [${teamThoughts.map(t =>
-              `${(t.toolInput as any)?.name ?? '?'}(${t.taskProgress?.status ?? 'no-task-started'})`
-            ).join(', ')}]`
-          : 'no team agents in session'
-        console.log(
-          `[Agent][${conversationId}] result received at iteration #${loopIterationCount}` +
-          ` | ${summary} | subtype=${(sdkMessage as any).subtype ?? 'success'}`
-        )
-      }
 
       if (!capturedSessionId) {
         const sessionIdFromMsg = msg.session_id || (msg.message as Record<string, unknown>)?.session_id
@@ -1345,6 +1406,7 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
 
       // Extract token usage from result message
       tokenUsage = buildTokenUsage(msg, lastSingleUsage, displayModel, contextWindow)
+      turnUsage = readResultUsage(msg) ?? null
       if (tokenUsage) {
         console.log(`[Agent][${conversationId}] Token usage (single API):`, tokenUsage)
       }
@@ -1371,13 +1433,21 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
   // | 1b   | yes        | yes           | -               | no         | no              | interrupted      |
   // | 2    | yes        | no            | -               | no         | no              | no               |
   // | 3    | no         | yes           | no              | no         | -               | interrupted      |
-  // | 4    | no         | no            | no              | no         | no              | empty response   |
+  // | 4    | no         | no            | no              | no         | no              | empty response¹  |
   // | 5    | no         | -             | yes             | -          | -               | no               |
   // | 6    | no         | -             | -               | yes        | -               | no               |
   // | 7    | no         | no            | no              | no         | yes             | max turns notice |
+  //
+  // ¹ None when the caller accepts a quiet end (`acceptsQuietEnd`).
 
   const result = readSnapshot()
-  const { finalContent, hasMeaningfulContent, wasAborted, hasErrorThought, isInterrupted, errorThought } = result
+  const { finalContent, hasMeaningfulContent, wasAborted, stopReason, hasErrorThought, isInterrupted, errorThought } = result
+  const internalStop = stopReason === 'internal' && !hasErrorThought && !hadMaxTurnsReached && !result.drainTimedOut
+  if (!hasMeaningfulContent && !isInterrupted && !wasAborted && !hasErrorThought && !hadMaxTurnsReached
+    && callbacks.acceptsQuietEnd?.()) {
+    result.endedQuietly = true
+    console.log(`[Agent][${conversationId}] Turn ended without a reply; accepted as a quiet end`)
+  }
 
   // Log content source for debugging. Gate on meaningful content so the
   // repair placeholder (whitespace-only) is logged as "no content", matching
@@ -1397,11 +1467,11 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
   }
 
   const turnDurationMs = Date.now() - t0
-  if (isInterrupted || hasErrorThought || wasAborted) {
+  if (!internalStop && (isInterrupted || hasErrorThought || wasAborted)) {
     const errorSummary = String((errorThought?.content as unknown) ?? '').slice(0, 300).replace(/"/g, "'")
-    console.log(`[Agent] turn_error conv=${conversationId} duration_ms=${turnDurationMs} aborted=${wasAborted} interrupted=${isInterrupted} hasErrorThought=${hasErrorThought} maxTurns=${hadMaxTurnsReached} content_len=${finalContent.length} error="${errorSummary}"`)
+    console.log(`[Agent] turn_error conv=${conversationId} duration_ms=${turnDurationMs} aborted=${wasAborted} stop_reason=${stopReason ?? 'none'} interrupted=${isInterrupted} hasErrorThought=${hasErrorThought} maxTurns=${hadMaxTurnsReached} content_len=${finalContent.length} error="${errorSummary}"`)
   } else {
-    console.log(`[Agent] turn_end conv=${conversationId} duration_ms=${turnDurationMs} content_len=${finalContent.length} tokens_in=${tokenUsage?.inputTokens ?? 0} tokens_out=${tokenUsage?.outputTokens ?? 0} cache_read=${tokenUsage?.cacheReadTokens ?? 0} cache_creation=${tokenUsage?.cacheCreationTokens ?? 0}`)
+    console.log(`[Agent] turn_end conv=${conversationId} duration_ms=${turnDurationMs} stop_reason=${stopReason ?? 'none'} content_len=${finalContent.length} tokens_in=${tokenUsage?.inputTokens ?? 0} tokens_out=${tokenUsage?.outputTokens ?? 0} cache_read=${tokenUsage?.cacheReadTokens ?? 0} cache_creation=${tokenUsage?.cacheCreationTokens ?? 0}`)
   }
 
   // Notify caller for storage handling (optional — consumer-based callers
@@ -1418,21 +1488,27 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
     emitAgentEvent('agent:complete', spaceId, conversationId, {
       type: 'complete',
       duration: 0,
-      tokenUsage
+      tokenUsage,
+      resultUsage: turnUsage,
     })
   }
 
   // Determine if interrupted error should be sent
   const getInterruptedErrorMessage = (): string | null => {
+    if (hasErrorThought) return null
+    if (internalStop) return null
+    if (result.endedQuietly) return null
+    if (result.drainTimedOut) return 'Model response interrupted unexpectedly.'
+    if (stopReason === 'internal' && hadMaxTurnsReached) return MAX_TURNS_NOTICE
     if (hasMeaningfulContent) {
       // Has content: user aborted shows friendly message, other interrupts show warning
-      if (wasAborted) return 'Stopped by user.'
+      if (wasAborted) return stopReason === 'controller' ? 'Stopped by the collaborator that assigned this work.' : 'Stopped by user.'
       // What was written so far is not the whole answer — say why it stopped
       if (hadMaxTurnsReached) return MAX_TURNS_NOTICE
       return isInterrupted ? 'Model response interrupted unexpectedly.' : null
     } else {
       // No content: skip if already has error thought or user aborted
-      if (hasErrorThought || wasAborted) return null
+      if (wasAborted) return null
       // Max turns is a graceful SDK limit, not a crash — show a clear actionable message
       if (hadMaxTurnsReached) return MAX_TURNS_NOTICE
       return isInterrupted
@@ -1454,8 +1530,6 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
       errorType: 'interrupted',
       error: errorMessage
     })
-  } else if (wasAborted) {
-    console.log(`[Agent][${conversationId}] User stopped - no error sent`)
   }
 
   // Telemetry: flush the last API call of this stream. Mid-stream calls flush
@@ -1484,7 +1558,7 @@ async function consumeStream(params: ProcessStreamParams, deltas: DeltaCoalescer
   // hits AFTER successful invocations does not retroactively turn those
   // calls into failures, and double-emitting `ok` + `error` for the same
   // turn with no turnId would corrupt dashboard aggregates.
-  if (!invocationOkEmitted && (hasErrorThought || isInterrupted || wasAborted)) {
+  if (!invocationOkEmitted && !internalStop && (hasErrorThought || isInterrupted || wasAborted)) {
     // A failed call is still billed if the provider reported usage for it.
     // Reaching here means no flush happened yet, so this usage was never
     // attributed elsewhere. Streams that died before producing output report

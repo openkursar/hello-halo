@@ -1,15 +1,7 @@
-import type { ActivityEntry, InstalledApp } from '../../shared/apps/app-types'
-import type { TeamListItem } from '../../shared/apps/team-types'
+import type { ActivityEntry, AppStatus, InstalledApp } from '../../shared/apps/app-types'
+import { leadAppIdSet, type TeamListItem } from '../../shared/apps/team-types'
 
-/**
- * Members of an ephemeral space collaboration. They exist for one piece of work
- * and are gone with it, so no person-facing surface lists them.
- */
-export function ephemeralMemberIds(teams: TeamListItem[]): Set<string> {
-  return new Set(
-    teams.filter(team => team.ephemeral).flatMap(team => team.localMembers.map(member => member.appId))
-  )
-}
+type ListedApp = Pick<InstalledApp, 'id' | 'collaborationOnly'> & { spec: { type: string } }
 
 /**
  * Dedicated team coordinators. They are the person's own digital humans and the
@@ -23,9 +15,23 @@ export function coordinatorIds(teams: TeamListItem[]): Set<string> {
   )
 }
 
-export function visibleDigitalHumans(apps: InstalledApp[], teams: TeamListItem[]): InstalledApp[] {
-  const hidden = ephemeralMemberIds(teams)
-  return apps.filter(app => app.spec.type === 'automation' && !hidden.has(app.id))
+/**
+ * Members built for one temporary collaboration come flagged from the app list,
+ * by the same rule as the people directory; no person-facing surface lists them.
+ */
+export function visibleDigitalHumans<T extends ListedApp>(apps: readonly T[]): T[] {
+  return apps.filter(app => app.spec.type === 'automation' && !app.collaborationOnly)
+}
+
+/** Digital humans a person can choose for new work: listed and not uninstalled. */
+export function pickableDigitalHumans<T extends ListedApp & { status: AppStatus }>(apps: readonly T[]): T[] {
+  return visibleDigitalHumans(apps).filter(app => app.status !== 'uninstalled')
+}
+
+/** Leads coordinate their own team, so they never join another as a member. */
+export function teamMemberCandidates(apps: readonly InstalledApp[], teams: readonly TeamListItem[]): InstalledApp[] {
+  const leads = leadAppIdSet(teams)
+  return pickableDigitalHumans(apps).filter(app => !leads.has(app.id))
 }
 
 export function activitySourceKind(entry: ActivityEntry): 'team' | 'automation' | 'chat' | 'upgrade' | 'unknown' {

@@ -17,13 +17,14 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { api } from '../api'
+import { onServerUrlChange } from '../api/transport'
 import { useAppStore } from './app.store'
 import { getCurrentLanguage } from '../i18n'
 import { categoryTaxonomyResource, discoverPageResource } from '../lib/store-resources'
-import { findInstalledApp, findEntryUpdate } from '../utils/store-install-state'
+import { findInstalledApps, findInstallsUpdate } from '../utils/store-install-state'
 import { useAppsStore } from './apps.store'
 import type { RegistryEntry, StoreAppDetail, UpdateInfo, StoreQuery, StoreQueryResponse, StoreInstallProgress } from '../../shared/store/store-types'
-import type { AppType } from '../../shared/apps/spec-types'
+import type { AppType, SkillSpec } from '../../shared/apps/spec-types'
 
 /** The app types the store accepts a publication for. */
 type PublishableAppType = Extract<AppType, 'automation' | 'skill'>
@@ -70,12 +71,12 @@ function abandonStoreDetail(): void {
  * open, such as leaving the store tab with a detail on screen and coming back.
  */
 function reportDetailView(detail: StoreAppDetail, availableUpdates: UpdateInfo[]): void {
-  const installedApp = findInstalledApp(detail.entry, detail.registryId, useAppsStore.getState().apps)
-  const updateInfo = findEntryUpdate(installedApp, availableUpdates)
+  const installs = findInstalledApps(detail.entry, detail.registryId, useAppsStore.getState().apps)
+  const updateInfo = findInstallsUpdate(installs, availableUpdates)
   void api.trackEvent('store.detail.view', {
     appId: detail.entry.slug,
     appType: detail.entry.type,
-    installedState: updateInfo ? 'update' : installedApp ? 'installed' : 'new',
+    installedState: updateInfo ? 'update' : installs.length ? 'installed' : 'new',
   })
 }
 
@@ -97,7 +98,7 @@ export type AppsDetailView =
   | { type: 'uninstalled-detail'; appId: string }
   | null
 
-export type AppsPageTab = 'my-digital-humans' | 'team' | 'my-skills' | 'my-mcp' | 'inbox'
+export type AppsPageTab = 'my-digital-humans' | 'team' | 'my-skills' | 'my-mcp' | 'my-cli' | 'inbox'
 
 /**
  * Map an app type to its owning AppsPage tab.
@@ -163,12 +164,16 @@ interface AppsPageState {
   storeHasMore: boolean
   /** True when the store's "My Publications" second-level view is open. */
   storeMineOpen: boolean
+  /** True when the store's command-line tools tab is selected. */
+  storeCliOpen: boolean
+  /** The command-line tool whose store detail is open, on that tab. */
+  storeCliSelectedId: string | null
   storeSelectedSlug: string | null
   storeAutoInstall: boolean
   /** Pending "open the publish dialog pre-selected on this installed app"
    * intent, carried across navigation from a detail page's Share action and
    * consumed once by the store header (mirrors storeAutoInstall). */
-  storePublishIntent: { type: PublishableAppType; appId: string } | null
+  storePublishIntent: { type: PublishableAppType; appId?: string; specOverride?: SkillSpec } | null
   storeSelectedDetail: StoreAppDetail | null
   storeDetailLoading: boolean
   storeDetailError: string | null
@@ -207,6 +212,8 @@ interface AppsPageState {
   setStoreCategory: (category: string | null) => void
   setStoreTypeFilter: (type: AppType | null) => void
   setStoreMineOpen: (open: boolean) => void
+  setStoreCliOpen: (open: boolean) => void
+  setStoreCliSelectedId: (id: string | null) => void
   /**
    * Switch to the Marketplace tab pre-filtered by the given app type and
    * force a fresh fetch so the listing matches the new filter. Use this
@@ -216,15 +223,17 @@ interface AppsPageState {
    * never forget the reload step.
    */
   openMarketplaceFilteredBy: (type: AppType | null) => Promise<void>
+  /** Open the store on its command-line tools tab, the way `openMarketplaceFilteredBy` opens a type's tab. */
+  openMarketplaceCliTools: () => void
   selectStoreApp: (slug: string, autoInstall?: boolean) => Promise<void>
   clearStoreSelection: () => void
   /** Consume the "open install dialog on arrival" intent set by a card's install button. */
   consumeStoreAutoInstall: () => boolean
   /** Navigate to the store and request the publish dialog open pre-selected on
    * the given installed app (used by a detail page's Share action). */
-  openStorePublish: (type: PublishableAppType, appId: string) => void
+  openStorePublish: (type: PublishableAppType, appId?: string, specOverride?: SkillSpec) => void
   /** Consume the publish-dialog intent (returns it once, then clears). */
-  consumeStorePublishIntent: () => { type: PublishableAppType; appId: string } | null
+  consumeStorePublishIntent: () => { type: PublishableAppType; appId?: string; specOverride?: SkillSpec } | null
   installFromStore: (slug: string, spaceId: string | null, userConfig?: Record<string, unknown>, onProgress?: (progress: StoreInstallProgress) => void) => Promise<string | null>
   refreshStore: () => Promise<void>
   checkUpdates: () => Promise<void>
@@ -259,6 +268,8 @@ export const useAppsPageStore = create<AppsPageState>()(
   storePage: 1,
   storeHasMore: false,
   storeMineOpen: false,
+  storeCliOpen: false,
+  storeCliSelectedId: null,
   storeSelectedSlug: null,
   storeAutoInstall: false,
   storePublishIntent: null,
@@ -541,6 +552,8 @@ export const useAppsPageStore = create<AppsPageState>()(
 
   setStoreTypeFilter: (type) => set({ storeTypeFilter: type }),
   setStoreMineOpen: (open) => set({ storeMineOpen: open }),
+  setStoreCliOpen: (open) => set({ storeCliOpen: open, storeCliSelectedId: null }),
+  setStoreCliSelectedId: (id) => set({ storeCliSelectedId: id }),
 
   openMarketplaceFilteredBy: async (type) => {
     // Set the filter before kicking off the fetch so the marketplace UI
@@ -551,9 +564,15 @@ export const useAppsPageStore = create<AppsPageState>()(
     // every caller of this action wants the navigation, and a store action
     // is the one place that can guarantee it happens instead of relying on
     // each of the four call sites to remember to add it themselves.
-    set({ storeTypeFilter: type })
+    set({ storeTypeFilter: type, storeCliOpen: false })
     useAppStore.getState().navigate('store')
     await get().loadStoreApps()
+  },
+
+  openMarketplaceCliTools: () => {
+    abandonStoreDetail()
+    set({ storeCliOpen: true, storeCliSelectedId: null, storeMineOpen: false, storeSelectedSlug: null, storeSearchQuery: '' })
+    useAppStore.getState().navigate('store')
   },
 
   selectStoreApp: async (slug, autoInstall = false) => {
@@ -600,7 +619,7 @@ export const useAppsPageStore = create<AppsPageState>()(
     return true
   },
 
-  openStorePublish: (type, appId) => {
+  openStorePublish: (type, appId, specOverride) => {
     // Navigate to StorePage (same cross-store edge as openMarketplaceFilteredBy
     // above, LAWS L3) and surface its header, which owns the publish dialog:
     // leave any detail/mine sub-view so StoreHeader renders and can consume
@@ -609,8 +628,9 @@ export const useAppsPageStore = create<AppsPageState>()(
     useAppStore.getState().navigate('store')
     set({
       storeMineOpen: false,
+      storeCliOpen: false,
       storeSelectedSlug: null,
-      storePublishIntent: { type, appId },
+      storePublishIntent: { type, appId, specOverride },
     })
   },
 
@@ -684,3 +704,6 @@ export const useAppsPageStore = create<AppsPageState>()(
     }
   )
 )
+
+// A command-line tool picked on one computer is not the same tool on another.
+onServerUrlChange(() => useAppsPageStore.setState({ storeCliSelectedId: null }))

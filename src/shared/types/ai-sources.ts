@@ -89,6 +89,8 @@ export type BuiltinProviderId =
   | 'orcarouter'
   | 'cheaperinference'
   | 'atlascloud'
+  | 'runcrate'
+  | 'standardcompute'
   | 'requesty'
   | 'groq'
   | 'mistral'
@@ -156,6 +158,8 @@ export interface ModelOption extends ModelPresentation {
   supportsVision?: boolean
   /** Numeric limits reported by the provider's model catalog. */
   capabilities?: CatalogModelCapability
+  /** The person typed this id; a refresh never withdraws or replaces it. */
+  userAdded?: true
 }
 
 /** A model the account's catalog stopped listing, kept so a selection still naming it can say so. */
@@ -185,18 +189,8 @@ export const AVAILABLE_MODELS: ModelOption[] = [
     description: 'Best combination of speed and intelligence, suitable for most tasks'
   },
   {
-    id: 'claude-sonnet-5',
-    name: 'Claude Sonnet 5',
-    description: 'Best combination of speed and intelligence, suitable for most tasks'
-  },
-  {
-    id: 'claude-fable-5',
-    name: 'Claude Fable 5',
-    description: 'Frontier model with native 1M context, strongest coding and agentic performance'
-  },
-  {
-    id: 'claude-fable-5-1',
-    name: 'Claude Fable 5.1',
+    id: 'claude-fable-5-2',
+    name: 'Claude Fable 5.2',
     description: 'Frontier model with native 1M context, strongest coding and agentic performance'
   },
   {
@@ -205,23 +199,18 @@ export const AVAILABLE_MODELS: ModelOption[] = [
     description: 'Most capable model for long-running agentic coding and knowledge work'
   },
   {
-    id: 'claude-opus-5',
-    name: 'Claude Opus 5',
-    description: 'Most capable model for complex agentic coding and enterprise work'
-  },
-  {
     id: 'claude-opus-4-6',
     name: 'Claude Opus 4.6',
     description: 'Powerful model, great for complex reasoning and architecture decisions'
   },
   {
-    id: 'claude-haiku-4-5-20251001',
-    name: 'Claude Haiku 4.5',
+    id: 'claude-haiku-5-5',
+    name: 'Claude Haiku 5.5',
     description: 'Fast and lightweight, ideal for simple tasks'
   }
 ]
 
-export const DEFAULT_MODEL = 'claude-sonnet-5'
+export const DEFAULT_MODEL = 'claude-sonnet-5-5'
 
 /** Model ids retired upstream — requests with them are rejected by the API. */
 const RETIRED_MODEL_IDS = new Set(['claude-mythos-preview'])
@@ -276,7 +265,7 @@ export interface ModelRefreshSummary {
   failedSourceIds: string[]
 }
 
-/** Payload of `ai-sources:catalog-changed`: sources whose stored model list changed. */
+/** Payload of `ai-sources:catalog-changed`: sources or groups whose saved listing changed (added, removed, edited, models, selection). */
 export interface ModelCatalogChangedEvent {
   sourceIds: string[]
 }
@@ -289,6 +278,18 @@ export interface AISource {
   // ===== Basic Info (Required) =====
   /** Unique identifier, UUID format */
   id: string
+  /**
+   * Who maintains this account instead of the user: `server-env` — the server
+   * deployment environment; `organization` — the one account of its type, which
+   * the organization sign-in presents and signs in.
+   */
+  managedBy?: 'server-env' | 'organization'
+  /**
+   * The organization's account signed in through the account's own login
+   * instead of the organization sign-in: it renews and signs out like any
+   * account and outlasts the organization sign-in. Set only by sign-ins.
+   */
+  signedInWith?: 'direct'
   /** Display name, user-defined */
   name: string
   /** Provider ID (e.g., 'anthropic', 'deepseek', 'custom') */
@@ -333,6 +334,21 @@ export interface AISource {
   withdrawnModels?: WithdrawnModel[]
   /** Set when a refresh replaced `model`; cleared when the user next sets this account's model. */
   modelReplacement?: ModelReplacement
+  /**
+   * The endpoint refused this account's key (401/403) at the last background
+   * model refresh, with the gateway's own text. Written only by refreshes;
+   * cleared by the next successful read or when the key or endpoint changes.
+   */
+  keyRejected?: { detail?: string; at: string }
+  /**
+   * A refresh has read this API-key account's model list from its endpoint, so
+   * every entry without `userAdded` is one the endpoint listed. Without it a
+   * client wrote the list and any entry may have been typed. Written only by
+   * the main process: by a refresh, or when a saved list holds only models a
+   * read of its endpoint returned. Cleared when a saved list holds one that no
+   * read vouches for, or the endpoint changes.
+   */
+  liveCatalog?: true
 
   // ===== Metadata (Required) =====
   /** Creation timestamp (ISO 8601) */
@@ -367,6 +383,38 @@ export interface AISource {
 }
 
 /**
+ * The one model id a group offers. The engine sees a single stable model, and
+ * the router picks the account and model that serves each request.
+ */
+export const GROUP_MODEL_ID = 'halo-auto'
+
+/** How a group picks among its models for a conversation that has none yet. */
+export type AIGroupStrategy = 'priority' | 'spread'
+
+/** One account and model a group may use. The list order is the priority order. */
+export interface AIGroupMember {
+  sourceId: string
+  modelId: string
+}
+
+/**
+ * A load-balancing group: several accounts × models selectable as one target.
+ * It holds no credentials; every member keeps its own account, and requests
+ * fail over between members at the router.
+ */
+export interface AIGroup {
+  /** Unique identifier, UUID format; a stored selection's `modelSourceId` may name it */
+  id: string
+  name: string
+  strategy: AIGroupStrategy
+  members: AIGroupMember[]
+  /** ISO 8601 */
+  createdAt: string
+  /** ISO 8601 */
+  updatedAt: string
+}
+
+/**
  * AI Sources configuration (stored in config.json)
  */
 export interface AISourcesConfig {
@@ -376,6 +424,15 @@ export interface AISourcesConfig {
   currentId: string | null
   /** All configured sources */
   sources: AISource[]
+  /** Load-balancing groups; absent until the user creates one */
+  groups?: AIGroup[]
+  subagentModels?: import('./subagent-models').SubagentModelSettings
+  /**
+   * The group the user chose last. New conversations are pinned to it while it
+   * exists; `currentId` stays a real account, which features that cannot use a
+   * group (direct calls, background tasks) run on.
+   */
+  currentGroupId?: string | null
 }
 
 // ============================================================================
@@ -509,6 +566,12 @@ export interface BackendRequestConfig {
    * forward the subprocess's own Authorization header untouched.
    */
   delegatedAuth?: boolean
+  /**
+   * The account must not connect directly when Settings requires a proxy
+   * (Claude and ChatGPT accounts). Whether it is required is read from
+   * Settings on every request, so toggling it needs no session rebuild.
+   */
+  proxyGuard?: boolean
 }
 
 // ============================================================================
@@ -606,10 +669,29 @@ export function getCurrentSource(config: AISourcesConfig): AISource | null {
 }
 
 /**
+ * The organization's account holding a credential the organization sign-in
+ * issued, as opposed to one from the account's own login, which renews and
+ * signs out like any account's.
+ */
+export function isOrganizationIssued(source: Pick<AISource, 'managedBy' | 'signedInWith'>): boolean {
+  return source.managedBy === 'organization' && !source.signedInWith
+}
+
+/**
  * Get source by ID
  */
 export function getSourceById(config: AISourcesConfig, id: string): AISource | null {
   return config.sources.find(s => s.id === id) || null
+}
+
+/** Group by ID; null when it does not exist. */
+export function getGroupById(config: AISourcesConfig, id: string): AIGroup | null {
+  return config.groups?.find(group => group.id === id) ?? null
+}
+
+/** Whether `id`, an account or a group, is what the configuration has selected for new conversations. */
+export function isSelected(config: AISourcesConfig, id: string): boolean {
+  return config.currentGroupId ? config.currentGroupId === id : config.currentId === id
 }
 
 /** The signed-in account a source shows: OAuth and Claude Code CLI sources have one. */
@@ -634,14 +716,19 @@ export interface StoredModelSelection {
   modelId?: string
 }
 
-/** The account and model a stored selection runs on; `own` when they are the selection's. */
+/**
+ * The account and model a stored selection runs on; `own` when they are the
+ * selection's. A selection naming a group has no single account: the group
+ * decides per request, so only the group is known.
+ */
 export type ResolvedModelSelection =
-  | { source: AISource; modelId: string; own: boolean }
-  | { source: null; modelId: undefined; own: false }
+  | { source: AISource; modelId: string; own: boolean; group?: undefined }
+  | { source: null; modelId: undefined; own: false; group?: undefined }
+  | { source: null; modelId: typeof GROUP_MODEL_ID; own: true; group: AIGroup }
 
 /**
- * What a stored selection runs on. A selection naming an account that no
- * longer exists is the same as no selection: the current global account and
+ * What a stored selection runs on. A selection naming an account or group that
+ * no longer exists is the same as no selection: the current global account and
  * its model — the rule the main process resolves credentials by
  * (services/agent helpers `getApiCredentialsForSelection`).
  */
@@ -649,19 +736,23 @@ export function resolveModelSelection(
   config: AISourcesConfig,
   selection: StoredModelSelection | null | undefined
 ): ResolvedModelSelection {
-  const pinned = selection?.modelSourceId ? getSourceById(config, selection.modelSourceId) : null
+  const pinnedId = selection?.modelSourceId
+  const pinned = pinnedId ? getSourceById(config, pinnedId) : null
   if (pinned) return { source: pinned, modelId: selection?.modelId || pinned.model, own: true }
+  const group = pinnedId ? getGroupById(config, pinnedId) : null
+  if (group) return { source: null, modelId: GROUP_MODEL_ID, own: true, group }
   const source = getCurrentSource(config)
   return source ? { source, modelId: source.model, own: false } : { source: null, modelId: undefined, own: false }
 }
 
-/** The name of the model a stored selection runs on (see resolveModelSelection). */
+/** The name of the model a stored selection runs on (see resolveModelSelection); a group's own name for a group. */
 export function getModelDisplayName(
   config: AISourcesConfig,
   sourceId?: string,
   modelId?: string
 ): string {
   const selected = resolveModelSelection(config, { modelSourceId: sourceId, modelId })
+  if (selected.group) return selected.group.name
   if (!selected.source) return 'No model'
 
   const modelOption = selected.source.availableModels.find(m => m.id === selected.modelId)
@@ -773,6 +864,24 @@ export function updateSource(
 }
 
 /**
+ * Groups without the models of a source that is going away. A group left with
+ * no models stays, so its owner can repair or delete it. Returns the same
+ * array when no group used the source.
+ */
+export function removeSourceFromGroups(
+  groups: AIGroup[] | undefined,
+  sourceId: string,
+  now: string = new Date().toISOString()
+): AIGroup[] | undefined {
+  if (!groups?.some(group => group.members.some(member => member.sourceId === sourceId))) return groups
+  return groups.map(group =>
+    group.members.some(member => member.sourceId === sourceId)
+      ? { ...group, members: group.members.filter(member => member.sourceId !== sourceId), updatedAt: now }
+      : group
+  )
+}
+
+/**
  * Delete a source
  */
 export function deleteSource(config: AISourcesConfig, id: string): AISourcesConfig {
@@ -784,10 +893,12 @@ export function deleteSource(config: AISourcesConfig, id: string): AISourcesConf
     newCurrentId = newSources.length > 0 ? newSources[0].id : null
   }
 
+  const groups = removeSourceFromGroups(config.groups, id)
   return {
     ...config,
     sources: newSources,
-    currentId: newCurrentId
+    currentId: newCurrentId,
+    ...(groups ? { groups } : {})
   }
 }
 
@@ -923,6 +1034,12 @@ export interface AuthProviderConfig {
    * API-key form via `preset.docs`.
    */
   docs?: ProviderDocsLink
+  /**
+   * Set by the host from `enterpriseIdentity.modelAccounts`, never by
+   * product.json here: this account comes with the organization sign-in, which
+   * is offered in place of the provider's own login.
+   */
+  organizationSignIn?: true
 }
 
 // ============================================================================
@@ -952,6 +1069,15 @@ export interface PresetApiConfig {
   modelsPath?: string
   /** Used when the live /models call fails or returns an empty list */
   fallbackModels?: ModelOption[]
+  /**
+   * Model ids in order of preference. A new account starts on the first one the
+   * endpoint's live list contains and the list shows them first; ids the list
+   * lacks are ignored. Before any list has been read, a new account offers
+   * these ids and starts on the first.
+   */
+  preferredModels?: string[]
+  /** The name a new account gets, where the entry's own title would read badly as one. Defaults to the entry's `displayName`. */
+  accountName?: LocalizedText
   /** Optional documentation link rendered next to the API Key input */
   docs?: ProviderDocsLink
 }

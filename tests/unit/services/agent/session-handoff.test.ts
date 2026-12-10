@@ -17,13 +17,24 @@ const m = vi.hoisted(() => ({
   memoryEnabled: false,
   app: null as InstalledApp | null,
   conversations: new Map<string, Record<string, any>>(),
+  appBindings: new Map<string, any>(),
+  defaultEngine: 'anthropic',
+  handoffHistory: [] as Array<Record<string, any>>,
 }))
 
 vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({
-  createSession: m.createSession,
+  createSession: async (options: any, prepare?: (scope: any) => Promise<any>) => m.createSession(prepare ? await prepare({ signal: options.abortController.signal, readSessionToolContextMode: async () => 'full' }) : options),
   query: vi.fn(),
   getActiveEngine: () => 'anthropic',
+  getDefaultEngine: () => m.defaultEngine, getStartupEngine: () => 'anthropic',
+  resolveDefaultEngine: async () => m.defaultEngine, ensureEngineAvailable: async () => {},
   getEngineCapabilities: () => ({ features: { permissionRules: true, hooks: true, goal: true } }),
+}))
+vi.mock('../../../../src/main/services/agent/initialization', () => ({ waitForSdkInitialization: async () => {} }))
+// The fake SDK retains sessions without writing its own native transcripts.
+vi.mock('../../../../src/main/services/agent/stored-session', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../src/main/services/agent/stored-session')>(),
+  prepareStoredSession: vi.fn(async () => true),
 }))
 vi.mock('../../../../src/main/openai-compat-router', async () => ({
   ...await import('../../../../src/main/openai-compat-router/utils/config'),
@@ -33,7 +44,7 @@ vi.mock('../../../../src/main/openai-compat-router', async () => ({
 vi.mock('../../../../src/main/services/ai-sources', async () => {
   const { getConfig } = await import('../../../../src/main/foundation/config.service')
   const getSource = (id: string) => getConfig().aiSources?.sources.find(source => source.id === id) ?? null
-  return { getAISourceManager: () => ({
+  return { ...await import('../../../../src/main/services/ai-sources/subagent-models'), getGroup: () => null, getAISourceManager: () => ({
     ensureInitialized: async () => {},
     getCurrentSourceConfig: () => getSource(getConfig().aiSources!.currentId!),
     getSourceConfig: getSource,
@@ -51,6 +62,17 @@ vi.mock('../../../../src/main/services/ai-sources', async () => {
 })
 vi.mock('../../../../src/main/services/conversation.service', () => ({
   getConversation: (_space: string, id: string) => m.conversations.get(id) ?? null,
+  getConversationEngineState: (_space: string, id: string) => {
+    const conversation = m.conversations.get(id)
+    return conversation ? { sessionId: conversation.sessionId, binding: conversation.engineBinding } : null
+  },
+  saveConversationEngineBinding: vi.fn((_space: string, id: string, binding: any, expected?: any) => {
+    const conversation = m.conversations.get(id)
+    if (!conversation || (expected && (conversation.sessionId !== expected.sessionId || JSON.stringify(conversation.engineBinding) !== JSON.stringify(expected.binding)))) return false
+    conversation.sessionId = binding.sessionId
+    conversation.engineBinding = binding
+    return true
+  }),
   addMessage: vi.fn((_space: string, id: string, message: Record<string, unknown>) => {
     const messages = m.conversations.get(id)!.messages as Array<Record<string, any>>
     const stored = { ...message, id: `message-${messages.length}`, timestamp: 'fixture' }
@@ -72,6 +94,7 @@ vi.mock('../../../../src/main/services/space.service', async () => {
   const { resolveMemoryLayout } = await import('../../../../src/main/platform/memory')
   return {
     getSpace: (id: string) => ({ id, name: 'Fixture space', path: m.workDir }),
+    hasSpace: () => true,
     getSpaceDir: () => m.workDir,
     touchSpaceActivity: vi.fn(),
     isSpaceMemoryEnabled: () => m.memoryEnabled,
@@ -89,18 +112,18 @@ vi.mock('../../../../src/main/services/agent/mcp-manager', () => ({
   onMcpServerRecovered: vi.fn(() => () => {}),
 }))
 vi.mock('../../../../src/main/services/agent/mcp-probe', () => ({ probeMcpApp: vi.fn(), probeUnhealthyServers: vi.fn() }))
-vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({
+vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({ automaticToolsetsKey: () => '', publishToolsetContextMode: vi.fn(),
   setSessionInvalidator: vi.fn(), buildCreationTimeServers: () => ({}), openToolset: () => ({ ok: true }),
 }))
 vi.mock('../../../../src/main/services/agent/toolsets/capability-index', () => ({ buildToolsetSection: () => '' }))
-vi.mock('../../../../src/main/services/agent/toolsets/state', () => ({ getOpenToolsets: () => new Set(), dropConversationState: vi.fn() }))
+vi.mock('../../../../src/main/services/agent/toolsets/state', () => ({ getExcludedToolsets: () => new Set(), getOpenToolsets: () => new Set(), dropConversationState: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/toolsets', () => ({
   listToolsets: vi.fn(), openToolsetByUser: vi.fn(), closeToolsetByUser: vi.fn(),
   openToolset: vi.fn(), closeToolset: vi.fn(), getToolset: vi.fn(),
 }))
 vi.mock('../../../../src/main/services/agent/toolsets/base', () => ({ buildBaseToolset: () => ({}) }))
 vi.mock('../../../../src/main/services/tlon', () => ({
-  getKBChatContext: () => null, getKBReferencesForApp: () => [],
+  getKBChatContext: () => null, getKBReferencesForApp: () => [], getKnowledgeReadDirsForApp: () => [],
   getKnowledgeBaseReference: () => null, resolveSourcesForReadPaths: () => [],
 }))
 vi.mock('../../../../src/main/services/agent/knowledge-context', () => ({
@@ -132,37 +155,56 @@ vi.mock('../../../../src/main/apps/runtime/execution-environment', () => ({
     spaceId: 'space', spacePath: m.workDir, workDir: m.workDir,
     memoryDir: join(m.workDir, '.halo', 'apps', 'handoff-app'),
   }),
-  validateEnvironmentConnections: vi.fn(),
+  validateEnvironmentConnections: vi.fn(() => ({ changed: false, changedSpecIds: [] })),
   appChatRunId: () => 'chat',
   resolveExecutionEnvironment: vi.fn(), validateExecutionEnvironment: vi.fn(), legacySessionEnvironmentKey: vi.fn(),
 }))
 vi.mock('../../../../src/main/apps/runtime/session-store', () => ({
+  loadChatEngineState: (_space: string, _app: string, key: string) => {
+    const value = m.appBindings.get(key)
+    return !value ? {} : value.sessionId ? { sessionId: value.sessionId, binding: value } : { routingEngine: value.engineId }
+  },
+  saveChatEngineRouting: (_space: string, _app: string, key: string, engineId: string, state: any = {}) => {
+    if (state.sessionId || state.binding || state.routingEngine) return state
+    m.appBindings.set(key, { version: 1, engineId })
+    return { routingEngine: engineId }
+  },
+  saveChatEngineBinding: vi.fn((_space: string, _app: string, key: string, binding: any) => { m.appBindings.set(key, binding); return true }),
+  resolveTranscriptPath: () => m.handoffHistory.length ? join(m.workDir, 'chat.jsonl') : undefined,
+  readChatHandoffHistory: () => ({ messages: m.handoffHistory, truncated: false, transcriptPath: join(m.workDir, 'chat.jsonl') }),
   openSessionWriter: () => ({ writeTrigger: m.writeTrigger, writeEvent: m.writeEvent }),
   loadChatSessionId: () => undefined, saveChatSessionId: vi.fn(), deleteChatSessionId: vi.fn(),
   copySessionJsonl: vi.fn(), readSessionMessages: () => [], readSessionTranscript: vi.fn(), readSessionMessageThoughts: vi.fn(),
 }))
 vi.mock('../../../../src/main/apps/runtime/team', () => ({ getActiveTeamRuntime: () => null }))
-vi.mock('../../../../src/main/apps/runtime/team/team-tools', () => ({ createTeamMcpServer: vi.fn() }))
-vi.mock('../../../../src/main/apps/team', () => ({ getTeamStore: () => null }))
+vi.mock('../../../../src/main/apps/runtime/team/team-tools', () => ({ createTeamMcpServer: vi.fn(), createCoordinationMcpServer: vi.fn() }))
+vi.mock('../../../../src/main/apps/team', () => ({ getTeamStore: () => null, getTeamService: () => null }))
 vi.mock('../../../../src/main/apps/runtime/im-session-registry', () => ({ getImSessionRegistry: () => null }))
 vi.mock('../../../../src/main/apps/runtime/im-channels', () => ({ getActiveImChannelManager: () => null }))
 vi.mock('../../../../src/main/apps/runtime/im-channels/file-send-mcp', () => ({ createFileSendMcpServer: vi.fn() }))
-vi.mock('../../../../src/main/apps/runtime/dispatch-inbound', () => ({ clearSupplementBuffer: vi.fn() }))
+vi.mock('../../../../src/main/apps/runtime/dispatch-inbound', () => ({ clearSupplementBuffer: vi.fn(), getPendingSupplementInputIds: () => [] }))
 vi.mock('../../../../src/main/apps/runtime/conversation-collab', () => ({ resolveConversationCollab: () => null, createConversationCollabMcpServer: vi.fn() }))
 vi.mock('../../../../src/main/apps/runtime/notify-tool', () => ({ createNotifyToolServer: () => ({}) }))
 vi.mock('../../../../src/main/apps/runtime/reminders/tool', () => ({ createRemindersMcpServer: () => ({}) }))
-vi.mock('../../../../src/main/apps/runtime/person-context-tool', () => ({ createPersonContextMcpServer: () => ({}), personContextPrompt: () => '' }))
+vi.mock('../../../../src/main/services/canvas-show', () => ({ createCanvasMcpServer: () => ({}) }))
 vi.mock('../../../../src/main/apps/runtime/report-tool', () => ({ createReportToolServer: vi.fn() }))
 vi.mock('../../../../src/main/services/notify-channels', () => ({ getEnabledChannels: () => [] }))
 vi.mock('../../../../src/main/services/memory-consolidation', () => ({ requestConsolidation: vi.fn() }))
 vi.mock('../../../../src/main/platform/task-state', () => ({ getTaskStateService: () => null }))
 vi.mock('../../../../src/main/services/ai-browser', () => ({
   AI_BROWSER_SYSTEM_PROMPT: '', createAIBrowserMcpServer: vi.fn(), createScopedBrowserContext: vi.fn(),
+  browserContextOfServer: () => undefined,
 }))
 vi.mock('../../../../src/main/services/ai-terminal', () => ({
   AI_TERMINAL_SYSTEM_PROMPT: '', isTerminalAvailable: () => false, createTerminalMcpServer: vi.fn(), getGlobalTerminalContext: vi.fn(),
 }))
 vi.mock('../../../../src/main/services/ocr', () => ({ createOcrMcpServer: () => ({}) }))
+vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  organizationMailboxSignIn: () => undefined,
+  calendarOffered: () => false,
+  listMailAccounts: async () => [],
+  mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
+}))
 vi.mock('../../../../src/main/services/email-mcp', () => ({ createEmailMcpServer: vi.fn() }))
 vi.mock('../../../../src/main/services/api-ref', () => ({
   HALO_API_TOOLSET_ID: 'halo-api-ref', HALO_API_USAGE_GUIDE: '', createApiRefMcpServer: vi.fn(),
@@ -351,6 +393,9 @@ beforeEach(async () => {
   m.memoryEnabled = false
   m.sourceRequests.length = 0
   created.length = 0
+  m.appBindings.clear()
+  m.defaultEngine = 'anthropic'
+  m.handoffHistory = []
   m.conversations.clear()
   m.conversations.set('conv-handoff', { id: 'conv-handoff', modelSourceId: 'account-a', messages: [] })
   m.app = {
@@ -368,7 +413,7 @@ beforeEach(async () => {
   m.writeEvent.mockReset()
   m.buildMemorySnapshot.mockReset().mockImplementation(async (layout: MemoryLayout) => memorySnapshot(layout))
   m.ensureMemoryFile.mockReset().mockResolvedValue(false)
-  saveConfig({ aiSources: { version: 2, currentId: 'account-b', sources: [account('account-a'), account('account-b')] } })
+  saveConfig({ agent: { maxTurns: 200, ccRuntime: { selectionOrigin: 'user' } }, aiSources: { version: 2, currentId: 'account-b', sources: [account('account-a'), account('account-b')] } })
   await new Promise<void>(resolve => setTimeout(resolve, 0))
 })
 
@@ -387,6 +432,26 @@ afterEach(async () => {
 })
 
 describe('session handoff through real chat entries', () => {
+  it('retries a failed first digital-human start on its chosen engine after the default changes', async () => {
+    const entry = entries[1]
+    m.createSession.mockRejectedValueOnce(new Error('SDK creation failed before init'))
+    await expect(entry.send('FIRST_FAILED_INPUT')).rejects.toThrow('SDK creation failed before init')
+    expect(m.appBindings.get('chat')).toEqual({ version: 1, engineId: 'anthropic' })
+    expect(m.writeTrigger.mock.calls.some(call => call[0] === 'FIRST_FAILED_INPUT')).toBe(true)
+    m.handoffHistory = [{ id: 'failed-input', role: 'user', content: 'FIRST_FAILED_INPUT', timestamp: 'fixture' }]
+    m.defaultEngine = 'halo'
+    closeV2Session(entry.id)
+    disposeAppChatSink(entry.id)
+    const retry = fakeSession('retry-pinned-engine')
+    queueSession(retry)
+    await completeSend(entry, retry, entry.send('RETRY_CURRENT_INPUT'), 'RETRY_CURRENT_INPUT')
+    expect(retry.options.engineId).toBe('anthropic')
+    const input = retry.send.mock.calls[0][0] as string
+    expect(input.match(/FIRST_FAILED_INPUT/g)).toHaveLength(1)
+    expect(input.match(/RETRY_CURRENT_INPUT/g)).toHaveLength(1)
+    expect(m.appBindings.get('chat')).toEqual({ version: 1, engineId: 'anthropic', sessionId: 'sdk-retry-pinned-engine' })
+  })
+
   describe.each(entries)('$name engine exit before init', entry => {
     it.each(['thinking', 'memory', 'accepting', 'accepted'] as const)('settles a pending message once when the engine exits during %s', async stage => {
       const original = fakeSession('pre-init-exit')
@@ -1031,7 +1096,7 @@ describe('session handoff through real chat entries', () => {
   it.each(['process-exit', 'stream-error'] as const)('stores a partial space reply and separated thoughts on disk after %s', async termination => {
     const store = await vi.importActual<typeof import('../../../../src/main/services/conversation.service')>('../../../../src/main/services/conversation.service')
     const mockedStore = await import('../../../../src/main/services/conversation.service')
-    const patched = ['addMessage', 'updateMessageById', 'updateLastMessage', 'saveSessionId'] as const
+    const patched = ['addMessage', 'updateMessageById', 'updateLastMessage', 'saveSessionId', 'saveConversationEngineBinding'] as const
     const originals = patched.map(name => vi.mocked(mockedStore[name]).getMockImplementation())
     const conversationId = 'conv-handoff'
     const directory = join(m.workDir, '.halo', 'conversations')

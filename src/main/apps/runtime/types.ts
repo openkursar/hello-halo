@@ -157,6 +157,14 @@ import type {
   EscalationQuestion, EscalationResponse,
 } from '../../../shared/apps/app-types'
 
+/** A temporary execution identity belongs to exactly one retained work context. */
+export interface ParticipantActivityActor {
+  appId: string
+  teamId: string
+  epochId: string
+  name?: string
+}
+
 /** Options for querying run history */
 export interface RunQueryOptions {
   limit?: number
@@ -329,6 +337,8 @@ export interface AppRuntimeService {
    */
   getAppState(appId: string): AutomationAppState
   getAllAppStates(): Record<string, AutomationAppState>
+  /** Publish an app's state again after an input kept outside this service changed (team turns). */
+  refreshAppState(appId: string): void
   getDirectoryRuntimeSnapshot(): import('../../../shared/apps/people-directory').DirectoryRuntimeSnapshot
 
   // ── Escalation ──────────────────────────────
@@ -353,6 +363,10 @@ export interface AppRuntimeService {
   dismissEscalation(appId: string, entryId: string): Promise<void>
   closeRun(appId: string, runId: string): Promise<void>
   stopRun(appId: string, runId: string): Promise<void>
+  /** Queued and executing runs whose full cleanup still owns workspace resources. */
+  getAppWorkspaceWorkCount(appId: string): number
+  /** Requires workspace admission held; stops attempts without closing durable decisions. */
+  stopAndDrainAppRuns(appId: string): Promise<void>
   getPendingEntries(appId: string, options?: PendingDecisionQuery): ActivityEntry[]
   getPendingInbox(options?: PendingDecisionQuery): import('../../../shared/apps/app-types').PendingDecisionInbox
   respondToEscalation(

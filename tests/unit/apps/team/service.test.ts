@@ -6,7 +6,7 @@
  *   - createTeam manual: attaches existing apps, provisions a lead, default
  *     structured edges (lead→member sync)
  *   - createTeam AI: caps the confirmed proposal at AI_MEMBER_HARD_LIMIT,
- *     installs member apps with aiProvisioned=true in independent spaces
+ *     installs member apps with aiProvisioned=true in the owning space
  *   - dissolve orphan cleanup: AI members + provisioned lead removed, manual
  *     members kept (and apps referenced by another team kept)
  *   - collabMode switch clears / regenerates edges
@@ -31,7 +31,7 @@ import { TeamStore } from '../../../../src/main/apps/team/store'
 import { MIGRATION_NAMESPACE, migrations } from '../../../../src/main/apps/team/migrations'
 import { createTeamService, parseProposedMembers } from '../../../../src/main/apps/team/service'
 import type { TeamServiceDeps } from '../../../../src/main/apps/team/service'
-import { AI_MEMBER_HARD_LIMIT } from '../../../../src/shared/apps/team-types'
+import { AI_MEMBER_HARD_LIMIT, spaceCoordinatorAppId } from '../../../../src/shared/apps/team-types'
 import type {
   CreateTeamInput,
   ProposedMember,
@@ -99,7 +99,12 @@ function makeRuntime(store: TeamStore) {
     readBoard: vi.fn(() => ({ tasks: [], findings: [], roster: [] })),
   }
   return {
-    bus: {} as never,
+    bus: { cancelSession: vi.fn(), continueSession: vi.fn() } as never,
+    stopMemberTurn: vi.fn(async () => false),
+    isMemberReachable: vi.fn((_appId: string, _teamId: string) => true),
+    isMemberStopReachable: vi.fn((_appId: string, _teamId: string) => true),
+    closeEpochResources: vi.fn(async (_teamId: string, _epochId: string) => {}),
+    sealConversationEpoch: vi.fn(async (_teamId: string, _epochId: string, _reason?: string) => {}),
     blackboard,
     checks: { viewForTeam: () => [], cancelById: vi.fn() } as never,
     startEpoch,
@@ -131,9 +136,6 @@ function buildService(overrides?: Partial<TeamServiceDeps>) {
 
   const appManager = makeAppManager()
   const runtime = makeRuntime(store)
-  const createdSpaces: string[] = []
-  const deletedSpaces: string[] = []
-  let spaceCounter = 0
 
   const deps: TeamServiceDeps = {
     store,
@@ -141,14 +143,7 @@ function buildService(overrides?: Partial<TeamServiceDeps>) {
     getRuntime: () => runtime as never,
     spaces: {
       spaceExists: () => true,
-      createMemberSpace: () => {
-        const id = `member-space-${++spaceCounter}`
-        createdSpaces.push(id)
-        return id
-      },
-      deleteMemberSpace: (spaceId) => {
-        deletedSpaces.push(spaceId)
-      },
+      createMemberSpace: ({ owningSpaceId }) => owningSpaceId,
     },
     listArtifacts: vi.fn(async () => []),
     proposeMembersFromGoal: vi.fn(async () => []),
@@ -158,7 +153,7 @@ function buildService(overrides?: Partial<TeamServiceDeps>) {
   const service = createTeamService(deps)
   const installedSpec = (appId: string) => appManager.apps.get(appId)?.spec ?? null
 
-  return { service, store, appManager, runtime, dbManager, createdSpaces, deletedSpaces, installedSpec }
+  return { service, store, appManager, runtime, dbManager, installedSpec }
 }
 
 function manualInput(overrides?: Partial<CreateTeamInput>): CreateTeamInput {
@@ -279,7 +274,7 @@ describe('TeamService', () => {
       }))
     }
 
-    it('installs AI members (aiProvisioned) in independent spaces and caps at the hard limit', async () => {
+    it('installs AI members (aiProvisioned) in the owning space and caps at the hard limit', async () => {
       const team = await ctx.service.createTeam(
         manualInput({ memberSourcing: 'ai', members: [] }),
         proposal(AI_MEMBER_HARD_LIMIT + 3) // over the cap
@@ -290,8 +285,7 @@ describe('TeamService', () => {
       expect(workers).toHaveLength(AI_MEMBER_HARD_LIMIT)
       expect(workers.every((m) => m.aiProvisioned)).toBe(true)
 
-      // One independent space + one install per AI member, plus one lead install.
-      expect(ctx.createdSpaces).toHaveLength(AI_MEMBER_HARD_LIMIT)
+      expect(workers.every(m => ctx.appManager.getApp(m.appId)?.spaceId === SPACE_A)).toBe(true)
       expect(ctx.appManager.install).toHaveBeenCalledTimes(AI_MEMBER_HARD_LIMIT + 1)
     })
 
@@ -326,6 +320,170 @@ describe('TeamService', () => {
   })
 
   describe('dissolveTeam — orphan cleanup', () => {
+    it('fences every idle collaboration scope before awaiting close without changing history', async () => {
+      const team = { id: 'ephemeral-team', name: 'Temporary', owningSpaceId: SPACE_A, goal: '', leadAppId: spaceCoordinatorAppId('source-chat'),
+        memberSourcing: 'manual' as const, collabMode: 'free' as const, escalationRouting: 'user' as const, status: 'idle' as const,
+        currentEpochId: null, createdAt: 1, updatedAt: 1, ephemeral: true, coordinatorConversationId: 'source-chat' }
+      ctx.store.insertTeam(team)
+      ctx.store.addMember({ teamId: team.id, appId: team.leadAppId, memberName: 'lead', role: '', isLead: true, aiProvisioned: false, addedAt: 1 })
+      ctx.service.participants.beginRequest('source-chat', 'source-request')
+      const sourceGuard = ctx.service.participants.captureSource('source-chat')
+      for (const [id, lifecycle] of [['conversation', 'conversation'], ['parallel-a', 'run'], ['parallel-b', 'run']] as const) {
+        ctx.store.insertEpoch({ id, teamId: team.id, lifecycle, startedAt: 1, endedAt: null, endReason: null, summary: null })
+      }
+      ctx.store.participants.insert({ teamId: team.id, epochId: 'conversation', appId: 'temporary', parentAppId: team.leadAppId!,
+        memberName: 'temporary', role: '', isLead: false, aiProvisioned: false, isTemporary: true, addedAt: 1 })
+      let release!: () => void
+      const blocked = new Promise<void>(resolve => { release = resolve })
+      ctx.runtime.closeEpochResources.mockImplementation(async () => { await blocked })
+      const pending = ctx.service.dissolveTeam(team.id)
+      try {
+        expect(() => sourceGuard()).toThrow(/stopped/ )
+        expect(ctx.service.participants.requestAllowed('source-request')).toBe(false)
+        expect(ctx.store.listEpochsByTeam(team.id).every(epoch => epoch.endedAt === null && epoch.endReason === null)).toBe(true)
+        expect(ctx.store.getTeamById(team.id)).not.toBeNull()
+        expect(ctx.store.participants.getById('temporary')).not.toBeNull()
+        await expect(ctx.service.updateTeam(team.id, { name: 'Late mutation' })).rejects.toThrow(/being deleted/)
+      } finally { release(); await pending }
+      expect(ctx.runtime.closeEpochResources.mock.calls.map(call => call[1]).sort()).toEqual(['conversation', 'parallel-a', 'parallel-b'])
+      expect(ctx.store.getTeamById(team.id)).toBeNull()
+      expect(ctx.store.participants.getById('temporary')).toBeNull()
+    })
+
+    it('retains completed history after failed deletion and retries every scope before publishing dissolution', async () => {
+      const events: string[] = []
+      const f = buildService({ onOfficeDissolved: () => { events.push('dissolved') } })
+      try {
+        const team = await f.service.createTeam(manualInput({ members: [] }))
+        for (const id of ['first', 'second']) f.store.insertEpoch({ id, teamId: team.id, lifecycle: 'run', startedAt: 1, endedAt: null, endReason: null, summary: null })
+        f.store.endEpoch('first', 20, 'completed', 'Published result', 'output')
+        f.store.updateWorkItem('first', { status: 'completed' })
+        const history = f.store.listEpochsByTeam(team.id)
+        f.runtime.closeEpochResources.mockRejectedValueOnce(new Error('Close failed'))
+        await expect(f.service.dissolveTeam(team.id)).rejects.toThrow(/retained/)
+        expect(f.store.listEpochsByTeam(team.id)).toEqual(history)
+        expect(f.runtime.sealConversationEpoch).not.toHaveBeenCalled()
+        expect(f.store.getTeamById(team.id)).not.toBeNull()
+        expect(f.runtime.closeEpochResources).toHaveBeenCalledTimes(2)
+        expect(events).toEqual([])
+        await f.service.dissolveTeam(team.id)
+        expect(f.runtime.closeEpochResources).toHaveBeenCalledTimes(4)
+        expect(events).toEqual(['dissolved'])
+        expect(f.store.getTeamById(team.id)).toBeNull()
+      } finally { f.dbManager.closeAll() }
+    })
+
+    it('waits for remote owners to stop before broadcasting office dissolution', async () => {
+      const order: string[] = []
+      const f = buildService({ onOfficeDissolved: () => { order.push('dissolved') } })
+      try {
+        const team = await f.service.createTeam(manualInput({ members: [] }))
+        f.store.insertEpoch({ id: 'work', teamId: team.id, lifecycle: 'run', startedAt: 1, endedAt: null, endReason: null, summary: null })
+        f.store.addMember({ teamId: team.id, appId: 'remote', memberName: 'remote', role: '', isLead: false, aiProvisioned: false, addedAt: 1, ownerNodeId: 'other-node', origin: 'remote' })
+        let release!: () => void
+        const blocked = new Promise<void>(resolve => { release = resolve })
+        f.runtime.stopMemberTurn.mockImplementation(async () => { await blocked; order.push('owner-stopped'); return true })
+        f.runtime.closeEpochResources.mockImplementation(async () => { order.push('scope-closed') })
+        const pending = f.service.dissolveTeam(team.id)
+        try {
+          await vi.waitFor(() => expect(f.runtime.stopMemberTurn).toHaveBeenCalledOnce())
+          expect(order).toEqual([])
+          expect(f.store.getTeamById(team.id)).not.toBeNull()
+          expect(f.runtime.closeEpochResources).not.toHaveBeenCalled()
+        } finally { release(); await pending }
+        expect(order).toEqual(['owner-stopped', 'scope-closed', 'dissolved'])
+      } finally { f.dbManager.closeAll() }
+    })
+
+    it.each(['offline', 'disconnecting', 'online'] as const)('handles %s remote stop without corrupting history', async (presence) => {
+      const events: string[] = []
+      const f = buildService({ onOfficeDissolved: () => { events.push('dissolved') } })
+      try {
+        const team = await f.service.createTeam(manualInput({ members: [] }))
+        f.store.insertEpoch({ id: 'work', teamId: team.id, lifecycle: 'run', startedAt: 1, endedAt: null, endReason: null, summary: 'Original' })
+        f.store.addMember({ teamId: team.id, appId: 'remote', memberName: 'remote', role: '', isLead: false, aiProvisioned: false, addedAt: 1, ownerNodeId: 'other-node', origin: 'remote' })
+        const history = f.store.getEpochById('work')
+        f.runtime.isMemberStopReachable.mockReturnValue(presence !== 'offline')
+        f.runtime.stopMemberTurn.mockImplementation(async () => {
+          if (presence === 'disconnecting') f.runtime.isMemberStopReachable.mockReturnValue(false)
+          throw new Error('Remote stop failed')
+        })
+        if (presence === 'online') {
+          await expect(f.service.dissolveTeam(team.id)).rejects.toThrow(/retained/)
+          expect(f.store.getEpochById('work')).toEqual(history)
+          expect(events).toEqual([])
+          f.runtime.stopMemberTurn.mockResolvedValue(true)
+          await f.service.dissolveTeam(team.id)
+        } else {
+          await f.service.dissolveTeam(team.id)
+          expect(f.runtime.stopMemberTurn).toHaveBeenCalledTimes(presence === 'offline' ? 0 : 1)
+        }
+        expect(f.store.getTeamById(team.id)).toBeNull()
+        expect(events).toEqual(['dissolved'])
+      } finally { f.dbManager.closeAll() }
+    })
+
+    it('skips a suspected-dead owner even while the send gate still reports it reachable', async () => {
+      const events: string[] = []
+      const f = buildService({ onOfficeDissolved: () => { events.push('dissolved') } })
+      try {
+        const team = await f.service.createTeam(manualInput({ members: [] }))
+        f.store.insertEpoch({ id: 'work', teamId: team.id, lifecycle: 'run', startedAt: 1, endedAt: null, endReason: null, summary: 'Original' })
+        f.store.addMember({ teamId: team.id, appId: 'remote', memberName: 'remote', role: '', isLead: false, aiProvisioned: false, addedAt: 1, ownerNodeId: 'other-node', origin: 'remote' })
+        // Split the two predicates exactly as they differ in production: a peer
+        // that stopped answering is still "reachable" for the send gate until
+        // presence marks it offline, but the stop path already refuses it.
+        f.runtime.isMemberReachable.mockReturnValue(true)
+        f.runtime.isMemberStopReachable.mockReturnValue(false)
+        await f.service.dissolveTeam(team.id)
+        expect(f.runtime.stopMemberTurn).not.toHaveBeenCalled()
+        expect(f.store.getTeamById(team.id)).toBeNull()
+        expect(events).toEqual(['dissolved'])
+      } finally { f.dbManager.closeAll() }
+    })
+
+    it('stops many remote conversations with bounded concurrency before publishing dissolution', async () => {
+      const events: string[] = []
+      let settled = 0
+      const f = buildService({ onOfficeDissolved: () => { events.push(`dissolved:${settled}`) } })
+      try {
+        const team = await f.service.createTeam(manualInput({ members: [] }))
+        f.store.insertEpoch({ id: 'work', teamId: team.id, lifecycle: 'run', startedAt: 1, endedAt: null, endReason: null, summary: null })
+        for (let i = 0; i < 12; i++) {
+          f.store.addMember({ teamId: team.id, appId: `remote-${i}`, memberName: `remote-${i}`, role: '', isLead: false, aiProvisioned: false, addedAt: 1, ownerNodeId: 'other-node', origin: 'remote' })
+        }
+        let inFlight = 0
+        let maxInFlight = 0
+        f.runtime.stopMemberTurn.mockImplementation(async () => {
+          inFlight++
+          maxInFlight = Math.max(maxInFlight, inFlight)
+          await new Promise(resolve => setTimeout(resolve, 10))
+          inFlight--
+          settled++
+          return true
+        })
+        await f.service.dissolveTeam(team.id)
+        expect(f.runtime.stopMemberTurn).toHaveBeenCalledTimes(12)
+        expect(maxInFlight).toBeGreaterThan(1)
+        expect(maxInFlight).toBeLessThanOrEqual(8)
+        expect(events).toEqual(['dissolved:12'])
+        expect(f.store.getTeamById(team.id)).toBeNull()
+      } finally { f.dbManager.closeAll() }
+    })
+
+    it('preserves all installed people during workspace cleanup, including AI-provisioned members', async () => {
+      const team = await ctx.service.createTeam(manualInput({ memberSourcing: 'ai', members: [] }),
+        [{ memberName: 'ai1', role: 'r', responsibility: 'x' }])
+      const identities = ctx.store.listMembersByTeam(team.id).map(member => member.appId)
+      ctx.appManager.deleteApp.mockClear()
+      ctx.appManager.uninstall.mockClear()
+      await ctx.service.dissolveTeam(team.id, { preserveInstalledMembers: true })
+      expect(ctx.store.getTeamById(team.id)).toBeNull()
+      expect(ctx.appManager.deleteApp).not.toHaveBeenCalled()
+      expect(ctx.appManager.uninstall).not.toHaveBeenCalled()
+      expect(identities.length).toBeGreaterThan(1)
+    })
+
     it('deletes AI members + the provisioned lead, keeps manual members', async () => {
       // Manual member (existing-1) + AI member + provisioned lead.
       const team = await ctx.service.createTeam(
@@ -364,16 +522,66 @@ describe('TeamService', () => {
       expect(ctx.runtime.teamFolders.remove).toHaveBeenCalledWith(team.id, expect.arrayContaining(['epoch-a', 'epoch-b']))
     })
 
-    it('deletes AI member apps + their spaces on dissolve', async () => {
-      const proposal: ProposedMember[] = [{ memberName: 'ai1', role: 'r', responsibility: 'x' }]
-      const team = await ctx.service.createTeam(manualInput({ memberSourcing: 'ai', members: [] }), proposal)
-      const aiMember = ctx.store.listMembersByTeam(team.id).filter((m) => !m.isLead)[0]
+    it.each(['dissolve', 'remove'])('keeps a moved member and the other people in its destination on %s', async action => {
+      const team = await ctx.service.createTeam(manualInput({ memberSourcing: 'ai', members: [] }),
+        [{ memberName: 'Researcher', role: 'research', responsibility: 'Review findings' }])
+      const member = ctx.store.listMembersByTeam(team.id).find(m => !m.isLead)!
+      const spaceId = 'destination'
+      ctx.appManager.apps.get(member.appId)!.spaceId = spaceId
+      const neighbor = await ctx.appManager.install(spaceId, { name: 'Independent reviewer' })
 
-      ctx.appManager.deleteApp.mockClear()
+      if (action === 'dissolve') await ctx.service.dissolveTeam(team.id)
+      else await ctx.service.removeMember(team.id, member.appId)
+
+      expect(ctx.store.listMembersByAppId(member.appId)).toEqual([])
+      for (const id of [member.appId, neighbor]) {
+        expect(ctx.appManager.apps.get(id)?.spaceId).toBe(spaceId)
+        expect(ctx.appManager.uninstall).not.toHaveBeenCalledWith(id, expect.anything())
+      }
+    })
+
+    it.each(['into', 'out of'])('keeps a member moved %s the owning workspace while stopping the team', async direction => {
+      const team = await ctx.service.createTeam(manualInput({ memberSourcing: 'ai', members: [] }),
+        [{ memberName: 'Reviewer', role: 'review', responsibility: 'Review findings' }])
+      const member = ctx.store.listMembersByTeam(team.id).find(m => !m.isLead)!
+      const app = ctx.appManager.apps.get(member.appId)!
+      app.spaceId = direction === 'into' ? 'another-space' : SPACE_A
+      ctx.store.insertEpoch({ id: 'work', teamId: team.id, lifecycle: 'run', startedAt: 1, endedAt: null, endReason: null, summary: null })
+      ctx.store.addMember({ teamId: team.id, appId: 'remote', memberName: 'Peer', role: '', isLead: false,
+        aiProvisioned: false, addedAt: 1, ownerNodeId: 'other-node', origin: 'remote' })
+      ctx.runtime.stopMemberTurn.mockImplementation(async () => {
+        app.spaceId = direction === 'into' ? SPACE_A : 'another-space'
+        return true
+      })
+
       await ctx.service.dissolveTeam(team.id)
 
-      expect(ctx.appManager.deleteApp).toHaveBeenCalledWith(aiMember.appId)
-      expect(ctx.deletedSpaces.length).toBeGreaterThanOrEqual(1)
+      expect(ctx.runtime.stopMemberTurn).toHaveBeenCalledOnce()
+      expect(ctx.store.getTeamById(team.id)).toBeNull()
+      expect(ctx.appManager.getApp(member.appId)).toBe(app)
+      expect(ctx.appManager.deleteApp).not.toHaveBeenCalledWith(member.appId)
+      expect(ctx.appManager.deleteApp).toHaveBeenCalledWith(team.leadAppId)
+    })
+
+    it('keeps a legacy member alone in its separate workspace', async () => {
+      const team = await ctx.service.createTeam(manualInput({ members: [] }))
+      const appId = await ctx.appManager.install('legacy-member-space', { name: 'Reviewer' })
+      ctx.store.addMember({ teamId: team.id, appId, memberName: 'Reviewer', role: '', isLead: false, aiProvisioned: true, addedAt: 1 })
+
+      await ctx.service.dissolveTeam(team.id)
+
+      expect(ctx.store.listMembersByAppId(appId)).toEqual([])
+      expect(ctx.appManager.getApp(appId)?.spaceId).toBe('legacy-member-space')
+    })
+
+    it('does not treat a remote membership as ownership of a local app with the same ID', async () => {
+      const team = await ctx.service.createTeam(manualInput({ members: [] }))
+      ctx.store.addMember({ teamId: team.id, appId: 'existing-1', memberName: 'Remote reviewer', role: '', isLead: false,
+        aiProvisioned: true, addedAt: 1, origin: 'remote', ownerNodeId: 'other-node' })
+
+      await ctx.service.dissolveTeam(team.id)
+
+      expect(ctx.appManager.getApp('existing-1')?.spaceId).toBe(SPACE_A)
     })
 
     it('keeps an AI app that is still referenced by another team', async () => {
@@ -392,23 +600,18 @@ describe('TeamService', () => {
       expect(ctx.appManager.deleteApp).not.toHaveBeenCalledWith(aiMember.appId)
     })
 
-    it('deletes a space the team built, never the space the team was created in', async () => {
+    it('deletes only the team-created apps still in the owning space', async () => {
       const proposal: ProposedMember[] = [{ memberName: 'ai1', role: 'r', responsibility: 'x' }]
       const team = await ctx.service.createTeam(manualInput({ memberSourcing: 'ai', members: [] }), proposal)
       const leadAppId = team.leadAppId!
       const aiMember = ctx.store.listMembersByTeam(team.id).filter((m) => !m.isLead)[0]
-      const aiSpaceId = ctx.appManager.getApp(aiMember.appId)!.spaceId
 
       await ctx.service.dissolveTeam(team.id)
 
       // Both apps are the team's own and go with it.
       expect(ctx.appManager.deleteApp).toHaveBeenCalledWith(leadAppId)
       expect(ctx.appManager.deleteApp).toHaveBeenCalledWith(aiMember.appId)
-      // The space built for the AI member goes too.
-      expect(ctx.deletedSpaces).toContain(aiSpaceId)
-      // The lead was provisioned into the user's own space. Deleting that would
-      // take its files and every other app living in it.
-      expect(ctx.deletedSpaces).not.toContain(SPACE_A)
+      expect(ctx.appManager.getApp('existing-1')?.spaceId).toBe(SPACE_A)
     })
 
     it('leaves the owning space alone when a demoted lead is removed', async () => {
@@ -422,7 +625,7 @@ describe('TeamService', () => {
       await ctx.service.removeMember(team.id, oldLeadAppId)
 
       expect(ctx.appManager.deleteApp).toHaveBeenCalledWith(oldLeadAppId)
-      expect(ctx.deletedSpaces).not.toContain(SPACE_A)
+      expect(ctx.appManager.getApp('existing-1')?.spaceId).toBe(SPACE_A)
     })
   })
 
@@ -464,6 +667,22 @@ describe('TeamService', () => {
   })
 
   describe('run / pause', () => {
+    it('supports an empty standing goal and requires instructions when work starts', async () => {
+      const team = await ctx.service.createTeam(manualInput({ goal: '' }))
+      expect(team.goal).toBe('')
+      await expect(ctx.service.runTeam(team.id)).rejects.toThrow(/Provide an instruction/)
+      expect(ctx.runtime.startEpoch).not.toHaveBeenCalled()
+      expect(await ctx.service.runTeam(team.id, { type: 'manual' }, 'Investigate this issue.')).toEqual({ epochId: 'epoch-1' })
+      expect(ctx.runtime.startEpoch).toHaveBeenCalledWith(team.id, { type: 'manual' }, 'Investigate this issue.')
+    })
+
+    it('creates a lead-only AI team without inventing roles for an absent goal', async () => {
+      const team = await ctx.service.createTeam(manualInput({ goal: undefined, memberSourcing: 'ai', members: [] }))
+      expect(team.goal).toBe('')
+      expect(ctx.store.listMembersByTeam(team.id)).toHaveLength(1)
+      expect(ctx.appManager.install).toHaveBeenCalledTimes(1)
+    })
+
     it('runTeam delegates to runtime.startEpoch', async () => {
       const team = await ctx.service.createTeam(manualInput())
       await ctx.service.runTeam(team.id)
@@ -778,6 +997,15 @@ describe('TeamService', () => {
   })
 
   describe('proposeMembers', () => {
+    it('does not call a model to invent a team when the goal is absent', async () => {
+      const propose = vi.fn(async () => [])
+      const local = buildService({ proposeMembersFromGoal: propose })
+      try {
+        expect(await local.service.proposeMembers('   ', SPACE_A)).toEqual([])
+        expect(propose).not.toHaveBeenCalled()
+      } finally { local.dbManager.closeAll() }
+    })
+
     it('caps the proposer output at the hard limit', async () => {
       const big: ProposedMember[] = Array.from({ length: AI_MEMBER_HARD_LIMIT + 4 }, (_, i) => ({
         memberName: `m${i}`,

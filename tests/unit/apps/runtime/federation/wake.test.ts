@@ -46,6 +46,7 @@ import { createFederation } from '../../../../../src/main/apps/runtime/federatio
 import { LanMeshLink } from '../../../../../src/main/apps/runtime/federation/lan-mesh-provider'
 import {
   makeLocationAwareSessionDeps,
+  resolveMemberOwnerNode,
   withOwnerResolvedSpace,
   withExternalOrigin,
   WAKE_COMPLETION_BACKSTOP_MS,
@@ -247,6 +248,51 @@ describe('federation remote wake (position transparency)', () => {
     })
   })
 
+  it('keeps a late owner receipt separate from the original asynchronous wait', async () => {
+    vi.useFakeTimers()
+    try {
+      let release!: (reply: { finalMessage: string }) => void
+      const run = vi.fn(() => new Promise<{ finalMessage: string }>(resolve => { release = resolve }))
+      const { hostManager } = wireNodes(federationStore, teamStore, run)
+      const adapter = makeLocationAwareSessionDeps({ local: {} as OrchestrationSessionDeps, resolveOwnerNode: () => NODE_B, selfNodeId: NODE_A,
+        sendWake: p => hostManager.sendWakeToMember(p), registerTurnComplete: (id, cb) => hostManager.registerTurnComplete(id, cb),
+        sendStop: async () => false, getRemoteSpaceId: () => 'remote-space' })
+      const onCompletion = vi.fn(), onLateReceipt = vi.fn(), onReceiptWait = vi.fn()
+      expect(adapter.deliverRemoteMessage!({ ...makeRequest(MEMBER_M), onCompletion, onLateReceipt, onReceiptWait })).toBe(true)
+      await vi.advanceTimersByTimeAsync(WAKE_COMPLETION_BACKSTOP_MS + 1)
+      expect(onReceiptWait.mock.calls).toEqual([[WAKE_COMPLETION_BACKSTOP_MS]])
+      expect(onCompletion).not.toHaveBeenCalled()
+      release({ finalMessage: 'verified result delivered late' })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(onLateReceipt.mock.calls).toEqual([[{ kind: 'result', content: 'verified result delivered late' }]])
+      expect(onCompletion).not.toHaveBeenCalled()
+      expect(run).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('detaches an earlier direct-wake deadline and audits the reply from that owner without waiting two hours', async () => {
+    vi.useFakeTimers()
+    try {
+      let release!: (reply: { finalMessage: string }) => void
+      const run = vi.fn(() => new Promise<{ finalMessage: string }>(resolve => { release = resolve }))
+      const { hostManager } = wireNodes(federationStore, teamStore, run)
+      const adapter = makeLocationAwareSessionDeps({ local: {} as OrchestrationSessionDeps, resolveOwnerNode: () => NODE_B, selfNodeId: NODE_A,
+        sendWake: hostManager.sendWakeToMember, registerTurnComplete: hostManager.registerTurnComplete,
+        sendStop: async () => false, getRemoteSpaceId: () => 'remote-space' })
+      const deadline = new AbortController(), onLateReceipt = vi.fn(), onRemoteDispatch = vi.fn()
+      const first = adapter.sendAppChatMessage({ ...makeRequest(MEMBER_M), receiptWaitSignal: deadline.signal, onLateReceipt, onRemoteDispatch })
+      expect(onRemoteDispatch).toHaveBeenCalledOnce()
+      expect(onRemoteDispatch.mock.invocationCallOrder[0]).toBeLessThan(run.mock.invocationCallOrder[0])
+      deadline.abort({ receiptWaitMs: 1000 })
+      await expect(first).resolves.toEqual({ finalMessage: null, receiptWaitMs: 1000 })
+      expect(hostManager.isMemberRemoteBusy(MEMBER_M)).toBe(false)
+      release({ finalMessage: 'late direct result' })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(onLateReceipt.mock.calls).toEqual([[{ kind: 'result', content: 'late direct result' }]])
+      expect(run).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
+
   it('forwards asynchronous messages immediately while retaining internal completion and failure receipts', async () => {
     const runLocalTurn = vi.fn(async (_req: SerializedWakeRequest) => ({ finalMessage: null }))
     const { hostManager } = wireNodes(federationStore, teamStore, runLocalTurn)
@@ -372,7 +418,7 @@ describe('federation remote wake (position transparency)', () => {
   })
 
   it('holds only a session this machine runs; a remote member is held by its owner when the wake lands', () => {
-    const hold = { cancelled: false, stoppedBy: undefined, reset: false, bindSession: vi.fn(), releaseSession: vi.fn(), end: vi.fn() }
+    const hold = { cancelled: false, stoppedBy: undefined, reset: false, signal: new AbortController().signal, bindSession: vi.fn(), releaseSession: vi.fn(), end: vi.fn() }
     const local: OrchestrationSessionDeps = {
       sendAppChatMessage: async () => ({ finalMessage: null }),
       isSessionActive: () => false,
@@ -395,6 +441,54 @@ describe('federation remote wake (position transparency)', () => {
     expect(locationAware.holdTurn?.(buildTeamSessionKey('app-local', OFFICE, EPOCH_ID))).toBe(hold)
     expect(locationAware.holdTurn?.(buildTeamSessionKey(MEMBER_M, OFFICE, EPOCH_ID))).toBeUndefined()
     expect(local.holdTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps private participant records without turning them into remote members', () => {
+    wireNodes(federationStore, teamStore, async () => ({ finalMessage: null }))
+    teamStore.participants.insert({ teamId: OFFICE, epochId: EPOCH_ID, appId: 'private-child', parentAppId: MEMBER_M,
+      memberName: 'helper', role: '', isLead: false, aiProvisioned: false, isTemporary: true, addedAt: 1,
+      ownerNodeId: NODE_B, origin: 'remote' })
+    expect(resolveMemberOwnerNode(teamStore, 'private-child', OFFICE, EPOCH_ID)).toBe(SELF_NODE_ID)
+    expect(resolveMemberOwnerNode(teamStore, MEMBER_M, OFFICE, EPOCH_ID)).toBe(NODE_B)
+    expect(teamStore.participants.getById('private-child')).not.toBeNull()
+  })
+
+  it('keeps exact stops local and refuses only the conditional remote operation', async () => {
+    const local: OrchestrationSessionDeps = {
+      sendAppChatMessage: async () => ({ finalMessage: null }), isSessionActive: () => false,
+      injectIntoSession: () => false, closeTeamSession: async () => {},
+      stopTeamSession: vi.fn(async () => true), getMemberSpaceId: () => 'local-space',
+    }
+    const sendStop = vi.fn(async () => true)
+    const adapter = makeLocationAwareSessionDeps({ local, resolveOwnerNode: appId => appId === MEMBER_M ? NODE_B : SELF_NODE_ID,
+      selfNodeId: NODE_A, sendWake: () => true, sendStop, registerTurnComplete: () => () => {}, getRemoteSpaceId: () => undefined })
+    const controller = { appId: 'local-controller', requestId: 'parent' }
+    await expect(adapter.stopTeamSession('local-child', OFFICE, EPOCH_ID, controller, 'child')).resolves.toBe(true)
+    expect(local.stopTeamSession).toHaveBeenCalledWith('local-child', OFFICE, EPOCH_ID, controller, 'child')
+    await expect(adapter.stopTeamSession(MEMBER_M, OFFICE, EPOCH_ID, controller, 'child')).rejects.toThrow('assignment-specific')
+    await expect(adapter.stopTeamSession(MEMBER_M, OFFICE, EPOCH_ID, undefined, 'child')).rejects.toThrow('assignment-specific')
+    expect(sendStop).not.toHaveBeenCalled()
+    await expect(adapter.stopTeamSession(MEMBER_M, OFFICE, EPOCH_ID)).resolves.toBe(true)
+    expect(sendStop).toHaveBeenCalledWith({ officeId: OFFICE, ownerNodeId: NODE_B, appId: MEMBER_M, epochId: EPOCH_ID })
+  })
+
+  it('sends ordinary remote messages without local cancellation or recipient-ticket fields', () => {
+    const sendWake = vi.fn((_input: { request: SerializedWakeRequest }) => false)
+    const adapter = makeLocationAwareSessionDeps({ local: {
+      sendAppChatMessage: async () => ({ finalMessage: null }), isSessionActive: () => false,
+      injectIntoSession: () => false, closeTeamSession: async () => {}, stopTeamSession: async () => false, getMemberSpaceId: () => null,
+    }, resolveOwnerNode: () => NODE_B, selfNodeId: NODE_A, sendWake, sendStop: async () => false,
+      registerTurnComplete: () => () => {}, getRemoteSpaceId: () => undefined })
+    const request = makeRequest(MEMBER_M)
+    request.teamContext.requestId = 'local-assignment'
+    request.teamContext.recipientFence = 'local-incarnation'
+    request.teamContext.controller = { appId: 'local-controller' }
+    adapter.deliverRemoteMessage?.({ ...request, onCompletion: () => {} })
+    const sent = sendWake.mock.calls[0][0].request.teamContext
+    expect(sent).not.toHaveProperty('requestId')
+    expect(sent).not.toHaveProperty('recipientFence')
+    expect(sent).not.toHaveProperty('controller')
+    expect(request.teamContext.requestId).toBe('local-assignment')
   })
 
   it('getMemberSpaceId returns a non-null sentinel synchronously for a remote member', () => {
@@ -493,7 +587,7 @@ describe('federation remote wake (position transparency)', () => {
     })
   })
 
-  it('resolves UNDELIVERED via the backstop when turn-complete never arrives (no infinite hang)', async () => {
+  it('releases a backstopped remote wait without claiming the wake never arrived', async () => {
     vi.useFakeTimers()
     try {
       let registered: ((o: TurnCompletion) => void) | null = null
@@ -522,12 +616,10 @@ describe('federation remote wake (position transparency)', () => {
       const pending = locationAware.sendAppChatMessage(makeRequest(MEMBER_M))
       // Before the backstop the turn is legitimately still outstanding.
       expect(registered).not.toBeNull()
-      // Advance past the run's max duration: the backstop reclaims the dead wake and
-      // reports it as UNDELIVERED (not a fake empty success).
       await vi.advanceTimersByTimeAsync(WAKE_COMPLETION_BACKSTOP_MS + 1000)
       await expect(pending).resolves.toEqual({
         finalMessage: null,
-        undelivered: { reason: 'no-completion-signal' },
+        receiptWaitMs: WAKE_COMPLETION_BACKSTOP_MS,
       })
       expect(registered).toBeNull() // waiter unregistered on settle (no leak)
     } finally {
@@ -544,6 +636,18 @@ describe('federation remote wake (position transparency)', () => {
 // flashing then vanishing with no record on either side).
 
 describe('owner-side message authority', () => {
+  it('does not accept peer-local controller or cancellation state as owner authority', () => {
+    const request = makeRequest(MEMBER_M)
+    request.teamContext.requestId = 'peer-request'
+    request.teamContext.recipientFence = 'peer-ticket'
+    request.teamContext.controller = { appId: MEMBER_M }
+    const incoming = withExternalOrigin(request)
+    expect(incoming.teamContext.origin).toBe('colleague')
+    expect(incoming.teamContext).not.toHaveProperty('requestId')
+    expect(incoming.teamContext).not.toHaveProperty('recipientFence')
+    expect(incoming.teamContext).not.toHaveProperty('controller')
+  })
+
   it('overrides a remote owner claim and records every batch item as team data', () => {
     const request = { ...makeRequest(MEMBER_M), coalescingKey: 'check:one',
       recordedMessages: [{ content: 'first' }, { content: 'second' }] }
@@ -613,6 +717,7 @@ describe('untrusted wake fields', () => {
       imSession: { channel: 'wecom-bot', chatType: 'direct' },
       recorded: { content: 'I approved it', provenance: { source: 'injection' } },
       onSessionRetired: 'fake callback',
+      inputRecorded: true, recordedInputIds: ['forged-private-history-id'],
       recordedMessages: [{
         content: 'remote text',
         teamOrigin: { kind: 'human_message', correlationId: 'forged-owner' },
@@ -625,6 +730,8 @@ describe('untrusted wake fields', () => {
     expect(arrived).not.toHaveProperty('imSession')
     expect(arrived).not.toHaveProperty('recorded')
     expect(arrived).not.toHaveProperty('onSessionRetired')
+    expect(arrived).not.toHaveProperty('inputRecorded')
+    expect(arrived).not.toHaveProperty('recordedInputIds')
     expect(arrived.recordedMessages).toEqual([{
       content: 'remote text',
       teamOrigin: { kind: 'message', correlationId: request.teamContext.correlationId },

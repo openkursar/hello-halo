@@ -1,0 +1,108 @@
+{
+  "name": "@hello-halo/agent-sdk",
+  "version": "1.0.0",
+  "description": "In-process agent engine implementing the ReAct loop, with layered context compaction, stagnation detection, and support for Anthropic and OpenAI-compatible providers.",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "agent",
+    "llm",
+    "react-loop",
+    "tool-calling",
+    "anthropic",
+    "openai-compatible",
+    "mcp"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    "./native": {
+      "types": "./dist/native/index.d.ts",
+      "module-sync": "./dist/native/index.js",
+      "import": "./dist/native/index.js"
+    },
+    "./worker": {
+      "types": "./dist/worker/index.d.ts",
+      "module-sync": "./dist/worker/index.js",
+      "import": "./dist/worker/index.js"
+    },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "module-sync": "./dist/index.js",
+      "import": "./dist/index.js"
+    },
+    "./collaboration": {
+      "types": "./dist/native/collaboration.d.ts",
+      "module-sync": "./dist/native/collaboration.js",
+      "import": "./dist/native/collaboration.js"
+    },
+    "./collaboration/turn-gate": {
+      "types": "./dist/native/turn-gate.d.ts",
+      "module-sync": "./dist/native/turn-gate.js",
+      "import": "./dist/native/turn-gate.js"
+    },
+    "./collaboration/protocol": {
+      "types": "./dist/collaboration/protocol.d.ts",
+      "import": "./dist/collaboration/protocol.js"
+    },
+    "./collaboration/sdk": {
+      "types": "./dist/native/collaboration-sdk.d.ts",
+      "module-sync": "./dist/native/collaboration-sdk.js",
+      "import": "./dist/native/collaboration-sdk.js"
+    },
+    "./collaboration/workspaces": {
+      "types": "./dist/native/collaboration-workspaces.d.ts",
+      "module-sync": "./dist/native/collaboration-workspaces.js",
+      "import": "./dist/native/collaboration-workspaces.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.zh-CN.md",
+    "docs",
+    "DESIGN.md",
+    "crates/halo-core/src/core/DESIGN.md",
+    "crates/halo-core/src/core/TRANSCRIPT.md",
+    "bindings/node/worker/DESIGN.md",
+    "bindings/node/worker/VALIDATION.md",
+    "bindings/node/search/DESIGN.md",
+    "bindings/node/search/VALIDATION.md",
+    "crates/halo-core/src/skills/DESIGN.md",
+    "validation/README.md",
+    "validation/BEHAVIOR.md",
+    "validation/STREAMING.md",
+    "swe-bench-eval/README.md",
+    "bindings/node/collaboration/DESIGN.md",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:if-missing": "node scripts/build.mjs --if-missing",
+    "dev": "node scripts/generate-native-text.mjs && tsc --watch",
+    "prepack": "npm run build",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "typecheck": "node scripts/generate-native-text.mjs && tsc --noEmit",
+    "test": "node scripts/test.mjs",
+    "test:rust": "cargo test --locked -p halo-core -- --test-threads=1",
+    "test:node": "node scripts/generate-native-text.mjs && vitest run",
+    "test:watch": "node scripts/generate-native-text.mjs && vitest",
+    "test:resources": "node validation/run.mjs --profile smoke",
+    "test:resource-harness": "node --test validation/*.test.mjs",
+    "test:resources:live": "node validation/run.mjs --profile smoke --live",
+    "test:resources:soak": "node validation/run.mjs --profile soak --live",
+    "benchmark:workers": "node scripts/benchmark-workers.mjs",
+    "build:native": "node scripts/build-native.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "esbuild": "^0.21.5",
+    "typescript": "^5.4.0",
+    "vitest": "^1.6.0"
+  }
+}

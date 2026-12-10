@@ -9,8 +9,11 @@
  * patch that exact message — by id, via a mocked `updateMessageById` that
  * mirrors the real one's "re-read then mutate in place" contract — into the
  * delivered shape afterward. `pending-wait` and `circuit-breaker` are the REAL
- * modules (pure, deterministic) — each test uses distinct conversation ids
- * so their shared module-level state never interferes across cases.
+ * modules (pure, deterministic) — the breaker runs with test-sized caps
+ * injected through its own factory so a burst stays short; the production
+ * defaults are pinned separately in default-limits.test.ts. Each test uses
+ * distinct conversation ids so their shared module-level state never
+ * interferes across cases.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -32,10 +35,13 @@ interface FakeConversation {
 const { store, sendMessage, sendIntoLiveTurn, isNativeConversationBusy, hasLiveNativeSession } = vi.hoisted(() => {
   const store = new Map<string, FakeConversation>()
   let nextMessageId = 0
-  const sendMessage = vi.fn(async (params: { spaceId: string; conversationId: string; message: string }) => {
+  const sendMessage = vi.fn(async (params: { spaceId: string; conversationId: string; message: string }, internal?: { onUserMessageRecorded?: (id: string) => void; excludedHistoryMessageIds?: readonly string[] }) => {
+    await Promise.resolve()
     const conv = store.get(params.conversationId)
     if (!conv) throw new Error('conversation not found')
-    conv.messages.push({ id: `msg-${nextMessageId++}`, role: 'user', content: params.message })
+    const id = `msg-${nextMessageId++}`
+    conv.messages.push({ id, role: 'user', content: params.message })
+    internal?.onUserMessageRecorded?.(id)
   })
   const isNativeConversationBusy = vi.fn((_conversationId: string) => false)
   // Defaults to true so existing tests (none of which exercise the
@@ -49,6 +55,16 @@ function seed(id: string, title: string): FakeConversation {
   store.set(id, conv)
   return conv
 }
+
+const TEST_CIRCUIT_LIMITS = vi.hoisted(() => ({ pairLimit: 4, sourceLimit: 8 }))
+
+vi.mock('../../../../src/main/services/conversation-interop/circuit-breaker', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../src/main/services/conversation-interop/circuit-breaker')>()
+  return {
+    ...actual,
+    circuitBreaker: actual.createCircuitBreaker({ ...actual.DEFAULT_CIRCUIT_LIMITS, ...TEST_CIRCUIT_LIMITS }),
+  }
+})
 
 vi.mock('../../../../src/main/services/agent/send-message', () => ({ sendMessage }))
 
@@ -95,6 +111,7 @@ import {
 
 import { registerConversationSource } from '../../../../src/main/services/conversation-interop/source'
 import { createChatConversationSource } from '../../../../src/main/services/conversation-interop/chat-source'
+import { DEFAULT_CIRCUIT_LIMITS } from '../../../../src/main/services/conversation-interop/circuit-breaker'
 
 registerConversationSource(createChatConversationSource())
 
@@ -181,10 +198,11 @@ describe('deliverToConversation', () => {
     // revert it; id-keyed `updateMessageById` must not.
     seed('src-race', 'Source')
     const target = seed('tgt-race', 'Target')
-    sendMessage.mockImplementationOnce(async (params: { conversationId: string; message: string }) => {
+    sendMessage.mockImplementationOnce(async (params: { conversationId: string; message: string }, internal) => {
       const conv = store.get(params.conversationId)!
       conv.messages.push({ id: 'user-msg', role: 'user', content: params.message })
       conv.messages.push({ id: 'assistant-placeholder', role: 'assistant', content: '' })
+      internal?.onUserMessageRecorded?.('user-msg')
     })
 
     const result = await deliverToConversation({
@@ -307,10 +325,11 @@ describe('deliverToConversation', () => {
 
       let resolveSend: () => void = () => {}
       sendMessage.mockImplementationOnce(
-        (params: { conversationId: string; message: string }) =>
+        (params: { conversationId: string; message: string }, internal) =>
           new Promise<void>((resolve) => {
             resolveSend = () => {
               store.get(params.conversationId)!.messages.push({ id: 'inflight-msg', role: 'user', content: params.message })
+              internal?.onUserMessageRecorded?.('inflight-msg')
               resolve()
             }
           })
@@ -523,27 +542,51 @@ describe('deliverToConversation', () => {
       toConversationId: 'tgt-4',
       message: 'deep',
       summary: 's',
-      forwardDepth: 7,
+      forwardDepth: DEFAULT_CIRCUIT_LIMITS.maxForwardDepth + 1,
     })
 
     expect(result).toEqual({ ok: false, reason: 'chain_too_deep' })
+  })
+
+  it('lets a long automatic chain through; the depth ceiling only stops a runaway one', async () => {
+    seed('src-4b', 'Source')
+    seed('tgt-4b', 'Target')
+
+    const result = await deliverToConversation({
+      spaceId: 'space-1',
+      fromConversationId: 'src-4b',
+      toConversationId: 'tgt-4b',
+      message: 'still part of a working chain',
+      summary: 's',
+      forwardDepth: 50,
+    })
+
+    expect(result).toMatchObject({ ok: true, status: 'delivered' })
   })
 
   it('trips the pair rate limit as circuit_open after repeated sends', async () => {
     seed('src-5', 'Source')
     seed('tgt-5', 'Target')
 
-    let lastResult
-    for (let i = 0; i < 21; i++) {
-      isNativeConversationBusy.mockReturnValue(true) // keep queuing so each attempt only charges the breaker, not exhausting the mailbox cap differently
-      lastResult = await deliverToConversation({
+    // Keep queuing so each attempt only charges the breaker, not exhausting the
+    // mailbox cap differently.
+    isNativeConversationBusy.mockReturnValue(true)
+    for (let i = 0; i < TEST_CIRCUIT_LIMITS.pairLimit; i++) {
+      expect(await deliverToConversation({
         spaceId: 'space-1',
         fromConversationId: 'src-5',
         toConversationId: 'tgt-5',
         message: `msg-${i}`,
         summary: 's',
-      })
+      })).toMatchObject({ ok: true })
     }
+    const lastResult = await deliverToConversation({
+      spaceId: 'space-1',
+      fromConversationId: 'src-5',
+      toConversationId: 'tgt-5',
+      message: 'one too many',
+      summary: 's',
+    })
     expect(lastResult).toEqual({ ok: false, reason: 'circuit_open' })
   })
 
@@ -593,11 +636,19 @@ describe('deliverToConversation', () => {
     // Three failures exhaust the bound; a fourth attempt would succeed and show up in the count.
     for (let i = 0; i < 3; i++) sendMessage.mockRejectedValueOnce(new Error('working folder missing'))
     const flush = () => new Promise<void>(resolve => setImmediate(resolve))
-    for (let i = 0; i < 6; i++) {
+    const turnEnds = async (): Promise<void> => {
       await releaseConversationTurn('tgt-retry')
       drainConversationTurn('tgt-retry')
       for (let j = 0; j < 5; j++) await flush()
     }
+    // The native gate learns of each failed start a variable number of
+    // event-loop turns later, so turn ends repeat until the bound is spent.
+    await vi.waitFor(async () => {
+      await turnEnds()
+      expect(sendMessage).toHaveBeenCalledTimes(3)
+    }, { timeout: 5000 })
+    const until = Date.now() + 300
+    while (Date.now() < until) await turnEnds()
     expect(sendMessage).toHaveBeenCalledTimes(3)
   })
 
@@ -653,7 +704,7 @@ describe('deliverToConversation', () => {
 
     // Trip the pair breaker from target-q back to waiter-q first, so a plain
     // send along that exact pair would normally be hard-rejected.
-    for (let i = 0; i < 21; i++) {
+    for (let i = 0; i < TEST_CIRCUIT_LIMITS.pairLimit; i++) {
       await deliverToConversation({
         spaceId: 'space-1',
         fromConversationId: 'target-q',
@@ -680,7 +731,7 @@ describe('deliverToConversation', () => {
       summary: 's',
       timeoutMs: 5000,
     })
-    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'target-q' })))
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'target-q' }), expect.anything()))
 
     // target-q replies along the SAME cooling-down pair (target-q -> waiter-q)
     // — this must go through as a reply, not be caught by the breaker.
@@ -703,17 +754,32 @@ describe('deliverToConversation', () => {
     const source = seed('notice-src', 'Notice Source')
     seed('notice-tgt', 'Notice Target')
 
-    let last
-    for (let i = 0; i < 22; i++) {
-      last = await deliverToConversation({
+    for (let i = 0; i < TEST_CIRCUIT_LIMITS.pairLimit; i++) {
+      expect(await deliverToConversation({
         spaceId: 'space-1',
         fromConversationId: 'notice-src',
         toConversationId: 'notice-tgt',
         message: `m-${i}`,
         summary: 's',
-      })
+      })).toMatchObject({ ok: true })
     }
+    const last = await deliverToConversation({
+      spaceId: 'space-1',
+      fromConversationId: 'notice-src',
+      toConversationId: 'notice-tgt',
+      message: 'one too many',
+      summary: 's',
+    })
     expect(last).toEqual({ ok: false, reason: 'circuit_open' })
+
+    // A repeat during the cooldown stays silent.
+    expect(await deliverToConversation({
+      spaceId: 'space-1',
+      fromConversationId: 'notice-src',
+      toConversationId: 'notice-tgt',
+      message: 'again',
+      summary: 's',
+    })).toEqual({ ok: false, reason: 'circuit_open' })
 
     const notices = source.messages.filter((m) => m.source === 'cross-conversation-notice')
     expect(notices).toHaveLength(1)
@@ -774,7 +840,7 @@ describe('deliverToConversationAndWait', () => {
       summary: 's',
       timeoutMs: 5000,
     })
-    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'a-1' })))
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'a-1' }), expect.anything()))
 
     const aRepliesWithWait = await deliverToConversationAndWait({
       spaceId: 'space-1',
@@ -802,7 +868,7 @@ describe('deliverToConversationAndWait', () => {
       summary: 's',
       timeoutMs: 5000,
     })
-    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'ring-b' })))
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'ring-b' }), expect.anything()))
 
     // B does NOT reply to A — it asks C instead (a different target, so the
     // reply-check does not intercept it), and blocks on C.
@@ -814,7 +880,7 @@ describe('deliverToConversationAndWait', () => {
       summary: 's',
       timeoutMs: 5000,
     })
-    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'ring-c' })))
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'ring-c' }), expect.anything()))
 
     // C, instead of replying to B, tries to wait on A — closing the ring.
     const cWaitsOnA = await deliverToConversationAndWait({
@@ -911,7 +977,7 @@ describe('deliverExternalMessage (team → coordinating conversation)', () => {
     expect(result.status).toBe('delivered')
     // The model read the framed input…
     expect(sendMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ message: '[Team message from researcher]\n\nBrief ready' })
+      expect.objectContaining({ message: '[Team message from researcher]\n\nBrief ready' }), expect.anything()
     )
     // …but the transcript keeps the raw body as a system team message.
     const persisted = target.messages[0]
@@ -925,10 +991,11 @@ describe('deliverExternalMessage (team → coordinating conversation)', () => {
     const target = seed('ext-tgt-shift', 'Racy Thread')
     // The running turn appends something BEFORE sendMessage persists the
     // delivered turn — a pure index read would patch the wrong message.
-    sendMessage.mockImplementationOnce(async (params: { conversationId: string; message: string }) => {
+    sendMessage.mockImplementationOnce(async (params: { conversationId: string; message: string }, internal) => {
       const conv = store.get(params.conversationId)!
       conv.messages.push({ id: 'assistant-early', role: 'assistant', content: 'streamed first' })
       conv.messages.push({ id: 'ext-user-msg', role: 'user', content: params.message })
+      internal?.onUserMessageRecorded?.('ext-user-msg')
     })
 
     const result = await deliverExternalMessage({

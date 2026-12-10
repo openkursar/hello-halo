@@ -5,24 +5,75 @@ description: Halo's product design principles. Halo is a performance-sensitive E
 
 # Product design principles
 
-Halo is a performance-sensitive Electron app. Startup speed and UI
-responsiveness come first; features come second. Design starts from restraint
-(the VS Code philosophy): a feature ships only if it is clearly necessary, or
-its cost is low.
+## Philosophy
 
-## 1. Price every feature before building or keeping it
+Halo is a **partner, not a tool**: **quiet**, **simple like a smile**,
+**carries the complexity**, **reliable**. These judge every rule below and every
+case no rule covers; a design that fails one question is unfinished, however
+polished.
 
-Two costs, both counted:
+- **Quiet (不打扰).** Take the user's attention, time and computer only with
+  reason. Interrupt only for what only the user can decide, and make it easy to
+  answer. What is unused costs nothing: no startup work, banner or trace for
+  people who never need it. Not silent: say it where it happened.
+  *Ask: can only the user decide this? Does it touch people who never use it?*
+- **Simple like a smile (简洁如微笑).** Fewest strokes, understood at a glance,
+  warm: a smile is two dots and a curve. Not fewer abilities: show what this
+  moment needs, the rest one step away.
+  *Ask: can a stroke come out (frame, button, word)? Can a first-time user
+  finish unaided? Does it sound like a colleague?*
+- **Carry the complexity (屏蔽复杂).** The system holds the machinery; the user
+  says what they want. Terms, IDs, modes, commands and internal state reach the
+  user only where they matter. Not hiding: state stays honest and visible on
+  request.
+  *Ask: must the user learn something we invented? Are we asking what the
+  system can answer?*
+- **Reliable (靠得住).** Work is never lost, the user never stuck; a failure is
+  the product's fault, not the user's. Input survives failure, an error says
+  in plain words what happened and offers the next step (retry, fix, or a link
+  to the fix), irreversible steps name what they affect first, behavior matches
+  reasonable expectation.
+  *Ask: after a failure, is the input still there and the next step offered?
+  Does an irreversible action name its consequences?*
 
-- **Runtime cost** — main-thread time, disk I/O, memory, and how it scales. Judge
-  it at the scale of heavy users (tens to hundreds of spaces, thousands of
-  conversations, many installed apps), not a fresh install.
-- **Upkeep cost** — state that must stay in sync and correct forever (a cached
-  count, a mirror of files on disk, a derived index), plus the code paths that
-  maintain it.
+Conflicts: **Reliable > Quiet > Carry the complexity > Simple** (a delete still
+asks; a layer that hides complexity but slows startup is rejected).
 
-Decision rule: **low benefit + ongoing upkeep → remove it, don't optimize it.**
-Optimizing a feature nobody needs is still paying for it.
+Example — editing an AI provider account in settings. Wrong: an editor that
+replaces the list or pops up; the list is covered, the title does not say which
+account, a rename interrupts like a decision. Right: the account's own card
+opens in place, header visible, nothing above it moves.
+
+Below: §1–§4 Quiet · §5, §7 the partner · §6 Simple, Carry the complexity.
+
+## Principles
+
+Halo is a performance-sensitive Electron app. Protect startup and interaction
+responsiveness through restrained scope and simple, on-demand, bounded work.
+Performance trade-offs are explicit human decisions, not a license for premature
+optimization.
+
+## 1. Review performance before building or approving
+
+Every change, however small, must weigh user benefit against runtime costs
+(CPU, memory, disk/network I/O) and upkeep. Check cold/warm startup **to usable**,
+interaction/high-frequency work, background/resident costs and growth with heavy
+user data across affected desktop, remote web and mobile scenarios — including
+when the feature is unused. Stay within the requested scope.
+
+**Human approval:** Before implementing or approving added startup work, ongoing
+overhead, data-size-dependent computation or a plausible responsiveness regression,
+state the benefit, affected scenarios, cost, evidence/uncertainty, cheaper alternative
+and recommendation; obtain explicit human approval. Do not decide that the cost
+is acceptable for the owner.
+
+Local, bounded work outside these cases needs no extra performance approval.
+Reuse explicit prior approval unless its scope is exceeded. Match measurement to
+impact; code inspection alone is not runtime evidence.
+
+**Low benefit + recurring cost → recommend simplifying, omitting or removing,
+not optimizing by default.** Humans decide; never use performance to justify
+unapproved feature removal or bypassing architecture, correctness or safety.
 
 ## 2. Deferred is not free
 
@@ -88,7 +139,37 @@ its own turn right after.
 
 ## 8. When recommending to the owner
 
-State the benefit to the user and both costs in plain product terms, then give
-a recommendation. When benefit is low and cost is medium or higher, the default
-recommendation is to remove. For anything a person interacts with, also say what
-they must learn to use it — the answer should be nothing.
+Apply §1's benefit/cost decision rule in plain product terms. For anything a
+person interacts with, also say what they must learn to use it — the answer
+should be nothing.
+
+## 9. Interaction and visual design
+
+A fix keeps the interaction pattern. Changing how something is operated (where
+it is edited; inline, popover, dialog or page; step count) is a design
+decision, even inside a bug fix: say "this changes how X is operated", show a
+before/after sketch, give at least two options with the one consistent with
+neighboring screens first, and get explicit approval. Before inventing a
+pattern, reuse how Halo already does the same kind of thing.
+
+Today (follow unless approved otherwise):
+
+| Situation | Pattern |
+|---|---|
+| Configure or edit an item in Settings | In place: the card expands into its fields; "add" opens the form where the button was (channel bot instances, registry sources) |
+| Optional or advanced options | Folded where the feature lives (`ui/Disclosure`); no banner or prompt elsewhere |
+| Pick among a few options | Popover at the trigger (`ui/Popover`) |
+| Irreversible action | Confirmation naming what it affects (`ui/ConfirmDialog`, `useConfirmDialog`) |
+| External sign-in or scan, install, share | A dialog that owns the screen until done (existing `*Dialog`s) |
+| Feedback | Where the action happened; failures keep the user's input; what the user is touching never moves |
+
+Visual: dark is the default, so judge scrims, layers and shadows there first;
+theme tokens are necessary, not sufficient, so check both themes. Layers step by
+lightness, not outlines. No frame in a frame. One primary action per surface,
+placed the same everywhere; no redundant exits (a close button plus an
+identical Cancel).
+
+Before reporting a UI change: screenshot dark and light at desktop and 390px,
+find the flaws yourself against the Philosophy, fix them, and lead the report
+to the owner with the screenshots. A copy or color tweak needs one screenshot
+per theme.

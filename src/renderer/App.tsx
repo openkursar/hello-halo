@@ -6,8 +6,10 @@ import { useEffect, useRef, useState, useCallback, Suspense, lazy } from 'react'
 import { useAppStore } from './stores/app.store'
 import { useChatStore, initChatMemoryPressureListener } from './stores/chat.store'
 import { useOnboardingStore } from './stores/onboarding.store'
-import { initAIBrowserStoreListeners } from './stores/ai-browser.store'
+import { initAIBrowserStoreListeners, useOldestCredentialRequest } from './stores/ai-browser.store'
 import { initTerminalStoreListeners } from './stores/terminal.store'
+import { startAIWorkTabs } from './services/ai-work-tabs'
+import { startCanvasShowHandler } from './services/canvas-show-handler'
 import { initGoalStoreListeners } from './stores/goal.store'
 import { initPerfStoreListeners } from './stores/perf.store'
 import { useSpaceStore } from './stores/space.store'
@@ -33,7 +35,7 @@ import { CredentialAlertBanner } from './components/settings/CredentialAlertBann
 import { ConfigUnreadableBanner } from './components/settings/ConfigUnreadableBanner'
 import { NavRail } from './components/layout/NavRail'
 import { HeaderShell, usePlatform } from './components/layout/Header'
-import { MAC_TRAFFIC_LIGHT_BOTTOM, MAC_TRAFFIC_LIGHT_POSITION } from '../shared/constants/mac-traffic-lights'
+import { macTrafficLightGeometry } from '../shared/constants/mac-traffic-lights'
 import { TaskPanel } from './components/layout/TaskPanel'
 import { useTaskPanelStore } from './stores/taskPanel.store'
 import { useNotificationStore } from './stores/notification.store'
@@ -68,6 +70,12 @@ const AppsPage = lazy(() => import('./pages/AppsPage').then(m => ({ default: m.A
 const TlonPage = lazy(() => import('./pages/TlonPage').then(m => ({ default: m.TlonPage })))
 const StorePage = lazy(() => import('./pages/StorePage').then(m => ({ default: m.StorePage })))
 const SpacesPage = lazy(() => import('./pages/SpacesPage').then(m => ({ default: m.SpacesPage })))
+const BrowserCredentialPrompt = lazy(() => import('./components/tool/BrowserCredentialPrompt').then(m => ({ default: m.BrowserCredentialPrompt })))
+
+function RemoteBrowserPrompt() {
+  const request = useOldestCredentialRequest()
+  return request ? <Suspense fallback={null}><BrowserCredentialPrompt request={request} /></Suspense> : null
+}
 
 // Views that render inside the persistent shell (rail visible). Pre-app
 // screens (setup/server connect/...) render full-bleed without it.
@@ -82,11 +90,12 @@ function BootSplashRelease() {
 
 // Page loading fallback - minimal spinner that matches app style
 function PageLoader() {
+  const { t } = useTranslation()
   return (
     <div className="h-full w-full flex items-center justify-center bg-background">
       <div className="flex flex-col items-center gap-4">
         <div className="w-8 h-8 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
-        <span className="text-sm text-muted-foreground">Loading...</span>
+        <span className="text-sm text-muted-foreground">{t('Loading...')}</span>
       </div>
     </div>
   )
@@ -158,7 +167,8 @@ function applyTheme(theme: ThemeSetting) {
 
 // Draggable strip holding the macOS traffic lights on views without the rail,
 // with the same margin below the lights as above them.
-const MAC_WINDOW_CONTROLS_BAND_PX = MAC_TRAFFIC_LIGHT_BOTTOM + MAC_TRAFFIC_LIGHT_POSITION.y
+const macLights = macTrafficLightGeometry(globalThis.window?.platform?.systemVersion)
+const MAC_WINDOW_CONTROLS_BAND_PX = macLights.bottom + macLights.position.y
 
 export default function App() {
   const browserHostRef = useRef<HTMLDivElement>(null)
@@ -659,11 +669,16 @@ export default function App() {
     initPerfStoreListeners()
     const cleanupBrowser = initAIBrowserStoreListeners()
     const cleanupTerminal = initTerminalStoreListeners()
+    // The AI's terminals and pages become canvas tabs; it can bring one forward.
+    const cleanupAIWork = startAIWorkTabs()
+    const cleanupCanvasShow = startCanvasShowHandler()
     const cleanupGoal = initGoalStoreListeners()
     const cleanupChatMemory = initChatMemoryPressureListener()
     return () => {
       cleanupBrowser()
       cleanupTerminal()
+      cleanupAIWork()
+      cleanupCanvasShow()
       cleanupGoal()
       cleanupChatMemory()
     }
@@ -1158,6 +1173,7 @@ export default function App() {
       <UpdateNotification />
       {/* Unified in-app toast notifications */}
       <NotificationToast />
+      {!isElectron() && <RemoteBrowserPrompt />}
       {/* At-rest credential decode failure alert (enterprise builds only).
           Offset below the reconnection bar when it is showing so they stack. */}
       <CredentialAlertBanner topOffset={showReconnectBanner ? 32 : 0} />

@@ -18,13 +18,18 @@ import { z } from 'zod'
 import { tool, createSdkMcpServer } from '../../services/agent/resolved-sdk'
 import { getAppManager } from '../manager'
 import { AppAlreadyInstalledError } from '../manager/errors'
-import { getAppRuntime, createPersonContextTool } from '../runtime'
+import { flagListedApps, getAppRuntime } from '../runtime'
 import type { ActivityEntry } from '../runtime'
 import { ConcurrencyLimitError } from '../runtime/errors'
 import { truncateUtf16Safe } from '../runtime/text-truncate'
 import { validateAppSpec } from '../spec'
-import { installFromStore, installRequiredSkills } from '../../store/registry.service'
+import { listLoadableSkills, normalizeSkillDependencies } from '../skill-discovery'
+import {
+  createFailureHint, notInstalledSkillsNote, prepareCreatedSkills, reviewUpdatedSkills, undeclaredSkillsNote, unknownSkillsNote,
+} from './skill-dependencies'
+import { findSkillListing, installRequiredSkills } from '../../store'
 import { CREATE_GUIDE_PATH } from '../../services/official-docs-mcp'
+import { createSkillManagementTool } from './skill-tools'
 
 // ============================================
 // Helpers
@@ -101,7 +106,7 @@ async function waitForAppManager(maxMs = 5000, intervalMs = 200) {
 function buildTools(spaceId: string, guideConsulted: () => boolean) {
   const list_automation_apps = tool(
     'list_automation_apps',
-    'List all automation apps installed in the current space. Returns app ID, name, description, status, and schedule.',
+    'List installed digital humans in the current space, excluding digital humans that belong only to temporary collaborations. Returns app ID, name, description, and status.',
     {},
     async () => {
       try {
@@ -110,8 +115,8 @@ function buildTools(spaceId: string, guideConsulted: () => boolean) {
           return textResult(NOT_READY, true)
         }
 
-        // Filter out uninstalled apps - they should not be visible to the AI
-        const apps = manager.listApps({ spaceId }).filter(app => app.status !== 'uninstalled')
+        const installed = manager.listApps({ spaceId, type: 'automation' }).filter(app => app.status !== 'uninstalled')
+        const apps = flagListedApps(installed).filter(app => !app.collaborationOnly)
 
         if (apps.length === 0) {
           return textResult(`No automation apps installed in space ${spaceId}.`)
@@ -142,7 +147,8 @@ function buildTools(spaceId: string, guideConsulted: () => boolean) {
     '  - Ask the user for the schedule interval or cron expression. Never assume one.\n' +
     '  - A digital human triggered by WeCom/IM messages needs NO subscriptions: inbound routing comes from binding a channel instance to the app in Settings, not from the spec.\n' +
     '  - Never create config_schema fields for passwords, cookies, or session tokens. Declare login-gated sites in browser_login instead; the app runs in the user\'s own browser session.\n' +
-    '  - Any task touching the web must declare permissions ["ai-browser"] and instruct the agent to use AI Browser tools — never HTTP fetch.\n\n' +
+    '  - Any task touching the web must declare permissions ["ai-browser"] and instruct the agent to use AI Browser tools — never HTTP fetch.\n' +
+    '  - Declare every skill the system_prompt relies on in requires.skills, by the skill\'s folder name; skip Halo\'s own (docx, pdf, pptx, xlsx). Publishing packages only declared skills, so an undeclared one is missing for everyone who installs it. Halo does not add them for you; tell the user which you declared.\n\n' +
     'spec fields: name*, description*, system_prompt* (the sole driver of every run — write it so the ' +
     'agent can execute end to end without improvising; it receives no other context), subscriptions?, ' +
     'config_schema?, requires?, filters?, memory_schema?, output?, escalation?, permissions?, ' +
@@ -193,19 +199,30 @@ function buildTools(spaceId: string, guideConsulted: () => boolean) {
         } catch (e) {
           return textResult(`Spec validation failed: ${(e as Error).message}`, true)
         }
+        // Narrows the spec union for the automation-only fields below.
+        if (validatedSpec.type !== 'automation') {
+          return textResult('Spec validation failed: type must be "automation".', true)
+        }
+
+        const prepared = prepareCreatedSkills(validatedSpec, listLoadableSkills(spaceId, manager))
+        validatedSpec = prepared.spec
+        const { toInstall, undeclared } = prepared
 
         const appId = await manager.install(spaceId, validatedSpec, {})
 
         // Dependency failure rolls back the app — never leave a partial install.
+        // Skills this space already loads need no install, and a local-only one
+        // has no store listing to install from.
         try {
-          await installRequiredSkills(validatedSpec, spaceId)
+          await installRequiredSkills({ ...validatedSpec, requires: { ...validatedSpec.requires, skills: toInstall } }, spaceId)
         } catch (depErr) {
           try {
             // deleteApp() only accepts 'uninstalled' apps — soft-delete first
             await manager.uninstall(appId, { reason: 'system' })
             await manager.deleteApp(appId)
           } catch { /* rollback is best-effort; the original error matters more */ }
-          return textResult(`App creation failed: ${(depErr as Error).message}`, true)
+          const hint = createFailureHint(toInstall, id => findSkillListing(id) !== null)
+          return textResult(`App creation failed: ${(depErr as Error).message}${hint}`, true)
         }
 
         let activationWarning = ''
@@ -218,7 +235,7 @@ function buildTools(spaceId: string, guideConsulted: () => boolean) {
           }
         }
 
-        return textResult(`App created successfully. ID: ${appId}.${activationWarning}`)
+        return textResult(`App created successfully. ID: ${appId}.${undeclaredSkillsNote(undeclared)}${activationWarning}`)
       } catch (e) {
         if (e instanceof AppAlreadyInstalledError) {
           return textResult(
@@ -411,7 +428,9 @@ function buildTools(spaceId: string, guideConsulted: () => boolean) {
     '    filters?: array | null — Filter rules\n' +
     '    memory_schema?: object | null — Memory schema\n' +
     '    escalation?: object | null — Escalation config\n' +
-    '    permissions?: string[] — Permission list\n\n' +
+    '    permissions?: string[] — Permission list\n' +
+    '    requires?: object — Dependencies, e.g. {"requires": {"skills": [{"id": "my-skill"}]}}; skills is replaced as a whole. ' +
+    'Declare every skill the system_prompt relies on, by folder name; Halo does not add them for you.\n\n' +
     'Examples:\n' +
     '  Change frequency: {"frequency": "30m"}\n' +
     '  Change prompt: {"system_prompt": "New instructions..."}\n' +
@@ -494,11 +513,35 @@ function buildTools(spaceId: string, guideConsulted: () => boolean) {
         }
         delete specPatch.type // Never allow type change via update
 
+        // Malformed entries are left for updateSpec's schema validation to report.
+        const patchedSkills = (specPatch.requires as { skills?: unknown } | null | undefined)?.skills
+        const wellFormedSkills = Array.isArray(patchedSkills) &&
+          patchedSkills.every(dep => typeof dep === 'string' || typeof (dep as { id?: unknown } | null)?.id === 'string')
+        if (wellFormedSkills) {
+          const loadable = listLoadableSkills(app.spaceId, manager)
+          specPatch.requires = { ...(specPatch.requires as object), skills: normalizeSkillDependencies(patchedSkills, loadable) }
+        }
+
         // Apply JSON Merge Patch to spec
         try {
           manager.updateSpec(args.app_id, specPatch)
         } catch (e) {
           return textResult(`Update failed: ${(e as Error).message}`, true)
+        }
+
+        // Only flags: whether a named skill is a dependency is the caller's call.
+        let review = { undeclared: [] as string[], notInstalled: [] as string[], unknown: [] as string[] }
+        const updated = manager.getApp(args.app_id)
+        const promptChanged = typeof specPatch.system_prompt === 'string'
+        if (updated?.spec.type === 'automation' && (promptChanged || wellFormedSkills)) {
+          review = reviewUpdatedSkills({
+            previousPrompt: app.spec.type === 'automation' ? app.spec.system_prompt : '',
+            spec: updated.spec,
+            promptChanged,
+            skillsChanged: wellFormedSkills,
+            loadable: listLoadableSkills(updated.spaceId, manager),
+            isListed: id => findSkillListing(id) !== null,
+          })
         }
 
         // Hot-sync subscriptions if subscriptions or frequency changed.
@@ -510,7 +553,7 @@ function buildTools(spaceId: string, guideConsulted: () => boolean) {
 
         // Build summary of what changed
         const changedFields = Object.keys(updates).filter(k => updates[k] !== undefined)
-        return textResult(`App ${args.app_id} updated successfully. Changed: ${changedFields.join(', ')}.`)
+        return textResult(`App ${args.app_id} updated successfully. Changed: ${changedFields.join(', ')}.${undeclaredSkillsNote(review.undeclared)}${unknownSkillsNote(review.unknown)}${notInstalledSkillsNote(review.notInstalled)}`)
       } catch (e) {
         return textResult(`Error updating app: ${(e as Error).message}`, true)
       }
@@ -566,125 +609,6 @@ function buildTools(spaceId: string, guideConsulted: () => boolean) {
     }
   )
 
-  // ============================================
-  // Skill Management Tool
-  // ============================================
-
-  const skill_manage = tool(
-    'skill_manage',
-    'Manage skills. Supports install and uninstall actions.\n\n' +
-    'Actions:\n' +
-    '  install: Install a skill from the store (by slug) or from a spec directly\n' +
-    '  uninstall: Remove an installed skill\n\n' +
-    'Parameters:\n' +
-    '  action*: "install" | "uninstall"\n' +
-    '  slug?: string — For install from store, the skill slug (e.g. "code-commit")\n' +
-    '  spec?: string (JSON) — For direct install, the full SkillSpec object. Must include: name, description, version, and either skill_content (single file) or skill_files (multi-file).\n' +
-    '  skill_id?: string — For uninstall, the installed skill ID\n' +
-    '  scope?: "global" | "space" — Install scope. "global" = available in all spaces, "space" = current space only. Default: "space".\n\n' +
-    'Examples:\n' +
-    '  Install from store (current space): { "action": "install", "slug": "code-commit" }\n' +
-    '  Install globally: { "action": "install", "slug": "code-commit", "scope": "global" }\n' +
-    '  Uninstall: { "action": "uninstall", "skill_id": "xxx-xxx-xxx" }',
-    {
-      action: z.enum(['install', 'uninstall']).describe('The action to perform'),
-      slug: z.string().optional().describe('Skill slug for store install (e.g. "code-commit")'),
-      spec: z.string().optional().describe('JSON string of SkillSpec for direct install'),
-      skill_id: z.string().optional().describe('Skill ID for uninstall'),
-      scope: z.enum(['global', 'space']).optional().describe('Install scope: "global" for all spaces, "space" for current space only. Default: "space"')
-    },
-    async (args) => {
-      try {
-        const manager = await waitForAppManager()
-        if (!manager) {
-          return textResult(NOT_READY, true)
-        }
-
-        const targetSpaceId = args.scope === 'global' ? null : spaceId
-
-        if (args.action === 'install') {
-          const scopeLabel = args.scope === 'global' ? 'globally' : 'to current space'
-
-          // Install from store by slug
-          if (args.slug) {
-            try {
-              const appId = await installFromStore(args.slug, targetSpaceId)
-              return textResult(`Skill "${args.slug}" installed ${scopeLabel} from store. ID: ${appId}`)
-            } catch (e) {
-              const msg = (e as Error).message
-              if (msg.includes('not found in store')) {
-                return textResult(`Skill "${args.slug}" not found in store. Check the slug or try installing from spec directly.`, true)
-              }
-              throw e
-            }
-          }
-
-          // Install from spec directly
-          if (args.spec) {
-            let parsedSpec: Record<string, unknown>
-            try {
-              parsedSpec = JSON.parse(args.spec)
-            } catch (e) {
-              return textResult(`Invalid JSON in spec: ${(e as Error).message}`, true)
-            }
-
-            // Force skill type and apply defaults
-            parsedSpec.type = 'skill'
-            if (!parsedSpec.version) parsedSpec.version = '1.0'
-            if (!parsedSpec.author) parsedSpec.author = 'User'
-
-            // Validate using the canonical schema
-            let validatedSpec
-            try {
-              validatedSpec = validateAppSpec(parsedSpec)
-            } catch (e) {
-              return textResult(`Spec validation failed: ${(e as Error).message}`, true)
-            }
-
-            const appId = await manager.install(targetSpaceId, validatedSpec, {})
-            return textResult(`Skill "${validatedSpec.name}" installed ${scopeLabel}. ID: ${appId}`)
-          }
-
-          return textResult(
-            'Install requires either "slug" (for store install) or "spec" (for direct install).\n' +
-            'Example: { "action": "install", "slug": "code-commit" }',
-            true
-          )
-        }
-
-        if (args.action === 'uninstall') {
-          if (!args.skill_id) {
-            return textResult(
-              'Uninstall requires "skill_id".\n' +
-              'Example: { "action": "uninstall", "skill_id": "xxx-xxx-xxx" }',
-              true
-            )
-          }
-
-          const app = manager.getApp(args.skill_id)
-          if (!app) {
-            return textResult(`Skill not found: ${args.skill_id}`, true)
-          }
-
-          if (app.spec.type !== 'skill') {
-            return textResult(
-              `App ${args.skill_id} is not a skill (type: ${app.spec.type}). ` +
-              'Use delete_automation_app for automation apps.',
-              true
-            )
-          }
-
-          await manager.uninstall(args.skill_id, { reason: 'ai' })
-          return textResult(`Skill "${app.spec.name}" (${args.skill_id}) uninstalled successfully.`)
-        }
-
-        return textResult(`Unknown action: ${args.action}`, true)
-      } catch (e) {
-        return textResult(`Error: ${(e as Error).message}`, true)
-      }
-    }
-  )
-
   return [
     list_automation_apps,
     create_automation_app,
@@ -694,7 +618,7 @@ function buildTools(spaceId: string, guideConsulted: () => boolean) {
     pause_automation_app,
     resume_automation_app,
     trigger_automation_app,
-    skill_manage
+    createSkillManagementTool(spaceId)
   ]
 }
 
@@ -709,9 +633,8 @@ function buildTools(spaceId: string, guideConsulted: () => boolean) {
  * @param spaceId - The current space ID (captured via closure by all tools)
  * @param guideConsulted - the `halo-docs` session's authoring-guide gate
  */
-export function createHaloAppsMcpServer(spaceId: string, guideConsulted: () => boolean, options?: { omitPersonContext?: boolean }) {
-  const allTools = buildTools(spaceId, guideConsulted)
-  if (!options?.omitPersonContext) allTools.push(createPersonContextTool({ authority: 'owner' }))
+export function createHaloAppsMcpServer(spaceId: string, guideConsulted: () => boolean, options?: { omitSkillManagement?: boolean }) {
+  const allTools = buildTools(spaceId, guideConsulted).filter(tool => !options?.omitSkillManagement || tool.name !== 'skill_manage')
 
   return createSdkMcpServer({
     name: 'halo-apps',

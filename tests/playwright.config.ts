@@ -13,7 +13,9 @@ import dotenv from 'dotenv'
 // Load .env.local from project root (same pattern as translate-i18n.mjs / deploy_local_M4.sh)
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
-dotenv.config({ path: path.resolve(__dirname, '..', '.env.local') })
+if (!process.env.HALO_ACCEPTANCE_MODE) {
+  dotenv.config({ path: path.resolve(__dirname, '..', '.env.local') })
+}
 
 // Determine the app path based on platform
 function getAppPath(): string {
@@ -78,11 +80,17 @@ export default defineConfig({
   // Projects - different test configurations
   projects: [
     {
+      name: 'acceptance',
+      testMatch: '**/acceptance-*.spec.ts',
+      timeout: 90000,
+      use: { actionTimeout: 15000 }
+    },
+    {
       // The canvas changes view and reference cards on a seeded git workspace
       // (fixtures/git-workspace.ts). Each test seeds a fresh repository and
       // boots its own app instance.
       name: 'changes-view',
-      testMatch: ['**/changes-view.spec.ts', '**/references.spec.ts'],
+      testMatch: ['**/changes-view.spec.ts', '**/changes-repositories.spec.ts', '**/references.spec.ts'],
       timeout: 90000,
       use: { actionTimeout: 15000 }
     },
@@ -125,7 +133,7 @@ export default defineConfig({
     },
     {
       name: 'browser-view-frame',
-      testMatch: ['**/browser-view-frame.spec.ts', '**/browser-view-reveal.spec.ts', '**/browser-carrier-server.spec.ts'],
+      testMatch: ['**/browser-view-frame.spec.ts', '**/browser-view-reveal.spec.ts', '**/browser-carrier-server.spec.ts', '**/browser-login.spec.ts', '**/browser-popup-policy.spec.ts'],
       use: {
         actionTimeout: 10000
       }
@@ -138,6 +146,30 @@ export default defineConfig({
     {
       name: 'cli-tools-packaged',
       testMatch: '**/cli-tools-packaged.spec.ts',
+      use: { actionTimeout: 10000 }
+    },
+    {
+      // Needs a package built with the preset .hcli files in resources/cli-preset.
+      name: 'cli-tools-preset-packaged',
+      testMatch: '**/cli-tools-preset-packaged.spec.ts',
+      use: { actionTimeout: 10000 }
+    },
+    {
+      // Needs a package built with the cowsay preset in resources/cli-preset.
+      name: 'cli-tools-skill-packaged',
+      testMatch: '**/cli-tools-skill-packaged.spec.ts',
+      use: { actionTimeout: 10000 }
+    },
+    {
+      // Needs the preset package plus the local registry stack; see the spec header.
+      name: 'cli-tools-lifecycle-packaged',
+      testMatch: '**/cli-tools-lifecycle-packaged.spec.ts',
+      use: { actionTimeout: 10000 }
+    },
+    {
+      name: 'org-sign-in',
+      testMatch: '**/org-sign-in.spec.ts',
+      timeout: 90000,
       use: { actionTimeout: 10000 }
     },
     {
@@ -217,7 +249,7 @@ export default defineConfig({
       name: 'perf',
       testDir: './perf/specs',
       testMatch: '**/*.spec.ts',
-      testIgnore: ['**/s9-*.spec.ts', '**/leak-*.spec.ts'],
+      testIgnore: ['**/s9-*.spec.ts', '**/s18-*.spec.ts', '**/leak-*.spec.ts'],
       // Perf scenarios launch the app themselves, stream real API replies
       // (S2+), and some intentionally wait out a load timeout up to 90s
       // (S5 csv extreme) before a 60s idle-CPU sample — give real headroom
@@ -239,6 +271,18 @@ export default defineConfig({
       testDir: './perf/specs',
       testMatch: /s(4|5|10)-.*\.spec\.ts$/,
       timeout: 240000,
+      use: {
+        actionTimeout: 30000
+      }
+    },
+    {
+      // Opt-in. One reply of 1,000 or 5,000 steps (LONG_WORK_STEPS) driven by
+      // the mock's plan mode: the before/after baseline of long work, minutes
+      // per arm, so it stays out of `perf`.
+      name: 'perf-long-work',
+      testDir: './perf/specs',
+      testMatch: '**/s18-*.spec.ts',
+      timeout: 3_600_000,
       use: {
         actionTimeout: 30000
       }

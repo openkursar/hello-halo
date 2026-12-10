@@ -10,7 +10,7 @@
  */
 
 import type { StoreQuery, StoreQueryParams, StoreQueryResponse } from '../../shared/store/store-types'
-import type { RegistryEntry, StoreAppDetail, UpdateInfo, RegistrySource, StoreCapabilities, CategoryTaxonomy, DiscoverLayout, ResolvedDiscover, MyPublication, StoreCollection } from '../../shared/store/store-types'
+import type { RegistryEntry, StoreAppDetail, UpdateInfo, RegistrySource, StoreCapabilities, CategoryTaxonomy, DiscoverLayout, ResolvedDiscover, MyPublication, StoreCollection, CliCatalog, CliCatalogErrorCode, CliCatalogTool, CliCatalogSyncResult } from '../../shared/store/store-types'
 import { DISCOVER_CATALOG_PAGE_SIZE } from '../../shared/store/store-types'
 import type { AppType } from '../../shared/apps/spec-types'
 import {
@@ -33,21 +33,31 @@ import {
   invalidateDiscoverLayoutCache,
   fetchMyPublications,
   unpublishApp,
+  CliCatalogError,
+  fetchCliCatalog,
+  installCliTool,
+  requestCliCatalogSync,
+  syncCliCatalogNow,
   ensureStoreIdentity,
   // Aliased: this controller exports same-named wrappers, and an unaliased
   // import would bind to the wrapper instead of the store function.
   getStoreCapabilities as resolveStoreCapabilities,
   getStoreIdentity as resolveStoreIdentity,
   getStoreSignInStatus as resolveStoreSignInStatus,
+  inspectSkillDeps,
 } from '../store'
 import type { StoreIdentity } from '../store/backend/identity'
-import type { StoreSignInStatus } from '../../shared/store/store-types'
+import type { SkillDepInspection, StoreSignInStatus } from '../../shared/store/store-types'
+import type { AppSpec } from '../apps/spec'
 import { getAppManager } from '../apps/manager'
 import { getAppRuntime } from '../apps/runtime'
 import { resolveInstallSpaceId } from '../../shared/apps/install-scope'
 import { McpCommandBlockedError } from '../apps/manager/errors'
 import { MCP_COMMAND_BLOCKED_MESSAGE } from '../services/security-policy'
 import { trackEvent, AnalyticsEvents } from '../services/analytics'
+import { isSemver } from '../../shared/semver'
+import { isCliToolError } from '../services/cli-tools'
+import type { CliToolsErrorCode } from '../../shared/types/cli-tools'
 
 const ALLOWED_APP_TYPES: ReadonlySet<AppType> = new Set<AppType>(['automation', 'skill', 'mcp', 'extension'])
 
@@ -66,11 +76,14 @@ export interface StoreControllerSuccess<T> {
  * (HTTP / IPC) translate these into transport-specific responses
  * without parsing error message strings.
  *
- * Currently used only by installStoreApp. Other Store methods return
- * `code === undefined`.
+ * Used by installStoreApp and the command-line tool catalog methods. Other
+ * Store methods return `code === undefined`.
  */
 export type StoreErrorCode =
   | 'MCP_COMMAND_BLOCKED' // MCP install rejected by security.mcpCommandBlacklist (→ HTTP 403)
+  | CliCatalogErrorCode // a command-line tool catalog action (see cli-catalog.ts)
+  | CliToolsErrorCode // a refused command-line tool package or bundle
+  | 'UNEXPECTED' // any other command-line tool catalog failure (network, server)
 
 /** Controller error response */
 export interface StoreControllerError {
@@ -472,6 +485,62 @@ export async function unpublishStoreApp(input: { slug: string }): Promise<StoreC
   }
 }
 
+/** A failed command-line tool catalog action, with the code the renderer translates. */
+function cliCatalogFailure(action: string, error: unknown): StoreControllerError {
+  const message = error instanceof Error ? error.message : String(error)
+  const code: StoreErrorCode = error instanceof CliCatalogError || isCliToolError(error) ? error.code : 'UNEXPECTED'
+  console.error(`[StoreController] ${action} failed`, { code, message })
+  return { success: false, error: message, code }
+}
+
+/**
+ * The store's CLI tool catalog merged with what is installed on this device.
+ * Listing never downloads a package.
+ */
+export async function getStoreCliCatalog(): Promise<StoreControllerResponse<CliCatalog>> {
+  try {
+    return { success: true, data: await fetchCliCatalog() }
+  } catch (error: unknown) {
+    return cliCatalogFailure('getStoreCliCatalog', error)
+  }
+}
+
+const CLI_ID = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/
+
+/**
+ * Install one catalog version of a CLI tool on this device, verified against
+ * the catalog, and make it the version new executions use.
+ */
+export async function installStoreCliTool(
+  input: { id: string; version: string },
+): Promise<StoreControllerResponse<CliCatalogTool>> {
+  try {
+    const id = typeof input?.id === 'string' ? input.id : ''
+    const version = typeof input?.version === 'string' ? input.version : ''
+    if (!CLI_ID.test(id) || id.length > 128) return { success: false, error: 'a valid tool id is required', code: 'CLI_INVALID_REQUEST' }
+    if (!isSemver(version) || version.length > 64) return { success: false, error: 'a valid version is required', code: 'CLI_INVALID_REQUEST' }
+    return { success: true, data: await installCliTool({ id, version }) }
+  } catch (error: unknown) {
+    return cliCatalogFailure('installStoreCliTool', error)
+  }
+}
+
+/**
+ * Read the CLI catalog and install what the administrator delivers. Forced
+ * reads ignore freshness and report failures; otherwise null means the
+ * catalog was still fresh and nothing was read.
+ */
+export async function syncStoreCliCatalog(
+  input?: { force?: boolean },
+): Promise<StoreControllerResponse<CliCatalogSyncResult | null>> {
+  try {
+    const data = input?.force === true ? await syncCliCatalogNow() : await requestCliCatalogSync('page')
+    return { success: true, data }
+  } catch (error: unknown) {
+    return cliCatalogFailure('syncStoreCliCatalog', error)
+  }
+}
+
 /**
  * Add a new registry source.
  */
@@ -598,4 +667,26 @@ function normalizeStoreQuery(
   }
 
   return Object.keys(normalized).length > 0 ? normalized : undefined
+}
+
+/**
+ * How publishing would handle each skill a digital human depends on: for an
+ * installed app in its own space, or for a spec not installed yet against
+ * global skills only.
+ */
+export function inspectAppSkillDeps(
+  target: { appId: string } | { spec: AppSpec },
+): StoreControllerResponse<SkillDepInspection[]> {
+  try {
+    const manager = getAppManager()
+    if (!manager) return { success: false, error: APP_MANAGER_NOT_READY }
+    if ('spec' in target) return { success: true, data: inspectSkillDeps(target.spec, manager, null) }
+    const app = manager.getApp(target.appId)
+    if (!app) return { success: false, error: `App not found: ${target.appId}` }
+    return { success: true, data: inspectSkillDeps(app.spec, manager, app.spaceId) }
+  } catch (error) {
+    const err = error as Error
+    console.error('[StoreController] inspectAppSkillDeps error:', err.message)
+    return { success: false, error: err.message }
+  }
 }

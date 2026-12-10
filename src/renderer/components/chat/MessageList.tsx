@@ -20,17 +20,20 @@
 import { useRef, useMemo, useCallback, useState, forwardRef, useImperativeHandle } from 'react'
 import type { ReactNode } from 'react'
 import { MessageRow } from './MessageRow'
+import { TranscriptTimeLabel } from './TranscriptTimeLabel'
 import { isTeamMessage, type OpenerReveal, type TeamRunPosition } from './team-collab'
 import { StreamingSection } from './StreamingSection'
+import { WorkViewMemoryProvider, useTranscriptWorkView } from './work-history/view-memory'
 import { withoutLiveInputs } from '../../utils/live-inputs'
 import type { LiveInput } from '../../types'
 import { useBrowserToolCalls, type BrowserToolCall } from './useBrowserToolCalls'
 import { useTerminalToolCalls, type TerminalToolCall } from './useTerminalToolCalls'
 import { CompactNotice } from './CompactNotice'
 import { InterruptedBubble } from './InterruptedBubble'
-import { useStickToBottom, useHistoryWindow, transcriptRowClass, estimatedRowHeight, revealRowInView, nextTranscriptRows, openerOwner, liveArrivals, type ScrollMotion, type TranscriptRows } from './transcript'
+import { useStickToBottom, useHistoryWindow, transcriptRowClass, estimatedRowHeight, revealRowInView, nextTranscriptRows, openerOwner, liveArrivals, showsTimeLabel, previousDrawn, type ScrollMotion, type TranscriptRows } from './transcript'
 import type { Message, Thought, CompactInfo, AgentErrorType, PendingQuestion, WorkDirIssue } from '../../types'
 import { WorkingDirUnavailableNotice } from './WorkingDirUnavailableNotice'
+import { TurnErrorBubble } from './TurnErrorBubble'
 import { useTranslation, getCurrentLanguage } from '../../i18n'
 import { useChatStore } from '../../stores/chat.store'
 import { useAppsStore } from '../../stores/apps.store'
@@ -57,6 +60,8 @@ export interface MessageListProps {
   errorType?: AgentErrorType | null  // Special error type for custom UI handling
   /** The folder a turn could not start in; offers to change it where the surface passes it. */
   workDirIssue?: WorkDirIssue | null
+  /** This surface shows the engine note below the transcript, so an engine failure may point at it. */
+  engineNoticeShown?: boolean
   onContinue?: () => void  // Callback to continue after interrupt (for InterruptedBubble)
   /** Stops the running turn; offered on the live retry notice. */
   onStop?: () => void
@@ -92,15 +97,15 @@ export interface MessageListProps {
    */
   onLoadEarlier?: () => void
   /**
-   * Start every message's thought panel expanded. For trace/debug viewers
-   * (automation run detail) where the full execution timeline is the point.
+   * Start every reply's work open. For trace/debug viewers (automation run
+   * detail) where the full execution timeline is the point.
    */
   defaultThoughtsExpanded?: boolean
   /**
-   * Start every message's thought panel in full-height mode. Pairs with
+   * Show every operation of each reply's work from the start. Pairs with
    * defaultThoughtsExpanded for trace viewers.
    */
-  defaultThoughtsMaximized?: boolean
+  showOperations?: boolean
   /**
    * Slot rendered at the end of the footer. The shell stays domain-agnostic — callers
    * inject surface-specific affordances (Continue, live indicator, clear, ...) here.
@@ -214,6 +219,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
   error = null,
   errorType = null,
   workDirIssue = null,
+  engineNoticeShown = false,
   onContinue,
   onStop,
   isCompact = false,
@@ -228,7 +234,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
   allowViewChanges = false,
   onLoadEarlier,
   defaultThoughtsExpanded = false,
-  defaultThoughtsMaximized = false,
+  showOperations = false,
   footerExtra,
 }, ref) {
   const { t } = useTranslation()
@@ -246,12 +252,6 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
     return resolveSpecI18n(app.spec, getCurrentLanguage()).name || appId
   }, [conversationId, apps, t])
 
-  // Track which messages had their thought panel opened by the user.
-  // When loadMessageThoughts updates the store, the component tree switches from
-  // LazyCollapsedThoughtProcess to CollapsedThoughtProcess — this ref ensures the
-  // new CollapsedThoughtProcess mounts with defaultExpanded=true so the panel stays open.
-  const expandedThoughtIds = useRef(new Set<string>())
-
   // Rows, keys, previous costs and injected messages, derived again only from
   // the first message that changed (see transcript/transcript-rows).
   const liveInputs = useChatStore(s => s.sessions.get(conversationId)?.liveInputs ?? EMPTY_LIVE_INPUTS)
@@ -268,6 +268,11 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
     return next
   }, [shownMessages, isGenerating])
   const { messages: displayMessages, keys: rowKeys, previousCosts, injections, arrivals, openers, liveOpeners } = transcript
+  // What the person opened in each reply's work, kept as the running reply becomes its saved row.
+  const latestReplyId = displayMessages.findLast(message => message.role === 'assistant')?.id
+  const workView = useTranscriptWorkView(isGenerating, latestReplyId)
+  // The steps just streamed stand in for the finished reply's while they load, if its work was left open.
+  const streamedThoughts = !isGenerating && latestReplyId && workView.carriedOpen(latestReplyId) && thoughts.length > 0 ? thoughts : undefined
 
   const follower = useStickToBottom({ onAtBottomChange: onAtBottomStateChange, live: isGenerating })
   const history = useHistoryWindow(rowKeys, follower.scroller, { onReachStart: onLoadEarlier })
@@ -315,7 +320,6 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
   const thoughtsLoaderRef = useRef(thoughtsLoader)
   thoughtsLoaderRef.current = thoughtsLoader
   const handleLoadThoughts = useCallback((messageId: string) => {
-    expandedThoughtIds.current.add(messageId)
     return thoughtsLoaderRef.current ? thoughtsLoaderRef.current(messageId) : Promise.resolve([])
   }, [])
   const hasThoughtsLoader = !!thoughtsLoader
@@ -328,6 +332,8 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
   // Rows outside the live range are placeholders of their measured height
   // (see transcript/DESIGN.md); the sentinels sit at the live range's edges.
   const { start, liveStart, liveEnd, placeholderHeight, sentinelRef, endSentinelRef } = history
+  // The notice after a stop says how the latest reply ended, so that reply's own note steps aside meanwhile.
+  const interruptedNoticeShown = !isGenerating && !!error && errorType === 'interrupted'
   const rows = useMemo(() => {
     const out: ReactNode[] = []
     const latestReply = displayMessages.findLastIndex(message => message.role === 'assistant')
@@ -349,12 +355,14 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
       }
       out.push(
         <div key={key} data-transcript-index={index} className={transcriptRowClass(message)}>
+          {showsTimeLabel(message, previousDrawn(displayMessages, index)) && <TranscriptTimeLabel timestamp={message.timestamp} className={contentWidthClass} />}
           <MessageRow
             message={message}
             previousCost={previousCosts[index]}
-            defaultThoughtsExpanded={defaultThoughtsExpanded || expandedThoughtIds.current.has(message.id)}
-            defaultThoughtsMaximized={defaultThoughtsMaximized}
+            defaultThoughtsExpanded={defaultThoughtsExpanded}
+            showOperations={showOperations}
             onLoadThoughts={hasThoughtsLoader ? handleLoadThoughts : undefined}
+            streamedThoughts={message.id === latestReplyId ? streamedThoughts : undefined}
             hideBrowserLiveView={hideBrowserLiveView}
             hideTerminalOpen={hideTerminalOpen}
             allowViewChanges={allowViewChanges}
@@ -366,13 +374,14 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
             className={contentWidthClass}
             senderName={message.role === 'assistant' ? senderName : undefined}
             teamRunPosition={teamRunPosition(displayMessages, index)}
+            endingShownBelow={interruptedNoticeShown && index === latestReply}
           />
         </div>
       )
     }
     if (liveStart >= displayMessages.length) out.push(<div key="history-start" ref={sentinelRef} aria-hidden="true" />)
     return out
-  }, [displayMessages, start, liveStart, liveEnd, placeholderHeight, sentinelRef, endSentinelRef, previousCosts, defaultThoughtsExpanded, defaultThoughtsMaximized, hasThoughtsLoader, handleLoadThoughts, hideBrowserLiveView, hideTerminalOpen, allowViewChanges, rowKeys, injections, arrivals, openers, openerReveal, contentWidthClass, senderName])
+  }, [displayMessages, start, liveStart, liveEnd, placeholderHeight, sentinelRef, endSentinelRef, previousCosts, defaultThoughtsExpanded, showOperations, hasThoughtsLoader, handleLoadThoughts, latestReplyId, streamedThoughts, hideBrowserLiveView, hideTerminalOpen, allowViewChanges, rowKeys, injections, arrivals, openers, openerReveal, contentWidthClass, senderName, interruptedNoticeShown])
 
   // Keep the footer mounted for an active question independently of isGenerating:
   // a recovered question can be paused on the answer with isGenerating false, and
@@ -387,6 +396,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
       className="h-full overflow-y-auto overflow-x-hidden focus:outline-none"
     >
       <div ref={follower.contentRef} className={`pt-6 pb-6 ${sidePadClass}`}>
+        <WorkViewMemoryProvider memory={workView}>
         {rows}
 
         <div className={contentWidthClass}>
@@ -428,17 +438,11 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
           {!isGenerating && error && errorType !== 'interrupted' && !(errorType === 'working_dir_unavailable' && workDirIssue) && (
             <div className="flex justify-start animate-fade-in pb-4">
               <div className="w-[85%]">
-                <div className="rounded-2xl px-4 py-3 bg-destructive/10 border border-destructive/30">
-                  <div className="flex items-center gap-2 text-destructive">
-                    <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <circle cx="12" cy="12" r="10" />
-                      <line x1="12" y1="8" x2="12" y2="12" />
-                      <line x1="12" y1="16" x2="12.01" y2="16" />
-                    </svg>
-                    <span className="text-sm font-medium">{t('Something went wrong')}</span>
-                  </div>
-                  <p className="mt-2 text-sm text-destructive/80">{error}</p>
-                </div>
+                <TurnErrorBubble error={error}>
+                  {errorType === 'engine_unavailable' && engineNoticeShown && (
+                    <p className="mt-1 text-sm text-destructive/80">{t('The note below says what to do.')}</p>
+                  )}
+                </TurnErrorBubble>
               </div>
             </div>
           )}
@@ -453,6 +457,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
           {/* Surface-specific footer slot (Continue / live indicator / clear / ...) */}
           {footerExtra}
         </div>
+        </WorkViewMemoryProvider>
       </div>
     </div>
   )

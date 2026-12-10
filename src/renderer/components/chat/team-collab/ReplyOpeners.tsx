@@ -11,6 +11,7 @@ import type { Message } from '../../../types'
 import { useTranslation } from '../../../i18n'
 import { canvasLifecycle } from '../../../services/canvas-lifecycle'
 import { formatTimeAgo } from '../../../utils/format-time'
+import { formatTeamTimeoutNotice } from '../../../utils/team-turn-timeout'
 import { readTeamProvenance } from './message-source'
 
 /** A request to show one of the openers, e.g. from a search jump; a new object per request. */
@@ -33,6 +34,7 @@ export function ReplyOpeners({ senderName, openers, reveal }: ReplyOpenersProps)
   const team = readTeamProvenance(openers[0])
   const members = [...new Set(openers.map(message => readTeamProvenance(message)?.fromMemberName).filter(Boolean))] as string[]
 
+  const timeout = openers.length === 1 ? formatTeamTimeoutNotice(t, openers[0]) : undefined
   const label = members.length === 0
     ? t('Received a team update')
     : members.length === 1
@@ -50,7 +52,7 @@ export function ReplyOpeners({ senderName, openers, reveal }: ReplyOpenersProps)
           className="inline-flex min-w-0 items-center gap-1 transition-colors hover:text-foreground"
         >
           <Users size={12} className="shrink-0" />
-          <span className="truncate">{label}</span>
+          <span className="truncate">{timeout ?? label}</span>
           <ChevronRight size={12} className={`shrink-0 transition-transform ${isExpanded ? 'rotate-90' : ''}`} />
         </button>
       </div>
@@ -66,13 +68,13 @@ export function ReplyOpeners({ senderName, openers, reveal }: ReplyOpenersProps)
                   <span className="text-faint-foreground">{formatTimeAgo(new Date(message.timestamp).getTime(), t)}</span>
                 </div>
                 <div className="text-[13px] leading-[1.7] text-foreground/[0.88] whitespace-pre-wrap break-words">
-                  {message.content}
+                  {formatTeamTimeoutNotice(t, message) ?? message.content}
                 </div>
               </div>
             ))}
           </div>
           <div className="mt-2.5 flex flex-wrap items-center gap-x-1 gap-y-0.5 border-t border-dashed border-border-faint pt-1.5 text-[10px] text-muted-foreground/80">
-            <span>{t('Sent by a team member, not by you')}</span>
+            <span>{timeout ? t('Team update') : t('Sent by a team member, not by you')}</span>
             {team && (
               <>
                 <span>·</span>

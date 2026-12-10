@@ -8,10 +8,13 @@
  */
 
 import { spawn, spawnSync } from 'child_process'
+import { once } from 'node:events'
 import { fileURLToPath } from 'url'
 import crypto from 'crypto'
 import path from 'path'
 import fs from 'fs'
+import { clusterDetached } from './_acceptance.mjs'
+import { prepareNodeEntry, waitHiddenNodeReady } from '../../scripts/cluster/node-bootstrap.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const PROJECT_ROOT = path.resolve(__dirname, '../..')
@@ -22,10 +25,13 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 // ── Cluster lifecycle (delegates to launch-nodes.mjs) ────────────────────────
 
 export function clusterStop(clusterDir = '.cluster') {
-  spawnSync('node', [LAUNCHER, 'stop', '--cluster', clusterDir], {
+  if (!fs.existsSync(path.resolve(PROJECT_ROOT, clusterDir, 'nodes.json'))) return
+  const result = spawnSync(process.execPath, [LAUNCHER, 'stop', '--cluster', clusterDir], {
     cwd: PROJECT_ROOT,
     stdio: 'inherit',
+    timeout: 20000,
   })
+  if (result.error || result.status !== 0) throw new Error(`Cluster stop failed (${result.error?.code ?? result.signal ?? result.status})`)
 }
 
 /**
@@ -124,7 +130,8 @@ export async function api(node, method, apiPath, body) {
     }
     return { status: res.status, json }
   } catch (err) {
-    return { status: 0, json: null, error: err.message }
+    const causeCode = typeof err.cause?.code === 'string' && /^[A-Z0-9_]+$/.test(err.cause.code) ? err.cause.code : undefined
+    return { status: 0, json: null, error: `${err.message}${causeCode ? ` [${causeCode}]` : ''}`, ...(causeCode ? { causeCode } : {}) }
   }
 }
 
@@ -302,11 +309,25 @@ export function assertConsistentBoard(details, presences) {
   return { ok, evidence }
 }
 
-/** GET /chat-messages for one member from every node; returns per-node transcripts. */
+/**
+ * The team's newest run. A member message, transcript read or stop names the
+ * conversation it is for; none is chosen on the caller's behalf.
+ */
+export async function latestRunEpochId(node, teamId) {
+  const epochs = await apiOk(node, 'GET', `/api/teams/${teamId}/epochs`)
+  return epochs.find((e) => e.lifecycle === 'run')?.id ?? null
+}
+
+/** Open a one-to-one conversation with a member, for a script that has no run to talk in. */
+export async function openMemberConversation(node, teamId, memberAppId) {
+  return (await apiOk(node, 'POST', `/api/teams/${teamId}/conversations`, { memberAppId })).epochId
+}
+
+/** GET /chat-messages for one member, in one conversation, from every node; returns per-node transcripts. */
 export async function chatOnAll(nodes, teamId, appId, epochId) {
   const results = await Promise.all(
     nodes.map(async (node) => {
-      const q = epochId ? `?appId=${appId}&epochId=${epochId}` : `?appId=${appId}`
+      const q = `?appId=${appId}&epochId=${epochId}`
       const { status, json, error } = await api(node, 'GET', `/api/teams/${teamId}/chat-messages${q}`)
       return { node, status, messages: json?.data ?? null, error: error ?? (json?.success === false ? json.error : null) }
     }),
@@ -348,14 +369,18 @@ export function killNode(node) {
  * Returns the new pid (the node object's pid is updated in place).
  */
 export async function reviveNode(node, clusterDir = '.cluster') {
+  const manifestFile = path.resolve(PROJECT_ROOT, clusterDir, 'nodes.json')
+  const manifest = loadManifest(clusterDir)
+  const recorded = manifest.nodes.find(entry => entry.index === node.index)
+  if (!recorded || recorded.pid !== node.pid) throw new Error('The node to revive does not match its cluster manifest')
   const appEntry = appEntryPath()
   const nodeDir = path.resolve(PROJECT_ROOT, clusterDir, `node-${node.index}`)
   const out = fs.openSync(node.logFile ?? path.join(nodeDir, 'node.log'), 'a')
   const electronBinary = (await import('electron')).default
   const { ELECTRON_RUN_AS_NODE: _ignored, ...cleanEnv } = process.env
-  const child = spawn(electronBinary, [appEntry], {
+  const child = spawn(electronBinary, [prepareNodeEntry(appEntry, nodeDir)], {
     cwd: PROJECT_ROOT,
-    detached: true,
+    detached: clusterDetached(),
     stdio: ['ignore', out, out],
     env: {
       ...cleanEnv,
@@ -366,15 +391,50 @@ export async function reviveNode(node, clusterDir = '.cluster') {
       ELECTRON_DISABLE_GPU: '1',
     },
   })
+  try { await once(child, 'spawn') }
+  finally { fs.closeSync(out) }
+  const staged = `${manifestFile}.${crypto.randomUUID()}.tmp`
+  try {
+    recorded.pid = child.pid
+    fs.writeFileSync(staged, JSON.stringify(manifest, null, 2), { flag: 'wx' })
+    fs.renameSync(staged, manifestFile)
+  } catch (error) {
+    try {
+      if (clusterDetached()) process.kill(-child.pid, 'SIGKILL')
+      else child.kill('SIGKILL')
+    } catch (stopError) {
+      if (stopError.code !== 'ESRCH') console.error(`[cluster] Unrecorded revived node could not be stopped: pid=${child.pid}, code=${stopError.code ?? 'unknown'}`)
+    }
+    throw new Error('Could not record the revived cluster process', { cause: error })
+  } finally {
+    fs.rmSync(staged, { force: true })
+  }
   child.unref()
   node.pid = child.pid
+  // Stop commands also run in another process, so the manifest must follow a revival.
+  const manifestPath = path.resolve(PROJECT_ROOT, clusterDir, 'nodes.json')
+  try {
+    const manifest = loadManifest(clusterDir)
+    const recorded = manifest.nodes.find(entry => entry.index === node.index)
+    if (!recorded) throw new Error(`Revived node-${node.index} is absent from the cluster manifest`)
+    recorded.pid = node.pid
+    const temporary = `${manifestPath}.tmp`
+    fs.writeFileSync(temporary, JSON.stringify(manifest, null, 2))
+    fs.renameSync(temporary, manifestPath)
+  } catch (error) {
+    if (process.platform === 'win32') child.kill('SIGTERM')
+    else process.kill(-child.pid, 'SIGTERM')
+    throw error
+  }
+  const startupDeadline = Date.now() + 60000
   const ok = await pollUntil(
     async () => {
       const r = await api(node, 'GET', '/api/teams')
       return r.status === 200
     },
-    { timeoutMs: 60_000, intervalMs: 1000 },
+    { timeoutMs: Math.max(1, startupDeadline - Date.now()), intervalMs: 1000 },
   )
+  if (ok) await waitHiddenNodeReady(nodeDir, node.pid, appEntry, startupDeadline)
   return ok ? node.pid : null
 }
 

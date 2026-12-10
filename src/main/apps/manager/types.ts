@@ -5,9 +5,30 @@
  * Consumed by apps/runtime, IPC handlers, and renderer (via shared types).
  */
 
-import type { AppSpec, AppType } from '../spec'
+import type { AppSpec, AppType, McpSpec, SkillSpec } from '../spec'
+import type { SkillInstallationState } from '../../../shared/types/skills'
 import { isBuiltinApp } from '../../../shared/apps/app-types'
 import type { SpecUpgradeOutcome } from '../../../shared/apps/app-types'
+
+export interface ManagedToolSkillInput {
+  toolId: string
+  /** One installation of the tool; a new one replaces the skill of the previous. */
+  installId: string
+  name: string
+  /** What people see for the skill: the tool's own name. */
+  displayName?: string
+  description: string
+  body: string
+  /**
+   * Fingerprint of the content apart from the files it names. Another
+   * installation's copy with the same key, naming files that exist, is kept.
+   */
+  contentKey?: string
+  /** Files the content names (the tool's launchers); a copy naming missing ones is rewritten. */
+  dependsOn?: readonly string[]
+  /** Files placed beside SKILL.md, paths relative to the skill folder. */
+  attachments?: ReadonlyArray<{ path: string; bytes: Uint8Array }>
+}
 
 // ============================================
 // App Status
@@ -52,7 +73,7 @@ export interface InstalledApp {
   /** Space this App is installed in (null = global, available in all spaces) */
   spaceId: string | null
 
-  /** Stable identity storage root, retained when the default space changes. */
+  /** Legacy storage root awaiting repair into this person's current workspace. */
   dataPath?: string
 
   /** Full AppSpec (initially set at install time, updatable via updateSpec) */
@@ -73,6 +94,8 @@ export interface InstalledApp {
 
   /** User overrides for tunable per-app settings */
   userOverrides: {
+    /** Explicit engine; existing sessions retain their binding until a safe handoff. */
+    engineId?: import('../../../shared/types/engine').EngineId
     /** Notification level: 'all' | 'important' | 'none'. Defaults to 'important'. */
     notificationLevel?: 'all' | 'important' | 'none'
     /** Override AI source for this App. When set, uses this source instead of the global one. */
@@ -86,10 +109,16 @@ export interface InstalledApp {
      * turn. Off by default.
      */
     spaceMemoryAccess?: boolean
+    /** The user's own labels for sorting their lists; see the shared InstalledApp. */
+    tags?: string[]
     /** This digital human's memory: on/off, auto-consolidation, cadence. */
     memory?: import('../../../shared/types/memory').MemorySettings
     /** MCP servers only: tools turned off on the card; see the shared InstalledApp. */
     disabledTools?: string[]
+    /** MCP servers only: Halo SDK loading preferences; see the shared InstalledApp. */
+    mcpContext?: import('../../../shared/apps/mcp-context').McpContextPreferences
+    /** Internal file authority; never writable through updateOverrides. */
+    skill?: SkillInstallationState
   }
 
   /** Permission grants and denials */
@@ -178,6 +207,10 @@ export type AppUninstalledHandler = (app: InstalledApp, reason: AppUninstallReas
 /** Callback fired after an author's new version was applied with `upgradeSpec`. */
 export type SpecUpgradedHandler = (appId: string, outcome: SpecUpgradeOutcome) => void
 
+/** Callback fired after a spec change gave an App a different `name`. */
+export type AppRenamedHandler = (appId: string, previousName: string, name: string) => void
+export type AppAuthorityChangedHandler = (appId: string) => void
+
 /** Unsubscribe function returned by event registration */
 export type Unsubscribe = () => void
 
@@ -253,10 +286,15 @@ export interface AppManagerService {
   install(spaceId: string | null, spec: AppSpec, userConfig?: Record<string, unknown>): Promise<string>
 
   /**
-   * Uninstall an App (soft-delete).
-   *
-   * Sets the App status to 'uninstalled' and records uninstalled_at timestamp.
-   * The App remains in the database and can be reinstalled or permanently deleted.
+   * Explicitly import an MCP connection. An installed same-name MCP keeps its
+   * identity and state while its connection and userConfig are replaced atomically.
+   * Missing or uninstalled MCPs use install; other app types remain a conflict.
+   */
+  importMcpConnection(spaceId: string | null, spec: McpSpec, userConfig: Record<string, unknown>): Promise<string>
+
+  /**
+   * Uninstall an App. Skills go to OS trash and retain a deleted tombstone.
+   * Other app types retain their reversible soft-delete lifecycle.
    *
    * @throws AppNotFoundError if the App does not exist
    */
@@ -275,8 +313,9 @@ export interface AppManagerService {
   /**
    * Permanently delete an uninstalled App from the database.
    *
-   * Only allowed when the App is in 'uninstalled' status. Removes the record
-   * from SQLite and optionally purges the work directory.
+   * Skills use the same one-step trash lifecycle as uninstall and keep the
+   * deletion tombstone. Other types must be uninstalled before removing the
+   * record and purging their work directory.
    *
    * Built-in apps (spec.store.install_source === 'builtin') are protected:
    * the call rejects with `BuiltinAppProtectedError` unless the caller passes
@@ -293,8 +332,9 @@ export interface AppManagerService {
   /**
    * Delete all Apps belonging to a space (for space deletion cleanup).
    *
-   * Hard-deletes all app records and purges their work directories.
-   * Called by space.service.ts when a space is being deleted.
+   * Hard-deletes resource records and purges their private work directories.
+   * Refuses while any digital human still belongs to this space; runtime must
+   * relocate them first. Called by space.service.ts after that preparation.
    *
    * @param spaceId - The space ID whose apps should be deleted
    * @returns Number of apps deleted
@@ -304,8 +344,8 @@ export interface AppManagerService {
   /**
    * Garbage collect old uninstalled apps.
    *
-   * Permanently deletes apps that have been in 'uninstalled' status for longer
-   * than the retention period. Called during startup and periodically.
+   * Permanently deletes non-skill apps uninstalled beyond the retention period.
+   * Skill recovery records and deleted tombstones are never pruned.
    *
    * @param retentionMs - Retention period in milliseconds (default: 30 days)
    * @returns Number of apps pruned
@@ -398,20 +438,51 @@ export interface AppManagerService {
    */
   updateSpec(appId: string, specPatch: Record<string, unknown>): void
 
+  /** Internal record-only commit after a validated file operation; performs no file writes. */
+  updateSkillRecord(appId: string, change: {
+    spec?: SkillSpec
+    skill?: SkillInstallationState
+    spaceId?: string | null
+    status?: AppStatus
+  }): void
+
+  /** Only this scope, including migration records/tombstones, without package bodies. */
+  listSkillRecords(spaceId: string | null): InstalledApp[]
+
+  /** Stored package for migration; never hydrates or rewrites personal files. */
+  getSkillRecord(appId: string): InstalledApp | null
+
+  /** Resolves to the skill file Halo now manages for the tool, or null when it manages none. */
+  reconcileManagedToolSkill(input: ManagedToolSkillInput): Promise<string | null>
+  removeManagedToolSkill(toolId: string): Promise<void>
+  listManagedToolSkillIds(): string[]
+  /** Tools whose shared skill folder names files that are gone, so this installation writes its own copy. */
+  listStaleToolSkills(): string[]
+  /**
+   * Folders of the tool skills Halo installed whose files are unchanged, of the
+   * tools `include` accepts when given; see the runtime's skill gate.
+   */
+  listManagedToolSkillFolders(include?: (toolId: string) => boolean): string[]
+
   /**
    * Apply an author's new version — a store or bundled upgrade — without
    * overwriting the user's edits. For a digital human, a field the user changed
    * since the author's original keeps the user's value, every other field takes
-   * the new version, and the new version becomes the recorded original. Other
-   * App types are replaced as `updateSpec` would.
+   * the new version, and the new version becomes the recorded original.
+   * Customized skills retain their complete package and current version; other
+   * managed skills take a complete replacement without changing availability.
    *
-   * The single entry for every upgrade path; user and AI edits keep using
-   * `updateSpec`, which never touches the original.
+   * Normal upgrades use this entry; explicit whole skill replacement uses
+   * `replaceSkillFromAuthor`. User and AI edits keep using `updateSpec`,
+   * which never touches the original.
    *
    * @throws AppNotFoundError if the App does not exist
    * @throws AppSpecValidationError if the author's spec is invalid
    */
   upgradeSpec(appId: string, authorSpec: AppSpec): SpecUpgradeOutcome
+
+  /** Replace files and the stored package baseline, reset customization and emit the upgrade outcome; preserve pause, source and deletion guards. */
+  replaceSkillFromAuthor(appId: string, authorSpec: SkillSpec): SpecUpgradeOutcome
 
   /** What `upgradeSpec` would keep for this author's spec, without applying it. */
   previewUpgradeSpec(appId: string, authorSpec: AppSpec): SpecUpgradeOutcome
@@ -447,9 +518,8 @@ export interface AppManagerService {
   /**
    * Move an App to a different space (or to/from global scope).
    *
-   * For skill apps: atomically removes the skill files from the current
-   * filesystem location and writes them to the new location so Claude Code
-   * auto-loads them from the correct path.
+   * Skills move their current complete files after revision and destination
+   * checks; a failed record commit restores their previous location.
    *
    * For MCP apps: emits an MCP change notification for both the old and new
    * spaceId so affected sessions are invalidated.
@@ -467,6 +537,21 @@ export interface AppManagerService {
    * @throws AppAlreadyInstalledError if target scope already has the same specId
    */
   moveToSpace(appId: string, newSpaceId: string | null): Promise<void>
+
+  /** Stops destructive data/config mutations and new installations into a retiring space; does not stop executions. */
+  holdWorkspaceData(appIds: Iterable<string>, retiringSpaceId?: string): () => void
+
+  /** Quiescence belongs to runtime; this operation moves only app data and commits its records atomically. */
+  relocateAutomationData(appId: string, spaceId: string, options: {
+    sources: Array<{ path: string; spaceId: string; targetPath?: string }>
+    commitEnvironments: () => unknown
+  }): Promise<{ fileCount: number }>
+  /** In-memory recovery check shared by the person and its temporary descendants. */
+  assertAppDataAvailable(appId: string): void
+  /** Legacy split layouts only; no directory scan or full spec read. */
+  listLegacyDataAppIds(): string[]
+  /** Resolve interrupted file transactions before admitting work. Returns app IDs still needing recovery. */
+  recoverDataRelocations(): Promise<string[]>
 
   // ── Knowledge Base ─────────────────────────────
 
@@ -510,6 +595,13 @@ export interface AppManagerService {
    */
   getStudioSummary(language?: string, excludeIds?: string[]): import('../../../shared/apps/people-directory').StudioSummary
   listPeopleDirectory(filter: import('../../../shared/apps/people-directory').PersonDirectoryFilter): { items: import('../../../shared/apps/people-directory').PersonDirectoryRecord[]; total: number; offset: number; limit: number }
+  /**
+   * Rename a tag (merging into an existing one), or remove it with `to` null,
+   * on every installed app of `type` carrying it. Returns how many changed.
+   */
+  renameTag(type: import('../../../shared/apps/spec-types').AppType, from: string, to: string | null): number
+  /** The tags on one kind of installed app, with how many carry each; removed and excluded items do not count. */
+  listTagCounts(type: import('../../../shared/apps/spec-types').AppType, excludeIds?: readonly string[]): import('../../../shared/apps/app-tags').TagCount[]
 
   /**
    * Ids of digital humans currently in one of the given statuses, without
@@ -590,4 +682,12 @@ export interface AppManagerService {
    * upgraded the App. Returns an unsubscribe function.
    */
   onAppSpecUpgraded(handler: SpecUpgradedHandler): Unsubscribe
+
+  /**
+   * Register a callback fired after `updateSpec` or `upgradeSpec` changed the
+   * App's name. Returns an unsubscribe function.
+   */
+  onAppRenamed(handler: AppRenamedHandler): Unsubscribe
+  /** Permission or workspace changes invalidate outstanding authority-bound work. */
+  onAppAuthorityChanged(handler: AppAuthorityChangedHandler): Unsubscribe
 }

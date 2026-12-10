@@ -35,9 +35,12 @@ vi.mock('../../../../src/main/services/conversation.service', () => ({ createCon
 vi.mock('../../../../src/main/services/agent', async () => ({
   ...(await vi.importActual<object>('../../../../src/main/services/agent/prompt-text')),
   getToolset: m.getToolset,
+  isCollaborationEnabled: () => !(m.config.agent.disabledTools ?? []).some(tool => ['Agent', 'Task', 'spawn_agent', 'mcp__halo-team__spawn_agent'].includes(tool)),
   openToolset: m.openToolset,
   closeToolset: m.closeToolset,
   getWorkingDir: () => '/space',
+  getActiveEngine: () => 'halo',
+  resolveDefaultEngine: async () => 'halo',
   sendMessage: m.sendMessage,
 }))
 vi.mock('../../../../src/main/services/git', () => ({
@@ -76,8 +79,12 @@ describe('getReviewAvailability', () => {
     expect(getReviewAvailability()).toEqual({ team: { available: true } })
     m.getToolset.mockReturnValueOnce(undefined)
     expect(getReviewAvailability()).toEqual({ team: { available: false, reason: 'team-unavailable' } })
-    m.config.agent = { disabledTools: ['mcp__halo-team__collab_start'] }
-    expect(getReviewAvailability().team.available).toBe(false)
+    for (const tool of ['Agent', 'Task', 'spawn_agent', 'mcp__halo-team__spawn_agent', 'mcp__halo-team__*']) {
+      m.config.agent = { disabledTools: [tool] }
+      expect(getReviewAvailability().team.available).toBe(false)
+    }
+    m.config.agent = { disabledTools: ['mcp__halo-team__team_post_task'] }
+    expect(getReviewAvailability().team.available).toBe(true)
   })
 })
 
@@ -85,7 +92,11 @@ describe('startReview', () => {
   it('starts a quick review in a background conversation and records it', async () => {
     const result = await startReview(request())
 
-    expect(m.createConversation).toHaveBeenCalledWith('space-1', 'Review · Uncommitted changes · 1 file', undefined, { keepTitle: true })
+    expect(m.createConversation).toHaveBeenCalledWith('space-1', 'Review · Uncommitted changes · 1 file', undefined, {
+      keepTitle: true,
+      engineId: 'halo',
+      excludedToolsets: ['halo-team'],
+    })
     expect(m.closeToolset).toHaveBeenCalledWith({ spaceId: 'space-1', conversationId: 'review-1', workDir: '/space' }, 'halo-team', 'system')
     expect(m.openToolset).not.toHaveBeenCalled()
     expect(m.sendMessage).toHaveBeenCalledWith({

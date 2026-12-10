@@ -40,13 +40,15 @@ export type AppStatus = 'active' | 'paused' | 'error' | 'needs_login' | 'waiting
  */
 export type RunOutcome = 'useful' | 'noop' | 'error' | 'skipped'
 
-/**
- * Full representation of an installed App instance.
- *
- * Each installed App has a unique `id` (UUID). It may belong to a specific
- * `spaceId` or be global (`spaceId = null`), available across all spaces.
- * Stores a snapshot of the AppSpec at install time plus user configuration.
- */
+/** Engine ownership accompanying a history read, without starting that engine. */
+export interface AppChatEngineMetadata {
+  engineId?: import('../types/engine').EngineId
+  engineBinding?: import('../types/engine-session').EngineSessionBinding
+}
+
+export type AppChatTranscriptPage = import('../types/transcript').TranscriptPage & AppChatEngineMetadata
+
+/** Full installed instance, with its spec snapshot and user configuration. */
 export interface InstalledApp {
   dataPath?: string
   /** Unique installation ID (UUID v4) */
@@ -75,6 +77,8 @@ export interface InstalledApp {
 
   /** User overrides for tunable per-app settings */
   userOverrides: {
+    /** Explicit engine for this digital human. Unset, new sessions inherit Halo's default. */
+    engineId?: import('../types/engine').EngineId
     /** Notification level: 'all' | 'important' | 'none'. Defaults to 'important'. */
     notificationLevel?: 'all' | 'important' | 'none'
     /** Override AI source for this App. When set, uses this source instead of the global one. */
@@ -95,6 +99,8 @@ export interface InstalledApp {
      * turn. Off by default.
      */
     spaceMemoryAccess?: boolean
+    /** The user's own labels for sorting their lists (see shared/apps/app-tags). */
+    tags?: string[]
     /** This digital human's memory: on/off, auto-consolidation, cadence. */
     memory?: import('../types/memory').MemorySettings
     /**
@@ -102,6 +108,10 @@ export interface InstalledApp {
      * the card lists. No session is given them, whoever it runs for.
      */
     disabledTools?: string[]
+    /** MCP servers only: Halo SDK context loading, independent of tool permissions. */
+    mcpContext?: import('./mcp-context').McpContextPreferences
+    /** Internal skill installation metadata, not a user-editable override. */
+    skill?: import('../types/skills').SkillInstallationState
   }
 
   /** Permission grants and denials */
@@ -136,6 +146,13 @@ export interface InstalledApp {
 
   /** Whether the one-time knowledge-base seed has already run for this App. */
   knowledgeSeeded: boolean
+
+  /**
+   * Set by list and detail reads when this digital human belongs only to
+   * temporary collaborations. Lists a person picks from leave it out, as the
+   * people directory does.
+   */
+  collaborationOnly?: true
 }
 
 /** User-controlled per-app upgrade strategy. */
@@ -189,9 +206,14 @@ export interface ExecutionEnvironment {
   spacePath: string
   workDir: string
   memoryDir: string
-  /** Connections resolved for this environment; a missing instance must not fall back by name. */
+  /** Current connection identities for the retained capability inventory. */
   mcpBindings?: Record<string, string>
+  /** Recording the timeline notice and delivering model context survive retries independently. */
+  pendingWorkspaceNotice?: { kind: WorkspaceNoticeKind; recorded?: boolean }
 }
+
+/** `deleted`: the owner deleted the workspace and the data moved; `missing`: the workspace vanished outside Halo. */
+export type WorkspaceNoticeKind = 'deleted' | 'missing'
 
 export interface ActivitySource {
   /** `upgrade`: written when an author's new version was applied, outside any run. */
@@ -432,6 +454,8 @@ export interface AutomationAppState {
   pendingEscalationId?: string
   /** Set while the person is stopped and only the user can restart it. */
   blocked?: BlockedReason
+  /** Serving a team turn right now — work that `status` (its own runs) does not count. */
+  teamWorking?: boolean
 }
 
 /**
@@ -589,6 +613,17 @@ export function isConversationCollabEnabled(app: Pick<InstalledApp, 'permissions
 }
 
 /**
+ * The switch for going online to look things up: Halo's web search and the
+ * engine's own web search tool. On unless the owner turns it off; opening a
+ * given page and the AI Browser keep their own controls.
+ */
+export const WEB_SEARCH_PERMISSION = 'web-search'
+
+export function isWebSearchEnabled(app: Pick<InstalledApp, 'permissions' | 'spec'>): boolean {
+  return resolvePermission(app, WEB_SEARCH_PERMISSION)
+}
+
+/**
  * Whether the app was installed by the built-in loader (bundled with the
  * application binary) rather than by the user. Built-in apps are re-synced
  * from disk on every launch and are protected from permanent deletion
@@ -598,6 +633,14 @@ export function isConversationCollabEnabled(app: Pick<InstalledApp, 'permissions
  */
 export function isBuiltinApp(app: Pick<InstalledApp, 'spec'>): boolean {
   return app.spec.store?.install_source === 'builtin'
+}
+
+/** Store slug namespace of the skills seeded from `resources/builtin-skills/`. */
+export const BUILTIN_SKILL_SLUG_PREFIX = 'halo-builtin-skills/'
+
+/** A skill every Halo install already has, so a digital human never declares or packages it. */
+export function isHaloShippedSkill(app: Pick<InstalledApp, 'spec'>): boolean {
+  return app.spec.type === 'skill' && (app.spec.store?.slug ?? '').startsWith(BUILTIN_SKILL_SLUG_PREFIX)
 }
 
 /**

@@ -1,3 +1,4 @@
+import type { EngineId } from '../../../shared/types/engine'
 /**
  * Agent Module - Session Consumer
  *
@@ -39,7 +40,6 @@ import { processStream, type StreamResult } from './stream-processor'
 import type { TurnSink } from './turn-sink'
 import { emitAgentEvent } from './events'
 import { createSessionState, consumePendingRebuild, markTurnInitReceived, failPendingSessionTurns, noteSessionMcpStatus } from './session-manager'
-import { hasActiveTeamTasks, isTeamLifecycleThought } from './subagent-handler'
 import { endApiRetry } from './api-retry'
 
 // ============================================
@@ -57,11 +57,6 @@ export interface ConsumerHandle {
   readonly isRunning: boolean
   /** Get the current turn's SessionState (for injection, stop, etc.) */
   getActiveSessionState(): SessionState | null
-  /** Get team lifecycle thoughts (Agent team spawns / TeamDelete) accumulated
-   * across all completed turns of this session. Used by session-manager and
-   * control to detect active team agents while the consumer idles between
-   * turns — the spawn may be several turns in the past. */
-  getTeamLifecycleThoughts(): Thought[]
   /** Update the display model name used for thought parsing (and the
    * source-resolved context window shown in token usage).
    * Called by sendMessage to keep both in sync after model switches
@@ -71,6 +66,7 @@ export interface ConsumerHandle {
 
 /** Everything a consumer needs beyond the session itself. */
 export interface ConsumerContext {
+  engineId?: EngineId
   spaceId: string
   conversationId: string
   /** Display model name for thought parsing */
@@ -79,18 +75,22 @@ export interface ConsumerContext {
   contextWindow?: number
   /** Surface-specific persistence + delivery for each consumed turn */
   sink: TurnSink
+  /** Where the display copy saves tool-result images (see ProcessStreamParams) */
+  toolImagesDir?: () => string
 }
 
 /**
  * Internal consumer state — tracks everything the consumer needs across turns.
  */
 interface ConsumerState {
+  engineId?: EngineId
   spaceId: string
   conversationId: string
   displayModel: string
   /** Source-resolved context window for token-usage display (see ProcessStreamParams) */
   contextWindow?: number
   sink: TurnSink
+  toolImagesDir?: () => string
   /** AbortController for the consumer loop itself (not per-turn) */
   consumerAbort: AbortController
   /** True when consumer is inside for-await (processing a turn) */
@@ -103,11 +103,6 @@ interface ConsumerState {
   readTurnSnapshot: (() => StreamResult) | null
   /** Running flag */
   running: boolean
-  /** Team lifecycle thoughts (Agent team spawns / TeamDelete) accumulated
-   * across completed turns. Persists between turns so session-manager can
-   * detect active team agents while the consumer idles; reset when the team
-   * is disbanded. */
-  teamLifecycleThoughts: Thought[]
 }
 
 // ============================================
@@ -130,18 +125,19 @@ export function startConsumer(
 ): ConsumerHandle {
   const { conversationId } = context
   const state: ConsumerState = {
+    engineId: context.engineId,
     spaceId: context.spaceId,
     conversationId,
     displayModel: context.displayModel,
     contextWindow: context.contextWindow,
     sink: context.sink,
+    toolImagesDir: context.toolImagesDir,
     consumerAbort: new AbortController(),
     processingTurn: false,
     currentSessionState: null,
     turnStartedAt: null,
     readTurnSnapshot: null,
     running: true,
-    teamLifecycleThoughts: [],
   }
 
   let sinkStopped = false
@@ -195,9 +191,6 @@ export function startConsumer(
     },
     getActiveSessionState() {
       return state.currentSessionState
-    },
-    getTeamLifecycleThoughts() {
-      return state.teamLifecycleThoughts
     },
     updateDisplayModel(newDisplayModel: string, newContextWindow?: number) {
       if (state.displayModel !== newDisplayModel) {
@@ -256,6 +249,7 @@ async function consumeLoop(v2Session: V2SDKSession, state: ConsumerState): Promi
       // key off, uniformly for user-initiated and autonomous turns.
 
       const result = await processStream({
+        engineId: state.engineId,
         v2Session,
         sessionState,
         spaceId,
@@ -265,12 +259,14 @@ async function consumeLoop(v2Session: V2SDKSession, state: ConsumerState): Promi
         abortController: turnAbort,
         sessionSignal: state.consumerAbort.signal,
         t0: turnStartTime,
+        ...(state.toolImagesDir ? { toolImagesDir: state.toolImagesDir } : {}),
         callbacks: {
           onSnapshotReady: readSnapshot => { state.readTurnSnapshot = readSnapshot },
           onRawMessage: (m) => {
             noteSessionMcpStatus(conversationId, v2Session, m)
             sink.onRawMessage?.(m)
           },
+          acceptsQuietEnd: () => sink.acceptsQuietEnd?.() === true,
           onTurnInit: () => {
             receivedAnyEvent = true
             state.turnStartedAt = turnStartTime
@@ -305,23 +301,13 @@ async function consumeLoop(v2Session: V2SDKSession, state: ConsumerState): Promi
         sink.onTurnComplete(result)
         if (state.consumerAbort.signal.aborted) break
 
-        // Accumulate team lifecycle thoughts across turns: a team spawned in an
-        // earlier turn must keep blocking session rebuilds and idle cleanup while
-        // the consumer idles between turns (CC subprocess still has agents working).
-        // Reset once the team is disbanded (TeamDelete succeeded) so a future team
-        // in this session starts from a clean slate.
-        const teamThoughts = [
-          ...state.teamLifecycleThoughts,
-          ...result.thoughts.filter(isTeamLifecycleThought),
-        ]
-        state.teamLifecycleThoughts = hasActiveTeamTasks(teamThoughts) ? teamThoughts : []
-
         state.turnStartedAt = null
         agentCompleteEmitted = true
         emitAgentEvent('agent:complete', spaceId, conversationId, {
           type: 'complete',
           duration: Date.now() - turnStartTime,
           tokenUsage: result.tokenUsage,
+          resultUsage: result.turnUsage,
         })
         if (state.consumerAbort.signal.aborted) break
 
@@ -340,8 +326,7 @@ async function consumeLoop(v2Session: V2SDKSession, state: ConsumerState): Promi
           break
         }
 
-        // Keep consuming until every team agent has reported back.
-        if (!hasActiveTeamTasks(state.teamLifecycleThoughts) && consumePendingRebuild(conversationId)) {
+        if (consumePendingRebuild(conversationId)) {
           console.log(`[Consumer][${conversationId}] Rebuild pending, breaking for rebuild`)
           break
         }

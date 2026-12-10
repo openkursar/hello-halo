@@ -1,16 +1,23 @@
 /**
- * Unit tests for the pure platform-detection + URL-derivation helpers in
- * renderer/api/transport.ts.
- *
- * Scope is limited to isElectron / isCapacitor / isRemoteClient and
- * getRemoteServerUrl derivation. The WebSocket lifecycle is out of scope.
+ * Unit tests for platform detection, URL derivation, Git repository API routing
+ * and HTTP error responses across desktop, remote-browser and Capacitor transports.
+ * The WebSocket lifecycle is out of scope.
  *
  * The test env is node, so window/document/Capacitor are stubbed on globalThis
  * per-test and torn down afterwards. The module reads these globals at call
  * time (not import time), so a plain static import is sufficient.
  */
 
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
+import { gitApi } from '../../../src/renderer/api/git.api'
+import { teamApi } from '../../../src/renderer/api/team.api'
+
+vi.mock('../../../src/renderer/i18n', () => ({
+  default: {
+    t: (text: string, values?: Record<string, unknown>) =>
+      text.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name])),
+  },
+}))
 import {
   isElectron,
   isCapacitor,
@@ -18,6 +25,7 @@ import {
   getRemoteServerUrl,
   setServerUrl,
   clearServerUrl,
+  httpRequest,
 } from '../../../src/renderer/api/transport'
 
 // Track which globals a test installed so afterEach can remove them cleanly.
@@ -29,12 +37,73 @@ function setGlobal(key: string, value: unknown): void {
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   for (const key of installed) {
     delete (globalThis as Record<string, unknown>)[key]
   }
   installed.clear()
   // Reset the module's pending-URL singleton so tests don't leak state.
   clearServerUrl()
+})
+
+describe('work roster API routing', () => {
+  it('uses the lightweight desktop bridge for the selected work', async () => {
+    const response = { success: true, data: { members: [], roster: [] } }
+    const invoke = vi.fn().mockResolvedValue(response)
+    setGlobal('window', { halo: { teamEpochRoster: invoke } })
+    expect(await teamApi.teamEpochRoster('team', 'work')).toBe(response)
+    expect(invoke).toHaveBeenCalledWith({ teamId: 'team', epochId: 'work' })
+  })
+
+  it('uses the same scoped read remotely without fetching the full board', async () => {
+    setGlobal('window', {})
+    setGlobal('document', { baseURI: 'https://remote.example.com/halo/' })
+    setGlobal('localStorage', { getItem: () => 'test-token' })
+    const response = { success: true, data: { members: [], roster: [] } }
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(response))
+    expect(await teamApi.teamEpochRoster('team/x', 'work y')).toEqual(response)
+    expect(fetchSpy).toHaveBeenCalledWith('https://remote.example.com/halo/api/teams/team%2Fx/epochs/work%20y/roster', {
+      method: 'GET', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test-token' },
+    })
+  })
+})
+
+describe('Git repository API routing', () => {
+  const operations = [
+    { method: 'gitDiscoverRepository', route: 'discover-repository', field: 'filePath' },
+    { method: 'gitOpenRepository', route: 'open-repository', field: 'repoRoot' },
+  ] as const
+
+  it.each(operations)('routes $method directly through the desktop bridge', async ({ method }) => {
+    const response = { success: false, code: 'GIT_INVALID_ARGUMENT', error: 'Invalid path' }
+    const invoke = vi.fn().mockResolvedValue(response)
+    setGlobal('window', { halo: { [method]: invoke } })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    expect(await gitApi[method]('s', '/host/repo with spaces')).toBe(response)
+    expect(invoke).toHaveBeenCalledTimes(1)
+    expect(invoke).toHaveBeenCalledWith('s', '/host/repo with spaces')
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  describe.each(['remote', 'capacitor'] as const)('%s', (mode) => {
+    it.each(operations)('posts $method with host paths and preserves error codes', async ({ method, route, field }) => {
+      setGlobal('window', mode === 'capacitor' ? { Capacitor: { isNativePlatform: () => true } } : {})
+      setGlobal('document', { baseURI: 'https://remote.example.com/halo/' })
+      setGlobal('localStorage', { getItem: () => 'test-token' })
+      if (mode === 'capacitor') setServerUrl('https://desktop.example.com')
+      const response = { success: false, code: 'GIT_NOT_A_REPOSITORY', error: 'Not a repository' }
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(response))
+      expect(await gitApi[method]('s', '/host/repo with spaces')).toEqual(response)
+      const base = mode === 'capacitor' ? 'https://desktop.example.com' : 'https://remote.example.com/halo'
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      expect(fetchSpy).toHaveBeenCalledWith(`${base}/api/git/${route}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test-token' },
+        body: JSON.stringify({ spaceId: 's', [field]: '/host/repo with spaces' }),
+      })
+    })
+  })
 })
 
 describe('isElectron', () => {
@@ -113,5 +182,110 @@ describe('getRemoteServerUrl', () => {
     setGlobal('window', {})
     setGlobal('document', { baseURI: 'https://host.example.com/' })
     expect(getRemoteServerUrl()).toBe('https://host.example.com')
+  })
+})
+
+describe('HTTP error responses', () => {
+  it.each(['text/html', 'application/json'])('reports a %s chat 413 without mistaking HTML for JSON', async contentType => {
+    setGlobal('window', {})
+    setGlobal('document', { baseURI: 'http://remote.test/' })
+    const response = new Response(contentType === 'text/html' ? '<html>Too large</html>' : '{"success":false,"code":"PAYLOAD_TOO_LARGE"}', {
+      status: 413, headers: { 'Content-Type': contentType },
+    })
+    const json = vi.spyOn(response, 'json')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response))
+    expect(await httpRequest('POST', '/api/agent/message', { images: [] })).toEqual({
+      success: false, code: 'PAYLOAD_TOO_LARGE',
+      error: 'Request is too large. Reduce the attachment size or shorten the text.',
+    })
+    expect(json).toHaveBeenCalledTimes(contentType === 'application/json' ? 1 : 0)
+  })
+
+  it('preserves other endpoints’ structured 413 errors', async () => {
+    setGlobal('window', {})
+    setGlobal('document', { baseURI: 'http://remote.test/' })
+    const body = { success: false, code: 'TOO_LARGE', error: 'File too large' }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(body, { status: 413 })))
+    expect(await httpRequest('POST', '/api/other-import', {})).toEqual(body)
+  })
+
+  it('preserves successful responses and other JSON errors', async () => {
+    setGlobal('window', {})
+    setGlobal('document', { baseURI: 'http://remote.test/' })
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ success: true, data: { sent: true } }))
+      .mockResolvedValueOnce(Response.json({ success: false, code: 'INVALID_JSON', error: 'Invalid JSON request body' }, { status: 400 }))
+    vi.stubGlobal('fetch', fetch)
+    expect(await httpRequest('POST', '/api/agent/message', { message: 'hello' })).toEqual({ success: true, data: { sent: true } })
+    expect(await httpRequest('POST', '/api/agent/message', {})).toEqual({ success: false, code: 'INVALID_JSON', error: 'Invalid JSON request body' })
+  })
+})
+
+describe('HTTP response validation', () => {
+  function prepare(response: Response) {
+    setGlobal('window', {})
+    setGlobal('document', { baseURI: 'https://host.example.com/mounted/' })
+    const fetcher = vi.fn().mockResolvedValue(response)
+    vi.stubGlobal('fetch', fetcher)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    return fetcher
+  }
+
+  it.each([200, 404, 502])('reports HTML at HTTP %s without parsing or exposing its body', async status => {
+    const response = new Response('<!DOCTYPE html><body>private-page-content</body>', {
+      status, headers: { 'content-type': 'text/html; charset=utf-8' },
+    })
+    const parser = vi.spyOn(response, 'json')
+    prepare(response)
+    const result = await httpRequest('GET', '/api/store/apps?search=private-query')
+    expect(result.success).toBe(false)
+    expect(result.error).toContain(`non-JSON response (HTTP ${status})`)
+    expect(result.error).not.toContain('private-page-content')
+    expect(parser).not.toHaveBeenCalled()
+    // The warning names the endpoint but not its query string.
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('GET /api/store/apps - expected JSON, received text/html'))
+    expect(console.warn).not.toHaveBeenCalledWith(expect.stringContaining('private-query'))
+  })
+
+  it('reports a response without a content type', async () => {
+    prepare(new Response(null, { status: 204 }))
+    expect((await httpRequest('DELETE', '/api/example')).error).toContain('non-JSON response (HTTP 204)')
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('received no content type'))
+  })
+
+  it.each(['application/json; charset=utf-8', 'application/problem+json'])('preserves JSON responses with content type %s', async contentType => {
+    const value = { success: false, error: 'App not found' }
+    const fetcher = prepare(new Response(JSON.stringify(value), { status: 404, headers: { 'content-type': contentType } }))
+    expect(await httpRequest('GET', '/api/store/apps?search=x')).toEqual(value)
+    expect(fetcher).toHaveBeenCalledWith('https://host.example.com/mounted/api/store/apps?search=x', expect.any(Object))
+  })
+
+  it.each(['server', 'credential'])('does not sign out the new connection after a %s change', async change => {
+    const fetcher = prepare(new Response())
+    const reload = vi.fn()
+    const removeItem = vi.fn()
+    let token = 'first'
+    setGlobal('window', { location: { reload } })
+    setGlobal('localStorage', { getItem: () => token, removeItem })
+    let finish!: (response: Response) => void
+    fetcher.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const previous = httpRequest('GET', '/api/system/runtime')
+    if (change === 'server') setGlobal('document', { baseURI: 'https://second.example.com/' })
+    else token = 'second'
+    finish(new Response(null, { status: 401 }))
+    expect((await previous).success).toBe(false)
+    expect(removeItem).not.toHaveBeenCalled()
+    expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('still handles unauthorized responses before content-type validation', async () => {
+    prepare(new Response('Unauthorized', { status: 401 }))
+    const reload = vi.fn()
+    const removeItem = vi.fn()
+    setGlobal('window', { location: { reload } })
+    setGlobal('localStorage', { getItem: () => null, removeItem })
+    expect(await httpRequest('GET', '/api/store/apps')).toEqual({ success: false, error: 'Token expired, please login again' })
+    expect(reload).toHaveBeenCalledOnce()
+    expect(removeItem).toHaveBeenCalledWith('halo_remote_token')
   })
 })

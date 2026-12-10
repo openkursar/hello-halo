@@ -3,37 +3,48 @@
 > Optional built-in in-process MCP servers ("toolsets", e.g. ai-browser,
 > ai-terminal). Read this before adding a toolset or touching MCP seeding.
 
-## 1) Problem it solves
+## 1) Purpose
 
-Halo's in-process MCP servers keep growing. Injecting every toolset's full tool
-schemas into every session is a linear, always-on context cost and dilutes model
-attention. The fix is **opt-in loading**: a toolset's tools + rich usage guide
-enter context only while it is enabled. Disabled toolsets cost one summary line.
+The broker assembles built-in MCP servers for space conversations. Context loading
+and authorization have separate owners: the Halo SDK manages model context;
+actual access grants, tool restrictions and platform availability remain host policy.
 
-## 2) Model (uniform across all engines)
+## 2) Capability availability and tool context
 
-- **One mechanism, no runtime hot-swap.** The complete in-process MCP set (the base
-  toolset — web-search / halo-docs / halo-apps, the broker meta server, and currently-enabled toolsets)
-  is seeded at **session creation** via creation-time options. Enabling/disabling a
-  toolset schedules a **session rebuild**, so the new set is seeded at the next
-  session creation — the same deferral machinery as a credentials change.
-- **The AI never enables a toolset itself.** Tools are frozen per turn by the CC
-  subprocess, so a mid-turn open would be unusable that turn and the model would
-  waste steps probing for it. Instead the AI calls `request_toolset`, which asks
-  the user to flip the switch (and highlights it in the composer's "+" panel). Once
-  the user enables it, the session rebuilds and its tools are available from the
-  next message.
-- **Resident cost** = the single `request_toolset` meta tool, whose description
-  bakes in the current disabled-toolset summaries (meta-server.ts). ENABLED
-  toolsets get their full `usageGuide` appended to the system prompt
-  (`buildToolsetSection`); disabled ones add nothing to the prompt itself.
-
-Historical note: an earlier design let the AI hot-open toolsets via
-`session.setMcpServers` + an interrupt/auto-continuation dance to make "open and
-use in one message" work. It fought the CC turn model (UI reflow, mid-turn
-interrupt artifacts) and put a niche feature on the hot path. It was removed in
-favour of the uniform creation-time + rebuild model above; the `setMcpServers`
-SDK path is no longer used.
+- Supported browser, terminal, OCR, collaboration and Operate Halo capabilities
+  are supplied automatically in space conversations. Core capability residency
+  does not depend on saved per-conversation switches or engine selection.
+- A conversation can carry host-only toolset exclusions. An exclusion wins over
+  automatic inclusion and is persisted, so every rebuilt session keeps it out;
+  a quick review uses this to stay one agent while collaboration remains core.
+- Operate Halo is core. Its reference tool, usage guide and scoped runtime
+  credentials are available from the first turn without a human enablement step.
+- The engine owns detailed tool context. Halo SDK uses client discovery for
+  configured MCP services in native mode; legacy histories, explicit XML/JSON and
+  other engines retain their own calling/history representation. This does not
+  turn capability loading into a user authorization workflow.
+- The status catalog retains platform-available capabilities. `configurable:
+  false` means a core capability has no loading control: the composer's "+" menu
+  lists it, without a switch, while the conversation does not exclude it, so
+  people can see what Halo can do; opening the menu loads nothing. Platform
+  restrictions and explicit caller/tool policies still determine what an
+  execution may do.
+- The broker assembles servers and short capability hints at session creation.
+  Browser and terminal service metadata come from their capability modules. The
+  browser's tools are declared directly whenever the host mounts it. Native Halo
+  can defer the terminal's definitions and service instructions through the
+  discovery catalog; full-mode SDK sessions and external engines receive service
+  instructions with their normal MCP context. Terminal has no resident tutorial.
+  This changes model presentation, not mounting, connections or authorization.
+  The broker never parses native history to decide whether a person must enable a capability.
+  Each build receives fresh server instances. Configuration changes apply at safe
+  boundaries; ordinary SDK discovery does not recreate sessions or connections.
+- An optional registered capability may be activated by the AI through
+  `request_toolset`. It emits an ordinary change, not a request for a human click.
+  Current core capabilities need no activation tool at all.
+- Fixed host guidance overrides obsolete documentation about capability switches.
+  It directs the model to the actual exposed tools and preserves explicit tool,
+  connection and caller restrictions.
 
 ## 3) Files
 
@@ -41,12 +52,30 @@ SDK path is no longer used.
 |---|---|
 | `types.ts` | `ToolsetDefinition`, scope, status, event types |
 | `registry.ts` | The catalog. **Adding a toolset = one entry here** |
-| `state.ts` | Per-conversation open-set; write-through persisted on the conversation record |
+| `state.ts` | Legacy/manual open-set persisted on the conversation; resolved context mode retained only for its session |
 | `base.ts` | `buildBaseToolset`: the servers every user-facing session starts from (web-search, halo-docs, halo-apps while digital humans are enabled). Space chat (via the broker), digital-human chat and automation start from it and exclude explicitly. Imported directly, not through the barrel (the barrel loads the registry). See §6 |
 | `broker.ts` | Builds the creation-time MCP record (`buildCreationTimeServers`); `openToolset`/`closeToolset` (user toggle → persist + schedule rebuild); `requestToolset` (AI → user, emits `toolsets:requested`); emits `toolsets:changed`. Rebuild via an injected invalidator (DI seam, avoids a cycle with session-manager) |
 | `meta-server.ts` | The resident `request_toolset` MCP server (disabled-toolset awareness lives in its tool description) |
-| `capability-index.ts` | `buildToolsetSection`: enabled-toolset usage guides for the system prompt |
+| `selection.ts` | Shared mode-aware selection for mounted capabilities and manual controls; explicit conversation exclusions win |
+| `capability-index.ts` | `buildToolsetSection`: guides for the mode's mounted capabilities |
 | `service.ts` | User-initiated open/close/list façade for transport |
+
+Beside the toolsets, the broker mounts `canvas` (`services/canvas-show`,
+`canvas_show`) for every space conversation: someone may have it on screen. It
+is no switch and no toolset: one small tool, used rarely, so its definition is
+deferred (`tool-discovery.ts`) and only a one-line summary sits in every request. A
+digital human's own chat in Halo mounts it from `apps/runtime/app-chat.ts`;
+IM, HTTP, team and automation entries have no screen and do not.
+
+Feature modules may register toolsets too, keeping the broker's dependencies
+downward: `apps/runtime` registers team collaboration, and, through
+`space-toolsets.ts`, email (`halo-email`, deferred, built by the same code a
+digital human's switch uses). Email is offered only in a build whose
+organization sign-in brings a mailbox (`enterpriseIdentity.mail`); there it
+serves every mailbox the person has, read on each call. A space conversation
+never gets notifications: `halo-notify` belongs to digital humans, where it is
+not deferred (discovery classifies by server name, and `notify_bot`'s
+definition lists the contacts it can reach).
 
 ## 4) Seeding & rebuild
 
@@ -73,37 +102,20 @@ SDK path is no longer used.
   are currently unavailable on this platform; availability is gated at use time
   (registry), so a user's selection survives availability transitions.
 
-## 4b) Last-used seed for new conversations
+## 4b) Persisted optional selections
 
-Per-conversation state is authoritative (`state.ts`, persisted on the conversation
-record), but a **new** conversation should inherit the previous window's enabled
-toolsets — the toolset analog of the global model selection. On a user toggle
-(`openToolset`/`closeToolset`, `opener='user'`) the broker writes the conversation's
-full open-set to `config.lastToolsets` (`rememberLastToolsets`). `createConversation`
-(conversation.service) stamps that seed onto the new conversation's `toolsets`, next
-to the model-pin stamp. Only user toggles update the seed (AI requests never open a
-toolset; a restore must not rewrite it). Seeding happens **only at creation** — never
-in `getOpenToolsets` hydration — so reopening an old (empty) conversation stays empty.
-Unknown ids in the seed are dropped on hydrate, so no filtering is needed at stamp time.
-Before any user toggle has written `config.lastToolsets`, `createConversation` seeds
-`DEFAULT_TOOLSETS` (`shared/constants/toolsets.ts`, currently `ai-browser` + `halo-team`);
-once the user toggles anything, `config.lastToolsets` (including an empty set = all off) is
-authoritative. When a toolset later joins the defaults, `applyNewToolsetDefaultsOnDisk`
-(foundation/config, at startup) adds it to an existing `lastToolsets` exactly once and records
-it in `config.toolsetDefaultsSeen`, so a user who then turns it off keeps it off. The renderer
-reads the same constant: the composer's "+" button surfaces only toolsets enabled beyond it.
+Historical open-sets and last-used defaults remain readable for optional
+capabilities. They do not withhold core capabilities. User changes may update
+that preference; AI activation changes only the current conversation and does
+not rewrite the user's global last-used selection.
 
-## 5) `request_toolset` UX
+## 5) Capability activation
 
-`requestToolset` (broker) emits `toolsets:requested`; the renderer
-(`App.tsx` → `toolsets.store.applyRequestedEvent` → `useComposerToolsets`) opens the
-composer's "+" panel and highlights the requested switch in its Capabilities group.
-It does so at once, also while the turn that asked is still running: the panel then
-holds only the Capabilities group, and a switch flipped there takes effect from the
-user's next message, since the session rebuild waits for the turn to end. Nothing
-is added to the running turn.
-The meta-server tool returns guidance so the AI tells the user which toolset to
-enable, then stops.
+`request_toolset` exists only if an optional capability is not already included.
+The broker activates it directly and schedules the existing safe session update.
+It never asks the user to enable a switch. Core capabilities report already
+available, and older clients cannot close them through the loading endpoint.
+Availability/status events retain desktop and remote parity.
 
 ## 6) Automation (digital humans)
 
@@ -138,17 +150,16 @@ never shown — and there is no second gate behind it, since `canUseTool` only f
 for interactive tools and `disallowedTools` covers built-ins, not MCP servers.
 Injection IS the grant.
 
-**One exception to default-ON: `halo-api-ref` ("Operate Halo").** It is resolved
-with `resolvePermission(app, 'halo-api-ref', false)` at both call sites, and is
-withheld from IM guests entirely. It operates Halo's own configuration and data
-rather than the outside world, and its tool schema plus usage guide would
-otherwise be a permanent per-run token cost for every digital human that never
-needs it. Deliberately absent from `prompt/capabilities.ts`
-`TOGGLEABLE_CAPABILITIES`: listing an off-by-default capability there would make
-the "disabled capabilities" fragment render on every run, which is the same cost
-by another route. If you add another default-off capability, pass the matching
-default at *every* `resolvePermission` call for it — the renderer switch included,
-or the panel shows the opposite of what the session loaded.
+**`halo-api-ref` ("Operate Halo") is not a switch for a digital human.** It is
+how a digital human perceives its own environment — the teams it serves, their
+conversations, its own settings — so chat and runs mount it without consulting a
+permission, and the Capabilities panel lists it as always on. It is decided by
+who is asking instead: never for an IM guest or a request from outside
+(`origin`), whose switches do not include it and whose turns the policy filter
+would strip of it anyway, and never for a disposable team member, which goes
+without `halo-apps` for the same reason. A stored grant or denial for it is
+inert. The cost is its tool schema plus usage guide (about 1K tokens) on every
+digital-human turn and run; keep both as short as they can be.
 
 ## 7) Session rebuild contract
 
@@ -165,7 +176,8 @@ record, so the user's enabled set survives.
 2. Add one `registerToolset({ id, displayName, summary, usageGuide, isAvailable,
    createServer })` entry in `registry.ts`.
 3. Interactive: meta tools, system-prompt section, the composer's Capabilities
-   group, and persistence all derive from the registry. Add the renderer icon,
+   group, and persistence all derive from the registry. State whether the switch
+   is solely for context size (`contextManaged`) or a real access grant. Add the renderer icon,
    label and one-line description in `components/chat/composer-menu/toolset-display.tsx`.
 4. Automation (optional): add a `resolvePermission` gate + MCP injection in
    `apps/runtime/execute.ts` and `app-chat.ts`, a usage-guide append in

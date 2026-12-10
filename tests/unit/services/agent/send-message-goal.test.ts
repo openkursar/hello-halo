@@ -15,18 +15,23 @@ const m = vi.hoisted(() => ({
   acquireV2Session: vi.fn(),
 }))
 
+vi.mock('../../../../src/main/services/agent/engine-routing', () => ({
+  resolveConversationEngine: async () => 'halo',
+  prepareConversationContinuation: (_spaceId: string, _conversationId: string, conversation: { sessionId?: string }, _engine: unknown, options?: { legacySessionId?: string }) => ({ engineId: 'halo', engineState: {}, resumeSessionId: options?.legacySessionId ?? conversation?.sessionId }),
+}))
+vi.mock('../../../../src/main/services/space.service', () => ({ hasSpace: () => true }))
 vi.mock('../../../../src/main/foundation/config.service', () => ({ getConfig: () => ({ agent: {} }) }))
 vi.mock('../../../../src/main/services/conversation.service', () => ({
   addMessage: m.addMessage,
   updateMessageById: m.updateMessageById,
   getConversation: m.getConversation,
 }))
-vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({
+vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({ automaticToolsetsKey: () => '',
   buildCreationTimeServers: vi.fn(() => ({})),
   openToolset: vi.fn(() => ({ ok: true })),
 }))
 vi.mock('../../../../src/main/services/agent/toolsets/capability-index', () => ({ buildToolsetSection: vi.fn(() => '') }))
-vi.mock('../../../../src/main/services/agent/toolsets/state', () => ({ getOpenToolsets: vi.fn(() => new Set()) }))
+vi.mock('../../../../src/main/services/agent/toolsets/state', () => ({ getExcludedToolsets: () => new Set(), getOpenToolsets: vi.fn(() => new Set()) }))
 vi.mock('../../../../src/main/services/api-ref', () => ({ HALO_API_TOOLSET_ID: 'halo-api-ref' }))
 vi.mock('../../../../src/main/services/tlon', () => ({ getKBChatContext: vi.fn(() => null) }))
 vi.mock('../../../../src/main/services/agent/knowledge-context', () => ({
@@ -39,8 +44,9 @@ vi.mock('../../../../src/main/services/agent/helpers', () => ({
   getApiCredentialsForSelection: vi.fn(async () => ({ provider: 'anthropic', model: 'm' })),
   getDbMcpServers: vi.fn(() => null),
 }))
-vi.mock('../../../../src/main/services/agent/events', () => ({ emitAgentEvent: vi.fn() }))
+vi.mock('../../../../src/main/services/agent/events', () => ({ emitHumanRequest: vi.fn(), emitAgentEvent: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/session-manager', () => ({
+  getSessionEngineId: () => undefined, isSessionBusy: () => false,
   acquireV2Session: m.acquireV2Session,
   closeV2Session: vi.fn(),
   updateConsumerDisplayModel: vi.fn(),
@@ -98,7 +104,7 @@ describe('sendMessage with a goal', () => {
 
     await sendMessage(request)
 
-    expect(m.addMessage.mock.calls[0][2].metadata).toEqual({ goal: { objective: 'Ship', doneWhen: [] } })
+    expect(m.addMessage.mock.calls[0][2].metadata).toEqual({ goal: { objective: 'Ship', doneWhen: [] }, reasoning: { thinkingEnabled: false } })
     expect(m.setGoalForTurn).toHaveBeenCalledWith('space-1', 'conv-1', session, { objective: 'Ship', doneWhen: [] }, false)
     expect(m.updateMessageById).not.toHaveBeenCalled()
   })
@@ -109,6 +115,6 @@ describe('sendMessage with a goal', () => {
     await sendMessage(request)
 
     expect(m.setGoalForTurn).not.toHaveBeenCalled()
-    expect(m.updateMessageById).toHaveBeenCalledWith('space-1', 'conv-1', 'msg-1', { metadata: {} })
+    expect(m.updateMessageById).toHaveBeenCalledWith('space-1', 'conv-1', 'msg-1', { metadata: { reasoning: { thinkingEnabled: false } } })
   })
 })

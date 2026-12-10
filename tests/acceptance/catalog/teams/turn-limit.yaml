@@ -1,0 +1,127 @@
+version: 1
+id: teams.turn-limit
+module: teams
+title:
+  en: Understand why a team member stopped
+  zh: 看懂团队成员为何停止本轮工作
+story:
+  en: When a member reaches the time limit for a turn, I can see what stopped, how long it was allowed to run, and where to change my own setting.
+  zh: 成员达到单轮时限时，我能看懂是谁停止了这轮工作、当时的时限是多少，也能找到本机设置。
+basis: documented
+references:
+  - src/main/apps/runtime/team/orchestration.ts
+  - src/main/apps/runtime/team/turn-report.ts
+  - src/renderer/components/team/workbench/DESIGN.md
+  - src/renderer/components/settings/AdvancedSection.tsx
+  - tests/e2e/specs/acceptance-team-turn-limit.spec.ts
+promises:
+  duration:
+    en: A confirmed timeout names the member and the limit that applied to that turn, not the current preference. It does not claim that the assignment was completed.
+    zh: 确认超时时，提示写明成员名和该轮实际适用的时限，不以当前设置代替，也不声称任务完成。
+  settings:
+    en: In my member’s conversation on the desktop, one action beside the notice brings the time limit into view and focuses it in Advanced settings. A change takes effect after Halo restarts.
+    zh: 在桌面端自己的成员对话中，提示旁的操作直接打开高级设置，将单轮时限滚入视野并聚焦；更改在 Halo 重启后生效。
+  ownership:
+    en: The shortcut belongs to the desktop running the member, even when the office is hosted by someone else. A member on another computer and a Remote Access browser do not offer it.
+    zh: 设置入口属于运行该成员的桌面，即使加入的是别人主持的办公室；查看外机成员或通过远程浏览器访问时不提供该入口。
+  interruption:
+    en: In a team member’s work, an old reply without a confirmed ending reads as an interruption, without a time-limit claim or a settings shortcut. Ordinary conversations keep their existing error presentation.
+    zh: 团队成员旧回复没有确证结束原因时，只提示中断，不猜测超时，也不提供设置入口；普通会话保持原有的错误呈现。
+scenarios:
+  - id: teams.turn-limit.reaches-limit
+    title:
+      en: A running collaborator reaches the saved five-minute limit
+      zh: 协作者实际运行到设置的五分钟时限
+    verifies: [duration, settings]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - Set the time limit to five minutes, restart the isolated desktop, then ask the lead to delegate work to a new member.
+      - Keep the member’s model reply in progress without advancing clocks or simulating a timeout notification.
+      - Read the lead’s notice and team summary after the timer fires. Open the team, select the member, expand their saved work and follow the time-limit action.
+    expected:
+      - The lead, team summary and member roster describe the same member and five-minute limit. The member's saved reply records that limit without marking the work complete. Its settings action focuses the five-minute field.
+    notes: Only the model endpoint is scripted. This is a real local collaboration, not a cross-device delivery test.
+  - id: teams.turn-limit.open-setting
+    title:
+      en: Go directly from a saved reply to its timeout setting
+      zh: 从已保存的回复直达时限设置
+    verifies: [duration, settings]
+    platforms: [darwin, win32, linux]
+    profiles: [fast, regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      appearance: [en-dark, zh-light]
+      width: ['1280', '390']
+    steps:
+      - Open an owned member's conversation with a partial reply from a turn limited to twelve minutes. The current setting differs from that historical limit.
+      - Read the notice, then use its settings action.
+    expected:
+      - One localized sentence names the member and twelve-minute limit, without a second technical error. The action brings the labelled number field into view with keyboard focus and the restart explanation visible.
+    notes: A controlled team history is supplied to the built desktop renderer. The settings page, its focus and translations are real; this check does not start a timer.
+  - id: teams.turn-limit.no-local-action
+    title:
+      en: Distinguish an unknown interruption from a teammate's timeout
+      zh: 区分原因未知的中断与外机成员的超时
+    verifies: [interruption, ownership]
+    platforms: [darwin, win32, linux]
+    profiles: [fast, regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      record: [legacy, remote-member]
+    expected:
+      - The legacy session error is shown as an interruption, never as a timeout; a member on another computer shows its own recorded duration. Neither offers local settings.
+    notes: Isolated desktop with controlled local and peer-format transcript records; this is not a two-machine federation test.
+  - id: teams.turn-limit.joined-office
+    title:
+      en: A local member in a joined office links to the desktop that enforced its limit
+      zh: 加入别人主持的办公室后，本机成员仍可从确证超时处直达本机设置
+    verifies: [ownership, settings]
+    platforms: [darwin, win32, linux]
+    profiles: [fast, regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      surface: [room, execution]
+    expected:
+      - Opening the confirmed timeout from the task room or the member’s execution record opens and focuses this desktop’s time limit. The remote location of the office host does not change who runs this member.
+    notes: The office and its member records are controlled UI fixtures, not physical devices.
+  - id: teams.turn-limit.ordinary-history
+    title:
+      en: A saved interruption in an ordinary workspace retains its existing error card
+      zh: 普通空间会话中的历史中断保持原来的错误卡
+    verifies: [interruption]
+    platforms: [darwin, win32, linux]
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    expected:
+      - The ordinary workspace conversation shows its stored error on the existing error card. It does not show the team time-limit action or substitute a team notice.
+    notes: The historical error is seeded into an isolated real conversation and read by the application. This does not verify the engine crash that originally caused such a record.
+  - id: teams.turn-limit.remote-access
+    title:
+      en: Read a timeout over Remote Access without a desktop settings shortcut
+      zh: 通过远程访问阅读时限提示而不显示桌面设置入口
+    verifies: [ownership]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    expected:
+      - A signed-in Remote Access browser can read the member's confirmed timeout without an action to change the desktop's advanced setting.
+    notes: tests/unit/renderer/team-turn-notice.test.ts renders the component with remote mode selected and checks that the shortcut is absent. Neither that assertion nor a peer member viewed on a desktop exercises a signed-in Remote Access browser.

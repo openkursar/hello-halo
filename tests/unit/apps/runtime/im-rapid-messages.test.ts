@@ -47,6 +47,10 @@ const engine = vi.hoisted(() => {
     credentials: null as Promise<void> | null,
     releaseCredentials: () => {},
     failNextCredentials: false,
+    realHistory: false,
+    afterRecord: undefined as (() => void) | undefined,
+    recordedIds: [] as string[],
+    sdkOptions: [] as Record<string, any>[],
   }
   function holdColdStart(): void {
     state.coldStart = new Promise<void>((resolve) => { state.releaseColdStart = resolve })
@@ -91,17 +95,23 @@ const engine = vi.hoisted(() => {
     state.coldStart = null
     state.credentials = null
     state.failNextCredentials = false
+    state.realHistory = false
+    state.afterRecord = undefined
+    state.recordedIds = []
+    state.sdkOptions = []
   }
   return { state, send, stopConsumer, holdColdStart, holdCredentials, reset }
 })
 
 vi.mock('../../../../src/main/services/agent/session-manager', () => ({
+  getSessionEngineId: () => undefined,
   activeSessions: new Map(),
   hasPendingSessionInput: () => false,
   v2Sessions: engine.state.sessions,
   closeV2Session: vi.fn(),
   acquireV2Session: vi.fn(async (_spaceId: string, conversationId: string, _options: unknown, _resume: unknown, _workDir: unknown, consumer: { sink: unknown }) => {
     engine.state.sinks.set(conversationId, consumer.sink)
+    engine.state.sdkOptions.push(_options as Record<string, any>)
     if (engine.state.coldStart) await engine.state.coldStart
     const session = {
       send: (content: string) => engine.send(conversationId, content),
@@ -114,7 +124,7 @@ vi.mock('../../../../src/main/services/agent/session-manager', () => ({
       isCurrent: true,
       isUsable: true,
       onRetired: () => () => {},
-      send: async (content: string) => engine.send(conversationId, content),
+      send: async (content: string) => engine.send(conversationId, engine.state.realHistory && (_options as any).engineHandoffContent ? prependEngineHandoff(content, (_options as any).engineHandoffContent) : content),
       release: vi.fn(),
     }
   }),
@@ -130,6 +140,7 @@ vi.mock('../../../../src/main/services/agent/session-manager', () => ({
 }))
 
 vi.mock('../../../../src/main/services/agent/control', () => ({
+  emitUserStop: vi.fn(),
   stopGeneration: vi.fn(async () => {}),
   getSessionState: () => ({ isActive: false, thoughts: [] }),
 }))
@@ -138,13 +149,15 @@ vi.mock('../../../../src/main/apps/runtime/team', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   getActiveTeamRuntime: () => null,
 }))
-vi.mock('../../../../src/main/apps/team', () => ({ getTeamStore: () => undefined }))
+vi.mock('../../../../src/main/apps/team', () => ({ getTeamStore: () => undefined, getTeamService: () => null }))
 
 const { buildUserSessionSdkOptions } = vi.hoisted(() => ({
   buildUserSessionSdkOptions: vi.fn((_input: Record<string, unknown>): Record<string, any> => ({})),
 }))
 vi.mock('../../../../src/main/services/agent/resolved-sdk', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../../src/main/services/agent/resolved-sdk')>()),
+  getDefaultEngine: () => 'anthropic', getStartupEngine: () => 'anthropic',
+  resolveDefaultEngine: async () => 'anthropic', ensureEngineAvailable: async () => {},
   getEngineCapabilities: () => ({ features: { permissionRules: true, hooks: true } }),
 }))
 vi.mock('../../../../src/main/services/agent/sdk-config', () => ({
@@ -182,7 +195,7 @@ vi.mock('../../../../src/main/services/agent/helpers', () => ({
   getHeadlessElectronPath: vi.fn(() => '/electron'),
   getDbMcpServers: vi.fn(() => null),
 }))
-vi.mock('../../../../src/main/services/agent/events', () => ({ onAgentEvent: (listener: (event: any) => void) => { engine.state.eventListeners.add(listener); return { dispose: () => engine.state.eventListeners.delete(listener) } }, emitAgentEvent: vi.fn() }))
+vi.mock('../../../../src/main/services/agent/events', () => ({ onAgentEvent: (listener: (event: any) => void) => { engine.state.eventListeners.add(listener); return { dispose: () => engine.state.eventListeners.delete(listener) } }, emitAgentEvent: vi.fn(), emitHumanRequest: vi.fn() }))
 vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
   analytics: { track: vi.fn(), trackErrorSurface: vi.fn() },
 }))
@@ -192,12 +205,14 @@ vi.mock('../../../../src/main/services/analytics/types', () => ({
 vi.mock('../../../../src/main/services/ai-browser', () => ({
   createAIBrowserMcpServer: vi.fn(() => ({ _isMcpServer: true, name: 'ai-browser' })),
   createScopedBrowserContext: vi.fn(() => ({ destroy: vi.fn(), ownedViewCount: 0, hasRevealedView: () => false })),
+  AI_BROWSER_DESCRIPTION: 'Browse websites',
   AI_BROWSER_SYSTEM_PROMPT: 'AI browser instructions',
 }))
 vi.mock('../../../../src/main/services/ai-terminal', () => ({
   createTerminalMcpServer: vi.fn(),
   getGlobalTerminalContext: vi.fn(),
   isTerminalAvailable: () => false,
+  AI_TERMINAL_DESCRIPTION: 'Run interactive terminals',
   AI_TERMINAL_SYSTEM_PROMPT: 'AI terminal instructions',
 }))
 vi.mock('../../../../src/main/services/web-search', () => ({
@@ -206,8 +221,15 @@ vi.mock('../../../../src/main/services/web-search', () => ({
 vi.mock('../../../../src/main/services/ocr', () => ({ createOcrMcpServer: () => ({ _isMcpServer: true, name: 'ocr' }) }))
 vi.mock('../../../../src/main/services/api-ref', () => ({
   createApiRefMcpServer: () => ({ _isMcpServer: true, name: 'halo-api-ref' }),
+  HALO_API_DESCRIPTION: 'Operate Halo',
   HALO_API_USAGE_GUIDE: 'Halo API usage',
   HALO_API_TOOLSET_ID: 'halo-api-ref',
+}))
+vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
+  organizationMailboxSignIn: () => undefined,
+  calendarOffered: () => false,
+  listMailAccounts: async () => [],
+  mailAccountSource: () => ({ list: async () => [], setupHint: '' }),
 }))
 vi.mock('../../../../src/main/services/email-mcp', () => ({
   createEmailMcpServer: () => ({ _isMcpServer: true, name: 'halo-email' }),
@@ -221,10 +243,7 @@ vi.mock('../../../../src/main/apps/runtime/notify-tool', () => ({
 vi.mock('../../../../src/main/apps/runtime/reminders/tool', () => ({
   createRemindersMcpServer: () => ({ _isMcpServer: true, name: 'halo-reminders' }),
 }))
-vi.mock('../../../../src/main/apps/runtime/person-context-tool', () => ({
-  createPersonContextMcpServer: () => ({ _isMcpServer: true, name: 'halo-person-context' }),
-  personContextPrompt: () => 'person-context',
-}))
+vi.mock('../../../../src/main/services/canvas-show', () => ({ createCanvasMcpServer: () => ({}) }))
 vi.mock('../../../../src/main/apps/runtime/report-tool', () => ({
   createReportToolServer: () => ({ _isMcpServer: true, name: 'halo-report' }),
 }))
@@ -254,15 +273,29 @@ const { sessions, registry } = vi.hoisted(() => {
   }
 })
 vi.mock('../../../../src/main/apps/runtime/im-session-registry', () => ({ getImSessionRegistry: () => registry }))
-vi.mock('../../../../src/main/apps/runtime/session-store', () => ({
-  loadChatSessionId: vi.fn(() => undefined),
-  saveChatSessionId: vi.fn(),
-  deleteChatSessionId: vi.fn(),
-  copySessionJsonl: vi.fn(),
-  readSessionMessages: () => [],
-  resolveTranscriptPath: () => '',
-  openSessionWriter: () => ({ writeTrigger: vi.fn(), writeEvent: vi.fn() }),
-}))
+vi.mock('../../../../src/main/apps/runtime/session-store', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../../src/main/apps/runtime/session-store')>()
+  return {
+    ...actual,
+    saveChatEngineRouting: (...args: Parameters<typeof actual.saveChatEngineRouting>) => engine.state.realHistory ? actual.saveChatEngineRouting(...args) : args[4]?.sessionId || args[4]?.binding || args[4]?.routingEngine ? args[4] : { routingEngine: args[3] },
+    loadChatEngineState: (...args: Parameters<typeof actual.loadChatEngineState>) => engine.state.realHistory ? actual.loadChatEngineState(...args) : {},
+    saveChatEngineBinding: vi.fn(() => true), loadChatSessionId: vi.fn(() => undefined), saveChatSessionId: vi.fn(), deleteChatSessionId: vi.fn(), copySessionJsonl: vi.fn(),
+    readSessionMessages: () => [],
+    resolveTranscriptPath: (...args: Parameters<typeof actual.resolveTranscriptPath>) => engine.state.realHistory ? actual.resolveTranscriptPath(...args) : '',
+    openSessionWriter: (...args: Parameters<typeof actual.openSessionWriter>) => {
+      if (!engine.state.realHistory) return { writeTrigger: vi.fn(), writeEvent: vi.fn() }
+      const writer = actual.openSessionWriter(...args)
+      return { ...writer, writeTrigger: (...input: Parameters<typeof writer.writeTrigger>) => {
+        const written = writer.writeTrigger(...input)
+        if (written) engine.state.recordedIds.push(written.inputId)
+        const afterRecord = engine.state.afterRecord
+        engine.state.afterRecord = undefined
+        afterRecord?.()
+        return written
+      } }
+    },
+  }
+})
 vi.mock('../../../../src/main/foundation/config.service', () => ({
   getConfig: () => ({}),
   getHaloDir: () => '/tmp/halo-test',
@@ -270,6 +303,7 @@ vi.mock('../../../../src/main/foundation/config.service', () => ({
   onApiConfigChange: vi.fn(),
   onAgentConfigChange: vi.fn(),
   onNetworkConfigChange: vi.fn(),
+  onAiSourcesConfigChange: vi.fn(),
 }))
 vi.mock('../../../../src/main/services/space.service', () => ({
   getSpace: () => ({ id: 'space-1', path: '/tmp/halo-test/space' }),
@@ -294,10 +328,11 @@ const { app, environment, activityStore } = vi.hoisted(() => ({
   },
   activityStore: { getSessionEnvironment: vi.fn(), deleteSessionEnvironment: vi.fn(), pinSessionEnvironment: vi.fn() },
 }))
-vi.mock('../../../../src/main/apps/manager', () => ({ getAppManager: () => ({ getApp: () => app }) }))
+vi.mock('../../../../src/main/apps/manager', () => ({ getAppManager: () => ({ getApp: () => app, listManagedToolSkillFolders: () => [] }) }))
 vi.mock('../../../../src/main/apps/runtime/execution-environment', () => ({
   resolveChatEnvironment: () => environment,
-  validateEnvironmentConnections: vi.fn(),
+  resolveChatRecordEnvironment: () => environment,
+  validateEnvironmentConnections: vi.fn(() => ({ changed: false, changedSpecIds: [] })),
   validateExecutionEnvironment: vi.fn(),
   resolveExecutionEnvironment: () => environment,
   legacySessionEnvironmentKey: (appId: string, runId: string) => `legacy:${appId}:${runId}`,
@@ -341,6 +376,7 @@ vi.mock('../../../../src/main/apps/runtime/im-channels/owner-claim', () => ({ ma
 const relays = vi.hoisted(() => ({
   pending: false,
   openQuestion: false,
+  preparing: false,
   preparation: null as Promise<void> | null,
   release: () => {},
   commit: vi.fn(),
@@ -360,6 +396,7 @@ vi.mock('../../../../src/main/apps/runtime/relay-actions', async importOriginal 
     hasOpenImQuestion: () => relays.openQuestion,
     prepareRelayActions: async (_events: unknown[], isAuthorized: () => boolean) => {
       if (!isAuthorized()) throw new actual.RelayActionUnauthorizedError()
+      relays.preparing = true
       if (relays.preparation) await relays.preparation
       if (!isAuthorized()) throw new actual.RelayActionUnauthorizedError()
       return new Map([['question', 'Submit the actual owner answer with the limited grant.']])
@@ -371,10 +408,11 @@ vi.mock('../../../../src/main/apps/runtime/relay-actions', async importOriginal 
 // Imports (after all mocks)
 // ============================================
 
-import { dispatchInboundMessage, releaseSupplementsWhenIdle } from '../../../../src/main/apps/runtime/dispatch-inbound'
+import { dispatchInboundMessage, releaseSupplementsWhenIdle, holdSupplementsAfterStop, getPendingSupplementInputIds } from '../../../../src/main/apps/runtime/dispatch-inbound'
 import { clearAllImPermissionContexts } from '../../../../src/main/apps/runtime/im-permission-registry'
 import { disposeAppChatSink } from '../../../../src/main/apps/runtime/app-chat-sink'
-import { beginAppChatTurnStart, isAppChatConversationGenerating } from '../../../../src/main/apps/runtime/app-chat-live-turn'
+import { beginAppChatTurnStart, isAppChatConversationGenerating, cancelAppChatTurnStarts } from '../../../../src/main/apps/runtime/app-chat-live-turn'
+import { prependEngineHandoff } from '../../../../src/main/services/agent/engine-handoff'
 import { sendAppChatMessage } from '../../../../src/main/apps/runtime/app-chat'
 import { clearAllImStreamHandles, getImStreamHandle } from '../../../../src/main/apps/runtime/im-stream-registry'
 import type { InboundMessage, ReplyHandle } from '../../../../src/shared/types/inbound-message'
@@ -421,12 +459,15 @@ afterAll(() => {
 
 beforeEach(() => {
   engine.reset()
+  Object.assign(app, { userOverrides: undefined })
+  environment.spacePath = '/tmp/halo-test/space'
   channel.config = { id: 'inst-1', type: 'wecom-bot', enabled: true, appId: 'app-1', config: {} }
   channel.pushed.length = 0
   sessions.clear()
   buildUserSessionSdkOptions.mockClear()
   relays.pending = false
   relays.openQuestion = false
+  relays.preparing = false
   relays.preparation = null
   relays.commit.mockClear()
 })
@@ -477,7 +518,7 @@ describe('a second IM message arriving while the first is still starting', () =>
     void dispatchInboundMessage(message('summarize the file'), second, 'app-1', 'inst-1')
     await settle()
 
-    expect(channel.pushed.some((text) => text.includes('已收到补充'))).toBe(true)
+    await vi.waitFor(() => expect(channel.pushed.some((text) => text.includes('已收到补充'))).toBe(true))
     expect(engine.state.answered).toHaveLength(0)
 
     engine.state.releaseColdStart()
@@ -568,6 +609,37 @@ describe('a message stopped or failing on its way to the engine', () => {
       [expect.stringContaining('tidy the repo')],
       [expect.stringContaining('read my notes')],
     ])
+  })
+
+  it('excludes a held guest input from a new owner-engine handoff before the guest is delivered separately', async () => {
+    const store = await vi.importActual<typeof import('../../../../src/main/apps/runtime/session-store')>('../../../../src/main/apps/runtime/session-store')
+    engine.state.realHistory = true
+    environment.spacePath = globalThis.__HALO_TEST_DIR__
+    const runId = `run-${CHAT}-app-1`
+    const writer = store.openSessionWriter(environment.spacePath, 'app-1', runId)
+    writer.writeTrigger('PRIOR_ACCEPTED_CONTEXT')
+    writer.writeEvent({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Prior answer' }] } })
+    store.saveChatEngineBinding(environment.spacePath, 'app-1', runId, { version: 1, engineId: 'anthropic', sessionId: 'previous-native' })
+    channel.config = { ...channel.config, permissionEnabled: true, owners: ['boss'], guestPolicy: { allowedTools: ['Read'] } }
+    engine.state.afterRecord = () => {
+      holdSupplementsAfterStop(CHAT)
+      cancelAppChatTurnStarts(CHAT, 'user')
+    }
+    const guest = replyTo()
+    await dispatchInboundMessage(message('HELD_GUEST_REQUEST', 'stranger'), guest, 'app-1', 'inst-1')
+    expect(engine.state.answered).toHaveLength(0)
+    expect(engine.state.recordedIds).toHaveLength(1)
+    expect(getPendingSupplementInputIds(CHAT)).toEqual(engine.state.recordedIds)
+    Object.assign(app, { userOverrides: { engineId: 'halo' } })
+    const owner = replyTo()
+    await dispatchInboundMessage(message('OWNER_AFTER_STOP', 'boss'), owner, 'app-1', 'inst-1')
+    await vi.waitFor(() => expect(guest.sent.some(isAnswer)).toBe(true))
+    expect(engine.state.answered).toHaveLength(2)
+    expect(getPendingSupplementInputIds(CHAT)).toEqual([])
+    expect(engine.state.answered[0].join('\n')).toContain('PRIOR_ACCEPTED_CONTEXT')
+    expect(engine.state.answered[0].join('\n')).not.toContain('HELD_GUEST_REQUEST')
+    expect(engine.state.answered[1].join('\n').match(/HELD_GUEST_REQUEST/g)).toHaveLength(1)
+    expect(store.readSessionMessages(environment.spacePath, 'app-1', runId).filter(record => record.role === 'user' && record.content.includes('HELD_GUEST_REQUEST'))).toHaveLength(1)
   })
 
   it("voids the owner's own message a stop caught on its way, and tells whoever shows the chat", async () => {
@@ -661,16 +733,34 @@ describe('a relay action whose listener is still starting', () => {
     const second = directReply()
     void dispatchInboundMessage(directMessage('华东吧'), first, 'app-1', 'inst-1')
     await settle()
+    await vi.waitFor(() => expect(relays.preparing).toBe(true))
     expect(isAppChatConversationGenerating(DIRECT_CHAT)).toBe(true)
     void dispatchInboundMessage(directMessage('按刚才说的继续'), second, 'app-1', 'inst-1')
     await settle()
-    expect(channel.pushed.some(text => text.includes('已收到补充'))).toBe(true)
+    await vi.waitFor(() => expect(channel.pushed.some(text => text.includes('已收到补充'))).toBe(true))
     expect(engine.state.answered).toEqual([])
     relays.release()
     await vi.waitFor(() => expect(first.sent.some(isAnswer)).toBe(true))
     expect(engine.state.answered).toHaveLength(1)
     expect(engine.state.answered[0][0]).toContain('华东吧')
     expect(engine.state.answered[0][1]).toContain('按刚才说的继续')
+  })
+
+  it.each([true, false])('acknowledges /stop itself only if the long reply was not delivered (%s)', async delivered => {
+    channel.config = { ...channel.config, streaming: true }
+    const first = directReply()
+    const stopLongReply = vi.fn(async () => delivered)
+    first.streaming = { update: vi.fn(async () => {}), finish: vi.fn(async () => {}), stopLongReply }
+    const control = directReply()
+    const dispatch = dispatchInboundMessage(directMessage('华东吧'), first, 'app-1', 'inst-1')
+    await vi.waitFor(() => expect(relays.preparing).toBe(true))
+
+    await dispatchInboundMessage(directMessage('/stop'), control, 'app-1', 'inst-1')
+    expect(stopLongReply).toHaveBeenCalledOnce()
+    expect(control.sent).toEqual(delivered ? [] : ['Generation stopped.'])
+    relays.release()
+    await dispatch
+    expect(first.streaming.finish).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -683,8 +773,9 @@ describe('a relay action whose listener is still starting', () => {
     const control = directReply()
     const dispatch = dispatchInboundMessage(directMessage('华东吧'), first, 'app-1', 'inst-1')
     await settle()
+    await vi.waitFor(() => expect(relays.preparing).toBe(true))
     expect(isAppChatConversationGenerating(DIRECT_CHAT)).toBe(true)
-    expect(getImStreamHandle(DIRECT_CHAT)).toBe(first.streaming)
+    await vi.waitFor(() => expect(getImStreamHandle(DIRECT_CHAT)).toBe(first.streaming))
 
     await dispatchInboundMessage(directMessage(command), control, 'app-1', 'inst-1')
     expect(control.sent).toContain(confirmation)
@@ -712,6 +803,7 @@ describe('a relay action whose listener is still starting', () => {
     const dispatch = dispatchInboundMessage(directMessage('华东吧'), first, 'app-1', 'inst-1')
     relays.release()
     await settle()
+    await vi.waitFor(() => expect(relays.preparing).toBe(true))
     expect(isAppChatConversationGenerating(DIRECT_CHAT)).toBe(true)
     expect(engine.state.answered).toEqual([])
     relays.openQuestion = false

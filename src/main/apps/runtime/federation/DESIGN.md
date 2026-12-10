@@ -141,6 +141,26 @@ so a standby keeps the older record it already holds.
 
 **Who receives what**
 
+A member's internal sub-agents belong to its local caller scope, not the public
+office roster. Federation does not publish their identities, execution profiles,
+status or ancestry through control feeds, replication or snapshots. Existing local
+records are retained without granting them a federation identity; ordinary member
+admission never resolves a private participant as a standing member.
+
+Ordinary messages use protocol 4's existing authenticated wake and durable control
+feed. They require no recipient ticket or owner preflight round trip. Request
+cancellation and recipient incarnations are local execution details, not wire
+requirements that an older owner could silently ignore.
+
+User-initiated remote stops keep the existing owner-served protocol 4 contract.
+An internal tool requiring an exact assignment or controller check may stop a
+local session through the local runtime, but must refuse that operation before
+sending to a remote owner: protocol 4 cannot promise those conditions. This does
+not disable ordinary team messages or the user's remote stop. Persisted entries
+from experimental participant publication are not deleted or republished as
+ordinary members; unsupported control entries retain the feed's existing
+forward-compatible consume behavior.
+
 A node's inbound traffic is meant to grow with what it owns, what it shows, and
 a digest of the rest, never with the size of the office. Every
 subscription-like state is soft state, re-declared after each (re)join,
@@ -238,7 +258,8 @@ reconnect or election.
   renderer merges; `team:updated` (a whole-office reload) is reserved for an
   epoch change, a snapshot, or a catch-up page too large to send row by row.
 - `session-deps.ts` — location-aware session deps so a woken member runs with the
-  right owner-resolved space. Also where "stop this member" becomes
+  right owner-resolved space. Owner resolution uses standing membership scoped to
+  the team; private sub-agents stay local. Also where "stop this member" becomes
   position-transparent: a locally-owned member is aborted in place, a remote one
   over the stop plane. Unlike `closeTeamSession`, doing nothing for a remote
   member is not an option — someone asked for a running turn to end. A wake's
@@ -283,6 +304,8 @@ reconnect or election.
   took office counts as 0), never inside the newest `REPLICATION_LOG_RETAIN`
   entries; a standby keeps committed − `REPLICATION_LOG_RETAIN`. Its size
   (rows/KB) rides the per-office health line every 10 minutes),
+  `owner-tenure.ts` (the office's first host taking the office back from a
+  tenure elected while it was away; see "The first host coming back" below),
   `scope-gate.ts` (invite-scope enforcement), `governance.ts`,
   `escalation-routing.ts`, `location-aware-blackboard.ts`,
   `artifact-fetch.ts` (lazy artifact bytes), `history-fetch.ts` (transcript pull),
@@ -428,10 +451,10 @@ Shared per-node state (all keyed by officeId): `hosted`, `joined`,
   still shown for members already on their way out); when nothing would stay it
   sends nothing and answers `last-members`, and the caller leaves instead, so no
   node is left in an office with no member of its own. It sends nothing while
-  this node's join is refused, while the authority is confirmed offline, and
-  once the office has had an election (authority term > 0, whoever serves): an
-  elected authority applies a member-leave to its own copy only (Known gaps), so
-  the rest of the office would keep listing the member. `signalLeave` names
+  this node's join is refused or while the authority is confirmed offline. A
+  node that serves the office itself (elected after the first host was lost)
+  applies the member-leave locally instead of sending it, for a withdraw and a
+  whole leave alike, and projects it like any authority. `signalLeave` names
   every member the roster has as this node's, `departed` included: a removal may
   never have arrived. `departed` also rides into `materializeJoinedOffice`, so a
   roster that still lists a member that left neither gives back its kept duty
@@ -497,13 +520,41 @@ Shared per-node state (all keyed by officeId): `hosted`, `joined`,
   they are not reported to the lead. The sending AI need not wait for
   that receipt. Relaying through an authority preserves failures instead of
   converting them into an empty successful answer.
+  A sender's two-hour receipt deadline and the authority's ten-minute relay wait
+  say only that a reply has not arrived. The direct-wake caller can end its own
+  wait earlier; none of these deadlines stops the owner's session. A relay sends
+  a separate directed `turn-wait` only when the originating request opted in
+  (`acceptsReceiptWait`); without that flag it sends only the real final receipt.
+  Control entries and raw frames have the same authenticated source and office
+  checks. Both sender and authority keep the original route for a late outcome,
+  once, without settling or waking the caller again. Detached observations hold
+  only IDs and the audit destination, at most 1024 per node for 24 hours after
+  detachment; the existing health tick, work closure and office teardown release
+  them. They are not persisted. An older authority can discard its downstream
+  route: its specific relay deadline is read as a wait by an updated sender,
+  but a final receipt that authority never forwards cannot be recovered there.
   Live delivery keeps protocol version 4. Coalescing keys and original transcript
   records are optional request fields: an owner on an earlier build ignores them
   and runs each message as its own turn, as it always did, and an earlier sender's
   wakes satisfy wake admission unchanged (same correlation id, exact team-session
   key). Teammates on mixed builds keep working together.
 - **Roster egress** — `broadcastRosterFor` (immediate) / `scheduleRosterRefresh`
-  (coalesced during a run) / `projectMemberRemoved` / `projectOfficeDissolved`.
+  (coalesced during a run) / `projectMemberRemoved` / `projectOfficeDissolved`,
+  and the liveness re-projection. All follow `servedFederation` (public as
+  `servesOffice`): an office this node hosts and still holds the authority of,
+  or a joined office it was elected authority of (not refused). Office-state
+  and admitted member writes are captured into the log by the same rule
+  (`routeSharedWrite`, `routeAuthorityWrite`). An
+  elected node projects from its own copy of the team through the joined
+  coordinator, whose snapshot already maps `SELF_NODE_ID` to this node's id, and
+  over the joined link's router (inbound peer sessions, legs, a claimed room).
+  The frames are the first host's (`roster`, `member-status`, `member-removed`),
+  so a peer on an earlier build reads them; its roster version line starts anew,
+  so each joiner asks for the full roster once. A joiner acts on
+  `member-removed` / `office-dissolved` only from its believed authority, as it
+  already did for `roster` / `member-status`; one at a higher term is first
+  observed like an `authority-announce` (best effort, so it may be the first
+  this node hears of the new authority).
 - **Transport re-form seam** — after a host loss the authority moves to a peer;
   `repointLink` swaps a link's outbound sender in place (a JOINED office swaps
   only the **upstream** leg inside its router, so the ctrl shim and per-peer
@@ -577,6 +628,97 @@ room via `ensureJoinedGatewayTakeover` (a joined office learns it is
 relay-backed from `gw:host-lost`). The gateway still holds no roster and never
 interprets payloads beyond `kind`.
 
+A connected host is never displaced at the gateway: a higher term takes over
+only a room whose host is gone, and a refused attach leaves the pin unchanged.
+The refusal (`HOST_CONFLICT`, `STALE_TERM`) carries the pinned `term`. A
+gateway that predates that field refuses every termed attach to a room pinned
+higher, so after a `STALE_TERM` without a term the next attach is term-less,
+which such a gateway admits once the holder has been gone past retention.
+
+### The first host coming back
+
+The node that created an office (it hosts it; `hostOffice`) never follows
+another tenure. While it is away its members may elect one of themselves,
+which keeps the office working (for a relayed office, it also claims the
+room). When the first host returns it takes the office back with no step by
+anyone, on a relayed and a LAN-only office alike, and members on any build
+follow it, because it uses only what every shipped build does:
+answer a `catchup-request` from its own log, and follow an announced higher
+term (an elected member doing so closes its room claim and re-enrolls).
+
+- **Reaching the holder.** A refused claim is kept open
+  (`GatewayAttachClient.onAttachRefused`). The gateway leaves that session in
+  the room as a pending member, routes its frames to the room's host, and
+  delivers the host's addressed answers back. Frames queued for the room
+  before the refusal are dropped: they describe a state its holder never had.
+- **Taking it back** (`owner-tenure.ts`). The first host probes the holder
+  with a `catchup-request` (see "Every admitted node" for where a probe
+  starts), merges the answer, takes a
+  term above both the holder's and the pinned one, and announces it through
+  the refused session. The holder follows and leaves the room; `gw:host-lost`
+  reaches the refused session and it attaches at once with the new term. On
+  attach the term is announced to every member, and a term raised while
+  attached is re-sent to the gateway so the pin follows it.
+- **A holder that is gone** answers nothing (a hostless room relays only
+  admitted members' election frames). When the refusal reported the pinned
+  term, the first host claims the room above it after `ROOM_HOLDER_ANSWER_MS`
+  without raising its office term, which rises only once a member of that
+  tenure is merged. Behind a gateway that reports no term it waits out the
+  retention window and attaches term-less.
+- **Members are asked to rejoin on the first claim of the room after the first
+  host starts, and on the first claim after a refusal** (another node held the
+  room). A member that reconnected while this host did not hold the room sent
+  its join into nothing and stays unadmitted, hearing no broadcast, until the
+  gateway times its session out a minute later; a `rejoin-request` addressed to
+  it reaches it there. A claim after an ordinary reconnect (sleep, a network
+  change) asks nothing: the gateway kept every member admitted while the room
+  was held for this host, and each rejoin costs a presence broadcast and a
+  roster, so asking every member would cost the square of the office's size.
+- **Every admitted node is probed too**, because the holder may be gone when
+  the first host returns, and because a node's term says nothing about its log: a
+  member may already follow the first host and still hold records an earlier
+  successor wrote. A probe compares logs, never terms. Two logs holding the
+  same entry at a seq agree below it, so a probe compares one entry: the last
+  one the node acknowledged from this log, or this node's committed one when it
+  has heard no acknowledgement since it started, and reads only what the node
+  holds above it. A member that reconnects after missing ten records returns
+  one or two entries, not its whole history. A node whose log ends before that
+  point is compared at the last entry it reports committed; only when the
+  entries differ does the probe step back, one term of this log at a time,
+  until the logs meet. A node's catch-up request waits while its probe is out
+  (`deferCatchup`), so it is answered after the comparison.
+- **The term is repeated until every node has joined again.** On the local
+  network a member that followed the elected node hears the first host only on
+  the session it first joined over, which reconnects on its own backoff
+  schedule and carries nothing addressed to it. After taking the office back
+  the first host repeats its announce every `REANNOUNCE_INTERVAL_MS` until each
+  node in its ledger has joined it again, for at most `REANNOUNCE_WINDOW_MS`.
+  Nothing is repeated in an office that was never taken over.
+- **Merging** (`replication.ts`). From a node holding a higher term, the log
+  above the meeting point is adopted at its own seqs and the first host's own
+  entries there are appended again above it, applied again in that order, so
+  every node ends with the same rows (the other tenure's writes, then the
+  first host's). From any other node, entries this log lacks are appended in
+  the current term with their fids. A node whose log differs at some seq, or
+  that wrote a log as an authority it never counted as applied (an elected
+  member that was deposed while running skips its own entries by fid without
+  moving its position, and would ask for the same page forever), is answered
+  with a snapshot that also carries every finding epoch and record row written
+  above its position. A node that had acknowledged the first host's old
+  numbering gets one too. A node that can only answer with a snapshot (its log
+  no longer reaches the comparison point) has its rows added and never
+  overwrites a row the first host holds, with one exception: when that node
+  holds the tenure being taken back, a task both sides hold keeps the later
+  change by `updatedAt`, since that tenure ran the office meanwhile and every
+  node is then brought to the merged board. Anywhere else a writer's clock
+  running ahead could replace the office's row with a stale one.
+- **Replicated writes of the other tenure** that reach the first host are
+  dropped; the first is logged per sender and tenure, the rest are counted on
+  the office health line (`foreignDropped`).
+- **Not covered.** A member profile edit written while the office was split
+  reaches a node that needed a snapshot only with the next edit, since
+  snapshots carry no profiles.
+
 ## Where to make a change
 
 | Task | Start here |
@@ -591,43 +733,12 @@ interprets payloads beyond `kind`.
 
 ## Known gaps
 
-### Roster projection after an election
+### After the elected authority itself leaves
 
-An authority elected after the first host is lost projects no roster: no full
-roster, no `member-status`, no `member-removed`, no liveness re-baseline.
-`broadcastRosterFor`, `scheduleRosterRefresh` and `projectMemberRemoved` are
-gated on a hosted office, and the elected node stays a joined office. Run state
-and membership changes then reach joiners only through board replication, so a
-roster card can show a stale run state. This predates the current traffic
-rules; live streams after an election do follow them (`fanOutStream`). Because
-a membership change stays on the elected node, taking one member out is refused
-once the office has had an election (`withdrawMembers` → `elected-authority`);
-a whole leave from such an office is not, and has the same limit.
-
-Intended fix (not implemented):
-- **Promote on win, demote on handover.** Replace the hosted-only gates with one
-  predicate, "this node serves the office" (hosted, or joined and
-  `isAuthoritySelf()`). Route the roster refresh, full roster, `roster-request`
-  answers and `member-removed` through the office's own link, as
-  `fanOutStream` does for streams. On step-down, clear the timers and the
-  version state.
-- **Project from the replica.** `buildRosterSnapshot` reads the host's team
-  rows. On a joiner those are shadow rows with owner ids relative to that node,
-  so the promoted projection needs a joined-office source that maps
-  `SELF_NODE_ID` back to this node's id.
-- **Version continuity.** The new authority starts a new roster version line.
-  Every joiner mismatches once and asks for the full roster: one burst per
-  election.
-
-Size: roughly 300–500 lines across `manager.ts` and `coordinator.ts`, plus a sim
-scenario (elect, churn run state, assert `member-status` reaches the joiners)
-and coordinator tests for the remapped snapshot. Risks:
-- a wrong owner-id remap misattributes members and breaks write and stream
-  admission;
-- during a flap two nodes may project for one office, so joiners must ignore a
-  roster from a node that is not their believed authority;
-- it touches the election and re-form paths, so it needs a full
-  `test:team -- federation` pass.
+It removes its own members and replicates its departure before it goes, so the
+others drop its members and ledger row. In the in-process simulation the
+remaining nodes then do not elect a new authority (also true before roster
+egress followed the elected node); not yet investigated on real processes.
 
 ## Tests
 
@@ -639,8 +750,13 @@ in seconds. The real-process `npm run test:team -- scale` suite is the
 release-time confirmation of the same bounds.
 
 Unit tests live in `tests/unit/apps/runtime/federation/*` (in-memory hub +
-in-process links; `_fake-gateway.ts` / `gateway-interop.ts` exercise the real Go
-binary). Federation/team changes additionally require the multi-process cluster
+in-process links; `_fake-gateway.ts` is an in-process stand-in, while
+`gateway-interop.test.ts` and `owner-return-interop.test.ts` run real managers
+against the real Go binary through `_go-gateway.ts`). The first host's return
+is unit-tested in `authority/owner-tenure.test.ts`, and on real processes over
+the local network by the cluster scenario C6b. That it works with members on
+shipped builds was checked against those builds and is not a standing test.
+Federation/team changes additionally require the multi-process cluster
 tier in `tests/decentralized/` (`npm run test:team -- federation`) — build first,
 never run suites in parallel.
 
