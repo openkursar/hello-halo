@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 
 const MAX_NAME: usize = 64;
 
-fn normalize(name: &JsText) -> String {
+pub(super) fn normalize(name: &JsText) -> String {
     name.units()
         .map(|unit| match u8::try_from(unit) {
             Ok(byte) if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-') => byte as char,

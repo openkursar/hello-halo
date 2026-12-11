@@ -26,7 +26,7 @@ import { isMcpCommandBlocked } from '../security-policy'
 import type { ApiCredentials, ResolvedModelCapabilities } from './types'
 import { assertDelegatedAuthReady } from './cli-auth'
 import { resolveGroupCredentials } from './group-credentials'
-import { markInstalledMcpContext } from './tool-discovery'
+import { markInstalledMcpContext, mountedMcpAppId } from './tool-discovery'
 import { parseProxyRequired } from '../../../shared/constants/proxy-required'
 
 // ============================================
@@ -499,20 +499,18 @@ export function buildInstalledMcpServers(mcpApps: readonly InstalledApp[]): Reco
  * The tools turned off on the cards of the space's MCP servers, keyed like
  * `getDbMcpServers` (the server id their tools are namespaced under).
  */
-export function getDisabledMcpTools(spaceId: string): Record<string, string[]> | null {
+export function getDisabledMcpTools(spaceId: string, servers: Record<string, unknown> | undefined) {
   const manager = getAppManager()
-  if (!manager) return null
-
-  return buildDisabledMcpTools(manager.listEffectiveMcpApps(spaceId))
-}
-
-export function buildDisabledMcpTools(apps: readonly InstalledApp[]): Record<string, string[]> | null {
-  const disabled: Record<string, string[]> = {}
-  for (const app of apps) {
-    const tools = app.userOverrides?.disabledTools
-    if (tools?.length) disabled[app.specId] = [...tools]
+  if (!manager || !servers) return null
+  const exact: [string, string[]][] = []
+  const legacy: [string, string[]][] = []
+  for (const app of manager.listEffectiveMcpApps(spaceId)) {
+    if (app.status === 'paused' || mountedMcpAppId(servers[app.specId]) !== app.id) continue
+    const { disabledTools, disabledToolNames } = app.userOverrides
+    if (disabledToolNames?.length) exact.push([app.specId, disabledToolNames])
+    if (disabledTools?.length) legacy.push([app.specId, disabledTools])
   }
-  return Object.keys(disabled).length > 0 ? disabled : null
+  return exact.length || legacy.length ? { exact: Object.fromEntries(exact), legacy: Object.fromEntries(legacy) } : null
 }
 
 /**

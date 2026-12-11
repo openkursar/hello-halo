@@ -103,11 +103,12 @@ export interface InstalledApp {
     tags?: string[]
     /** This digital human's memory: on/off, auto-consolidation, cadence. */
     memory?: import('../types/memory').MemorySettings
-    /**
-     * MCP servers only: the tools turned off on the server's card, by the name
-     * the card lists. No session is given them, whoever it runs for.
-     */
+    /** Client-facing list of disabled MCP tools, including any remaining historical choices. */
     disabledTools?: string[]
+    /** Exact original tool names, distinct from older records. */
+    disabledToolNames?: string[]
+    /** Historical choices exposed to the card; only existing values may be retained on save. */
+    legacyDisabledTools?: string[]
     /** MCP servers only: Halo SDK context loading, independent of tool permissions. */
     mcpContext?: import('./mcp-context').McpContextPreferences
     /** Internal skill installation metadata, not a user-editable override. */

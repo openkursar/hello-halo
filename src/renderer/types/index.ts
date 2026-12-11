@@ -290,8 +290,10 @@ export interface McpServerStatus {
     version: string;
   };
   error?: string;
-  /** Short tool names provided by this server (without mcp__ prefix) */
+  /** Tool names for display, possibly aliases reported by an external engine. */
   tools?: string[];
+  originalToolNames?: string[];
+  toolNamesAppId?: string;
   /** Human-readable failure reason from the native connection probe */
   errorDetail?: string;
   /** Epoch ms of the last probe/SDK report that produced this entry */

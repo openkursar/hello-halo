@@ -99,8 +99,8 @@ describe('AppManager MCP change events', () => {
     const appId = await service.install(TEST_SPACE_ID, createMcpSpec())
     events.length = 0
 
-    service.updateOverrides(appId, { disabledTools: ['drop_table', ' drop_table', 'run_sql'] })
-    expect(service.getApp(appId)?.userOverrides.disabledTools).toEqual(['drop_table', 'run_sql'])
+    service.updateOverrides(appId, { disabledTools: ['drop_table', 'drop_table', 'run_sql'] })
+    expect(service.getApp(appId)?.userOverrides.disabledToolNames).toEqual(['drop_table', 'run_sql'])
     expect(events).toEqual([{ spaceId: TEST_SPACE_ID, change: { appId, specId: 'test-mcp', action: 'tools' } }])
 
     service.updateOverrides(appId, { disabledTools: ['run_sql', 'drop_table'] })
@@ -108,8 +108,26 @@ describe('AppManager MCP change events', () => {
     expect(events).toHaveLength(1)
 
     service.updateOverrides(appId, { disabledTools: undefined })
-    expect(service.getApp(appId)?.userOverrides.disabledTools).toBeUndefined()
+    expect(service.getApp(appId)?.userOverrides.disabledToolNames).toBeUndefined()
     expect(events.at(-1)?.change).toEqual({ appId, specId: 'test-mcp', action: 'tools' })
+  })
+
+  it.each([{ value: [] }, { value: null }])('replaces historical choices and clears all saved denials with $value', async ({ value }) => {
+    const appId = await service.install(TEST_SPACE_ID, createMcpSpec())
+    new AppManagerStore(dbManager.getAppDatabase()).updateOverrides(appId, { disabledTools: ['old_alias'] })
+    expect(() => service.updateOverrides(appId, {
+      disabledTools: ['record_lookup'], legacyDisabledTools: ['new_alias'],
+    } as never)).toThrow('Cannot add legacy tool choices')
+    expect(service.getApp(appId)?.userOverrides.disabledTools).toEqual(['old_alias'])
+    service.updateOverrides(appId, { disabledTools: ['record_lookup'] })
+    expect(service.getApp(appId)?.userOverrides).toMatchObject({ disabledToolNames: ['record_lookup'] })
+    expect(service.getApp(appId)?.userOverrides).not.toHaveProperty('disabledTools')
+    new AppManagerStore(dbManager.getAppDatabase()).updateOverrides(appId, {
+      disabledTools: ['old_alias'], disabledToolNames: ['record_lookup'],
+    })
+    service.updateOverrides(appId, { disabledTools: value } as never)
+    expect(service.getApp(appId)?.userOverrides).not.toHaveProperty('disabledTools')
+    expect(service.getApp(appId)?.userOverrides).not.toHaveProperty('disabledToolNames')
   })
 
   it('refuses turned-off tools that are not a list of names, and on apps that are not MCP servers', async () => {

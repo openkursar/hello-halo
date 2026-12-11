@@ -14,6 +14,8 @@ export type SDKMessage = {
         name: string;
         status: string;
     }>;
+    /** Original tool names by configured server key, when its catalog changes. */
+    mcp_tool_names?: Record<string, string[]>;
     slash_commands: string[];
     skills: string[];
     apiKeySource: string;

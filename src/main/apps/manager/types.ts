@@ -115,6 +115,7 @@ export interface InstalledApp {
     memory?: import('../../../shared/types/memory').MemorySettings
     /** MCP servers only: tools turned off on the card; see the shared InstalledApp. */
     disabledTools?: string[]
+    disabledToolNames?: string[]
     /** MCP servers only: Halo SDK loading preferences; see the shared InstalledApp. */
     mcpContext?: import('../../../shared/apps/mcp-context').McpContextPreferences
     /** Internal file authority; never writable through updateOverrides. */

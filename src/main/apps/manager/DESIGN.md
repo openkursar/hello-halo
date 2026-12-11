@@ -123,8 +123,14 @@ There is no migration for rows written before this rule.
 **Signature**: `onMcpAppsChange((spaceId: string | null, change?: McpAppChange) => void)`
 where `McpAppChange = { appId, specId, action }` and `action` is one of
 `installed | uninstalled | reinstalled | paused | resumed | updated | moved | status | tools | context`.
-`tools` means only the server's tools were turned on or off (`userOverrides.disabledTools`,
-set from its card): sessions are rebuilt, the connection is not probed again.
+`tools` means only the server's tools were turned on or off: sessions are rebuilt,
+the connection is not probed again. Client writes to `disabledTools` replace
+all tool choices with exact original names, stored as `disabledToolNames`.
+Previously stored `disabledTools` values remain legacy choices. In the same
+write the card can retain a subset via `legacyDisabledTools`, never add one.
+The client read view exposes both kinds through the existing `disabledTools`
+field and distinguishes them for the card. No database backfill or new IPC
+route is needed.
 `context` means only the MCP service's Halo SDK loading preference or capability
 description changed (`userOverrides.mcpContext`). Only Halo sessions consume it;
 it does not invalidate other engines or trigger a connection probe. A combined

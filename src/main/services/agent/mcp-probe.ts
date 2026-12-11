@@ -167,10 +167,10 @@ const inflightProbes = new Map<string, Promise<McpProbeResult>>()
 // Cooldown ledger for automatic (non user-initiated) probes
 const lastAutoProbeAt = new Map<string, number>()
 
-function statusPatchFromResult(result: McpProbeResult): McpProbeStatusPatch {
+function statusPatchFromResult(appId: string, result: McpProbeResult): McpProbeStatusPatch {
   return {
     status: result.status,
-    ...(result.tools ? { tools: result.tools } : {}),
+    ...(result.tools ? { tools: result.tools, originalToolNames: result.tools, toolNamesAppId: appId } : {}),
     ...(result.serverInfo ? { serverInfo: result.serverInfo } : {}),
     ...(result.errorDetail ? { errorDetail: result.errorDetail } : {}),
     latencyMs: result.latencyMs,
@@ -197,12 +197,12 @@ export async function probeMcpApp(
   if (!config) return { success: false, error: 'MCP server config is invalid or blocked by policy' }
 
   const specId = app.specId
-  let probe = inflightProbes.get(specId)
+  let probe = inflightProbes.get(appId)
   if (!probe) {
     probe = probeServerConfig(config as SdkServerConfig).finally(() => {
-      inflightProbes.delete(specId)
+      inflightProbes.delete(appId)
     })
-    inflightProbes.set(specId, probe)
+    inflightProbes.set(appId, probe)
   }
 
   const result = await probe
@@ -215,7 +215,7 @@ export async function probeMcpApp(
     await purgeStaleMcpOAuth({ [specId]: config }, `probe:${specId}`)
   }
 
-  updateServerStatus(specId, statusPatchFromResult(result))
+  updateServerStatus(specId, statusPatchFromResult(appId, result))
 
   console.log(
     `[McpProbe] ${specId}: ${result.status} in ${result.latencyMs}ms` +

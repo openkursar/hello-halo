@@ -28,6 +28,8 @@ export interface ParticipantExecution {
   allowedTools?: string[]
   disallowedTools?: string[]
   disabledMcpTools?: Record<string, string[]>
+  disabledMcpToolAliases?: Record<string, string[]>
+  mcpToolChoiceAppIds?: Record<string, string>
   allowDangerouslySkipPermissions?: boolean
   mcpServerNames?: string[]
   requestId?: string

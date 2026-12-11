@@ -371,8 +371,11 @@ export interface McpServerStatusInfo {
     version: string
   }
   error?: string
-  /** Short tool names provided by this server (without mcp__ prefix) */
+  /** Tool names for display, possibly aliases reported by an external engine. */
   tools?: string[]
+  /** Complete original names reported by the native SDK or connection probe. */
+  originalToolNames?: string[]
+  toolNamesAppId?: string
   /**
    * Human-readable failure reason from the native connection probe
    * (e.g. "HTTP 401 Unauthorized", "connect ECONNREFUSED ..."). The SDK

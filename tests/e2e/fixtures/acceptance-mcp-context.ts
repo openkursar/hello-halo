@@ -4,6 +4,19 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import Database from 'better-sqlite3'
 
+export function seedLegacyMcpToolChoices(profile: string, appId: string, names: string[]) {
+  const filename = join(profile, '.halo', 'halo.db')
+  const owned = relative(realpathSync(profile), realpathSync(filename))
+  assert.ok(lstatSync(filename).isFile() && owned && !isAbsolute(owned) && owned !== '..' && !owned.startsWith(`..${sep}`))
+  const database = new Database(filename, { fileMustExist: true })
+  try {
+    const result = database.prepare(`UPDATE installed_apps
+      SET user_overrides_json = json_set(user_overrides_json, '$.disabledTools', json(?))
+      WHERE id = ? AND json_extract(spec_json, '$.type') = 'mcp'`).run(JSON.stringify(names), appId)
+    assert.equal(result.changes, 1)
+  } finally { database.close() }
+}
+
 export async function withRejectedMcpPreferenceWrites(profile: string, appId: string, operation: () => Promise<void>) {
   const filename = join(profile, '.halo', 'halo.db')
   const owned = relative(realpathSync(profile), realpathSync(filename))

@@ -1,10 +1,10 @@
+import { normalizeMcpName } from '../../../../shared/apps/mcp-tool-names'
+
 /**
- * Claude Code's model-facing MCP name for its `disallowedTools` option.
+ * The legacy model-facing MCP name used by name-based tool denials.
  */
 export function mcpToolName(server: string, tool: string): string {
   return `mcp__${normalizeMcpName(server)}__${normalizeMcpName(tool)}`
 }
 
-export function normalizeMcpName(name: string): string {
-  return name.replace(/[^a-zA-Z0-9_-]/g, '_')
-}
+export { normalizeMcpName }

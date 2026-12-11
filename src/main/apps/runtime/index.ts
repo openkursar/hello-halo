@@ -592,17 +592,26 @@ export function listAppTags(type: import('../../../shared/apps/app-tags').Taggab
   return manager.listTagCounts(type, excluded)
 }
 
-/**
- * Installed apps as clients read them: whoever the directory leaves out is
- * flagged, so every list a person picks from hides the same people.
- */
-export function flagListedApps<T extends Pick<InstalledApp, 'id' | 'spec'>>(apps: T[]): Array<T & { collaborationOnly?: true }> {
-  return flagCollaborationOnly(apps, getTeamStore())
+/** Keep the existing client field while the card can distinguish historical choices. */
+function appForClient<T extends InstalledApp>(app: T): T {
+  if (app.spec.type !== 'mcp') return app
+  const { disabledTools: legacy, disabledToolNames: exact } = app.userOverrides
+  if (!legacy?.length && !exact?.length) return app
+  return { ...app, userOverrides: {
+    ...app.userOverrides,
+    disabledTools: [...new Set([...(exact ?? []), ...(legacy ?? [])])],
+    legacyDisabledTools: legacy ?? [],
+  } }
+}
+
+/** Flag collaboration-only people consistently across client lists. */
+export function flagListedApps<T extends InstalledApp>(apps: T[]): Array<T & { collaborationOnly?: true }> {
+  return flagCollaborationOnly(apps, getTeamStore()).map(appForClient)
 }
 
 /** Marks a single app detail without reading unrelated memberships. */
 export function flagAppDetail(app: InstalledApp | null): InstalledApp | null {
-  return app ? flagCollaborationOnlyDetail(app, getTeamStore()) : app
+  return app ? appForClient(flagCollaborationOnlyDetail(app, getTeamStore())) : app
 }
 
 export function listPeopleDirectory(query: import('../../../shared/apps/people-directory').PeopleDirectoryQuery = {}) {

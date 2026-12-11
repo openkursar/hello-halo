@@ -55,7 +55,7 @@ import {
 import { emitAgentEvent } from '../../services/agent/events'
 import { addSdkHooks } from '../../services/agent/sdk-config'
 import { applyReasoningEffort, applyEffectiveReasoning, pickReasoningEffort } from '../../services/agent/reasoning-effort'
-import { captureDelegatedModelContext, markMcpServerSettings, orgConversationKey, prepareOrgReminder } from '../../services/agent'
+import { captureDelegatedModelContext, markMcpServerSettings, mountedMcpAppId, orgConversationKey, prepareOrgReminder } from '../../services/agent'
 import { validateModelSelectionRestore } from '@hello-halo/agent-sdk/collaboration'
 import { prepareSubagentModelMetadata } from '../../services/agent'
 import type { ReasoningEffortLevel } from '../../../shared/constants/reasoning-effort'
@@ -1294,12 +1294,19 @@ async function runAppChatTurn(
     sdkOptions.allowDangerouslySkipPermissions = inherited.allowDangerouslySkipPermissions === true
     if (inherited.allowedTools) sdkOptions.allowedTools = [...inherited.allowedTools]
     sdkOptions.disallowedTools = [...new Set([...(sdkOptions.disallowedTools ?? []), ...(inherited.disallowedTools ?? [])])]
-    if (engineId === 'halo' && inherited.disabledMcpTools) {
-      const denied = new Map<string, string[]>(Object.entries(sdkOptions.disabledMcpTools ?? {}))
-      for (const [server, names] of Object.entries(inherited.disabledMcpTools)) {
-        denied.set(server, [...new Set([...(denied.get(server) ?? []), ...names])])
+    if (engineId === 'halo') {
+      for (const key of ['disabledMcpTools', 'disabledMcpToolAliases'] as const) {
+        if (!inherited[key]) continue
+        const denied = new Map<string, string[]>(Object.entries(sdkOptions[key] ?? {}))
+        for (const [server, names] of Object.entries(inherited[key])) {
+          const appId = mountedMcpAppId(mcpServers[server])
+          const inheritedAppId = inherited.mcpToolChoiceAppIds?.[server]
+          if (appId && (inherited.mcpToolChoiceAppIds ? appId === inheritedAppId : key === 'disabledMcpTools')) {
+            denied.set(server, [...new Set([...(denied.get(server) ?? []), ...names])])
+          }
+        }
+        sdkOptions[key] = Object.fromEntries(denied)
       }
-      sdkOptions.disabledMcpTools = Object.fromEntries(denied)
     }
   }
 

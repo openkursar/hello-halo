@@ -123,6 +123,9 @@ impl ManagedTool {
             names,
         )
     }
+    pub(in crate::tools) fn excluded_by_alias(&self, aliases: &std::collections::HashSet<String>) -> bool {
+        aliases.contains(&super::identity::normalize(&self.tool.original_identity))
+    }
     pub fn definition(&self, harness: &ResolvedHarness) -> Value {
         let mut definition = self.tool.definition_with_harness(harness);
         definition["mcpSource"] = self.tool.mcp_source.clone();
@@ -860,6 +863,17 @@ impl McpTools {
             if live["state"]=="connected" {json!({"name":server.name,"status":"connected"})}
             else {json!({"name":server.name,"status":"failed","error":live.get(if live["state"]=="disconnected" {"lastError"}else{"error"}).cloned().unwrap_or_else(crate::js::undefined)})}
         }).collect()
+    }
+    pub fn original_tool_names(&self) -> Value {
+        let _catalog = self.state.catalog.read().unwrap();
+        let mut names = serde_json::Map::new();
+        for server in self.state.servers.read().unwrap().values() {
+            if let Some(snapshot) = server.snapshot.read().unwrap().as_ref() {
+                names.insert(server.name.clone(), Value::Array(snapshot.tools.iter()
+                    .map(|tool| tool.mcp_source["name"].clone()).collect()));
+            }
+        }
+        Value::Object(names)
     }
     pub fn instructions(&self) -> String {
         self.all_servers()

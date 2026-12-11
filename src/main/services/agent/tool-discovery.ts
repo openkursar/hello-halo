@@ -38,6 +38,25 @@ export function markInstalledMcpContext<T extends object>(server: T, app: Instal
   return server
 }
 
+export function mountedMcpAppId(server: unknown): string | undefined {
+  return server && typeof server === 'object' ? installedContexts.get(server)?.appId : undefined
+}
+
+const sessionMcpApps = new WeakMap<object, ReadonlyMap<string, string>>()
+
+export function recordSessionMcpApps(session: object, servers: Record<string, unknown> | undefined): void {
+  const apps = new Map<string, string>()
+  for (const [name, server] of Object.entries(servers ?? {})) {
+    const appId = mountedMcpAppId(server)
+    if (appId) apps.set(name, appId)
+  }
+  if (apps.size) sessionMcpApps.set(session, apps)
+}
+
+export function getSessionMcpApps(session: object): ReadonlyMap<string, string> | undefined {
+  return sessionMcpApps.get(session)
+}
+
 /** The final mounted server set is the boundary; a stored preference never adds a server. */
 export function buildToolDiscoveryOptions(
   servers: Record<string, unknown> | null | undefined,

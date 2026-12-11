@@ -31,6 +31,7 @@ import {
   recordToKeyValueLines,
 } from '../../utils/mcpConfigCompat'
 import type { AppStatus } from '../../../shared/apps/app-types'
+import { projectMcpToolChoices, updateMcpToolChoices } from '../../../shared/apps/mcp-tool-names'
 import type { McpSpec, McpServerConfig } from '../../../shared/apps/spec-types'
 
 interface McpStatusCardProps {
@@ -194,8 +195,12 @@ export function McpStatusCard({ appId }: McpStatusCardProps) {
   // the next session picks the server up again.
   const sessionOnlyFailure = isSessionOnlyFailure(sdkEntry)
 
-  const disabledTools = app.userOverrides?.disabledTools ?? NO_TOOLS
-  const listedTools = listedMcpTools(sdkEntry?.tools ?? NO_TOOLS, disabledTools)
+  const originalTools = mcpStatus.find(entry => entry.toolNamesAppId === appId)?.originalToolNames ?? NO_TOOLS
+  const exactTools = app.userOverrides.disabledToolNames ?? NO_TOOLS
+  const legacyTools = app.userOverrides.legacyDisabledTools ?? app.userOverrides.disabledTools ?? NO_TOOLS
+  const { disabled, unresolved } = projectMcpToolChoices(originalTools, exactTools, legacyTools)
+  const disabledTools = listedMcpTools(disabled, unresolved)
+  const listedTools = listedMcpTools(originalTools, disabledTools)
 
   // Init edit state when entering edit mode
   const startEditing = useCallback(() => {
@@ -708,9 +713,9 @@ export function McpStatusCard({ appId }: McpStatusCardProps) {
         {toolsExpanded && (
           listedTools.length > 0 ? (
             <McpToolSwitches
-              tools={sdkEntry?.tools ?? NO_TOOLS}
+              tools={originalTools}
               disabledTools={disabledTools}
-              onSave={next => updateAppOverrides(appId, { disabledTools: next.length > 0 ? next : null })}
+              onSave={next => updateAppOverrides(appId, updateMcpToolChoices(originalTools, exactTools, legacyTools, next))}
               engineIgnoresSwitches={config?.agent?.sdkEngine === 'dsh'}
             />
           ) : (

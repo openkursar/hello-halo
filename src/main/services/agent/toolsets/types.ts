@@ -12,6 +12,8 @@ export interface ToolsetExecutionOptions {
   allowedTools?: string[]
   disallowedTools?: string[]
   disabledMcpTools?: Record<string, string[]>
+  disabledMcpToolAliases?: Record<string, string[]>
+  mcpToolChoiceAppIds?: Record<string, string>
   mcpServerNames: string[]
 }
 

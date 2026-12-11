@@ -41,6 +41,7 @@ import {
   isSyntheticAssistantMessage
 } from './context-usage'
 import { broadcastMcpStatus } from './mcp-manager'
+import { getSessionMcpApps } from './tool-discovery'
 import { getProjectMcpMount } from './project-mcp'
 import { probeUnhealthyServers } from './mcp-probe'
 import {
@@ -1312,7 +1313,7 @@ async function consumeStream(
           if (tools) console.log(`[Agent][${conversationId}] Available tools: ${tools.length}`)
         }
         // Broadcast MCP status + tools to frontend (global event, not conversation-specific)
-        broadcastMcpStatus(mcpServers, tools)
+        broadcastMcpStatus(mcpServers, tools, getSessionMcpApps(v2Session), params.engineId === 'halo' ? msg.mcp_tool_names as Record<string, string[]> | undefined : undefined)
         // The SDK reports unhealthy servers with no reason — follow up with a
         // native probe (cooldown-guarded) to attach the detail, and to recover
         // servers CC refused over a stale auth record.

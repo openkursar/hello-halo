@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 export interface McpExchange {
   method: string
   id?: string | number
+  toolName?: string
   value?: string
   status: number | null
   completed: boolean
@@ -11,7 +12,8 @@ export interface McpExchange {
 
 export const echoAcceptanceSchema = { type: 'object', properties: { value: { type: 'string' } }, required: ['value'], additionalProperties: false }
 
-export async function startAcceptanceMcp() {
+export async function startAcceptanceMcp(toolNames: readonly string[] = ['echo_acceptance']) {
+  const tools = toolNames.map(name => ({ name, description: 'Return the supplied acceptance value.', inputSchema: echoAcceptanceSchema }))
   let available = true
   let failTools = false
   const requests: Array<{ method: string; status: number }> = []
@@ -53,10 +55,11 @@ export async function startAcceptanceMcp() {
           break
         case 'ping': result = {}; break
         case 'tools/list':
-          result = { tools: [{ name: 'echo_acceptance', description: 'Return the supplied acceptance value.', inputSchema: echoAcceptanceSchema }] }
+          result = { tools }
           break
         case 'tools/call': {
-          if (message.params?.name !== 'echo_acceptance' || typeof message.params.arguments?.value !== 'string') throw new Error('Unexpected acceptance MCP tool arguments')
+          if (!tools.some(tool => tool.name === message.params?.name) || typeof message.params?.arguments?.value !== 'string') throw new Error('Unexpected acceptance MCP tool arguments')
+          exchange.toolName = message.params.name
           const value = message.params.arguments.value as string
           const failed = failTools
           calls.push({ value, failed })

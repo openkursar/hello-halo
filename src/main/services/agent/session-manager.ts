@@ -40,7 +40,7 @@ import { conversationProjectMcp, getProjectMcpMount, recordProjectMcpMount, type
 import { addProjectMcpServers, prepareProjectMcp } from './mcp/space-assembly'
 import { emitAgentEvent } from './events'
 import { registerProcess, unregisterProcess, getCurrentInstanceId } from '../health'
-import { captureToolsetExecutionOptions, resolveCredentialsForSdk, buildUserSessionSdkOptions, computeCredentialsFingerprint, computeSessionInputsFingerprint, delegatedModelPolicyFingerprint, getSdkSourceId } from './sdk-config'
+import { applyMcpToolChoices, captureToolsetExecutionOptions, resolveCredentialsForSdk, buildUserSessionSdkOptions, computeCredentialsFingerprint, computeSessionInputsFingerprint, delegatedModelPolicyFingerprint, getSdkSourceId } from './sdk-config'
 import { applySessionHostEnvironment } from './session-host-env'
 import { captureDelegatedModelContext, getSessionDelegatedModelContext } from './delegated-model'
 import { resolveSpaceMemorySession } from './space-memory'
@@ -49,7 +49,7 @@ import { startConsumer, type ConsumerHandle, type ConsumerContext } from './sess
 import { createConversationSink } from './conversation-sink'
 import { setSessionInvalidator, buildCreationTimeServers, publishToolsetContextMode, automaticToolsetsKey } from './toolsets/broker'
 import type { ToolsetContextMode } from './toolsets/types'
-import { getMcpContextAppIds, usesOnDemandToolLoading } from './tool-discovery'
+import { getMcpContextAppIds, recordSessionMcpApps, usesOnDemandToolLoading } from './tool-discovery'
 import { buildToolsetSection } from './toolsets/capability-index'
 import { dropConversationState } from './toolsets/state'
 import { applyGoalDraft } from './goal/draft'
@@ -1466,8 +1466,10 @@ async function getOrCreateV2SessionInner(
     creationAbort.signal.throwIfAborted()
     if (buildMcpServers) {
       const record = buildMcpServers(creationToolsetMode, projectMcp)
-      if (record && Object.keys(record).length > 0) sdkOptions.mcpServers = record
-      else delete sdkOptions.mcpServers
+      if (record && Object.keys(record).length > 0) {
+        sdkOptions.mcpServers = record
+        applyMcpToolChoices(sdkOptions, engineId, spaceId)
+      } else delete sdkOptions.mcpServers
     }
     const legacyOAuthServers = projectMcp && sdkOptions.mcpServers ? { ...sdkOptions.mcpServers } : sdkOptions.mcpServers
     if (projectMcp) {
@@ -1524,6 +1526,7 @@ async function getOrCreateV2SessionInner(
       creationAbort.signal.throwIfAborted()
     }
     if (projectMcpNames?.size) recordProjectMcpMount(session, projectMcpNames)
+    recordSessionMcpApps(session, sdkOptions.mcpServers)
   } finally {
     gates?.maintenanceSignal?.removeEventListener('abort', onMaintenanceAbort)
     stopSubscription.dispose()

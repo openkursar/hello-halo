@@ -27,6 +27,9 @@ promises:
   call:
     en: An enabled healthy connection can serve real tool calls, while tool errors remain distinguishable from successful results.
     zh: 启用且健康的连接可执行真实工具调用，工具错误能与成功结果区分。
+  retain-disabled-tools:
+    en: Tools already turned off stay unavailable after updating Halo; unrelated tools on the same connection still work.
+    zh: 更新 Halo 后，已关闭的工具仍不可用，同一连接中的其他工具照常工作。
 scenarios:
   - id: capabilities.connections.health
     title:
@@ -134,3 +137,54 @@ scenarios:
     expected:
       - en: Actual initialize, listing and tool calls reach the same server; user-visible state distinguishes saved settings, connection health and tool outcome.
         zh: 真实初始化、工具列表及调用到达同一服务；界面区分已保存配置、连接健康及工具执行结果。
+  - id: capabilities.connections.retain-disabled-tools
+    title:
+      en: Keep tools disabled when reopening a connection with older settings
+      zh: 重新打开带有旧设置的连接后，已关闭的工具仍不可用
+    verifies: [retain-disabled-tools]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - en: Save the display name and original name formats that earlier versions used for two disabled tools, then restart without changing either switch.
+        zh: 保存旧版对两个已关闭工具使用的显示名和原名，再重启应用，不动任何开关。
+      - en: Send a message and inspect the actual tool declarations and calls.
+        zh: 发送消息，核对实际提供给模型的工具和调用。
+    expected:
+      - en: Neither disabled tool is offered to the AI; an enabled tool on the same connection can still be called.
+        zh: 两个已关闭的工具都不提供给 AI；同一连接上仍启用的工具可正常调用。
+    notes: Uses real application storage and a local MCP fixture with a scripted provider. Seeds historical overrides in the isolated profile while Halo is closed; it does not install or launch an old executable.
+  - id: capabilities.connections.exact-tool-switch
+    title:
+      en: Turn off one tool without affecting a similarly named tool
+      zh: 关闭一项工具时，同连接中名称相似的另一项照常可用
+    verifies: [retain-disabled-tools]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - Turn off the underscore-named tool in the card, leaving the dotted name enabled.
+      - Restart Halo, then use the enabled tool in chat.
+    expected:
+      - Only the selected choice is saved and the local MCP server receives exactly one call to the still-enabled dotted name.
+  - id: capabilities.connections.tool-switch-api
+    title: Replace and clear card choices through the existing API
+    verifies: [retain-disabled-tools]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - Turn off a tool on the card, then replace the list with its similarly named sibling via the HTTP API.
+      - Clear the list with an empty array and with null, restoring a disabled choice in between.
+    expected:
+      - The existing API field reports the replacement and the model sees only the permitted tool.
+      - Each form of clearing restores both tool declarations.

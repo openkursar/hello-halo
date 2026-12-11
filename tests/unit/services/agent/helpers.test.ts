@@ -66,6 +66,8 @@ import {
 } from '../../../../src/main/services/agent/helpers'
 import { getAppManager } from '../../../../src/main/services/app-bridge'
 import { getConfig, resolveClaudeConfigDir } from '../../../../src/main/foundation/config.service'
+import { markInstalledMcpContext } from '../../../../src/main/services/agent/tool-discovery'
+import type { InstalledApp } from '../../../../src/main/apps/manager/types'
 
 const ENV_KEYS = ['HALO_OPENAI_API_TYPE', 'HALO_OPENAI_WIRE_API'] as const
 
@@ -301,22 +303,30 @@ describe('account-specific credential resolution', () => {
 })
 
 describe('getDisabledMcpTools', () => {
-  it('lists the tools turned off on each MCP server of the space, by server id', () => {
-    const listEffectiveMcpApps = vi.fn(() => [
-      { specId: 'gateway', userOverrides: { disabledTools: ['drop_table', 'run_sql'] } },
-      { specId: 'filesystem', userOverrides: {} },
-    ])
-    vi.mocked(getAppManager).mockReturnValue({ listEffectiveMcpApps } as never)
+  function installation(id: string, specId: string, userOverrides: InstalledApp['userOverrides'], status = 'active') {
+    return { id, specId, status, userOverrides, spec: {} } as InstalledApp
+  }
 
-    expect(getDisabledMcpTools('space-1')).toEqual({ gateway: ['drop_table', 'run_sql'] })
-    expect(listEffectiveMcpApps).toHaveBeenCalledWith('space-1')
+  it('keeps choices with the mounted installation, even when other connections have similar names', () => {
+    const gateway = installation('gateway-id', 'case_demo', { disabledToolNames: ['run_sql'], disabledTools: ['lookup'] })
+    const paused = installation('paused-id', 'case.demo', { disabledTools: ['run_sql'] }, 'paused')
+    const unmounted = installation('unmounted-id', 'case-demo', { disabledTools: ['other'] })
+    vi.mocked(getAppManager).mockReturnValue({ listEffectiveMcpApps: () => [gateway, paused, unmounted] } as never)
+    const mounted = {
+      case_demo: markInstalledMcpContext({}, gateway),
+      'case.demo': markInstalledMcpContext({}, paused),
+      'case-demo': {},
+    }
+    expect(getDisabledMcpTools('space-1', mounted)).toEqual({
+      exact: { case_demo: ['run_sql'] }, legacy: { case_demo: ['lookup'] },
+    })
+    expect(getDisabledMcpTools('space-1', { case_demo: markInstalledMcpContext({}, unmounted) })).toBeNull()
   })
 
-  it('is null when no tool is turned off or the apps layer is not up', () => {
-    vi.mocked(getAppManager).mockReturnValue({ listEffectiveMcpApps: () => [{ specId: 'filesystem', userOverrides: {} }] } as never)
-    expect(getDisabledMcpTools('space-1')).toBeNull()
-
-    vi.mocked(getAppManager).mockReturnValue(null as never)
-    expect(getDisabledMcpTools('space-1')).toBeNull()
+  it('returns no choices when no mounted installation has any', () => {
+    const app = installation('fs-id', 'filesystem', {})
+    vi.mocked(getAppManager).mockReturnValue({ listEffectiveMcpApps: () => [app] } as never)
+    expect(getDisabledMcpTools('space-1', { filesystem: markInstalledMcpContext({}, app) })).toBeNull()
+    expect(getDisabledMcpTools('space-1', undefined)).toBeNull()
   })
 })

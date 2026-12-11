@@ -128,7 +128,7 @@ export { initializeSdkRuntime, closeSdkRuntime, getSdkDiagnostics, getActiveEngi
 export { getSessionEngineId } from './session-manager'
 export { resolveCredentialsForSdk, buildUserSessionSdkOptions, buildInternalTaskSdkOptions } from './sdk-config'
 // Whether built session options load tools on demand; per-call gates must agree with the session.
-export { usesOnDemandToolLoading } from './tool-discovery'
+export { mountedMcpAppId, usesOnDemandToolLoading } from './tool-discovery'
 export { buildSystemPrompt, buildSystemPromptWithAIBrowser, toEngineSystemPrompt } from './system-prompt'
 
 // ============================================
