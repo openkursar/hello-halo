@@ -296,16 +296,6 @@ test('a Windows host runs the SDK build through npm.cmd in a shell; other hosts 
   } finally { cleanup(); }
 });
 
-test('the Windows package scripts build the SDK for win32-x64 before packaging', () => {
-  const { scripts } = JSON.parse(fs.readFileSync(path.join(__dirname, '../../package.json'), 'utf8'));
-  for (const name of ['build:win', 'build:win-x64']) {
-    const steps = scripts[name].split(' && ');
-    const sdk = steps.indexOf('node scripts/lib/halo-sdk-build.cjs --targets win32-x64');
-    assert.ok(sdk >= 0, `${name} builds the SDK for win32-x64`);
-    assert.ok(sdk < steps.findIndex(step => step.startsWith('electron-builder')), `${name} builds the SDK before packaging`);
-  }
-});
-
 test('run directly, it rejects malformed targets before building', () => {
   const { root, cleanup } = fixture();
   try {

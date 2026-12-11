@@ -193,21 +193,25 @@ export async function promptSelect(variants = discoverVariants()) {
 /**
  * Ensure product.json reflects the active variant.
  *
- * @param {{ interactive?: boolean }} opts
+ * @param {{ interactive?: boolean, requireConfiguredSource?: boolean }} opts
  *   interactive: when true and no variant is resolvable, show the picker
  *   (guarded to a TTY, non-CI session).
+ *   requireConfiguredSource: reject a missing override or pointer target.
  * @returns {Promise<{ active: string, source: string|null } | null>}
  *   active  = variant label for logging
  *   source  = variant file that was applied, or null if product.json was left
  *   null    = no product.json and nothing to apply (open-source no-op)
  */
-export async function syncProductJson({ interactive = false } = {}) {
+export async function syncProductJson({ interactive = false, requireConfiguredSource = false } = {}) {
   const envSource = resolveVariantPath(process.env.HALO_PRODUCT_SOURCE)
   const pointer = readPointer()
   const source = envSource ?? pointer
 
   if (source) {
     if (!existsSync(source)) {
+      if (requireConfiguredSource) {
+        throw new Error(`Configured product variant not found: ${relative(PROJECT_ROOT, source)}. Run npm run product to reselect.`)
+      }
       log(`${c.yellow}Configured variant missing: ${relative(PROJECT_ROOT, source)}${c.reset}`)
       log(`${c.yellow}Run \`npm run product\` to reselect.${c.reset}`)
     } else {

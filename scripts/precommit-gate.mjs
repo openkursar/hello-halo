@@ -181,6 +181,15 @@ const checks = [
     when: touched(MAC_BUILD_PATHS)
   },
   {
+    name: 'local Windows build',
+    argv: ['node', '--test', 'tests/check/win-local-build.test.cjs'],
+    when: touched([
+      /^package\.json$/,
+      /^scripts\/(?:build-win-local\.mjs|package-win-local\.cjs|product-source\.mjs|lib\/halo-sdk-build\.cjs)$/,
+      /^tests\/check\/win-local-build\.test\.cjs$/
+    ])
+  },
+  {
     name: 'commit disclosure check',
     argv: ['node', '--test', 'tests/check/disclosure.test.mjs'],
     when: touched(COMMIT_CHECK_PATHS)

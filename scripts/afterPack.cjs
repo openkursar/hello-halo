@@ -35,6 +35,7 @@ const { RIPGREP_TARGETS, ripgrepBinaryPath } = require('./lib/ripgrep.cjs');
 const { linuxElfArch, linuxElfFileArch } = require('./lib/linux-elf.cjs');
 const { signLocalApp } = require('./lib/mac-local-signing.cjs');
 const { assertMacOSDeploymentTargets } = require('./lib/macho-deployment-target.cjs');
+const { openPackagedApp, validateOrganizationSignIn } = require('./lib/packaged-app.cjs');
 
 // electron-builder Arch enum: 0=ia32, 1=x64, 2=armv7l, 3=arm64, 4=universal
 const ARCH_NAMES = { 0: 'ia32', 1: 'x64', 2: 'armv7l', 3: 'arm64', 4: 'universal' };
@@ -621,51 +622,6 @@ function ensureNativeBinaryPermissions(context) {
 // ============================================================================
 
 /**
- * Reader over the packaged app, whether it was written as an asar archive or a
- * plain directory. `exists` also consults app.asar.unpacked, since asarUnpack
- * moves matching files out of the archive.
- */
-function createPackageReader(context) {
-  const resourcesDir = getResourcesDir(context);
-  const asarPath = path.join(resourcesDir, 'app.asar');
-  const unpackedDir = path.join(resourcesDir, 'app.asar.unpacked');
-
-  if (!fs.existsSync(asarPath)) {
-    const appDir = path.join(resourcesDir, 'app');
-    if (!fs.existsSync(appDir)) {
-      throw new Error(`[afterPack] Packaged app not found (looked for ${asarPath} and ${appDir})`);
-    }
-    return {
-      exists: (relPath) => fs.existsSync(path.join(appDir, relPath)),
-      read: (relPath) => fs.readFileSync(path.join(appDir, relPath)),
-    };
-  }
-
-  const asar = require('@electron/asar');
-  // listPackage builds entries with path.join, so on Windows they use
-  // backslashes — normalize to forward slashes for lookups.
-  const entries = new Set(
-    asar.listPackage(asarPath).map(entry => entry.replace(/^[\\/]/, '').split(path.sep).join('/'))
-  );
-
-  return {
-    exists: (relPath) => {
-      const normalized = relPath.split(path.sep).join('/');
-      if (fs.existsSync(path.join(unpackedDir, relPath))) return true;
-      if (!entries.has(normalized)) return false;
-      return !asar.statFile(asarPath, relPath).unpacked;
-    },
-    read: (relPath) => {
-      const unpacked = path.join(unpackedDir, relPath);
-      if (fs.existsSync(unpacked)) return fs.readFileSync(unpacked);
-      // extractFile traverses the archive tree by splitting on path.sep, so it
-      // needs the platform-native relPath, not a forward-slash one.
-      return asar.extractFile(asarPath, relPath);
-    },
-  };
-}
-
-/**
  * Engines the artifact must contain, from HALO_REQUIRE_ENGINES (comma
  * separated). Release scripts set it; ad-hoc builds leave it unset and only get
  * an inventory report.
@@ -899,19 +855,21 @@ function validateLinuxArm64Libraries(context) {
   }
 }
 
-function validatePackagedArtifact(context) {
+function validatePackagedArtifact(context, validateProductFiles) {
   console.log('[afterPack] Validating packaged artifact...');
   validateLinuxArm64Libraries(context);
-  const pkg = createPackageReader(context);
+  const pkg = openPackagedApp(getResourcesDir(context));
+  const product = validateProductConfig(pkg);
+  validateOrganizationSignIn(pkg, product);
+  validateProductFiles?.(pkg, product);
   validateEngineRuntimes(pkg, context);
   validateOfficeRuntime(context);
-  const product = validateProductConfig(pkg);
   validateUpdaterConfig(context, product);
   validateUpdateHelper(context, product);
   console.log('[afterPack] Packaged artifact validation passed');
 }
 
-module.exports = async function(context) {
+module.exports = async function(context, validateProductFiles) {
   // Clean non-target watcher packages from unpacked output
   cleanNonTargetWatchers(context);
   cleanNonTargetCanvasPackages(context);
@@ -944,7 +902,7 @@ module.exports = async function(context) {
   // never reach a user.
   validateDshRuntimeBundle(context);
 
-  validatePackagedArtifact(context);
+  validatePackagedArtifact(context, validateProductFiles);
   const { sanitizeStaging } = require('./lib/distribution-policy.cjs');
   const resourcesDir = getResourcesDir(context);
   for (const directory of ['app.asar.unpacked', 'office-runtime', 'ocr']) {
