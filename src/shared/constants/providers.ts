@@ -463,6 +463,24 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     icon: 'route'
   },
   {
+    id: 'impactrelay',
+    name: 'Impact Relay',
+    authType: 'api-key',
+    apiUrl: 'https://api.impact-relay.com/v1',
+    modelsUrl: 'https://api.impact-relay.com/v1/models',
+    models: [
+      { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' },
+      { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' },
+      { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash' },
+      { id: 'grok-4.7', name: 'Grok 4.7' },
+      { id: 'deepseek-v4.1-flash-free', name: 'DeepSeek V4.1 Flash (free)' }
+    ],
+    description: 'Impact Relay OpenAI-compatible LLM gateway',
+    website: 'https://impact-relay.com/',
+    region: 'global',
+    icon: 'route'
+  },
+  {
     id: 'requesty',
     name: 'Requesty',
     authType: 'api-key',
