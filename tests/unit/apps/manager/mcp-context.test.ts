@@ -99,7 +99,7 @@ describe('MCP context preferences', () => {
     await service.uninstall(appId)
     service.reinstall(appId)
     const app = service.getApp(appId)!
-    expect(app.userOverrides).toMatchObject({ mcpContext, disabledTools: ['remove_customer'] })
+    expect(app.userOverrides).toMatchObject({ mcpContext, disabledToolNames: ['remove_customer'] })
     expect(app.userConfig).toEqual({ API_KEY: 'fixture' })
     expect(app.spec).not.toHaveProperty('mcpContext')
   })
