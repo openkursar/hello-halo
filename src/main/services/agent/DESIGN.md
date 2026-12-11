@@ -1039,7 +1039,15 @@ ready to use (skill name and display name from `cli-tools`
 `peekOrganizationTools`, at most ten: every tool whose current version the
 build or the administrator catalog delivered, which is what the sign-in gates),
 with a rule to use their skills first for the tasks they cover unless the user
-names another tool, missing or expired capabilities, and how the user signs in. It is wrapped in `<system-reminder>` and put ahead of an owner's turn
+names another tool, missing or expired capabilities, how the user signs in, and the
+signed-in owner as `userId` (the login) and `userName` (`shared/org-account-identity.ts`,
+read from the sign-in's `account` and from the organization's model account through
+`peekOrganizationModelAccounts`, both in memory; never the provider's opaque
+subject). The name the sign-in reports is kept. The login is what the sign-in
+reports; a stored account never supplies it, since a name does not say whose
+the account is and one left from another person would name them. A login too
+long or needing a rewrite is left out rather than cut. The line says "owner" because a later turn
+serving someone else reads it in the same history. It is wrapped in `<system-reminder>` and put ahead of an owner's turn
 (space chat, digital-human chat, automation; every entry declares per turn
 whether it serves the owner, and a turn serving anyone else is told nothing,
 the hooks below included) only when it differs from what

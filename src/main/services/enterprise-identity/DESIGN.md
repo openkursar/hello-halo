@@ -51,7 +51,10 @@ The footer shows the provider's optional `method.label`, or the configured
 direct sign-in label for an independently signed-in account. A provider may
 include a displayable `account.username` beside `displayName`. If it knows only
 the username, a model account issued for that exact username can supply the
-display name. Halo never substitutes the opaque subject. Each catalog capability may
+display name. Halo never substitutes the opaque subject. The same login and name
+are what the AI's status reminder names as the signed-in owner; a provider that
+reports only a name gets no login there, so one that knows it should report
+`username`. The subject is never given to it. Each catalog capability may
 carry a one-line `description` (a string or locale map, resolved by each client
 in its interface language) and a generic `icon` name; the host drops invalid
 values on their own. Without them the card lists names only, as before.

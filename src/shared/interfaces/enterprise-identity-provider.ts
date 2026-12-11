@@ -50,7 +50,7 @@ export interface OrgProviderSnapshot {
    * capability must provide a non-empty subject. Stays in the main process.
    */
   subject?: string
-  /** Display only; never given to the model. */
+  /** Shown to the person, and named to the model as who is signed in. `username` is the login the organization's systems know them by. */
   account?: { displayName: string; username?: string }
   /** Display only: how the person signed in, when the provider offers more than one way. */
   method?: { label: string | Record<string, string> }

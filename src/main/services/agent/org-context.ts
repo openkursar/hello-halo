@@ -3,16 +3,20 @@
  * organization tools it can use now, and how the user signs in. Sent as a
  * system reminder only when it differs from what the conversation was last
  * told, so a conversation reads it once and again after each change. Built
- * only from host-owned state: no account id, no ticket or code, provider and
- * tool names cleaned and bounded.
+ * only from host-owned state: the signed-in person's login and name, never the
+ * account's opaque id, a ticket or a code; provider, tool and person names
+ * cleaned and bounded.
  */
 import type { OrgSignInState } from '../../../shared/types/enterprise-identity'
 import type { EngineId } from '../../../shared/types/engine'
+import { orgUserIdentity, type OrgUserIdentity } from '../../../shared/org-account-identity'
 import { peekEnterpriseIdentityState } from '../enterprise-identity'
 import { peekOrganizationTools, type OrganizationTool } from '../cli-tools'
+import { peekOrganizationModelAccounts } from '../ai-sources'
 import { opensWithSlashCommand } from './opening-context'
 
 const MAX_NAME = 40
+const MAX_USER_ID = 128
 const MAX_TOOLS = 10
 /** Conversations whose last reminder is remembered; the oldest is forgotten first and simply told again. */
 const MAX_CONVERSATIONS = 500
@@ -35,12 +39,25 @@ function toolList(tools: readonly OrganizationTool[]): string {
   return more > 0 ? `${shown.join(', ')}, and ${more} more in the skill list` : shown.join(', ')
 }
 
+/** A login is an exact key for lookups: it is sent as it is or not at all. */
+function intactLogin(userId: string | undefined): string {
+  return userId && userId.length <= MAX_USER_ID && clean(userId, MAX_USER_ID) === userId ? userId : ''
+}
+
+/** Worded as the owner's, so it stays true when a later turn serving someone else reads it in the history. */
+function userLine(identity: OrgUserIdentity | undefined): string[] {
+  const userId = intactLogin(identity?.userId)
+  const userName = clean(identity?.userName ?? '', MAX_NAME)
+  const fields = [userId && `userId: ${userId}`, userName && `userName: ${userName}`].filter(Boolean)
+  return fields.length > 0 ? [`Signed-in owner (${fields.join(', ')}).`] : []
+}
+
 /**
  * The reminder text, or '' when there is nothing reliable to say: no
  * organization sign-in, or its state is still loading, restoring or
  * unavailable (never reported as signed out).
  */
-export function formatOrgStatus(state: OrgSignInState | null, tools: readonly OrganizationTool[]): string {
+export function formatOrgStatus(state: OrgSignInState | null, tools: readonly OrganizationTool[], identity?: OrgUserIdentity): string {
   if (!state || state.status === 'unconfigured') return ''
   const name = clean(state.name || 'Organization', MAX_NAME) || 'Organization'
   if (state.withdrawalPending) {
@@ -49,6 +66,7 @@ export function formatOrgStatus(state: OrgSignInState | null, tools: readonly Or
   if (state.status === 'signed-out') {
     return [
       `${name} sign-in: not signed in.`,
+      ...userLine(identity),
       tools.length > 0
         ? `Organization tools that need it: ${toolList(tools)}. Before using them, ${signInHint(name)}`
         : `If a task needs organization access, ${signInHint(name)}`,
@@ -59,7 +77,7 @@ export function formatOrgStatus(state: OrgSignInState | null, tools: readonly Or
     .filter(capability => capability.status !== 'ready')
     .slice(0, MAX_TOOLS)
     .map(capability => `${clean(capability.label || capability.id, MAX_NAME)} ${capability.status === 'expired' ? 'expired' : 'not signed in'}`)
-  const lines = [`${name} sign-in: signed in${lacking.length > 0 ? `; ${lacking.join('; ')}` : ''}.`]
+  const lines = [`${name} sign-in: signed in${lacking.length > 0 ? `; ${lacking.join('; ')}` : ''}.`, ...userLine(identity)]
   if (tools.length > 0) {
     lines.push(`Organization tools ready to use: ${toolList(tools)}. For tasks these tools cover, use their skills first, unless the user names another tool.`)
   }
@@ -78,7 +96,9 @@ function remember(key: string, text: string): void {
 }
 
 function currentStatus(): string {
-  return formatOrgStatus(peekEnterpriseIdentityState(), peekOrganizationTools())
+  const state = peekEnterpriseIdentityState()
+  if (state.status === 'unconfigured') return ''
+  return formatOrgStatus(state, peekOrganizationTools(), orgUserIdentity(state, peekOrganizationModelAccounts()))
 }
 
 /** One conversation, as every entry point and its session hooks name it. */

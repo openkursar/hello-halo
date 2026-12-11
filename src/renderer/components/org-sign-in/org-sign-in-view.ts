@@ -1,5 +1,6 @@
 import type { OrgCapabilityStatus, OrgModelAccountView, OrgSignInState } from '../../../shared/types/enterprise-identity'
 import { resolveLocalizedText } from '../../../shared/types/ai-sources'
+import { orgAccountLabel, orgAccountSignedInDirectly } from '../../../shared/org-account-identity'
 import type { AISource, HaloConfig } from '../../types'
 
 export type OrgIndicatorTone = 'hidden' | 'pending' | 'muted' | 'attention' | 'ok'
@@ -13,23 +14,7 @@ export function orgEntryLabel(state: OrgSignInState | null, language: string, na
   return (state?.entryLabel && resolveLocalizedText(state.entryLabel, language)) || name
 }
 
-/** Only an account issued for the same reported login can supply a missing display name. */
-export function orgAccountLabel(state: OrgSignInState | null, accounts: AISource[]): string | undefined {
-  const account = state?.account
-  const direct = state?.status !== 'active' ? accounts.find(orgAccountSignedInDirectly)?.user : undefined
-  const login = account?.username?.trim() || direct?.uid?.trim()
-  let name = account?.displayName?.trim() || direct?.name?.trim()
-  if (account && login && (!name || name === login)) {
-    name = accounts.find(source => !source.signedInWith && source.user?.uid === login)?.user?.name?.trim() || name
-  }
-  if (!login || !name || login === name || name.startsWith(`${login}(`) || name.startsWith(`${login}（`)) return name || login
-  return `${login}(${name})`
-}
-
-/** The organization's model account signed in through the account's own login, which holds its own token. */
-export function orgAccountSignedInDirectly(account: Pick<AISource, 'signedInWith' | 'accessToken'> | undefined): boolean {
-  return account?.signedInWith === 'direct' && !!account.accessToken
-}
+export { orgAccountLabel, orgAccountSignedInDirectly }
 
 /**
  * The model account the organization card presents: once the sign-in has ended

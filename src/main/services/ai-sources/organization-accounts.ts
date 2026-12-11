@@ -1,4 +1,15 @@
+import type { OrgAccountRef } from '../../../shared/org-account-identity'
 import { getAISourceManager } from './manager'
+import { getSubagentModelConfigurationSnapshot } from './subagent-models'
+
+/**
+ * The model accounts the organization manages, as last saved. Reads the sources
+ * snapshot kept in memory, so it is safe on every turn; empty until the sources
+ * have been read once.
+ */
+export function peekOrganizationModelAccounts(): readonly OrgAccountRef[] {
+  return getSubagentModelConfigurationSnapshot()?.sources.filter(source => source.managedBy === 'organization') ?? []
+}
 
 /** The organization sign-in as its model accounts follow it; assembled at bootstrap, main process only. */
 export interface OrganizationAccountsState {

@@ -9,7 +9,7 @@ export { SubagentModelError, getSubagentModelConfigurationSnapshot, type Subagen
 
 // Manager
 export { getAISourceManager, AISourceManager } from './manager'
-export { followOrganizationSignIn, type OrganizationAccountsState } from './organization-accounts'
+export { followOrganizationSignIn, peekOrganizationModelAccounts, type OrganizationAccountsState } from './organization-accounts'
 export { watchListedSources } from './listed-sources'
 
 // Model list of an OpenAI-compatible endpoint (settings forms and background refresh)
