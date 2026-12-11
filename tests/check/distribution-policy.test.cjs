@@ -138,6 +138,17 @@ test('missing unpacked entries fail unless explicitly pruned for the target', as
   assert.equal(isPrunedNativeEntry('node_modules/@hello-halo/agent-sdk/dist/native/halo-sdk.darwin-arm64.node', 'darwin-arm64'), false)
   assert.equal(isPrunedNativeEntry('node_modules/@hello-halo/agent-sdk/dist/native/halo-sdk.darwin-x64.node', 'win32-x64'), true)
   assert.equal(isPrunedNativeEntry('node_modules/@hello-halo/agent-sdk/dist/native/halo-sdk.win32-x64.node', 'win32-x64'), false)
+  for (const relative of [
+    'node_modules/@parcel/watcher-linux-arm64-glibc/watcher.node',
+    'node_modules/@napi-rs/canvas-linux-arm64-gnu/skia.linux-arm64-gnu.node',
+    'node_modules/node-pty/prebuilds/linux-arm64/pty.node',
+    'node_modules/@vscode/ripgrep-linux-arm64/bin/rg',
+    'node_modules/better-sqlite3/prebuilds/linux-arm64.node',
+  ]) {
+    assert.equal(isPrunedNativeEntry(relative, 'linux-arm64'), false, relative)
+    assert.equal(isPrunedNativeEntry(relative, 'linux-x64'), true, relative)
+  }
+  assert.equal(isPrunedNativeEntry('node_modules/cloudflared/bin/cloudflared', 'linux-arm64'), false)
   const host = `${process.platform}-${process.arch}`
   const crossTarget = ['darwin-arm64', 'darwin-x64'].find(target => target !== host)
   assert.equal(isPrunedNativeEntry('node_modules/node-pty/build/Release/spawn-helper', crossTarget), true)

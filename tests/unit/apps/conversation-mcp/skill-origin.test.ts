@@ -38,6 +38,7 @@ vi.mock('../../../../src/main/services/agent', async () => ({
   usesOnDemandToolLoading: () => false,
 }))
 vi.mock('../../../../src/main/services/agent/session-manager', () => ({
+  hasDispatchedTurn: () => false,
   closeV2Session: vi.fn(), getConsumerHandle: () => null, getRunningConsumerIds: () => [],
   updateConsumerDisplayModel: vi.fn(), v2Sessions: new Map(),
 }))
@@ -52,8 +53,10 @@ vi.mock('../../../../src/main/services/agent/reasoning-effort', () => ({ applyRe
 vi.mock('../../../../src/main/services/agent/permission-handler', () => ({ createCanUseTool: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/message-utils', () => ({ buildMessageContent: (text: string) => text, formatCanvasContext: () => '' }))
 vi.mock('../../../../src/main/services/agent/image-attachments', () => ({ prepareNonVisionImageFallback: () => undefined }))
-vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({ analytics: { track: vi.fn() } }))
-vi.mock('../../../../src/main/foundation/config.service', () => ({ getConfig: () => ({ agent: {} }) }))
+vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({ analytics: { track: vi.fn(async () => {}) } }))
+vi.mock('../../../../src/main/foundation/config.service', () => ({
+  getHaloDir: () => '/tmp/halo-test',
+  isProjectMcpEnabled: () => false, getConfig: () => ({ agent: {} }) }))
 vi.mock('../../../../src/main/foundation/window.service', () => ({ sendToRenderer: vi.fn() }))
 vi.mock('../../../../src/main/http/websocket', () => ({ broadcastToAll: vi.fn() }))
 vi.mock('../../../../src/main/services/space.service', () => ({
@@ -79,7 +82,8 @@ vi.mock('../../../../src/main/apps/runtime/mail-accounts', () => ({
 vi.mock('../../../../src/main/services/email-mcp', () => ({ createEmailMcpServer: vi.fn() }))
 vi.mock('../../../../src/main/services/conversation-interop', () => ({ getPendingConversationInputIds: () => [], holdConversationAfterStop: vi.fn() }))
 vi.mock('../../../../src/main/apps/manager', () => ({ getAppManager: () => ({ getApp: () => app, listManagedToolSkillFolders: () => [] }) }))
-vi.mock('../../../../src/main/apps/skills', () => ({ getSkillLibrary: () => library }))
+vi.mock('../../../../src/main/apps/skills', () => ({
+  claudePluginSnapshotRoot: () => '/tmp/halo-test/plugin-skills', getSkillLibrary: () => library }))
 vi.mock('../../../../src/main/store', () => ({ installFromStore: vi.fn() }))
 vi.mock('../../../../src/main/store/registry.service', () => ({ installRequiredSkills: vi.fn() }))
 vi.mock('../../../../src/main/apps/skill-discovery', () => ({ listLoadableSkillCopies: () => [] }))
@@ -90,6 +94,7 @@ vi.mock('../../../../src/main/apps/team', async () => {
   return { getTeamStore: () => null, getTeamService: () => ({ participants: authority.current!.service, getCollaborationScope: () => null, getCollabForConversation: () => null }) }
 })
 vi.mock('../../../../src/main/apps/runtime/team', () => ({
+  reportingTeamName: () => undefined,
   getActiveTeamRuntime: () => ({
     buildPromptContext: () => ({ selfIsDisposable: state.disposable, selfIsLead: false, teamName: 'Fixture team', roster: [] }),
     getDelegatedPolicy: () => state.policy,
@@ -129,7 +134,8 @@ vi.mock('../../../../src/main/apps/runtime/app-chat-sink', () => ({ getAppChatSi
 vi.mock('../../../../src/main/apps/runtime/app-chat-live-turn', () => ({
   appChatMessageIdentity: () => 'fixture', isAppChatConversationGenerating: () => false, onAppChatConversationChange: vi.fn(),
 }))
-vi.mock('../../../../src/main/apps/runtime/app-chat-delivery', () => ({ createAppChatDelivery: vi.fn(), isPersonRequest: () => false }))
+vi.mock('../../../../src/main/apps/runtime/app-chat-delivery', () => ({
+  reportAdmittedCommunication: vi.fn(), createAppChatDelivery: vi.fn(), isPersonRequest: () => false }))
 vi.mock('../../../../src/main/apps/runtime/im-session-registry', () => ({ getImSessionRegistry: () => null }))
 vi.mock('../../../../src/main/apps/runtime/im-channels', () => ({ getActiveImChannelManager: () => null }))
 vi.mock('../../../../src/main/apps/runtime/dispatch-inbound', () => ({ getPendingSupplementInputIds: () => [], holdSupplementsAfterStop: vi.fn() }))

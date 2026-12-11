@@ -1,4 +1,4 @@
-/** The process's one `CliToolStore`, its current-tool change notifications and the in-memory tool snapshot. */
+/** The process's one `CliToolStore`, its current-tool change notifications, the in-memory tool snapshot and preparation progress. */
 
 import { Emitter } from '../../platform/event'
 import { CliToolStore } from './store'
@@ -6,6 +6,7 @@ import { toolBlock } from './state'
 import { CliToolError } from './contract/errors'
 import type { CliCredentialBinding } from './launchers/credentials'
 import type { CliSupportFilesConfig } from './support-files'
+import type { CliToolPreparationStep, CliToolsPreparation } from '../../../shared/types/cli-tools'
 
 export interface CliToolsHostOptions {
   /** Store root, e.g. `<userData>/cli`. */
@@ -34,6 +35,9 @@ let batchedRevision: string | undefined
 let organizationTools: readonly OrganizationTool[] = []
 let usableTools: ReadonlySet<string> = new Set()
 let snapshotPrepared = false
+let preparing: Record<string, CliToolPreparationStep> = {}
+let preparingNames: Record<string, string> = {}
+const preparationChanged = new Emitter<void>()
 
 /** Fires after a committed change to the current usable tool set. */
 export const onDidChangeCurrentTools = currentToolsChanged.event
@@ -96,6 +100,43 @@ export function isCliToolSnapshotPrepared(): boolean {
 
 export function markCliToolSnapshotPrepared(): void {
   snapshotPrepared = true
+  preparing = {}
+  preparingNames = {}
+  preparationChanged.fire()
+}
+
+/** Fires when a bundled tool starts or finishes installing during preparation, and when preparation settles. */
+export const onDidChangePreparation = preparationChanged.event
+
+/** Where preparation stands, from memory; null once it has settled. */
+export function peekCliToolPreparation(): CliToolsPreparation | null {
+  if (snapshotPrepared) return null
+  return Object.keys(preparingNames).length > 0
+    ? { pending: { ...preparing }, names: { ...preparingNames } }
+    : { pending: { ...preparing } }
+}
+
+/** A bundled tool being installed. */
+export interface CliToolPreparationTool {
+  id: string
+  displayName?: string
+}
+
+export function setPreparationStep(tools: readonly CliToolPreparationTool[], step: CliToolPreparationStep | null): void {
+  if (snapshotPrepared) return
+  let changed = false
+  for (const { id, displayName } of tools) {
+    if (preparing[id] === step || (step === null && !(id in preparing))) continue
+    if (step) {
+      preparing[id] = step
+      if (displayName) preparingNames[id] = displayName
+    } else {
+      delete preparing[id]
+      delete preparingNames[id]
+    }
+    changed = true
+  }
+  if (changed) preparationChanged.fire()
 }
 
 export async function refreshToolSnapshot(): Promise<void> {

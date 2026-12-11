@@ -747,12 +747,28 @@ and permission policy, receive scoped collaboration tools, and do not receive
 [collaboration selection](#2-collaboration-without-a-separate-agent-process) for
 how a `tools` array affects default local collaboration.
 
+To turn off exactly one MCP tool, use `disabledMcpTools: { orders: ['查询订单'] }`,
+where `orders` is the `mcpServers` key and `查询订单` is the name returned by the
+server. The rule continues to match after reconnects and does not affect tools
+with similar model-facing names. Existing name-based denials still apply; if an
+old normalized name matches several tools, replace that entry with exact names
+in `disabledMcpTools` to keep the other tools available.
+
 `allowedTools` supplies permission preapprovals, not a tool-pool filter. A bare
-tool name such as `Bash` preapproves that tool. Conditional strings such as
-`Bash(git status:*)` are delegated to `canUseTool`; the SDK does not implement a
-shell permission-rule parser. Without that callback, a conditional rule does
-not authorize the tool, unless the session explicitly uses `bypassPermissions`
-or also contains a bare approval. Interactive tools still use the host callback.
+tool name such as `Bash` preapproves that tool. For the built-in shell,
+`Bash(git status)` approves that exact command and `Bash(git status:*)` also
+approves it with arguments. A compound call is approved as a whole before any
+part runs. An exact rule can approve a matching sequential list; otherwise its
+commands must be covered individually. Relevant `Read(path)` and `Edit(path)`
+rules are also checked for statically identified redirect and `tee` targets.
+A conditional approval that does not match, or whose shell syntax cannot be
+verified, goes to `canUseTool`; without a checker it is refused. Scoped denials
+for the shell or its file targets cannot be overridden by that callback.
+`disallowedTools: ['Bash(<pattern>)']` denies matching commands,
+including a match within a compound call, before preapprovals and the permission
+callback. A scoped denial that cannot be verified also prevents execution.
+`Bash(*)` in `disallowedTools` removes Bash from the session tool pool, like
+`Bash`. Interactive tools still use the host callback.
 `AskUserQuestion` takes its answers only from that callback (or a `PreToolUse`
 hook) through `updatedInput.answers`. The model's tool definition does not show
 `answers`, `annotations` or `metadata`, and an `answers` or `annotations` value

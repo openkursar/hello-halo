@@ -88,7 +88,7 @@ GET    /api/system/version                                         [ai]       se
 GET    /api/apps/tags                                              [ai]       digital-human           List the user's tags on one list (digital humans, skills or MCP servers), with how many items carry each
 POST   /api/apps/tags/rename                                       [ai]       digital-human           Rename or remove one of the user's tags across a list (digital humans, skills or MCP servers)
 GET    /api/apps                                                   [ai]       digital-human           List digital humans (and other installed apps) in a space
-POST   /api/apps/install                                           [wrapped]  digital-human           Install a digital human (or other app type) from its full definition (spec) object
+POST   /api/apps/install                                           [ai]       digital-human           Install an app from a full spec object: MCP server, skill, or digital human
 GET    /api/apps/<appId>                                           [ai]       digital-human           Get one installed digital human (or other app) by id
 GET    /api/apps/<appId>/available-skills                          [ai]       digital-human           List skills this digital human can load (global + space-local)
 GET    /api/skills/command-name                                    [ai]       store                   Preview the slash-command name a skill title would install under

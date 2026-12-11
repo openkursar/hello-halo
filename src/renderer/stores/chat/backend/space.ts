@@ -17,6 +17,7 @@ import { beginTurn, endTurnWithError, finishedTurnState } from './turn'
 import { createPendingUserMessage, isPendingMessage, joinFromAnchor, reconcileTranscript, rereadAnchor } from './reconcile'
 import type { ChatBackend, SendRequest, BackendContext, OpenOptions } from './types'
 import { noteTurnEnded } from '../../../services/home-telemetry'
+import { useNotificationStore } from '../../notification.store'
 import { mergeArrivingMessages } from '../../../utils/live-inputs'
 
 function metaFromConversation(conversation: Conversation): ConversationMeta {
@@ -305,6 +306,15 @@ async function stop(ctx: BackendContext, conversationId: string): Promise<void> 
 async function inject(ctx: BackendContext, conversationId: string, message: string, references?: ContentReference[], images?: ImageAttachment[]): Promise<boolean> {
   const response = await api.injectMessage({ conversationId, message, ...(images?.length ? { images } : {}), ...(references?.length ? { references } : {}) })
   if (!response || response.success !== false) return true
+  if (response.code === 'PROJECT_TURN_DESKTOP_ONLY') {
+    ctx.get().dequeueMessage(conversationId, messageSummaryText(message, references))
+    useNotificationStore.getState().show({
+      title: i18n.t('Only the desktop app can add to this reply while it uses project tools.'),
+      variant: 'warning',
+      duration: 6000,
+    })
+    return false
+  }
   if (response.data?.retryable === false) {
     useNotificationStore.getState().show({ title: i18n.t('Failed to add message'), body: response.error, variant: 'warning', duration: 8000 })
     throw new Error(response.error || i18n.t('Failed to add message'))

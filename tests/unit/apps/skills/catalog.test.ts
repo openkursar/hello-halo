@@ -5,6 +5,7 @@ import type { AppManagerService, InstalledApp } from '../../../../src/main/apps/
 import type { SkillSpec } from '../../../../src/main/apps/spec'
 import { buildSkillCatalog, effectiveSkillCatalog, listSkillInventory, type SkillLibraryContext } from '../../../../src/main/apps/skills/catalog'
 import { createSkillLibrary } from '../../../../src/main/apps/skills/service'
+import { createClaudePluginSnapshot } from '../../../../src/main/apps/skills/claude-plugins'
 import { canonicalSkillPath, skillFileId } from '../../../../src/main/services/skills'
 
 vi.mock('node:os', async importOriginal => ({
@@ -174,6 +175,27 @@ describe('scoped skill catalog with real files', () => {
     expect(result.groups.find(group => group.name === 'report')!.copies.find(copy => copy.appId === 'bundle')!.owners).toEqual(app.userOverrides.skill!.owners)
     expect(result.groups.find(group => group.name === 'builtin-command')!.source).toBe('builtin')
     expect(listSkillInventory(context, { spaceId: 'space', q: 'Personal' }).groups).toHaveLength(1)
+  })
+
+  it('offers plugin instructions to the desktop and engine catalog, not management callers', async () => {
+    const claude = join(root, '.claude')
+    const installed = join(claude, 'plugins', 'cache', 'market', 'reports', '1')
+    mkdirSync(halo, { recursive: true })
+    put(join(claude, 'settings.json'), JSON.stringify({ enabledPlugins: { 'reports@market': true } }))
+    put(join(claude, 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: { 'reports@market': [{ scope: 'user', installPath: installed }] } }))
+    put(join(installed, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'reports' }))
+    put(join(installed, 'commands', 'daily.md'), 'Daily report instructions.')
+    const snapshot = createClaudePluginSnapshot(() => halo, () => root)
+    await snapshot.refresh()
+    context.claudePlugins = snapshot.get()
+    const library = createSkillLibrary({ context: () => context, trash: vi.fn(), openFolder: vi.fn() })
+    const query = { spaceId: 'space', q: 'reports:daily' }
+    expect(library.list(query).groups).toEqual([])
+    const copy = library.list(query, true).groups[0].copies[0]
+    const ref = { spaceId: 'space', id: copy.id }
+    expect(() => library.read(ref)).toThrow('no longer available')
+    expect(library.read(ref, true).content).toBe('Daily report instructions.')
+    expect(library.effectiveCatalog('space')).toContainEqual(expect.objectContaining({ name: 'reports:daily', haloOnly: true }))
   })
 
   it('refreshes changed file metadata without relying on parent directory timestamps or losing pause', () => {

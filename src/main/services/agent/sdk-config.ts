@@ -626,6 +626,10 @@ export function computeSessionInputsFingerprint(sdkOptions: Record<string, any>)
     ? String(sdkOptions.extraArgs['dangerously-skip-permissions'] ?? '')
     : ''
   const inputs = [mcpKeys, prompt, permissionMode, disallowed, allowed, skipPermissions]
+  const disabledMcpTools = sdkOptions.disabledMcpTools as Record<string, string[]> | undefined
+  if (disabledMcpTools) {
+    inputs.push(JSON.stringify(Object.keys(disabledMcpTools).sort().map(server => [server, [...disabledMcpTools[server]].sort()])))
+  }
   const modelPolicy = getSubagentModelSettings()
   if (modelPolicy) inputs.push(`delegated-model-policy:${modelPolicy.policyRevision}:${modelPolicy.selectionMode}`)
   if (sdkOptions.systemPromptSnapshot === false) inputs.push('systemPromptSnapshot:false')
@@ -1108,15 +1112,15 @@ async function assembleSdkOptions(
     console.log(`[SDK Config] Disallowed tools (${disallowedTools.length}): ${disallowedTools.join(', ')}`)
   }
 
-  // Tools turned off on MCP server cards are left out of every session,
-  // whichever caller builds it. Claude Code and the halo engine drop them by
-  // name; engines that filter per server read `disabledMcpTools`.
   const disabledMcpTools = spaceId ? getDisabledMcpTools(spaceId) : null
   if (disabledMcpTools) {
-    const names = Object.entries(disabledMcpTools).flatMap(([server, tools]) => tools.map(tool => mcpToolName(server, tool)))
-    sdkOptions.disallowedTools = [...(sdkOptions.disallowedTools ?? []), ...names]
     sdkOptions.disabledMcpTools = disabledMcpTools
-    console.log(`[SDK Config] MCP tools turned off: ${names.length} on ${Object.keys(disabledMcpTools).length} server(s)`)
+    if (engineId !== 'halo') {
+      const names = Object.entries(disabledMcpTools).flatMap(([server, tools]) => tools.map(tool => mcpToolName(server, tool)))
+      sdkOptions.disallowedTools = [...(sdkOptions.disallowedTools ?? []), ...names]
+    }
+    const count = Object.values(disabledMcpTools).reduce((total, tools) => total + tools.length, 0)
+    console.log(`[SDK Config] MCP tools turned off: ${count} on ${Object.keys(disabledMcpTools).length} server(s)`)
   }
 
   // Add MCP servers if provided
@@ -1176,6 +1180,9 @@ export function captureToolsetExecutionOptions(
     allowDangerouslySkipPermissions: options.allowDangerouslySkipPermissions === true,
     allowedTools: strings(options.allowedTools),
     disallowedTools: strings(options.disallowedTools),
+    ...(engineId === 'halo' && options.disabledMcpTools ? {
+      disabledMcpTools: options.disabledMcpTools as Record<string, string[]>,
+    } : {}),
     mcpServerNames: Object.keys(servers),
   }
 }

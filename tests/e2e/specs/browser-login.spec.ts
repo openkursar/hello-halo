@@ -74,6 +74,132 @@ test('shares native browser identity and login storage without desktop privilege
   await destroyBrowser(window, viewId)
 })
 
+test('keeps Halo usable while a website popup waits for a close decision', { annotation: annotation('browser.login.close') }, async ({ electronApp, window, loginSite }) => {
+  const viewId = 'popup-editor'
+  await createBrowser(window, viewId, `${loginSite.origin}/parent`)
+  const openPopup = async (path: string) => {
+    await executeBrowser(window, viewId, `window.open(${JSON.stringify(path)}, 'editor');true`)
+    const url = loginSite.origin + path
+    await expect.poll(() => contentsId(electronApp, url)).toBeGreaterThan(0)
+    const id = await contentsId(electronApp, url)
+    await expect.poll(() => inspect<string>(electronApp, id, 'document.readyState')).toBe('complete')
+    return id
+  }
+  const closePopup = (id: number) => electronApp.evaluate(({ BrowserWindow, webContents }, id) => {
+    BrowserWindow.fromWebContents(webContents.fromId(id)!)!.close()
+  }, id)
+  const prompt = await electronApp.evaluateHandle(({ BrowserWindow, dialog }) => {
+    const original = dialog.showMessageBox
+    const calls: Array<{
+      parent?: number
+      defaultId?: number
+      cancelId?: number
+      signal?: AbortSignal
+      answer: (result: Electron.MessageBoxReturnValue) => void
+    }> = []
+    dialog.showMessageBox = (parent, options?: Electron.MessageBoxOptions) => new Promise(resolve => {
+      calls.push({ parent: parent instanceof BrowserWindow ? parent.webContents.id : undefined, defaultId: options?.defaultId, cancelId: options?.cancelId, signal: options?.signal, answer: resolve })
+    })
+    return {
+      calls,
+      restore: () => {
+        dialog.showMessageBox = original
+        for (const call of calls) call.answer({ response: 0, checkboxChecked: false })
+      },
+    }
+  })
+  const prompts = () => prompt.evaluate(state => state.calls.map(({ parent, defaultId, cancelId, signal }) => ({ parent, defaultId, cancelId, aborted: signal?.aborted })))
+  const answer = (index: number, response: number) => prompt.evaluate((state, { index, response }) => {
+    state.calls[index].answer({ response, checkboxChecked: false })
+  }, { index, response })
+  const installDraft = (id: number) => electronApp.evaluate(({ webContents }, id) => webContents.fromId(id)!.executeJavaScript(`
+    const draft = document.createElement('textarea'); draft.id = 'draft'; document.body.append(draft);
+    draft.value = 'unfinished'; window.unloadAttempts = 0;
+    window.protectDraft = event => { window.unloadAttempts++; event.preventDefault(); event.returnValue = ''; };
+    addEventListener('beforeunload', window.protectDraft);
+  `, true), id)
+  const draftState = (id: number) => inspect(electronApp, id, "({ draft: document.querySelector('#draft')?.value, unloadAttempts })")
+  const expectedPrompt = (id: number, aborted = false) => ({ parent: id, defaultId: 0, cancelId: 0, aborted })
+  const waitForClose = (id: number) => expect.poll(() => electronApp.evaluate(({ webContents }, id) => !!webContents.fromId(id), id)).toBe(false)
+  // Electron owns beforeunload; Playwright must not auto-dismiss the same dialog via CDP.
+  window.context().on('dialog', () => {})
+  try {
+    const id = await openPopup('/draft')
+    await installDraft(id)
+    const expected = expectedPrompt(id)
+
+    await test.step('Veto a website navigation without a prompt or loss of the draft', async () => {
+      await inspect(electronApp, id, "location.href = '/vetoed-destination'; true")
+      await expect.poll(() => draftState(id)).toEqual({ draft: 'unfinished', unloadAttempts: 1 })
+      expect(await contentsId(electronApp, `${loginSite.origin}/draft`)).toBe(id)
+      expect(loginSite.requests.some(request => request.path === '/vetoed-destination')).toBe(false)
+      expect(await prompts()).toEqual([])
+    })
+
+    await test.step('Keep the parent responsive with just one pending close prompt', async () => {
+      await closePopup(id)
+      await expect.poll(prompts).toEqual([expected])
+      await closePopup(id)
+      await closePopup(id)
+      const parent = await executeBrowser(window, viewId, '({ url: location.href, ready: document.readyState })')
+      expect(parent).toEqual({ url: `${loginSite.origin}/parent`, ready: 'complete' })
+      expect(await draftState(id)).toEqual({ draft: 'unfinished', unloadAttempts: 2 })
+      expect(await prompts()).toEqual([expected])
+    })
+
+    await test.step('Stay preserves the draft; Leave and a clean close remove only their popup', async () => {
+      await answer(0, 0)
+      expect(await draftState(id)).toEqual({ draft: 'unfinished', unloadAttempts: 2 })
+      await closePopup(id)
+      await expect.poll(prompts).toEqual([expected, expected])
+      await answer(1, 1)
+      await waitForClose(id)
+      const clean = await openPopup('/clean')
+      await closePopup(clean)
+      await waitForClose(clean)
+      expect(await executeBrowser(window, viewId, 'location.href')).toBe(`${loginSite.origin}/parent`)
+      expect(await prompts()).toEqual([expected, expected])
+    })
+
+    const pending = await openPopup('/pending-draft')
+    await installDraft(pending)
+    await closePopup(pending)
+    await expect.poll(prompts).toEqual([expected, expected, expectedPrompt(pending)])
+    const afterNavigation = [expected, expected, expectedPrompt(pending, true)]
+    await test.step('Ignore an overdue Leave after the popup loads a different document', async () => {
+      await inspect(electronApp, pending, "removeEventListener('beforeunload', window.protectDraft); location.href = '/new-document'; true")
+      await expect.poll(() => contentsId(electronApp, `${loginSite.origin}/new-document`)).toBe(pending)
+      await expect.poll(() => inspect<string>(electronApp, pending, 'document.readyState')).toBe('complete')
+      await expect.poll(prompts).toEqual(afterNavigation)
+      await answer(2, 1)
+      expect(await inspect(electronApp, pending, 'location.href')).toBe(`${loginSite.origin}/new-document`)
+    })
+
+    await test.step('Discard a pending answer when the owning page closes', async () => {
+      await installDraft(pending)
+      await closePopup(pending)
+      await expect.poll(prompts).toEqual([...afterNavigation, expectedPrompt(pending)])
+      await destroyBrowser(window, viewId)
+      await waitForClose(pending)
+      const afterDestruction = [...afterNavigation, expectedPrompt(pending, true)]
+      await expect.poll(prompts).toEqual(afterDestruction)
+      const replacement = 'replacement-after-popup'
+      await createBrowser(window, replacement, `${loginSite.origin}/replacement`)
+      try {
+        await answer(3, 1)
+        expect(await executeBrowser(window, replacement, 'location.href')).toBe(`${loginSite.origin}/replacement`)
+        expect(await prompts()).toEqual(afterDestruction)
+      } finally {
+        await destroyBrowser(window, replacement)
+      }
+    })
+  } finally {
+    await prompt.evaluate(state => state.restore())
+    await prompt.dispose()
+    if (await contentsId(electronApp, `${loginSite.origin}/parent`)) await destroyBrowser(window, viewId)
+  }
+})
+
 test('retains native OAuth popup requests, opener communication and child lifecycle', { annotation: annotation('browser.login.popup') }, async ({ electronApp, window, loginSite }) => {
   const viewId = 'login-popup'
   await createBrowser(window, viewId, `${loginSite.origin}/parent`)

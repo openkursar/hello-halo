@@ -129,7 +129,32 @@ const SENSITIVE_KEYS = new Set<string>([
   'inputTokens',   // model token consumption (per call)
   'outputTokens',
   'errorCode',     // privacy-safe but still leaks workflow shape
+  // Team reports: names and the identifiers that link one row to another.
+  // `appId` and `runId` stay out of this global set because other events
+  // already use them under their own rules; the team events gate them through
+  // EVENT_SENSITIVE_KEYS below.
+  'teamId',
+  'teamName',
+  'memberName',
+  'messageId',
+  'senderAppId',
+  'recipientAppId',
+  'recipientAppName',
 ])
+
+/**
+ * Extra sensitive keys for one event name, on top of SENSITIVE_KEYS.
+ *
+ * Used where a key has an established meaning under another event's rules and
+ * cannot be made globally sensitive (`appId`, `runId`). The team reports need
+ * both identifiers to join their rows, so they gate them explicitly.
+ */
+const EVENT_SENSITIVE_KEYS: Record<string, ReadonlySet<string>> = {
+  'team.roster.snapshot': new Set(['appId']),
+  'team.member.run.started': new Set(['appId', 'runId']),
+  'team.member.run.finished': new Set(['appId', 'runId']),
+  'digital_human.communication.message': new Set(['appId']),
+}
 
 /**
  * Per-event-name property whitelist.
@@ -203,6 +228,24 @@ const EVENT_WHITELIST: Record<string, readonly string[]> = {
   'mcp.connect':          ['mcpId', 'status', 'toolCount'],
   'error.surface':        ['area', 'errorCode'],
 
+  // Team usage reports (enterprise-internal; see team-events.ts)
+  'team.roster.snapshot': [
+    'schemaVersion', 'eventId', 'teamId', 'teamName', 'teamCreatedAt', 'teamStatus',
+    'changeReason', 'authorityTerm', 'rosterRevision', 'pageIndex', 'pageCount',
+    'memberCount', 'leadCount', 'systemCoordinatorCount', 'members',
+  ],
+  'team.member.run.started': [
+    'schemaVersion', 'eventId', 'teamId', 'teamName', 'appId', 'runId', 'triggerType',
+  ],
+  'team.member.run.finished': [
+    'schemaVersion', 'eventId', 'teamId', 'teamName', 'appId', 'runId', 'status', 'durationMs',
+  ],
+  'digital_human.communication.message': [
+    'schemaVersion', 'eventId', 'messageId', 'scope', 'teamId', 'teamName', 'senderType',
+    'recipientType', 'senderAppId', 'recipientAppId', 'recipientAppName', 'channel',
+    'imProvider', 'messageKind',
+  ],
+
   // Performance (numbers, booleans and fixed enums only; routed to this provider alone)
   'perf.heartbeat': [
     'windowSec', 'samples', 'uptimeMin', 'vdi', 'totalMemMb', 'availPctP50', 'availPctMin', 'availSource',
@@ -248,6 +291,7 @@ interface TelemetryPayload {
 
 export class TelemetryProvider extends BaseProvider {
   readonly name = 'Telemetry'
+  readonly purposes = ['product', 'diagnostic'] as const
 
   private endpoint: string
   private apiKey: string
@@ -413,6 +457,7 @@ export class TelemetryProvider extends BaseProvider {
     if (!props) return undefined
 
     const whitelist = EVENT_WHITELIST[eventName]
+    const eventSensitive = EVENT_SENSITIVE_KEYS[eventName]
     const out: Record<string, unknown> = {}
 
     for (const [key, value] of Object.entries(props)) {
@@ -423,6 +468,7 @@ export class TelemetryProvider extends BaseProvider {
       if (whitelist && !whitelist.includes(key)) continue
       // 3. SENSITIVE_KEYS gate — drop unless the build opted in.
       if (SENSITIVE_KEYS.has(key) && !this.allowedSensitiveFields.has(key)) continue
+      if (eventSensitive?.has(key) && !this.allowedSensitiveFields.has(key)) continue
 
       if (key === 'toolCalls') {
         out[key] = this.sanitizeToolCalls(value)
@@ -440,11 +486,41 @@ export class TelemetryProvider extends BaseProvider {
         out[key] = this.sanitizeAppSummaries(value)
         continue
       }
+      if (key === 'members' && eventName === 'team.roster.snapshot') {
+        // The roster array carries identifiers and names the key-level pass
+        // cannot reach. Each item is validated field by field.
+        out[key] = this.sanitizeRosterMembers(value)
+        continue
+      }
 
       out[key] = value
     }
 
     return Object.keys(out).length > 0 ? out : undefined
+  }
+
+  /**
+   * Validate and gate one page of a team roster. Unknown fields are dropped
+   * rather than forwarded, and a missing allowlist removes only the field it
+   * covers — never the whole member row.
+   */
+  private sanitizeRosterMembers(value: unknown): unknown {
+    if (!Array.isArray(value)) return []
+    const allowAppId = this.allowedSensitiveFields.has('appId')
+    const allowName = this.allowedSensitiveFields.has('memberName')
+
+    return value.flatMap(entry => {
+      if (!entry || typeof entry !== 'object') return []
+      const item = entry as Record<string, unknown>
+      const out: Record<string, unknown> = {}
+      if (allowAppId && typeof item.appId === 'string') out.appId = item.appId
+      if (allowName && typeof item.memberName === 'string') out.memberName = item.memberName
+      if (typeof item.isLead === 'boolean') out.isLead = item.isLead
+      if (item.memberType === 'digital_human' || item.memberType === 'system_coordinator') {
+        out.memberType = item.memberType
+      }
+      return Object.keys(out).length > 0 ? [out] : []
+    })
   }
 
   /**

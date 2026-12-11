@@ -20,8 +20,11 @@ vi.mock('../../../../src/main/services/agent/engine-routing', () => ({
   resolveConversationEngine: async () => m.engineId,
   prepareConversationContinuation: (_spaceId: string, _conversationId: string, conversation: { sessionId?: string }, _engine: unknown, options?: { legacySessionId?: string }) => ({ engineId: 'halo', engineState: {}, resumeSessionId: options?.legacySessionId ?? conversation?.sessionId }),
 }))
-vi.mock('../../../../src/main/foundation/config.service', () => ({ getConfig: () => ({ agent: {} }) }))
+vi.mock('../../../../src/main/foundation/config.service', () => ({
+  getHaloDir: () => '/tmp/halo-test',
+  isProjectMcpEnabled: () => false, getConfig: () => ({ agent: {} }) }))
 vi.mock('../../../../src/main/services/conversation.service', () => ({
+  onConversationDeleted: vi.fn(),
   addMessage: m.addMessage,
   updateMessageById: vi.fn(),
   getConversation: m.getConversation,
@@ -50,6 +53,8 @@ vi.mock('../../../../src/main/services/agent/helpers', () => ({
 }))
 vi.mock('../../../../src/main/services/agent/events', () => ({ emitHumanRequest: vi.fn(), emitAgentEvent: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/session-manager', () => ({
+  hasDispatchedTurn: () => false,
+  v2Sessions: new Map(),
   getSessionEngineId: () => undefined, isSessionBusy: () => false,
   acquireV2Session: m.acquireV2Session,
   closeV2Session: vi.fn(),

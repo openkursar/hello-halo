@@ -11,6 +11,7 @@ export interface ToolsetExecutionOptions {
   allowDangerouslySkipPermissions?: boolean
   allowedTools?: string[]
   disallowedTools?: string[]
+  disabledMcpTools?: Record<string, string[]>
   mcpServerNames: string[]
 }
 

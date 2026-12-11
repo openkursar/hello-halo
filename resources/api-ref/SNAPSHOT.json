@@ -1,8 +1,8 @@
 {
   "totalRoutes": 372,
   "expose": {
-    "ai": 216,
-    "wrapped": 11,
+    "ai": 217,
+    "wrapped": 10,
     "internal": 145,
     "unlabeled": 0
   },

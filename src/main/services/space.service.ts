@@ -890,6 +890,13 @@ export async function reorderSpaces(spaceIds: string[]): Promise<Space[]> {
   return listSpaces()
 }
 
+/** User-selected project folder, including legacy spaces stored directly in that folder. */
+export function getProjectWorkingDir(spaceId: string): string | undefined {
+  const entry = getRegistry().get(spaceId)
+  if (!entry || entry.isTemp) return
+  return entry.workingDir ?? (!entry.path.startsWith(`${getSpacesDir()}${sep}`) ? entry.path : undefined)
+}
+
 /**
  * Update space preferences (layout settings, etc.).
  * Only writes meta.json — does NOT write index (preferences are not in the index).

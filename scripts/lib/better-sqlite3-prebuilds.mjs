@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import machoDeployment from './macho-deployment-target.cjs'
+import linuxElf from './linux-elf.cjs'
 
 const { validateMacOSDeploymentTarget } = machoDeployment
 
@@ -9,6 +10,7 @@ export const BETTER_SQLITE3_TARGETS = {
   'mac-x64': { platform: 'darwin', arch: 'x64' },
   win: { platform: 'win32', arch: 'x64' },
   linux: { platform: 'linux', arch: 'x64' },
+  'linux-arm64': { platform: 'linux', arch: 'arm64' },
 }
 
 export function getBetterSqlite3PrebuildPath(projectRoot, target) {
@@ -28,8 +30,7 @@ export function validateBetterSqlite3Prebuild(filePath, target) {
       const cpu = target.arch === 'arm64' ? 0x0100000c : 0x01000007
       matches = header.readUInt32LE(0) === 0xfeedfacf && header.readUInt32LE(4) === cpu
     } else if (target.platform === 'linux') {
-      matches = header.subarray(0, 4).toString('hex') === '7f454c46' &&
-        header[4] === 2 && header[5] === 1 && header.readUInt16LE(18) === 62
+      matches = header.readUInt16LE(16) === 3 && linuxElf.linuxElfArch(header) === target.arch
     } else if (target.platform === 'win32') {
       const signature = Buffer.alloc(6)
       fs.readSync(fd, signature, 0, signature.length, header.readUInt32LE(0x3c))

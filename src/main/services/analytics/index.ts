@@ -26,6 +26,7 @@ export {
   type AnalyticsEventName,
   type AnalyticsConfig,
   type AnalyticsProvider,
+  type AnalyticsPurpose,
   type UserContext
 } from './types'
 

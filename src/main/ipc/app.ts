@@ -694,7 +694,7 @@ export function registerAppHandlers(): void {
     appChatSend: async (request: AppChatRequest) => {
       try {
         // Built field by field, exactly as the HTTP route does: identity is derived, never taken.
-        const built = toAppChatRequest(request?.appId, request)
+        const built = toAppChatRequest(request?.appId, request, 'desktop')
         if (!built.ok) {
           console.warn(`[AppIPC] app:chat-send refused: appId=${request?.appId} ${built.error}`)
           return { success: false, error: built.error }
@@ -762,7 +762,7 @@ export function registerAppHandlers(): void {
         }
         const target = resolveUserInjectTarget(input.appId, input.conversationId)
         if (!target.ok) return { success: false, error: target.error }
-        const outcome = await injectIntoAppChatWhenLive(target.conversationId, message, { source: 'injection' }, references.references, input.images)
+        const outcome = await injectIntoAppChatWhenLive(target.conversationId, message, { source: 'injection' }, references.references, input.images, 'desktop')
         if (outcome === 'refused') return { success: false, error: 'The running turn could not accept this addition. Your message has not been sent.' }
         console.log(`[AppIPC] app:chat-inject: appId=${input.appId} conversationId=${input.conversationId} outcome=${outcome}`)
         return { success: true, data: appChatAdditionResult(outcome, target.conversationId) }
@@ -1140,7 +1140,7 @@ export function registerAppHandlers(): void {
     // space resource rail) that have a space, not a digital human, in hand.
     appListAvailableSkillsForSpace: async (spaceId: string) => {
       try {
-        return { success: true, data: listAvailableSkills(spaceId) }
+        return { success: true, data: listAvailableSkills(spaceId, true) }
       } catch (error: unknown) {
         const err = error as Error
         console.error('[AppIPC] app:list-available-skills-for-space error:', err.message)

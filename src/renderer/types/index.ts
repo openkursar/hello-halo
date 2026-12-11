@@ -165,6 +165,8 @@ export interface AgentConfig {
   codexRuntime?: RuntimeConfig;
   configDirMode?: 'halo' | 'cc' | 'custom';  // Claude CLI config directory mode
   customConfigDir?: string;  // Custom config dir path (when configDirMode === 'custom')
+  includeClaudePluginSkills?: boolean;
+  includeProjectMcp?: boolean;
   enableDigitalHumans?: boolean; // Enable Digital Humans MCP tools (automation app management)
   enableConversationInterop?: boolean; // Master switch for Cross-Conversation Interop (conversation_read/conversation_send). Undefined/true = on.
   enableConversationSend?: boolean; // Sub-switch, only meaningful when enableConversationInterop is on: false = read-only (no conversation_send)

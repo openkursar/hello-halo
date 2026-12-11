@@ -6,8 +6,8 @@ export function registerSkillsHandlers(): void {
   registerRpcHandlers(
     skillsRpc,
     {
-      skillsList: (input) => skillsController.listSkills(input),
-      skillsRead: (input) => skillsController.readSkill(input),
+      skillsList: (input) => skillsController.listSkills(input, true),
+      skillsRead: (input) => skillsController.readSkill(input, true),
       skillsSave: (input) => skillsController.saveSkill(input),
       skillsImport: (input) => skillsController.importSkill(input),
       skillsSetEnabled: (input) => skillsController.setSkillEnabled(input),

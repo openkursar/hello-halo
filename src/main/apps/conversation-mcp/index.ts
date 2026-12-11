@@ -25,9 +25,10 @@ import { truncateUtf16Safe } from '../runtime/text-truncate'
 import { validateAppSpec } from '../spec'
 import { listLoadableSkills, normalizeSkillDependencies } from '../skill-discovery'
 import {
-  createFailureHint, notInstalledSkillsNote, prepareCreatedSkills, reviewUpdatedSkills, undeclaredSkillsNote, unknownSkillsNote,
-} from './skill-dependencies'
-import { findSkillListing, installRequiredSkills } from '../../store'
+  createFailureHint, notInstalledSkillsNote, reviewUpdatedSkills, undeclaredSkillsNote, unknownSkillsNote,
+} from '../skill-dependencies'
+import { createAutomationWithSkills, SkillDependencyInstallError } from '../automation-creation'
+import { findSkillListing } from '../../store'
 import { CREATE_GUIDE_PATH } from '../../services/official-docs-mcp'
 import { createSkillManagementTool } from './skill-tools'
 
@@ -204,38 +205,11 @@ function buildTools(spaceId: string, guideConsulted: () => boolean) {
           return textResult('Spec validation failed: type must be "automation".', true)
         }
 
-        const prepared = prepareCreatedSkills(validatedSpec, listLoadableSkills(spaceId, manager))
-        validatedSpec = prepared.spec
-        const { toInstall, undeclared } = prepared
-
-        const appId = await manager.install(spaceId, validatedSpec, {})
-
-        // Dependency failure rolls back the app — never leave a partial install.
-        // Skills this space already loads need no install, and a local-only one
-        // has no store listing to install from.
-        try {
-          await installRequiredSkills({ ...validatedSpec, requires: { ...validatedSpec.requires, skills: toInstall } }, spaceId)
-        } catch (depErr) {
-          try {
-            // deleteApp() only accepts 'uninstalled' apps — soft-delete first
-            await manager.uninstall(appId, { reason: 'system' })
-            await manager.deleteApp(appId)
-          } catch { /* rollback is best-effort; the original error matters more */ }
-          const hint = createFailureHint(toInstall, id => findSkillListing(id) !== null)
-          return textResult(`App creation failed: ${(depErr as Error).message}${hint}`, true)
-        }
-
-        let activationWarning = ''
-        const runtime = getAppRuntime()
-        if (runtime) {
-          try {
-            await runtime.activate(appId)
-          } catch (e) {
-            activationWarning = ` Warning: activation failed: ${(e as Error).message}`
-          }
-        }
-
-        return textResult(`App created successfully. ID: ${appId}.${undeclaredSkillsNote(undeclared)}${activationWarning}`)
+        const created = await createAutomationWithSkills(manager, spaceId, validatedSpec)
+        const activationWarning = created.activationWarning
+          ? ` Warning: activation failed: ${created.activationWarning}`
+          : ''
+        return textResult(`App created successfully. ID: ${created.appId}.${undeclaredSkillsNote(created.undeclared)}${activationWarning}`)
       } catch (e) {
         if (e instanceof AppAlreadyInstalledError) {
           return textResult(
@@ -243,6 +217,10 @@ function buildTools(spaceId: string, guideConsulted: () => boolean) {
             `Ask the user whether to uninstall the existing one first, or pick a different name before retrying.`,
             true
           )
+        }
+        if (e instanceof SkillDependencyInstallError) {
+          const hint = createFailureHint(e.toInstall, id => findSkillListing(id) !== null)
+          return textResult(`App creation failed: ${e.message}${hint}`, true)
         }
         return textResult(`Error creating app: ${(e as Error).message}`, true)
       }

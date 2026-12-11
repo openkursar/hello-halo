@@ -23,7 +23,7 @@ import type { TranscriptMessage } from '../../../shared/types/transcript'
 import { buildTeamSessionKey } from '../../../shared/apps/team-types'
 import { buildTeamChatKey } from '../../../shared/apps/im-keys'
 import { getAppManager } from '../manager'
-import { getTeamService, getTeamStore } from '../team'
+import { getTeamService, getTeamStore, reportingTeamName } from '../team'
 import { getActiveTeamRuntime } from './team'
 import { resolveTeamBacking, type TeamBacking } from './im-team-session'
 import {
@@ -44,6 +44,7 @@ import { isOwnerUnbound, receivesImQuestions, replyScopeCovers, resolveImPermiss
 import { setImStreamHandle, getImStreamHandle, clearImStreamHandle } from './im-stream-registry'
 import { analytics } from '../../services/analytics/analytics.service'
 import { AnalyticsEvents } from '../../services/analytics/types'
+import { trackDigitalHumanCommunication } from '../../services/analytics/team-events'
 import { truncateUtf16Safe } from './text-truncate'
 import type { AppChatTurnEnding } from './turn-ending'
 import { imErrorReply, imTurnReply } from './im-error-reply'
@@ -256,6 +257,8 @@ interface SupplementEntry {
   instanceId: string
   identity: string
   humanInput: ImHumanInput
+  /** One logical message's identity, retained across buffering. */
+  messageId: string
   /** Taken back after a stop: its record already stands where it first arrived. */
   inputRecorded?: boolean
   recordedInputIds?: readonly string[]
@@ -946,13 +949,32 @@ export async function dispatchInboundMessage(
     return
   }
   const acceptedInput = humanInput
+  const imMessageId = randomUUID()
+  const teamName = teamBacking ? reportingTeamName(teamBacking.teamId) : undefined
+  // Counted once the receiver's mailbox accepts this original message, before
+  // any busy-window merge. The platform is the channel; the entry is IM.
+  const reportConsultation = (): void => {
+    trackDigitalHumanCommunication({
+      messageId: imMessageId,
+      scope: teamBacking ? 'team' : 'standalone',
+      ...(teamBacking ? { teamId: teamBacking.teamId } : {}),
+      ...(teamName ? { teamName } : {}),
+      senderType: 'human',
+      recipientType: 'digital_human',
+      recipientAppId: app.id,
+      ...(!teamBacking && app.spec.name ? { recipientAppName: app.spec.name } : {}),
+      channel: 'im',
+      imProvider: msg.channel,
+      messageKind: 'message',
+    })
+  }
 
   // ── Supplement buffering (busy → buffer, flush after generation ends) ──
   // "Busy" covers an autonomous turn too: starting a round while one is running
   // would let that turn claim this message's round and answer the wrong thing.
   if (!options.skipBusyCheck && isAppChatConversationGenerating(conversationId)) {
     const permission = resolveImPermission(instanceCfg, msg.from, msg.fromName ?? msg.from)
-    const entry: SupplementEntry = { msg, reply, appId, instanceId, identity: appChatMessageIdentity(permission), humanInput: acceptedInput }
+    const entry: SupplementEntry = { msg, reply, appId, instanceId, identity: appChatMessageIdentity(permission), humanInput: acceptedInput, messageId: imMessageId }
     const buffer = supplementBuffers.get(conversationId) ?? []
     buffer.push(entry)
     supplementBuffers.set(conversationId, buffer)
@@ -966,6 +988,7 @@ export async function dispatchInboundMessage(
       await reply.send('This conversation has too many pending messages. Please try again shortly.')
       return
     }
+    reportConsultation()
 
     // Ack via proactive push (non-fatal)
     const ackInstance = channelManager?.getInstance(instanceId)
@@ -1145,7 +1168,7 @@ export async function dispatchInboundMessage(
   // A person's stop held this message back before the engine got it.
   const handBack = (records: readonly TranscriptMessage[], inputIds?: readonly (string | undefined)[]): void => {
     if (options.onHeldBack) options.onHeldBack(records, inputIds)
-    else handBackSupplements(conversationId, [{ msg, reply, appId, instanceId, identity: appChatMessageIdentity(imPermission), humanInput: acceptedInput }], records, inputIds)
+    else handBackSupplements(conversationId, [{ msg, reply, appId, instanceId, identity: appChatMessageIdentity(imPermission), humanInput: acceptedInput, messageId: imMessageId }], records, inputIds)
   }
 
   // Listener startup may await; the existing hold keeps supplements and stop/clear safe.
@@ -1191,6 +1214,9 @@ export async function dispatchInboundMessage(
     await sendAppChatMessage({
       humanInput: true,
       collaborationRequestId: acceptedInput.requestId,
+      messageId: imMessageId,
+      // A merged flush already counted each original message when it was buffered.
+      ...(!options.skipBusyCheck ? { onAdmitted: reportConsultation } : {}),
       turnStart,
       onSessionRetired: options.onSessionRetired,
       onHeldBack: handBack,
@@ -1281,7 +1307,21 @@ export async function dispatchInboundMessage(
         const sendFn = reply.streaming
           ? () => reply.streaming!.finish(replyText)
           : () => reply.send(replyText)
-        sendFn().catch((err: Error) => {
+        sendFn().then(() => {
+          // One reply per logical message, counted only once the platform accepted it.
+          trackDigitalHumanCommunication({
+            messageId: randomUUID(),
+            scope: teamBacking ? 'team' : 'standalone',
+            ...(teamBacking ? { teamId: teamBacking.teamId } : {}),
+            ...(teamName ? { teamName } : {}),
+            senderType: 'digital_human',
+            recipientType: 'human',
+            senderAppId: app.id,
+            channel: 'im',
+            imProvider: msg.channel,
+            messageKind: 'reply',
+          })
+        }).catch((err: Error) => {
           console.error(
             `${LOG_TAG} Reply failed: channel=${reply.channel}, chatId=${reply.chatId}`,
             err

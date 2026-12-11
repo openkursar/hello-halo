@@ -5,6 +5,7 @@ import { loadBinding, nativeError, parseNativeValue, stringifyNativeValue, type 
 import { runPublic } from './operation.js';
 import { registerNativeTool } from './tool-identities.js';
 import { toolAuthority } from './tool-authority.js';
+import { mcpToolRegistration } from './mcp-tool-identities.js';
 
 interface Descriptor { name: string; description: string; inputSchema: Record<string, unknown>; permissionLevel: Tool['permissionLevel'];
   requiresUserInteraction?: boolean; concurrencySafe: boolean; freshInstance: boolean }
@@ -72,7 +73,15 @@ function factoriesForTools(): (() => Tool)[] {
 }
 export function getAllTools(): Tool[] { return factoriesForTools().map(create => create()); }
 export function filterTools(allTools: Tool[], options?: { allowedTools?: string[]; disallowedTools?: string[] }): Tool[] {
-  const receipt = parseNativeValue(loadBinding().nativeValue('tools.filter', stringifyNativeValue([allTools.map(tool => tool.name), options]))) as { sameArray: boolean; indices: number[] };
+  const text = (value: string) => /[\uD800-\uDFFF]/u.test(value)
+    ? Array.from({ length: value.length }, (_, index) => value.charCodeAt(index)) : value;
+  const identities = options?.disallowedTools?.length ? allTools.map(tool => {
+    const source = tool.mcpSource;
+    if (!source) return undefined;
+    const registeredServer: unknown = mcpToolRegistration(tool)?.descriptor.nativeMcp.serverName;
+    return [text(typeof registeredServer === 'string' ? registeredServer : source.server), text(source.name)];
+  }) : undefined;
+  const receipt = parseNativeValue(loadBinding().nativeValue('tools.filter', stringifyNativeValue([allTools.map(tool => tool.name), options, identities]))) as { sameArray: boolean; indices: number[] };
   return receipt.sameArray ? allTools : receipt.indices.map(index => allTools[index]);
 }
 export function findToolByName(tools: Tool[], name: string): Tool | undefined {

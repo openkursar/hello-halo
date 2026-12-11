@@ -73,6 +73,29 @@ scenarios:
     notes:
       en: Synthetic local OAuth-shaped traffic verifies browser semantics, not Google account login or a provider's anti-abuse decisions. Restricted-domain redirect and named-window retarget enforcement retain separate regression obligations.
       zh: 本地模拟 OAuth 流量验证浏览器语义，不代表 Google 账号登录或服务商风控结果；受限域重定向及命名窗口重定向仍需独立回归验证。
+  - id: browser.login.close
+    title:
+      en: Choose whether to discard unsaved work in a visible website popup
+      zh: 关闭可见网站弹窗时选择是否丢弃未保存的内容
+    verifies: [popup]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: integration
+    mode: none
+    automation: automated
+    steps:
+      - Attempt to navigate inside a native website popup whose page warns about unsaved edits.
+      - Close the popup, request close again before answering, and use the original browser page while the answer is pending. Stay, then close again and leave.
+      - Close a clean popup. With another close decision pending, navigate to a new document after the site no longer needs to protect the draft; then deliver an overdue Leave answer.
+      - Close the owning page of a popup while its close prompt is pending, then deliver an overdue Leave answer.
+    expected:
+      - A website navigation veto keeps the draft in its original popup and does not open a close prompt.
+      - The original page responds during the decision, and repeated close requests do not add prompts. Staying retains the editable draft; leaving closes its popup. The clean popup closes without a prompt.
+      - Navigating to a different document cancels the outstanding decision; an overdue answer does not close the new document.
+      - Closing the owning page releases its popup and cancels the outstanding decision; an overdue answer has no effect on another browser page.
+    notes:
+      en: Uses real Electron windows, website beforeunload, and a production Halo browser request while the popup answer is pending. The test supplies the operating system dialog result; native rendering and physical button clicks are not verified.
+      zh: 使用真实 Electron 窗口及网页 beforeunload 事件，并在等待弹窗决定时调用 Halo 的实际浏览请求。测试代为回答系统对话框，不验证系统绘制或实际点击按钮。
   - id: browser.login.google
     title:
       en: Complete a Google login on an authorized test account

@@ -27,7 +27,8 @@ vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld: (name: string, api: Record<string, (input: unknown) => Promise<RpcResponse>>) => exposed.set(name, api) },
   webUtils: { getPathForFile: vi.fn() },
 }))
-vi.mock('../../../src/main/apps/skills', () => ({ getSkillLibrary: () => library }))
+vi.mock('../../../src/main/apps/skills', () => ({
+  claudePluginSnapshotRoot: () => '/tmp/halo-test/plugin-skills', getSkillLibrary: () => library }))
 vi.mock('../../../src/main/services/security-policy', () => ({ isCredentialAtRestSafe: () => false }))
 
 import { registerSkillsHandlers } from '../../../src/main/ipc/skills'
@@ -114,9 +115,10 @@ describe('skills transport', () => {
     expect(invoke).toHaveBeenCalledWith(skillsRpc[method].channel, input)
     expect(invoke).toHaveBeenCalledTimes(1)
     expect(library[serviceMethod]).toHaveBeenCalledTimes(1)
-    expect(library[serviceMethod]).toHaveBeenCalledWith(method === 'skillsImport'
-      ? { spaceId: null, requestId: 'request_123', spec: validateAppSpec(SPEC) }
-      : input)
+    const desktop = method === 'skillsList' || method === 'skillsRead'
+    expect(library[serviceMethod]).toHaveBeenCalledWith(
+      method === 'skillsImport' ? { spaceId: null, requestId: 'request_123', spec: validateAppSpec(SPEC) } : input,
+      ...(desktop ? [true] : []))
     expect(response).toEqual({ success: true, data: library[serviceMethod].mock.results[0].value })
   })
 
@@ -126,7 +128,12 @@ describe('skills transport', () => {
     expect(http.status).toBe(200)
     expect(http.body).toEqual(JSON.parse(JSON.stringify(ipc)))
     expect(library[serviceMethod]).toHaveBeenCalledTimes(2)
-    expect(library[serviceMethod].mock.calls[1]).toEqual(library[serviceMethod].mock.calls[0])
+    const expected = method === 'skillsImport'
+      ? { spaceId: null, requestId: 'request_123', spec: validateAppSpec(SPEC) }
+      : input
+    const desktop = method === 'skillsList' || method === 'skillsRead'
+    expect(library[serviceMethod].mock.calls[0]).toEqual([expected, ...(desktop ? [true] : [])])
+    expect(library[serviceMethod].mock.calls[1]).toEqual([expected, ...(desktop ? [false] : [])])
   })
 
   it.each(REQUESTS)('%s cannot be reached remotely without the existing bearer authorization', async (_method, serviceMethod, path, input) => {

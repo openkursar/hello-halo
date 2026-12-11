@@ -17,7 +17,7 @@
  */
 
 import { hasLiveTurn, sendIntoLiveTurn } from '../../services/agent/live-turn'
-import { createHash } from 'crypto'
+import { createHash, randomUUID } from 'crypto'
 import { formatReferencesBlock, type StopReason, type V2SessionLease } from '../../services/agent'
 import type { TranscriptMessage, TranscriptProvenance } from '../../../shared/types/transcript'
 import type { ContentReference } from '../../../shared/types/content-reference'
@@ -29,6 +29,8 @@ import { createTurnGate } from '../../platform/turn-gate'
 import { pendingWorkspaceChange } from './workspace-admission'
 import { parseAppChatKey, parseNativeChatKey, parseTeamSessionKey } from '../../../shared/apps/im-keys'
 import { hasActiveAppChatRound, onAppChatRoundChange, peekAppChatSink, type PreparedAppChatInput } from './app-chat-sink'
+import { reportingTeamName } from '../team'
+import { trackDigitalHumanCommunication } from '../../services/analytics/team-events'
 
 const LOG_TAG = '[AppChatLiveTurn]'
 
@@ -503,7 +505,8 @@ export async function injectIntoAppChatWhenLive(
   text: string,
   provenance?: TranscriptProvenance,
   references?: ContentReference[],
-  images?: ImageAttachment[]
+  images?: ImageAttachment[],
+  clientChannel: 'desktop' | 'remote_web' | 'mobile_app' | 'http_api' = 'http_api'
 ): Promise<AppChatAdditionOutcome> {
   if (!hasLiveTurn(conversationId) && isAppChatConversationGenerating(conversationId)) {
     console.log(`${LOG_TAG} Waiting for the turn of ${conversationId} to begin before adding to it`)
@@ -527,7 +530,32 @@ export async function injectIntoAppChatWhenLive(
       return 'stopped'
     }
   }
-  if (ownerAdditions.tryDeliverLive(conversationId, { text, provenance, references, images })) return 'delivered'
-  if (!isAppChatConversationGenerating(conversationId)) return 'no_turn'
-  return appChatTurnServesOther(conversationId) ? 'after_turn' : 'refused'
+  if (!ownerAdditions.tryDeliverLive(conversationId, { text, provenance, references, images })) {
+    if (!isAppChatConversationGenerating(conversationId)) return 'no_turn'
+    return appChatTurnServesOther(conversationId) ? 'after_turn' : 'refused'
+  }
+
+  // A real-time addition is its own original user message.
+  const team = parseTeamSessionKey(conversationId)
+  const appId = team?.appId ?? parseAppChatKey(conversationId)?.appId ?? parseNativeChatKey(conversationId)?.appId
+  if (appId) {
+    try {
+      const teamName = team ? reportingTeamName(team.teamId) : undefined
+      trackDigitalHumanCommunication({
+        messageId: randomUUID(),
+        scope: team ? 'team' : 'standalone',
+        ...(team ? { teamId: team.teamId } : {}),
+        ...(teamName ? { teamName } : {}),
+        senderType: clientChannel === 'http_api' ? 'api_client' : 'human',
+        recipientType: 'digital_human',
+        recipientAppId: appId,
+        channel: clientChannel,
+        messageKind: 'message',
+      })
+    } catch (error) {
+      // The addition is already delivered; reporting must not turn it into a failure.
+      console.warn(`${LOG_TAG} Could not record the added message:`, error)
+    }
+  }
+  return 'delivered'
 }

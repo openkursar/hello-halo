@@ -813,6 +813,8 @@ interface HaloConfig {
     maxTurnsDefaultUpgraded?: boolean
     configDirMode?: 'halo' | 'cc' | 'custom'
     customConfigDir?: string
+    includeClaudePluginSkills?: boolean
+    includeProjectMcp?: boolean
     /** Default for new work; an absent legacy choice uses Halo. */
     sdkEngine?: 'anthropic' | 'halo' | 'codex' | 'dsh'
     /** Default that legacy sessions used before the first live default-engine change. */
@@ -1439,12 +1441,20 @@ let configReadFailed = false
 /** Failed reads of an existing config.json since startup; never decreases. */
 let configReadFailures = 0
 
+let projectMcpEnabled = false
+
+/** Current project MCP opt-in, refreshed by ordinary config reads and persisted writes. */
+export function isProjectMcpEnabled(): boolean {
+  return projectMcpEnabled
+}
+
 // Get configuration
 export function getConfig(): HaloConfig {
   const configPath = getConfigPath()
 
   if (!existsSync(configPath)) {
     configReadFailed = false
+    projectMcpEnabled = false
     syncSourceCredentialsGenerations(DEFAULT_CONFIG.aiSources)
     return DEFAULT_CONFIG
   }
@@ -1499,9 +1509,11 @@ export function getConfig(): HaloConfig {
     }
     configReadFailed = false
     syncSourceCredentialsGenerations(aiSources)
+    projectMcpEnabled = merged.agent?.includeProjectMcp === true
     return merged
   } catch (error) {
     configReadFailed = true
+    projectMcpEnabled = false
     configReadFailures++
     console.error('Failed to read config:', error)
     return DEFAULT_CONFIG
@@ -1672,6 +1684,7 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
   const tmpPath = `${configPath}.tmp`
   writeFileSync(tmpPath, JSON.stringify(toWrite, null, 2))
   renameSync(tmpPath, configPath)
+  projectMcpEnabled = newConfig.agent?.includeProjectMcp === true
 
   if (config.aiSources !== undefined) {
     for (const handler of aiSourcesConfigChangeHandlers) {

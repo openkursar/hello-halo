@@ -24,6 +24,11 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import * as engineSelection from '../../../../src/main/apps/runtime/engine-selection'
 
+const { track } = vi.hoisted(() => ({ track: vi.fn() }))
+vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
+  analytics: { track },
+}))
+
 // ── Agent SDK + electron-touching dependencies (mirrors runtime.test.ts) ──
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
   unstable_v2_createSession: vi.fn(),
@@ -162,6 +167,7 @@ vi.mock('../../../../src/main/services/agent', async () => ({
   ...(await vi.importActual('../../../../src/main/services/agent/engine-handoff')),
   ...(await import('../../../../src/main/services/agent/execution')),
   ...(await vi.importActual('../../../../src/main/services/agent/working-dir')),
+  ...(await vi.importActual('../../../../src/main/services/agent/model-call-telemetry')),
   waitForSessionCleanup: vi.fn((await vi.importActual<typeof import('../../../../src/main/services/agent/space-maintenance')>(
     '../../../../src/main/services/agent/space-maintenance',
   )).waitForSessionCleanup),
@@ -413,6 +419,47 @@ function assistantReport(): SdkMessage {
       ],
     },
   }
+}
+
+function assistantCall(id: string, text = 'working', model?: string): SdkMessage {
+  return {
+    type: 'assistant',
+    message: {
+      id,
+      ...(model ? { model } : {}),
+      usage: { input_tokens: 10, output_tokens: 2 },
+      content: [{ type: 'text', text }],
+    },
+  }
+}
+
+function assistantReportOn(id: string): SdkMessage {
+  return {
+    type: 'assistant',
+    message: {
+      id,
+      content: [
+        { type: 'text', text: 'All done.' },
+        { type: 'tool_use', name: 'mcp__halo-report__report_to_user', input: {} },
+      ],
+    },
+  }
+}
+
+const resultOk: SdkMessage = {
+  type: 'result',
+  subtype: 'success',
+  is_error: false,
+  result: 'done',
+  session_id: 's',
+}
+
+const resultError: SdkMessage = {
+  type: 'result',
+  subtype: 'error_during_execution',
+  is_error: true,
+  result: 'boom: detail',
+  session_id: 's',
 }
 
 function systemInit(sessionId = 'cc-session-xyz'): SdkMessage {
@@ -1821,5 +1868,83 @@ describe('executeRun — live input continuations', () => {
     })
     const writer = vi.mocked(openSessionWriter).mock.results[0].value
     expect(vi.mocked(writer.writeTrigger).mock.calls.map((call: unknown[]) => call[0])).toEqual(['first event', 'second event'])
+  })
+})
+
+describe('executeRun — model call telemetry', () => {
+  function invocations() {
+    return track.mock.calls
+      .filter(([name]) => name === 'llm.invocation')
+      .map(([, properties]) => properties as Record<string, unknown>)
+  }
+
+  it('reports one invocation per model call with the engine, app, session and model', async () => {
+    track.mockClear()
+    nextSession = new FakeSession({
+      script: [
+        systemInit('engine-session'),
+        assistantCall('call-1', 'working', 'run-model'),
+        assistantCall('call-2', 'working', 'run-model'),
+        assistantReportOn('call-2'),
+        resultOk,
+      ],
+    })
+
+    const result = await executeRun({
+      app: makeApp({ userOverrides: { engineId: 'dsh' } }),
+      trigger: baseTrigger,
+      store: makeStore(),
+      memory: makeMemory(),
+    })
+
+    expect(result.outcome).toBe('useful')
+    const events = invocations()
+    expect(events).toHaveLength(2)
+    expect(events[0]).toMatchObject({
+      source: 'app-run', appId: 'app-1', engine: 'dsh', status: 'ok',
+      modelName: 'run-model', conversationId: expect.stringMatching(/^app-run-/),
+    })
+    expect(events[1]).toMatchObject({
+      source: 'app-run', appId: 'app-1', engine: 'dsh', status: 'ok',
+      modelName: 'run-model', conversationId: expect.stringMatching(/^app-run-/),
+    })
+  })
+
+  it('reports exactly one error when the turn failed before any successful call', async () => {
+    track.mockClear()
+    nextSession = new FakeSession({ script: [systemInit(), resultError] })
+
+    const result = await executeRun({
+      app: makeApp({ userOverrides: { engineId: 'dsh' } }),
+      trigger: baseTrigger,
+      store: makeStore(),
+      memory: makeMemory(),
+    })
+
+    expect(result.outcome).toBe('error')
+    const events = invocations()
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      source: 'app-run', appId: 'app-1', engine: 'dsh', status: 'error', errorCode: 'boom',
+      conversationId: expect.stringMatching(/^app-run-/),
+    })
+  })
+
+  it('does not add an error when a call succeeded before the turn failed', async () => {
+    track.mockClear()
+    nextSession = new FakeSession({
+      script: [systemInit(), assistantCall('call-1', 'working', 'run-model'), resultError],
+    })
+
+    await executeRun({
+      app: makeApp({ userOverrides: { engineId: 'dsh' } }),
+      trigger: baseTrigger,
+      store: makeStore(),
+      memory: makeMemory(),
+    })
+
+    const events = invocations()
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({ status: 'ok', modelName: 'run-model' })
   })
 })

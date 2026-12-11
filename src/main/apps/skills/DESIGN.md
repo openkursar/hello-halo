@@ -7,10 +7,9 @@ It does not create engine sessions or own digital-human execution.
 
 ## Sources and authority
 
-Every skill is a file in the user's `.agents/skills` of its scope, with existing
-`.claude/skills` and command-file compatibility; there is no Halo-private skill
-folder. Only preferences and references are retained for discovered files, not
-their instruction bodies. Store, bundled and built-in skill records keep their
+Ordinary skills are files in the user's `.agents/skills` of their scope, with
+existing `.claude/skills` and command-file compatibility. Only preferences and
+references are retained for those discovered files, not their instruction bodies. Store, bundled and built-in skill records keep their
 package in App Manager and are written to the same folders, named by command
 name, and never over a skill that already stands there. Their `spec.name` is a
 command identity, not an ownership proof. Records found under the retired
@@ -24,6 +23,17 @@ provenance and completed migration. Personal external-file preferences use a
 small versioned per-file store in `services/skills`, shared with manager entry
 points so workspaces sharing a project share availability. No watcher or
 all-space disk scan is needed to maintain either.
+
+### Claude Code plugin instructions
+
+A desktop owner may opt in to read static instructions from supported, enabled
+Claude Code user plugins. The first Halo SDK initialization for each conversation
+captures the available instructions; the skill library shows the latest discovery.
+No scan runs for disabled sources or when browsing the library. Local copies are
+content-addressed: later discoveries reuse unchanged files and never replace files
+used by earlier conversations. Plugin integration code and supporting files are
+not imported. Plugin skills are read-only, Halo SDK-only and excluded from guest
+and borrowed contexts.
 
 ## Public operations
 

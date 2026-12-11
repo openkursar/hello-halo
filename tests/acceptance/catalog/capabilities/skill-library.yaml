@@ -14,6 +14,7 @@ promises:
   precedence: Command identity determines grouping; workspace precedes global, then user files precede maintained content. Equal-rank distinct copies conflict rather than selecting by scan order; canonical aliases count once.
   transport: Supported desktop and remote management share host data and authorization, while host-only operations and host recycle-bin impact are explicit.
   cost: Skill management adds no always-on watcher, polling, unbounded cache, all-space scan or eager resource-body loading.
+  claude-plugins: The desktop owner can opt in to automatically load supported instructions in new conversations from installed, enabled Claude Code user plugins. The library labels the source and does not edit it. New Halo SDK sessions can use the instructions without executing plugin integration code or granting access to plugin resources.
 scenarios:
   - id: capabilities.skill-library.sources
     title: Find every current-scope source through grouped cards and search
@@ -84,6 +85,38 @@ scenarios:
     expected:
       - Both clients reflect the same host files and authorization; upload never treats client paths as host paths and file-access reach is unchanged.
       - Host folder/editor actions explain remote limitations; trash names the host computer. Names, scope pills, quick actions, detail content, errors and empty states remain readable and reachable without raw paths or technical warnings in the ordinary list. Any location needed for a file operation remains accessible in that operation's context.
+  - id: capabilities.skill-library.claude-plugins
+    title: Reuse enabled Claude Code plugin instructions without installing or executing a plugin
+    verifies: [claude-plugins, sources]
+    platforms: [darwin, win32, linux]
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - In desktop Settings → Advanced, open the collapsed Claude Code compatibility section, enable plugin skills and start a conversation. The Skills library's ordinary refresh does not scan Claude Code.
+      - Inspect the source and read-only detail in the library; change an existing command in the fixture and start a new conversation.
+      - Run the updated slash command in a fresh space conversation and load a plugin skill in a digital-human conversation.
+      - Disable plugin compatibility and check the library.
+    expected:
+      - Nothing is scanned when disabled or merely opening the library. Only supported instructions from the installed, enabled plugin appear.
+      - Source identifies the plugin and marketplace; editing is refused and Claude Code files are unchanged.
+      - The model sees the updated command with its arguments and selected skill body. Hook code does not run and supporting files are not imported.
+      - An existing conversation retains its original plugin instructions. Turning the setting off hides plugin entries from the library and leaves them out of new conversations.
+  - id: capabilities.skill-library.claude-plugins-guest
+    title: Do not lend Claude Code plugin instructions to a digital-human guest
+    verifies: [claude-plugins]
+    platforms: [darwin, win32, linux]
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - Load a supported plugin in a new conversation while signed in as the local owner, then send a request from a controlled IM guest whose policy contains matching current and legacy skill names.
+    expected:
+      - Neither the actual guest catalog nor an invocation nor the skill-management tool provides plugin instructions. The guest conversation still receives its scripted response.
   - id: capabilities.skill-library.cost
     title: Measure bounded discovery and cleanup with many unrelated workspaces
     verifies: [cost, scope]

@@ -7,7 +7,7 @@ import { loadBinding, nativeError, parseNativeValue, stringifyNativeValue } from
 let conventions: AgentConventions | undefined;
 const fields = ['skillCatalog', 'model', 'maxOutputTokens', 'contextWindow', 'maxTurns', 'maxBudgetUsd', 'modelPricing', 'cwd', 'env',
   'systemPrompt', 'promptProfile', 'ultraEffort', 'thinking', 'maxThinkingTokens', 'adaptiveThinking', 'effort', 'toolResultBudget', 'includePartialMessages',
-  'permissionMode', 'allowedTools', 'disallowedTools', 'toolDiscovery', 'fallbackModel', 'betas', 'taskBudget', 'additionalDirectories',
+  'permissionMode', 'allowedTools', 'disallowedTools', 'disabledMcpTools', 'toolDiscovery', 'fallbackModel', 'betas', 'taskBudget', 'additionalDirectories',
   'settingSources', 'conventions', 'toolCallingMode', 'turnEndChecks', 'harnessText'] as const;
 
 export function resolveQueryConfig(options: Options): QueryConfig {

@@ -5,7 +5,7 @@ import { isElectron } from '../../api/transport'
 import { useTranslation, getCurrentLanguage } from '../../i18n'
 import { useSkillActions } from '../../hooks/useSkillActions'
 import { useSkillInventory } from '../../hooks/useSkillInventory'
-import { selectedSkill, skillDisplay, skillInstructions } from '../../utils/skill-presentation'
+import { selectedSkill, skillDisplay, skillInstructions, skillSourceLabel } from '../../utils/skill-presentation'
 import { MarkdownRenderer } from '../chat/MarkdownRenderer'
 import { CapabilityStoreDialog } from './CapabilityStoreDialog'
 import { ExistingSkillDialog } from './ExistingSkillDialog'
@@ -41,7 +41,7 @@ function SkillRow({ group, spaceId, onOpen, onChanged }: { group: SkillGroup; sp
       <button onClick={() => setExpanded(value => !value)} aria-expanded={expanded} className="flex min-w-0 flex-1 items-center gap-1.5 text-left"><ChevronRight className={`h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform ${expanded ? 'rotate-90' : ''}`} /><span className="truncate text-sm text-foreground">{display.name}</span></button>
       {!copy.enabled && <span className="text-[11px] text-muted-foreground">{t('Disabled')}</span>}
       <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-secondary px-2 py-0.5 text-[11px] text-muted-foreground">{copy.scope === 'global' && <Globe className="h-3 w-3" />}{copy.scope === 'global' ? t('Global') : t('This workspace')}</span>
-      {isElectron() && (
+      {isElectron() && !copy.claudePlugin && (
         <button
           type="button"
           title={t('Open skill folder')}
@@ -56,6 +56,7 @@ function SkillRow({ group, spaceId, onOpen, onChanged }: { group: SkillGroup; sp
     </div>
     {actions.error && <p role="alert" className="px-3 pb-2 text-xs text-halo-error">{actions.error}</p>}
     {expanded && <div className="space-y-2.5 border-t border-border-faint px-3 pb-3 pt-2">
+      {copy.claudePlugin && <p className="break-words text-xs text-muted-foreground">{skillSourceLabel(copy, t)}</p>}
       <p className="text-xs leading-relaxed text-muted-foreground">{display.description}</p>
       {connections && <p className="break-words text-xs text-muted-foreground">{t('Required connections: {{names}}', { names: connections })}</p>}
       {failed ? <p className="text-xs text-halo-error">{t('Could not open this skill. Please try again.')}</p> : detail ? <div className="max-h-80 overflow-auto rounded-lg border border-border-soft bg-secondary/40 p-3 text-sm"><MarkdownRenderer content={body ?? ''} mode="static" /></div> : <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}

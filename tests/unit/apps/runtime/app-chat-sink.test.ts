@@ -282,6 +282,19 @@ describe('app-chat sink turn ownership', () => {
     expect(pushToChat).toHaveBeenCalledWith('room-1', 'background task finished', 'group')
   })
 
+  it('records whether the settling turn asked the user', async () => {
+    const sink = makeSink()
+    const round = sink.beginRound({})
+
+    sink.onTurnStart()
+    sink.noteAskedUser()
+    feedText(sink, 'Which option?')
+    sink.onTurnComplete(makeResult())
+
+    await expect(round.done).resolves.toBeUndefined()
+    expect(round.askedUser).toBe(true)
+  })
+
   it('settles a thinking-only round from result.finalContent when no text block was streamed', async () => {
     const sink = makeSink()
     const onReply = vi.fn()

@@ -74,7 +74,7 @@ describe('POST chat/inject', () => {
       const res = await post('/api/apps/app-1/chat/inject', { conversationId: 'app-chat:app-1', message: '', images })
       expect(res.status).toBe(200)
       expect(res.body).toEqual({ success: true, data: { delivered: outcome === 'delivered', ...(outcome === 'stopped' ? { stopped: true } : {}) } })
-      expect(injectIntoAppChat).toHaveBeenCalledWith('app-chat:app-1', '', { source: 'injection' }, undefined, images)
+      expect(injectIntoAppChat).toHaveBeenCalledWith('app-chat:app-1', '', { source: 'injection' }, undefined, images, 'http_api')
     })
   })
 
@@ -90,10 +90,21 @@ describe('POST chat/inject', () => {
     await withServer(async (post) => {
       const res = await post('/api/apps/app-1/chat/inject', { conversationId: 'app-chat:app-1', message: '  also this  ' })
       expect(res.body).toEqual({ success: true, data: { delivered: true } })
-      expect(injectIntoAppChat).toHaveBeenCalledWith('app-chat:app-1', 'also this', { source: 'injection' }, undefined, undefined)
+      expect(injectIntoAppChat).toHaveBeenCalledWith('app-chat:app-1', 'also this', { source: 'injection' }, undefined, undefined, 'http_api')
 
       await post('/api/apps/app-1/chat/inject', { conversationId: 'app-chat:app-1:local:direct:abc', message: 'x' })
       expect(injectIntoAppChat.mock.calls[1][0]).toBe('app-chat:app-1:local:direct:abc')
+    })
+  })
+
+  it('reads the optional client source from the body, not a custom header', async () => {
+    await withServer(async (post) => {
+      await post('/api/apps/app-1/chat/inject', {
+        conversationId: 'app-chat:app-1', message: 'x', clientSource: 'mobile_app',
+      })
+      expect(injectIntoAppChat).toHaveBeenLastCalledWith(
+        'app-chat:app-1', 'x', { source: 'injection' }, undefined, undefined, 'mobile_app'
+      )
     })
   })
 
@@ -161,7 +172,7 @@ describe('POST chat/inject', () => {
     await withServer(async post => {
       const res = await post('/api/apps/app-1/chat/inject', { conversationId: 'app-chat:app-1:team:t1:e1', message: 'also check this' })
       expect(res.body).toEqual({ success: true, data: { delivered: true } })
-      expect(injectIntoAppChat).toHaveBeenCalledWith('app-chat:app-1:team:t1:e1', 'also check this', { source: 'injection' }, undefined, undefined)
+      expect(injectIntoAppChat).toHaveBeenCalledWith('app-chat:app-1:team:t1:e1', 'also check this', { source: 'injection' }, undefined, undefined, 'http_api')
     })
   })
 

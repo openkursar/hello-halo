@@ -59,7 +59,7 @@ export function registerAgentRoutes(app: Express): void {
   // Answer a pending AskUserQuestion
   app.post('/api/agent/answer-question', async (req: Request, res: Response) => {
     const { conversationId, id, answers } = req.body
-    const result = agentController.answerQuestion(conversationId, id, answers)
+    const result = agentController.answerQuestion(conversationId, id, answers, { remote: true })
     res.json(result)
   })
 
