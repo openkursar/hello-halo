@@ -1,7 +1,7 @@
 /**
  * Unit tests for platform detection, URL derivation, Git repository API routing
  * and HTTP error responses across desktop, remote-browser and Capacitor transports.
- * The WebSocket lifecycle is out of scope.
+ * Includes relay disconnect probe coalescing.
  *
  * The test env is node, so window/document/Capacitor are stubbed on globalThis
  * per-test and torn down afterwards. The module reads these globals at call
@@ -26,6 +26,8 @@ import {
   setServerUrl,
   clearServerUrl,
   httpRequest,
+  connectWebSocket,
+  disconnectWebSocket,
 } from '../../../src/renderer/api/transport'
 
 // Track which globals a test installed so afterEach can remove them cleanly.
@@ -45,6 +47,32 @@ afterEach(() => {
   installed.clear()
   // Reset the module's pending-URL singleton so tests don't leak state.
   clearServerUrl()
+})
+
+it('skips known desktop disconnects and coalesces ambiguous relay probes', () => {
+  vi.useFakeTimers()
+  const fetchSpy = vi.fn(() => new Promise(() => {}))
+  vi.stubGlobal('fetch', fetchSpy)
+  vi.stubGlobal('navigator', { onLine: true })
+  setGlobal('window', { __HALO_RELAY__: true })
+  setGlobal('document', { baseURI: 'https://relay.example/', querySelector: () => ({ content: 'marker' }) })
+  let close!: (event: {code: number}) => void
+  vi.stubGlobal('WebSocket', class {
+    set onclose(handler: typeof close) { close = handler }
+  })
+  try {
+    connectWebSocket()
+    close({ code: 1001 })
+    expect(fetchSpy).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1000)
+    close({ code: 1006 })
+    vi.advanceTimersByTime(2000)
+    close({ code: 1006 })
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  } finally {
+    disconnectWebSocket()
+    vi.useRealTimers()
+  }
 })
 
 describe('work roster API routing', () => {

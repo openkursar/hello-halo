@@ -4232,5 +4232,11 @@
   "Zoom in": "拡大",
   "Zoom in (+)": "拡大 (+)",
   "Zoom out": "縮小",
-  "Zoom out (-)": "縮小 (-)"
+  "Zoom out (-)": "縮小 (-)",
+  "Access this device from anywhere through the relay": "リモートネットワーク経由でこのデバイスにアクセス",
+  "Computer": "PC",
+  "Direct connection": "直接接続",
+  "Phone": "スマホ",
+  "Turn Off": "オフにする",
+  "Turn On": "オンにする"
 }

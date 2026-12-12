@@ -1,3 +1,4 @@
+import { loadProductConfig } from '../../foundation/product-config'
 /**
  * Remote Access Service - Coordinates HTTP server and tunnel
  * Provides a unified interface for remote access functionality
@@ -38,6 +39,64 @@ import {
   logAuthEvent,
 } from '../../http/auth/index'
 import { isTunnelSafe } from '../security-policy'
+import { setClientsChangedHandler } from '../../http/websocket'
+import {
+  readTunnelConfig,
+  startRelayClient,
+  revokeRelayBrowsers,
+  stopRelayClient,
+  isRelayClientRunning,
+  getRelayPairingState,
+  getRelayError,
+  onRelayPairingChange,
+  onRelayConnectionChange,
+  type RelayPairingState
+} from './relay-client'
+
+export type { RelayPairingState } from './relay-client'
+
+// In-memory relay connection state, pushed to the UI like every other
+// remote-access state change.
+let relayConnected = false
+let relayName: string | null = null
+
+// A relay owns the tunnel even when stopped. Never offer a destructive
+// hostname reset on an unreadable config (getConfig falls back to defaults).
+function usesRelay(): boolean {
+  if (isRelayClientRunning()) return true
+  try {
+    return Boolean(readTunnelConfig().relay?.serverUrl?.trim())
+  } catch {
+    return true
+  }
+}
+
+// Pairing-code changes (issued / redeemed / expired) push a fresh status to
+// the UI just like tunnel state changes do.
+onRelayPairingChange(() => {
+  if (statusCallback) {
+    statusCallback(getRemoteAccessStatus())
+  }
+})
+
+onRelayConnectionChange((connected, name) => {
+  relayConnected = connected
+  relayName = name
+  if (statusCallback) {
+    statusCallback(getRemoteAccessStatus())
+  }
+})
+
+// Remote-client membership (join / leave / keepalive reap) pushes a fresh
+// status too: the settings page fetches on toggle, and a relay client takes
+// seconds to re-dial after the tunnel restarts — without this push the page
+// would sit on the stale mid-reconnect snapshot (empty list right after
+// enabling, "ghost" devices right after disabling).
+setClientsChangedHandler(() => {
+  if (statusCallback) {
+    statusCallback(getRemoteAccessStatus())
+  }
+})
 
 /**
  * Persist the access token to config so it survives restarts. The token
@@ -79,6 +138,25 @@ export interface RemoteAccessStatus {
     fallbackReason: TunnelFallbackReason | null
   }
   clients: number
+  /** Per-client detail for the "who is connected" display. */
+  clientList: Array<{
+    id: string
+    ip: string
+    remoteUser: string | null
+    userAgent: string
+    connectedAt: number
+    authenticated: boolean
+  }>
+  /**
+   * Live relay pairing state: non-null while this desktop is showing a
+   * 6-digit code awaiting the phone's confirmation. Null = paired or idle.
+   */
+  relayPairing: RelayPairingState | null
+  /** Reverse-tunnel state: connected name, or disconnected. */
+  relay: {
+    connected: boolean
+    name: string | null
+  }
 }
 
 export type TunnelFallbackReason =
@@ -154,6 +232,11 @@ export async function enableRemoteAccess(
     }
   })
 
+  // NOTE: the reverse-tunnel relay is deliberately NOT started here. Remote
+  // access (LAN/localhost) and outbound tunneling are separate concerns with
+  // separate switches: enabling LAN-only access must not dial out. The relay
+  // starts from enableTunnel() when relay is the configured tunnel type.
+
   // Push status so the renderer reflects the running server even when the
   // service starts outside a user-initiated IPC call (e.g. idle auto-restore).
   if (statusCallback) {
@@ -171,6 +254,7 @@ export async function enableRemoteAccess(
  */
 export async function disableRemoteAccess(): Promise<void> {
   await stopTunnel()
+  stopRelayClient()
   stopHttpServer()
 
   // Update config — tunnelEnabled is cleared too: a user-initiated full
@@ -195,6 +279,7 @@ export async function disableRemoteAccess(): Promise<void> {
  */
 export async function shutdownRemoteAccess(): Promise<void> {
   await stopTunnel()
+  stopRelayClient()
   stopHttpServer()
 }
 
@@ -222,6 +307,13 @@ function persistTunnelEnabled(enabled: boolean): void {
 /**
  * Start tunnel for external access.
  *
+ * When `relay.serverUrl` is configured, the reverse-tunnel relay IS this
+ * device's tunnel: enableTunnel starts the relay client (outbound WS dial)
+ * instead of a cloudflared process, and disableTunnel stops it. LAN-only
+ * remote access (enableRemoteAccess) never starts either — outbound
+ * tunneling is a separate user decision with a separate switch, whichever
+ * tunnel type the deployment uses.
+ *
  * Named-tunnel first: uses the persisted grant (offline), requesting one
  * from the issuer only when absent. When the edge rejects the credentials
  * (tunnel revoked/deleted server-side) it re-issues once — the issuer heals
@@ -245,10 +337,30 @@ export async function enableTunnel(): Promise<string> {
     throw new Error('HTTP server is not running. Enable remote access first.')
   }
 
+  // Relay deployment: the reverse-tunnel relay is the tunnel. Status flows
+  // through onRelayConnectionChange into the same tunnel status block, so
+  // the UI keeps a single tunnel switch regardless of tunnel type.
+  const config = readTunnelConfig()
+  if (config.relay?.serverUrl?.trim()) {
+    const product = loadProductConfig()
+    startRelayClient(serverInfo.port, product.relayDisplayName?.trim() || product.name, config.relay)
+    try {
+      persistTunnelEnabled(true)
+    } catch (error) {
+      // A failed enable must not leave an invisible background dial loop.
+      stopRelayClient()
+      throw error
+    }
+    if (statusCallback) {
+      statusCallback(getRemoteAccessStatus())
+    }
+    return '' // relay devices are addressed by name, not by a public URL
+  }
+
   let url: string
   tunnelFallbackReason = null
   try {
-    let grant = getConfig().remoteAccess.namedTunnel
+    let grant = config.remoteAccess.namedTunnel
     if (!grant) {
       grant = await issueNamedTunnel(getDeviceIdentity())
       persistNamedTunnel(grant)
@@ -291,11 +403,13 @@ export async function enableTunnel(): Promise<string> {
 }
 
 /**
- * Stop tunnel. Always allowed — even when `tunnelSafe` is on we want
- * the service to clean up any tunnel state that might have been
- * persisted before the policy flag was flipped on.
+ * Stop tunnel. Always allowed — even when `tunnelSafe` is on we want the
+ * service to clean up any tunnel state that might have been persisted before
+ * the policy flag was flipped on. Covers both tunnel types: the relay client
+ * (relay deployments) and the cloudflared process.
  */
 export async function disableTunnel(): Promise<void> {
+  stopRelayClient()
   await stopTunnel()
   tunnelFallbackReason = null
   persistTunnelEnabled(false)
@@ -317,6 +431,10 @@ export async function disableTunnel(): Promise<void> {
 export async function resetTunnelAddress(): Promise<string | null> {
   if (isTunnelSafe()) {
     throw new TunnelDisabledByPolicyError()
+  }
+
+  if (usesRelay()) {
+    throw new Error('Cannot change the public address in relay mode')
   }
 
   const wasOn = getTunnelStatus().status === 'running' || getTunnelStatus().status === 'starting'
@@ -342,6 +460,7 @@ export async function resetTunnelAddress(): Promise<string | null> {
 export function getRemoteAccessStatus(): RemoteAccessStatus {
   const serverInfo = getServerInfo()
   const tunnelStatus = getTunnelStatus()
+  const relayError = getRelayError()
   const localIp = getLocalIp()
 
   return {
@@ -353,14 +472,27 @@ export function getRemoteAccessStatus(): RemoteAccessStatus {
       localUrl: serverInfo.running ? `http://localhost:${serverInfo.port}` : null,
       lanUrl: serverInfo.running && localIp ? `http://${localIp}:${serverInfo.port}` : null
     },
-    tunnel: {
+    // The client stays active through pairing and reconnect backoff. Only
+    // an authenticated socket is 'running'; 'starting' is still stoppable.
+    tunnel: usesRelay() ? {
+      status: isRelayClientRunning()
+        ? relayConnected ? 'running' : 'starting'
+        : relayError ? 'error' : 'stopped',
+      url: null,
+      error: relayError,
+      mode: 'relay',
+      fallbackReason: null
+    } : {
       status: tunnelStatus.status,
       url: tunnelStatus.url,
       error: tunnelStatus.error,
       mode: tunnelStatus.mode,
       fallbackReason: tunnelStatus.mode === 'quick' ? tunnelFallbackReason : null
     },
-    clients: serverInfo.clients
+    clients: serverInfo.clients,
+    clientList: serverInfo.clientList,
+    relayPairing: getRelayPairingState(),
+    relay: { connected: relayConnected, name: relayName }
   }
 }
 
@@ -427,6 +559,7 @@ export function setCustomPassword(password: string): { success: boolean; error?:
 
   const result = setCustomAccessToken(password)
   if (result.ok) {
+    revokeRelayBrowsers()
     disconnectRemoteControlClients()
     // Persist so the password survives restarts.
     persistRemotePassword(password)
@@ -450,6 +583,7 @@ export function regeneratePassword(): void {
   }
 
   const newToken = generateAccessToken()
+  revokeRelayBrowsers()
   disconnectRemoteControlClients()
   persistRemotePassword(newToken)
   console.log('[Remote] Password regenerated')

@@ -331,6 +331,8 @@ export interface ProductConfig {
    * Electron userData directory. Defaults to 'halo' when omitted.
    */
   dataFolderName?: string
+  /** Human-readable edition label, independent of the install directory. */
+  relayDisplayName?: string
   /** OS protocol handler owned by this product; defaults to halo. */
   deepLinkScheme?: string
   authProviders: AuthProviderConfig[]

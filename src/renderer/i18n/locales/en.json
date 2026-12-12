@@ -4232,5 +4232,15 @@
   "Zoom in": "Zoom in",
   "Zoom in (+)": "Zoom in (+)",
   "Zoom out": "Zoom out",
-  "Zoom out (-)": "Zoom out (-)"
+  "Zoom out (-)": "Zoom out (-)",
+  "Access this device from anywhere through the relay": "Access this device over a remote network",
+  "Computer": "Computer",
+  "Direct connection": "Direct connection",
+  "Back to devices": "Back to devices",
+  "Please enter the access code": "Please enter the access code",
+  "Enter the access code shown in that device's Halo settings": "Enter the access code shown in that device's Halo settings",
+  "Access Code": "Access Code",
+  "Phone": "Phone",
+  "Turn Off": "Turn Off",
+  "Turn On": "Turn On"
 }

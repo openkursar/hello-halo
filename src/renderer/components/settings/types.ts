@@ -43,12 +43,36 @@ export interface RemoteAccessStatus {
     status: 'stopped' | 'starting' | 'running' | 'error'
     url: string | null
     error: string | null
-    /** 'named' = permanent hostname, 'quick' = random per-run fallback */
-    mode: 'named' | 'quick' | null
+    /** 'named' = permanent hostname, 'quick' = random per-run fallback,
+     *  'relay' = the reverse-tunnel relay is the tunnel (status mirrors
+     *  the relay client's connection state) */
+    mode: 'named' | 'quick' | 'relay' | null
     /** Why quick-fallback is active — distinguishes quota from outage */
     fallbackReason: 'issuer_unreachable' | 'issuer_rate_limited' | 'issuer_rejected' | null
   }
   clients: number
+  /** Per-client detail for the "who is connected" display. */
+  clientList: Array<{
+    id: string
+    ip: string
+    /** End-user identity declared by a transport bridge; null for direct connections */
+    remoteUser: string | null
+    userAgent: string
+    connectedAt: number
+    authenticated: boolean
+  }>
+  /** Live relay pairing code while this desktop awaits the phone's confirm. */
+  relayPairing: {
+    name: string
+    code: string
+    /** Epoch ms when the code expires server-side. */
+    expiresAt: number
+  } | null
+  /** Reverse-tunnel state: connected name, or disconnected. */
+  relay: {
+    connected: boolean
+    name: string | null
+  }
 }
 
 /**

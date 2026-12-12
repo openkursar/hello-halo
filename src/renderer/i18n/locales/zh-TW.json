@@ -4232,5 +4232,18 @@
   "Zoom in": "放大",
   "Zoom in (+)": "放大 (+)",
   "Zoom out": "縮小",
-  "Zoom out (-)": "縮小 (-)"
+  "Zoom out (-)": "縮小 (-)",
+  "Access this device from anywhere through the relay": "透過遠端網路存取這台裝置",
+  "Computer": "電腦",
+  "Direct connection": "直接連線",
+  "Enter this code on your phone's \"My Devices\" page to bind this computer. Valid for {{minutes}} minutes.": "在手機端「我的裝置」頁面輸入此碼即可綁定這台電腦，{{minutes}} 分鐘內有效。",
+  "Pairing…": "配對中…",
+  "Phone": "手機",
+  "Relay pairing code": "中繼配對碼",
+  "Cannot read or save the device identity. Check the desktop configuration and folder permissions, then retry.": "無法讀取或儲存裝置身分。請檢查桌面端設定和資料目錄權限後重試。",
+  "This device is already paired but cannot connect. Remove the incomplete pairing in device management, then enable the tunnel again.": "裝置已綁定，但連線憑證無法使用。請在裝置管理頁移除未完成的綁定，再重新開啟通道配對。",
+  "Pairing was refused. Check the relay address and version, then retry.": "配對遭拒。請檢查中繼位址和版本後重試。",
+  "Relay tunnel": "遠端中繼",
+  "Turn Off": "關閉",
+  "Turn On": "開啟"
 }

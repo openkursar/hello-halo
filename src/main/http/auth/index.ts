@@ -28,7 +28,7 @@ export {
 
 export { logAuthEvent } from './audit'
 
-export { authMiddleware, handleLogin, authenticateWebSocket, getOfficeCredential } from './middleware'
+export { authMiddleware, handleLogin, authenticateWebSocket, webSocketAuthResult, getOfficeCredential } from './middleware'
 
 export {
   issueOfficeCredential,
