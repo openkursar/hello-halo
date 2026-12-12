@@ -463,6 +463,25 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     icon: 'route'
   },
   {
+    id: 'iteracompute',
+    name: 'IteraCompute',
+    authType: 'api-key',
+    apiUrl: 'https://api.iteracompute.com/v1',
+    modelsUrl: 'https://api.iteracompute.com/v1/models',
+    models: [
+      { id: 'Auto', name: 'Auto (routed)' },
+      { id: 'anthropic/claude-sonnet-5-5', name: 'Claude Sonnet 5.5' },
+      { id: 'openai/gpt-6.2-sol', name: 'GPT-6.2 Sol' },
+      { id: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
+      { id: 'z-ai/glm-5.3', name: 'GLM 5.3' },
+      { id: 'moonshotai/kimi-k3', name: 'Kimi K3' }
+    ],
+    description: 'IteraCompute OpenAI-compatible LLM gateway',
+    website: 'https://iteracompute.com/',
+    region: 'global',
+    icon: 'route'
+  },
+  {
     id: 'requesty',
     name: 'Requesty',
     authType: 'api-key',

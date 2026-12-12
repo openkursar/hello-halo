@@ -159,3 +159,31 @@ describe('Standard Compute built-in provider', () => {
     ])
   })
 })
+
+describe('IteraCompute built-in provider', () => {
+  it('registers an OpenAI-compatible gateway provider with dynamic model discovery', () => {
+    const provider = getBuiltinProvider('iteracompute')
+
+    expect(provider).toMatchObject({
+      id: 'iteracompute',
+      authType: 'api-key',
+      apiUrl: 'https://api.iteracompute.com/v1',
+      modelsUrl: 'https://api.iteracompute.com/v1/models',
+      region: 'global'
+    })
+    expect(provider?.recommended).toBeUndefined()
+    expect(getAllProviderIds()).toContain('iteracompute')
+  })
+
+  it('defaults to the routed Auto model, with vendor-prefixed pinned ids', () => {
+    expect(getDefaultModel('iteracompute')).toBe('Auto')
+    expect(getBuiltinProvider('iteracompute')?.models?.map(model => model.id)).toEqual([
+      'Auto',
+      'anthropic/claude-sonnet-5-5',
+      'openai/gpt-6.2-sol',
+      'deepseek/deepseek-v4.1-flash',
+      'z-ai/glm-5.3',
+      'moonshotai/kimi-k3'
+    ])
+  })
+})
