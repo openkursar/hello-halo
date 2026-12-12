@@ -1033,18 +1033,17 @@ func (s *Server) handleBrowser(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Header.Set("Authorization", "Bearer "+session)
 	}
-	// Unselected clients may only fetch public assets/status from a default.
-	if r.Method == http.MethodGet && r.URL.Path == "/" && !isUpgrade(r) &&
-		(r.Header.Get("Sec-Fetch-Dest") == "document" || strings.Contains(r.Header.Get("Accept"), "text/html")) {
-		if id == "" {
-			w.Header().Set("Cache-Control", "no-store")
-			http.Redirect(w, r, relayBase(r)+"/relay/manage", http.StatusFound)
-			return
-		}
-	}
-
+	dest := r.Header.Get("Sec-Fetch-Dest")
+	document := dest == "document" || (dest == "" && strings.Contains(r.Header.Get("Accept"), "text/html"))
 	if deviceId == "" {
 		deviceId, _ = s.cfg.Store.LookupDeviceID(info.UserID)
+	}
+	// Home always offers selection. Deep links only need the picker if unbound.
+	page := !strings.HasPrefix(strings.ToLower(r.URL.Path), "/api") && !strings.HasPrefix(r.URL.Path, "/assets/") && r.URL.Path != "/favicon.ico"
+	if id == "" && (r.URL.Path == "/" || deviceId == "") && page && document && r.Method == http.MethodGet && !isUpgrade(r) {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, relayBase(r)+"/relay/manage", http.StatusFound)
+		return
 	}
 	if deviceId == "" {
 		log.Printf("[Pairing] unbound user %s on %s", info.UserID, r.URL.Path)

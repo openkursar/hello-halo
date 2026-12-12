@@ -10,6 +10,35 @@ import (
 	"time"
 )
 
+func TestShutdownSharesBudgetWithInFlightBatch(t *testing.T) {
+	started := make(chan struct{}, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		started <- struct{}{}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(3 * time.Second):
+		}
+	}))
+	defer srv.Close()
+	s := newSink(srv.URL, "fixture", 10*time.Millisecond)
+	defer s.Close()
+	s.Track(Event{Name: "relay.session", User: "first"})
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("periodic request did not start")
+	}
+	for _, user := range []string{"second", "third", "fourth"} {
+		s.Track(Event{Name: "relay.session", User: user})
+	}
+	start := time.Now()
+	s.closeWithin(100 * time.Millisecond)
+	if elapsed := time.Since(start); elapsed > time.Second || len(started) != 0 || s.dropped != 4 {
+		t.Fatalf("elapsed=%s extra posts=%d unconfirmed=%d", elapsed, len(started), s.dropped)
+	}
+}
+
 // fakeBackend captures every ingest POST.
 type fakeBackend struct {
 	mu      sync.Mutex

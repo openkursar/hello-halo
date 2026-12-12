@@ -6,6 +6,7 @@ package authz
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 )
 
@@ -22,7 +23,7 @@ func New(trustedCSV, ngSign string) *ACL {
 	for _, ip := range strings.Split(trustedCSV, ",") {
 		ip = strings.TrimSpace(ip)
 		if ip != "" {
-			a.trusted[ip] = true
+			a.trusted[peerKey(ip)] = true
 		}
 	}
 	return a
@@ -42,7 +43,17 @@ func (a *ACL) IsTrusted(r *http.Request) (ok bool, directPeer, clientIP string) 
 	if a.ngSign != "" && r.Header.Get("ng-sign") != a.ngSign {
 		return false, directPeer, clientIP
 	}
-	return a.trusted[directPeer], directPeer, clientIP
+	return a.trusted[peerKey(directPeer)], directPeer, clientIP
+}
+
+// Canonicalize IPv6 spelling without stripping zones or merging address families.
+func peerKey(ip string) string {
+	if strings.Contains(ip, ":") {
+		if addr, err := netip.ParseAddr(ip); err == nil {
+			return addr.String()
+		}
+	}
+	return ip
 }
 
 // xffFirst is for logs only — the first entry is client-controlled.

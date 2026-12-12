@@ -238,6 +238,39 @@ func TestBrowserHomeBeforeDeviceSelection(t *testing.T) {
 	}
 }
 
+func TestUnboundDocumentNavigation(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	for _, tc := range []struct {
+		path, dest, user string
+		want             int
+	}{
+		{"/spaces/one", "document", "stranger", 302},
+		{"/spaces/one", "", "stranger", 302},
+		{"/spaces/one", "document", "sample-user-a", 503},
+		{"/assets/app.js", "script", "stranger", http.StatusPreconditionFailed},
+		{"/assets/app.js", "", "stranger", http.StatusPreconditionFailed},
+		{"/favicon.ico", "document", "stranger", http.StatusPreconditionFailed},
+		{"/api/remote/status", "document", "stranger", http.StatusPreconditionFailed},
+		{"/ws", "document", "stranger", http.StatusUnauthorized},
+		{"/api/spaces", "document", "stranger", 401},
+	} {
+		r := httptest.NewRequest("GET", tc.path, nil)
+		r.Header.Set("X-Remote-User", tc.user)
+		r.Header.Set("X-Forwarded-Prefix", "/halo")
+		r.Header.Set("Accept", "text/html")
+		r.Header.Set("Sec-Fetch-Dest", tc.dest)
+		if tc.path == "/ws" {
+			r.Header.Set("Connection", "Upgrade")
+			r.Header.Set("Upgrade", "websocket")
+		}
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, r)
+		if w.Code != tc.want || (tc.want == 302 && w.Header().Get("Location") != "/halo/relay/manage") {
+			t.Errorf("%+v: got %d %s", tc, w.Code, w.Header().Get("Location"))
+		}
+	}
+}
+
 func TestBrowserOffline(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	w := browserGet(t, srv, "/", "sample-user-a")
@@ -253,7 +286,7 @@ func TestUnboundUser(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	w := browserGet(t, srv, "/", "stranger")
 	if w.Code != http.StatusPreconditionFailed {
-		t.Fatalf("expected 428 pairing, got %d", w.Code)
+		t.Fatalf("expected %d pairing, got %d", http.StatusPreconditionFailed, w.Code)
 	}
 }
 

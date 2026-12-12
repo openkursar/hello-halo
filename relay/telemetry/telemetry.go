@@ -26,6 +26,7 @@ package telemetry
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -64,9 +65,12 @@ type Event struct {
 // Sink batches events and POSTs them to the telemetry backend.
 // The zero value (or New with empty endpoint/key) is disabled and safe.
 type Sink struct {
-	endpoint string
-	apiKey   string
-	client   *http.Client
+	endpoint  string
+	apiKey    string
+	client    *http.Client
+	requests  context.Context
+	cancel    context.CancelFunc
+	closeOnce sync.Once
 
 	mu            sync.Mutex
 	queue         []Event
@@ -81,6 +85,10 @@ type Sink struct {
 // no-op, no goroutine), mirroring the desktop client's empty-credential
 // disable semantics.
 func New(endpoint, apiKey string) *Sink {
+	return newSink(endpoint, apiKey, batchInterval)
+}
+
+func newSink(endpoint, apiKey string, interval time.Duration) *Sink {
 	s := &Sink{stop: make(chan struct{}), stopped: make(chan struct{})}
 	if endpoint == "" || apiKey == "" {
 		return s
@@ -88,8 +96,9 @@ func New(endpoint, apiKey string) *Sink {
 	s.endpoint = strings.TrimSuffix(endpoint, "/")
 	s.apiKey = apiKey
 	s.client = &http.Client{Timeout: 10 * time.Second}
+	s.requests, s.cancel = context.WithCancel(context.Background())
 	s.running = true
-	go s.loop()
+	go s.loop(interval)
 	return s
 }
 
@@ -114,6 +123,12 @@ func (s *Sink) Track(e Event) {
 		return
 	}
 	s.mu.Lock()
+	select {
+	case <-s.stop:
+		s.mu.Unlock()
+		return
+	default:
+	}
 	if len(s.queue) < maxBatchEvents {
 		s.queue = append(s.queue, e)
 	} else {
@@ -139,15 +154,34 @@ func (s *Sink) Close() {
 	if s == nil || !s.running {
 		return
 	}
-	close(s.stop)
-	<-s.stopped
-	s.flushOnce()
+	s.closeWithin(5 * time.Second)
+}
+
+// In-flight requests and the final queue share one shutdown budget.
+func (s *Sink) closeWithin(budget time.Duration) {
+	s.closeOnce.Do(func() {
+		s.mu.Lock()
+		before := s.dropped
+		close(s.stop)
+		s.mu.Unlock()
+		timer := time.AfterFunc(budget, s.cancel)
+		defer timer.Stop()
+		defer s.cancel()
+		<-s.stopped
+		s.flushOnce()
+		s.mu.Lock()
+		lost := s.dropped - before
+		s.mu.Unlock()
+		if lost > 0 {
+			log.Printf("[Telemetry] shutdown: %d events not confirmed", lost)
+		}
+	})
 }
 
 // loop is the flusher goroutine: periodic flush + shutdown.
-func (s *Sink) loop() {
+func (s *Sink) loop(interval time.Duration) {
 	defer close(s.stopped)
-	t := time.NewTicker(batchInterval)
+	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
 		select {
@@ -178,7 +212,7 @@ func (s *Sink) flushOnce() {
 		byUser[e.User] = append(byUser[e.User], e)
 	}
 	for user, events := range byUser {
-		if s.post(user, events) {
+		if s.requests.Err() == nil && s.post(user, events) {
 			continue
 		}
 		// Re-count the loss; the events themselves are gone (drop, no retry).
@@ -224,7 +258,7 @@ func (s *Sink) post(user string, events []Event) bool {
 		return false
 	}
 
-	req, err := http.NewRequest(http.MethodPost, s.endpoint+"/v1/events", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(s.requests, http.MethodPost, s.endpoint+"/v1/events", bytes.NewReader(payload))
 	if err != nil {
 		return false
 	}
