@@ -1,0 +1,79 @@
+package relay
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/openkursar/hello-halo/relay/binding"
+)
+
+const browserLifetime = int(binding.BrowserLifetime / time.Second)
+
+var browserToken = regexp.MustCompile(`^rb1\.[0-9a-f]{64}\.[0-9a-f]{64}$`)
+var fileTicket = regexp.MustCompile(`^/api/artifacts/file/[A-Za-z0-9_-]{43}$`)
+
+func browserCookie(r *http.Request, name, value string) *http.Cookie {
+	return &http.Cookie{Name: name, Value: value, Path: "/", HttpOnly: true, Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https", SameSite: http.SameSiteLaxMode, MaxAge: browserLifetime}
+}
+func (s *Server) selection(r *http.Request, user string) (string, string) {
+	c, err := r.Cookie(relayDeviceIDCookie)
+	if err != nil {
+		return "", ""
+	}
+	deviceId, id, _ := strings.Cut(c.Value, ".")
+	if id == "" || id != s.cfg.Store.BindingID(user, deviceId) {
+		return "", ""
+	}
+	return deviceId, id
+}
+func (s *Server) browserSession(r *http.Request, user, deviceId, id string) string {
+	c, err := r.Cookie("halo_rb_" + id)
+	if err == nil && s.cfg.Store.Authorized(user, deviceId, id, c.Value) {
+		return c.Value
+	}
+	return ""
+}
+
+// Only this non-authorizing marker enters JS. Pin a document to its original
+// browser grant so a tab cannot silently start driving a different desktop.
+func sessionMarker(session string) string {
+	if session == "" {
+		return ""
+	}
+	h := sha256.Sum256([]byte("document:" + session))
+	return hex.EncodeToString(h[:])
+}
+func sessionHTML(session, id string) func([]byte) []byte {
+	return func(body []byte) []byte {
+		if b := injectDirectoryMeta(body); b != nil {
+			body = b
+		}
+		tag := directoryMetaTag()
+		return bytes.Replace(body, []byte(tag), []byte(tag+`<meta name="halo-binding" content="`+id+`"><meta name="halo-session" content="`+sessionMarker(session)+`">`), 1)
+	}
+}
+func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, user, deviceId, id string, body []byte) {
+	w.Header().Set("Cache-Control", "no-store")
+	var result struct {
+		Success bool   `json:"success"`
+		Session string `json:"session"`
+	}
+	if json.Unmarshal(body, &result) != nil || !result.Success || !browserToken.MatchString(result.Session) || s.cfg.Store.Grant(user, deviceId, id, result.Session) != nil {
+		writeJSON(w, 409, map[string]any{"success": false, "error": "Device session unavailable"})
+		return
+	}
+	http.SetCookie(w, browserCookie(r, "halo_rb_"+id, result.Session))
+	writeJSON(w, 200, map[string]bool{"success": true})
+}
+func (s *Server) disconnect(deviceId string) {
+	if c, ok := s.hub.Get(deviceId); ok {
+		s.hub.Unregister(c)
+		c.Disconnect()
+	}
+}

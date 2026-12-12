@@ -23,7 +23,7 @@ vi.mock('../../../../src/main/http/auth/alert', () => ({
   notifyLockout: vi.fn(),
 }))
 
-import { authenticateWebSocket } from '../../../../src/main/http/auth/middleware'
+import { authenticateWebSocket, webSocketAuthResult } from '../../../../src/main/http/auth/middleware'
 import {
   setCustomAccessToken,
   clearAccessToken,
@@ -46,6 +46,13 @@ describe('authenticateWebSocket', () => {
     vi.mocked(notifyLockout).mockReset()
     clearAccessToken()
     setCustomAccessToken(VALID_TOKEN)
+  })
+
+  it('distinguishes a temporary target lock from an expired relay grant', () => {
+    vi.mocked(checkLock).mockReturnValueOnce({ locked: true, retryAfterMs: 1000, reason: 'target' }).mockReturnValue(unlocked())
+    expect(webSocketAuthResult('expired', IP, true)).toBe('locked')
+    expect(webSocketAuthResult('expired', IP, true)).toBe('invalid')
+    expect(recordFailure).not.toHaveBeenCalled()
   })
 
   it('returns false for a locked IP without validating the token or recording anything', () => {

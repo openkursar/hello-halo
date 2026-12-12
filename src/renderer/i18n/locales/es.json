@@ -4399,5 +4399,11 @@
   "Zoom in": "Acercar",
   "Zoom in (+)": "Acercar (+)",
   "Zoom out": "Alejar",
-  "Zoom out (-)": "Alejar (-)"
+  "Zoom out (-)": "Alejar (-)",
+  "Access this device from anywhere through the relay": "Accede a este dispositivo a través de una red remota",
+  "Computer": "PC",
+  "Direct connection": "Conexión directa",
+  "Phone": "Móvil",
+  "Turn Off": "Desactivar",
+  "Turn On": "Activar"
 }

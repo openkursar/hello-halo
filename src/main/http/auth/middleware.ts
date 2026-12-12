@@ -14,13 +14,19 @@
 
 import type { Request, Response, NextFunction } from 'express'
 
-import { validateToken } from './token-store'
+import { getAccessToken, validateToken } from './token-store'
+import { issueRelaySession, validRelaySession } from '../../foundation/relay-session'
 import { checkLock, recordFailure, recordSuccess } from './rate-limit'
 import { logAuthEvent } from './audit'
 import { notifyLockout } from './alert'
 import { parseCredentialType, verifyOfficeCredential, type OfficeCredential } from './office-credential'
 import { matchOfficeScope } from './route-scope'
 import { isDownloadTicketPath } from './download-ticket'
+
+function relayRequest(req: Request): boolean {
+  return !!req.headers?.['x-halo-remote-user'] &&
+    ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket?.remoteAddress ?? '')
+}
 
 // Augment Express's Request so the office credential attached by authMiddleware
 // is typed end-to-end instead of cast through `any`. express-serve-static-core is
@@ -39,6 +45,10 @@ declare module 'express-serve-static-core' {
 const PUBLIC_PATHS = new Set([
   '/api/remote/login',
   '/api/remote/status',
+  // Read-only renderer build mirror for the relay's UI cache (see
+  // relay/PROTOCOL.md "UI hosting"). Same bytes as the public static assets.
+  '/api/remote/ui/manifest',
+  '/api/remote/ui/asset',
   // Renderer-safe security policy slice. Read before login so the UI can
   // render the correct gate (e.g. hide tunnel section). Returned shape is
   // built by getPublicSecurityPolicy() and contains no secrets.
@@ -126,7 +136,7 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
     return
   }
 
-  if (!validateToken(token)) {
+  if (!(relayRequest(req) ? validRelaySession(token, getAccessToken()) : validateToken(token))) {
     // No audit/lockout side effects here — /api/* surface is for already
     // authenticated clients hitting downstream endpoints. The login path
     // owns failure accounting.
@@ -172,6 +182,16 @@ export function handleLogin(req: Request, res: Response): void {
   if (typeof submitted === 'string' && validateToken(submitted)) {
     recordSuccess(ip)
     logAuthEvent('login_success', { ip, ua })
+    if (relayRequest(req)) {
+      const session = issueRelaySession(submitted)
+      if (!session) {
+        res.status(503).json({ success: false, error: 'Relay disconnected' })
+        return
+      }
+      res.setHeader('Cache-Control', 'no-store')
+      res.json({ success: true, session })
+      return
+    }
     res.json({ success: true })
     return
   }
@@ -192,23 +212,30 @@ export function handleLogin(req: Request, res: Response): void {
  * login first, so an unthrottled 'auth' message would let an attacker
  * brute-force the credential while bypassing the login lockout entirely.
  */
-export function authenticateWebSocket(token: string, ip: string): boolean {
+export function authenticateWebSocket(token: string, ip: string, relay = false): boolean {
+  return webSocketAuthResult(token, ip, relay) === 'accepted'
+}
+
+export function webSocketAuthResult(token: string, ip: string, relay: boolean): 'accepted' | 'locked' | 'invalid' {
   if (checkLock(ip).locked) {
     logAuthEvent('ws_auth_blocked', { ip })
-    return false
+    return 'locked'
   }
 
-  if (validateToken(token)) {
+  if (relay ? validRelaySession(token, getAccessToken()) : validateToken(token)) {
     recordSuccess(ip)
     logAuthEvent('ws_auth_success', { ip })
-    return true
+    return 'accepted'
   }
 
+  // Relay WS credentials are signed sessions, never password attempts.
+  // A stale browser reconnect must not lock out manual logins.
+  if (relay) return 'invalid'
   const outcome = recordFailure(ip)
   logAuthEvent('ws_auth_fail', { ip })
   if (outcome.newlyLocked && outcome.reason) {
     logAuthEvent('lockout_start', { ip, reason: outcome.reason, retryAfterMs: outcome.retryAfterMs })
     notifyLockout(outcome.reason, ip)
   }
-  return false
+  return 'invalid'
 }

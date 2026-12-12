@@ -90,6 +90,10 @@ function visitSensitiveFields(config: Record<string, unknown>, fn: Visitor): voi
   const deviceIdentity = config.deviceIdentity as Record<string, unknown> | undefined
   if (deviceIdentity && typeof deviceIdentity.deviceSecret === 'string') fn(deviceIdentity, 'deviceSecret', 'deviceIdentity.deviceSecret', 'Device secret')
 
+  // relay.deviceToken — reverse-tunnel device credential minted at pairing
+  const relay = config.relay as Record<string, unknown> | undefined
+  if (relay && typeof relay.deviceToken === 'string') fn(relay, 'deviceToken', 'relay.deviceToken', 'Relay device token')
+
   // MCP servers: env values matching the pattern + auth-like headers
   const mcpServers = config.mcpServers as Record<string, Record<string, unknown>> | undefined
   if (mcpServers) {
@@ -189,6 +193,7 @@ export type CredentialRecoverability = 'user' | 'auto'
 const AUTO_RECOVERABLE_PATHS = new Set<string>([
   'deviceIdentity.deviceSecret',
   'remoteAccess.namedTunnel.tunnelSecret',
+  'relay.deviceToken', // re-paired automatically when undecodable
 ])
 
 /** A sensitive field that could not be decoded from disk. */
@@ -360,6 +365,9 @@ export function unmaskSentinels(
 
   // Device identity
   restore(incoming.deviceIdentity, existing.deviceIdentity, 'deviceSecret')
+
+  // Relay device token
+  restore(incoming.relay, existing.relay, 'deviceToken')
 
   // MCP servers (keyed by name)
   const iMcp = incoming.mcpServers as Record<string, Record<string, unknown>> | undefined

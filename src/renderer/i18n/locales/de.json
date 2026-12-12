@@ -4232,5 +4232,11 @@
   "Zoom in": "Vergrößern",
   "Zoom in (+)": "Vergrößern (+)",
   "Zoom out": "Verkleinern",
-  "Zoom out (-)": "Verkleinern (-)"
+  "Zoom out (-)": "Verkleinern (-)",
+  "Access this device from anywhere through the relay": "Greifen Sie über ein Remote-Netzwerk auf dieses Gerät zu",
+  "Computer": "PC",
+  "Direct connection": "Direkte Verbindung",
+  "Phone": "Handy",
+  "Turn Off": "Deaktivieren",
+  "Turn On": "Aktivieren"
 }

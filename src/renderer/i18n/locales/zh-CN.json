@@ -4232,5 +4232,22 @@
   "Zoom in": "放大",
   "Zoom in (+)": "放大 (+)",
   "Zoom out": "缩小",
-  "Zoom out (-)": "缩小 (-)"
+  "Zoom out (-)": "缩小 (-)",
+  "Access this device from anywhere through the relay": "通过远程网络访问这台设备",
+  "Computer": "电脑",
+  "Direct connection": "直连",
+  "Enter this code on your phone's \"My Devices\" page to bind this computer. Valid for {{minutes}} minutes.": "在手机端「我的设备」页面输入此码即可绑定这台电脑，{{minutes}} 分钟内有效。",
+  "Back to devices": "返回设备列表",
+  "Please enter the access code": "请输入访问码",
+  "Enter the access code shown in that device's Halo settings": "输入该设备 Halo 设置中显示的访问码",
+  "Access Code": "访问码",
+  "Pairing…": "配对中…",
+  "Phone": "手机",
+  "Relay pairing code": "中继配对码",
+  "Cannot read or save the device identity. Check the desktop configuration and folder permissions, then retry.": "无法读取或保存设备身份。请检查桌面端配置和数据目录权限后重试。",
+  "This device is already paired but cannot connect. Remove the incomplete pairing in device management, then enable the tunnel again.": "设备已绑定，但连接凭证不可用。请在设备管理页移除未完成的绑定，再重新开启隧道配对。",
+  "Pairing was refused. Check the relay address and version, then retry.": "配对被拒绝。请检查中继地址和版本后重试。",
+  "Relay tunnel": "远程中继",
+  "Turn Off": "关闭",
+  "Turn On": "开启"
 }

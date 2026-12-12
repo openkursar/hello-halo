@@ -25,7 +25,8 @@
 import { ReactNode, CSSProperties, createContext, useContext, useLayoutEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Monitor } from 'lucide-react'
-import { isElectron, isCapacitor } from '../../api/transport'
+import { isElectron, isCapacitor, isRelayAppShell } from '../../api/transport'
+import { relayManageUrl } from '../../api/device-directory.api'
 import { useAppStore } from '../../stores/app.store'
 import { useServerStore } from '../../stores/server.store'
 import { useIsNarrowShell } from '../../hooks/useIsMobile'
@@ -122,6 +123,12 @@ export function HeaderShell({ children }: HeaderShellProps) {
   const platform = getPlatform()
   const isInElectron = isElectron()
   const isInCapacitor = isCapacitor()
+  // Server switcher in the header is a native-app (Capacitor) affordance and,
+  // when the shell itself is relay-hosted (browser reaching Halo through the
+  // relay), the escape hatch into the device list. The relay never injects
+  // scripts into hosted pages, so this button — rendered by the app — is the
+  // on-page entry to "My Devices" that works on every route.
+  const showServerSwitcher = isInCapacitor || isRelayAppShell()
   const isNarrow = useIsNarrowShell()
 
   const navigate = useAppStore(s => s.navigate)
@@ -210,10 +217,21 @@ export function HeaderShell({ children }: HeaderShellProps) {
             {isInElectron && !platform.isMac && (
               <div className="w-px h-5 bg-border flex-shrink-0" />
             )}
-            {isInCapacitor && (
+            {showServerSwitcher && (
               <div className="no-drag">
                 <button
-                  onClick={() => navigate('serverList')}
+                  onClick={() => {
+                    // Capacitor keeps the native in-app server list; in a
+                    // relay-hosted shell the device list IS the relay's main
+                    // page (relay-served /relay/manage), so the button leaves
+                    // the app and lands there — same page every gate's
+                    // escape hatch points at.
+                    if (isRelayAppShell() && !isInCapacitor) {
+                      window.location.href = relayManageUrl()
+                      return
+                    }
+                    navigate('serverList')
+                  }}
                   className="flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-secondary transition-colors max-w-[120px]"
                   title={activeServer?.name}
                 >
