@@ -120,6 +120,12 @@ describe('managed account configuration writes', () => {
     modelCatalogCache: { entries: ['live'] }, availableModels: ['live']
   }
 
+  it('does not turn damaged image settings into an implicit single-account selection on a general save', () => {
+    const incoming = { aiSources: { version: 2, currentId: 'a', sources: [live] } }
+    preserveManagedSources(incoming, { aiSources: { ...incoming.aiSources, images: null } })
+    expect(incoming.aiSources).toHaveProperty('images', null)
+  })
+
   it('preserves live managed metadata, auth, routing and catalog data', () => {
     const incoming = { aiSources: { version: 2, currentId: 'a', sources: [{
       ...live, name: 'Renamed', model: 'new-model', accessToken: 'stale', refreshToken: 'stale',

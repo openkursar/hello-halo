@@ -573,9 +573,9 @@ export function markMcpServerSettings<T extends object>(server: T, settings: unk
  * prompt, or changed a config value) would be silently reused with the stale
  * wiring — the change would appear to "not take effect" until a manual restart.
  *
- * The MCP set is fingerprinted by server NAME only: the in-process SDK server
- * objects are rebuilt on every call, so their identity is meaningless; only which
- * servers are present matters — plus, for a server that keeps the settings it was
+ * A server name can switch between a built-in and an installed app. Track the
+ * installation, not object identity: instances are rebuilt on every call.
+ * Also include, for a server that keeps the settings it was
  * built from (markMcpServerSettings), a digest of those settings. Callers that
  * build MCP servers lazily (main chat) must not use this — they have no eager
  * mcpServers here and drive toolset changes through their own rebuild path.
@@ -608,7 +608,8 @@ export function computeSessionInputsFingerprint(sdkOptions: Record<string, any>)
   const mcpKeys = JSON.stringify(Object.keys(servers).sort().map(name => {
     const server = servers[name]
     const settings = typeof server === 'object' && server !== null ? mcpServerSettings.get(server) : undefined
-    return settings ? `${name}@${settings}` : name
+    const appId = mountedMcpAppId(server)
+    return appId || settings ? [name, appId, settings] : name
   }))
   const prompt = hostSystemPromptText(sdkOptions.systemPrompt)
   const permissionMode = String(sdkOptions.permissionMode ?? '')

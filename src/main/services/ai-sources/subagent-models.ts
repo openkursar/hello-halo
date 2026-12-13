@@ -24,13 +24,20 @@ export interface SubagentModelConfigurationSnapshot {
 }
 let snapshot: SubagentModelConfigurationSnapshot | undefined
 let snapshotRevision = 0
+let imageRevision: number | undefined
 function hasBoundTarget(profiles: readonly SubagentModelProfile[]): boolean {
   return profiles.some(profile => profile.target)
 }
 function replaceSnapshot(config: AISourcesConfig | undefined): void {
   const settings = config?.subagentModels
+  const active = settings && hasBoundTarget(settings.profiles) ? settings : undefined
+  const imagesChanged = imageRevision !== config?.images?.revision
+  imageRevision = config?.images?.revision
+  // An image edit re-reads JSON, dropping undefined properties on otherwise unchanged accounts.
+  if (imagesChanged && snapshot && config &&
+    JSON.stringify([snapshot.settings, snapshot.groups, snapshot.sources]) === JSON.stringify([active, config.groups ?? [], config.sources])) return
   snapshot = config ? {
-    settings: settings && hasBoundTarget(settings.profiles) ? settings : undefined,
+    settings: active,
     sources: config.sources,
     groups: config.groups ?? [],
     revision: ++snapshotRevision,

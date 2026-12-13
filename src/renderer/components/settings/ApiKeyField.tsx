@@ -9,6 +9,7 @@
 import { useState } from 'react'
 import { AlertTriangle, Eye, EyeOff, RefreshCw } from 'lucide-react'
 import { useTranslation } from '../../i18n'
+import { accountForm } from './AccountForm'
 
 interface ApiKeyFieldProps {
   value: string
@@ -32,7 +33,7 @@ export function ApiKeyField({ value, onChange, onCommit, onPaste, placeholder, f
 
   return (
     <div>
-      <label className="block text-sm font-medium text-muted-foreground mb-1">
+      <label className={accountForm.label}>
         {t('API Key')}
       </label>
       <div className="relative">
@@ -49,8 +50,7 @@ export function ApiKeyField({ value, onChange, onCommit, onPaste, placeholder, f
           autoComplete="off"
           spellCheck={false}
           aria-invalid={failureMessage ? true : undefined}
-          className="w-full px-3 py-2 pr-10 bg-input border border-border rounded-lg
-                   text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+          className={`${accountForm.input} pr-10`}
         />
         <button
           type="button"

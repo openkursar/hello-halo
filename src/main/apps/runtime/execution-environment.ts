@@ -2,7 +2,7 @@ import { mkdirSync, statSync } from 'fs'
 import { join } from 'path'
 import type { AppManagerService, InstalledApp } from '../manager'
 import type { ExecutionEnvironment, MissingConnection } from '../../../shared/apps/app-types'
-import { BUILTIN_MCP_SERVER_IDS } from '../../../shared/apps/builtin-mcp'
+import { BUILTIN_MCP_SERVER_IDS, isInstallableMcp } from '../../../shared/apps/builtin-mcp'
 import { getSpace, getSpaceDir } from '../../services/space.service'
 import { WorkingDirectoryUnavailableError } from '../../services/agent'
 import type { ActivityStore } from './store'
@@ -139,7 +139,7 @@ export function missingConnections(
   spaceId: string,
 ): MissingConnection[] {
   const declared = (app.spec.requires?.mcps ?? [])
-    .filter(dependency => dependency.enabled !== false && !BUILTIN_MCP_SERVER_IDS.has(dependency.id))
+    .filter(dependency => dependency.enabled !== false && isInstallableMcp(dependency.id))
   if (declared.length === 0) return []
   const installed = manager.listEffectiveMcpApps(spaceId)
   const missing: MissingConnection[] = []
@@ -147,6 +147,7 @@ export function missingConnections(
     const instances = installed.filter(resource => resource.specId === dependency.id)
     if (instances.some(resource => resource.status === 'active')) continue
     const instance = instances[0]
+    if (!instance && BUILTIN_MCP_SERVER_IDS.has(dependency.id)) continue
     missing.push({
       id: dependency.id,
       name: instance?.spec.name ?? dependency.id,

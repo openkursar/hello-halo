@@ -17,6 +17,10 @@ function listingOf(sources: AISourcesConfig | undefined): Map<string, string> {
     listing.set(source.id, JSON.stringify({ ...shown, signedIn: !!(apiKey || accessToken) }))
   }
   for (const group of sources?.groups ?? []) listing.set(group.id, JSON.stringify(group))
+  if (sources?.images !== undefined) {
+    const revision = sources.images?.revision
+    listing.set('image-settings', Number.isSafeInteger(revision) ? String(revision) : 'invalid')
+  }
   listing.set(CURRENT_KEY, sources?.currentId ?? '')
   return listing
 }

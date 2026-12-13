@@ -232,6 +232,10 @@ vi.mock('../../../../src/main/services/web-search', () => ({
 vi.mock('../../../../src/main/services/official-docs-mcp', () => ({
   createOfficialDocsSession: () => ({ server: { _isMcpServer: true, name: 'halo-docs' }, guideConsulted: () => false }),
 }))
+const imageSource = vi.hoisted(() => vi.fn<[], { id: string } | undefined>())
+vi.mock('../../../../src/main/services/ai-sources', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../../src/main/services/ai-sources')>(), getImageSource: imageSource,
+}))
 vi.mock('../../../../src/main/services/ocr', () => ({
   createOcrMcpServer: () => ({ _isMcpServer: true, name: 'ocr' }),
 }))
@@ -415,7 +419,7 @@ const { app, environment } = vi.hoisted(() => {
       system_prompt: 'You test things.',
       config_schema: [],
       permissions: [],
-      requires: { mcps: [] },
+      requires: { mcps: [] as Array<{ id: string; enabled?: boolean }> },
     },
   }
   return {
@@ -482,6 +486,7 @@ import { setImPermissionContext, clearImPermissionContext } from '../../../../sr
 import { buildImSessionKey, buildTeamSessionKey } from '../../../../src/shared/apps/im-keys'
 import { createSession } from '../../../../src/main/services/agent/resolved-sdk'
 import { usesOnDemandToolLoading } from '../../../../src/main/services/agent/tool-discovery'
+import { getDbMcpServers, getMcpServersForRequires } from '../../../../src/main/services/agent/helpers'
 import { DEFAULT_DISABLED_TOOLS } from '../../../../src/shared/constants/disabled-tools'
 import { generatePromptInstructions, MEMORY_FILE_FORMAT, TOPIC_FILE_FORMAT } from '../../../../src/main/platform/memory'
 import { describeSelfInstance, formatInstanceTag } from '../../../../src/main/apps/runtime/live-instances'
@@ -493,6 +498,7 @@ import { describeSelfInstance, formatInstanceTag } from '../../../../src/main/ap
 interface Observed {
   /** Every in-process/external MCP server the session was started with. */
   servers: string[]
+  imageServer: unknown
   maxTurns: number
   disallowedTools: string[]
   systemPrompt: string
@@ -505,6 +511,7 @@ function observe(options: Record<string, any>): Observed {
   const prompt = options.systemPrompt
   return {
     servers: Object.keys(options.mcpServers ?? {}).sort(),
+    imageServer: options.mcpServers?.['image-gen'],
     maxTurns: options.maxTurns,
     disallowedTools: options.disallowedTools ?? [],
     systemPrompt: typeof prompt === 'string' ? prompt : (prompt?.append ?? ''),
@@ -696,6 +703,45 @@ describe('entry x capability: servers each entry starts with', () => {
       expect(observed.servers).toEqual([...EXPECTED_SERVERS[row]].sort())
     })
   }
+})
+
+describe('entry x configured image generation', () => {
+  it.each(['space chat', 'digital human chat (owner)', 'automation run'] as const)('%s preserves an installed image-gen server', async row => {
+    imageSource.mockReturnValue({ id: 'configured' })
+    const installed = { type: 'stdio', command: 'image-service' }
+    const servers = { 'image-gen': installed }
+    if (row === 'automation run') vi.mocked(getMcpServersForRequires).mockReturnValueOnce(servers)
+    else vi.mocked(getDbMcpServers).mockReturnValueOnce(servers)
+    try {
+      expect((await ROW_DRIVERS[row]()).imageServer).toBe(installed)
+    } finally {
+      imageSource.mockReset()
+    }
+  })
+
+  it.each(['digital human chat (owner)', 'automation run'] as const)('%s does not replace a disabled dependency with the built-in', async row => {
+    imageSource.mockReturnValue({ id: 'configured' })
+    app.spec.requires.mcps.push({ id: 'image-gen', enabled: false })
+    try {
+      expect((await ROW_DRIVERS[row]()).servers).not.toContain('image-gen')
+    } finally {
+      app.spec.requires.mcps.pop()
+      imageSource.mockReset()
+    }
+  })
+
+  it.each(ROWS)('%s: only owner-authorized turns receive the tool', async row => {
+    imageSource.mockReturnValue({ id: 'configured' })
+    try {
+      for (const engine of ['halo', 'anthropic'] as const) {
+        state.engineId = engine
+        const observed = await ROW_DRIVERS[row]()
+        expect(observed.servers.includes('image-gen'), engine).toBe(!row.includes('guest'))
+      }
+    } finally {
+      imageSource.mockReset()
+    }
+  })
 })
 
 describe('entry x tool loading', () => {

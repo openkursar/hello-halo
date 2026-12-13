@@ -1,0 +1,30 @@
+version: 1
+id: chat.image-generation
+module: chat
+title: Generate and edit images in a conversation
+story: I can create an image and ask for a variation without switching my chat account or losing the original.
+basis: proposed
+references:
+  - src/main/services/image-generation/index.ts
+promises:
+  create: The configured image service receives the request independently of the chat model. The reply displays the saved file.
+  edit: Editing sends the original image and saves another file without replacing it.
+scenarios:
+  - id: chat.image-generation.halo
+    title: Create and edit a workspace image on Halo
+    verifies: [create, edit]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+  - id: chat.image-generation.anthropic
+    title: Create and edit a workspace image on Claude Code
+    verifies: [create, edit]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [local-claude-code]

@@ -1,3 +1,5 @@
+export const IMAGE_SERVER_ID = 'image-gen'
+
 /**
  * Server ids the automation runtime injects as built-in capabilities, as
  * opposed to external installable MCP apps. Source of truth is the mcpServers
@@ -11,5 +13,10 @@ export const BUILTIN_MCP_SERVER_IDS: ReadonlySet<string> = new Set([
   'ai-browser', 'ai-terminal', 'email', 'halo-email',
   'web-search', 'halo-report', 'halo-notify',
   'halo-apps', 'halo-docs', 'im-file-send', 'ocr', 'halo-api-ref',
-  'halo-conversations', 'halo-reminders', 'halo-team', 'canvas',
+  'halo-conversations', 'halo-reminders', 'halo-team', 'canvas', IMAGE_SERVER_ID,
 ])
+
+/** The image capability is a fallback, not a reserved name for installed services. */
+export function isInstallableMcp(id: string): boolean {
+  return id === IMAGE_SERVER_ID || !BUILTIN_MCP_SERVER_IDS.has(id)
+}

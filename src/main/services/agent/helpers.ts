@@ -14,6 +14,7 @@ import { getAISourceManager, getGroup } from '../ai-sources'
 import { getAppManager } from '../app-bridge'
 import type { McpSpec } from '../../apps/spec/schema'
 import type { InstalledApp } from '../../../shared/apps/app-types'
+import { BUILTIN_MCP_SERVER_IDS } from '../../../shared/apps/builtin-mcp'
 import {
   resolveModelId,
   type BackendRequestConfig,
@@ -550,6 +551,7 @@ export function getMcpServersForRequires(
       (a) => a.specId === dep.id && a.status === 'active'
     )
     if (!app) {
+      if (BUILTIN_MCP_SERVER_IDS.has(dep.id)) continue
       console.warn(
         `[Agent] Required MCP "${dep.id}" not found or not active (spaceId=${spaceId})`
       )

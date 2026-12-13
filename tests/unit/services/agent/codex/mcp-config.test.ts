@@ -86,6 +86,20 @@ describe('prepareCodexMcpServers', () => {
     }
   })
 
+  it('converts the instance deadline to seconds without extending same-name servers', async () => {
+    const instance = { listTools: () => [], callTool: async () => undefined }
+    const prepared = await prepareCodexMcpServers({
+      slow: { type: 'sdk', instance: { ...instance, toolCallTimeoutMs: 309_500 } },
+      'image-gen': { type: 'sdk', instance },
+    })
+    try {
+      expect(prepared.mcpServers.slow.tool_timeout_sec).toBe(310)
+      expect(prepared.mcpServers['image-gen']).not.toHaveProperty('tool_timeout_sec')
+    } finally {
+      await prepared.bridge?.close()
+    }
+  })
+
   it('starts no listener when every server is external', async () => {
     // The bridge is a live socket for the length of a session; opening one that
     // serves nothing is a resource leak per conversation.

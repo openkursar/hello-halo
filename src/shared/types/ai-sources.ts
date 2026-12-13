@@ -426,6 +426,7 @@ export interface AISourcesConfig {
   sources: AISource[]
   /** Load-balancing groups; absent until the user creates one */
   groups?: AIGroup[]
+  images?: import('../image-sources').ImageSettings
   subagentModels?: import('./subagent-models').SubagentModelSettings
   /**
    * The group the user chose last. New conversations are pinned to it while it

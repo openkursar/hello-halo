@@ -156,6 +156,8 @@ import {
   hasOtherAppExecution,
 } from './live-instances'
 import { buildBaseToolset } from '../../services/agent/toolsets/base'
+import { buildImageTools } from '../../services/agent/image-tools'
+import { IMAGE_SERVER_ID } from '../../../shared/apps/builtin-mcp'
 import { createOcrMcpServer } from '../../services/ocr'
 import { createApiRefMcpServer } from '../../services/api-ref'
 import { createEmailMcpServer } from '../../services/email-mcp'
@@ -1172,6 +1174,7 @@ async function runAppChatTurn(
       omitSkillManagement: permCtx?.isOwner === false || Boolean(origin),
     }),
     'ocr': createOcrMcpServer(),
+    ...(servesOwner && !delegation && !disabledMcpIds.has(IMAGE_SERVER_ID) ? buildImageTools(workDir, dbMcpServers) : {}),
     // A reminder returns to the conversation it was set in. A team turn has its
     // periodic checks instead; IM guests lose it to the guest filter below,
     // which keeps no server the owner was never offered a switch for.
@@ -1867,10 +1870,14 @@ async function runAppChatTurn(
 
     dispatchAttempted = true
     try {
+      // A merged batch may contain several different first attachments.
+      const attachments = images?.length && request.recordedMessages && (
+        request.recordedMessages.length !== 1 || request.recordedMessages[0].images?.length !== images.length
+      ) ? null : images
       if (typeof messageContent === 'string') {
-        await sessionLease.send(messageContent, error => reportPreInitFailure(error as Error))
+        await sessionLease.send(messageContent, error => reportPreInitFailure(error as Error), attachments)
       } else {
-        await sessionLease.send({ type: 'user', message: { role: 'user', content: messageContent } } as any, error => reportPreInitFailure(error as Error))
+        await sessionLease.send({ type: 'user', message: { role: 'user', content: messageContent } } as any, error => reportPreInitFailure(error as Error), attachments)
       }
       dispatchAccepted = true
       // The engine accepted the message: from here this is one actual run,

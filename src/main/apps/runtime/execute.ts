@@ -71,6 +71,8 @@ import { createTerminalMcpServer, getGlobalTerminalContext, isTerminalAvailable 
 import { createOcrMcpServer } from '../../services/ocr'
 import { createApiRefMcpServer } from '../../services/api-ref'
 import { buildBaseToolset } from '../../services/agent/toolsets/base'
+import { buildImageTools } from '../../services/agent/image-tools'
+import { IMAGE_SERVER_ID } from '../../../shared/apps/builtin-mcp'
 import { createEmailMcpServer } from '../../services/email-mcp'
 import { calendarOffered, listMailAccounts, mailAccountSource, organizationMailboxSignIn } from './mail-accounts'
 import { createConversationCollabMcpServer, resolveConversationCollab } from './conversation-collab'
@@ -610,6 +612,8 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
         'halo-notify': notifyMcpServer,     // built-in: user notification
         ...baseToolset,                     // built-in: web search, Halo documentation
         'ocr': createOcrMcpServer(),              // built-in: on-device image OCR
+        ...(!app.spec.requires?.mcps?.some(dep => dep.id === IMAGE_SERVER_ID && dep.enabled === false)
+          ? buildImageTools(workDir, requiredMcpServers, abortController.signal) : {}),
         ...(usesAIBrowser ? { 'ai-browser': createAIBrowserMcpServer(scopedBrowserCtx, workDir) } : {}),
         ...(usesTerminal
           ? { 'ai-terminal': createTerminalMcpServer(getGlobalTerminalContext(workDir), { spaceId: app.spaceId!, workDir, conversationId: runSender }) }

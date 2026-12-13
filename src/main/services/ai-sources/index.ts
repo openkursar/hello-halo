@@ -7,6 +7,9 @@
 
 export { SubagentModelError, getSubagentModelConfigurationSnapshot, type SubagentModelConfigurationSnapshot, getSubagentModelSettings, getSubagentModelProfile, listSubagentModels, createSubagentModel, updateSubagentModel, clearBuiltinSubagentModel, deleteSubagentModel, setSubagentModelSelectionMode } from './subagent-models'
 
+// Image selection is credential-free; only execution resolves the chosen account.
+export { getImageSource, resolveImageSource, changeImageSettings, type ImageSource, type ResolvedImageSource } from './image-sources'
+
 // Manager
 export { getAISourceManager, AISourceManager } from './manager'
 export { followOrganizationSignIn, peekOrganizationModelAccounts, type OrganizationAccountsState } from './organization-accounts'

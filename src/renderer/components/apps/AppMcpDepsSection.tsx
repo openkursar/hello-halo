@@ -17,7 +17,7 @@ import { useTranslation, getCurrentLanguage } from '../../i18n'
 import { resolveSpecI18n } from '../../utils/spec-i18n'
 import { deriveMcpHealth, mcpHealthText, type McpHealth } from '../../utils/mcpStatus'
 import type { InstalledApp } from '../../../shared/apps/app-types'
-import { BUILTIN_MCP_SERVER_IDS } from '../../../shared/apps/builtin-mcp'
+import { IMAGE_SERVER_ID, isInstallableMcp } from '../../../shared/apps/builtin-mcp'
 import type { McpSpec, McpDependency } from '../../../shared/apps/spec-types'
 import type { McpServerStatus } from '../../types'
 
@@ -383,14 +383,6 @@ export function AppMcpDepsSection({ app, appId, onRequireRestart }: AppMcpDepsSe
     [app.spec.requires?.mcps]
   )
 
-  // External MCP dependencies only, for display. Built-in capability ids
-  // (ai-browser, etc.) are filtered out — they belong to the Capabilities
-  // section, not here, and must never show as "not installed".
-  const declaredMcps: McpDependency[] = useMemo(
-    () => allDeclaredMcps.filter(dep => !BUILTIN_MCP_SERVER_IDS.has(dep.id)),
-    [allDeclaredMcps]
-  )
-
   // Effective MCP apps for this space: space-scoped ∪ global, space overrides
   // global by specId. Mirrors manager.listEffectiveByType('mcp', spaceId).
   const effectiveMcpApps = useMemo(() => {
@@ -401,6 +393,12 @@ export function AppMcpDepsSection({ app, appId, onRequireRestart }: AppMcpDepsSe
     const globalApps = usable.filter(a => a.spaceId === null && !spaceSpecIds.has(a.specId))
     return [...spaceApps, ...globalApps]
   }, [apps, app.spaceId])
+
+  const declaredMcps: McpDependency[] = useMemo(
+    () => allDeclaredMcps.filter(dep => isInstallableMcp(dep.id) &&
+      (dep.id !== IMAGE_SERVER_ID || effectiveMcpApps.some(item => item.specId === dep.id))),
+    [allDeclaredMcps, effectiveMcpApps]
+  )
 
   const resolvedDeps: ResolvedDep[] = useMemo(
     () => declaredMcps.map(dep => {

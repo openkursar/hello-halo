@@ -100,6 +100,13 @@ describe('agent/helpers — MCP command blacklist runtime filter', () => {
     setBlacklist(undefined)
   })
 
+  it('resolves a declared image-gen installation before the built-in fallback', () => {
+    setInstalledMcps([stdioMcp('image-gen', 'echo')])
+    const run = getMcpServersForRequires([{ id: 'image-gen' }], SPACE)
+    expect(buildToolDiscoveryOptions(run)?.services['image-gen'].identity).toBe('app:id-image-gen')
+    expect(getMcpServersForRequires([{ id: 'image-gen', enabled: false }], SPACE)).toEqual({})
+  })
+
   it('carries installed context through both entry selectors without exporting it to the MCP process', () => {
     setInstalledMcps([stdioMcp('customer', 'echo', {
       userConfig: { API_TOKEN: 'fixture-token' },

@@ -17,6 +17,10 @@ export function registerAiSourcesRoutes(app: Express): void {
   // ===== AI Sources CRUD Routes (atomic operations) =====
   // These routes read from disk before writing, ensuring rotating tokens are never overwritten.
 
+  app.post('/api/ai-sources/image-settings', async (req: Request, res: Response) => {
+    res.json(await configController.changeImageSettings(req.body))
+  })
+
   app.post('/api/ai-sources/switch-source', async (req: Request, res: Response) => {
     try {
       const { sourceId } = req.body

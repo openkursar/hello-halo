@@ -228,6 +228,7 @@ export interface SessionState {
   abortController: AbortController
   spaceId: string
   conversationId: string
+  images?: readonly ImageAttachment[]
   thoughts: Thought[]  // Backend accumulates thoughts (Single Source of Truth)
   /** The model request the engine is waiting to resend, if any (see api-retry.ts). */
   apiRetry?: PendingApiRetry | null
@@ -306,6 +307,8 @@ export interface V2SessionInfo {
   onDemandToolLoading?: boolean
   /** Exact installed instances in the final mounted pool, after entry-level policy filtering. */
   mcpContextAppIds?: ReadonlySet<string>
+  /** Present only when the built-in image server belongs to this consumer. */
+  invalidateImageAttachments?: () => void
   session: V2SDKSession
   spaceId: string
   conversationId: string
