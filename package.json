@@ -1,6 +1,6 @@
 {
   "name": "halo",
-  "version": "3.2.0-rc.23",
+  "version": "3.2.1",
   "description": "AI that gets things done",
   "type": "module",
   "main": "./out/main/index.cjs",
