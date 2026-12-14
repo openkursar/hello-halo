@@ -53,7 +53,7 @@ beforeAll(async () => {
     response.writeHead(path === '/missing' ? 404 : 200, { 'Content-Type': path === '/json' ? 'application/json' : path === '/html' ? 'text/html' : 'text/plain' });
     response.end(body);
   });
-  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '0.0.0.0', resolve); });
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   baseUrl = `https://127.0.0.1:${(server.address() as { port: number }).port}`;
 });
 afterAll(async () => {

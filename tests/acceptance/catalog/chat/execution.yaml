@@ -10,6 +10,7 @@ story:
 basis: documented
 references:
   - src/main/services/agent/DESIGN.md
+  - src/sdk/halo-sdk/crates/halo-core/src/core/DESIGN.md
   - src/renderer/components/chat/ChatView.tsx
   - tests/e2e/specs/chat.spec.ts
   - tests/e2e/specs/acceptance-chat-recovery.spec.ts
@@ -37,8 +38,8 @@ promises:
     en: Reducing active context retains the original disk transcript, and a reopened session continues from the saved summary and recent work.
     zh: 缩减活动上下文时保留磁盘上的原始记录，重新打开的会话从已保存的总结及近期工作继续。
   output-allowance:
-    en: A large output ceiling does not consume the input working budget. Halo SDK adjusts work output to remaining estimated context without reducing effective thinking; a small work ceiling does not starve internal summaries. A clear output-only parameter-range rejection can lower and retry a request once before content starts, without rewriting saved settings, replaying tools or treating unrelated errors as context overflows.
-    zh: 较大的输出上限不会耗尽输入工作预算。Halo SDK 按估算剩余上下文调整工作输出，不降低有效思考；较小工作上限不会饿死内部总结。明确的纯输出参数范围拒绝，可在尚未产生内容时降低额度并重试一次；不改写保存设置、不重放工具，也不将无关错误视为上下文超窗。
+    en: A large output ceiling does not consume the input working budget. Halo SDK adjusts work output to remaining estimated context without reducing effective thinking. Summaries respect the user’s output ceiling and preserve history if a complete summary cannot fit. A clear output-only parameter-range rejection can lower and retry a request once before content starts, without rewriting saved settings, replaying tools or treating unrelated errors as context overflows.
+    zh: 较大的输出上限不会耗尽输入工作预算。Halo SDK 按估算剩余上下文调整工作输出，不降低有效思考。总结遵守用户设定的输出上限，无法完整总结时保留原始记录。明确的纯输出参数范围拒绝，可在尚未产生内容时降低额度并重试一次；不改写保存设置、不重放工具，也不将无关错误视为上下文超窗。
 scenarios:
   - id: chat.execution.stop-resume
     title:
@@ -310,15 +311,17 @@ scenarios:
     automation: automated
     requirements: [halo-sdk]
     variants:
-      budget: [large-ceiling, small-work-ceiling, explicit-output-range, unrelated-error, partial-content]
+      budget: [large-ceiling, small-work-ceiling, explicit-output-range, bracketed-output-range, unrelated-error, partial-content]
     preconditions:
       - An isolated built-SDK conversation uses a 150000-token working context and a 320000-token output ceiling, a 300-token work ceiling, or a provider that explicitly refuses the output range before any content. Negative variants refuse an unrelated parameter or fail after starting content.
     steps:
       - Run the original task through the public SDK and observe work and summary requests, checkpoints and the unchanged supplied configuration.
+      - For the bracketed range variant, finish one tool call and have the provider reject the next request before streaming with HTTP 400, code 1210, and an explicit max_tokens range of 1 to 131072.
     expected:
-      - A large ceiling does not trigger unnecessary maintenance on ordinary history; near capacity, bounded summarization precedes continuation with input plus output within the declared working window.
-      - A small work ceiling still permits a useful bounded summary, while work requests remain below that ceiling. Effective thinking, system instructions and tool definitions remain unchanged across the summary.
+      - A large ceiling does not trigger unnecessary maintenance on ordinary history. Near capacity, a provider rejection of oversized summary input leads to bounded recovery without losing records or lowering thinking. The resumed work request fits the declared window.
+      - A 300-token ceiling holds for both summaries and work. A complete summary allows continuation with the same effective thinking, system instructions and tools. If the summary is truncated twice with no room to proceed, work stops with an error, the original history stays intact and no checkpoint is installed.
       - Only an explicit output-only range refusal before content permits one corrected request. Unrelated errors and partial-content failures are not replayed. No tool returned by a summary executes, and rejected attempts do not install history or invent usage.
+      - A bracketed range rejection reduces only the rejected request's output allowance from 196608 to 131072. The corrected request retains the completed tool result, the tool runs once, and only successful responses contribute usage.
       - Original task constraints survive and the supplied output ceiling remains unchanged.
     notes: Built public-SDK integration with scripted responses; not live-provider limits, summary quality, application settings persistence or measured cache-hit evidence.
   - id: chat.execution.compact-resume

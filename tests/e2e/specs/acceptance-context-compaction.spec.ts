@@ -410,15 +410,12 @@ for (const budget of ['large-ceiling', 'small-work-ceiling', 'explicit-output-ra
     const attempts: ProviderRequest[] = []
     let checkpoints = 0
     const executed: string[] = []
+    const estimator = new sdk.TokenBudget(contextWindow)
+    const refused = new Set<ProviderRequest>()
     const script = scriptedProvider(() => ({ content: [{ type: 'text', text: 'Original task completed.' }], usage: answerUsage }), request => {
-      expect(request.maxTokens).toBeGreaterThanOrEqual(1024)
-      expect(request.maxTokens).toBeLessThanOrEqual(budget === 'large-ceiling' ? 52000 : 10000)
-      expect(request.thinking).toEqual(thinking)
-      if (budget === 'large-ceiling') {
-        const textBudget = Number(String(request.messages.at(-1)?.content).match(/must fit within (\d+) output tokens/)?.[1])
-        expect(textBudget).toBeGreaterThan(0)
-        expect(textBudget).toBeLessThanOrEqual(20000)
-        expect(textBudget + 32000).toBeLessThanOrEqual(request.maxTokens)
+      if (budget === 'large-ceiling' && estimator.estimateRequest(request) + request.maxTokens > contextWindow) {
+        refused.add(request)
+        throw sdk.ProviderError.contextWindowExceeded()
       }
       return { content: [{ type: 'text', text: summary }], usage: summaryUsage }
     })
@@ -456,20 +453,59 @@ for (const budget of ['large-ceiling', 'small-work-ceiling', 'explicit-output-ra
     }))
     const result = resultOf(events)
     const negative = budget === 'unrelated-error' || budget === 'partial-content'
-    expect(result.is_error).toBe(negative)
+    expect(result.is_error, result.result).toBe(negative)
     expect(config.maxTokens).toBe(ceiling)
     expect(executed).toEqual([])
     const summaries = script.exchanges.filter(exchange => exchange.kind === 'summary')
     if (budget === 'large-ceiling' || budget === 'small-work-ceiling') {
-      expect(summaries).toHaveLength(1)
       expect(checkpoints).toBe(1)
       expect(compactEvents(events)).toHaveLength(1)
       expect(attempts).toHaveLength(1)
+      expect(attempts[0].thinking).toEqual(thinking)
       expect(JSON.stringify(attempts[0].messages)).toContain('Report only; do not edit files.')
-      expect(summaries[0].request.thinking).toEqual(attempts[0].thinking)
-      expect(summaries[0].request.systemPrompt).toEqual(attempts[0].systemPrompt)
-      expect(summaries[0].request.tools).toEqual(attempts[0].tools)
-      if (budget === 'small-work-ceiling') expect(attempts[0].maxTokens).toBe(300)
+      expect(JSON.stringify(attempts[0].messages)).toContain(summary)
+      expect(result.result).toBe('Original task completed.')
+      expect(result.usage.output_tokens).toBe((summaries.length - refused.size) * summaryUsage.output_tokens + answerUsage.output_tokens)
+      for (const { request } of summaries) {
+        expect(request.thinking).toEqual(thinking)
+        expect(request.systemPrompt).toEqual(attempts[0].systemPrompt)
+        expect(request.tools).toEqual(attempts[0].tools)
+        expect(request.maxTokens).toBeLessThanOrEqual(ceiling)
+      }
+      if (budget === 'large-ceiling') {
+        expect(refused.size).toBeGreaterThan(0)
+        expect(summaries.length).toBeGreaterThan(refused.size)
+        expect(summaries.length).toBeLessThanOrEqual(16)
+        const first = summaries[0].request
+        expect(contextWindow - estimator.estimateRequest(first)).toBeLessThan(32000 + 1024)
+        expect(first.maxTokens).toBe(ceiling)
+        const target = String(first.messages.at(-1)?.content).match(/Aim for a concise handover of about (\d+) tokens\./)
+        expect(Number(target?.[1])).toBeGreaterThan(0)
+        expect(Number(target?.[1])).toBeLessThan(first.maxTokens)
+        expect(summaries.every(({ request }) => request.maxTokens > 32000)).toBe(true)
+        const retained = JSON.stringify(attempts[0].messages)
+        const accepted = summaries.filter(({ request }) => estimator.estimateRequest(request) + request.maxTokens <= contextWindow)
+        expect(accepted).toHaveLength(summaries.length - refused.size)
+        const summarized = JSON.stringify(accepted.map(({ request }) => request.messages))
+        for (let index = 0; index < 24; index++) {
+          const marker = `Record ${index}:`
+          expect(summarized.includes(marker) || retained.includes(marker), marker).toBe(true)
+        }
+      } else {
+        expect(summaries.map(({ request }) => request.maxTokens)).toEqual([300])
+        expect(attempts[0].maxTokens).toBe(300)
+        const original = structuredClone(history)
+        const truncated = scriptedProvider(() => ({ content: [], usage: answerUsage }))
+        const complete = truncated.provider.createMessage.bind(truncated.provider)
+        truncated.provider.createMessage = async request => ({ ...await complete(request), stopReason: 'max_tokens' })
+        const failed = await collect(sdk.queryLoop(config, truncated.provider, [], history, { onCompact() { checkpoints++ } }))
+        expect(resultOf(failed)).toMatchObject({ is_error: true, usage: { output_tokens: 2 * summaryUsage.output_tokens } })
+        expect(truncated.exchanges.map(({ kind, request }) => [kind, request.maxTokens])).toEqual([['summary', 300], ['summary', 300]])
+        expect(compactEvents(failed)).toHaveLength(0)
+        expect(checkpoints).toBe(1)
+        expect(history).toEqual(original)
+        expect(config.maxTokens).toBe(300)
+      }
     } else {
       expect(summaries).toHaveLength(0)
       expect(checkpoints).toBe(0)
@@ -486,6 +522,43 @@ for (const budget of ['large-ceiling', 'small-work-ceiling', 'explicit-output-ra
       checkpoints, executed, result }), contentType: 'application/json' })
   })
 }
+
+test('a bracketed output range refusal after a tool preserves the result without repeating the tool', {
+  annotation: binding('chat.execution.output-allowance', { budget: 'bracketed-output-range' }),
+}, async ({ sdk, profile }, info) => {
+  const config = sdk.resolveQueryConfig({ ...options(profile), contextWindow: 256000, maxOutputTokens: 196608 })
+  const executed: string[] = []
+  const attempts: ProviderRequest[] = []
+  const script = scriptedProvider((_request, index) => ({
+    content: index === 0 ? [toolCall('once')] : [{ type: 'text', text: 'Original task completed.' }], usage: answerUsage,
+  }))
+  const stream = script.provider.createMessageStream.bind(script.provider)
+  script.provider.createMessageStream = async function* (request) {
+    attempts.push(snapshot(request))
+    if (attempts.length === 2) {
+      throw sdk.ProviderError.fromHttpResponse('Anthropic', 400, JSON.stringify({
+        error: { message: '[1210][max_tokens参数非法：限制数值范围[1,131072]][fixture-1]' },
+      }))
+    }
+    yield* stream(request)
+  }
+  const events = await collect(sdk.queryLoop(config, script.provider, [fixtureTool('Verified once.', executed)],
+    'Read the fixture once. Report only; do not edit files.'))
+  const result = resultOf(events)
+  expect(result).toMatchObject({ is_error: false, result: 'Original task completed.' })
+  expect(compactEvents(events)).toHaveLength(0)
+  expect(executed).toEqual(['once'])
+  const allowances = attempts.map(request => request.maxTokens)
+  expect(allowances).toEqual([196608, 196608, 131072])
+  expect(attempts[2].messages).toEqual(attempts[1].messages)
+  expect(attempts[2].messages.at(-1)).toMatchObject({ role: 'user', content: [
+    { type: 'tool_result', tool_use_id: 'fixture-once', content: 'Verified once.' },
+  ] })
+  expect(JSON.stringify(attempts[2].messages)).toContain('Report only; do not edit files.')
+  expect(config.maxTokens).toBe(196608)
+  expect(result.usage.output_tokens).toBe(2 * answerUsage.output_tokens)
+  await info.attach('output-allowance', { body: JSON.stringify({ allowances, executed, usage: result.usage }), contentType: 'application/json' })
+})
 
 async function send(session: SDKSession, text: string) {
   await session.send(text)

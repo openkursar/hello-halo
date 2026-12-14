@@ -68,11 +68,35 @@ impl OutputAllowance {
             .strip_prefix("[invalid_request_error]")
             .map(crate::js::trim_start_js)
             .unwrap_or(message);
-        let captures=RANGE.get_or_init(||regex::Regex::new(r#"(?i)^(['"`]?)max_(?:tokens|completion_tokens|output_tokens)(['"`]?)\s+must\s+be\s+between\s+1\s+and\s+(\d+)(?:\s+\(request_id:\s*[a-z0-9_-]+\))?\.?\s*$"#).unwrap()).captures(message)?;
-        if captures.get(1)?.as_str() != captures.get(2)?.as_str() {
-            return None;
-        }
-        let ceiling = captures.get(3)?.as_str().parse::<f64>().ok()?;
+        let ceiling = if message.starts_with("[1210]") {
+            if details["requestRejected"] != true {
+                return None;
+            }
+            static BRACKETED_RANGE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+            BRACKETED_RANGE
+                .get_or_init(|| {
+                    regex::Regex::new(
+                        r"^\[1210\]\[max_tokens参数非法：限制数值范围\[1,([1-9][0-9]{0,15})\]\]\[[a-zA-Z0-9_-]{1,128}\]$",
+                    )
+                    .unwrap()
+                })
+                .captures(message)?
+                .get(1)?
+        } else {
+            let captures = RANGE
+                .get_or_init(|| {
+                    regex::Regex::new(
+                        r#"(?i)^(['"`]?)max_(?:tokens|completion_tokens|output_tokens)(['"`]?)\s+must\s+be\s+between\s+1\s+and\s+(\d+)(?:\s+\(request_id:\s*[a-z0-9_-]+\))?\.?\s*$"#,
+                    )
+                    .unwrap()
+                })
+                .captures(message)?;
+            if captures.get(1)?.as_str() != captures.get(2)?.as_str() {
+                return None;
+            }
+            captures.get(3)?
+        };
+        let ceiling = ceiling.as_str().parse::<f64>().ok()?;
         if ceiling < 1.0 || ceiling >= maximum || ceiling > 9_007_199_254_740_991.0 {
             return None;
         }
