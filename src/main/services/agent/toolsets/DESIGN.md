@@ -60,6 +60,10 @@ actual access grants, tool restrictions and platform availability remain host po
 | `capability-index.ts` | `buildToolsetSection`: guides for the mode's mounted capabilities |
 | `service.ts` | User-initiated open/close/list façade for transport |
 
+`agent/image-tools.ts` is the image capability entry for the broker, digital-human
+chat and automation. An already selected `image-gen` service takes precedence
+over the built-in. The broker receives the same installed record on warm-up and send.
+
 Beside the toolsets, the broker mounts `canvas` (`services/canvas-show`,
 `canvas_show`) for every space conversation: someone may have it on screen. It
 is no switch and no toolset: one small tool, used rarely, so its definition is
@@ -80,7 +84,7 @@ definition lists the contacts it can reach).
 ## 4) Seeding & rebuild
 
 - `send-message.ts` / `ensureSessionWarm` pass a deferred builder
-  (`buildMcpServers: () => ({ ...dbMcpServers, ...buildCreationTimeServers(scope) })`)
+  (`buildMcpServers: () => ({ ...dbMcpServers, ...buildCreationTimeServers(scope, dbMcpServers) })`)
   to `getOrCreateV2Session`, which invokes it only when a session is actually
   created — after any cleanup of the previous one. **Instances must be born at
   session creation**: an in-process MCP server binds to exactly one session

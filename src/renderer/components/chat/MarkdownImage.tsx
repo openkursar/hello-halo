@@ -9,7 +9,7 @@ import { Download, FolderOpen } from 'lucide-react'
 import { api } from '../../api'
 import { isElectron } from '../../api/transport'
 import { useTranslation } from '../../i18n'
-import { replyImageSource } from '../../lib/markdown-images'
+import { localImagePath, replyImageSource } from '../../lib/markdown-images'
 import type { ImageAttachment } from '../../types'
 import { ImageViewer } from './ImageViewer'
 
@@ -71,7 +71,11 @@ export function MarkdownImage({ src, alt, width, height, title }: MarkdownImageP
   const [roomy, setRoomy] = useState(false)
 
   const label = typeof alt === 'string' ? alt : ''
-  const source = typeof src === 'string' ? replyImageSource(src, isElectron()) : null
+  const desktop = isElectron()
+  const local = !desktop && typeof src === 'string' ? localImagePath(src) : null
+  const generated = local && /[/\\]generated-images[/\\][a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.(?:png|jpg|webp)$/i.test(local)
+  const source = generated ? { url: api.getArtifactDownloadUrl(local), path: local }
+    : typeof src === 'string' ? replyImageSource(src, desktop) : null
   if (!source || failedUrl === source.url) return label ? <>{label}</> : null
 
   const open = (event: MouseEvent<HTMLImageElement>) => {
@@ -82,10 +86,11 @@ export function MarkdownImage({ src, alt, width, height, title }: MarkdownImageP
   const save = (event: MouseEvent<HTMLButtonElement>) => {
     event.preventDefault()
     event.stopPropagation()
-    if (source.path) void api.showArtifactInFolder(source.path)
+    if (generated) void api.downloadArtifact(local)
+    else if (source.path) void api.showArtifactInFolder(source.path)
     else void saveWebImage(source.url)
   }
-  const action = source.path ? t('Show in folder') : t('Download image')
+  const action = desktop && source.path ? t('Show in folder') : t('Download image')
   const attachment: ImageAttachment = {
     id: source.url,
     type: 'image',
@@ -123,7 +128,7 @@ export function MarkdownImage({ src, alt, width, height, title }: MarkdownImageP
           aria-label={action}
           className="absolute bottom-2 right-2 flex h-8 w-8 items-center justify-center rounded-md border border-border bg-background/90 text-muted-foreground opacity-0 shadow-sm transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover/image:opacity-100 [@media(hover:none)]:opacity-100"
         >
-          {source.path ? <FolderOpen size={14} /> : <Download size={14} />}
+          {desktop && source.path ? <FolderOpen size={14} /> : <Download size={14} />}
         </button>
       )}
       {viewing && <ImageViewer images={[attachment]} onClose={() => setViewing(false)} />}

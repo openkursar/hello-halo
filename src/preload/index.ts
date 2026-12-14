@@ -192,6 +192,7 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   // AI Sources CRUD (atomic - backend reads from disk, never overwrites rotating tokens)
   aiSourcesSwitchSource: (sourceId: string) => Promise<IpcResponse>
   aiSourcesSetModel: (modelId: string) => Promise<IpcResponse>
+  changeImageSettings: (change: import('../shared/image-sources').ImageSettingsChange) => Promise<IpcResponse>
   aiSourcesAddSource: (source: unknown) => Promise<IpcResponse>
   aiSourcesUpdateSource: (sourceId: string, updates: unknown) => Promise<IpcResponse>
   aiSourcesDeleteSource: (sourceId: string) => Promise<IpcResponse>

@@ -371,7 +371,7 @@ export function injectIntoAppChatBatch(
       ...(sink?.getRecordedInputIds(written[index]) ?? []).filter((id): id is string => Boolean(id)),
     ]))
   }
-  if (!prepared || !sendIntoLiveTurn(conversationId, prepared.text, prepared.images, { onWithdrawn })) return false
+  if (!prepared || !sendIntoLiveTurn(conversationId, prepared.text, prepared.images, { onWithdrawn, hadImages: images.length > 0 })) return false
   try {
     messages.forEach((message, index) => {
       if (message.inputRecorded) return

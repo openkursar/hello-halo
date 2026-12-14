@@ -878,7 +878,31 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       // This ensures both the IPC path (undefined via structured clone) and the
       // HTTP path (null via JSON serialization) correctly clear optional fields.
       const merged: Record<string, unknown> = { ...app.userOverrides }
-      for (const [key, value] of Object.entries(partial as Record<string, unknown>)) {
+      const patch = partial as Record<string, unknown>
+      if (Object.hasOwn(patch, 'disabledToolNames') ||
+          (Object.hasOwn(patch, 'legacyDisabledTools') && !Object.hasOwn(patch, 'disabledTools'))) {
+        throw new Error('Use disabledTools to replace tool choices')
+      }
+      for (const [key, value] of Object.entries(patch)) {
+        if (key === 'disabledTools' || key === 'legacyDisabledTools') {
+          if (app.spec.type !== 'mcp') throw new Error(`${key} applies to MCP servers only`)
+          if (value != null && (!Array.isArray(value) || value.length > MAX_DISABLED_TOOLS ||
+              !value.every(tool => typeof tool === 'string' && tool.trim() && tool.length <= MAX_TOOL_NAME_LENGTH))) {
+            throw new Error(`${key} must be a list of at most ${MAX_DISABLED_TOOLS} tool names`)
+          }
+          const tools = [...new Set((value as string[] | null | undefined) ?? [])]
+          if (key === 'legacyDisabledTools') {
+            const stored = new Set(app.userOverrides.disabledTools)
+            if (tools.some(tool => !stored.has(tool))) throw new Error('Cannot add legacy tool choices')
+            if (tools.length) merged.disabledTools = tools
+            else delete merged.disabledTools
+          } else {
+            if (!Object.hasOwn(patch, 'legacyDisabledTools')) delete merged.disabledTools
+            if (tools.length) merged.disabledToolNames = tools
+            else delete merged.disabledToolNames
+          }
+          continue
+        }
         if (key === 'mcpContext') {
           if (app.spec.type !== 'mcp') throw new Error('mcpContext applies to MCP servers only')
           const context = mergeMcpContextPreferences(app.userOverrides.mcpContext, value)
@@ -890,9 +914,6 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
           console.warn('[AppManager] Engine preference was rejected', { appId, reason: app.spec.type !== 'automation' ? 'not-automation' : 'unknown-engine' })
           throw new Error(app.spec.type !== 'automation' ? 'engineId applies to digital humans only' : 'Invalid engineId')
         }
-        if (key === 'disabledTools' && app.spec.type !== 'mcp') {
-          throw new Error('disabledTools applies to MCP servers only')
-        }
         if (value == null) {
           delete merged[key]
         } else if (key === 'chatReasoningEffort' && !isReasoningEffortLevel(value)) {
@@ -900,16 +921,6 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
         } else if (key === 'tags') {
           const tags = normalizeTags(value)
           if (tags.length > 0) merged[key] = tags
-          else delete merged[key]
-        } else if (key === 'disabledTools') {
-          if (
-            !Array.isArray(value) || value.length > MAX_DISABLED_TOOLS ||
-            !value.every(tool => typeof tool === 'string' && tool.trim() && tool.length <= MAX_TOOL_NAME_LENGTH)
-          ) {
-            throw new Error(`disabledTools must be a list of at most ${MAX_DISABLED_TOOLS} tool names`)
-          }
-          const tools = [...new Set((value as string[]).map(tool => tool.trim()))]
-          if (tools.length > 0) merged[key] = tools
           else delete merged[key]
         } else {
           // Memory settings merge field by field, so a change to one never
@@ -932,11 +943,12 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       }
 
       // Sessions were given the server's tools when they were built.
-      const before = JSON.stringify([...(app.userOverrides.disabledTools ?? [])].sort())
-      const after = JSON.stringify([...((merged.disabledTools as string[] | undefined) ?? [])].sort())
-      if (before !== after || (app.userOverrides.spaceMemoryAccess === true) !== (merged.spaceMemoryAccess === true)) notifyAuthorityChanged(appId)
-      if (before !== after) {
-        console.log(`[AppManager] App ${appId}: ${(merged.disabledTools as string[] | undefined)?.length ?? 0} MCP tool(s) turned off`)
+      const toolChoicesChanged = (['disabledTools', 'disabledToolNames'] as const).some(key =>
+        JSON.stringify([...(app.userOverrides[key] ?? [])].sort()) !==
+        JSON.stringify([...((merged[key] as string[] | undefined) ?? [])].sort()))
+      if (toolChoicesChanged || (app.userOverrides.spaceMemoryAccess === true) !== (merged.spaceMemoryAccess === true)) notifyAuthorityChanged(appId)
+      if (toolChoicesChanged) {
+        console.log(`[AppManager] App ${appId}: MCP tool choices changed`)
         emitMcpChange(app.spaceId, { appId, specId: app.specId, action: 'tools' })
       } else if (mcpContextPreferencesKey(app.userOverrides.mcpContext) !==
         mcpContextPreferencesKey((merged as InstalledApp['userOverrides']).mcpContext)) {

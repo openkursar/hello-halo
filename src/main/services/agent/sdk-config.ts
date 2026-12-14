@@ -19,7 +19,7 @@ import {
 import type { ApiCredentials, ResolvedModelCapabilities } from './types'
 import type { ReasoningEffortLevel } from '../../../shared/constants/reasoning-effort'
 import { inferOpenAIWireApi, credentialsToBackendConfig, getDisabledMcpTools } from './helpers'
-import { mcpToolName } from './mcp/tool-name'
+import { mcpToolName, normalizeMcpName } from './mcp/tool-name'
 import { resolveModelId } from '../../../shared/types/ai-sources'
 import { readUserAgentSettings, INTERNAL_TASK_SETTINGS, type UserAgentSettings } from './user-agent-settings'
 import { buildSystemPrompt, DEFAULT_ALLOWED_TOOLS, hostSystemPromptText, toEngineSystemPrompt } from './system-prompt'
@@ -48,7 +48,7 @@ import { applyProxyEnv, mcpServerUrls } from '../proxy-policy'
 import { WorkingDirectoryUnavailableError } from './working-dir'
 import { createMemoryWriteHooks, type MemoryWriteGuardConfig } from '../../platform/memory'
 import { buildModelPricingTable } from '../../../shared/constants/model-pricing'
-import { toolDiscoveryFingerprint } from './tool-discovery'
+import { mountedMcpAppId, toolDiscoveryFingerprint } from './tool-discovery'
 
 // ============================================
 // Configuration
@@ -573,9 +573,9 @@ export function markMcpServerSettings<T extends object>(server: T, settings: unk
  * prompt, or changed a config value) would be silently reused with the stale
  * wiring — the change would appear to "not take effect" until a manual restart.
  *
- * The MCP set is fingerprinted by server NAME only: the in-process SDK server
- * objects are rebuilt on every call, so their identity is meaningless; only which
- * servers are present matters — plus, for a server that keeps the settings it was
+ * A server name can switch between a built-in and an installed app. Track the
+ * installation, not object identity: instances are rebuilt on every call.
+ * Also include, for a server that keeps the settings it was
  * built from (markMcpServerSettings), a digest of those settings. Callers that
  * build MCP servers lazily (main chat) must not use this — they have no eager
  * mcpServers here and drive toolset changes through their own rebuild path.
@@ -608,7 +608,8 @@ export function computeSessionInputsFingerprint(sdkOptions: Record<string, any>)
   const mcpKeys = JSON.stringify(Object.keys(servers).sort().map(name => {
     const server = servers[name]
     const settings = typeof server === 'object' && server !== null ? mcpServerSettings.get(server) : undefined
-    return settings ? `${name}@${settings}` : name
+    const appId = mountedMcpAppId(server)
+    return appId || settings ? [name, appId, settings] : name
   }))
   const prompt = hostSystemPromptText(sdkOptions.systemPrompt)
   const permissionMode = String(sdkOptions.permissionMode ?? '')
@@ -626,9 +627,9 @@ export function computeSessionInputsFingerprint(sdkOptions: Record<string, any>)
     ? String(sdkOptions.extraArgs['dangerously-skip-permissions'] ?? '')
     : ''
   const inputs = [mcpKeys, prompt, permissionMode, disallowed, allowed, skipPermissions]
-  const disabledMcpTools = sdkOptions.disabledMcpTools as Record<string, string[]> | undefined
-  if (disabledMcpTools) {
-    inputs.push(JSON.stringify(Object.keys(disabledMcpTools).sort().map(server => [server, [...disabledMcpTools[server]].sort()])))
+  for (const key of ['disabledMcpTools', 'disabledMcpToolAliases'] as const) {
+    const denials = sdkOptions[key] as Record<string, string[]> | undefined
+    if (denials) inputs.push(JSON.stringify([key, ...Object.keys(denials).sort().map(server => [server, [...denials[server]].sort()])]))
   }
   const modelPolicy = getSubagentModelSettings()
   if (modelPolicy) inputs.push(`delegated-model-policy:${modelPolicy.policyRevision}:${modelPolicy.selectionMode}`)
@@ -1112,20 +1113,9 @@ async function assembleSdkOptions(
     console.log(`[SDK Config] Disallowed tools (${disallowedTools.length}): ${disallowedTools.join(', ')}`)
   }
 
-  const disabledMcpTools = spaceId ? getDisabledMcpTools(spaceId) : null
-  if (disabledMcpTools) {
-    sdkOptions.disabledMcpTools = disabledMcpTools
-    if (engineId !== 'halo') {
-      const names = Object.entries(disabledMcpTools).flatMap(([server, tools]) => tools.map(tool => mcpToolName(server, tool)))
-      sdkOptions.disallowedTools = [...(sdkOptions.disallowedTools ?? []), ...names]
-    }
-    const count = Object.values(disabledMcpTools).reduce((total, tools) => total + tools.length, 0)
-    console.log(`[SDK Config] MCP tools turned off: ${count} on ${Object.keys(disabledMcpTools).length} server(s)`)
-  }
-
-  // Add MCP servers if provided
   if (mcpServers && Object.keys(mcpServers).length > 0) {
     sdkOptions.mcpServers = mcpServers
+    applyMcpToolChoices(sdkOptions, engineId, spaceId)
   }
 
   sdkOptions.workerGroup = spaceId
@@ -1166,6 +1156,31 @@ async function assembleSdkOptions(
   return sdkOptions
 }
 
+/** Apply a card's choices only to its own installed connection in the prepared session. */
+export function applyMcpToolChoices(options: Record<string, any>, engineId: EngineId, spaceId: string | null | undefined): void {
+  const choices = spaceId ? getDisabledMcpTools(spaceId, options.mcpServers) : null
+  if (!choices) return
+
+  const servers = new Map(Object.entries(choices.exact))
+  for (const [server, tools] of Object.entries(choices.legacy)) {
+    servers.set(server, [...new Set([...(servers.get(server) ?? []), ...tools])])
+  }
+  const disabled = Object.fromEntries(servers)
+  options.disabledMcpTools = disabled
+  if (engineId === 'halo') {
+    const aliases = Object.entries(choices.legacy).flatMap(([server, tools]) => {
+      const normalized = tools.filter(tool => tool === normalizeMcpName(tool))
+      return normalized.length ? [[server, normalized] as const] : []
+    })
+    if (aliases.length) options.disabledMcpToolAliases = Object.fromEntries(aliases)
+  } else if (engineId === 'anthropic') {
+    const names = Object.entries(disabled).flatMap(([server, tools]) => tools.map(tool => mcpToolName(server, tool)))
+    options.disallowedTools = [...(options.disallowedTools ?? []), ...names]
+  }
+  const count = Object.values(disabled).reduce((total, tools) => total + tools.length, 0)
+  console.log(`[SDK Config] MCP tools turned off: ${count} on ${servers.size} server(s)`)
+}
+
 export function captureToolsetExecutionOptions(
   options: Record<string, unknown>,
   engineId: EngineId,
@@ -1182,6 +1197,13 @@ export function captureToolsetExecutionOptions(
     disallowedTools: strings(options.disallowedTools),
     ...(engineId === 'halo' && options.disabledMcpTools ? {
       disabledMcpTools: options.disabledMcpTools as Record<string, string[]>,
+      mcpToolChoiceAppIds: Object.fromEntries(Object.keys(options.disabledMcpTools).flatMap(server => {
+        const appId = mountedMcpAppId(servers[server])
+        return appId ? [[server, appId]] : []
+      })),
+    } : {}),
+    ...(engineId === 'halo' && options.disabledMcpToolAliases ? {
+      disabledMcpToolAliases: options.disabledMcpToolAliases as Record<string, string[]>,
     } : {}),
     mcpServerNames: Object.keys(servers),
   }

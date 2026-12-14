@@ -156,7 +156,8 @@ pub struct ToolRuntime {
     mcp: mcp::McpTools,
     owns_mcp: bool,
     borrowed_denied: Vec<String>,
-    disabled_mcp_tools: HashMap<String, HashSet<String>>,
+    disabled_mcp_tools: McpToolDenials,
+    disabled_mcp_aliases: McpToolDenials,
     collaboration: Option<Arc<dyn crate::collaboration::CollaborationTools>>,
     catalog: Value,
     working: Arc<WorkingState>,
@@ -168,11 +169,21 @@ pub struct ToolRuntime {
     supplied: RwLock<Option<Arc<supplied::SuppliedTools>>>,
     supplied_revision: AtomicU64,
 }
+type McpToolDenials = HashMap<String, HashSet<String>>;
+
+fn mcp_tool_denials(value: &Value) -> McpToolDenials {
+    value.as_object().into_iter().flatten().filter_map(|(server, names)| {
+        let names: HashSet<String> = names.as_array()?.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+        (!names.is_empty()).then(|| (server.clone(), names))
+    }).collect()
+}
+
 #[derive(Clone)]
 pub struct BorrowedMcp {
     manager: mcp::McpTools,
     denied: Vec<String>,
-    disabled_tools: HashMap<String, HashSet<String>>,
+    disabled_tools: McpToolDenials,
+    disabled_aliases: McpToolDenials,
 }
 #[derive(Clone)]
 pub struct BorrowedSearch(Arc<crate::search::CodeSearchService>);
@@ -236,12 +247,8 @@ impl ToolRuntime {
             mcp: mcp::McpTools::new(bridge.clone()),
             owns_mcp: true,
             borrowed_denied: Vec::new(),
-            disabled_mcp_tools: options["disabledMcpTools"].as_object().into_iter().flatten()
-                .filter_map(|(server, names)| {
-                    let names: HashSet<String> = names.as_array()?.iter()
-                        .filter_map(Value::as_str).map(str::to_owned).collect();
-                    (!names.is_empty()).then(|| (server.clone(), names))
-                }).collect(),
+            disabled_mcp_tools: mcp_tool_denials(&options["disabledMcpTools"]),
+            disabled_mcp_aliases: mcp_tool_denials(&options["disabledMcpToolAliases"]),
             collaboration: None,
             external_code_search,
             options,
@@ -315,6 +322,7 @@ impl ToolRuntime {
             manager: self.mcp.clone(),
             denied,
             disabled_tools: self.disabled_mcp_tools.clone(),
+            disabled_aliases: self.disabled_mcp_aliases.clone(),
         }
     }
     pub fn attach_borrowed_mcp(&mut self, borrowed: BorrowedMcp) {
@@ -322,6 +330,9 @@ impl ToolRuntime {
         self.borrowed_denied = borrowed.denied;
         for (server, names) in borrowed.disabled_tools {
             self.disabled_mcp_tools.entry(server).or_default().extend(names);
+        }
+        for (server, names) in borrowed.disabled_aliases {
+            self.disabled_mcp_aliases.entry(server).or_default().extend(names);
         }
         self.owns_mcp = false;
     }
@@ -532,6 +543,13 @@ impl ToolRuntime {
     fn excludes_mcp_tool(&self, tool: &SelectedTool) -> bool {
         tool.mcp_identity().is_some_and(|(server, original)| {
             self.disabled_mcp_tools.get(server).is_some_and(|names| names.contains(original))
+                || self.disabled_mcp_aliases.get(server).is_some_and(|aliases| {
+                    if let Some(managed) = &tool.mcp {
+                        managed.excluded_by_alias(aliases)
+                    } else {
+                        mcp::matches_legacy_tool_alias(aliases, original)
+                    }
+                })
         }) || tool.matches_mcp_name_rules(self.borrowed_denied.iter().map(String::as_str).chain(
             self.options["disallowedTools"].as_array().into_iter().flatten().filter_map(Value::as_str),
         ))
@@ -617,7 +635,7 @@ impl ToolRuntime {
                     .map(SelectedTool::unbound),
             );
         }
-        if !self.disabled_mcp_tools.is_empty() || !self.borrowed_denied.is_empty()
+        if !self.disabled_mcp_tools.is_empty() || !self.disabled_mcp_aliases.is_empty() || !self.borrowed_denied.is_empty()
             || self.options["disallowedTools"].as_array().is_some_and(|rules| !rules.is_empty())
         {
             definitions.retain(|tool| !self.excludes_tool(tool.definition["name"].as_str().unwrap_or(""))
@@ -756,6 +774,12 @@ impl ToolRuntime {
             }
         }
         catalog
+    }
+    pub(crate) fn mcp_tool_names(&self, previous: &mut Option<u64>) -> Option<Value> {
+        let revision = self.mcp.revision();
+        if *previous == Some(revision) { return None; }
+        *previous = Some(revision);
+        Some(self.mcp.original_tool_names())
     }
     pub fn mcp_statuses(&self) -> Vec<Value> {
         self.mcp_statuses_with_harness(&self.resolved_harness())

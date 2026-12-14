@@ -280,6 +280,7 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
         .envelope(json!({"kind":"ready","sessionId":session.session_id}))
         .await?;
     session.preparation_delivered().await?;
+    let mut reported_mcp_revision = None;
     let result: Result<()> = async {
         loop {
             if session.lifetime.is_cancelled() { break; }
@@ -338,6 +339,7 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
                         let mut init = json!({"type":"system","subtype":"init","session_id":session.session_id,"tools":definitions.iter().map(|tool| &tool["name"]).collect::<Vec<_>>(),
                             "model":options["model"],"cwd":options["cwd"],"permissionMode":options["permissionMode"].as_str().unwrap_or("default"),"mcp_servers":tools.mcp_statuses(),
                             "slash_commands":commands.iter().map(|command| &command["name"]).collect::<Vec<_>>(),"skills":skills,"apiKeySource":"user","sdk_version":"1.0.0","uuid":id()});
+                        if let Some(names) = tools.mcp_tool_names(&mut reported_mcp_revision) { init["mcp_tool_names"] = names; }
                         if let Some(betas)=options.get("betas").filter(|value|!crate::js::is_undefined(value)){init["betas"]=betas.clone();}
                         if !admit_iteration(&session, &mut combined, collaboration.as_ref(), &cancellation, init).await? { break; }
                         session.permission_denials.lock().unwrap().clear();

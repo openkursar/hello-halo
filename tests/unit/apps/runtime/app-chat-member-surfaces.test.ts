@@ -732,7 +732,7 @@ describe('model-only relay context stays out of the human-readable record', () =
       message, recorded: { content }, images, attachedFiles: ['/tmp/report.txt'],
     })
 
-    expect(send).toHaveBeenCalledWith(message, expect.any(Function))
+    expect(send).toHaveBeenCalledWith(message, expect.any(Function), images)
     expect(sink.writeUserMessage).toHaveBeenCalledOnce()
     expect(sink.writeUserMessage).toHaveBeenCalledWith(content, images, undefined, undefined, undefined)
     expect(sink.writeUserMessage.mock.calls[0][0]).not.toMatch(/curl|test-only-grant|<relay-/)

@@ -55,7 +55,7 @@ import {
 import { emitAgentEvent } from '../../services/agent/events'
 import { addSdkHooks } from '../../services/agent/sdk-config'
 import { applyReasoningEffort, applyEffectiveReasoning, pickReasoningEffort } from '../../services/agent/reasoning-effort'
-import { captureDelegatedModelContext, markMcpServerSettings, orgConversationKey, prepareOrgReminder } from '../../services/agent'
+import { captureDelegatedModelContext, markMcpServerSettings, mountedMcpAppId, orgConversationKey, prepareOrgReminder } from '../../services/agent'
 import { validateModelSelectionRestore } from '@hello-halo/agent-sdk/collaboration'
 import { prepareSubagentModelMetadata } from '../../services/agent'
 import type { ReasoningEffortLevel } from '../../../shared/constants/reasoning-effort'
@@ -156,6 +156,8 @@ import {
   hasOtherAppExecution,
 } from './live-instances'
 import { buildBaseToolset } from '../../services/agent/toolsets/base'
+import { buildImageTools } from '../../services/agent/image-tools'
+import { IMAGE_SERVER_ID } from '../../../shared/apps/builtin-mcp'
 import { createOcrMcpServer } from '../../services/ocr'
 import { createApiRefMcpServer } from '../../services/api-ref'
 import { createEmailMcpServer } from '../../services/email-mcp'
@@ -1190,6 +1192,7 @@ async function runAppChatTurn(
       omitSkillManagement: permCtx?.isOwner === false || Boolean(origin),
     }),
     'ocr': createOcrMcpServer(),
+    ...(servesOwner && !delegation && !disabledMcpIds.has(IMAGE_SERVER_ID) ? buildImageTools(workDir, dbMcpServers) : {}),
     // A reminder returns to the conversation it was set in. A team turn has its
     // periodic checks instead; IM guests lose it to the guest filter below,
     // which keeps no server the owner was never offered a switch for.
@@ -1312,12 +1315,19 @@ async function runAppChatTurn(
     sdkOptions.allowDangerouslySkipPermissions = inherited.allowDangerouslySkipPermissions === true
     if (inherited.allowedTools) sdkOptions.allowedTools = [...inherited.allowedTools]
     sdkOptions.disallowedTools = [...new Set([...(sdkOptions.disallowedTools ?? []), ...(inherited.disallowedTools ?? [])])]
-    if (engineId === 'halo' && inherited.disabledMcpTools) {
-      const denied = new Map<string, string[]>(Object.entries(sdkOptions.disabledMcpTools ?? {}))
-      for (const [server, names] of Object.entries(inherited.disabledMcpTools)) {
-        denied.set(server, [...new Set([...(denied.get(server) ?? []), ...names])])
+    if (engineId === 'halo') {
+      for (const key of ['disabledMcpTools', 'disabledMcpToolAliases'] as const) {
+        if (!inherited[key]) continue
+        const denied = new Map<string, string[]>(Object.entries(sdkOptions[key] ?? {}))
+        for (const [server, names] of Object.entries(inherited[key])) {
+          const appId = mountedMcpAppId(mcpServers[server])
+          const inheritedAppId = inherited.mcpToolChoiceAppIds?.[server]
+          if (appId && (inherited.mcpToolChoiceAppIds ? appId === inheritedAppId : key === 'disabledMcpTools')) {
+            denied.set(server, [...new Set([...(denied.get(server) ?? []), ...names])])
+          }
+        }
+        sdkOptions[key] = Object.fromEntries(denied)
       }
-      sdkOptions.disabledMcpTools = Object.fromEntries(denied)
     }
   }
 
@@ -1890,10 +1900,14 @@ async function runAppChatTurn(
 
     dispatchAttempted = true
     try {
+      // A merged batch may contain several different first attachments.
+      const attachments = images?.length && request.recordedMessages && (
+        request.recordedMessages.length !== 1 || request.recordedMessages[0].images?.length !== images.length
+      ) ? null : images
       if (typeof messageContent === 'string') {
-        await sessionLease.send(messageContent, error => reportPreInitFailure(error as Error))
+        await sessionLease.send(messageContent, error => reportPreInitFailure(error as Error), attachments)
       } else {
-        await sessionLease.send({ type: 'user', message: { role: 'user', content: messageContent } } as any, error => reportPreInitFailure(error as Error))
+        await sessionLease.send({ type: 'user', message: { role: 'user', content: messageContent } } as any, error => reportPreInitFailure(error as Error), attachments)
       }
       dispatchAccepted = true
       // The engine accepted the message: from here this is one actual run,

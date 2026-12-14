@@ -340,7 +340,7 @@ async function sendMessageInner(
         modelSelection: credentials.sourceId
           ? { modelSourceId: credentials.sourceId, modelId: credentials.model }
           : undefined,
-      }))
+      }, record))
       return Object.keys(record).length > 0 ? record : null
     }
 
@@ -475,13 +475,13 @@ async function sendMessageInner(
     // Dispatch transfers lease protection to awaiting-init before releasing it.
     dispatchAttempted = true
     if (typeof messageContent === 'string') {
-      await sessionLease.send(messageContent, reportFailure)
+      await sessionLease.send(messageContent, reportFailure, images)
     } else {
       const userMessage = {
         type: 'user' as const,
         message: { role: 'user' as const, content: messageContent }
       }
-      await sessionLease.send(userMessage as any, reportFailure)
+      await sessionLease.send(userMessage as any, reportFailure, images)
     }
     orgReminder.delivered()
 

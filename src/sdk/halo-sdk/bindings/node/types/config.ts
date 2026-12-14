@@ -463,6 +463,8 @@ export interface Options {
   disallowedTools?: string[];
   /** MCP tools excluded by configured server key and exact name returned by the server. Use this to distinguish tools that normalize to the same model name. */
   disabledMcpTools?: Record<string, readonly string[]>;
+  /** Previously normalized MCP tool names to deny, scoped by exact configured server key. */
+  disabledMcpToolAliases?: Record<string, readonly string[]>;
   /**
    * Base built-in tool set available to the model.
    *
@@ -658,6 +660,7 @@ export interface QueryConfig {
   /** Blacklist — tools removed from the model's visible pool. */
   disallowedTools?: string[];
   disabledMcpTools?: Options['disabledMcpTools'];
+  disabledMcpToolAliases?: Options['disabledMcpToolAliases'];
   /** Canonical paths closed by Read rules and session-owned internal cache protection. Never undefined. */
   readDenyRoots: string[];
   mcpServers?: Record<string, McpServerConfig>;

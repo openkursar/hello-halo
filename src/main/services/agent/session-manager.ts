@@ -40,7 +40,7 @@ import { conversationProjectMcp, getProjectMcpMount, recordProjectMcpMount, type
 import { addProjectMcpServers, prepareProjectMcp } from './mcp/space-assembly'
 import { emitAgentEvent } from './events'
 import { registerProcess, unregisterProcess, getCurrentInstanceId } from '../health'
-import { captureToolsetExecutionOptions, resolveCredentialsForSdk, buildUserSessionSdkOptions, computeCredentialsFingerprint, computeSessionInputsFingerprint, delegatedModelPolicyFingerprint, getSdkSourceId } from './sdk-config'
+import { applyMcpToolChoices, captureToolsetExecutionOptions, resolveCredentialsForSdk, buildUserSessionSdkOptions, computeCredentialsFingerprint, computeSessionInputsFingerprint, delegatedModelPolicyFingerprint, getSdkSourceId } from './sdk-config'
 import { applySessionHostEnvironment } from './session-host-env'
 import { captureDelegatedModelContext, getSessionDelegatedModelContext } from './delegated-model'
 import { resolveSpaceMemorySession } from './space-memory'
@@ -49,7 +49,9 @@ import { startConsumer, type ConsumerHandle, type ConsumerContext } from './sess
 import { createConversationSink } from './conversation-sink'
 import { setSessionInvalidator, buildCreationTimeServers, publishToolsetContextMode, automaticToolsetsKey } from './toolsets/broker'
 import type { ToolsetContextMode } from './toolsets/types'
-import { getMcpContextAppIds, usesOnDemandToolLoading } from './tool-discovery'
+import { IMAGE_SERVER_ID } from '../../../shared/apps/builtin-mcp'
+import { bindImageTurn } from './toolsets/image'
+import { getMcpContextAppIds, recordSessionMcpApps, usesOnDemandToolLoading } from './tool-discovery'
 import { buildToolsetSection } from './toolsets/capability-index'
 import { dropConversationState } from './toolsets/state'
 import { applyGoalDraft } from './goal/draft'
@@ -216,7 +218,8 @@ const turnsAwaitingInit = new Set<string>()
 
 interface ManagedSessionLease extends V2SessionLease {
   readonly awaitingInit: boolean
-  acknowledge(): boolean
+  turnImages?: SessionState['images']
+  acknowledge(turn?: SessionState): boolean
   failBeforeInit(error: Error): boolean
 }
 
@@ -233,8 +236,8 @@ export interface V2SessionLease {
   readonly isUsable: boolean
   /** Runs after this exact instance is removed; unsubscribe when the caller finishes. */
   onRetired(listener: () => void): () => void
-  /** Reports a rejection synchronously before cleanup, only while this instance is current. */
-  send(message: Parameters<V2SDKSession['send']>[0], onFailure?: (error: unknown) => void): Promise<void>
+  /** Reports rejection before cleanup. A null image list means multiple inputs share the same attachment indexes. */
+  send(message: Parameters<V2SDKSession['send']>[0], onFailure?: (error: unknown) => void, images?: SessionState['images'] | null): Promise<void>
   release(): void
   close(): void
 }
@@ -277,8 +280,10 @@ function leaseSession(
       return () => { listeners.delete(listener) }
     },
     get awaitingInit() { return !callerOwnsStream && dispatched && !acknowledged },
-    acknowledge() {
+    acknowledge(turn) {
       if (!dispatched || callerOwnsStream) return false
+      if (turn && lease.turnImages) turn.images = lease.turnImages
+      lease.turnImages = undefined
       acknowledged = true
       pending.delete(lease)
       return true
@@ -293,13 +298,19 @@ function leaseSession(
       }
       return Boolean(onFailureBeforeInit)
     },
-    async send(message, onFailure) {
+    async send(message, onFailure, images) {
       if (failed || !holders.has(lease) || v2Sessions.get(conversationId)?.session !== session) {
         console.warn(`[Agent][${conversationId}] Turn dispatch refused: its session lease is no longer current`)
         throw new Error('The acquired session is no longer available')
       }
       dispatched = true
       if (!callerOwnsStream) {
+        if (images === null || images?.length) {
+          const invalidate = v2Sessions.get(conversationId)?.invalidateImageAttachments
+          // Engines may merge overlapping sends without telling us which message a tool answers.
+          if (invalidate && (images === null || hasDispatchedTurn(conversationId))) invalidate()
+          else if (invalidate && images) lease.turnImages = images
+        }
         pending.delete(lease)
         pending.add(lease)
         markTurnDispatched(conversationId)
@@ -380,7 +391,7 @@ export function markTurnDispatched(conversationId: string): void {
 }
 
 /** Called by the session consumer when CC acknowledges the turn (system:init). */
-export function markTurnInitReceived(conversationId: string): void {
+export function markTurnInitReceived(conversationId: string, turn?: SessionState): void {
   turnsAwaitingInit.delete(conversationId)
   const session = v2Sessions.get(conversationId)?.session
   if (!session) return
@@ -388,7 +399,7 @@ export function markTurnInitReceived(conversationId: string): void {
   if (!pending) return
   // SDK turns are correlated by dispatch order, not by a request id.
   for (const lease of pending) {
-    if (lease.acknowledge()) break
+    if (lease.acknowledge(turn)) break
   }
   if ([...pending].some(lease => lease.awaitingInit)) turnsAwaitingInit.add(conversationId)
 }
@@ -995,6 +1006,7 @@ async function getOrCreateSessionResult(
   // creation in flight was built with. Share only on a matching inputs
   // fingerprint; otherwise wait the creation out and re-evaluate against the
   // finished session, where the existing stale check applies.
+  const automaticTools = buildMcpServers ? automaticToolsetsKey() : undefined
   const inFlight = inFlightSessionCreations.get(conversationId)
   if (inFlight) {
     const sameSource = inFlight.sourceId === getSdkSourceId(sdkOptions)
@@ -1006,6 +1018,7 @@ async function getOrCreateSessionResult(
     const shareable = !invalidated && sameSource && sameHaloContext && inFlight.engineId === engineId &&
       inFlight.desktopProjectTools === gates?.desktopProjectTools &&
       inFlight.pluginSkillConversationId === sdkOptions.pluginSkillConversationId &&
+      inFlight.automaticTools === automaticTools &&
       inFlight.modelPolicyFingerprint === delegatedModelPolicyFingerprint() && (
       !gates?.requireFreshInputs ||
       (inFlight.inputsFingerprint !== undefined &&
@@ -1039,7 +1052,7 @@ async function getOrCreateSessionResult(
   const modelPolicyFingerprint = delegatedModelPolicyFingerprint()
   const promise = getOrCreateV2SessionInner(
     spaceId, conversationId, sdkOptions, sessionId, workDir,
-    consumer, resolvedKbIds, buildMcpServers, resolveKnowledgeBases, gates
+    consumer, resolvedKbIds, buildMcpServers, resolveKnowledgeBases, gates, automaticTools
   ).then(session => {
     record.session = session
     for (const request of leaseRequests) request.lease = leaseSession(conversationId, session, request.onFailureBeforeInit, () => request.engineHandoffContent, request.callerOwnsStream)
@@ -1056,6 +1069,7 @@ async function getOrCreateSessionResult(
     // (main chat) has no eager inputs to hash, and no gated caller either.
     inputsFingerprint: buildMcpServers ? undefined : computeSessionInputsFingerprint(sdkOptions),
     modelPolicyFingerprint,
+    automaticTools,
     sourceId: getSdkSourceId(sdkOptions),
     selectedModel: sdkOptions.apiCredentials?.model,
     orgSessionEnv: sdkOptions.orgSessionEnv,
@@ -1095,6 +1109,7 @@ interface InFlightSessionCreation {
   selectedModel?: string
   orgSessionEnv?: string
   modelPolicyFingerprint?: string
+  automaticTools?: string
   /** Inputs the creation was invoked with; undefined for lazy-MCP callers. */
   inputsFingerprint: string | undefined
 }
@@ -1227,7 +1242,8 @@ async function getOrCreateV2SessionInner(
   resolvedKbIds?: string[],
   buildMcpServers?: (mode?: ToolsetContextMode, projectMcp?: ProjectMcpConfig) => Record<string, unknown> | null,
   resolveKnowledgeBases?: () => KBReference[],
-  gates?: SessionGates
+  gates?: SessionGates,
+  automaticTools?: string
 ): Promise<V2SessionInfo['session']> {
   const engineId = sdkOptions.engineId as EngineId
   const sourceId = getSdkSourceId(sdkOptions)
@@ -1246,7 +1262,7 @@ async function getOrCreateV2SessionInner(
   // toolsets are available, so one that became available arrives next turn.
   const modelPolicyFingerprint = delegatedModelPolicyFingerprint()
   const currentInputsFingerprint = buildMcpServers
-    ? `${modelPolicyFingerprint}|${automaticToolsetsKey()}`
+    ? `${modelPolicyFingerprint}|${automaticTools}`
     : computeSessionInputsFingerprint(sdkOptions)
 
   // Check if we have an existing session for this conversation
@@ -1466,8 +1482,10 @@ async function getOrCreateV2SessionInner(
     creationAbort.signal.throwIfAborted()
     if (buildMcpServers) {
       const record = buildMcpServers(creationToolsetMode, projectMcp)
-      if (record && Object.keys(record).length > 0) sdkOptions.mcpServers = record
-      else delete sdkOptions.mcpServers
+      if (record && Object.keys(record).length > 0) {
+        sdkOptions.mcpServers = record
+        applyMcpToolChoices(sdkOptions, engineId, spaceId)
+      } else delete sdkOptions.mcpServers
     }
     const legacyOAuthServers = projectMcp && sdkOptions.mcpServers ? { ...sdkOptions.mcpServers } : sdkOptions.mcpServers
     if (projectMcp) {
@@ -1524,6 +1542,7 @@ async function getOrCreateV2SessionInner(
       creationAbort.signal.throwIfAborted()
     }
     if (projectMcpNames?.size) recordProjectMcpMount(session, projectMcpNames)
+    recordSessionMcpApps(session, sdkOptions.mcpServers)
   } finally {
     gates?.maintenanceSignal?.removeEventListener('abort', onMaintenanceAbort)
     stopSubscription.dispose()
@@ -1608,6 +1627,14 @@ async function getOrCreateV2SessionInner(
       spaceId, conversationId, ...consumerOptions, engineId,
       sink: bindSinkToEngine(consumerOptions.sink, engineId),
     })
+    const imageServer = sdkOptions.mcpServers?.[IMAGE_SERVER_ID]
+    if (imageServer && bindImageTurn(imageServer, () => consumer.getActiveSessionState())) {
+      registered.invalidateImageAttachments = () => {
+        const turn = consumer.getActiveSessionState()
+        if (turn) turn.images = undefined
+        for (const lease of pendingSessionTurns.get(session) ?? []) lease.turnImages = undefined
+      }
+    }
     consumers.set(conversationId, consumer)
     console.log(`[Agent][${conversationId}] Persistent consumer started`)
   }
@@ -1679,7 +1706,7 @@ async function ensureSessionWarmInner(spaceId: string, conversationId: string, m
       modelSelection: credentials.sourceId
         ? { modelSourceId: credentials.sourceId, modelId: credentials.model }
         : undefined,
-    }))
+    }, record))
     return Object.keys(record).length > 0 ? record : null
   }
 

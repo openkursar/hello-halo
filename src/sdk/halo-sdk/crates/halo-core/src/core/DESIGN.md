@@ -366,7 +366,9 @@ model boundary; children filter that pool independently. Held MCP tools reject
 changed or removed definitions before execution and after reconnection. Ordinary
 discoveries never rebuild the catalog, change provider declarations or reconnect
 a service. MCP tools can be excluded by configured server key and original tool
-name (`disabledMcpTools`). Children inherit these exclusions. Name-based denials
+name (`disabledMcpTools`). A host restoring old normalized names can use
+`disabledMcpToolAliases` under the same configured keys, without affecting
+other connections. Children inherit both exclusions. Name-based denials
 still recognize old aliases if a reconnect changes which tools are offered.
 Model names are bounded independently of the original names used for MCP calls.
 

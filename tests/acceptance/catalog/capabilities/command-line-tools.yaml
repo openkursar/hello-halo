@@ -15,6 +15,7 @@ references:
   - tests/e2e/specs/cli-tools-preset-packaged.spec.ts
   - tests/e2e/specs/cli-tools-lifecycle-packaged.spec.ts
   - tests/e2e/specs/acceptance-cli-tools-library.spec.ts
+  - tests/e2e/specs/acceptance-cli-tools-preparation.spec.ts
   - src/renderer/components/apps/DESIGN.md
 promises:
   together:
@@ -33,20 +34,20 @@ promises:
     en: Under Command-line tools I see each tool the way I see a skill or an MCP server — what it is, whether it runs and one switch — with its commands and guide one click away. A tool that came with Halo is marked built in and keeps itself current without a version to pick, and its skill is not listed again among my skills.
     zh: 在「命令行工具」里，每个工具像技能、MCP 一样呈现——是什么、能不能用、一个开关——命令和使用指南点一下就能看到。随 Halo 自带的工具标为内置，自己保持最新，不需要挑版本；它的技能不会在我的技能里再出现一次。
   preparation:
-    en: While bundled tools are being prepared I can browse installed tools and read their guides. I see which tools are waiting or installing, and can change a tool once it is ready without leaving its detail or submitting the same change twice.
-    zh: 随包工具准备期间，我仍能浏览已安装工具并阅读指南，能分辨哪些工具在等待、哪些正在安装。工具就绪后可在当前详情页操作，且不会重复提交。
+    en: While bundled tools are being prepared I can browse installed tools and read their guides. Only tools that are new to this device show waiting or installing; an installed tool stays usable, and a change I make meanwhile applies once preparation is done, without leaving its detail or submitting the same change twice.
+    zh: 随包工具准备期间，我仍能浏览已安装工具并阅读指南；只有这台机器上还没有的工具会显示等待或安装中；已安装工具保持可用，我此时做的变更会在准备结束后生效，不需离开详情页，也不会重复提交。
 scenarios:
   - id: capabilities.command-line-tools.browse-preparing
     title:
-      en: Read an installed tool during preparation and change it once when ready
-      zh: 在准备期间阅读已安装工具，准备结束后只提交一次变更
+      en: Read and change an installed tool while bundled tools prepare
+      zh: 准备期间阅读并变更已安装工具，变更在准备结束后生效
     verifies: [preparation]
     platforms: [darwin, linux, win32]
     profiles: [regression]
     evidence: ui
     mode: scripted
     automation: automated
-    notes: The isolated Electron UI receives controlled preparation snapshots and a completion event. Requests are counted at the application boundary; actual imports and persistence are not exercised.
+    notes: The isolated Electron UI receives controlled preparation snapshots that list only tools new to the device and a completion event. Requests are counted at the application boundary; actual imports and persistence are not exercised.
   - id: capabilities.command-line-tools.library
     title:
       en: See, open and turn off a built-in tool in the capability library

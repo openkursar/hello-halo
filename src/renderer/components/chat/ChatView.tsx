@@ -566,7 +566,11 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
   const inputArea = (
     <>
     <EngineRecoveryNotice engineId={composerEngineId} spaceId={currentSpaceId} failure={errorType === 'engine_unavailable' ? error : null} />
-    <GroupSwitchNotice />
+    <div className={isCompact ? 'px-3' : 'px-6'}>
+      <div className="mx-auto w-full max-w-chat">
+        <GroupSwitchNotice />
+      </div>
+    </div>
     {isFullTakeoverEmpty && <OrgSignInHomeLine />}
     <InputArea
       key={activeConversationId ?? 'none'}

@@ -2,6 +2,9 @@ use crate::harness::{fixed_text, ResolvedHarness, ResourceId, TextId};
 mod identity;
 mod manager;
 pub use identity::{legacy_collision_name, legacy_collision_text, matches_deny as matches_mcp_name_deny};
+pub(super) fn matches_legacy_tool_alias(aliases: &std::collections::HashSet<String>, original: &str) -> bool {
+    aliases.contains(&identity::normalize(&original.into()))
+}
 pub mod public_bridge;
 pub mod public_client;
 pub mod public_external;

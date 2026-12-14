@@ -138,7 +138,9 @@ function deriveStatus(
  */
 export function broadcastMcpStatus(
   mcpServers: Array<{ name: string; status: string }>,
-  allTools?: string[]
+  allTools?: string[],
+  mountedApps?: ReadonlyMap<string, string>,
+  reportedOriginals?: Record<string, string[]>,
 ): void {
   // Group tools by server name if provided
   const toolsByServer = allTools ? groupToolsByMcpServer(allTools) : null
@@ -149,15 +151,17 @@ export function broadcastMcpStatus(
   for (const s of mcpServers) {
     const prev = byName.get(s.name)
     const sessionStatus = s.status as NonNullable<McpServerStatusInfo['sessionStatus']>
-    const tools = toolsByServer
-      ? toolsByServer[s.name]    // new tools from SDK
-      : prev?.tools              // preserve cached tools
+    const appId = mountedApps?.get(s.name)
+    const reported = appId && reportedOriginals && Object.hasOwn(reportedOriginals, s.name) ? reportedOriginals[s.name] : undefined
+    const originalToolNames = reported ?? (appId && appId !== prev?.toolNamesAppId ? undefined : prev?.originalToolNames)
+    const tools = originalToolNames ?? (toolsByServer ? toolsByServer[s.name] : prev?.tools)
     const next: McpServerStatusInfo = {
       name: s.name,
       status: 'pending',
       sessionStatus,
       ...(prev?.probeStatus ? { probeStatus: prev.probeStatus } : {}),
       ...(tools ? { tools } : {}),
+      ...(originalToolNames ? { originalToolNames, toolNamesAppId: appId ?? prev?.toolNamesAppId } : {}),
       // SDK reports no failure reason — keep the last probe detail so the
       // UI is not blanked out; a fresh probe will refresh or clear it.
       ...(sessionStatus !== 'connected' && prev?.errorDetail ? { errorDetail: prev.errorDetail } : {}),
@@ -177,6 +181,8 @@ export function broadcastMcpStatus(
 export interface McpProbeStatusPatch {
   status: McpProbeStatus
   tools?: string[]
+  originalToolNames?: string[]
+  toolNamesAppId?: string
   serverInfo?: McpServerStatusInfo['serverInfo']
   errorDetail?: string
   lastCheckedAt?: number

@@ -20,6 +20,7 @@ vi.mock('../../../../src/main/services/agent/engine-routing', () => ({
   prepareConversationContinuation: (_spaceId: string, _conversationId: string, conversation: { sessionId?: string }, _engine: unknown, options?: { legacySessionId?: string }) => ({ engineId: 'halo', engineState: {}, resumeSessionId: options?.legacySessionId ?? conversation?.sessionId }),
 }))
 vi.mock('../../../../src/main/services/space.service', () => ({ hasSpace: () => true }))
+vi.mock('../../../../src/main/services/ai-sources', () => ({ peekOrganizationModelAccounts: () => [] }))
 vi.mock('../../../../src/main/foundation/config.service', () => ({
   getHaloDir: () => '/tmp/halo-test',
   isProjectMcpEnabled: () => false, getConfig: () => ({ agent: {} }) }))

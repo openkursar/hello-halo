@@ -10,6 +10,7 @@ import { decryptString } from '../foundation/secure-storage.service'
 import { maskDesktopConfigFields, maskOAuthFields } from '../foundation/config-encryption'
 import { validateApiConnection } from '../services/api-validator.service'
 import {
+  changeImageSettings,
   getConfigReadMetadata,
   fetchModels as controllerFetchModels,
   getConfigReadFailure as controllerGetConfigReadFailure,
@@ -24,6 +25,7 @@ import { registerRawRpcHandlers } from './rpc'
 
 export function registerConfigHandlers(): void {
   const handlers = {
+    changeImageSettings,
     // Get configuration
     getConfig: async () => {
       console.log('[Settings] config:get - Loading settings')

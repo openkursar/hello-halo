@@ -12,6 +12,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 const config = vi.hoisted(() => ({ value: {} as Record<string, unknown> }))
+vi.mock('../../../../../src/main/services/ai-sources', () => ({ getImageSource: () => config.value.image }))
 const openSets = vi.hoisted(() => new Map<string, Set<string>>())
 const metaCalls = vi.hoisted(() => ({ n: 0 }))
 
@@ -68,6 +69,21 @@ import { TEAM_MCP_SERVER_NAME } from '../../../../../src/shared/apps/team-types'
 import type { ToolsetScope } from '../../../../../src/main/services/agent/toolsets/types'
 
 const scope: ToolsetScope = { spaceId: 'space-1', conversationId: 'conv-1', workDir: '/tmp' }
+
+it('mounts a fresh image server only while configured, without pinning an account to the session', () => {
+  const off = automaticToolsetsKey()
+  expect(buildMcpServerRecord(scope)).not.toHaveProperty('image-gen')
+  config.value.image = { id: 'a' }
+  const on = automaticToolsetsKey()
+  const first = buildMcpServerRecord(scope)['image-gen']
+  expect(first).toMatchObject({ type: 'sdk', instance: { name: 'image-gen', toolCallTimeoutMs: 310_000 } })
+  expect(on).not.toBe(off)
+  config.value.image = { id: 'b' }
+  expect(automaticToolsetsKey()).toBe(on)
+  expect(buildMcpServerRecord(scope)['image-gen']).not.toBe(first)
+  delete config.value.image
+  expect(automaticToolsetsKey()).toBe(off)
+})
 
 function setOpen(ids: string[]): void {
   openSets.set('conv-1', new Set(ids))

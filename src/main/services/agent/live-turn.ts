@@ -32,6 +32,8 @@ export function hasLiveTurn(conversationId: string): boolean {
 }
 
 export interface LiveInputOptions {
+  /** The engine may receive paths instead of the original images on non-vision models. */
+  hadImages?: boolean
   /**
    * The person stopped the turn before the engine read this input, so it will
    * never run. Called at most once, inside that stop; never for input the
@@ -73,9 +75,11 @@ export function sendIntoLiveTurn(conversationId: string, text: string, images: I
   }
   try {
     const content = buildMessageContent(text, images)
-    return info.session.sendIntoLiveTurn(typeof content === 'string' ? content : {
+    const accepted = info.session.sendIntoLiveTurn(typeof content === 'string' ? content : {
       type: 'user', session_id: '', parent_tool_use_id: null, message: { role: 'user', content },
     }, { onWithdrawn })
+    if (accepted && (images?.length || options.hadImages)) info.invalidateImageAttachments?.()
+    return accepted
   } catch (err) {
     console.error(`${LOG_TAG} Delivery into the running turn of ${conversationId} failed:`, err)
     return false

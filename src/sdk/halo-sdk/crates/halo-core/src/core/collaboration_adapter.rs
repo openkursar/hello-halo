@@ -316,6 +316,7 @@ fn policy(options: &Value) -> String {
             options["allowedTools"],
             options["disallowedTools"],
             options["disabledMcpTools"],
+            options["disabledMcpToolAliases"],
             options["tools"],
             options["customTools"].as_array().map(|tools| tools
                 .iter()
@@ -335,6 +336,7 @@ fn policy(options: &Value) -> String {
         options["allowedTools"],
         options["disallowedTools"],
         options["disabledMcpTools"],
+        options["disabledMcpToolAliases"],
         options["tools"],
         options["customTools"],
         options["additionalDirectories"],

@@ -18,7 +18,7 @@ import {
 import { maskConfigFields, unmaskSentinels } from '../foundation/config-encryption'
 import { getProductFederationGatewayUrl } from '../foundation/product-config'
 import { validateApiConnection } from '../services/api-validator.service'
-import { fetchModelList, noteModelListRead, withBackendMarks } from '../services/ai-sources'
+import { changeImageSettings as saveImageChange, fetchModelList, noteModelListRead, withBackendMarks } from '../services/ai-sources'
 import { ModelFetchError } from '../../shared/model-fetch-error'
 import { CONFIG_RELOAD_REQUIRED_CODE, CONFIG_UNREADABLE_CODE, type ConfigReadMetadata } from '../../shared/rpc/contracts/config.contract'
 import type { AISourcesConfig } from '../../shared/types/ai-sources'
@@ -28,6 +28,16 @@ export interface ControllerResponse<T = unknown> {
   data?: T
   error?: string
   code?: string
+}
+
+export async function changeImageSettings(change: import('../../shared/image-sources').ImageSettingsChange): Promise<ControllerResponse> {
+  try {
+    const images = saveImageChange(change)
+    return notSavedWhileConfigUnreadable() ?? { success: true, data: images }
+  } catch {
+    console.warn('[Settings] Image source change rejected; reload settings or check the endpoint and key')
+    return notSavedWhileConfigUnreadable() ?? { success: false, error: 'Image source change rejected' }
+  }
 }
 
 export function getConfigReadMetadata(): ConfigReadMetadata {
@@ -147,7 +157,7 @@ export function preserveManagedSources(updates: Record<string, unknown>, existin
     ? current!.currentId
     : sources.some(source => source.id === incoming.currentId) ? incoming.currentId : sources[0]?.id ?? null
   // Groups change only through their own operations. An account this save drops leaves its models out of them.
-  const { groups: _staleGroups, currentGroupId: _staleGroup, subagentModels: _staleSubagentModels, ...rest } = incoming
+  const { groups: _staleGroups, currentGroupId: _staleGroup, subagentModels: _staleSubagentModels, images: _staleImages, ...rest } = incoming
   const kept = new Set(sources.map(source => source.id))
   const groups = (current?.version === 2 ? current.groups : undefined)
     ?.map(group => ({ ...group, members: group.members.filter(member => kept.has(member.sourceId)) }))
@@ -156,6 +166,7 @@ export function preserveManagedSources(updates: Record<string, unknown>, existin
     sources,
     currentId,
     ...(groups ? { groups } : {}),
+    ...(current?.images !== undefined ? { images: current.images } : {}),
     ...(current?.subagentModels ? { subagentModels: current.subagentModels } : {}),
     ...(current?.version === 2 && current.currentGroupId ? { currentGroupId: current.currentGroupId } : {}),
   }

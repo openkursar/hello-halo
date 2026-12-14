@@ -29,6 +29,7 @@ export const MODULE: RouteModuleMeta = {
 
     // Creating a source cannot avoid a plaintext apiKey in the body, which
     // would mean asking the user to paste a key into the conversation.
+    'POST /api/ai-sources/image-settings': { expose: 'internal' },
     'POST /api/ai-sources/sources': { expose: 'internal' },
 
     'PUT /api/ai-sources/sources/:sourceId': {
