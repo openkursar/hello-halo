@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'path'
 import type { EventEmitter } from 'events'
 import type { RegistrySource } from '../../../src/shared/store/store-types'
-import { buildBundle, makeTempDir, removeTree, writePackage, type BundleSpec, type Files } from '../services/cli-tools/helpers'
+import { buildBundle, makeTempDir, nativeImage, removeTree, writePackage, type BundleSpec, type Files } from '../services/cli-tools/helpers'
 
 vi.mock('../../../src/main/store/registry.service', () => ({ getPrimaryRegistry: vi.fn(() => null) }))
 vi.mock('../../../src/main/store/adapters', () => ({ getAdapter: vi.fn(() => ({})) }))
@@ -157,6 +157,132 @@ describe('cli catalog: parsing', () => {
   })
 })
 
+describe('cli catalog: native partner delivery', () => {
+  const target = `${process.platform}-${process.arch}`
+  const { bundle, version } = versionEntry('1.0.0')
+  const native = {
+    version, platforms: ['other-arch', target], minNode: '999.0.0',
+    platformBundles: { 'other-arch': { ...bundle, url: '/other.zip' }, [target]: { ...bundle, url: '/local.zip' } },
+  }
+
+  it('retains only an approved, temporarily unavailable native installation without offering it for download', async () => {
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+    const presetDir = join(dir, 'preset')
+    mkdirSync(presetDir)
+    writeFileSync(join(presetDir, 'native-trusted-keys.json'), JSON.stringify({
+      schema: 'halo.cli.trust/1', keys: [{ keyId: 'k', alg: 'ed25519', publicKey: Buffer.from(publicKey.export({ format: 'jwk' }).x!, 'base64url').toString('base64') }],
+    }))
+    const entry = process.platform === 'win32' ? 'bin/tool.exe' : 'bin/tool'
+    const signedNative = (version: string) => buildBundle({
+      hcli: writePackage(pkgs, {
+        version, commands: [{ name: 'tool', entry }], payload: { [entry]: nativeImage(process.platform, process.arch === 'arm64') },
+        manifest: { runtime: { kind: 'binary' }, platforms: [target] },
+      }),
+      sign: bytes => ({
+        alg: 'ed25519', keyId: 'k', value: sign(null, Buffer.concat([Buffer.from('halo.cli.bundle/1\n'), bytes]), privateKey).toString('base64'),
+      }),
+    })
+    const shipped = signedNative(version)
+    const available = { ...native, platformBundles: { [target]: versionEntry(version, shipped).bundle } }
+    const unavailable = tool([], { latest: '', unavailableVersions: [version, '2.0.0'] })
+    let tools = [tool([available])]
+    const downloadCliPackage = downloads(shipped)
+    const { catalog, host, sync } = await load({ fetchCliCatalog: async () => served(tools), downloadCliPackage }, presetDir)
+    await catalog.installCliTool({ id: ID, version })
+    const before = (await host.readCliToolState())!.tools[ID]
+    const launchers = join(dir, 'cli', 'tools', ID)
+    await host.recordCliToolSkill(ID, before.installId!, { name: 'tool', path: join(dir, 'skill') })
+    expect(host.peekOrganizationTools()).toEqual([])
+    expect(host.isCliToolUsable(ID)).toBe(true)
+    tools = [unavailable]
+    expect(await catalog.fetchCliCatalog()).toEqual({ tools: [] })
+    expect(await sync.syncCliCatalogNow()).toEqual({ installed: [], failed: [], changed: 0, updates: 0 })
+    await expect(catalog.installCliTool({ id: ID, version })).rejects.toMatchObject({ code: 'CLI_VERSION_UNAVAILABLE' })
+    expect(downloadCliPackage).toHaveBeenCalledTimes(1)
+    expect((await host.readCliToolState())!.tools[ID]).toEqual(before)
+    expect(await skillBody(host)).toContain('tool --check')
+    expect(existsSync(launchers)).toBe(true)
+    tools = [tool([], { unavailableVersions: ['2.0.0'] })]
+    await catalog.fetchCliCatalog()
+    expect((await host.readCliToolState())!.tools[ID]).toMatchObject({ delisted: true, versions: { [version]: { withdrawn: true } } })
+    expect(existsSync(launchers)).toBe(false)
+    tools = [unavailable]
+    await catalog.fetchCliCatalog()
+    expect(existsSync(launchers)).toBe(false)
+    tools = [tool([available])]
+    await catalog.fetchCliCatalog()
+    expect(existsSync(launchers)).toBe(true)
+
+    const second = signedNative('2.0.0')
+    await host.installCatalogBundle(second.bytes, { ...second.ref, nativePlatform: target })
+    await host.setCliToolCurrent(ID, version)
+    tools = [tool([], { latest: '', unavailableVersions: ['2.0.0'] })]
+    await sync.syncCliCatalogNow()
+    const mixed = (await host.readCliToolState())!.tools[ID]
+    expect(mixed.versions[version].withdrawn).toBe(true)
+    expect(mixed.versions['2.0.0'].withdrawn).toBeUndefined()
+    expect(mixed.current).toBe(version)
+    expect(mixed.delisted).toBeUndefined()
+    expect(existsSync(launchers)).toBe(true)
+    expect(await skillBody(host)).toContain('tool --check')
+    tools = [{ ...unavailable, revoked: true }]
+    await catalog.fetchCliCatalog()
+    expect((await host.readCliToolState())!.tools[ID].revoked).toBe(true)
+    expect(existsSync(launchers)).toBe(false)
+    tools = [unavailable]
+    await catalog.fetchCliCatalog()
+    expect((await host.readCliToolState())!.tools[ID].revoked).toBe(true)
+    expect(existsSync(launchers)).toBe(false)
+  })
+
+  it('does not extend a native retention exception to JS or let an invalid exception mask revocation', async () => {
+    const shipped = bundleOf(version)
+    let tools = [tool([versionEntry(version, shipped)])]
+    const { catalog, host } = await load({ fetchCliCatalog: async () => served(tools), downloadCliPackage: downloads(shipped) })
+    await catalog.installCliTool({ id: ID, version })
+    const installed = (await host.readCliToolState())!.tools[ID]
+    await host.recordCliToolSkill(ID, installed.installId!, { name: 'tool', path: join(dir, 'skill') })
+    expect(host.peekOrganizationTools().map(t => t.toolId)).toEqual([ID])
+    tools = [tool([], { unavailableVersions: [version] })]
+    await catalog.fetchCliCatalog()
+    expect((await host.readCliToolState())!.tools[ID].delisted).toBe(true)
+    for (const list of [[version, 'bad'], [version, version], [version], Array.from({ length: 257 }, (_, i) => `${i}.0.0`)]) {
+      const [parsed] = catalog.parseCliCatalog(catalogBody([tool([native], { unavailableVersions: list })]))
+      expect(parsed.unavailableVersions).toBeUndefined()
+    }
+    tools = [tool([], { id: 'other', unavailableVersions: [null] }), tool([], { revoked: true })]
+    await catalog.fetchCliCatalog()
+    expect((await host.readCliToolState())!.tools[ID].revoked).toBe(true)
+  })
+
+  it('does not preload the tool and downloads only the local target on request', async () => {
+    const download = vi.fn(async () => { throw new Error('test download stopped') })
+    const { catalog, sync } = await load({ fetchCliCatalog: async () => served([tool([native])]), downloadCliPackage: download })
+    const [parsed] = catalog.parseCliCatalog(catalogBody([tool([native])]))
+    expect(parsed.versions[0].bundle.nativePlatform).toBe(target)
+    expect(sync.planDelivery(parsed, undefined, undefined, process.versions.node)).toBeNull()
+    await sync.syncCliCatalogNow()
+    const listing = await catalog.fetchCliCatalog()
+    expect(listing.tools[0].versions[0].supported).toBe(true)
+    expect(JSON.stringify(listing)).not.toContain('.zip')
+    expect(download).not.toHaveBeenCalled()
+    await expect(catalog.installCliTool({ id: ID, version })).rejects.toThrow('test download stopped')
+    expect(download).toHaveBeenCalledTimes(1)
+    expect(download).toHaveBeenCalledWith(PRIMARY, '/local.zip', bundle.size)
+  })
+
+  it('does not substitute a foreign target, JS archive or automatic install for an explicit native choice', async () => {
+    const { catalog } = await load(null)
+    for (const item of [
+      tool([native], { source: 'builtin' }), tool([native], { autoInstall: true }),
+      tool([{ ...native, bundle }]), tool([{ ...native, platforms: ['any'] }]),
+      tool([{ ...native, platformBundles: { 'other-arch': bundle } }]),
+    ]) {
+      expect(catalog.parseCliCatalog(catalogBody([item]))[0].versions).toEqual([])
+    }
+  })
+})
+
 describe('cli catalog: listing', () => {
   it('is empty without a catalog-capable source, with no request made', async () => {
     const { catalog, identity } = await load(null)
@@ -298,8 +424,9 @@ describe('cli catalog: install and revocation', () => {
       .mockResolvedValue(shipped.bytes)
     const { catalog, host } = await load({ fetchCliCatalog: async () => served([tool([versionEntry('1.0.0', shipped)])]), downloadCliPackage })
     await host.prepareCliTools()
-    const [entry] = (await catalog.loadCatalog())!.tools[0].versions
-    const failed = Promise.allSettled([catalog.downloadAndInstall(entry), catalog.downloadAndInstall(entry)])
+    const { tools, source } = (await catalog.loadCatalog())!
+    const [entry] = tools[0].versions
+    const failed = Promise.allSettled([catalog.downloadAndInstall(entry, source), catalog.downloadAndInstall(entry, source)])
     reject(new Error('offline'))
     expect((await failed).map(result => result.status)).toEqual(['rejected', 'rejected'])
     expect(downloadCliPackage).toHaveBeenCalledTimes(1)
@@ -465,6 +592,144 @@ describe('cli catalog: status and signatures', () => {
 describe('cli catalog: skills arrive with bundles', () => {
   const skillText = (line: string): Files => ({ 'SKILL.md': `---\ndescription: ${line}\n---\n${line}\n` })
 
+  it.each(['remove', 'switch', 'reinstall', 'revoke', 'explicit install'])('respects a concurrent %s while fetching a skill revision', async action => {
+    const version = '1.0.0'
+    const hcli = writePackage(pkgs, { version })
+    const first = bundleOf(version, { hcli })
+    const revised = bundleOf(version, { hcli, revision: 2, skill: skillText('Revised') })
+    const other = bundleOf('0.9.0')
+    const started = Promise.withResolvers<void>()
+    const pending = Promise.withResolvers<Uint8Array>()
+    const downloadCliPackage = vi.fn(async () => { started.resolve(); return pending.promise })
+    let revoked = false
+    const { host, sync, catalog } = await load({
+      fetchCliCatalog: async () => served([tool([versionEntry(version, revised), versionEntry('0.9.0', other)], { revoked })]),
+      downloadCliPackage,
+    })
+    await host.installCatalogBundle(other.bytes, other.ref)
+    await host.installCatalogBundle(first.bytes, first.ref)
+    const syncResult = sync.syncCliCatalogNow()
+    await started.promise
+    let install: Promise<void> | undefined
+    if (action === 'remove' || action === 'reinstall') await host.removeCliTool(ID)
+    if (action === 'reinstall') await host.installCatalogBundle(first.bytes, first.ref)
+    if (action === 'switch' || action === 'explicit install') await host.setCliToolCurrent(ID, '0.9.0')
+    if (action === 'revoke') {
+      revoked = true
+      await catalog.fetchCliCatalog()
+    }
+    if (action === 'explicit install') {
+      const { tools, source } = (await catalog.loadCatalog())!
+      install = catalog.downloadAndInstall(tools[0].versions[0], source)
+    }
+    const before = (await host.readCliToolState())!.tools[ID]
+    pending.resolve(revised.bytes)
+    const [result] = await Promise.all([syncResult, install])
+    expect(result).toMatchObject({ changed: 0, installed: [], failed: [] })
+    expect(downloadCliPackage).toHaveBeenCalledTimes(1)
+    const after = (await host.readCliToolState())!.tools[ID]
+    if (action === 'explicit install') {
+      expect(after.current).toBe(version)
+      expect(await skillBody(host)).toContain('Revised')
+    } else {
+      expect(after).toEqual(before)
+      if (action === 'remove' || action === 'revoke') expect(existsSync(join(dir, 'cli', 'tools', ID))).toBe(false)
+    }
+  })
+
+  it.each(['uninstall during', 'reinstall during', 'uninstall after', 'remove version after'])('drops obsolete revision failures: %s a refused delivery', async action => {
+    const version = '1.0.0'
+    const first = bundleOf(version)
+    const revised = bundleOf(version, { revision: 2 })
+    const other = bundleOf('0.9.0')
+    const started = Promise.withResolvers<void>()
+    const pending = Promise.withResolvers<Uint8Array>()
+    const { host, sync, catalog } = await load({
+      fetchCliCatalog: async () => served([tool([versionEntry(version, revised), versionEntry('0.9.0', other)])]),
+      downloadCliPackage: () => { started.resolve(); return pending.promise },
+    })
+    await host.installCatalogBundle(first.bytes, first.ref)
+    const run = sync.syncCliCatalogNow()
+    await started.promise
+    if (action.endsWith('during')) await host.removeCliTool(ID)
+    if (action === 'reinstall during') await host.installCatalogBundle(first.bytes, first.ref)
+    pending.resolve(Buffer.from('corrupt'))
+    const result = await run
+    if (action.endsWith('after')) {
+      expect(result.failed).toEqual([{ id: ID, version }])
+      expect((await host.getCliToolsOverview()).deliveryFailures).toHaveLength(1)
+      if (action === 'remove version after') {
+        await host.installCatalogBundle(other.bytes, other.ref)
+        await host.removeCliToolVersion(ID, version)
+      } else await host.removeCliTool(ID)
+    } else expect(result.failed).toEqual([])
+    expect((await host.readCliToolState())!.deliveryFailures).toBeUndefined()
+    await catalog.fetchCliCatalog()
+    expect((await host.getCliToolsOverview()).deliveryFailures).toEqual([])
+  })
+
+  it('cleans up a leftover failure after uninstall without hiding a refused administrator install', async () => {
+    const version = '1.0.0'
+    const admin = 'com.example.admin'
+    const entry = versionEntry(version)
+    const { host, catalog } = await load({
+      fetchCliCatalog: async () => served([tool([entry]), tool([entry], { id: admin, source: 'builtin', autoInstall: true })]),
+    })
+    for (const id of [ID, admin]) {
+      await host.recordCliDeliveryFailure(id, version, { bundle: entry.bundle.sha256, code: 'SIGNATURE_INVALID' })
+    }
+    await catalog.fetchCliCatalog()
+    expect((await host.getCliToolsOverview()).deliveryFailures).toEqual([{ id: admin, version, code: 'SIGNATURE_INVALID' }])
+  })
+
+  it('does not publish a first install revoked during download or accept an older catalog response afterwards', async () => {
+    const version = '1.0.0'
+    const shipped = bundleOf(version)
+    const answer = (revoked: boolean) => served([tool([versionEntry(version, shipped)], { revoked })])
+    const stale = Promise.withResolvers<ReturnType<typeof answer>>()
+    const reading = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    const pending = Promise.withResolvers<Uint8Array>()
+    const fetchCliCatalog = vi.fn().mockResolvedValueOnce(answer(false))
+      .mockImplementationOnce(() => { reading.resolve(); return stale.promise })
+      .mockResolvedValueOnce(answer(true))
+    const { host, catalog } = await load({ fetchCliCatalog, downloadCliPackage: () => { started.resolve(); return pending.promise } })
+    const install = catalog.installCliTool({ id: ID, version })
+    await started.promise
+    const oldRead = catalog.fetchCliCatalog()
+    await reading.promise
+    expect((await catalog.fetchCliCatalog()).tools[0].revoked).toBe(true)
+    stale.resolve(answer(false))
+    expect((await oldRead).tools[0].revoked).toBe(true)
+    pending.resolve(shipped.bytes)
+    await expect(install).rejects.toMatchObject({ code: 'CLI_REVOKED' })
+    expect((await host.readCliToolState())!.tools[ID]).toBeUndefined()
+    expect(existsSync(join(dir, 'cli', 'tools', ID))).toBe(false)
+    expect(fetchCliCatalog).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not reapply stale flags after an unrelated install finishes', async () => {
+    const first = bundleOf('1.0.0')
+    const id = 'com.example.other'
+    const other = buildBundle({ hcli: writePackage(pkgs, { id }) })
+    let revoked = false
+    const started = Promise.withResolvers<void>()
+    const pending = Promise.withResolvers<Uint8Array>()
+    const { host, catalog } = await load({
+      fetchCliCatalog: async () => served([tool([versionEntry('1.0.0', first)], { revoked }), tool([versionEntry('1.0.0', other)], { id })]),
+      downloadCliPackage: () => { started.resolve(); return pending.promise },
+    })
+    await host.installCatalogBundle(first.bytes, first.ref)
+    const install = catalog.installCliTool({ id, version: '1.0.0' })
+    await started.promise
+    revoked = true
+    await catalog.fetchCliCatalog()
+    pending.resolve(other.bytes)
+    await install
+    expect((await host.readCliToolState())!.tools[ID].revoked).toBe(true)
+    expect(existsSync(join(dir, 'cli', 'tools', ID))).toBe(false)
+  })
+
   it('takes a new revision of an installed version: the skill changes, the CLI is not reinstalled', async () => {
     const hcli = writePackage(pkgs, { version: '1.0.0' })
     const r1 = bundleOf('1.0.0', { hcli, skill: skillText('First text.') })
@@ -512,6 +777,38 @@ describe('cli catalog: skills arrive with bundles', () => {
 })
 
 describe('cli catalog: revalidation', () => {
+  it.each([true, false])('binds a concurrent 304 to its requested ETag and resolves conflicts once (original revocation: %s)', async original => {
+    const shipped = bundleOf('1.0.0')
+    const snapshot = (revoked: boolean) => ({
+      ...served([tool([versionEntry('1.0.0', shipped)], { revoked })]), validator: revoked ? '"a"' : '"b"',
+    })
+    const first = Promise.withResolvers<ReturnType<typeof snapshot>>()
+    const second = Promise.withResolvers<{ status: 'unchanged' }>()
+    const sent = Promise.withResolvers<void>()
+    const bothSent = Promise.withResolvers<void>()
+    const fetchCliCatalog = vi.fn().mockResolvedValueOnce(snapshot(original))
+      .mockImplementationOnce(() => { sent.resolve(); return first.promise })
+      .mockImplementationOnce(() => { bothSent.resolve(); return second.promise })
+      .mockResolvedValueOnce(original ? snapshot(true) : { status: 'unchanged' })
+      .mockResolvedValue({ status: 'unchanged' })
+    const { catalog, host } = await load({ fetchCliCatalog })
+    await host.installCatalogBundle(shipped.bytes, shipped.ref)
+    await catalog.fetchCliCatalog()
+    const earlier = catalog.fetchCliCatalog()
+    await sent.promise
+    const later = catalog.fetchCliCatalog()
+    await bothSent.promise
+    first.resolve(snapshot(!original))
+    expect((await earlier).tools[0].installed?.revoked).toBe(!original)
+    second.resolve({ status: 'unchanged' })
+    if (original) expect((await later).tools[0].installed?.revoked).toBe(true)
+    else await expect(later).rejects.toMatchObject({ code: 'CLI_CATALOG_INVALID' })
+    expect(existsSync(join(dir, 'cli', 'tools', ID))).toBe(false)
+    await catalog.fetchCliCatalog()
+    const tag = snapshot(original).validator
+    expect(fetchCliCatalog.mock.calls.map(call => call[1])).toEqual([undefined, tag, tag, undefined, '"a"'])
+  })
+
   it('sends the previous ETag and reuses the parsed catalog when it is unchanged', async () => {
     const fetchCliCatalog = vi.fn()
       .mockResolvedValueOnce({ status: 'ok', document: catalogBody([tool([versionEntry('1.0.0')])]), validator: '"v1"' })

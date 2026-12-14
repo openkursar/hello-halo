@@ -126,7 +126,9 @@ function ToolDetail({ tool, failures }: { tool: CliToolView; failures: CliDelive
     )}
     {failures.map(f => (
       <p key={f.version} role="status" className="text-xs text-halo-warning">
-        {t('Version {{version}} from your administrator was not installed: {{reason}}', { version: f.version, reason: cliToolsErrorText(t, f.code, '') })}
+        {tool.versions.some(v => v.version === f.version)
+          ? t('Update failed for {{version}}. The installed copy is unchanged: {{reason}}', { version: f.version, reason: cliToolsErrorText(t, f.code, '') })
+          : t('Version {{version}} from your administrator was not installed: {{reason}}', { version: f.version, reason: cliToolsErrorText(t, f.code, '') })}
       </p>
     ))}
 

@@ -8,9 +8,13 @@ import { extractPackageArchive } from './contract/archive'
 import { CliToolError, isCliToolError } from './contract/errors'
 import { assertManifestSupported, parseCliManifest, type CliManifest } from './contract/manifest'
 import { inspectPayload, integrityShortHex } from './contract/payload'
-import type { VerifiedBundle } from './contract/bundle'
+import { nativeDelivery, type VerifiedBundle } from './contract/bundle'
+import { inspectNativePayload } from './contract/native'
 import { orderSemver } from '../../../shared/semver'
-import { removeTree, setTreeReadOnly, type CliToolRecord, type CliToolSource, type CliToolState, type CliToolVersionRecord } from './state'
+import {
+  dropDeliveryFailure, matchesRevisionTarget, removeTree, setTreeReadOnly,
+  type CliToolRecord, type CliToolSource, type CliToolState, type CliToolVersionRecord,
+} from './state'
 import {
   assertRealDirectories, assertSupportFiles, BASE_SUPPORT_FILE, placeSupportFiles, supportDigest, supportError,
   supportExpectations, supportPathExists,
@@ -83,7 +87,7 @@ async function stagePackage(
   ctx: CliToolContext,
   archivePath: string,
   staging: string,
-  options: Pick<ImportOptions, 'expectedArchiveSha256' | 'expectedIntegrity' | 'expectedTool'>,
+  options: ImportOptions,
   onStage: (stage: string) => void = () => undefined,
   onLabel: (label: string) => void = () => undefined,
 ) {
@@ -101,16 +105,22 @@ async function stagePackage(
   if (expected && (expected.id !== manifest.id || expected.version !== manifest.version)) {
     throw new CliToolError('PACKAGE_INVALID', `package declares ${label}, expected ${expected.id}@${expected.version}`)
   }
+  const native = nativeDelivery(options.bundle)
+  if (native && (options.source !== 'catalog' || native.archiveSha256 !== archive.archiveSha256)) {
+    throw new CliToolError('SIGNATURE_INVALID', 'native package is not the signed catalog archive')
+  }
   assertManifestSupported(manifest, {
     platform: ctx.platform,
     arch: ctx.arch,
     nodeVersion: ctx.runtimeNodeVersion,
-  })
+  }, native?.platform)
 
   onStage('payload')
   const payloadDir = join(staging, 'payload')
   if (!existsSync(payloadDir)) throw new CliToolError('PACKAGE_INVALID', 'package has no payload directory')
-  const inspection = await inspectPayload(payloadDir)
+  const inspection = native
+    ? await inspectNativePayload(payloadDir, manifest.commands[0].entry, native.platform, ctx.limits.maxExtractedBytes)
+    : await inspectPayload(payloadDir)
   if (inspection.integrity !== manifest.integrity) {
     throw new CliToolError('DIGEST_MISMATCH', 'payload content differs from the manifest integrity')
   }
@@ -127,14 +137,14 @@ async function stagePackage(
     const stat = await fsp.lstat(join(staging, manifest.guide)).catch(() => null)
     if (!stat?.isFile()) throw new CliToolError('MANIFEST_INVALID', 'guide is not a packaged file')
   }
-  return { archive, manifest, inspection }
+  return { archive, manifest, inspection, nativePlatform: native?.platform }
 }
 
 export async function previewPackage(ctx: CliToolContext, archivePath: string): Promise<PackagePreview> {
   const staging = ctx.path('staging', randomUUID())
   try {
     await fsp.mkdir(staging, { recursive: true })
-    const { archive, manifest, inspection } = await stagePackage(ctx, archivePath, staging, {})
+    const { archive, manifest, inspection } = await stagePackage(ctx, archivePath, staging, { source: 'user-import' })
     const archiveBytes = (await fsp.stat(archivePath)).size
     const guide = manifest.guide ? await readGuideHead(join(staging, manifest.guide)) : null
     const skill = {
@@ -167,7 +177,20 @@ export async function previewPackage(ctx: CliToolContext, archivePath: string): 
   }
 }
 
-export async function importLocked(ctx: CliToolContext, archivePath: string, options: ImportOptions): Promise<ImportResult> {
+async function verifyNativeCopy(
+  ctx: CliToolContext, dir: string, manifest: Pick<CliManifest, 'commands' | 'integrity'>, platform: string,
+): Promise<void> {
+  const root = join(await fsp.realpath(ctx.root), dir)
+  const payload = join(root, 'payload')
+  if (await fsp.realpath(payload) !== payload) throw new CliToolError('PATH_UNSAFE', 'linked native installation')
+  const entry = manifest.commands[0].entry
+  const copy = await inspectNativePayload(payload, entry, platform, ctx.limits.maxExtractedBytes)
+  if (copy.integrity !== manifest.integrity) throw new CliToolError('DIGEST_MISMATCH', 'installed executable differs from signed package')
+}
+
+export async function importLocked(
+  ctx: CliToolContext, archivePath: string, options: ImportOptions, delivery?: BundleTransaction,
+): Promise<ImportResult> {
   const started = Date.now()
   const txid = randomUUID()
   const stagingRoot = ctx.path('staging')
@@ -181,54 +204,55 @@ export async function importLocked(ctx: CliToolContext, archivePath: string, opt
     await clock.time('cleanup', () => removeTree(stagingRoot, ctx.platform))
     await fsp.mkdir(staging, { recursive: true })
 
-    const { archive, manifest, inspection } = await stagePackage(ctx, archivePath, staging, options, s => {
+    const { archive, manifest, inspection, nativePlatform } = await stagePackage(ctx, archivePath, staging, options, s => {
       stage = clock.enter(s)
     }, l => {
       label = l
     })
 
     stage = clock.enter('publish')
-    const state = await ctx.readState()
+    const state = delivery?.state ?? await ctx.readState()
     const tool: CliToolRecord = state.tools[manifest.id] ?? { current: null, revoked: false, versions: {} }
     const existing = tool.versions[manifest.version]
     const activate = options.activate !== false
     if (existing) {
-      if (existing.integrity !== inspection.integrity) {
+      if (existing.integrity !== inspection.integrity || existing.nativePlatform !== nativePlatform ||
+          (nativePlatform && existing.archiveSha256 !== archive.archiveSha256)) {
         throw new CliToolError(
           'VERSION_CONFLICT',
           `${label} is already installed with different content; publish a new version instead`
         )
       }
-      stage = clock.enter('support')
-      await selectSupport(ctx, existing)
+      if (nativePlatform) await verifyNativeCopy(ctx, existing.dir, manifest, nativePlatform)
+      else {
+        stage = clock.enter('support')
+        await selectSupport(ctx, existing)
+      }
       await clock.time('cleanup', () => fsp.rm(staging, { recursive: true, force: true }))
-      const previous = tool.current
       stage = clock.enter('bundle')
-      const bundleChanged = options.bundle ? await applyBundle(ctx, label, existing, options.bundle) : false
-      if (bundleChanged) dropDeliveryFailure(state, label)
-      if (activate && tool.current !== manifest.version) tool.current = manifest.version
-      if (bundleChanged || previous !== tool.current) await ctx.writeState(state)
-      if (bundleChanged) await pruneSkills(ctx, state)
+      const result = await updateInstalled(ctx, delivery ?? { state }, manifest.id, manifest.version, activate, options.bundle)
       ctx.log.log('[CliTools] Import matched an installed version', {
-        tool: label, current: tool.current, ...(options.bundle ? { revision: options.bundle.revision, skillChanged: bundleChanged } : {}),
+        tool: label, current: tool.current, ...(options.bundle ? { revision: options.bundle.revision } : {}),
         ms: Date.now() - started, stages: clock.stop(),
       })
-      return {
-        id: manifest.id, version: manifest.version, integrity: inspection.integrity,
-        installed: false, current: tool.current, previous,
-      }
+      return result
     }
 
-    const dirRel = versionDir(manifest.id, manifest.version, inspection.integrity)
+    const dirRel = versionDir(manifest.id, manifest.version, inspection.integrity) +
+      (nativePlatform ? `-native-${archive.archiveSha256.slice(0, 12)}` : '')
     const target = ctx.path(dirRel)
     let baseSupportDigest: string | undefined
-    stage = clock.enter('support')
-    const files = await readSupportFiles(ctx)
+    if (!nativePlatform) stage = clock.enter('support')
+    const files = nativePlatform ? [] : await readSupportFiles(ctx)
     if (state.pendingCleanup?.includes(dirRel) && (files.length ? await supportPathExists(target) : existsSync(target))) {
-      if (files.length) await assertSupportPackage(join(await fsp.realpath(ctx.root), dirRel), manifest)
-      const marker = join(target, BASE_SUPPORT_FILE)
-      if (files.length && await supportPathExists(marker)) baseSupportDigest = await readSupportMarker(marker)
-      else if (!files.length && existsSync(marker)) baseSupportDigest = (await fsp.readFile(marker, 'utf-8')).trim()
+      if (nativePlatform) {
+        await verifyNativeCopy(ctx, dirRel, manifest, nativePlatform)
+      } else {
+        if (files.length) await assertSupportPackage(join(await fsp.realpath(ctx.root), dirRel), manifest)
+        const marker = join(target, BASE_SUPPORT_FILE)
+        if (files.length && await supportPathExists(marker)) baseSupportDigest = await readSupportMarker(marker)
+        else if (!files.length && existsSync(marker)) baseSupportDigest = (await fsp.readFile(marker, 'utf-8')).trim()
+      }
       await clock.time('cleanup', () => fsp.rm(staging, { recursive: true, force: true }))
     } else {
       if (files.length > 0) {
@@ -246,11 +270,20 @@ export async function importLocked(ctx: CliToolContext, archivePath: string, opt
       }
       stage = clock.enter('publish')
       await fsp.mkdir(ctx.path('store', manifest.id), { recursive: true })
+      if (nativePlatform) {
+        const parent = join(await fsp.realpath(ctx.root), 'store', manifest.id)
+        if (await fsp.realpath(parent) !== parent || (await supportPathExists(target) && !(await fsp.lstat(target)).isDirectory())) {
+          throw new CliToolError('PATH_UNSAFE', 'invalid native installation directory')
+        }
+      }
       // Nothing refers to the target until state.json is written below.
       await deleteStoreDir(ctx, dirRel)
       await fsp.rename(staging, target)
       published = target
       await setTreeReadOnly(target, true, ctx.platform)
+      if (nativePlatform && ctx.platform !== 'win32') {
+        await fsp.chmod(join(target, 'payload', manifest.commands[0].entry), 0o555)
+      }
     }
 
     const previous = tool.current
@@ -261,6 +294,7 @@ export async function importLocked(ctx: CliToolContext, archivePath: string, opt
       source: options.source,
       importedAt: new Date().toISOString(),
       commands: manifest.commands.map(c => ({ name: c.name, entry: c.entry })),
+      ...(nativePlatform ? { nativePlatform } : {}),
       ...(baseSupportDigest ? { baseSupportDigest } : {}),
       ...(manifest.runtime.minNode ? { minNode: manifest.runtime.minNode } : {}),
       ...(manifest.guide ? { guide: manifest.guide } : {}),
@@ -269,7 +303,7 @@ export async function importLocked(ctx: CliToolContext, archivePath: string, opt
       ...(manifest.name ? { name: manifest.name } : {}),
       ...(manifest.description ? { description: manifest.description } : {}),
     }
-    if (!published) await selectSupport(ctx, tool.versions[manifest.version])
+    if (!published && !nativePlatform) await selectSupport(ctx, tool.versions[manifest.version])
     stage = clock.enter('bundle')
     if (options.bundle) await applyBundle(ctx, label, tool.versions[manifest.version], options.bundle)
     // Reinstalling content a pending cleanup still lists must not lose it later.
@@ -283,6 +317,7 @@ export async function importLocked(ctx: CliToolContext, archivePath: string, opt
     if (activate || tool.current === null) tool.current = manifest.version
     state.tools[manifest.id] = tool
     stage = clock.enter('state')
+    delivery?.assertListed?.()
     await ctx.writeState(state)
     published = null
     if (options.bundle) await pruneSkills(ctx, state)
@@ -317,25 +352,93 @@ export async function importLocked(ctx: CliToolContext, archivePath: string, opt
   }
 }
 
-/**
- * The import a verified bundle would be a no-op for: the version already took
- * this exact bundle, its files and an intact skill copy are in place, and nothing would change
- * the current version. Lets a caller skip extracting the package again.
- */
-export async function matchInstalledBundle(
-  ctx: CliToolContext,
-  bundle: Pick<VerifiedBundle, 'id' | 'version' | 'revision' | 'sha256' | 'cli' | 'skill'>,
-  activate: boolean,
-): Promise<ImportResult | null> {
+interface BundleTransaction {
+  state: CliToolState
+  /** The catalog can change during verification, even inside the store queue. */
+  assertListed?: () => void
+}
+
+export async function realignBundleLocked(
+  ctx: CliToolContext, bundle: VerifiedBundle, expected: CliToolRecord, assertListed?: () => void,
+): Promise<boolean> {
   const state = await ctx.readState()
-  const tool = state.tools[bundle.id]
-  const record = tool?.versions[bundle.version]
+  const { id, version } = bundle
+  if (!matchesRevisionTarget(state.tools[id], version, expected)) {
+    ctx.log.log('[CliTools] Skipped bundle revision; installation, selection or catalog status changed', { tool: `${id}@${version}` })
+    return false
+  }
+  await importBundleLocked(ctx, bundle, 'catalog', false, assertListed, state)
+  return true
+}
+
+export async function importBundleLocked(
+  ctx: CliToolContext, bundle: VerifiedBundle, source: 'preset' | 'catalog', activate: boolean,
+  assertListed?: () => void, snapshot?: CliToolState,
+): Promise<ImportResult> {
+  const delivery = { state: snapshot ?? await ctx.readState(), assertListed }
+  const reused = await reuseInstalledBundle(ctx, delivery, bundle, source, activate)
+  if (reused) return reused
+  const dir = ctx.path('downloads')
+  const archive = join(dir, `${randomUUID()}.hcli`)
+  await fsp.mkdir(dir, { recursive: true })
+  try {
+    await fsp.writeFile(archive, bundle.hcli, { flag: 'wx' })
+    return await importLocked(ctx, archive, {
+      source,
+      expectedArchiveSha256: bundle.cli.archiveSha256,
+      expectedIntegrity: bundle.cli.integrity,
+      expectedTool: { id: bundle.id, version: bundle.version },
+      activate,
+      bundle,
+    }, delivery)
+  } finally {
+    await fsp.rm(archive, { force: true }).catch((error: NodeJS.ErrnoException) => {
+      ctx.log.error('[CliTools] Download cleanup deferred until next start', { tool: bundle.id, code: error.code })
+    })
+  }
+}
+
+async function updateInstalled(
+  ctx: CliToolContext, delivery: BundleTransaction, id: string, version: string, activate: boolean, bundle: ImportOptions['bundle'],
+): Promise<ImportResult> {
+  const { state, assertListed } = delivery
+  const tool = state.tools[id]
+  const record = tool.versions[version]
+  const previous = tool.current
+  const label = `${id}@${version}`
+  const changed = bundle ? await applyBundle(ctx, label, record, bundle) : false
+  if (changed) dropDeliveryFailure(state, label)
+  if (activate) tool.current = version
+  assertListed?.()
+  if (changed || previous !== tool.current) await ctx.writeState(state)
+  if (changed) await pruneSkills(ctx, state)
+  return { id, version, integrity: record.integrity, installed: false, current: tool.current, previous }
+}
+
+async function reuseInstalledBundle(
+  ctx: CliToolContext, delivery: BundleTransaction, bundle: VerifiedBundle, source: 'preset' | 'catalog', activate: boolean,
+): Promise<ImportResult | null> {
+  const { state } = delivery
+  const { id, version } = bundle
+  const tool = state.tools[id]
+  const record = tool?.versions[version]
   if (!tool || !record || (record.source !== 'preset' && record.source !== 'catalog')) return null
+  const native = nativeDelivery(bundle)
+  if (native) {
+    // Only the exact archive already checked on this host can skip a second extraction.
+    if (source !== 'catalog' || record.source !== 'catalog' || native.platform !== `${ctx.platform}-${ctx.arch}` ||
+        native.platform !== record.nativePlatform || native.archiveSha256 !== record.archiveSha256 ||
+        record.integrity !== bundle.cli.integrity || state.pendingCleanup?.includes(record.dir)) return null
+    await verifyNativeCopy(ctx, record.dir, record, native.platform)
+    return updateInstalled(ctx, delivery, id, version, activate, bundle)
+  }
+  if (record.nativePlatform) return null
   if (record.bundle?.sha256 !== bundle.sha256 || record.bundle.revision !== bundle.revision) return null
   if (record.integrity !== bundle.cli.integrity || record.skill?.sha256 !== bundle.skill?.sha256) return null
   if (activate && tool.current !== bundle.version) return null
   if (state.pendingCleanup?.includes(record.dir) || !existsSync(ctx.path(...record.dir.split('/')))) return null
   if (record.skill && !(await hasSkillCopy(ctx, record.skill))) return null
+  delivery.assertListed?.()
   return {
     id: bundle.id, version: bundle.version, integrity: record.integrity,
     installed: false, current: tool.current, previous: tool.current,
@@ -377,12 +480,6 @@ class StageClock {
     this.spent[this.name] = (this.spent[this.name] ?? 0) + now - this.since
     this.since = now
   }
-}
-
-function dropDeliveryFailure(state: CliToolState, label: string): void {
-  if (!state.deliveryFailures?.[label]) return
-  delete state.deliveryFailures[label]
-  if (Object.keys(state.deliveryFailures).length === 0) delete state.deliveryFailures
 }
 
 /**

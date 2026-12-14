@@ -1,7 +1,7 @@
 import type { ElectronApplication } from '@playwright/test'
 import { fileURLToPath } from 'node:url'
 import type { CliCatalogTool } from '../../../src/shared/store/store-types'
-import type { CliToolsOverview } from '../../../src/shared/types/cli-tools'
+import type { CliPackagePreviewView, CliToolsOverview } from '../../../src/shared/types/cli-tools'
 import { expect, test } from '../fixtures/acceptance-app'
 import { navigateToApps } from '../fixtures/helpers'
 import { screenshots } from '../fixtures/cli-tools-screenshots'
@@ -14,6 +14,7 @@ const arrivingName = 'Example Notes'
 interface PreparationControl {
   finish(): void
   writes: number
+  notices?: Pick<CliToolsOverview, 'signature' | 'deliveryFailures'>
   release?: () => void
 }
 
@@ -41,11 +42,14 @@ async function holdPreparation(app: ElectronApplication) {
         names: { [arriving]: arrivingName },
       },
     } : {}
-    const overview = (): CliToolsOverview => ({ available: true, signature: 'off', deliveryFailures: [], ...progress(), tools: [{
-      id, name, current: preparing ? '1.0.0' : '2.0.0', status: disabled ? 'disabled' : 'available', disabled,
-      revoked: false, delisted: false, hasPreset: true, adminManaged: false, commands: ['reports'],
-      versions: [{ version: preparing ? '1.0.0' : '2.0.0', current: true, source: 'preset', commands: ['reports'], importedAt: '2026-01-01', inUse: false, removable: false }],
-    }] })
+    const overview = (): CliToolsOverview => ({
+      available: true, signature: 'off', deliveryFailures: [], ...control.notices, ...progress(),
+      tools: [{
+        id, name, current: preparing ? '1.0.0' : '2.0.0', status: disabled ? 'disabled' : 'available', disabled,
+        revoked: false, delisted: false, hasPreset: true, adminManaged: false, commands: ['reports'],
+        versions: [{ version: preparing ? '1.0.0' : '2.0.0', current: true, source: 'preset', commands: ['reports'], importedAt: '2026-01-01', inUse: false, removable: false }],
+      }],
+    })
     const catalogTool = (): CliCatalogTool => ({ id, displayName: name, source: 'upload', revoked: false, latest: '3.0.0',
       versions: [{ version: '3.0.0', supported: true, commands: ['reports'], size: 500, platforms: ['any'] }],
       installed: { current: installed ? '3.0.0' : preparing ? '1.0.0' : '2.0.0', versions: [installed ? '3.0.0' : preparing ? '1.0.0' : '2.0.0'], revoked: false },
@@ -108,6 +112,65 @@ test('an installed tool stays readable and usable during preparation and changes
   await release(app)
   await expect(card).toContainText('Disabled')
   expect(await writes(app)).toBe(1)
+})
+
+test('the library distinguishes JavaScript signing limits and a rejected update of an installed version', uiCase('capabilities.command-line-tools.delivery-notices'), async ({ acceptanceApp, window }, info) => {
+  test.setTimeout(120000)
+  const { app } = acceptanceApp
+  await holdPreparation(app)
+  await finish(app)
+  await app.evaluate(({ ipcMain }) => {
+    const preview: CliPackagePreviewView = {
+      previewId: 'preview', fileName: 'charts.hcli', id: 'com.example.charts', name: 'Example Charts', version: '1.0.0',
+      commands: [{ name: 'charts', clash: null }], platforms: ['any'], archiveBytes: 500, payloadBytes: 900, files: 2,
+      skill: { name: 'charts', description: 'Draw weekly charts.', source: 'package' }, existing: null, sameVersion: null,
+    }
+    ipcMain.removeHandler('cli-tools:pick-package')
+    ipcMain.handle('cli-tools:pick-package', () => ({ success: true, data: { ok: true, data: preview } }))
+    ipcMain.removeHandler('cli-tools:cancel-import')
+    ipcMain.handle('cli-tools:cancel-import', () => ({ success: true }))
+  })
+  await navigateToApps(window)
+  await window.getByRole('button', { name: 'Capability library', exact: true }).click()
+  await window.getByRole('button', { name: 'Command-line tools', exact: true }).click()
+  await expect(window.getByRole('button', { name: 'Install from Marketplace' })).toBeVisible()
+  await window.getByRole('button', { name: 'Add', exact: true }).click()
+  await window.getByRole('button', { name: 'Import a tool package' }).click()
+  const dialog = window.getByRole('dialog', { name: 'Import command-line tool' })
+  const note = dialog.getByTestId('cli-signature-note')
+  await expect(dialog).toBeVisible()
+  await expect(note).toBeHidden()
+  await dialog.getByRole('button', { name: 'Details', exact: true }).click()
+  await expect(note).toBeVisible()
+  await expect(note).toHaveText('This build checks JavaScript tools against the store record, not a publisher signature.')
+  await screenshots(window, 'cli-import-signature', note, info)
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(dialog).toBeHidden()
+
+  await app.evaluate(({ BrowserWindow }, id) => {
+    const control = (globalThis as TestProcess).cliPreparation
+    control.notices = {
+      signature: 'broken',
+      deliveryFailures: [
+        { id, version: '2.0.0', code: 'DIGEST_MISMATCH' },
+        { id, version: '3.0.0', code: 'DIGEST_MISMATCH' },
+      ],
+    }
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send('cli-tools:changed')
+  }, id)
+  const warning = window.getByRole('note').filter({ hasText: 'JavaScript tools' })
+  await expect(warning).toBeVisible()
+  await expect(warning).toHaveText('JavaScript tools from the store cannot be installed because the signing keys cannot be used.')
+  const card = window.getByTestId(`cli-tool-${id}`)
+  await expect(card).toContainText('Needs attention')
+  await screenshots(window, 'cli-store-signing-keys', warning, info)
+  await card.click()
+  const detail = window.getByTestId(`cli-tool-detail-${id}`)
+  await expect(detail).toContainText('v2.0.0')
+  await expect(detail.getByRole('button', { name: 'Disable', exact: true })).toBeEnabled()
+  await expect(detail).toContainText('Update failed for 2.0.0. The installed copy is unchanged: The package was changed after it was published.')
+  await expect(detail).toContainText('Version 3.0.0 from your administrator was not installed: The package was changed after it was published.')
+  await screenshots(window, 'cli-update-failed', detail, info)
 })
 
 test('a marketplace tool detail follows preparation and does not submit an update twice', uiCase('marketplace.discover.cli-preparing'), async ({ acceptanceApp, window }, info) => {

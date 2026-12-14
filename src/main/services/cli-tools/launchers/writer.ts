@@ -82,18 +82,22 @@ export async function recordSkillLocation(
  * the ones it had; the failure is logged and the next change retries.
  */
 export async function syncLaunchersLocked(ctx: CliToolContext, state: CliToolState): Promise<void> {
-  if (!existsSync(ctx.runtimePath)) {
-    ctx.log.error('[CliTools] Runtime executable is missing; launchers left as they are')
-    return
-  }
+  const runtimeMissing = !existsSync(ctx.runtimePath)
+  if (runtimeMissing) ctx.log.error('[CliTools] Runtime executable is missing; runtime launcher updates skipped')
   const wanted = new Set<string>()
   let invalidDeployment = false
   for (const { id, tool, record } of currentToolRecords(state)) {
     if (!tool.installId) continue
+    if (record.nativePlatform && (record.nativePlatform !== `${ctx.platform}-${ctx.arch}` ||
+        record.source !== 'catalog' || !record.bundle || record.external)) {
+      ctx.log.error('[CliTools] Native launchers removed: incompatible platform or missing catalog provenance', { tool: id })
+      continue
+    }
     wanted.add(id)
+    if (runtimeMissing && !record.nativePlatform) continue
     try {
       let support: SupportSelection = {}
-      if (!record.external && (hasRequiredSupport(ctx) || record.baseSupportDigest)) {
+      if (!record.nativePlatform && !record.external && (hasRequiredSupport(ctx) || record.baseSupportDigest)) {
         try {
           if (invalidDeployment) throw supportError()
           await readSupportFiles(ctx).catch(error => {
@@ -150,6 +154,11 @@ function launcherTargets(ctx: CliToolContext, id: string, record: CliToolVersion
       entry: external.path,
       ...(external.interpreter === null ? { direct: true as const } : {}),
       fingerprint: external.sha256,
+    }))
+  }
+  if (record.nativePlatform) {
+    return record.commands.map(command => ({
+      command: command.name, entry: ctx.path(record.dir, 'payload', command.entry), direct: true,
     }))
   }
   const credential = sourceMayBind(record.source) ? ctx.bindings.get(id) : undefined
@@ -234,9 +243,9 @@ async function writeToolLaunchers(
   try {
     await fsp.mkdir(join(tmp, 'bin'), { recursive: true })
     // Launchers name their preloads by final path, where the directory lands after the swap.
-    await fsp.writeFile(join(tmp, ARGV_PRELOAD_FILE), renderArgvPreload(), 'utf-8')
+    if (!record.nativePlatform) await fsp.writeFile(join(tmp, ARGV_PRELOAD_FILE), renderArgvPreload(), 'utf-8')
     const preloadPath = join(dir, ARGV_PRELOAD_FILE)
-    const runtimePath = await launcherRuntimePath(ctx)
+    const runtimePath = record.nativePlatform ? '' : await launcherRuntimePath(ctx)
     for (const [index, target] of targets.entries()) {
       let supportPreloadPath: string | undefined
       if (target.supportCheck !== undefined) {

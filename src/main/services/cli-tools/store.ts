@@ -29,11 +29,11 @@ import { validateCredentialBinding, type CliCredentialBinding } from './launcher
 import type { CliSupportFilesConfig } from './support-files'
 import type { CliToolContext } from './context'
 import {
-  assignInstallIds, currentToolRecords, currentToolsRevision, dropLegacyGuideFields, readStateFile, writeFileAtomic,
-  type CliDeliveryFailure, type CliToolInstallRecord, type CliToolState,
+  assignInstallIds, currentToolRecords, currentToolsRevision, dropLegacyGuideFields, readStateFile, serializeState, writeFileAtomic,
+  type CliDeliveryFailure, type CliToolInstallRecord, type CliToolRecord, type CliToolState,
 } from './state'
 import {
-  importLocked, matchInstalledBundle, previewPackage, type ImportOptions, type ImportResult, type PackagePreview,
+  importLocked, importBundleLocked, realignBundleLocked, previewPackage, type ImportOptions, type ImportResult, type PackagePreview,
 } from './importer'
 import type { VerifiedBundle } from './contract/bundle'
 import {
@@ -131,7 +131,7 @@ export class CliToolStore {
     state.currentToolsRevision = revision
     state.currentToolsFingerprint = fingerprint
     await fsp.mkdir(this.ctx.root, { recursive: true })
-    await writeFileAtomic(this.ctx.path('state.json'), `${JSON.stringify(state, null, 2)}\n`)
+    await writeFileAtomic(this.ctx.path('state.json'), serializeState(state))
     this.currentRevision = revision
     this.currentFingerprint = fingerprint
     if (syncLaunchers || previousFingerprint !== fingerprint) await syncLaunchersLocked(this.ctx, state)
@@ -164,12 +164,14 @@ export class CliToolStore {
     return this.serialize(() => importLocked(this.ctx, archivePath, options))
   }
 
-  /**
-   * The result importing this verified bundle would have when it changes
-   * nothing (see `matchInstalledBundle`); null when it must be imported.
-   */
-  matchInstalledBundle(bundle: VerifiedBundle, activate: boolean): Promise<ImportResult | null> {
-    return this.serialize(() => matchInstalledBundle(this.ctx, bundle, activate))
+  /** Reuse installed content or publish a verified bundle as one transaction. */
+  importBundle(bundle: VerifiedBundle, source: 'preset' | 'catalog', activate: boolean, assertListed?: () => void): Promise<ImportResult> {
+    return this.serialize(() => importBundleLocked(this.ctx, bundle, source, activate, assertListed))
+  }
+
+  /** An obsolete background delivery cannot create a version or switch the current one. */
+  realignBundle(bundle: VerifiedBundle, expected: CliToolRecord, assertListed?: () => void): Promise<boolean> {
+    return this.serialize(() => realignBundleLocked(this.ctx, bundle, expected, assertListed))
   }
 
   /**
@@ -267,8 +269,8 @@ export class CliToolStore {
   }
 
   /** Remember that a delivered version was refused here, so background reads do not try it again. */
-  recordDeliveryFailure(id: string, version: string, failure: Omit<CliDeliveryFailure, 'at'>): Promise<void> {
-    return this.serialize(() => recordDeliveryFailure(this.ctx, id, version, failure))
+  recordDeliveryFailure(id: string, version: string, failure: Omit<CliDeliveryFailure, 'at'>, expected?: CliToolRecord): Promise<boolean> {
+    return this.serialize(() => recordDeliveryFailure(this.ctx, id, version, failure, expected))
   }
 
   /** Re-hash an installed version and compare it with its recorded integrity. */

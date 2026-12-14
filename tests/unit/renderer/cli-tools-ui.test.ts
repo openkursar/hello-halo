@@ -425,7 +425,7 @@ describe('the capability library wall', () => {
   it('names broken signing keys on the wall', async () => {
     env.cli.overview = overview({ signature: 'broken' })
     const shown = renderToStaticMarkup((await wall())()[0] as never)
-    expect(shown).toContain('signing keys cannot be used')
+    expect(shown).toContain('JavaScript tools from the store cannot be installed because the signing keys cannot be used')
   })
 })
 
@@ -437,6 +437,13 @@ describe('a tool\'s detail', () => {
     return () => nodes(runner.render(() => CliToolDetail({ toolId })))
   }
   const words = (tree: any[]) => tree.map(text).join('|')
+
+  it('distinguishes a rejected revision of an installed version from a failed new install', async () => {
+    env.cli.overview = overview({ deliveryFailures: ['1.0.0', '2.0.0'].map(version => ({ id: 'example.tool', version, code: 'DIGEST_MISMATCH' as const })) })
+    const shown = words((await detail())())
+    expect(shown).toContain('Update failed for 1.0.0. The installed copy is unchanged:')
+    expect(shown).toContain('Version 2.0.0 from your administrator was not installed:')
+  })
 
   it('shows the commands and the guide the AI reads, read when it opens', async () => {
     const tree = (await detail())()
@@ -685,7 +692,7 @@ describe('the import and add-program dialogs', () => {
     expect(external).toContain('Add a program on this computer')
   })
 
-  it('tell in the import details, not on the wall, that this build checks no publisher signatures', () => {
+  it('limits the unsigned store notice to JavaScript tools in the import details', () => {
     const preview = {
       previewId: 'p', fileName: 'example-1.0.0.hcli', id: 'example.tool', name: 'Example Tool', version: '1.0.0',
       commands: [{ name: 'example', clash: null }], platforms: ['any'], archiveBytes: 10, payloadBytes: 20, files: 2,
@@ -694,7 +701,7 @@ describe('the import and add-program dialogs', () => {
     const runner = new Runner()
     const details = (signatureUnchecked: boolean) => nodes(runner.render(() => CliImportDialog({ preview, signatureUnchecked, onClose: vi.fn(), onConfirm: vi.fn() })))
       .find(node => node.type === Disclosure)
-    expect(text(details(true))).toContain('This build does not check publisher signatures.')
-    expect(text(details(false))).not.toContain('publisher signatures')
+    expect(text(details(true))).toContain('JavaScript tools against the store record, not a publisher signature')
+    expect(text(details(false))).not.toContain('publisher signature')
   })
 })

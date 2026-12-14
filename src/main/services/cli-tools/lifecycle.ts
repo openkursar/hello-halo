@@ -3,7 +3,7 @@
 import { existsSync, promises as fsp } from 'fs'
 import type { CliToolContext } from './context'
 import { CliToolError } from './contract/errors'
-import { setTreeReadOnly, type CliToolState, type CliToolVersionRecord } from './state'
+import { dropDeliveryFailure, setTreeReadOnly, type CliToolState, type CliToolVersionRecord } from './state'
 import { pruneSkills } from './skills'
 import { variantParent } from './support-variants'
 
@@ -90,7 +90,8 @@ async function dropFiles(
 ): Promise<string[]> {
   const now: string[] = []
   const deferred: string[] = []
-  for (const { record } of victims) {
+  for (const { id, version, record } of victims) {
+    if (record.source === 'catalog') dropDeliveryFailure(state, `${id}@${version}`)
     if (record.external || !record.dir) continue
     if (ctx.launched.has(record.dir)) deferred.push(record.dir)
     else now.push(record.dir)

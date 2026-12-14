@@ -33,6 +33,9 @@ promises:
   manage:
     en: Under Command-line tools I see each tool the way I see a skill or an MCP server — what it is, whether it runs and one switch — with its commands and guide one click away. A tool that came with Halo is marked built in and keeps itself current without a version to pick, and its skill is not listed again among my skills.
     zh: 在「命令行工具」里，每个工具像技能、MCP 一样呈现——是什么、能不能用、一个开关——命令和使用指南点一下就能看到。随 Halo 自带的工具标为内置，自己保持最新，不需要挑版本；它的技能不会在我的技能里再出现一次。
+  delivery-notices:
+    en: Signing notices for JavaScript tools do not imply the same rules apply to native tools. If an update to an installed version fails, I can tell which copy I still have and why the update failed.
+    zh: JavaScript 工具的签名提示不让人误以为原生工具也遵循同一规则。已安装版本的更新失败时，我能看出原有副本仍在，也能知道失败原因。
   preparation:
     en: While bundled tools are being prepared I can browse installed tools and read their guides. Only tools that are new to this device show waiting or installing; an installed tool stays usable, and a change I make meanwhile applies once preparation is done, without leaving its detail or submitting the same change twice.
     zh: 随包工具准备期间，我仍能浏览已安装工具并阅读指南；只有这台机器上还没有的工具会显示等待或安装中；已安装工具保持可用，我此时做的变更会在准备结束后生效，不需离开详情页，也不会重复提交。
@@ -48,6 +51,21 @@ scenarios:
     mode: scripted
     automation: automated
     notes: The isolated Electron UI receives controlled preparation snapshots that list only tools new to the device and a completion event. Requests are counted at the application boundary; actual imports and persistence are not exercised.
+  - id: capabilities.command-line-tools.delivery-notices
+    title:
+      en: Understand signing limits and distinguish an update failure from a missing version
+      zh: 看清签名检查范围，区分已有版本更新失败和新版本未安装
+    verifies: [delivery-notices]
+    platforms: [darwin, linux, win32]
+    profiles: [regression]
+    evidence: ui
+    mode: scripted
+    automation: automated
+    steps:
+      - Open the import preview and expand Details with publisher checks off. Close it, then inspect the library and an installed tool when the signing keys are unusable and two deliveries failed.
+    expected:
+      - The import note and the library warning refer specifically to JavaScript store tools. The installed version is marked unchanged after its update fails; a different version is marked not installed. Both messages give a reason.
+    notes: Controlled Electron IPC responses supply the preview, key status and failures. These UI checks do not exercise a native file picker, signature verification, installation or persistence.
   - id: capabilities.command-line-tools.library
     title:
       en: See, open and turn off a built-in tool in the capability library

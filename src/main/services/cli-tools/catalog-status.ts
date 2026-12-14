@@ -2,7 +2,7 @@
 
 import type { CliToolContext } from './context'
 import { orderSemver } from '../../../shared/semver'
-import { EXTERNAL_VERSION, type CliDeliveryFailure, type CliToolState } from './state'
+import { EXTERNAL_VERSION, matchesRevisionTarget, type CliDeliveryFailure, type CliToolRecord, type CliToolState } from './state'
 import { pruneSkills } from './skills'
 
 /** Catalog facts about one tool, as `applyCatalogStatus` consumes them. */
@@ -13,6 +13,8 @@ export interface CatalogToolStatus {
   autoInstall?: boolean
   /** Approved versions the catalog lists now, with the sha256 of each one's current bundle. */
   versions: Record<string, string>
+  /** Approved native partner versions temporarily lacking a delivery; never install or offer them. */
+  unavailableVersions?: string[]
   /** Listed versions this device cannot install (platform or runtime); never offered as an update. */
   unsupported?: string[]
 }
@@ -24,9 +26,11 @@ function pruneDeliveryFailures(state: CliToolState, catalog: Map<string, Catalog
   let pruned = false
   for (const [key, failure] of Object.entries(failures)) {
     const at = key.lastIndexOf('@')
-    const entry = catalog.get(key.slice(0, at))
+    const id = key.slice(0, at)
+    const entry = catalog.get(id)
     const version = key.slice(at + 1)
-    if (entry?.versions[version] !== undefined && entry.versions[version] === failure.bundle) continue
+    // Older builds could leave a revision failure behind after uninstall.
+    if (entry?.versions[version] === failure.bundle && (entry?.autoInstall || state.tools[id]?.versions[version])) continue
     delete failures[key]
     pruned = true
   }
@@ -42,19 +46,26 @@ export async function applyCatalogStatus(ctx: CliToolContext, catalog: CatalogTo
     const before = JSON.stringify(tool)
     const entry = byId.get(id)
     const listed = entry ? Object.keys(entry.versions) : []
-    if (entry) tool.revoked = entry.revoked
+    // A temporary delivery failure can preserve access, never restore it.
+    const preservationOnly = tool.revoked && listed.length === 0 &&
+      entry?.unavailableVersions?.some(version => tool.versions[version]?.nativePlatform)
+    if (entry && !preservationOnly) tool.revoked = entry.revoked
     // An entry without versions does not carry the flag, so it keeps the last one seen.
     if (entry?.autoInstall) tool.autoInstall = true
     else if (!entry || listed.length > 0) delete tool.autoInstall
     const catalogVersions = Object.entries(tool.versions).filter(([, v]) => v.source === 'catalog')
     if (catalogVersions.length > 0) {
-      const gone = !entry || (!entry.revoked && listed.length === 0 && !tool.autoInstall)
-      if (gone) tool.delisted = true
-      else delete tool.delisted
+      let retained = false
       for (const [version, record] of catalogVersions) {
-        if (entry && !listed.includes(version)) record.withdrawn = true
+        const unavailable = record.nativePlatform && !record.withdrawn && !tool.delisted && !tool.revoked &&
+          entry?.unavailableVersions?.includes(version)
+        if (unavailable) retained = true
+        if (entry && !listed.includes(version) && !unavailable) record.withdrawn = true
         else delete record.withdrawn
       }
+      const gone = !entry || (!entry.revoked && listed.length === 0 && !tool.autoInstall && !retained)
+      if (gone) tool.delisted = true
+      else delete tool.delisted
     }
     const installed = Object.keys(tool.versions).filter(v => v !== EXTERNAL_VERSION)
     const best = entry && !entry.revoked
@@ -81,11 +92,19 @@ export async function recordDeliveryFailure(
   id: string,
   version: string,
   failure: Omit<CliDeliveryFailure, 'at'>,
-): Promise<void> {
+  expected?: CliToolRecord,
+): Promise<boolean> {
   const state = await ctx.readState()
+  if (expected && !matchesRevisionTarget(state.tools[id], version, expected)) {
+    ctx.log.log('[CliTools] Ignored obsolete revision failure; installation, selection or status changed', {
+      tool: `${id}@${version}`, code: failure.code,
+    })
+    return false
+  }
   state.deliveryFailures = { ...state.deliveryFailures, [`${id}@${version}`]: { ...failure, at: new Date().toISOString() } }
   await ctx.writeState(state)
   ctx.log.error('[CliTools] Delivered version refused; retried when the catalog changes it or on the user\'s Sync', {
     tool: `${id}@${version}`, code: failure.code,
   })
+  return true
 }

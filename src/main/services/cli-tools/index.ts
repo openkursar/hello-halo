@@ -1,6 +1,6 @@
 /**
  * cli-tools — installed command-line tools, each with launchers at a fixed
- * path and a skill naming them, run on the bundled runtime. Public surface
+ * path and a skill naming them. Public surface
  * only; see DESIGN.md.
  */
 
@@ -26,6 +26,7 @@ export {
   setCliToolDisabled,
   initCliTools,
   installCatalogBundle,
+  realignCatalogBundle,
   isCliToolSnapshotPrepared,
   isCliToolUsable,
   prepareCliTools,
@@ -43,7 +44,7 @@ export {
 export type { CliToolsHostOptions, OrganizationTool, UserPackagePreview } from './host'
 export { BUNDLE_MAX_BYTES, BUNDLE_SCHEMA, skillPackageSha256 } from './contract/bundle'
 export type { BundleReference } from './contract/bundle'
-export { signedBundleBytes, TRUSTED_KEYS_FILE } from './contract/signature'
+export { signedBundleBytes, TRUSTED_KEYS_FILE, NATIVE_TRUSTED_KEYS_FILE } from './contract/signature'
 export type { TrustMode } from './contract/signature'
 export type {
   CliDeliveryFailure,

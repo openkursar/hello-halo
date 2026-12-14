@@ -11,7 +11,7 @@
 
 import { existsSync, promises as fsp } from 'fs'
 import { join } from 'path'
-import { commandOnPath, type CliToolState } from './state'
+import { commandOnPath, type CliToolRecord, type CliToolState } from './state'
 import { CliToolError, isCliToolError, type CliToolErrorCode } from './contract/errors'
 import type { BundleReference } from './contract/bundle'
 import type { ImportResult } from './importer'
@@ -23,7 +23,7 @@ import {
   setPreparationStep,
 } from './instance'
 import { importPresets, shipsPresets } from './presets'
-import { catalogSignatureMode, importBundleBytes } from './delivery'
+import { catalogSignatureMode, verifyDelivery } from './delivery'
 import { buildToolViews, deliveryFailureViews, type UserPackagePreview } from './overview'
 
 export {
@@ -124,11 +124,19 @@ export async function readCliToolState(): Promise<CliToolState | null> {
  * failure leaves the installed versions as they were. A command already
  * running finishes on the version it started with.
  */
-export async function installCatalogBundle(bytes: Uint8Array, ref: BundleReference): Promise<ImportResult> {
-  const cliStore = getStore()
-  if (!cliStore) throw new CliToolError('RUNTIME_MISSING', 'the CLI tool store is not available in this process')
+export async function installCatalogBundle(bytes: Uint8Array, ref: BundleReference, assertListed?: () => void): Promise<ImportResult> {
+  const cliStore = requireStore()
   await prepareCliTools()
-  return importBundleBytes(cliStore, bytes, ref, 'catalog', true)
+  return cliStore.importBundle(await verifyDelivery(bytes, ref, 'catalog'), 'catalog', true, assertListed)
+}
+
+/** Update a skill only if the installation and current version still match the pre-download snapshot. */
+export async function realignCatalogBundle(
+  bytes: Uint8Array, ref: BundleReference, expected: CliToolRecord, assertListed?: () => void,
+): Promise<boolean> {
+  const cliStore = requireStore()
+  await prepareCliTools()
+  return cliStore.realignBundle(await verifyDelivery(bytes, ref, 'catalog'), expected, assertListed)
 }
 
 /**
@@ -261,14 +269,16 @@ export async function removeCliTool(id: string): Promise<{ deferred: number }> {
   return cliStore.removeTool(id)
 }
 
+/** Pass the installation snapshot for a revision; false means the failure no longer applies. */
 export async function recordCliDeliveryFailure(
   id: string,
   version: string,
   failure: { bundle: string; code: CliToolErrorCode; name?: string },
-): Promise<void> {
+  expected?: CliToolRecord,
+): Promise<boolean> {
   const cliStore = requireStore()
   await prepareCliTools()
-  await cliStore.recordDeliveryFailure(id, version, failure)
+  return cliStore.recordDeliveryFailure(id, version, failure, expected)
 }
 
 export async function registerExternalProgram(request: RegisterExternalOptions): Promise<{ id: string; current: string | null }> {

@@ -43,6 +43,8 @@ export interface BundleReference {
   id: string
   version: string
   revision: number
+  /** Selected by the catalog host for a partner's platform-specific bundle only. */
+  nativePlatform?: string
   /** Lowercase hex sha256 of the whole zip. */
   sha256: string
   size: number
@@ -67,6 +69,13 @@ export interface VerifiedBundle {
   /** The `.hcli` package exactly as approved. */
   hcli: Uint8Array
   skill: BundleSkill | null
+}
+
+// An import option or a record copied from JSON must never grant native execution.
+const verifiedNative = new WeakMap<object, { platform: string; archiveSha256: string }>()
+
+export function nativeDelivery(bundle?: object) {
+  return bundle && verifiedNative.get(bundle)
 }
 
 const bundleJsonSchema = z.object({
@@ -152,6 +161,10 @@ function parseJson(bytes: Uint8Array, name: string): unknown {
  */
 export async function readBundle(bytes: Uint8Array, expected: BundleReference, trust: TrustStore): Promise<VerifiedBundle> {
   const label = `${expected.id}@${expected.version} r${expected.revision}`
+  const platform = expected.nativePlatform
+  if (platform !== undefined && trust.mode !== 'on') {
+    throw new CliToolError('SIGNATURE_INVALID', 'native delivery requires a configured native signing key')
+  }
   if (bytes.byteLength > BUNDLE_MAX_BYTES) throw invalid(`${label} bundle exceeds its size limit`)
   const digest = bytes.byteLength === expected.size ? await sha256Sliced(bytes) : null
   if (digest !== expected.sha256) {
@@ -215,7 +228,7 @@ export async function readBundle(bytes: Uint8Array, expected: BundleReference, t
     skill = { sha256: info.skill.sha256, source: info.skill.source, files }
   }
 
-  return {
+  const bundle = {
     id: info.id,
     version: info.version,
     revision: info.revision,
@@ -224,4 +237,6 @@ export async function readBundle(bytes: Uint8Array, expected: BundleReference, t
     hcli,
     skill,
   }
+  if (platform !== undefined) verifiedNative.set(bundle, { platform, archiveSha256: info.cli.archiveSha256 })
+  return bundle
 }

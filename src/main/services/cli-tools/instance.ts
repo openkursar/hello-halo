@@ -150,7 +150,7 @@ export async function refreshToolSnapshot(): Promise<void> {
       const record = tool.current ? tool.versions[tool.current] : undefined
       if (toolBlock(tool) !== null || !record) continue
       usable.add(toolId)
-      if (record.source !== 'preset' && record.source !== 'catalog') continue
+      if (record.nativePlatform || (record.source !== 'preset' && record.source !== 'catalog')) continue
       const install = await cliStore.readInstallRecord(toolId)
       if (!install?.skill || install.installId !== tool.installId) continue
       next.push({ toolId, name: record.name ?? toolId, skillName: install.skill.name })

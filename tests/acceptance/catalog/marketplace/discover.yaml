@@ -13,7 +13,11 @@ references:
   - src/renderer/components/store/StoreView.tsx
   - tests/e2e/specs/acceptance-marketplace.spec.ts
   - tests/e2e/specs/acceptance-cli-tools-preparation.spec.ts
+  - tests/e2e/specs/acceptance-native-cli.spec.ts
 promises:
+  native-cli:
+    en: Browsing does not install a partner command. Installation uses only the signed build for this computer and includes its skill.
+    zh: 浏览市场不安装第三方命令行工具；主动安装只获取本机对应的签名程序和配套技能。
   query:
     en: Search and category filters return matching resources, pagination preserves that selection, and category counts summarize the selected resource type.
     zh: 搜索和分类筛选返回匹配资源，翻页保留筛选条件，分类数量汇总所选资源类型。
@@ -30,6 +34,17 @@ promises:
     en: While built-in command-line tools are being prepared, I can browse the store and open their details. I can start an update in place; it completes once preparation is done and cannot be submitted twice.
     zh: 内置命令行工具准备期间，我仍能浏览商店并打开详情；可以直接发起更新，更新在准备结束后完成，同一次更新不会重复提交。
 scenarios:
+  - id: marketplace.discover.native-cli
+    title:
+      en: Install a signed native partner command on demand and run it from its skill
+      zh: 按需安装签名原生工具并通过技能中的路径运行
+    verifies: [native-cli]
+    platforms: [darwin, linux, win32]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    notes: A local registry serves a signed executable. The test runs the launcher directly, not through a model.
   - id: marketplace.discover.cli-preparing
     title:
       en: Browse the store while tools prepare and submit one update from the same detail

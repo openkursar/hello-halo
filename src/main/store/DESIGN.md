@@ -426,21 +426,30 @@ whether the store shows its command-line tools entry (`capabilities.cliTools`);
 a source without the declaration is never asked for `/dist/clis.json`.
 A handshake that cannot be read with nothing known from before (offline at
 launch) is neither answer: the freshness watchers stay attached and it counts
-as a failed read, backing off until the source answers either way. It is the only store file that depends on
-`services/cli-tools`, and only on its public surface; cli-tools knows nothing of
+as a failed read, backing off until the source answers either way. Only the catalog
+and its sync module depend on `services/cli-tools`, through its public surface; cli-tools knows nothing of
 stores, URLs or tokens. The dependency points downward (a domain module calling
 a service), and the store stays the only owner of source transport.
 
 - **On demand.** Listing never downloads a package. Partner tools install
   only when the user asks; administrator-delivered tools are below.
-  Each listed version names one delivery bundle (`bundle: {revision, sha256,
-  size, url}`): the approved `.hcli` and its skill in one zip. `installCliTool({id,
+  A JS version names one delivery bundle (`bundle: {revision, sha256, size, url}`).
+  A native partner version instead names `platformBundles` keyed by OS and architecture.
+  Older clients skip versions without `bundle`. Only the exact local target enters the
+  install path; its reference carries `nativePlatform` to require native signature and
+  payload checks. Neither automatic installation nor a fallback to a JS bundle is allowed.
+  Each bundle contains the approved `.hcli` and its skill in one zip. `installCliTool({id,
   version})` re-reads the catalog, refuses a tool that is revoked, missing,
   withdrawn or unsupported on this platform, downloads the bundle through the
   driver (capped at its listed size), and hands the bytes with the catalog's
   reference to cli-tools `installCatalogBundle`, which runs every bundle check
   (see `services/cli-tools/DESIGN.md` → Delivery bundles) before publishing it
-  as current. Requests for the same delivery bundle share one in-flight download and import.
+  as current. Requests for the same delivery bundle share one in-flight download;
+  activating installs share an import, but a background revision checks its own
+  pre-download snapshot inside the serialized tool store and cannot switch or
+  reinstall a tool. Before commit, the same source must still offer that bundle.
+  An older read finishing late cannot replace a newer accepted catalog, and
+  post-install status comes from the latest accepted catalog for that source.
   An install requested during preparation waits for that pass, then checks the live
   catalog. Only when that pass verified the exact listed bundle and it is already
   current does the request reuse it without downloading. An unknown catalog schema, `halo.cli.catalog/1` included, is
@@ -463,6 +472,12 @@ a service), and the store stays the only owner of source transport.
   the version stays usable and an update is suggested) and `catalogUpdate`
   (a newer listed version this device can install; nothing is downloaded
   until the user confirms).
+  A non-revoked partner tool without automatic installation may additionally
+  name approved native versions temporarily unavailable for delivery in
+  `unavailableVersions` (at most 256 distinct semvers of up to 64 characters,
+  disjoint from deliverable versions). This only preserves matching installed
+  native versions; it never offers a download or update. An invalid list is
+  ignored without discarding any tool's revocation.
   Parsing keeps zero-version tools for this purpose. `fetchCliCatalog` drops
   them from the view, and a failed read applies nothing.
   While cli-tools is still preparing the bundled tools, `fetchCliCatalog`
@@ -486,8 +501,10 @@ a service), and the store stays the only owner of source transport.
   source without it attaches nothing. Concurrent
   requests share one read. Each read sends the previous `ETag` as
   `If-None-Match` (`fetchCliCatalog(source, validator?)` answers
-  `ok | unchanged | absent`); on `304` the cached parse is reused and the
-  status is applied again. There is no server push and no revision endpoint;
+  `ok | unchanged | absent`); a `304` reuses only the snapshot whose ETag
+  was sent. If another read replaced it meanwhile, retry once without an ETag
+  under the original request order. A second `304` is invalid and leaves the
+  accepted state intact. There is no server push and no revision endpoint;
   with this cadence and a cached server response, many
   clients cost a conditional GET each per quarter hour at most.
 - **Administrator delivery.** A tool the catalog marks `autoInstall` (the
@@ -515,7 +532,10 @@ a service), and the store stays the only owner of source transport.
   path, platform, runtime, signature, `VERSION_CONFLICT`) is recorded per
   `id@version` with the bundle sha256 and not tried again by background
   reads until the catalog lists that version with a different bundle or stops
-  listing it. The user's "Sync" tries it once more, since a transfer corrupted
+  listing it. Revision failures follow the same installation check as a
+  successful revision and disappear on removal of that version. A failed
+  administrator install needs no previous installation.
+  The user's "Sync" tries it once more, since a transfer corrupted
   on the way looks the same as a bad package; success clears the record, as
   does a successful manual import. Network and server faults are not recorded
   and retry at the next read. Failures reach only the log and the tools page,
@@ -529,9 +549,9 @@ a service), and the store stays the only owner of source transport.
   and answers `null` when nothing was read.
 - **Signatures and skills live in the bundle.** The catalog carries neither:
   `bundle.sig` signs the bundle's own description, and its `skill/` is the
-  tool's skill for that version. Signatures are checked once the bundle is
-  downloaded, when the build ships `cli-preset/trusted-keys.json` with keys;
-  without the file, verification is off and the UI says so. A catalog
+  tool's skill for that version. JS signatures are checked when the build ships
+  `cli-preset/trusted-keys.json` with keys. Native bundles always require a
+  signature trusted by `cli-preset/native-trusted-keys.json`. A catalog
   delivery pass batches the CLI current-set notification; Apps reconciles its
   static skills after delivery. Skill text never reaches the renderer.
 - **Failures carry codes.** A refused list, install or sync answers with
@@ -635,5 +655,5 @@ it.
 - A community build entering the store and installing an app issues **zero**
   requests to `/installs`, `/collections`, `/my/publications`,
   `/category-taxonomy.json`, `/discover-layout.json`, `/clis.json`.
-- `services/cli-tools` is imported only by `backend/cli-catalog.ts`, through its
-  `index.ts`; no CLI catalog URL, digest or token reaches the renderer (§3.13).
+- `services/cli-tools` is imported only by `backend/cli-catalog.ts` and
+  `backend/cli-catalog-sync.ts`, through its `index.ts`; no CLI catalog URL, digest or token reaches the renderer (§3.13).

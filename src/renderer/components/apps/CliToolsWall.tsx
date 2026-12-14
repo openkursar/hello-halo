@@ -182,7 +182,7 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
         {overview.signature === 'broken' && (
           <div role="note" className="mb-4 flex items-start gap-2 rounded-lg border border-border-soft px-4 py-3 text-xs text-muted-foreground">
             <ShieldOff className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
-            <span>{t('This build\'s signing keys cannot be used, so tools from the store cannot be installed.')}</span>
+            <span>{t('JavaScript tools from the store cannot be installed because the signing keys cannot be used.')}</span>
           </div>
         )}
         {notInstalledFailures.length > 0 && (

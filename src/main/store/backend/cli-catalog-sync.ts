@@ -48,6 +48,7 @@ import type { CliCatalogSyncResult } from '../../../shared/store/store-types'
 import {
   applyStatus,
   downloadAndInstall,
+  downloadAndRealign,
   cliCatalogOffered,
   installableHere,
   loadCatalog,
@@ -111,7 +112,8 @@ export function planDelivery(
   failures: DeliveryFailures,
   nodeVersion: string,
 ): DeliveryStep | null {
-  const candidates = tool.versions.filter(v => installableHere(v.view, nodeVersion) && !refused(tool, v, failures))
+  // A retained auto-install flag must never opt a device into native delivery.
+  const candidates = tool.versions.filter(v => !v.bundle.nativePlatform && installableHere(v.view, nodeVersion) && !refused(tool, v, failures))
   const best = highest(candidates.map(v => v.view.version))
   if (!installed) return best ? { action: 'install', version: best } : null
 
@@ -139,6 +141,7 @@ function describe(error: unknown): string {
 }
 
 async function deliver(
+  source: string,
   tools: CatalogToolRecord[],
   state: CliToolState,
   result: CliCatalogSyncResult,
@@ -162,24 +165,26 @@ async function deliver(
         continue
       }
       const entry = tool.versions.find(v => v.view.version === step.version)!
-      await downloadAndInstall(entry)
       if (step.action === 'realign') {
-        result.changed += 1
-        console.log('[CliCatalog] Installed version took its current bundle', { tool: label, revision: entry.bundle.revision })
+        if (await downloadAndRealign(entry, source, state.tools[tool.id])) {
+          result.changed += 1
+          console.log('[CliCatalog] Installed version took its current bundle', { tool: label, revision: entry.bundle.revision })
+        }
         continue
       }
+      await downloadAndInstall(entry, source)
       result.installed.push({ id: tool.id, version: step.version })
       console.log('[CliCatalog] Delivered version installed', { tool: label, revision: entry.bundle.revision })
     } catch (error) {
-      result.failed.push({ id: tool.id, version: step.version })
       const code = failureCode(error)
       const entry = tool.versions.find(v => v.view.version === step.version)
       if (code && entry) {
-        await recordCliDeliveryFailure(tool.id, step.version, {
+        const recorded = await recordCliDeliveryFailure(tool.id, step.version, {
           bundle: entry.bundle.sha256, code, ...(tool.displayName !== tool.id ? { name: tool.displayName } : {}),
-        })
-      }
-      else console.warn('[CliCatalog] Delivered version not installed; retried at the next sync', { tool: label, reason: describe(error) })
+        }, step.action === 'realign' ? state.tools[tool.id] : undefined)
+        if (!recorded) continue
+      } else console.warn('[CliCatalog] Delivered version not installed; retried at the next sync', { tool: label, reason: describe(error) })
+      result.failed.push({ id: tool.id, version: step.version })
     }
   }
 }
@@ -191,9 +196,9 @@ async function syncOnce(retryRefused: boolean): Promise<CliCatalogSyncResult> {
   const changed = new Set(loaded.changed)
   const before = await readCliToolState()
   if (!before) return result
-  await deliver(loaded.tools, before, result, retryRefused)
+  await deliver(loaded.source, loaded.tools, before, result, retryRefused)
   // New versions get their flags now, not at the next read.
-  if (result.installed.length > 0) for (const id of await applyStatus(loaded.tools)) changed.add(id)
+  if (result.installed.length > 0) for (const id of await applyStatus(loaded.source)) changed.add(id)
   for (const item of result.installed) changed.add(item.id)
   result.changed += changed.size
   const after = await readCliToolState()

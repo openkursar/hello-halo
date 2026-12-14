@@ -38,7 +38,7 @@ test('electron-builder copies only declared CLI preset resources', async () => {
   try {
     const source = path.join(project, preset.from)
     fs.mkdirSync(source, { recursive: true })
-    const files = ['example-fixture.hcli', 'catalog.json', 'trusted-keys.json', 'local.json']
+    const files = ['example-fixture.hcli', 'catalog.json', 'trusted-keys.json', 'native-trusted-keys.json', 'local.json']
     for (const name of files) fs.writeFileSync(path.join(source, name), name)
     const matchers = getFileMatchers({ extraResources: [preset] }, 'extraResources', resources, {
       defaultSrc: project, globalOutDir: path.dirname(resources), macroExpander: value => value, customBuildOptions: {},

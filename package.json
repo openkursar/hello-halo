@@ -326,6 +326,7 @@
           "*.zip",
           "*.hcli",
           "trusted-keys.json",
+          "native-trusted-keys.json",
           "catalog.json"
         ]
       }

@@ -38,14 +38,7 @@ const relativePath = z.string().refine(isSafeRelativePath, 'must be a safe relat
 
 const CommandSchema = z.object({
   name: z.string().regex(COMMAND_PATTERN, 'must be a bare lowercase command name not starting with halo-'),
-  /**
-   * JS entry relative to `payload/`: a `.js`, `.mjs` or `.cjs` file, or an
-   * extensionless script as npm `bin` entries often are (Node runs it as JS).
-   */
-  entry: relativePath.refine(
-    p => /\.(c|m)?js$/.test(p) || !p.split('/').pop()!.includes('.'),
-    'must be a .js, .mjs, .cjs or extensionless file'
-  ),
+  entry: relativePath,
 }).strict()
 
 export const CliManifestSchema = z.object({
@@ -56,7 +49,6 @@ export const CliManifestSchema = z.object({
   description: z.string().max(1024).optional(),
   commands: z.array(CommandSchema).min(1).max(32),
   runtime: z.object({
-    /** Reserved enum: only `halo-node` is accepted in this version. */
     kind: z.enum(['halo-node', 'binary']),
     minNode: z.string().regex(NODE_VERSION_PATTERN).optional(),
   }).strict(),
@@ -75,6 +67,9 @@ export const CliManifestSchema = z.object({
 }).strict().superRefine((manifest, ctx) => {
   const seen = new Set<string>()
   for (const command of manifest.commands) {
+    if (manifest.runtime.kind === 'halo-node' && !/\.(c|m)?js$/.test(command.entry) && command.entry.split('/').pop()!.includes('.')) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'entry must be a .js, .mjs, .cjs or extensionless file' })
+    }
     if (seen.has(command.name)) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: `duplicate command "${command.name}"` })
     }
@@ -109,8 +104,23 @@ export function parseCliManifest(text: string): CliManifest {
  */
 export function assertManifestSupported(
   manifest: CliManifest,
-  host: { platform: string; arch: string; nodeVersion: string }
+  host: { platform: string; arch: string; nodeVersion: string },
+  nativePlatform?: string,
 ): void {
+  if (nativePlatform !== undefined) {
+    if (manifest.runtime.kind !== 'binary' || manifest.runtime.minNode !== undefined || manifest.commands.length !== 1) {
+      throw new CliToolError('MANIFEST_INVALID', 'a native delivery requires a single binary command without minNode')
+    }
+    if (nativePlatform !== `${host.platform}-${host.arch}` || manifest.platforms.length !== 1 || manifest.platforms[0] !== nativePlatform) {
+      throw new CliToolError('PLATFORM_UNSUPPORTED', 'native delivery, package and host must target the same platform')
+    }
+    const { name, entry } = manifest.commands[0]
+    if (name.includes('.') || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(name) ||
+        entry !== `bin/${name}${host.platform === 'win32' ? '.exe' : ''}`) {
+      throw new CliToolError('MANIFEST_INVALID', 'invalid native command name or entry')
+    }
+    return
+  }
   if (manifest.runtime.kind !== 'halo-node') {
     throw new CliToolError(
       'RUNTIME_KIND_UNSUPPORTED',

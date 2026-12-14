@@ -31,7 +31,7 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 
 export function CliImportDialog({ preview, signatureUnchecked = false, publisherKeys = false, onClose, onConfirm }: {
   preview: CliPackagePreviewView
-  /** Store tools reach this build, which checks no publisher signatures. */
+  /** JavaScript store packages are checked against the catalog only. */
   signatureUnchecked?: boolean
   /** The build ships its organization's publisher keys, so an imported package is one it did not sign. */
   publisherKeys?: boolean
@@ -96,7 +96,7 @@ export function CliImportDialog({ preview, signatureUnchecked = false, publisher
           {signatureUnchecked && (
             <p className="flex items-start gap-2 text-xs text-muted-foreground" data-testid="cli-signature-note">
               <ShieldOff className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
-              <span>{t('This build does not check publisher signatures. Tools from the store are checked against the store\'s own record only.')}</span>
+              <span>{t('This build checks JavaScript tools against the store record, not a publisher signature.')}</span>
             </p>
           )}
         </Disclosure>

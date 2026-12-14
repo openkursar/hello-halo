@@ -44,6 +44,8 @@ export interface CliToolVersionRecord {
   source: CliToolSource
   importedAt: string
   commands: Array<{ name: string; entry: string }>
+  /** Only a signed, platform-specific catalog delivery can set this. */
+  nativePlatform?: string
   minNode?: string
   guide?: string
   sideEffects?: CliManifest['sideEffects']
@@ -153,6 +155,22 @@ export function toolBlock(tool: CliToolRecord): 'no-current' | 'revoked' | 'deli
   return null
 }
 
+/** A revision and any refusal of it belong to the installation that requested it. */
+export function matchesRevisionTarget(tool: CliToolRecord | undefined, version: string, expected: CliToolRecord): boolean {
+  const record = tool?.versions[version]
+  const original = expected.versions[version]
+  return !!tool && !!record && !!original && !!expected.installId && tool.installId === expected.installId &&
+    tool.current === version && expected.current === version && !tool.revoked && !tool.delisted && !record.withdrawn &&
+    (record.source === 'preset' || record.source === 'catalog') && record.source === original.source &&
+    record.importedAt === original.importedAt && record.bundle?.sha256 === original.bundle?.sha256
+}
+
+export function dropDeliveryFailure(state: CliToolState, label: string): void {
+  if (!state.deliveryFailures?.[label]) return
+  delete state.deliveryFailures[label]
+  if (Object.keys(state.deliveryFailures).length === 0) delete state.deliveryFailures
+}
+
 const MAX_PATH_ENTRIES = 256
 /** Bumped when launcher layout or skill text changes, so every tool gets new ones. */
 export const LAUNCH_FORMAT = 1
@@ -227,11 +245,30 @@ export async function readStateFile(file: string, log: Pick<Console, 'log' | 'er
   try {
     const state = JSON.parse(text) as CliToolState
     if (state?.schema !== 1 || typeof state.tools !== 'object' || state.tools === null) throw new Error('shape')
+    for (const tool of Object.values(state.tools)) {
+      for (const version of Object.values(tool.versions)) {
+        if (!version.nativePlatform) continue
+        const stored = version as CliToolVersionRecord & { nativeCommand?: string }
+        const name = stored.nativeCommand
+        if (!name || !COMMAND_NAME_PATTERN.test(name) || name.includes('.') || stored.commands.length !== 0 ||
+            stored.source !== 'catalog' || !stored.bundle || stored.external) throw new Error('native command')
+        version.commands = [{ name, entry: `bin/${name}${version.nativePlatform.startsWith('win32-') ? '.exe' : ''}` }]
+        delete stored.nativeCommand
+      }
+    }
     return state
   } catch {
     log.error('[CliTools] state.json is unreadable; refusing to reset it')
     throw new CliToolError('STATE_CORRUPT', 'state.json cannot be parsed')
   }
+}
+
+// Older builds run every managed command through Node. Give them no commands for native versions.
+export function serializeState(state: CliToolState): string {
+  return `${JSON.stringify(state, (_key, value) => {
+    if (!value?.nativePlatform || !Array.isArray(value.commands)) return value
+    return { ...value, nativeCommand: value.commands[0].name, commands: [] }
+  }, 2)}\n`
 }
 
 export async function writeFileAtomic(file: string, content: string): Promise<void> {
