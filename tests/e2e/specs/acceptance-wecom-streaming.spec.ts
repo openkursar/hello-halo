@@ -36,6 +36,59 @@ function expectSummaryBefore(reply: AcceptanceWecomReply, operations: string[], 
   expect(body).toEqual([words])
 }
 
+test('an empty model answer closes the stream once and the next question still works',
+  acceptance('channels.wecom-streaming.empty-answer'), async ({ acceptanceApp, guestApp, wecom, model, window }) => {
+    const card = await guestChannelCard(window, guestApp)
+    await switchByText(card, 'Streaming', true)
+    await expect.poll(async () => (await guestConfiguration(window, guestApp.instanceId)).streaming).toBe(true)
+    await waitForGuestChannel(window, guestApp, wecom)
+
+    const first = `First question ${randomUUID()}`
+    const check = `Read the status ${randomUUID()}`
+    const next = `Next question ${randomUUID()}`
+    const file = join(guestApp.workDir, 'status.txt')
+    const marker = randomUUID()
+    writeFileSync(file, marker)
+    const calls: string[] = []
+    model.respond(request => {
+      const input = latestUserInput(request)
+      if (input.includes(check)) {
+        const read = request.toolResults.find(result => result.id === 'status-read')
+        if (read) {
+          calls.push(read.text.includes(marker) ? 'read once' : 'missing status')
+          return { silent: true }
+        }
+        calls.push(check)
+        const name = request.tools.find(tool => tool === 'Read' || tool.endsWith('__Read'))
+        if (!name || calls.filter(call => call === check).length > 1) return { text: 'Unexpected read request.' }
+        return { text: NARRATION, tools: [{ name, id: 'status-read', input: { file_path: file } }] }
+      }
+      if (input.includes(next)) {
+        calls.push(next)
+        return { text: ANSWER }
+      }
+      if (input.includes(first)) {
+        calls.push(first)
+        return { silent: true }
+      }
+      return { text: 'Conversation title' }
+    })
+    const locale = await acceptanceApp.app.evaluate(({ app }) => app.getLocale())
+    const notice = locale.startsWith('zh')
+      ? '这次没有生成回答。发条消息即可继续。'
+      : 'No answer was produced. Send a message to continue.'
+    const before = wecom.replies.length
+    for (const [text, contains] of [[first, notice], [check, notice], [next, ANSWER]]) {
+      const inbound = await wecom.sendText({ senderId: OWNER_ID, chatId: OWNER_ID, chatType: 'direct', text })
+      const final = await wecom.waitForReply({ requestId: inbound.requestId, chatId: OWNER_ID, finished: true, contains })
+      expect(final.messageType).toBe('stream')
+      expect(final.text.split('\n\n').at(-1)).toBe(contains)
+      await waitForImIdle(window, guestApp, OWNER_ID)
+    }
+    expect(wecom.replies.slice(before).filter(reply => reply.finished)).toHaveLength(3)
+    expect(calls).toEqual([first, check, 'read once', next])
+  })
+
 test('an opted-in long WeCom reply closes its stream and sends real work with narration and the answer',
   acceptance('channels.wecom-streaming.continuation'), async ({ acceptanceApp, guestApp, wecom, model, window }) => {
     const card = await guestChannelCard(window, guestApp)

@@ -1199,6 +1199,67 @@ describe('processStream: a turn that ends without a word', () => {
   /** What the engine reports when the model wrote no text and called no tool. */
   const silentTurn = () => fakeSession([systemInit(), resultCarrying('')])
 
+  it.each([
+    ['Bash', 'end_turn', '', ''],
+    ['Bash', 'end_turn', 'Answer kept by the final check.', 'Answer kept by the final check.'],
+    ['Bash', 'max_tokens', '', 'Checking now.'],
+    ['TodoWrite', 'end_turn', '', 'Checking now.'],
+  ])('distinguishes narration from the reply after %s (%s, result: %j)', async (name, stop, answer, expected) => {
+    const result = await processStream(baseParams({
+      messageContent: undefined,
+      v2Session: fakeSession([
+        systemInit(), assistantText('first', 'Checking now.'),
+        { type: 'stream_event', event: { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'work', name } } },
+        { type: 'stream_event', event: { type: 'content_block_stop', index: 1 } },
+        { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'work', content: 'done' }] } },
+        { ...resultCarrying(answer), stop_reason: stop },
+      ]),
+    }))
+    expect(result.finalContent).toBe(expected)
+    expect(errorEvents()).toHaveLength(expected ? 0 : 1)
+    if (!expected) expect(errorEvents()[0]).toMatchObject({ error: expect.stringContaining('Unexpected empty response.') })
+  })
+
+  it.each([
+    [' ', 'Answer before the check.', 'Answer before the check.'],
+    [' ', '', ''],
+    ['New answer.', 'Answer before the check.', 'New answer.'],
+  ])('uses the retained answer only when the last text is blank (%j, %j)', async (text, answer, expected) => {
+    const result = await processStream(baseParams({
+      messageContent: undefined,
+      v2Session: fakeSession([
+        systemInit(), assistantText('first', 'Checking now.'),
+        { type: 'stream_event', event: { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'work', name: 'Read' } } },
+        { type: 'stream_event', event: { type: 'content_block_stop', index: 1 } },
+        { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'work', content: 'done' }] } },
+        messageStart('second'),
+        { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } },
+        { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } },
+        { type: 'stream_event', event: { type: 'content_block_stop', index: 0 } },
+        assistantText('second', text), { ...resultCarrying(answer), stop_reason: 'end_turn' },
+      ]),
+    }))
+    expect(result.finalContent).toBe(expected)
+    expect(errorEvents()).toHaveLength(expected ? 0 : 1)
+  })
+
+  it('does not promote narration when its text block closes after the tool has started', async () => {
+    const result = await processStream(baseParams({
+      messageContent: undefined,
+      v2Session: fakeSession([
+        systemInit(), messageStart('first'),
+        { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: 'Checking now.' } } },
+        { type: 'stream_event', event: { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'work', name: 'Read' } } },
+        { type: 'stream_event', event: { type: 'content_block_stop', index: 0 } },
+        { type: 'stream_event', event: { type: 'content_block_stop', index: 1 } },
+        { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'work', content: 'done' }] } },
+        messageStart('second'), { ...resultCarrying(''), stop_reason: 'end_turn' },
+      ]),
+    }))
+    expect(result.finalContent).toBe('')
+    expect(errorEvents()).toHaveLength(1)
+  })
+
   it('ends quietly when its caller accepts that', async () => {
     const acceptsQuietEnd = vi.fn(() => true)
     const result = await processStream(baseParams({ messageContent: undefined, v2Session: silentTurn(), callbacks: { acceptsQuietEnd } }))

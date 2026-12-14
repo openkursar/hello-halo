@@ -446,6 +446,29 @@ describe('app-chat sink turn ownership', () => {
     expect(onReply).not.toHaveBeenCalled()
   })
 
+  it('closes an unanswered inbound message once even when another message joined the turn', async () => {
+    const sink = makeSink()
+    const onReply = vi.fn()
+    const round = sink.beginRound({ onReply, replyOnEmpty: true })
+    sink.onTurnStart()
+    const joined = sink.observeLiveTurn({ onReply, replyOnEmpty: true })
+    feedThinkingOnly(sink)
+    sink.onTurnComplete(makeResult({ hasMeaningfulContent: false }))
+    await Promise.all([round.done, joined.done])
+    expect(onReply.mock.calls).toEqual([['']])
+  })
+
+  it.each(['asked', 'stopped', 'quiet', 'no recipient'])('does not manufacture an empty reply when the turn was %s', async mode => {
+    const sink = makeSink()
+    const onReply = vi.fn()
+    const round = sink.beginRound({ onReply, replyOnEmpty: mode !== 'no recipient' })
+    sink.onTurnStart()
+    if (mode === 'asked') sink.noteAskedUser()
+    sink.onTurnComplete(makeResult({ hasMeaningfulContent: false, wasAborted: mode === 'stopped', endedQuietly: mode === 'quiet' }))
+    await round.done
+    expect(onReply).not.toHaveBeenCalled()
+  })
+
   it('resolves an aborted turn without replying — the caller stopped it on purpose', async () => {
     const sink = makeSink()
     const onReply = vi.fn()

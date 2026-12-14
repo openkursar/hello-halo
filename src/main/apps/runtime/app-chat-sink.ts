@@ -65,6 +65,8 @@ export type PrepareAppChatInput = (text: string, images?: ImageAttachment[]) => 
 
 /** Per-round callbacks supplied by whoever sent the message. */
 export interface AppChatRoundHooks {
+  /** An inbound chat still needs to close its stream when the model finishes without text. */
+  replyOnEmpty?: boolean
   readTeamTurnTimeoutMs?: () => number | undefined
   onProgress?(event: ProgressEvent): void
   onWorkProgress?(event: WorkProgressEvent): void
@@ -555,11 +557,7 @@ class AppChatSink implements TurnSink {
   private settleReply(round: Round, replyContent: string, ending: AppChatTurnEnding | undefined, result: StreamResult): boolean {
     round.settled = true
 
-    // Fire onReply whenever content exists — including the whitespace-only
-    // empty-response placeholder — because the bridge's onReply is what
-    // terminates a streaming IM session. Whether the placeholder is shown or
-    // replaced with a notice is the bridge's decision, not ours.
-    if (replyContent) {
+    if (replyContent.trim() || (replyContent && !round.hooks.replyOnEmpty)) {
       return this.reply(round, replyContent, ending)
     }
 
@@ -575,6 +573,9 @@ class AppChatSink implements TurnSink {
     // The step limit came before any text: the reply is that it stopped.
     if (ending) {
       return this.reply(round, '', ending)
+    }
+    if (round.hooks.replyOnEmpty && !result.wasAborted && !result.endedQuietly && !this.turn.askedUser) {
+      return this.reply(round, '', undefined)
     }
     round.resolve()
     return false

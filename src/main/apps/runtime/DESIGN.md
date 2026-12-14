@@ -735,6 +735,10 @@ Consequences that matter:
   failure callback: unexpected termination checkpoints the user message and failure,
   emits error/completion synchronously, then discards delayed predecessor failures.
   An empty interrupted/errored turn rejects rather than leaving an IM stream open.
+  An inbound IM request opts into a reply even if the model finishes normally
+  without text. The channel closes its reply with a notice once; this neither
+  replays work nor writes placeholder content into model history. An explicit
+  stop, a question already delivered or a quiet end does not need that notice.
 - **A turn that stopped short says so** (`turn-ending.ts`). Reaching the step
   limit, or being cut off other than by the person's own stop, leaves the answer
   unfinished. The round hands its caller the ending with whatever was written
