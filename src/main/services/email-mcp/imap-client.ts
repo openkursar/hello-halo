@@ -21,7 +21,7 @@ import {
   identifySystemFolder,
   type FolderInfo,
 } from './folder-mapping'
-import { approximateSizeLabel, planMessageParts, type BodyStructureNode } from './message-parts'
+import { approximateSizeLabel, detectAttachments, planMessageParts, type BodyStructureNode } from './message-parts'
 
 // Dynamic import for imapflow
 let ImapFlowModule: typeof import('imapflow') | null = null
@@ -90,7 +90,7 @@ export class ImapClient {
   private knownFolders: Map<string, FolderInfo> = new Map()
 
   /**
-   * @param address - The mailbox's address, written into every message id
+   * @param address - The mailbox identity used to derive message ids
    * @param connection - Read on each connect; the password is not kept here
    */
   constructor(
@@ -296,7 +296,7 @@ export class ImapClient {
     maxBodyLength: number
   ): Promise<EmailDetail> {
     await this.connect()
-    const imapFolder = this.resolveFolder(ref.folder)
+    const imapFolder = ref.folder
     const uid = ref.uid
     const emailId = this.idOf(imapFolder, uid)
 
@@ -574,7 +574,7 @@ export class ImapClient {
    */
   async moveEmail(ref: MessageRef, toFolder: string): Promise<void> {
     await this.connect()
-    const imapFrom = this.resolveFolder(ref.folder)
+    const imapFrom = ref.folder
     const imapTo = this.resolveFolder(toFolder)
     const uid = ref.uid
 
@@ -595,9 +595,7 @@ export class ImapClient {
     action: 'read' | 'unread' | 'flag' | 'unflag'
   ): Promise<number> {
     await this.connect()
-    const imapFolder = this.resolveFolder(folder)
-
-    const lock = await this.client.getMailboxLock(imapFolder)
+    const lock = await this.client.getMailboxLock(folder)
     try {
       const uidRange = uids.join(',')
       switch (action) {
@@ -625,9 +623,7 @@ export class ImapClient {
    */
   async deleteEmail(folder: string, uids: number[], permanent: boolean): Promise<number> {
     await this.connect()
-    const imapFolder = this.resolveFolder(folder)
-
-    const lock = await this.client.getMailboxLock(imapFolder)
+    const lock = await this.client.getMailboxLock(folder)
     try {
       const uidRange = uids.join(',')
       if (permanent) {
@@ -652,7 +648,7 @@ export class ImapClient {
     savePath?: string
   ): Promise<{ path: string; size: number; content_type: string }> {
     await this.connect()
-    const imapFolder = this.resolveFolder(ref.folder)
+    const imapFolder = ref.folder
     const uid = ref.uid
     const emailId = this.idOf(imapFolder, uid)
 
@@ -704,7 +700,7 @@ export class ImapClient {
     source: Buffer
   }> {
     await this.connect()
-    const imapFolder = this.resolveFolder(ref.folder)
+    const imapFolder = ref.folder
     const uid = ref.uid
     const emailId = this.idOf(imapFolder, uid)
 
@@ -805,19 +801,4 @@ function terminateHeader(header: Buffer): Buffer {
   const tail = header.subarray(-4).toString('latin1')
   if (tail.endsWith('\r\n\r\n') || tail.endsWith('\n\n')) return header
   return Buffer.concat([header, Buffer.from(tail.endsWith('\n') ? '\r\n' : '\r\n\r\n')])
-}
-
-/**
- * Detect if a BODYSTRUCTURE has attachments.
- */
-function detectAttachments(bodyStructure: any): boolean {
-  if (!bodyStructure) return false
-
-  if (bodyStructure.disposition === 'attachment') return true
-
-  if (bodyStructure.childNodes) {
-    return bodyStructure.childNodes.some((child: any) => detectAttachments(child))
-  }
-
-  return false
 }
