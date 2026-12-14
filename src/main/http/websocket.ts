@@ -356,11 +356,11 @@ function handleClientMessage(
     case 'auth': {
       releaseBrowserAttachments(client)
       const token: unknown = message.payload?.token
-      // An office token is verified independently from the remote-control PIN.
+      // Roster re-entry can send an empty invite on both legs. Neither is a password attempt.
+      const wantsFederation = message.payload?.federation === true
       if (typeof token === 'string' && parseCredentialType(token) === 'office-member') {
         const cred = verifyOfficeCredential(token)
         if (cred) {
-          const wantsFederation = message.payload?.federation === true
           const proof: unknown = message.payload?.proof
 
           if (wantsFederation && !proof) {
@@ -415,7 +415,7 @@ function handleClientMessage(
           console.log(`[WS] Client ${client.id} authenticated (office viewer)`)
           break
         }
-      } else if (typeof token === 'string' && authenticateWebSocket(token, client.ip)) {
+      } else if (!wantsFederation && typeof token === 'string' && authenticateWebSocket(token, client.ip)) {
         client.authenticated = true
         client.credential = { type: 'remote-control' }
         sendToClient(client, { type: 'auth:success', payload: { browserLive: true, browserCredentials: isServerMode() } })
@@ -428,7 +428,7 @@ function handleClientMessage(
       // PROVEN identity is already an admitted node of the office in the local
       // ledger. Never a first admission: an identity with no node row is refused.
       if (
-        message.payload?.federation === true &&
+        wantsFederation &&
         typeof message.payload?.officeId === 'string' &&
         message.payload.officeId
       ) {
