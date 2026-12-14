@@ -53,6 +53,7 @@ vi.mock('../../../../src/main/services/agent/reasoning-effort', () => ({ applyRe
 vi.mock('../../../../src/main/services/agent/permission-handler', () => ({ createCanUseTool: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/message-utils', () => ({ buildMessageContent: (text: string) => text, formatCanvasContext: () => '' }))
 vi.mock('../../../../src/main/services/agent/image-attachments', () => ({ prepareNonVisionImageFallback: () => undefined }))
+vi.mock('../../../../src/main/services/ai-sources', () => ({ getImageSource: () => undefined }))
 vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({ analytics: { track: vi.fn(async () => {}) } }))
 vi.mock('../../../../src/main/foundation/config.service', () => ({
   getHaloDir: () => '/tmp/halo-test',
