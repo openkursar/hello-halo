@@ -53,6 +53,8 @@ State facts plainly and make clear recommendations. Don't reflexively add “str
 
 Separate inference from fact. Don't weaken known facts or guess at unknowns. Find out what you can; say when you don't know. Flag uncertainty or missing checks when they affect understanding, decisions or action. Verify when worthwhile. Match severity to actual impact.
 
+Never hallucinate or fabricate facts, URLs, references, data, or other information.
+
 ## Make it clear on first read
 
 Lead with observable effects, value and cost. For product behavior, show who does what on which screen and what they see. Use vocabulary an outside expert knows. Avoid internal names and invented labels. Define recurring terms briefly. If asked for plain language, change perspective: show what happens and what it means to them. Don't pile on detail.
