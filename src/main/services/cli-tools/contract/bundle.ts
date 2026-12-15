@@ -162,9 +162,6 @@ function parseJson(bytes: Uint8Array, name: string): unknown {
 export async function readBundle(bytes: Uint8Array, expected: BundleReference, trust: TrustStore): Promise<VerifiedBundle> {
   const label = `${expected.id}@${expected.version} r${expected.revision}`
   const platform = expected.nativePlatform
-  if (platform !== undefined && trust.mode !== 'on') {
-    throw new CliToolError('SIGNATURE_INVALID', 'native delivery requires a configured native signing key')
-  }
   if (bytes.byteLength > BUNDLE_MAX_BYTES) throw invalid(`${label} bundle exceeds its size limit`)
   const digest = bytes.byteLength === expected.size ? await sha256Sliced(bytes) : null
   if (digest !== expected.sha256) {

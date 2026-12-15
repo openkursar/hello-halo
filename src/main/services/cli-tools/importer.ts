@@ -7,20 +7,19 @@ import type { CliToolContext } from './context'
 import { extractPackageArchive } from './contract/archive'
 import { CliToolError, isCliToolError } from './contract/errors'
 import { assertManifestSupported, parseCliManifest, type CliManifest } from './contract/manifest'
-import { inspectPayload, integrityShortHex } from './contract/payload'
+import { inspectPayload } from './contract/payload'
 import { nativeDelivery, type VerifiedBundle } from './contract/bundle'
 import { inspectNativePayload } from './contract/native'
-import { orderSemver } from '../../../shared/semver'
 import {
-  dropDeliveryFailure, matchesRevisionTarget, removeTree, setTreeReadOnly,
+  assertToolOrigin, dropDeliveryFailure, matchesDeliveryTarget, removeTree, setTreeReadOnly,
   type CliToolRecord, type CliToolSource, type CliToolState, type CliToolVersionRecord,
 } from './state'
 import {
   assertRealDirectories, assertSupportFiles, BASE_SUPPORT_FILE, placeSupportFiles, supportDigest, supportError,
   supportExpectations, supportPathExists,
 } from './support-files'
-import { assertSupportPackage, readSupportFiles, readSupportMarker, selectSupport } from './support-variants'
-import { deleteStoreDir } from './lifecycle'
+import { assertSupportPackage, readSupportFiles, readSupportMarker, selectSupport, variantParent } from './support-variants'
+import { commitSelection, deleteStoreDir, versionDir } from './lifecycle'
 import {
   cliSkillName, hasSkillCopy, pruneSkills, readGuideHead, resolveSkillDescription, splitGuide, storeSkillFiles,
   type CliToolSkillSummary,
@@ -74,10 +73,6 @@ export interface ImportResult {
   previous: string | null
 }
 
-function versionDir(id: string, version: string, integrity: string): string {
-  return `store/${id}/${version}-${integrityShortHex(integrity)}`
-}
-
 /**
  * Extract into `staging` and run every check an import runs: digests,
  * manifest, host support, paths, the pure-JS rule, entries and guide. Files
@@ -107,7 +102,7 @@ async function stagePackage(
   }
   const native = nativeDelivery(options.bundle)
   if (native && (options.source !== 'catalog' || native.archiveSha256 !== archive.archiveSha256)) {
-    throw new CliToolError('SIGNATURE_INVALID', 'native package is not the signed catalog archive')
+    throw new CliToolError('SIGNATURE_INVALID', 'native package is not the verified catalog archive')
   }
   assertManifestSupported(manifest, {
     platform: ctx.platform,
@@ -185,7 +180,7 @@ async function verifyNativeCopy(
   if (await fsp.realpath(payload) !== payload) throw new CliToolError('PATH_UNSAFE', 'linked native installation')
   const entry = manifest.commands[0].entry
   const copy = await inspectNativePayload(payload, entry, platform, ctx.limits.maxExtractedBytes)
-  if (copy.integrity !== manifest.integrity) throw new CliToolError('DIGEST_MISMATCH', 'installed executable differs from signed package')
+  if (copy.integrity !== manifest.integrity) throw new CliToolError('DIGEST_MISMATCH', 'installed executable differs from verified package')
 }
 
 export async function importLocked(
@@ -213,6 +208,7 @@ export async function importLocked(
     stage = clock.enter('publish')
     const state = delivery?.state ?? await ctx.readState()
     const tool: CliToolRecord = state.tools[manifest.id] ?? { current: null, revoked: false, versions: {} }
+    assertToolOrigin(tool, options.source, manifest.version)
     const existing = tool.versions[manifest.version]
     const activate = options.activate !== false
     if (existing) {
@@ -224,6 +220,7 @@ export async function importLocked(
         )
       }
       if (nativePlatform) await verifyNativeCopy(ctx, existing.dir, manifest, nativePlatform)
+      else if (delivery && activate && tool.current !== manifest.version) await verifyInstalledJs(ctx, existing)
       else {
         stage = clock.enter('support')
         await selectSupport(ctx, existing)
@@ -238,8 +235,7 @@ export async function importLocked(
       return result
     }
 
-    const dirRel = versionDir(manifest.id, manifest.version, inspection.integrity) +
-      (nativePlatform ? `-native-${archive.archiveSha256.slice(0, 12)}` : '')
+    const dirRel = versionDir(manifest.id, manifest.version, inspection.integrity, nativePlatform ? archive.archiveSha256 : undefined)
     const target = ctx.path(dirRel)
     let baseSupportDigest: string | undefined
     if (!nativePlatform) stage = clock.enter('support')
@@ -292,6 +288,8 @@ export async function importLocked(
       archiveSha256: archive.archiveSha256,
       dir: dirRel,
       source: options.source,
+      ...(delivery?.automatic && options.source === 'catalog' && (published || ctx.retiredCopies?.has(dirRel))
+        ? { autoCached: true as const } : {}),
       importedAt: new Date().toISOString(),
       commands: manifest.commands.map(c => ({ name: c.name, entry: c.entry })),
       ...(nativePlatform ? { nativePlatform } : {}),
@@ -303,7 +301,10 @@ export async function importLocked(
       ...(manifest.name ? { name: manifest.name } : {}),
       ...(manifest.description ? { description: manifest.description } : {}),
     }
-    if (!published && !nativePlatform) await selectSupport(ctx, tool.versions[manifest.version])
+    if (!published && !nativePlatform) {
+      if (delivery) await verifyInstalledJs(ctx, tool.versions[manifest.version])
+      else await selectSupport(ctx, tool.versions[manifest.version])
+    }
     stage = clock.enter('bundle')
     if (options.bundle) await applyBundle(ctx, label, tool.versions[manifest.version], options.bundle)
     // Reinstalling content a pending cleanup still lists must not lose it later.
@@ -311,14 +312,13 @@ export async function importLocked(
       state.pendingCleanup = state.pendingCleanup.filter(d => d !== dirRel)
       if (state.pendingCleanup.length === 0) delete state.pendingCleanup
     }
-    // The offered update is now installed (or overtaken): stop offering it until the next catalog read.
-    if (tool.catalogUpdate && orderSemver(manifest.version, tool.catalogUpdate) >= 0) delete tool.catalogUpdate
     dropDeliveryFailure(state, label)
-    if (activate || tool.current === null) tool.current = manifest.version
     state.tools[manifest.id] = tool
     stage = clock.enter('state')
     delivery?.assertListed?.()
-    await ctx.writeState(state)
+    if (activate || tool.current === null) await commitSelection(ctx, state, manifest.id, manifest.version)
+    else await ctx.writeState(state)
+    ctx.retiredCopies?.delete(dirRel)
     published = null
     if (options.bundle) await pruneSkills(ctx, state)
 
@@ -354,28 +354,90 @@ export async function importLocked(
 
 interface BundleTransaction {
   state: CliToolState
+  automatic?: boolean
+  firstInstall?: AbortSignal
   /** The catalog can change during verification, even inside the store queue. */
   assertListed?: () => void
 }
 
+async function verifyInstalledJs(ctx: CliToolContext, record: CliToolVersionRecord): Promise<void> {
+  const base = await fsp.realpath(ctx.root)
+  const support = await selectSupport(ctx, record)
+  const runtimeRoot = support.supportVariant && support.supportDigest
+    ? join(base, variantParent(record.dir), support.supportDigest)
+    : join(base, record.dir)
+  if (!support.supportCheck) await assertSupportPackage(runtimeRoot, record)
+  const payload = join(runtimeRoot, 'payload')
+  if ((await inspectPayload(payload)).integrity !== record.integrity) {
+    throw new CliToolError('DIGEST_MISMATCH', 'Installed JS files differ from the verified package')
+  }
+}
+
+/** Reuse only the verified local target; never activate an unrelated or damaged copy. */
+export async function activateDeliveryLocked(
+  ctx: CliToolContext, id: string, version: string, expected: CliToolRecord, assertListed: () => void,
+): Promise<boolean> {
+  const state = await ctx.readState()
+  const tool = state.tools[id]
+  const record = tool?.versions[version]
+  if (!record || !matchesDeliveryTarget(tool, version, expected)) {
+    ctx.log.log('[CliTools] Skipped activation; installation, selection or catalog status changed', { tool: `${id}@${version}` })
+    return false
+  }
+  if (record.nativePlatform) {
+    if (record.nativePlatform !== `${ctx.platform}-${ctx.arch}`) throw new CliToolError('PLATFORM_UNSUPPORTED', 'Native target differs from host')
+    await verifyNativeCopy(ctx, record.dir, record, record.nativePlatform)
+  } else {
+    await verifyInstalledJs(ctx, record)
+  }
+  if (record.skill && !(await hasSkillCopy(ctx, record.skill))) throw new CliToolError('DIGEST_MISMATCH', 'Stored skill is damaged')
+  assertListed()
+  dropDeliveryFailure(state, `${id}@${version}`)
+  await commitSelection(ctx, state, id, version)
+  return true
+}
+
 export async function realignBundleLocked(
-  ctx: CliToolContext, bundle: VerifiedBundle, expected: CliToolRecord, assertListed?: () => void,
+  ctx: CliToolContext, bundle: VerifiedBundle, expected: CliToolRecord | null, assertListed?: () => void,
 ): Promise<boolean> {
   const state = await ctx.readState()
   const { id, version } = bundle
-  if (!matchesRevisionTarget(state.tools[id], version, expected)) {
-    ctx.log.log('[CliTools] Skipped bundle revision; installation, selection or catalog status changed', { tool: `${id}@${version}` })
+  const current = expected?.current ? expected.versions[expected.current] : undefined
+  if (current?.nativePlatform !== nativeDelivery(bundle)?.platform || !matchesDeliveryTarget(state.tools[id], version, expected)) {
+    ctx.log.log('[CliTools] Skipped delivery; installation, selection or catalog status changed', { tool: `${id}@${version}` })
     return false
   }
-  await importBundleLocked(ctx, bundle, 'catalog', false, assertListed, state)
+  await importBundleLocked(ctx, bundle, 'catalog', true, { state, automatic: true, assertListed })
   return true
 }
 
 export async function importBundleLocked(
   ctx: CliToolContext, bundle: VerifiedBundle, source: 'preset' | 'catalog', activate: boolean,
-  assertListed?: () => void, snapshot?: CliToolState,
+  delivery: BundleTransaction,
 ): Promise<ImportResult> {
-  const delivery = { state: snapshot ?? await ctx.readState(), assertListed }
+  const installed = delivery.state.tools[bundle.id]
+  assertToolOrigin(installed, source, bundle.version)
+  const prior = installed?.versions[bundle.version]?.bundle
+  if (delivery.firstInstall) {
+    if (delivery.firstInstall.aborted) throw new CliToolError('NOT_FOUND', 'The tool was removed during installation')
+    if (installed) {
+      delivery.assertListed?.()
+      if (installed.current !== bundle.version || prior?.sha256 !== bundle.sha256 || prior.revision !== bundle.revision) {
+        throw new CliToolError('VERSION_CONFLICT', 'An existing installation can only be updated by catalog sync')
+      }
+      return { id: bundle.id, version: bundle.version, integrity: installed.versions[bundle.version].integrity,
+        installed: false, current: installed.current, previous: installed.current }
+    }
+  }
+  if (source === 'preset' && prior && prior.revision > bundle.revision) {
+    if (installed.versions[bundle.version].autoCached) {
+      delete installed.versions[bundle.version].autoCached
+      await ctx.writeState(delivery.state)
+    }
+    ctx.log.log('[CliTools] Kept newer installed bundle revision', { tool: `${bundle.id}@${bundle.version}`, revision: prior.revision })
+    return { id: bundle.id, version: bundle.version, integrity: installed.versions[bundle.version].integrity,
+      installed: false, current: installed.current, previous: installed.current }
+  }
   const reused = await reuseInstalledBundle(ctx, delivery, bundle, source, activate)
   if (reused) return reused
   const dir = ctx.path('downloads')
@@ -407,10 +469,12 @@ async function updateInstalled(
   const previous = tool.current
   const label = `${id}@${version}`
   const changed = bundle ? await applyBundle(ctx, label, record, bundle) : false
-  if (changed) dropDeliveryFailure(state, label)
-  if (activate) tool.current = version
+  const recovered = !!bundle && state.deliveryFailures?.[label]?.bundle === bundle.sha256 && dropDeliveryFailure(state, label)
+  const keep = !delivery.automatic && record.autoCached
+  if (keep) delete record.autoCached
   assertListed?.()
-  if (changed || previous !== tool.current) await ctx.writeState(state)
+  if (activate && previous !== version) await commitSelection(ctx, state, id, version)
+  else if (changed || keep || recovered) await ctx.writeState(state)
   if (changed) await pruneSkills(ctx, state)
   return { id, version, integrity: record.integrity, installed: false, current: tool.current, previous }
 }
@@ -439,6 +503,11 @@ async function reuseInstalledBundle(
   if (state.pendingCleanup?.includes(record.dir) || !existsSync(ctx.path(...record.dir.split('/')))) return null
   if (record.skill && !(await hasSkillCopy(ctx, record.skill))) return null
   delivery.assertListed?.()
+  const label = `${id}@${version}`
+  const recovered = state.deliveryFailures?.[label]?.bundle === bundle.sha256 && dropDeliveryFailure(state, label)
+  const keep = record.autoCached && !delivery.automatic
+  if (keep) delete record.autoCached
+  if (keep || recovered) await ctx.writeState(state)
   return {
     id: bundle.id, version: bundle.version, integrity: record.integrity,
     installed: false, current: tool.current, previous: tool.current,

@@ -33,7 +33,8 @@ import {
   type CliDeliveryFailure, type CliToolInstallRecord, type CliToolRecord, type CliToolState,
 } from './state'
 import {
-  importLocked, importBundleLocked, realignBundleLocked, previewPackage, type ImportOptions, type ImportResult, type PackagePreview,
+  activateDeliveryLocked, importLocked, importBundleLocked, realignBundleLocked, previewPackage,
+  type ImportOptions, type ImportResult, type PackagePreview,
 } from './importer'
 import type { VerifiedBundle } from './contract/bundle'
 import {
@@ -165,12 +166,16 @@ export class CliToolStore {
   }
 
   /** Reuse installed content or publish a verified bundle as one transaction. */
-  importBundle(bundle: VerifiedBundle, source: 'preset' | 'catalog', activate: boolean, assertListed?: () => void): Promise<ImportResult> {
-    return this.serialize(() => importBundleLocked(this.ctx, bundle, source, activate, assertListed))
+  importBundle(
+    bundle: VerifiedBundle, source: 'preset' | 'catalog', activate: boolean, assertListed?: () => void, firstInstall?: AbortSignal,
+  ): Promise<ImportResult> {
+    return this.serialize(async () => importBundleLocked(this.ctx, bundle, source, activate, {
+      state: await this.readState(), assertListed, firstInstall,
+    }))
   }
 
-  /** An obsolete background delivery cannot create a version or switch the current one. */
-  realignBundle(bundle: VerifiedBundle, expected: CliToolRecord, assertListed?: () => void): Promise<boolean> {
+  /** A background delivery may change only the installation it planned for. */
+  realignBundle(bundle: VerifiedBundle, expected: CliToolRecord | null, assertListed?: () => void): Promise<boolean> {
     return this.serialize(() => realignBundleLocked(this.ctx, bundle, expected, assertListed))
   }
 
@@ -188,6 +193,11 @@ export class CliToolStore {
   /** Make an installed version current (upgrade or rollback). A command already running finishes on its version. */
   activateVersion(id: string, version: string): Promise<{ current: string; previous: string | null }> {
     return this.serialize(() => activateVersion(this.ctx, id, version))
+  }
+
+  /** Recheck a previously installed target before a catalog-driven switch. */
+  activateDelivery(id: string, version: string, expected: CliToolRecord, assertListed: () => void): Promise<boolean> {
+    return this.serialize(() => activateDeliveryLocked(this.ctx, id, version, expected, assertListed))
   }
 
   /** Exclude (or re-admit) a tool for new executions. A command already running finishes. */
@@ -258,8 +268,7 @@ export class CliToolStore {
    * tool: its revocation flag (any source). For tools with catalog-sourced
    * versions: `delisted` when the catalog has neither an approved version
    * nor a revocation entry for it, `withdrawn` per version the catalog no
-   * longer lists, and `catalogUpdate` when an approved version this device
-   * can install is above every installed one. A delivered tool whose versions are all withdrawn
+   * longer lists. A delivered tool whose versions are all withdrawn
    * stays listed, so it is not delisted. Skills arrive only with bundles, so
    * nothing here changes one. Nothing is downloaded. Returns the ids that
    * changed.
@@ -268,9 +277,11 @@ export class CliToolStore {
     return this.serialize(() => applyCatalogStatus(this.ctx, catalog))
   }
 
-  /** Remember that a delivered version was refused here, so background reads do not try it again. */
-  recordDeliveryFailure(id: string, version: string, failure: Omit<CliDeliveryFailure, 'at'>, expected?: CliToolRecord): Promise<boolean> {
-    return this.serialize(() => recordDeliveryFailure(this.ctx, id, version, failure, expected))
+  /** Check the delivery snapshot and remember only permanent refusals. */
+  recordDeliveryFailure(
+    id: string, version: string, failure: Omit<CliDeliveryFailure, 'at'> | null, expected?: CliToolRecord | null, isCurrent?: () => boolean,
+  ): Promise<boolean> {
+    return this.serialize(() => recordDeliveryFailure(this.ctx, id, version, failure, expected, isCurrent))
   }
 
   /** Re-hash an installed version and compare it with its recorded integrity. */

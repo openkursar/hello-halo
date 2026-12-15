@@ -13,8 +13,18 @@ import type { BundleSkillSource } from './contract/bundle'
  */
 export type CliToolSource = 'preset' | 'catalog' | 'user-import' | 'external'
 
-function toolOrigin(source?: CliToolSource): 'organization' | 'user' {
-  return source === 'preset' || source === 'catalog' ? 'organization' : 'user'
+function toolOrigin(source: CliToolSource) {
+  return source === 'preset' || source === 'catalog' ? 'managed' : source
+}
+
+/** Older stores may contain several origins; neither the current choice nor a colliding version can be taken over. */
+export function assertToolOrigin(tool: CliToolRecord | undefined, source: CliToolSource, version: string): void {
+  if (!tool) return
+  const current = tool.current && tool.versions[tool.current]
+  const target = tool.versions[version]
+  if ((current && toolOrigin(current.source) !== toolOrigin(source)) || (target && toolOrigin(target.source) !== toolOrigin(source))) {
+    throw new CliToolError('VERSION_CONFLICT', 'This tool is managed by another source')
+  }
 }
 
 /** Version key of a registered existing program; a tool has at most one. */
@@ -42,9 +52,11 @@ export interface CliToolVersionRecord {
   /** Store directory relative to `root`, `/`-separated. */
   dir: string
   source: CliToolSource
+  /** Set only on a new copy created by automatic catalog delivery, never inferred for existing files. */
+  autoCached?: true
   importedAt: string
   commands: Array<{ name: string; entry: string }>
-  /** Only a signed, platform-specific catalog delivery can set this. */
+  /** Only a verified, platform-specific catalog delivery can set this. */
   nativePlatform?: string
   minNode?: string
   guide?: string
@@ -80,8 +92,6 @@ export interface CliToolRecord {
   disabled?: boolean
   /** The catalog no longer lists this catalog-sourced tool at all. */
   delisted?: boolean
-  /** Highest approved catalog version above every installed one; never downloaded on its own. */
-  catalogUpdate?: string
   /**
    * The catalog delivers this tool to every device: the host installs its
    * versions without asking, and its catalog versions cannot be deleted.
@@ -155,20 +165,26 @@ export function toolBlock(tool: CliToolRecord): 'no-current' | 'revoked' | 'deli
   return null
 }
 
-/** A revision and any refusal of it belong to the installation that requested it. */
-export function matchesRevisionTarget(tool: CliToolRecord | undefined, version: string, expected: CliToolRecord): boolean {
-  const record = tool?.versions[version]
-  const original = expected.versions[version]
-  return !!tool && !!record && !!original && !!expected.installId && tool.installId === expected.installId &&
-    tool.current === version && expected.current === version && !tool.revoked && !tool.delisted && !record.withdrawn &&
-    (record.source === 'preset' || record.source === 'catalog') && record.source === original.source &&
-    record.importedAt === original.importedAt && record.bundle?.sha256 === original.bundle?.sha256
+/** Null means an administrator's first install. A disabled installation still receives updates. */
+export function matchesDeliveryTarget(tool: CliToolRecord | undefined, version: string, expected: CliToolRecord | null): boolean {
+  if (expected === null) return !tool
+  if (!tool || !expected.installId || tool.installId !== expected.installId || !tool.current ||
+      tool.current !== expected.current || tool.revoked || tool.delisted) return false
+  const current = tool.versions[tool.current]
+  const original = expected.versions[tool.current]
+  const target = tool.versions[version]
+  const prior = expected.versions[version]
+  return !!current && !!original && toolOrigin(current.source) === 'managed' && current.source === original.source &&
+    current.importedAt === original.importedAt && current.bundle?.sha256 === original.bundle?.sha256 &&
+    (!target || (toolOrigin(target.source) === 'managed' && !target.withdrawn)) &&
+    target?.importedAt === prior?.importedAt && target?.bundle?.sha256 === prior?.bundle?.sha256
 }
 
-export function dropDeliveryFailure(state: CliToolState, label: string): void {
-  if (!state.deliveryFailures?.[label]) return
+export function dropDeliveryFailure(state: CliToolState, label: string): boolean {
+  if (!state.deliveryFailures?.[label]) return false
   delete state.deliveryFailures[label]
   if (Object.keys(state.deliveryFailures).length === 0) delete state.deliveryFailures
+  return true
 }
 
 const MAX_PATH_ENTRIES = 256

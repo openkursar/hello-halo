@@ -11,7 +11,7 @@
 
 import { existsSync, promises as fsp } from 'fs'
 import { join } from 'path'
-import { commandOnPath, type CliToolRecord, type CliToolState } from './state'
+import { assertToolOrigin, commandOnPath, type CliToolRecord, type CliToolState } from './state'
 import { CliToolError, isCliToolError, type CliToolErrorCode } from './contract/errors'
 import type { BundleReference } from './contract/bundle'
 import type { ImportResult } from './importer'
@@ -48,11 +48,25 @@ export type { UserPackagePreview } from './overview'
 let prepared: Promise<void> | null = null
 let verifiedPresets: Map<string, BundleReference> | null = new Map()
 
-/** An install requested during preparation may reuse the exact preset verified by that pass. */
-export async function prepareForCatalogInstall(id: string, version: string): Promise<BundleReference | undefined> {
+const installing = new Map<string, Set<AbortController>>()
+
+/** Track only active requests: a removal invalidates even a request still waiting for the catalog. */
+export async function prepareForCatalogInstall<T>(
+  id: string, version: string,
+  install: (before: CliToolRecord | undefined, preset: BundleReference | undefined, signal: AbortSignal) => Promise<T>,
+): Promise<T> {
   const presets = verifiedPresets
-  await prepareCliTools()
-  return presets?.get(`${id}@${version}`)
+  const requests = installing.get(id) ?? new Set<AbortController>()
+  const request = new AbortController()
+  requests.add(request)
+  installing.set(id, requests)
+  try {
+    const state = await readCliToolState()
+    return await install(state?.tools[id], presets?.get(`${id}@${version}`), request.signal)
+  } finally {
+    requests.delete(request)
+    if (!requests.size) installing.delete(id)
+  }
 }
 
 /**
@@ -124,15 +138,17 @@ export async function readCliToolState(): Promise<CliToolState | null> {
  * failure leaves the installed versions as they were. A command already
  * running finishes on the version it started with.
  */
-export async function installCatalogBundle(bytes: Uint8Array, ref: BundleReference, assertListed?: () => void): Promise<ImportResult> {
+export async function installCatalogBundle(
+  bytes: Uint8Array, ref: BundleReference, assertListed?: () => void, firstInstall?: AbortSignal,
+): Promise<ImportResult> {
   const cliStore = requireStore()
   await prepareCliTools()
-  return cliStore.importBundle(await verifyDelivery(bytes, ref, 'catalog'), 'catalog', true, assertListed)
+  return cliStore.importBundle(await verifyDelivery(bytes, ref, 'catalog'), 'catalog', true, assertListed, firstInstall)
 }
 
-/** Update a skill only if the installation and current version still match the pre-download snapshot. */
+/** Apply the live catalog target only to the installation observed before download, or an absent administrator tool. */
 export async function realignCatalogBundle(
-  bytes: Uint8Array, ref: BundleReference, expected: CliToolRecord, assertListed?: () => void,
+  bytes: Uint8Array, ref: BundleReference, expected: CliToolRecord | null, assertListed?: () => void,
 ): Promise<boolean> {
   const cliStore = requireStore()
   await prepareCliTools()
@@ -161,8 +177,8 @@ export async function applyCatalogRevocations(flags: Record<string, boolean>): P
 }
 
 /**
- * Apply a freshly read catalog: revocation, delisting, withdrawn versions and
- * available updates (see `CliToolStore.applyCatalogStatus`). Returns the ids
+ * Apply revocation, delisting, withdrawal and delivery status from a freshly
+ * read catalog (see `CliToolStore.applyCatalogStatus`). Returns the ids
  * that changed. Call only with a catalog that was actually read.
  */
 export async function applyCatalogStatus(catalog: CatalogToolStatus[]): Promise<string[]> {
@@ -209,6 +225,7 @@ export async function previewUserPackage(archivePath: string): Promise<UserPacka
   const preview = await cliStore.previewPackage(archivePath)
   const state = await cliStore.readState()
   const tool = state.tools[preview.id]
+  assertToolOrigin(tool, 'user-import', preview.version)
   const same = tool?.versions[preview.version]
   const clashes: Record<string, 'tool' | 'path' | null> = {}
   for (const name of preview.commands) {
@@ -228,9 +245,8 @@ export async function previewUserPackage(archivePath: string): Promise<UserPacka
 
 /**
  * Import a user's package after they confirmed its preview. The archive must
- * still have the digest that was previewed. It becomes current only when
- * asked to or when the tool has no current version: an existing choice from
- * any source is kept.
+ * still have the digest that was previewed. Managed and registered tools
+ * cannot be replaced through this path.
  */
 export async function importUserPackage(
   archivePath: string,
@@ -245,10 +261,14 @@ export async function importUserPackage(
   })
 }
 
-export async function setCliToolCurrent(id: string, version: string): Promise<void> {
+export async function setCliToolCurrent(
+  id: string, version: string, delivery?: { expected: CliToolRecord; assertListed: () => void },
+): Promise<boolean> {
   const cliStore = requireStore()
   await prepareCliTools()
+  if (delivery) return cliStore.activateDelivery(id, version, delivery.expected, delivery.assertListed)
   await cliStore.activateVersion(id, version)
+  return true
 }
 
 export async function setCliToolDisabled(id: string, disabled: boolean): Promise<void> {
@@ -266,19 +286,22 @@ export async function removeCliToolVersion(id: string, version: string): Promise
 export async function removeCliTool(id: string): Promise<{ deferred: number }> {
   const cliStore = requireStore()
   await prepareCliTools()
-  return cliStore.removeTool(id)
+  const result = await cliStore.removeTool(id)
+  for (const request of installing.get(id) ?? []) request.abort()
+  return result
 }
 
-/** Pass the installation snapshot for a revision; false means the failure no longer applies. */
+/** False means obsolete. Pass null for transient errors to check the snapshot without persisting a refusal. */
 export async function recordCliDeliveryFailure(
   id: string,
   version: string,
-  failure: { bundle: string; code: CliToolErrorCode; name?: string },
-  expected?: CliToolRecord,
+  failure: { bundle: string; code: CliToolErrorCode; name?: string } | null,
+  expected?: CliToolRecord | null,
+  isCurrent?: () => boolean,
 ): Promise<boolean> {
   const cliStore = requireStore()
   await prepareCliTools()
-  return cliStore.recordDeliveryFailure(id, version, failure, expected)
+  return cliStore.recordDeliveryFailure(id, version, failure, expected, isCurrent)
 }
 
 export async function registerExternalProgram(request: RegisterExternalOptions): Promise<{ id: string; current: string | null }> {

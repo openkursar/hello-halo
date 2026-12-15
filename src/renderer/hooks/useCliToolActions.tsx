@@ -1,6 +1,5 @@
 /**
- * What a command-line tool's card and its detail can do to it: turn it on or
- * off, choose or delete a version, re-confirm a changed program, remove it.
+ * The card and detail manage the whole tool, never individual versions.
  * Each action answers the new overview, which the shared store takes. A
  * refusal is said where the action was taken; a removal asks first.
  */
@@ -13,7 +12,7 @@ import { useNotificationStore } from '../stores/notification.store'
 import { cliToolsErrorText } from '../services/cli-tools-labels'
 import { useConfirmDialog } from './useConfirmDialog'
 import type { RpcResponse } from '../../shared/rpc/define'
-import type { CliToolsOverview, CliToolsResult, CliToolVersionView, CliToolView } from '../../shared/types/cli-tools'
+import type { CliToolsOverview, CliToolsResult, CliToolView } from '../../shared/types/cli-tools'
 
 type Answer = Promise<RpcResponse<CliToolsResult<CliToolsOverview>>>
 
@@ -56,28 +55,15 @@ export function useCliToolActions(tool: CliToolView) {
   return {
     busy,
     error,
-    clearError: () => setError(null),
     DialogComponent,
     toggle: () => run(() => api.cliToolsSetDisabled({ id: tool.id, disabled: !tool.disabled })),
-    setCurrent: (version: string) => run(() => api.cliToolsSetCurrent({ id: tool.id, version })),
     reconfirm: () => run(() => api.cliToolsReconfirmExternal({ id: tool.id }), t('Program re-confirmed.')),
-    removeVersion: async (version: CliToolVersionView) => {
-      const external = version.source === 'external'
-      const confirmed = await showConfirm({
-        title: external ? t('Remove this program from {{name}}?', { name: tool.name }) : t('Delete version {{version}}?', { version: version.version }),
-        message: external ? t('Only the registration is removed. The program file on your computer is not deleted.') : undefined,
-        confirmLabel: external ? t('Remove') : t('Delete'),
-        cancelLabel: t('Cancel'),
-        variant: 'danger',
-      })
-      return confirmed && run(() => api.cliToolsRemoveVersion({ id: tool.id, version: version.version }), t('Version removed.'))
-    },
     removeTool: async () => {
       const confirmed = await showConfirm({
         title: t('Remove {{name}}?', { name: tool.name }),
-        message: tool.versions.some(version => version.source === 'external')
-          ? t('All its versions will be removed. A program you added from this computer is not deleted.')
-          : t('All its versions will be removed.'),
+        message: tool.versions.length === 1 && tool.versions[0].source === 'external'
+          ? t('Only the registration is removed. The program file on your computer is not deleted.')
+          : t('This removes the tool and its skill from Halo. Files you added from your computer are not deleted.'),
         confirmLabel: t('Remove'),
         cancelLabel: t('Cancel'),
         variant: 'danger',

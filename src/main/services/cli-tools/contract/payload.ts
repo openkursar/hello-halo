@@ -18,6 +18,7 @@ import { createHash } from 'crypto'
 import { promises as fsp } from 'fs'
 import { join, posix } from 'path'
 import { CliToolError } from './errors'
+import { sha256Sliced } from './zip'
 
 export interface PayloadFile {
   /** Path relative to the payload root, `/`-separated. */
@@ -115,7 +116,7 @@ export async function scanPayload(payloadDir: string, enforcePureJs = true): Pro
         }
         if (entry.name === 'package.json') checkPackageJson(childRel, data.toString('utf-8'))
       }
-      files.push({ path: childRel, sha256: createHash('sha256').update(data).digest('hex'), size: data.byteLength })
+      files.push({ path: childRel, sha256: await sha256Sliced(data), size: data.byteLength })
     }
   }
   await walk(payloadDir, '')

@@ -21,7 +21,6 @@ export {
   reconfirmExternalProgram,
   registerExternalProgram,
   removeCliTool,
-  removeCliToolVersion,
   setCliToolCurrent,
   setCliToolDisabled,
   initCliTools,
@@ -44,7 +43,7 @@ export {
 export type { CliToolsHostOptions, OrganizationTool, UserPackagePreview } from './host'
 export { BUNDLE_MAX_BYTES, BUNDLE_SCHEMA, skillPackageSha256 } from './contract/bundle'
 export type { BundleReference } from './contract/bundle'
-export { signedBundleBytes, TRUSTED_KEYS_FILE, NATIVE_TRUSTED_KEYS_FILE } from './contract/signature'
+export { signedBundleBytes, TRUSTED_KEYS_FILE } from './contract/signature'
 export type { TrustMode } from './contract/signature'
 export type {
   CliDeliveryFailure,

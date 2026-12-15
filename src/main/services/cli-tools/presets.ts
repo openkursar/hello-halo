@@ -101,8 +101,8 @@ export async function importPresets(
         : await cliStore.importPackage(join(presetDir, name), { source: 'preset', activate: false })
       const tool = (await cliStore.readState()).tools[result.id]
       const current = state.tools[result.id]?.current
-      const canActivate = !bundled ||
-        (result.installed && !tool?.revoked && (!current || (current !== EXTERNAL_VERSION && orderSemver(result.version, current) > 0)))
+      const canActivate = !tool?.revoked && !tool?.delisted && (!bundled || result.installed) &&
+        (!current || (current !== EXTERNAL_VERSION && orderSemver(result.version, current) > 0))
       if (canActivate && shouldActivatePreset(state, result.id, result.version) && tool && tool.current !== result.version) {
         await cliStore.activateVersion(result.id, result.version)
       }

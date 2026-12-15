@@ -115,13 +115,13 @@ describe('cli-tools manage: import preview', () => {
 })
 
 describe('cli-tools manage: sources do not preempt a choice', () => {
-  it('keeps a catalog current when a user import arrives, until the user asks', async () => {
+  it('cannot import a local version under the ID of a managed tool, even without activation', async () => {
     const store = newStore()
     await store.importPackage(writePackage(pkgs, { version: '1.0.0' }), { source: 'catalog' })
-    await store.importPackage(writePackage(pkgs, { version: '2.0.0' }), { source: 'user-import', activate: false })
+    await expect(store.importPackage(writePackage(pkgs, { version: '2.0.0' }), { source: 'user-import', activate: false }))
+      .rejects.toMatchObject({ code: 'VERSION_CONFLICT' })
     expect((await store.readState()).tools[ID].current).toBe('1.0.0')
-    await store.activateVersion(ID, '2.0.0')
-    expect((await store.readState()).tools[ID].current).toBe('2.0.0')
+    expect(storeEntries()).toHaveLength(1)
   })
 
   it('reports VERSION_CONFLICT for the same version with other content', async () => {
@@ -269,12 +269,17 @@ describe.skipIf(process.platform === 'win32')('cli-tools manage: registered exis
     const before = readFileSync(file)
     const store = newStore()
     await store.importPackage(writePackage(pkgs), { source: 'catalog' })
-    await store.registerExternal({ path: file, interpreter: null, command: 'mytool', name: 'Mine', toolId: ID })
+    await expect(store.registerExternal({ path: file, interpreter: null, command: 'mytool', name: 'Mine', toolId: ID }))
+      .rejects.toMatchObject({ code: 'VERSION_CONFLICT' })
     expect((await store.readState()).tools[ID].current).toBe('1.0.0')
-    expect(await store.removeVersion(ID, 'external')).toEqual({ deferred: false })
+    expect((await store.readState()).tools[ID].versions.external).toBeUndefined()
     expect(readFileSync(file)).toEqual(before)
 
     const { id } = await store.registerExternal({ path: file, interpreter: null, command: 'mytool', name: 'Mine' })
+    for (const source of ['catalog', 'preset', 'user-import'] as const) {
+      await expect(store.importPackage(writePackage(pkgs, { id }), { source })).rejects.toMatchObject({ code: 'VERSION_CONFLICT' })
+    }
+    expect((await store.readState()).tools[id].current).toBe('external')
     expect(await store.removeTool(id)).toEqual({ deferred: 0 })
     expect(readFileSync(file)).toEqual(before)
   })
@@ -316,52 +321,44 @@ describe('cli-tools manage: catalog status', () => {
     expect((await store.readState()).tools[ID].delisted).toBeUndefined()
   })
 
-  it('flags a withdrawn version without disabling it and offers the update', async () => {
+  it('flags a withdrawn version without disabling it or offering manual version changes', async () => {
     const store = newStore()
     await catalogTool(store)
     await store.applyCatalogStatus([{ id: ID, revoked: false, versions: { '1.1.0': 'b', '2.0.0': 'b' } }])
     const tool = (await store.readState()).tools[ID]
     expect(tool.versions['1.0.0'].withdrawn).toBe(true)
-    expect(tool.catalogUpdate).toBe('2.0.0')
+    expect(tool).not.toHaveProperty('catalogUpdate')
     expect(launchable()).toBe(true)
     // Nothing was downloaded.
     expect(storeEntries()).toHaveLength(1)
   })
 
-  it('offers no update when an installed version is as new, and none to a revoked tool', async () => {
+  it('discards a legacy update offer without changing the installed version', async () => {
     const store = newStore()
     await catalogTool(store, '2.0.0')
-    await store.applyCatalogStatus([{ id: ID, revoked: false, versions: { '1.0.0': 'b', '2.0.0': 'b' } }])
-    expect((await store.readState()).tools[ID].catalogUpdate).toBeUndefined()
-    await store.applyCatalogStatus([{ id: ID, revoked: true, versions: { '3.0.0': 'b' } }])
-    expect((await store.readState()).tools[ID].catalogUpdate).toBeUndefined()
-    await store.applyCatalogStatus([{ id: ID, revoked: false, versions: { '10.0.0': 'b' } }])
-    expect((await store.readState()).tools[ID].catalogUpdate).toBe('10.0.0')
+    const state = await store.readState()
+    Object.assign(state.tools[ID], { catalogUpdate: '3.0.0' })
+    writeFileSync(join(root, 'state.json'), JSON.stringify(state))
+    expect(buildToolViews(state)[0]).not.toHaveProperty('catalogUpdate')
+    await store.applyCatalogStatus([{ id: ID, revoked: false, versions: { '2.0.0': 'b', '3.0.0': 'c' } }])
+    const updated = (await store.readState()).tools[ID]
+    expect(updated).not.toHaveProperty('catalogUpdate')
+    expect(updated.current).toBe('2.0.0')
   })
 
-  it('stops offering an update once that version is installed, without waiting for the next catalog read', async () => {
-    const store = newStore()
-    await catalogTool(store)
-    await store.applyCatalogStatus([{ id: ID, revoked: false, versions: { '1.0.0': 'b', '2.0.0': 'b' } }])
-    expect((await store.readState()).tools[ID].catalogUpdate).toBe('2.0.0')
-    await catalogTool(store, '1.5.0')
-    expect((await store.readState()).tools[ID].catalogUpdate).toBe('2.0.0')
-    await catalogTool(store, '2.0.0')
-    expect((await store.readState()).tools[ID].catalogUpdate).toBeUndefined()
-  })
-
-  it('projects views with sources, status and removability', async () => {
+  it('projects read-only version history with current status and sources', async () => {
     const store = newStore()
     await store.importPackage(writePackage(pkgs, { version: '1.0.0' }), { source: 'preset' })
     await store.importPackage(writePackage(pkgs, { version: '2.0.0' }), { source: 'catalog' })
-    await store.importPackage(writePackage(pkgs, { version: '3.0.0' }), { source: 'user-import', activate: false })
+    await store.importPackage(writePackage(pkgs, { version: '3.0.0' }), { source: 'catalog', activate: false })
     const [view] = buildToolViews(await store.readState(), store.launchedDirs())
     expect(view).toMatchObject({ id: ID, current: '2.0.0', status: 'available', hasPreset: true, commands: ['tool'] })
     // 1.0.0 was current earlier in this process, so a command may still run from it.
-    expect(view.versions.map(v => [v.version, v.source, v.current, v.removable, v.inUse])).toEqual([
-      ['3.0.0', 'user-import', false, true, false],
-      ['2.0.0', 'catalog', true, false, false],
-      ['1.0.0', 'preset', false, false, true],
+    expect(view.versions[0]).not.toHaveProperty('removable')
+    expect(view.versions.map(v => [v.version, v.source, v.current, v.inUse])).toEqual([
+      ['3.0.0', 'catalog', false, false],
+      ['2.0.0', 'catalog', true, false],
+      ['1.0.0', 'preset', false, true],
     ])
   })
 })

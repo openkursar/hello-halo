@@ -15,7 +15,7 @@
  * the approved `.hcli` and its skill in one zip (see cli-tools bundle.ts).
  * Apart from browsing during preparation, a successful read applies the catalog's status to installed tools
  * (`applyCatalogStatus`): revocation, delisting of catalog tools it no longer
- * lists, withdrawn versions and available updates. Installing re-reads the
+ * lists and withdrawn versions. Installing re-reads the
  * catalog first and refuses a revoked tool or a version the catalog no longer
  * lists, then hands the downloaded bundle to cli-tools, which checks it
  * against the catalog's reference before anything is published.
@@ -24,11 +24,12 @@
  */
 
 import { getPrimaryRegistry } from '../registry.service'
-import { isSemver, meetsMinimumVersion } from '../../../shared/semver'
+import { isSemver, meetsMinimumVersion, orderSemver } from '../../../shared/semver'
 import { getAdapter } from '../adapters'
 import { primaryCliToolsOffer, type CliToolsOffer } from './server-features'
 import {
   BUNDLE_MAX_BYTES,
+  CliToolError,
   applyCatalogStatus,
   installCatalogBundle,
   realignCatalogBundle,
@@ -72,10 +73,11 @@ export interface CatalogToolRecord {
   displayName: string
   source: string
   revoked: boolean
-  /** Empty when the tool has no approved version (a status-only entry). */
+  /** The only installable target on this device; empty when delivery must wait. */
   latest: string
   versions: CatalogVersionRecord[]
   unavailableVersions?: string[]
+  deliveryPaused?: boolean
   /** Delivered to every device without asking (see cli-catalog-sync.ts). */
   autoInstall: boolean
 }
@@ -175,6 +177,20 @@ function parseVersion(raw: unknown, id: string, allowNative: boolean): CatalogVe
   return { view, bundle }
 }
 
+/** A platform mismatch permits a lower target. A delivery outage does not. */
+function deviceTarget(versions: CatalogVersionRecord[], latest: string | null, unavailable?: string[]): string {
+  const ceiling = latest && isSemver(latest) ? latest : null
+  if (ceiling && unavailable?.includes(ceiling)) return ''
+  let best = ''
+  for (const { view } of versions) {
+    if (!installableHere(view) || (ceiling && orderSemver(view.version, ceiling) > 0)) continue
+    if (view.version === ceiling) return ceiling
+    if (!best || orderSemver(view.version, best) > 0) best = view.version
+  }
+  if (unavailable?.some(v => (!ceiling || orderSemver(v, ceiling) <= 0) && (!best || orderSemver(v, best) > 0))) return ''
+  return best
+}
+
 function parseTool(raw: unknown): CatalogToolRecord | null {
   if (!raw || typeof raw !== 'object') return null
   const t = raw as Record<string, unknown>
@@ -203,10 +219,11 @@ function parseTool(raw: unknown): CatalogToolRecord | null {
     displayName: readString(t.displayName) ?? id,
     source: readString(t.source, 32) ?? '',
     revoked: t.revoked === true,
-    latest: latest && versions.some(v => v.view.version === latest) ? latest : versions[0]?.view.version ?? '',
+    latest: deviceTarget(versions, latest, unavailableVersions),
     versions,
     ...(unavailableVersions ? { unavailableVersions } : {}),
-    autoInstall: t.autoInstall === true,
+    ...(latest && unavailableVersions?.includes(latest) ? { deliveryPaused: true } : {}),
+    autoInstall: t.source === 'builtin' && t.autoInstall === true,
   }
 }
 
@@ -235,7 +252,7 @@ function toView(tool: CatalogToolRecord, state: CliToolState | null): CliCatalog
     source: tool.source,
     revoked: tool.revoked,
     latest: tool.latest,
-    versions: tool.versions.map(v => v.view),
+    versions: tool.versions.map(({ view }) => ({ ...view, supported: view.version === tool.latest })),
     installed: installed
       ? {
           current: installed.current,
@@ -311,23 +328,17 @@ export function installableHere(view: CliCatalogVersion, nodeVersion: string = p
   return view.supported && (!view.minNode || meetsMinimumVersion(nodeVersion, view.minNode))
 }
 
-/**
- * What `applyCatalogStatus` needs from a parsed catalog; exported for tests.
- * Every listed version counts for withdrawal and revocation; only those this
- * device can install count as an update.
- */
-export function catalogStatusOf(tools: CatalogToolRecord[], nodeVersion: string = process.versions.node): CatalogToolStatus[] {
-  return tools.map(tool => {
-    const unsupported = tool.versions.filter(v => !installableHere(v.view, nodeVersion)).map(v => v.view.version)
-    return {
-      id: tool.id,
-      revoked: tool.revoked,
-      versions: Object.fromEntries(tool.versions.map(v => [v.view.version, v.bundle.sha256])),
-      ...(tool.unavailableVersions ? { unavailableVersions: tool.unavailableVersions } : {}),
-      ...(unsupported.length > 0 ? { unsupported } : {}),
-      ...(tool.autoInstall ? { autoInstall: true } : {}),
-    }
-  })
+/** All listed versions count for withdrawal, but only the target can have a pending delivery. */
+export function catalogStatusOf(tools: CatalogToolRecord[]): CatalogToolStatus[] {
+  return tools.map(tool => ({
+    id: tool.id,
+    revoked: tool.revoked,
+    versions: Object.fromEntries(tool.versions.map(v => [v.view.version, v.bundle.sha256])),
+    target: tool.latest,
+    ...(tool.unavailableVersions ? { unavailableVersions: tool.unavailableVersions } : {}),
+    ...(tool.deliveryPaused ? { deliveryPaused: true } : {}),
+    ...(tool.autoInstall ? { autoInstall: true } : {}),
+  }))
 }
 
 /** A download may outlive a newer read (including a revocation) or a change of source. */
@@ -365,12 +376,16 @@ export async function fetchCliCatalog(): Promise<CliCatalog> {
 }
 
 /**
- * Download one catalog version, verify it and make it current. The catalog is
- * read again first, so a version revoked or withdrawn since the list was shown
- * is refused rather than installed from a stale view.
+ * The install action can only add a missing tool. Only catalog sync changes
+ * an existing installation, even when a client repeats an earlier request.
  */
 export async function installCliTool(request: { id: string; version: string }): Promise<CliCatalogTool> {
-  const preset = isCliToolSnapshotPrepared() ? undefined : await prepareForCatalogInstall(request.id, request.version)
+  return prepareForCatalogInstall(request.id, request.version, (before, preset, signal) => installFirst(request, before, preset, signal))
+}
+
+async function installFirst(
+  request: { id: string; version: string }, before: CliToolRecord | undefined, preset: BundleReference | undefined, signal: AbortSignal,
+): Promise<CliCatalogTool> {
   const catalog = await loadCatalog()
   if (!catalog) throw new CliCatalogError('CLI_NOT_OFFERED', 'This store does not offer CLI tools')
   const tool = catalog.tools.find(t => t.id === request.id)
@@ -379,15 +394,21 @@ export async function installCliTool(request: { id: string; version: string }): 
   const entry = tool.versions.find(v => v.view.version === request.version)
   if (!entry) throw new CliCatalogError('CLI_VERSION_UNAVAILABLE', 'This CLI version is no longer available from the store')
   if (!installableHere(entry.view)) throw new CliCatalogError('CLI_VERSION_UNSUPPORTED', 'This CLI version does not support this device')
-  if (preset && !entry.bundle.nativePlatform && preset.sha256 === entry.bundle.sha256 && preset.revision === entry.bundle.revision && preset.size === entry.bundle.size) {
-    const state = await readCliToolState()
-    const installed = state?.tools[tool.id]
-    const record = installed?.versions[request.version]
-    if (installed?.current === request.version && record?.bundle?.sha256 === preset.sha256 && record.bundle.revision === preset.revision) {
-      return toView(tool, state)
+  if (entry.view.version !== tool.latest) throw new CliCatalogError('CLI_VERSION_UNAVAILABLE', 'This version is not the current catalog target')
+  if (signal.aborted) throw new CliToolError('NOT_FOUND', 'The tool was removed while reading the catalog')
+  if (before) {
+    const record = before.versions[request.version]
+    if (before.current !== request.version || record?.bundle?.sha256 !== entry.bundle.sha256 ||
+        record.bundle.revision !== entry.bundle.revision || record.nativePlatform !== entry.bundle.nativePlatform) {
+      throw new CliToolError('VERSION_CONFLICT', 'An existing installation can only be updated by catalog sync')
     }
+    if (preset && preset.size !== entry.bundle.size) throw new CliToolError('DIGEST_MISMATCH', 'The prepared package size differs from the catalog')
+    const state = await readCliToolState()
+    assertCatalogTarget(catalog.source, tool.id, entry)
+    if (signal.aborted || state?.tools[tool.id]?.installId !== before.installId) throw new CliToolError('NOT_FOUND', 'The installation changed')
+    return toView(tool, state)
   }
-  await downloadAndInstall(entry, catalog.source)
+  await downloadAndInstall(entry, catalog.source, signal)
   // The version was not installed when the catalog was applied above; give it its flags now.
   await applyStatus(catalog.source)
   const state = await readCliToolState()
@@ -396,25 +417,39 @@ export async function installCliTool(request: { id: string; version: string }): 
 
 interface Delivery {
   bytes: Promise<Uint8Array>
-  install?: Promise<void>
+  install?: { signal: AbortSignal; result: Promise<void> }
 }
 
 const deliveries = new Map<string, Delivery>()
 
-/** Share bytes across intents, but only explicit or administrator installs may share an activating write. */
+/** No entry means a built-in fallback after the last catalog version was withdrawn. */
+function matchesCatalogTarget(tool: CatalogToolRecord | undefined, entry?: CatalogVersionRecord, firstDelivery = false): boolean {
+  if (!tool || tool.revoked || (firstDelivery && !tool.autoInstall)) return false
+  if (!entry) return tool.source === 'builtin' && !tool.versions.length && !tool.unavailableVersions?.length
+  const ref = entry.bundle
+  const listed = tool.versions.find(v => v.view.version === tool.latest)?.bundle
+  return !!listed && listed.version === ref.version && listed.sha256 === ref.sha256 && listed.nativePlatform === ref.nativePlatform &&
+    listed.revision === ref.revision && listed.size === ref.size
+}
+
+export function isCatalogTarget(source: string, id: string, entry?: CatalogVersionRecord, firstDelivery = false): boolean {
+  return matchesCatalogTarget(latestCatalog(source)?.tools.find(t => t.id === id), entry, firstDelivery)
+}
+
+export function assertCatalogTarget(source: string, id: string, entry?: CatalogVersionRecord, firstDelivery = false): void {
+  const tool = latestCatalog(source)?.tools.find(t => t.id === id)
+  if (tool?.revoked) throw new CliCatalogError('CLI_REVOKED', 'This CLI tool has been revoked by an administrator')
+  if (!matchesCatalogTarget(tool, entry, firstDelivery)) {
+    throw new CliCatalogError('CLI_VERSION_UNAVAILABLE', 'This bundle is no longer the catalog target')
+  }
+}
+
+/** Share bytes across intents, never the right to change an installation. */
 function download(entry: CatalogVersionRecord, source: string) {
   const endpoint = primaryEndpoint('downloadCliPackage')
   if (!endpoint || sourceKey(endpoint.source) !== source) throw new CliCatalogError('CLI_NOT_OFFERED', 'This store does not offer CLI tools')
   const { url, ...ref } = entry.bundle
-  const assertListed = () => {
-    const tool = latestCatalog(source)?.tools.find(t => t.id === ref.id)
-    if (tool?.revoked) throw new CliCatalogError('CLI_REVOKED', 'This CLI tool has been revoked by an administrator')
-    const listed = tool?.versions.find(v => v.view.version === ref.version)
-    if (!listed || listed.bundle.sha256 !== ref.sha256 || listed.bundle.nativePlatform !== ref.nativePlatform ||
-        listed.bundle.revision !== ref.revision || listed.bundle.size !== ref.size || !installableHere(listed.view)) {
-      throw new CliCatalogError('CLI_VERSION_UNAVAILABLE', 'The catalog no longer offers this bundle')
-    }
-  }
+  const assertListed = () => assertCatalogTarget(source, ref.id, entry)
   const key = JSON.stringify([endpoint.source.id, endpoint.source.url, url, ref.id, ref.version, ref.revision, ref.sha256, ref.size, ref.nativePlatform])
   let delivery = deliveries.get(key)
   if (!delivery) {
@@ -424,17 +459,23 @@ function download(entry: CatalogVersionRecord, source: string) {
   return { key, ref, delivery, assertListed }
 }
 
-export async function downloadAndInstall(entry: CatalogVersionRecord, source: string): Promise<void> {
+export async function downloadAndInstall(entry: CatalogVersionRecord, source: string, firstInstall: AbortSignal): Promise<void> {
   const { key, ref, delivery, assertListed } = download(entry, source)
-  return delivery.install ??= delivery.bytes.then(async bytes => {
-    await installCatalogBundle(bytes, ref, assertListed)
-  }).finally(() => deliveries.delete(key))
+  if (!delivery.install || delivery.install.signal.aborted) {
+    const result = delivery.bytes.then(async bytes => {
+      await installCatalogBundle(bytes, ref, assertListed, firstInstall)
+    }).finally(() => {
+      if (delivery.install?.signal === firstInstall) deliveries.delete(key)
+    })
+    delivery.install = { signal: firstInstall, result }
+  }
+  return delivery.install.result
 }
 
-export async function downloadAndRealign(entry: CatalogVersionRecord, source: string, expected: CliToolRecord): Promise<boolean> {
-  const { key, ref, delivery, assertListed } = download(entry, source)
+export async function downloadAndRealign(entry: CatalogVersionRecord, source: string, expected: CliToolRecord | null): Promise<boolean> {
+  const { key, ref, delivery } = download(entry, source)
   try {
-    return await realignCatalogBundle(await delivery.bytes, ref, expected, assertListed)
+    return await realignCatalogBundle(await delivery.bytes, ref, expected, () => assertCatalogTarget(source, ref.id, entry, !expected))
   } finally {
     if (!delivery.install) deliveries.delete(key)
   }

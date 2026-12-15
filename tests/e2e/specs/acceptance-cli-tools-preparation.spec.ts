@@ -8,6 +8,7 @@ import { screenshots } from '../fixtures/cli-tools-screenshots'
 
 const id = 'com.example.reports'
 const arriving = 'com.example.notes'
+const partner = 'com.example.charts'
 const name = 'Example Reports'
 const arrivingName = 'Example Notes'
 
@@ -27,7 +28,7 @@ function uiCase(caseId: string) {
 async function holdPreparation(app: ElectronApplication) {
   const page = await app.firstWindow()
   await expect.poll(() => page.evaluate(async () => (await window.halo.getBootstrapStatus()).data?.extendedReady), { timeout: 30000 }).toBe(true)
-  await app.evaluate(({ ipcMain, BrowserWindow }, { id, arriving, name, arrivingName }) => {
+  await app.evaluate(({ ipcMain, BrowserWindow }, { id, arriving, name, arrivingName, partner }) => {
     let preparing = true
     let disabled = false
     let installed = false
@@ -42,17 +43,26 @@ async function holdPreparation(app: ElectronApplication) {
         names: { [arriving]: arrivingName },
       },
     } : {}
-    const overview = (): CliToolsOverview => ({
-      available: true, signature: 'off', deliveryFailures: [], ...control.notices, ...progress(),
-      tools: [{
+    const overview = (): CliToolsOverview => {
+      const tools: CliToolsOverview['tools'] = [{
         id, name, current: preparing ? '1.0.0' : '2.0.0', status: disabled ? 'disabled' : 'available', disabled,
         revoked: false, delisted: false, hasPreset: true, adminManaged: false, commands: ['reports'],
-        versions: [{ version: preparing ? '1.0.0' : '2.0.0', current: true, source: 'preset', commands: ['reports'], importedAt: '2026-01-01', inUse: false, removable: false }],
-      }],
-    })
+        versions: [{ version: preparing ? '1.0.0' : '2.0.0', current: true, source: 'preset', commands: ['reports'], importedAt: '2026-01-01', inUse: false }],
+      }]
+      if (installed) tools.push({
+        id: partner, name: 'Example Charts', current: '3.0.0', status: 'available', disabled: false,
+        revoked: false, delisted: false, hasPreset: false, adminManaged: false, commands: ['charts'],
+        versions: [{ version: '3.0.0', current: true, source: 'catalog', commands: ['charts'], importedAt: '2026-01-01', inUse: false }],
+      })
+      return { available: true, signature: 'off', deliveryFailures: [], ...control.notices, ...progress(), tools }
+    }
     const catalogTool = (): CliCatalogTool => ({ id, displayName: name, source: 'upload', revoked: false, latest: '3.0.0',
       versions: [{ version: '3.0.0', supported: true, commands: ['reports'], size: 500, platforms: ['any'] }],
-      installed: { current: installed ? '3.0.0' : preparing ? '1.0.0' : '2.0.0', versions: [installed ? '3.0.0' : preparing ? '1.0.0' : '2.0.0'], revoked: false },
+      installed: { current: preparing ? '1.0.0' : '2.0.0', versions: [preparing ? '1.0.0' : '2.0.0'], revoked: false },
+    })
+    const partnerTool = (): CliCatalogTool => ({ id: partner, displayName: 'Example Charts', source: 'partner', revoked: false, latest: '3.0.0',
+      versions: [{ version: '3.0.0', supported: true, commands: ['charts'], size: 500, platforms: ['any'] }],
+      installed: installed ? { current: '3.0.0', versions: ['3.0.0'], revoked: false } : null,
     })
     const handle = (channel: string, read: () => unknown) => {
       ipcMain.removeHandler(channel)
@@ -63,10 +73,10 @@ async function holdPreparation(app: ElectronApplication) {
     handle('store:sync-cli-catalog', () => null)
     handle('cli-tools:overview', overview)
     handle('cli-tools:guide', () => ({ ok: true, data: { guide: 'Print a weekly report.', truncated: false } }))
-    handle('store:get-cli-catalog', () => ({ tools: [catalogTool()], ...progress() }))
+    handle('store:get-cli-catalog', () => ({ tools: [catalogTool(), partnerTool()], ...progress() }))
     handle('cli-tools:set-disabled', async () => { await waitForRelease(); disabled = true; return { ok: true, data: overview() } })
-    handle('store:install-cli-tool', async () => { await waitForRelease(); installed = true; return catalogTool() })
-  }, { id, arriving, name, arrivingName })
+    handle('store:install-cli-tool', async () => { await waitForRelease(); installed = true; return partnerTool() })
+  }, { id, arriving, name, arrivingName, partner })
 }
 
 const finish = (app: ElectronApplication) => app.evaluate(() => (globalThis as TestProcess).cliPreparation.finish())
@@ -114,7 +124,7 @@ test('an installed tool stays readable and usable during preparation and changes
   expect(await writes(app)).toBe(1)
 })
 
-test('the library distinguishes JavaScript signing limits and a rejected update of an installed version', uiCase('capabilities.command-line-tools.delivery-notices'), async ({ acceptanceApp, window }, info) => {
+test('the library explains signing for all store tools and a rejected update of an installed version', uiCase('capabilities.command-line-tools.delivery-notices'), async ({ acceptanceApp, window }, info) => {
   test.setTimeout(120000)
   const { app } = acceptanceApp
   await holdPreparation(app)
@@ -123,7 +133,8 @@ test('the library distinguishes JavaScript signing limits and a rejected update 
     const preview: CliPackagePreviewView = {
       previewId: 'preview', fileName: 'charts.hcli', id: 'com.example.charts', name: 'Example Charts', version: '1.0.0',
       commands: [{ name: 'charts', clash: null }], platforms: ['any'], archiveBytes: 500, payloadBytes: 900, files: 2,
-      skill: { name: 'charts', description: 'Draw weekly charts.', source: 'package' }, existing: null, sameVersion: null,
+      skill: { name: 'charts', description: 'Draw weekly charts.', source: 'package' },
+      existing: { current: '0.9.0', currentSource: 'user-import' }, sameVersion: null,
     }
     ipcMain.removeHandler('cli-tools:pick-package')
     ipcMain.handle('cli-tools:pick-package', () => ({ success: true, data: { ok: true, data: preview } }))
@@ -142,7 +153,9 @@ test('the library distinguishes JavaScript signing limits and a rejected update 
   await expect(note).toBeHidden()
   await dialog.getByRole('button', { name: 'Details', exact: true }).click()
   await expect(note).toBeVisible()
-  await expect(note).toHaveText('This build checks JavaScript tools against the store record, not a publisher signature.')
+  await expect(note).toHaveText('This build checks store tools against the store record, not a publisher signature.')
+  await expect(dialog).toContainText('This package will replace the copy you imported (v0.9.0).')
+  await expect(dialog.getByRole('checkbox')).toHaveCount(0)
   await screenshots(window, 'cli-import-signature', note, info)
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(dialog).toBeHidden()
@@ -158,9 +171,9 @@ test('the library distinguishes JavaScript signing limits and a rejected update 
     }
     for (const win of BrowserWindow.getAllWindows()) win.webContents.send('cli-tools:changed')
   }, id)
-  const warning = window.getByRole('note').filter({ hasText: 'JavaScript tools' })
+  const warning = window.getByRole('note').filter({ hasText: 'Command-line tools' })
   await expect(warning).toBeVisible()
-  await expect(warning).toHaveText('JavaScript tools from the store cannot be installed because the signing keys cannot be used.')
+  await expect(warning).toHaveText('Command-line tools from the store cannot be installed because the signing keys cannot be used.')
   const card = window.getByTestId(`cli-tool-${id}`)
   await expect(card).toContainText('Needs attention')
   await screenshots(window, 'cli-store-signing-keys', warning, info)
@@ -173,36 +186,49 @@ test('the library distinguishes JavaScript signing limits and a rejected update 
   await screenshots(window, 'cli-update-failed', detail, info)
 })
 
-test('a marketplace tool detail follows preparation and does not submit an update twice', uiCase('marketplace.discover.cli-preparing'), async ({ acceptanceApp, window }, info) => {
+test('the marketplace follows installed tools and submits a first install only once during preparation', uiCase('marketplace.discover.cli-preparing'), async ({ acceptanceApp, window }, info) => {
   test.setTimeout(120000)
   const { app } = acceptanceApp
   await holdPreparation(app)
   await window.getByRole('button', { name: 'Store', exact: true }).first().click()
   await window.getByRole('button', { name: 'Command-line tools', exact: true }).click()
   const card = window.getByTestId(`store-cli-tool-${id}`)
-  await expect(card).toContainText('Update available')
-  await expect(card).not.toContainText('Installing')
+  await expect(card).toContainText('Installed')
+  await expect(card).toContainText('v1.0.0')
+  await expect(card).not.toContainText(/Installing|Update available|v3\.0\.0/)
   await screenshots(window, 'cli-preparing-store', card, info)
   await card.click()
   const detail = window.getByTestId(`store-cli-tool-detail-${id}`)
-  const update = detail.getByRole('button', { name: 'Update to v3.0.0', exact: true })
   await expect(detail.getByRole('heading', { name: 'Commands', exact: true })).toBeVisible()
-  await expect(detail).toContainText('Installed 1.0.0')
-  await expect(detail).not.toContainText('Installing')
-  await expect(update).toBeEnabled()
-  await screenshots(window, 'cli-preparing-store-detail', detail, info)
-  expect(await writes(app)).toBe(0)
-  await update.click()
-  await expect.poll(() => writes(app)).toBe(1)
-  await expect(detail).toContainText('Installing')
-  await expect(update).toHaveCount(0)
-  await finish(app)
-  await expect(detail).toContainText('Installed 2.0.0')
-  await window.getByRole('button', { name: 'Back to Store', exact: true }).click()
-  await card.click()
-  await expect(detail).toContainText('Installing')
-  await expect(update).toHaveCount(0)
-  await release(app)
+  await expect(detail).toContainText('v1.0.0')
+  await expect(detail).not.toContainText(/Installing|Update to|v3\.0\.0/)
   await expect(detail.getByRole('button', { name: 'Installed', exact: true })).toBeDisabled()
+  await screenshots(window, 'cli-preparing-store-detail', detail, info)
+  const back = window.getByRole('button', { name: 'Back to Store', exact: true })
+  await back.click()
+  const partnerCard = window.getByTestId(`store-cli-tool-${partner}`)
+  await partnerCard.click()
+  const firstInstall = window.getByTestId(`store-cli-tool-detail-${partner}`)
+  const install = firstInstall.getByRole('button', { name: 'Install', exact: true })
+  await expect(install).toBeEnabled()
+  expect(await writes(app)).toBe(0)
+  await install.click()
+  await expect.poll(() => writes(app)).toBe(1)
+  await expect(firstInstall).toContainText('Installing')
+  await expect(install).toHaveCount(0)
+  await finish(app)
+  await back.click()
+  await expect(card).toContainText('v2.0.0')
+  await card.click()
+  await expect(detail).toContainText('v2.0.0')
+  await expect(detail.getByRole('button', { name: 'Installed', exact: true })).toBeDisabled()
+  await back.click()
+  await partnerCard.click()
+  await expect(firstInstall).toContainText('Installing')
+  await expect(install).toHaveCount(0)
+  await release(app)
+  await expect(firstInstall.getByRole('button', { name: 'Installed', exact: true })).toBeDisabled()
+  await back.click()
+  await expect(partnerCard).toContainText('Installed')
   expect(await writes(app)).toBe(1)
 })

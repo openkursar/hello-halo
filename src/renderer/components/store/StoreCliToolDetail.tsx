@@ -1,17 +1,10 @@
-/**
- * One command-line tool of the store, laid out like the store's other details:
- * what it is and the one action it offers — install, update, or none when it
- * is current, revoked or does not run here. Installing asks nothing first: an
- * earlier version stays installed.
- */
-
 import { useEffect } from 'react'
 import { Check, Download, Loader2 } from 'lucide-react'
 import { useAppsPageStore } from '../../stores/apps-page.store'
 import { useCliToolsStore } from '../../stores/cli-tools.store'
 import { useCliToolInstall } from '../../hooks/useCliToolInstall'
 import { useTranslation } from '../../i18n'
-import { authLabel, installTarget, sideEffectsLabel, toolDescription } from '../../services/cli-tools-labels'
+import { authLabel, catalogToolPresentation, sideEffectsLabel, toolDescription } from '../../services/cli-tools-labels'
 import { useCliToolPreparationUpdates } from '../../hooks/useCliToolPreparationUpdates'
 import { PreparationBadge, ToolReadRetry } from '../apps/CliToolPreparation'
 import { CliToolIcon } from '../apps/CliToolIcon'
@@ -21,7 +14,8 @@ export function StoreCliToolDetail({ toolId }: { toolId: string }) {
   const { t } = useTranslation()
   const select = useAppsPageStore(s => s.setStoreCliSelectedId)
   const tool = useCliToolsStore(s => s.catalog?.find(item => item.id === toolId))
-  const catalogRead = useCliToolsStore(s => s.catalog !== null)
+  const catalogState = useCliToolsStore(s => s.catalog === null ? 'unread' : s.catalogPreparation ? 'preparing' : 'ready')
+  const catalogRead = catalogState !== 'unread'
   const catalogFailed = useCliToolsStore(s => !!s.catalogError)
   const local = useCliToolsStore(s => s.overview?.tools.find(item => item.id === toolId))
   const loadCatalog = useCliToolsStore(s => s.loadCatalog)
@@ -30,7 +24,7 @@ export function StoreCliToolDetail({ toolId }: { toolId: string }) {
   useCliToolPreparationUpdates(true)
   const { busy, step, result, install } = useCliToolInstall(toolId, updated => {
     setCatalogTool(updated)
-    void loadOverview()
+    void loadOverview(false, 'store')
   })
   useEffect(() => { if (!catalogRead) void loadCatalog() }, [catalogRead, loadCatalog])
   const back = () => select(null)
@@ -48,26 +42,21 @@ export function StoreCliToolDetail({ toolId }: { toolId: string }) {
     )
   }
 
-  const target = installTarget(tool)
-  const current = tool.installed?.current ?? null
-  const shown = target ?? tool.versions[0]
+  const { installed, revoked, target, shown, version } = catalogToolPresentation(tool, local, catalogState === 'preparing')
   const description = local ? toolDescription(local) : undefined
   const heading = 'text-xs font-semibold uppercase tracking-wide text-muted-foreground'
   const quiet = 'flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-background border border-border-soft text-muted-foreground rounded-lg cursor-default'
 
-  const action = step ? <PreparationBadge step={step} /> : tool.revoked ? (
+  const action = step ? <PreparationBadge step={step} /> : revoked ? (
     <button type="button" disabled className={quiet}>{t('Revoked')}</button>
+  ) : installed ? (
+    <button type="button" disabled className={quiet}><Check className="w-4 h-4" />{t('Installed')}</button>
   ) : !target ? (
     <button type="button" disabled className={quiet}>{t('Not available for this device')}</button>
-  ) : current === target.version ? (
-    <button type="button" disabled className={quiet}><Check className="w-4 h-4" />{t('Installed')}</button>
   ) : (
     <button type="button" disabled={busy} onClick={() => void install({ id: tool.id, name: tool.displayName }, target.version)}
-      className={`flex items-center gap-1.5 px-4 py-2 text-sm rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${current
-        ? 'bg-halo-success text-white hover:bg-halo-success/90'
-        : 'bg-primary text-primary-foreground hover:bg-primary/90'}`}>
-      <Download className="w-4 h-4" />
-      {current ? t('Update to v{{version}}', { version: target.version }) : t('Install')}
+      className="flex items-center gap-1.5 px-4 py-2 text-sm rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed bg-primary text-primary-foreground hover:bg-primary/90">
+      <Download className="w-4 h-4" />{t('Install')}
     </button>
   )
 
@@ -75,30 +64,26 @@ export function StoreCliToolDetail({ toolId }: { toolId: string }) {
     <div className="flex-1 flex flex-col overflow-hidden bg-background" data-testid={`store-cli-tool-detail-${tool.id}`}>
       <div className="flex-shrink-0 w-full max-w-[880px] mx-auto px-4 sm:px-6 pt-5 pb-[18px] border-b border-border-soft">
         <BackToStore onClick={back} />
-        <div className="flex items-start gap-4 mt-3.5">
+        <div className="flex flex-wrap items-start gap-4 mt-3.5">
           <CliToolIcon size="lg" />
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-auto basis-40 sm:flex-1">
             <h1 className="text-[19px] font-bold text-foreground break-words" title={tool.id}>{tool.displayName}</h1>
             <div className="flex items-center gap-1.5 mt-2 flex-wrap text-xs text-muted-foreground">
-              {!!shown?.commands.length && <><span className="font-mono">{shown.commands.join(' · ')}</span><span aria-hidden="true">·</span></>}
-              {shown && <span>v{shown.version}</span>}
+              {!!shown?.commands.length && <span className="break-all font-mono">{shown.commands.join(' · ')}</span>}
+              {version && <span className="break-all">v{version}</span>}
             </div>
           </div>
-          <div className="flex-shrink-0 self-end flex flex-wrap justify-end items-center gap-3">{action}</div>
+          <div className="ml-auto max-w-full self-end flex flex-wrap justify-end items-center gap-3">{action}</div>
         </div>
       </div>
 
       <div className="flex-1 overflow-y-auto">
         <div className="max-w-[880px] mx-auto px-4 sm:px-6 pt-[22px] pb-8 space-y-6">
           <ToolReadRetry catalog />
-          {result && (
+          {result && !revoked && result.ok === installed && (
             <p role={result.ok ? 'status' : 'alert'} className={`text-sm ${result.ok ? 'text-halo-success' : 'text-halo-error'}`}>{result.text}</p>
           )}
-          {tool.revoked && <p className="text-sm text-destructive">{t('Revoked by your administrator. It can no longer be run.')}</p>}
-          {!tool.revoked && !target && <p className="text-sm text-halo-warning">{t('This version does not run on this computer.')}</p>}
-          {current && current !== target?.version && !tool.revoked && (
-            <p className="text-xs text-muted-foreground">{t('Installed {{version}}', { version: current })}</p>
-          )}
+          {revoked && <p className="text-sm text-destructive">{t('Revoked by your administrator. It can no longer be run.')}</p>}
 
           {description && (
             <div className="space-y-2">

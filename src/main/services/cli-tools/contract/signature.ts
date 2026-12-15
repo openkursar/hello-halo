@@ -9,8 +9,7 @@
  * Trust file `trusted-keys.json` (next to the preset bundles):
  *   {"schema":"halo.cli.trust/1","keys":[{"keyId":"…","alg":"ed25519","publicKey":"<base64 raw 32 bytes>"}]}
  *
- * Native deliveries require a separate nonempty native-trusted-keys.json.
- * JS policy: no trust file, or one with an empty key list → verification is off
+ * No trust file, or one with an empty key list → verification is off
  * and a bundle's `bundle.sig` is ignored. A file that lists keys → every
  * bundle must carry a valid signature from one of them. A file that cannot be
  * read or parsed fails closed. Node's built-in crypto only.
@@ -23,7 +22,6 @@ import { CliToolError } from './errors'
 export const TRUST_SCHEMA = 'halo.cli.trust/1'
 export const BUNDLE_SIGNATURE_DOMAIN = 'halo.cli.bundle/1'
 export const TRUSTED_KEYS_FILE = 'trusted-keys.json'
-export const NATIVE_TRUSTED_KEYS_FILE = 'native-trusted-keys.json'
 
 export interface BundleSignature {
   alg: 'ed25519'

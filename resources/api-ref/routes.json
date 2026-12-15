@@ -1639,15 +1639,7 @@
   },
   {
     "method": "POST",
-    "path": "/api/cli-tools/set-current"
-  },
-  {
-    "method": "POST",
     "path": "/api/cli-tools/set-disabled"
-  },
-  {
-    "method": "POST",
-    "path": "/api/cli-tools/remove-version"
   },
   {
     "method": "POST",

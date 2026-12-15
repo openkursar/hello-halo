@@ -2,15 +2,10 @@
  * The whole CLI tool lifecycle in an installed (packaged) Halo, against a real
  * local registry and admin API:
  *
- *   presets shipped in the package (F01) → an administrator imports a partner
- *   CLI from npm and approves it → the user installs it from the enterprise
- *   catalog → every entry runs it (F02) → a newer version is approved and shown
- *   as an update; a corrupted download leaves the installed version intact; the
- *   update installs for new tasks → rollback only
- *   changes later tasks → revoke and delisting keep the tool out of new tasks →
- *   unsigned or wrongly signed catalog entries are refused → the user imports a
- *   standard package (F03) and registers an existing program (F04); a second
- *   source does not take over (F06); disable and removal (F08/F09).
+ *   A partner tool installs on request and follows approvals and withdrawals.
+ *   A corrupt update leaves the installed version intact. Revocation, delisting,
+ *   signature enforcement, local imports and program registrations use the
+ *   same production paths as the capability library.
  *
  * Prerequisites (outside this spec, see the evidence README):
  *   - a package built with product.json pointing the official registry at
@@ -28,7 +23,9 @@ import os from 'node:os'
 import path from 'node:path'
 import type { Page } from '@playwright/test'
 import type { HaloAPI } from '../../../src/preload'
-import type { CliToolsOverview, CliToolView } from '../../../src/shared/types/cli-tools'
+import type { CliCatalogSyncResult } from '../../../src/shared/store/store-types'
+import type { CliPackagePreviewView, CliToolsOverview, CliToolView } from '../../../src/shared/types/cli-tools'
+import { writePackage } from '../../unit/services/cli-tools/helpers'
 import { test, expect } from '../fixtures/electron-packaged'
 import { navigateToChat } from '../fixtures/helpers'
 import { parseProbe, startEntryModel, startProbe, terminalProbe, useScriptedModel, type ProbeEntry } from '../fixtures/cli-tools-entries'
@@ -57,12 +54,11 @@ const api = (page: Page) => ({
   overview: () => page.evaluate(() => (globalThis as unknown as { halo: Api }).halo.cliToolsOverview()) as Promise<{ success: boolean; data?: CliToolsOverview; error?: string }>,
   catalog: () => page.evaluate(() => (globalThis as unknown as { halo: Api }).halo.storeGetCliCatalog()),
   install: (id: string, version: string) => page.evaluate(input => (globalThis as unknown as { halo: Api }).halo.storeInstallCliTool(input), { id, version }),
-  setCurrent: (id: string, version: string) => page.evaluate(input => (globalThis as unknown as { halo: Api }).halo.cliToolsSetCurrent(input), { id, version }),
+  sync: () => page.evaluate(() => (globalThis as unknown as { halo: Api }).halo.storeSyncCliCatalog({ force: true })),
   setDisabled: (id: string, disabled: boolean) => page.evaluate(input => (globalThis as unknown as { halo: Api }).halo.cliToolsSetDisabled(input), { id, disabled }),
-  removeVersion: (id: string, version: string) => page.evaluate(input => (globalThis as unknown as { halo: Api }).halo.cliToolsRemoveVersion(input), { id, version }),
   removeTool: (id: string) => page.evaluate(input => (globalThis as unknown as { halo: Api }).halo.cliToolsRemoveTool(input), { id }),
   pickPackage: () => page.evaluate(() => (globalThis as unknown as { halo: Api }).halo.cliToolsPickPackage()),
-  confirmImport: (previewId: string, makeCurrent: boolean) => page.evaluate(input => (globalThis as unknown as { halo: Api }).halo.cliToolsConfirmImport(input), { previewId, makeCurrent }),
+  confirmImport: (previewId: string) => page.evaluate(input => (globalThis as unknown as { halo: Api }).halo.cliToolsConfirmImport(input), { previewId }),
   cancelImport: (previewId: string) => page.evaluate(input => (globalThis as unknown as { halo: Api }).halo.cliToolsCancelImport(input), { previewId }),
   pickExternal: () => page.evaluate(() => (globalThis as unknown as { halo: Api }).halo.cliToolsPickExternal()),
   registerExternal: (input: { pickId: string; command: string; name: string; description?: string }) => page.evaluate(value => (globalThis as unknown as { halo: Api }).halo.cliToolsRegisterExternal(value), input),
@@ -127,11 +123,11 @@ function tool(overview: CliToolsOverview, id: string): CliToolView | undefined {
 
 function summarize(overview: CliToolsOverview) {
   return {
-    signature: overview.signature, pendingCleanup: overview.pendingCleanup,
+    signature: overview.signature, deliveryFailures: overview.deliveryFailures,
     tools: overview.tools.map(item => ({
       id: item.id, current: item.current, status: item.status, disabled: item.disabled, revoked: item.revoked, delisted: item.delisted,
-      catalogUpdate: item.catalogUpdate, hasPreset: item.hasPreset, commands: item.commands,
-      versions: item.versions.map(v => ({ version: v.version, source: v.source, current: v.current, inUse: v.inUse, removable: v.removable, withdrawn: v.withdrawn, external: v.external ? { interpreter: v.external.interpreter, changed: v.external.changed } : undefined })),
+      hasPreset: item.hasPreset, commands: item.commands,
+      versions: item.versions.map(v => ({ version: v.version, source: v.source, current: v.current, inUse: v.inUse, withdrawn: v.withdrawn, external: v.external ? { interpreter: v.external.interpreter, changed: v.external.changed } : undefined })),
     })),
   }
 }
@@ -185,9 +181,9 @@ test.describe('CLI tool lifecycle with Halo', () => {
       await window.reload()
       await navigateToChat(window)
 
-      const cowsayId = await admin.importNpm('cowsay', '1.5.0')
+      const cowsayId = await admin.importNpm('cowsay', '1.4.0')
       expect(cowsayId).toBe(COWSAY)
-      await admin.decide(COWSAY, '1.5.0', 'approve')
+      await admin.decide(COWSAY, '1.4.0', 'approve')
       await fault('none')
 
       // ---- F01: presets shipped in the package are imported and usable; signatures are enforced.
@@ -209,46 +205,46 @@ test.describe('CLI tool lifecycle with Halo', () => {
       // ---- F02: catalog lists the approved partner CLI; installing needs the user's action.
       const catalog = ok<{ tools: Array<{ id: string; latest: string; installed: unknown; versions: Array<{ version: string; signature?: unknown }> }> }>('catalog', await tools.catalog())
       record('catalog:v1', catalog.tools.map(t => ({ id: t.id, latest: t.latest, installed: t.installed })))
-      expect(catalog.tools.find(t => t.id === COWSAY)?.latest).toBe('1.5.0')
+      expect(catalog.tools.find(t => t.id === COWSAY)?.latest).toBe('1.4.0')
       expect(catalog.tools.find(t => t.id === COWSAY)?.installed, 'not installed until the user asks').toBeNull()
-      ok('install cowsay 1.5.0', await tools.install(COWSAY, '1.5.0'))
+      ok('install cowsay 1.4.0', await tools.install(COWSAY, '1.4.0'))
       const v1 = await probeAll('v1', ['cowsay'])
-      expectEvery('v1', v1, 'cowsay', '1.5.0')
+      expectEvery('v1', v1, 'cowsay', '1.4.0')
       evidence.v1Bins = Object.fromEntries(Object.entries(v1).map(([entry, probe]) => [entry, probe.bins]))
 
-      // ---- F07: a newer approved version shows as an update and is not downloaded on its own.
-      await admin.importNpm('cowsay', '1.6.0')
-      await admin.decide(COWSAY, '1.6.0', 'approve')
-      ok('catalog refresh', await tools.catalog())
-      overview = ok<CliToolsOverview>('overview', await tools.overview())
-      record('overview:update-available', summarize(overview))
-      expect(tool(overview, COWSAY)?.catalogUpdate).toBe('1.6.0')
-      expect(tool(overview, COWSAY)?.current, 'an update is not installed without confirmation').toBe('1.5.0')
-
-      // ---- v2 preparation failure leaves v1 intact.
+      await admin.importNpm('cowsay', '1.5.0')
       await fault('corrupt-download')
-      const corrupt = refused('corrupted 1.6.0 download', await tools.install(COWSAY, '1.6.0'))
-      record('install:corrupt-download', corrupt)
-      await fault('none')
+      await admin.decide(COWSAY, '1.5.0', 'approve')
+      const corrupt = ok<CliCatalogSyncResult>('corrupted 1.5.0 download', await tools.sync())
+      record('sync:corrupt-download', corrupt)
+      expect(corrupt.failed).toContainEqual({ id: COWSAY, version: '1.5.0' })
       overview = ok<CliToolsOverview>('overview', await tools.overview())
-      expect(tool(overview, COWSAY)?.current).toBe('1.5.0')
-      expect(tool(overview, COWSAY)?.versions.map(v => v.version)).toEqual(['1.5.0'])
+      expect(tool(overview, COWSAY)?.current).toBe('1.4.0')
+      expect(tool(overview, COWSAY)?.versions.map(v => v.version)).toEqual(['1.4.0'])
       const afterFailure = await probeAll('after-failure', ['cowsay'], ['chat'])
-      expectEvery('after failed update', afterFailure, 'cowsay', '1.5.0')
+      expectEvery('after failed update', afterFailure, 'cowsay', '1.4.0')
 
-      // ---- The next run of the tool uses v2; a command already running finishes on the version it started with.
-      ok('install cowsay 1.6.0', await tools.install(COWSAY, '1.6.0'))
+      await fault('none')
+      const retry = ok<CliCatalogSyncResult>('retry delivery', await tools.sync())
+      expect(retry.installed).toContainEqual({ id: COWSAY, version: '1.5.0' })
       const v2 = await probeAll('v2', ['cowsay'])
-      expectEvery('v2', v2, 'cowsay', '1.6.0')
+      expectEvery('v2', v2, 'cowsay', '1.5.0')
       overview = ok<CliToolsOverview>('overview', await tools.overview())
       record('overview:v2', summarize(overview))
-      expect(tool(overview, COWSAY)?.catalogUpdate).toBeUndefined()
+      expect(tool(overview, COWSAY)?.current).toBe('1.5.0')
+      expect(overview.deliveryFailures.some(item => item.id === COWSAY)).toBe(false)
+      const stale = await tools.install(COWSAY, '1.4.0')
+      expect(stale.success, 'the old version is still listed but is not the target').toBe(false)
 
-      // ---- F05/F08: rollback only changes later tasks.
-      ok('rollback to 1.5.0', await tools.setCurrent(COWSAY, '1.5.0'))
+      // Withdrawal is final, so moving forward again requires a fresh approval.
+      await admin.decide(COWSAY, '1.5.0', 'withdraw')
+      ok('rollback to 1.4.0', await tools.sync())
       const rolledBack = await probeAll('rollback', ['cowsay'], ['chat', 'dh'])
-      expectEvery('rollback', rolledBack, 'cowsay', '1.5.0')
-      ok('forward to 1.6.0', await tools.setCurrent(COWSAY, '1.6.0'))
+      expectEvery('rollback', rolledBack, 'cowsay', '1.4.0')
+      await admin.importNpm('cowsay', '1.6.0')
+      await admin.decide(COWSAY, '1.6.0', 'approve')
+      ok('forward to 1.6.0', await tools.sync())
+      expectEvery('forward', await probeAll('forward', ['cowsay']), 'cowsay', '1.6.0')
 
       // ---- F08: disable is the user's switch, separate from revoke.
       ok('disable cowsay', await tools.setDisabled(COWSAY, true))
@@ -297,20 +293,26 @@ test.describe('CLI tool lifecycle with Halo', () => {
       await pick(path.join(PACKAGES, 'io.prettier.cli-3.10.2-tampered.hcli'))
       record('import:tampered', refused('tampered package', await tools.pickPackage()))
       await pick(path.join(PACKAGES, 'io.prettier.cli-3.10.1.hcli'))
-      const preview = ok<{ previewId: string; id: string; version: string; existing: unknown; commands: unknown }>('preview prettier 3.10.1', await tools.pickPackage())
-      record('import:preview', preview)
-      expect(preview).toMatchObject({ id: 'io.prettier.cli', version: '3.10.1', existing: { current: '3.9.10', currentSource: 'preset' } })
-      ok('confirm import without taking over', await tools.confirmImport(preview.previewId, false))
+      const conflict = refused('import over a preset', await tools.pickPackage())
+      expect(conflict).toContain('VERSION_CONFLICT')
+      record('import:conflict', conflict)
       const noTakeover = await probeAll('no-takeover', ['prettier'], ['chat'])
       expectEvery('import does not take over', noTakeover, 'prettier', '3.9.10')
 
-      // ---- F06: the user chooses the instance and the choice is remembered across a restart-free resync.
-      ok('choose prettier 3.10.1', await tools.setCurrent('io.prettier.cli', '3.10.1'))
-      ok('catalog resync', await tools.catalog())
-      overview = ok<CliToolsOverview>('overview', await tools.overview())
-      expect(tool(overview, 'io.prettier.cli')?.current).toBe('3.10.1')
-      const chosen = await probeAll('chosen', ['prettier'], ['chat', 'terminal'])
-      expectEvery('chosen instance', chosen, 'prettier', '3.10.1')
+      const localId = 'org.example.local'
+      for (const version of ['1.0.0', '2.0.0']) {
+        await pick(writePackage(scratch, { id: localId, version, commands: [{ name: 'localprobe', entry: 'bin/tool.js' }] }))
+        const preview = ok<CliPackagePreviewView>('preview imported tool', await tools.pickPackage())
+        expect(preview).toMatchObject({ id: localId, version, existing: version === '1.0.0' ? null : { current: '1.0.0', currentSource: 'user-import' } })
+        record('import:preview', preview)
+        ok('confirm import', await tools.confirmImport(preview.previewId))
+        ok('catalog resync', await tools.sync())
+        overview = ok<CliToolsOverview>('overview', await tools.overview())
+        expect(tool(overview, 'io.prettier.cli')?.current).toBe('3.9.10')
+        expect(tool(overview, localId)?.current).toBe(version)
+        const imported = await probeAll(`imported-${version[0]}`, ['localprobe'], ['chat', 'terminal'])
+        expectEvery('imported tool', imported, 'localprobe', `hello ${version}`)
+      }
 
       // ---- F04: register an existing program; not copied; a change blocks it until reconfirmed; removal keeps the file.
       const program = path.join(scratch, 'e2e-hello.mjs')
@@ -339,12 +341,12 @@ test.describe('CLI tool lifecycle with Halo', () => {
 
       // ---- F09: removal; presets can only be disabled.
       record('remove-preset', refused('remove a preset tool', await tools.removeTool('org.typescriptlang.tsc')))
-      ok('remove prettier 3.10.1 after switching back', await tools.setCurrent('io.prettier.cli', '3.9.10'))
-      ok('remove prettier 3.10.1', await tools.removeVersion('io.prettier.cli', '3.10.1'))
+      ok('remove imported tool', await tools.removeTool(localId))
       ok('remove cowsay', await tools.removeTool(COWSAY))
       overview = ok<CliToolsOverview>('overview', await tools.overview())
       record('overview:final', summarize(overview))
       expect(tool(overview, COWSAY)).toBeUndefined()
+      expect(tool(overview, localId)).toBeUndefined()
       expect(tool(overview, 'io.prettier.cli')?.versions.map(v => v.version)).toEqual(['3.9.10'])
       evidence.issues = model.issues
       expect.soft(model.issues, 'scripted model issues').toEqual([])
