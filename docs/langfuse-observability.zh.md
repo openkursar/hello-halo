@@ -100,6 +100,32 @@ observer，并带上所属应用 id 与 `automation` 渠道。**按设计不存�
   `tests/unit/services/agent/observability/langsmith-live.test.ts`，仅当
   `OBSERVABILITY_LIVE=1` 时运行；凭据只从环境变量读取。
 
+## 什么数据会离开 Halo（实例）
+
+以 Claude Code 上的一个用户回合「fix the flaky login test」为例，Ingestion
+API 会收到 1 条 trace、2 条 generation 和 1 条 tool span（数字为合成示例）：
+
+| 对象 | 发送的字段 | 示例 |
+|---|---|---|
+| trace | 名称、起止时间、**提问全文**、**回答全文**、会话 id、metadata | input `fix the flaky login test`，output `Fixed — the session fixture was sharing state…`，metadata `{engine: 'anthropic', status: 'ok', spaceId: '…'}` |
+| generation ×2 | 模型、起止、该次调用的回答文本、thinking（引擎暴露时）、用量 | 第 1 次：`claude-x`，`{input: 6400, output: 210, cache_creation: 5100}`；第 2 次：`{input: 9100, output: 480, cache_read: 5100, cache_creation: 1050}` |
+| tool span | 名称、起止、**工具入参 JSON**、**结果文本**、错误标记 | `Bash`，input `{command: "npm test -- login"}`，output `3 passed` |
+
+因此**开关开启时，提问、回答与工具内容今天必然离开 Halo**——目前没有
+「只发用量」模式。该模式容易补（一个脱敏设置：丢弃 input/output 字段，
+保留用量 + 时间 + 模型 + 工具名/状态），但尚未实现。
+
+### 与 Halo 自身用量遥测的关系
+
+现有的 `llm.invocation` 分析事件与本地 token 用量展示读取同一套归一化
+帧，但是两条独立管线、各自独立目的地：开启可观测性不会改变它们，
+Halo 内部也不会重复上报。以上面的回合为例：两条路径都记 **2 次模型
+调用**——生成前失败的 API 请求（如 429）在任何地方都不消耗 token，
+两条路径都不记为 generation；重试成功则是计费调用，两条路径各记 1 次。
+唯一的差异：`llm.invocation` 只带输入/输出 token，而可观测性的
+generation 还带 cache_read/cache_creation——两者本源于同一组每调用用量
+帧，未来重构可以让两边共用一份归一化用量记录。
+
 ## 排障
 
 - **401（Langfuse ingestion）**：几乎都是把**组织级** API key 当成了项目级

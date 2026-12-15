@@ -119,6 +119,37 @@ no adapter change is needed for reporting.
   `tests/unit/services/agent/observability/langsmith-live.test.ts`, skipped
   unless `OBSERVABILITY_LIVE=1`; credentials come from the environment only.
 
+## What leaves Halo (worked example)
+
+For one user turn — "fix the flaky login test" on Claude Code — the Ingestion
+API receives one trace with two generations and one tool span (synthetic
+numbers):
+
+| Object | Fields sent | Example |
+|---|---|---|
+| trace | name, times, **full prompt text**, **full reply text**, session id, metadata | input `fix the flaky login test`, output `Fixed — the session fixture was sharing state…`, metadata `{engine: 'anthropic', status: 'ok', spaceId: '…'}` |
+| generation ×2 | model, times, reply text of that call, thinking (when exposed), usage | call 1: `claude-x`, usage `{input: 6400, output: 210, cache_creation: 5100}`; call 2: usage `{input: 9100, output: 480, cache_read: 5100, cache_creation: 1050}` |
+| tool span | name, times, **tool args JSON**, **result text**, error flag | `Bash`, input `{command: "npm test -- login"}`, output `3 passed` |
+
+So today **prompts, replies and tool contents always leave Halo when the
+switch is on** — there is no usage-only mode. One is easy to add (a redaction
+setting that drops input/output fields and keeps usage + timing + model +
+tool name/status) but does not exist yet.
+
+### Relationship to Halo's own usage telemetry
+
+The existing `llm.invocation` analytics events and the local token-usage
+display read the same normalized frames but are separate pipelines to
+separate destinations: enabling observability changes nothing about them, and
+nothing is double-reported inside Halo. For the turn above: both paths count
+**2 model calls** — a retried API request that fails before generating (e.g.
+a 429) consumes no tokens anywhere and is not a generation in either path;
+a retry that succeeds is a billed call and counts as one call in both. The
+one gap: `llm.invocation` carries only input/output tokens, while the
+observability generations also carry cache-read/cache-creation — both derive
+from the same per-call usage frames, so a future refactor can source both
+from one normalized usage record.
+
 ## Troubleshooting
 
 - **401 on Langfuse ingestion**: almost always an organization-level API key
