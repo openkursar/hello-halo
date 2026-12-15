@@ -9,8 +9,12 @@
  * override only flips the switch for that digital human.
  */
 
-/** Wire format of the default exporter. */
-export type ObservabilityFormat = 'ingestion' | 'otlp'
+/**
+ * Export target. Langfuse retired its v3 JSON ingestion API in Nov 2026;
+ * every target here is OTLP/HTTP with destination-specific endpoints and
+ * headers. Legacy configs stored 'ingestion' — resolved as 'langfuse'.
+ */
+export type ObservabilityFormat = 'langfuse' | 'otlp' | 'langsmith'
 
 export interface LangfuseObservabilityConfig {
   /** Master switch. Default off. */
@@ -37,11 +41,11 @@ export interface LangfuseObservabilityConfig {
    */
   secretKey?: string
   /**
-   * 'ingestion' (default) speaks Langfuse's POST /api/public/ingestion
-   * (Basic auth, explicit semantics — the primary path).
-   * 'otlp' speaks OTLP/JSON POST {baseUrl}/otel/v1/traces (x-api-key auth),
-   * compatible with LangSmith and any OTLP/HTTP collector. The OTLP exporter
-   * is the optional second channel; it is never the only path.
+   * 'langfuse' (default) — Langfuse v4 OTLP: POST {baseUrl}/api/public/otel/v1/traces,
+   * Basic (pk:sk) or Bearer (sk) auth, x-langfuse-ingestion-version: 4.
+   * 'otlp' — generic OTLP/HTTP collector: POST {baseUrl}/v1/traces, no vendor headers.
+   * 'langsmith' — LangSmith: POST {baseUrl}/otel/v1/traces with x-api-key +
+   * Langsmith-Project headers.
    */
   format?: ObservabilityFormat
 }

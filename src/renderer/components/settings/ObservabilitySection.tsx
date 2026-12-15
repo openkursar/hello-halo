@@ -35,7 +35,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
 
   const langfuse = config?.observability?.langfuse
   const enabled = langfuse?.enabled === true
-  const format: ObservabilityFormat = langfuse?.format === 'otlp' ? 'otlp' : 'ingestion'
+  const format: ObservabilityFormat = langfuse?.format === 'otlp' || langfuse?.format === 'langsmith' ? langfuse.format : 'langfuse'
   const secretConfigured = typeof langfuse?.secretKey === 'string' && langfuse.secretKey.length > 0
 
   const [baseUrl, setBaseUrl] = useState(langfuse?.baseUrl ?? '')
@@ -43,19 +43,26 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
   const [secretDraft, setSecretDraft] = useState('')
   const [enableHint, setEnableHint] = useState<string | null>(null)
 
+  // Sync drafts only when the stored values actually change, not on every
+  // config object identity change (an unrelated save must not wipe typing).
+  const stored = JSON.stringify({ baseUrl: langfuse?.baseUrl ?? '', publicKey: langfuse?.publicKey ?? '', hasSecret: Boolean(langfuse?.secretKey) })
   useEffect(() => {
     setBaseUrl(langfuse?.baseUrl ?? '')
     setPublicKey(langfuse?.publicKey ?? '')
     setSecretDraft('')
     setClearSecret(false)
-  }, [config])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stored])
+
+  const isLoopback = (url: string): boolean => /^(https?:\/\/)?(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(url.trim())
 
   const missingFields = (targetFormat: ObservabilityFormat = format): string[] => {
     const missing: string[] = []
     if (!baseUrl.trim()) missing.push(t('Base URL'))
+    else if (!isLoopback(baseUrl) && !/^https:\/\//i.test(baseUrl.trim())) missing.push(t('an https:// Base URL'))
     const hasSecret = secretDraft.length > 0 || (secretConfigured && !clearSecret)
     if (!hasSecret) missing.push(t('Secret Key'))
-    if (targetFormat === 'ingestion' && !publicKey.trim()) missing.push(t('Public Key'))
+    if (targetFormat === 'langfuse' && !publicKey.trim()) missing.push(t('Public Key'))
     return missing
   }
 
@@ -124,6 +131,8 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
         <button
           type="button"
           onClick={() => setOpen(o => !o)}
+          aria-expanded={open}
+          aria-controls="observability-panel"
           className="w-full flex items-center justify-between px-4 py-3 bg-muted/30 hover:bg-muted/50 transition-colors text-left"
         >
           <div className="flex items-center gap-2.5">
@@ -137,7 +146,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
         </button>
 
         {open && (
-          <div className="border-t border-border px-4 py-3 space-y-3">
+          <div id="observability-panel" className="border-t border-border px-4 py-3 space-y-3">
             <p className="text-xs text-muted-foreground">
               {t('Export every AI turn (prompts, replies, tool calls, token usage) to Langfuse or any OTLP-compatible service for debugging and cost analysis. Digital humans can override the switch in their own settings.')}
             </p>
@@ -174,10 +183,11 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
               />
             </label>
 
-            <div>
+            <label className="block" htmlFor="observability-secret-key">
               <span className="text-xs text-muted-foreground">{t('Secret Key')}</span>
               <div className="mt-1 flex items-center gap-2">
                 <input
+                  id="observability-secret-key"
                   type="password"
                   value={secretDraft}
                   onChange={e => { setSecretDraft(e.target.value); setClearSecret(false) }}
@@ -196,17 +206,18 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
                 )}
               </div>
               {clearSecret && <p className="mt-1 text-xs text-halo-warning">{t('The stored key will be removed when you save.')}</p>}
-            </div>
+            </label>
 
             <label className="block">
-              <span className="text-xs text-muted-foreground">{t('Wire format')}</span>
+              <span className="text-xs text-muted-foreground">{t('Export target')}</span>
               <select
                 value={format}
                 onChange={e => { void save({ format: e.target.value as ObservabilityFormat }) }}
                 className="mt-1 w-full px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg focus:outline-none focus:border-primary/50"
               >
-                <option value="ingestion">{t('Langfuse Ingestion API (default)')}</option>
-                <option value="otlp">{t('OTLP / HTTP (LangSmith, collectors)')}</option>
+                <option value="langfuse">{t('Langfuse (v4 OTLP, default)')}</option>
+                <option value="otlp">{t('Generic OTLP / HTTP collector')}</option>
+                <option value="langsmith">{t('LangSmith')}</option>
               </select>
             </label>
 

@@ -11,14 +11,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const exporterExport = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
 const getExporterMock = vi.hoisted(() => vi.fn(() => ({
-  kind: 'ingestion',
+  kind: 'langfuse',
   export: exporterExport,
   dispose: vi.fn().mockResolvedValue(undefined),
 })))
 const resolveMock = vi.hoisted(() => vi.fn((): import('../../../../../src/main/services/agent/observability/observability-settings').ResolvedObservability => ({
   enabled: true,
   config: { baseUrl: 'http://lf', publicKey: 'pk', secretKey: 'sk' },
-  format: 'ingestion',
+  format: 'langfuse',
 })))
 const availabilityMock = vi.hoisted(() => vi.fn().mockResolvedValue([
   { engineId: 'halo', available: true, version: '9.9.9', fingerprint: '' },
@@ -46,12 +46,12 @@ function lastTrace(): NormalizedTrace {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  resolveMock.mockReturnValue({ enabled: true, config: { baseUrl: 'http://lf', publicKey: 'pk', secretKey: 'sk' }, format: 'ingestion' })
+  resolveMock.mockReturnValue({ enabled: true, config: { baseUrl: 'http://lf', publicKey: 'pk', secretKey: 'sk' }, format: 'langfuse' })
 })
 
 describe('createTurnObserver', () => {
   it('returns a no-op observer when observability is disabled', async () => {
-    resolveMock.mockReturnValue({ enabled: false, config: null, format: 'ingestion' })
+    resolveMock.mockReturnValue({ enabled: false, config: null, format: 'langfuse' })
     const obs = createTurnObserver({ spaceId: 's', conversationId: 'c', displayModel: 'm' })
     obs.onFrame({ type: 'system', subtype: 'init', session_id: 'x' })
     obs.onTurnEnd({ finalContent: 'hi' })
@@ -131,7 +131,7 @@ describe('createTurnObserver', () => {
     const obs = createTurnObserver({ spaceId: 's', conversationId: 'c', engineId: 'codex', displayModel: 'gpt-x' })
     obs.onFrame({ type: 'system', subtype: 'init', session_id: 's1', model: 'gpt-x' })
     obs.onFrame({ type: 'assistant', message: { id: 'm1', model: 'gpt-x', content: [{ type: 'thinking', thinking: 'plan it' }, { type: 'text', text: 'first' }], usage: { input_tokens: 4, output_tokens: 2 } } })
-    obs.onFrame({ type: 'assistant', message: { id: 'm2', model: 'gpt-x', content: [{ type: 'tool_use', id: 'tu-9', name: 'Read', input: { path: 'a.ts' } }, { type: 'text', text: 'second' }], usage: { input_tokens: 40, output_tokens: 20, cached_input_tokens: 12 } } })
+    obs.onFrame({ type: 'assistant', message: { id: 'm2', model: 'gpt-x', content: [{ type: 'tool_use', id: 'tu-9', name: 'Read', input: { path: 'a.ts' } }, { type: 'text', text: 'second' }], usage: { input_tokens: 40, output_tokens: 20, cache_read_input_tokens: 12 } } })
     obs.onFrame({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu-9', content: 'file text', is_error: true }] } })
     obs.onFrame({ type: 'result', subtype: 'success', usage: { input_tokens: 44, output_tokens: 22 } })
     obs.onTurnEnd({ finalContent: 'firstsecond' })
@@ -153,7 +153,7 @@ describe('createTurnObserver', () => {
     obs.onFrame({ type: 'system', subtype: 'init', session_id: 's1' })
     obs.onFrame({ type: 'user', message: { role: 'user', content: 'hi' } })
     obs.onFrame({ type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'whole answer' }] } })
-    obs.onFrame({ type: 'result', subtype: 'success', usage: { inputTokens: 11, outputTokens: 3, cacheReadTokens: 1, cacheWriteTokens: 2 } })
+    obs.onFrame({ type: 'result', subtype: 'success', usage: { input_tokens: 11, output_tokens: 3, cache_read_input_tokens: 1, cache_creation_input_tokens: 2 } })
     obs.onTurnEnd({ finalContent: 'whole answer' })
     await flushed()
 
@@ -411,5 +411,50 @@ describe('deriveAnalyticsSource', () => {
 
   it('parses the channel-qualified app-chat form', () => {
     expect(deriveAnalyticsSource('app-chat:dh-1:http:direct:chat-1')).toEqual({ source: 'app-chat', appId: 'dh-1', channel: 'http' })
+  })
+})
+
+describe('usage accounting (shared parser semantics)', () => {
+  it('treats all-zero usage frames as absent, never zeros', async () => {
+    const obs = createTurnObserver({ spaceId: 's', conversationId: 'c', engineId: 'codex', displayModel: 'm' })
+    obs.onFrame({ type: 'system', subtype: 'init', session_id: 's1' })
+    obs.onFrame({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm1', model: 'm' } } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'answer' } } })
+    // codex/dsh emit emptyUsage() on message_delta/result — all-zero.
+    obs.onFrame({ type: 'stream_event', event: { type: 'message_delta', usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'message_stop' } })
+    obs.onFrame({ type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'answer' }], usage: { input_tokens: 0, output_tokens: 0 } } })
+    obs.onFrame({ type: 'result', subtype: 'success', usage: { input_tokens: 0, output_tokens: 0 } })
+    obs.onTurnEnd({ finalContent: 'answer' })
+    await flushed()
+    const trace = lastTrace()
+    expect('usage' in trace.generations[0]).toBe(false)
+  })
+
+  it('seeds prompt accounting from message_start and merges output-only deltas', async () => {
+    const obs = createTurnObserver({ spaceId: 's', conversationId: 'c', engineId: 'anthropic', displayModel: 'm' })
+    obs.onFrame({ type: 'system', subtype: 'init', session_id: 's1' })
+    obs.onFrame({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm1', model: 'm', usage: { input_tokens: 100, output_tokens: 1, cache_read_input_tokens: 40 } } } })
+    // Real Anthropic deltas carry output tokens only; the prompt side must survive.
+    obs.onFrame({ type: 'stream_event', event: { type: 'message_delta', usage: { output_tokens: 25 } } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'message_stop' } })
+    obs.onFrame({ type: 'result', subtype: 'success' })
+    obs.onTurnEnd({ finalContent: 'x' })
+    await flushed()
+    expect(lastTrace().generations[0].usage).toEqual({ input: 100, output: 25, total: 125, cacheRead: 40 })
+  })
+
+  it('skips synthetic and error assistant envelopes', async () => {
+    const obs = createTurnObserver({ spaceId: 's', conversationId: 'c', engineId: 'anthropic', displayModel: 'm' })
+    obs.onFrame({ type: 'system', subtype: 'init', session_id: 's1' })
+    obs.onFrame({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: '[Request interrupted by user]' }] } })
+    obs.onFrame({ type: 'assistant', error: new Error('rate limit'), message: { id: 'm-err', content: [{ type: 'text', text: 'overloaded' }] } })
+    obs.onFrame({ type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'real answer' }] } })
+    obs.onFrame({ type: 'result', subtype: 'success' })
+    obs.onTurnEnd({ finalContent: 'real answer' })
+    await flushed()
+    const trace = lastTrace()
+    expect(trace.generations).toHaveLength(1)
+    expect(trace.generations[0].output).toBe('real answer')
   })
 })

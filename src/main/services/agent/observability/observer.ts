@@ -28,6 +28,13 @@ import { randomUUID } from 'node:crypto'
 import { isAppChatKey, parseAppChatKey } from '../../../../shared/apps/im-keys'
 import type { EngineId } from '../../../../shared/types/engine'
 import type { NormalizedGeneration, NormalizedToolCall, NormalizedTrace, NormalizedUsage } from './model'
+import {
+  extractRealAssistantUsage,
+  extractStreamDeltaUsage,
+  isSyntheticAssistantMessage,
+  mergeCallUsage,
+} from '../context-usage'
+import type { SingleCallUsage } from '../types'
 import { getExporter } from './exporter'
 import { resolveObservability } from './observability-settings'
 import { getEngineAvailability } from '../engine-availability'
@@ -94,9 +101,11 @@ const NOOP_OBSERVER: TurnObserver = Object.freeze({
 export function createTurnObserver(ctx: TurnContext): TurnObserver {
   const derived = deriveAnalyticsSource(ctx.conversationId)
   const appId = ctx.appId ?? derived.appId
+  // Resolved once per turn (each resolve reads and decrypts the config file):
+  // a mid-turn toggle takes effect from the next turn, not mid-export.
   const resolved = resolveObservability(appId)
   if (!resolved.enabled) return NOOP_OBSERVER
-  return new RecordingObserver(ctx, appId)
+  return new RecordingObserver(ctx, appId, resolved)
 }
 
 // ---------------------------------------------------------------------------
@@ -116,25 +125,17 @@ function firstLine(text: string | undefined, max = 100): string | undefined {
   return line.length > max ? `${line.slice(0, max)}…` : line
 }
 
-/** Tolerant usage reader: engines use snake_case; dsh uses camelCase. */
-function readUsage(raw: AnyRecord | null | undefined): NormalizedUsage | undefined {
-  if (!raw) return undefined
-  const num = (v: unknown): number | undefined => typeof v === 'number' && Number.isFinite(v) ? v : undefined
-  const input = num(raw.input_tokens) ?? num(raw.inputTokens)
-  const output = num(raw.output_tokens) ?? num(raw.outputTokens)
-  if (input === undefined && output === undefined) return undefined // no usage reported -> omit, never zeros
-  const cacheRead = num(raw.cache_read_input_tokens) ?? num(raw.cacheReadTokens) ?? num(raw.cached_input_tokens) ?? num(raw.cachedInputTokens)
-  const cacheCreation = num(raw.cache_creation_input_tokens) ?? num(raw.cacheCreationTokens) ?? num(raw.cacheWriteTokens)
-  const inV = input ?? 0
-  const outV = output ?? 0
+/** Convert the shared per-call usage shape to the normalized model; absent stays absent. */
+function convertUsage(usage: SingleCallUsage | null | undefined): NormalizedUsage | undefined {
+  if (!usage) return undefined
   return {
-    input: inV,
-    output: outV,
-    total: inV + outV,
-    // Absent cache fields stay absent — engines that never report them must
-    // not look like they reported zero cache.
-    ...(cacheRead !== undefined && { cacheRead }),
-    ...(cacheCreation !== undefined && { cacheCreation }),
+    input: usage.inputTokens,
+    output: usage.outputTokens,
+    total: usage.inputTokens + usage.outputTokens,
+    // Only surface cache fields the engine actually reported (the shared
+    // shape defaults unseen ones to 0).
+    ...(usage.cacheReadTokens > 0 && { cacheRead: usage.cacheReadTokens }),
+    ...(usage.cacheCreationTokens > 0 && { cacheCreation: usage.cacheCreationTokens }),
   }
 }
 
@@ -169,6 +170,8 @@ class RecordingObserver implements TurnObserver {
   private model?: string
   private readonly generations: NormalizedGeneration[] = []
   private readonly genByMessageId = new Map<string, NormalizedGeneration>()
+  /** Per-call usage accumulation, keyed by generation id (deltas merge, envelopes upgrade). */
+  private readonly usageAccum = new Map<string, SingleCallUsage>()
   private openGen: NormalizedGeneration | null = null
   private openBlock: { kind: 'text' | 'thinking'; buffer: string } | { kind: 'tool_use'; blockId: string; buffer: string; tool: NormalizedToolCall } | null = null
   private readonly toolCalls: NormalizedToolCall[] = []
@@ -177,7 +180,8 @@ class RecordingObserver implements TurnObserver {
 
   constructor(
     private readonly ctx: TurnContext,
-    private readonly appId?: string,
+    private readonly appId: string | undefined,
+    private readonly resolved: import('./observability-settings').ResolvedObservability,
   ) {
     if (typeof ctx.messageContent === 'string' && ctx.messageContent.trim()) {
       this.inputParts.push(ctx.messageContent)
@@ -199,6 +203,15 @@ class RecordingObserver implements TurnObserver {
     if (messageId) this.genByMessageId.set(messageId, gen)
     this.generations.push(gen)
     return gen
+  }
+
+  /** Merge newly observed usage into a call and mirror it onto the normalized generation. */
+  private applyUsage(gen: NormalizedGeneration, observed: SingleCallUsage | null | undefined): void {
+    if (!observed) return
+    const merged = mergeCallUsage(this.usageAccum.get(gen.id) ?? null, observed)
+    if (!merged) return
+    this.usageAccum.set(gen.id, merged)
+    gen.usage = convertUsage(merged)
   }
 
   private closeGen(gen: NormalizedGeneration | null, endedAt: string): void {
@@ -270,7 +283,10 @@ class RecordingObserver implements TurnObserver {
         // A new message_start is a new call boundary: close the previous open
         // generation so interleaved calls never share one.
         if (this.openGen) this.closeGen(this.openGen, new Date().toISOString())
-        this.openGen = this.newGeneration(messageId, model, new Date().toISOString())
+        const gen = this.openGen = this.newGeneration(messageId, model, new Date().toISOString())
+        // Anthropic seeds prompt accounting (input + cache) on message_start;
+        // output-only frames later must not blank it (shared merge rules).
+        this.applyUsage(gen, extractStreamDeltaUsage({ usage: message?.usage } as never))
         return
       }
       case 'content_block_start': {
@@ -317,9 +333,9 @@ class RecordingObserver implements TurnObserver {
         return
       }
       case 'message_delta': {
-        // usage on message_delta is cumulative for its message; the last one wins.
-        const usage = readUsage(asRecord(event.usage))
-        if (usage && this.openGen) this.openGen.usage = usage
+        // Real deltas carry output tokens only; the shared merge keeps the
+        // call's prompt accounting instead of overwriting it.
+        if (this.openGen) this.applyUsage(this.openGen, extractStreamDeltaUsage(event as never))
         return
       }
       case 'message_stop': {
@@ -358,6 +374,10 @@ class RecordingObserver implements TurnObserver {
   }
 
   private onAssistant(frame: AnyRecord): void {
+    // Synthetic envelopes (interrupt/cancel/tool-rejection notices) and error
+    // envelopes are not model calls — never fabricate a generation from them
+    // (same rule as stream-processor and model-call-telemetry).
+    if (isSyntheticAssistantMessage(frame as never) || frame.error) return
     // Aggregated envelope per API response (cc, halo) or per completed block
     // (codex reuses one message id for all blocks of a call; dsh mints a fresh
     // id per block). Both shapes are folded into the currently tracked call
@@ -365,7 +385,7 @@ class RecordingObserver implements TurnObserver {
     const message = asRecord(frame.message)
     if (!message) return
     const messageId = typeof message.id === 'string' ? message.id : undefined
-    const usage = readUsage(asRecord(message.usage))
+    const envelopeUsage = extractRealAssistantUsage(frame as never)
     const model = (typeof message.model === 'string' && message.model) ? message.model : undefined
     this.model ??= model
     const now = new Date().toISOString()
@@ -373,7 +393,7 @@ class RecordingObserver implements TurnObserver {
     const existing = messageId ? this.genByMessageId.get(messageId) : undefined
 
     if (existing) {
-      if (usage) existing.usage = usage // stream-end counts override mid-stream snapshots
+      this.applyUsage(existing, envelopeUsage) // envelope counts upgrade accumulated snapshots
       existing.model ??= model
       // Append text/thinking the envelope carries beyond what stream events
       // already gave (codex emits one envelope per completed block under the
@@ -394,7 +414,7 @@ class RecordingObserver implements TurnObserver {
       // open call (dsh's per-block ids). Synthesizing a new generation per
       // envelope would invent model calls that never happened.
       const gen = this.openGen
-      if (usage) gen.usage = usage
+      this.applyUsage(gen, envelopeUsage)
       gen.model ??= model
       const text = extractText(content)
       if (text) gen.output = this.mergeAccumulated(gen.output, text)
@@ -422,10 +442,10 @@ class RecordingObserver implements TurnObserver {
     // tool_result delivery mislabeled by an adapter) is not a model call —
     // synthesizing an empty generation here would invent a call that never
     // happened.
-    if (textParts.length === 0 && !thinking && !sawToolUse && !usage) return
+    if (textParts.length === 0 && !thinking && !sawToolUse && !envelopeUsage) return
     const gen = this.newGeneration(messageId, model ?? this.model ?? this.ctx.displayModel, now)
     gen.endedAt = now
-    gen.usage = usage
+    this.applyUsage(gen, envelopeUsage)
     gen.thinking = thinking
     this.ingestToolBlocks(gen, content, now)
     if (textParts.length > 0) gen.output = textParts.join('\n')
@@ -477,7 +497,9 @@ class RecordingObserver implements TurnObserver {
   private onResult(frame: AnyRecord): void {
     this.resultEndedAt = new Date().toISOString()
     if (typeof frame.session_id === 'string' && frame.session_id) this.sessionId ??= frame.session_id
-    const usage = readUsage(asRecord(frame.usage))
+    // The shared parser treats all-zero usage as absent, so the adoption
+    // branches below stay reachable for engines that emit emptyUsage frames.
+    const usage = convertUsage(extractStreamDeltaUsage({ usage: frame.usage } as never))
     if (this.generations.length === 0 && usage) {
       // Whole-turn usage with no per-call split anywhere: synthesize exactly one
       // generation covering the turn (the spec's no-rounding rule — this is a
@@ -548,10 +570,8 @@ class RecordingObserver implements TurnObserver {
       toolCalls: this.toolCalls,
     }
 
-    // Re-resolve at export time (the observer resolved at creation too): a
-    // turn that is long-running should honor a mid-turn toggle instead of
-    // reporting a turn the user just switched off.
-    const exporter = getExporter(resolveObservability(this.appId))
+    // Resolved once at turn start (createTurnObserver) — see the note there.
+    const exporter = getExporter(this.resolved)
     if (!exporter) return
     // engineVersion comes from the availability probe (async, cached) — enrich
     // off the stream path; the export itself is already fire-and-forget.

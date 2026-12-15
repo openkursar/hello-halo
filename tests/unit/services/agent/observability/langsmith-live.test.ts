@@ -23,7 +23,7 @@
  */
 
 import { describe, it, expect } from 'vitest'
-import { OtlpHttpExporter } from '../../../../../src/main/services/agent/observability/otlp-exporter'
+import { LangsmithExporter } from '../../../../../src/main/services/agent/observability/otlp-exporter'
 import type { NormalizedTrace } from '../../../../../src/main/services/agent/observability/model'
 
 const LIVE = process.env.OBSERVABILITY_LIVE === '1'
@@ -71,11 +71,11 @@ describe.skipIf(!LIVE)('LangSmith live export (OBSERVABILITY_LIVE=1)', () => {
       return response
     }
 
-    const exporter = new OtlpHttpExporter({
+    const exporter = new LangsmithExporter({
       baseUrl: ENDPOINT,
       publicKey: PROJECT,
       secretKey: API_KEY,
-      format: 'otlp',
+      format: 'langsmith',
     }, capturingFetch)
 
     // First delivery: accepted (200/202).

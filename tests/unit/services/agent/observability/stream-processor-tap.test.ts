@@ -9,14 +9,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const exporterExport = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
 const getExporterMock = vi.hoisted(() => vi.fn(() => ({
-  kind: 'ingestion',
+  kind: 'langfuse',
   export: exporterExport,
   dispose: vi.fn().mockResolvedValue(undefined),
 })))
 const resolveMock = vi.hoisted(() => vi.fn((): import('../../../../../src/main/services/agent/observability/observability-settings').ResolvedObservability => ({
   enabled: true,
   config: { baseUrl: 'http://lf', publicKey: 'pk', secretKey: 'sk' },
-  format: 'ingestion',
+  format: 'langfuse',
 })))
 const availabilityMock = vi.hoisted(() => vi.fn().mockResolvedValue([
   { engineId: 'halo', available: true, version: '3.2.0', fingerprint: '' },
@@ -131,7 +131,7 @@ describe('processStream observability tap', () => {
   })
 
   it('exports nothing when observability is disabled', async () => {
-    resolveMock.mockReturnValueOnce({ enabled: false, config: null, format: 'ingestion' })
+    resolveMock.mockReturnValueOnce({ enabled: false, config: null, format: 'langfuse' })
     const state = newState()
     await run(state, [
       { type: 'system', subtype: 'init', session_id: 's' },

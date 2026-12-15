@@ -1286,7 +1286,6 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     }
   }
 
-  let submitFailed = false
   try {
     await execution.submit(message, {
       onSent: () => { turn.onSent?.(); if (runId) notifyActiveRunReady(runId) },
@@ -1299,7 +1298,6 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
       streamFailed = true
       streamErrorText = streamErr instanceof Error ? streamErr.message : String(streamErr)
       console.error(`[Runtime][${runTag}] Stream processing error:`, streamErr)
-      submitFailed = true
       throw new RunExecutionError(
         'unknown',
         'unknown',

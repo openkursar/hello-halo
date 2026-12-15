@@ -10,8 +10,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const getConfigMock = vi.hoisted(() => vi.fn())
 const overridesByApp = vi.hoisted(() => ({ current: new Map<string, boolean>() }))
-const getAppManagerMock = vi.hoisted(() => vi.fn((): { getSkillRecord: (appId: string) => { userOverrides: { observabilityEnabled: boolean } } | null } | null => ({
-  getSkillRecord: (appId: string) => {
+const getAppManagerMock = vi.hoisted(() => vi.fn((): { getApp: (appId: string) => { userOverrides: { observabilityEnabled: boolean } } | null } | null => ({
+  // The general accessor — getSkillRecord only returns skill-type records and
+  // would ignore every digital-human (automation) override.
+  getApp: (appId: string) => {
     const value = overridesByApp.current.get(appId)
     return value === undefined ? null : { userOverrides: { observabilityEnabled: value } }
   },
@@ -42,8 +44,13 @@ describe('resolveObservability', () => {
   it('enables with global config when credentials are complete', () => {
     const resolved = resolveObservability()
     expect(resolved.enabled).toBe(true)
-    expect(resolved.format).toBe('ingestion')
+    expect(resolved.format).toBe('langfuse')
     expect(resolved.config?.baseUrl).toBe('http://lf')
+  })
+
+  it('maps the retired ingestion wire format to the langfuse target', () => {
+    getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: true, baseUrl: 'http://lf', publicKey: 'p', secretKey: 's', format: 'langfuse' } } })
+    expect(resolveObservability().format).toBe('langfuse')
   })
 
   it('degrades to disabled when baseUrl or secret is missing', () => {
@@ -53,9 +60,18 @@ describe('resolveObservability', () => {
     expect(resolveObservability().enabled).toBe(false)
   })
 
-  it('honors the otlp format selection', () => {
+  it('honors the otlp and langsmith target selections', () => {
     getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: true, baseUrl: 'http://ls', publicKey: 'p', secretKey: 's', format: 'otlp' } } })
     expect(resolveObservability().format).toBe('otlp')
+    getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: true, baseUrl: 'http://ls', publicKey: 'p', secretKey: 's', format: 'langsmith' } } })
+    expect(resolveObservability().format).toBe('langsmith')
+  })
+
+  it('skips the app lookup entirely when no observability config exists', () => {
+    getConfigMock.mockReturnValue({})
+    overridesByApp.current.set('dh-1', true)
+    expect(resolveObservability('dh-1').enabled).toBe(false)
+    expect(getAppManagerMock).not.toHaveBeenCalled()
   })
 
   it('digital-human override ON beats a global OFF', () => {

@@ -1,14 +1,16 @@
 # Langfuse / OTLP Observability
 
 Halo can export every AI turn — prompt, reply, tool calls, token usage — to an
-observability backend. The primary target is **Langfuse** (self-hosted or
-cloud); a secondary **OTLP/HTTP** channel reaches LangSmith and any
-OTLP-compatible collector.
+observability backend. The export targets are **Langfuse v4** (OTLP, default),
+a **generic OTLP/HTTP collector**, and **LangSmith**; exactly one target is
+active at a time (the setting selects the destination, not parallel channels).
+The legacy Langfuse v3 JSON ingestion API was retired upstream in Nov 2026 and
+is not implemented.
 
 > Privacy: enabling this sends the full content of conversations and tool
 > calls — including code, file contents, and any secrets they mention — to the
-> configured third-party service. The settings UI asks for confirmation before
-> the first enable.
+> configured third-party service. The settings UI asks for confirmation on
+> every enable; there is no usage-only mode yet.
 
 ## Settings
 
@@ -19,25 +21,29 @@ OTLP-compatible collector.
 | Enable | Master switch, default off. Applies to new turns. |
 | Base URL | Langfuse host (e.g. `https://cloud.langfuse.com` or a self-hosted installation) or an OTLP host (e.g. `https://api.smith.langchain.com`). |
 | Public Key | Langfuse `pk-lf-...`. In OTLP format it is sent as the `Langsmith-Project` header (project name). |
-| Secret Key | Langfuse `sk-lf-...` or LangSmith `lsv2_...`. Encrypted at rest (`gmcred:v2:`); masked to `***` on remote-output paths (HTTP), while the desktop renderer reads it back in plaintext per the existing credential convention so it stays editable; diagnostics show at most the public key's first 8 characters. |
-| Wire format | `Langfuse Ingestion API` (default) or `OTLP / HTTP`. |
+| Secret Key | Langfuse `sk-lf-...` or LangSmith `lsv2_...`. Encrypted at rest (`gmcred:v2:`) when `credentialAtRestSafe` is on; masked to `***` on remote-output paths (HTTP), while the desktop renderer reads it back in plaintext per the existing credential convention so it stays editable; diagnostics show at most the public key's first 8 characters. |
+| Export target | `Langfuse` (v4 OTLP, default), `Generic OTLP / HTTP collector`, or `LangSmith`. |
 
 **Scope**: digital-human override > global > off. Each digital human can
 follow the global switch, force reporting on, or force it off
 (its settings → Advanced). Connection fields are global only. Turning a
-digital human on asks the same privacy confirmation as the global switch.
-The enable toggle itself is guarded: without a Base URL, Secret Key (and
-Public Key for the ingestion format) it refuses with an inline hint instead
-of silently skipping every turn.
+digital human on asks the same privacy confirmation the global switch asks on
+every enable (there is deliberately no persisted acknowledgement — each
+off→on re-confirms). The enable toggle and Save are guarded: without a Base
+URL, Secret Key (and Public Key for the Langfuse target; plain `http://` is
+refused off-loopback) they refuse with an inline hint instead of silently
+skipping every turn.
 
 ## Architecture
 
 ```
 engine adapters (already normalized to CC frames)
-  → [A] observability/observer.ts        (engine-agnostic; one implementation)
-  → [B] observability/model.ts           (normalized trace/generation/tool-call)
-  → [C] observability/langfuse-exporter.ts  (default; Ingestion API)
-        observability/otlp-exporter.ts    (optional second channel; OTLP/JSON)
+  → observability/observer.ts      (engine-agnostic; one implementation)
+  → observability/model.ts         (normalized trace/generation/tool-call)
+  → observability/exporter.ts      (factory; one target active at a time)
+      ├─ langfuse-exporter.ts      (Langfuse v4 OTLP)
+      ├─ otlp-exporter.ts          (generic OTLP/HTTP, or the LangSmith variant)
+      └─ queued-exporter.ts        (shared bounded retry queue)
 ```
 
 The tap lives in `processStream` (`stream-processor.ts`), the single point
@@ -50,7 +56,7 @@ adapter's normalized frames flow through the pipeline unchanged. Engine-native
 telemetry (e.g. Claude Code's OTEL) remains a possible future acceleration
 channel, never the primary path.
 
-### Normalized model ([B])
+### Normalized model
 
 - **Trace** — one user turn: name (answer's first line, else the question's),
   start/end, input, output, session id, metadata.
@@ -58,17 +64,17 @@ channel, never the primary path.
   engine exposes it), usage `{input, output, total, cacheRead?, cacheCreation?}`.
 - **ToolCall** — one tool execution, parented to its generation: name, input,
   output, duration, error flag.
-- Every trace carries `engine`, `engineVersion`, `appId`, `spaceId`, `channel`
-  in metadata, plus `status` (`ok` / `aborted` / `interrupted` / `quiet`)
-  recording how the turn ended. The `engine` field is the key filter for
-  triage.
+- Traces carry `engine` and `spaceId` in metadata on every export, plus
+  `status` (`ok` / `aborted` / `interrupted` / `quiet`) recording how the turn
+  ended; `engineVersion`, `appId` and `channel` are added when known. The
+  `engine` field is the key filter for triage.
 
 Missing information is left absent, never fabricated (code comments carry the
 same contract): no usage reported → no `usage` field (never zeros); no tool
 input → name and status only; engines that only produce whole-turn output get
 exactly one generation covering the turn.
 
-### Reliability contract ([C])
+### Delivery contract
 
 Learned from production pitfalls, encoded and unit-tested:
 
@@ -105,19 +111,24 @@ What the normalized stream currently carries per engine:
 New engines (e.g. pi) appear here with whatever their normalized frames carry;
 no adapter change is needed for reporting.
 
-## OTLP / LangSmith notes
+## Export targets
 
-- Endpoint: `POST {baseUrl}/otel/v1/traces`, headers `x-api-key: <secretKey>`
-  and `Langsmith-Project: <publicKey or "default">`, body OTLP/JSON.
-- The project named by the header is auto-created on first ingest.
-- Verified against LangSmith (2026-12): first delivery answers 200; an
-  identical redelivery answers **409** ("duplicate run create"), which is the
-  ingest layer's proof the trace was stored. Note that on current LangSmith,
-  OTLP-ingested spans are not returned by the classic `GET /api/v1/runs` REST
-  API — visual confirmation is in the LangSmith UI (project → Traces).
-- A live smoke test ships at
-  `tests/unit/services/agent/observability/langsmith-live.test.ts`, skipped
-  unless `OBSERVABILITY_LIVE=1`; credentials come from the environment only.
+- **Langfuse v4 (default)**: `POST {baseUrl}/api/public/otel/v1/traces` with
+  `x-langfuse-ingestion-version: 4`; `Authorization: Basic base64(publicKey:secretKey)`
+  (project derived from the key pair) or `Bearer <secretKey>` when only a
+  secret key is set. Generation spans carry the `gen_ai.*` core attributes
+  v4 surfaces as generations; cache detail rides `halo.usage.*`.
+- **Generic OTLP / HTTP**: `POST {baseUrl}/v1/traces`, no vendor headers —
+  any OTLP/HTTP collector.
+- **LangSmith**: `POST {baseUrl}/otel/v1/traces`, headers `x-api-key: <secretKey>`
+  and `Langsmith-Project: <publicKey or "default">`. Verified (2026-12):
+  first delivery answers 200, an identical redelivery **409** — the ingest
+  layer's proof the trace stored. On current LangSmith, OTLP spans are not
+  returned by the classic runs REST API; visual confirmation is in the UI.
+- Live smoke tests ship at
+  `tests/unit/services/agent/observability/langfuse-live.test.ts` and
+  `langsmith-live.test.ts`, skipped unless `OBSERVABILITY_LIVE=1`;
+  credentials come from the environment only.
 
 ## What leaves Halo (worked example)
 

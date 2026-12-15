@@ -21,7 +21,10 @@ export interface ResolvedObservability {
 
 /** Read a digital human's observability override: true/false, undefined = inherit global. */
 function readOverride(appId: string): boolean | undefined {
-  const app = getAppManager()?.getSkillRecord(appId)
+  // getApp is the general accessor — getSkillRecord only returns skill-type
+  // records, which would silently ignore every digital-human (automation)
+  // override.
+  const app = getAppManager()?.getApp(appId)
   return app?.userOverrides?.observabilityEnabled
 }
 
@@ -38,17 +41,26 @@ function readOverride(appId: string): boolean | undefined {
 export function resolveObservability(appId?: string): ResolvedObservability {
   const config = getConfig().observability?.langfuse ?? null
   let enabled = config?.enabled === true
-  if (appId) {
+  // The app lookup hits the app store (SQLite): skip it entirely when no
+  // observability config exists — nothing can be enabled anyway.
+  if (appId && config) {
     const override = readOverride(appId)
     if (override !== undefined) enabled = override
   }
-  const format: ObservabilityFormat = config?.format === 'otlp' ? 'otlp' : 'ingestion'
+  const rawFormat = config?.format
+  // 'ingestion' was the pre-v4 wire format; it now means the Langfuse target.
+  const format: ObservabilityFormat = rawFormat === 'otlp' || rawFormat === 'langsmith' ? rawFormat : 'langfuse'
   if (!enabled) return { enabled: false, config, format }
   const baseUrl = config?.baseUrl?.trim().replace(/\/+$/, '')
   const secretKey = config?.secretKey
   if (!baseUrl || !secretKey) {
     console.warn('[Observability] Enabled but baseUrl/secretKey missing — turn reporting skipped')
     return { enabled: false, config, format }
+  }
+  if (format === 'langfuse' && !config?.publicKey) {
+    // Basic (pk:sk) auth derives the project from the key pair; without a
+    // public key we fall back to Bearer and the server may not resolve it.
+    console.warn('[Observability] Langfuse target without a public key — falling back to Bearer auth')
   }
   return { enabled: true, config, format }
 }

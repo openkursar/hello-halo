@@ -1110,6 +1110,7 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
                   return (
                     <button
                       key={opt.value}
+                      aria-pressed={active}
                       onClick={() => void choose()}
                       className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
                         active
