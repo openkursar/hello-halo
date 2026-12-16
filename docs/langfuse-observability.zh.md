@@ -18,7 +18,7 @@ Halo 可以把每个 AI 回合——提问、回答、工具调用、token 用�
 | 启用 | 总开关，默认关。仅作用于新的回合。 |
 | Base URL | Langfuse 地址（如 `https://cloud.langfuse.com` 或自建实例）、OTLP 采集器地址，或 LangSmith 地址。非 loopback 的纯 `http://` 会被拒绝。 |
 | Public Key | Langfuse `pk-lf-...`；在 LangSmith 目标下作为项目名发送。 |
-| Secret Key | Langfuse `sk-lf-...` 或 LangSmith `lsv2_...`。`credentialAtRestSafe` 开启时静态加密存储（`gmcred:v2:`）；对远端输出路径（HTTP）脱敏为 `***`，桌面端按既有凭据惯例以明文回读以便编辑；日志最多显示 public key 前 8 位。 |
+| Secret Key | Langfuse `sk-lf-...` 或 LangSmith `lsv2_...`；通用 OTLP 目标无需填写（采集器可以不启用认证）。`credentialAtRestSafe` 开启时静态加密存储（`gmcred:v2:`）；对远端输出路径（HTTP）脱敏为 `***`，桌面端按既有凭据惯例以明文回读以便编辑；日志最多显示 public key 前 8 位。 |
 | 导出目标 | `Langfuse`（v4 OTLP，默认）、`Generic OTLP / HTTP collector`、`LangSmith`。 |
 
 **生效范围**：数字人级 > 全局 > 不启用。每个数字人可在自身设置 → 高级中

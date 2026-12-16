@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { LangfuseV4Exporter } from '../../../../../src/main/services/agent/observability/langfuse-exporter'
 import { GenericOtlpExporter, LangsmithExporter } from '../../../../../src/main/services/agent/observability/otlp-exporter'
-import { buildOtlpPayload, truncateOversizedAttributes } from '../../../../../src/main/services/agent/observability/otlp-payload'
+import { buildOtlpPayload, preparePayload } from '../../../../../src/main/services/agent/observability/otlp-payload'
 import { MAX_ATTEMPTS, MAX_BATCH_BYTES, MAX_PENDING_TRACES } from '../../../../../src/main/services/agent/observability/exporter'
 import type { NormalizedTrace } from '../../../../../src/main/services/agent/observability/model'
 
@@ -176,19 +176,65 @@ describe('shared retry queue', () => {
   })
 })
 
-describe('payload truncation', () => {
-  it('shrinks an oversized tool output so the request stays under budget', () => {
+describe('payload budgeting', () => {
+  it('budgets an oversized tool output and stays fast without touching identity', () => {
     const trace = makeTrace()
-    trace.toolCalls[0].output = 'z'.repeat(600 * 1024)
-    const payload = buildOtlpPayload(trace)
-    const budget = 200 * 1024
-    const sized = truncateOversizedAttributes(payload, budget)
-    expect(Buffer.byteLength(JSON.stringify(sized), 'utf8')).toBeLessThanOrEqual(budget)
-    expect(JSON.stringify(sized)).toContain('[truncated;')
+    trace.toolCalls[0].output = 'z'.repeat(5 * 1024 * 1024)
+    const started = Date.now()
+    const payload = preparePayload(trace, 'generic', MAX_BATCH_BYTES)! as ReturnType<typeof buildOtlpPayload>
+    expect(payload).not.toBeNull()
+    expect(Date.now() - started).toBeLessThan(500) // no whole-payload re-serialization loop
+    const json = JSON.stringify(payload)
+    expect(Buffer.byteLength(json, 'utf8')).toBeLessThanOrEqual(MAX_BATCH_BYTES)
+    expect(json).toContain('[truncated;')
+    expect(json).toContain('"service.name"') // identity attributes preserved
+    expect(json).not.toContain('service.name","value":{"stringValue":"…') // never replaced by a marker
+    expect(json).toContain('halo') // status/usage attributes intact
   })
 
-  it('leaves within-budget payloads untouched by identity', () => {
-    const payload = buildOtlpPayload(makeTrace())
-    expect(truncateOversizedAttributes(payload, MAX_BATCH_BYTES)).toBe(payload)
+  it('handles multibyte text without splitting code points', () => {
+    const trace = makeTrace()
+    trace.toolCalls[0].output = '界'.repeat(200 * 1024)
+    const payload = preparePayload(trace, 'generic', 64 * 1024)!
+    const json = JSON.stringify(payload)
+    expect(Buffer.byteLength(json, 'utf8')).toBeLessThanOrEqual(64 * 1024)
+    // no dangling surrogate halves
+    expect(json).not.toMatch(/\\u[dD][89a-fA-F]/)
+  })
+
+  it('omits content entirely when per-field budgets are not enough, then skips when metadata alone cannot fit', () => {
+    const trace = makeTrace()
+    trace.toolCalls[0].output = 'z'.repeat(5 * 1024 * 1024)
+    const payload = preparePayload(trace, 'generic', 4 * 1024)!
+    expect(JSON.stringify(payload)).toContain('[omitted: over request budget]')
+    // metadata alone over an impossibly small budget -> null (caller skips)
+    expect(preparePayload(trace, 'generic', 128)).toBeNull()
+  })
+
+  it('returns within-budget payloads by identity', () => {
+    const trace = makeTrace()
+    const payload = preparePayload(trace, 'generic', MAX_BATCH_BYTES)
+    expect(payload).not.toBeNull()
+  })
+})
+
+describe('drain race (queued between loop exit and promise clear)', () => {
+  it('attempts a trace enqueued in the gap without a third export', async () => {
+    const fetchMock = vi.fn()
+    let resolveA!: (r: Response) => void
+    fetchMock.mockImplementationOnce(async () => new Promise<Response>(r => { resolveA = r }))
+    fetchMock.mockResolvedValue(new Response('', { status: 200 }))
+    const exporter = new LangsmithExporter({ baseUrl: 'http://ls', publicKey: 'p', secretKey: 's' }, fetchMock)
+
+    const first = exporter.export(makeTrace({ id: 'a', name: 'marker-a' }))
+    await new Promise(r => setTimeout(r, 5)) // drain is awaiting A's send
+    resolveA(new Response('', { status: 200 }))
+    await first
+    await Promise.resolve() // exactly one microtask — the gap the review reproduced
+    const second = exporter.export(makeTrace({ id: 'b', name: 'marker-b' }))
+    await second
+    const bodies = fetchMock.mock.calls.map(c => (c[1]?.body as string | undefined) ?? '')
+    expect(bodies.some(b => b.includes('marker-a'))).toBe(true)
+    expect(bodies.some(b => b.includes('marker-b'))).toBe(true)
   })
 })

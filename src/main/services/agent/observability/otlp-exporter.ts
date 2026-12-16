@@ -18,7 +18,7 @@
 import type { LangfuseObservabilityConfig } from '../../../../shared/types/observability'
 import type { NormalizedTrace } from './model'
 import { FETCH_TIMEOUT_MS, MAX_BATCH_BYTES, QueuedExporter } from './queued-exporter'
-import { buildOtlpPayload, truncateOversizedAttributes } from './otlp-payload'
+import { preparePayload } from './otlp-payload'
 
 abstract class OtlpHttpExporter extends QueuedExporter {
   constructor(
@@ -35,13 +35,17 @@ abstract class OtlpHttpExporter extends QueuedExporter {
   protected abstract endpoint(): string
   protected abstract headers(): Record<string, string>
 
-  protected async send(trace: NormalizedTrace): Promise<boolean> {
-    const payload = truncateOversizedAttributes(buildOtlpPayload(trace, 'generic'), MAX_BATCH_BYTES)
+  protected prepare(trace: NormalizedTrace): unknown {
+    return preparePayload(trace, 'generic')
+  }
+
+  protected async send(trace: NormalizedTrace, prepared: unknown): Promise<boolean> {
+    if (prepared === null) return true // unshippable size: skip is terminal
     try {
       const response = await this.fetchImpl(this.endpoint(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...this.headers() },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(prepared),
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       })
       if (response.status < 200 || response.status >= 300) {

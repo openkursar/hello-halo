@@ -61,7 +61,7 @@ import { setConversationInteropFactory } from '../services/agent/toolsets/broker
 import { followOrganizationSignIn, getAISourceManager, startGroupRouting, watchListedSources } from '../services/ai-sources'
 import { setRequestCredentialResolver } from '../openai-compat-router'
 import { initSpaceMemoryConsolidation, disposeSpaceMemoryConsolidation } from '../services/memory-consolidation'
-import { disposeExporter } from '../services/agent/observability/exporter'
+import { disposeExporter } from '../services/agent'
 import { markExtendedServicesReady } from './state'
 import { getMainWindow, sendToRenderer } from '../foundation/window.service'
 import { initializeHealthSystem, setSessionCleanupFn } from '../services/health'
@@ -1856,9 +1856,13 @@ export async function cleanupExtendedServices(): Promise<void> {
     disposeConversationInterop()
     disposeSpaceMemoryConsolidation()
 
-    // Observability: flush pending turn exports (best effort, bounded by the
-    // per-request timeout) so an accepted-but-unconfirmed trace is not lost.
-    await disposeExporter().catch(error => console.error('[Bootstrap] Observability shutdown failed:', error))
+    // Observability: flush pending turn exports best-effort with a short
+    // total bound — the app has a ~5s quit budget, and unrelated teardown
+    // must not serialize behind up to 50 serialized network requests.
+    await Promise.race([
+      disposeExporter().catch(error => console.error('[Bootstrap] Observability shutdown failed:', error)),
+      new Promise(resolve => setTimeout(resolve, 3_000)),
+    ])
 
     // Team: Tear down the service + runtime accessor and the data layer before
     // the App Manager goes away (the service holds an App Manager reference).

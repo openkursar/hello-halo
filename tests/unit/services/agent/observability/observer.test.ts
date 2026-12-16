@@ -458,3 +458,69 @@ describe('usage accounting (shared parser semantics)', () => {
     expect(trace.generations[0].output).toBe('real answer')
   })
 })
+
+describe('round-4 boundary behavior', () => {
+  it('enriches a streamed tool that captured no input when the aggregate carries it (dsh fallback)', async () => {
+    const obs = createTurnObserver({ spaceId: 's', conversationId: 'c', engineId: 'dsh', displayModel: 'm' })
+    obs.onFrame({ type: 'system', subtype: 'init', session_id: 's1' })
+    obs.onFrame({ type: 'stream_event', event: { type: 'message_start', message: { id: 'step-1', model: 'm' } } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu-1', name: 'todo' } } })
+    obs.onFrame({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } })
+    // The aggregate envelope arrives with the full input the stream never delta'd.
+    obs.onFrame({ type: 'assistant', message: { id: 'agg-1', content: [{ type: 'tool_use', id: 'tu-1', name: 'todo', input: { todos: [] } }] } })
+    obs.onFrame({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu-1', content: 'done', is_error: false }] } })
+    obs.onFrame({ type: 'result', subtype: 'success' })
+    obs.onTurnEnd({ finalContent: '' })
+    await flushed()
+    const trace = lastTrace()
+    expect(trace.toolCalls).toHaveLength(1) // enriched, not duplicated
+    expect(trace.toolCalls[0].input).toEqual({ todos: [] })
+    expect(trace.toolCalls[0].output).toBe('done')
+  })
+
+  it('records an error thought after partial output as interrupted, not ok', async () => {
+    const obs = createTurnObserver({ spaceId: 's', conversationId: 'c', engineId: 'halo', displayModel: 'm' })
+    obs.onFrame({ type: 'system', subtype: 'init', session_id: 's1' })
+    obs.onFrame({ type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'partial work' }] } })
+    obs.onFrame({ type: 'result', subtype: 'success' })
+    obs.onTurnEnd({ finalContent: 'partial work', hasErrorThought: true })
+    await flushed()
+    expect(lastTrace().metadata.status).toBe('interrupted')
+  })
+
+  it('binds the turn start at the first frame, not construction (idle wait excluded)', async () => {
+    const obs = createTurnObserver({ spaceId: 's', conversationId: 'c', engineId: 'halo', displayModel: 'm' })
+    const before = Date.now()
+    await new Promise(r => setTimeout(r, 60)) // idle wait between construction and turn
+    const turnStart = Date.now()
+    obs.onFrame({ type: 'system', subtype: 'init', session_id: 's1' })
+    obs.onFrame({ type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'hi' }] } })
+    obs.onFrame({ type: 'result', subtype: 'success' })
+    obs.onTurnEnd({ finalContent: 'hi' })
+    await flushed()
+    const trace = lastTrace()
+    expect(before).toBeLessThanOrEqual(Date.parse(trace.startedAt))
+    expect(Date.parse(trace.startedAt)).toBeGreaterThanOrEqual(turnStart - 5) // idle excluded
+  })
+
+  it('resolves the digital-human owner for every supported chat key shape', async () => {
+    const cases: Array<[string, string, string | undefined]> = [
+      ['app-chat:dh-9', 'dh-9', 'native'],                    // native default
+      ['app-chat:dh-9:wecom:direct:room-1', 'dh-9', 'wecom'], // IM channel
+      ['app-chat:dh-9:team:direct:lead-1', 'dh-9', 'team'],   // team channel
+    ]
+    for (const [conversationId, appId, channel] of cases) {
+      exporterExport.mockClear()
+      const obs = createTurnObserver({ spaceId: 's', conversationId, engineId: 'halo', displayModel: 'm' })
+      obs.onFrame({ type: 'system', subtype: 'init', session_id: 's1' })
+      obs.onFrame({ type: 'assistant', message: { id: `m-${appId}`, content: [{ type: 'text', text: 'ok' }] } })
+      obs.onFrame({ type: 'result', subtype: 'success' })
+      obs.onTurnEnd({ finalContent: 'ok' })
+      await flushed()
+      expect(resolveMock).toHaveBeenCalledWith(appId)
+      const trace = exporterExport.mock.calls.at(-1)![0] as NormalizedTrace
+      expect(trace.metadata.appId).toBe(appId)
+      expect(trace.metadata.channel).toBe(channel)
+    }
+  })
+})

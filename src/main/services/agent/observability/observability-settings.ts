@@ -9,7 +9,8 @@
  * the Apps layer at startup).
  */
 
-import { getConfig } from '../../../foundation/config.service'
+import { statSync } from 'node:fs'
+import { getConfig, getConfigPath } from '../../../foundation/config.service'
 import { getAppManager } from '../../app-bridge'
 import type { LangfuseObservabilityConfig, ObservabilityFormat } from '../../../../shared/types/observability'
 
@@ -38,8 +39,25 @@ function readOverride(appId: string): boolean | undefined {
  * credentials; this path is the backstop for every other writer (HTTP API,
  * hand-edited config files).
  */
+/** Config snapshot cached by file mtime+size: no repeated read/parse/decrypt per turn. */
+let configSnapshot: { mtimeMs: number; size: number; value: ReturnType<typeof getConfig> } | null = null
+
+function getConfigCached(): ReturnType<typeof getConfig> {
+  try {
+    const stats = statSync(getConfigPath())
+    if (configSnapshot && configSnapshot.mtimeMs === stats.mtimeMs && configSnapshot.size === stats.size) {
+      return configSnapshot.value
+    }
+    const value = getConfig()
+    configSnapshot = { mtimeMs: stats.mtimeMs, size: stats.size, value }
+    return value
+  } catch {
+    return getConfig()
+  }
+}
+
 export function resolveObservability(appId?: string): ResolvedObservability {
-  const config = getConfig().observability?.langfuse ?? null
+  const config = getConfigCached().observability?.langfuse ?? null
   let enabled = config?.enabled === true
   // The app lookup hits the app store (SQLite): skip it entirely when no
   // observability config exists — nothing can be enabled anyway.
@@ -53,8 +71,10 @@ export function resolveObservability(appId?: string): ResolvedObservability {
   if (!enabled) return { enabled: false, config, format }
   const baseUrl = config?.baseUrl?.trim().replace(/\/+$/, '')
   const secretKey = config?.secretKey
-  if (!baseUrl || !secretKey) {
-    console.warn('[Observability] Enabled but baseUrl/secretKey missing — turn reporting skipped')
+  // A generic OTLP collector may not use authentication at all — only the
+  // vendor targets require a secret. Base URL is required for every target.
+  if (!baseUrl || (format !== 'otlp' && !secretKey)) {
+    console.warn('[Observability] Enabled but required connection fields missing — turn reporting skipped')
     return { enabled: false, config, format }
   }
   if (format === 'langfuse' && !config?.publicKey) {

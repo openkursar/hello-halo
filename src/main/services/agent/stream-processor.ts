@@ -359,31 +359,38 @@ export async function processStream(params: ProcessStreamParams): Promise<Stream
   params.abortController.signal.addEventListener('abort', settle)
   params.sessionSignal?.addEventListener('abort', settle)
 
-  // Observability tap: creates a shared no-op observer when disabled, so the
-  // per-frame call in the loop costs nothing unless a turn will actually be
-  // reported. Owned here so a thrown stream still exports its partial turn.
-  // Guarded: an observability failure must never break a conversation.
-  let observability: TurnObserver = { onFrame: () => undefined, onTurnEnd: () => undefined }
-  try {
-    observability = createTurnObserver({
-      spaceId: params.spaceId,
-      conversationId: params.conversationId,
-      engineId: params.engineId,
-      displayModel: params.displayModel,
-      ...(typeof params.messageContent === 'string' ? { messageContent: params.messageContent } : {}),
-    })
-  } catch (error) {
-    console.warn(`[Agent][${params.conversationId}] Observability unavailable for this stream:`, error)
+  // Observability tap, created LAZILY at the turn's first frame: a resident
+  // consumer blocks inside stream() between turns, so constructing here
+  // would bind settings, destination and start time to the idle wait. The
+  // observer is created on first frame (the real turn boundary), shared
+  // no-op when disabled; a failure must never break the conversation.
+  const obsRef: { current: TurnObserver | null } = { current: null }
+  const turnObserver = (): TurnObserver => {
+    if (!obsRef.current) {
+      try {
+        obsRef.current = createTurnObserver({
+          spaceId: params.spaceId,
+          conversationId: params.conversationId,
+          engineId: params.engineId,
+          displayModel: params.displayModel,
+          ...(typeof params.messageContent === 'string' ? { messageContent: params.messageContent } : {}),
+        })
+      } catch (error) {
+        console.warn(`[Agent][${params.conversationId}] Observability unavailable for this stream:`, error)
+        obsRef.current = { onFrame: () => undefined, onTurnEnd: () => undefined }
+      }
+    }
+    return obsRef.current
   }
 
   try {
-    const result = await consumeStream(params, deltas, callTelemetry, observability)
+    const result = await consumeStream(params, deltas, callTelemetry, turnObserver)
     return params.engineId ? { ...result, engineId: params.engineId } : result
   } catch (error) {
     // A turn that died mid-stream is still reported (interrupted) — the
     // observer is best-effort and must never mask the original error.
     try {
-      observability.onTurnEnd({ finalContent: '', isInterrupted: true })
+      obsRef.current?.onTurnEnd({ finalContent: '', isInterrupted: true })
     } catch (observabilityError) {
       console.warn(`[Agent][${params.conversationId}] Observability turn-end failed:`, observabilityError)
     }
@@ -400,8 +407,13 @@ async function consumeStream(
   params: ProcessStreamParams,
   deltas: DeltaCoalescer,
   callTelemetry: ModelCallTelemetry,
-  observability: TurnObserver,
+  getObserver: () => TurnObserver,
 ): Promise<StreamResult> {
+  // Lazily bound at the turn's first frame (the accessor defers settings,
+  // destination and start time to the real turn boundary); reused for the
+  // turn-end report so an in-progress snapshot stays consistent.
+  const obsRef: { current: TurnObserver | null } = { current: null }
+  const turnObserver = (): TurnObserver => (obsRef.current ??= getObserver())
   const {
     v2Session,
     sessionState,
@@ -666,7 +678,7 @@ async function consumeStream(
     // Observability sees every frame, including drain frames, before any
     // handling; it never throws, and its export fires after the turn ends.
     try {
-      observability.onFrame(sdkMessage)
+      turnObserver().onFrame(sdkMessage)
     } catch (observabilityError) {
       if (!observabilityFrameWarned) {
         observabilityFrameWarned = true
@@ -1548,10 +1560,11 @@ async function consumeStream(
   // Observability: report the finished turn (fire-and-forget inside the
   // observer; failures retry in the exporter and never reach this path).
   try {
-    observability.onTurnEnd({
+    obsRef.current?.onTurnEnd({
       finalContent: result.finalContent,
       wasAborted: result.wasAborted,
       isInterrupted: result.isInterrupted,
+      hasErrorThought: result.hasErrorThought,
       endedQuietly: result.endedQuietly,
     })
   } catch (observabilityError) {

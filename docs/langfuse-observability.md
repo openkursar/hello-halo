@@ -21,7 +21,7 @@ is not implemented.
 | Enable | Master switch, default off. Applies to new turns. |
 | Base URL | Langfuse host (e.g. `https://cloud.langfuse.com` or a self-hosted installation) or an OTLP host (e.g. `https://api.smith.langchain.com`). |
 | Public Key | Langfuse `pk-lf-...`. In OTLP format it is sent as the `Langsmith-Project` header (project name). |
-| Secret Key | Langfuse `sk-lf-...` or LangSmith `lsv2_...`. Encrypted at rest (`gmcred:v2:`) when `credentialAtRestSafe` is on; masked to `***` on remote-output paths (HTTP), while the desktop renderer reads it back in plaintext per the existing credential convention so it stays editable; diagnostics show at most the public key's first 8 characters. |
+| Secret Key | Langfuse `sk-lf-...` or LangSmith `lsv2_...`. Not required for the generic OTLP target (a collector may not use authentication). Encrypted at rest (`gmcred:v2:`) when `credentialAtRestSafe` is on; masked to `***` on remote-output paths (HTTP), while the desktop renderer reads it back in plaintext per the existing credential convention so it stays editable; diagnostics show at most the public key's first 8 characters. |
 | Export target | `Langfuse` (v4 OTLP, default), `Generic OTLP / HTTP collector`, or `LangSmith`. |
 
 **Scope**: digital-human override > global > off. Each digital human can

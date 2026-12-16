@@ -22,7 +22,7 @@
 import type { LangfuseObservabilityConfig } from '../../../../shared/types/observability'
 import type { NormalizedTrace } from './model'
 import { FETCH_TIMEOUT_MS, MAX_BATCH_BYTES, QueuedExporter } from './queued-exporter'
-import { buildOtlpPayload, truncateOversizedAttributes } from './otlp-payload'
+import { preparePayload } from './otlp-payload'
 
 export class LangfuseV4Exporter extends QueuedExporter {
   readonly kind = 'langfuse' as const
@@ -47,8 +47,12 @@ export class LangfuseV4Exporter extends QueuedExporter {
     return `Bearer ${this.config.secretKey ?? ''}`
   }
 
-  protected async send(trace: NormalizedTrace): Promise<boolean> {
-    const payload = truncateOversizedAttributes(buildOtlpPayload(trace, 'langfuse-v4'), MAX_BATCH_BYTES)
+  protected prepare(trace: NormalizedTrace): unknown {
+    return preparePayload(trace, 'langfuse-v4')
+  }
+
+  protected async send(trace: NormalizedTrace, prepared: unknown): Promise<boolean> {
+    if (prepared === null) return true // unshippable size: skip is terminal, see preparePayload
     const response = await this.fetchImpl(`${this.baseUrl}/api/public/otel/v1/traces`, {
       method: 'POST',
       headers: {
@@ -56,7 +60,7 @@ export class LangfuseV4Exporter extends QueuedExporter {
         Authorization: this.authHeader(),
         'x-langfuse-ingestion-version': '4',
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(prepared),
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     })
     if (response.status < 200 || response.status >= 300) {

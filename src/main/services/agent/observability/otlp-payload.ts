@@ -126,40 +126,68 @@ export function buildOtlpPayload(trace: NormalizedTrace, attributeStyle: Attribu
 }
 
 /**
- * Truncate oversized string attribute values in-place (returns a possibly
- * new payload) so one giant tool result can never exceed a destination's
- * request ceiling and lose the whole turn.
+ * Payload budgeting. Content fields (input/output/thinking) are budgeted
+ * FIRST, per field, without repeatedly serializing the whole payload —
+ * identity, status and usage attributes are never touched. The final UTF-8
+ * byte limit is enforced once before POST; if the payload is still over
+ * budget after content is omitted, preparation fails and the sender skips
+ * the turn with a diagnostic instead of emitting an oversized request.
  */
-export function truncateOversizedAttributes(payload: Record<string, unknown>, budgetBytes: number): Record<string, unknown> {
-  const size = Buffer.byteLength(JSON.stringify(payload), 'utf8')
-  if (size <= budgetBytes) return payload
-  const cloned = JSON.parse(JSON.stringify(payload)) as typeof payload
-  const walk = (value: unknown): boolean => {
-    if (!value || typeof value !== 'object') return false
-    if (Array.isArray(value)) {
-      for (const item of value) if (walk(item)) return true
-      return false
-    }
-    const record = value as Record<string, unknown>
-    if (typeof record.stringValue === 'string' && record.stringValue.length > 0) {
-      const text = record.stringValue
-      const marker = (kept: number) => `…[truncated; ${text.length - kept} of ${text.length} chars dropped]`
-      let lo = 0
-      let hi = text.length
-      while (lo < hi) {
-        const mid = (lo + hi + 1) >> 1
-        record.stringValue = text.slice(0, mid) + marker(mid)
-        if (Buffer.byteLength(JSON.stringify(cloned), 'utf8') <= budgetBytes) lo = mid
-        else hi = mid - 1
+import { MAX_BATCH_BYTES } from './queued-exporter'
+
+const CONTENT_ATTRIBUTE_KEYS = new Set(['input', 'output', 'halo.thinking'])
+const PER_FIELD_BUDGET_BYTES = 1024 * 1024
+
+function utf8Slice(text: string, budget: number): string {
+  if (Buffer.byteLength(text, 'utf8') <= budget) return text
+  let lo = 0
+  let hi = text.length
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (Buffer.byteLength(text.slice(0, mid), 'utf8') <= budget) lo = mid
+    else hi = mid - 1
+  }
+  // Walk back to a code-point boundary so multibyte text never splits.
+  let cut = lo
+  while (cut > 0 && (text.charCodeAt(cut) & 0xdc00) === 0xdc00) cut--
+  return text.slice(0, cut)
+}
+
+interface AttributeEntry { key: string; value: { stringValue?: string } }
+interface SpanLike { attributes?: AttributeEntry[] }
+interface ResourceSpansLike { scopeSpans?: Array<{ spans?: SpanLike[] }> }
+
+/**
+ * Build and budget the OTLP payload for one turn. Returns null when the
+ * payload cannot be brought under the byte budget even after content
+ * omission (metadata alone too large) — the caller must skip, not POST.
+ */
+export function preparePayload(trace: NormalizedTrace, attributeStyle: AttributeStyle, budget: number = MAX_BATCH_BYTES): Record<string, unknown> | null {
+  const payload = buildOtlpPayload(trace, attributeStyle)
+  const spans = (payload.resourceSpans as ResourceSpansLike[]).flatMap(rs => rs.scopeSpans?.flatMap(ss => ss.spans ?? []) ?? [])
+  const contentAttrs: AttributeEntry[] = []
+  for (const span of spans) {
+    for (const entry of span.attributes ?? []) {
+      if (CONTENT_ATTRIBUTE_KEYS.has(entry.key) && typeof entry.value?.stringValue === 'string') {
+        contentAttrs.push(entry)
       }
-      record.stringValue = text.slice(0, lo) + marker(lo)
-      return Buffer.byteLength(JSON.stringify(cloned), 'utf8') <= budgetBytes
     }
-    return Object.values(record).some(v => walk(v))
   }
-  walk(cloned)
-  if (Buffer.byteLength(JSON.stringify(cloned), 'utf8') > budgetBytes) {
-    console.warn('[Observability] OTLP payload still over budget after truncation')
+  // Per-field budgeting, measured on the field alone — no whole-payload
+  // serialization inside the loop.
+  for (const entry of contentAttrs) {
+    const text = entry.value.stringValue!
+    if (Buffer.byteLength(text, 'utf8') > PER_FIELD_BUDGET_BYTES) {
+      entry.value.stringValue = `${utf8Slice(text, PER_FIELD_BUDGET_BYTES)}…[truncated; ${text.length} chars]`
+    }
   }
-  return cloned
+  if (Buffer.byteLength(JSON.stringify(payload), 'utf8') <= budget) return payload
+  // Over budget after per-field truncation: omit content fields entirely,
+  // keeping identity/status/usage intact.
+  for (const entry of contentAttrs) {
+    entry.value.stringValue = '…[omitted: over request budget]'
+  }
+  if (Buffer.byteLength(JSON.stringify(payload), 'utf8') <= budget) return payload
+  console.warn(`[Observability] Trace ${trace.id} over ${budget}B even with content omitted — skipping`)
+  return null
 }

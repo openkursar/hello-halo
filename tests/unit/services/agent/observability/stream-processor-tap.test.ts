@@ -142,3 +142,43 @@ describe('processStream observability tap', () => {
     expect(exporterExport).not.toHaveBeenCalled()
   })
 })
+
+describe('turn-boundary binding across a resident session', () => {
+  const FRAMES = [
+    { type: 'system', subtype: 'init', session_id: 'sess-1', model: 'test-model' },
+    { type: 'assistant', message: { id: 'm1', model: 'test-model', content: [{ type: 'text', text: 'answer' }] } },
+    { type: 'result', subtype: 'success', session_id: 'sess-1' },
+  ]
+
+  it('two turns with an idle interval: settings bind per turn, idle time excluded', async () => {
+    // Turn 1: enabled.
+    resolveMock.mockReturnValue({ enabled: true, config: { baseUrl: 'http://a', publicKey: 'pk', secretKey: 'sk' }, format: 'langfuse' })
+    let state = newState()
+    await run(state, FRAMES)
+    await new Promise(r => setTimeout(r, 0))
+    expect(exporterExport).toHaveBeenCalledTimes(1)
+    const firstTrace = exporterExport.mock.calls[0][0] as NormalizedTrace
+
+    // Idle wait — the consumer would block inside stream() here.
+    await new Promise(r => setTimeout(r, 60))
+
+    // Turn 2: settings switched OFF mid-idle — the next turn must be suppressed,
+    // and had the destination switched, only the new one would be used.
+    resolveMock.mockReturnValue({ enabled: false, config: null, format: 'langfuse' })
+    state = newState()
+    await run(state, FRAMES)
+    await new Promise(r => setTimeout(r, 0))
+    expect(exporterExport).toHaveBeenCalledTimes(1) // second turn suppressed
+
+    // Turn 3: re-enabled — exports again, with the turn bound at its own start.
+    resolveMock.mockReturnValue({ enabled: true, config: { baseUrl: 'http://b', publicKey: 'pk', secretKey: 'sk' }, format: 'langfuse' })
+    const turnStart = Date.now()
+    state = newState()
+    await run(state, FRAMES)
+    await new Promise(r => setTimeout(r, 0))
+    expect(exporterExport).toHaveBeenCalledTimes(2)
+    const thirdTrace = exporterExport.mock.calls[1][0] as NormalizedTrace
+    expect(Date.parse(thirdTrace.startedAt)).toBeGreaterThanOrEqual(turnStart - 5) // idle excluded
+    expect(Date.parse(thirdTrace.startedAt)).toBeGreaterThan(Date.parse(firstTrace.startedAt))
+  })
+})

@@ -58,6 +58,8 @@ export interface TurnEndInfo {
   finalContent: string
   wasAborted?: boolean
   isInterrupted?: boolean
+  /** A genuine failure thought (rate limit, provider error) — not an intentional stop. */
+  hasErrorThought?: boolean
   endedQuietly?: boolean
 }
 
@@ -161,9 +163,35 @@ function extractToolOutput(block: AnyRecord): string | undefined {
   return undefined
 }
 
+/** Memoized engine-version lookup: one probe per engine per process; unknown stays omitted. */
+const engineVersionMemo = new Map<string, string | null>()
+
+function enrichEngineVersion(trace: NormalizedTrace, engine: EngineId): Promise<void> {
+  const memoized = engineVersionMemo.get(engine)
+  if (memoized !== undefined) {
+    if (memoized) trace.metadata.engineVersion = memoized
+    return Promise.resolve()
+  }
+  return getEngineAvailability([engine]).then(availability => {
+    const version = availability[0]?.version || null
+    engineVersionMemo.set(engine, version)
+    if (version) trace.metadata.engineVersion = version
+  }).catch(() => {
+    engineVersionMemo.set(engine, null)
+  })
+}
+
 class RecordingObserver implements TurnObserver {
   private readonly traceId = randomUUID()
-  private readonly startedAt = new Date().toISOString()
+  // Bound at the turn's first frame, not when the reader starts waiting:
+  // a resident consumer blocks inside stream() between turns, and the idle
+  // wait must not count toward the turn's duration or settings snapshot.
+  private startedAt: string | null = null
+
+  /** Turn start: the first frame's time, falling back to 'now' for empty turns. */
+  private turnStart(): string {
+    return this.startedAt ?? (this.startedAt = new Date().toISOString())
+  }
   private idSeq = 0
   private inputParts: string[] = []
   private sessionId?: string
@@ -219,6 +247,7 @@ class RecordingObserver implements TurnObserver {
   }
 
   onFrame(msg: unknown): void {
+    if (this.startedAt === null) this.startedAt = new Date().toISOString()
     const frame = asRecord(msg)
     if (!frame || typeof frame.type !== 'string') return
     // Frames tagged with a parent tool call belong to a Task subagent's own
@@ -296,7 +325,7 @@ class RecordingObserver implements TurnObserver {
           // Attach at block start so streamed input deltas and the later tool_result both bind here.
           let gen = this.openGen
           if (!gen) {
-            gen = this.newGeneration(undefined, this.model ?? this.ctx.displayModel, this.startedAt)
+            gen = this.newGeneration(undefined, this.model ?? this.ctx.displayModel, this.turnStart())
             // A tool_use block with no message_start in sight (aggregate-only
             // engines): keep the call open so later blocks land in it too.
             this.openGen = gen
@@ -479,7 +508,14 @@ class RecordingObserver implements TurnObserver {
     for (const raw of content) {
       const block = asRecord(raw)
       if (!block || block.type !== 'tool_use') continue
-      if (typeof block.id === 'string' && block.id && this.toolByBlockId.has(block.id)) continue
+      if (typeof block.id === 'string' && block.id && this.toolByBlockId.has(block.id)) {
+        // The streamed block may have captured no argument deltas while the
+        // aggregate envelope carries the full input (dsh's fallback path) —
+        // enrich the existing tool instead of skipping it.
+        const existing = this.toolByBlockId.get(block.id)!
+        if (existing.input === undefined && block.input !== undefined) existing.input = block.input
+        continue
+      }
       const tool: NormalizedToolCall = {
         id: this.nextId('tool'),
         traceId: this.traceId,
@@ -504,7 +540,7 @@ class RecordingObserver implements TurnObserver {
       // Whole-turn usage with no per-call split anywhere: synthesize exactly one
       // generation covering the turn (the spec's no-rounding rule — this is a
       // faithful representation, not a fallback bug).
-      const gen = this.newGeneration(undefined, this.model ?? this.ctx.displayModel, this.startedAt)
+      const gen = this.newGeneration(undefined, this.model ?? this.ctx.displayModel, this.turnStart())
       gen.endedAt = this.resultEndedAt
       gen.usage = usage
     } else if (this.generations.length === 1 && usage && !this.generations[0].usage) {
@@ -514,7 +550,7 @@ class RecordingObserver implements TurnObserver {
       // attributed per call, so it stays unattributed rather than wrong.
       const lone = this.generations[0]
       lone.usage = usage
-      lone.startedAt = this.startedAt
+      lone.startedAt = this.turnStart()
       lone.endedAt ??= this.resultEndedAt
     }
   }
@@ -527,7 +563,7 @@ class RecordingObserver implements TurnObserver {
       this.openGen = null
     }
     // For the single-synthesized-generation case the generation spans the turn.
-    if (this.generations.length === 1 && this.generations[0].startedAt === this.startedAt) {
+    if (this.generations.length === 1 && this.generations[0].startedAt === this.turnStart()) {
       this.generations[0].endedAt ??= endedAt
     }
 
@@ -550,11 +586,12 @@ class RecordingObserver implements TurnObserver {
     // `source` ('agent' | 'app-chat') folds into channel when no finer channel exists;
     // an explicit override (e.g. automation runs) wins over the key derivation.
     const traceChannel = this.ctx.channel ?? channel ?? (source === 'app-chat' ? 'native' : undefined)
-    const status = info.endedQuietly ? 'quiet' : info.wasAborted ? 'aborted' : info.isInterrupted ? 'interrupted' : 'ok'
+    const failed = info.isInterrupted || info.hasErrorThought === true
+    const status = info.endedQuietly ? 'quiet' : info.wasAborted ? 'aborted' : failed ? 'interrupted' : 'ok'
     const trace: NormalizedTrace = {
       id: this.traceId,
       name,
-      startedAt: this.startedAt,
+      startedAt: this.turnStart(),
       endedAt,
       ...(input && { input }),
       ...(output && { output }),
@@ -573,15 +610,11 @@ class RecordingObserver implements TurnObserver {
     // Resolved once at turn start (createTurnObserver) — see the note there.
     const exporter = getExporter(this.resolved)
     if (!exporter) return
-    // engineVersion comes from the availability probe (async, cached) — enrich
-    // off the stream path; the export itself is already fire-and-forget.
+    // engineVersion: known version or omitted — a fresh external probe per
+    // turn just to enrich a trace is not worth it. Memoized per engine.
     const engine = this.ctx.engineId
     if (engine) {
-      void getEngineAvailability([engine]).then(availability => {
-        const version = availability[0]?.version
-        if (version) trace.metadata.engineVersion = version
-        void exporter.export(trace)
-      }).catch(() => { void exporter.export(trace) })
+      void enrichEngineVersion(trace, engine).then(() => exporter.export(trace))
     } else {
       void exporter.export(trace)
     }

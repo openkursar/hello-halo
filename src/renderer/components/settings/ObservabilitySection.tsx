@@ -35,31 +35,35 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
 
   const langfuse = config?.observability?.langfuse
   const enabled = langfuse?.enabled === true
-  const format: ObservabilityFormat = langfuse?.format === 'otlp' || langfuse?.format === 'langsmith' ? langfuse.format : 'langfuse'
+  const storedFormat: ObservabilityFormat = langfuse?.format === 'otlp' || langfuse?.format === 'langsmith' ? langfuse.format : 'langfuse'
   const secretConfigured = typeof langfuse?.secretKey === 'string' && langfuse.secretKey.length > 0
 
   const [baseUrl, setBaseUrl] = useState(langfuse?.baseUrl ?? '')
   const [publicKey, setPublicKey] = useState(langfuse?.publicKey ?? '')
   const [secretDraft, setSecretDraft] = useState('')
   const [enableHint, setEnableHint] = useState<string | null>(null)
+  // Target edits are drafts until Save — no half-applied destinations.
+  const [formatDraft, setFormatDraft] = useState<ObservabilityFormat>(storedFormat)
 
   // Sync drafts only when the stored values actually change, not on every
   // config object identity change (an unrelated save must not wipe typing).
-  const stored = JSON.stringify({ baseUrl: langfuse?.baseUrl ?? '', publicKey: langfuse?.publicKey ?? '', hasSecret: Boolean(langfuse?.secretKey) })
+  const stored = JSON.stringify({ baseUrl: langfuse?.baseUrl ?? '', publicKey: langfuse?.publicKey ?? '', hasSecret: Boolean(langfuse?.secretKey), format: storedFormat })
   useEffect(() => {
     setBaseUrl(langfuse?.baseUrl ?? '')
     setPublicKey(langfuse?.publicKey ?? '')
     setSecretDraft('')
     setClearSecret(false)
+    setFormatDraft(storedFormat)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stored])
 
   const isLoopback = (url: string): boolean => /^(https?:\/\/)?(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(url.trim())
 
-  const missingFields = (targetFormat: ObservabilityFormat = format): string[] => {
+  const missingFields = (targetFormat: ObservabilityFormat = formatDraft): string[] => {
     const missing: string[] = []
     if (!baseUrl.trim()) missing.push(t('Base URL'))
     else if (!isLoopback(baseUrl) && !/^https:\/\//i.test(baseUrl.trim())) missing.push(t('an https:// Base URL'))
+    if (targetFormat === 'otlp') return missing // a collector may not use authentication at all
     const hasSecret = secretDraft.length > 0 || (secretConfigured && !clearSecret)
     if (!hasSecret) missing.push(t('Secret Key'))
     if (targetFormat === 'langfuse' && !publicKey.trim()) missing.push(t('Public Key'))
@@ -72,7 +76,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
     // every turn is silently skipped — refuse with an inline hint instead.
     // The format being saved (not the stale state) decides what is required.
     const willBeEnabled = (patch.enabled as boolean | undefined) ?? enabled
-    if (willBeEnabled && missingFields((patch.format as ObservabilityFormat | undefined) ?? format).length > 0) {
+    if (willBeEnabled && missingFields((patch.format as ObservabilityFormat | undefined) ?? formatDraft).length > 0) {
       setEnableHint(t('Set the Base URL, Public Key, and Secret Key before enabling observability.'))
       return false
     }
@@ -84,7 +88,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
       enabled,
       baseUrl: baseUrl.trim(),
       publicKey: publicKey.trim(),
-      format,
+      format: formatDraft,
       ...preserved,
       ...cleared,
       ...patch,
@@ -211,8 +215,8 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
             <label className="block">
               <span className="text-xs text-muted-foreground">{t('Export target')}</span>
               <select
-                value={format}
-                onChange={e => { void save({ format: e.target.value as ObservabilityFormat }) }}
+                value={formatDraft}
+                onChange={e => setFormatDraft(e.target.value as ObservabilityFormat)}
                 className="mt-1 w-full px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg focus:outline-none focus:border-primary/50"
               >
                 <option value="langfuse">{t('Langfuse (v4 OTLP, default)')}</option>

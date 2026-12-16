@@ -20,7 +20,7 @@ import { missingConnections, resolveExecutionEnvironment, validateExecutionEnvir
 import { resolvePermission, type ExecutionEnvironment } from '../../../shared/apps/app-types'
 import { prepareWorkspaceNotice } from './workspace-notice'
 import { opensWithSlashCommand } from '../../services/agent/opening-context'
-import { createTurnObserver, type TurnObserver } from '../../services/agent/observability/observer'
+import { createTurnObserver, type TurnObserver } from '../../services/agent'
 import { resolveMemoryLayout, type MemoryService, type MemoryCallerScope } from '../../platform/memory'
 import type { ActivityStore } from './store'
 import type {
@@ -1191,21 +1191,27 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
   // Observability: automation runs read the engine headlessly (not through
   // services/agent/stream-processor), so the shared tap is wired here. The
   // digital-human scope override applies through appId; failures never
-  // reach the run.
-  let observability: TurnObserver
-  try {
-    observability = createTurnObserver({
-      spaceId: turn.spaceId ?? 'unknown',
-      conversationId: turn.conversationId,
-      engineId,
-      displayModel: turn.displayModel ?? 'unknown', // frames carry the real model; runs name none centrally
-      messageContent: message,
-      appId: turn.appId,
-      channel: 'automation',
-    })
-  } catch (error) {
-    console.warn(`[Runtime][${runTag}] Observability unavailable for this turn:`, error)
-    observability = { onFrame: () => undefined, onTurnEnd: () => undefined }
+  // reach the run. Created lazily at the first frame so settings, the
+  // destination and the start time bind to the actual turn.
+  const obsRef: { current: TurnObserver | null } = { current: null }
+  const turnObserver = (): TurnObserver => {
+    if (!obsRef.current) {
+      try {
+        obsRef.current = createTurnObserver({
+          spaceId: turn.spaceId ?? 'unknown',
+          conversationId: turn.conversationId,
+          engineId,
+          displayModel: turn.displayModel ?? 'unknown', // frames carry the real model; runs name none centrally
+          messageContent: message,
+          appId: turn.appId,
+          channel: 'automation',
+        })
+      } catch (error) {
+        console.warn(`[Runtime][${runTag}] Observability unavailable for this turn:`, error)
+        obsRef.current = { onFrame: () => undefined, onTurnEnd: () => undefined }
+      }
+    }
+    return obsRef.current
   }
 
   let messageCount = 0
@@ -1219,7 +1225,7 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     // Observability sees every message the run reads, mirroring the main
     // stream tap; it never throws.
     try {
-      observability.onFrame(sdkMessage)
+      turnObserver().onFrame(sdkMessage)
     } catch (observabilityError) {
       console.warn(`[Runtime][${runTag}] Observability frame failed:`, observabilityError)
     }
@@ -1317,7 +1323,7 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     // above — so a failed run still shows up as interrupted. Best-effort:
     // observability must never mask the run's own outcome.
     try {
-      observability.onTurnEnd({
+      obsRef.current?.onTurnEnd({
         finalContent: result.finalText,
         wasAborted: abortController.signal.aborted,
         isInterrupted: streamFailed || result.aiReportedError,

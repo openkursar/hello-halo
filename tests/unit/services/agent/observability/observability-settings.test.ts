@@ -110,3 +110,17 @@ describe('redactedPublicKey', () => {
     expect(redactedPublicKey(null)).toBe('(none)')
   })
 })
+
+describe('per-target credential requirements', () => {
+  it('generic OTLP works without a secret (unauthenticated collector)', () => {
+    getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: true, baseUrl: 'http://localhost:4318', format: 'otlp' } } })
+    const resolved = resolveObservability()
+    expect(resolved.enabled).toBe(true)
+    expect(resolved.format).toBe('otlp')
+  })
+
+  it('vendor targets still require a secret', () => {
+    getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: true, baseUrl: 'http://lf', publicKey: 'p', format: 'langfuse' } } })
+    expect(resolveObservability().enabled).toBe(false)
+  })
+})

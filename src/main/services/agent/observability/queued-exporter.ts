@@ -36,14 +36,21 @@ export const MAX_BATCH_BYTES = 4 * 1024 * 1024
 interface PendingTrace {
   trace: NormalizedTrace
   attempts: number
+  /** Prepared once before enqueueing — retries must not repeat the work. */
+  prepared: unknown
 }
 
 export abstract class QueuedExporter implements ObservabilityExporter {
   abstract readonly kind: ExportTarget
   private readonly pending: PendingTrace[] = []
-  private drainPromise: Promise<void> | null = null
+  private drainPromise: Promise<boolean> | null = null
 
-  protected abstract send(trace: NormalizedTrace): Promise<boolean>
+  protected abstract send(trace: NormalizedTrace, prepared: unknown): Promise<boolean>
+
+  /** Prepare the wire payload once per trace lifecycle (before queueing). */
+  protected prepare(_trace: NormalizedTrace): unknown {
+    return undefined
+  }
 
   export(trace: NormalizedTrace): Promise<void> {
     if (this.pending.length >= MAX_PENDING_TRACES) {
@@ -53,26 +60,33 @@ export abstract class QueuedExporter implements ObservabilityExporter {
       const evicted = this.pending.splice(evictIndex, 1)[0]
       console.warn(`[Observability] Pending queue full — dropping oldest trace ${evicted?.trace.id}`)
     }
-    this.pending.push({ trace, attempts: 0 })
+    this.pending.push({ trace, attempts: 0, prepared: this.prepare(trace) })
     return this.ensureDrain()
   }
 
   private ensureDrain(): Promise<void> {
     if (!this.drainPromise) {
-      this.drainPromise = this.drainLoop().finally(() => {
+      this.drainPromise = this.drainLoop().then((endedEmpty) => {
         this.drainPromise = null
+        // A trace queued in the gap between the loop's last length check and
+        // this clearing must not wait for a third export to be attempted.
+        // A failure-driven break (head awaiting its next retry) is left for
+        // the next export, preserving the spread-out retry contract.
+        if (endedEmpty && this.pending.length > 0) void this.ensureDrain()
+        return endedEmpty
       })
     }
-    return this.drainPromise
+    return this.drainPromise.then(() => undefined)
   }
 
-  private async drainLoop(): Promise<void> {
+  /** Drains until the queue is empty; returns true when it ended empty. */
+  private async drainLoop(): Promise<boolean> {
     while (this.pending.length > 0) {
       const entry = this.pending[0]
       entry.attempts += 1
       let synced = false
       try {
-        synced = await this.send(entry.trace)
+        synced = await this.send(entry.trace, entry.prepared)
       } catch (error) {
         console.warn(`[Observability] Export failed (trace ${entry.trace.id}):`, error instanceof Error ? error.message : error)
       }
@@ -90,8 +104,9 @@ export abstract class QueuedExporter implements ObservabilityExporter {
         continue
       }
       // Not synced: retry with the next export or dispose.
-      break
+      return false
     }
+    return true
   }
 
   dispose(): Promise<void> {
