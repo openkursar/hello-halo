@@ -887,6 +887,7 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   gitListRepositories: GitRpcClient['gitListRepositories']
   gitDiscoverRepository: GitRpcClient['gitDiscoverRepository']
   gitOpenRepository: GitRpcClient['gitOpenRepository']
+  gitRemoveRepository: GitRpcClient['gitRemoveRepository']
   gitGetStatus: GitRpcClient['gitGetStatus']
   gitGetChanges: GitRpcClient['gitGetChanges']
   gitGetFileContents: GitRpcClient['gitGetFileContents']

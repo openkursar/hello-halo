@@ -7,7 +7,7 @@ import type { gitRpc } from '../../../src/shared/rpc/contracts/git.contract'
 import { test as base, expect, WINDOW_SIZE } from '../fixtures/electron-with-git-workspace'
 import { getAppEntryPath, launchElectronApp } from '../fixtures/electron'
 import { CONVERSATION_TITLE, SPACE_NAME, createGitWorkspace, type GitWorkspace } from '../fixtures/git-workspace'
-import { navigateToWorkspaces } from '../fixtures/helpers'
+import { navigateToWorkspaces, setTheme } from '../fixtures/helpers'
 import { diffCard, diffCardPaths, openChangesWithShortcut, showFileDiff } from '../fixtures/changes-helpers'
 
 const DEEP_PATH = 'packages/sdk/deep-repo'
@@ -162,12 +162,12 @@ async function expectRemembered(window: Page, workspace: GitWorkspace, root: str
     success: true,
     gitAvailable: true,
     recordError: undefined,
-    entries: [{
+    entries: [expect.objectContaining({
       root,
       name: path.basename(root),
       relativePath: path.relative(workspace.repoRoot, root).split(path.sep).join('/'),
       remembered: true,
-    }],
+    })],
   })
 }
 
@@ -175,10 +175,13 @@ function repositoryRecordsFile(workspace: GitWorkspace): string {
   return path.join(workspace.testConfigDir, '.halo', 'spaces', workspace.spaceId, '.halo', 'git', 'repositories.json')
 }
 
-async function expectNoRemoval(window: Page, roots: string[]): Promise<void> {
+const removeItem = (window: Page, root: string) => repositoryGroup(window, root)
+  .getByRole('menuitem', { name: `Remove ${path.basename(root)} from list`, exact: true })
+
+async function expectRepositoryActions(window: Page, roots: string[], removable?: string): Promise<void> {
   await expect(repositoryMenu(window)).toBeVisible()
-  await expect(repositoryMenu(window).getByRole('menuitem', { name: /^Remove from list/ })).toHaveCount(0)
-  await expect(repositoryMenu(window).getByRole('menuitem')).toHaveCount(1)
+  await expect(repositoryMenu(window).getByRole('menuitem')).toHaveCount(removable ? 2 : 1)
+  if (removable) await expect(removeItem(window, removable)).toBeEnabled()
   await expect(repositoryMenu(window).getByRole('menuitem', { name: 'Open repository…', exact: true })).toBeVisible()
   for (const root of roots) {
     const group = repositoryGroup(window, root)
@@ -249,7 +252,7 @@ test('discovers the nearest ignored repository from an opened file without mixin
   expect(treeSnapshot(workspace.repoRoot)).toEqual(before)
 })
 
-test('retains an explicitly opened deep repository across switching and restarts without a removal action', acceptance('changes.inspect.deep-repositories'), async ({ window, workspace, repositoryApp }) => {
+test('retains an explicitly opened deep repository and its removal action across switching and restarts', acceptance('changes.inspect.deep-repositories'), async ({ window, workspace, repositoryApp }) => {
   const before = treeSnapshot(workspace.repoRoot)
   const deepRoot = path.join(workspace.repoRoot, DEEP_PATH)
   await openDeepRepository(repositoryApp.app, window, workspace)
@@ -266,7 +269,7 @@ test('retains an explicitly opened deep repository across switching and restarts
   await expectRepositoryDiff(reopened, deepRoot)
 
   await openPicker(reopened)
-  await expectNoRemoval(reopened, [workspace.repoRoot, deepRoot])
+  await expectRepositoryActions(reopened, [workspace.repoRoot, deepRoot], deepRoot)
   await repositoryGroup(reopened, workspace.repoRoot).getByRole('menuitemradio').click()
   await expect(picker(reopened)).toHaveAttribute('title', workspace.repoRoot)
   await expect(repositoryMenu(reopened)).toHaveCount(0)
@@ -279,12 +282,135 @@ test('retains an explicitly opened deep repository across switching and restarts
   await expectRemembered(afterSwitch, workspace, deepRoot)
   await openChangesWithShortcut(afterSwitch)
   await openPicker(afterSwitch)
-  await expectNoRemoval(afterSwitch, [workspace.repoRoot, deepRoot])
+  await expectRepositoryActions(afterSwitch, [workspace.repoRoot, deepRoot], deepRoot)
   await expect(repositoryGroup(afterSwitch, path.join(workspace.repoRoot, UNOPENED_PATH))).toHaveCount(0)
   await repositoryGroup(afterSwitch, deepRoot).getByRole('menuitemradio').click()
   await expectRepositoryDiff(afterSwitch, deepRoot)
   expect(treeSnapshot(workspace.repoRoot)).toEqual(before)
 })
+
+async function expectAbsent(window: Page, workspace: GitWorkspace, root: string): Promise<void> {
+  expect((await repositories(window, workspace)).repositories.map(repo => repo.root)).not.toContain(root)
+  await openPicker(window)
+  await expect(repositoryGroup(window, workspace.nestedRepoRoot)).toBeVisible()
+  await expect(repositoryGroup(window, root)).toHaveCount(0)
+  await window.keyboard.press('Escape')
+  await expect(repositoryMenu(window)).toHaveCount(0)
+}
+
+for (const location of ['deep', 'direct-child'] as const) {
+  test.describe(`repository removal: ${location}`, () => {
+    test.use({ discoveryPath: location === 'deep' ? DEEP_PATH : SHALLOW_PATH })
+
+    test('removes only the list entry and permits later rediscovery', acceptance('changes.inspect.repository-removal', { location }), async ({ window, workspace, repositoryApp, discoveryPath }, info) => {
+      const root = path.join(workspace.repoRoot, discoveryPath)
+      const before = treeSnapshot(workspace.repoRoot)
+      await openChangesWithShortcut(window)
+      await expect(picker(window)).toHaveAttribute('title', workspace.repoRoot)
+      await pickFolder(repositoryApp.app, window, root)
+      await expectRepositoryDiff(window, root)
+      await expectRemembered(window, workspace, root)
+
+      if (location === 'deep') {
+        for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+          await window.setViewportSize(viewport)
+          await openPicker(window)
+          await expectRepositoryActions(window, [workspace.repoRoot, root], root)
+          await repositoryGroup(window, root).getByRole('menuitemradio').hover()
+          await expect(removeItem(window, root)).toBeInViewport({ ratio: 1 })
+          for (const theme of ['dark', 'light'] as const) {
+            await setTheme(window, theme)
+            const name = `repository-picker-${viewport.width}-${theme}.png`
+            await window.screenshot({ path: info.outputPath(name), animations: 'disabled', scale: 'css' })
+            await info.attach(name, { path: info.outputPath(name), contentType: 'image/png' })
+          }
+          if (viewport.width === 1280) await window.keyboard.press('Escape')
+        }
+      } else {
+        await openPicker(window)
+        await expectRepositoryActions(window, [workspace.repoRoot, root], root)
+      }
+      await removeItem(window, root).click()
+      await expect(repositoryMenu(window)).toHaveCount(0)
+      await expect(picker(window)).toHaveAttribute('title', workspace.repoRoot)
+      if (location === 'deep') await window.setViewportSize(WINDOW_SIZE)
+      await expectOuterRepositoryDiff(window)
+      await expectAbsent(window, workspace, root)
+      expect(treeSnapshot(workspace.repoRoot)).toEqual(before)
+
+      const reopened = await repositoryApp.restart()
+      await openChangesWithShortcut(reopened)
+      await expectOuterRepositoryDiff(reopened)
+      await expectAbsent(reopened, workspace, root)
+      if (location === 'deep') {
+        await pickFolder(repositoryApp.app, reopened, root)
+        await expectRepositoryDiff(reopened, root)
+        await openPicker(reopened)
+        await expectRepositoryActions(reopened, [workspace.repoRoot, root], root)
+      } else {
+        await openDeepFile(reopened)
+        await openChangesWithShortcut(reopened)
+        await openPicker(reopened)
+        await expectRepositoryActions(reopened, [workspace.repoRoot, root])
+        await repositoryGroup(reopened, root).getByRole('menuitemradio').click()
+        await expectRepositoryDiff(reopened, root)
+      }
+      await expectRemembered(reopened, workspace, root)
+      expect(treeSnapshot(workspace.repoRoot)).toEqual(before)
+    })
+  })
+}
+
+for (const origin of ['opened-file', 'legacy'] as const) {
+  test(`clears a missing ${origin} entry only when its parent is accessible`, acceptance('changes.inspect.missing-repository', { origin }), async ({ window, workspace, repositoryApp }) => {
+    const root = path.join(workspace.repoRoot, DEEP_PATH)
+    const parent = path.dirname(root)
+    const holder = path.dirname(workspace.repoRoot)
+    const movedParent = path.join(holder, 'moved-parent')
+    const movedRoot = path.join(holder, 'moved-repo')
+    const before = treeSnapshot(workspace.repoRoot)
+    if (origin === 'opened-file') {
+      await openDeepFile(window)
+      await expectRemembered(window, workspace, root)
+      await window.getByRole('button', { name: 'Close canvas (clears all tabs)', exact: true }).click()
+      await expect(window.locator('.canvas-tab')).toHaveCount(0)
+    }
+    const reopened = await repositoryApp.restart(() => {
+      if (origin === 'legacy') {
+        const file = repositoryRecordsFile(workspace)
+        fs.mkdirSync(path.dirname(file), { recursive: true })
+        fs.writeFileSync(file, JSON.stringify({ version: 3, workingDir: workspace.repoRoot, roots: [root] }))
+      }
+      fs.renameSync(parent, movedParent)
+    })
+    await openChangesWithShortcut(reopened)
+    await expectOuterRepositoryDiff(reopened)
+    await openPicker(reopened)
+    await expectRepositoryActions(reopened, [workspace.repoRoot, root])
+    const group = repositoryGroup(reopened, root)
+    await group.getByRole('menuitemradio').click()
+    await expect(reopened.getByText("Couldn't read this repository", { exact: true })).toBeVisible()
+    await openPicker(reopened)
+    await expect(group.getByText('Unavailable', { exact: true })).toBeVisible()
+    await repositoryGroup(reopened, workspace.repoRoot).getByRole('menuitemradio').click()
+    await expectOuterRepositoryDiff(reopened)
+    fs.renameSync(path.join(movedParent, path.basename(root)), movedRoot)
+    fs.renameSync(movedParent, parent)
+    await openPicker(reopened)
+    await expectRemembered(reopened, workspace, root)
+    await group.getByRole('menuitemradio').click()
+    await expect.poll(async () => (await repositories(reopened, workspace)).repositories.map(repo => repo.root)).not.toContain(root)
+    await expect(picker(reopened)).toHaveAttribute('title', workspace.repoRoot)
+    await expectOuterRepositoryDiff(reopened)
+    await expectAbsent(reopened, workspace, root)
+    const afterCleanup = await repositoryApp.restart()
+    await openChangesWithShortcut(afterCleanup)
+    await expectOuterRepositoryDiff(afterCleanup)
+    await expectAbsent(afterCleanup, workspace, root)
+    fs.renameSync(movedRoot, root)
+    expect(treeSnapshot(workspace.repoRoot)).toEqual(before)
+  })
+}
 
 for (const discovery of ['opened-file', 'shallow-child'] as const) {
   test.describe(`automatic repository records: ${discovery}`, () => {
@@ -321,7 +447,7 @@ for (const discovery of ['opened-file', 'shallow-child'] as const) {
       await expectRepositoryDiff(reopened, root)
 
       await openPicker(reopened)
-      await expectNoRemoval(reopened, [workspace.repoRoot, root])
+      await expectRepositoryActions(reopened, [workspace.repoRoot, root])
       await repositoryGroup(reopened, workspace.repoRoot).getByRole('menuitemradio').click()
       await expect(repositoryMenu(reopened)).toHaveCount(0)
       await expect(picker(reopened)).toHaveAttribute('title', workspace.repoRoot)
@@ -335,7 +461,7 @@ for (const discovery of ['opened-file', 'shallow-child'] as const) {
       await openChangesWithShortcut(reopened)
       await expectRemembered(reopened, workspace, root)
       await openPicker(reopened)
-      await expectNoRemoval(reopened, [workspace.repoRoot, root])
+      await expectRepositoryActions(reopened, [workspace.repoRoot, root])
       await expect(repositoryGroup(reopened, path.join(workspace.repoRoot, UNOPENED_PATH))).toHaveCount(0)
       await reopened.keyboard.press('Escape')
       expect(treeSnapshot(workspace.repoRoot)).toEqual(before)
@@ -347,7 +473,7 @@ for (const discovery of ['opened-file', 'shallow-child'] as const) {
       await expectRemembered(afterSwitch, workspace, root)
       await openChangesWithShortcut(afterSwitch)
       await openPicker(afterSwitch)
-      await expectNoRemoval(afterSwitch, [workspace.repoRoot, root])
+      await expectRepositoryActions(afterSwitch, [workspace.repoRoot, root])
       await expect(repositoryGroup(afterSwitch, path.join(workspace.repoRoot, UNOPENED_PATH))).toHaveCount(0)
       await repositoryGroup(afterSwitch, root).getByRole('menuitemradio').click()
       await expectRepositoryDiff(afterSwitch, root)
@@ -385,7 +511,7 @@ test('restores legacy hidden paths as selectable known repositories and preserve
   await expectOuterRepositoryDiff(reopened)
   for (const [root, marker] of [[rememberedRoot, 'remembered-only'], [deepRoot, 'deep-only']]) {
     await openPicker(reopened)
-    await expectNoRemoval(reopened, [workspace.repoRoot, rememberedRoot, deepRoot])
+    await expectRepositoryActions(reopened, [workspace.repoRoot, rememberedRoot, deepRoot])
     await repositoryGroup(reopened, root).getByRole('menuitemradio').click()
     await expectRepositoryDiff(reopened, root)
     await expect(diffCard(reopened, 'deep.ts')).toContainText(marker)
@@ -396,7 +522,7 @@ test('restores legacy hidden paths as selectable known repositories and preserve
   await expect.poll(() => diffCardPaths(reopened)).toEqual(['README.md'])
   const expectedRoots = [workspace.repoRoot, rememberedRoot, deepRoot, workspace.nestedRepoRoot]
   const stored = JSON.parse(fs.readFileSync(recordsFile, 'utf8'))
-  expect(stored).toEqual({ version: 3, workingDir: workspace.repoRoot, roots: expect.any(Array) })
+  expect(stored).toEqual({ version: 4, workingDir: workspace.repoRoot, roots: expect.any(Array), manualRoots: [workspace.nestedRepoRoot] })
   expect(stored.roots.slice().sort()).toEqual(expectedRoots.slice().sort())
   for (const root of expectedRoots) await expectRemembered(reopened, workspace, root)
   expect(treeSnapshot(workspace.repoRoot)).toEqual(before)
@@ -410,7 +536,7 @@ test('restores legacy hidden paths as selectable known repositories and preserve
   expect(JSON.parse(fs.readFileSync(recordsFile, 'utf8'))).toEqual(stored)
   await openChangesWithShortcut(afterSave)
   await openPicker(afterSave)
-  await expectNoRemoval(afterSave, expectedRoots)
+  await expectRepositoryActions(afterSave, expectedRoots, workspace.nestedRepoRoot)
   await repositoryGroup(afterSave, deepRoot).getByRole('menuitemradio').click()
   await expectRepositoryDiff(afterSave, deepRoot)
   await expect(diffCard(afterSave, 'deep.ts')).toContainText('deep-only')
@@ -465,7 +591,7 @@ test('retains unavailable paths through retry, repository switching and restart'
   await expect(group.getByText('Unavailable', { exact: true })).toBeVisible()
   await expect(group.getByRole('menuitemradio')).toHaveAttribute('aria-checked', 'true')
   await expect(group.getByRole('menuitemradio')).toBeEnabled()
-  await expectNoRemoval(reopened, [workspace.repoRoot, deepRoot])
+  await expectRepositoryActions(reopened, [workspace.repoRoot, deepRoot], deepRoot)
   await repositoryGroup(reopened, workspace.repoRoot).getByRole('menuitemradio').click()
   await expect(picker(reopened)).toHaveAttribute('title', workspace.repoRoot)
   await expectOuterRepositoryDiff(reopened)
@@ -494,7 +620,7 @@ test('retains unavailable paths through retry, repository switching and restart'
   await expect.poll(() => diffCardPaths(reopened)).toEqual([])
   await openPicker(reopened)
   await expect(group.getByText('Unavailable', { exact: true })).toBeVisible()
-  await expectNoRemoval(reopened, [workspace.repoRoot, deepRoot])
+  await expectRepositoryActions(reopened, [workspace.repoRoot, deepRoot], deepRoot)
   await repositoryGroup(reopened, workspace.repoRoot).getByRole('menuitemradio').click()
   await expect(picker(reopened)).toHaveAttribute('title', workspace.repoRoot)
   await expect(repositoryMenu(reopened)).toHaveCount(0)
@@ -514,7 +640,7 @@ test('retains unavailable paths through retry, repository switching and restart'
   await expectOuterRepositoryDiff(afterFailure)
   await openPicker(afterFailure)
   const retained = repositoryGroup(afterFailure, deepRoot)
-  await expectNoRemoval(afterFailure, [workspace.repoRoot, deepRoot])
+  await expectRepositoryActions(afterFailure, [workspace.repoRoot, deepRoot], deepRoot)
   await expect(retained.getByText('Unavailable', { exact: true })).toHaveCount(0)
   await retained.getByRole('menuitemradio').click()
   await expect(afterFailure.getByText("Couldn't read this repository", { exact: true })).toBeVisible()
@@ -529,7 +655,7 @@ test('retains unavailable paths through retry, repository switching and restart'
   await expectRemembered(afterFailure, workspace, deepRoot)
   await openPicker(afterFailure)
   await expect(retained.getByText('Unavailable', { exact: true })).toHaveCount(0)
-  await expectNoRemoval(afterFailure, [workspace.repoRoot, deepRoot])
+  await expectRepositoryActions(afterFailure, [workspace.repoRoot, deepRoot], deepRoot)
   await afterFailure.keyboard.press('Escape')
   expect(treeSnapshot(workspace.repoRoot)).toEqual(before)
 })

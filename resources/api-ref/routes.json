@@ -1499,6 +1499,10 @@
   },
   {
     "method": "POST",
+    "path": "/api/git/remove-repository"
+  },
+  {
+    "method": "POST",
     "path": "/api/git/status"
   },
   {

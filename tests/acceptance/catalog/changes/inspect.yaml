@@ -29,11 +29,14 @@ promises:
     en: A reply’s recorded edits open read-only and remain distinct from current staging operations.
     zh: 某轮回复记录的编辑以只读方式打开，与当前暂存操作区分。
   repository-records:
-    en: Verified file discoveries, selected shallow repositories and explicitly opened paths remain known across application restarts, including when a path becomes unavailable. No repository, including the space's default repository, can be hidden or removed from the list. Previously hidden paths become selectable known entries again; remembering or recovering them does not modify project files or Git metadata.
-    zh: 已验证的文件发现、选中过的浅层仓库和主动打开的路径会跨重启持续记住，包括暂时不可用的路径。任何仓库（包括空间默认仓库）均不能从列表隐藏或移除。旧版隐藏的路径重新成为可选择的已知记录；记住或恢复这些记录不修改项目文件或 Git 元数据。
+    en: Verified file discoveries, selected shallow repositories and explicitly opened paths are remembered across restarts. Previously hidden paths from older profiles become selectable again. Remembering, removing or restoring an entry never changes project files or Git metadata.
+    zh: 从文件发现并验证的仓库、选中过的浅层仓库和主动打开的仓库会跨重启保留。旧版隐藏的路径重新可选。记住、移除或恢复记录都不会改变项目文件或 Git 元数据。
+  repository-removal:
+    en: Only repositories explicitly opened with Open repository can be removed from the list, never the space root. I can open a removed repository again.
+    zh: 只有通过“打开仓库”主动添加的仓库才能从列表移除，空间根仓库始终不可移除。移除后可以再次主动打开。
   repository-selection:
-    en: The repository picker lists known paths without checking every repository. Only the selected repository is validated and loaded, so a slow unrelated path does not block my current changes. A failed selection stays selected and is marked unavailable; its path stays in the list while I switch to a healthy repository or retry.
-    zh: 仓库选择器只列出已知路径，不逐个检查仓库。仅校验和加载选中的仓库，慢的无关路径不阻塞当前变更。选择失败后保留选择并标记不可用；切换到健康仓库或重试时，该路径仍保留在列表中。
+    en: Only the selected repository is validated and loaded, so a slow unrelated path does not block my changes. An automatic or legacy entry other than the space root is cleared only when loading it confirms the folder is gone and its immediate parent is accessible. Other failures, including missing explicitly opened folders, keep the selection marked unavailable for retry.
+    zh: 只校验和加载选中的仓库，慢的无关路径不阻塞当前变更。对于自动发现或旧版记录的非根仓库，只有在选中加载时确认目录消失且直接父目录可访问，才自动清除记录。其他失败（包括主动打开的目录消失）会保留选择、标记不可用，方便重试。
   repository-picker:
     en: Opening or canceling the picker leaves my selection, remembered paths and project files unchanged and does not recursively discover repositories. A parent folder or a repository outside the space is rejected without changing my current repository.
     zh: 打开或取消选择器不改变当前选择、记住的路径或项目文件，也不递归发现仓库。普通父目录或空间外仓库会被拒绝，且不改变当前仓库。
@@ -77,8 +80,50 @@ scenarios:
     expected:
       - en: The explicit path is remembered across both restarts and selects only that repository's changes; the unopened deep repository is not added.
         zh: 主动打开的路径在两次重启后均保留，选中后仅展示该仓库的变更；尚未打开的深层仓库不会加入列表。
-      - en: The menu offers no removal action for either the deep or default outer repository; switching repositories leaves both paths available without changing project files or Git metadata.
-        zh: 菜单对深层仓库及默认外层仓库均不提供移除操作；切换后两个路径仍可选择，项目文件和 Git 元数据均不变。
+      - en: Only the explicitly opened deep repository offers removal, not the space root. Switching repositories leaves both paths available without changing project files or Git metadata.
+        zh: 只有主动打开的深层仓库可移除，空间根仓库不可移除。切换后两个路径仍可选择，项目文件和 Git 元数据均不变。
+  - id: changes.inspect.repository-removal
+    title:
+      en: Remove an explicitly opened repository without deleting its contents
+      zh: 从列表移除主动打开的仓库，不删除仓库内容
+    verifies: [repository-records, repository-removal, scopes]
+    platforms: [darwin, win32, linux]
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    variants:
+      location: [deep, direct-child]
+    steps:
+      - en: Use Open repository for a nested repository, then remove it from the list and restart Halo.
+        zh: 主动打开一个子仓库，将其从列表移除，然后重启 Halo。
+      - en: Check the list after shallow discovery, then explicitly reopen the deep repository or open a file in the direct child.
+        zh: 在浅层发现后检查列表，再主动重新打开深层仓库，或打开直接子仓库中的文件。
+    expected:
+      - en: Removing the selection returns to the space root's changes. The entry stays absent across restart and shallow discovery. Files and Git metadata stay intact.
+        zh: 移除当前仓库后回到空间根仓库的变更。重启及浅层发现不会让记录重新出现。文件和 Git 元数据不变。
+      - en: Explicit reopening restores the removable entry; file discovery restores a selectable automatic entry without a removal action.
+        zh: 主动重新打开后恢复可移除的记录；通过文件发现则恢复为可选但不可移除的自动记录。
+  - id: changes.inspect.missing-repository
+    title:
+      en: Clear a missing repository only after selecting it and confirming its parent is accessible
+      zh: 选中仓库并确认直接父目录可访问后才清除消失的仓库
+    verifies: [repository-records, repository-selection, scopes]
+    platforms: [darwin, win32, linux]
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    variants:
+      origin: [opened-file, legacy]
+    steps:
+      - en: Remember a deep repository through file discovery or an older profile. Move its parent away, select the repository and inspect its unavailable state.
+        zh: 通过文件发现或旧版配置记住深层仓库。移走其父目录，选中仓库并查看不可用状态。
+      - en: Switch to the space root, restore the parent without the repository, select the missing repository again and restart.
+        zh: 切回空间根仓库，只恢复父目录而不恢复仓库，再次选中缺失仓库，然后重启。
+    expected:
+      - en: The path survives an inaccessible parent and remains selectable. Once the parent is accessible, selecting the missing path clears the entry and returns to the root's changes. It stays absent after restart.
+        zh: 父目录不可访问时保留路径且仍可选。父目录恢复后，选中消失的仓库才清除记录并回到根仓库的变更，重启后记录仍不在列表中。
   - id: changes.inspect.automatic-repository-records
     title:
       en: Keep automatically discovered repositories across switching and restart
@@ -135,8 +180,8 @@ scenarios:
         zh: 首次读取即将旧版两个列表合并为可选择的已知路径，包括默认仓库；无需重开文件或仓库目录。该读取不改写旧记录文件。
       - en: Each selected deep repository shows only its own changes, and the menu offers no removal action for any entry.
         zh: 逐个选择深层仓库均仅展示各自变更，菜单对任何记录均不提供移除操作。
-      - en: Saving the additional path writes version 3 records with only workingDir and roots; the older remembered and hidden paths survive that write and another restart, with project files and Git metadata unchanged.
-        zh: 保存新增路径后写入 version 3 记录，除版本号外仅有 workingDir 和 roots；旧版记住及隐藏的路径在该写入和再次重启后均保留，项目文件和 Git 元数据不变。
+      - en: Saving the additional path preserves all older entries across another restart. Only the newly opened repository offers removal. Project files and Git metadata stay unchanged.
+        zh: 保存新增路径后，旧版记录在再次重启后均保留。只有新主动打开的仓库提供移除操作，项目文件和 Git 元数据不变。
     notes:
       en: The test seeds only its isolated profile and uses the real application reader and UI. It does not exercise record limits, version 1 input or malformed legacy data; those need separate storage-level verification.
       zh: 测试仅预置自身隔离配置，使用真实应用读取及界面。不覆盖记录数量限制、version 1 输入或畸形旧数据；这些需要单独的存储层验证。
@@ -174,8 +219,8 @@ scenarios:
     mode: none
     automation: automated
     preconditions:
-      - en: A remembered deep repository is moved outside the space while the application is closed, leaving the outer repository healthy.
-        zh: 应用关闭时将记住的深层仓库移到空间外，外层仓库保持健康。
+      - en: An explicitly opened deep repository is moved outside the space while the application is closed, leaving the outer repository healthy.
+        zh: 应用关闭时将主动打开的深层仓库移到空间外，外层仓库保持健康。
     steps:
       - en: Restart the application, load the outer repository's changes and open the repository picker.
         zh: 重启应用，加载外层仓库变更并打开仓库选择器。
@@ -192,8 +237,8 @@ scenarios:
         zh: 缺失路径起初仍按路径显示且可选择，不预先标记不可用；健康仓库正常加载。
       - en: Only its failed selected load marks the entry unavailable; selection is retained, no stale diff is shown, and switching to a healthy repository remains possible without losing either path.
         zh: 仅在选择加载失败后标记该记录不可用；保留选择且不展示旧差异，仍可切回健康仓库且不丢失任一路径。
-      - en: Retry after directory restoration loads its own changes and clears the unavailable state. Another failure, repository switch and restart keep the path remembered and selectable; neither it nor the default repository has a removal action, and retry works again after restoration.
-        zh: 恢复目录后重试可加载自身变更并清除不可用状态。再次失败、切换仓库和重启后，该路径仍记住且可选；它和默认仓库均不提供移除操作，再次恢复目录后仍可重试成功。
+      - en: Retry after directory restoration loads its own changes and clears the unavailable state. Another failure, repository switch and restart keep the explicitly opened path selectable and removable, unlike the non-removable space root. Retry works again after restoration.
+        zh: 恢复目录后重试可加载自身变更并清除不可用状态。再次失败、切换仓库和重启后，主动打开的路径仍可选且可移除，空间根仓库不可移除。再次恢复目录后仍可重试成功。
       - en: Apart from the controlled directory moves, no project files or Git metadata are changed or deleted.
         zh: 除测试控制的目录移动外，项目文件和 Git 元数据均未被修改或删除。
   - id: changes.inspect.repository-picker-cancel
