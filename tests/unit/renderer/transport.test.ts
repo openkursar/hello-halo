@@ -49,12 +49,12 @@ afterEach(() => {
   clearServerUrl()
 })
 
-it('skips known desktop disconnects and coalesces ambiguous relay probes', () => {
+it('skips known desktop disconnects and coalesces ambiguous relay probes', async () => {
   vi.useFakeTimers()
-  const fetchSpy = vi.fn(() => new Promise(() => {}))
+  const fetchSpy = vi.fn((url: string) => url.endsWith('/ws-ticket') ? Promise.resolve(Response.json({ ticket: 'a'.repeat(64) })) : new Promise(() => {}))
   vi.stubGlobal('fetch', fetchSpy)
   vi.stubGlobal('navigator', { onLine: true })
-  setGlobal('window', { __HALO_RELAY__: true })
+  setGlobal('window', {})
   setGlobal('document', { baseURI: 'https://relay.example/', querySelector: () => ({ content: 'marker' }) })
   let close!: (event: {code: number}) => void
   vi.stubGlobal('WebSocket', class {
@@ -62,13 +62,15 @@ it('skips known desktop disconnects and coalesces ambiguous relay probes', () =>
   })
   try {
     connectWebSocket()
+    await vi.advanceTimersByTimeAsync(0)
     close({ code: 1001 })
-    expect(fetchSpy).not.toHaveBeenCalled()
-    vi.advanceTimersByTime(1000)
-    close({ code: 1006 })
-    vi.advanceTimersByTime(2000)
-    close({ code: 1006 })
     expect(fetchSpy).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    close({ code: 1006 })
+    await vi.advanceTimersByTimeAsync(2000)
+    close({ code: 1006 })
+    expect(fetchSpy.mock.calls.filter(([url]) => url.endsWith('/session'))).toHaveLength(1)
+    expect(fetchSpy.mock.calls.filter(([url]) => url.endsWith('/ws-ticket'))).toHaveLength(3)
   } finally {
     disconnectWebSocket()
     vi.useRealTimers()

@@ -4,9 +4,7 @@
  *
  * The relay provides identity, never markup or code: GET <directory>session
  * returns the watermark text for this browser session, and the app renders
- * the overlay itself. Two layers mirror the relay's own pages — a visible
- * tiled watermark (opacity 0.15) and a fully transparent doubled copy that
- * survives screenshots even if the visible layer is cropped or covered.
+ * a visible overlay only when the deployment explicitly opts in.
  * Renders nothing outside a relay shell (Electron / Capacitor / plain web
  * stay untouched).
  */
@@ -19,14 +17,14 @@ function tileLayer(text: string, opacity: number): React.CSSProperties {
     `<svg xmlns="http://www.w3.org/2000/svg" width="255" height="180">` +
     `<text x="127" y="96" font-size="13" font-family="system-ui,sans-serif" ` +
     `fill="#808080" text-anchor="middle" transform="rotate(-45 127 96)">` +
-    `${text}</text></svg>`
+    `${text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}</text></svg>`
   return {
     position: 'fixed',
     inset: 0,
     zIndex: 2147483600,
     pointerEvents: 'none',
     opacity,
-    backgroundImage: `url(data:image/svg+xml;base64,${btoa(svg)})`,
+    backgroundImage: `url("data:image/svg+xml,${encodeURIComponent(svg)}")`,
     backgroundRepeat: 'repeat',
   }
 }
@@ -50,10 +48,5 @@ export function RelayWatermark() {
   }, [])
 
   if (!text) return null
-  return (
-    <>
-      <div aria-hidden="true" style={tileLayer(text, 0.15)} />
-      <div aria-hidden="true" style={tileLayer(text + text, 0)} />
-    </>
-  )
+  return <div aria-hidden="true" style={tileLayer(text, 0.15)} />
 }

@@ -23,6 +23,7 @@ import {
   TUNNEL_DISABLED_BY_POLICY,
   TUNNEL_DISABLED_BY_POLICY_MESSAGE,
 } from '../services/security-policy'
+import { getRemoteConnections, setClientCountHandler } from '../http'
 import { CredentialRestoreError } from '../http/auth/index'
 import { remoteRpc } from '../../shared/rpc/contracts/remote.contract'
 import { registerRawRpcHandlers } from './rpc'
@@ -36,6 +37,8 @@ export function registerRemoteHandlers(): void {
   })
 
   registerRawRpcHandlers(remoteRpc, {
+    getRemoteConnections: async () => ({ success: true, data: getRemoteConnections() }),
+
     // Enable remote access. Surfaces a stable `code` when the persisted
     // credential cannot be decoded so the renderer can render an actionable
     // hint (e.g. ask the user to re-pair devices) instead of a generic
@@ -196,6 +199,12 @@ export function registerRemoteHandlers(): void {
         return { success: false, error: err.message }
       }
     },
+  })
+
+  setClientCountHandler(count => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('remote:client-count', count)
+    }
   })
 
   // Set up status change listener

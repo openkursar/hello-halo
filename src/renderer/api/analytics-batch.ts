@@ -8,7 +8,7 @@
  * the page, but a keepalive request that needs a CORS preflight (cross-origin
  * with Authorization, as in Capacitor) is unreliable, so routine flushes skip it.
  */
-import { getAuthToken, getRemoteServerUrl } from './transport'
+import { getAuthToken, getRemoteServerUrl, isRelayAppShell } from './transport'
 
 export interface ReportItem {
   event: string
@@ -94,6 +94,8 @@ async function postReport(body: Record<string, unknown>, keepalive: boolean): Pr
 let batcher: ReturnType<typeof createReportBatcher> | null = null
 
 export function enqueueReport(item: ReportItem): void {
+  // A management page has no desktop recipient, even on pagehide.
+  if (isRelayAppShell() && !getAuthToken()) return
   if (!batcher) {
     const created = createReportBatcher({
       post: postReport,

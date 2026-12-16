@@ -1003,6 +1003,8 @@ interface HaloConfig {
      * output; auto-recoverable — an invalid/lost token re-runs pairing.
      */
     deviceToken?: string
+    /** Rotated atomically with the remote password, including while offline. */
+    grantEpoch?: string
   }
 }
 

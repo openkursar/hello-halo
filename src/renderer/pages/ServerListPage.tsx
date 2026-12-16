@@ -15,9 +15,10 @@ import { useServerStore } from '../stores/server.store'
 import type { ServerEntry } from '../stores/server.store'
 import { useAppStore } from '../stores/app.store'
 import { api } from '../api'
-import { isRelayAppShell } from '../api/transport'
+import { hasDeviceDirectory, isRelayAppShell } from '../api/transport'
 import { setAuthToken } from '../api/transport'
 import { getDeviceDirectory, relayManageUrl } from '../api/device-directory.api'
+import { DeviceManagerPage } from './DeviceManagerPage'
 import type { DirectoryDevice } from '../../shared/remote-device-directory'
 import { useTranslation } from '../i18n'
 
@@ -142,7 +143,7 @@ export function ServerListPage({ onServerSelected, onAddServer }: ServerListPage
   const [deleteConfirm, setDeleteConfirm] = useState<DeleteConfirm | null>(null)
   // Relay web mode: the device list lives on the relay (multi-binding +
   // per-session routing), not in the local server store.
-  const relayMode = isRelayAppShell()
+  const relayMode = hasDeviceDirectory()
 
   // Check server status on mount
   useEffect(() => {
@@ -175,10 +176,10 @@ export function ServerListPage({ onServerSelected, onAddServer }: ServerListPage
       )
     }
 
-    if (servers.length > 0) {
+    if (!relayMode && servers.length > 0) {
       checkServers()
     }
-  }, [servers])
+  }, [servers, relayMode])
 
   // Handle server selection — activate, set token, connect WS, then navigate
   const handleConnect = useCallback(async (server: ServerEntry) => {
@@ -224,7 +225,7 @@ export function ServerListPage({ onServerSelected, onAddServer }: ServerListPage
   }, [deleteConfirm, removeServer])
 
   if (relayMode) {
-    return <RelayDeviceEntry />
+    return isRelayAppShell() && window.location.hash === '#connect' ? <RelayDeviceEntry /> : <DeviceManagerPage />
   }
 
   return (
@@ -344,7 +345,6 @@ function RelayDeviceEntry() {
       if (cancelled) return
       const device = dir?.devices.find(d => d.id === dir.currentDeviceId && d.online)
       if (!device) return back()
-      window.history.replaceState(null, '', window.location.pathname + window.location.search)
       setGate(device)
     })
     return () => { cancelled = true }
@@ -385,7 +385,9 @@ function DeviceAccessGate({ device, onCancel }: { device: DirectoryDevice; onCan
         window.location.reload()
         return
       }
-      setError(result.error || t('Invalid access code'))
+      setError(result.error === 'Too many failed attempts. Try again later.'
+        ? t('Too many failed attempts. Try again later.')
+        : result.error || t('Invalid access code'))
       setBusy(false)
     } catch {
       setError(t('Connection failed'))

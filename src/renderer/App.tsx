@@ -41,6 +41,7 @@ import { useTaskPanelStore } from './stores/taskPanel.store'
 import { useNotificationStore } from './stores/notification.store'
 import { api } from './api'
 import { syncStatusBarStyle } from './api/safe-area'
+import { getDeviceDirectory } from './api/device-directory.api'
 import { isCapacitor, isElectron, isRelayAppShell, onEvent } from './api/transport'
 import { useTelemetry } from './hooks/useTelemetry'
 import { useWsRecovery } from './hooks/useWsRecovery'
@@ -264,8 +265,13 @@ export default function App() {
         if (window.location.hash === '#connect') {
           window.history.replaceState(null, '', window.location.pathname + window.location.search)
         }
-        console.log('[App] Relay: authenticated, initializing on routed device...')
-        initialize().then(() => initializeOnboarding())
+        let disposed = false
+        void getDeviceDirectory().then(dir => {
+          if (disposed) return
+          if (!dir?.devices.some(d => d.id === dir.currentDeviceId && d.online)) return navigate('serverList')
+          return initialize().then(() => initializeOnboarding())
+        })
+        return () => { disposed = true }
       } else {
         navigate('serverList')
       }

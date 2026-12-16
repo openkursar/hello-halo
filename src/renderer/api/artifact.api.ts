@@ -13,6 +13,7 @@ import {
 import type {
   ApiResponse,
 } from './_shared'
+import { isRelayAppShell } from './transport'
 import { MAX_PREVIEW_DOCUMENT_SIZE, formatPreviewSize } from '../../shared/constants/artifact-preview'
 import type { ArtifactChangeBatchEvent, FileQueryResult, ResolvedArtifactPath } from '../../shared/types/artifact'
 
@@ -143,7 +144,8 @@ export const artifactApi = {
     }
     // On the Halo server's own address: the mobile app's page is local to the
     // phone, and a reverse proxy may serve Halo under a path prefix.
-    const url = `${getRemoteServerUrl()}/api/artifacts/file/${encodeURIComponent(issued.data.ticket)}`
+    const marker = isRelayAppShell() ? `?document=${encodeURIComponent(getAuthToken() ?? '')}` : ''
+    const url = `${getRemoteServerUrl()}/api/artifacts/file/${encodeURIComponent(issued.data.ticket)}${marker}`
     if (isCapacitor()) {
       // The app's web view cannot save files: the native shell hands the link
       // to the system (Android's download listener, the system browser on iOS).

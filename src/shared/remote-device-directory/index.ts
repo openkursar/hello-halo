@@ -19,6 +19,12 @@ export interface DirectoryDevice {
   name: string
   /** Whether the device's tunnel is connected right now. */
   online: boolean
+  /** Optional enrollment generation for management actions, not a credential. */
+  bindingId?: string
+  /** Optional display parts. The suffix includes its separator. */
+  hostname?: string
+  productName?: string
+  suffix?: string
 }
 
 /** GET devices response body. */
@@ -43,6 +49,7 @@ export function discoverDirectoryUrl(doc: Document = document): string | null {
     // Resolved against the document (baseURI-aware) so reverse-proxy path
     // prefixes survive; trailing slash kept so `${base}devices` composes.
     const url = new URL(content, doc.baseURI)
+    if (url.origin !== (doc.location?.origin ?? new URL(doc.baseURI).origin) || !/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash) return null
     let href = url.href
     if (!href.endsWith('/')) href += '/'
     return href
@@ -65,7 +72,12 @@ export function validateDeviceDirectory(body: unknown): DeviceDirectory | null {
     if (typeof dev.id !== 'string' || dev.id === '') return null
     if (typeof dev.name !== 'string') return null
     if (typeof dev.online !== 'boolean') return null
-    devices.push({ id: dev.id, name: dev.name, online: dev.online })
+    const device: DirectoryDevice = { id: dev.id, name: dev.name, online: dev.online }
+    if (typeof dev.bindingId === 'string') device.bindingId = dev.bindingId
+    if (typeof dev.hostname === 'string') device.hostname = dev.hostname
+    if (typeof dev.productName === 'string') device.productName = dev.productName
+    if (typeof dev.suffix === 'string') device.suffix = dev.suffix
+    devices.push(device)
   }
   return { currentDeviceId, devices }
 }

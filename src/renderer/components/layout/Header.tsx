@@ -25,7 +25,7 @@
 import { ReactNode, CSSProperties, createContext, useContext, useLayoutEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Monitor } from 'lucide-react'
-import { isElectron, isCapacitor, isRelayAppShell } from '../../api/transport'
+import { isElectron, isCapacitor, isRelayAppShell, hasDeviceDirectory } from '../../api/transport'
 import { relayManageUrl } from '../../api/device-directory.api'
 import { useAppStore } from '../../stores/app.store'
 import { useServerStore } from '../../stores/server.store'
@@ -128,7 +128,7 @@ export function HeaderShell({ children }: HeaderShellProps) {
   // relay), the escape hatch into the device list. The relay never injects
   // scripts into hosted pages, so this button — rendered by the app — is the
   // on-page entry to "My Devices" that works on every route.
-  const showServerSwitcher = isInCapacitor || isRelayAppShell()
+  const showServerSwitcher = isInCapacitor || hasDeviceDirectory()
   const isNarrow = useIsNarrowShell()
 
   const navigate = useAppStore(s => s.navigate)

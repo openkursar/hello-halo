@@ -31,6 +31,12 @@ const devices = [
   { id: 'device-c', name: 'Home C', online: false },
 ]
 
+it('keeps optional display parts without requiring them from independent providers', () => {
+  const entry = { ...devices[0], hostname: 'Laptop', productName: 'Halo', suffix: ' · 1234567' }
+  const result = validateDeviceDirectory({ currentDeviceId: '', devices: [entry, { ...devices[1], suffix: 7 }, devices[2]] })
+  expect(result?.devices).toEqual([entry, devices[1], devices[2]])
+})
+
 let providerServer: http.Server | null = null
 let providerUrl = ''
 

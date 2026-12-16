@@ -42,20 +42,12 @@ export function isRemoteClient(): boolean {
   return !isElectron() && !isCapacitor()
 }
 
-/**
- * Detect a remote web client served through a device-directory provider
- * (reverse-tunnel relay or any conforming transport). True when the page
- * declares a `halo-device-directory-v1` meta tag (the neutral discovery
- * signal — see src/shared/remote-device-directory/PROTOCOL.md) or, for
- * backward compatibility with the reference relay, the legacy injected
- * `window.__HALO_RELAY__` marker. When either is present we offer the
- * mobile app-shell flow (server list / connect) exactly like the native
- * Capacitor app.
- */
+/** Directory discovery alone never opts a provider into official browser credentials. */
+export function hasDeviceDirectory(): boolean {
+  return isRemoteClient() && typeof document !== 'undefined' && !!document.querySelector?.('meta[name="halo-device-directory-v1"]')
+}
 export function isRelayAppShell(): boolean {
-  if (isElectron() || isCapacitor()) return false
-  if ((window as any).__HALO_RELAY__ === true) return true
-  return typeof document !== 'undefined' && !!document.querySelector?.('meta[name="halo-device-directory-v1"]')
+  return hasDeviceDirectory() && !!document.querySelector('meta[name="halo-binding"]')
 }
 
 // ---------------------------------------------------------------------------
@@ -220,6 +212,9 @@ export async function httpRequest<T>(
     return { success: false, error: 'Server URL not configured' }
   }
 
+  if (isRelayAppShell() && !token && path !== '/api/remote/login') {
+    return { success: false, error: 'Device not authorized' }
+  }
   const url = `${baseUrl}${path}`
 
   try {
@@ -363,8 +358,10 @@ function emitWsState(state: WsConnectionState) {
   }
 }
 
+let ticketRequest: AbortController | null = null
+
 export function connectWebSocket(): void {
-  if (isElectron()) return
+  if (isElectron() || ticketRequest) return
   if (wsConnection && wsConnection.readyState <= WebSocket.OPEN) return
 
   const token = getAuthToken()
@@ -379,11 +376,36 @@ export function connectWebSocket(): void {
     return
   }
 
+  if (!isRelayAppShell()) return openSocket(baseUrl, token)
+  const pending = ticketRequest = new AbortController()
+  const timeout = setTimeout(() => pending.abort(), 10000)
+  emitWsState('connecting')
+  void fetch(`${baseUrl}/api/relay/ws-ticket`, {
+    method: 'POST', redirect: 'error', cache: 'no-store', signal: pending.signal,
+    headers: { Authorization: `Bearer ${token}` }
+  }).then(async res => {
+    if (ticketRequest !== pending || token !== getAuthToken()) return
+    if (res.status === 401) return window.location.replace(relayManageUrl())
+    if (!res.ok) throw Error('Ticket unavailable')
+    const { ticket } = await res.json()
+    if (!/^[a-f0-9]{64}$/.test(ticket)) throw Error('Invalid ticket')
+    if (ticketRequest === pending && token === getAuthToken()) openSocket(baseUrl, token, ticket)
+  }).catch(() => {
+    if (ticketRequest !== pending) return
+    emitWsState('disconnected')
+    wsReconnectTimer = setTimeout(connectWebSocket, Math.min(WS_BACKOFF_BASE_MS * 2 ** wsReconnectAttempt++, WS_BACKOFF_MAX_MS))
+  }).finally(() => {
+    clearTimeout(timeout)
+    if (ticketRequest === pending) ticketRequest = null
+  })
+}
+
+function openSocket(baseUrl: string, token: string, ticket?: string): void {
   const wsUrl = `${baseUrl.replace(/^http/, 'ws')}/ws`
   console.log(`[WS] Connecting to: ${wsUrl} (attempt: ${wsReconnectAttempt})`)
   wsBrowserLive = false
   wsBrowserCredentials = false
-  const connection = new WebSocket(isRelayAppShell() ? `${wsUrl}?document=${encodeURIComponent(token)}` : wsUrl)
+  const connection = new WebSocket(ticket ? `${wsUrl}?ticket=${ticket}` : wsUrl)
   wsConnection = connection
   emitWsState('connecting')
 
@@ -455,7 +477,7 @@ export function connectWebSocket(): void {
         const probe = new AbortController()
         sessionProbe = probe
         const timeout = setTimeout(() => probe.abort(), 5000)
-        void fetch(`${baseUrl}/api/relay/session`, { cache: 'no-store', signal: probe.signal })
+        void fetch(`${baseUrl}/api/relay/session`, { cache: 'no-store', redirect: 'error', signal: probe.signal })
           .then(async response => {
             if (!response.ok) return
             const state = await response.json()
@@ -483,6 +505,8 @@ export function connectWebSocket(): void {
 }
 
 export function disconnectWebSocket(): void {
+  ticketRequest?.abort()
+  ticketRequest = null
   sessionProbe?.abort()
   sessionProbe = null
   wsReconnectAttempt = 0
@@ -603,6 +627,7 @@ export function onEvent<T = unknown>(channel: string, callback: (data: T) => voi
       'terminal:data': 'onTerminalData',
       'terminal:lifecycle': 'onTerminalLifecycle',
       'remote:status-change': 'onRemoteStatusChange',
+      'remote:client-count': 'onRemoteClientCount',
       'credential:decrypt-failed': 'onCredentialDecryptFailed',
       'ai-sources:catalog-changed': 'onModelCatalogChanged',
       [ENTERPRISE_IDENTITY_CHANGED_EVENT]: 'onEnterpriseIdentityChanged',

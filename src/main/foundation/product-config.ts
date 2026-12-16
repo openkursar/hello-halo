@@ -333,6 +333,10 @@ export interface ProductConfig {
   dataFolderName?: string
   /** Human-readable edition label, independent of the install directory. */
   relayDisplayName?: string
+  /** Pin the distribution's tunnel backend. Never fail over between providers. */
+  tunnelProvider?: 'halo' | 'cloudflare'
+  /** Dedicated HTTPS control endpoint and its public CA, scoped to Halo Relay. */
+  relayTrust?: { serverUrl: string; caPem: string }
   /** OS protocol handler owned by this product; defaults to halo. */
   deepLinkScheme?: string
   authProviders: AuthProviderConfig[]

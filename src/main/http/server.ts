@@ -21,12 +21,11 @@ import {
   CredentialRestoreError,
 } from './auth'
 import { ACCESS_CODE_MIN_SUBMIT_LENGTH, PASSWORD_MAX_LENGTH } from '../../shared/auth/password-policy'
-import { initWebSocket, shutdownWebSocket, getClientCount, getClientDetails } from './websocket'
+import { initWebSocket, shutdownWebSocket, getClientCount } from './websocket'
 import { getInvitePage } from './invite-page'
 import { isSkillRequest, parseSkillBody } from './skills-body'
 import { isChatRequest, parseChatBody } from './chat-body'
 import { serveRendererAssets } from './renderer-assets'
-import { serveUiAsset, serveUiManifest } from './ui-manifest'
 import { getTeamStore } from '../apps/team'
 import { getLocalIdentity } from './identity/index'
 import { getMainWindow as getMainWindowFromService } from '../foundation/window.service'
@@ -267,16 +266,6 @@ export async function startHttpServer(
     })
   })
 
-  // Relay UI mirroring (public, read-only): the relay caches the renderer
-  // build and serves it to browsers itself — see relay/PROTOCOL.md. Same
-  // bytes the remote static surface already serves, hence no token needed.
-  expressApp.get('/api/remote/ui/manifest', (req: Request, res: Response) => {
-    void serveUiManifest(join(__dirname, '../renderer'))(req, res)
-  })
-  expressApp.get('/api/remote/ui/asset', (req: Request, res: Response) => {
-    void serveUiAsset(join(__dirname, '../renderer'))(req, res)
-  })
-
   // Auth middleware for API routes
   expressApp.use('/api', authMiddleware)
   expressApp.use(parseChatBody)
@@ -515,14 +504,12 @@ export function getServerInfo(): {
   port: number
   token: string | null
   clients: number
-  clientList: ReturnType<typeof getClientDetails>
 } {
   return {
     running: isServerRunning(),
     port: serverPort,
     token: getAccessToken(),
-    clients: getClientCount(),
-    clientList: getClientDetails()
+    clients: getClientCount()
   }
 }
 

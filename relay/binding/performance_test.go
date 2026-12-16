@@ -86,7 +86,7 @@ func BenchmarkGrant(b *testing.B) {
 	s.byUser[e.UserID] = e
 	for i := 0; i < 100; i++ {
 		id := fmt.Sprintf("00000000-0000-4000-8000-%012x", i)
-		e.Devices[id] = &Device{DeviceID: id, Metadata: Metadata{Hostname: "PC", ProductName: "Halo"}, DeviceHash: hashToken(id), Sessions: make([]BrowserGrant, 8)}
+		e.Devices[id] = &Device{DeviceID: id, Metadata: Metadata{Hostname: "PC", ProductName: "Halo"}, DeviceHash: hashToken(id), GrantEpoch: hashToken("test:" + id), Sessions: make([]BrowserGrant, 8)}
 		e.DefaultDeviceID = id
 	}
 	id := e.DefaultDeviceID

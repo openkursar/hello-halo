@@ -1,146 +1,42 @@
-# Halo Relay — desktop enrollment and tunnel frames
+# Halo reverse HTTP/2 v1
 
-Reverse-tunnel protocol between the desktop relay-client and the relay
-server. The phone browser talks plain HTTP/WebSocket to the relay through
-a front gateway; the relay wraps it into these frames and forwards it over the
-desktop's outbound WebSocket connection to `127.0.0.1:<port>` (Halo
-Remote Access).
+This first release requires matching Desktop, Relay and Web. There is no legacy tunnel negotiation, dual stack or trial-state import. Browser WebSocket is still an application protocol; it is not the Desktop transport.
 
-Framing: JSON text frames. Binary payloads (HTTP bodies, WS data) are
-base64-encoded in the `b64` field. Every frame has a `t` (type) and `v`
-(protocol version, currently 1).
+## 1. Desktop control (HTTPS)
 
-On access-code change, the current desktop sends `{"t":"revokeBrowsers","v":1}` before closing its remote-control sockets. The relay clears browser grants only for this enrollment, not the device binding. A tunneled `wsclose` 4001 invalidates that socket's grant and returns the browser to device management. A temporary authentication lock closes the socket with 1013; neither this nor a transport failure revokes the grant. A protected desktop HTTP 401 revokes only the requesting session, without clearing a newer login's cookie.
+All operations are POST with `application/x-www-form-urlencoded`, at most 16 KiB. Send exactly one `version=1` in the body and a stable per-profile UUID v4 `deviceId`. Never follow redirects with credentials.
 
-## Connection lifecycle
+| Path | Additional request fields | Success |
+| --- | --- | --- |
+| `/desktop/code` | `hostname`, `productName` | 200 JSON `code` (six digits), `claimKey` (64 hex), `ttlSeconds` (300). 409 pending or bound is not a new identity. |
+| `/desktop/claim` | `claimKey` | 200 JSON `deviceId`, `token` (64 hex). Single claim after browser pairing; 403 when unavailable. Persist a fresh random 32-byte `grantEpoch` with the token. |
+| `/desktop/ticket` | `hostname`, `productName`; one `Authorization: Bearer <device token>` | 200 JSON `version:1`, `ticket` (64 hex), `port` (1–65535). Use only the configured control hostname. 401 invalidates the device credential; network errors and 5xx do not. |
 
-1. Persist a UUID v4 per application data directory. For initial pairing,
-   `POST /desktop/code` with form fields `version=1`, `deviceId`, `hostname`,
-   `productName`. A 409 means `pending` (retry after expiry) or `bound`
-   (do not overwrite). Show only the six-digit `code` for five minutes.
-   The signed-in browser posts that code to `/pairing`. The `error` field
-   distinguishes `invalid_code` (403) from `capacity` or `unavailable` (503).
-   The desktop alone
-   posts `version=1`, `deviceId` and the private `claimKey` to `/desktop/claim`
-   to obtain `token` once. Never log either secret. Unbinding cancels claims.
-2. Connect to `/desktop/ws` over WSS with the same four query fields as
-   `/desktop/code` and `Authorization: Bearer <deviceToken>`. Invalid tokens
-   receive HTTP 401. Only authenticated reconnects can change the display label.
-3. Server registers `deviceId -> socket`. If another socket already holds the
-   same binding, the old one is evicted (newest wins — a desktop reconnecting
-   behind a stale NAT entry must reclaim its tunnel).
-4. Both sides ping every 30s. 90s without any frame = dead, closed.
-5. On reconnect the desktop re-registers; in-flight request ids from the
-   old socket are discarded with a `503` response to the browser.
+The reference issuer stores ticket digests for 30 seconds. A newer issue supersedes earlier candidates. A proof consumes its ticket once; publication rechecks expiry, generation and enrollment. Never put a device token in a tunnel URL or session message.
 
-## Frames (server -> desktop)
+## 2. Connection state machine
 
-### req — forward an HTTP request to the desktop Halo
+Desktop dials TCP and acts as TLS client, validating the certificate using the configured hostname or IP SAN. TLS 1.3, ALPN `h2`. **Relay is the HTTP/2 client**: it sends the connection preface and opens streams over that accepted socket. Desktop is the HTTP/2 server. `halo-ws:443` is a fixed logical authority, not a dial target. Ordinary HTTPS termination does not preserve these roles.
 
-```json
-{
-  "t": "req", "v": 1,
-  "id": "r17",                  // request id, unique per socket, server-assigned
-  "m": "GET",                   // method
-  "p": "/api/remote/status",    // path + query, no scheme/host
-  "h": {"Authorization": "..."},// request headers (hop-by-hop headers stripped)
-                                 // + X-Halo-Remote-User / X-Halo-Client-IP added
-                                 // by the relay (identity for the desktop's
-                                 // connected-devices display)
-  "b64": "...",                 // request body, base64; "" when none
-}
-```
+1. Within a 10 s activation budget Relay POSTs `/_halo/session` with JSON `{version:1,nonce,required:["http-stream","ws-connect"]}`. Nonce is fresh 32-byte hex. Desktop returns 200 JSON `{version:1,nonce,deviceId,ticket,grantEpoch,capabilities}` echoing the nonce and supporting both capabilities. Epoch is required, 64 hex. Control bodies are bounded to 16 KiB.
+2. Relay validates proof via the injected authenticator. It POSTs `/_halo/activate` with `{version:1,sessionId,accepted}` (fresh 32-byte hex ID and accepted capabilities). Desktop replies 204. No business streams before activation. Reject invalid order, version, nonce or required capabilities; close rather than downgrade.
+3. Before publishing, the reference manager persists any epoch change and revokes old grants. A failed save denies admission. Publish replaces the old generation. Late close only removes its own connection. Relay probes `POST /_halo/ping` every 25 s, expects 204 within 10 s. Desktop idle timeout is 90 s.
+4. On disconnect discard streams and subscriptions. Desktop requests another ticket with jittered exponential delay (base 1 s, cap 30 s). Do not replay writes across generations. Reconcile uncertain results with a read. Tunnel loss does not stop local work.
 
-### wsc — a browser WebSocket connected through the tunnel
+## 3. Business streams
 
-```json
-{ "t": "wsc", "v": 1, "cid": "c3" }        // cid: connection id, server-assigned
-```
+Each HTTP request is one stream. Only `/api/` on the fixed IPv4 loopback Remote Server port, methods GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS. Rebuild allowlisted request and response headers, preserve Range and validators, stream bytes with backpressure and propagate cancellation. Do not forward gateway identity, cookies or hop-by-hop headers. The Desktop bridge adds a loopback-only relay discriminator, not an end-user identity. Never buffer full business bodies as JSON or Base64. A truncated stream is an error, not a successful EOF.
 
-### wsdata — browser WS data bound for the desktop
+Each application WebSocket uses one ordinary HTTP/2 CONNECT with fixed authority. On the outer CONNECT only, the reference Relay sets `X-Halo-Viewer` to the unpadded base64url UTF-8 authenticated account ID (up to 256 bytes) and `User-Agent` to the browser hint (up to 512 bytes). Both are optional and for local display only, never authentication. Do not copy browser-supplied identity headers. The inner HTTP/1.1 upgrade is restricted to `GET /ws`; the bridge reconstructs the local handshake. No arbitrary host, port, TCP destination or extended CONNECT negotiation. Browser messages are limited to 8 MiB. Relay uses 20 s pings, 75 s read and 15 s data write deadlines. Close 4001 denotes authorization loss; 1001/1013 can be transient.
 
-```json
-{ "t": "wsdata", "v": 1, "cid": "c3", "b64": "..." }
-```
+Reference limits: 128 simultaneous candidate handshakes, 8192 total accepted connections, 32 active HTTP plus 32 queued up to 5 s and 8 WebSockets per connection, 2048 process business slots. Busy returns 503 before upgrade; transport failure can return 502 or abort an already-started response. These are resource guards, not measured capacity.
 
-### wsclose — browser WS closed
+## 4. Browser reference extensions
 
-```json
-{ "t": "wsclose", "v": 1, "cid": "c3" }
-```
+The portable [directory v1](../src/shared/remote-device-directory/PROTOCOL.md) requires only same-origin `GET devices` and JSON `POST select`. The following are specific to the reference server:
 
-## Frames (desktop -> server)
-
-### res — HTTP response for a pending req
-
-```json
-{
-  "t": "res", "v": 1,
-  "id": "r17",
-  "s": 200,                     // status code
-  "h": {"Content-Type": "..."}, // response headers (hop-by-hop stripped)
-  "b64": "..."                  // response body, base64; "" when empty
-}
-```
-
-### wsopen — desktop accepted the tunneled WS, reporting its subprotocol
-
-```json
-{ "t": "wsopen", "v": 1, "cid": "c3" }
-```
-
-### wsdata — desktop Halo WS data bound for the browser
-
-```json
-{ "t": "wsdata", "v": 1, "cid": "c3", "b64": "..." }
-```
-
-### wsclose — desktop side of the tunneled WS closed
-
-```json
-{ "t": "wsclose", "v": 1, "cid": "c3", "code": 1000 }
-```
-
-### err — request-level failure (desktop could not serve the request)
-
-```json
-{ "t": "err", "v": 1, "id": "r17", "code": "DIAL", "msg": "connection refused" }
-```
-Server maps it to HTTP 502 for the browser. Codes: `DIAL` (desktop could
-not reach local Halo), `TIMEOUT`, `SHUT` (relay shutting down).
-
-## Limits
-
-- Max frame size 8 MB (JSON + base64 overhead included). Larger HTTP
-  bodies are out of scope for v1 (large binary uploads are not tunnel-safe yet).
-- Max 96 in-flight `req` per socket, **symmetric on both sides**; requests
-  beyond the cap queue on each side instead of failing (an SPA first load
-  fires dozens of parallel chunk fetches — an instant 502 breaks the page).
-  Waiters queued on a socket that dies are drained together with it; the
-  next connection starts from a full budget.
-- Max 8 concurrent tunneled WebSockets per socket.
-- Text-only frames; the WS connection itself runs over TLS (wss) when the
-  relay is exposed, plain ws only on the intranet leg.
-
-## UI hosting (relay-served renderer build)
-
-To keep the browser leg fast and independent of tunnel latency, the relay
-MAY serve Halo's renderer build (the SPA shell and its static assets) from
-a local mirror instead of proxying every document. Only `/api/*` requests
-and WebSocket upgrades always ride the tunnel.
-
-The desktop exposes two read-only endpoints on its loopback HTTP surface,
-which the relay reaches through ordinary `req`/`res` frames — no new frame
-types:
-
-- `GET /api/remote/ui/manifest` →
-  `{ "success": true, "data": { "version": "<16-hex digest of file digests>",
-  "files": [ { "path": "index.html", "size": 1234, "sha256": "…" }, … ] } }`
-- `GET /api/remote/ui/asset?path=<manifest path>` → the raw file bytes.
-
-Treat the renderer build as public: do not bundle credentials or user data.
-The relay checks the manifest on demand, normally at most once every six
-hours per device. An identical build may be reused from another device.
-Downloaded files are checked against their SHA-256 digests before the build
-is installed. If no mirror can be served, the relay reports the UI as
-unavailable rather than forwarding the desktop's direct-login page.
+- Gateway authentication covers every browser request. `POST /pairing` takes form `code`. `GET /api/relay/devices` lists the owner's bindings, independent of presence, selection and login. Official form `POST /api/relay/select` and `/unbind` (same directory base) require `deviceId` and `bindingId`. Selection requires online presence and returns 204; reselection of the same online binding is idempotent. A new selection gets a random route nonce. Unbinding removes grants and disconnects that enrollment.
+- HTML carries the directory meta tag, `halo-binding` (route digest) and `halo-session` (document marker). Neither digest is a credential. `GET /api/relay/session` provides document status and optional watermark. Management HTML suppresses the session marker. After selection reload the document. Older pages must not silently target another device, even after switching back.
+- Login is exactly `POST /api/remote/login` with `X-Halo-Binding` and the Desktop password in the JSON body. Relay checks the current generation after the response, stores the grant digest and issues an HttpOnly SameSite=Lax browser cookie (Secure on HTTPS), not a JS token. Grants expire after 30 days. A password change rotates the epoch even offline; a late 401 only revokes the affected grant.
+- For protected API calls present the document marker as bearer or supported `token` query in addition to the cookies. Relay substitutes the real grant internally. Downloads require the Desktop's short-lived file ticket and matching `document` marker. Redact URL queries and ticket paths from logs.
+- For each connection, POST `/api/relay/ws-ticket` with marker bearer. The JSON `ticket` expires in 30 seconds, is single-use, and is bound to the route and browser grant. Open `/ws?ticket=…`, then send the existing `auth` message with marker in `payload.token`. Relay substitutes the grant only on the selected Desktop stream. Reconnect with a new ticket and resubscribe after `auth:success`.

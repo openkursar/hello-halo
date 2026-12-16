@@ -1,37 +1,46 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { disableTunnel, enableTunnel, getRemoteAccessStatus, onRemoteAccessStatusChange, resetTunnelAddress } from '../../../../src/main/services/remote/service'
+import { regeneratePassword, setCustomPassword, disableTunnel, enableTunnel, getRemoteAccessStatus, onRemoteAccessStatusChange, resetTunnelAddress } from '../../../../src/main/services/remote/service'
 import { stopRelayClient } from '../../../../src/main/services/remote/relay-client'
 
 const env = vi.hoisted(() => ({
-  relay: { serverUrl: '', deviceId: '', deviceToken: '' },
-  unreadable: false,
+  relay: { serverUrl: '', deviceId: '', deviceToken: '', grantEpoch: '' },
+  set: vi.fn(() => ({ ok: true })), generate: vi.fn(() => 'generated'), password: undefined as string | undefined,
+  unreadable: false, safe: false, provider: undefined as 'halo' | undefined,
   save: vi.fn(), stopHttp: vi.fn(), stopCloud: vi.fn(), revoke: vi.fn(),
   sockets: [] as EventEmitter[]
 }))
 vi.mock('../../../../src/main/foundation/config.service', () => ({
-  getConfig: () => ({ relay: env.relay, remoteAccess: { enabled: true } }),
+  getConfig: () => ({ relay: env.relay, remoteAccess: { enabled: true, password: env.password } }),
   saveConfig: env.save, isConfigUnreadable: () => env.unreadable
 }))
-vi.mock('../../../../src/main/foundation/product-config', () => ({ loadProductConfig: () => ({ name: 'Halo' }) }))
+vi.mock('../../../../src/main/foundation/product-config', () => ({ loadProductConfig: () => ({ name: 'Halo', tunnelProvider: env.provider }) }))
 vi.mock('../../../../src/main/foundation/device-identity', () => ({ getDeviceIdentity: () => 'device' }))
 vi.mock('../../../../src/main/foundation/host-identity', () => ({ getLocalIp: () => '192.0.2.1' }))
 vi.mock('../../../../src/main/foundation/relay-session', () => ({ attachRelaySigningKey: () => vi.fn() }))
-vi.mock('../../../../src/main/http/websocket', () => ({ setClientsChangedHandler: vi.fn() }))
-vi.mock('../../../../src/main/http/auth/index', () => ({}))
-vi.mock('../../../../src/main/http/server', () => ({
-  getServerInfo: () => ({ running: true, port: 3456, clients: 0, clientList: [] }), stopHttpServer: env.stopHttp
+vi.mock('../../../../src/main/http/websocket', () => ({ disconnectRemoteControlClients: vi.fn() }))
+vi.mock('../../../../src/main/http/auth/index', () => ({
+  setCustomAccessToken: env.set, generateAccessToken: env.generate, encodeForStorage: (s: string) => `wrapped:${s}`
 }))
-vi.mock('../../../../src/main/services/security-policy', () => ({ isTunnelSafe: () => false }))
+vi.mock('../../../../src/main/http/server', () => ({
+  isServerRunning: () => true,
+  getServerInfo: () => ({ running: true, port: 3456, clients: 0 }), stopHttpServer: env.stopHttp
+}))
+vi.mock('../../../../src/main/services/security-policy', () => ({ isTunnelSafe: () => env.safe }))
 vi.mock('../../../../src/main/services/remote/issuer-client', () => ({ revokeNamedTunnel: env.revoke }))
 vi.mock('../../../../src/main/services/remote/tunnel', () => ({
   getTunnelStatus: () => ({ status: 'stopped', mode: null, url: null, error: null }),
   stopTunnel: env.stopCloud, onTunnelStatusChange: vi.fn()
 }))
-vi.mock('ws', () => ({ default: class extends EventEmitter {
-  constructor() { super(); env.sockets.push(this) }
-  close() { this.emit('close') }
-} }))
+vi.mock('../../../../src/main/services/remote/reverse-http2', () => ({
+  serveReverse: ({ activated, signal }: { activated: () => void; signal: AbortSignal }) => new Promise<void>(resolve => {
+    const peer = new EventEmitter()
+    env.sockets.push(peer)
+    peer.once('open', activated)
+    peer.once('close', resolve)
+    signal.addEventListener('abort', () => resolve(), { once: true })
+  })
+}))
 
 const validId = '00000000-0000-4000-8000-000000000001'
 const post = vi.fn()
@@ -41,14 +50,39 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.stubGlobal('fetch', post)
   env.sockets.length = 0
+  env.provider = undefined
+  env.safe = false
+  env.password = undefined
   env.unreadable = false
-  env.relay = { serverUrl: 'https://relay.invalid', deviceId: validId, deviceToken: '' }
+  env.relay = { serverUrl: 'https://relay.invalid', deviceId: validId, deviceToken: '', grantEpoch: 'a'.repeat(64) }
   onRemoteAccessStatusChange(push)
 })
 afterEach(() => {
   stopRelayClient()
   vi.useRealTimers()
   vi.unstubAllGlobals()
+})
+
+it.each([() => setCustomPassword('custom'), regeneratePassword])('rejects unreadable config before changing credentials (%#)', change => {
+  env.unreadable = true
+  expect(change).toThrow(/configuration/)
+  expect(env.set).not.toHaveBeenCalled()
+  expect(env.generate).not.toHaveBeenCalled()
+  expect(env.save).not.toHaveBeenCalled()
+})
+
+it.each([() => setCustomPassword('custom'), regeneratePassword])('detects a skipped password write even without a pairing (%#)', change => {
+  expect(change).toThrow(/Failed to set password/)
+})
+
+it('checks the stored password envelope and paired epoch together', () => {
+  env.relay.deviceToken = 'b'.repeat(64)
+  env.save.mockImplementationOnce(c => { env.password = c.remoteAccess.password })
+  expect(regeneratePassword).toThrow(/Failed to set password/)
+  env.save.mockImplementationOnce(c => { env.password = c.remoteAccess.password; env.relay = c.relay })
+  expect(setCustomPassword('custom')).toEqual({ success: true })
+  expect(env.password).toBe('wrapped:custom')
+  expect(env.relay.grantEpoch).not.toBe('a'.repeat(64))
 })
 
 async function expectStopped() {
@@ -80,6 +114,17 @@ it('retains hostname reset without a configured relay', async () => {
   expect(env.revoke).toHaveBeenCalledOnce()
 })
 
+it('never falls back to Cloudflare on missing Halo configuration or forbidden access', async () => {
+  env.provider = 'halo'
+  env.relay.serverUrl = ''
+  await expect(enableTunnel()).rejects.toThrow(/Missing Halo/)
+  env.safe = true
+  env.relay.serverUrl = 'https://relay.invalid'
+  await expect(enableTunnel()).rejects.toThrow()
+  expect(post).not.toHaveBeenCalled()
+  expect(env.save).not.toHaveBeenCalled()
+})
+
 it('keeps first pairing stoppable across repeated 503 responses', async () => {
   post.mockResolvedValue({ status: 503 })
   await enableTunnel()
@@ -107,7 +152,9 @@ it('clears a displayed pairing code and ignores late claims', async () => {
 
 it('stops reconnect backoff and ignores late socket events', async () => {
   env.relay.deviceToken = 'a'.repeat(64)
+  post.mockImplementation(() => Promise.resolve(Response.json({ version: 1, ticket: 'b'.repeat(64), port: 443 })))
   await enableTunnel()
+  await vi.advanceTimersByTimeAsync(0)
   env.sockets[0].emit('open')
   expect(getRemoteAccessStatus().tunnel.status).toBe('running')
   env.sockets[0].emit('close')

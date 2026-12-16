@@ -51,16 +51,6 @@ export interface RemoteAccessStatus {
     fallbackReason: 'issuer_unreachable' | 'issuer_rate_limited' | 'issuer_rejected' | null
   }
   clients: number
-  /** Per-client detail for the "who is connected" display. */
-  clientList: Array<{
-    id: string
-    ip: string
-    /** End-user identity declared by a transport bridge; null for direct connections */
-    remoteUser: string | null
-    userAgent: string
-    connectedAt: number
-    authenticated: boolean
-  }>
   /** Live relay pairing code while this desktop awaits the phone's confirm. */
   relayPairing: {
     name: string

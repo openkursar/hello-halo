@@ -60,8 +60,15 @@ Request body (JSON):
 
 - `204` — the browser session is now routed to the device. The client
   reloads the page; the next full load runs against the new device.
-- Non-2xx — the switch did not happen; the session stays on the current
-  device. The client surfaces the failure and keeps the list unchanged.
+- Explicit rejection leaves the previous selection unchanged. Only a direct
+  `204` confirms success. A timeout, redirect, unexpected response or lost
+  connection is ambiguous: freeze mutations, fetch the directory again and
+  reconcile the selection before retrying. Do not replay a POST automatically.
+
+Only these two same-origin operations are required. Enrollment, session
+probes, `bindingId`, browser grants, socket tickets and the tunnel are
+reference implementation extensions, not provider requirements. A directory
+alone does not opt the client into the official credential model.
 
 Selecting the already-current device is a no-op that also answers `204`.
 

@@ -26,8 +26,9 @@ func (s *Server) selection(r *http.Request, user string) (string, string) {
 	if err != nil {
 		return "", ""
 	}
-	deviceId, id, _ := strings.Cut(c.Value, ".")
-	if id == "" || id != s.cfg.Store.BindingID(user, deviceId) {
+	deviceId, rest, _ := strings.Cut(c.Value, ".")
+	id, selection, _ := strings.Cut(rest, ".")
+	if _, err := hex.DecodeString(selection); err != nil || len(selection) != 32 || id == "" || id != s.cfg.Store.BindingID(user, deviceId) {
 		return "", ""
 	}
 	return deviceId, id
@@ -42,11 +43,22 @@ func (s *Server) browserSession(r *http.Request, user, deviceId, id string) stri
 
 // Only this non-authorizing marker enters JS. Pin a document to its original
 // browser grant so a tab cannot silently start driving a different desktop.
-func sessionMarker(session string) string {
+func pageBinding(r *http.Request, id string) string {
+	if id == "" {
+		return ""
+	}
+	cookie, err := r.Cookie(relayDeviceIDCookie)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("page:" + cookie.Value))
+	return hex.EncodeToString(sum[:])
+}
+func sessionMarker(session, id string) string {
 	if session == "" {
 		return ""
 	}
-	h := sha256.Sum256([]byte("document:" + session))
+	h := sha256.Sum256([]byte("document:" + id + ":" + session))
 	return hex.EncodeToString(h[:])
 }
 func sessionHTML(session, id string) func([]byte) []byte {
@@ -55,7 +67,7 @@ func sessionHTML(session, id string) func([]byte) []byte {
 			body = b
 		}
 		tag := directoryMetaTag()
-		return bytes.Replace(body, []byte(tag), []byte(tag+`<meta name="halo-binding" content="`+id+`"><meta name="halo-session" content="`+sessionMarker(session)+`">`), 1)
+		return bytes.Replace(body, []byte(tag), []byte(tag+`<meta name="halo-binding" content="`+id+`"><meta name="halo-session" content="`+sessionMarker(session, id)+`">`), 1)
 	}
 }
 func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, user, deviceId, id string, body []byte) {
@@ -73,7 +85,7 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, user, devic
 }
 func (s *Server) disconnect(deviceId string) {
 	if c, ok := s.hub.Get(deviceId); ok {
-		s.hub.Unregister(c)
-		c.Disconnect()
+		s.hub.Remove(deviceId, c)
+		c.Close()
 	}
 }

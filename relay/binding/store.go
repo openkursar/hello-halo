@@ -25,6 +25,7 @@ type Device struct {
 	DeviceID string `json:"deviceId"`
 	Metadata
 	DeviceHash string         `json:"deviceHash"`
+	GrantEpoch string         `json:"grantEpoch"`
 	Sessions   []BrowserGrant `json:"browserGrants,omitempty"`
 	PairedAt   time.Time      `json:"pairedAt"`
 }
@@ -116,7 +117,7 @@ func New(path string, maxUsers int) (*Store, error) {
 			return nil, ErrInvalid
 		}
 		for id, d := range e.Devices {
-			if d == nil || d.DeviceID != id || !ValidIdentity(id, d.Metadata) || len(d.DeviceHash) != 64 || s.byDeviceID[id] != "" {
+			if d == nil || d.DeviceID != id || !ValidIdentity(id, d.Metadata) || len(d.DeviceHash) != 64 || len(d.GrantEpoch) != 64 || s.byDeviceID[id] != "" {
 				return nil, ErrInvalid
 			}
 			s.byDeviceID[id] = uid
@@ -245,6 +246,7 @@ func (s *Store) Pair(userID, code string) (deviceId, deviceToken string, err err
 		DeviceID:   deviceId,
 		Metadata:   p.Metadata,
 		DeviceHash: hashToken(token),
+		GrantEpoch: hashToken("initial:" + token),
 		PairedAt:   time.Now(),
 	}
 	if e.DefaultDeviceID == "" {

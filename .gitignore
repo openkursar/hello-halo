@@ -87,8 +87,9 @@ scripts/deploy_local_*.sh
 # Website (landing page, managed separately)
 website/
 
-# Capacitor mobile build output
+# Remote renderer build outputs
 dist-mobile/
+dist-web/
 
 # Android build artifacts (Gradle caches, APKs)
 android/app/src/main/assets/public/*

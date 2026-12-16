@@ -4,6 +4,7 @@ import type { RemoteAccessStatus } from '../../../src/renderer/components/settin
 
 const api = vi.hoisted(() => ({
   enableTunnel: vi.fn().mockResolvedValue({ success: true }),
+  getRemoteStatus: vi.fn(), onRemoteClientCount: vi.fn(), onRemoteStatusChange: vi.fn(),
   disableTunnel: vi.fn(), disableRemoteAccess: vi.fn()
 }))
 vi.mock('../../../src/renderer/api', () => ({ api }))
@@ -12,9 +13,10 @@ vi.mock('../../../src/renderer/hooks/useSecurityPolicy', () => ({ useSecurityPol
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
   useState: vi.fn((value: unknown) => [value, vi.fn()]),
+  useRef: (current: unknown) => ({ current }),
   useEffect: vi.fn()
 }))
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 
 beforeEach(() => vi.clearAllMocks())
 
@@ -45,6 +47,29 @@ it.each(['starting', 'running'] as const)('turns off a %s relay without disablin
   await buttons.get('Turn Off')!.onClick()
   expect(api.disableTunnel).toHaveBeenCalledOnce()
   expect(api.disableRemoteAccess).not.toHaveBeenCalled()
+})
+
+it('keeps count changes during initial load, updates to zero and unsubscribes', async () => {
+  const offCount = vi.fn(), offStatus = vi.fn()
+  api.onRemoteClientCount.mockReturnValueOnce(offCount)
+  api.onRemoteStatusChange.mockReturnValueOnce(offStatus)
+  const snapshot = { clients: 0, enabled: true, tunnel: { status: 'running' } }
+  api.getRemoteStatus.mockResolvedValueOnce({ success: true, data: snapshot })
+  let state: unknown = null
+  vi.mocked(useState).mockReturnValueOnce([null, next => { state = typeof next === 'function' ? next(state) : next }])
+  RemoteAccessSection({})
+  const cleanup = vi.mocked(useEffect).mock.calls[0][0]()
+  const count = api.onRemoteClientCount.mock.calls[0][0]
+  count(1)
+  await vi.waitFor(() => expect(state).toEqual({ ...snapshot, clients: 1 }))
+  count(2)
+  expect(state).toEqual({ ...snapshot, clients: 2 })
+  count(0)
+  expect(state).toEqual(snapshot)
+  expect(api.getRemoteStatus).toHaveBeenCalledOnce()
+  if (cleanup) cleanup()
+  expect(offCount).toHaveBeenCalledOnce()
+  expect(offStatus).toHaveBeenCalledOnce()
 })
 
 it('can stop while the pairing code is visible', async () => {

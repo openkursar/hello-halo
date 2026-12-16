@@ -3,7 +3,7 @@
  * Manages remote access and tunnel settings
  */
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { Switch, switchRowHover } from '../ui/Switch'
@@ -16,61 +16,57 @@ import {
   type PasswordPolicyCode,
 } from '../../../shared/auth/password-policy'
 import type { RemoteAccessStatus } from './types'
+import type { RemoteConnection } from '../../../shared/rpc/contracts/remote.contract'
+
+function ConnectionDetails({ refresh }: { refresh: () => void }) {
+  const { t } = useTranslation()
+  const [rows, setRows] = useState<RemoteConnection[] | null>([])
+  const [revision, reload] = useState(0)
+  useEffect(() => {
+    let current = true
+    const invalidate = () => { current = false; reload(value => value + 1) }
+    const off = api.onRemoteClientCount(invalidate)
+    void api.getRemoteConnections().then(result => {
+      if (current) setRows(result.success ? result.data as RemoteConnection[] : null)
+    }).catch(() => { if (current) setRows(null) })
+    return () => { current = false; off() }
+  }, [revision])
+
+  if (rows?.length === 0) return null
+  return <div className="rounded-lg bg-secondary/50 p-4">
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-sm text-muted-foreground">{t('Connected Devices')}</span>
+      <div className="flex items-center gap-2">
+        {rows && <span className="text-sm text-halo-success">{t('{{count}} devices', { count: rows.length })}</span>}
+        <button onClick={() => { refresh(); reload(value => value + 1) }} title={t('Refresh')} aria-label={t('Refresh')}
+          className="text-muted-foreground hover:text-foreground transition-colors">
+          <RefreshCw className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </div>
+    {!rows ? <p role="alert" className="text-sm text-destructive">{t('Could not load connections')}</p> :
+      <ul className="mt-2 space-y-1.5">{rows.map(row => {
+        const source = row.source === 'relay' ? 'Halo Relay' : row.source === 'local' ? t('Local or proxy connection') : t('Direct connection')
+        const time = new Date(row.connectedAt)
+        const mobile = /Android|iOS/.test(row.device)
+        const computer = /Windows|macOS|Linux/.test(row.device)
+        return <li key={row.id} className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs">
+          <div className="min-w-0 [overflow-wrap:anywhere]">
+            <bdi className="font-medium">{row.account || source}</bdi>
+            {row.account && <span className="ml-2 text-muted-foreground">{source}</span>}
+            {row.address && <span className="ml-2 text-muted-foreground">{row.address}</span>}
+            {row.device && <span className="ml-2 text-muted-foreground">{row.device}</span>}
+          </div>
+          <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
+            {(mobile || computer) && <span className="text-primary">{mobile ? t('Phone') : t('Computer')}</span>}
+            <time dateTime={time.toISOString()} title={time.toLocaleString()}>{time.toTimeString().slice(0, 5)}</time>
+          </div>
+        </li>
+      })}</ul>}
+  </div>
+}
 
 type TranslateFn = (text: string, options?: Record<string, unknown>) => string
-
-/** Short human label for a user agent: "Chrome · Windows" style. Renderer-only
- *  display sugar — never used for decisions. */
-function summarizeUserAgent(ua: string): string {
-  if (!ua) return ''
-  const os = /Windows/i.test(ua)
-    ? 'Windows'
-    : /iPhone|iPad|iPod/i.test(ua)
-      ? 'iOS'
-      : /Android/i.test(ua)
-        ? 'Android'
-        : /Mac OS/i.test(ua)
-          ? 'macOS'
-          : /Linux/i.test(ua)
-            ? 'Linux'
-            : ''
-  const browser = /Edg\//.test(ua)
-    ? 'Edge'
-    : /Chrome\//.test(ua)
-      ? 'Chrome'
-      : /Firefox\//.test(ua)
-        ? 'Firefox'
-        : /Safari\//.test(ua)
-          ? 'Safari'
-          : ''
-  return [browser, os].filter(Boolean).join(' · ')
-}
-
-/** Device tag for the connected-client row: distinguishes phone (with
- *  model/brand when the UA carries it) from desktop. Renderer-only display
- *  sugar — never used for decisions. */
-function deviceTag(ua: string, t: TranslateFn): string {
-  if (!ua) return ''
-  const parts: string[] = []
-  const mobile = /Mobi|Android|iPhone|iPad|iPod/i.test(ua)
-  if (mobile) {
-    parts.push(t('Phone'))
-    // Android UAs carry the model in the parenthesized comment, before
-    // "Build" or the closing paren: "...; HUAWEI P50 Build/HUAWEIP50)".
-    const m = ua.match(/Android[^;)]*;\s*([^;)]+?)(?:\s+Build|\))/)
-    const model = m ? m[1].trim() : /iPad/i.test(ua) ? 'iPad' : /iPhone/i.test(ua) ? 'iPhone' : ''
-    if (model) parts.push(model)
-  } else {
-    parts.push(t('Computer'))
-  }
-  return parts.join(' · ')
-}
-
-function formatClock(ts: number): string {
-  const d = new Date(ts)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
 
 /**
  * Map a failing policy result to a single, localized message. The
@@ -126,15 +122,22 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
   const [resetError, setResetError] = useState<string | null>(null)
   const [tunnelError, setTunnelError] = useState<string | null>(null)
 
-  // Load remote access status
+  // A count can arrive while the initial snapshot or a manual refresh is in flight.
+  const latestCount = useRef<{ clients: number } | null>(null)
   useEffect(() => {
+    const unsubscribeCount = api.onRemoteClientCount(clients => {
+      latestCount.current = { clients }
+      setRemoteStatus(status => status && status.clients !== clients ? { ...status, clients } : status)
+    })
+    const unsubscribe = api.onRemoteStatusChange((data) => {
+      const status = data as RemoteAccessStatus
+      latestCount.current = { clients: status.clients }
+      setRemoteStatus(status)
+    })
     loadRemoteStatus()
 
-    const unsubscribe = api.onRemoteStatusChange((data) => {
-      setRemoteStatus(data as RemoteAccessStatus)
-    })
-
     return () => {
+      unsubscribeCount()
       unsubscribe()
     }
   }, [])
@@ -151,9 +154,11 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
 
   const loadRemoteStatus = async () => {
     try {
+      const before = latestCount.current
       const response = await api.getRemoteStatus()
       if (response.success && response.data) {
-        setRemoteStatus(response.data as RemoteAccessStatus)
+        const status = response.data as RemoteAccessStatus
+        setRemoteStatus(before === latestCount.current ? status : { ...status, ...latestCount.current })
       }
     } catch (error) {
       console.error('[RemoteAccessSection] loadRemoteStatus error:', error)
@@ -180,9 +185,11 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
     setIsEnablingRemote(true)
     setEnableError(null)
     try {
+      const before = latestCount.current
       const response = await api.enableRemoteAccess()
       if (response.success && response.data) {
-        setRemoteStatus(response.data as RemoteAccessStatus)
+        const status = response.data as RemoteAccessStatus
+        setRemoteStatus(before === latestCount.current ? status : { ...status, ...latestCount.current })
       } else if (response.code === 'CREDENTIAL_RESTORE_FAILED') {
         setEnableError(
           t(
@@ -218,11 +225,7 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
         setIsEnablingTunnel(false)
       }
     }
-    // No manual refresh here: tunnel state changes and remote-client
-    // membership both push a fresh status via onRemoteStatusChange, and a
-    // fetch at this moment would race the relay re-dial (seconds) and
-    // snapshot a stale client list — the "toggling flips the device list"
-    // illusion.
+    // Tunnel status and socket count arrive independently; no polling needed.
   }
 
   const copyToClipboard = (text: string) => {
@@ -385,7 +388,7 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
                               setCustomPassword('')
                               loadRemoteStatus()
                             } else {
-                              setPasswordError(res.error || t('Failed to set password'))
+                              setPasswordError(res.error ? t(res.error) : t('Failed to set password'))
                             }
                           } catch (error) {
                             setPasswordError(t('Failed to set password'))
@@ -417,52 +420,7 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
               </div>
             </div>
 
-            {/* Connected devices — sibling card at the same level as the
-                Local Access card, matching its frame. */}
-            {remoteStatus.clients > 0 && (
-              <div className="rounded-lg bg-secondary/50 p-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm text-muted-foreground">{t('Connected Devices')}</span>
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm text-green-500">{t('{{count}} devices', { count: remoteStatus.clients })}</span>
-                    <button
-                      onClick={loadRemoteStatus}
-                      title={t('Refresh')}
-                      aria-label={t('Refresh')}
-                      className="text-muted-foreground hover:text-foreground transition-colors"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-                <div className="mt-2 space-y-1.5">
-                  {(remoteStatus.clientList ?? []).map(c => (
-                    <div
-                      key={c.id}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <span className="font-medium">
-                          {c.remoteUser ?? t('Direct connection')}
-                        </span>
-                        <span className="ml-2 text-muted-foreground">{c.ip}</span>
-                        {summarizeUserAgent(c.userAgent) && (
-                          <span className="ml-2 text-muted-foreground">
-                            {summarizeUserAgent(c.userAgent)}
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
-                        {deviceTag(c.userAgent, t) && (
-                          <span className="text-blue-500">{deviceTag(c.userAgent, t)}</span>
-                        )}
-                        <span>{formatClock(c.connectedAt)}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+            {remoteStatus.clients > 0 && <ConnectionDetails refresh={loadRemoteStatus} />}
 
             {/* Tunnel Section — hidden entirely under security.tunnelSafe.
                 Showing a permanently-off toggle would be dead UI and would

@@ -1,103 +1,50 @@
 # Halo Relay
 
-`relayd` — the relay server that lets a browser reach a Halo desktop that has
-no public inbound connectivity.
+A browser can open the Web application, add a computer and see its status when every Desktop is offline. Only business traffic goes to a selected Desktop. No renderer mirror, browser-side device secret or general-purpose network proxy is involved.
 
-```
-browser ──HTTPS──> front gateway ──> relayd ──tunnel (desktop dials out, WSS)──> Halo desktop
-```
+## Boundaries
 
-The desktop keeps a single outbound WebSocket to the relay; the relay maps
-authenticated browser users to their paired desktop (device bindings) and
-forwards HTTP/WS traffic both ways. Full wire format: [PROTOCOL.md](PROTOCOL.md).
+| Deployment | Components |
+| --- | --- |
+| Direct | Desktop Remote Server serves LAN HTTP and WebSocket. A Cloudflare provider can expose it independently. |
+| Halo tunnel only | Supply your own control/identity service and `tunnel.Authenticate` to `tunnel.Accept`. Publish the accepted generation into your own trusted routing table, run `Watch`, and remove only that generation on exit. You still need a compatible Desktop control API. |
+| Directory only | Publish the [two-operation directory](../src/shared/remote-device-directory/PROTOCOL.md) with a trusted same-origin router. No Halo tunnel, enrollment API or official cookies required. |
+| Reference deployment | `cmd/relayd` composes `relay`, `binding`, `device`, `web` and `tunnel` in one process and Go module. `auth` and `authz` are deployment seams. |
 
-**Self-hosted UI**: the relay mirrors each desktop's renderer build (see
-PROTOCOL.md "UI hosting") and serves pages from that cache; only `/api/*`
-and WebSockets ride the tunnel. Desktop enrollment and tunnel frames use protocol v1.
-Keep the current binding file (schema version 1) when upgrading.
-Back up incompatible test data before reusing a path. Pair in `/relay/manage` using
-the code in desktop Remote Access settings. Set `relayDisplayName` in each
-edition's product configuration if `name` alone does not distinguish it.
-Never share a data directory between independent desktop instances.
+`device` builds snapshots from binding records plus a presence lookup. `binding` owns persistence, grants and revocation. `web` reads a verified local package. `tunnel` handles streams and generation lifetime without importing the directory. `relay` wires browser, enrollment and admission handlers. See [protocol v1](PROTOCOL.md).
 
-## Compatibility
+## Build and verify
 
-Use the relay and desktop from the same build when deploying for the first time. Compatibility is defined by capabilities, not a release number: the desktop must support UUID enrollment with `version=1`, tunnel frames with `v: 1`, browser grants, and the renderer manifest and asset endpoints. Older name-based clients are not supported. The renderer version is a content digest, not the tunnel version.
-
-If pairing is refused or the desktop stays offline after an upgrade, check the desktop listener URL, update both components to matching builds and restart remote access. Do not delete the binding file to resolve a protocol mismatch. Open `./relay/manage` under the gateway prefix to choose another device even when the desktop UI cannot load.
-
-The relay mirrors renderer assets from the selected desktop rather than shipping a separate web bundle. It adds inert directory and session metadata to the document; the renderer draws the device control and optional watermark. Trust the relay and paired desktops as sources of executable web content. The file hashes check transfer integrity, not publisher identity.
-
-## When you need it
-
-- You want to reach your home/office desktop Halo from a phone or another
-  machine, and the desktop sits behind NAT without a public address.
-- You already front internal tools with an SSO gateway and want Halo remote
-  access to reuse that identity layer.
-
-## Identity model
-
-The relay never does its own login. It trusts identity assertions from the
-front gateway, in two layers:
-
-1. **Network trust** (`RELAY_TRUSTED_IPS`): only requests whose direct peer
-   is a listed gateway IP are accepted. `X-Forwarded-For` is never used for
-   access decisions.
-2. **Identity** (`auth.AuthProvider`): extracts the user ID from each
-   request. Ships with a generic `Header` provider (reads a
-   gateway-injected header, default `X-Remote-User`). Deployments with a
-   proprietary scheme implement the one-method interface in their own build
-   and pass it to `relay.New` — the relay core stays scheme-agnostic.
-
-## Build & run
+Use the repository's Node dependencies, a current Electron with `performServerHandshake`, and Go 1.24+.
 
 ```sh
+# From the repository root
+npm run build:web
 cd relay
-go build ./cmd/relayd
-
-# dev loop (no gateway needed): identity via /dev/enter?user=you
-RELAY_TRUSTED_IPS=127.0.0.1 ./relayd dev
-
-# production, behind a gateway that injects X-Remote-User
-RELAY_TRUSTED_IPS=<gateway-ip> RELAY_ADDR=:8787 ./relayd
+go build -o relayd ./cmd/relayd
+HALO_TEST_WEB="$(cd ../dist-web && pwd)" go test -count=1 ./...
+# For full interop also export ELECTRON as the absolute executable path
+# and HALO_TEST_WEB as the absolute dist-web path in the host OS format.
+go test -tags e2e -count=1 ./...
+go vet -tags e2e ./...
 ```
 
-Configuration is environment-only:
+`tests/relay-browser-session.cjs` runs from the repository root with Playwright Edge and Chrome. Set `RELAYD` to the test executable, `TEST_CERT` and `TEST_KEY` to temporary loopback PEM files (IP SAN 127.0.0.1), and `NODE_EXTRA_CA_CERTS` to the test certificate for this invocation only. It uses a dev identity, in-memory Desktop configuration and synthetic business handlers; it is not a production gateway or packaged Desktop test.
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `RELAY_ADDR` | `:8787` | browser-leg listen address (behind the gateway) |
-| `RELAY_DESKTOP_ADDR` | `127.0.0.1:8788` | desktop-leg listen address |
-| `RELAY_TRUSTED_IPS` | — (required outside dev) | comma-separated direct-peer IPs allowed to talk to the browser leg |
-| `RELAY_AUTH_HEADER` | `X-Remote-User` | header carrying the user ID |
-| `RELAY_STATE_FILE` | `data/bindings.json` | persistent user→device bindings |
-| `RELAY_MAX_USERS` | `16` | binding cap |
-| `RELAY_UI_CACHE` | `data/ui-cache` | directory mirroring each desktop's renderer build so the relay serves the UI itself (unset or empty uses the default directory) |
-| `RELAY_AUDIT_DIR` | `logs` | JSONL audit log directory (who connected which device, when, from where) |
-| `RELAY_TELEMETRY_ENDPOINT` / `RELAY_TELEMETRY_API_KEY` | empty = disabled | optional Halo telemetry backend |
+## Deployment contract
 
-## Layout
+Ship `relayd` and the complete `dist-web/` as sibling `web/` in one checksummed release. Verify provenance separately. Never update individual assets in place. Switch entire version directories during a maintenance window; restore the matching Desktop, server, Web and compatible state together on rollback. Preserve revocations. This is a first release, not an upgrade of a trial tunnel or state file.
 
-```
-relay/
-├── cmd/relayd/     server binary (prod + dev modes)
-├── auth/           AuthProvider interface + generic providers
-├── authz/          trusted-peer ACL for the browser leg
-├── binding/        persistent user→device pairings, pairing codes, tokens
-├── protocol/       tunnel wire frames (see PROTOCOL.md)
-├── relay/          HTTP server: gate pages, device directory, proxying
-├── telemetry/      optional person/binding/availability events
-└── tunnel/         desktop-leg WebSocket hub
-```
+| Setting | Meaning |
+| --- | --- |
+| `RELAY_ADDR` | Browser HTTP upstream, default `127.0.0.1:8787`. Protect the whole origin including assets and upgrades. |
+| `RELAY_TRUSTED_IPS`, `RELAY_AUTH_HEADER`, `RELAY_NG_SIGN` | Trusted immediate peers (required outside dev), authenticated user header and optional additional check. Strip client-supplied identity and forwarding headers before setting trusted values. Preserve external Host and scheme (`X-Forwarded-Proto`); strip any external prefix and set `X-Forwarded-Prefix`. |
+| `RELAY_DESKTOP_ADDR` | Desktop control listener, default `127.0.0.1:8788`. Expose only the three control paths over HTTPS. Do not send browser login challenges here. |
+| `RELAY_DESKTOP_TLS` | `true` enables native TLS 1.3 with the tunnel certificate and key. Empty or `false` requires trusted upstream HTTPS termination. Other values fail startup. |
+| `RELAY_TUNNEL_ADDR`, `RELAY_TUNNEL_PORT` | Required dedicated bind address with port, and reachable external TLS port on the control host. Direct or TCP passthrough, **not** ordinary HTTP reverse proxying. |
+| `RELAY_TUNNEL_CERT`, `RELAY_TUNNEL_KEY` | Required TLS certificate chain and private key paths. Verify DNS/IP SAN and Desktop trust. Missing configuration or a bad key pair stops startup. |
+| `RELAY_WEB_DIR` | Defaults to `web`. Manifest v1 covers index and assets by SHA-256. Missing or invalid bundle gives a minimal embedded 503 page, not Desktop fallback. |
+| `RELAY_STATE_FILE`, `RELAY_MAX_USERS` | Private single-writer file `data/bindings-h2.json`; default user cap 16, not device capacity. Plan explicitly before rollout. |
+| `RELAY_AUDIT_DIR`, `RELAY_TELEMETRY_ENDPOINT`, `RELAY_TELEMETRY_API_KEY` | Restricted audit directory; optional reporting. Never log tokens, query strings, cookies or control bodies. |
 
-`go test ./...` covers the tunnel hub, binding store, relay server (proxying,
-pairing, device directory, watermark) and audit log.
-
-## Security notes
-
-- Device tokens are stored hashed and compared constant-time; the token
-  never transits the browser leg.
-- Pairing codes are 6-digit, single-use and expire; a binding belongs to
-  exactly one user.
-- Responses the relay serves itself (gate/manage pages) carry a tiled
-  watermark with the authenticated user ID.
+Use a dedicated browser origin. Terminate browser HTTPS at a trusted frontend. Use native control TLS or a trusted frontend; protect cleartext upstream links and block direct access. Distributions may set `relayTrust: { serverUrl, caPem }` in product.json (one HTTPS endpoint and one PEM public root). This replaces default trust for these two Relay connections only. A conflicting saved endpoint is rejected. `relayd dev` is for isolated loopback tests only. `relay.serverUrl` is the Desktop HTTPS control base. `tunnelProvider: halo` never falls back to Cloudflare; `security.tunnelSafe` disables tunneling regardless of provider. Keep native mobile credentials separate.

@@ -7,11 +7,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../../src/renderer/api/transport', () => ({
+  isRelayAppShell: () => true,
   getAuthToken: () => null,
   getRemoteServerUrl: () => 'http://host',
 }))
 
-const { createReportBatcher } = await import('../../../src/renderer/api/analytics-batch')
+const { createReportBatcher, enqueueReport } = await import('../../../src/renderer/api/analytics-batch')
+
+it('does not start a desktop batch on an unauthorized relay management page', () => {
+  const timer = vi.spyOn(globalThis, 'setTimeout')
+  try {
+    enqueueReport({ event: 'open' })
+    expect(timer).not.toHaveBeenCalled()
+  } finally { timer.mockRestore() }
+})
 type PostResult = Awaited<ReturnType<Parameters<typeof createReportBatcher>[0]['post']>>
 
 function setup(answer: (body: Record<string, unknown>) => PostResult = () => 'ok') {

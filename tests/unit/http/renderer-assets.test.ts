@@ -47,6 +47,7 @@ import { rendererAssetCopies, resolveAssetPath, serveRendererAssets } from '../.
 let root: string
 let server: Server
 let base: string
+let holdResponse: Promise<void> | undefined
 
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), 'renderer-assets-'))
@@ -58,6 +59,20 @@ beforeAll(async () => {
   writeFileSync(join(root, '.env'), 'SECRET=1')
 
   const app = express()
+  // Loopback can buffer the entire response before the reader pauses on Windows.
+  // Hold the server's final write so the two sends overlap on every platform.
+  app.use((req, res, next) => {
+    const gate = holdResponse
+    if (gate && req.get('X-Test-Slow')) {
+      const end = res.end.bind(res)
+      res.end = ((body: Buffer) => {
+        res.flushHeaders()
+        void gate.then(() => end(body))
+        return res
+      }) as typeof res.end
+    }
+    next()
+  })
   app.use(serveRendererAssets(root))
   app.use((_req, res) => { res.type('html').send('spa shell') })
   server = await new Promise<Server>((resolve) => { const s = app.listen(0, () => resolve(s)) })
@@ -131,12 +146,20 @@ describe('one copy per file', () => {
     const size = 8 * 1024 * 1024
     writeFileSync(join(root, 'assets', 'big.wasm'), Buffer.alloc(size, 7))
     // A slow client: it takes the headers, then stops reading, so its response stays open.
+    let release!: () => void
+    holdResponse = new Promise<void>(resolve => { release = resolve })
     const slow = await new Promise<IncomingMessage>((resolve, reject) => {
-      get(`${base}/assets/big.wasm`, resolve).on('error', reject)
+      get(`${base}/assets/big.wasm`, { headers: { 'X-Test-Slow': '1' } }, resolve).on('error', reject)
     })
     slow.pause()
-    expect((await (await fetch(`${base}/assets/big.wasm`)).arrayBuffer()).byteLength).toBe(size)
-    expect(io.readFile).toBe(1)
+    try {
+      expect(rendererAssetCopies()).toBe(1)
+      expect((await (await fetch(`${base}/assets/big.wasm`)).arrayBuffer()).byteLength).toBe(size)
+      expect(io.readFile).toBe(1)
+    } finally {
+      release()
+      holdResponse = undefined
+    }
 
     let received = 0
     slow.on('data', (chunk: Buffer) => { received += chunk.length })

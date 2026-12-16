@@ -14,6 +14,8 @@ import { getTeamStore } from '../apps/team'
 import { parseTeamSessionKey } from '../../shared/apps/im-keys'
 import { shouldDeliverAgentEvent } from '../../shared/agent-event-visibility'
 import { clearDetailConversations, setDetailConversations } from '../services/conversation-detail'
+import { takeRelayViewer } from '../foundation/relay-viewer'
+import type { RemoteConnection } from '../../shared/rpc/contracts/remote.contract'
 import { isServerMode } from '../foundation/runtime-mode'
 
 // The credential a client authenticated with. Drives per-credential event
@@ -57,16 +59,9 @@ interface WebSocketClient {
   browserAttachments?: Map<string, { viewerId: string; detach?: () => void }>
   /** Socket address captured at upgrade time — feeds the auth lockout counters */
   ip: string
-  /**
-   * End-user identity declared by a local transport bridge, for the
-   * remote-access "connected devices" display. Set from the protocol-defined
-   * X-Halo-Remote-User header when the connection arrives through a
-   * loopback bridge (see the relay protocol spec); direct LAN/localhost
-   * connections have no such identity and show only the IP + user agent.
-   */
-  remoteUser: string | null
-  userAgent: string
-  connectedAt: number
+  /** Selects the relay credential verifier; not an end-user identity. */
+  fromRelay: boolean
+  display: RemoteConnection
   subscriptions: Set<string> // conversationIds this client is subscribed to
   credential: ClientCredential | null
   /** Outstanding federation-auth challenge, if any (one-shot, TTL-bound). */
@@ -87,27 +82,20 @@ function isOfficeConversation(conversationId: string, officeId: string | undefin
 
 // Store all connected clients
 const clients = new Map<string, WebSocketClient>()
+let countHandler: ((count: number) => void) | null = null
+let countQueued = false
 
-// ── Client-membership seam ──────────────────────────────────────────────────
-// The remote-access service subscribes here to push a fresh status (client
-// count + list) to the settings UI whenever a remote client joins or leaves.
-// Without it the list only refreshes on an explicit user-triggered fetch, so a
-// toggle taken mid-reconnect shows a stale snapshot (the "list is reversed"
-// illusion). Fire-and-forget: handler exceptions must never take the socket
-// path down.
-type ClientsChangedHandler = () => void
-let clientsChangedHandler: ClientsChangedHandler | null = null
-
-export function setClientsChangedHandler(handler: ClientsChangedHandler | null): void {
-  clientsChangedHandler = handler
+export function setClientCountHandler(handler: typeof countHandler): void {
+  countHandler = handler
 }
 
-function notifyClientsChanged(): void {
-  try {
-    clientsChangedHandler?.()
-  } catch (error) {
-    console.error('[WS] clients-changed handler failed:', error)
-  }
+function notifyClientCount(): void {
+  if (!countHandler || countQueued) return
+  countQueued = true
+  queueMicrotask(() => {
+    countQueued = false
+    countHandler?.(clients.size)
+  })
 }
 
 // WebSocket server instance
@@ -247,24 +235,25 @@ export function initWebSocket(server: any): WebSocketServer {
 
   wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
     const clientId = uuidv4()
-    // Bridge identity headers (X-Halo-Client-IP / X-Halo-Remote-User) are
-    // defined by the relay protocol and added by a transport bridge when it
-    // forwards a tunneled client; bridges dial this server from loopback. A
-    // LAN peer could forge them to rotate the lockout key or fake the
-    // "connected devices" display, so they are only honored from loopback
-    // sockets.
+    // Only the local bridge can select relay authentication. Never trust LAN headers.
     const peerAddr = req.socket.remoteAddress || 'unknown'
     const fromRelay = isLoopbackAddr(peerAddr)
     const header = (name: string): string | undefined =>
       (req.headers?.[name] as string) || undefined
+    const ref = header('x-halo-viewer-ref')
+    const viewer = fromRelay && ref && header('x-halo-remote-user') === 'relay' ? takeRelayViewer(ref) : undefined
     const client: WebSocketClient = {
+      display: {
+        id: clientId, connectedAt: Date.now(), account: viewer?.account,
+        source: viewer ? 'relay' : fromRelay ? 'local' : 'direct',
+        address: fromRelay ? undefined : peerAddr,
+        device: describeAgent(viewer?.agent ?? header('user-agent')?.slice(0, 512) ?? '')
+      },
       id: clientId,
       ws,
       authenticated: false,
       ip: fromRelay ? (header('x-halo-client-ip') || peerAddr) : peerAddr,
-      remoteUser: fromRelay ? (header('x-halo-remote-user') || null) : null,
-      userAgent: header('user-agent') || '',
-      connectedAt: Date.now(),
+      fromRelay: fromRelay && !!header('x-halo-remote-user'),
       subscriptions: new Set(),
       credential: null,
       pendingChallenge: null,
@@ -272,8 +261,8 @@ export function initWebSocket(server: any): WebSocketServer {
     }
 
     clients.set(clientId, client)
+    notifyClientCount()
     console.log(`[WS] Client connected: ${clientId}`)
-    notifyClientsChanged()
 
     // Keepalive: the peer (browser or the federation ws client) auto-replies to
     // protocol pings with a pong; mark alive so the sweep doesn't reap it.
@@ -285,7 +274,10 @@ export function initWebSocket(server: any): WebSocketServer {
     ws.on('message', (data: Buffer) => {
       try {
         const message = JSON.parse(data.toString())
+        const wasRemote = client.credential?.type === 'remote-control'
         handleClientMessage(client, message)
+        // A successful auth can change the roster without changing socket count.
+        if (wasRemote !== (client.credential?.type === 'remote-control')) notifyClientCount()
       } catch (error) {
         console.error('[WS] Invalid message:', error)
       }
@@ -294,10 +286,9 @@ export function initWebSocket(server: any): WebSocketServer {
     // Handle disconnection. Log the close code + reason so federation drops are
     // diagnosable (1006 = abnormal/no close frame → transport-level drop).
     ws.on('close', (code: number, reason: Buffer) => {
-      clients.delete(clientId)
+      if (clients.delete(clientId)) notifyClientCount()
       clearDetailConversations(`ws:${clientId}`)
       releaseViewerAttachments(client)
-      notifyClientsChanged()
       const why = reason?.length ? reason.toString() : ''
       console.log(`[WS] Client disconnected: ${clientId} code=${code}${why ? ` reason=${why}` : ''}`)
     })
@@ -305,10 +296,9 @@ export function initWebSocket(server: any): WebSocketServer {
     // Handle errors
     ws.on('error', (error) => {
       console.error(`[WS] Client error ${clientId}:`, error)
-      clients.delete(clientId)
+      if (clients.delete(clientId)) notifyClientCount()
       clearDetailConversations(`ws:${clientId}`)
       releaseViewerAttachments(client)
-      notifyClientsChanged()
     })
   })
 
@@ -320,13 +310,8 @@ export function initWebSocket(server: any): WebSocketServer {
       if (!client.isAlive) {
         console.warn(`[WS] Keepalive timeout; terminating client: ${client.id}`)
         try { client.ws.terminate() } catch { /* already gone */ }
-        clients.delete(client.id)
+        if (clients.delete(client.id)) notifyClientCount()
         clearDetailConversations(`ws:${client.id}`)
-        // terminate() with a close listener attached fires 'close'
-        // asynchronously, which would double-notify; that path is idempotent
-        // (a fresh status push), so notify here only for symmetry with the
-        // synchronous removal above.
-        notifyClientsChanged()
         continue
       }
       client.isAlive = false
@@ -477,8 +462,8 @@ function handleClientMessage(
           break
         }
       } else if (typeof token === 'string') {
-        const result = webSocketAuthResult(token, client.ip, !!client.remoteUser)
-        if (result === 'locked' && client.remoteUser) {
+        const result = webSocketAuthResult(token, client.ip, !!client.fromRelay)
+        if (result === 'locked' && client.fromRelay) {
           client.ws.close(1013, 'Try again later')
           break
         }
@@ -533,7 +518,7 @@ function handleClientMessage(
         console.log(`[WS] Client ${client.id} re-admitted (office node ${identity.id})`)
         break
       }
-      if (client.remoteUser) {
+      if (client.fromRelay) {
         client.ws.close(4001, 'Relay session expired')
         break
       }
@@ -875,46 +860,36 @@ export function broadcastToAll(channel: string, data: Record<string, unknown>): 
 /**
  * Get connected client count
  */
-/**
- * Connected remote clients for the settings display: identity (relay user
- * when tunneled, else just the address), user agent and connect time.
- */
-export function getClientDetails(): Array<{
-  id: string
-  ip: string
-  remoteUser: string | null
-  userAgent: string
-  connectedAt: number
-  authenticated: boolean
-}> {
-  return Array.from(clients.values())
-    .map(c => ({
-      id: c.id,
-      ip: c.ip,
-      remoteUser: c.remoteUser,
-      userAgent: c.userAgent,
-      connectedAt: c.connectedAt,
-      authenticated: c.authenticated,
-    }))
-    // Stable display order regardless of Map insertion order: newest
-    // connection first, ties broken by id. Without this the list order
-    // flips when clients disconnect and reconnect (e.g. toggling the
-    // tunnel drops and re-adds them), which reads as a shuffled list.
-    .sort((a, b) => b.connectedAt - a.connectedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-}
-
 export function getClientCount(): number {
   return clients.size
 }
 
-/**
- * Get authenticated client count
- */
+// Browser hints are descriptive only. Never expose raw headers to the UI.
+function describeAgent(agent: string): string {
+  const os = /iPhone|iPad|iPod/i.test(agent) ? 'iOS' : /Android/i.test(agent) ? 'Android'
+    : /Windows/i.test(agent) ? 'Windows' : /Mac OS/i.test(agent) ? 'macOS' : /Linux/i.test(agent) ? 'Linux' : ''
+  const browser = /Edg\//.test(agent) ? 'Edge' : /Firefox\/|FxiOS\//.test(agent) ? 'Firefox'
+    : /Chrome\/|CriOS\//.test(agent) ? 'Chrome' : /Version\/.+Safari\//.test(agent) ? 'Safari' : ''
+  return [browser, os].filter(Boolean).join(' · ')
+}
+
+// Desktop IPC only. No office peers, credential objects or pending handshakes.
+export function getRemoteConnections(): RemoteConnection[] {
+  const rows: RemoteConnection[] = []
+  for (const client of clients.values()) {
+    if (client.authenticated && client.credential?.type === 'remote-control' && client.ws.readyState === WebSocket.OPEN) {
+      rows.push({ ...client.display })
+    }
+  }
+  return rows
+}
+
 export function disconnectRemoteControlClients(): void {
   for (const client of clients.values()) {
     if (client.credential?.type !== 'remote-control') continue
     client.authenticated = false
-    client.ws.close(client.remoteUser ? 4001 : 1008, 'Access code changed')
+    notifyClientCount()
+    client.ws.close(client.fromRelay ? 4001 : 1008, 'Access code changed')
   }
 }
 
@@ -939,7 +914,10 @@ export function shutdownWebSocket(): void {
       releaseBrowserAttachments(client)
       client.ws.close()
     }
-    clients.clear()
+    if (clients.size) {
+      clients.clear()
+      notifyClientCount()
+    }
     wss.close()
     wss = null
     console.log('[WS] WebSocket server shutdown')
