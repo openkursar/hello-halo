@@ -344,12 +344,13 @@ it.each([
   const text = `---\ndescription: ${description}\n---\nUse.\n`
   expect(Buffer.byteLength(text)).toBeLessThanOrEqual(64 * 1024)
   const pkg = writePackage(root, { ...packageSpec, extra: { 'guide/usage.md': text } })
+  const preview = await (await coldStart('empty')).host.previewUserPackage(pkg)
   const { db, manager, library } = setupSkillLibrary()
   shipBundle(1, { 'SKILL.md': text })
   const host = await boot()
   try {
     await pushSkills(host, manager)
-    const preview = await host.previewUserPackage(pkg)
+    await expect(host.previewUserPackage(pkg)).rejects.toMatchObject({ code: 'VERSION_CONFLICT' })
     const card = (await host.getCliToolsOverview()).tools[0]
     const catalog = library.effectiveCatalog('test-space')
     expect.soft(preview.skill.description === description).toBe(true)
