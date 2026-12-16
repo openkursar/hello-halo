@@ -265,25 +265,30 @@ for (const usage of ['reported', 'absent'] as const) {
 }
 
 for (const failure of ['checkpoint-write', 'summary-tool-call'] as const) {
-  test(`a ${failure} failure never installs reduced history or executes a summary tool`, {
+  test(`checkpoint refusal preserves live history and never executes a summary tool: ${failure}`, {
     annotation: binding('chat.execution.compact-not-installed', { failure }),
   }, async ({ sdk, profile }) => {
     const executed: string[] = []
     const initial = compactHistory()
     const history = structuredClone(initial)
-    let compactCalls = 0
+    const candidates: string[] = []
     let installed = false
     const script = scriptedProvider(() => ({ content: [toolCall('pending')], usage: { input_tokens: 9000, output_tokens: 19 } }),
       () => ({ content: failure === 'summary-tool-call' ? [toolCall('forbidden-summary')] : [{ type: 'text', text: summary }], usage: summaryUsage }))
     const events = await collect(sdk.queryLoop(sdk.resolveQueryConfig(options(profile)), script.provider,
       [fixtureTool('New evidence: ' + 'r'.repeat(4800), executed)], history, {
-        async onCompact() { compactCalls++; throw new Error('Isolated checkpoint write refused') },
+        async onCompact(messages) { candidates.push(JSON.stringify(messages)); throw new Error('Isolated checkpoint write refused') },
         onHistoryCompacted() { installed = true },
       }))
     expect(resultOf(events).is_error).toBe(true)
     expect(compactEvents(events)).toEqual([])
     expect(installed).toBe(false)
-    expect(compactCalls).toBe(failure === 'checkpoint-write' ? 1 : 0)
+    expect(candidates).toHaveLength(1)
+    if (failure === 'summary-tool-call') {
+      expect(candidates[0]).toContain('Read the remaining fixture and finish the pending work.')
+      expect(candidates[0]).not.toContain('forbidden-summary')
+      expect(candidates[0]).not.toContain('fixture-pending')
+    } else expect(candidates[0]).toContain(summary)
     expect(history.slice(0, initial.length)).toEqual(initial)
     expect(executed).toEqual(['pending'])
     expect(script.exchanges.map(exchange => exchange.kind)).toEqual(failure === 'summary-tool-call'
@@ -390,8 +395,9 @@ for (const recovery of ['thinking-reservation', 'merge-reservation', 'merge-inpu
     }
     if (recovery === 'thinking-reservation') {
       expect(summaries).toHaveLength(1)
-      expect(summaries[0].request.maxTokens).toBeGreaterThan(8192)
+      expect(summaries[0].request.maxTokens).toBe(8192)
       expect(answers[0].request.maxTokens).toBe(8192)
+      expect(summaries[0].request.thinking).toEqual({ type: 'enabled', budgetTokens: 8191 })
       expect(summaries[0].request.thinking).toEqual(answers[0].request.thinking)
     } else expect(rejectedMerge).toBeGreaterThan(0)
     expect(result.usage.input_tokens).toBe(answerUsage.input_tokens + successful * summaryUsage.input_tokens)
@@ -495,14 +501,19 @@ for (const budget of ['large-ceiling', 'small-work-ceiling', 'explicit-output-ra
         expect(summaries.map(({ request }) => request.maxTokens)).toEqual([300])
         expect(attempts[0].maxTokens).toBe(300)
         const original = structuredClone(history)
-        const truncated = scriptedProvider(() => ({ content: [], usage: answerUsage }))
+        const truncated = scriptedProvider(() => ({ content: [{ type: 'text', text: 'Completed after recovery.' }], usage: answerUsage }))
         const complete = truncated.provider.createMessage.bind(truncated.provider)
         truncated.provider.createMessage = async request => ({ ...await complete(request), stopReason: 'max_tokens' })
-        const failed = await collect(sdk.queryLoop(config, truncated.provider, [], history, { onCompact() { checkpoints++ } }))
-        expect(resultOf(failed)).toMatchObject({ is_error: true, usage: { output_tokens: 2 * summaryUsage.output_tokens } })
-        expect(truncated.exchanges.map(({ kind, request }) => [kind, request.maxTokens])).toEqual([['summary', 300], ['summary', 300]])
-        expect(compactEvents(failed)).toHaveLength(0)
-        expect(checkpoints).toBe(1)
+        const recovered = await collect(sdk.queryLoop(config, truncated.provider, [], history, { onCompact() { checkpoints++ } }))
+        expect(resultOf(recovered)).toMatchObject({ is_error: false, result: 'Completed after recovery.',
+          usage: { output_tokens: 2 * summaryUsage.output_tokens + answerUsage.output_tokens } })
+        expect(truncated.exchanges.map(({ kind, request }) => [kind, request.maxTokens])).toEqual([['summary', 300], ['summary', 300], ['answer', 300]])
+        expect(compactEvents(recovered)).toHaveLength(1)
+        expect(checkpoints).toBe(2)
+        const resumed = truncated.exchanges[2].request
+        expect(estimator.estimateRequest(resumed) + resumed.maxTokens).toBeLessThanOrEqual(contextWindow)
+        expect(JSON.stringify(resumed.messages)).not.toContain(summary)
+        expect(JSON.stringify(resumed.messages)).toContain('Report only; do not edit files.')
         expect(history).toEqual(original)
         expect(config.maxTokens).toBe(300)
       }

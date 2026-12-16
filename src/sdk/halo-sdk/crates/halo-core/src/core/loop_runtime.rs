@@ -133,6 +133,7 @@ pub(crate) async fn turn(
     discovery: &mut Option<Arc<Mutex<super::tool_context::State>>>,
 ) -> Result<Option<(String, u32, Option<String>, u64)>> {
     let mut transient = Vec::<usize>::new();
+    let mut delivered = 0;
     let outcome=async {
     let mut active_options = options.clone();
     let mut model_revision = 0;
@@ -159,6 +160,7 @@ pub(crate) async fn turn(
     let mut format_failures=HashSet::new();
     let mut recovery=FailureRecovery::default();
     let mut own_replies=HashSet::new();
+    let mut turn_start = messages.len().saturating_sub(1);
     loop {
         if turn_index as f64+1.0+completed_turns as f64>max_turns {break;}
         turn_index+=1;
@@ -218,12 +220,45 @@ pub(crate) async fn turn(
         let new_work=history_tokens-boundary>=budget.available_input_tokens()*0.1;
         let must_recover=overflow_pending||estimate>=budget.available_input_tokens();
         if must_recover||(budget.should_compact_request(&request)&&new_work){
-            if (overflow_pending&&reactive_compactions>=1)||(!overflow_pending&&must_recover&&capacity_recovery){return Err(super::compact::compact_error_template("capacity",TextId::ContextExecutionCapacityAfterRecovery,&[]));}
+            let minimal = (overflow_pending && reactive_compactions > 0)
+                || (!overflow_pending && must_recover && capacity_recovery);
+            if minimal && reactive_compactions >= 2 {
+                return Err(super::compact::compact_error_template("capacity",TextId::ContextExecutionCapacityAfterRecovery,&[]));
+            }
             let mut attachments=working_attachments(session,tools,discovery,messages,&mut active_skills,&context.harness).await?;
             if let Some(state)=super::compact::collaboration::attachment(session,tools,&cancellation,&context.harness).await?{attachments.push(state);}
             let snapshot=discovery.as_ref().map(|state|state.lock().unwrap().snapshot());
-            match super::compact::session::compact_request(session,options,provider,messages,budget,&request,&injected,&attachments,snapshot,allowance.clone(),&cancellation,super::compact::session::CompactTrigger::Automatic { reactive: must_recover }).await {
-                Ok(result)=>{own_replies=result.retained_indices(&own_replies);transient.clear();turns_since_goal=0;context.compaction.deferred_history_tokens=None;context.compaction.compacted_history_tokens=Some(budget.estimate_request(&json!({"messages":messages})));if overflow_pending{reactive_compactions+=1;}else if must_recover{capacity_recovery=true;}overflow_pending=false;turn_index-=1;continue;},
+            // Summary requests cannot acknowledge instructions intended for the work model.
+            let pending: Vec<_> = transient[delivered..].iter().map(|&index| messages[index].clone()).collect();
+            let trigger = super::compact::session::CompactTrigger::Automatic {
+                reactive: must_recover, turn_start, minimal, transient: &transient, pending: &pending,
+            };
+            match super::compact::session::compact_request(session,options,provider,messages,budget,&request,&injected,&attachments,snapshot,allowance.clone(),&cancellation,trigger).await {
+                Ok(result)=>{
+                    turn_start = result.origins.iter().position(|origin| matches!(origin,
+                        Some(super::compact::MessageOrigin::History { index }) if *index >= turn_start))
+                        .unwrap_or_else(|| messages.len().saturating_sub(1));
+                    own_replies = result.retained_indices(&own_replies);
+                    transient.clear();
+                    delivered = 0;
+                    for notice in pending {
+                        push_transient(messages, &mut transient, notice);
+                    }
+                    turns_since_goal = 0;
+                    context.compaction.deferred_history_tokens = None;
+                    context.compaction.compacted_history_tokens = Some(budget.estimate_request(&json!({"messages":messages})));
+                    if minimal {
+                        reactive_compactions = 2;
+                        capacity_recovery = true;
+                    } else if overflow_pending {
+                        reactive_compactions += 1;
+                    } else if must_recover {
+                        capacity_recovery = true;
+                    }
+                    overflow_pending = false;
+                    turn_index -= 1;
+                    continue;
+                },
                 Err(error) if error.code=="COMPACT_ERROR"&&!cancellation.is_cancelled()&&!must_recover=>{context.compaction.deferred_history_tokens=Some(history_tokens);tracing::warn!(reason=%error.message,input_tokens=estimate,"Proactive summary was unusable; continuing with retained context below the input capacity");turn_index-=1;continue;},
                 Err(error)=>{
                     if recovery.recover(&error,true,false,None,session,&mut active_options,context,budget,messages,&own_replies,&allowance,&mut reactive_compactions,&mut capacity_recovery,&mut overflow_pending,&cancellation).await?{turn_index-=1;continue;}
@@ -418,6 +453,7 @@ pub(crate) async fn turn(
             session.turn_count.store(turn_index,std::sync::atomic::Ordering::Relaxed);
         }
         if failure.is_none(){
+            delivered = transient.len();
             recovery.retry_attempt=0;
             reactive_compactions=0;capacity_recovery=false;overflow_pending=false;
             let mut notice=None;
@@ -868,7 +904,7 @@ pub(crate) fn result_event(
 }
 /// The error a refusal becomes. The provider's explanation is what a person
 /// needs; without it the stop reason alone says nothing actionable.
-fn refusal_error(details: Option<&Value>) -> Error {
+pub(super) fn refusal_error(details: Option<&Value>) -> Error {
     let explanation = details
         .and_then(|details| details["explanation"].as_str())
         .map(str::trim)
@@ -1072,9 +1108,10 @@ impl FailureRecovery {
             }
         }
         if !compacting
+            && !content_started
             && request.is_some()
             && super::compact::is_context_exceeded(error)
-            && *reactive < 1
+            && *reactive < 2
         {
             *overflow = true;
             return Ok(true);

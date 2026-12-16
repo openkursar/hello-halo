@@ -123,26 +123,67 @@ describe('cache-stable context management', () => {
       output_tokens: 17, cache_read_input_tokens: 300 } });
   });
 
-  it('preserves all history after bounded no-progress recovery above capacity', async () => {
-    const source = history();
+  it.each(['no savings', 'over capacity', 'proactive without savings'])(
+    'reuses the first handover and recent dialogue without the paired tool payload: %s', async pressure => {
+      const previous = 'Check the draft once.';
+      const answer = 'Two corrections remain.';
+      const latest = 'Report only. Do not edit.';
+      const summary = 'The draft is awaiting review.';
+      const source: Message[] = [
+        ...(pressure === 'over capacity' ? history() : []),
+        { role: 'user', content: previous },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'review', name: 'work', input: { draft: 'RAW_DRAFT '.repeat(10_500) } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'review', content: 'RAW_REVIEW' }] },
+        { role: 'assistant', content: answer },
+        { role: 'user', isMeta: true, content: 'STALE_REMINDER' },
+        { role: 'user', content: latest },
+      ];
+      const before = structuredClone(source);
+      const cfg = config({ contextWindow: pressure === 'proactive without savings' ? 44_000 : 40_000 });
+      const budget = new TokenBudget(cfg.contextWindow, cfg.maxTokens);
+      const compacted = vi.fn();
+      const { provider, summaries, requests } = fixture({ summary: async () => response(summary) });
+      const events = await collect(queryLoop(cfg, provider, [work], source, { onCompact: compacted }));
+      expect(events.at(-1)).toMatchObject({ is_error: false, usage: { output_tokens: 17 } });
+      expect(summaries).toHaveLength(1);
+      expect(JSON.stringify(summaries[0].messages)).toContain('RAW_REVIEW');
+      const input = budget.estimateRequest({ ...summaries[0], messages: summaries[0].messages.slice(0, -1) });
+      expect(input >= budget.availableInputTokens).toBe(pressure !== 'proactive without savings');
+      expect(compacted).toHaveBeenCalledOnce();
+      expect(requests).toHaveLength(1);
+      const retained = JSON.stringify(requests[0].messages);
+      expect(retained).toContain(summary);
+      expect(retained).not.toMatch(/RAW_DRAFT|RAW_REVIEW|STALE_REMINDER|tool_use|tool_result/);
+      expect(withoutCache(requests[0].messages.slice(-3))).toEqual(withoutCache([
+        { role: 'user', content: previous }, { role: 'assistant', content: answer }, { role: 'user', content: latest },
+      ]));
+      expect(budget.estimateRequest(requests[0])).toBeLessThan(budget.availableInputTokens);
+      expect(source).toEqual(before);
+    });
+
+  it('continues with recent dialogue when even the handover alone exceeds capacity', async () => {
+    const source: Message[] = [...history(), { role: 'user', content: 'Use the last two records.' }];
     const before = structuredClone(source);
     const compacted = vi.fn();
     const { provider, summaries, requests } = fixture({ summary: async () => response('summary '.repeat(20000)) });
     const events = await collect(queryLoop(config(), provider, [], source, { onCompact: compacted }));
-    expect(events.at(-1)).toMatchObject({ is_error: true });
-    expect(summaries).toHaveLength(2);
-    expect(requests).toHaveLength(0);
-    expect(compacted).not.toHaveBeenCalled();
+    expect(events.at(-1)).toMatchObject({ is_error: false });
+    expect(summaries).toHaveLength(1);
+    expect(requests).toHaveLength(1);
+    expect(compacted).toHaveBeenCalledOnce();
+    expect(withoutCache(requests[0].messages.slice(-3))).toEqual(withoutCache(source.slice(-3)));
     expect(source).toEqual(before);
   });
 
   it('does not execute a tool returned by the summarizer', async () => {
     const execute = vi.fn(work.execute);
-    const { provider, summaries } = fixture({ summary: async () => ({ ...response(), stopReason: 'tool_use',
+    const { provider, summaries, requests } = fixture({ summary: async () => ({ ...response(), stopReason: 'tool_use',
       content: [{ type: 'tool_use', id: 'unexpected', name: 'work', input: {} }] }) });
     const events = await collect(queryLoop(config(), provider, [{ ...work, execute }], history()));
-    expect(events.at(-1)).toMatchObject({ is_error: true });
+    expect(events.at(-1)).toMatchObject({ is_error: false, usage: { output_tokens: 34 } });
     expect(summaries).toHaveLength(2);
+    expect(requests).toHaveLength(1);
+    expect(JSON.stringify(requests[0].messages)).not.toContain('unexpected');
     expect(execute).not.toHaveBeenCalled();
   });
 
@@ -225,18 +266,36 @@ describe('cache-stable context management', () => {
     expect(requests).toHaveLength(1);
   });
 
-  it('stops persistent server overflow after bounded recovery without trimming history', async () => {
+  it.each([true, false])('makes at most one final local reduction after repeated rejection (accepted=%s)', async accepted => {
     const { provider, summaries } = fixture();
-    let attempts = 0;
-    provider.createMessageStream = async function* () {
-      attempts++;
-      throw ProviderError.contextWindowExceeded();
+    const original = provider.createMessageStream.bind(provider);
+    const attempts: ProviderRequest[] = [];
+    const latest = 'Finish the report without editing it.';
+    const source = [...history().slice(0, 12), { role: 'user' as const, content: latest }];
+    provider.createMessageStream = async function* (request) {
+      attempts.push(request);
+      if (!accepted || attempts.length < 3) throw ProviderError.contextWindowExceeded();
+      yield* original(request);
     };
-    const events = await collect(queryLoop(config(), provider, [], history()));
+    const events = await collect(queryLoop(config(), provider, [], source));
+    expect(events.at(-1)).toMatchObject({ is_error: !accepted });
+    expect(attempts).toHaveLength(3);
+    expect(summaries).toHaveLength(1);
+    expect(JSON.stringify(attempts[1].messages)).toContain('Evidence is in the transcript.');
+    const minimal = JSON.stringify(attempts[2].messages);
+    expect(minimal).not.toMatch(/Record \d|Evidence is in the transcript/);
+    expect(minimal.split(latest)).toHaveLength(2);
+    expect(source).toHaveLength(13);
+  });
+
+  it('does not treat a summary refusal as missing text to repair or trim', async () => {
+    const { provider, summaries, requests } = fixture({ summary: async () => ({ ...response(''), stopReason: 'refusal' }) });
+    const checkpoint = vi.fn();
+    const events = await collect(queryLoop(config(), provider, [], history(), { onCompact: checkpoint }));
     expect(events.at(-1)).toMatchObject({ is_error: true });
-    expect(attempts).toBeLessThanOrEqual(2);
-    expect(summaries.length).toBeLessThanOrEqual(3);
-    expect(JSON.stringify(events)).not.toContain('tool result truncated');
+    expect(summaries).toHaveLength(1);
+    expect(requests).toHaveLength(0);
+    expect(checkpoint).not.toHaveBeenCalled();
   });
 
   it('cancels a summary retry wait without changing history or retrying again', async () => {
@@ -296,6 +355,63 @@ describe('cache-stable context management', () => {
     expect(JSON.stringify(requests[0].messages)).toContain('/fixture/records/collaborator.jsonl');
   });
 
+  it.each(['summary', 'local'])('keeps an undelivered notice out of the checkpoint but in the next work request: %s', async mode => {
+    const notice = 'BACKGROUND_FAILED_CHECK_LOG';
+    const getPendingNotices = vi.fn().mockReturnValueOnce([notice]).mockReturnValue([]);
+    const onCompact = vi.fn();
+    const { provider, requests, summaries } = fixture({ summary: async () => response(mode === 'local' ? '' : 'Earlier report pending.') });
+    const events = await collect(queryLoop(config(), provider, [], history(), { getPendingNotices, onCompact }));
+    expect(events.at(-1)).toMatchObject({ is_error: false });
+    expect(summaries).toHaveLength(mode === 'local' ? 2 : 1);
+    expect(requests).toHaveLength(1);
+    expect(JSON.stringify(requests[0].messages).split(notice)).toHaveLength(2);
+    expect(onCompact).toHaveBeenCalledOnce();
+    expect(JSON.stringify(onCompact.mock.calls)).not.toContain(notice);
+  });
+
+  it.each(['summary', 'local'])('does not invent an archive for a public loop without a transcript: %s', async mode => {
+    const { provider, requests } = fixture({ summary: async () => response(mode === 'local' ? '' : 'Earlier report pending.') });
+    await collect(queryLoop(config(), provider, [], history()));
+    const input = JSON.stringify(requests[0].messages);
+    expect(input).not.toContain('.jsonl');
+    expect(input).toContain('if it is available');
+  });
+
+  it('retains the pending Stop reason through both recovery levels without replaying an old notice', async () => {
+    const stop = vi.fn().mockResolvedValueOnce({ decision: 'block', reason: 'VERIFY_FIRST' }).mockResolvedValue({});
+    const getPendingNotices = vi.fn().mockReturnValueOnce(['ALREADY_DELIVERED']).mockReturnValue([]);
+    const { provider, summaries } = fixture({ summary: async () => response('') });
+    const attempts: ProviderRequest[] = [];
+    const send = provider.createMessageStream.bind(provider);
+    provider.createMessageStream = async function* (request) {
+      attempts.push(request);
+      if (attempts.length === 2 || attempts.length === 3) throw ProviderError.contextWindowExceeded();
+      yield* send(request);
+    };
+    const events = await collect(queryLoop(config({ hooks: { Stop: [{ hooks: [stop] }] } }), provider, [],
+      [...history().slice(0, 10), { role: 'user', content: 'Finish the review.' }], { getPendingNotices }));
+    expect(events.at(-1)).toMatchObject({ is_error: false });
+    expect(attempts).toHaveLength(4);
+    expect(summaries).toHaveLength(2);
+    expect(JSON.stringify(attempts[0].messages)).toContain('ALREADY_DELIVERED');
+    for (const request of attempts.slice(2)) {
+      const input = JSON.stringify(request.messages);
+      expect(input.split('VERIFY_FIRST')).toHaveLength(2);
+      expect(input).not.toContain('ALREADY_DELIVERED');
+    }
+    expect(stop).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses a reduced checkpoint that cannot fit an undelivered notice', async () => {
+    const onCompact = vi.fn();
+    const getPendingNotices = vi.fn().mockReturnValueOnce(['x'.repeat(120_000)]).mockReturnValue([]);
+    const { provider, requests } = fixture({ summary: async () => response('') });
+    const events = await collect(queryLoop(config(), provider, [], history(), { getPendingNotices, onCompact }));
+    expect(events.at(-1)).toMatchObject({ is_error: true });
+    expect(onCompact).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
+  });
+
   it('checks the monetary budget again after the summary call', async () => {
     const { provider, requests } = fixture();
     const events = await collect(queryLoop(config({ maxBudgetUsd: 0.001,
@@ -303,6 +419,41 @@ describe('cache-stable context management', () => {
     }), provider, [], history()));
     expect(events.at(-1)).toMatchObject({ subtype: 'error_max_budget_usd' });
     expect(requests).toHaveLength(0);
+  });
+
+  it('keeps the original request and both corrections across a mid-turn local recovery', async () => {
+    const initial = 'Inspect the draft once.';
+    const correction = 'Do not publish anything.';
+    const extra = 'Give the result in Chinese.';
+    const execute = vi.fn(work.execute);
+    let incoming: string | undefined;
+    const { provider, requests, summaries } = fixture({ rounds: 1, summary: async () => {
+      incoming = extra;
+      return response('');
+    } });
+    const send = provider.createMessageStream.bind(provider);
+    let attempts = 0;
+    provider.createMessageStream = async function* (request) {
+      if (++attempts === 2) throw ProviderError.contextWindowExceeded();
+      yield* send(request);
+      if (attempts === 1) incoming = correction;
+    };
+    const events = await collect(queryLoop(config(), provider, [{ ...work, execute }], initial, {
+      getPendingUserMessage: async () => {
+        const content = incoming;
+        incoming = undefined;
+        return content ? { role: 'user', content } : null;
+      },
+    }));
+    expect(events.at(-1)).toMatchObject({ is_error: false });
+    expect(execute).toHaveBeenCalledOnce();
+    expect(summaries).toHaveLength(2);
+    const restored = JSON.stringify(requests.at(-1)?.messages);
+    for (const text of [initial, correction, extra]) expect(restored.split(text)).toHaveLength(2);
+    expect(restored.indexOf(initial)).toBeLessThan(restored.indexOf(correction));
+    expect(restored.indexOf(correction)).toBeLessThan(restored.indexOf(extra));
+    expect(restored).toContain('Recent tool calls');
+    expect(restored).not.toMatch(/tool_use|tool_result|Evidence Evidence/);
   });
 
   it('does not discard incoming messages while the summary is pending', async () => {
@@ -365,18 +516,20 @@ describe('output allowances', () => {
       expect(cfg.maxTokens).toBe(320_000);
     });
 
-  it('retains history instead of raising a small user ceiling to complete a summary', async () => {
+  it('recovers without using truncated output or raising a small user ceiling', async () => {
     const cfg = config({ maxOutputTokens: 300 });
-    const { provider, summaries, requests } = fixture({ summary: async request => ({ ...response(),
+    const { provider, summaries, requests } = fixture({ summary: async request => ({ ...response('INCOMPLETE_HANDOVER'),
       stopReason: request.maxTokens < 1000 ? 'max_tokens' : 'end_turn' }) });
     const source = history();
     const before = structuredClone(source);
     const compacted = vi.fn();
     const events = await collect(queryLoop(cfg, provider, [], source, { onCompact: compacted }));
-    expect(events.at(-1)).toMatchObject({ is_error: true, usage: { output_tokens: 34 } });
+    expect(events.at(-1)).toMatchObject({ is_error: false, usage: { output_tokens: 34 } });
     expect(summaries.map(request => request.maxTokens)).toEqual([300, 300]);
-    expect(requests).toHaveLength(0);
-    expect(compacted).not.toHaveBeenCalled();
+    expect(requests.map(request => request.maxTokens)).toEqual([300]);
+    expect(compacted).toHaveBeenCalledOnce();
+    expect(JSON.stringify(compacted.mock.calls)).not.toContain('INCOMPLETE_HANDOVER');
+    expect(JSON.stringify(requests[0].messages)).not.toContain('INCOMPLETE_HANDOVER');
     expect(source).toEqual(before);
     expect(cfg.maxTokens).toBe(300);
   });
@@ -485,13 +638,15 @@ describe('output allowances', () => {
       if (limitSource === 'provider-limit' && request.maxTokens > 2048) {
         throw ProviderError.fromHttpResponse('Fixture', 400, JSON.stringify({ error: { message: 'max_tokens must be between 1 and 2048' } }));
       }
-      return { ...response(), usage: { input_tokens: 100, output_tokens: request.maxTokens + 1 } };
+      return { ...response('OVER_ALLOWANCE'), usage: { input_tokens: 100, output_tokens: request.maxTokens + 1 } };
     } });
     const checkpoint = vi.fn();
     const events = await collect(queryLoop(cfg, provider, [], source, { onCompact: checkpoint }));
-    expect(events.at(-1)).toMatchObject({ is_error: true });
-    expect(checkpoint).not.toHaveBeenCalled();
-    expect(requests).toHaveLength(0);
+    expect(events.at(-1)).toMatchObject({ is_error: false });
+    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(requests).toHaveLength(1);
+    expect(JSON.stringify(checkpoint.mock.calls)).not.toContain('OVER_ALLOWANCE');
+    expect(JSON.stringify(requests[0].messages)).not.toContain('OVER_ALLOWANCE');
     expect(sent).toHaveLength(limitSource === 'provider-limit' ? 3 : 2);
     if (limitSource === 'remaining-context') {
       expect(sent[0]).toBeGreaterThan(0);

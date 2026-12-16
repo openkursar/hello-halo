@@ -3,11 +3,12 @@ import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import type { HaloAPI } from '../../../src/preload'
+import type { Thought } from '../../../src/shared/types/transcript'
 import {
   test, expect, acceptance, readAcceptanceConversation, readAcceptanceErrors,
   sendAcceptanceMessage, waitForAcceptanceIdle,
 } from '../fixtures/acceptance-app'
-import { modelTool } from '../fixtures/acceptance-model'
+import { modelTool, type ModelRequest } from '../fixtures/acceptance-model'
 import { openManagedConversation, openManagedPerson, seedManagedPerson } from '../fixtures/acceptance-management'
 import { navigateToChat } from '../fixtures/helpers'
 
@@ -47,6 +48,79 @@ test('a visible provider rejection retains the request and permits a successful 
   expect(completed).toHaveLength(1)
   expect(completed[0].request.lastUserText).toContain(question)
   await info.attach('provider-failure-recovery', { body: JSON.stringify({ rejectedRequests, retainedRequests: after.messages.filter(message => message.role === 'user').length, completedReplies: after.messages.filter(message => message.content === answer).length }), contentType: 'application/json' })
+})
+
+test.describe('Automatic context recovery in space chat', () => {
+  test.use({ sdkEngine: 'halo', aiSource: async ({ model }, use) => {
+    await use({ provider: 'anthropic', model: 'claude-sonnet-4-5-20250929', apiUrl: model.url, apiKey: 'local-scripted-endpoint' })
+  } })
+
+  test('the same question completes after an overflow and two empty handovers',
+    acceptance('chat.execution.compact-space-recovery'), async ({ acceptanceApp, model, window }, info) => {
+      const file = join(acceptanceApp.profile, '.halo/temp/artifacts', 'inspection.txt')
+      const raw = 'Detailed inspection record: no exceptions.'
+      writeFileSync(file, `Batch: amber-218\n${(raw + '\n').repeat(400)}`)
+      const first = 'Read inspection.txt and identify the batch.'
+      const previous = 'The verified batch is amber-218.'
+      const question = 'Which batch did you verify? Reply with the ID only.'
+      const answer = 'amber-218'
+      const toolId = 'read-inspection'
+      const summaries: ModelRequest[] = []
+      const attempts: ModelRequest[] = []
+      model.respond(request => {
+        if (request.lastUserText.includes('Prepare a compact handover for another assistant continuing the same task.')) {
+          summaries.push(request)
+          return { silent: true }
+        }
+        if (request.lastUserText.includes(question)) {
+          attempts.push(request)
+          if (attempts.length === 1) return { failure: { status: 400, type: 'context_window_exceeded', message: 'The input exceeds the context window.' } }
+          return { text: answer }
+        }
+        if (request.toolResults.some(result => result.id === toolId)) return { text: previous }
+        if (request.lastUserText.includes(first)) return { tools: [modelTool(request, 'Read', { file_path: file }, toolId)] }
+        return { text: 'Unexpected request.' }
+      })
+
+      await navigateToChat(window)
+      const turn = await sendAcceptanceMessage(window, first)
+      await waitForAcceptanceIdle(window, turn.conversationId)
+      await expect(window.locator('.message-assistant [data-message-content]').last()).toHaveText(previous)
+      await sendAcceptanceMessage(window, question, { expectedTarget: turn })
+      await waitForAcceptanceIdle(window, turn.conversationId)
+      await expect(window.locator('.message-assistant [data-message-content]').last()).toHaveText(answer)
+      await expect(window.getByText('Something went wrong', { exact: true })).toHaveCount(0)
+      const saved = await readAcceptanceConversation(window, turn.spaceId, turn.conversationId)
+      expect(saved.messages.some(message => message.error)).toBe(false)
+      expect(saved.messages.filter(message => message.role === 'user').map(message => message.content)).toEqual([first, question])
+      const replies = saved.messages.filter(message => message.role === 'assistant')
+      expect(replies.map(message => message.content)).toEqual([previous, answer])
+      const [original, recovered] = await Promise.all(replies.map(async reply => {
+        const history = await window.evaluate(input => (globalThis as unknown as { halo: HaloAPI }).halo.getMessageThoughts(
+          input.spaceId, input.conversationId, input.messageId), { ...turn, messageId: reply.id })
+        expect(history.success).toBe(true)
+        return history.data as Thought[]
+      }))
+      expect(original.find(step => step.toolName === 'Read')?.toolResult?.output).toContain(raw)
+      expect(recovered.filter(step => step.compaction).map(step => step.compaction?.trigger)).toEqual(['auto'])
+      expect(recovered.some(step => step.type === 'tool_use' || step.type === 'error')).toBe(false)
+
+      expect(attempts).toHaveLength(2)
+      expect(summaries).toHaveLength(2)
+      const [rejected, resumed] = attempts
+      expect(model.exchanges.slice(2).map(exchange => exchange.request.sequence)).toEqual(
+        [rejected, ...summaries, resumed].map(request => request.sequence))
+      expect(rejected.toolResults).toEqual([{ id: toolId, error: false, text: expect.stringContaining(raw) }])
+      expect(summaries[1].lastUserText).not.toBe(summaries[0].lastUserText)
+      for (const message of [first, previous, question]) expect(resumed.text.split(message)).toHaveLength(2)
+      expect(resumed.toolResults).toEqual([])
+      expect(JSON.stringify(resumed.messages)).not.toContain(toolId)
+      expect(resumed.text).not.toContain(raw)
+      const bytes = attempts.map(request => Buffer.byteLength(JSON.stringify(request.body)))
+      expect(bytes[1]).toBeLessThan(bytes[0])
+      await info.attach('space-context-recovery', { body: JSON.stringify({ rejectedBytes: bytes[0], resumedBytes: bytes[1],
+        emptySummaries: summaries.length, originalObservationRetained: true }), contentType: 'application/json' })
+    })
 })
 
 async function waitForPersonIdle(page: Page, appId: string, conversationId: string) {

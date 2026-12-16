@@ -3,6 +3,7 @@ pub mod session;
 pub(crate) mod collaboration;
 pub(crate) mod context;
 mod summary;
+mod recovery;
 use crate::{
     error::{Error, Result},
     llm::provider::Provider,
@@ -68,14 +69,24 @@ pub fn is_context_exceeded(error: &Error) -> bool {
     if ![Some(400), Some(413), Some(422)].contains(&status) {
         return false;
     }
+    if details["contextExceeded"] == true {
+        return true;
+    }
     let message = error.message.to_lowercase();
     [
         "prompt is too long",
+        "input is too long",
+        "input tokens exceed the maximum",
+        "输入长度超过模型最大限制",
+        "超出最大上下文长度",
         "context_window_exceeded",
         "context_length_exceeded",
         "prompt_too_long",
         "maximum context length",
-        "context window",
+        "context window exceeded",
+        "context window limit exceeded",
+        "exceeds the context window",
+        "exceeds the model's context window",
         "exceeds the available context size",
     ]
     .iter()
@@ -263,6 +274,17 @@ pub async fn auto_compact(
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn context_recovery_requires_an_input_limit_not_an_arbitrary_parameter_error() {
+        let provider = |status, text: &str| Error::new("PROVIDER_ERROR", text)
+            .with_details(json!({"statusCode":status}));
+        assert!(is_context_exceeded(&provider(400, "输入长度超过模型最大限制")));
+        assert!(is_context_exceeded(&provider(422, "Input tokens exceed the maximum allowed limit")));
+        assert!(!is_context_exceeded(&provider(400, "This account cannot change the context window")));
+        assert!(!is_context_exceeded(&provider(401, "context_length_exceeded")));
+        assert!(!is_context_exceeded(&provider(413, "Image payload too large")));
+    }
 
     #[test]
     fn bracketed_output_range_needs_a_rejected_oversized_request() {

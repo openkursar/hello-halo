@@ -20,7 +20,7 @@ use tokio::{
 };
 
 const MAX_HISTORY_BYTES: usize = 64 * 1024 * 1024;
-const MAX_HISTORY_MESSAGES: usize = 4096;
+pub(crate) const MAX_HISTORY_MESSAGES: usize = 4096;
 const MAX_LINE_BYTES: u64 = 32 * 1024 * 1024;
 
 pub fn transcript_path(session_id: &str, options: &Value) -> PathBuf {

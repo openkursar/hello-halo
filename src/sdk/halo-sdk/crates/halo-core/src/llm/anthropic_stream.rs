@@ -258,6 +258,9 @@ impl AnthropicStream {
                     !self.response_started,
                 )
             };
+            if !self.response_started && super::context_rejection(status, &body) {
+                error.details.as_mut().unwrap()["contextExceeded"] = json!(true);
+            }
             let message = error.message.clone();
             error.details.as_mut().unwrap()["retryDelayMs"] = json!(delay);
             error.details.as_mut().unwrap()["retryReason"] =

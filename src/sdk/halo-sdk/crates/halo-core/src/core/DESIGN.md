@@ -294,8 +294,17 @@ reduces its output reservation without reducing the effective thinking budget,
 then shortens both ordered handovers if necessary. Each shortening must make
 progress; every request shares the same 16-call budget. Truncation repair cannot
 raise a reservation that overflow recovery already reduced. At most 16 summary
-requests run per compaction, excluding bounded transport retries. A single
-indivisible exchange or fixed context that cannot fit reports a capacity error.
+requests run per compaction, excluding bounded transport retries.
+
+For automatic compaction, a complete handover that saves no space or leaves the
+request too large gets a local rebuild instead of another model call. It keeps
+current input and corrections, plus the previous text exchange if it fits. If
+work cannot proceed and no handover fits, `compact/recovery.rs` keeps recent
+conversation within budget, without tool payloads or reasoning. A reminder
+identifies missing information and directs the model to verify past effects.
+The same attachment reconciliation, size checks and durable checkpoint apply.
+Refusal, budget, authentication, cancellation and storage errors are not reasons
+to drop evidence. Manual and standalone compaction do not use this fallback.
 
 History installation follows net-size reduction and the owner's asynchronous
 `onCompact` checkpoint. Invalid or ineffective summaries cannot replace history.
@@ -308,10 +317,15 @@ writing, so live state and restoration agree. Failed proactive summarization may
 continue with intact history below estimated capacity. Without substantial new
 work, another proactive summary is deferred, not treated as a task failure.
 Reaching input capacity permits one further reduction; an actual provider overflow
-permits one distinct recovery even immediately after a proactive summary. Repeated
-rejection stops safely rather than looping or invoking `apiCompact`.
+permits one distinct recovery even immediately after a proactive summary. A second
+rejection permits only a strictly smaller local checkpoint with current input and
+required state. If that cannot fit or is rejected, work stops without looping.
 Goal, todos, active skill references, tool ownership and arrivals survive replacement.
-Recovery reads the original transcript rather than repeating recorded side effects.
+Recovery refers to the original transcript rather than repeating recorded side effects.
+Callback-owned loops only name an archive supplied by their host. Turn-local notices
+and blocking hook feedback are not checkpoint data: until a work request succeeds,
+the loop reserves their input cost and reattaches them after each replacement.
+Summary calls and rejected work requests do not count as delivery.
 
 Compaction context travels with one compacted history. Two sources supply it,
 both read when compaction starts: local collaboration state, and the

@@ -1,5 +1,5 @@
 use super::{
-    check_cancel, compact_error_template, full_compact_with_harness, CompactCallbacks,
+    check_cancel, compact_error_template, recovery::RecoveryPlan, summary::summarize_history, CompactCallbacks,
     CompactCandidate, CompactResult, SummaryProvider,
 };
 use crate::{
@@ -275,6 +275,8 @@ struct Callbacks<'a> {
     request: Value,
     injected: &'a [Value],
     history: &'a [Value],
+    transient: &'a [usize],
+    pending_tokens: f64,
     discovery: Option<Value>,
     harness: Arc<ResolvedHarness>,
     manual_replay: Option<&'a Mutex<ManualReplay>>,
@@ -290,8 +292,17 @@ impl CompactCallbacks for Callbacks<'_> {
         request["messages"] = json!(crate::core::tool_context::history::project(&combined));
         Ok(self.budget.estimate_request(&request))
     }
+    async fn estimate_candidate(&self, candidate: &CompactCandidate) -> Result<f64> {
+        let tokens = self.estimate(&candidate.messages).await?;
+        // The source request already includes pending notices; the checkpoint never does.
+        Ok(if candidate.reference.as_deref() == Some("history") {
+            tokens
+        } else {
+            tokens + self.pending_tokens
+        })
+    }
     async fn prepare_candidate(&self, candidate: CompactCandidate) -> Result<CompactCandidate> {
-        let mut candidate = super::context::reconcile(candidate);
+        let mut candidate = super::context::reconcile(candidate, self.transient);
         if let Some(replay) = self.manual_replay {
             replay.lock().unwrap().remove_unsigned_thinking(&mut candidate.messages, &self.harness);
         }
@@ -302,7 +313,18 @@ impl CompactCallbacks for Callbacks<'_> {
                 self.discovery.as_ref(),
                 &self.harness,
             )?;
-            Ok(CompactCandidate::created(messages))
+            // Discovery may remove old baseline carriers, but it never reorders user input.
+            if messages.len() != candidate.origins.len() {
+                let mut retained = candidate.messages.iter().zip(candidate.origins).rev()
+                    .filter(|(source, _)| source["isMeta"] != true);
+                let mut origins: Vec<_> = messages.iter().rev().map(|message| {
+                    if message["isMeta"] == true { None } else { retained.next().and_then(|(_, origin)| origin) }
+                }).collect();
+                origins.reverse();
+                candidate.origins = origins;
+            }
+            candidate.messages = messages;
+            Ok(candidate)
         } else {
             Ok(candidate)
         }
@@ -333,7 +355,13 @@ impl CompactCallbacks for Callbacks<'_> {
     }
 }
 pub enum CompactTrigger<'a> {
-    Automatic { reactive: bool },
+    Automatic {
+        reactive: bool,
+        turn_start: usize,
+        minimal: bool,
+        transient: &'a [usize],
+        pending: &'a [Value],
+    },
     Manual { instructions: Option<&'a str> },
 }
 impl CompactTrigger<'_> {
@@ -344,7 +372,7 @@ impl CompactTrigger<'_> {
         match self { Self::Manual { instructions } => *instructions, _ => None }
     }
     fn reduce_target(&self) -> bool {
-        matches!(self, Self::Manual { .. } | Self::Automatic { reactive: true })
+        matches!(self, Self::Manual { .. } | Self::Automatic { reactive: true, .. })
     }
 }
 
@@ -371,6 +399,8 @@ pub async fn compact_request(
     let mut summary_budget = TokenBudget::new(window, output);
     summary_budget.configure_output(request["thinking"].clone(), allowance.lock().unwrap().limit);
     let archive = session.owner.transcript_path(options, &session.session_id);
+    let recovery_path = (!archive.is_empty() && options["persistSession"] != false && options["nativeQuery"] != true)
+        .then_some(archive.as_str());
     let mut input = hooks::input(options, "PreCompact", &session.session_id);
     input["transcript_path"] = json!(archive);
     input["trigger"] = json!(trigger.name());
@@ -406,7 +436,13 @@ pub async fn compact_request(
     }
     let ceiling = output.min(allowance.lock().unwrap().limit.unwrap_or(f64::INFINITY));
     envelope["maxTokens"] = json!(ceiling);
-    let compact_options = json!({"maxTokens":ceiling,"promptProfile":options["promptProfile"],"request":envelope,"injectedMessages":injected,"targetInputTokens":if trigger.reduce_target(){budget.target_input_tokens().min((pre_tokens/2.0).floor())}else{budget.target_input_tokens()},"maxInputTokens":budget.available_input_tokens()});
+    let target = if trigger.reduce_target() {
+        budget.target_input_tokens().min((pre_tokens / 2.0).floor())
+    } else {
+        budget.target_input_tokens()
+    };
+    let capacity = budget.available_input_tokens();
+    let compact_options = json!({"maxTokens":ceiling,"promptProfile":options["promptProfile"],"request":envelope,"injectedMessages":injected,"targetInputTokens":target,"maxInputTokens":capacity});
     let mut estimator = TokenBudget::new(window, output);
     estimator.configure_output(request["thinking"].clone(), allowance.lock().unwrap().limit);
     let manual_replay = matches!(trigger, CompactTrigger::Manual { .. })
@@ -419,7 +455,13 @@ pub async fn compact_request(
         harness: &harness,
         manual_replay: manual_replay.as_ref(),
     };
+    let (transient, pending) = match trigger {
+        CompactTrigger::Automatic { transient, pending, .. } => (transient, pending),
+        CompactTrigger::Manual { .. } => (&[][..], &[][..]),
+    };
     let callbacks = Callbacks {
+        transient,
+        pending_tokens: pending.iter().map(crate::core::token_budget::estimate_input_message).sum(),
         session,
         options,
         model: request["model"].as_str().unwrap_or(""),
@@ -431,19 +473,36 @@ pub async fn compact_request(
         harness: harness.clone(),
         manual_replay: manual_replay.as_ref(),
     };
-    let result = full_compact_with_harness(
-        messages,
-        &summary_provider,
-        request["model"].as_str().unwrap_or(""),
-        &attachments,
-        trigger.instructions(),
-        Some(&archive),
-        &compact_options,
-        &callbacks,
-        cancel,
-        harness.clone(),
-    )
-    .await;
+    let automatic = match trigger {
+        CompactTrigger::Manual { .. } => None,
+        CompactTrigger::Automatic { reactive, turn_start, minimal, .. } => Some(RecoveryPlan {
+            minimal,
+            history: messages,
+            attachments: &attachments,
+            turn_start,
+            required: reactive,
+            capacity,
+            target,
+            archive: recovery_path,
+            harness: &harness,
+            callbacks: &callbacks,
+            cancel,
+            session_id: &session.session_id,
+        }),
+    };
+    let result = if let Some(plan) = automatic.as_ref().filter(|plan| plan.minimal) {
+        plan.minimal_request().await
+    } else {
+        let result = summarize_history(
+            messages, &summary_provider, request["model"].as_str().unwrap_or(""),
+            &attachments, trigger.instructions(), recovery_path, &compact_options,
+            &callbacks, cancel, harness.clone(), automatic.as_ref(),
+        ).await;
+        match automatic {
+            Some(plan) => plan.finish(result).await,
+            None => result,
+        }
+    };
     session
         .api_time_ms
         .fetch_add(started.elapsed().as_millis() as u64, Ordering::Relaxed);

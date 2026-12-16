@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createSession, type SDKSession } from '../../index.js';
+import { createSession, ProviderError, type SDKSession } from '../../index.js';
 import { getTranscriptPath, transcriptLocation } from './session-history.fixture.js';
 import type { Options } from '../../types/config.js';
 import type { Message } from '../../types/provider.js';
@@ -170,6 +170,58 @@ describe('session compact persistence', () => {
     expect(restored).toContain('SUMMARY_SENTINEL');
     expect(restored).toContain('later turn');
     expect(restored).not.toContain('ORIGINAL_DETAIL');
+  });
+
+  it('resumes after server overflow and two empty summaries without replaying a completed tool', async () => {
+    const requests: ProviderRequest[] = [];
+    const source = provider(async function* (request) {
+      requests.push(request);
+      if (requests.length === 1) {
+        yield* toolResponse();
+        yield { type: 'message_delta', stopReason: 'tool_use' };
+        yield { type: 'message_stop' };
+        return;
+      }
+      if (requests.length === 3) throw ProviderError.contextWindowExceeded();
+      yield* textResponse();
+    });
+    source.createMessage = vi.fn<LlmProvider['createMessage']>(async () => ({ id: 'empty', model: 'test',
+      content: [], stopReason: 'end_turn', usage: { input_tokens: 20, output_tokens: 3 } }));
+    const evidence = 'ORIGINAL_RECEIPT ' + 'recorded detail '.repeat(500);
+    const execute = vi.fn(async () => ({ content: evidence }));
+    const { session, resume, options } = await fixture(source, execute, {
+      strictResume: true, thinking: { type: 'disabled' }, turnEndChecks: compactOptions.turnEndChecks,
+    });
+    const previous = 'Record the change once.';
+    const latest = 'Report the result without another change.';
+    await session.send(previous);
+    expect((await drain(session)).at(-1)).toMatchObject({ is_error: false });
+    await session.send(latest);
+    const output = await drain(session);
+    expect(output.at(-1)).toMatchObject({ is_error: false });
+    expect(output.filter(event => event.type === 'system' && event.subtype === 'compact_boundary')).toHaveLength(1);
+    expect(source.createMessage).toHaveBeenCalledTimes(2);
+    expect(requests).toHaveLength(4);
+    expect(JSON.stringify(requests[2].messages)).toContain(evidence);
+    const path = getTranscriptPath(session.sessionId, options.cwd, options);
+    const recovered = JSON.stringify(requests[3].messages);
+    expect(recovered).toContain(JSON.stringify(path).slice(1, -1));
+    expect(recovered).toContain(previous);
+    expect(requests[3].messages.some(message => message.role === 'assistant' && JSON.stringify(message.content).includes('done'))).toBe(true);
+    expect(recovered).toContain(latest);
+    expect(recovered).not.toMatch(/ORIGINAL_RECEIPT|call-one|tool_use|tool_result/);
+
+    const reopened = await resume(source);
+    await reopened.send('Continue after restart.');
+    expect((await drain(reopened)).at(-1)).toMatchObject({ is_error: false });
+    expect(requests).toHaveLength(5);
+    expect(requests[4].messages.slice(0, -2)).toEqual(requests[3].messages);
+    expect(JSON.stringify(requests[4].messages.at(-1))).toContain('Continue after restart.');
+    expect(source.createMessage).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenCalledOnce();
+    const raw = await readFile(path, 'utf8');
+    expect(raw).toContain(evidence);
+    expect(raw.match(/compact_checkpoint/g)).toHaveLength(1);
   });
 
   // Checkpoint write failure and cancellation ordering run against the real journal in

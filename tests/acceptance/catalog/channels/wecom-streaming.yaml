@@ -26,6 +26,9 @@ promises:
   empty-answer:
     en: If the model finishes without answering a person's message, the stream closes with a notice and the next message can still get a reply.
     zh: 模型正常结束但没有回答真人消息时，流式回复会带提示结束，下一条消息仍能收到答复。
+  compact-recovery:
+    en: When the model rejects a long conversation and the first handover leaves too much work history, my digital human answers in the same chat without asking me to resend, repeating completed work or exposing a technical error.
+    zh: 模型拒收长对话、首次摘要加上工作过程又无法缩短上下文时，数字人会在原聊天里继续回答，不用我重发，不重复已完成的操作，也不会把技术错误发给我。
   summary-only:
     en: If no new narration is ready, at most one summary-only update can appear once at least 20 successful operations have accumulated and 15 minutes have passed since the last visible update.
     zh: 没有新的阶段说明时，累计至少 20 项成功操作且距上次可见更新至少 15 分钟，才可能单独发送一次操作摘要。
@@ -82,6 +85,26 @@ scenarios:
     expected:
       - en: Each empty reply closes once with a notice, not the narration. The file is read once, the next answer arrives and no model request repeats.
         zh: 两次空答分别只结束一次并带提示，不把旁白当作答复。文件仅读取一次，后续回答正常，模型请求未重复。
+  - id: channels.wecom-streaming.compact-recovery
+    title:
+      en: Answer the original WeCom follow-up after an ineffective context reduction
+      zh: 上下文压缩没有缩短请求时，仍在企微单聊回答原问题
+    verifies: [compact-recovery]
+    platforms: *platforms
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - An isolated digital human serves its owner through a local WeCom endpoint with streaming enabled. Only the model and WeCom endpoints are scripted.
+    steps:
+      - Ask the digital human to save a large checklist in its workspace and give it a reference. Ask once for the reference, forbidding another write.
+      - Reject the follow-up as oversized. Return a complete handover that cannot save space alongside the large write and its short receipt.
+    expected:
+      - The same request receives one final stream reply with the reference and no technical error. Halo retains each question and answer once without an error or another write.
+      - Only one summary is requested. The smaller continuation includes that handover, the earlier exchange and the current question, without the write or its result.
+    notes: Local WeCom direct chat and a scripted model, not live WeCom delivery or real-model summary quality.
   - id: channels.wecom-streaming.summary-only
     title:
       en: Send at most one summary during a long stretch without narration
