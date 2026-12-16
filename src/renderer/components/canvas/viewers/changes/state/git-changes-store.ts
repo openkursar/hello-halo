@@ -169,7 +169,7 @@ export function createGitChangesController(
   let selectionVersion = 0
   let repositoriesDirty = true
   let repositoryGeneration = 0
-  let repositoryRequest: { known: Promise<void>; shallow: Promise<void> } | null = null
+  let repositoryRequest: { known: Promise<void>; shallow: Promise<void>; retryConflict: () => void } | null = null
   let discoveryError: GitFailure | null = null
   let lastLoadAt = 0
   let disposed = false
@@ -230,7 +230,17 @@ export function createGitChangesController(
       if (!disposed && mine === repositoryGeneration) repositoriesDirty = true
       throw error
     })
-    const shallow = known.then(async () => {
+    // Removal and the invalidated scan can arrive in either order over IPC or HTTP.
+    let retried = false
+    function retryConflict(): Promise<void> | undefined {
+      if (retried || disposed || mine !== repositoryGeneration || !repositoryRequest ||
+          !removedDuringList.size || discoveryError?.code !== 'GIT_BUSY') return
+      retried = true
+      discoveryError = null
+      repositoryRequest.shallow = scanChildren()
+      return repositoryRequest.shallow
+    }
+    async function scanChildren(): Promise<void> {
       if (disposed || mine !== repositoryGeneration || !get().git?.available) return
       try {
         const found = await gitClient.listRepositories(spaceId, { shallow: true })
@@ -239,9 +249,10 @@ export function createGitChangesController(
         if (disposed || mine !== repositoryGeneration) return
         discoveryError = failureOf(error)
         console.warn('[ChangesView] Shallow repository discovery could not complete:', { spaceId, ...discoveryError })
+        await retryConflict()
       }
-    }, () => {})
-    repositoryRequest = { known, shallow }
+    }
+    repositoryRequest = { known, shallow: known.then(scanChildren, () => {}), retryConflict }
     return repositoryRequest
   }
 
@@ -449,6 +460,7 @@ export function createGitChangesController(
     gitClient.forgetRepository(spaceId, root)
     discoveries.delete(root)
     removedDuringList.add(root)
+    repositoryRequest?.retryConflict()
     const current = get()
     const repositories = current.repositories.filter((item) => item.root !== root)
     const unavailableRoots = new Set(current.unavailableRoots)

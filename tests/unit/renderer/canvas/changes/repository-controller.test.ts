@@ -126,6 +126,38 @@ describe('manual repositories in a mounted changes view', () => {
     expect(memory).toMatchObject({ scope: { kind: 'uncommitted' }, forced: [], repoRoot: outer.root })
   })
 
+  it.each(['manual', 'gone', 'busy-again', 'other-error'])('recovers a conflicting shallow scan after removal: %s', async (kind) => {
+    const { controller } = create()
+    const manual = { ...second, removable: true }
+    const child = { ...first, remembered: false }
+    const busy = { success: false, code: 'GIT_BUSY' }
+    const scan = deferred<typeof busy>()
+    api.gitListRepositories.mockResolvedValueOnce(ok({ ...listed, repositories: [kind === 'gone' ? second : manual] }))
+      .mockReturnValueOnce(scan.promise)
+      .mockResolvedValueOnce(kind === 'busy-again' ? busy : ok({ ...listed, repositories: [second, child] }))
+    let done: Promise<unknown>
+    if (kind === 'gone') {
+      api.gitGetStatus.mockResolvedValueOnce({ success: false, code: 'GIT_REPOSITORY_GONE' })
+      done = controller.load()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      scan.resolve(busy)
+    } else {
+      await controller.load()
+      scan.resolve(kind === 'other-error' ? { success: false, code: 'GIT_FAILED' } : busy)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      done = controller.removeRepository(second.root)
+    }
+    await done
+    expect(api.gitListRepositories.mock.calls.map(([, options]) => options.shallow)).toEqual(
+      kind === 'other-error' ? [false, true] : [false, true, true],
+    )
+    if (kind === 'busy-again' || kind === 'other-error') {
+      expect(controller.store.getState()).toMatchObject({ phase: 'error', repositories: [] })
+    } else {
+      expect(controller.store.getState()).toMatchObject({ phase: 'ready', repoRoot: child.root, repositories: [child], loadError: null })
+    }
+  })
+
   it('preserves the current repository on removal failure and supports retry to the empty state', async () => {
     listed = { ...listed, repositories: [{ ...second, removable: true }] }
     const { controller, memory } = create()
