@@ -25,7 +25,6 @@ import { getCurrentLanguage } from '../i18n'
 import { resolveSpecI18n } from '../utils/spec-i18n'
 import { getAppChatConversationId } from '../api/_shared'
 import { buildLocalSessionKey } from '../../shared/apps/im-keys'
-import type { AppStatus } from '../../shared/apps/app-types'
 
 export interface AppChatConversationRow {
   /** conversationId — native default ("app-chat:{appId}") or a 5-segment local key. */
@@ -47,7 +46,6 @@ export interface AppChatConversationRow {
   /** Absent (not just 0) when the registry has no record yet — safe-default distinction. */
   messageCount: number | undefined
   starred: boolean
-  status: AppStatus
   uninstalled: boolean
 }
 
@@ -77,8 +75,7 @@ export function useAppChatConversationRows(spaceId: string | null, { enabled = t
     for (const app of digitalHumans) {
       const { name } = resolveSpecI18n(app.spec, locale)
       const digitalHumanName = name || app.id
-      const status: AppStatus = app.status ?? 'active'
-      const uninstalled = status === 'uninstalled'
+      const uninstalled = app.status === 'uninstalled'
       const fallbackUpdatedAt = app.lastRunAt ?? app.installedAt
 
       // Only when it actually holds a conversation: the record is written on
@@ -101,7 +98,6 @@ export function useAppChatConversationRows(spaceId: string | null, { enabled = t
           updatedAt: defaultRecord.lastActiveAt ?? fallbackUpdatedAt,
           messageCount: defaultRecord.messageCount,
           starred: pinned.includes(defaultConversationId),
-          status,
           uninstalled,
         })
       }
@@ -122,7 +118,6 @@ export function useAppChatConversationRows(spaceId: string | null, { enabled = t
           updatedAt: session.lastActiveAt,
           messageCount: session.messageCount,
           starred: pinned.includes(conversationId),
-          status,
           uninstalled,
         })
       }
