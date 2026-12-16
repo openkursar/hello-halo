@@ -41,8 +41,8 @@ export const test = base.extend<{ browserPolicy: BrowserPolicy | undefined; brow
     fs.writeFileSync(path.join(mainDirectory, 'product.json'), JSON.stringify(product))
     const main = path.join(mainDirectory, 'index.cjs')
     const preload = path.join(outputRoot, 'preload/index.cjs')
-    const script = path.join(projectRoot, 'out/renderer', `.e2e-browser-runtime-${identity}.js`)
-    const html = path.join(projectRoot, 'out/renderer', `.e2e-browser-runtime-${identity}.html`)
+    const script = path.join(outputRoot, 'runtime.js')
+    const html = path.join(outputRoot, 'runtime.html')
     const bundledPackages = new Set(['@xterm/headless', '@electron-toolkit/utils', 'uuid', 'open', 'proxy-agent', '@hello-halo/agent-sdk/collaboration/protocol'])
     await esbuild.build({
       entryPoints: [path.join(directory, browserServerMode ? 'browser-server-runtime-main.ts' : 'browser-runtime-main.ts')],
@@ -83,7 +83,9 @@ export const test = base.extend<{ browserPolicy: BrowserPolicy | undefined; brow
         serverPort = String((reservation.address() as { port: number }).port)
         await new Promise<void>(resolve => reservation.close(() => resolve()))
       }
-      instance = await electron.launch({ timeout: 30000, args: [...(process.env.HALO_E2E_NO_SANDBOX === '1' ? ['--no-sandbox'] : []), bootstrap], env: { ...cleanEnvironment, ...(browserServerMode ? { HALO_SERVER_MODE: '1', HALO_SERVER_PORT: serverPort, PORT: serverPort, HALO_REMOTE_PASSWORD: 'CarrierServerFixture27' } : {}), HALO_DATA_DIR: path.join(testConfigDir, '.halo'), HALO_E2E_TEST: '1', HALO_BROWSER_TEST_PRELOAD: preload, HALO_BROWSER_TEST_HTML: html } })
+      // Compare captured pixels in the same sRGB space as the fixture's CSS colors.
+      const args = ['--force-color-profile=srgb', ...(process.env.HALO_E2E_NO_SANDBOX === '1' ? ['--no-sandbox'] : []), bootstrap]
+      instance = await electron.launch({ timeout: 30000, args, env: { ...cleanEnvironment, ...(browserServerMode ? { HALO_SERVER_MODE: '1', HALO_SERVER_PORT: serverPort, PORT: serverPort, HALO_REMOTE_PASSWORD: 'CarrierServerFixture27' } : {}), HALO_DATA_DIR: path.join(testConfigDir, '.halo'), HALO_E2E_TEST: '1', HALO_BROWSER_TEST_PRELOAD: preload, HALO_BROWSER_TEST_HTML: html } })
       await use(instance)
     } finally {
       if (instance) await instance.close()
