@@ -219,10 +219,7 @@ export function listOfficeClientIds(officeId: string): string[] {
   return ids
 }
 
-/**
- * Loopback test for relay identity-header trust (see initWebSocket). Node
- * normalizes IPv4 loopback to ::ffff:127.0.0.1, so check both spellings.
- */
+// Dual-stack listeners may report IPv4 loopback as ::ffff:127.0.0.1.
 function isLoopbackAddr(addr: string): boolean {
   return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'
 }

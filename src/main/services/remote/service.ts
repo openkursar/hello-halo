@@ -110,12 +110,8 @@ export interface RemoteAccessStatus {
     fallbackReason: TunnelFallbackReason | null
   }
   clients: number
-  /**
-   * Live relay pairing state: non-null while this desktop is showing a
-   * 6-digit code awaiting the phone's confirmation. Null = paired or idle.
-   */
+  /** Non-null only while a pairing code is on display. */
   relayPairing: RelayPairingState | null
-  /** Reverse-tunnel state: connected name, or disconnected. */
   relay: {
     connected: boolean
     name: string | null
@@ -187,10 +183,7 @@ export async function enableRemoteAccess(
     }
   })
 
-  // NOTE: the reverse-tunnel relay is deliberately NOT started here. Remote
-  // access (LAN/localhost) and outbound tunneling are separate concerns with
-  // separate switches: enabling LAN-only access must not dial out. The relay
-  // starts from enableTunnel() when relay is the configured tunnel type.
+  // Enabling LAN access must not start an outbound tunnel.
 
   // Push status so the renderer reflects the running server even when the
   // service starts outside a user-initiated IPC call (e.g. idle auto-restore).
@@ -248,12 +241,8 @@ function persistTunnelEnabled(enabled: boolean): void {
 /**
  * Start tunnel for external access.
  *
- * When `relay.serverUrl` is configured, the reverse-tunnel relay IS this
- * device's tunnel: enableTunnel starts the relay client (outbound TLS, reverse HTTP/2)
- * instead of a cloudflared process, and disableTunnel stops it. LAN-only
- * remote access (enableRemoteAccess) never starts either — outbound
- * tunneling is a separate user decision with a separate switch, whichever
- * tunnel type the deployment uses.
+ * Product policy takes precedence over the profile's relay URL.
+ * Halo returns an empty string on acceptance; the following applies to Cloudflare.
  *
  * Named-tunnel first: uses the persisted grant (offline), requesting one
  * from the issuer only when absent. When the edge rejects the credentials
@@ -305,10 +294,7 @@ export async function enableTunnel(): Promise<string> {
 }
 
 /**
- * Stop tunnel. Always allowed — even when `tunnelSafe` is on we want the
- * service to clean up any tunnel state that might have been persisted before
- * the policy flag was flipped on. Covers both tunnel types: the relay client
- * (relay deployments) and the cloudflared process.
+ * Even under `tunnelSafe`, allow cleanup of tunnels enabled before the policy changed.
  */
 export async function disableTunnel(): Promise<void> {
   await stopProviders()

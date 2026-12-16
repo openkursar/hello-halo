@@ -110,8 +110,9 @@ export function serveReverse(options: ReverseOptions): Promise<void> {
             phase = 'reading'
             let data = Buffer.alloc(0)
             stream.on('data', chunk => {
-              if (data.length + chunk.length > 16384) return close()
-              data = Buffer.concat([data, chunk])
+              const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+              if (data.length + bytes.length > 16384) return close()
+              data = Buffer.concat([data, bytes])
             })
             stream.on('end', () => {
               try {

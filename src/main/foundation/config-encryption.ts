@@ -193,7 +193,7 @@ export type CredentialRecoverability = 'user' | 'auto'
 const AUTO_RECOVERABLE_PATHS = new Set<string>([
   'deviceIdentity.deviceSecret',
   'remoteAccess.namedTunnel.tunnelSecret',
-  'relay.deviceToken', // re-paired automatically when undecodable
+  'relay.deviceToken',
 ])
 
 /** A sensitive field that could not be decoded from disk. */

@@ -1,27 +1,4 @@
-// Package telemetry reports relay usage to the Halo telemetry backend
-// (a Halo telemetry backend, POST /v1/events) under `relay.*` event
-// names. The desktop client already reports per-install events; the relay is
-// the only component that knows the *person* (gateway-authenticated user ID)
-// and the *device binding*, so the relay reports exactly that and nothing
-// that duplicates desktop-side metrics:
-//
-//	relay.session     user, deviceId, durationMs, reqCount  (a usage session)
-//	relay.pair        user, deviceId                        (binding funnel)
-//	relay.unbind      user, deviceId
-//	relay.desktop_up  deviceId, durationMs                  (device availability)
-//	relay.desktop_down deviceId
-//	relay.heartbeat   —                                 (relay liveness)
-//
-// A session is per (user, deviceId) with a 30-minute activity gap: every
-// tunneled request touches the tracker, an idle session settles into one
-// relay.session event, and the flusher sweeps the idle ones. identity maps
-// to the backend's per-batch context: install_id "halo-relay" (one logical
-// install), user_id the user ID, platform "relay" (so every event the
-// backend stores is extractable with WHERE platform='relay'), and
-// client_version a compile-time tag.
-//
-// Disabled when endpoint or apiKey is empty — then every method is a no-op
-// and no goroutine runs.
+// Package telemetry batches relay events by user and tracks device usage sessions.
 package telemetry
 
 import (
@@ -35,26 +12,20 @@ import (
 	"time"
 )
 
-// sessionGap is the idle window that closes a session (web-analytics
-// standard: 30 minutes without a request settles the session).
 const sessionGap = 30 * time.Minute
 
-// batchInterval is the flush cadence when nothing settles a batch earlier.
 const batchInterval = 60 * time.Second
 
-// maxBatchEvents bounds one POST payload. Sessions+pairings+availability
-// events are single-digit daily per user; the cap only guards a runaway.
+// maxBatchEvents caps the shared queue before events are split by user.
 const maxBatchEvents = 512
 
 // ClientVersion is reported as context.client_version. Bump when the event
 // vocabulary changes so dashboards can split by generation.
 const ClientVersion = "relay-v1"
 
-// installID is the context.install_id for every batch. One relay process is
-// one logical "install"; per-user distinction lives in context.user_id.
+// All relay instances share one install ID; context.user_id distinguishes users.
 const installID = "halo-relay"
 
-// Event is one reportable relay fact.
 type Event struct {
 	Name       string
 	User       string // user ID; "" for relay-scoped (no user) events
@@ -81,9 +52,7 @@ type Sink struct {
 	stopped       chan struct{}
 }
 
-// New creates a sink. Empty endpoint or apiKey disables it (all methods
-// no-op, no goroutine), mirroring the desktop client's empty-credential
-// disable semantics.
+// New returns a disabled sink if either endpoint or apiKey is empty.
 func New(endpoint, apiKey string) *Sink {
 	return newSink(endpoint, apiKey, batchInterval)
 }
@@ -102,7 +71,7 @@ func newSink(endpoint, apiKey string, interval time.Duration) *Sink {
 	return s
 }
 
-// Running reports whether the sink posts events.
+// Running reports whether telemetry was enabled at construction, even after Close.
 func (s *Sink) Running() bool { return s != nil && s.running }
 
 // Endpoint returns the backend base URL ("" when disabled) — for startup
@@ -114,7 +83,7 @@ func (s *Sink) Endpoint() string {
 	return s.endpoint
 }
 
-// Track queues one event. Never blocks, never panics on a disabled sink.
+// Track drops the event if the sink is disabled, closed, or full.
 func (s *Sink) Track(e Event) {
 	if s == nil || !s.running {
 		return
@@ -138,10 +107,8 @@ func (s *Sink) Track(e Event) {
 	s.mu.Unlock()
 }
 
-// warnDroppedLocked reports queue overflow at most once per hour (caller
-// holds the lock).
+// Warn once until the next successful POST. Caller holds s.mu.
 func (s *Sink) warnDroppedLocked() {
-	// Throttled by resetting on successful flush; see flush().
 	if s.droppedWarned {
 		return
 	}
@@ -178,7 +145,6 @@ func (s *Sink) closeWithin(budget time.Duration) {
 	})
 }
 
-// loop is the flusher goroutine: periodic flush + shutdown.
 func (s *Sink) loop(interval time.Duration) {
 	defer close(s.stopped)
 	t := time.NewTicker(interval)
@@ -193,9 +159,7 @@ func (s *Sink) loop(interval time.Duration) {
 	}
 }
 
-// flushOnce drains the queue into one POST per distinct user.
-// A failed POST drops its batch (counted) — telemetry must never retry into
-// a backend that is down and never block the data path.
+// The backend accepts one user per batch. Drop failed batches rather than retry during outages.
 func (s *Sink) flushOnce() {
 	s.mu.Lock()
 	if len(s.queue) == 0 {
@@ -206,7 +170,6 @@ func (s *Sink) flushOnce() {
 	s.queue = nil
 	s.mu.Unlock()
 
-	// One batch per distinct user (context is per-batch in the backend).
 	byUser := map[string][]Event{}
 	for _, e := range batch {
 		byUser[e.User] = append(byUser[e.User], e)
@@ -215,14 +178,12 @@ func (s *Sink) flushOnce() {
 		if s.requests.Err() == nil && s.post(user, events) {
 			continue
 		}
-		// Re-count the loss; the events themselves are gone (drop, no retry).
 		s.mu.Lock()
 		s.dropped += uint64(len(events))
 		s.mu.Unlock()
 	}
 }
 
-// post sends one user's events as one ingest batch. Returns success.
 func (s *Sink) post(user string, events []Event) bool {
 	ctx := map[string]any{
 		"install_id":     installID,
@@ -230,11 +191,6 @@ func (s *Sink) post(user string, events []Event) bool {
 		"platform":       "relay",
 	}
 	if user != "" {
-		// Real user ID — the relay is the only source of person-level
-		// identity in the whole pipeline. "" keeps the anonymous batch free
-		// of a user_id key: the backend's active_users counts
-		// COALESCE(user_id, install_id), and "halo-relay" would otherwise
-		// show up as a phantom user row.
 		ctx["user_id"] = user
 	}
 	evs := make([]map[string]any, 0, len(events))
@@ -285,7 +241,7 @@ func (s *Sink) post(user string, events []Event) bool {
 // NewSessions.
 type Sessions struct {
 	sink *Sink
-	now  func() time.Time // injectable clock for tests
+	now  func() time.Time
 
 	mu   sync.Mutex
 	live map[sessionKey]*sessionState
@@ -306,9 +262,7 @@ func NewSessions(sink *Sink) *Sessions {
 	return &Sessions{sink: sink, now: time.Now, live: map[sessionKey]*sessionState{}}
 }
 
-// Touch records one tunneled request: opens the session on first sight and
-// extends it on every subsequent one. Called from the browser hot path, so
-// it is one map lookup and never blocks.
+// Touch records one tunneled request. Only Sweep or explicit settlement ends a session.
 func (t *Sessions) Touch(user, deviceId string) {
 	if t == nil || t.sink == nil || !t.sink.running {
 		return
@@ -345,9 +299,7 @@ func (t *Sessions) settleLocked(k sessionKey, st *sessionState, now time.Time) {
 	delete(t.live, k)
 }
 
-// Sweep settles every session idle beyond the gap. main runs it on the same
-// ticker as the heartbeat so idle sessions close without a request arriving
-// to trigger them.
+// Sweep settles sessions idle longer than sessionGap, including idle time in their duration.
 func (t *Sessions) Sweep() {
 	if t == nil || t.sink == nil {
 		return
@@ -396,9 +348,7 @@ type Liveness struct {
 	beats chan time.Time
 }
 
-// NewLiveness starts the heartbeat loop. Nil sink disables (returns a
-// disabled Liveness whose Close is a no-op). Beats() exposes each tick so
-// the caller can ride its cadence (the relay sweeps sessions on it).
+// NewLiveness starts a heartbeat only for an enabled sink.
 func NewLiveness(sink *Sink, interval time.Duration) *Liveness {
 	l := &Liveness{
 		sink:  sink,
@@ -418,7 +368,7 @@ func NewLiveness(sink *Sink, interval time.Duration) *Liveness {
 			select {
 			case now := <-t.C:
 				sink.Track(Event{Name: "relay.heartbeat", clientTime: now})
-				select { // non-blocking: a beat nobody reads is dropped
+				select {
 				case l.beats <- now:
 				default:
 				}
@@ -430,8 +380,7 @@ func NewLiveness(sink *Sink, interval time.Duration) *Liveness {
 	return l
 }
 
-// Beats yields the heartbeat ticks (dropped when unread). The channel
-// closes when the liveness stops.
+// Beats drops ticks when the buffer is full. Close does not close this channel.
 func (l *Liveness) Beats() <-chan time.Time { return l.beats }
 
 // Close stops the heartbeat.
@@ -441,12 +390,11 @@ func (l *Liveness) Close() {
 	}
 	select {
 	case <-l.done:
-		return // disabled or already stopped
+		return
 	default:
 	}
 	close(l.stop)
 	<-l.done
 }
 
-// HeartbeatInterval is the relay liveness cadence.
 const HeartbeatInterval = 5 * time.Minute

@@ -1,12 +1,4 @@
-/**
- * device-directory API — the renderer's single access point for the remote
- * device directory (src/shared/remote-device-directory/PROTOCOL.md v1).
- *
- * All discovery, request and validation lives here; pages never probe
- * provider endpoints themselves and never brand-check the provider. No
- * declared meta tag -> getDeviceDirectory() returns null and the caller
- * renders nothing (plain web / Android behavior unchanged).
- */
+// Directory v1 providers need not implement Halo's enrollment or session endpoints.
 import {
   discoverDirectoryUrl,
   validateDeviceDirectory,
@@ -68,7 +60,7 @@ export async function requestSelection(deviceId: string): Promise<ChangeResult> 
   }
 }
 
-// These operations are only exposed by the official manager, not directory v1.
+// The Halo manager submits form fields even for selection, where v1 uses JSON.
 export async function manageEnrollment(action: 'pairing' | 'unbind' | 'select', fields: Record<string, string>): Promise<ChangeResult> {
   const base = discoverDirectoryUrl()
   if (!base || !document.querySelector('meta[name="halo-binding"]')) return { ok: false }
@@ -86,15 +78,10 @@ export async function manageEnrollment(action: 'pairing' | 'unbind' | 'select', 
 
 /** GET <directory>session response (provider's own surface, same base). */
 export interface RelaySession {
-  /** Watermark text the app should render for this session. */
   watermark: string
 }
 
-/**
- * Fetch this browser session's relay identity (watermark source). Null when
- * the page declares no directory, the call failed, or the body is unusable —
- * callers render no watermark in all those cases.
- */
+/** Returns null when no usable relay watermark is available. */
 export async function getRelaySession(): Promise<RelaySession | null> {
   const base = discoverDirectoryUrl()
   if (!base) return null

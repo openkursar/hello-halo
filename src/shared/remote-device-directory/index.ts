@@ -1,21 +1,8 @@
-/**
- * Remote device directory — client-side types and response validation for
- * PROTOCOL.md v1. Shared between the renderer's device-directory.api.ts and
- * any tests; deliberately free of platform imports so it can run anywhere.
- *
- * The contract is two same-origin JSON operations:
- *   GET  <directory>devices -> DeviceDirectory
- *   POST <directory>select  -> 204 on success
- * A provider is conforming when it implements those two and injects the
- * discovery meta tag into the pages it serves. Everything else (accounts,
- * pairing, unbinding) is the provider's own surface, not v1's.
- */
+// Keep directory discovery and validation free of platform imports.
 
-/** One selectable device in the directory. */
 export interface DirectoryDevice {
   /** Stable device identifier, unique per provider. */
   id: string
-  /** Human-facing label. */
   name: string
   /** Whether the device's tunnel is connected right now. */
   online: boolean
@@ -27,7 +14,6 @@ export interface DirectoryDevice {
   suffix?: string
 }
 
-/** GET devices response body. */
 export interface DeviceDirectory {
   /** Device the current browser session is routed to; null = none yet. */
   currentDeviceId: string | null
@@ -36,11 +22,7 @@ export interface DeviceDirectory {
 
 const META_NAME = 'halo-device-directory-v1'
 
-/**
- * Resolve the directory base URL from the page's meta tag, relative to the
- * document. Returns null when the page declares no directory — callers
- * treat that as "no device entry point, no probing".
- */
+/** Return the same-origin directory base or null; never probe undeclared endpoints. */
 export function discoverDirectoryUrl(doc: Document = document): string | null {
   const meta = doc.querySelector(`meta[name="${META_NAME}"]`)
   const content = meta?.getAttribute('content')?.trim()
@@ -58,7 +40,6 @@ export function discoverDirectoryUrl(doc: Document = document): string | null {
   }
 }
 
-/** Type guard: validate a parsed GET devices body (unknown -> typed or null). */
 export function validateDeviceDirectory(body: unknown): DeviceDirectory | null {
   if (typeof body !== 'object' || body === null) return null
   const b = body as Record<string, unknown>

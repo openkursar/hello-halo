@@ -41,8 +41,8 @@ func (s *Server) browserSession(r *http.Request, user, deviceId, id string) stri
 	return ""
 }
 
-// Only this non-authorizing marker enters JS. Pin a document to its original
-// browser grant so a tab cannot silently start driving a different desktop.
+// JS receives route and session digests, never the grant cookie. A stale tab
+// must not silently follow a new device selection.
 func pageBinding(r *http.Request, id string) string {
 	if id == "" {
 		return ""

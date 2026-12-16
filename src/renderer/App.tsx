@@ -1113,8 +1113,6 @@ export default function App() {
   return (
     <div className="h-full w-full overflow-hidden bg-background flex flex-col">
       <div ref={browserHostRef} className="contents" />
-      {/* Relay shell: session watermark rendered app-side (data from the
-          provider's session endpoint, never markup) */}
       <RelayWatermark />
       {/* WebSocket reconnection banner */}
       {showReconnectBanner && (

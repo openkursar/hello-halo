@@ -290,10 +290,6 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
         {/* Remote Access Details */}
         {remoteStatus?.enabled && (
           <>
-            {/* Relay pairing banner used to render here, above Local Access.
-                It now renders inside the Internet Access section next to the
-                "Pairing…" status that prompts for it — see the tunnel block. */}
-
             {/* Local Access */}
             <div className="bg-secondary/50 rounded-lg p-4 space-y-3">
               <div className="flex items-center justify-between">
@@ -516,10 +512,6 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
                   </div>
                 )}
 
-                {/* Relay connection status — same visual row as the other
-                    status lines, full-width under the toggle. In cloudflared
-                    mode this does not render (the address block above
-                    carries the state). */}
                 {remoteStatus.tunnel.mode === 'relay' && (
                   <div className="flex items-center justify-between rounded-lg border border-border-faint bg-secondary/50 px-4 py-3">
                     <span className="text-sm text-muted-foreground">
@@ -539,10 +531,6 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
                   </div>
                 )}
 
-                {/* Relay pairing — the code this machine is offering, shown
-                    right where the user just clicked Start Tunnel so the
-                    "Pairing…" status above has its action. In cloudflared
-                    mode this does not render. */}
                 {remoteStatus.tunnel.mode === 'relay' && remoteStatus.relayPairing && (
                   <div className="rounded-lg border border-primary/40 bg-primary/5 p-4">
                     <div className="flex items-center justify-between gap-4">
@@ -567,9 +555,6 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
                   </div>
                 )}
 
-                {/* Address management — hidden in relay mode: revoking a
-                    named-tunnel address is a cloudflared concern, and a relay
-                    device re-pairs from the pairing code instead. */}
                 {remoteStatus.tunnel.mode !== 'relay' && (
                 <div>
                   <button

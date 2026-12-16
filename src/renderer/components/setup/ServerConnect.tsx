@@ -38,9 +38,6 @@ export function ServerConnect({ onServerAdded, onBack }: ServerConnectProps) {
   const { t } = useTranslation()
 
   const [step, setStep] = useState<ConnectStep>('server')
-  // Web app-shell mode (device-directory provider): the server is the
-  // serving origin itself — prefill it. Neutral check via isRelayAppShell
-  // (meta tag or legacy marker), not a provider-specific window flag.
   const [serverUrl, setServerUrl] = useState(
     () => (isRelayAppShell() ? window.location.origin : '')
   )

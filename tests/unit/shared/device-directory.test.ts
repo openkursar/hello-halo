@@ -1,20 +1,4 @@
-/**
- * Device-directory protocol tests — against a REAL standalone test provider.
- *
- * This is the "independent provider" flynn's acceptance asked for: a tiny
- * HTTP server that implements ONLY the two v1 operations (GET devices, POST
- * select) and serves a page carrying the discovery meta tag — no relay
- * code, no other endpoints. It proves a third party can interoperate from
- * the spec alone.
- *
- * Cover:
- *  - discovery resolves a relative content URL behind a path prefix
- *    (non-root mount) and preserves the prefix
- *  - no meta tag -> discoverDirectoryUrl returns null (no probing)
- *  - validation accepts the contract shape and rejects malformed bodies
- *  - select: A -> B switch returns 204 and updates the session's routing;
- *    a failed select leaves the session on A
- */
+// Exercise directory v1 against a standalone provider without relay code.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import http from 'http'
 import type { AddressInfo } from 'net'
@@ -23,7 +7,6 @@ import {
   validateDeviceDirectory,
 } from '../../../src/shared/remote-device-directory'
 
-/** Two in-memory devices; `current` is the routed one. */
 const state = { current: 'device-a' }
 const devices = [
   { id: 'device-a', name: 'Laptop A', online: true },
@@ -40,14 +23,7 @@ it('keeps optional display parts without requiring them from independent provide
 let providerServer: http.Server | null = null
 let providerUrl = ''
 
-/**
- * The test provider. Serves everything under a NON-ROOT prefix `/prefix/`
- * so the path-prefix handling in discovery is exercised for real:
- *   GET  /prefix/            -> page with the meta tag
- *   GET  /prefix/api/devices -> directory JSON
- *   POST /prefix/api/select  -> 204 / 409
- * Nothing else — this is a conforming-but-minimal provider.
- */
+// Mount below the root to catch lost reverse-proxy prefixes.
 beforeAll(async () => {
   providerServer = http.createServer((req, res) => {
     const url = req.url ?? ''
@@ -74,7 +50,6 @@ beforeAll(async () => {
         try { deviceId = JSON.parse(body).deviceId } catch { /* malformed */ }
         const target = devices.find(d => d.id === deviceId)
         if (!target || !target.online) {
-          // Switch did not happen; session stays on the current device.
           res.writeHead(409).end()
           return
         }
@@ -98,7 +73,6 @@ afterAll(async () => {
   await new Promise<void>((resolve) => providerServer?.close(() => resolve()))
 })
 
-/** Minimal DOM shim: enough for discoverDirectoryUrl (meta + baseURI). */
 function fakeDoc(html: string, baseHref: string): Document {
   const metaMatch = html.match(/<meta\s+name="halo-device-directory-v1"\s+content="([^"]*)"/)
   return {
@@ -112,12 +86,11 @@ function fakeDoc(html: string, baseHref: string): Document {
 
 describe('device directory discovery', () => {
   it('resolves the meta content relative to a non-root page URL, preserving the prefix', () => {
-    const pageUrl = `${providerUrl}` // .../prefix/
+    const pageUrl = `${providerUrl}`
     const doc = fakeDoc('<meta name="halo-device-directory-v1" content="./api/">', pageUrl)
     const base = discoverDirectoryUrl(doc)
     expect(base).toBeTruthy()
     expect(base!).toContain('/prefix/api/')
-    // Composes correctly with the endpoints:
     expect(`${base}devices`).toBe(`${providerUrl}api/devices`)
   })
 
@@ -149,9 +122,9 @@ describe('device directory validation', () => {
   })
 
   it('rejects malformed bodies: missing device fields', () => {
-    expect(validateDeviceDirectory({ devices: [{ id: 'a', name: 'A' }] })).toBeNull() // no online
-    expect(validateDeviceDirectory({ devices: [{ id: '', name: 'A', online: true }] })).toBeNull() // empty id
-    expect(validateDeviceDirectory({ devices: [{ id: 'a', online: true }] })).toBeNull() // no name
+    expect(validateDeviceDirectory({ devices: [{ id: 'a', name: 'A' }] })).toBeNull()
+    expect(validateDeviceDirectory({ devices: [{ id: '', name: 'A', online: true }] })).toBeNull()
+    expect(validateDeviceDirectory({ devices: [{ id: 'a', online: true }] })).toBeNull()
   })
 })
 
@@ -172,7 +145,6 @@ describe('device directory against the standalone provider', () => {
     const doc = fakeDoc('<meta name="halo-device-directory-v1" content="./api/">', providerUrl)
     const base = discoverDirectoryUrl(doc)!
 
-    // Successful switch A -> B.
     const ok = await fetch(`${base}select`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -182,11 +154,10 @@ describe('device directory against the standalone provider', () => {
     const after = validateDeviceDirectory(await (await fetch(`${base}devices`)).json())
     expect(after!.currentDeviceId).toBe('device-b')
 
-    // Failed switch (offline device) — session must stay on B.
     const fail = await fetch(`${base}select`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ deviceId: 'device-c' }), // offline
+      body: JSON.stringify({ deviceId: 'device-c' }),
     })
     expect(fail.ok).toBe(false)
     const still = validateDeviceDirectory(await (await fetch(`${base}devices`)).json())

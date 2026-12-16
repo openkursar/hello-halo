@@ -23,10 +23,8 @@ func (devAuth) Authenticate(r *http.Request) (*auth.Identity, error) {
 	return &auth.Identity{UserID: user}, nil
 }
 
-// wrapDev wires the dev-only endpoints onto a mux.
 func wrapDev(mux *http.ServeMux) {
-	// enter: pick a dev identity, remember it in a cookie, redirect back.
-	// Stands in for the SSO hop the front gateway performs in production.
+	// These endpoints simulate gateway sign-in and sign-out.
 	mux.HandleFunc("/dev/enter", func(w http.ResponseWriter, r *http.Request) {
 		user := strings.TrimSpace(r.URL.Query().Get("user"))
 		if user == "" {
@@ -41,7 +39,6 @@ func wrapDev(mux *http.ServeMux) {
 		http.Redirect(w, r, target, http.StatusFound)
 	})
 
-	// exit: clear the dev identity cookie — the SSO-logout stand-in.
 	mux.HandleFunc("/dev/exit", func(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, &http.Cookie{Name: "dev_user", Value: "", Path: "/", MaxAge: -1})
 		target := r.URL.Query().Get("next")

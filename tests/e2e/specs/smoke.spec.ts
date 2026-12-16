@@ -195,9 +195,7 @@ test.describe('Core Features', () => {
     await window.locator('#remote').scrollIntoViewIfNeeded()
     await window.waitForTimeout(500)
 
-    // Click tunnel button (supports both EN and CN)
-    const tunnelButton = await window.waitForSelector('button:has-text("启动隧道"), button:has-text("Start Tunnel")', { timeout: 10000 })
-    await tunnelButton.click()
+    await window.locator('#remote').getByRole('button', { name: /^(Turn On|开启|開啟)$/ }).click({ timeout: 10000 })
 
     // The public address is the only https:// code block here (local and LAN
     // addresses are http://), so this matches both the permanent named tunnel

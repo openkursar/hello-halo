@@ -1,17 +1,4 @@
-// Package auth defines how the relay authenticates browser-leg requests.
-//
-// The relay sits behind a front gateway (SSO portal, reverse proxy, VPN
-// gateway — anything that fronts the relay's browser leg). Identity is
-// asserted to the relay by an AuthProvider; the provider decides where the
-// assertion comes from. Two implementations ship:
-//
-//   - Header: the gateway injects a trusted header (e.g. X-Remote-User)
-//     after authenticating the user itself
-//   - dev identity used by `relayd dev` (never in production)
-//
-// Deployments with a proprietary identity scheme implement this interface in
-// their own build and pass it to relay.New — the relay core never needs to
-// know the scheme.
+// Package auth defines how the relay authenticates browser requests.
 package auth
 
 import (
@@ -26,12 +13,8 @@ type Identity struct {
 	UserID string
 }
 
-// AuthProvider extracts the user identity from a browser-leg request.
-//
-// Authenticate is called after the ACL has already verified the request's
-// direct peer is a trusted gateway (see the authz package), so a provider
-// may trust gateway-injected headers. It must return an error for any
-// request it cannot authenticate; the relay turns that into a 401.
+// AuthProvider runs after the relay's ACL check. Return an error for
+// unauthenticated requests; the relay responds with 401.
 type AuthProvider interface {
 	Authenticate(r *http.Request) (*Identity, error)
 }
@@ -45,7 +28,6 @@ type Header struct {
 	Name string
 }
 
-// Authenticate returns the identity from the configured header.
 func (h Header) Authenticate(r *http.Request) (*Identity, error) {
 	name := h.Name
 	if name == "" {
@@ -58,13 +40,11 @@ func (h Header) Authenticate(r *http.Request) (*Identity, error) {
 	return &Identity{UserID: user}, nil
 }
 
-// Static always returns the same identity. Dev mode only: `relayd dev` uses
-// it to run the whole path on one machine without a gateway.
+// Static supplies a fixed identity for testing only.
 type Static struct {
 	User string
 }
 
-// Authenticate returns the fixed identity.
 func (s Static) Authenticate(r *http.Request) (*Identity, error) {
 	if s.User == "" {
 		return nil, errNoIdentity

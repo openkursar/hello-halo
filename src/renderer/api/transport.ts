@@ -468,11 +468,8 @@ function openSocket(baseUrl: string, token: string, ticket?: string): void {
         window.location.replace(relayManageUrl())
       }
       if (event.code === 4001) return expire()
-      // A suspended tab or a reconnect rejected before the WS handshake
-      // cannot receive the unbind close frame. Distinguish this from an
-      // offline desktop without discarding grants on network errors.
-      // The relay explicitly reports a disconnected desktop as 1001.
-      // Probe ambiguous losses only, with at most one request in flight.
+      // Suspended tabs and failed handshakes can miss the unbind frame.
+      // A network error alone must not revoke access; 1001 means the desktop went offline.
       if (event.code !== 1001 && event.code !== 1013 && !sessionProbe && navigator.onLine !== false) {
         const probe = new AbortController()
         sessionProbe = probe

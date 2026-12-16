@@ -91,7 +91,6 @@ func TestPairSecondDeviceAppends(t *testing.T) {
 	code1, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000003", Metadata{Hostname: "PC", ProductName: "Halo"})
 	deviceId1, token1, _ := s.Pair("sample-user-a", code1)
 
-	// Same user pairs a second desktop: it is enrolled alongside the first.
 	code2, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000004", Metadata{Hostname: "PC", ProductName: "Halo"})
 	deviceId2, token2, err := s.Pair("sample-user-a", code2)
 	if err != nil {
@@ -100,7 +99,6 @@ func TestPairSecondDeviceAppends(t *testing.T) {
 	if deviceId1 == deviceId2 {
 		t.Fatal("expected new deviceId")
 	}
-	// Default stays the earliest-paired device; both devices route.
 	if def, _ := s.LookupDeviceID("sample-user-a"); def != deviceId1 {
 		t.Fatalf("default should stay earliest device, got %s", def)
 	}
@@ -147,7 +145,6 @@ func TestPersistenceRoundTrip(t *testing.T) {
 		t.Fatal("token hash must survive reload")
 	}
 
-	// The on-disk file must not contain the plaintext token.
 	data := readFile(t, path)
 	if strings.Contains(data, token) {
 		t.Fatal("plaintext device token leaked to disk")
@@ -164,13 +161,11 @@ func TestUserLimit(t *testing.T) {
 	if _, _, err := s.Pair("u1", c1); err != nil {
 		t.Fatal(err)
 	}
-	// Codes can still be issued (the desktop displays one before we know
-	// who will redeem it); the cap bites at Pair time, for a NEW user.
+	// The user limit applies at redemption because issuance doesn't identify the user.
 	c2, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000004", Metadata{Hostname: "PC", ProductName: "Halo"})
 	if _, _, err := s.Pair("u2", c2); err == nil {
 		t.Fatal("expected limit error on second enrollment")
 	}
-	// An already-enrolled user adding another device is never capped.
 	c3, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000005", Metadata{Hostname: "PC", ProductName: "Halo"})
 	if _, _, err := s.Pair("u1", c3); err != nil {
 		t.Fatalf("existing user adding a device: %v", err)
@@ -193,7 +188,6 @@ func TestUnbind(t *testing.T) {
 	code2, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000004", Metadata{Hostname: "PC", ProductName: "Halo"})
 	deviceId2, _, _ := s.Pair("sample-user-a", code2)
 
-	// Remove the default device: default falls to the remaining one.
 	if err := s.Unbind("sample-user-a", deviceId1); err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +201,6 @@ func TestUnbind(t *testing.T) {
 		t.Fatal("user must have one device left")
 	}
 
-	// Removing the last device empties the user; token stops validating.
 	if err := s.Unbind("sample-user-a", deviceId2); err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +208,6 @@ func TestUnbind(t *testing.T) {
 		t.Fatal("user must be gone after last unbind")
 	}
 
-	// Unknown user/deviceId unbinds fail.
 	if err := s.Unbind("nobody", "00000000-0000-4000-8000-000000000003"); err == nil {
 		t.Fatal("expected error for unknown user")
 	}

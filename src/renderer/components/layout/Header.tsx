@@ -123,11 +123,7 @@ export function HeaderShell({ children }: HeaderShellProps) {
   const platform = getPlatform()
   const isInElectron = isElectron()
   const isInCapacitor = isCapacitor()
-  // Server switcher in the header is a native-app (Capacitor) affordance and,
-  // when the shell itself is relay-hosted (browser reaching Halo through the
-  // relay), the escape hatch into the device list. The relay never injects
-  // scripts into hosted pages, so this button — rendered by the app — is the
-  // on-page entry to "My Devices" that works on every route.
+  // Relay navigation leaves the SPA; Capacitor uses the local server list.
   const showServerSwitcher = isInCapacitor || hasDeviceDirectory()
   const isNarrow = useIsNarrowShell()
 
@@ -221,11 +217,6 @@ export function HeaderShell({ children }: HeaderShellProps) {
               <div className="no-drag">
                 <button
                   onClick={() => {
-                    // Capacitor keeps the native in-app server list; in a
-                    // relay-hosted shell the device list IS the relay's main
-                    // page (relay-served /relay/manage), so the button leaves
-                    // the app and lands there — same page every gate's
-                    // escape hatch points at.
                     if (isRelayAppShell() && !isInCapacitor) {
                       window.location.href = relayManageUrl()
                       return

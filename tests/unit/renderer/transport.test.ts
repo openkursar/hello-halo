@@ -1,7 +1,6 @@
 /**
  * Unit tests for platform detection, URL derivation, Git repository API routing
  * and HTTP error responses across desktop, remote-browser and Capacitor transports.
- * Includes relay disconnect probe coalescing.
  *
  * The test env is node, so window/document/Capacitor are stubbed on globalThis
  * per-test and torn down afterwards. The module reads these globals at call

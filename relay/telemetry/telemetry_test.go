@@ -39,7 +39,6 @@ func TestShutdownSharesBudgetWithInFlightBatch(t *testing.T) {
 	}
 }
 
-// fakeBackend captures every ingest POST.
 type fakeBackend struct {
 	mu      sync.Mutex
 	batches []map[string]any
@@ -66,8 +65,6 @@ func newFakeBackend(t *testing.T) (*fakeBackend, *httptest.Server) {
 	return fb, srv
 }
 
-// batchFor returns the captured batch whose context.user_id matches the
-// wanted user ("" matches the anonymous batch, which has no user_id key).
 // Flush order across users is nondeterministic.
 func (f *fakeBackend) batchFor(user string) map[string]any {
 	f.mu.Lock()
@@ -88,13 +85,12 @@ func (f *fakeBackend) batchFor(user string) map[string]any {
 	return nil
 }
 
-// Disabled sink: no goroutine, all methods no-op.
 func TestDisabledSink(t *testing.T) {
 	s := New("", "")
 	if s.running {
 		t.Fatal("empty endpoint must disable")
 	}
-	s.Track(Event{Name: "x"}) // must not panic
+	s.Track(Event{Name: "x"})
 	s.Close()
 
 	var nilSink *Sink
@@ -113,8 +109,6 @@ func TestDisabledSink(t *testing.T) {
 	l.Close()
 }
 
-// One flush posts one batch per distinct user, with the right context and
-// Bearer header, and the backend's accepted wire shape.
 func TestFlushPerUserBatch(t *testing.T) {
 	fb, srv := newFakeBackend(t)
 	s := New(srv.URL, "test-key")
@@ -148,7 +142,7 @@ func TestFlushPerUserBatch(t *testing.T) {
 		t.Fatalf("anonymous batch leaked user_id: %v", anon["context"])
 	}
 	evs := batch["events"].([]any)
-	if len(evs) != 2 { // sample-user-a's two events share one batch
+	if len(evs) != 2 {
 		t.Fatalf("expected 2 events in sample-user-a batch, got %d", len(evs))
 	}
 	first := evs[0].(map[string]any)
@@ -160,7 +154,6 @@ func TestFlushPerUserBatch(t *testing.T) {
 	}
 }
 
-// Failed POST drops the batch without retry and without blocking.
 func TestFailedPostDrops(t *testing.T) {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -185,7 +178,6 @@ func TestFailedPostDrops(t *testing.T) {
 	}
 }
 
-// Sessions: touch opens, gap closes, duration and reqCount settle.
 func TestSessionLifecycle(t *testing.T) {
 	_, srv := newFakeBackend(t)
 	s := New(srv.URL, "k")
@@ -201,13 +193,11 @@ func TestSessionLifecycle(t *testing.T) {
 	tr.Touch("sample-user-a", "host-a")
 	tr.Touch("sample-user-a", "host-a")
 
-	// Within the gap: no session event yet.
 	tr.Sweep()
 	if got := len(s.queue); got != 0 {
 		t.Fatalf("queue = %d, want 0", got)
 	}
 
-	// Beyond the gap: sweep settles exactly one relay.session.
 	now = now.Add(31 * time.Minute)
 	tr.Sweep()
 	if got := len(s.queue); got != 1 {
@@ -224,7 +214,6 @@ func TestSessionLifecycle(t *testing.T) {
 		t.Fatalf("durationMs = %v", e.Props["durationMs"])
 	}
 
-	// Touch after settle opens a fresh session (reqCount resets).
 	tr.Touch("sample-user-a", "host-a")
 	tr.FlushNow()
 	if got := len(s.queue); got != 2 {
@@ -235,9 +224,8 @@ func TestSessionLifecycle(t *testing.T) {
 	}
 }
 
-// Close settles every live session regardless of idle time.
 func TestSessionsClose(t *testing.T) {
-	s := New("", "") // disabled sink: Close still must not panic
+	s := New("", "")
 	tr := NewSessions(s)
 	tr.Touch("u", "s")
 	tr.Close()

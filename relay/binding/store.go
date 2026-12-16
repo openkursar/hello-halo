@@ -1,7 +1,4 @@
-// Package binding maps an authenticated user ID to the desktop tunnels
-// (deviceIds) enrolled for them, plus the one-time pairing codes a desktop
-// presents to claim its deviceId. State is one JSON file — expected size is a
-// handful of entries per enrolled user, so no database.
+// Package binding manages desktop enrollments and browser grants per user.
 package binding
 
 import (
@@ -20,7 +17,6 @@ import (
 	"time"
 )
 
-// Device is one enrolled desktop tunnel for a user.
 type Device struct {
 	DeviceID string `json:"deviceId"`
 	Metadata
@@ -30,22 +26,21 @@ type Device struct {
 	PairedAt   time.Time      `json:"pairedAt"`
 }
 
-// Entry is one enrolled user and the tunnels that serve them. Routing picks
-// DefaultDeviceID unless the browser session selected a specific device.
+// Entry records a user's enrollments. The default is not a browser selection.
 type Entry struct {
 	Devices         map[string]*Device `json:"devices"`
 	DefaultDeviceID string             `json:"defaultDeviceID"`
 	UserID          string             `json:"userId"`
 }
 
-// Store persists bindings and pending pairing codes.
+// Store persists enrollments and browser grants. Pairing codes and claims stay in memory.
 type Store struct {
 	// Serialize durable updates before taking mu. Login snapshots can then
 	// flush without blocking unrelated session checks or directory reads.
 	writer     sync.Mutex
 	mu         sync.Mutex
 	path       string
-	byUser     map[string]*Entry // userid -> entry
+	byUser     map[string]*Entry
 	byDeviceID map[string]string // deviceId -> userid
 	pending    map[string]pendingCode
 	claims     map[string]claimTicket
@@ -85,7 +80,6 @@ const (
 var ErrNotFound = errors.New("binding: not found")
 var ErrCapacity = errors.New("binding: user limit reached")
 
-// ErrPairingFailed covers expired/overtried pairing codes.
 var ErrPairingFailed = errors.New("binding: pairing failed")
 
 // New creates (or loads) a store rooted at path.
@@ -147,9 +141,7 @@ func (s *Store) saveUsers(users map[string]*Entry) error {
 		os.Remove(tmp)
 		return err
 	}
-	// fsync before rename: without it a power loss can leave the renamed
-	// file with unflushed (or zero) contents — every binding would vanish.
-	// This file is the only durable state of the relay; pay the ms.
+	// Sync before rename so a crash cannot replace all bindings with an empty file.
 	if err := f.Sync(); err != nil {
 		f.Close()
 		os.Remove(tmp)
@@ -163,8 +155,7 @@ func (s *Store) saveUsers(users map[string]*Entry) error {
 		os.Remove(tmp)
 		return err
 	}
-	// Best-effort directory sync so the rename itself is durable. Windows
-	// does not support opening directories this way — skip silently there.
+	// Make the rename durable where directory sync is supported.
 	if dir, err := os.Open(filepath.Dir(s.path)); err == nil {
 		_ = dir.Sync()
 		dir.Close()
@@ -205,9 +196,7 @@ func (s *Store) IssuePairing(deviceId string, meta Metadata) (string, string, er
 	return "", "", errors.New("no available pairing code")
 }
 
-// Pair consumes a pairing code on behalf of userid, enrolling the deviceId as one
-// of that user's devices with a fresh device token. Pairing a new device no
-// longer displaces previously enrolled ones. One code = one use.
+// Pair consumes a single-use code and enrolls an additional device with a fresh token.
 func (s *Store) Pair(userID, code string) (deviceId, deviceToken string, err error) {
 	s.writer.Lock()
 	defer s.writer.Unlock()
@@ -218,7 +207,6 @@ func (s *Store) Pair(userID, code string) (deviceId, deviceToken string, err err
 	if !ok {
 		return "", "", ErrNotFound
 	}
-	// Exhausted-guess codes stay in the map as drained so retries fail.
 	if p.attempts >= pairingMaxTry || time.Now().After(p.expires) {
 		return "", "", ErrPairingFailed
 	}
@@ -294,7 +282,7 @@ func firstDevice(e *Entry) string {
 	return deviceIds[0]
 }
 
-// LookupDeviceID resolves the default serving deviceId for an authenticated userid.
+// LookupDeviceID returns the user's default device ID.
 func (s *Store) LookupDeviceID(userID string) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -320,7 +308,6 @@ func (s *Store) LookupDeviceIDFor(userID, deviceId string) (string, bool) {
 	return deviceId, true
 }
 
-// DeviceInfo is the API-facing summary of one enrolled device.
 type DeviceInfo struct {
 	Metadata
 	BindingID string
@@ -349,9 +336,7 @@ func (s *Store) Devices(userID string) []DeviceInfo {
 	return out
 }
 
-// Unbind removes one of the user's enrolled devices. The desktop's stored
-// token stops validating on its next reconnect (its deviceId is gone from the
-// user's roster), which drops it back into the pairing-code flow.
+// Unbind removes the enrollment and invalidates the desktop's token.
 func (s *Store) Unbind(userID, deviceId string) error {
 	s.writer.Lock()
 	defer s.writer.Unlock()
@@ -387,7 +372,7 @@ func (s *Store) Unbind(userID, deviceId string) error {
 	return nil
 }
 
-// CheckToken reports whether token is valid for deviceId (constant-time).
+// CheckToken compares token hashes in constant time for enrolled devices.
 func (s *Store) CheckToken(deviceId, token string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -419,7 +404,6 @@ func (s *Store) gcPending() {
 }
 
 func randomCode() (string, error) {
-	// 6 digits: 1,000,000 combinations with 5-minute TTL and attempt cap.
 	var b [4]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
@@ -441,7 +425,6 @@ func hashToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// EnsureDir creates the parent directory of the store file.
 func EnsureDir(path string) error {
 	return os.MkdirAll(filepath.Dir(path), 0o700)
 }

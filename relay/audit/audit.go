@@ -1,6 +1,4 @@
-// Package audit writes structured connection/usage events as JSONL, one file
-// per day, for later audit review and operations statistics
-// (who connected, when, from where, to which device).
+// Package audit records relay activity in daily JSONL files.
 package audit
 
 import (
@@ -11,12 +9,7 @@ import (
 	"time"
 )
 
-// Logger appends one JSON object per line to a daily file:
-//
-//	logs/audit-2026-12-02.jsonl
-//
-// Writes are serialized; failures are reported once to stderr and then
-// swallowed — auditing must never take the data path down.
+// Logger serializes writes and silently drops failed records so requests can proceed.
 type Logger struct {
 	mu  sync.Mutex
 	dir string
@@ -28,7 +21,6 @@ func New(dir string) *Logger {
 	return &Logger{dir: dir}
 }
 
-// Close flushes and closes the current file (shutdown path).
 func (l *Logger) Close() {
 	if l == nil {
 		return
@@ -67,8 +59,7 @@ func (l *Logger) Event(event string, fields map[string]any) {
 	_, _ = l.f.Write(append(line, '\n'))
 }
 
-// rotateLocked opens the file for the current day, closing yesterday's.
-// Caller holds the lock.
+// Caller holds l.mu.
 func (l *Logger) rotateLocked() error {
 	day := time.Now().Format("2006-01-02")
 	if l.f != nil && day == l.day {

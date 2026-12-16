@@ -273,10 +273,6 @@ export function ServerListPage({ onServerSelected, onAddServer }: ServerListPage
         )}
       </div>
 
-      {/* Add server button — fixed at bottom.
-          Hidden in relay web mode: a browser page can only talk to the origin
-          that served it (same-origin policy), so adding an arbitrary server
-          URL can never route traffic there — that flow is native-app-only. */}
       {!isRelayAppShell() && (
         <div className="flex-shrink-0 px-4 pb-4 safe-area-bottom" style={{ paddingBottom: 'max(16px, var(--sab))' }}>
           <button
@@ -332,9 +328,7 @@ export function ServerListPage({ onServerSelected, onAddServer }: ServerListPage
   )
 }
 
-// ---------------------------------------------------------------------------
-// Only the relay owns the device list. #connect signals an explicit click,
-// never authorization: resolve the real selection from the server cookie.
+// #connect is a navigation hint, not authorization. Resolve the selection from the directory.
 function RelayDeviceEntry() {
   const [gate, setGate] = useState<DirectoryDevice | null>(null)
   const back = () => window.location.replace(relayManageUrl())
@@ -352,13 +346,7 @@ function RelayDeviceEntry() {
   return gate ? <DeviceAccessGate device={gate} onCancel={back} /> : null
 }
 
-// ---------------------------------------------------------------------------
-// Device access-code gate (relay web mode). The relay authenticated WHO
-// we are and routed the session to a device; the desktop's access code is
-// the second, independent authorization for driving THAT device — a fresh
-// browser presents it once, then holds the app token. Mirrors the Capacitor
-// app entering a saved server for the first time.
-// ---------------------------------------------------------------------------
+// Relay routing does not authorize access to the selected desktop.
 
 function DeviceAccessGate({ device, onCancel }: { device: DirectoryDevice; onCancel: () => void }) {
   const { t } = useTranslation()
@@ -379,9 +367,7 @@ function DeviceAccessGate({ device, onCancel }: { device: DirectoryDevice; onCan
     try {
       const result = await api.login(trimmed)
       if (result.success) {
-        // Authenticated against the routed device: re-enter the app. A full
-        // reload re-runs the bootstrap so the WS connects with the token in
-        // place (same path the Capacitor app takes after adding a server).
+        // Reload to pick up the session marker before requesting a WebSocket ticket.
         window.location.reload()
         return
       }

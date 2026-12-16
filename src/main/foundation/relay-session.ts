@@ -1,7 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 
-// Only the active desktop bridge knows the pairing secret. A session also
-// depends on the current access code, so changing either invalidates it.
+// Changing either the pairing secret or the access code invalidates existing sessions.
 let active: Buffer | undefined
 export function attachRelaySigningKey(pairingSecret: string): () => void {
   const key = Buffer.from(pairingSecret)

@@ -18,7 +18,9 @@ vi.mock('react', async original => ({
 }))
 import { useState, useEffect } from 'react'
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+})
 
 function render(status: RemoteAccessStatus['tunnel']['status'], mode: RemoteAccessStatus['tunnel']['mode'] = 'relay', pairing = false) {
   vi.mocked(useState).mockReturnValueOnce([{

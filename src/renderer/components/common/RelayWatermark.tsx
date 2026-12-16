@@ -1,13 +1,4 @@
-/**
- * RelayWatermark — app-side watermark for pages served through a relay
- * (src/shared/remote-device-directory/PROTOCOL.md provider).
- *
- * The relay provides identity, never markup or code: GET <directory>session
- * returns the watermark text for this browser session, and the app renders
- * a visible overlay only when the deployment explicitly opts in.
- * Renders nothing outside a relay shell (Electron / Capacitor / plain web
- * stay untouched).
- */
+// Treat the provider's watermark as text, never as SVG markup.
 import { useEffect, useState } from 'react'
 import { isRelayAppShell } from '../../api/transport'
 import { getRelaySession } from '../../api/device-directory.api'
@@ -40,7 +31,7 @@ export function RelayWatermark() {
         if (!cancelled && s?.watermark) setText(s.watermark)
       })
       .catch(() => {
-        /* No session (offline relay, auth wall) — no watermark. */
+        // An unavailable watermark must not block the session.
       })
     return () => {
       cancelled = true

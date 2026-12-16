@@ -988,20 +988,12 @@ interface HaloConfig {
      */
     gatewayUrl?: string
   }
-  /**
-   * Reverse-tunnel relay (intranet edition mobile access). v1 is deliberately
-   * config-file-only: all fields empty by default so rollout stays opt-in
-   * (knowing users edit config.json themselves).
-   */
   relay?: {
-    /** Relay base URL, e.g. https://relay.example.com. Empty = disabled. */
+    /** A distribution can supply the initial endpoint through relayTrust. */
     serverUrl?: string
     /** Stable per-profile UUID v4, independent of pairing and computer name. */
     deviceId?: string
-    /**
-     * Device token issued at pairing. Envelope-encrypted at rest, masked on
-     * output; auto-recoverable — an invalid/lost token re-runs pairing.
-     */
+    /** Issued at pairing, encrypted at rest and masked on output. */
     deviceToken?: string
     /** Rotated atomically with the remote password, including while offline. */
     grantEpoch?: string
@@ -1138,7 +1130,6 @@ const DEFAULT_CONFIG: HaloConfig = {
     enabled: false,
     port: 3456
   },
-  // Reverse-tunnel relay: empty by default (opt-in via config.json).
   relay: {},
   onboarding: {
     completed: false
@@ -1652,7 +1643,7 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
   if (config.federation !== undefined) {
     newConfig.federation = { ...currentConfig.federation, ...config.federation }
   }
-  // Do not carry a pre-v2 route into the instance-based protocol.
+  // A device ID supersedes the legacy routing slug.
   if (config.relay !== undefined) {
     newConfig.relay = { ...currentConfig.relay, ...config.relay }
     if (config.relay.deviceId) Reflect.deleteProperty(newConfig.relay, 'slug')

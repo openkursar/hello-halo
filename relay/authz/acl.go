@@ -1,6 +1,4 @@
-// Package authz enforces the gateway trust boundary: only requests whose
-// DIRECT peer is a trusted gateway IP are accepted, and the
-// X-Forwarded-For header is never trusted for access decisions.
+// Package authz checks gateway trust against the direct peer, never X-Forwarded-For.
 package authz
 
 import (

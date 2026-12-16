@@ -48,5 +48,5 @@ func TestEventWritesJSONL(t *testing.T) {
 // A nil Logger must be safe — handlers call it unconditionally.
 func TestNilLoggerSafe(t *testing.T) {
 	var l *Logger
-	l.Event("x", nil) // must not panic
+	l.Event("x", nil)
 }
