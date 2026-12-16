@@ -31,6 +31,8 @@ export function useIsMobile(): boolean {
     }
 
     window.addEventListener('resize', handleResize)
+    // The viewport can cross the breakpoint between the first render and this subscription.
+    handleResize()
     return () => window.removeEventListener('resize', handleResize)
   }, [])
 
