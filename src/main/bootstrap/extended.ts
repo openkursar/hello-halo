@@ -149,7 +149,6 @@ import { registerIdleTask, startIdleDrain } from './idle-queue'
 import { seedDefaultAppIfNeeded } from '../apps/manager/seed'
 import { loadBuiltinApps } from '../apps/manager/builtin-loader'
 import { seedBuiltinSkills } from '../apps/manager/builtin-skills'
-import { verifyOfficeRuntime } from '../services/office-runtime'
 import { backfillKnowledgeSeeds } from '../apps/manager/knowledge-backfill'
 
 /** Age past which a local copy of a teammate's shared file is removed at startup. */
@@ -1501,7 +1500,6 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
   // removed from this machine some other way, or a dissolve cut short by a crash.
   registerIdleTask('prune-team-folders', () => getActiveTeamRuntime()?.teamFolders.prune())
   registerIdleTask('seed-builtin-skills', () => seedBuiltinSkills(appManager))
-  registerIdleTask('verify-office-runtime', () => verifyOfficeRuntime())
   registerIdleTask('prepare-cli-tools', async () => { await cliSkillStartup?.prepareInBackground() })
   // Applies the store's CLI catalog and installs the tools it delivers. Only a
   // store that declares command-line tools is read, and only then are focus,

@@ -16,6 +16,15 @@
 # Called from installSection.nsh BEFORE uninstallOldVersion and file extraction.
 
 !macro customCheckAppRunning
+  # This is the first installer hook after the extraction macros are defined,
+  # but before an old uninstaller can erase evidence of a previous install.
+  !ifdef APP_64
+    !ifndef BUILD_UNINSTALLER & ONE_CLICK & INSTALL_MODE_PER_ALL_USERS & APP_PACKAGE_URL & ZIP_COMPRESSION & UNINSTALLER_ICON
+      !include "${BUILD_RESOURCES_DIR}/installer-extract.nsh"
+      !insertmacro reserveFreshInstall
+    !endif
+  !endif
+
   # ── Step 1: Kill process tree ──
   # Check if the app is running under the current user.
   nsExec::Exec `cmd /c tasklist /FI "USERNAME eq %USERNAME%" /FI "IMAGENAME eq ${APP_EXECUTABLE_FILENAME}" /FO csv | %SYSTEMROOT%\System32\find.exe "${APP_EXECUTABLE_FILENAME}"`

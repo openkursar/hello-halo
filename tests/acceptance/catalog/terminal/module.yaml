@@ -15,6 +15,8 @@ paths:
   - src/renderer/pages/GitBashSetupPage.tsx
   - runtimes/**
   - scripts/prepare-binaries.mjs
+  - resources/portable-git.json
+  - scripts/lib/git-bash-runtime.mjs
   - src/main/services/office-runtime/**
 dependsOn:
   - workspaces

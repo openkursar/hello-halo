@@ -23,6 +23,7 @@ const ROOT = path.resolve(__dirname, '..', '..')
 const RUNTIME = path.join(ROOT, 'resources', 'office-runtime', 'node_modules')
 const SKILLS = path.join(ROOT, 'resources', 'builtin-skills')
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'office-skills-'))
+const FONTS = path.join(RUNTIME, '..', 'fonts')
 
 if (!fs.existsSync(RUNTIME)) {
   console.error(`Bundled runtime missing: ${RUNTIME}\nRun: node runtimes/office/build.mjs`)
@@ -64,7 +65,10 @@ function runJs(code) {
 }
 
 function runScript(skill, script, args, opts = {}) {
-  return execFileSync(process.execPath, [path.join(SKILLS, skill, 'scripts', script), ...args], {
+  // A script inside the checkout picks up the app's jszip and unpdf before NODE_PATH.
+  const file = path.join(TMP, `${skill}-${script}`)
+  fs.copyFileSync(path.join(SKILLS, skill, 'scripts', script), file)
+  return execFileSync(process.execPath, [file, ...args], {
     env: { ...process.env, NODE_PATH: RUNTIME },
     cwd: TMP,
     encoding: 'utf8',
@@ -75,6 +79,20 @@ function runScript(skill, script, args, opts = {}) {
 const p = (f) => path.join(TMP, f)
 
 console.log(`office-skills regression — runtime: ${RUNTIME}\nartifacts: ${TMP}\n`)
+
+check('runtime: diagnostics resolve the pinned libraries from the bundle', () => {
+  const pinned = JSON.parse(fs.readFileSync(path.join(ROOT, 'runtimes', 'office', 'package.json'), 'utf8')).dependencies
+  runJs(`
+    const path = require('node:path');
+    const assert = require('node:assert/strict');
+    for (const [name, version] of Object.entries(${JSON.stringify(pinned)})) {
+      assert.equal(require.resolve(name), path.join(process.env.NODE_PATH, name, 'index.cjs'));
+      assert.equal(require(name + '/package.json').version, version);
+    }
+  `)
+  const out = runScript('office-runtime-check', 'check.cjs', [])
+  for (const [name, version] of Object.entries(pinned)) assert(out.includes(`ok ${name} ${version}`), `${name} version`)
+})
 
 // ---------- xlsx ----------
 console.log('xlsx:')
@@ -352,19 +370,10 @@ check('pdf: form create → pdf-info lists fields → fill → flatten', () => {
   assert(text.includes('Ada Lovelace'), 'flattened value extractable')
 })
 
-check('pdf: CJK creation via fontkit (bundled Noto first, system TTF fallback)', () => {
-  if (!fs.existsSync(path.join(RUNTIME, '@pdf-lib', 'fontkit'))) {
-    throw skip('@pdf-lib/fontkit not in bundled runtime yet')
-  }
-  const candidates = [
-    // bundled font contract: HALO_OFFICE_FONTS_DIR env var, else fonts/ sibling of node_modules
-    process.env.HALO_OFFICE_FONTS_DIR && path.join(process.env.HALO_OFFICE_FONTS_DIR, 'NotoSansSC-Regular.otf'),
-    path.join(RUNTIME, '..', 'fonts', 'NotoSansSC-Regular.otf'),
-    '/Library/Fonts/Arial Unicode.ttf',
-    'C:\\Windows\\Fonts\\simhei.ttf',
-    '/usr/share/fonts/opentype/noto/NotoSansCJK-SC-Regular.otf',
-  ].filter((f) => f && fs.existsSync(f))
-  if (!candidates.length) throw skip('no bundled or system Unicode font found')
+check('pdf: CJK creation via fontkit and the bundled Noto font', () => {
+  const fontFile = path.join(FONTS, 'NotoSansSC-Regular.otf')
+  if (!fs.existsSync(fontFile)) throw skip('bundled Noto font unavailable')
+  assert(fs.existsSync(path.join(FONTS, 'OFL-NotoSansSC.txt')), 'bundled font license')
   runJs(`
     const { PDFDocument } = require('pdf-lib');
     const fontkit = require('@pdf-lib/fontkit');
@@ -372,7 +381,7 @@ check('pdf: CJK creation via fontkit (bundled Noto first, system TTF fallback)',
     (async () => {
       const doc = await PDFDocument.create();
       doc.registerFontkit(fontkit);
-      const font = await doc.embedFont(fs.readFileSync(${JSON.stringify(candidates[0])}), { subset: true });
+      const font = await doc.embedFont(fs.readFileSync(${JSON.stringify(fontFile)}), { subset: true });
       doc.addPage([612, 792]).drawText('\\u4e2d\\u6587\\u6d4b\\u8bd5 CJK ok', { x: 72, y: 700, size: 14, font });
       fs.writeFileSync('cjk.pdf', await doc.save());
     })().catch((e) => { console.error(e); process.exit(1); });

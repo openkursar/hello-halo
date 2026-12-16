@@ -17,6 +17,7 @@ paths:
   - scripts/release/**
   - scripts/build-*.cjs
   - electron-builder.cjs
+  - resources/installer*.nsh
 dependsOn:
   - startup
   - workspaces

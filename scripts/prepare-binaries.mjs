@@ -13,12 +13,13 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { execSync } from 'node:child_process'
+import { execFileSync, execSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import nodePty from './lib/node-pty-prebuild.cjs'
 import linuxElf from './lib/linux-elf.cjs'
 import { installLinuxArm64Canvas } from './lib/pdf-canvas-prebuild.mjs'
+import { prepareGitBashRuntime } from './lib/git-bash-runtime.mjs'
 import { BETTER_SQLITE3_TARGETS, getBetterSqlite3PrebuildPath, validateBetterSqlite3Prebuild } from './lib/better-sqlite3-prebuilds.mjs'
 import {
   CLOUDFLARED_ASSETS,
@@ -48,19 +49,6 @@ const log = {
   warn: (msg) => console.log(`${colors.yellow}[WARN]${colors.reset} ${msg}`),
   error: (msg) => console.log(`${colors.red}[ERROR]${colors.reset} ${msg}`)
 }
-
-// Portable Git self-extracting archive, bundled into the Windows build so
-// Git Bash setup works on offline/intranet machines (git-bash/installer.ts
-// extracts it locally instead of downloading). Globbed by filename pattern at
-// runtime, so bumping the version here is enough.
-const PORTABLE_GIT_VERSION = '2.47.1'
-const PORTABLE_GIT_FILENAME = `PortableGit-${PORTABLE_GIT_VERSION}-64-bit.7z.exe`
-const PORTABLE_GIT_DEST = `resources/git-bash/${PORTABLE_GIT_FILENAME}`
-const PORTABLE_GIT_URLS = [
-  `https://registry.npmmirror.com/-/binary/git-for-windows/v${PORTABLE_GIT_VERSION}.windows.1/${PORTABLE_GIT_FILENAME}`,
-  `https://mirrors.huaweicloud.com/git-for-windows/v${PORTABLE_GIT_VERSION}.windows.1/${PORTABLE_GIT_FILENAME}`,
-  `https://github.com/git-for-windows/git/releases/download/v${PORTABLE_GIT_VERSION}.windows.1/${PORTABLE_GIT_FILENAME}`
-]
 
 // @parcel/watcher packages per platform
 const WATCHER_PACKAGES = {
@@ -323,13 +311,12 @@ function getWatcherVersion() {
  * Download a file with curl and verify download completeness.
  */
 function curlDownload(url, dest) {
-  const cmd = (extra = '') => `curl -fsSL ${extra} -o "${dest}" "${url}"`
-
+  const fetch = (...extra) => execFileSync('curl', ['-fsSL', ...extra, '-o', dest, '--', url], { stdio: 'pipe' })
   try {
-    execSync(cmd(), { stdio: 'pipe' })
+    fetch()
   } catch {
     log.warn('Download failed, retrying without proxy...')
-    execSync(cmd("--noproxy '*'"), { stdio: 'pipe' })
+    fetch('--noproxy', '*')
   }
 
   if (!fs.existsSync(dest) || fs.statSync(dest).size === 0) {
@@ -381,50 +368,6 @@ function installWatcher(platform) {
     log.error(`Failed to install ${pkg}: ${err.message}`)
     throw err
   }
-}
-
-/**
- * Check if the bundled Portable Git archive exists and looks valid.
- * The .7z.exe is a self-extracting PE, so it must start with the MZ magic.
- */
-function checkPortableGit() {
-  const filePath = path.join(PROJECT_ROOT, PORTABLE_GIT_DEST)
-  if (!fs.existsSync(filePath)) {
-    return { exists: false }
-  }
-  const stats = fs.statSync(filePath)
-  const valid = stats.size > 40 * 1024 * 1024 && detectBinaryPlatform(filePath) === 'win'
-  if (!valid) {
-    log.warn(`Portable Git archive invalid (${(stats.size / 1024 / 1024).toFixed(1)} MB), will re-download`)
-  }
-  return { exists: true, valid }
-}
-
-/**
- * Download the Portable Git self-extracting archive (mirrors first, GitHub fallback).
- */
-function downloadPortableGit() {
-  const outputPath = path.join(PROJECT_ROOT, PORTABLE_GIT_DEST)
-  fs.mkdirSync(path.dirname(outputPath), { recursive: true })
-
-  let lastError = null
-  for (const url of PORTABLE_GIT_URLS) {
-    log.info(`Downloading Portable Git ${PORTABLE_GIT_VERSION}: ${url}`)
-    try {
-      curlDownload(url, outputPath)
-      const stats = fs.statSync(outputPath)
-      if (stats.size <= 40 * 1024 * 1024 || detectBinaryPlatform(outputPath) !== 'win') {
-        fs.unlinkSync(outputPath)
-        throw new Error(`invalid archive (${(stats.size / 1024 / 1024).toFixed(1)} MB)`)
-      }
-      log.success(`Downloaded Portable Git (${(stats.size / 1024 / 1024).toFixed(1)} MB)`)
-      return
-    } catch (err) {
-      lastError = err
-      log.warn(`Source failed: ${err.message}`)
-    }
-  }
-  throw new Error(`All Portable Git download sources failed: ${lastError?.message}`)
 }
 
 function checkRipgrep(platform) {
@@ -495,7 +438,7 @@ function installNodePtyLinux(arch) {
 /**
  * Prepare all binaries for a platform
  */
-function preparePlatform(platform) {
+async function preparePlatform(platform) {
   console.log(`\n=== Preparing binaries for ${platform} ===\n`)
 
   // Check and download cloudflared
@@ -533,14 +476,8 @@ function preparePlatform(platform) {
     log.success(`Installed verified ${installLinuxArm64Canvas(PROJECT_ROOT)} for PDF rendering`)
   }
 
-  // Portable Git: bundled into the Windows build for offline Git Bash setup
   if (platform === 'win') {
-    const gitStatus = checkPortableGit()
-    if (!gitStatus.exists || !gitStatus.valid) {
-      downloadPortableGit()
-    } else {
-      log.success('Portable Git archive already exists')
-    }
+    await prepareGitBashRuntime(path.join(PROJECT_ROOT, 'resources/git-bash'), curlDownload, log)
   }
 
   // node-pty: mac/win prebuilds ship with the npm package; Linux is vendored.
@@ -619,7 +556,7 @@ async function main() {
   }
 
   for (const platform of platforms) {
-    preparePlatform(platform)
+    await preparePlatform(platform)
   }
 
   console.log('\n' + colors.green + '✅ All binaries prepared successfully!' + colors.reset)

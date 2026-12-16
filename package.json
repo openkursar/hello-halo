@@ -395,7 +395,7 @@
       "icon": "resources/icon.ico",
       "extraResources": [
         {
-          "from": "resources/git-bash",
+          "from": "resources/git-bash/runtime",
           "to": "git-bash"
         },
         {
