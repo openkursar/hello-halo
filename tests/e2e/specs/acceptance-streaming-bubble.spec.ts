@@ -42,6 +42,9 @@ test.beforeAll(async () => {
           contents: await readFile(`${process.env.STREAMING_BASELINE_DIR}/${args.path.split('/').at(-1)}`, 'utf8'), loader: 'tsx',
         }))
         build.onResolve({ filter: /^(\.\/useExecutionState|\.\.\/session-history|\.\.\/\.\.\/\.\.\/api|\.\.\/\.\.\/\.\.\/i18n|\.\/TaskTimestamp|\.\.\/\.\.\/chat\/(MessageRow|useBrowserToolCalls))$/ }, args => ({ path: args.path, namespace: 'workbench-leaves' }))
+        // The timeout settings link must not pull desktop startup into the isolated bubble fixture.
+        build.onResolve({ filter: /^\.\.\/\.\.\/(api|stores\/app\.store)$/ }, args => args.importer.endsWith('TeamTurnNotice.tsx')
+          ? { path: args.path, namespace: 'workbench-leaves' } : undefined)
         build.onLoad({ filter: /.*/, namespace: 'workbench-leaves' }, () => ({ contents: `
           export const useExecutionState = () => window.executionState
           export const useTranslation = () => ({t: text => text})

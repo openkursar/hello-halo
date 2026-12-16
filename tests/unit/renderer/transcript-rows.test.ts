@@ -49,6 +49,7 @@ function reference(source: readonly Message[], isGenerating: boolean) {
 function expectMatchesReference(rows: TranscriptRows, source: readonly Message[], isGenerating: boolean) {
   const expected = reference(source, isGenerating)
   expect(rows.messages).toEqual(expected.messages)
+  expect(rows.prompts).toEqual(expected.messages.flatMap((m, i) => m.role === 'user' ? [i] : []))
   rows.messages.forEach((m, i) => expect(m).toBe(expected.messages[i]))
   expect(rows.keys).toEqual(expected.keys)
   expect(rows.previousCosts).toEqual(expected.previousCosts)

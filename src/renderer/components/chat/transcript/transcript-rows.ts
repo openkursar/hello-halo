@@ -40,6 +40,9 @@ export interface TranscriptRows {
   readonly liveOpeners: readonly Message[]
   /** Index in `source` of each row. */
   readonly sourceIndexes: readonly number[]
+  /** Absolute row numbers of standalone prompts, never copies of their text. */
+  readonly prompts: readonly number[]
+  readonly unchangedRows: number
   /** Source index of each reply owning injected messages, arrivals or openers. */
   readonly attachmentOwners: ReadonlyMap<string, number>
   /** Row index of each key at the last full build, covering the first `indexedRows` rows. */
@@ -157,6 +160,7 @@ function attachedArrivals(source: readonly Message[], from = 0): Set<Message> {
 
 function buildRows(source: readonly Message[], isGenerating: boolean): TranscriptRows {
   const messages: Message[] = []
+  const prompts: number[] = []
   const sourceIndexes: number[] = []
   const previousCosts: number[] = []
   const injections = new Map<string, Message[]>()
@@ -182,6 +186,7 @@ function buildRows(source: readonly Message[], isGenerating: boolean): Transcrip
       liveOpeners = openers.get(message.id) ?? liveOpeners
       continue
     }
+    if (message.role === 'user') prompts.push(messages.length)
     messages.push(message)
     sourceIndexes.push(i)
     previousCosts.push(lastCost)
@@ -190,6 +195,7 @@ function buildRows(source: readonly Message[], isGenerating: boolean): Transcrip
   const keys = messageRowKeys(messages)
   return {
     source, isGenerating, messages, keys, previousCosts, injections, arrivals, openers, liveOpeners, sourceIndexes, attachmentOwners,
+    prompts, unchangedRows: 0,
     keyRows: new Map(keys.map((key, row) => [key, row])),
     indexedRows: keys.length,
   }
@@ -226,6 +232,7 @@ export function nextTranscriptRows(prev: TranscriptRows | null, source: readonly
   const keepRows = rowsBefore(prev.sourceIndexes, from)
   const indexedRows = Math.min(prev.indexedRows, keepRows)
   const messages = prev.messages.slice(0, keepRows)
+  const prompts = prev.prompts.slice(0, rowsBefore(prev.prompts, keepRows))
   const sourceIndexes = prev.sourceIndexes.slice(0, keepRows)
   const previousCosts = prev.previousCosts.slice(0, keepRows)
   const keys = prev.keys.slice(0, keepRows)
@@ -277,6 +284,7 @@ export function nextTranscriptRows(prev: TranscriptRows | null, source: readonly
     if ((indexedAt !== undefined && indexedAt < indexedRows && keys[indexedAt] === key) || keys.indexOf(key, indexedRows) !== -1) {
       return buildRows(source, isGenerating)
     }
+    if (message.role === 'user') prompts.push(messages.length)
     messages.push(message)
     sourceIndexes.push(i)
     previousCosts.push(lastCost)
@@ -287,6 +295,7 @@ export function nextTranscriptRows(prev: TranscriptRows | null, source: readonly
 
   return {
     source, isGenerating, messages, keys, previousCosts, injections, arrivals, openers, liveOpeners, sourceIndexes, attachmentOwners,
+    prompts, unchangedRows: keepRows,
     keyRows: prev.keyRows,
     indexedRows,
   }
