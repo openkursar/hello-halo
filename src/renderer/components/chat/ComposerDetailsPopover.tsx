@@ -8,13 +8,13 @@ interface ComposerDetailsPopoverProps {
   className: string
   panelClassName?: string
   align: 'start' | 'end'
-  pinOnMouseClick?: boolean
+  clickOnly?: boolean
   onShow?: () => void
   children: ReactNode
 }
 
 /** Status details can be glanced at with a pointer, pinned with a tap, or entered from the keyboard. */
-export function ComposerDetailsPopover({ label, title, icon, className, panelClassName, align, pinOnMouseClick = false, onShow, children }: ComposerDetailsPopoverProps) {
+export function ComposerDetailsPopover({ label, title, icon, className, panelClassName, align, clickOnly = false, onShow, children }: ComposerDetailsPopoverProps) {
   const [open, setOpen] = useState(false)
   const pinned = useRef(false)
   const keyboardFocus = useRef(false)
@@ -52,14 +52,14 @@ export function ComposerDetailsPopover({ label, title, icon, className, panelCla
       <PopoverAnchor>
         <button ref={trigger} type="button" aria-haspopup="dialog" aria-expanded={open} aria-label={label} title={title}
           className={className}
-          onPointerEnter={event => { if (event.pointerType === 'mouse') show() }}
-          onPointerLeave={event => { if (event.pointerType === 'mouse') leave() }}
-          onFocus={event => {
+          onPointerEnter={clickOnly ? undefined : event => { if (event.pointerType === 'mouse') show() }}
+          onPointerLeave={clickOnly ? undefined : event => { if (event.pointerType === 'mouse') leave() }}
+          onFocus={clickOnly ? undefined : event => {
             if (event.currentTarget.matches(':focus-visible')) { keyboardFocus.current = true; show() }
           }}
           onBlur={onBlur}
           onClick={event => {
-            if (!pinOnMouseClick && event.nativeEvent instanceof PointerEvent && event.nativeEvent.pointerType === 'mouse') {
+            if (!clickOnly && event.nativeEvent instanceof PointerEvent && event.nativeEvent.pointerType === 'mouse') {
               keyboardFocus.current = false
               pinned.current = false
               show()
@@ -69,7 +69,7 @@ export function ComposerDetailsPopover({ label, title, icon, className, panelCla
             else { pinned.current = true; show() }
           }}
           onKeyDown={event => {
-            if (open && !event.shiftKey && (event.key === 'Tab' || event.key === 'Enter' || event.key === ' ')) {
+            if (open && !event.shiftKey && (event.key === 'Tab' || (!clickOnly && (event.key === 'Enter' || event.key === ' ')))) {
               const first = actions()?.[0]
               if (first) { event.preventDefault(); first.focus() }
             }
