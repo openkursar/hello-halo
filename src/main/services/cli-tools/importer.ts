@@ -8,7 +8,10 @@ import { extractPackageArchive } from './contract/archive'
 import { CliToolError, isCliToolError } from './contract/errors'
 import { assertManifestSupported, parseCliManifest, type CliManifest } from './contract/manifest'
 import { inspectPayload } from './contract/payload'
-import { nativeDelivery, type VerifiedBundle } from './contract/bundle'
+import { asarDelivery, nativeDelivery, type VerifiedBundle } from './contract/bundle'
+import { inspectAsar } from './contract/asar'
+import { sha256Sliced } from './contract/zip'
+import { ASAR_FILE, matchesArchive, physicalFiles } from './physical-files'
 import { inspectNativePayload } from './contract/native'
 import {
   assertToolOrigin, dropDeliveryFailure, matchesDeliveryTarget, removeTree, setTreeReadOnly,
@@ -80,14 +83,18 @@ export interface ImportResult {
  */
 async function stagePackage(
   ctx: CliToolContext,
-  archivePath: string,
+  archivePath: string | Uint8Array,
   staging: string,
   options: ImportOptions,
   onStage: (stage: string) => void = () => undefined,
   onLabel: (label: string) => void = () => undefined,
 ) {
   onStage('extract')
-  const archive = await extractPackageArchive(archivePath, staging, ctx.limits)
+  const packed = asarDelivery(options.bundle)
+  const archive = await extractPackageArchive(archivePath, staging, ctx.limits, !!packed)
+  if (packed && (packed !== archive.archiveSha256 || (options.source !== 'preset' && options.source !== 'catalog'))) {
+    throw new CliToolError('DIGEST_MISMATCH', 'Unverified JavaScript archive delivery')
+  }
   if (options.expectedArchiveSha256 && options.expectedArchiveSha256.toLowerCase() !== archive.archiveSha256) {
     throw new CliToolError('DIGEST_MISMATCH', 'package archive digest differs from the expected digest')
   }
@@ -112,10 +119,12 @@ async function stagePackage(
 
   onStage('payload')
   const payloadDir = join(staging, 'payload')
-  if (!existsSync(payloadDir)) throw new CliToolError('PACKAGE_INVALID', 'package has no payload directory')
-  const inspection = native
+  const asar = archive.asar
+  if (!asar && !existsSync(payloadDir)) throw new CliToolError('PACKAGE_INVALID', 'package has no payload directory')
+  const indexed = asar && await inspectAsar(asar.data, { ...ctx.limits, maxEntries: asar.remainingEntries })
+  const inspection = indexed ?? (native
     ? await inspectNativePayload(payloadDir, manifest.commands[0].entry, native.platform, ctx.limits.maxExtractedBytes)
-    : await inspectPayload(payloadDir)
+    : await inspectPayload(payloadDir))
   if (inspection.integrity !== manifest.integrity) {
     throw new CliToolError('DIGEST_MISMATCH', 'payload content differs from the manifest integrity')
   }
@@ -123,8 +132,9 @@ async function stagePackage(
     throw new CliToolError('DIGEST_MISMATCH', 'payload content differs from the expected integrity')
   }
   for (const command of manifest.commands) {
-    const stat = await fsp.lstat(join(payloadDir, command.entry)).catch(() => null)
-    if (!stat?.isFile()) {
+    const present = indexed ? indexed.entries.has(command.entry)
+      : (await fsp.lstat(join(payloadDir, command.entry)).catch(() => null))?.isFile()
+    if (!present) {
       throw new CliToolError('MANIFEST_INVALID', `entry of command "${command.name}" is not a packaged file`)
     }
   }
@@ -132,14 +142,16 @@ async function stagePackage(
     const stat = await fsp.lstat(join(staging, manifest.guide)).catch(() => null)
     if (!stat?.isFile()) throw new CliToolError('MANIFEST_INVALID', 'guide is not a packaged file')
   }
-  return { archive, manifest, inspection, nativePlatform: native?.platform }
+  const identity = asar && { size: asar.data.length, sha256: await sha256Sliced(asar.data) }
+  if (asar) await physicalFiles().writeFile(join(staging, ASAR_FILE), asar.data, { flag: 'wx', mode: 0o644 })
+  return { archiveSha256: archive.archiveSha256, manifest, inspection, nativePlatform: native?.platform, asar: identity }
 }
 
 export async function previewPackage(ctx: CliToolContext, archivePath: string): Promise<PackagePreview> {
   const staging = ctx.path('staging', randomUUID())
   try {
     await fsp.mkdir(staging, { recursive: true })
-    const { archive, manifest, inspection } = await stagePackage(ctx, archivePath, staging, { source: 'user-import' })
+    const { archiveSha256, manifest, inspection } = await stagePackage(ctx, archivePath, staging, { source: 'user-import' })
     const archiveBytes = (await fsp.stat(archivePath)).size
     const guide = manifest.guide ? await readGuideHead(join(staging, manifest.guide)) : null
     const skill = {
@@ -160,7 +172,7 @@ export async function previewPackage(ctx: CliToolContext, archivePath: string): 
       ...(manifest.runtime.minNode ? { minNode: manifest.runtime.minNode } : {}),
       ...(manifest.sideEffects ? { sideEffects: manifest.sideEffects } : {}),
       ...(manifest.auth ? { auth: manifest.auth.method } : {}),
-      archiveSha256: archive.archiveSha256,
+      archiveSha256,
       integrity: inspection.integrity,
       archiveBytes,
       payloadBytes: inspection.bytes,
@@ -184,7 +196,7 @@ async function verifyNativeCopy(
 }
 
 export async function importLocked(
-  ctx: CliToolContext, archivePath: string, options: ImportOptions, delivery?: BundleTransaction,
+  ctx: CliToolContext, archivePath: string | Uint8Array, options: ImportOptions, delivery?: BundleTransaction,
 ): Promise<ImportResult> {
   const started = Date.now()
   const txid = randomUUID()
@@ -199,7 +211,7 @@ export async function importLocked(
     await clock.time('cleanup', () => removeTree(stagingRoot, ctx.platform))
     await fsp.mkdir(staging, { recursive: true })
 
-    const { archive, manifest, inspection, nativePlatform } = await stagePackage(ctx, archivePath, staging, options, s => {
+    const { archiveSha256, manifest, inspection, nativePlatform, asar } = await stagePackage(ctx, archivePath, staging, options, s => {
       stage = clock.enter(s)
     }, l => {
       label = l
@@ -213,7 +225,7 @@ export async function importLocked(
     const activate = options.activate !== false
     if (existing) {
       if (existing.integrity !== inspection.integrity || existing.nativePlatform !== nativePlatform ||
-          (nativePlatform && existing.archiveSha256 !== archive.archiveSha256)) {
+          (nativePlatform && existing.archiveSha256 !== archiveSha256)) {
         throw new CliToolError(
           'VERSION_CONFLICT',
           `${label} is already installed with different content; publish a new version instead`
@@ -225,7 +237,7 @@ export async function importLocked(
         stage = clock.enter('support')
         await selectSupport(ctx, existing)
       }
-      await clock.time('cleanup', () => fsp.rm(staging, { recursive: true, force: true }))
+      await clock.time('cleanup', () => physicalFiles().rm(staging, { recursive: true, force: true }))
       stage = clock.enter('bundle')
       const result = await updateInstalled(ctx, delivery ?? { state }, manifest.id, manifest.version, activate, options.bundle)
       ctx.log.log('[CliTools] Import matched an installed version', {
@@ -235,7 +247,7 @@ export async function importLocked(
       return result
     }
 
-    const dirRel = versionDir(manifest.id, manifest.version, inspection.integrity, nativePlatform ? archive.archiveSha256 : undefined)
+    const dirRel = versionDir(manifest.id, manifest.version, inspection.integrity, nativePlatform ? archiveSha256 : undefined, asar?.sha256)
     const target = ctx.path(dirRel)
     let baseSupportDigest: string | undefined
     if (!nativePlatform) stage = clock.enter('support')
@@ -244,12 +256,12 @@ export async function importLocked(
       if (nativePlatform) {
         await verifyNativeCopy(ctx, dirRel, manifest, nativePlatform)
       } else {
-        if (files.length) await assertSupportPackage(join(await fsp.realpath(ctx.root), dirRel), manifest)
+        if (files.length) await assertSupportPackage(join(await fsp.realpath(ctx.root), dirRel), { commands: manifest.commands, asar })
         const marker = join(target, BASE_SUPPORT_FILE)
         if (files.length && await supportPathExists(marker)) baseSupportDigest = await readSupportMarker(marker)
         else if (!files.length && existsSync(marker)) baseSupportDigest = (await fsp.readFile(marker, 'utf-8')).trim()
       }
-      await clock.time('cleanup', () => fsp.rm(staging, { recursive: true, force: true }))
+      await clock.time('cleanup', () => physicalFiles().rm(staging, { recursive: true, force: true }))
     } else {
       if (files.length > 0) {
         const expected = supportExpectations(files)
@@ -285,7 +297,7 @@ export async function importLocked(
     const previous = tool.current
     tool.versions[manifest.version] = {
       integrity: inspection.integrity,
-      archiveSha256: archive.archiveSha256,
+      archiveSha256,
       dir: dirRel,
       source: options.source,
       ...(delivery?.automatic && options.source === 'catalog' && (published || ctx.retiredCopies?.has(dirRel))
@@ -293,6 +305,7 @@ export async function importLocked(
       importedAt: new Date().toISOString(),
       commands: manifest.commands.map(c => ({ name: c.name, entry: c.entry })),
       ...(nativePlatform ? { nativePlatform } : {}),
+      ...(asar ? { asar } : {}),
       ...(baseSupportDigest ? { baseSupportDigest } : {}),
       ...(manifest.runtime.minNode ? { minNode: manifest.runtime.minNode } : {}),
       ...(manifest.guide ? { guide: manifest.guide } : {}),
@@ -367,8 +380,9 @@ async function verifyInstalledJs(ctx: CliToolContext, record: CliToolVersionReco
     ? join(base, variantParent(record.dir), support.supportDigest)
     : join(base, record.dir)
   if (!support.supportCheck) await assertSupportPackage(runtimeRoot, record)
-  const payload = join(runtimeRoot, 'payload')
-  if ((await inspectPayload(payload)).integrity !== record.integrity) {
+  const valid = record.asar ? await matchesArchive(runtimeRoot, record.asar)
+    : (await inspectPayload(join(runtimeRoot, 'payload'))).integrity === record.integrity
+  if (!valid) {
     throw new CliToolError('DIGEST_MISMATCH', 'Installed JS files differ from the verified package')
   }
 }
@@ -440,24 +454,14 @@ export async function importBundleLocked(
   }
   const reused = await reuseInstalledBundle(ctx, delivery, bundle, source, activate)
   if (reused) return reused
-  const dir = ctx.path('downloads')
-  const archive = join(dir, `${randomUUID()}.hcli`)
-  await fsp.mkdir(dir, { recursive: true })
-  try {
-    await fsp.writeFile(archive, bundle.hcli, { flag: 'wx' })
-    return await importLocked(ctx, archive, {
-      source,
-      expectedArchiveSha256: bundle.cli.archiveSha256,
-      expectedIntegrity: bundle.cli.integrity,
-      expectedTool: { id: bundle.id, version: bundle.version },
-      activate,
-      bundle,
-    }, delivery)
-  } finally {
-    await fsp.rm(archive, { force: true }).catch((error: NodeJS.ErrnoException) => {
-      ctx.log.error('[CliTools] Download cleanup deferred until next start', { tool: bundle.id, code: error.code })
-    })
-  }
+  return importLocked(ctx, bundle.hcli, {
+    source,
+    expectedArchiveSha256: bundle.cli.archiveSha256,
+    expectedIntegrity: bundle.cli.integrity,
+    expectedTool: { id: bundle.id, version: bundle.version },
+    activate,
+    bundle,
+  }, delivery)
 }
 
 async function updateInstalled(

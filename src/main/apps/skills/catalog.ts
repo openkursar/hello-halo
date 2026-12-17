@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
-import type { AppManagerService, InstalledApp } from '../manager'
+import { isSharedToolSkill, type AppManagerService, type InstalledApp } from '../manager'
 import type { SkillSpec } from '../../../shared/apps/spec-types'
 import type { SkillCopy, SkillGroup, SkillInventory, SkillListQuery, SkillCatalogEntry } from '../../../shared/types/skills'
 import {
@@ -13,6 +13,7 @@ import { migrateSkillRecord, migrateUnregisteredGlobalSkills, type SkillMigratio
 export interface SkillLibraryContext extends SkillMigrationContext {
   spaceId: string | null
   manager: AppManagerService
+  isToolSkillCurrent?: (toolId: string, installId?: string) => boolean
   claudePlugins?: { candidates: SkillCandidate[]; partial: boolean }
 }
 
@@ -122,6 +123,7 @@ export function buildSkillCatalog(context: SkillLibraryContext): SkillCatalog {
     if (usedPaths.has(item.canonicalPath) || managedPaths.has(item.canonicalPath)) continue
     usedPaths.add(item.canonicalPath)
     const app = personalRecords.get(item.canonicalPath)
+    if (!app && item.scope === 'global' && item.name.startsWith('halo-') && isSharedToolSkill(item.filePath)) continue
     let enabled = app?.status !== 'paused'
     let displayName = app?.spec.display_name ?? item.name
     let preferenceError: string | undefined
@@ -145,6 +147,10 @@ export function buildSkillCatalog(context: SkillLibraryContext): SkillCatalog {
     const source = classifySkillSource(app.spec)
     if (source === 'personal') continue
     const state = app.userOverrides.skill
+    const tool = state?.managedTool
+    // Keep the path claimed above until withdrawal finishes, even if the file is still discoverable.
+    if (tool && state.owners?.some(owner => owner.kind === 'cli-tool' && owner.id === tool.toolId)
+      && (state.deleted || tool.removalId || tool.stagingId || context.isToolSkillCurrent?.(tool.toolId, tool.installId) === false)) continue
     const filePath = state?.filePath ?? ''
     let error: string | undefined
     let name = app.spec.name

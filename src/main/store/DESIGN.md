@@ -442,7 +442,11 @@ a service), and the store stays the only owner of source transport.
   action adds a missing tool, never updates an existing one. Repeating the exact
   current bundle is a no-op. A request watches for removal only until it settles;
   a new request after removal may share the bytes, never the cancelled write.
-  A JS version names one delivery bundle (`bundle: {revision, sha256, size, url}`).
+  A JS version names the original `bundle: {revision, sha256, size, url}` and
+  optionally a prebuilt `asarBundle` with the same revision and its own digest,
+  size and URL. Prefer that representation on new installs and revisions. An
+  already installed original at this revision needs no download or migration.
+  Never retry a failed verification with the other representation.
   A native partner version instead names `platformBundles` keyed by OS and architecture.
   Older clients skip versions without `bundle`. Only the exact local target enters the
   install path; its reference carries `nativePlatform` to require native layout and

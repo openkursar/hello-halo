@@ -85,6 +85,17 @@ function checkPackageJson(path: string, text: string): void {
   }
 }
 
+export function assertPureJsFile(path: string, data: Buffer): void {
+  const name = posix.basename(path)
+  if (/\.node$/i.test(name) || name === 'binding.gyp') {
+    throw new CliToolError('NATIVE_NOT_ALLOWED', `payload contains native code: ${path}`)
+  }
+  if (isExecutableImage(name, data.subarray(0, 4))) {
+    throw new CliToolError('NATIVE_NOT_ALLOWED', `payload contains an executable image: ${path}`)
+  }
+  if (name === 'package.json') checkPackageJson(path, data.toString('utf-8'))
+}
+
 /**
  * Walk `payloadDir` (no symlinks allowed), hash every file and apply the
  * pure-JS rule. Returns the files sorted by path.
@@ -107,15 +118,7 @@ export async function scanPayload(payloadDir: string, enforcePureJs = true): Pro
         throw new CliToolError('PATH_UNSAFE', `payload contains a special file: ${childRel}`)
       }
       const data = await fsp.readFile(childAbs)
-      if (enforcePureJs) {
-        if (/\.node$/i.test(entry.name) || entry.name === 'binding.gyp') {
-          throw new CliToolError('NATIVE_NOT_ALLOWED', `payload contains native code: ${childRel}`)
-        }
-        if (isExecutableImage(entry.name, data.subarray(0, 4))) {
-          throw new CliToolError('NATIVE_NOT_ALLOWED', `payload contains an executable image: ${childRel}`)
-        }
-        if (entry.name === 'package.json') checkPackageJson(childRel, data.toString('utf-8'))
-      }
+      if (enforcePureJs) assertPureJsFile(childRel, data)
       files.push({ path: childRel, sha256: await sha256Sliced(data), size: data.byteLength })
     }
   }
@@ -124,11 +127,19 @@ export async function scanPayload(payloadDir: string, enforcePureJs = true): Pro
   return files
 }
 
-/** The canonical integrity string of an already scanned file list. */
-export function integrityOf(files: PayloadFile[]): string {
+/** Feed in UTF-16 path order, independently of how the files are stored. */
+export function createPayloadIntegrity() {
   const hash = createHash('sha256')
-  for (const file of files) hash.update(`${file.path}\0${file.sha256}\n`)
-  return `sha256-${hash.digest('base64')}`
+  return {
+    add(path: string, sha256: string) { hash.update(`${path}\0${sha256}\n`) },
+    digest() { return `sha256-${hash.digest('base64')}` },
+  }
+}
+
+export function integrityOf(files: PayloadFile[]): string {
+  const integrity = createPayloadIntegrity()
+  for (const file of files) integrity.add(file.path, file.sha256)
+  return integrity.digest()
 }
 
 /** First hex characters of an integrity digest, used to name store directories. */

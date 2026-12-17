@@ -4,6 +4,7 @@ import { randomUUID } from 'crypto'
 import { existsSync, promises as fsp } from 'fs'
 import { dirname, join } from 'path'
 import type { CliToolContext } from './context'
+import { ASAR_FILE, physicalFiles } from './physical-files'
 import { removeTree, setTreeReadOnly, type CliToolVersionRecord } from './state'
 import {
   assertRealDirectories, assertSupportFiles, copyPackageTree, loadSupportFiles, placeSupportFiles,
@@ -86,9 +87,16 @@ export async function readSupportMarker(path: string): Promise<string> {
   return marker
 }
 
-export async function assertSupportPackage(root: string, record: Pick<CliToolVersionRecord, 'commands'>): Promise<void> {
-  await assertRealDirectories(join(root, 'payload'))
+export async function assertSupportPackage(root: string, record: Pick<CliToolVersionRecord, 'commands' | 'asar'>): Promise<void> {
+  await assertRealDirectories(record.asar ? root : join(root, 'payload'))
   if (!(await fsp.lstat(join(root, 'manifest.json'))).isFile()) throw supportError()
+  if (record.asar) {
+    const fs = physicalFiles()
+    const path = join(root, ASAR_FILE)
+    const stat = await fs.lstat(path)
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size !== record.asar.size || await fs.realpath(path) !== path) throw supportError()
+    return
+  }
   for (const { entry } of record.commands) {
     const path = join(root, 'payload', entry)
     await assertRealDirectories(dirname(path))

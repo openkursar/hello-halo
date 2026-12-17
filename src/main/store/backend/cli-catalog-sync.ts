@@ -45,6 +45,7 @@ import {
   isCatalogTarget,
   cliCatalogOffered,
   loadCatalog,
+  matchesInstalledBundle,
   type CatalogToolRecord,
 } from './cli-catalog'
 import type { CliToolsOffer } from './server-features'
@@ -92,9 +93,7 @@ export function planDelivery(
   const target = installed.versions[version]
   if (!target) return { action: 'install', version }
   if ((target.source !== 'preset' && target.source !== 'catalog') || target.nativePlatform !== entry.bundle.nativePlatform) return null
-  if (target.bundle?.sha256 !== entry.bundle.sha256 || target.bundle.revision !== entry.bundle.revision) {
-    return { action: 'realign', version }
-  }
+  if (!matchesInstalledBundle(entry, target.bundle)) return { action: 'realign', version }
   return installed.current === version ? null : { action: 'activate', version }
 }
 

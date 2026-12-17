@@ -99,7 +99,8 @@ installation. The first check in a process reads only
 a fixed-size stamp header for an unchanged revision; later requests for a
 reconciled revision do not read it again. A changed revision compares per-tool
 fingerprints before updating managed skills. An interrupted pass leaves the
-stamp pending; the next pass reconciles actual managed records. The stamp is
+stamp pending; one failed tool does not block other withdrawals or updates.
+The next pass reconciles actual managed records. The stamp is
 bookkeeping, not a second skill store.
 
 Tool skills live in the ordinary global `.agents/skills` root, with every file
@@ -112,8 +113,11 @@ shared, customized and colliding personal files are preserved.
 A tool skill belongs to its tool, which the user manages under Command-line
 tools: the library list (and so the Skills wall, its switcher and the
 `skill_manage` list) leaves out every copy with a CLI owner, and the library
-refuses to enable, disable, move or delete one. The engines still receive it
-through the effective catalog, and reading it by its record id still works. A
+refuses to enable, disable, move or delete one. The effective catalog checks
+CLI ownership against the current installation in memory before resolving names,
+without waiting for asynchronous withdrawal. An installation being published or
+withdrawn supplies no skill. A shared guide left for another installation must
+not reappear as a personal skill here. A
 copy the user changed has lost its CLI owner and is an ordinary skill again.
 Each stamp version passes every tool skill through once; version 3 lifts a
 pause set on a tool skill while the library still offered that switch, but only

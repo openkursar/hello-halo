@@ -278,7 +278,7 @@ payload. If a later product deployment changes or removes the support files,
 identical re-import or the next launcher write publishes a runtime root at
 `support/<id>/<version>-<digest12>/<supportDigest>/`. It copies only the original
 package entries, using filesystem copy-on-write when available, and places the
-new files beside the real `payload/` directory. The launchers name the chosen
+new files beside `payload/` or `payload.asar`. The launchers name the chosen
 root, and its support digest is part of what they are written from. Neither the
 base nor any earlier root is rewritten. Removing a version reclaims its entire
 variant family under the same deferred-cleanup rule as the base. Expected sizes
@@ -379,9 +379,9 @@ such a version `inUse`, and the UI keeps that housekeeping to itself.
 ### Delivery bundles (`contract/bundle.ts`)
 
 A delivery bundle is a zip holding `bundle.json`, an optional `bundle.sig`,
-`cli.hcli` (the approved package, byte for byte) and `skill/` (SKILL.md and
-its files; absent when the tool has none). It is identified by `(id, version,
-revision)` and never changes; the Registry issues a new revision of an
+`cli.hcli` (the approved package or its server-built JS archive representation)
+and `skill/` (SKILL.md and its files; absent when the tool has none). It is
+identified by `(id, version, revision, representation)` and never changes; the Registry issues a new revision of an
 approved version when its skill or the signing key changes, never for a new
 CLI. `readBundle(bytes, reference, trust)` checks, stopping at the first
 failure:
@@ -414,6 +414,20 @@ builds kept for catalog guide overrides are dropped at the next start.
 Revocation takes a tool's launchers and skill away; a command already running
 finishes. It is not credential revocation: a tool's authorization is checked
 when the tool uses its identity.
+
+### Prebuilt JavaScript payloads
+
+The original author package and user import contract stay frozen. Only a verified
+JS delivery selected as `asarBundle` (or `bundle.asar: true` in a build snapshot)
+replaces the inner `payload/` tree with `payload.asar` beside `manifest.json`.
+The Registry builds it once; the build and the client do not reconstruct it.
+The bundle still authenticates the exact inner zip. The client checks the index,
+each logical path and file, the pure-JS rules, command entries and the original
+file-tree integrity before publication. The archive is read-only; launchers name
+its virtual entries directly. Store operations use physical files, never Electron's
+virtual directory view. Re-selecting a cached version verifies the physical
+archive against the one inspected at import. Unchanged startup does not scan it.
+An installation without an archive record keeps its original directory layout.
 
 ### Credential bindings
 
@@ -489,7 +503,10 @@ reports an error and can be retried.
   may not list a bundled tool's skill yet. Once it settles (prepared, nothing
   to prepare, or failed, when the tools of the last state are read back)
   `isCliToolSnapshotPrepared()` turns true, so callers can tell "not usable"
-  from "not known yet".
+  from "not known yet". `isToolSkillCurrent` checks the tool and installation
+  id from memory. A committed selection updates this view before batched change
+  notifications, without waiting for organization skill metadata or allowing
+  an earlier asynchronous refresh to restore an obsolete selection.
 - **Progress for the pages.** Until preparation settles,
   `peekCliToolPreparation()` gives, from memory, each bundled tool the build
   catalog names that has no installed version and is not revoked, as `waiting`
@@ -545,8 +562,8 @@ reports an error and can be retried.
   same store queue guards activation of a matching installed target. A device
   with signature verification enabled must download it for verification under
   the current keys before switching. The catalog's synchronous eligibility
-  check runs before state is committed. Only a full import writes the verified
-  package to `downloads/` and removes it afterwards.
+  check runs before state is committed. The importer reads the verified inner
+  package from the bundle buffer without writing a second zip to disk.
 - **Catalog revocation.** `applyCatalogRevocations({ id: revoked })` sets the
   revocation flag of each installed tool the catalog lists, whatever its
   source; tools the catalog does not list are untouched. The catalog is the
@@ -692,7 +709,10 @@ An older build reads the state, ignores `disabled`, `delisted`, `withdrawn`,
 a broken store version: it fails that tool, not the session. A downgrade
 therefore loses disables, a registered program stops working until the newer
 build is back, and the older build's own session views come back alongside
-`tools/`.
+`tools/`. An older client can still fetch the original JS delivery. It cannot
+run an archive installed by a newer build in the same data directory. Servers
+can ship first. Only deployments that switch between builds against the same
+data directory need read support in both before installing archives.
 
 **UI entry point.** Capability library (`AppsPage` → Library) has a third
 segment, "Command-line tools", next to Skills and MCP connections. A tool is a

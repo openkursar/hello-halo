@@ -32,6 +32,7 @@ export {
   initCliTools,
   isCliToolSnapshotPrepared,
   isCliToolUsable,
+  isToolSkillCurrent,
   onDidChangeCurrentTools,
   onDidChangePreparation,
   peekCliToolPreparation,

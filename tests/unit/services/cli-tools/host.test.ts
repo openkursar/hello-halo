@@ -602,7 +602,7 @@ describe('cli-tools host: platform-specific catalog deliveries', () => {
       await expect(host.installCatalogBundle(bytes, { ...ref, nativePlatform })).rejects.toMatchObject({ code })
     }
     expect(await host.readCliToolState()).toEqual(before)
-    expect(readdirSync(join(root, 'downloads'))).toEqual([])
+    expect(existsSync(join(root, 'downloads'))).toBe(false)
   })
 
   it.skipIf(process.platform === 'win32')('executes a signed native program directly and retires it with the skill and launchers', async () => {
@@ -678,7 +678,7 @@ describe('cli-tools host: administrator catalog', () => {
     expect(state!.tools[ID].current).toBe('1.1.0')
     expect(state!.tools[ID].versions['1.1.0']).toMatchObject({ source: 'catalog', bundle: { revision: 4, sha256: ref.sha256 } })
     expect(state!.tools[ID].versions['1.0.0']).toBeTruthy()
-    expect(readdirSync(join(root, 'downloads'))).toEqual([])
+    expect(existsSync(join(root, 'downloads'))).toBe(false)
   })
 
   it('keeps a reused automatic copy when an explicit installation takes ownership', async () => {

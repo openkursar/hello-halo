@@ -66,6 +66,13 @@ export interface CatalogVersionRecord {
   view: CliCatalogVersion
   /** The version's current delivery bundle. */
   bundle: BundleReference & { url: string }
+  /** An existing install of the same revision need not change its storage layout. */
+  original?: BundleReference
+}
+
+export function matchesInstalledBundle(entry: CatalogVersionRecord, installed?: { revision: number; sha256: string }): boolean {
+  return installed?.revision === entry.bundle.revision &&
+    (installed.sha256 === entry.bundle.sha256 || installed.sha256 === entry.original?.sha256)
 }
 
 export interface CatalogToolRecord {
@@ -147,6 +154,7 @@ function parseVersion(raw: unknown, id: string, allowNative: boolean): CatalogVe
   const target = currentPlatform()
   const native = Object.hasOwn(v, 'platformBundles')
   let bundle: CatalogVersionRecord['bundle'] | null
+  let original: BundleReference | undefined
   if (native) {
     const variants = v.platformBundles
     if (!allowNative || Object.hasOwn(v, 'bundle') || !platforms.includes(target) || platforms.includes('any')) return null
@@ -155,6 +163,15 @@ function parseVersion(raw: unknown, id: string, allowNative: boolean): CatalogVe
     if (bundle) bundle.nativePlatform = target
   } else {
     bundle = parseBundle(v.bundle, id, version)
+    if (bundle && Object.hasOwn(v, 'asarBundle')) {
+      const packed = parseBundle(v.asarBundle, id, version)
+      if (packed && packed.revision === bundle.revision && packed.sha256 !== bundle.sha256) {
+        original = bundle
+        bundle = { ...packed, asar: true }
+      } else {
+        console.warn('[CliCatalog] Ignored malformed or mismatched archive reference; using original bundle', { tool: id, version })
+      }
+    }
   }
   if (!bundle) return null
   const commands = Array.isArray(v.commands)
@@ -174,7 +191,7 @@ function parseVersion(raw: unknown, id: string, allowNative: boolean): CatalogVe
   if (auth === 'none' || auth === 'env-ref' || auth === 'external-login') view.auth = auth
   const publishedAt = readString(v.publishedAt, 64)
   if (publishedAt) view.publishedAt = publishedAt
-  return { view, bundle }
+  return { view, bundle, ...(original ? { original } : {}) }
 }
 
 /** A platform mismatch permits a lower target. A delivery outage does not. */
@@ -398,11 +415,12 @@ async function installFirst(
   if (signal.aborted) throw new CliToolError('NOT_FOUND', 'The tool was removed while reading the catalog')
   if (before) {
     const record = before.versions[request.version]
-    if (before.current !== request.version || record?.bundle?.sha256 !== entry.bundle.sha256 ||
-        record.bundle.revision !== entry.bundle.revision || record.nativePlatform !== entry.bundle.nativePlatform) {
+    if (before.current !== request.version || !matchesInstalledBundle(entry, record?.bundle) ||
+        record.nativePlatform !== entry.bundle.nativePlatform) {
       throw new CliToolError('VERSION_CONFLICT', 'An existing installation can only be updated by catalog sync')
     }
-    if (preset && preset.size !== entry.bundle.size) throw new CliToolError('DIGEST_MISMATCH', 'The prepared package size differs from the catalog')
+    const prepared = entry.original && preset?.sha256 === entry.original.sha256 ? entry.original : entry.bundle
+    if (preset && preset.size !== prepared.size) throw new CliToolError('DIGEST_MISMATCH', 'The prepared package size differs from the catalog')
     const state = await readCliToolState()
     assertCatalogTarget(catalog.source, tool.id, entry)
     if (signal.aborted || state?.tools[tool.id]?.installId !== before.installId) throw new CliToolError('NOT_FOUND', 'The installation changed')
@@ -429,7 +447,7 @@ function matchesCatalogTarget(tool: CatalogToolRecord | undefined, entry?: Catal
   const ref = entry.bundle
   const listed = tool.versions.find(v => v.view.version === tool.latest)?.bundle
   return !!listed && listed.version === ref.version && listed.sha256 === ref.sha256 && listed.nativePlatform === ref.nativePlatform &&
-    listed.revision === ref.revision && listed.size === ref.size
+    listed.revision === ref.revision && listed.size === ref.size && listed.asar === ref.asar
 }
 
 export function isCatalogTarget(source: string, id: string, entry?: CatalogVersionRecord, firstDelivery = false): boolean {
@@ -450,7 +468,7 @@ function download(entry: CatalogVersionRecord, source: string) {
   if (!endpoint || sourceKey(endpoint.source) !== source) throw new CliCatalogError('CLI_NOT_OFFERED', 'This store does not offer CLI tools')
   const { url, ...ref } = entry.bundle
   const assertListed = () => assertCatalogTarget(source, ref.id, entry)
-  const key = JSON.stringify([endpoint.source.id, endpoint.source.url, url, ref.id, ref.version, ref.revision, ref.sha256, ref.size, ref.nativePlatform])
+  const key = JSON.stringify([endpoint.source.id, endpoint.source.url, url, ref.id, ref.version, ref.revision, ref.sha256, ref.size, ref.nativePlatform, ref.asar])
   let delivery = deliveries.get(key)
   if (!delivery) {
     delivery = { bytes: endpoint.call(endpoint.source, url, Math.min(ref.size, BUNDLE_MAX_BYTES)) }

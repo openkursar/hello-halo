@@ -4,6 +4,7 @@ import { getConfig, getHaloDir, resolveClaudeConfigDir } from '../../foundation/
 import { createClaudePluginSnapshot } from './claude-plugins'
 import { onConversationDeleted } from '../../services/conversation.service'
 import { getSpace } from '../../services/space.service'
+import { isToolSkillCurrent } from '../../services/cli-tools'
 import { getAppManager } from '../manager'
 import { createSkillLibrary } from './service'
 
@@ -42,7 +43,7 @@ const library = createSkillLibrary({
     const spaceWorkDir = space ? space.isTemp ? join(space.path, 'artifacts') : space.workingDir || space.path : null
     const agent = getConfig().agent
     return {
-      manager, spaceId, haloDir: getHaloDir(), claudePlugins: agent?.includeClaudePluginSkills === true ? claudePlugins.get() : undefined,
+      manager, spaceId, isToolSkillCurrent, haloDir: getHaloDir(), claudePlugins: agent?.includeClaudePluginSkills === true ? claudePlugins.get() : undefined,
       workDir: workDir ?? spaceWorkDir, spaceWorkDir,
       spaceDataPath: space?.path ?? null,
       legacyGlobalRoots: [join(resolveClaudeConfigDir(agent?.configDirMode ?? 'halo', agent?.customConfigDir ?? ''), 'skills'), join(app.getPath('userData'), 'claude-config', 'skills')],

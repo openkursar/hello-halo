@@ -1,6 +1,7 @@
 /** Current version, revocation, disabling and removal of installed tools, and deferred deletion of their files. */
 
-import { existsSync, promises as fsp } from 'fs'
+import { existsSync } from 'fs'
+import { physicalFiles } from './physical-files'
 import type { CliToolContext } from './context'
 import { CliToolError } from './contract/errors'
 import { integrityShortHex } from './contract/payload'
@@ -9,8 +10,9 @@ import { assertToolOrigin, dropDeliveryFailure, setTreeReadOnly, type CliToolSta
 import { pruneSkills } from './skills'
 import { variantParent } from './support-variants'
 
-export function versionDir(id: string, version: string, integrity: string, nativeArchive?: string): string {
+export function versionDir(id: string, version: string, integrity: string, nativeArchive?: string, asar?: string): string {
   const base = `store/${id}/${version}-${integrityShortHex(integrity)}`
+  if (asar) return `${base}-asar-${asar.slice(0, 12)}`
   return nativeArchive ? `${base}-native-${nativeArchive.slice(0, 12)}` : base
 }
 
@@ -35,7 +37,7 @@ function retireCopies(state: CliToolState, id: string, previous: string): void {
   for (const [key, record] of Object.entries(tool.versions)) {
     if (key === previous || key === tool.current || record.autoCached !== true || record.source !== 'catalog' ||
         record.external || !record.bundle || !isSemver(key) || !/^[a-f0-9]{64}$/.test(record.archiveSha256)) continue
-    if (record.dir !== versionDir(id, key, record.integrity, record.nativePlatform ? record.archiveSha256 : undefined)) continue
+    if (record.dir !== versionDir(id, key, record.integrity, record.nativePlatform ? record.archiveSha256 : undefined, record.asar?.sha256)) continue
     delete tool.versions[key]
     dropDeliveryFailure(state, `${id}@${key}`)
     // A command may still hold this directory. Commit the selection before any file reclamation.
@@ -164,7 +166,7 @@ export async function deleteStoreDir(ctx: CliToolContext, rel: string): Promise<
   const dir = ctx.path(...rel.split('/'))
   if (!existsSync(dir)) return
   await setTreeReadOnly(dir, false, ctx.platform)
-  await fsp.rm(dir, { recursive: true, force: true })
+  await physicalFiles().rm(dir, { recursive: true, force: true })
 }
 
 async function deleteVersionDirs(ctx: CliToolContext, rel: string): Promise<void> {

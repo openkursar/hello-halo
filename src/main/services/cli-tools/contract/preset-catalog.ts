@@ -22,6 +22,7 @@ const builtInTool = z.object({
     version: z.string().max(64).regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/),
     bundle: z.object({
       revision: z.number().int().positive(),
+      asar: z.literal(true).optional(),
       sha256: z.string().regex(/^[0-9a-f]{64}$/),
       size: z.number().int().positive(),
     }),

@@ -12,7 +12,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'path'
 import type { EventEmitter } from 'events'
 import type { RegistrySource } from '../../../src/shared/store/store-types'
-import { buildBundle, makeTempDir, nativeImage, removeTree, writePackage, type BundleSpec, type Files } from '../services/cli-tools/helpers'
+import { buildBundle, defaultPayload, integrityOfFiles, makeTempDir, nativeImage, removeTree, writePackage, type BundleSpec, type Files } from '../services/cli-tools/helpers'
+import { buildAsar } from '../services/cli-tools/asar-fixture'
 
 vi.mock('../../../src/main/store/registry.service', () => ({ getPrimaryRegistry: vi.fn(() => null) }))
 vi.mock('../../../src/main/store/adapters', () => ({ getAdapter: vi.fn(() => ({})) }))
@@ -500,7 +501,37 @@ describe('cli catalog: install and revocation', () => {
     const record = (await host.readCliToolState())!.tools[ID].versions['1.0.0']
     expect(record).toMatchObject({ source: 'catalog', bundle: { revision: 1, sha256: shipped.ref.sha256 }, skill: { files: 2 } })
     expect(await skillBody(host)).toContain('Run `tool --check`.')
-    expect(readdirSync(join(dir, 'cli', 'downloads'))).toEqual([])
+    expect(existsSync(join(dir, 'cli', 'downloads'))).toBe(false)
+  })
+
+  it('downloads a prebuilt archive once, never falls back on damage, and leaves an existing loose installation alone', async () => {
+    const version = '1.0.0'
+    const original = bundleOf(version)
+    const payload = defaultPayload(version)
+    const packed = bundleOf(version, { hcli: writePackage(pkgs, {
+      payload: {}, integrity: integrityOfFiles(payload), extra: { 'payload.asar': buildAsar(payload) },
+    }) })
+    const raw = versionEntry(version, original)
+    const url = raw.bundle.url.replace('.zip', '.asar.zip')
+    const both = { ...raw, asarBundle: { ...packed.ref, url } }
+    let listed = raw
+    let damaged = true
+    const downloadCliPackage = vi.fn(async (_source: unknown, path: string) => path === url && !damaged ? packed.bytes : original.bytes)
+    const { catalog, host, sync } = await load({ fetchCliCatalog: async () => served([tool([listed])]), downloadCliPackage })
+    await catalog.installCliTool({ id: ID, version })
+    listed = both
+    await sync.syncCliCatalogNow()
+    expect(downloadCliPackage).toHaveBeenCalledTimes(1)
+    expect((await host.readCliToolState())!.tools[ID].versions[version].asar).toBeUndefined()
+    await host.removeCliTool(ID)
+    await expect(catalog.installCliTool({ id: ID, version })).rejects.toMatchObject({ code: 'DIGEST_MISMATCH' })
+    expect(downloadCliPackage).toHaveBeenCalledTimes(2)
+    expect(downloadCliPackage).toHaveBeenLastCalledWith(PRIMARY, url, packed.ref.size)
+    damaged = false
+    await catalog.installCliTool({ id: ID, version })
+    await sync.syncCliCatalogNow()
+    expect(downloadCliPackage).toHaveBeenCalledTimes(3)
+    expect((await host.readCliToolState())!.tools[ID].versions[version].asar).toBeDefined()
   })
 
   it('refuses a download that differs from the catalog and installs nothing', async () => {

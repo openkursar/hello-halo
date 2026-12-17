@@ -24,6 +24,7 @@ import { isAbsolute, join } from 'path'
 import { DEFAULT_ARCHIVE_LIMITS, type ArchiveLimits } from './contract/archive'
 import { CliToolError } from './contract/errors'
 import { integrityOf, scanPayload } from './contract/payload'
+import { matchesArchive } from './physical-files'
 import { Emitter } from '../../platform/event'
 import { validateCredentialBinding, type CliCredentialBinding } from './launchers/credentials'
 import type { CliSupportFilesConfig } from './support-files'
@@ -62,10 +63,13 @@ export interface CliToolStoreOptions {
   /** Tools whose process receives a host-held credential (see credentials.ts). */
   credentialBindings?: CliCredentialBinding[]
   supportFiles?: CliSupportFilesConfig
+  /** Publish the committed selection before batched listeners run, without rereading state.json. */
+  onSelectionCommitted?: (state: CliToolState) => void
 }
 
 export class CliToolStore {
   private readonly ctx: CliToolContext
+  private readonly onSelectionCommitted: CliToolStoreOptions['onSelectionCommitted']
   private readonly currentToolsChanged = new Emitter<string>()
   readonly onDidChangeCurrentTools = this.currentToolsChanged.event
   private currentRevision: string | undefined
@@ -76,6 +80,7 @@ export class CliToolStore {
   constructor(options: CliToolStoreOptions) {
     if (!isAbsolute(options.root)) throw new Error('cli-tools root must be absolute')
     const root = options.root
+    this.onSelectionCommitted = options.onSelectionCommitted
     const log = options.log ?? console
     const bindings = new Map<string, CliCredentialBinding>()
     for (const candidate of options.credentialBindings ?? []) {
@@ -136,7 +141,10 @@ export class CliToolStore {
     this.currentRevision = revision
     this.currentFingerprint = fingerprint
     if (syncLaunchers || previousFingerprint !== fingerprint) await syncLaunchersLocked(this.ctx, state)
-    if (revision !== previous) this.currentToolsChanged.fire(revision)
+    if (revision !== previous) {
+      this.onSelectionCommitted?.(state)
+      this.currentToolsChanged.fire(revision)
+    }
   }
 
   /**
@@ -288,8 +296,9 @@ export class CliToolStore {
   async verifyVersion(id: string, version: string): Promise<boolean> {
     const record = (await this.readState()).tools[id]?.versions[version]
     if (!record) throw new CliToolError('NOT_FOUND', `${id}@${version} is not installed`)
-    const files = await scanPayload(this.ctx.path(...record.dir.split('/'), 'payload'), false)
-    const ok = integrityOf(files) === record.integrity
+    const ok = record.asar
+      ? await matchesArchive(join(await fsp.realpath(this.ctx.root), record.dir), record.asar)
+      : integrityOf(await scanPayload(this.ctx.path(record.dir, 'payload'), false)) === record.integrity
     if (!ok) this.ctx.log.error('[CliTools] Installed version no longer matches its integrity', { tool: `${id}@${version}` })
     return ok
   }

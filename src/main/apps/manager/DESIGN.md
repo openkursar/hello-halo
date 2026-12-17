@@ -435,8 +435,23 @@ changed); otherwise it only adds itself to the mark, and leaves an unchanged
 mark as it is. A new mark is written in the staging folder and renamed in, so
 nothing temporary is ever left in the skill folder. Removal takes this
 installation out of the mark and trashes the folder only when no live
-installation (one whose named files still exist) is left. A record from an
-earlier name or the per-installation scheme is withdrawn only after the shared
+installation (one whose named files still exist) is left. Withdrawal moves a
+verified package to staging before attempting trash. If trash is unavailable,
+the uninstalled record retains its removal intent; another withdrawal can retry,
+and an explicit re-enable may republish a verified matching package. If another
+installation has published a verified copy of the same tool since then, cleanup
+still targets only the staged copy. Re-enable joins the visible package through
+the ordinary shared-folder checks. The old folder is never restored merely
+because trash failed. The mark records the
+identity, size and timestamps of the verified guide before first publication
+and on updates. The stale check repairs a missing identity only on a verified
+shared package in use here. It preserves the current writer's content, launchers
+and users. Only a missing dependency makes an unchanged tool rewrite its guide.
+The staged package must fit the entry and byte limits including the final mark
+before registration or replacement intent.
+Discovery caches only the guide stamp keyed by the mark's identity and checks
+the guide itself on each lookup, without reading attachments. This hint never
+authorizes a mutation. A record from an earlier name or the per-installation scheme is withdrawn only after the shared
 folder is in place, preserving it as the user's if it was changed.
 Reconciliation resolves to the file Halo then manages, or null when
 it manages none (a personal namesake, a customized copy, an unfinished
@@ -456,9 +471,11 @@ legacy folder has no complete baseline to verify, so reconciliation neither
 scans for nor removes it.
 
 A tool skill may carry files beside SKILL.md (its delivery bundle's `skill/`).
-The digest covers every file but the mark. A change to SKILL.md alone is
-written in place; a change to any other file stages the new package, mark
-included, puts it in place of the verified folder and moves the old folder to
+The digest covers every file but the mark. A guide-only update writes in place
+when both guide sizes fit the transitional mark and the new guide fits its final
+mark. Otherwise, as for changed attachments, the manager stages the complete
+package to check the exact final size before recording intent. It replaces the
+verified folder and moves the old folder to
 the trash, so the two never mix. `listStaleToolSkills` reads no skill record on
 a computer without managed tool skills.
 `listManagedToolSkillFolders` returns the folders of active, untouched managed

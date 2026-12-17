@@ -6,6 +6,7 @@ import { isAbsolute, join } from 'path'
 import { CliToolError, isCliToolError, type CliToolErrorCode } from './contract/errors'
 import type { CliManifest } from './contract/manifest'
 import type { BundleSkillSource } from './contract/bundle'
+import { physicalFiles, type ArchiveIdentity } from './physical-files'
 
 /**
  * Where an installed version came from. `external` is a program already on the
@@ -58,6 +59,8 @@ export interface CliToolVersionRecord {
   commands: Array<{ name: string; entry: string }>
   /** Only a verified, platform-specific catalog delivery can set this. */
   nativePlatform?: string
+  /** Physical identity of an inspected, prebuilt JS archive. Absent for directory installs. */
+  asar?: ArchiveIdentity
   minNode?: string
   guide?: string
   sideEffects?: CliManifest['sideEffects']
@@ -263,6 +266,11 @@ export async function readStateFile(file: string, log: Pick<Console, 'log' | 'er
     if (state?.schema !== 1 || typeof state.tools !== 'object' || state.tools === null) throw new Error('shape')
     for (const tool of Object.values(state.tools)) {
       for (const version of Object.values(tool.versions)) {
+        if (version.asar !== undefined && (!version.asar || version.nativePlatform || version.external ||
+            (version.source !== 'preset' && version.source !== 'catalog') || !version.bundle ||
+            !Number.isSafeInteger(version.asar.size) || version.asar.size < 16 || !/^[a-f0-9]{64}$/.test(version.asar.sha256))) {
+          throw new Error('invalid archive record')
+        }
         if (!version.nativePlatform) continue
         const stored = version as CliToolVersionRecord & { nativeCommand?: string }
         const name = stored.nativeCommand
@@ -300,14 +308,15 @@ export async function writeFileAtomic(file: string, content: string): Promise<vo
 
 /** Mark an installed tree read-only (files 0444, dirs 0555 on POSIX; files only on Windows). */
 export async function setTreeReadOnly(dir: string, readOnly: boolean, platform: NodeJS.Platform): Promise<void> {
-  const entries = await fsp.readdir(dir, { withFileTypes: true })
-  if (!readOnly && platform !== 'win32') await fsp.chmod(dir, 0o755)
+  const fs = physicalFiles()
+  const entries = await fs.readdir(dir, { withFileTypes: true })
+  if (!readOnly && platform !== 'win32') await fs.chmod(dir, 0o755)
   for (const entry of entries) {
     const path = join(dir, entry.name)
     if (entry.isDirectory()) {
       await setTreeReadOnly(path, readOnly, platform)
     } else if (entry.isFile()) {
-      await fsp.chmod(path, readOnly ? 0o444 : 0o644)
+      await fs.chmod(path, readOnly ? 0o444 : 0o644)
     }
   }
   if (readOnly && platform !== 'win32') await fsp.chmod(dir, 0o555)
@@ -316,7 +325,7 @@ export async function setTreeReadOnly(dir: string, readOnly: boolean, platform: 
 /** Delete a tree whatever its modes: a copy cut short by a crash leaves read-only directories a plain delete cannot enter. */
 export async function removeTree(dir: string, platform: NodeJS.Platform): Promise<void> {
   await setTreeReadOnly(dir, false, platform).catch(() => undefined)
-  await fsp.rm(dir, { recursive: true, force: true })
+  await physicalFiles().rm(dir, { recursive: true, force: true })
 }
 
 /** Whether `name` resolves through `pathValue` (Windows: with PATHEXT extensions). */

@@ -4,6 +4,7 @@ import { randomUUID } from 'crypto'
 import { existsSync, promises as fsp } from 'fs'
 import { basename, dirname, join } from 'path'
 import type { CliToolContext } from '../context'
+import { ASAR_FILE } from '../physical-files'
 import { isCliToolError } from '../contract/errors'
 import {
   currentToolRecords, LAUNCH_FORMAT, sha256, writeFileAtomic,
@@ -168,7 +169,7 @@ function launcherTargets(ctx: CliToolContext, id: string, record: CliToolVersion
   return record.commands.map(command => ({
     command: command.name,
     entry: supportCheck === null ? '' : join(supportCheck?.root ??
-      join(supportDigest ? ctx.canonicalRoot ?? ctx.root : ctx.root, dir), 'payload', command.entry),
+      join(supportDigest ? ctx.canonicalRoot ?? ctx.root : ctx.root, dir), record.asar ? ASAR_FILE : 'payload', command.entry),
     ...(credential && supportCheck !== null ? { credential } : {}),
     ...(supportDigest ? { supportDigest } : {}),
     ...(supportCheck !== undefined ? { supportCheck } : {}),

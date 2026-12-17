@@ -28,6 +28,7 @@ export {
   realignCatalogBundle,
   isCliToolSnapshotPrepared,
   isCliToolUsable,
+  isToolSkillCurrent,
   prepareCliTools,
   prepareForCatalogInstall,
   getPreparedCurrentToolsRevision,

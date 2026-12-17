@@ -41,7 +41,9 @@ binary bytes; archive traversal and unsafe links are rejected rather than omitte
 A package as read leaves out Halo's mark in a tool skill folder
 (`HALO_SKILL_MARK`; apps/manager owns its content), so no copy, export, share
 or digest carries it, and replacing the whole package drops it; the revision
-still covers it.
+still covers it. `writeMarkedSkillPackage` reserves the mark's entry before
+writing and counts its final bytes against the same limit before publication.
+The manager supplies its content from the staged guide's identity.
 Deletion moves the selected directory or link to the OS trash, never its resolved
 link target. A failed trash operation does not become permanent deletion.
 
