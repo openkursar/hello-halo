@@ -61,7 +61,7 @@ function extractRuntime(sevenZip, archive, stage) {
     const file = raw.replaceAll('\\', '/')
     if (file.startsWith(vim) && !keepVimFile(file.slice(vim.length))) omit.push(file)
   }
-  const exclusions = path.join(stage, 'exclude.txt')
+  const exclusions = path.join(stage, 'exclude.lst')
   fs.writeFileSync(exclusions, omit.map(file => path.normalize(file)).join('\n'))
   execFileSync(sevenZip, ['x', '-y', `-o${output}`, `-x@${exclusions}`, ...args], { stdio: 'pipe' })
   // electron-builder drops empty directories. These are the MSYS mount points

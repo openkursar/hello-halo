@@ -20,7 +20,7 @@
   # but before an old uninstaller can erase evidence of a previous install.
   !ifdef APP_64
     !ifndef BUILD_UNINSTALLER & ONE_CLICK & INSTALL_MODE_PER_ALL_USERS & APP_PACKAGE_URL & ZIP_COMPRESSION & UNINSTALLER_ICON
-      !include "${BUILD_RESOURCES_DIR}/installer-extract.nsh"
+      !include "installer-extract.nsh"
       !insertmacro reserveFreshInstall
     !endif
   !endif
