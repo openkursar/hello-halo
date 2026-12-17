@@ -91,6 +91,7 @@ export type BuiltinProviderId =
   | 'atlascloud'
   | 'runcrate'
   | 'standardcompute'
+  | 'bf16'
   | 'requesty'
   | 'groq'
   | 'mistral'
