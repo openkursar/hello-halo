@@ -885,9 +885,6 @@ export const ConversationList = memo(function ConversationList({
             {standalone && row.isDefault ? row.digitalHumanName : sessionLabel}
           </span>
         )}
-        {row.status === 'paused' && !isEditing && (
-          <span className="text-[11px] text-muted-foreground shrink-0">{t('Paused')}</span>
-        )}
 
         {!row.uninstalled && (
           <div className={ROW_ACTIONS}>
