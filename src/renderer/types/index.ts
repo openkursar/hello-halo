@@ -647,6 +647,7 @@ export type { FileChangesSummary } from '../../shared/file-changes';
 /** The shared transcript message plus renderer-only streaming state. */
 export interface Message extends TranscriptMessage {
   isStreaming?: boolean;
+  teamReplyPending?: true;
   /**
    * Row identity the view keeps when an optimistic message is replaced by its
    * persisted twin, so the bubble is not rebuilt when the id changes.
@@ -847,7 +848,7 @@ export type AgentEvent =
 // App State Types
 // ============================================
 
-export type AppView = 'splash' | 'gitBashSetup' | 'setup' | 'space' | 'settings' | 'apps' | 'tlon' | 'store' | 'spaces' | 'serverConnect' | 'serverList';
+export type AppView = 'splash' | 'gitBashSetup' | 'setup' | 'space' | 'settings' | 'usage' | 'apps' | 'tlon' | 'store' | 'spaces' | 'serverConnect' | 'serverList';
 
 // ArtifactRail's tab strip.
 export type ArtifactRailTab = 'files' | 'digital-humans' | 'skill' | 'mcp';

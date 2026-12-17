@@ -100,6 +100,7 @@ export interface TeamChecksDeps {
    */
   publish?: (change: { op: 'upsert' | 'delete'; check: TeamCheck }) => void
   /** Notify observers (renderer refresh) that this team's checks changed. */
+  onDueDecision?: (check: TeamCheck, decision: 'accepted' | 'skipped' | 'merged', reasonCode: string, at: number) => void
   onChanged?: (teamId: string) => void
   /**
    * Whether a member's owner is answering right now. A check on an unreachable
@@ -389,7 +390,13 @@ export function createTeamChecks(deps: TeamChecksDeps): TeamChecks {
       disarmJob(checkId)
       return 'skipped'
     }
+    const observed = (decision: 'accepted' | 'skipped' | 'merged', reasonCode: string) => {
+      try { deps.onDueDecision?.(check, decision, reasonCode, now()) } catch (error) {
+        console.warn(`${LOG_TAG} Due decision observation failed: check=${checkId}`, error)
+      }
+    }
     if (!ownedHere(check.teamId, check.targetAppId)) {
+      observed('skipped', 'target_not_local')
       // The member moved away (or this row arrived before the roster did): the
       // alarm belongs on its owner's machine, not here.
       disarmJob(checkId)
@@ -397,13 +404,17 @@ export function createTeamChecks(deps: TeamChecksDeps): TeamChecks {
     }
     const epoch = store.getEpochById(check.epochId)
     if (epochIsDead(epoch)) {
+      observed('skipped', 'work_ended')
       removeLocally(check)
       return 'skipped'
     }
     // Paused: epochIsDead above already let this through, so just do not wake
     // the team while it is resting — the next due round checks again once it
     // resumes, and the check itself stays armed and on the board meanwhile.
-    if (epoch && epoch.endedAt !== null) return 'skipped'
+    if (epoch && epoch.endedAt !== null) {
+      observed('skipped', 'work_paused')
+      return 'skipped'
+    }
     const oneShot = check.schedule.kind === 'once'
 
     const attempt: TeamCheck = {
@@ -422,9 +433,11 @@ export function createTeamChecks(deps: TeamChecksDeps): TeamChecks {
       ...originOf(check, epoch),
     })
     if (disposition === 'skipped') {
+      observed('skipped', 'wake_skipped')
       console.log(`${LOG_TAG} wake skipped, round not counted: id=${check.id}`)
       return 'skipped'
     }
+    observed(disposition === 'mid_turn' ? 'merged' : 'accepted', disposition)
 
     if (oneShot) {
       retire(check)

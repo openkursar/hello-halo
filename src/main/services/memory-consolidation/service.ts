@@ -163,7 +163,7 @@ export function consolidateNow(req: ConsolidationRequest): { started: boolean; r
   if (!existsSync(req.layout.file)) return { started: false, reason: 'empty' }
   running.add(key)
   console.log(`[MemoryConsolidation][${req.tag}] Requested by the owner`)
-  launchWork(req, signal => runHarness(req, signal), () => running.delete(key))
+  launchWork(req, signal => runHarness(req, signal, 'manual'), () => running.delete(key))
   return { started: true }
 }
 
@@ -246,7 +246,7 @@ async function consolidateIfDue(req: ConsolidationRequest, signal: AbortSignal):
  *
  * @returns Whether a consolidation was committed
  */
-async function runHarness(req: ConsolidationRequest, signal: AbortSignal): Promise<boolean> {
+async function runHarness(req: ConsolidationRequest, signal: AbortSignal, trigger: 'manual' | 'schedule' = 'schedule'): Promise<boolean> {
   const { layout, settings, tag } = req
   const started = Date.now()
   const before = await buildMemorySnapshot(layout)
@@ -281,6 +281,7 @@ async function runHarness(req: ConsolidationRequest, signal: AbortSignal): Promi
       memoryBytes: before.sizeBytes,
       nowBytes: before.nowBytes,
       topicCount: before.topics.topicCount,
+      trigger,
       tag,
     })
 

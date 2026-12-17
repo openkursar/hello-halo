@@ -464,6 +464,11 @@ export function getSpace(spaceId: string): Space | null {
   return entryToSpace(spaceId, entry)
 }
 
+/** Resolve a display label without opening the registry or probing workspace paths. */
+export function getCachedSpaceName(spaceId: string): string | undefined {
+  return registry?.get(spaceId)?.name
+}
+
 /** Registration only; an unavailable drive remains registered and no path is probed. */
 export function hasSpace(spaceId: string): boolean {
   return getRegistry().has(spaceId)
@@ -711,6 +716,12 @@ export async function deleteSpace(spaceId: string): Promise<boolean> {
     console.error(`[Space] Deleted space ${spaceId} but could not remove ${target}:`, err)
   }
 
+  try {
+    const { markUsageDeleted } = await import('./usage')
+    markUsageDeleted('workspace', spaceId)
+  } catch {
+    console.warn('[Space] Could not mark deleted workspace in usage history', { spaceId })
+  }
   return true
 }
 

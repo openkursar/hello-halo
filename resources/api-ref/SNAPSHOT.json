@@ -1,9 +1,9 @@
 {
-  "totalRoutes": 370,
+  "totalRoutes": 383,
   "expose": {
     "ai": 216,
     "wrapped": 10,
-    "internal": 144,
+    "internal": 157,
     "unlabeled": 0
   },
   "groups": {
@@ -41,6 +41,7 @@
     "canvas",
     "ai-browser",
     "cli-tools",
-    "enterprise-identity"
+    "enterprise-identity",
+    "usage"
   ]
 }

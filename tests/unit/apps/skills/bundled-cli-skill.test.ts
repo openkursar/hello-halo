@@ -176,7 +176,7 @@ it('installs the offline CLI skill with its launcher when the store is prepared,
       root: toolRoot, runtimePath: process.execPath, runtimeNodeVersion: process.versions.node,
     }).readInstallRecord(id))?.skill).toEqual({ name, path: file }))
     const session = await start()
-    expect(session.catalog).toEqual([{ name, description: described('Cold-start guide description'), source: { kind: 'file', path: file } }])
+    expect(session.catalog).toEqual([{ name, description: described('Cold-start guide description'), source: { kind: 'file', path: file, scope: 'global' } }])
     const text = readFileSync(file, 'utf8')
     expect(text).toContain(launcherIn(toolRoot).replace(/\.cmd$/, ''))
     expect(text).toContain('Cold-start usage')
@@ -283,7 +283,7 @@ it('follows a newer bundle revision of the same version and preserves a customiz
     const skillName = (await skillOf(first)).name
     const file = join(root, '.agents', 'skills', skillName, 'SKILL.md')
     expect(library.effectiveCatalog('test-space')).toEqual([
-      { name: skillName, description: described('First description'), source: { kind: 'file', path: file } },
+      { name: skillName, description: described('First description'), source: { kind: 'file', path: file, scope: 'global' } },
     ])
     await checkTool(first, 'First usage')
     const installed = (await first.readCliToolState())!.tools[id].versions[version]

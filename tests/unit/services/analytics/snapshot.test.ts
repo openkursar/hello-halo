@@ -11,7 +11,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { runStartupSnapshot } from '../../../../src/main/services/analytics/snapshot'
 import { analytics } from '../../../../src/main/services/analytics/analytics.service'
 import type { AppManagerService, InstalledApp } from '../../../../src/main/apps/manager/types'
-import type { AppRuntimeService, AutomationRun } from '../../../../src/main/apps/runtime/types'
+import { installAppsSubscribers } from '../../../../src/main/services/analytics/subscribers/apps.subscriber'
+import type { AppRuntimeService, RunCompletion, RunFinishedHandler, RunStartedHandler } from '../../../../src/main/apps/runtime/types'
 
 // Mock the analytics service
 vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
@@ -48,16 +49,17 @@ function createRun(
   appId: string,
   status: 'ok' | 'error' | 'skipped',
   finishedAt: number
-): AutomationRun {
+): RunCompletion {
   return {
     runId,
     appId,
     status,
+    stopped: false,
     triggerType: 'schedule',
     startedAt: finishedAt - 1000,
     finishedAt,
     durationMs: 1000,
-  } as AutomationRun
+  }
 }
 
 // ── Mock Service Factories ─────────────────────────────────────────────
@@ -68,9 +70,9 @@ function makeAppManager(apps: InstalledApp[]): AppManagerService {
   } as unknown as AppManagerService
 }
 
-function makeRuntime(runsMap: Record<string, AutomationRun[]>): AppRuntimeService {
+function makeRuntime(runsMap: Record<string, RunCompletion[]>): AppRuntimeService {
   return {
-    getRunsForApp: vi.fn((appId: string) => runsMap[appId] ?? []),
+    getRecentRunOutcomes: vi.fn((appId: string) => runsMap[appId] ?? []),
   } as unknown as AppRuntimeService
 }
 
@@ -148,7 +150,7 @@ describe('runStartupSnapshot', () => {
     mockGetSnapshotState.mockReturnValue({ lastSnapshotTs: 1000, lastSnapshotRunId: null })
 
     const apps = [createApp('a1')]
-    const runs: AutomationRun[] = [
+    const runs: RunCompletion[] = [
       createRun('r1', 'a1', 'ok', 900),     // before watermark — skip
       createRun('r2', 'a1', 'ok', 1500),    // after watermark — replay
       createRun('r3', 'a1', 'error', 2000), // after watermark — replay
@@ -170,7 +172,7 @@ describe('runStartupSnapshot', () => {
     mockGetSnapshotState.mockReturnValue({ lastSnapshotTs: 0 })
 
     const apps = [createApp('a1')]
-    const runs: AutomationRun[] = [
+    const runs: RunCompletion[] = [
       createRun('r1', 'a1', 'ok', 100),
       createRun('r2', 'a1', 'ok', 500),
     ]
@@ -192,7 +194,7 @@ describe('runStartupSnapshot', () => {
     })
 
     const apps = [createApp('a1')]
-    const runs: AutomationRun[] = [
+    const runs: RunCompletion[] = [
       createRun('r2', 'a1', 'ok', 500),  // matches watermark — skip
       createRun('r3', 'a1', 'ok', 600),  // after watermark — replay
     ]
@@ -208,31 +210,78 @@ describe('runStartupSnapshot', () => {
     expect(replayCalls[0][1].runId).toBe('r3')
   })
 
-  it('should not replay non-terminal runs (e.g. running)', async () => {
-    mockGetSnapshotState.mockReturnValue({ lastSnapshotTs: 0 })
+  it('replays a continued run again and orders tied finishes across a cursor boundary', async () => {
+    mockGetSnapshotState.mockReturnValue({ lastSnapshotTs: 500, lastSnapshotRunId: 'r2' })
+    const rt = makeRuntime({ a1: [
+      createRun('r2', 'a1', 'ok', 600),
+      createRun('r4', 'a1', 'error', 500),
+      createRun('r1', 'a1', 'ok', 500),
+      createRun('r3', 'a1', 'skipped', 500),
+    ] })
+    await runStartupSnapshot(makeAppManager([createApp('a1')]), rt)
+    const replay = mockTrack.mock.calls.filter(([name]) => name === 'app.run.replay')
+    expect(replay.map(([, props]) => props.runId)).toEqual(['r3', 'r4', 'r2'])
+    expect(mockSetSnapshotState).toHaveBeenCalledWith({ runId: 'r2', ts: 600 })
+  })
 
-    const apps = [createApp('a1')]
-    const runs = [
-      { runId: 'r1', appId: 'a1', status: 'running', triggerType: 'manual', startedAt: 100, finishedAt: 200, durationMs: 100 } as unknown as AutomationRun,
-      createRun('r2', 'a1', 'ok', 300),
-    ]
-    const mgr = makeAppManager(apps)
-    const rt = makeRuntime({ a1: runs })
-
+  it.each([
+    ['ok', false, 'app.run.completed', 'ok'],
+    ['error', false, 'app.run.failed', 'error'],
+    ['error', true, 'app.run.cancelled', 'cancelled'],
+    ['ok', true, 'app.run.cancelled', 'cancelled'],
+  ] as const)('shares the live event ID on replay: %s, stopped=%s', async (status, stopped, eventName, expectedStatus) => {
+    const app = createApp('a1')
+    const run = { ...createRun('r1', app.id, status, 2000), stopped, errorMessage: '/private/file: private details', tokensUsed: 123 }
+    const mgr = makeAppManager([app])
+    const rt = makeRuntime({ a1: [run] })
+    mgr.getApp = () => app
+    mgr.onAppInstalled = mgr.onAppUninstalled = () => () => {}
+    let start!: RunStartedHandler
+    let finish!: RunFinishedHandler
+    rt.onRunStarted = handler => { start = handler; return () => {} }
+    rt.onRunFinished = handler => { finish = handler; return () => {} }
+    const unsubscribe = installAppsSubscribers(mgr, rt)
+    const live = { ...run, status, sessionKey: 'private-session', outcome: status === 'error' ? 'error' as const : 'noop' as const }
+    start(live)
+    finish({ ...live, status: 'waiting_user', outcome: 'useful', stopped: false })
+    expect(mockTrack.mock.calls.map(([name]) => name)).toEqual(['app.run.started'])
+    finish(live)
     await runStartupSnapshot(mgr, rt)
+    finish({ ...live, startedAt: 3000, finishedAt: 4000, triggerType: 'continue_followup' })
+    unsubscribe()
 
-    const replayCalls = mockTrack.mock.calls.filter(
-      ([name]) => name === 'app.run.replay'
+    const [started, finished, replay, continued] = mockTrack.mock.calls.filter(([name]) => name.startsWith('app.run.'))
+    expect(started[0]).toBe('app.run.started')
+    expect(finished[0]).toBe(eventName)
+    expect(replay[0]).toBe('app.run.replay')
+    expect(replay[1]).toEqual(finished[1])
+    expect(finished[1]).toMatchObject({ appId: 'a1', runId: 'r1', activityId: 'run:r1', status: expectedStatus,
+      eventId: expect.any(String), startedAt: 1000, finishedAt: 2000, durationMs: 1000 })
+    expect(started[1].activityId).toBe(finished[1].activityId)
+    expect(started[1].eventId).not.toBe(finished[1].eventId)
+    expect(continued[1].eventId).not.toBe(finished[1].eventId)
+    expect(finished[1].errorCode).toBe(expectedStatus === 'error' ? 'unknown' : undefined)
+    for (const [, props] of [started, finished, replay]) {
+      expect(props).not.toHaveProperty('tokensUsed')
+      expect(props).not.toHaveProperty('sessionKey')
+      expect(props).not.toHaveProperty('errorMessage')
+    }
+  })
+
+  it('reports only recognized system codes, never a free-form error prefix', async () => {
+    const runs = ['ETIMEDOUT: private details', 'ENOTFOUND private.host', 'ECONNREFUSED', 'ETIMEDOUT_PRIVATE'].map(
+      (errorMessage, index) => ({ ...createRun(`r${index}`, 'a1', 'error', 2000 + index), errorMessage })
     )
-    expect(replayCalls).toHaveLength(1)
-    expect(replayCalls[0][1].runId).toBe('r2')
+    await runStartupSnapshot(makeAppManager([createApp('a1')]), makeRuntime({ a1: runs }))
+    const replay = mockTrack.mock.calls.filter(([name]) => name === 'app.run.replay')
+    expect(replay.map(([, props]) => props.errorCode)).toEqual(['ETIMEDOUT', 'ENOTFOUND', 'ECONNREFUSED', 'unknown'])
   })
 
   it('should cap replay at MAX_REPLAY_EVENTS (2000)', async () => {
     mockGetSnapshotState.mockReturnValue({ lastSnapshotTs: 0 })
 
     const apps = [createApp('a1')]
-    const runs: AutomationRun[] = []
+    const runs: RunCompletion[] = []
     for (let i = 0; i < 2100; i++) {
       runs.push(createRun(`r${i}`, 'a1', 'ok', 100 + i))
     }
@@ -252,7 +301,7 @@ describe('runStartupSnapshot', () => {
     mockGetSnapshotState.mockReturnValue({ lastSnapshotTs: 9999 })
 
     const apps = [createApp('a1')]
-    const runs: AutomationRun[] = [
+    const runs: RunCompletion[] = [
       createRun('r1', 'a1', 'ok', 100), // all below watermark
     ]
     const mgr = makeAppManager(apps)

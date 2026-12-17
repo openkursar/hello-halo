@@ -78,8 +78,6 @@ export type { LiveInputOptions } from './live-turn'
 // Stream processor (shared core for main agent + app chat)
 export { processStream } from './stream-processor'
 export type { ProcessStreamParams, StreamCallbacks, StreamResult } from './stream-processor'
-export { createModelCallTelemetry } from './model-call-telemetry'
-export type { ModelCallTelemetry, ModelCallTelemetryContext, ModelCallSource } from './model-call-telemetry'
 // A reply that ended before its answer was done, as its record keeps it
 export { replyEndingOf } from './reply-ending'
 
@@ -126,6 +124,8 @@ export { engineErrorDetail, isEngineSetupError } from './engine-error'
 export { getConversationGoal, setConversationGoal } from './goal'
 export { initializeSdkRuntime, closeSdkRuntime, getSdkDiagnostics, getActiveEngine, getDefaultEngine, resolveDefaultEngine, ensureEngineAvailable, getEngineCapabilities, createSession, query, tool, createSdkMcpServer } from './resolved-sdk'
 export { getSessionEngineId } from './session-manager'
+export { attachSdkUsage, captureSdkUsageReply, finishSdkUsage, setSdkFrameObserver } from './sdk-frame-observer'
+export type { SdkFrameObserver, SdkReplyUsage, SdkUsageSession } from './sdk-frame-observer'
 export { resolveCredentialsForSdk, buildUserSessionSdkOptions, buildInternalTaskSdkOptions } from './sdk-config'
 // Whether built session options load tools on demand; per-call gates must agree with the session.
 export { mountedMcpAppId, usesOnDemandToolLoading } from './tool-discovery'

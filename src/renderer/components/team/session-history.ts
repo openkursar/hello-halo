@@ -158,7 +158,15 @@ export function loadTeamSessionHistory(...args: Parameters<typeof api.teamChatMe
         for (const message of batch) rows.set(seqOf(message) ?? message.id, message)
         source.messages = [...rows.values()]
       } else source.messages = batch
-      source.cursor = source.messages.reduce((max, message) => Math.max(max, seqOf(message) ?? 0), 0)
+      // A reply can settle in place behind messages delivered while it was running.
+      let lastSeq = 0
+      let firstPending = Infinity
+      for (const message of batch) {
+        const seq = seqOf(message) ?? 0
+        lastSeq = Math.max(lastSeq, seq)
+        if (message.teamReplyPending) firstPending = Math.min(firstPending, seq)
+      }
+      if (batch.length || since === undefined) source.cursor = Math.min(lastSeq, firstPending)
     } while (source.dirty && source.readers > 0)
     return { ...result, data: source.messages }
   })

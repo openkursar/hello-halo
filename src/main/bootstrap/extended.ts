@@ -22,6 +22,7 @@
  *   - Apps: AppManager, AppRuntime (automation App lifecycle + event routing)
  */
 
+import { randomUUID } from 'node:crypto'
 import { registerOnboardingHandlers } from '../ipc/onboarding'
 import { registerRemoteHandlers } from '../ipc/remote'
 import { registerAiGroupsHandlers } from '../ipc/ai-groups'
@@ -59,12 +60,15 @@ import {
 } from '../services/conversation-interop'
 import { setConversationInteropFactory } from '../services/agent/toolsets/broker'
 import { followOrganizationSignIn, getAISourceManager, startGroupRouting, watchListedSources } from '../services/ai-sources'
-import { setRequestCredentialResolver } from '../openai-compat-router'
+import { onUsageDispatch, setRequestCredentialResolver } from '../openai-compat-router'
+import { initUsage, markUsageDeleted, observeRunUsage, observeUsageFact, shutdownUsage } from '../services/usage'
+import { registerUsageHandlers } from '../ipc/usage'
+import { USAGE_CHANGED_EVENT } from '../../shared/types/usage'
 import { initSpaceMemoryConsolidation, disposeSpaceMemoryConsolidation } from '../services/memory-consolidation'
 import { markExtendedServicesReady } from './state'
 import { getMainWindow, sendToRenderer } from '../foundation/window.service'
 import { initializeHealthSystem, setSessionCleanupFn } from '../services/health'
-import { closeAllV2Sessions, initializeSdkRuntime, closeSdkRuntime, requestSessionRebuild, getHeadlessElectronPath } from '../services/agent'
+import { closeAllV2Sessions, initializeSdkRuntime, closeSdkRuntime, requestSessionRebuild, getHeadlessElectronPath, setSdkFrameObserver } from '../services/agent'
 import { initCliTools, onDidChangePreparation } from '../services/cli-tools'
 import { createCliToolSkillStartup } from './cli-tool-skills'
 import { getToolCredentialBindings, initEnterpriseIdentity, issueModelAccountCredential, peekEnterpriseIdentityState, restoreOrgBrowserCookies, shutdownEnterpriseIdentity } from '../services/enterprise-identity'
@@ -99,10 +103,10 @@ import { SELF_NODE_ID, TEAM_EVENTS, buildTeamSessionKey } from '../../shared/app
 import type { BlackboardTask, BlackboardFinding, TaskStatus, TeamActivity, TeamUpdatedEvent, TeamEpoch, TeamCheck, TeamOfficeStatusKind, TeamVersionMismatch } from '../../shared/apps/team-types'
 import { parseTeamSessionKey, parseTeamChatKey, nativeChatAppId, isSpaceConversationId } from '../../shared/apps/im-keys'
 import { bindConversationLifecycle } from '../services/agent'
-import { disposeJoinedOfficeWork, createTeamRuntime, setActiveTeamRuntime, getActiveTeamRuntime, releaseTeamMailOnTurnStart, createTeamTriggerScheduler, createDefaultSessionDeps, createTeamArtifactReader, createTeamMemberRecordReader, createTeamArtifactOpener, createLocalArtifactResolver, createLocalArtifactPathResolver, createMemberWorkDirResolver, RemoteArtifactError, pruneSharedFileCopies, defaultSharedCopyRoot, teamFolderDir, deliverOwnedCollaborationSource, observeOwnedCollaborationSources, createConversationWorkHost } from '../apps/runtime/team'
+import { disposeJoinedOfficeWork, createTeamRuntime, createTeamUsageObservers, setActiveTeamRuntime, getActiveTeamRuntime, releaseTeamMailOnTurnStart, createTeamTriggerScheduler, createDefaultSessionDeps, createTeamArtifactReader, createTeamMemberRecordReader, createTeamArtifactOpener, createLocalArtifactResolver, createLocalArtifactPathResolver, createMemberWorkDirResolver, RemoteArtifactError, pruneSharedFileCopies, defaultSharedCopyRoot, teamFolderDir, deliverOwnedCollaborationSource, observeOwnedCollaborationSources, createConversationWorkHost } from '../apps/runtime/team'
 import { readTeamMemberMessages, isAppChatConversationGenerating, sendAppChatMessage } from '../apps/runtime/app-chat'
 import type { TeamTriggerScheduler } from '../apps/runtime/team'
-import { getSpace, getSpaceDir } from '../services/space.service'
+import { getCachedSpaceName, getSpace, getSpaceDir } from '../services/space.service'
 import { retainSpaceWatcher, releaseSpaceWatcher } from '../services/watcher-host.service'
 import { getDetailConversations, onDetailConversationsChanged } from '../services/conversation-detail'
 import { listArtifacts } from '../services/artifact.service'
@@ -169,7 +173,7 @@ let stopOwnedCollaborationSources: (() => void) | null = null
 let taskStateService: Awaited<ReturnType<typeof initTaskState>> | null = null
 let stopModelCatalogFreshness: (() => void) | null = null
 let cliSkillStartup: ReturnType<typeof createCliToolSkillStartup> | undefined
-let stopGroupRouting: (() => void) | null = null
+let groupRouting: ReturnType<typeof startGroupRouting> | null = null
 
 /**
  * Tell every window and remote client how an office stands (see
@@ -261,7 +265,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
   }
 
   // ── Phase 2: App Manager ─────────────────────────────────────────────────
-  const appManager = await initAppManager({ db })
+  const appManager = await initAppManager({ db, onDigitalHumansDeleted: ids => markUsageDeleted('app', ids) })
   cliSkillStartup?.attachManager(appManager)
 
   // ── Phase 2.1: Team data layer ───────────────────────────────────────────
@@ -313,6 +317,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
   // (FileWatcherSource, WebhookSource), activates Apps, and starts the router.
   const runtime = await initAppRuntime({
     db, appManager, scheduler, memory, background,
+    observeUsage: observeRunUsage,
     onWorkspaceDataReady,
     relayActionAccess: {
       ensureServer: async () => (await import('../http/self-api')).ensureSelfApiServer(),
@@ -347,6 +352,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
   // read; initTeamService wires lifecycle deps (App Manager, the runtime
   // accessor, space + artifact helpers).
   const teamStore = getTeamStore()
+  const onTeamDeleted = (teamId: string) => markUsageDeleted('team', teamId)
   // Late-bound so the team service can resolve the trigger scheduler (created
   // after the service, since the scheduler needs the service's runTeam).
   let teamTriggerScheduler: TeamTriggerScheduler | null = null
@@ -901,7 +907,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
         },
         // Execution profiles and workspace leases must survive until local teardown succeeds.
         onOfficeDissolvedRemote: (officeId) => {
-          void disposeJoinedOfficeWork(teamStore, getActiveTeamRuntime(), officeId).then(() => {
+          void disposeJoinedOfficeWork(teamStore, getActiveTeamRuntime(), officeId, onTeamDeleted).then(() => {
             const event: TeamUpdatedEvent = { teamId: officeId, removed: true, removedReason: 'dissolved-remote' }
             broadcastToAll(TEAM_EVENTS.updated, event as unknown as Record<string, unknown>)
             sendToRenderer(TEAM_EVENTS.updated, event)
@@ -1144,15 +1150,24 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
         // office-shared — every node's session list converges. Authority writes
         // to the single-writer log; a joiner routes it to the host.
         onEpochMutation: (epoch) => getFederationManager()?.routeEpochWrite(epoch),
+        onRunAccepted: (team, epoch, requested) => {
+          const source = requested.type === 'event' && requested.triggerId ? teamStore.getTriggerById(requested.triggerId)?.sourceType : undefined
+          const trigger = source === 'wecom' ? 'im_message' : source === 'webhook' || source === 'file' ? source : requested.type
+          observeUsageFact({ kind: 'trigger', eventId: `team-start:${epoch.id}`, occurredAt: epoch.startedAt,
+            context: { workKind: 'team', trigger, initiator: trigger === 'manual' || trigger === 'http' ? 'owner' : 'system',
+              channel: trigger === 'http' || trigger === 'webhook' ? 'http' : trigger === 'im_message' ? 'im' : 'internal',
+              team: { key: epoch.teamId, name: team.name }, epochId: epoch.id,
+              workspace: team.owningSpaceId ? { key: team.owningSpaceId } : undefined },
+            payload: { trigger, decision: 'accepted' } })
+        },
         // waiting_user survives a run seal + restart (P0-5): the persisted
         // activity entry is the truth, not just the in-memory waiter set.
         hasPendingEscalation: hasPendingEscalationFor,
         onTaskClosed: closeTaskDecisions,
         // A sealed epoch takes no member turns until reopened: free its idle
         // engine sessions now rather than after the idle timeout.
-        onEpochSealed: (teamId, epochId) => {
-          releaseTeamEpochSessions(teamId, epochId)
-        },
+        onEpochSealed: releaseTeamEpochSessions,
+        ...createTeamUsageObservers(observeUsageFact),
         describeChatKey: describeTeamChatKey,
         // The roster tells a member what its teammates are, not just what they
         // were assigned — a duty is per-team and routinely blank, while the
@@ -1168,6 +1183,15 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
             op === 'upsert' ? 'check_upsert' : 'check_delete',
             check as unknown as Record<string, unknown>
           ),
+        onCheckDueDecision: (check, decision, reasonCode, at) => {
+          const team = teamStore.getTeamById(check.teamId)
+          const app = appManager.getApp(check.targetAppId)
+          observeUsageFact({ kind: 'trigger', eventId: `team-check:${randomUUID()}`, occurredAt: at,
+            context: { workKind: 'team', trigger: 'periodic_check', initiator: 'system', channel: 'internal',
+              team: { key: check.teamId, name: team?.name }, epochId: check.epochId,
+              app: { key: check.targetAppId, name: app?.spec.name }, workspace: team?.owningSpaceId ? { key: team.owningSpaceId } : undefined },
+            payload: { trigger: 'periodic_check', decision, reasonCode } })
+        },
         onChecksChanged: (teamId) => {
           const team = teamStore.getTeamById(teamId)
           const payload: TeamUpdatedEvent = { teamId, ...(team ? { team } : {}), changed: ['board'] }
@@ -1283,6 +1307,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
       getTriggerSync: () => teamTriggerScheduler,
       reportRoster: (teamId, reason) => reportTeamRoster(teamStore, teamId, reason, rosterReportingDeps),
       captureDissolvedRoster: (teamId) => captureDissolvedTeamRoster(teamStore, teamId, rosterReportingDeps),
+      onTeamDeleted,
       spaces: {
         spaceExists: (spaceId) => getSpace(spaceId) != null,
         // AI-provisioned members live in the space the user picked when
@@ -1525,7 +1550,16 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
  * Heavy modules use lazy initialization - they only fully initialize
  * when their features are first accessed.
  */
+let unsubscribeUsageDispatch: (() => void) | undefined
+
 export function initializeExtendedServices(): void {
+  const usageCollector = initUsage(event => {
+    sendToRenderer(USAGE_CHANGED_EVENT, event)
+    broadcastToAll(USAGE_CHANGED_EVENT, event)
+  }, getCachedSpaceName, id => groupRouting?.sourceName(id))
+  setSdkFrameObserver(usageCollector.observer)
+  unsubscribeUsageDispatch ??= onUsageDispatch(usageCollector.dispatch)
+  registerUsageHandlers()
   void initializeSdkRuntime().catch(error => console.error('[Bootstrap] SDK worker prewarm failed:', error))
   initEnterpriseIdentity({
     credentialDir: join(app.getPath('userData'), 'enterprise-identity'),
@@ -1600,7 +1634,7 @@ export function initializeExtendedServices(): void {
   // about a conversation's model reaches every window (IPC) and remote client (WS).
   registerAiGroupsHandlers()
   registerSubagentModelsHandlers()
-  stopGroupRouting = startGroupRouting(info => {
+  groupRouting = startGroupRouting(info => {
     sendToRenderer(GROUP_ROUTE_EVENT, info)
     broadcastToAll(GROUP_ROUTE_EVENT, { ...info })
   })
@@ -1842,8 +1876,8 @@ export async function cleanupExtendedServices(): Promise<void> {
     stopCliCatalogSync()
     await cliSkillStartup?.dispose()
     cliSkillStartup = undefined
-    stopGroupRouting?.()
-    stopGroupRouting = null
+    groupRouting?.stop()
+    groupRouting = null
 
     // Store: Shutdown registry service (before app manager)
     shutdownRegistryService()
@@ -1897,6 +1931,10 @@ export async function cleanupExtendedServices(): Promise<void> {
       void cacheShutdown.catch(error => console.error('[Bootstrap] Artifact cache shutdown failed:', error))
     }
     await Promise.all([runtimeShutdown, sdkShutdown, runtimeManagerShutdown])
+    setSdkFrameObserver()
+    unsubscribeUsageDispatch?.()
+    unsubscribeUsageDispatch = undefined
+    await shutdownUsage().catch(() => console.error('[Bootstrap] Could not close the usage ledger'))
     await shutdownAppManager().catch(err => console.error('[Bootstrap] AppManager shutdown error:', err))
 
     // Analytics: Flush pending events (including anything buffered from the

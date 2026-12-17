@@ -182,7 +182,7 @@ export class NativeCallbacks {
   capturedHookReference(reference: string): object | undefined { return this.hookReferences.get(reference); }
 
   encode(options: Options, controls: { providerCapabilities?: boolean; builtinProvider?: NativeProviderDescriptor } = {}): Record<string, unknown> {
-    const { abortController: _abort, provider, customTools, mcpServers, env, ...plain } = options;
+    const { abortController: _abort, onBackgroundTask: _observeBackground, provider, customTools, mcpServers, env, ...plain } = options;
     this.provider = provider;
     this.codeSearch = includesCodeSearch(options) ? codeSearchBridge(options) : undefined;
     const host = options.collaboration && options.collaboration.mode === 'local' ? options.collaboration.modelSelection : undefined;

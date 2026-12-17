@@ -106,6 +106,7 @@ impl ProgressTiming {
 #[async_trait]
 pub trait LoopOutput: Send + Sync {
     async fn publish(&self, event: Value, progress: ProgressTiming) -> Result<()>;
+    fn try_usage(&self, event: Value) -> Result<()>;
 }
 pub struct DirectOutput(pub Arc<dyn EventSink>);
 #[async_trait]
@@ -113,12 +114,27 @@ impl LoopOutput for DirectOutput {
     async fn publish(&self, event: Value, _progress: ProgressTiming) -> Result<()> {
         self.0.emit(event).await
     }
+    fn try_usage(&self, event: Value) -> Result<()> {
+        self.0.try_usage(event)
+    }
 }
-struct ToolOutput(Arc<dyn LoopOutput>);
+struct ExecutionOutput(Arc<dyn LoopOutput>, ProgressTiming);
 #[async_trait]
-impl EventSink for ToolOutput {
+impl EventSink for ExecutionOutput {
     async fn emit(&self, event: Value) -> Result<()> {
-        self.0.publish(event, ProgressTiming::Before).await
+        self.0.publish(event, self.1).await
+    }
+}
+
+struct UsageOutput(std::sync::Weak<dyn LoopOutput>);
+#[async_trait]
+impl EventSink for UsageOutput {
+    async fn emit(&self, event: Value) -> Result<()> {
+        self.try_usage(event)
+    }
+
+    fn try_usage(&self, event: Value) -> Result<()> {
+        self.0.upgrade().ok_or_else(crate::error::Error::cancelled)?.try_usage(event)
     }
 }
 
@@ -148,7 +164,10 @@ pub struct LoopExecution {
 
 impl LoopExecution {
     pub fn tool_events(&self) -> Arc<dyn EventSink> {
-        Arc::new(ToolOutput(self.events.clone()))
+        Arc::new(ExecutionOutput(self.events.clone(), ProgressTiming::Before))
+    }
+    pub(crate) fn usage_events(&self) -> Arc<dyn EventSink> {
+        Arc::new(UsageOutput(Arc::downgrade(&self.events)))
     }
     pub async fn emit_unobserved(&self, event: Value) -> Result<()> {
         self.events.publish(event, ProgressTiming::None).await

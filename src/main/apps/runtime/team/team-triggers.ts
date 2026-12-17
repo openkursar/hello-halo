@@ -8,7 +8,9 @@
  * scheduler due handler and in each event subscription before runTeam().
  */
 
+import { randomUUID } from 'node:crypto'
 import type { SchedulerService, Schedule, SchedulerJob, RunOutcome } from '../../../platform/scheduler'
+import { observeUsageFact } from '../../../services/usage'
 import type { TeamStore } from '../../team'
 import type { TeamTrigger, TeamTriggerConfig, TeamScheduleConfig, TeamRunTrigger } from '../../../../shared/apps/team-types'
 import type { EventRouter, Unsubscribe } from '../event-router'
@@ -65,6 +67,13 @@ export interface TeamTriggerScheduler {
 
 export function createTeamTriggerScheduler(deps: TeamTriggerSchedulerDeps): TeamTriggerScheduler {
   const { scheduler, store, eventRouter, runTeam, activeRunEpochId } = deps
+
+  function skip(teamId: string, trigger: 'schedule' | 'event' | 'file' | 'webhook' | 'im_message', reasonCode: string, team?: NonNullable<ReturnType<TeamStore['getTeamById']>>) {
+    observeUsageFact({ kind: 'trigger', eventId: `team-trigger:${randomUUID()}`,
+      context: { workKind: 'team', trigger, initiator: 'system', channel: trigger === 'webhook' ? 'http' : trigger === 'im_message' ? 'im' : 'internal',
+        team: { key: teamId, name: team?.name }, workspace: team?.owningSpaceId ? { key: team.owningSpaceId } : undefined },
+      payload: { trigger, decision: 'skipped', reasonCode } })
+  }
 
   /** EventRouter unsubscribers per team — the event-kind parallel of scheduler jobs. */
   const eventUnsubs = new Map<string, Unsubscribe[]>()
@@ -130,6 +139,8 @@ export function createTeamTriggerScheduler(deps: TeamTriggerSchedulerDeps): Team
       if (!team) return
       const activeEpochId = activeRunEpochId(trigger.teamId)
       if (activeEpochId) {
+        const source = trigger.sourceType === 'wecom' ? 'im_message' : trigger.sourceType === 'file' || trigger.sourceType === 'webhook' ? trigger.sourceType : 'event'
+        skip(trigger.teamId, source, 'team_busy', team)
         console.log(`${LOG_TAG} team ${trigger.teamId} already running (epoch=${activeEpochId}); skip event ${event.type}`)
         return
       }
@@ -182,6 +193,7 @@ export function createTeamTriggerScheduler(deps: TeamTriggerSchedulerDeps): Team
         }
         const activeEpochId = activeRunEpochId(teamId)
         if (activeEpochId) {
+          skip(teamId, 'schedule', 'team_busy', team)
           console.log(`${LOG_TAG} team ${teamId} already running (epoch=${activeEpochId}); skip`)
           return 'skipped'
         }

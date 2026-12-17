@@ -23,7 +23,8 @@ import type {
 import { AnalyticsEvents } from './types'
 import { createGAProvider } from './providers/ga'
 import { createBaiduProvider } from './providers/baidu'
-import { createTelemetryProvider } from './providers/telemetry'
+import { createTelemetryProvider, type TelemetryProvider } from './providers/telemetry'
+import { requiresUsageBatch, type PreparedUsageTelemetryBatch } from './providers/usage-batch'
 import { getConfig, saveConfig } from '../../foundation/config.service'
 import { getAnalyticsConfig, getIdentitySource, getTelemetryConfig } from '../../foundation/product-config'
 import { getHostIdentity, type HostIdentity } from '../../foundation/host-identity'
@@ -75,6 +76,7 @@ class AnalyticsService {
   private static instance: AnalyticsService | null = null
 
   private providers: AnalyticsProvider[] = []
+  private telemetryProvider: TelemetryProvider | undefined
   private userContext: UserContext | null = null
   private config: AnalyticsConfig | null = null
   private _initialized = false
@@ -252,6 +254,10 @@ class AnalyticsService {
     properties: Record<string, unknown> | undefined,
     purpose: AnalyticsPurpose
   ): Promise<void> {
+    if (requiresUsageBatch(eventName, properties)) {
+      console.warn('[Analytics] Refused a retired or ledger-owned event on the ordinary channel', { eventName })
+      return
+    }
     if (!this._initialized || !this.userContext) {
       // Renderer fires many events early in startup, before `init()` has
       // finished — spamming a warn per event is unhelpful. Log the first
@@ -281,6 +287,19 @@ class AnalyticsService {
           return projected ? provider.track(projected, this.userContext!) : Promise.resolve()
         })
     )
+  }
+
+  isUsageTelemetryEnabled(): boolean {
+    return this._initialized && this.telemetryProvider?.usageBatchEnabled === true
+  }
+
+  prepareUsageTelemetryBatch(events: readonly AnalyticsEvent[]): PreparedUsageTelemetryBatch | null {
+    if (!this.isUsageTelemetryEnabled() || !this.userContext || !this.telemetryProvider) return null
+    const provider = this.telemetryProvider
+    const prepared = provider.prepareUsageBatch(events, this.userContext)
+    if (!prepared) return null
+    return { ...prepared, send: signal => this.telemetryProvider === provider && this.isUsageTelemetryEnabled()
+      ? prepared.send(signal) : Promise.resolve('unavailable') }
   }
 
   /**
@@ -335,6 +354,7 @@ class AnalyticsService {
    * Errors from a single provider never block others.
    */
   async destroy(): Promise<void> {
+    this.telemetryProvider = undefined
     if (!this._initialized) return
 
     await Promise.allSettled(
@@ -547,6 +567,7 @@ class AnalyticsService {
       )
       await telemetryProvider.init(userId)
       if (telemetryProvider.initialized) {
+        this.telemetryProvider = telemetryProvider
         this.providers.push(telemetryProvider)
       }
     } catch (error) {
@@ -644,6 +665,10 @@ class AnalyticsService {
 
 // Export singleton
 export const analytics = AnalyticsService.getInstance()
+
+export const isUsageTelemetryEnabled = (): boolean => analytics.isUsageTelemetryEnabled()
+export const prepareUsageTelemetryBatch = (events: readonly AnalyticsEvent[]): PreparedUsageTelemetryBatch | null =>
+  analytics.prepareUsageTelemetryBatch(events)
 
 // Export init method (called from main/index.ts)
 export async function initAnalytics(): Promise<void> {

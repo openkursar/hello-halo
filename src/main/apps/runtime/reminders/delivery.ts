@@ -22,6 +22,7 @@ import { instanceTakesChat, resolveImPermission } from '../im-sender-standing'
 import { sanitizeRuntimeTags } from '../pending-relays'
 import { imErrorReply, imTurnReply } from '../im-error-reply'
 import { getSpaceDir } from '../../../services/space.service'
+import { startUsageDelivery } from '../../../services/usage'
 import { parseAppChatKey, parseNativeChatKey } from '../../../../shared/apps/im-keys'
 import { classifySessionSource, getImSessionDisplayName, LOCAL_SESSION_CHANNEL } from '../../../../shared/types/im-channel'
 
@@ -70,12 +71,17 @@ function targetOf(reminder: ConversationReminder): Target {
   const senderIdentity = parsed.chatType === 'direct' && setter ? { id: setter.id, name: setter.name } : undefined
   // Nobody waits on a reminder's turn, so a push the chat does not take is
   // only logged.
-  const push = (text: string, what: string) => {
+  const push = (text: string, what: string, deliveryKey?: object) => {
+    const delivery = startUsageDelivery({ workKind: 'human_chat', trigger: 'reminder', initiator: 'system', channel: 'im',
+      conversationId, app: { key: app.id, name: app.spec.name }, workspace: { key: spaceId } }, 'im', deliveryKey ?? null)
     try {
-      if (!instance.pushToChat(parsed.chatId, text, parsed.chatType)) {
+      if (instance.pushToChat(parsed.chatId, text, parsed.chatType)) delivery?.('accepted')
+      else {
+        delivery?.('failed')
         console.warn(`${LOG_TAG} The ${what} was not taken by the chat: ${conversationId}`)
       }
     } catch (error) {
+      delivery?.('failed')
       console.error(`${LOG_TAG} Pushing the ${what} failed: ${conversationId}`, error)
     }
   }
@@ -101,10 +107,10 @@ function targetOf(reminder: ConversationReminder): Target {
       ...(setter ? { relayOrigin: { subject: { id: setter.id, name: setter.name } } } : {}),
       // IM has no Deep Thinking toggle; the same setting its inbound replies take.
       thinkingEnabled: true,
-      onReply: (reply, ending) => {
+      onReply: (reply, ending, deliveryKey) => {
         // A turn that stopped short says so, as any reply in an IM chat does.
         const pushed = ending ? imTurnReply(reply, ending) : reply
-        if (pushed.trim()) push(pushed, 'reminder reply')
+        if (pushed.trim()) push(pushed, 'reminder reply', deliveryKey)
       },
     },
     beforeSend: () => setImPermissionContext(conversationId, permission),
@@ -133,6 +139,7 @@ export function deliverReminder(reminder: ConversationReminder, dueAt: number): 
     const { request, beforeSend } = current(sanitizeRuntimeTags(renderReminderTurn(reminder, dueAt, Date.now(), missed)))
     return {
       ...request,
+      wakeSource: 'reminder',
       coalescingKey: `reminder:${reminder.id}`,
       refreshBeforeDelivery: refresh,
       onMessageAccepted: () => { settle(); beforeSend?.() },

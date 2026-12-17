@@ -26,6 +26,70 @@ pub(super) mod text;
 mod tool_path;
 
 pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
+
+fn record_usage(
+    usage: Option<&(dyn Fn(Value) + Send + Sync)>,
+    path: &Path,
+    before: Option<&str>,
+    written: &[u8],
+    ctx: &ToolContext,
+    method: &str,
+) {
+    let Some(emit) = usage else { return };
+    let Some((before, after)) = before.and_then(|before| Some((before, text::decode(written)?))) else {
+        tracing::debug!(tool_use_id=%ctx.tool_use_id, "File usage lines unavailable for undecodable text");
+        return;
+    };
+    let Some((added, removed)) = line_delta(before, &after.text) else {
+        tracing::debug!(tool_use_id=%ctx.tool_use_id, "File usage lines unavailable within the exact diff budget");
+        return;
+    };
+    emit(json!({"type":"system","subtype":"file_change","v":1,"tool_use_id":ctx.tool_use_id,"operation_index":0,
+        "path":path,"added":added,"removed":removed,"method":method}));
+}
+
+fn line_delta(before: &str, after: &str) -> Option<(usize, usize)> {
+    const MAX_LINES: usize = 8192;
+    const MAX_CELLS: usize = 250_000;
+    if before == after {
+        return Some((0, 0));
+    }
+    let common_bytes = |(left, _): (&str, &str)| left.len();
+    let prefix: usize = before.split_inclusive('\n').zip(after.split_inclusive('\n'))
+        .take_while(|(left, right)| left == right).map(common_bytes).sum();
+    let (before, after) = (&before[prefix..], &after[prefix..]);
+    let suffix: usize = before.split_inclusive('\n').rev().zip(after.split_inclusive('\n').rev())
+        .take_while(|(left, right)| left == right).map(common_bytes).sum();
+    let before = &before[..before.len() - suffix];
+    let after = &after[..after.len() - suffix];
+    if before.is_empty() || after.is_empty() {
+        return Some((after.split_inclusive('\n').count(), before.split_inclusive('\n').count()));
+    }
+    let before: Vec<_> = before.split_inclusive('\n').take(MAX_LINES + 1).collect();
+    let after: Vec<_> = after.split_inclusive('\n').take(MAX_LINES + 1).collect();
+    if before.len() > MAX_LINES || after.len() > MAX_LINES || before.len() * after.len() > MAX_CELLS {
+        return None;
+    }
+    let mut lines = HashMap::new();
+    let mut intern = |line| {
+        let next = lines.len();
+        *lines.entry(line).or_insert(next)
+    };
+    let before: Vec<_> = before.into_iter().map(&mut intern).collect();
+    let after: Vec<_> = after.into_iter().map(intern).collect();
+    let mut common = vec![0; after.len() + 1];
+    for left in &before {
+        let mut diagonal = 0;
+        for (column, right) in after.iter().enumerate() {
+            let above = common[column + 1];
+            common[column + 1] = if left == right { diagonal + 1 } else { above.max(common[column]) };
+            diagonal = above;
+        }
+    }
+    let kept = *common.last().unwrap();
+    Some((after.len() - kept, before.len() - kept))
+}
+
 struct FileLock {
     mutex: Arc<Mutex<()>>,
     revision: AtomicU64,
@@ -902,11 +966,17 @@ impl FileTools {
         })
     }
     pub(super) async fn execute_admitted(
+        &self, name: &str, input: &Value, ctx: &ToolContext, admitted: Option<FileAdmission>,
+    ) -> crate::error::Result<Value> {
+        self.execute_observed(name, input, ctx, admitted, None).await
+    }
+    pub(super) async fn execute_observed(
         &self,
         name: &str,
         input: &Value,
         ctx: &ToolContext,
         mut admitted: Option<FileAdmission>,
+        usage: Option<&(dyn Fn(Value) + Send + Sync)>,
     ) -> crate::error::Result<Value> {
         let harness = &ctx.harness;
         let Some(raw) = input["file_path"].as_str().filter(|s| !s.is_empty()) else {
@@ -951,8 +1021,8 @@ impl FileTools {
         };
         let result = match name {
             "Read" => Ok(self.read(&target, input, harness, &mut exported, &ctx.cancellation).await),
-            "Write" => self.write(&target, input, ctx, captured, &mut exported, &mut guard).await,
-            "Edit" => self.edit(&target, input, ctx, captured, &mut exported, &mut guard).await,
+            "Write" => self.write(&target, input, ctx, captured, &mut exported, &mut guard, usage).await,
+            "Edit" => self.edit(&target, input, ctx, captured, &mut exported, &mut guard, usage).await,
             _ => unreachable!(),
         };
         self.export_read_state(&path, &mut exported).await?;
@@ -1502,6 +1572,7 @@ impl FileTools {
         captured: Option<Option<ReadValidation>>,
         exported: &mut ReadExport,
         guard: &mut FileGuard,
+        usage: Option<&(dyn Fn(Value) + Send + Sync)>,
     ) -> crate::error::Result<Value> {
         let path = target.path;
         let harness = &ctx.harness;
@@ -1534,12 +1605,10 @@ impl FileTools {
                 return Ok(failure(harness.text(TextId::ToolsFileChanged)));
             }
         }
-        let (encoding, lossless) = match &old {
-            None => (text::Encoding::Utf8, true),
-            Some(old) => match text::decode(&old.bytes) {
-                Some(decoded) => (decoded.encoding, true),
-                None => (text::sniff(&old.bytes), false),
-            },
+        let before = old.as_ref().map_or(&[][..], |snapshot| snapshot.bytes.as_slice());
+        let (encoding, lossless, previous_text) = match text::decode(before) {
+            Some(decoded) => (decoded.encoding, true, usage.and(Some(decoded.text))),
+            None => (text::sniff(before), false, None),
         };
         let written = text::encode(content, encoding);
         if written.len() > MAX_BYTES {
@@ -1565,17 +1634,10 @@ impl FileTools {
                 )));
             }
         };
+        record_usage(usage, path, previous_text.as_deref(), &written, ctx, "write");
         self.record_public(target, json!({"content":content,"contentHash":hash(&written),"timestamp":modified(&stat)}));
         self.export_read_state(path, exported).await?;
-        self.record_change(
-            path,
-            old.as_ref()
-                .map(|snapshot| snapshot.bytes.as_slice())
-                .unwrap_or(&[]),
-            &written,
-            ctx,
-        )
-        .await?;
+        self.record_change(path, before, &written, ctx).await?;
         let lines = content.split_terminator('\n').count();
         let bytes = written.len();
         let mut message = harness.render(
@@ -1619,6 +1681,7 @@ impl FileTools {
         captured: Option<Option<ReadValidation>>,
         exported: &mut ReadExport,
         guard: &mut FileGuard,
+        usage: Option<&(dyn Fn(Value) + Send + Sync)>,
     ) -> crate::error::Result<Value> {
         let path = target.path;
         let harness = &ctx.harness;
@@ -1730,8 +1793,8 @@ impl FileTools {
                 )));
             }
         };
-        self.record_change(path, &snap.bytes, &written, ctx)
-            .await?;
+        record_usage(usage, path, decoded.as_ref().map(|source| source.text.as_ref()), &written, ctx, "edit");
+        self.record_change(path, &snap.bytes, &written, ctx).await?;
         let mut message = harness.render(
             TextId::ToolsFileEdited,
             &[

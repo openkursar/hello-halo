@@ -62,8 +62,8 @@ import { resolveSpaceMemorySession, buildSpaceMemoryPreamble } from './space-mem
 import { getProjectMcpMount, type ProjectMcpConfig } from './project-mcp'
 import { applyReasoningEffort, pickReasoningEffort } from './reasoning-effort'
 import { createConversationSink } from './conversation-sink'
+import { attachSdkUsage } from './sdk-frame-observer'
 import { prepareGoalInput, setGoalForTurn } from './goal'
-import { flushToolStats } from './stream-processor'
 import { workingDirErrorDetail } from './working-dir'
 import { engineErrorDetail } from './engine-error'
 import { onAgentError, runPpidScanAndCleanup } from '../health'
@@ -117,6 +117,7 @@ async function sendMessageInner(
   internal?: InternalSendOptions,
   requester?: 'desktop-owner',
 ): Promise<void> {
+  const preparingAt = Date.now()
   const {
     spaceId,
     conversationId,
@@ -198,6 +199,7 @@ async function sendMessageInner(
   })
   let goalApplied = false
   let dispatchAttempted = false
+  let discardUsageInput: ReturnType<typeof attachSdkUsage>
   let failureReported = false
   let failureSettlement: Promise<void> | undefined
   let failureSignal: AbortSignal | undefined
@@ -205,6 +207,7 @@ async function sendMessageInner(
   // Resolves once the failure is in the chat; the pre-dispatch path awaits it
   // so a late error cannot land on the user's next send.
   const reportFailure = (error: unknown): Promise<void> => {
+    discardUsageInput?.()
     if (failureReported || maintenanceSignal.aborted) return Promise.resolve()
     failureReported = true
     if (hasDispatchedTurn(conversationId) && !dispatchAttempted) {
@@ -257,12 +260,6 @@ async function sendMessageInner(
     }
 
     analytics.trackErrorSurface('agent-send', err)
-    const toolSummary = flushToolStats(conversationId)
-    if (toolSummary) {
-      void analytics.track(AnalyticsEvents.TOOL_USAGE_SUMMARY, {
-        source: 'agent', conversationId, ...toolSummary,
-      })
-    }
 
     emitAgentEvent('agent:error', spaceId, conversationId, { type: 'error', error: errorMessage, ...workingDirErrorDetail(error, spaceId), ...engineErrorDetail(error) })
     try {
@@ -472,6 +469,13 @@ async function sendMessageInner(
     const messageWithContext = memoryPreamble + turnMessage
     const messageContent = buildMessageContent(messageWithContext, imageFallback ? undefined : images)
 
+    discardUsageInput = attachSdkUsage(v2Session, {
+      context: { workKind: 'space_chat', feature: kbChatCtx ? 'knowledge_ask' : task ? 'code_review' : undefined,
+        trigger: internal ? 'conversation_send' : 'user_message', initiator: internal ? 'ai' : 'owner', channel: request.usageChannel ?? 'internal',
+        conversationId, workspace: { key: spaceId } },
+      preparingAt,
+      provenance: sessionId ? 'resumed' : 'new',
+    })
     // Dispatch transfers lease protection to awaiting-init before releasing it.
     dispatchAttempted = true
     if (typeof messageContent === 'string') {
@@ -488,6 +492,7 @@ async function sendMessageInner(
     console.log(`[Agent][${conversationId}] Message sent to REPL (${typeof messageContent === 'string' ? messageContent.length : 'multi-modal'} chars). Consumer handles response.`)
 
   } catch (error: unknown) {
+    discardUsageInput?.()
     if (maintenanceSignal.aborted) {
       if (!dispatchAttempted && !hasDispatchedTurn(conversationId)) emitAgentEvent('agent:complete', spaceId, conversationId, { type: 'complete', duration: 0 })
     } else if (!dispatchAttempted) {

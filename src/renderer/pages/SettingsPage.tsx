@@ -4,6 +4,7 @@
  */
 
 import { useState, useCallback, useEffect } from 'react'
+import { UsageSection } from '../components/settings/UsageSection'
 import { useAppStore } from '../stores/app.store'
 import { api } from '../api'
 import type { HaloConfig } from '../types'
@@ -43,18 +44,27 @@ export function SettingsPage() {
 
   // Active navigation section (click-only, no scroll spy - standard settings page behavior)
   const settingsFocus = useAppStore(state => state.settingsFocus)
-  const focusSection = settingsFocus === 'proxy' ? 'system' : settingsFocus === 'work-mailbox' ? 'message-channels' : 'advanced'
-  const [activeSection, setActiveSection] = useState(settingsFocus && !isRemoteMode ? focusSection : 'ai-model')
+  const focusSection = settingsFocus === 'usage' ? 'usage' : settingsFocus === 'proxy' ? 'system' : settingsFocus === 'work-mailbox' ? 'message-channels' : 'advanced'
+  const canFocus = !!settingsFocus && (!isRemoteMode || settingsFocus === 'usage')
+  const [activeSection, setActiveSection] = useState(canFocus ? focusSection : 'ai-model')
   useEffect(() => {
     if (!settingsFocus) return
+    if (settingsFocus === 'usage') {
+      const frame = requestAnimationFrame(() => {
+        setActiveSection(focusSection)
+        document.getElementById(focusSection)?.scrollIntoView({ behavior: 'instant', block: 'center' })
+        useAppStore.getState().clearSettingsFocus()
+      })
+      return () => cancelAnimationFrame(frame)
+    }
     if (settingsFocus === 'team-turn-timeout' && showNodeSettings) {
       setActiveSection('advanced')
       const input = document.getElementById('team-turn-timeout')
       input?.focus({ preventScroll: true })
       input?.scrollIntoView({ block: 'center' })
-    } else if (!isRemoteMode) scrollToSection(focusSection)
+    } else if (canFocus) scrollToSection(focusSection)
     useAppStore.getState().clearSettingsFocus()
-  }, [settingsFocus, focusSection, isRemoteMode, showNodeSettings])
+  }, [settingsFocus, focusSection, canFocus, showNodeSettings])
 
   // Handle navigation click
   const handleNavClick = useCallback((sectionId: string) => {
@@ -136,6 +146,7 @@ export function SettingsPage() {
 
               {/* Recommend Section */}
               <RecommendSection />
+              <UsageSection />
 
               {/* About Section */}
               <AboutSection />

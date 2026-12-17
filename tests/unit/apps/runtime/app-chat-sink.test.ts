@@ -133,9 +133,13 @@ describe('how a turn ended, as its record keeps it', () => {
     const sink = makeSink()
     let expired = false
     const round = sink.beginRound({ readTeamTurnTimeoutMs: () => expired ? 300_000 : undefined })
-    sink.onTurnStart()
+    const linkReply = vi.fn()
+    writeEvent.mockReturnValue(true)
+    sink.onTurnStart({ linkReply, deliveryKey: {} })
     sink.onRawMessage({ type: 'system', subtype: 'init' })
+    expect(sink.turnTermination()).toBeUndefined()
     expired = true
+    expect(sink.turnTermination()).toBe('deadline')
     const content = mode === 'empty interrupt' ? '' : 'partial answer'
     const result = makeResult({ finalContent: content, hasMeaningfulContent: !!content, wasAborted: true, stopReason: 'internal' })
     if (mode === 'retirement') { sink.onConsumerStopped(result); await expect(round.done).rejects.toThrow() }
@@ -148,6 +152,8 @@ describe('how a turn ended, as its record keeps it', () => {
     const rows = convertEventsToMessages(writeEvent.mock.calls.map(([event]) => event as StoredEvent))
     expect(rows).toHaveLength(2)
     expect(rows[0]).toMatchObject({ content, error: 'This team member reached the time limit for one turn.', metadata: { teamTurnTimeoutMs: 300_000 } })
+    expect(linkReply.mock.calls).toEqual([[rows[0].metadata?.usageReplyId]])
+    expect(rows[0].metadata?.usageReplyId).toMatch(/^reply-/)
     expect(rows[1].metadata?.teamTurnTimeoutMs).toBeUndefined()
     expect(rows[1].error).toContain('session ended')
   })
@@ -162,6 +168,20 @@ describe('how a turn ended, as its record keeps it', () => {
     expect(writeEvent).toHaveBeenCalledTimes(1)
     const rows = convertEventsToMessages(writeEvent.mock.calls.map(([event]) => event as StoredEvent))
     expect(rows).toMatchObject([{ content: '', metadata: { teamTurnTimeoutMs: 300_000 } }])
+  })
+
+  it('persists the engine context with the member result, without a second write or a ledger', () => {
+    const key = 'app-chat:app-1:team:team-1:epoch-1'
+    const sink = bindAppChatEngine(makeSink(key), { spacePath: '/tmp/space', appId: 'app-1', runId: 'member-run', engineId: 'halo', expected: {} })
+    const context = { inputTokens: 53, outputTokens: 8, cacheReadTokens: 4, cacheCreationTokens: 1, contextWindow: 2400, totalCostUsd: 0.2 }
+    const result = { type: 'result', result: 'Done', usage: { input_tokens: 190 }, modelUsage: {} }
+    writeEvent.mockClear()
+    sink.onTurnStart?.()
+    sink.onRawMessage?.(result, context)
+    sink.onTurnComplete(makeResult({ tokenUsage: context }))
+    expect(writeEvent.mock.calls.map(([event]) => event)).toEqual([{ ...result, _contextUsage: context }])
+    expect(convertEventsToMessages(writeEvent.mock.calls.map(([event]) => event as StoredEvent))).toMatchObject([{ content: 'Done', tokenUsage: context }])
+    disposeAppChatSink(key)
   })
 
   it('writes the ending of a reply that was stopped with the words it had shown, and nothing for one that finished', () => {
@@ -488,6 +508,30 @@ describe('app-chat sink turn ownership', () => {
     expect(hasActiveAppChatRound(IM_KEY)).toBe(false)
     expect(onReply).not.toHaveBeenCalled()
     expect(pushToChat).not.toHaveBeenCalled()
+  })
+
+  it('links a persisted partial checkpoint with no preceding assistant aggregate to its own turn', () => {
+    const sink = makeSink()
+    const linkUsage = vi.fn()
+    writeEvent.mockReturnValueOnce(true)
+    sink.onTurnStart({ linkReply: linkUsage, deliveryKey: {} })
+    sink.onConsumerStopped(makeResult({ finalContent: 'Received partial reply' }))
+    const checkpoint = writeEvent.mock.calls.at(-1)?.[0]
+    expect(checkpoint).toMatchObject({ type: 'turn_snapshot', _replyId: expect.stringMatching(/^reply-/) })
+    expect(linkUsage.mock.calls).toEqual([[checkpoint?._replyId]])
+    expect(convertEventsToMessages([checkpoint as StoredEvent]).find(message => message.role === 'assistant')).toMatchObject({
+      id: 'session-msg-1', metadata: { usageReplyId: checkpoint?._replyId },
+    })
+  })
+
+  it('does not link usage to a partial checkpoint when its append fails', () => {
+    const sink = makeSink()
+    const linkUsage = vi.fn()
+    writeEvent.mockReturnValueOnce(false)
+    sink.onTurnStart({ linkReply: linkUsage, deliveryKey: {} })
+    sink.onConsumerStopped(makeResult({ finalContent: 'Unsaved partial reply' }))
+    expect(writeEvent.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'turn_snapshot' })
+    expect(linkUsage).not.toHaveBeenCalled()
   })
 
   it('rejects a failed turn even when its partial checkpoint cannot be written', async () => {
@@ -1043,6 +1087,8 @@ describe('app-chat sink escalation cut', () => {
     sink.onTurnStart()
     const joined = sink.observeLiveTurn({ onReply: joinedReply })
     askAndCut(sink)
+    expect(sink.turnTermination('internal')).toBe('question_delivered')
+    expect(sink.turnTermination('user')).toBeUndefined()
     sink.onTurnComplete(makeResult({ hasMeaningfulContent: false, ...engineStopReport }))
 
     await expect(round.done).resolves.toBeUndefined()

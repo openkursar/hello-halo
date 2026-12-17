@@ -130,6 +130,22 @@ describe('tool settlement', () => {
     expect(content).toContain('RECOVER: /tmp/output.txt');
   });
 
+  it('continues the output hook while the consumer holds the usage receipt', async () => {
+    const hooked = deferred();
+    const cfg = config();
+    cfg.usageEvents = true;
+    cfg.hooks = { PostToolUse: [{ hooks: [async () => { hooked.resolve(); return {}; }] }] };
+    const execute = vi.fn(async () => ({ content: 'Change saved.', isError: false }));
+    const messages: SDKMessage[] = [];
+    for await (const frame of queryLoop(cfg, providerFor(['work']).provider, [tool('work', execute)], 'Save once.')) {
+      messages.push(frame);
+      if (frame.type === 'system' && frame.subtype === 'tool_outcome') await hooked.promise;
+    }
+    expect(messages.filter(frame => frame.type === 'system' && frame.subtype === 'tool_outcome')).toHaveLength(1);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(results(messages)).toEqual([expect.objectContaining({ content: 'Change saved.' })]);
+  }, 2000);
+
   it('retains the successful operation when its output hook is interrupted', async () => {
     const controller = new AbortController();
     const ready = deferred();

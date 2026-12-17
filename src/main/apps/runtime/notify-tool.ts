@@ -25,6 +25,7 @@ import { randomUUID } from 'crypto'
 import { tool, createSdkMcpServer } from '../../services/agent/resolved-sdk'
 import { sendToChannel, getEnabledChannels } from '../../services/notify-channels'
 import { getConfig } from '../../foundation/config.service'
+import { startUsageDelivery, type UsageContext } from '../../services/usage'
 import { getActiveImChannelManager } from './im-channels'
 import { FileExportGate, FileExportDeniedError } from './file-export-gate'
 import { getPendingRelayStore, type RelaySubject } from './pending-relays'
@@ -69,6 +70,7 @@ export interface NotifyToolContext {
   appId: string
   appName: string
   runId: string
+  usage?: UsageContext
   /** IM sessions available for notify_bot (all sessions for this app) */
   imSessions?: ImSessionRecord[]
   /** Whether the im-push permission is granted for this app */
@@ -182,6 +184,7 @@ function buildNotifyChannelTool(context: NotifyToolContext) {
         )
       }
 
+      const delivery = context.usage && startUsageDelivery(context.usage, channelType)
       try {
         const result = await sendToChannel(channelType, channelsConfig, {
           title: input.title,
@@ -191,6 +194,7 @@ function buildNotifyChannelTool(context: NotifyToolContext) {
           timestamp: Date.now(),
         })
 
+        delivery?.(result.success ? 'accepted' : 'failed')
         if (result.success) {
           console.log(`[Runtime][${runTag}] Notification sent successfully via ${input.channel}`)
           return textResult(`Notification sent successfully via ${input.channel}.`)
@@ -199,6 +203,7 @@ function buildNotifyChannelTool(context: NotifyToolContext) {
           return textResult(`Failed to send notification via ${input.channel}: ${result.error}`, true)
         }
       } catch (err) {
+        delivery?.('failed')
         const errMsg = err instanceof Error ? err.message : String(err)
         console.error(`[Runtime][${runTag}] Notification error:`, err)
         return textResult(`Error sending notification via ${input.channel}: ${errMsg}`, true)
@@ -414,8 +419,10 @@ function buildNotifyBotTool(context: NotifyToolContext) {
 
       // Send text message
       if (input.message) {
+        const delivery = context.usage && startUsageDelivery(context.usage, 'im')
         try {
           const sent = instance.pushToChat(chatId, input.message, session.chatType)
+          delivery?.(sent ? 'accepted' : 'failed')
           if (sent) {
             const contactName = getImSessionDisplayName(session)
             console.log(`[Runtime][${runTag}] Bot message sent to "${contactName}" (${chatId})`)
@@ -426,6 +433,7 @@ function buildNotifyBotTool(context: NotifyToolContext) {
             return textResult(`Failed to send message to "${chatId}". The channel returned false.`, true)
           }
         } catch (err) {
+          delivery?.('failed')
           const errMsg = err instanceof Error ? err.message : String(err)
           console.error(`[Runtime][${runTag}] Bot message error:`, err)
           return textResult(`Error sending message: ${errMsg}`, true)
@@ -463,10 +471,12 @@ function buildNotifyBotTool(context: NotifyToolContext) {
         const file = input.filename
           ? { ...sanctioned, displayName: input.filename }
           : sanctioned
+        const delivery = context.usage && startUsageDelivery(context.usage, 'im')
         try {
           const sent = await instance.fileCapability.sendFile(
             chatId, file, session.chatType
           )
+          delivery?.(sent ? 'accepted' : 'failed')
           if (sent) {
             const contactName = getImSessionDisplayName(session)
             console.log(`[Runtime][${runTag}] Bot file sent to "${contactName}": ${file.displayName}`)
@@ -477,6 +487,7 @@ function buildNotifyBotTool(context: NotifyToolContext) {
             return errorWithContext(`failed to send file to "${chatId}". The channel returned false.`)
           }
         } catch (err) {
+          delivery?.('failed')
           const errMsg = err instanceof Error ? err.message : String(err)
           console.error(`[Runtime][${runTag}] Bot file send error:`, err)
           return errorWithContext(`error sending file: ${errMsg}`)

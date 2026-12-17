@@ -18,12 +18,12 @@ import { createTeamFolders } from './team-folder'
 import { createWorkMembership, createWorkReachability } from './membership'
 import type { TeamFolders } from './team-folder'
 import type { NoteTurnEndedInput } from './turn-report'
-import type { TeamChecks } from './checks'
+import type { TeamChecks, TeamChecksDeps } from './checks'
 import type { BoardDigest } from './board-digest'
 import type { BoardArchive } from './board-archive'
-import type { Orchestration, OrchestrationSessionDeps } from './orchestration'
+import type { Orchestration, OrchestrationDeps, OrchestrationSessionDeps } from './orchestration'
 import type { MessageBus, TurnCompletion, CircuitLimits, TeamDeliveryHooks } from './message-bus'
-import type { Blackboard, BlackboardWriteRecord } from './blackboard'
+import type { Blackboard, BlackboardDeps, BlackboardWriteRecord } from './blackboard'
 import type { TeamPromptContext } from './team-prompt'
 import type { ReadTeamArtifact } from './artifact-read'
 import type { ReadTeamMemberRecord } from './member-record'
@@ -337,6 +337,7 @@ export interface CreateTeamRuntimeDeps {
    * Notification-only; absent → no replication.
    */
   onBlackboardWrite?: (record: BlackboardWriteRecord) => void
+  onTaskChanged?: BlackboardDeps['onTaskChanged']
   /**
    * Location-aware blackboard decorator: wraps the kernel blackboard so writes
    * for a JOINED (shadow) office are routed to the authority as `blackboard-write`
@@ -399,6 +400,8 @@ export interface CreateTeamRuntimeDeps {
    * and run history converge office-wide (P0-1). Absent → no replication.
    */
   onEpochMutation?: (epoch: TeamEpoch) => void
+  onRunAccepted?: OrchestrationDeps['onRunAccepted']
+  onEpochEnded?: OrchestrationDeps['onEpochEnded']
   /** Resolve pending decisions after the task's local sessions have stopped. */
   onTaskClosed?: (teamId: string, epochId: string) => void
   /**
@@ -431,6 +434,7 @@ export interface CreateTeamRuntimeDeps {
   publishCheck?: (change: { op: 'upsert' | 'delete'; check: TeamCheck }) => void
   /** A team's periodic checks changed → refresh any open board. */
   onChecksChanged?: (teamId: string) => void
+  onCheckDueDecision?: TeamChecksDeps['onDueDecision']
   /**
    * Deliver team traffic addressed to a SPACE COORDINATOR into its space
    * conversation (bootstrap wires it to conversation-interop's external
@@ -527,6 +531,8 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     onMemberWorkChanged: deps.onMemberWorkChanged,
     onMemberProfileChanged: deps.onMemberProfileChanged,
     onEpochMutation: deps.onEpochMutation,
+    onRunAccepted: deps.onRunAccepted,
+    onEpochEnded: deps.onEpochEnded,
     hasPendingEscalation: deps.hasPendingEscalation,
     hasPendingTurnReports: (_teamId, epochId) => turnReport.hasPendingEpoch(epochId),
     onTaskClosed: deps.onTaskClosed,
@@ -555,6 +561,7 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     store,
     scheduler: deps.scheduler ?? null,
     wake: (params) => orchestration!.wakeForCheck(params),
+    onDueDecision: deps.onCheckDueDecision,
     ...(deps.publishCheck ? { publish: deps.publishCheck } : {}),
     ...(deps.onChecksChanged ? { onChanged: deps.onChecksChanged } : {}),
     ...(deps.checkMemberReachable ? { isReachable: deps.checkMemberReachable } : {}),
@@ -578,6 +585,7 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     ...(deps.checkMemberReachable ? { getMemberReachable: deps.checkMemberReachable } : {}),
     getChecks: (teamId, epochId) => checks!.viewForEpoch(teamId, epochId),
     onWrite: deps.onBlackboardWrite,
+    onTaskChanged: deps.onTaskChanged,
   })
   // The location-aware decorator (if injected) routes shadow-office writes to the
   // authority; the authority's own runtime gets the kernel blackboard unwrapped.
@@ -959,6 +967,7 @@ export function releaseTeamMailOnTurnStart(): () => void {
 }
 
 export { buildTeamSessionKey }
+export { createTeamUsageObservers } from './usage'
 export type { DeliverToSpaceConversation, CoordinatorDeliveryRequest } from './space-coordinator'
 export type { Orchestration, OrchestrationSessionDeps } from './orchestration'
 export type { Blackboard, BlackboardWriteRecord } from './blackboard'

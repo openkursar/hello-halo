@@ -134,6 +134,17 @@ describe('schema guard', () => {
       expect(existsSync(join(dir, taken[0]))).toBe(true)
     })
 
+    it('skips snapshots only for migrations explicitly opting out', () => {
+      const db = manager.getAppDatabase()
+      manager.runMigrations(db, 'usage', migrationsUpTo(1))
+      manager.runMigrations(db, 'usage', migrationsUpTo(2), { snapshotBeforeMigration: false })
+      expect(snapshots()).toHaveLength(0)
+      expect(db.prepare('SELECT 1 FROM t2').all()).toEqual([])
+
+      manager.runMigrations(db, 'usage', migrationsUpTo(3))
+      expect(snapshots()).toHaveLength(1)
+    })
+
     it('takes one snapshot per run, not one per namespace', () => {
       const first = manager.getAppDatabase()
       manager.runMigrations(first, 'alpha', migrationsUpTo(1))

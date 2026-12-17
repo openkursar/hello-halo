@@ -12,6 +12,7 @@ import {
 } from './base-stream-handler'
 import { safeJsonParse } from '../utils'
 import { normalizeOpenAIUsage } from '../converters/response/usage'
+import type { UsageDispatch } from '../server/usage-dispatch'
 import type { AnthropicStopReason } from '../types'
 
 // Event types from OpenAI Responses API
@@ -47,6 +48,7 @@ export class OpenAIResponsesStreamHandler extends BaseStreamHandler {
    */
   async processStream(stream: unknown): Promise<void> {
     if (!stream) {
+      this.dispatch?.fail('empty_stream')
       this.writer.sendError(502, 'api_error', 'Empty stream from provider')
       return
     }
@@ -98,6 +100,9 @@ export class OpenAIResponsesStreamHandler extends BaseStreamHandler {
   private processEvent(event: any): void {
     const eventType: ResponsesEventType = event.type || event.event || ''
     const responseObj = event.response || event
+    if (this.dispatch && (responseObj.usage || (responseObj.model && responseObj.model !== this.state.model))) {
+      this.dispatch.observe(responseObj.model, responseObj.usage)
+    }
 
     // Update model from response
     if (responseObj.model) {
@@ -333,8 +338,9 @@ export async function streamOpenAIResponsesToAnthropic(
   res: ExpressResponse,
   model?: string,
   debug = false,
-  estimateInputTokens?: () => Promise<number>
+  estimateInputTokens?: () => Promise<number>,
+  dispatch?: UsageDispatch
 ): Promise<void> {
-  const handler = new OpenAIResponsesStreamHandler(res, { model, debug, estimateInputTokens })
+  const handler = new OpenAIResponsesStreamHandler(res, { model, debug, estimateInputTokens, dispatch })
   await handler.processStream(stream)
 }

@@ -14,9 +14,17 @@ describe('analytics channel policy', () => {
     expect(telemetry.purposes).toEqual(['product', 'diagnostic'])
   })
 
-  it('leaves existing product events untouched', () => {
+  it('keeps existing run identifiers but withholds private telemetry dimensions from product channels', () => {
     const ga = new GAProvider({ measurementId: 'G-TEST', apiSecret: 'secret' })
-    const event = { name: 'app.run.started', properties: { appId: 'app-1', runId: 'run-1' }, timestamp: 1 }
-    expect(ga.project!(event)).toBe(event)
+    const baidu = new BaiduProvider({ siteId: 'site' })
+    const properties = { appId: 'app-1', runId: 'run-1' }
+    for (const channel of [ga, baidu]) {
+      expect(channel.project!({ name: 'app.run.started', properties: {
+        ...properties, specId: 'name', eventId: 'receipt', activityId: 'activity', startedAt: 10,
+      }, timestamp: 1 })).toEqual({ name: 'app.run.started', properties, timestamp: 1 })
+      expect(channel.project!({ name: 'mcp.connect', properties: { scene: 'probe' } })).toBeNull()
+      expect(channel.project!({ name: 'mcp.connect', properties: { scene: 'test', status: 'connected', mcpId: 'private' } })?.properties)
+        .toEqual({ status: 'connected' })
+    }
   })
 })

@@ -53,6 +53,7 @@ import {
 
 interface MessageItemProps {
   message: Message
+  usageConversationId?: string
   previousCost?: number  // Previous message's cumulative cost
   hideThoughts?: boolean
   isInContainer?: boolean
@@ -259,7 +260,7 @@ function ThoughtItem({ thought }: { thought: Thought }) {
   )
 }
 
-export const MessageItem = memo(function MessageItem({ message, previousCost = 0, hideThoughts = false, isInContainer = false, isWorking = false, isWaitingMore = false, hideBrowserLiveView = false, hideTerminalOpen = false, allowViewChanges = false, actionsOnHover = false, hideEnding = false }: MessageItemProps) {
+export const MessageItem = memo(function MessageItem({ message, usageConversationId, previousCost = 0, hideThoughts = false, isInContainer = false, isWorking = false, isWaitingMore = false, hideBrowserLiveView = false, hideTerminalOpen = false, allowViewChanges = false, actionsOnHover = false, hideEnding = false }: MessageItemProps) {
   const isUser = message.role === 'user'
   const isStreaming = (message as any).isStreaming
   const [copied, setCopied] = useState(false)
@@ -345,16 +346,43 @@ export const MessageItem = memo(function MessageItem({ message, previousCost = 0
       }))
   }, [message.thoughts])
 
-  // Error-only message (no content): render standalone error block without bubble wrapper.
-  // Treat whitespace-only content as empty — the empty-response repair placeholder
-  // (a single space) must not mask the error block behind a blank bubble.
   const timeoutMs = !isUser ? readTeamTurnTimeoutMs(message.metadata?.teamTurnTimeoutMs) : undefined
-  const isErrorOnly = !isUser && !message.content?.trim() && (!!message.error || !!timeoutMs) && !isWorking
+  const hasAnswer = !!message.content?.trim()
+  const ending = !isUser && !timeoutMs && !hideEnding && message.metadata?.ending
+    ? <ReplyEndingNote ending={message.metadata.ending} hasAnswer={hasAnswer} />
+    : null
+  const replyActions = message.role === 'assistant' && message.source !== 'push'
+    && !isWorking && !isStreaming && !message.id.startsWith('pending-')
+    && (hasAnswer || (!message.teamReplyPending && (message.error || message.tokenUsage || usageConversationId))) && (
+      <div className={`flex items-center mt-1 ${actionsOnHover ? 'opacity-0 pointer-events-none transition-opacity group-hover/reply:opacity-100 group-hover/reply:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto' : ''}`}>
+        {hasAnswer && (
+          <button
+            onClick={handleCopyMessage}
+            className="flex items-center gap-1.5 -ml-1.5 h-6 px-2 text-xs text-faint-foreground
+              hover:text-foreground transition-colors"
+            title={t('Copy message')}
+          >
+            {copied ? (
+              <>
+                <Check size={14} className="text-green-400" />
+                <span className="text-green-400">{t('Copied')}</span>
+              </>
+            ) : (
+              <Copy size={14} />
+            )}
+          </button>
+        )}
+        {!message.teamReplyPending && <TokenUsageIndicator tokenUsage={message.tokenUsage} previousCost={previousCost} conversationId={usageConversationId} messageId={message.metadata?.usageReplyId ?? message.id} />}
+      </div>
+    )
 
-  // Message bubble content
-  const bubble = isErrorOnly ? (
-    <div className={`${!isInContainer ? 'w-[85%]' : 'w-full'}`}>
-      {timeoutMs ? <TeamTurnNotice timeoutMs={timeoutMs} /> : <TurnErrorBubble error={message.error ?? ''} />}
+  // Keep a standalone error (including the legacy whitespace placeholder) and avoid a blank bubble after work-only replies.
+  const standalone = !isUser && !hasAnswer && !isWorking && (timeoutMs || message.error || (!isStreaming && hideThoughts))
+  const bubble = standalone ? (
+    <div className={isInContainer ? 'w-full' : 'w-[85%]'}>
+      {timeoutMs ? <TeamTurnNotice timeoutMs={timeoutMs} /> : message.error && <TurnErrorBubble error={message.error} />}
+      {ending}
+      {replyActions}
     </div>
   ) : (
     <div
@@ -405,9 +433,7 @@ export const MessageItem = memo(function MessageItem({ message, previousCost = 0
         <SourceChips sources={message.sources} />
       )}
 
-      {!isUser && !timeoutMs && !hideEnding && message.metadata?.ending && (
-        <ReplyEndingNote ending={message.metadata.ending} hasAnswer={!!message.content?.trim()} />
-      )}
+      {ending}
 
       {timeoutMs ? <TeamTurnNotice timeoutMs={timeoutMs} />
         : !isUser && message.error && <TurnErrorBubble error={message.error} inline />}
@@ -471,32 +497,7 @@ export const MessageItem = memo(function MessageItem({ message, previousCost = 0
         />
       )}
 
-      {/* Copy button + token usage - only for completed assistant messages with tokenUsage.
-          The icon sits on the reply's left edge, so the button is pulled left by its own
-          padding; a hover fill would then hang outside that edge, hence colour only.
-          Revealed on hover only where a pointer can hover: touch keeps it in view, and the
-          hidden state takes no pointer so a tap on empty space cannot copy. */}
-      {!isUser && !isWorking && message.tokenUsage && (
-        <div className={`flex items-center mt-1 ${actionsOnHover ? 'opacity-0 pointer-events-none transition-opacity group-hover/reply:opacity-100 group-hover/reply:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto' : ''}`}>
-          <button
-            onClick={handleCopyMessage}
-            className="flex items-center gap-1.5 -ml-1.5 h-6 px-2 text-xs text-faint-foreground
-              hover:text-foreground transition-colors"
-            title={t('Copy message')}
-          >
-            {copied ? (
-              <>
-                <Check size={14} className="text-green-400" />
-                <span className="text-green-400">{t('Copied')}</span>
-              </>
-            ) : (
-              <Copy size={14} />
-            )}
-          </button>
-
-          <TokenUsageIndicator tokenUsage={message.tokenUsage} previousCost={previousCost} />
-        </div>
-      )}
+      {replyActions}
     </div>
   )
 

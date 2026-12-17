@@ -39,6 +39,7 @@ export const AnalyticsEvents = {
   APP_RUN_STARTED: 'app.run.started',
   APP_RUN_COMPLETED: 'app.run.completed',
   APP_RUN_FAILED: 'app.run.failed',
+  APP_RUN_CANCELLED: 'app.run.cancelled',
   APP_RUN_REPLAY: 'app.run.replay',           // Startup catch-up batch
   INSTALLED_APPS_SNAPSHOT: 'installed_apps.snapshot', // Startup full snapshot
 
@@ -62,9 +63,25 @@ export const AnalyticsEvents = {
   SETTINGS_MODEL_SWITCH: 'settings.model_switch',
 
   // ── Telemetry: model + tool observability ─────────────────────────
-  LLM_INVOCATION: 'llm.invocation',           // Each model call (per turn)
-  TOOL_USAGE_SUMMARY: 'tool.usage_summary',   // Aggregated tool stats per agent-complete
-  MCP_CONNECT: 'mcp.connect',                 // Per-server connection test verdict
+  LLM_INVOCATION: 'llm.invocation',
+  LLM_FALLBACK: 'llm.fallback',
+  CONTEXT_COMPACTION: 'context.compaction',
+  TOOL_CALL: 'tool.call',
+  SKILL_LOAD: 'skill.load',
+  FILE_CHANGE: 'file.change',
+  MCP_CONNECT: 'mcp.connect',
+  ACTIVITY_STARTED: 'activity.started',
+  ACTIVITY_ENDED: 'activity.ended',
+  SEGMENT_ENDED: 'activity.segment.ended',
+  ACTIVITY_INTERVAL: 'activity.interval',
+  TRIGGER_DECISION: 'trigger.decision',
+  DECISION_OPENED: 'decision.opened',
+  DECISION_CLOSED: 'decision.closed',
+  TEAM_TASK_STATUS: 'team.task.status',
+  TEAM_RUN_ENDED: 'team.run.ended',
+  MESSAGE_DELIVERY: 'message.delivery',
+  APP_STATE_CHANGED: 'app.state.changed',
+  USAGE_RECORDING_GAP: 'usage.recording_gap',
   ERROR_SURFACE: 'error.surface',             // Coarse error map (area + errorCode)
 
   // ── Telemetry: team usage reports ─────────────────────────────────

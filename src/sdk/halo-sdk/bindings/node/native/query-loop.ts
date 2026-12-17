@@ -5,11 +5,11 @@ import type { Tool } from '../types/tool.js';
 import { getLogger } from '../utils/logger.js';
 import { AbortError, isAbortError } from '../utils/errors.js';
 import { NativeCallbacks } from './callbacks.js';
-import { callbackError, loadBinding, nativeError, routeNativeLog, stringifyNativeValue, type NativeLoopHandle } from './binding.js';
+import { admitUsageReceipt, callbackError, loadBinding, nativeError, routeNativeLog, stringifyNativeValue, type NativeLoopHandle } from './binding.js';
 import { tokenBudgetHandle, wrapTokenBudget } from './values.js';
 import { toolDiscoveryHandle } from './tool-discovery.js';
 
-interface EventFrame { event: SDKMessage; eventId: string; progress: 'before' | 'after' | 'none'; bytes: number }
+interface EventFrame { event: SDKMessage; eventId?: string; progress: 'before' | 'after' | 'none'; bytes: number }
 
 export async function* queryLoop(config: QueryConfig, provider: LlmProvider, tools: Tool[], initialPrompt: string | Message[], options: QueryLoopOptions = {}): AsyncGenerator<SDKMessage, void, undefined> {
   const callbacks = new NativeCallbacks(); callbacks.bindLoop(config, options);
@@ -71,7 +71,13 @@ export async function* queryLoop(config: QueryConfig, provider: LlmProvider, too
         else if (envelope.kind === 'log') routeNativeLog(envelope.record);
         else if (envelope.kind === 'closed') break;
         else if (envelope.kind === 'error') throw nativeError(new Error(raw));
-        else if (envelope.kind === 'event') {
+        else if (envelope.kind === 'usage') {
+          if (closing) continue;
+          const size = raw.length * 2;
+          if (!admitUsageReceipt(queue.length, bytes + size, receipt.sessionId, envelope.event.subtype)) continue;
+          queue.push({ event: envelope.event, progress: 'none', bytes: size }); bytes += size;
+          wake?.(); wake = undefined;
+        } else if (envelope.kind === 'event') {
           if (closing) { handle.eventConsumed(envelope.eventId, cancelled()); continue; }
           if (envelope.progress === 'before') {
             try { options.onProgress?.(envelope.event); }
@@ -98,6 +104,7 @@ export async function* queryLoop(config: QueryConfig, provider: LlmProvider, too
       const frame = queue.shift();
       if (!frame) { if (ended) return; await new Promise<void>(resolve => { wake = resolve; }); continue; }
       bytes -= frame.bytes; capacity?.(); capacity = undefined;
+      if (!frame.eventId) { yield frame.event; continue; }
       let consumed = false;
       try {
         yield frame.event;
@@ -108,7 +115,7 @@ export async function* queryLoop(config: QueryConfig, provider: LlmProvider, too
     }
   } finally {
     closing = true; abortSignal.removeEventListener('abort', abort); callbacks.abort(); handle.interrupt();
-    for (const frame of queue.splice(0)) handle.eventConsumed(frame.eventId, cancelled());
+    for (const frame of queue.splice(0)) if (frame.eventId) handle.eventConsumed(frame.eventId, cancelled());
     bytes = 0; capacity?.(); capacity = undefined;
     try { await pump; await handle.waitClosed(); }
     finally { handle.close(); await callbacks.close(); }

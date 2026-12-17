@@ -29,6 +29,7 @@ export interface MessageRowProps {
   afterThoughts?: ReactNode
   /** The message to render */
   message: Message
+  usageConversationId?: string
 
   /** Previous assistant message's cumulative cost (for token usage delta display) */
   previousCost?: number
@@ -94,6 +95,7 @@ export interface MessageRowProps {
 
 export const MessageRow = memo(function MessageRow({
   message,
+  usageConversationId,
   afterThoughts,
   previousCost,
   defaultThoughtsExpanded = false,
@@ -203,10 +205,10 @@ export const MessageRow = memo(function MessageRow({
           )}
 
           {afterThoughts && <div className="my-3 space-y-3">{afterThoughts}</div>}
-          {/* Empty tool/thinking output has no bubble; a persisted error still needs its existing error block. */}
-          {(message.content || message.error || message.metadata?.teamTurnTimeoutMs) ? (
+          {(message.content || message.error || message.metadata?.teamTurnTimeoutMs || message.tokenUsage || (usageConversationId && message.source !== 'push')) ? (
             <MessageItem
               message={message}
+              usageConversationId={usageConversationId}
               previousCost={previousCost}
               hideThoughts
               isInContainer
@@ -240,6 +242,7 @@ export const MessageRow = memo(function MessageRow({
             {senderLabel}
             <MessageItem
               message={message}
+              usageConversationId={usageConversationId}
               previousCost={previousCost}
               hideBrowserLiveView={hideBrowserLiveView}
               hideTerminalOpen={hideTerminalOpen}
@@ -262,6 +265,7 @@ export const MessageRow = memo(function MessageRow({
       {isPushedMessage(message) && <PushedMessageLabel via={message.metadata?.pushVia} by={message.metadata?.pushedByName} />}
       <MessageItem
         message={message}
+        usageConversationId={usageConversationId}
         previousCost={previousCost}
         hideBrowserLiveView={hideBrowserLiveView}
         hideTerminalOpen={hideTerminalOpen}

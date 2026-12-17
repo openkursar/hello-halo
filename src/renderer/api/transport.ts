@@ -190,7 +190,8 @@ export function clearAuthToken(): void {
 export async function httpRequest<T>(
   method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH',
   path: string,
-  body?: Record<string, unknown>
+  body?: Record<string, unknown>,
+  options?: { signal?: AbortSignal; readAttachment?: (response: Response) => Promise<T> },
 ): Promise<{ success: boolean; data?: T; error?: string; code?: string }> {
   const token = getAuthToken()
   const baseUrl = getRemoteServerUrl()
@@ -208,7 +209,8 @@ export async function httpRequest<T>(
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {})
       },
-      body: body ? JSON.stringify(body) : undefined
+      body: body ? JSON.stringify(body) : undefined,
+      ...(options?.signal && { signal: options.signal })
     })
 
     // Handle 401 - token expired or invalid
@@ -249,6 +251,7 @@ export async function httpRequest<T>(
     // JSON throws a SyntaxError that says nothing about the cause.
     const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() ?? ''
     if (contentType !== 'application/json' && !/^application\/[^\s/;]+\+json$/.test(contentType)) {
+      if (response.ok && options?.readAttachment) return { success: true, data: await options.readAttachment(response) }
       console.warn(`[HTTP] ${method} ${path.split('?')[0]} - expected JSON, received ${contentType || 'no content type'} (HTTP ${response.status})`)
       return {
         success: false,
@@ -264,6 +267,7 @@ export async function httpRequest<T>(
 
     return data
   } catch (error) {
+    if (options?.signal?.aborted) return { success: false, error: 'Aborted' }
     console.error(`[HTTP] ${method} ${path} - exception:`, error)
     return {
       success: false,
@@ -582,6 +586,7 @@ export function onEvent<T = unknown>(channel: string, callback: (data: T) => voi
       'store:sync-status-changed': 'onStoreSyncStatusChanged',
       'store:upgrade-available': 'onStoreUpgradeAvailable',
       'task:state_changed': 'onTaskStateChanged',
+      'usage:changed': 'onUsageChanged',
     }
 
     const method = methodMap[channel]

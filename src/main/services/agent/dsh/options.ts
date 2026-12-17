@@ -95,7 +95,7 @@ export async function resolveDshOptions(
     backend.pickedReasoningEffort = isReasoningEffortLevel(effort) ? effort : undefined
     backend.reasoningEffort = effort
   }
-  const apiKey = encodeBackendConfig(backend)
+  const apiKey = encodeBackendConfig({ ...backend, usageSessionKey: sdkOptions.usageRouterSessionKey })
 
   // The runtime's DeepSeek adapter defaults to a 256K output cap and a 1M
   // context window — numbers only DeepSeek's own endpoint accepts. Any other

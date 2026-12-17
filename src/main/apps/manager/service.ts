@@ -153,6 +153,7 @@ function hasUpgradeSource(spec: AppSpec): boolean {
 export interface AppManagerDeps {
   /** SQLite store for installed_apps CRUD */
   store: AppManagerStore
+  onDigitalHumansDeleted?: (ids: readonly string[]) => void
 
   /**
    * Resolve a space ID to its filesystem path for skill sync.
@@ -239,6 +240,16 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
         console.error('[AppManager] Uninstall handler error:', error)
       }
     }
+  }
+
+  function notifyDigitalHumansDeleted(ids: readonly string[]): void {
+    try { deps.onDigitalHumansDeleted?.(ids) } catch {
+      console.warn('[AppManager] Permanent removal notification failed', { count: ids.length })
+    }
+  }
+
+  function deleteInstalledRecord(app: InstalledApp): void {
+    if (store.delete(app.id) && app.spec.type === 'automation') notifyDigitalHumansDeleted([app.id])
   }
 
   /** Fire spec-upgraded handlers. Errors are isolated per subscriber. */
@@ -708,8 +719,7 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       unbindAppFromAllKBs(appId)
       getTaskStateService()?.removeAppConversations(appId)
 
-      // Hard-delete the database record
-      store.delete(appId)
+      deleteInstalledRecord(app)
 
       // Purge the work directory
       try {
@@ -1167,7 +1177,7 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       // If there's an uninstalled conflict, hard-delete it first to make room
       if (conflict && conflict.status === 'uninstalled') {
         if (conflict.spec.type === 'skill') throw new AppAlreadyInstalledError(app.specId, newSpaceId)
-        store.delete(conflict.id)
+        deleteInstalledRecord(conflict)
         console.log(
           `[AppManager] Removed stale uninstalled record '${conflict.specId}' (${conflict.id}) to make room for move`
         )
@@ -1572,7 +1582,7 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
     pruneUninstalledApps(retentionMs?: number): number {
       // Default retention: 30 days
       const retention = retentionMs ?? 30 * 24 * 60 * 60 * 1000
-      const pruned = store.pruneUninstalledApps(retention)
+      const pruned = store.pruneUninstalledApps(retention, notifyDigitalHumansDeleted)
 
       if (pruned > 0) {
         console.log(`[AppManager] Pruned ${pruned} stale uninstalled apps (retention: ${retention}ms)`)

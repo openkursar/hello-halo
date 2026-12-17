@@ -85,7 +85,6 @@ vi.mock('../../../../src/main/services/health', () => ({
   onAgentError: vi.fn(),
   runPpidScanAndCleanup: vi.fn(async () => {}),
 }))
-vi.mock('../../../../src/main/services/agent/stream-processor', () => ({ flushToolStats: vi.fn() }))
 vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({ analytics: { track: vi.fn(async () => {}), trackErrorSurface: vi.fn() } }))
 
 

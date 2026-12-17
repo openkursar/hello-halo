@@ -41,6 +41,7 @@ import type { TurnSink } from './turn-sink'
 import { emitAgentEvent } from './events'
 import { createSessionState, consumePendingRebuild, markTurnInitReceived, failPendingSessionTurns, noteSessionMcpStatus } from './session-manager'
 import { endApiRetry } from './api-retry'
+import { captureSdkUsageReply, claimSdkUsageTurn } from './sdk-frame-observer'
 
 // ============================================
 // Types
@@ -101,6 +102,7 @@ interface ConsumerState {
   turnStartedAt: number | null
   /** Lazily reads the acknowledged turn's authoritative stream state. */
   readTurnSnapshot: (() => StreamResult) | null
+  settleUsage?: ReturnType<typeof claimSdkUsageTurn>
   /** Running flag */
   running: boolean
 }
@@ -147,7 +149,10 @@ export function startConsumer(
     try {
       const readSnapshot = state.readTurnSnapshot
       state.readTurnSnapshot = null
-      state.sink.onConsumerStopped?.(state.currentSessionState ? readSnapshot?.() : undefined)
+      const partial = state.currentSessionState ? readSnapshot?.() : undefined
+      state.settleUsage?.(partial?.stopReason || partial?.hasErrorThought ? partial : 'retired', state.sink.turnTermination?.(partial?.stopReason))
+      state.settleUsage = undefined
+      state.sink.onConsumerStopped?.(partial)
     } catch (err) {
       console.error(`[Consumer][${conversationId}] sink.onConsumerStopped failed:`, err)
     }
@@ -262,9 +267,9 @@ async function consumeLoop(v2Session: V2SDKSession, state: ConsumerState): Promi
         ...(state.toolImagesDir ? { toolImagesDir: state.toolImagesDir } : {}),
         callbacks: {
           onSnapshotReady: readSnapshot => { state.readTurnSnapshot = readSnapshot },
-          onRawMessage: (m) => {
-            noteSessionMcpStatus(conversationId, v2Session, m)
-            sink.onRawMessage?.(m)
+          onRawMessage: (message, resultContext) => {
+            noteSessionMcpStatus(conversationId, v2Session, message)
+            sink.onRawMessage?.(message, resultContext)
           },
           acceptsQuietEnd: () => sink.acceptsQuietEnd?.() === true,
           onTurnInit: () => {
@@ -279,7 +284,8 @@ async function consumeLoop(v2Session: V2SDKSession, state: ConsumerState): Promi
             // ownership from turnsAwaitingInit over to currentSessionState.
             markTurnInitReceived(conversationId, sessionState)
 
-            sink.onTurnStart?.()
+            state.settleUsage = claimSdkUsageTurn(v2Session)
+            sink.onTurnStart?.(captureSdkUsageReply(v2Session))
             if (state.consumerAbort.signal.aborted) return
 
             // Notify frontend to transition to generating state
@@ -297,6 +303,8 @@ async function consumeLoop(v2Session: V2SDKSession, state: ConsumerState): Promi
         // Reset empty iteration counter on successful turn
         consecutiveEmptyIterations = 0
 
+        state.settleUsage?.(result, sink.turnTermination?.(result.stopReason))
+        state.settleUsage = undefined
         state.readTurnSnapshot = null
         sink.onTurnComplete(result)
         if (state.consumerAbort.signal.aborted) break
@@ -356,6 +364,8 @@ async function consumeLoop(v2Session: V2SDKSession, state: ConsumerState): Promi
         break // Consumer was stopped, exit cleanly
       }
 
+      state.settleUsage?.('error', sink.turnTermination?.(state.readTurnSnapshot?.().stopReason))
+      state.settleUsage = undefined
       const error = err as Error
       if (!receivedAnyEvent && failPendingSessionTurns(conversationId, error)) break
       console.error(`[Consumer][${conversationId}] Turn error:`, error)

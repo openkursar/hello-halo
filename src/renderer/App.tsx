@@ -47,6 +47,8 @@ import { useWsRecovery } from './hooks/useWsRecovery'
 import type { WsConnectionState } from './api/transport'
 import { useTranslation } from './i18n'
 import type { AgentEventBase, Thought, ToolCall, AgentErrorType, WorkDirIssue, Question, McpServerStatus, AppView } from './types'
+import { closeUsageDashboard, returnFromPersonUsage, useUsageStore } from './stores/usage.store'
+import { backFromUsageOverlay } from './components/usage/usage-overlay'
 import type { SessionInitInfo } from './types/slash-command'
 import type { IngestProgressEvent } from '../shared/types/tlon'
 import type { ToastPayload } from '../shared/types/notification'
@@ -64,6 +66,7 @@ import type { TeamUpdatedEvent, TeamBlackboardEvent, TeamMessageEvent, TeamPrese
 // These pages contain complex components (chat, markdown, code highlighting, etc.)
 const SpacePage = lazy(() => import('./pages/SpacePage').then(m => ({ default: m.SpacePage })))
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })))
+const UsagePage = lazy(() => import('./pages/UsagePage').then(m => ({ default: m.UsagePage })))
 const AppsPage = lazy(() => import('./pages/AppsPage').then(m => ({ default: m.AppsPage })))
 const TlonPage = lazy(() => import('./pages/TlonPage').then(m => ({ default: m.TlonPage })))
 const StorePage = lazy(() => import('./pages/StorePage').then(m => ({ default: m.StorePage })))
@@ -575,7 +578,12 @@ export default function App() {
 
       const listenerPromise = CapApp.addListener('backButton', () => {
         const currentView = useAppStore.getState().view
-        if (currentView === 'settings' || currentView === 'apps' || currentView === 'tlon') {
+        if (backFromUsageOverlay()) return
+        if (currentView === 'usage') {
+          closeUsageDashboard()
+        } else if (currentView === 'apps' && useAppStore.getState().returnTo === 'usage' && useUsageStore.getState().linkedPerson) {
+          returnFromPersonUsage()
+        } else if (currentView === 'settings' || currentView === 'apps' || currentView === 'tlon') {
           useAppStore.getState().navigateBack('space')
         } else if (currentView === 'serverConnect') {
           // Back from add-server → server list (if we have servers)
@@ -1062,6 +1070,8 @@ export default function App() {
         return <SpacePage />
       case 'settings':
         return <SettingsPage />
+      case 'usage':
+        return <UsagePage />
       case 'apps':
         return <AppsPage />
       case 'tlon':
@@ -1126,9 +1136,11 @@ export default function App() {
                 style={{ height: `calc(${MAC_WINDOW_CONTROLS_BAND_PX}px / var(--display-scale, 1))` }}
               />
             )}
-            <div className="flex-1 min-h-0 overflow-hidden">
-              {renderView()}
-            </div>
+            {view === 'usage' ? (
+              <HeaderShell limitedNavigation><div className="min-h-0 flex-1 overflow-hidden">{renderView()}</div></HeaderShell>
+            ) : (
+              <div className="flex-1 min-h-0 overflow-hidden">{renderView()}</div>
+            )}
           </div>
         )}
       </div>

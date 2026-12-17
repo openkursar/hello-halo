@@ -204,7 +204,8 @@ export async function validateApiConnection(params: ValidateApiParams): Promise<
     }
 
     const validate = async () => {
-      session = await createSession(sdkOptions) as ValidationSession
+      const usageContext = { context: { workKind: 'connection_test', feature: 'api_test', trigger: 'manual', initiator: 'owner', channel: 'internal' } }
+      session = await createSession({ ...sdkOptions, usageContext }) as ValidationSession
       if (abortController.signal.aborted) {
         // Creation can finish after the deadline even when the adapter ignores cancellation.
         closeSession()

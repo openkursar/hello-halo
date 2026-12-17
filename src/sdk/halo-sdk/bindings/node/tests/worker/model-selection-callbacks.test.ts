@@ -17,7 +17,7 @@ describe('Worker model preparation callbacks', () => {
     const host = (encoded.options.collaboration as any).modelSelection;
     expect(host.policy).toBe('task');
     expect(host.policyRevision).toBe('policy-one');
-    expect(WORKER_PROTOCOL_VERSION).toBe(6);
+    expect(WORKER_PROTOCOL_VERSION).toBe(7);
     const context = { signal: { [SIGNAL]: true } };
     const active = new AbortController();
     expect(await callbacks.call(host.prepare[CALLBACK], [{ kind: 'restore' }, context], active.signal)).toEqual(result);

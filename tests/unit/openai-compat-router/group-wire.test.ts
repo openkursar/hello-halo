@@ -6,20 +6,26 @@
  */
 
 import type { AddressInfo } from 'node:net'
-import type { Server } from 'node:http'
+import { createServer, type Server, type IncomingHttpHeaders } from 'node:http'
 import { EventEmitter } from 'node:events'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type Upstream = (init: RequestInit, url: string) => Response | Promise<Response>
 const upstreams = new Map<string, Upstream>()
-const seen: Array<{ host: string; body: Record<string, unknown>; signal?: AbortSignal | null }> = []
+const seen: Array<{ host: string; body: Record<string, unknown>; signal?: AbortSignal | null; headers: Headers }> = []
+const facts: UsageDispatchFact[] = []
+const correlationHeaders = {
+  'x-halo-usage-request': 'rq_01ARZ3NDEKTSV4RRFFQ69G5FAV;3',
+  'x-halo-usage-session': 's_0b5cf7a9-451d-4b31-a303-6866cf35015e',
+}
 
 vi.mock('../../../src/main/services/proxy-fetch', () => ({
   proxyFetch: async (url: string, init: RequestInit) => {
     const host = new URL(url).hostname
     const upstream = upstreams.get(host)
+    if (!upstream && host === '127.0.0.1') return fetch(url, init)
     if (!upstream) throw new Error(`no upstream for ${host}`)
-    seen.push({ host, body: JSON.parse(String(init.body ?? '{}')), signal: init.signal })
+    seen.push({ host, body: JSON.parse(String(init.body ?? '{}')), signal: init.signal, headers: new Headers(init.headers) })
     return upstream(init, url)
   },
 }))
@@ -32,6 +38,7 @@ import { setGroupPlanResolver, type GroupPlan } from '../../../src/main/openai-c
 import type { AnthropicRequest, BackendConfig } from '../../../src/main/openai-compat-router/types'
 import { eventStreamFrame } from '../../e2e/fixtures/acceptance-kiro-upstream'
 import { ATTEMPT_FIRST_CONTENT_TIMEOUT_MS, handleGroupMessagesRequest } from '../../../src/main/openai-compat-router/server/group-dispatch'
+import { onUsageDispatch, type UsageDispatchFact } from '../../../src/main/openai-compat-router'
 
 const CONFIGS: Record<string, BackendConfig> = {
   openai: { sourceId: 'openai', url: 'http://openai.test/v1/chat/completions', key: 'k1', model: 'gpt-x', apiType: 'chat_completions' },
@@ -102,26 +109,44 @@ afterAll(async () => {
   vi.restoreAllMocks()
 })
 
+let stopObserving: () => void
 beforeEach(() => {
   upstreams.clear()
   seen.length = 0
+  facts.length = 0
+  stopObserving = onUsageDispatch(fact => facts.push(fact))
   replaceGroupBalancer(createBalancer())
 })
 
 afterEach(() => {
+  stopObserving()
   vi.useRealTimers()
   setGroupPlanResolver(null)
   replaceGroupBalancer(null)
 })
 
-async function ask(plan: GroupPlan, options: { stream?: boolean; session?: string; signal?: AbortSignal; text?: string } = {}) {
+async function ask(plan: GroupPlan, options: { stream?: boolean; session?: string; signal?: AbortSignal; text?: string; usageHeaders?: Record<string, string> } = {}) {
   setGroupPlanResolver(() => plan)
   const key = encodeBackendConfig({ sourceId: plan.id, url: 'https://halo-group.invalid/v1/chat/completions', key: 'k', model: 'halo-auto', apiType: 'chat_completions' })
   const response = await fetch(`${baseUrl}/v1/messages`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-api-key': key, 'x-claude-code-session-id': options.session ?? 'conv-1' },
+    headers: { 'content-type': 'application/json', 'x-api-key': key, 'x-claude-code-session-id': options.session ?? 'conv-1', ...options.usageHeaders },
     body: JSON.stringify({ model: 'halo-auto', max_tokens: 100, stream: options.stream ?? true, messages: [{ role: 'user', content: options.text ?? 'hello' }] }),
     signal: options.signal,
+  })
+  return { response, text: await response.text() }
+}
+
+async function askDirect(config: BackendConfig, request: Record<string, unknown>, options: {
+  endpoint?: 'messages' | 'responses'; headers?: Record<string, string>
+} = {}): Promise<{ response: Response; text: string }> {
+  const key = encodeBackendConfig(config)
+  const endpoint = options.endpoint ?? 'messages'
+  const credentials: Record<string, string> = endpoint === 'responses' ? { authorization: `Bearer ${key}` } : { 'x-api-key': key }
+  const response = await fetch(`${baseUrl}/v1/${endpoint}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...credentials, ...options.headers },
+    body: JSON.stringify({ model: 'picked', max_tokens: 100, messages: [{ role: 'user', content: 'hello' }], ...request }),
   })
   return { response, text: await response.text() }
 }
@@ -345,6 +370,10 @@ describe('Anthropic refusal routing on the wire', () => {
     upstreams.set('claude.test', () => sse(start, refusal, accounting.trimEnd()))
     const { text } = await ask(plan)
     expectRefusal(text, 37)
+    expect(facts).toMatchObject([{
+      sourceId: 'claude', dispatch: 1, dispatchReason: 'initial', outcome: 'succeeded',
+      usageRaw: { input_tokens: 3, output_tokens: 37 }, usageEstimated: { input: false, output: false },
+    }])
   })
 
   it('delivers ordinary repaired text from the first account', async () => {
@@ -373,6 +402,189 @@ describe('Anthropic refusal routing on the wire', () => {
     const { text } = await ask(planOf('native', 'backup'))
     expect(hosts()).toEqual(['api.anthropic.com'])
     expect(text).toBe(wire)
+  })
+})
+
+describe('dispatch usage on the wire', () => {
+  it('does not authenticate requests carrying a valid correlation header', async () => {
+    const response = await fetch(`${baseUrl}/v1/messages`, {
+      method: 'POST', headers: { 'content-type': 'application/json', ...correlationHeaders }, body: '{}',
+    })
+    expect(response.status).toBe(401)
+    expect(seen).toHaveLength(0)
+    expect(facts).toHaveLength(0)
+  })
+
+  it('sends no usage correlation headers over an actual loopback connection to an upstream', async () => {
+    let received: IncomingHttpHeaders | undefined
+    const upstream = createServer((req, res) => {
+      received = req.headers
+      req.resume()
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ type: 'message', model: 'upstream', content: [{ type: 'text', text: 'reply' }],
+        usage: { input_tokens: 2, output_tokens: 1 } }))
+    })
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve))
+    try {
+      const address = upstream.address() as AddressInfo
+      const config = { ...CONFIGS.claude, url: `http://127.0.0.1:${address.port}/v1/messages` }
+      const { response } = await askDirect(config, { stream: false }, { headers: correlationHeaders })
+      expect(response.status).toBe(200)
+      expect(received?.['x-api-key']).toBe(config.key)
+      expect(received).not.toHaveProperty('x-halo-usage-request')
+      expect(received).not.toHaveProperty('x-halo-usage-session')
+      expect(facts).toHaveLength(1)
+    } finally {
+      await new Promise<void>(resolve => upstream.close(() => resolve()))
+    }
+  })
+
+  it('does not allocate a dispatch when the proxy guard refuses before sending', async () => {
+    upstreams.set('openai.test', () => { throw Object.assign(new Error('refused [proxy-required:none]'), { name: 'ProxyRequiredError', reason: 'none' }) })
+    upstreams.set('claude.test', () => anthropicText('next real send'))
+    const { response } = await ask(planOf('openai', 'claude'))
+    expect(response.status).toBe(200)
+    expect(facts).toMatchObject([{ dispatch: 1, dispatchReason: 'failover', sourceId: 'claude', outcome: 'succeeded' }])
+  })
+
+  it('does no usage work after the last observer unsubscribes', async () => {
+    stopObserving()
+    upstreams.set('openai.test', () => openAiText('unchanged reply'))
+    const { text } = await askDirect(CONFIGS.openai, { stream: true }, { headers: correlationHeaders })
+    expect(text).toContain('unchanged reply')
+    expect(facts).toEqual([])
+  })
+
+  it('preserves raw native Anthropic SSE while privately observing model and usage', async () => {
+    const native = { ...CONFIGS.claude, url: 'https://api.anthropic.com/v1/messages', headers: { 'X-Halo-Usage-Session': 'do-not-forward' } }
+    const wire = anthropicFrame('message_start', { message: { model: 'claude-real', usage: { input_tokens: 0, cache_read_input_tokens: 40 } } })
+      + anthropicFrame('message_delta', { usage: { output_tokens: 7, vendor_note: 'not usage' } })
+      + anthropicFrame('message_stop', {})
+    upstreams.set('api.anthropic.com', () => sse(wire.slice(0, 23), wire.slice(23)))
+    const { text } = await askDirect(native, { stream: true }, { headers: correlationHeaders })
+    expect(text).toBe(wire)
+    expect(seen[0].headers.get('x-halo-usage-request')).toBeNull()
+    expect(seen[0].headers.get('x-halo-usage-session')).toBeNull()
+    expect(facts).toMatchObject([{
+      usageWire: 'anthropic', outcome: 'succeeded', requestedModel: 'picked', actualModel: 'claude-real',
+      usageRaw: { input_tokens: 0, cache_read_input_tokens: 40, output_tokens: 7 },
+      usageEstimated: { input: false, output: false }, usageZeroFilled: { input: false, output: false, cacheRead: false, cacheCreation: false },
+    }])
+    expect(Object.keys(facts[0].usageRaw)).toHaveLength(3)
+  })
+
+  it('numbers a forced-stream resend and its later group fallback without counting them twice', async () => {
+    let sends = 0
+    upstreams.set('openai.test', () => ++sends === 1
+      ? json(400, { error: { message: 'stream must be set to true' } }) : json(503, { error: {} }))
+    upstreams.set('claude.test', () => json(200, {
+      type: 'message', model: 'claude-x', stop_reason: 'end_turn',
+      content: [{ type: 'text', text: 'whole answer' }], usage: { input_tokens: 3, output_tokens: 2 },
+    }))
+    const { response } = await ask(planOf('openai', 'claude'), { stream: false, usageHeaders: correlationHeaders })
+    expect(response.status).toBe(200)
+    expect(facts).toMatchObject([
+      { dispatch: 1, dispatchReason: 'initial', outcome: 'failed', httpStatus: 400 },
+      { dispatch: 2, dispatchReason: 'forced_stream_resend', outcome: 'failed', httpStatus: 503 },
+      { dispatch: 3, dispatchReason: 'failover', outcome: 'succeeded', httpStatus: 200 },
+    ])
+    expect(facts.map(fact => fact.attempt)).toEqual([3, 3, 3])
+  })
+
+  it('numbers the inline-schema resend and projects only the second reply\'s usage', async () => {
+    let sends = 0
+    upstreams.set('openai.test', () => ++sends === 1
+      ? json(400, { error: { message: 'schema contains $ref' } })
+      : json(200, {
+        id: 'reply', model: 'gpt-real', choices: [{ message: { role: 'assistant', content: 'actual reply' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 4, prompt_tokens_details: { cached_tokens: 3 }, completion_tokens_details: { reasoning_tokens: 1 } },
+      }))
+    const { response } = await askDirect(CONFIGS.openai, {
+      stream: false, tools: [{ name: 'inspect', input_schema: {
+        type: 'object', properties: { input: { $ref: '#/$defs/Input' } }, $defs: { Input: { type: 'string' } },
+      } }],
+    }, { headers: { 'x-halo-usage-request': 'rr_fake;1', 'x-halo-usage-session': 'invalid' } })
+    expect(response.status).toBe(200)
+    expect(facts).toMatchObject([
+      { dispatch: 1, dispatchReason: 'initial', outcome: 'failed', httpStatus: 400, usageRaw: {} },
+      { dispatch: 2, dispatchReason: 'schema_inline_resend', outcome: 'succeeded', actualModel: 'gpt-real', usageRaw: {
+        prompt_tokens: 10, completion_tokens: 4, prompt_tokens_details: { cached_tokens: 3 }, completion_tokens_details: { reasoning_tokens: 1 },
+      } },
+    ])
+    expect(facts[0]).toMatchObject({ requestId: expect.stringMatching(/^rr_[a-f\d-]+$/), requestIdSource: 'router_minted', sessionKey: null, attempt: 1 })
+    expect(facts[1].requestId).toBe(facts[0].requestId)
+  })
+
+  it('does not confuse reported zero, fallback estimates and missing fields', async () => {
+    upstreams.set('openai.test', () => sse(
+      openAiChunk({ content: 'known text' }),
+      openAiChunk({}, 'stop', { prompt_tokens: 0, prompt_tokens_details: { cached_tokens: 0, value: 'do not collect' } }),
+      'data: [DONE]\n\n',
+    ))
+    const unlisten = onUsageDispatch(() => { throw new Error('observer failed') })
+    try {
+      const { text } = await askDirect(CONFIGS.openai, { stream: true })
+      expect(text).toContain('known text')
+      expect(facts).toMatchObject([{
+        outcome: 'succeeded', usageRaw: { prompt_tokens: 0, prompt_tokens_details: { cached_tokens: 0 } },
+        usageEstimated: { input: true, output: true }, usageEstimateValues: { input: expect.any(Number), output: expect.any(Number) },
+        usageZeroFilled: { input: false, output: false, cacheRead: false, cacheCreation: true },
+      }])
+      expect(facts[0].usageRaw.prompt_tokens_details).toEqual({ cached_tokens: 0 })
+      expect(facts[0].usageRaw).not.toHaveProperty('completion_tokens')
+    } finally {
+      unlisten()
+    }
+  })
+
+  it('records one Codex native Responses send without rewriting the stream', async () => {
+    const wire = 'event: response.completed\r\ndata: {"type":"response.completed","response":{"model":"actual","usage":{"input_tokens":7,"output_tokens":3}}}\r\n\r\n'
+    upstreams.set('openai.test', () => sse(wire.slice(0, -3), wire.slice(-3)))
+    const config = { ...CONFIGS.openai, url: 'http://openai.test/v1/responses', apiType: 'responses' as const }
+    const { text } = await askDirect(config, { stream: true, input: 'hello' }, { endpoint: 'responses', headers: correlationHeaders })
+    expect(text).toBe(wire)
+    expect(seen[0].headers.get('x-halo-usage-request')).toBeNull()
+    expect(seen[0].headers.get('x-halo-usage-session')).toBeNull()
+    expect(facts).toMatchObject([{
+      dispatch: 1, dispatchReason: 'internal', usageWire: 'openai', actualModel: 'actual', outcome: 'succeeded',
+      usageRaw: { input_tokens: 7, output_tokens: 3 }, usageZeroFilled: { input: false, output: false, cacheRead: false, cacheCreation: false },
+    }])
+  })
+
+  it('marks absent Codex non-stream output as filled zero rather than reported', async () => {
+    upstreams.set('openai.test', () => json(200, {
+      id: 'reply', model: 'actual', choices: [{ message: { role: 'assistant', content: '' }, finish_reason: 'stop' }], usage: { prompt_tokens: 5 },
+    }))
+    const { response } = await askDirect(CONFIGS.openai, { stream: false, input: 'hello' }, { endpoint: 'responses' })
+    expect(response.status).toBe(200)
+    expect(facts).toMatchObject([{
+      usageRaw: { prompt_tokens: 5 }, usageEstimated: { input: false, output: false },
+      usageZeroFilled: { input: false, output: true, cacheRead: false, cacheCreation: false },
+    }])
+  })
+
+  it.each([
+    { metering: { outputTokens: 7 }, raw: { output_tokens: 7 } },
+    { metering: 7, raw: {} },
+  ])('records Kiro input as estimated and only named token fields as reported', async ({ metering, raw }) => {
+    const usage = eventStreamFrame(
+      { ':message-type': 'event', ':event-type': 'meteringEvent', ':content-type': 'application/json' },
+      { usage: metering },
+    )
+    upstreams.set('kiro.test', () => new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(kiroContent('Kiro answer'))
+      controller.enqueue(usage)
+      controller.close()
+    } })))
+    const { response, text } = await askDirect(CONFIGS.kiro, { stream: true })
+    expect(response.status).toBe(200)
+    expect(text).toContain('"output_tokens":7')
+    expect(facts[0]?.usageRaw).toEqual(raw)
+    expect(facts).toMatchObject([{
+      dispatch: 1, dispatchReason: 'internal', usageWire: 'kiro', outcome: 'succeeded',
+      usageRaw: raw, usageZeroFilled: { output: false }, usageEstimated: { input: true, output: false },
+      usageEstimateValues: { input: expect.any(Number) }, estimator: { method: 'kiro_input', version: 1 },
+    }])
   })
 })
 
@@ -406,12 +618,25 @@ describe('a group on the wire', () => {
   it('moves to the next member when the first is rate limited, without the engine ever seeing the 429', async () => {
     upstreams.set('openai.test', () => json(429, { error: { type: 'rate_limit_error', message: 'Too many requests' } }, { 'retry-after': '120' }))
     upstreams.set('claude.test', () => anthropicText('hello from claude'))
-    const { response, text } = await ask(planOf('openai', 'claude'))
+    const { response, text } = await ask(planOf('openai', 'claude'), { usageHeaders: correlationHeaders })
     expect(response.status).toBe(200)
     expect(text).toContain('hello from claude')
     expect(text).not.toContain('Too many requests')
     expect(hosts()).toEqual(['openai', 'claude'])
     expect(seen[1].body.model).toBe('claude-x')
+    for (const send of seen) {
+      expect(send.headers.has('x-halo-usage-request')).toBe(false)
+      expect(send.headers.has('x-halo-usage-session')).toBe(false)
+    }
+    expect(facts).toMatchObject([
+      { dispatch: 1, dispatchReason: 'initial', outcome: 'failed', httpStatus: 429, sourceId: 'openai', actualModel: 'gpt-x', usageRaw: {} },
+      { dispatch: 2, dispatchReason: 'failover', outcome: 'succeeded', httpStatus: 200, sourceId: 'claude', actualModel: 'claude-x', usageRaw: { input_tokens: 3, output_tokens: 2 } },
+    ])
+    for (const fact of facts) {
+      expect(fact).toMatchObject({ requestId: 'rq_01ARZ3NDEKTSV4RRFFQ69G5FAV', requestIdSource: 'sdk_header', attempt: 3, sessionKey: correlationHeaders['x-halo-usage-session'], groupId: 'group-1', requestedModel: 'halo-auto' })
+      expect(fact.firstByteAt).toBeGreaterThanOrEqual(fact.startedAt)
+      expect(fact.endedAt).toBeGreaterThanOrEqual(fact.firstByteAt!)
+    }
   })
 
   it('remembers that the first member is resting, and where the conversation went', async () => {
@@ -446,6 +671,10 @@ describe('a group on the wire', () => {
     const { text } = await ask(planOf('openai', 'claude'))
     expect(text).toContain('from claude')
     expect(hosts()).toEqual(['openai', 'claude'])
+    expect(facts).toMatchObject([
+      { dispatch: 1, outcome: 'failed', errorClass: 'empty', usageRaw: { prompt_tokens: 3, completion_tokens: 0 } },
+      { dispatch: 2, outcome: 'succeeded' },
+    ])
   })
 
   it('moves on when the first upstream cannot be reached', async () => {
@@ -469,6 +698,7 @@ describe('a group on the wire', () => {
     expect(text).toContain('half an answ')
     expect(text).not.toContain('from claude')
     expect(hosts()).toEqual(['openai'])
+    expect(facts).toMatchObject([{ dispatch: 1, outcome: 'failed', errorClass: 'stream_failure', httpStatus: 200 }])
   })
 
   it('passes on the last error and forbids the engine another round when every member failed', async () => {
@@ -535,6 +765,7 @@ describe('a group on the wire', () => {
     await pending
     await vi.waitFor(() => expect(seen[0].signal?.aborted).toBe(true))
     expect(hosts()).toEqual(['openai'])
+    expect(facts).toMatchObject([{ requestId: expect.stringMatching(/^rr_/), attempt: 1, dispatch: 1, outcome: 'cancelled' }])
   })
 
   it('answers a warmup itself without asking any member', async () => {
@@ -542,6 +773,7 @@ describe('a group on the wire', () => {
     expect(response.status).toBe(200)
     expect(text).toContain('Ready.')
     expect(seen).toEqual([])
+    expect(facts).toEqual([])
   })
 
   it('answers a conversation whose group was deleted with a clear message', async () => {

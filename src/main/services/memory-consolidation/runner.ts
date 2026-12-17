@@ -40,6 +40,7 @@ export interface ConsolidationAgentInput {
   nowBytes: number
   topicCount: number
   tag: string
+  trigger?: 'manual' | 'schedule'
   signal?: AbortSignal
 }
 
@@ -80,7 +81,10 @@ export function createConsolidationAgent(input: ConsolidationAgentInput): Consol
       let summary = ''
       let turns = 0
       let exhausted = false
-      for await (const msg of query({ prompt, options: sdkOptions })) {
+      const trigger = input.trigger ?? 'schedule'
+      const usageContext = { context: { workKind: 'consolidation', trigger, initiator: trigger === 'manual' ? 'owner' : 'system',
+        channel: 'internal', workspace: { key: input.spaceId } } }
+      for await (const msg of query({ prompt, options: { ...sdkOptions, usageContext } })) {
         if (msg.type === 'assistant') {
           turns++
         } else if (msg.type === 'result') {

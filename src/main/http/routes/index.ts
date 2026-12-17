@@ -31,6 +31,7 @@ import { registerCanvasRoutes } from './canvas.routes'
 import { registerAIBrowserRoutes } from './ai-browser.routes'
 import { registerCliToolsRoutes } from './cli-tools.routes'
 import { registerEnterpriseIdentityRoutes } from './enterprise-identity.routes'
+import { registerUsageRoutes } from './usage.routes'
 
 /**
  * Register all API routes.
@@ -60,6 +61,7 @@ export function registerApiRoutes(app: Express, options: { assistant?: boolean }
   registerAIBrowserRoutes(app)
   registerCliToolsRoutes(app)
   registerEnterpriseIdentityRoutes(app)
+  registerUsageRoutes(app, options)
 
   console.log('[HTTP] API routes registered')
 }

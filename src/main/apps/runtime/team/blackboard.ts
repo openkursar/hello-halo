@@ -98,6 +98,7 @@ export interface BlackboardDeps {
    * write path, so callers wrap it.
    */
   onWrite?: (record: BlackboardWriteRecord) => void
+  onTaskChanged?: (task: BlackboardTask) => void
 }
 
 export function createBlackboard(deps: BlackboardDeps): Blackboard {
@@ -115,6 +116,11 @@ export function createBlackboard(deps: BlackboardDeps): Blackboard {
         ? { ...payload, activity: { ...activity, teamTurnTimeoutMs: timeout.timeoutMs } } : payload
       broadcastToAll(TEAM_EVENTS.blackboard, change)
       sendToRenderer(TEAM_EVENTS.blackboard, change)
+      if (payload.kind === 'task' && deps.onTaskChanged) {
+        try { deps.onTaskChanged(payload.task) } catch {
+          console.warn('[TeamBlackboard] Task observation failed', { teamId: payload.teamId, taskId: payload.task.id })
+        }
+      }
     },
   })
 

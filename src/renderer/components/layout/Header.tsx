@@ -115,10 +115,11 @@ export function Header({ left, right, title, hidden }: HeaderProps) {
 
 interface HeaderShellProps {
   children: ReactNode
+  limitedNavigation?: boolean
 }
 
 /** Renders the single persistent header (or its hidden/drag-only variant) and provides the slot registry to whichever page is mounted as `children`. */
-export function HeaderShell({ children }: HeaderShellProps) {
+export function HeaderShell({ children, limitedNavigation = false }: HeaderShellProps) {
   const platform = getPlatform()
   const isInElectron = isElectron()
   const isInCapacitor = isCapacitor()
@@ -188,7 +189,7 @@ export function HeaderShell({ children }: HeaderShellProps) {
                 Humans/Knowledge Base/Store/Settings when NavRail is hidden —
                 every RAIL_VIEWS page reaches it the same way, so none of them
                 need their own copy. */}
-            {isNarrow && <NarrowNavSheet />}
+            {isNarrow && !limitedNavigation && <NarrowNavSheet />}
             {/* Left slot — pure portal target, no sibling JSX children */}
             <div className="no-drag flex items-center gap-2 sm:gap-3 min-w-0" ref={setLeftEl} />
           </div>
@@ -210,7 +211,7 @@ export function HeaderShell({ children }: HeaderShellProps) {
             {isInElectron && !platform.isMac && (
               <div className="w-px h-5 bg-border flex-shrink-0" />
             )}
-            {isInCapacitor && (
+            {isInCapacitor && !limitedNavigation && (
               <div className="no-drag">
                 <button
                   onClick={() => navigate('serverList')}

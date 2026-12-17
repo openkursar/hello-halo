@@ -21,7 +21,7 @@ let spacePath: string
 let filePath: string
 
 const user = (text: string) => JSON.stringify({ _ts: '2026-01-01T00:00:00.000Z', type: 'user', _isTrigger: true, message: { role: 'user', content: [{ type: 'text', text }] } })
-const assistant = (text: string) => JSON.stringify({ _ts: '2026-01-01T00:00:00.000Z', type: 'assistant', message: { role: 'assistant', content: [{ type: 'thinking', thinking: `think ${text}` }, { type: 'text', text }] } })
+const assistant = (text: string, usageReplyId?: string) => JSON.stringify({ _ts: '2026-01-01T00:00:00.000Z', type: 'assistant', ...(usageReplyId ? { _replyId: usageReplyId } : {}), message: { role: 'assistant', content: [{ type: 'thinking', thinking: `think ${text}` }, { type: 'text', text }] } })
 
 function wholeParse(): ReturnType<typeof convertEventsToMessages> {
   const raw = readFileSync(filePath, 'utf8').split('\n')
@@ -109,7 +109,7 @@ describe('large transcript read in windows', () => {
     const chunks: string[] = []
     let bytes = 0
     for (let i = 0; bytes < FULL_PARSE_MAX_BYTES + 4 * 1024 * 1024; i++) {
-      const pair = `${user(`q${i} ${pad}`)}\n${assistant(`a${i}`)}\n`
+      const pair = `${user(`q${i} ${pad}`)}\n${assistant(`a${i}`, `reply-${i}`)}\n`
       chunks.push(pair)
       bytes += pair.length
     }
@@ -124,7 +124,12 @@ describe('large transcript read in windows', () => {
     const first = readSessionTranscript(spacePath, 'app-1', 'run-1', { limit: 20 })
     expect(first.hasMoreBefore).toBe(true)
     expect(first.messages.map(m => m.id)).toEqual(whole.slice(-20).map(m => m.id))
-    expect(first.messages.filter(m => m.role === 'assistant').every(m => m.thoughts === null)).toBe(true)
+    const replies = first.messages.filter(message => message.role === 'assistant')
+    expect(replies.every(message => message.thoughts === null)).toBe(true)
+    expect(replies.map(message => message.metadata?.usageReplyId)).toEqual(
+      replies.map(message => message.content.replace(/^a/, 'reply-')),
+    )
+    expect(replies.every(message => /^session-msg-\d+$/.test(message.id))).toBe(true)
 
     const second = readSessionTranscript(spacePath, 'app-1', 'run-1', { limit: 20, before: first.cursor! })
     expect(second.messages.map(m => m.id)).toEqual(whole.slice(-40, -20).map(m => m.id))

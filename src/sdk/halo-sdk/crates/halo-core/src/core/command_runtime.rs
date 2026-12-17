@@ -299,7 +299,7 @@ impl ActorState<'_> {
         if let Some(state) = super::compact::collaboration::attachment(execution, self.tools, cancellation, &self.context.harness).await? { attachments.push(state); }
         let snapshot = self.discovery.as_ref().map(|state| state.lock().unwrap().snapshot());
         let result = compact_request(execution, self.options, provider, self.messages, &mut budget, &request, &injected, &attachments,
-            snapshot, Arc::new(Mutex::new(OutputAllowance::default())), cancellation, CompactTrigger::Manual { instructions }).await;
+            snapshot, Arc::new(Mutex::new(OutputAllowance::default())), cancellation, CompactTrigger::Manual { instructions }, &mut None).await;
         match result {
             Ok(_) => {
                 self.context.compaction.reset();
@@ -440,6 +440,21 @@ pub(crate) async fn intercept(
             _ = cancellation.cancelled() => break Err(Error::cancelled()),
         }
     };
+    if state.options["usageEvents"] == true {
+        if let Some(skill) = prepared.registry.skill(&invocation.name) {
+            let status = match &outcome {
+                Ok(DispatchOutcome::PromptReplacement { .. }) => Some("loaded"),
+                Ok(DispatchOutcome::Disabled(_)) => Some("denied"),
+                Err(error) if !error.is_abort() => Some("failed"),
+                _ => None,
+            };
+            if let Some(status) = status {
+                let name = skill["name"].as_str().unwrap_or(&invocation.name);
+                let frame = crate::skills::usage_frame(None, name, &skill["source"], "user_command", status);
+                if let Err(error) = super::loop_owner::LoopOutput::try_usage(session, frame) { tracing::warn!(code=%error.code, "Skill usage frame delivery unavailable"); }
+            }
+        }
+    }
     match outcome {
         Ok(DispatchOutcome::LocalResult { markdown, command }) => Ok(InputOutcome::Local {
             markdown: if command["source"] == "builtin" && command["name"] == "compact" {

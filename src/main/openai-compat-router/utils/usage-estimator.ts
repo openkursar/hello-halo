@@ -147,7 +147,8 @@ export function deferInputTokensEstimate(request: AnthropicRequest): () => Promi
  */
 export function fillResponseUsageFallback(
   response: AnthropicMessageResponse,
-  request: AnthropicRequest
+  request: AnthropicRequest,
+  dispatch?: { estimate(component: 'input' | 'output', value: number): void }
 ): void {
   if (!response.usage) {
     response.usage = { input_tokens: 0, output_tokens: 0 }
@@ -167,10 +168,14 @@ export function fillResponseUsageFallback(
 
   if (needInput) {
     usage.input_tokens = estimateRequestInputTokens(request)
+    dispatch?.estimate('input', usage.input_tokens)
   }
   if (needOutput) {
     const estimated = estimateResponseOutputTokens(response.content)
-    if (estimated > 0) usage.output_tokens = estimated
+    if (estimated > 0) {
+      usage.output_tokens = estimated
+      dispatch?.estimate('output', estimated)
+    }
   }
   if (needInput || needOutput) {
     console.log(

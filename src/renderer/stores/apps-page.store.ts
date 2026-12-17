@@ -84,7 +84,7 @@ function reportDetailView(detail: StoreAppDetail, availableUpdates: UpdateInfo[]
 // Types
 // ============================================
 
-export type AppsDetailViewType = 'activity-thread' | 'session-detail' | 'app-config' | 'mcp-status' | 'skill-info' | 'uninstalled-detail' | 'app-teams' | 'app-sessions' | 'bot-sessions'
+export type AppsDetailViewType = 'activity-thread' | 'session-detail' | 'app-config' | 'mcp-status' | 'skill-info' | 'uninstalled-detail' | 'app-teams' | 'app-usage' | 'app-sessions' | 'bot-sessions'
 
 export type AppsDetailView =
   | { type: 'activity-thread'; appId: string }
@@ -93,6 +93,7 @@ export type AppsDetailView =
   | { type: 'bot-sessions'; appId: string; instanceId: string }
   | { type: 'app-config'; appId: string }
   | { type: 'app-teams'; appId: string }
+  | { type: 'app-usage'; appId: string }
   | { type: 'mcp-status'; appId: string }
   | { type: 'skill-info'; appId: string }
   | { type: 'uninstalled-detail'; appId: string }
@@ -125,7 +126,7 @@ export function tabForAppType(type: AppType): AppsPageTab {
 }
 
 /** Which detail tab was last selected for automation apps (persisted to localStorage) */
-export type AutomationDetailTab = 'activity' | 'config' | 'teams' | 'sessions'
+export type AutomationDetailTab = 'activity' | 'config' | 'teams' | 'sessions' | 'usage'
 
 // ============================================
 // State Interface
@@ -192,6 +193,7 @@ interface AppsPageState {
   openBotSessions: (appId: string, instanceId: string) => void
   openAppConfig: (appId: string) => void
   openAppTeams: (appId: string) => void
+  openAppUsage: (appId: string, remember?: boolean) => void
   setInitialAppId: (appId: string | null) => void
   /** Navigate to an app's Settings tab and scroll to a specific group once there. */
   openAppConfigAt: (appId: string, groupId: string) => void
@@ -299,6 +301,7 @@ export const useAppsPageStore = create<AppsPageState>()(
       const tab = get().lastAutomationTab
       if (tab === 'config') detailView = { type: 'app-config', appId }
       else if (tab === 'teams') detailView = { type: 'app-teams', appId }
+      else if (tab === 'usage') detailView = { type: 'app-usage', appId }
       else if (tab === 'sessions') detailView = { type: 'app-sessions', appId }
       // else default 'activity' → activity-thread (already set)
     }
@@ -332,6 +335,8 @@ export const useAppsPageStore = create<AppsPageState>()(
   },
 
   openAppTeams: (appId) => set({ selectedAppId: appId, detailView: { type: 'app-teams', appId }, lastAutomationTab: 'teams' }),
+
+  openAppUsage: (appId, remember = true) => set({ selectedAppId: appId, detailView: { type: 'app-usage', appId }, ...(remember ? { lastAutomationTab: 'usage' } : {}) }),
 
   setInitialAppId: (appId) => set({ initialAppId: appId }),
 

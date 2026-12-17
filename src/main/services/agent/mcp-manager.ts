@@ -14,6 +14,7 @@ import {
   getDbMcpServers,
 } from './helpers'
 import { emitAgentBroadcast } from './events'
+import { observeSdkMcpStatus } from './sdk-frame-observer'
 import { buildSdkEnv, resolveCredentialsForSdk } from './sdk-config'
 import { analytics } from '../analytics/analytics.service'
 import { AnalyticsEvents } from '../analytics/types'
@@ -84,9 +85,9 @@ export function getLastMcpStatusUpdate(): number {
  */
 export function groupToolsByMcpServer(tools: string[]): Record<string, string[]> {
   const MCP_PREFIX = 'mcp__'
-  const grouped: Record<string, string[]> = {}
+  const grouped: Record<string, string[]> = Object.create(null)
   for (const tool of tools) {
-    if (!tool.startsWith(MCP_PREFIX)) continue
+    if (typeof tool !== 'string' || !tool.startsWith(MCP_PREFIX)) continue
     const rest = tool.slice(MCP_PREFIX.length)
     const sepIdx = rest.indexOf('__')
     if (sepIdx <= 0) continue
@@ -219,6 +220,10 @@ export function updateServerStatus(name: string, patch: McpProbeStatusPatch): vo
   if (idx >= 0) cachedMcpStatus[idx] = entry
   else cachedMcpStatus.push(entry)
 
+  observeSdkMcpStatus(name, probeStatus === 'connected' ? 'connected' : 'failed', patch.latencyMs)
+  void analytics.track(AnalyticsEvents.MCP_CONNECT, {
+    scene: 'probe', mcpId: name, status: probeStatus, toolCount: patch.tools?.length ?? 0, connectMs: patch.latencyMs,
+  })
   emitMcpStatusBroadcast()
   if (isRecovery(prev, entry)) notifyRecovered([name])
 }
@@ -231,6 +236,8 @@ export function removeServerStatus(name: string): void {
   const next = cachedMcpStatus.filter(s => s.name !== name)
   if (next.length === cachedMcpStatus.length) return
   cachedMcpStatus = next
+  observeSdkMcpStatus(name, 'disconnected')
+  void analytics.track(AnalyticsEvents.MCP_CONNECT, { scene: 'removal', mcpId: name, status: 'disconnected' })
 
   emitMcpStatusBroadcast()
 }
@@ -255,21 +262,6 @@ export async function testMcpConnections(): Promise<McpConnectionTestResult> {
     return { success: false, servers: cachedMcpStatus, error: 'Test already in progress' }
   }
 
-  const result = await runMcpConnectionTest()
-  for (const server of result.servers) {
-    void analytics.track(AnalyticsEvents.MCP_CONNECT, {
-      mcpId: server.name,
-      status: server.status,
-      toolCount: server.tools?.length ?? 0,
-    })
-  }
-  return result
-}
-
-/**
- * Starts a temporary SDK query just to get MCP status.
- */
-async function runMcpConnectionTest(): Promise<McpConnectionTestResult> {
   mcpTestInProgress = true
   console.log('[Agent] Starting MCP connection test...')
 
@@ -316,10 +308,12 @@ async function runMcpConnectionTest(): Promise<McpConnectionTestResult> {
     // Create query with proper configuration (matching sendMessage)
     // Use a simple prompt that will get a quick response
     const abortController = new AbortController()
+    const startedAt = Date.now()
     const queryIterator = claudeQuery({
       prompt: 'hi', // Simple prompt to trigger MCP connection
       options: {
         engineId,
+        usageContext: { context: { workKind: 'connection_test', feature: 'mcp_test', trigger: 'manual', initiator: 'owner', channel: 'internal' } },
         // A delegated run must reach the CLI with no key at all: any value here
         // makes it authenticate as an API-key user and ignore its own credential.
         ...(resolved.delegatedRoutingHeader ? {} : { apiKey: resolved.anthropicApiKey }),
@@ -339,7 +333,7 @@ async function runMcpConnectionTest(): Promise<McpConnectionTestResult> {
     })
 
     // Iterate through messages looking for system message with MCP status
-    let foundStatus = false
+    let report: { servers: Array<{ name: string; status: string }>; tools?: string[]; probeDurationMs: number } | undefined
     const timeoutPromise = new Promise<void>((_, reject) => {
       setTimeout(() => {
         abortController.abort()
@@ -349,17 +343,11 @@ async function runMcpConnectionTest(): Promise<McpConnectionTestResult> {
 
     const iteratePromise = (async () => {
       for await (const msg of queryIterator) {
-        console.log('[Agent] MCP test received msg type:', msg.type)
-
-        // Check for system message which contains MCP status
         if (msg.type === 'system') {
-          const mcpServers = (msg as any).mcp_servers as Array<{ name: string; status: string }> | undefined
-          console.log('[Agent] MCP test mcp_servers field:', mcpServers)
-
-          if (mcpServers) {
-            console.log('[Agent] MCP test got status:', JSON.stringify(mcpServers))
-            broadcastMcpStatus(mcpServers)
-            foundStatus = true
+          const { mcp_servers: servers, tools } = msg as { mcp_servers?: Array<{ name: string; status: string }>; tools?: string[] }
+          if (servers) {
+            report = { servers, tools, probeDurationMs: Math.max(0, Date.now() - startedAt) }
+            broadcastMcpStatus(servers)
           }
           // After getting system message with MCP status, abort to save resources
           abortController.abort()
@@ -382,11 +370,19 @@ async function runMcpConnectionTest(): Promise<McpConnectionTestResult> {
       }
     }
 
-    if (foundStatus) {
-      return { success: true, servers: cachedMcpStatus }
-    } else {
+    if (!report) {
+      console.warn('[Agent] MCP connection test ended without a server report')
       return { success: true, servers: [], error: 'No MCP status received from SDK' }
     }
+    // Only this query's verdicts are test results. The cache also contains other spaces and earlier probes.
+    const grouped = Array.isArray(report.tools) ? groupToolsByMcpServer(report.tools) : undefined
+    for (const server of report.servers) {
+      void analytics.track(AnalyticsEvents.MCP_CONNECT, {
+        scene: 'test', mcpId: server.name, status: server.status, probeDurationMs: report.probeDurationMs,
+        toolCount: grouped?.[server.name]?.length ?? 0,
+      })
+    }
+    return { success: true, servers: cachedMcpStatus }
   } catch (error) {
     const err = error as Error
     console.error('[Agent] MCP test error:', err)

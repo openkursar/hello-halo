@@ -90,6 +90,9 @@ impl CallbackChannel {
     pub async fn envelope(&self, envelope: Value) -> Result<()> {
         tokio::select! {_=self.cancellation.cancelled()=>Err(Error::cancelled()),result=self.output.send(envelope)=>result.map_err(|_|Error::new("STREAM_CLOSED","Native operation stream is closed"))}
     }
+    pub(crate) fn try_event(&self, event: Value) -> Result<()> {
+        crate::bridge::try_usage_envelope(&self.output, "usage", event)
+    }
     pub async fn next(&self) -> Result<Option<Value>> {
         let mut receiver = self.receiver.lock().await;
         if self.closed.is_cancelled() && receiver.is_empty() {

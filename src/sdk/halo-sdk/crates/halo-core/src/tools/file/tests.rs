@@ -13,6 +13,7 @@ impl crate::bridge::HostBridge for NoHost {
 struct Fixture {
     root: PathBuf,
     tools: FileTools,
+    changes: StdMutex<Vec<Value>>,
 }
 impl Fixture {
     fn new() -> Self {
@@ -23,7 +24,7 @@ impl Fixture {
             &json!({"persistSession":false,"nativeTempDirectory":root.join(".outputs")}),
         );
         let tools = FileTools::new(&json!({"cwd":root}), Arc::new(NoHost)).with_output_store(store);
-        Self { root, tools }
+        Self { root, tools, changes: StdMutex::new(Vec::new()) }
     }
     fn path(&self, name: &str) -> PathBuf {
         self.root.join(name)
@@ -40,7 +41,8 @@ impl Fixture {
         }
     }
     async fn call(&self, name: &str, input: Value) -> Value {
-        self.tools.execute_admitted(name, &input, &self.context(), None).await.unwrap()
+        let record = |event| self.changes.lock().unwrap().push(event);
+        self.tools.execute_observed(name, &input, &self.context(), None, Some(&record)).await.unwrap()
     }
     async fn read_within(&self, budget: usize, input: Value) -> Value {
         let tools = FileTools::new(&json!({"cwd":self.root,"toolResultBudget":budget}), Arc::new(NoHost));
@@ -164,6 +166,7 @@ async fn undecodable_text_is_changed_after_its_exact_bytes_are_saved() {
     let write = f.write(&path, "c").await;
     assert_eq!(write["isError"], false, "{write}");
     assert_eq!(std::fs::read(saved_original(&write)).unwrap(), broken);
+    assert!(f.changes.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -347,6 +350,42 @@ async fn full_reads_survive_timestamp_changes_but_partial_views_do_not() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed by someone else\n");
 }
 
+#[test]
+fn file_usage_reports_exact_changed_lines_only_within_the_work_budget() {
+    for (before, after, expected) in [
+        ("", "a\nb\n", (2, 0)), ("a\n", "a\n", (0, 0)),
+        ("a\nb\n", "b\n", (0, 1)), ("b\n", "a\nb\n", (1, 0)),
+        ("a\nb\nc\nd\n", "a\nx\nc\ny\nd\n", (2, 1)),
+        ("a\nb\na\n", "b\na\nb\n", (1, 1)),
+        ("foo", "foo\n", (1, 1)), ("one\r\n", "one\n", (1, 1)),
+    ] {
+        assert_eq!(line_delta(before, after), Some(expected));
+    }
+    assert_eq!(line_delta(&"a\n".repeat(600), &"b\n".repeat(600)), None);
+    let suffix = "common\n".repeat(10_000);
+    assert_eq!(line_delta(&format!("old\n{suffix}"), &format!("new\n{suffix}")), Some((1, 1)));
+}
+
+#[tokio::test]
+async fn file_usage_compares_committed_text_and_reports_the_resolved_path() {
+    let f = Fixture::new();
+    for encoding in [text::Encoding::Utf8Bom, text::Encoding::Utf16Le, text::Encoding::Utf16Be] {
+        let path = f.path(&format!("{}.txt", encoding.label()));
+        std::fs::write(&path, text::encode("head\r\n旧上\r\ntail\r\n", encoding)).unwrap();
+        f.read(&path).await;
+        assert_eq!(f.edit(&path, "旧上", "新上\n下").await["isError"], false);
+        assert_eq!(std::fs::read(&path).unwrap(), text::encode("head\r\n新上\r\n下\r\ntail\r\n", encoding));
+        assert_eq!(f.write(&path, "head\r\n下\r\ntail\r\n").await["isError"], false);
+        assert_eq!(std::fs::read(&path).unwrap(), text::encode("head\r\n下\r\ntail\r\n", encoding));
+        let events = std::mem::take(&mut *f.changes.lock().unwrap());
+        let receipt = |method: &str, added, removed| json!({
+            "type":"system","subtype":"file_change","v":1,"tool_use_id":"call","operation_index":0,
+            "path":path,"added":added,"removed":removed,"method":method
+        });
+        assert_eq!(events, [receipt("edit", 2, 1), receipt("write", 0, 1)]);
+    }
+}
+
 #[tokio::test]
 async fn write_reports_the_lines_it_wrote() {
     let f = Fixture::new();
@@ -412,6 +451,7 @@ async fn failed_writes_restore_existing_files_and_report_partial_new_files() {
     let partial = harness.render(TextId::ToolsFilePartialWrite, &[("error", "E"), ("restore", "R")]);
     let tail = partial.split("(R)").nth(1).unwrap();
     assert!(content(&write).contains(tail), "{write}");
+    assert!(f.changes.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

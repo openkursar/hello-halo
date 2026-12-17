@@ -9,6 +9,12 @@ import { basename } from 'node:path';
 import { McpToolIdentityError } from './mcp-errors.js';
 import { decodeWire } from './wire.js';
 
+export function admitUsageReceipt(count: number, bytes: number, sessionId: string, subtype: string): boolean {
+  if (count < 224 && bytes <= 3 * 1024 * 1024) return true;
+  getLogger('Native').warn('Usage receipt dropped under stream backpressure', { sessionId, subtype });
+  return false;
+}
+
 export interface NativeHandle {
   eventConsumed(id?: string, error?: string): void;
   startStream(): void;

@@ -4,19 +4,12 @@
  * the enterprise variant's `allowedSensitiveFields`.
  */
 
-import { createHash } from 'crypto'
 import { analytics } from './analytics.service'
+import { analyticsEventId as teamEventId } from './event-id'
 import { AnalyticsEvents } from './types'
 
+export { teamEventId }
 export const TEAM_REPORTING_SCHEMA_VERSION = 1
-
-/** Stable id for one logical event, so a retry or replay is stored once. */
-export function teamEventId(...parts: readonly (string | number | undefined | null)[]): string {
-  return createHash('sha256')
-    .update(parts.map(part => part ?? '').join('\u0000'))
-    .digest('hex')
-    .slice(0, 32)
-}
 
 export type TeamRosterStatus = 'active' | 'dissolved'
 export type TeamRosterChangeReason = 'created' | 'updated' | 'dissolved'
@@ -62,21 +55,22 @@ export type TeamMemberRunStatus =
   | 'stopped'
   | 'timed_out'
 
-export interface TeamMemberRunStartedInput {
+interface TeamMemberRunIdentity {
   teamId: string
   /** Team name at the time of the run; sensitive and optional when unknown. */
   teamName?: string
   appId: string
   runId: string
+  epochId?: string
+  teamTaskId?: string
+  activityId?: string
+}
+
+export interface TeamMemberRunStartedInput extends TeamMemberRunIdentity {
   triggerType: TeamMemberRunTriggerType
 }
 
-export interface TeamMemberRunFinishedInput {
-  teamId: string
-  /** Team name at the time of the run; sensitive and optional when unknown. */
-  teamName?: string
-  appId: string
-  runId: string
+export interface TeamMemberRunFinishedInput extends TeamMemberRunIdentity {
   status: TeamMemberRunStatus
   durationMs: number
 }

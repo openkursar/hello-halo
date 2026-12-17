@@ -18,7 +18,8 @@ src/main/services/analytics/
 │                            # trackErrorSurface
 ├── types.ts                 # AnalyticsEvent*, UserContext, AnalyticsConfig, AnalyticsProvider
 ├── error-code.ts            # Shared deriveErrorCode helper (privacy-safe first token)
-├── team-events.ts           # Team usage event contract + stable event ids
+├── event-id.ts              # Stable run, replay and team event IDs
+├── team-events.ts           # Team usage event contract
 ├── product-projection.ts    # Fields ordinary product channels may receive
 ├── index.ts                 # Public re-exports
 ├── snapshot.ts              # Startup snapshot + run replay (one-shot per launch)
@@ -26,7 +27,9 @@ src/main/services/analytics/
 │   ├── base.ts              # BaseProvider: timeout / retry / safeTrack / logging
 │   ├── ga.ts                # Google Analytics 4 (Measurement Protocol)
 │   ├── baidu.ts             # Baidu Tongji
-│   └── telemetry.ts         # Self-hosted batched provider (three-layer sanitize)
+│   ├── telemetry-fields.ts  # Shared blocked and build-sensitive fields
+│   ├── usage-batch.ts       # Named scalar event schemas and encoded byte budget
+│   └── telemetry.ts         # Self-hosted provider and shared HTTP sender
 └── subscribers/
     └── apps.subscriber.ts   # AppManager + Runtime lifecycle → analytics events
 ```
@@ -117,7 +120,7 @@ rather than raising — see `host-identity.test.ts`. `refreshHostIdentity()`
 itself is additionally wrapped in try/catch, mirroring
 `refreshExternalUserId()`.
 
-**Not covered by the sanitize pass below.** `context` is sent as a single
+**Ordinary events only.** `context` is sent as a single
 JSON object (`telemetry.ts` payload), not run through
 `sanitizeProperties()` — that pass only inspects `event.properties`. This is
 why the gating flag lives directly in `product.json.telemetry` rather than
@@ -134,38 +137,20 @@ failure in one cannot starve the others.
 |-----------|-----------------|----------|----------------------------|----------------|
 | Baidu     | Image beacon    | none     | immediate                  | upstream only  |
 | GA4       | Measurement API | none     | immediate                  | upstream only  |
-| Telemetry | POST /v1/events | in-memory queue | debounce 5s + size 100 + destroy() | **double pass** |
+| Telemetry (ordinary) | POST /v1/events | memory | 5 s quiet, 100 events or shutdown | event keys + shared policy |
+| Telemetry (usage) | POST /v1/events | ledger cursor | idle, acknowledged batches | scalar schemas + shared policy |
 
-The Telemetry provider applies a three-layer sanitize pass (order matters):
+`telemetry-fields.ts` blocks content, paths and credentials, even if a build
+opts in. Sensitive names, token counts, error codes and scoped identifiers
+require `product.json.telemetry.allowedSensitiveFields`. Snapshot arrays are
+checked separately. Ordinary events use `EVENT_WHITELIST` for known names;
+unknown names still pass the shared policy. Usage rejects unknown events and
+fields. Missing endpoint or API key disables the provider.
 
-1. **Global blocklist** (`BLOCKED_KEYS`) — absolute. Drops every
-   content / token / secret / path key regardless of any other rule.
-   Last line of defence against accidental additions.
-2. **Per-event whitelist** (`EVENT_WHITELIST`) — keep only listed keys
-   for known event names. When the name is absent, every key not in
-   BLOCKED_KEYS is kept (used for the `action.*` family).
-3. **SENSITIVE_KEYS gate** — user-authored / user-identifiable keys
-   (`specId`, `spaceName`, `modelName`, `sourceName`, `mcpId`, `skillId`,
-   `imBotName`, `inputTokens`, `outputTokens`, `errorCode`) are dropped
-   unless the product variant explicitly opted-in via
-   `product.json.telemetry.allowedSensitiveFields`. The same gate covers
-   identifiers nested inside array values, which the key-level pass cannot
-   reach: `toolCalls[].name` is folded into a single `mcp__<redacted>`
-   bucket (counts summed) unless `mcpId` is permitted, and `skillCalls` is
-   dropped entirely unless `skillId` is permitted.
-
-Open-source builds omit the product `telemetry` block entirely, so
-`allowedSensitiveFields` is empty and every SENSITIVE_KEY is dropped at
-sanitize time — in addition to the empty-endpoint provider-disabled
-safety net. Enterprise / internal builds typically allow the full
-SENSITIVE_KEYS set so internal dashboards can show readable spec names,
-model usage, token consumption, etc.
-
-Collection points never apply privacy policy themselves — `flushToolStats`
-in the agent layer reports raw tool names, and the provider decides what
-may leave the process. A gate implemented at the collection point cannot
-be varied per product variant and drifts out of sync with the naming
-convention it filters on.
+Collection points never apply build policy themselves. The telemetry provider
+applies the product's sensitive-field allowlist to both delivery strategies,
+including optional `conversationName` and `taskName`. No name is inferred from
+message text, a task description or an identifier.
 
 ### Team usage reports (`team.*`, `digital_human.communication.*`)
 
@@ -174,8 +159,7 @@ from the collection point, no feature flag, no field-completeness gate and no
 old-team backfill. A product channel's `project()` decides which fields it may
 see; run and roster events reach product channels, while per-message
 communication is collected for the authorised collector only (see below).
-Existing events pass through unchanged, so GA/Baidu keep exactly the payloads
-they had before this feature.
+Usage batches, including team task and team run outcomes, never enter GA/Baidu.
 
 - GA/Baidu receive the run and roster projection defined in
   `product-projection.ts`: run trigger/status/duration, roster status/change/time
@@ -200,7 +184,7 @@ same id and the collector can store it idempotently. Every event carries
 | Event | Emitted when | Key fields |
 |---|---|---|
 | `team.roster.snapshot` | The authority changes a formal team's name/roster/lead or dissolves it. Paged at 50 members; an empty roster is one page. Every page is a complete snapshot of its revision, so a member present in an earlier revision and absent from a later one is a departure — the collector keeps their activity history without a second "left" event. | `teamId`, `teamName`, `teamCreatedAt` (original), `teamStatus`, `changeReason`, `authorityTerm`, `rosterRevision`, `pageIndex`, `pageCount`, `memberCount`, `leadCount`, `systemCoordinatorCount`, `members[]` |
-| `team.member.run.started` / `.finished` | A team-session turn actually starts / ends. One per engine turn, however many model/tool rounds it makes. | `teamId`, `teamName`, `appId`, `runId`, `triggerType` / `status`, `durationMs` |
+| `team.member.run.started` / `.finished` | A team-session turn actually starts / ends. One per engine turn, however many model/tool rounds it makes. | `teamId`, `teamName`, `appId`, `runId`, `activityId`, `epochId`, `teamTaskId?`, `triggerType` / `status`, `durationMs` |
 | `digital_human.communication.message` | A human message is accepted by the receiver, a digital human's reply/question is written or accepted by the platform, or a directed teammate message is accepted by its target. | `messageId`, `scope`, `teamId?`, `teamName?`, `sender*`, `recipient*`, `channel`, `imProvider?`, `messageKind` |
 
 Collection points follow the delivery boundary, not the click:
@@ -210,9 +194,10 @@ Collection points follow the delivery boundary, not the click:
   persisted `teams.roster_revision` advances with each reported change. There is
   no old-team baseline: an existing team enters the report on its first roster
   change. A dissolve is emitted only after the rows are actually deleted.
-- **Runs** — `apps/runtime/app-chat.ts` emits a start immediately before the
-  engine turn is sent (after queueing, so a message held back before dispatch
-  never counts), and a finish in the turn's `finally`. A team timeout maps to
+- **Runs** — `apps/runtime/app-chat.ts` allocates the member run ID before
+  observation, emits a start only after the engine accepts the message and a
+  finish in the turn's `finally`. Its `activityId` is the same ID and uses the
+  same `runId` permission. A team timeout maps to
   `timed_out`; a deliberate stop to `stopped`; an escalation to
   `waiting_for_human`. The executor's machine emits, never the relay.
 - **Human → digital human** — `apps/runtime/app-chat-delivery.ts` for desktop,
@@ -257,6 +242,40 @@ authoritative schema for the backend is `local_docs/perf-impl/perf-telemetry-sch
 persisted before it can be lost (`session.lock` exit reason, `halo-pre-crash-<ts>.json` next to the minidumps) and
 reported once on the next launch.
 
+### Acknowledged usage batches
+
+`usage/telemetry.ts` maps ledger records to business events. Both delivery paths
+share the HTTP sender, authorization, server overrides and `context.userId`
+(desktop installation or server instance). Delayed batches include runtime mode
+and app/platform/architecture, not the current login or host details. No extra
+installation ID, generic `usage.fact` event or `kind` discriminator is sent.
+
+The receiver must persist before acknowledging and deduplicate by
+`(context.userId, properties.eventId)`, including across different event names
+for a live run and its replay. Usage IDs are stable digests. Raw tool call IDs
+and recipient-bearing conversation keys never leave the ledger channel in clear.
+
+After a five-minute delay the uploader checks once per minute for no active
+work, no pending writes and ten seconds of quiet. It reads at most ten pages of
+200 rows per tick, limits each serialized request to 256 KiB and never follows
+redirects. A 2xx acknowledges a prefix. Local-only, invalid and expired (older
+than seven days) rows can be passed without delivery. Network failures, 408,
+425, 429 and 5xx retain the cursor and back off from one to thirty minutes;
+other rejections pause until restart. Clearing fences late acknowledgements.
+
+| Event | Observation |
+|---|---|
+| `activity.started`, `activity.ended` | Work without an existing automation or team member run lifecycle |
+| `activity.segment.ended`, `activity.interval` | Execution segment end or measured queue, setup, wait or retry interval |
+| `llm.invocation`, `llm.fallback`, `context.compaction` | Accounted request, model switch or context compression |
+| `tool.call`, `skill.load`, `file.change` | Tool outcome, skill load outcome or changed line counts without paths |
+| `mcp.connect` | Runtime status change only on this path |
+| `trigger.decision`, `app.state.changed` | Trigger disposition or app state transition |
+| `decision.opened`, `decision.closed` | Human decision lifecycle, no question text |
+| `team.task.status`, `team.run.ended` | Team task transition or team-wide outcome, distinct from member work |
+| `message.delivery` | Delivery state transition by `deliveryId`, not another message count |
+| `usage.recording_gap` | Missing observation evidence, not inferred consumption |
+
 ### Subscribers
 
 `installAppsSubscribers(appManager, runtime)` wires the two domain services
@@ -270,83 +289,41 @@ to the analytics pipeline:
 | `Runtime.onRunFinished` (ok) | `app.run.completed`     |
 | `Runtime.onRunFinished` (err)| `app.run.failed`        |
 
-Every emitted run event carries both `appId` (UUID — the dashboard
-aggregation key) and `specId` (human-readable spec.name — display tag,
-gated by the SENSITIVE_KEYS framework). `specId` is reverse-looked-up
-from `appManager.getApp(evt.appId)` because the runtime events do not
-carry it directly. Finished runs also carry `tokensUsed`. Automation runs
-drive their own stream loop in `apps/runtime/execute.ts`; that loop feeds
-the shared model-call observer (see below), so they now produce
-`llm.invocation` too.
-
-All subscribers are `void analytics.track(...)` — never awaited, never
-throw into the business path. Error details are reduced to a short
-`errorCode` via the shared `deriveErrorCode()` helper in
-`error-code.ts` (first colon / whitespace-delimited token, capped at 48
-chars); the full error message never leaves the main process and even
-the short code is gated by SENSITIVE_KEYS.
+Use the recorded status, not the scheduler's outcome. Waiting for an answer
+is not a completion; a successful report without final text still counts as
+`ok`. A skipped trigger did not execute; a replay with `status: skipped` is
+not a successful run. A deliberate stop takes precedence and emits
+`app.run.cancelled` without changing run history. Run events use `appId`, `runId`,
+`activityId` (`run:<runId>`), timestamps and a stable `eventId`. `specId` and
+fixed failure codes require explicit build permission. Neither those fields nor
+new linkage fields are forwarded to GA/Baidu. Count tokens on model calls only.
+The runtime isolates subscriber failures and never awaits telemetry.
 
 ### Model + tool observability
 
-`llm.invocation` is emitted by the shared model-call observer in
-`src/main/services/agent/model-call-telemetry.ts`, not by a consumer.
-The chat consumer (`stream-processor.ts`) and the headless automation-run
-consumer (`apps/runtime/execute.ts`) both feed it raw session frames, so
-one call reports once whichever path produced it. Calls are held per
-message id until the turn ends, so interleaved parent/sub-agent frames
-settle separately; synthetic frames are skipped.
+`llm.invocation` follows the local accounting projection: each observed
+upstream dispatch owns its usage. Without dispatch evidence the SDK attempt
+or direct native stream is the source. Group by `requestId` and `attempt` for
+logical calls; `dispatch` distinguishes physical sends. Only the last dispatch
+inherits SDK response metadata. A failed turn without a request does not create
+a model call. Token quality distinguishes reported, estimated, zero-filled and
+absent values. Reasoning is not added to output a second time.
 
-Sub-agent calls are ordinary calls: there is no sub-agent field and no
-filter. `modelName` is the model the call's frame reports (`message.model`,
-the engine's model id), falling back to the session display model when the
-frame names none. Engines that report only a vendor id therefore group by
-that id; it is not reinterpreted as a display name. `durationMs` is the
-call's own first-frame (or `message_start`) to last-frame span, not the
-interval since the previous report. A `message_delta` belongs to the latest
-`message_start`; a delta with no id cannot be attributed when sub-agent
-streams interleave — the frame contract's limit, not guessed around.
+`source` distinguishes `agent`, `app-chat`, `app-run`, `connection_test` and
+`consolidation`. `channel` is the normalized entry channel, not an IM recipient
+or platform parsed from a session key. `status` is `ok`, `error`, `cancelled`
+or `unknown`.
 
-Failed requests told as assistant frames are skipped. When a turn fails
-without any successful call, one `status:'error'` row is emitted; a call
-without usage still emits its count. Known limitation: dsh gives each
-content block a new message id, so one dsh call can appear as several rows
-(existing chat behavior, now also in runs); failed/retry attempts that
-report usage only on a synthetic error frame are not merged.
+`tool.call` replaces the per-turn tool summary. Filter out `excludedFromTotal`
+wrappers when counting tools. Count skills from `skill.load`, not a generic
+`Skill` invocation. An opaque `toolCallId` links related observations.
 
-| Source point                      | Emitted analytics event   | Rate          |
-|-----------------------------------|---------------------------|---------------|
-| Each observed model call          | `llm.invocation` (status:'ok')   | Per model call |
-| Turn ends failed before any successful call | `llm.invocation` (status:'error') | Once per turn |
-| processStream end                 | `tool.usage_summary`       | Once per turn  |
+### MCP connection status (`mcp.connect`)
 
-`source` is `agent` for space chat, `app-chat` for digital-human chat, and
-`app-run` for a headless run. `appId` is present where the path knows the
-digital human; `channel` separates IM / HTTP / native traffic for the same
-digital human. Sessions created for connection validation, and one-shot
-`query()` work (memory consolidation, MCP connection tests), do not pass
-through either consumer and are outside this event's scope.
-
-`llm.invocation` includes `modelName` and token counts — all sensitive
-and gated. `tool.usage_summary` aggregates `agent:tool-call` and
-`agent:tool-result` events keyed by conversationId, then drains via
-`flushToolStats(conversationId)` at the end of every processStream
-invocation. The flush also fires on the `agent:error` path in
-`send-message.ts` so the in-memory stats map can never leak entries
-when a turn aborts before processStream returns.
-
-Chat events carry `source` / `appId` / `channel`, derived from the
-conversationId via `parseAppChatKey`: digital-human sessions are
-channel-qualified (`app-chat:{appId}:{channel}:{chatType}:{chatId}`), so
-the appId must be parsed out rather than sliced off the prefix, and the
-channel separates IM / HTTP / native traffic for the same digital human.
-A headless run passes `source: 'app-run'` and its `appId` explicitly; its
-`conversationId` is the run's session key.
-
-`tool.usage_summary` additionally carries `skillCalls` — every skill
-invocation arrives as the same `Skill` tool name, so which skill ran is
-read from the tool input at collection time.
-
-### MCP connection test (`mcp.connect`)
+`scene` separates a single server validation (`probe`, `connectMs`), manual
+batch validation (`test`, shared `probeDurationMs`), removal (`removal`) and
+session status (`runtime`). Only the last comes from the ledger. GA/Baidu
+receive only the manual test's status and tool count.
 
 `mcp-manager.ts#testMcpConnections()` is called from both `ipc/agent.ts`
 and `/api/agent/test-mcp`, and guards against concurrent runs with an
@@ -369,7 +346,7 @@ error path) and emits `error.surface` with two fields:
 | Field        | Source                                       |
 |--------------|----------------------------------------------|
 | `area`       | Stable short string (e.g. `'agent-send'`, `'app-install'`, `'mcp-connect'`) |
-| `errorCode`  | `deriveErrorCode(error)` — gated by SENSITIVE_KEYS |
+| `errorCode`  | `deriveErrorCode(error)` — gated by the build allowlist |
 
 Use `area` as a stable bucket for dashboards. `errorCode` is sensitive
 and dropped for open-source builds.
@@ -382,14 +359,12 @@ Runs once per launch after both AppManager and Runtime are initialized
 1. `installed_apps.snapshot` — the current population of non-uninstalled
    automation apps (summaries only: appId, specId, type, version, status,
    installedAt). `specId` rides inside the `apps[]` array, out of reach of
-   the key-level SENSITIVE_KEYS pass, so the provider's sanitize step
-   strips it per-element (`sanitizeAppSummaries`) unless the build's
-   `allowedSensitiveFields` includes `specId` — mirrors `toolCalls[].name`.
-2. `app.run.replay` — one event per `automation_runs` row whose
-   `finishedAt > lastSnapshotTs` and whose status is terminal
-   (`ok | error | skipped`). Bounded by `MAX_RUNS_PER_APP=200` and
-   `MAX_REPLAY_EVENTS=2000`. On success the watermark advances to the
-   latest finished run shipped.
+   the key-level pass, so the provider strips it per element unless allowed.
+2. `app.run.replay` — best-effort catch-up for terminal rows after the
+   `(finishedAt, runId)` watermark. Look at the latest 200 runs per app and
+   enqueue up to 2,000 in total. The watermark tracks enqueue, not HTTP ack.
+   Replay and live completion share a digest of app, run and finish time.
+   Continuing a run reuses its ID; only its latest finish is stored for replay.
 
 ## Transport surfaces
 
@@ -510,15 +485,9 @@ fields via `scripts/release/verify-inputs.mjs` (declared per variant in
   team events implements `project()`; existing events should pass through
   unchanged.
 - **Adding an event or a property**: register the name in
-  `AnalyticsEvents` and add/extend its `EVENT_WHITELIST` entry in
-  `providers/telemetry.ts`. A property missing from the whitelist is
-  dropped silently at flush time with no log line — the whitelist is the
-  step that is easy to forget and impossible to notice afterwards. If the
-  new key is user-authored or user-identifiable, add it to
-  `SENSITIVE_KEYS` too, and expect it to ship only where
-  `product.json.telemetry.allowedSensitiveFields` permits it. When a key has an
-  established non-sensitive meaning under another event (`appId`, `runId`),
-  use `EVENT_SENSITIVE_KEYS` to gate it for the new event only.
+  `AnalyticsEvents` and extend `EVENT_WHITELIST` in `providers/telemetry.ts`
+  or the scalar schema in `providers/usage-batch.ts` for ledger events.
+  Register sensitive keys and scoped aliases in `providers/telemetry-fields.ts`.
 - **Adding a renderer event**: the above, plus `RENDERER_ALLOWED_EVENTS`
   in `ipc/analytics.ts` — events outside it are rejected at the IPC/HTTP
   boundary.

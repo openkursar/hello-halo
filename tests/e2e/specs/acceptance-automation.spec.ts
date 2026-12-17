@@ -1,3 +1,5 @@
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import {
   test, expect, acceptance, providerFailure, createAutomationToolGate, openAutomation,
@@ -5,9 +7,22 @@ import {
   readAutomationState, readAutomationTranscript, startAutomation, waitForAutomationResult,
 } from '../fixtures/acceptance-automation'
 import { createModelGate, modelTool, type ModelRequest } from '../fixtures/acceptance-model'
+import { expectUsageTotal, replyUsageDetails } from '../fixtures/acceptance-reply-usage'
 
 test.setTimeout(180000)
 const shutdownTest = test.extend({ diagnoseShutdown: true })
+
+async function expectRunReplyUsage(window: Page, text: string, tokens: number, calls: number) {
+  const reply = window.locator('[data-message-id]').filter({ hasText: text })
+    .filter({ has: window.getByRole('button', { name: 'Usage for this reply' }) }).last()
+  const anchor = reply.getByRole('button', { name: 'Usage for this reply' })
+  await anchor.press('Enter')
+  const tooltip = replyUsageDetails(window)
+  await expectUsageTotal(tooltip, tokens)
+  await expect(tooltip).toContainText(`${calls} model calls`)
+  await anchor.press('Escape')
+  await expect(tooltip).toHaveCount(0)
+}
 
 function report(request: ModelRequest, id: string, summary: string) {
   const receipt = request.toolResults.find(result => result.id === id)
@@ -58,15 +73,31 @@ test('a manual execution exposes its live process and retains the completed resu
   } finally { gate.release() }
 })
 
-test('a follow-up receives the completed execution context and appends to that same persisted run', acceptance('automation.runs.followup'), async ({ model, automation, window }, testInfo) => {
+const runUsageTest = test.extend({ aiSource: async ({ model }, use) => {
+  await use({ provider: 'anthropic', apiType: 'anthropic_passthrough', apiUrl: model.url, apiKey: 'local-scripted-endpoint', model: 'claude-sonnet-4-5' })
+} })
+
+runUsageTest('a follow-up receives the completed execution context and appends to that same persisted run', { annotation: [
+  acceptance('automation.runs.followup').annotation,
+  acceptance('chat.usage.reply-attribution', { surface: 'independent-run' }).annotation,
+] }, async ({ model, automation, window }, testInfo) => {
   const gate = createModelGate()
   const first = 'The independent review is complete: reference cedar-491.'
   const followup = 'Continue this execution and use the reference from its first result.'
   const second = 'The same execution continued with reference cedar-491.'
+  const evidencePath = join(automation.session.profile, '.halo/temp/artifacts/usage-run-evidence.txt')
+  const evidenceMarker = 'The continuation read the independent run fixture.'
+  writeFileSync(evidencePath, evidenceMarker)
   const receivedContext: boolean[] = []
   model.respond(request => {
-    if (request.text.includes(followup)) {
-      if (!request.toolResults.some(result => result.id === 'automation-followup-report')) receivedContext.push(request.text.includes(first))
+    const read = request.toolResults.find(result => result.id === 'automation-followup-read')
+    if (read || request.text.includes(followup)) {
+      if (!read) {
+        receivedContext.push(request.text.includes(first))
+        return { tools: [modelTool(request, 'Read', { file_path: evidencePath }, 'automation-followup-read')] }
+      }
+      expect(read.error).toBe(false)
+      expect(read.text).toContain(evidenceMarker)
       return report(request, 'automation-followup-report', second)
     }
     const reply = report(request, 'automation-first-report', first)
@@ -82,6 +113,8 @@ test('a follow-up receives the completed execution context and appends to that s
     await waitForAutomationResult(window, automation.appId, run.runId, 'ok')
     await expect(window.locator('.message-assistant [data-message-content]').filter({ hasText: second })).toBeVisible()
     expect(receivedContext).toEqual([true])
+    await expectRunReplyUsage(window, first, 240, 2)
+    await expectRunReplyUsage(window, second, 360, 3)
     expect(await readAutomationRuns(window, automation.appId)).toHaveLength(1)
     const after = await readAutomationTranscript(window, automation.appId, run.runId)
     expect(after.slice(0, before.length)).toEqual(before)
@@ -92,6 +125,8 @@ test('a follow-up receives the completed execution context and appends to that s
     await openAutomationProcess(reopened, automation.appId, run.runId)
     await expect(reopened.locator('.message-assistant [data-message-content]').filter({ hasText: second })).toBeVisible()
     expect(await readAutomationTranscript(reopened, automation.appId, run.runId)).toEqual(after)
+    await expectRunReplyUsage(reopened, first, 240, 2)
+    await expectRunReplyUsage(reopened, second, 360, 3)
     await testInfo.attach('manual-run-followup', { body: JSON.stringify({ run: await readAutomationRuns(reopened, automation.appId), activity: await readAutomationActivity(reopened, automation.appId), receivedContext }, null, 2), contentType: 'application/json' })
   } finally { gate.release() }
 })

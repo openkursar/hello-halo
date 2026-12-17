@@ -13,6 +13,7 @@ import { handleResponsesRequest } from './codex-responses-handler'
 import { handleGroupMessagesRequest } from './group-dispatch'
 import { resolveGroupPlan } from './request-groups'
 import { withCurrentCredentials } from './request-credentials'
+import { createUsageRequest, HALO_USAGE_HEADERS } from './usage-dispatch'
 
 export interface RouterOptions {
   debug?: boolean
@@ -84,20 +85,21 @@ export function createApp(options: RouterOptions = {}): Express {
     ])
     const sdkHeaders: Record<string, string> = {}
     for (const [key, value] of Object.entries(req.headers)) {
-      if (!HOP_BY_HOP.has(key) && value) {
+      if (!HOP_BY_HOP.has(key) && !HALO_USAGE_HEADERS.has(key) && value) {
         sdkHeaders[key] = Array.isArray(value) ? value[0] : value
       }
     }
     const queryString = req.url.includes('?') ? req.url.split('?')[1] : undefined
 
     const rawBody = (req as any).rawBody as Buffer | undefined
+    const usageRequest = createUsageRequest(req.headers, anthropicRequest.model, decodedConfig.usageSessionKey)
 
     // A load-balancing group is named by id in the session's config; each member
     // brings its own account's credential, so the session's own is not resolved.
     const groupPlan = decodedConfig.sourceId ? resolveGroupPlan(decodedConfig.sourceId) : null
     if (groupPlan) {
       return handleGroupMessagesRequest(anthropicRequest, decodedConfig, groupPlan, res, {
-        debug, timeoutMs, sdkHeaders, queryString, rawBody
+        debug, timeoutMs, sdkHeaders, queryString, rawBody, usageRequest
       })
     }
     if (decodedConfig.model === GROUP_MODEL_ID) {
@@ -115,7 +117,7 @@ export function createApp(options: RouterOptions = {}): Express {
 
     // Handle the request
     await handleMessagesRequest(anthropicRequest, credentialed.config, res, {
-      debug, timeoutMs, sdkHeaders, queryString, rawBody
+      debug, timeoutMs, sdkHeaders, queryString, rawBody, usageRequest
     })
   })
 
@@ -165,12 +167,14 @@ export function createApp(options: RouterOptions = {}): Express {
     ])
     const sdkHeaders: Record<string, string> = {}
     for (const [key, value] of Object.entries(req.headers)) {
-      if (!HOP_BY_HOP.has(key) && value) {
+      if (!HOP_BY_HOP.has(key) && !HALO_USAGE_HEADERS.has(key) && value) {
         sdkHeaders[key] = Array.isArray(value) ? value[0] : value
       }
     }
 
-    await handleResponsesRequest(req.body || {}, credentialed.config, res, { debug, timeoutMs, sdkHeaders })
+    const request = req.body || {}
+    const usageRequest = createUsageRequest(req.headers, request.model, decodedConfig.usageSessionKey)
+    await handleResponsesRequest(request, credentialed.config, res, { debug, timeoutMs, sdkHeaders, usageRequest })
   })
 
   // Token counting endpoint

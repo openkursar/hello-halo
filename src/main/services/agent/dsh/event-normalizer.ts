@@ -72,6 +72,7 @@
  */
 
 import type { DshNotification } from './types'
+import { dshToolUsage } from './usage'
 import type {
   DshAssistantStreamNotification,
   DshContentBlock,
@@ -89,6 +90,7 @@ import type {
 // ============================================================================
 
 export interface DshNormalizerContext {
+  observeUsage?: boolean
   /** The harness session id this normalizer speaks for. */
   sessionId: string
   /** Model name surfaced on `system.init` and every `message_start`. */
@@ -151,6 +153,7 @@ export class DshEventNormalizer {
 
   /** Tool call ids already surfaced as a `tool_use` during this turn. */
   private emittedToolCallIds = new Set<string>()
+  private readonly usageCalls = new Map<string, { name: string; at?: number; args?: string }>()
   /** Tool call ids dispatched but not yet resolved, newest last. */
   /** Unresolved calls to the runtime's todo tool. */
   private readonly todoToolCallIds = new Set<string>()
@@ -286,9 +289,13 @@ export class DshEventNormalizer {
           data.usage as DshTokenUsage | undefined,
         )
       case 'tool/call':
-        return this.handleToolCall(data)
+        return this.handleToolCall(data, event.time)
       case 'tool/result':
-        return this.handleToolResult(data)
+        return this.handleToolResult(data, event.time)
+      case 'user/message':
+        return this.context.observeUsage && data.source?.kind === 'skill-invocation' && data.source.form === 'instructions' && typeof data.source.name === 'string'
+          ? [{ type: 'system', subtype: 'skill_load', v: 1, name: data.source.name, outcome: 'loaded', entry_mode: 'user_command' }]
+          : []
       case 'todo/write':
         return this.handleTodoWrite(data.todos)
       case 'turn/end':
@@ -432,10 +439,14 @@ export class DshEventNormalizer {
     return frames
   }
 
-  private handleToolCall(data: Record<string, any>): CcFrame[] {
+  private handleToolCall(data: Record<string, any>, at?: number): CcFrame[] {
     const callId = typeof data.callId === 'string' ? data.callId : ''
     if (!callId) return []
     const harnessName = typeof data.name === 'string' ? data.name : ''
+    if (this.context.observeUsage && this.usageCalls.size < 128) {
+      const usesArgs = harnessName === 'skill' || harnessName === 'write' || harnessName === 'edit' || harnessName === 'str_replace_editor'
+      this.usageCalls.set(callId, { name: harnessName, at, args: usesArgs && typeof data.arguments === 'string' && data.arguments.length <= 256 * 1024 ? data.arguments : undefined })
+    }
     if (isTodoTool(harnessName)) this.todoToolCallIds.add(callId)
 
     // The chunk stream normally already produced this tool_use. `tool/call` is
@@ -453,11 +464,14 @@ export class DshEventNormalizer {
     return frames
   }
 
-  private handleToolResult(data: Record<string, any>): CcFrame[] {
+  private handleToolResult(data: Record<string, any>, at?: number): CcFrame[] {
     const result = readToolResult(data)
     if (!result) return []
     this.todoToolCallIds.delete(result.toolUseId)
-    return [userWithToolResult(result.toolUseId, result.content, result.isError)]
+    const call = this.usageCalls.get(result.toolUseId)
+    this.usageCalls.delete(result.toolUseId)
+    const usage = call ? dshToolUsage(call, result.toolUseId, mapToolName(call.name), data, at, result.isError) : []
+    return [...usage, userWithToolResult(result.toolUseId, result.content, result.isError)]
   }
 
   private handleTodoWrite(todos: unknown): CcFrame[] {
@@ -811,6 +825,7 @@ export class DshEventNormalizer {
     this.blocks.clear()
     this.deliveredBlockIndexes.clear()
     this.emittedToolCallIds.clear()
+    this.usageCalls.clear()
     this.todoToolCallIds.clear()
     this.hasToolUseInTurn = false
     this.stepUsage = null

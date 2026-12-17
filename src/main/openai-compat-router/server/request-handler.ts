@@ -36,6 +36,7 @@ import { countTokens } from '../utils/token-counter'
 import { deferInputTokensEstimate, fillResponseUsageFallback } from '../utils/usage-estimator'
 import { applyRetryPolicy, getUpstreamError, sendError, sendUpstreamError } from './error-response'
 import { logChallenge, logHost } from '../../../shared/log-fields'
+import { NORMALIZED_USAGE, stripUsageHeaders, type UsageDispatch, type UsageDispatchLane, type UsageRequest } from './usage-dispatch'
 
 export interface RequestHandlerOptions {
   debug?: boolean
@@ -52,6 +53,8 @@ export interface RequestHandlerOptions {
   rawBody?: Buffer
   /** Whether interceptors modified the request (set internally) */
   requestModified?: boolean
+  usageRequest?: UsageRequest
+  usageLane?: UsageDispatchLane
 }
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000 // 10 minutes
@@ -132,6 +135,7 @@ async function fetchUpstream(
       headers['Authorization'] = `Bearer ${apiKey}`
     }
 
+    stripUsageHeaders(headers)
     return await proxyFetch(targetUrl, {
       method: 'POST',
       headers,
@@ -224,6 +228,7 @@ async function fetchAnthropicUpstream(
     // in-prompt counterpart is handled by normalizeClaudeCodeAttribution.
     headers['user-agent'] = resolveClaudeCodeUserAgent(userAgentValue)
 
+    stripUsageHeaders(headers)
     return await proxyFetch(targetUrl, {
       method: 'POST',
       headers,
@@ -275,14 +280,18 @@ function forwardResponseHeaders(upstreamResp: globalThis.Response, res: ExpressR
  * Bodies that are not a parseable message response, and well-formed ones, are
  * returned untouched so the passthrough stays byte-exact.
  */
-function repairPassthroughUsage(body: string, request: AnthropicRequest): string {
+function repairPassthroughUsage(body: string, request: AnthropicRequest, dispatch?: UsageDispatch): string {
   const parsed = safeJsonParse<AnthropicMessageResponse>(body)
-  if (!parsed || parsed.type !== 'message' || !Array.isArray(parsed.content)) return body
+  if (!parsed || parsed.type !== 'message' || !Array.isArray(parsed.content)) {
+    dispatch?.fail('invalid_response')
+    return body
+  }
+  dispatch?.observe(parsed.model, parsed.usage)
 
   const usage = parsed.usage
   if (usage && usage.input_tokens && usage.output_tokens) return body
 
-  fillResponseUsageFallback(parsed, request)
+  fillResponseUsageFallback(parsed, request, dispatch)
   return JSON.stringify(parsed)
 }
 
@@ -374,10 +383,12 @@ async function handleAnthropicPassthrough(
   res.on('close', () => clientAbort.abort())
 
   const anthUpstreamStartTs = Date.now()
+  const dispatch = options.usageLane?.start(config, 'anthropic', upstreamRequest.model, 'anthropic_passthrough')
   try {
     const upstreamResp = await fetchAnthropicUpstream(
       targetUrl, apiKey, fetchBody, Math.min(timeoutMs, options.headersTimeoutMs ?? timeoutMs), sdkHeaders, customHeaders, clientAbort.signal, config.proxyGuard === true
     )
+    dispatch?.headers(upstreamResp)
     console.log(`[RequestHandler] upstream_ok wire=anthropic status=${upstreamResp.status} duration_ms=${Date.now() - anthUpstreamStartTs} stream=${anthropicRequest.stream ?? false} tools=${toolCount} host=${logHost(targetUrl)}`)
 
     if (!upstreamResp.ok) {
@@ -404,7 +415,7 @@ async function handleAnthropicPassthrough(
         // Genuine first-party Anthropic: forward SSE verbatim. The repair
         // pipeline (below) would drop interleaved thinking text, so it must be
         // bypassed for well-formed native streams.
-        await pipeAnthropicPassthrough(upstreamResp.body, res)
+        await pipeAnthropicPassthrough(upstreamResp.body, res, dispatch)
       } else {
         // Third-party Anthropic-compatible providers: re-serialize through the
         // BaseStreamHandler repair pipeline (empty text block, tool JSON, etc.).
@@ -416,7 +427,8 @@ async function handleAnthropicPassthrough(
           anthropicRequest.model,
           debug,
           deferInputTokensEstimate(anthropicRequest),
-          options.onRefusal
+          options.onRefusal,
+          dispatch
         )
       }
       console.log(`[RequestHandler] stream_end wire=anthropic pipe=${pipeMode} status=${upstreamResp.status} duration_ms=${Date.now() - anthUpstreamStartTs} client_aborted=${clientAbort.signal.aborted} host=${logHost(targetUrl)}`)
@@ -430,8 +442,9 @@ async function handleAnthropicPassthrough(
       console.log(`[RequestHandler] Anthropic response:\n${body.slice(0, 2000)}`)
     }
     forwardResponseHeaders(upstreamResp, res)
-    res.end(repairPassthroughUsage(body, anthropicRequest))
+    res.end(repairPassthroughUsage(body, anthropicRequest, dispatch))
   } catch (error: any) {
+    dispatch?.exception(error)
     if (error?.name === 'AbortError') {
       if (clientAbort.signal.aborted) {
         console.log(`[RequestHandler] client_disconnected wire=anthropic duration_ms=${Date.now() - anthUpstreamStartTs} host=${logHost(targetUrl)} — upstream aborted`)
@@ -487,6 +500,8 @@ async function handleOpenAIConversion(
   res.on('close', () => clientAbort.abort())
 
   const oaiUpstreamStartTs = Date.now()
+  const lane = options.usageLane
+  let dispatch: UsageDispatch | undefined
   try {
     // Determine stream mode
     const forceEnvStream = shouldForceStream()
@@ -528,7 +543,10 @@ async function handleOpenAIConversion(
       adapterContext
     )
     // Make upstream request - URL is used directly, no modification
+    const providerType = adapter?.id ?? apiType
+    dispatch = lane?.start(config, 'openai', openaiRequest.model, providerType)
     let upstreamResp = await fetchUpstream(backendUrl, apiKey, openaiRequest, timeoutMs, clientAbort.signal, requestHeaders, config.proxyGuard === true)
+    dispatch?.headers(upstreamResp)
     console.log(`[RequestHandler] upstream_ok wire=openai api_type=${apiType} status=${upstreamResp.status} duration_ms=${Date.now() - oaiUpstreamStartTs} model=${anthropicRequest.model} stream=${wantStream ?? false} tools=${toolCount} adapter=${adapter?.name ?? adapterId ?? 'none'} host=${logHost(backendUrl)}`)
 
     // Handle errors - use upstream error type if available, else map from status
@@ -552,7 +570,9 @@ async function handleOpenAIConversion(
           console.warn(`[RequestHandler] Upstream rejected $ref, retrying with ${rewritten} tool schema(s) inlined — consider a provider adapter for ${logHost(backendUrl)}`)
 
           const oaiRetryStartTs = Date.now()
+          dispatch = lane?.start(config, 'openai', openaiRequest.model, providerType, 'schema_inline_resend')
           upstreamResp = await fetchUpstream(backendUrl, apiKey, openaiRequest, timeoutMs, clientAbort.signal, requestHeaders, config.proxyGuard === true)
+          dispatch?.headers(upstreamResp)
           console.log(`[RequestHandler] upstream_ok wire=openai api_type=${apiType} retry=inline_schema_refs status=${upstreamResp.status} duration_ms=${Date.now() - oaiRetryStartTs} host=${logHost(backendUrl)}`)
 
           if (!upstreamResp.ok) {
@@ -577,7 +597,9 @@ async function handleOpenAIConversion(
         applyProviderAdapter(backendUrl, retryRequest as unknown as Record<string, unknown>, requestHeaders, adapterId, adapterContext)
 
         const oaiRetryStartTs = Date.now()
+        dispatch = lane?.start(config, 'openai', retryRequest.model, providerType, 'forced_stream_resend')
         upstreamResp = await fetchUpstream(backendUrl, apiKey, retryRequest, timeoutMs, clientAbort.signal, requestHeaders, config.proxyGuard === true)
+        dispatch?.headers(upstreamResp)
         console.log(`[RequestHandler] upstream_ok wire=openai api_type=${apiType} retry=true status=${upstreamResp.status} duration_ms=${Date.now() - oaiRetryStartTs} host=${logHost(backendUrl)}`)
 
         if (!upstreamResp.ok) {
@@ -607,7 +629,7 @@ async function handleOpenAIConversion(
       // stream and reads `usage` straight off the reply.
       if (anthropicRequest.stream !== true) {
         const collected = await collectAnthropicMessage((sink) =>
-          streamToAnthropic(upstreamBody, sink, anthropicRequest.model, debug, estimateInputTokens))
+          streamToAnthropic(upstreamBody, sink, anthropicRequest.model, debug, estimateInputTokens, dispatch))
         if (clientAbort.signal.aborted) {
           console.log(`[RequestHandler] client_disconnected wire=openai api_type=${apiType} duration_ms=${Date.now() - oaiUpstreamStartTs} host=${logHost(backendUrl)} — collected stream dropped`)
           return
@@ -617,6 +639,7 @@ async function handleOpenAIConversion(
           : `stop=${collected.message.stop_reason} blocks=${collected.message.content.length}`
         console.log(`[RequestHandler] stream_collected wire=openai api_type=${apiType} status=${upstreamResp.status} duration_ms=${Date.now() - oaiUpstreamStartTs} ${outcome} host=${logHost(backendUrl)}`)
         if ('error' in collected) {
+          dispatch?.fail('response_error')
           return sendError(res, collected.error.type, collected.error.message, undefined, { apiKey })
         }
         res.json(collected.message)
@@ -626,13 +649,14 @@ async function handleOpenAIConversion(
       res.setHeader('Content-Type', 'text/event-stream')
       res.setHeader('Cache-Control', 'no-cache')
       res.setHeader('Connection', 'keep-alive')
-      await streamToAnthropic(upstreamBody, res, anthropicRequest.model, debug, estimateInputTokens)
+      await streamToAnthropic(upstreamBody, res, anthropicRequest.model, debug, estimateInputTokens, dispatch)
       console.log(`[RequestHandler] stream_end wire=openai api_type=${apiType} status=${upstreamResp.status} duration_ms=${Date.now() - oaiUpstreamStartTs} client_aborted=${clientAbort.signal.aborted} host=${logHost(backendUrl)}`)
       return
     }
 
     // Handle non-streaming response
     const openaiResponse = await upstreamResp.json()
+    if (dispatch) dispatch.observe(openaiResponse?.model, openaiResponse?.usage)
     if (debug) {
       console.log(`[RequestHandler] Response body:\n${JSON.stringify(openaiResponse, null, 2)}`)
     }
@@ -640,9 +664,12 @@ async function handleOpenAIConversion(
       ? convertOpenAIResponsesToAnthropic(openaiResponse)
       : convertOpenAIChatToAnthropic(openaiResponse, anthropicRequest.model)
 
-    fillResponseUsageFallback(anthropicResponse, anthropicRequest)
+    dispatch?.normalized(NORMALIZED_USAGE)
+    if (openaiResponse?.error || openaiResponse?.status === 'failed' || openaiResponse?.status === 'cancelled') dispatch?.fail('response_error')
+    fillResponseUsageFallback(anthropicResponse, anthropicRequest, dispatch)
     res.json(anthropicResponse)
   } catch (error: any) {
+    dispatch?.exception(error)
     // Handle abort/timeout
     if (error?.name === 'AbortError') {
       if (clientAbort.signal.aborted) {
@@ -697,8 +724,21 @@ export async function handleMessagesRequest(
   const { request, modified: systemNormalized } = normalizeSystemPrompt(interceptResult.request)
   const requestModified = interceptResult.intercepted || systemNormalized
 
-  // Route based on apiType
-  if (configApiType === 'anthropic_passthrough') {
+  if (options.usageLane || !options.usageRequest) {
+    return dispatchMessages(request, config, res, options, requestModified)
+  }
+  const usageLane = options.usageRequest.lane(res)
+  try {
+    await dispatchMessages(request, config, res, { ...options, usageLane }, requestModified)
+    usageLane.finish()
+  } catch (error) {
+    usageLane.finish('failed', 'handler_error')
+    throw error
+  }
+}
+
+function dispatchMessages(request: AnthropicRequest, config: BackendConfig, res: ExpressResponse, options: RequestHandlerOptions, requestModified: boolean): Promise<void> {
+  if (config.apiType === 'anthropic_passthrough') {
     // The version gate lives upstream of this path only (see
     // utils/claude-code-attribution.ts).
     const { request: attributed, modified: attributionNormalized } = normalizeClaudeCodeAttribution(request)
@@ -708,8 +748,10 @@ export async function handleMessagesRequest(
     })
   }
 
-  if (configApiType === 'kiro') {
-    return handleKiroRequest(request, config, res, { timeoutMs: options.timeoutMs, headersTimeoutMs: options.headersTimeoutMs })
+  if (config.apiType === 'kiro') {
+    return handleKiroRequest(request, config, res, {
+      timeoutMs: options.timeoutMs, headersTimeoutMs: options.headersTimeoutMs, usageLane: options.usageLane,
+    })
   }
 
   return handleOpenAIConversion(request, config, res, options)

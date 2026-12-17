@@ -10,9 +10,8 @@ import type { EngineId } from '../../../shared/types/engine'
  * - Token usage tracking
  * - Stream end handling with interrupt/error detection
  *
- * This module is caller-agnostic: both the main conversation agent
- * (send-message.ts) and the automation app runtime (execute.ts) use it,
- * providing caller-specific behavior via StreamCallbacks.
+ * Space chat and digital-human chat share this processor. Headless runs
+ * read the observed SDK session directly, without renderer events.
  */
 
 import { is } from '@electron-toolkit/utils'
@@ -52,13 +51,10 @@ import {
   type ToolMessageContext
 } from './tool-message-handler'
 import { isStopAcknowledgement, isTransparentTool } from './constants'
-import { isAppChatKey, isSpaceConversationId, parseAppChatKey } from '../../../shared/apps/im-keys'
+import { isSpaceConversationId } from '../../../shared/apps/im-keys'
 import { hasInlineToolImages } from './tool-result-images'
 import { noteThoughtChanged } from './live-thought-changes'
 import { getConversationImagesDir } from '../conversation.service'
-import { analytics } from '../analytics/analytics.service'
-import { AnalyticsEvents } from '../analytics/types'
-import { createModelCallTelemetry, type ModelCallTelemetry } from './model-call-telemetry'
 import { beginApiRetry, endApiRetry, parseApiRetryMessage } from './api-retry'
 import { explainEngineError } from './local-connection'
 
@@ -77,138 +73,6 @@ function stepLimitFromErrors(errors: unknown[] | undefined): number | undefined 
   const text = typeof errors?.[0] === 'string' ? errors[0] : ''
   const match = /(\d+)\D*$/.exec(text)
   return match ? Number(match[1]) : undefined
-}
-
-// ============================================
-// Telemetry: tool usage aggregation
-// ============================================
-
-/**
- * Per-stream tool usage stats. Aggregated inside the stream-processor module so
- * that one `tool.usage_summary` event is emitted per `processStream` invocation
- * (one model-driven turn) regardless of which downstream caller (consumer-based
- * agent flow vs legacy automation flow) ends up firing `agent:complete`.
- */
-interface ToolStats {
-  toolCounts: Record<string, number>
-  toolErrors: Record<string, number>
-  /** Per-skill invocation counts, keyed by the `skill` argument of the Skill tool. */
-  skillCounts: Record<string, number>
-  startedAt: number
-}
-
-/** Keyed by conversationId. Cleared on flush; also guarded against leaks at processStream exit. */
-const toolStatsMap = new Map<string, ToolStats>()
-
-function getOrCreateToolStats(conversationId: string): ToolStats {
-  let stats = toolStatsMap.get(conversationId)
-  if (!stats) {
-    stats = { toolCounts: {}, toolErrors: {}, skillCounts: {}, startedAt: Date.now() }
-    toolStatsMap.set(conversationId, stats)
-  }
-  return stats
-}
-
-/** Tool name the SDK uses for skill invocation; the skill itself rides in the input. */
-const SKILL_TOOL_NAME = 'Skill'
-
-function incrementToolCall(
-  conversationId: string,
-  toolName: string,
-  toolInput?: Record<string, unknown>
-): void {
-  if (!toolName) return
-  const stats = getOrCreateToolStats(conversationId)
-  stats.toolCounts[toolName] = (stats.toolCounts[toolName] ?? 0) + 1
-
-  // Every skill invocation shares the tool name "Skill", so the tool-name
-  // histogram alone cannot tell which skill ran — read it from the input.
-  if (toolName === SKILL_TOOL_NAME) {
-    const skill = toolInput?.skill
-    if (typeof skill === 'string' && skill) {
-      stats.skillCounts[skill] = (stats.skillCounts[skill] ?? 0) + 1
-    }
-  }
-}
-
-function incrementToolError(conversationId: string, toolName: string | undefined): void {
-  if (!toolName) return
-  const stats = toolStatsMap.get(conversationId)
-  if (!stats) return
-  stats.toolErrors[toolName] = (stats.toolErrors[toolName] ?? 0) + 1
-}
-
-/**
- * Drain accumulated tool stats for a conversation. Returns null when no
- * calls were recorded.
- *
- * Reports raw tool names. Whether user-attached MCP server names may leave
- * the process is a privacy policy decision owned by the telemetry provider's
- * sanitize pass (gated on `mcpId`), not by this collection point.
- */
-export function flushToolStats(conversationId: string): {
-  toolCalls: Array<{ name: string; count: number; errors: number }>
-  skillCalls: Array<{ skillId: string; count: number }>
-  totalCalls: number
-  totalErrors: number
-  durationMs: number
-} | null {
-  const stats = toolStatsMap.get(conversationId)
-  if (!stats) return null
-  toolStatsMap.delete(conversationId)
-
-  const merged: Record<string, { count: number; errors: number }> = {}
-  for (const [name, count] of Object.entries(stats.toolCounts)) {
-    if (!merged[name]) merged[name] = { count: 0, errors: 0 }
-    merged[name].count += count
-  }
-  for (const [name, errors] of Object.entries(stats.toolErrors)) {
-    if (!merged[name]) merged[name] = { count: 0, errors: 0 }
-    merged[name].errors += errors
-  }
-
-  const toolCalls = Object.entries(merged).map(([name, agg]) => ({
-    name,
-    count: agg.count,
-    errors: agg.errors,
-  }))
-  const skillCalls = Object.entries(stats.skillCounts).map(([skillId, count]) => ({
-    skillId,
-    count,
-  }))
-  const totalCalls = toolCalls.reduce((sum, t) => sum + t.count, 0)
-  const totalErrors = toolCalls.reduce((sum, t) => sum + t.errors, 0)
-  if (totalCalls === 0 && totalErrors === 0) return null
-
-  return {
-    toolCalls,
-    skillCalls,
-    totalCalls,
-    totalErrors,
-    durationMs: Date.now() - stats.startedAt,
-  }
-}
-
-/**
- * Derive the telemetry `source` / `appId` / `channel` for events emitted
- * from stream-processor. Digital-human traffic rides virtual conversationIds
- * under the `app-chat:` namespace; channel-qualified sessions (IM, HTTP,
- * native multi-session) carry four more segments, so the appId must be
- * parsed rather than sliced off the prefix — otherwise every chat session
- * reports a distinct "appId" and per-digital-human aggregation breaks.
- */
-function deriveAnalyticsSource(
-  conversationId: string
-): { source: 'agent' | 'app-chat'; appId?: string; channel?: string } {
-  if (!isAppChatKey(conversationId)) {
-    return { source: 'agent' }
-  }
-  const parsed = parseAppChatKey(conversationId)
-  if (parsed) {
-    return { source: 'app-chat', appId: parsed.appId, channel: parsed.channel }
-  }
-  // Native default session: "app-chat:{appId}", no channel qualifier.
-  return { source: 'app-chat', appId: conversationId.slice('app-chat:'.length), channel: 'native' }
 }
 
 /**
@@ -237,14 +101,14 @@ function toolImagesDirFor(spaceId: string, conversationId: string, given: (() =>
  * The stream processor handles all streaming logic and renderer events.
  * Callers provide callbacks for their specific needs:
  * - Main agent: persists to conversation.service, saves session ID
- * - Automation: writes to JSONL via session-store
+ * - Digital-human chat: writes to JSONL via session-store
  */
 export interface StreamCallbacks {
   /** Called once when stream finishes — caller handles storage.
    *  Optional: consumer-based callers handle persistence externally. */
   onComplete?(result: StreamResult): void
-  /** Called for each raw SDK message (for JSONL persistence in automation) */
-  onRawMessage?(sdkMessage: any): void
+  /** Feeds raw SDK messages to the chat sink for transcript persistence. */
+  onRawMessage?(sdkMessage: any, resultContext?: TokenUsage | null): void
   /** Called when CC emits `system:init` — signals the start of a new turn.
    *  Consumer uses this to create the assistant placeholder message.
    *  Fires once per stream() call (first system:init only). */
@@ -349,8 +213,6 @@ export interface ProcessStreamParams {
 /**
  * Process the message stream from a V2 SDK session.
  *
- * This is the core streaming engine shared by both the main conversation agent
- * and the automation app runtime. It handles:
  * - Sending the message to the session
  * - Processing all stream_event types (thinking, text, tool_use blocks with deltas)
  * - Processing non-stream SDK messages (assistant, user, system, result)
@@ -365,35 +227,23 @@ export interface ProcessStreamParams {
  */
 export async function processStream(params: ProcessStreamParams): Promise<StreamResult> {
   const deltas = createDeltaCoalescer(params.spaceId, params.conversationId)
-  const attribution = deriveAnalyticsSource(params.conversationId)
-  const callTelemetry = createModelCallTelemetry({
-    engineId: params.engineId,
-    conversationId: params.conversationId,
-    source: attribution.source,
-    ...(attribution.appId && { appId: attribution.appId }),
-    ...(attribution.channel && { channel: attribution.channel }),
-    displayModel: params.displayModel,
-    startedAt: params.t0,
-  })
   // A stop shows at once what streamed before it; a retired stream publishes nothing more.
   const settle = () => (params.sessionSignal?.aborted ? deltas.discard() : deltas.flush())
   params.abortController.signal.addEventListener('abort', settle)
   params.sessionSignal?.addEventListener('abort', settle)
   try {
-    const result = await consumeStream(params, deltas, callTelemetry)
+    const result = await consumeStream(params, deltas)
     return params.engineId ? { ...result, engineId: params.engineId } : result
   } finally {
     params.abortController.signal.removeEventListener('abort', settle)
     params.sessionSignal?.removeEventListener('abort', settle)
     settle()
-    callTelemetry.finish()
   }
 }
 
 async function consumeStream(
   params: ProcessStreamParams,
   deltas: DeltaCoalescer,
-  callTelemetry: ModelCallTelemetry,
 ): Promise<StreamResult> {
   const {
     v2Session,
@@ -433,8 +283,7 @@ async function consumeStream(
   let tokenUsage: TokenUsage | null = null
   let turnUsage: RunTokenUsage | null = null
 
-  // Per-call usage for the context gauge. Telemetry owns its own call boundary
-  // in model-call-telemetry; this state only feeds `lastSingleUsage`.
+  // The context gauge uses the latest prompt, not the turn's cumulative tokens.
   let pendingInvocation: { messageId: string | undefined; usage: SingleCallUsage | null } | null = null
   // Stream-end counts override assistant snapshots for the same call. Keep
   // them by message_start id, including across interleaved calls.
@@ -651,7 +500,6 @@ async function consumeStream(
   for await (const sdkMessage of v2Session.stream()) {
     assertSessionActive()
     loopIterationCount++
-    callTelemetry.observe(sdkMessage)
 
     // Track first event for no-event detection
     if (!firstEventFired) {
@@ -709,13 +557,14 @@ async function consumeStream(
         hadErrorDuringExecution = sdkMessage.subtype === 'error_during_execution'
         // Extract session ID for persistence
         const msg = sdkMessage as Record<string, unknown>
+        const resultContext = buildTokenUsage(msg, lastSingleUsage, displayModel, contextWindow)
         // A racing provider failure still matters; the stop's own acknowledgement does not.
         if (!isStopAcknowledgement(msg)) {
           const failure = parseSDKMessage(sdkMessage, displayModel)
           if (failure?.type === 'error') {
             failure.content = explainEngineError(failure.content, params.engineId)
             sessionState.thoughts.push(failure)
-            callbacks.onRawMessage?.(sdkMessage)
+            callbacks.onRawMessage?.(sdkMessage, msg.parent_tool_use_id == null ? resultContext : null)
             assertSessionActive()
             console.warn(`[Agent][${conversationId}] Engine failure received while draining a stopped turn: ${failure.content}`)
             emitAgentEvent('agent:thought', spaceId, conversationId, { thought: failure })
@@ -726,8 +575,7 @@ async function consumeStream(
           const sessionIdFromMsg = msg.session_id || (msg.message as Record<string, unknown>)?.session_id
           capturedSessionId = sessionIdFromMsg as string
         }
-        // Extract token usage
-        tokenUsage = buildTokenUsage(msg, lastSingleUsage, displayModel, contextWindow)
+        tokenUsage = resultContext
         turnUsage = readResultUsage(msg) ?? null
         console.log(`[Agent][${conversationId}] Drain complete — result consumed after ${Date.now() - drainStartTime}ms`)
         break
@@ -758,9 +606,12 @@ async function consumeStream(
       }
     }
 
-    // Notify caller of raw SDK message (for JSONL persistence in automation)
+    const resultContext = sdkMessage.type === 'result'
+      ? buildTokenUsage(sdkMessage, lastSingleUsage, displayModel, contextWindow) : undefined
     if (callbacks.onRawMessage) {
-      callbacks.onRawMessage(sdkMessage)
+      if (resultContext !== undefined) {
+        callbacks.onRawMessage(sdkMessage, sdkMessage.parent_tool_use_id == null && resultReceivedAt === null ? resultContext : null)
+      } else callbacks.onRawMessage(sdkMessage)
       assertSessionActive()
     }
 
@@ -791,9 +642,7 @@ async function consumeStream(
         }
       }
 
-      // Token accounting for the call currently streaming. The id comes from
-      // message_start, the counts from message_delta — see streamUsageByMessageId
-      // for the telemetry side and `lastSingleUsage` for the context gauge.
+      // A message_delta carries the counts but not its message_start id.
       if (event.type === 'message_start') {
         beginStreamingAttempt()
         streamingMessageId = event.message?.id
@@ -1021,7 +870,6 @@ async function consumeStream(
               input: toolInput
             }
             emitAgentEvent('agent:tool-call', spaceId, conversationId, toolCall as unknown as Record<string, unknown>)
-            incrementToolCall(conversationId, blockState.toolName || '', toolInput)
 
             if (is.dev) {
               console.log(`[Agent][${conversationId}] Tool block complete [${blockState.toolName}], input: ${JSON.stringify(toolInput).substring(0, 100)}`)
@@ -1073,10 +921,7 @@ async function consumeStream(
       console.debug(`[Agent][${conversationId}] +${elapsed}ms ${sdkMessage.type}:`, JSON.stringify(sdkMessage))
     }
 
-    // Capture per-call usage from real assistant messages. Synthetic messages
-    // (interrupt/cancel/reject) are skipped entirely — they are bookkeeping, not
-    // API calls, and must neither overwrite the last real usage nor open/flush a
-    // pending invocation.
+    // Synthetic interruptions and rejections must not replace the last real context reading.
     if (sdkMessage.type === 'assistant' && !isSyntheticAssistantMessage(sdkMessage)) {
       const messageId = (sdkMessage as { message?: { id?: string } }).message?.id
       // A frame with a different message id starts the next call's usage.
@@ -1138,11 +983,6 @@ async function consumeStream(
             result: thought.toolOutput || '',
             isError: thought.isError || false
           })
-          // Telemetry: count tool errors by the original tool's name (looked up
-          // via the tool_use thought, since tool_result thoughts don't carry the name).
-          if (thought.isError) {
-            incrementToolError(conversationId, toolUseThought?.toolName)
-          }
 
           if (isDeveloperMode()) {
             console.log(`[Agent][${conversationId}] Tool result merged into thought ${toolUseThoughtId}`)
@@ -1157,10 +997,6 @@ async function consumeStream(
             result: thought.toolOutput || '',
             isError: thought.isError || false
           })
-          // Telemetry: fallback path — name may be on the thought itself.
-          if (thought.isError) {
-            incrementToolError(conversationId, thought.toolName)
-          }
           if (isDeveloperMode()) {
             console.log(`[Agent][${conversationId}] Tool result fallback (no mapping): ${thought.id}`)
           }
@@ -1211,8 +1047,6 @@ async function consumeStream(
             input: thought.toolInput || {}
           }
           emitAgentEvent('agent:tool-call', spaceId, conversationId, toolCall as unknown as Record<string, unknown>)
-          // Non-stream_event path, e.g. assistant SDK messages.
-          incrementToolCall(conversationId, thought.toolName || '', thought.toolInput)
         } else if (thought.type === 'error') {
           // SDK reported an error (rate_limit, authentication_failed, etc.)
           // Send error to frontend - user should see the actual error from provider
@@ -1377,8 +1211,7 @@ async function consumeStream(
         console.log(`[Agent][${conversationId}] SDK result subtype=error_during_execution but is_error=false, errors=[] - marked as interrupted`)
       }
 
-      // Extract token usage from result message
-      tokenUsage = buildTokenUsage(msg, lastSingleUsage, displayModel, contextWindow)
+      tokenUsage = resultContext ?? null
       turnUsage = readResultUsage(msg) ?? null
       if (tokenUsage) {
         console.log(`[Agent][${conversationId}] Token usage (single API):`, tokenUsage)
@@ -1504,25 +1337,6 @@ async function consumeStream(
       error: errorMessage
     })
   }
-
-  // Telemetry: drain tool usage stats for this stream. Emitting here covers
-  // both legacy callers (who get agent:complete via line 963 above) and
-  // consumer-based callers (who emit agent:complete externally after persistence)
-  // — every processStream call results in at most one tool.usage_summary
-  // event, and the stats map can never leak entries.
-  const toolSummary = flushToolStats(conversationId)
-  if (toolSummary) {
-    void analytics.track(AnalyticsEvents.TOOL_USAGE_SUMMARY, {
-      ...deriveAnalyticsSource(conversationId),
-      conversationId,
-      ...toolSummary,
-    })
-  }
-
-  callTelemetry.finish({
-    failed: !internalStop && (hasErrorThought || isInterrupted || wasAborted),
-    errorText: errorThought?.content ?? (wasAborted ? 'aborted' : 'interrupted'),
-  })
 
   return result
 }

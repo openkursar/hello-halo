@@ -124,7 +124,7 @@ describe('scoped skill catalog with real files', () => {
     const group = buildSkillCatalog(context).groups[0]
     expect(group.copies).toHaveLength(1)
     expect(group).toMatchObject({ name: 'report', conflict: false, effectiveId: skillFileId(path) })
-    expect(effectiveSkillCatalog(context)).toEqual([{ name: 'report', description: 'Description for report', argumentHint: 'input', source: { kind: 'file', path } }])
+    expect(effectiveSkillCatalog(context)).toEqual([{ name: 'report', description: 'Description for report', argumentHint: 'input', source: { kind: 'file', path, scope: 'space' } }])
     expect(canonicalSkillPath(join(work, '.claude', 'skills', 'report', 'SKILL.md'))).toBe(path)
   })
 

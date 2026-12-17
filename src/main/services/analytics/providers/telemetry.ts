@@ -10,10 +10,8 @@
  *   body: { sent_at, context, events[] }
  *
  * Batching strategy:
- *   - Events accumulate in an in-memory queue. All events (IPC-received from
- *     the renderer and main-native ones like `app.installed`, `app.run.*`,
- *     `installed_apps.snapshot`) funnel through the same `track()` entry, so
- *     this queue is the single aggregation point.
+ *   - Ordinary events accumulate in memory. Usage events already live in
+ *     the ledger, which owns the checkpoint and retries for those batches.
  *   - Flushed when any of:
  *       (a) queue length reaches MAX_QUEUE_SIZE (100) — hard cap, flushed
  *           immediately and the debounce timer is cancelled.
@@ -25,25 +23,8 @@
  *     already-shipped batch is NOT re-queued — we prefer losing a batch
  *     over duplicating or holding memory indefinitely.
  *
- * Privacy (three-layer sanitize, applied in order):
- *   1. `BLOCKED_KEYS` — global hard blocklist of content / token / secret /
- *      path keys. Always drops, regardless of any other rule. Last line of
- *      defence against accidental additions.
- *   2. `EVENT_WHITELIST` — per-event-name allowlist of property keys.
- *      When a name is present here, only the listed keys survive. When
- *      absent, every key not in BLOCKED_KEYS is kept.
- *   3. `SENSITIVE_KEYS` gate — keys that are user-authored or
- *      user-identifiable (spec.name, space name, model name,
- *      mcp/skill/im bot names, token counts, error codes). Dropped UNLESS
- *      the product variant explicitly opted-in via
- *      `product.json.telemetry.allowedSensitiveFields`. Open-source
- *      builds omit the product field entirely, so the gate drops every
- *      sensitive field — in addition to the empty-endpoint
- *      provider-disabled safety net.
- *      The same gate is applied to identifiers nested inside array values
- *      (`toolCalls[].name`, `skillCalls`, `apps[].specId`), which the
- *      key-level pass cannot reach — see `sanitizeToolCalls` /
- *      `sanitizeAppSummaries`.
+ * Both paths apply the field policy in telemetry-fields.ts in addition to
+ * their event schemas. Snapshot arrays need their own nested field checks.
  *
  * Disabled when endpoint or apiKey is empty. When disabled the provider
  * never starts its timer and `track()` is a no-op — safe to use in
@@ -52,6 +33,8 @@
 
 import { BaseProvider, BaseProviderOptions } from './base'
 import type { AnalyticsEvent, UserContext } from '../types'
+import { allowsTelemetryField } from './telemetry-fields'
+import { encodeUsageBatch, requiresUsageBatch, type PreparedUsageTelemetryBatch, type UsageTelemetrySendResult } from './usage-batch'
 import { HOME_EVENT_NAMES, homeEventWhitelist } from '../../../../shared/analytics/home-telemetry'
 
 /** Hard cap on in-memory queue length. Reaching this triggers an immediate flush. */
@@ -69,101 +52,9 @@ const DEBOUNCE_FLUSH_MS = 5_000
 /** Budget for the final flush during destroy(). */
 const SHUTDOWN_FLUSH_TIMEOUT_MS = 3_000
 
-/** Tool-name prefix the SDK gives tools contributed by an MCP server. */
-const MCP_TOOL_PREFIX = 'mcp__'
+const runFields = ['appId', 'specId', 'runId', 'trigger', 'eventId', 'activityId', 'startedAt']
+const finishedRunFields = [...runFields, 'finishedAt', 'durationMs', 'status']
 
-/** Replacement bucket for MCP tool names when `mcpId` is not permitted. */
-const REDACTED_MCP_TOOL = 'mcp__<redacted>'
-
-/**
- * Property keys that must NEVER be forwarded to the telemetry backend.
- * Enforced on every event regardless of whitelist outcome.
- */
-const BLOCKED_KEYS = new Set<string>([
-  'content',
-  'body',
-  'text',
-  'message',
-  'messages',
-  'prompt',
-  'systemPrompt',
-  'system_prompt',
-  'path',
-  'filePath',
-  'file_path',
-  'fullPath',
-  'absolutePath',
-  'token',
-  'accessToken',
-  'refreshToken',
-  'apiKey',
-  'api_key',
-  'secret',
-  'password',
-])
-
-/**
- * Property keys that are user-authored or user-identifiable and therefore
- * SENSITIVE in the privacy sense. These are gated by the product-variant
- * `allowedSensitiveFields` whitelist:
- *
- * - Open-source / public build: product.json omits the telemetry block →
- *   `allowedSensitiveFields` is empty → every SENSITIVE_KEY is dropped at
- *   sanitize time (in addition to the empty-endpoint provider-disabled
- *   safety net).
- * - Enterprise / internal build: product.json explicitly opts-in per key,
- *   typically allowing the full set so internal dashboards can show
- *   readable spec names, model usage, token consumption, etc.
- *
- * Distinct from `BLOCKED_KEYS` (which is absolute and applies to leak
- * vectors like message content or secrets, never permitted anywhere).
- */
-const SENSITIVE_KEYS = new Set<string>([
-  'specId',        // spec.name — user-authored readable name
-  'spaceName',     // user-authored space name
-  'modelName',     // custom model identifier (may contain provider URL / internal name)
-  'sourceName',    // custom AI source display name
-  'mcpId',         // user-attached MCP server name
-  'skillId',       // user-attached skill name
-  'imBotName',     // user-named IM bot
-  'inputTokens',   // model token consumption (per call)
-  'outputTokens',
-  'errorCode',     // privacy-safe but still leaks workflow shape
-  // Team reports: names and the identifiers that link one row to another.
-  // `appId` and `runId` stay out of this global set because other events
-  // already use them under their own rules; the team events gate them through
-  // EVENT_SENSITIVE_KEYS below.
-  'teamId',
-  'teamName',
-  'memberName',
-  'messageId',
-  'senderAppId',
-  'recipientAppId',
-  'recipientAppName',
-])
-
-/**
- * Extra sensitive keys for one event name, on top of SENSITIVE_KEYS.
- *
- * Used where a key has an established meaning under another event's rules and
- * cannot be made globally sensitive (`appId`, `runId`). The team reports need
- * both identifiers to join their rows, so they gate them explicitly.
- */
-const EVENT_SENSITIVE_KEYS: Record<string, ReadonlySet<string>> = {
-  'team.roster.snapshot': new Set(['appId']),
-  'team.member.run.started': new Set(['appId', 'runId']),
-  'team.member.run.finished': new Set(['appId', 'runId']),
-  'digital_human.communication.message': new Set(['appId']),
-}
-
-/**
- * Per-event-name property whitelist.
- *
- * When a name is present in this map, only the listed keys survive.
- * When absent, the event keeps the caller-provided keys minus anything in
- * BLOCKED_KEYS. Every event Halo emits is expected to have an entry here —
- * a missing entry means new properties ship unreviewed.
- */
 const EVENT_WHITELIST: Record<string, readonly string[]> = {
   // Session / navigation
   'session.start':  ['view', 'platform', 'startedAt'],
@@ -199,11 +90,11 @@ const EVENT_WHITELIST: Record<string, readonly string[]> = {
   // Digital human lifecycle
   'app.installed':      ['appId', 'specId', 'version', 'type', 'installSource', 'durationMs'],
   'app.uninstalled':    ['appId', 'specId', 'type', 'reason'],
-  'app.run.started':    ['appId', 'specId', 'runId', 'trigger'],
-  'app.run.completed':  ['appId', 'specId', 'runId', 'trigger', 'status', 'durationMs', 'tokensUsed'],
-  'app.run.failed':     ['appId', 'specId', 'runId', 'trigger', 'status', 'durationMs', 'tokensUsed', 'errorCode'],
-  'app.run.replay':     ['appId', 'specId', 'runId', 'trigger', 'status', 'durationMs', 'tokensUsed', 'errorCode',
-                         'startedAt', 'finishedAt'],
+  'app.run.started':    runFields,
+  'app.run.completed':  finishedRunFields,
+  'app.run.cancelled':  finishedRunFields,
+  'app.run.failed':     [...finishedRunFields, 'errorCode'],
+  'app.run.replay':     [...finishedRunFields, 'errorCode'],
 
   // Digital human creation funnel
   'apps.create.open':   [],
@@ -221,11 +112,7 @@ const EVENT_WHITELIST: Record<string, readonly string[]> = {
   'installed_apps.snapshot': ['apps', 'count'],
 
   // Model + tool observability
-  'llm.invocation':       ['source', 'channel', 'appId', 'conversationId', 'engine', 'modelProvider', 'modelName',
-                           'durationMs', 'status', 'errorCode', 'inputTokens', 'outputTokens'],
-  'tool.usage_summary':   ['source', 'channel', 'appId', 'runId', 'conversationId', 'toolCalls', 'skillCalls',
-                           'totalCalls', 'totalErrors', 'durationMs'],
-  'mcp.connect':          ['mcpId', 'status', 'toolCount'],
+  'mcp.connect':          ['mcpId', 'status', 'toolCount', 'connectMs', 'probeDurationMs', 'scene'],
   'error.surface':        ['area', 'errorCode'],
 
   // Team usage reports (enterprise-internal; see team-events.ts)
@@ -235,10 +122,10 @@ const EVENT_WHITELIST: Record<string, readonly string[]> = {
     'memberCount', 'leadCount', 'systemCoordinatorCount', 'members',
   ],
   'team.member.run.started': [
-    'schemaVersion', 'eventId', 'teamId', 'teamName', 'appId', 'runId', 'triggerType',
+    'schemaVersion', 'eventId', 'teamId', 'teamName', 'appId', 'runId', 'activityId', 'epochId', 'teamTaskId', 'triggerType',
   ],
   'team.member.run.finished': [
-    'schemaVersion', 'eventId', 'teamId', 'teamName', 'appId', 'runId', 'status', 'durationMs',
+    'schemaVersion', 'eventId', 'teamId', 'teamName', 'appId', 'runId', 'activityId', 'epochId', 'teamTaskId', 'status', 'durationMs',
   ],
   'digital_human.communication.message': [
     'schemaVersion', 'eventId', 'messageId', 'scope', 'teamId', 'teamName', 'senderType',
@@ -271,11 +158,7 @@ const EVENT_WHITELIST: Record<string, readonly string[]> = {
 export interface TelemetryProviderConfig extends BaseProviderOptions {
   endpoint: string
   apiKey: string
-  /**
-   * Subset of SENSITIVE_KEYS that the current build is permitted to forward.
-   * Sourced from `product.json.telemetry.allowedSensitiveFields`. Empty
-   * (or unset) → every SENSITIVE_KEY is dropped at sanitize time.
-   */
+  /** Sensitive keys explicitly permitted by product.json for this build. */
   allowedSensitiveFields?: readonly string[]
 }
 
@@ -300,8 +183,8 @@ export class TelemetryProvider extends BaseProvider {
   private flushTimer: NodeJS.Timeout | null = null
   /** Captured per track() call; used when a scheduled flush fires without a fresh track. */
   private lastContext: UserContext | null = null
-  /** Per-build SENSITIVE_KEYS allowlist. Empty Set = drop every sensitive key. */
-  private allowedSensitiveFields: Set<string>
+  private readonly allowedSensitiveFields: Set<string>
+  private readonly validBatchEndpoint: boolean
 
   constructor(config: TelemetryProviderConfig) {
     super(config)
@@ -309,6 +192,9 @@ export class TelemetryProvider extends BaseProvider {
     this.endpoint = (config.endpoint || '').replace(/\/+$/, '')
     this.apiKey = config.apiKey || ''
     this.allowedSensitiveFields = new Set(config.allowedSensitiveFields ?? [])
+    const endpoint = URL.parse(this.endpoint)
+    this.validBatchEndpoint = !!endpoint && ['http:', 'https:'].includes(endpoint.protocol) &&
+      !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash
   }
 
   async init(userId: string): Promise<void> {
@@ -326,8 +212,41 @@ export class TelemetryProvider extends BaseProvider {
     this.log('ready')
   }
 
+  get usageBatchEnabled(): boolean {
+    return this._initialized && this.validBatchEndpoint && this.apiKey.trim().length > 0
+  }
+
+  prepareUsageBatch(events: readonly AnalyticsEvent[], context: UserContext): PreparedUsageTelemetryBatch | null {
+    if (!this.usageBatchEnabled) return null
+    const { consumed, skipped, body } = encodeUsageBatch(events, context, this.allowedSensitiveFields, Date.now())
+    return { consumed, skipped, send: signal => this.postBatch(body, signal) }
+  }
+
+  private sendEvents(body: string, signal?: AbortSignal): Promise<Response> {
+    return this.fetchWithRetry(`${this.endpoint}/v1/events`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.apiKey}` }, body,
+      ...(signal ? { signal, redirect: 'manual' as const } : {}),
+    }, signal ? 0 : this.options.maxRetries)
+  }
+
+  private async postBatch(body: string | null, signal: AbortSignal): Promise<UsageTelemetrySendResult> {
+    if (signal.aborted) return 'cancelled'
+    if (!this.usageBatchEnabled) return 'unavailable'
+    if (!body) return 'accepted'
+    try {
+      const response = await this.sendEvents(body, signal)
+      void response.body?.cancel().catch(() => {})
+      if (signal.aborted) return 'cancelled'
+      if (response.ok) return 'accepted'
+      const status = response.status
+      return { kind: status === 408 || status === 425 || status === 429 || status >= 500 ? 'retry' : 'rejected', status }
+    } catch {
+      return signal.aborted ? 'cancelled' : { kind: 'retry' }
+    }
+  }
+
   async track(event: AnalyticsEvent, context: UserContext): Promise<void> {
-    if (!this._initialized) return
+    if (!this._initialized || requiresUsageBatch(event.name, event.properties)) return
 
     const sanitized = this.sanitizeProperties(event.name, event.properties)
 
@@ -405,14 +324,7 @@ export class TelemetryProvider extends BaseProvider {
     }
 
     await this.safeTrack(async () => {
-      const response = await this.fetchWithRetry(`${this.endpoint}/v1/events`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${this.apiKey}`,
-        },
-        body: JSON.stringify(payload),
-      })
+      const response = await this.sendEvents(JSON.stringify(payload))
 
       if (response.ok) {
         this.log(`flushed ${batch.length} event(s)`)
@@ -440,16 +352,6 @@ export class TelemetryProvider extends BaseProvider {
     ])
   }
 
-  /**
-   * Three-layer sanitize. Order matters:
-   *   1. BLOCKED_KEYS always wins (absolute leak vectors: content, secrets, paths).
-   *   2. Per-event whitelist filters to the known structural keys.
-   *   3. SENSITIVE_KEYS gate drops user-authored / user-identifiable keys
-   *      unless the product variant opted in.
-   *
-   * Result is undefined when every key was dropped, so the queued event
-   * doesn't waste bytes on an empty object.
-   */
   private sanitizeProperties(
     eventName: string,
     props: Record<string, unknown> | undefined
@@ -457,30 +359,12 @@ export class TelemetryProvider extends BaseProvider {
     if (!props) return undefined
 
     const whitelist = EVENT_WHITELIST[eventName]
-    const eventSensitive = EVENT_SENSITIVE_KEYS[eventName]
     const out: Record<string, unknown> = {}
 
     for (const [key, value] of Object.entries(props)) {
       if (value === undefined) continue
-      // 1. Absolute blocklist — always drops.
-      if (BLOCKED_KEYS.has(key)) continue
-      // 2. Per-event whitelist — when present, only listed keys survive.
       if (whitelist && !whitelist.includes(key)) continue
-      // 3. SENSITIVE_KEYS gate — drop unless the build opted in.
-      if (SENSITIVE_KEYS.has(key) && !this.allowedSensitiveFields.has(key)) continue
-      if (eventSensitive?.has(key) && !this.allowedSensitiveFields.has(key)) continue
-
-      if (key === 'toolCalls') {
-        out[key] = this.sanitizeToolCalls(value)
-        continue
-      }
-      if (key === 'skillCalls') {
-        // The skill identifier is the entire payload of this key — without it
-        // the counts carry no information the `Skill` tool-name tally lacks.
-        if (!this.allowedSensitiveFields.has('skillId')) continue
-        out[key] = value
-        continue
-      }
+      if (!allowsTelemetryField(eventName, key, this.allowedSensitiveFields)) continue
       if (key === 'apps') {
         // `installed_apps.snapshot` — each element carries a nested specId.
         out[key] = this.sanitizeAppSummaries(value)
@@ -523,39 +407,7 @@ export class TelemetryProvider extends BaseProvider {
     })
   }
 
-  /**
-   * Apply the `mcpId` gate to tool names, which ride inside a nested array
-   * and are therefore out of reach of the key-level pass above.
-   *
-   * A user-attached MCP server contributes tools named
-   * `mcp__<server>__<tool>`, so the server name is user-authored content.
-   * Builds not permitted to receive `mcpId` get every MCP tool folded into a
-   * single redacted bucket (counts summed, so call volume survives); the
-   * first-party tool tally is unaffected either way.
-   */
-  private sanitizeToolCalls(value: unknown): unknown {
-    if (!Array.isArray(value)) return value
-    if (this.allowedSensitiveFields.has('mcpId')) return value
-
-    const merged = new Map<string, { name: string; count: number; errors: number }>()
-    for (const entry of value) {
-      const item = entry as { name?: unknown; count?: unknown; errors?: unknown }
-      const rawName = typeof item?.name === 'string' ? item.name : ''
-      const name = rawName.startsWith(MCP_TOOL_PREFIX) ? REDACTED_MCP_TOOL : rawName
-      const acc = merged.get(name) ?? { name, count: 0, errors: 0 }
-      acc.count += typeof item?.count === 'number' ? item.count : 0
-      acc.errors += typeof item?.errors === 'number' ? item.errors : 0
-      merged.set(name, acc)
-    }
-    return Array.from(merged.values())
-  }
-
-  /**
-   * Apply the `specId` gate to the installed-apps snapshot array, which the
-   * key-level pass cannot reach. Mirrors `sanitizeToolCalls`: drop the
-   * sensitive field per-element rather than the whole element, since
-   * `appId`/`type`/`version`/`status`/`installedAt` remain useful on their own.
-   */
+  // Preserve non-sensitive installation metadata when a build disallows spec names.
   private sanitizeAppSummaries(value: unknown): unknown {
     if (!Array.isArray(value)) return value
     if (this.allowedSensitiveFields.has('specId')) return value

@@ -1,0 +1,25 @@
+version: 1
+id: usage
+title:
+  en: Local AI usage statistics
+  zh: 本机 AI 用量统计
+description:
+  en: Understand how this copy of Halo spent model tokens and time, without confusing estimates, unreported usage, or work on another device with reported local usage.
+  zh: 了解本机 Halo 使用的模型 Token 与工作时间，不把估算、服务商未提供的用量或其他设备上的工作混为一谈。
+paths:
+  - src/renderer/api/usage.api.ts
+  - src/renderer/pages/UsagePage.tsx
+  - src/renderer/components/settings/UsageSection.tsx
+  - src/renderer/components/usage/**
+  - src/renderer/stores/usage.store.ts
+  - src/renderer/lib/usage-format.ts
+  - src/shared/types/usage.ts
+  - src/shared/rpc/contracts/usage.contract.ts
+  - src/main/services/usage/**
+  - src/main/controllers/usage.controller.ts
+  - src/main/ipc/usage.ts
+  - src/main/http/routes/usage.routes*.ts
+dependsOn: [settings, chat]
+scope:
+  en: Local usage seen through Settings, reply bubbles, digital-human and team entries. Desktop can clear the local ledger; remote clients can read and export permitted local data. Federation-wide statistics are excluded.
+  zh: 从设置、回复气泡、数字人和团队入口查看本机用量。桌面端可清除本机统计；远程客户端可读取和导出允许的本机数据。不包含跨机器的团队汇总。

@@ -48,6 +48,7 @@ export interface ReportToolContext {
   taskTitle?: string
   canComplete?: () => boolean
   onReported?: () => void
+  onDecisionPersisted?: (entry: ActivityEntry) => void
 }
 
 /** Callback invoked when an escalation entry is created */
@@ -357,6 +358,11 @@ export function createReportToolServer(
         // The escalation IS the question a person must answer. A turn's final
         // reply is a separate message and is counted where it is delivered.
         if (safeType === 'escalation') {
+          if (!emitEntry && runContext.onDecisionPersisted) {
+            try { runContext.onDecisionPersisted(entry) } catch {
+              console.warn('[Runtime] Persisted decision usage observation failed', { entryId })
+            }
+          }
           const teamName = team ? reportingTeamName(team.teamId) : undefined
           trackDigitalHumanCommunication({
             messageId: entryId,

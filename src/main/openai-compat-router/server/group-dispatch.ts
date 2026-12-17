@@ -25,6 +25,7 @@ import { failureReason, lastFailureAsError, toFailureEvidence, type FinalError }
 import { HeldResponse } from './held-response'
 import { handleMessagesRequest, type RequestHandlerOptions } from './request-handler'
 import type { GroupMemberPlan, GroupPlan } from './request-groups'
+import type { UsageDispatchLane } from './usage-dispatch'
 
 /** How long a member that has an alternative behind it may take to answer with headers. */
 export const ATTEMPT_HEADERS_TIMEOUT_MS = 90_000
@@ -101,10 +102,12 @@ export async function handleGroupMessagesRequest(
   const entries = new Map(plan.members.map(entry => [entry.member.key, entry]))
 
   let held: HeldResponse | null = null
+  let activeUsage: UsageDispatchLane | undefined
   let clientGone = false
   const onClientClose = () => {
     clientGone = true
     held?.abandon()
+    if (!res.writableEnded) activeUsage?.finish('cancelled')
   }
   res.once('close', onClientClose)
 
@@ -162,12 +165,14 @@ export async function handleGroupMessagesRequest(
         ? options.headersTimeoutMs
         : Math.min(options.headersTimeoutMs ?? options.timeoutMs ?? ATTEMPT_HEADERS_TIMEOUT_MS, ATTEMPT_HEADERS_TIMEOUT_MS)
 
+      const usageLane = options.usageRequest?.lane(attemptHeld.response, plan.id, attempt.member.sourceId, failed.length > 0)
+      activeUsage = usageLane
       // Handlers rewrite top-level fields of the request, so each attempt gets its own copy.
       const handled = handleMessagesRequest(
         { ...request },
         { ...memberConfig, pickedReasoningEffort: sessionConfig.pickedReasoningEffort },
         attemptHeld.response,
-        { ...options, headersTimeoutMs, onRefusal: () => attemptHeld.commit() }
+        { ...options, headersTimeoutMs, usageLane, onRefusal: () => attemptHeld.commit() }
       )
       handled.catch(error => attemptHeld.fail({ cause: 'error', message: errorMessage(error) }))
       const outcome = await attemptHeld.outcome
@@ -178,15 +183,23 @@ export async function handleGroupMessagesRequest(
         // Only a recovery or a move to another model is news; routine requests are not.
         if (attempt.index > 1 || attempt.probe) console.log(`[Router] group_served ${subject} after_failures=${failed.length}`)
         emitGroupRouteFact({ groupId: plan.id, sessionKey, phase: 'served', member, attempt: attempt.index, at: Date.now() })
-        served = handled
+        served = usageLane ? handled.then(
+          () => usageLane.finish(clientGone && !res.writableEnded ? 'cancelled' : undefined),
+          error => {
+            usageLane.finish(clientGone && !res.writableEnded ? 'cancelled' : 'failed', 'handler_error')
+            throw error
+          }
+        ) : handled
         break
       }
       if (outcome.kind === 'abandoned') {
+        usageLane?.finish('cancelled')
         run.abandoned(attempt)
         open = null
         break
       }
 
+      usageLane?.finish('failed', outcome.failure.cause)
       const evidence = toFailureEvidence(outcome.failure, outcome.reply)
       const verdict = run.failed(attempt, evidence)
       open = null
@@ -211,6 +224,7 @@ export async function handleGroupMessagesRequest(
     // The failing provider's own status stays true; without one, the error's type decides.
     sendError(res, error.type, error.message, undefined, { refuseRetry, status: lastStatus ?? error.status })
   } catch (error) {
+    activeUsage?.finish('failed', 'handler_error')
     if (open) run.abandoned(open)
     throw error
   } finally {

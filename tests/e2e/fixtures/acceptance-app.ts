@@ -42,6 +42,7 @@ interface Fixtures {
   productConfigPath: string | undefined
   cliPresetDirectory: { forProfile: (profile: string) => string } | undefined
   electronEnvironment: { forProfile: (profile: string) => Record<string, string> } | undefined
+  prepareProfile: ((profile: string) => void | Promise<void>) | undefined
   diagnoseShutdown: boolean
   /** Model id of the seeded scripted account; it decides whether Halo SDK loads tools on demand. */
   scriptedModel: string
@@ -195,6 +196,7 @@ export const test = base.extend<Fixtures>({
   productConfigPath: [undefined, { option: true }],
   cliPresetDirectory: [undefined, { option: true }],
   electronEnvironment: [undefined, { option: true }],
+  prepareProfile: [undefined, { option: true }],
   diagnoseShutdown: [false, { option: true }],
   scriptedModel: [SCRIPTED_MODEL, { option: true }],
   model: async ({}, use) => {
@@ -204,7 +206,7 @@ export const test = base.extend<Fixtures>({
   aiSource: async ({ model, scriptedModel }, use) => {
     await use({ provider: 'openai', apiKey: 'local-scripted-endpoint', apiUrl: model.url, model: scriptedModel })
   },
-  acceptanceApp: async ({ model, aiSource, firstLaunch, selectedModel, sdkEngine, diagnoseShutdown, startupObserver, isolatedPath, productConfigPath, cliPresetDirectory, electronEnvironment }, use, testInfo) => {
+  acceptanceApp: async ({ model, aiSource, firstLaunch, selectedModel, sdkEngine, diagnoseShutdown, startupObserver, isolatedPath, productConfigPath, cliPresetDirectory, electronEnvironment, prepareProfile }, use, testInfo) => {
     const entry = getAppEntryPath({ copyProductConfig: !productConfigPath })
     const selectedCli = sdkEngine === 'anthropic' ? process.env.HALO_ACCEPTANCE_CLAUDE_CLI : sdkEngine === 'codex' ? process.env.HALO_ACCEPTANCE_CODEX_CLI : undefined
     if (sdkEngine === 'anthropic' || sdkEngine === 'codex') {
@@ -270,6 +272,7 @@ export const test = base.extend<Fixtures>({
     const failures: unknown[] = []
     let session: AcceptanceApp | undefined
     try {
+      await prepareProfile?.(profile)
       const launched = await openOwned()
       session = {
         profile, ...launched,

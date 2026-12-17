@@ -13,7 +13,7 @@
  */
 
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
-import { Play, Pause, RefreshCw, Globe, ExternalLink, MessageSquare, MessagesSquare, Activity, Cog, ChevronRight, Share2, Users, MoreVertical, Download, FolderOpen, Trash2, Unplug } from 'lucide-react'
+import { Play, Pause, RefreshCw, Globe, ExternalLink, MessageSquare, MessagesSquare, Activity, Cog, ChevronRight, Share2, Users, MoreVertical, Download, FolderOpen, Trash2, Unplug, BarChart3 } from 'lucide-react'
 import { AutomationAvatar } from './AutomationAvatar'
 import { useAppsStore } from '../../stores/apps.store'
 import { useAppsPageStore } from '../../stores/apps-page.store'
@@ -41,12 +41,12 @@ interface AutomationHeaderProps {
   spaceName?: string
 }
 
-export type AutomationTab = 'activity' | 'config' | 'teams' | 'sessions'
+export type AutomationTab = 'activity' | 'config' | 'teams' | 'sessions' | 'usage'
 
 export function AutomationHeader({ appId, spaceName }: AutomationHeaderProps) {
   const { t } = useTranslation()
   const { apps, appStates, pauseApp, resumeApp, triggerApp, exportApp, uninstallApp, restartAppAgent } = useAppsStore()
-  const { openAppConfig, openActivityThread, openAppTeams, openAppSessions, selectApp, detailView } = useAppsPageStore()
+  const { openAppConfig, openActivityThread, openAppTeams, openAppSessions, openAppUsage, selectApp, detailView } = useAppsPageStore()
   const { showConfirm, DialogComponent } = useConfirmDialog()
   // Bound IM bots or remote calls decide whether the IM / Remote tab exists.
   const { instances: imInstances, loading: imInstancesLoading } = useAppImInstances(appId)
@@ -108,6 +108,7 @@ export function AutomationHeader({ appId, spaceName }: AutomationHeaderProps) {
   const currentTab: AutomationTab = useMemo(() => {
     if (detailView?.type === 'app-config') return 'config'
     if (detailView?.type === 'app-teams') return 'teams'
+    if (detailView?.type === 'app-usage') return 'usage'
     if (detailView?.type === 'app-sessions' || detailView?.type === 'bot-sessions') return 'sessions'
     return 'activity'
   }, [detailView])
@@ -220,6 +221,7 @@ export function AutomationHeader({ appId, spaceName }: AutomationHeaderProps) {
       ? [{ key: 'sessions' as const, label: t('IM / Remote'), icon: MessagesSquare, onClick: () => openAppSessions(appId) }]
       : []),
     { key: 'teams', label: t('Participating teams'), icon: Users, onClick: () => openAppTeams(appId) },
+    { key: 'usage', label: t('Usage'), icon: BarChart3, onClick: () => openAppUsage(appId) },
     { key: 'config', label: t('Capabilities and settings'), icon: Cog, onClick: handleTabConfig },
   ]
 

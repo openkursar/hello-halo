@@ -174,58 +174,12 @@ describe('TelemetryProvider', () => {
   // ── Nested identifiers (out of reach of the key-level gate) ───────────
 
   describe('nested sanitization', () => {
-    const toolCalls = [
-      { name: 'Bash', count: 3, errors: 1 },
-      { name: 'mcp__ai-browser__browser_navigate', count: 2, errors: 0 },
-      { name: 'mcp__customer-crm__query', count: 4, errors: 1 },
-    ]
-
-    async function trackToolSummary(allowed: string[]): Promise<Record<string, unknown>> {
-      provider = new TelemetryProvider({
-        endpoint: TEST_ENDPOINT,
-        apiKey: TEST_API_KEY,
-        allowedSensitiveFields: allowed,
-      })
-      await provider.init('user-001')
-      await provider.track(
-        {
-          name: 'tool.usage_summary',
-          properties: {
-            source: 'agent',
-            conversationId: 'c1',
-            toolCalls,
-            skillCalls: [{ skillId: 'code-commit', count: 2 }],
-            totalCalls: 9,
-            totalErrors: 2,
-          },
-        },
-        makeContext()
-      )
+    it('rejects retired summaries and ledger events before nested data reaches the ordinary queue', async () => {
+      for (const name of ['usage.fact', 'tool.usage_summary', 'tool.call', 'skill.load', 'llm.invocation']) {
+        await provider.track({ name, properties: { toolCalls: [{ name: 'mcp__private__query' }] } }, makeContext())
+      }
       await provider.destroy()
-      const [, options] = mockFetch.mock.calls[0]
-      return JSON.parse(options.body).events[0].properties
-    }
-
-    it('should keep MCP tool names when the build may receive mcpId', async () => {
-      const props = await trackToolSummary(['mcpId'])
-      expect(props.toolCalls).toEqual(toolCalls)
-    })
-
-    it('should fold MCP tool names into one bucket when mcpId is not permitted', async () => {
-      const props = await trackToolSummary([])
-      expect(props.toolCalls).toEqual([
-        { name: 'Bash', count: 3, errors: 1 },
-        { name: 'mcp__<redacted>', count: 6, errors: 1 },
-      ])
-    })
-
-    it('should keep skillCalls only when skillId is permitted', async () => {
-      const permitted = await trackToolSummary(['skillId'])
-      expect(permitted.skillCalls).toEqual([{ skillId: 'code-commit', count: 2 }])
-
-      mockFetch.mockClear()
-      const denied = await trackToolSummary([])
-      expect(denied).not.toHaveProperty('skillCalls')
+      expect(mockFetch).not.toHaveBeenCalled()
     })
 
     const appSummaries = [

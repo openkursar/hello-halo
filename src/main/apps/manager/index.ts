@@ -30,7 +30,7 @@ import type { DatabaseManager } from '../../platform/store'
 import { getSpace } from '../../services/space.service'
 import { getHaloDir } from '../../foundation/config.service'
 import { AppManagerStore } from './store'
-import { createAppManagerService } from './service'
+import { createAppManagerService, type AppManagerDeps } from './service'
 import { MIGRATION_NAMESPACE, migrations } from './migrations'
 import type { AppManagerService, ManagedToolSkillInput } from './types'
 
@@ -110,6 +110,7 @@ export function listManagedToolSkillFolders(include?: (toolId: string) => boolea
 interface InitAppManagerDeps {
   /** DatabaseManager from platform/store */
   db: DatabaseManager
+  onDigitalHumansDeleted?: AppManagerDeps['onDigitalHumansDeleted']
 }
 
 /**
@@ -165,6 +166,7 @@ export async function initAppManager(
     getSpacePath,
     getAppDataPath,
     getGlobalAppDir: () => getHaloDir(),
+    onDigitalHumansDeleted: deps.onDigitalHumansDeleted,
   })
 
   managerInstance = service

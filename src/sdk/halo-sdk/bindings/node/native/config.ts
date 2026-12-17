@@ -8,7 +8,7 @@ let conventions: AgentConventions | undefined;
 const fields = ['skillCatalog', 'model', 'maxOutputTokens', 'contextWindow', 'maxTurns', 'maxBudgetUsd', 'modelPricing', 'cwd', 'env',
   'systemPrompt', 'promptProfile', 'ultraEffort', 'thinking', 'maxThinkingTokens', 'adaptiveThinking', 'effort', 'toolResultBudget', 'includePartialMessages',
   'permissionMode', 'allowedTools', 'disallowedTools', 'disabledMcpTools', 'disabledMcpToolAliases', 'toolDiscovery', 'fallbackModel', 'betas', 'taskBudget', 'additionalDirectories',
-  'settingSources', 'conventions', 'toolCallingMode', 'turnEndChecks', 'harnessText'] as const;
+  'settingSources', 'conventions', 'toolCallingMode', 'turnEndChecks', 'harnessText', 'usageEvents', 'usageCorrelation'] as const;
 
 export function resolveQueryConfig(options: Options): QueryConfig {
   const controller = options.abortController ?? new AbortController();

@@ -690,15 +690,18 @@ export class AppManagerStore {
    *
    * @param retentionMs - Retention period in milliseconds (e.g., 30 days)
    */
-  pruneUninstalledApps(retentionMs: number): number {
+  pruneUninstalledApps(retentionMs: number, onDigitalHumansDeleted?: (ids: readonly string[]) => void): number {
     const cutoff = Date.now() - retentionMs
     const stmt = this.db.prepare(`
       DELETE FROM installed_apps
       WHERE status = 'uninstalled' AND uninstalled_at IS NOT NULL AND uninstalled_at < ?
         AND json_extract(spec_json, '$.type') != 'skill'
         AND NOT EXISTS (SELECT 1 FROM app_data_relocations relocation WHERE relocation.app_id = installed_apps.id)
+      RETURNING CASE WHEN json_extract(spec_json, '$.type') = 'automation' THEN id END
     `)
-    const result = stmt.run(cutoff)
-    return result.changes
+    const removed = stmt.pluck().all(cutoff) as (string | null)[]
+    const people = removed.filter((id): id is string => id !== null)
+    if (people.length) onDigitalHumansDeleted?.(people)
+    return removed.length
   }
 }

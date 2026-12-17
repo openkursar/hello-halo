@@ -358,6 +358,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
           {showsTimeLabel(message, previousDrawn(displayMessages, index)) && <TranscriptTimeLabel timestamp={message.timestamp} className={contentWidthClass} />}
           <MessageRow
             message={message}
+            usageConversationId={conversationId}
             previousCost={previousCosts[index]}
             defaultThoughtsExpanded={defaultThoughtsExpanded}
             showOperations={showOperations}
@@ -381,7 +382,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
     }
     if (liveStart >= displayMessages.length) out.push(<div key="history-start" ref={sentinelRef} aria-hidden="true" />)
     return out
-  }, [displayMessages, start, liveStart, liveEnd, placeholderHeight, sentinelRef, endSentinelRef, previousCosts, defaultThoughtsExpanded, showOperations, hasThoughtsLoader, handleLoadThoughts, latestReplyId, streamedThoughts, hideBrowserLiveView, hideTerminalOpen, allowViewChanges, rowKeys, injections, arrivals, openers, openerReveal, contentWidthClass, senderName, interruptedNoticeShown])
+  }, [displayMessages, start, liveStart, liveEnd, placeholderHeight, sentinelRef, endSentinelRef, previousCosts, defaultThoughtsExpanded, showOperations, hasThoughtsLoader, handleLoadThoughts, latestReplyId, streamedThoughts, hideBrowserLiveView, hideTerminalOpen, allowViewChanges, rowKeys, injections, arrivals, openers, openerReveal, contentWidthClass, senderName, interruptedNoticeShown, conversationId])
 
   // Keep the footer mounted for an active question independently of isGenerating:
   // a recovered question can be paused on the answer with isGenerating false, and

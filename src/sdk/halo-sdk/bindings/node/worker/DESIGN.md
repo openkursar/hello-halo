@@ -37,7 +37,9 @@ in-process MCP handlers remain host callbacks with cancellation. Custom provider
 and native custom tools are created by an optional worker-side setup module,
 specified by an absolute module URL; functions are never evaluated from strings.
 The setup module receives session options and cloneable setup data. It must be
-Node-compatible and must not import a desktop application runtime.
+Node-compatible and must not import a desktop application runtime. A configured
+`onBackgroundTask` observer stays in the host. The worker forwards its process
+receipts independently of turn-stream demand, including during orderly close.
 
 In-process MCP metadata crosses as plain service descriptions and instructions,
 plus complete tool definitions. The bridge retains each configured server key and
@@ -57,7 +59,7 @@ temporary reservation that owns cancellation and cleanup, without creating an
 agent session, connecting tools or invoking a model. Reads honor caller and
 shutdown cancellation, and release the reservation on both success and failure.
 
-The private host/worker protocol is version 6. Local model selection callbacks
+The private host/worker protocol is version 7. Local model selection callbacks
 use cancellable asynchronous RPC; host preparation returns explicit standard
 provider configurations, while custom providers are prepared in the Worker setup
 module. Prepared execution leases remain owned by that execution environment. The host and bundled worker must

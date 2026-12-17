@@ -12,7 +12,9 @@
  * the Activity Thread without losing left-sidebar selection.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { returnFromPersonUsage, useUsageStore } from '../stores/usage.store'
+import { useAppStore } from '../stores/app.store'
 import { useSpaceStore } from '../stores/space.store'
 import { useAppsStore } from '../stores/apps.store'
 import { useAppsPageStore, tabForAppType } from '../stores/apps-page.store'
@@ -58,8 +60,12 @@ import { api } from '../api'
 import { takeEntry, trackHome } from '../services/home-telemetry'
 import { ArrowLeft, ChevronLeft, ChevronRight } from 'lucide-react'
 
+const PersonUsagePanel = lazy(() => import('../components/usage/PersonUsagePanel').then(module => ({ default: module.PersonUsagePanel })))
+
 export function AppsPage() {
   const { t } = useTranslation()
+  const linkedPerson = useUsageStore(state => state.linkedPerson)
+  const returnsToUsage = useAppStore(state => state.returnTo === 'usage')
   const { openSearch } = useSearchStore()
   const haloSpace = useSpaceStore(state => state.haloSpace)
   const spaces = useSpaceStore(state => state.spaces)
@@ -219,6 +225,7 @@ export function AppsPage() {
     switch (page.detailView?.type) {
       case 'app-config': page.openAppConfig(appId); break
       case 'app-teams': page.openAppTeams(appId); break
+      case 'app-usage': page.openAppUsage(appId); break
       case 'app-sessions':
       case 'bot-sessions': page.openAppSessions(appId); break
       default: page.openActivityThread(appId)
@@ -291,6 +298,8 @@ export function AppsPage() {
         )
       case 'app-teams':
         return <PersonTeams appId={detailView.appId} />
+      case 'app-usage':
+        return <Suspense fallback={<p role="status" className="p-6 text-sm text-muted-foreground">{t('Loading…')}</p>}><PersonUsagePanel key={detailView.appId} appId={detailView.appId} /></Suspense>
       case 'app-config':
         return <AppConfigPanel appId={detailView.appId} spaceName={selectedApp?.spaceId ? spaceMap[selectedApp.spaceId] : t('Global')} />
       case 'mcp-status':
@@ -360,7 +369,7 @@ export function AppsPage() {
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {/* A run's breadcrumb already leads back to its person. */}
             {!isSessionDetail && <div className="flex shrink-0 flex-wrap items-center gap-3 px-6 pt-3 text-sm sm:px-10">
-              <button onClick={clearSelection} className="inline-flex min-h-8 items-center gap-1.5 text-muted-foreground transition-colors ease-halo hover:text-primary"><ArrowLeft className="w-4 h-4" />{t('All digital humans')}</button>
+              <button onClick={returnsToUsage && linkedPerson ? returnFromPersonUsage : clearSelection} className="inline-flex min-h-8 items-center gap-1.5 text-muted-foreground transition-colors ease-halo hover:text-primary"><ArrowLeft className="w-4 h-4" />{returnsToUsage && linkedPerson ? t('AI Usage') : t('All digital humans')}</button>
               <PersonReturnLink />
             </div>}
             {isSessionDetail ? <SessionBreadcrumb appName={selectedAppName ?? ''} runId={(detailView as { runId: string }).runId} onBack={() => openActivityThread(selectedApp.id)} /> : !isUninstalledDetail && <AutomationHeader appId={selectedAppId} spaceName={selectedApp.spaceId ? spaceMap[selectedApp.spaceId] : t('Global')} />}

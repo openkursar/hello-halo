@@ -1112,6 +1112,11 @@ impl crate::core::loop_owner::LoopOutput for NativeSession {
             self.emit(event).await
         }
     }
+
+    fn try_usage(&self, event: Value) -> Result<()> {
+        let kind = if event["subtype"] == "background_task" { "backgroundTask" } else { "usage" };
+        crate::bridge::try_usage_envelope(&self.output, kind, event)
+    }
 }
 
 #[async_trait]

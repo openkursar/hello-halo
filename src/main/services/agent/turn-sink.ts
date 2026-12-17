@@ -16,6 +16,7 @@
 
 import type { EngineId } from '../../../shared/types/engine'
 import type { StreamResult } from './stream-processor'
+import type { SdkReplyUsage } from './sdk-frame-observer'
 
 export interface TurnSink {
   /**
@@ -23,10 +24,13 @@ export interface TurnSink {
    * `onRawMessage` calls; a stream that never inits never reaches the other
    * hooks either.
    */
-  onTurnStart?(): void
+  onTurnStart?(usage?: SdkReplyUsage): void
 
-  /** Every raw SDK message of the current turn, in arrival order. */
-  onRawMessage?(sdkMessage: unknown): void
+  /** A termination the owner of this round confirmed, not an inference from the engine's error. */
+  turnTermination?(stopReason?: StreamResult['stopReason']): 'deadline' | 'question_delivered' | undefined
+
+  /** Every raw frame in order; a result also carries the same context reading as turn completion. */
+  onRawMessage?(sdkMessage: unknown, resultContext?: StreamResult['tokenUsage']): void
 
   /**
    * The turn's stream ended. Also reached for aborted and error-carrying
@@ -73,8 +77,9 @@ export interface TurnSink {
 export function bindSinkToEngine(sink: TurnSink, engineId: EngineId): TurnSink {
   const stamp = (result: StreamResult): StreamResult => ({ ...result, engineId })
   return {
-    onTurnStart: () => sink.onTurnStart?.(),
-    onRawMessage: message => sink.onRawMessage?.(message),
+    onTurnStart: usage => sink.onTurnStart?.(usage),
+    turnTermination: reason => sink.turnTermination?.(reason),
+    onRawMessage: (message, resultContext) => sink.onRawMessage?.(message, resultContext),
     onTurnComplete: result => sink.onTurnComplete(stamp(result)),
     acceptsQuietEnd: () => sink.acceptsQuietEnd?.() === true,
     onTurnError: (error, started, partial) => sink.onTurnError?.(error, started, partial && stamp(partial)),

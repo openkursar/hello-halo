@@ -24,6 +24,7 @@ import type { DatabaseManager } from '../../../../../src/main/platform/store/typ
 import { TeamStore } from '../../../../../src/main/apps/team/store'
 import { MIGRATION_NAMESPACE, migrations } from '../../../../../src/main/apps/team/migrations'
 import { createBlackboard } from '../../../../../src/main/apps/runtime/team/blackboard'
+import { createTeamUsageObservers } from '../../../../../src/main/apps/runtime/team/usage'
 import type { Team, TeamMember, TeamEpoch } from '../../../../../src/main/apps/team/types'
 import type { TeamMemberRuntimeStatus } from '../../../../../src/shared/apps/team-types'
 
@@ -99,6 +100,34 @@ describe('Blackboard', () => {
         expect.objectContaining({ kind: 'task', task: expect.objectContaining({ id: taskId }) })
       )
       expect(sendToRenderer).toHaveBeenCalledWith('team:blackboard', expect.objectContaining({ kind: 'task' }))
+    })
+
+    it('publishes and replicates task inserts and updates even when task observation fails', () => {
+      const onWrite = vi.fn()
+      const readTeam = vi.spyOn(store, 'getTeamById').mockImplementation(() => { throw new Error('observation unavailable') })
+      const record = vi.fn((_fact: unknown) => { store.getTeamById(TEAM_ID) })
+      const board = createBlackboard({ store, onWrite, ...createTeamUsageObservers(record) })
+      const { taskId } = board.postTask({ teamId: TEAM_ID, epochId: EPOCH_ID, callerAppId: LEAD_APP, title: 'Verify', assigneeAppId: RESEARCHER_APP })
+      const posted = store.getTaskById(taskId)
+      board.updateTask({ teamId: TEAM_ID, epochId: EPOCH_ID, taskId, status: 'done' })
+      const updated = store.getTaskById(taskId)
+
+      expect(posted?.status).toBe('pending')
+      expect(updated?.status).toBe('done')
+      for (const [index, task] of [posted!, updated!].entries()) {
+        expect(record.mock.calls[index]).toEqual([{
+          kind: 'team_task', eventId: `team-task:${taskId}:${task.updatedAt}:${task.status}`, occurredAt: task.updatedAt,
+          context: { workKind: 'team', team: { key: TEAM_ID }, trigger: 'team_dispatch', initiator: 'system', channel: 'internal', epochId: EPOCH_ID, teamTaskId: taskId },
+          payload: { teamTaskId: taskId, epochId: EPOCH_ID, status: task.status, assigneeAppId: RESEARCHER_APP },
+        }])
+      }
+      expect(readTeam).toHaveBeenCalledTimes(2)
+      expect(onWrite.mock.calls.map(([record]) => [record.op, record.taskId, record.payload.status])).toEqual([
+        ['post_task', taskId, 'pending'], ['update_task', taskId, 'done'],
+      ])
+      for (const publish of [broadcastToAll, sendToRenderer]) {
+        expect(publish.mock.calls.map(([, change]) => change.task)).toEqual([posted, updated])
+      }
     })
 
     it('scoped updates do not clobber each other', () => {

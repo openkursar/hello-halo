@@ -28,7 +28,7 @@ export type OpenAIWireApiType = 'chat_completions' | 'responses'
  * Backend configuration for routing
  * Reuses BackendRequestConfig from shared types to ensure consistency
  */
-export type BackendConfig = BackendRequestConfig
+export type BackendConfig = BackendRequestConfig & { usageSessionKey?: string }
 
 /**
  * Router server info

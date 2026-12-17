@@ -19,24 +19,14 @@
  * standard name first — never summed, exactly one wins.
  */
 
+import { readWireUsage, type WireUsage } from '../../usage'
+
 /** Anthropic-shaped usage, the single internal currency of this router. */
 export interface NormalizedUsage {
   inputTokens: number
   outputTokens: number
   cacheReadTokens: number
   cacheCreationTokens: number
-}
-
-/** Structural input contract; the wire usage types satisfy it. */
-interface OpenAIUsageLike {
-  prompt_tokens?: number
-  completion_tokens?: number
-  input_tokens?: number
-  output_tokens?: number
-  prompt_tokens_details?: { cached_tokens?: number }
-  input_tokens_details?: { cached_tokens?: number }
-  cache_read_input_tokens?: number
-  cache_creation_input_tokens?: number
 }
 
 interface AnthropicUsageLike {
@@ -55,38 +45,22 @@ function toCount(value: unknown): number {
 }
 
 /**
- * Split an inclusive prompt total into the Anthropic-style increment.
- *
- * `cached > promptTotal` is impossible under OpenAI semantics, so it identifies
- * an upstream that emitted Anthropic semantics in an OpenAI body — observed on
- * the halo-cloud gateway, which reports both shapes across calls. Taking the
- * total as-is there keeps the sum `input + cacheRead` correct for both, instead
- * of driving the subtraction negative.
- */
-function deriveInputTokens(promptTotal: number, cached: number): number {
-  return cached <= promptTotal ? promptTotal - cached : promptTotal
-}
-
-/**
  * Normalize an OpenAI usage object (Chat Completions or Responses — the two
  * differ only in field spelling, which this resolves).
  *
  * Returns null when the upstream reported no usage at all, so callers keep the
  * last real value instead of overwriting it with zeros.
  */
-export function normalizeOpenAIUsage(usage: OpenAIUsageLike | undefined | null): NormalizedUsage | null {
+export function normalizeOpenAIUsage(usage: WireUsage | undefined | null): NormalizedUsage | null {
   if (!usage) return null
 
-  const promptTotal = toCount(usage.prompt_tokens ?? usage.input_tokens)
-  const cacheRead = toCount(
-    usage.prompt_tokens_details?.cached_tokens ??
-      usage.input_tokens_details?.cached_tokens ??
-      usage.cache_read_input_tokens
-  )
+  const raw = readWireUsage(usage, true)
+  const promptTotal = toCount(raw.input)
+  const cacheRead = toCount(raw.cacheRead)
 
   return {
-    inputTokens: deriveInputTokens(promptTotal, cacheRead),
-    outputTokens: toCount(usage.completion_tokens ?? usage.output_tokens),
+    inputTokens: raw.inclusive ? Math.max(0, promptTotal - cacheRead) : promptTotal,
+    outputTokens: toCount(raw.output),
     cacheReadTokens: cacheRead,
     // OpenAI has no cache-creation counterpart, so this only ever arrives via
     // the Anthropic-named field and is passed through untouched.

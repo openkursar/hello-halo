@@ -168,6 +168,12 @@ impl CommandRegistry {
         }
         Ok(previous)
     }
+    pub(crate) fn skill(&self, name: &str) -> Option<&Value> {
+        match &self.get(name)?.executor {
+            Executor::Skill(skill) => Some(skill),
+            _ => None,
+        }
+    }
     fn get(&self, name: &str) -> Option<&Entry> {
         let key = name.to_lowercase();
         self.entries.get(&key).or_else(|| {

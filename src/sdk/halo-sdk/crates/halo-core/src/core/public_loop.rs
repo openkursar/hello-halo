@@ -630,4 +630,8 @@ impl LoopOutput for FlowOutput {
             })
             .await
     }
+
+    fn try_usage(&self, event: Value) -> Result<()> {
+        self.channel.try_event(event)
+    }
 }

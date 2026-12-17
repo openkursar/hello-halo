@@ -5,9 +5,10 @@
  * Consumed by IPC handlers, renderer (via shared types), and bootstrap.
  */
 
-import type { RunOutcome, AppStatus } from '../manager'
+import type { RunOutcome } from '../manager'
 import type { AppRunStartInfo } from '../../../shared/apps/app-types'
 import type { ContentReference } from '../../../shared/types/content-reference'
+import type { RunUsageObserver } from '../../../shared/apps/run-usage'
 
 // ============================================
 // Trigger Types
@@ -25,6 +26,7 @@ export interface TriggerContext {
   jobId?: string
   /** Event data (for event triggers) */
   eventPayload?: Record<string, unknown>
+  usageEvent?: { id: string; appId: string; trigger: 'event' | 'file' | 'webhook' | 'http' }
   /** Escalation context (for escalation follow-ups) */
   escalation?: {
     originalQuestion: string
@@ -217,20 +219,24 @@ export interface RunStartedEvent {
   startedAt: number
 }
 
-/** Fired when a run leaves the executing phase (ok / error / skipped). */
-export interface RunFinishedEvent {
+export interface RunCompletion {
   appId: string
   runId: string
-  sessionKey: string
   triggerType: TriggerType
-  outcome: RunOutcome
-  /** Maps to the DB `automation_runs.status` column at the moment of emit. */
   status: 'ok' | 'error' | 'skipped'
+  /** A deliberate stop can still be recorded as an error in run history. */
+  stopped: boolean
   startedAt: number
   finishedAt: number
   durationMs: number
-  tokensUsed?: number
   errorMessage?: string
+}
+
+/** An execution can stop for a decision without completing the run. */
+export interface RunFinishedEvent extends Omit<RunCompletion, 'status'> {
+  status: 'ok' | 'error' | 'waiting_user'
+  sessionKey: string
+  outcome: RunOutcome
 }
 
 export type RunStartedHandler = (evt: RunStartedEvent) => void
@@ -251,6 +257,7 @@ export interface AppRuntimeDeps {
   eventRouter: import('./event-router').EventRouter
   memory: import('../../platform/memory').MemoryService
   background: import('../../platform/background').BackgroundService
+  observeUsage?: RunUsageObserver
   getSpacePath: (spaceId: string) => string | null
   /**
    * Hold a space's file watcher while an activated App has a file subscription
@@ -278,6 +285,7 @@ export interface AppRuntimeDeps {
  * This is the public API consumed by IPC handlers and bootstrap.
  */
 export interface AppRuntimeService {
+  observePersistedDecision?(entry: ActivityEntry): void
   // ── Activation ──────────────────────────────
 
   /**
@@ -416,6 +424,9 @@ export interface AppRuntimeService {
   /** Get runs for an App */
   getRunsForApp(appId: string, limit?: number): AutomationRun[]
 
+  /** Terminal attempts among the latest runs, without session or trigger payloads. */
+  getRecentRunOutcomes(appId: string, limit: number): RunCompletion[]
+
   /** Get runs for an App with each row's last activity summary attached, for the run-history list. */
   getRunsForAppWithSummary(appId: string, options?: RunQueryOptions): AutomationRunWithSummary[]
 
@@ -447,8 +458,7 @@ export interface AppRuntimeService {
   onRunStarted(handler: RunStartedHandler): RuntimeUnsubscribe
 
   /**
-   * Register a listener for run-finished events. Fired once per run after
-   * its DB record has been finalized (ok / error / skipped).
+   * Fires after each execution records its status, including pauses for user input.
    * Handler exceptions are swallowed — business flow is never affected.
    */
   onRunFinished(handler: RunFinishedHandler): RuntimeUnsubscribe

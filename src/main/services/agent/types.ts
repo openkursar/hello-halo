@@ -130,6 +130,7 @@ import type { CanvasContext } from '../../../shared/types/canvas-context'
 // ============================================
 
 export interface AgentRequest {
+  usageChannel?: 'desktop' | 'remote_web'
   spaceId: string
   conversationId: string
   message: string

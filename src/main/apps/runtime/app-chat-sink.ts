@@ -50,7 +50,8 @@ import { AppChatTurnInterrupted, turnEndingOf, type AppChatTurnEnding } from './
 import { imTurnReply } from './im-error-reply'
 import { stopGeneration } from '../../services/agent/control'
 import { replyEndingOf } from '../../services/agent/reply-ending'
-import { listResidentSessions, hasPendingSessionInput } from '../../services/agent'
+import { listResidentSessions, hasPendingSessionInput, type SdkReplyUsage } from '../../services/agent'
+import { trackUsageReply } from './usage-reply'
 
 // ============================================
 // Types
@@ -73,7 +74,7 @@ export interface AppChatRoundHooks {
    * off) — then `finalContent` is what was written, possibly nothing.
    * Return false only when this caller no longer owns delivery of the reply.
    */
-  onReply?(finalContent: string, ending?: AppChatTurnEnding): boolean | void
+  onReply?(finalContent: string, ending?: AppChatTurnEnding, deliveryKey?: SdkReplyUsage['deliveryKey']): boolean | void
   /**
    * The same answer, for a caller that only needs to know it. Fires for every
    * message the reply answers, including those whose `onReply` is withheld
@@ -139,6 +140,7 @@ const NO_RESPONSE_MESSAGE =
 
 /** State rebuilt for every turn, solicited or not. */
 interface TurnState {
+  deliveryKey?: SdkReplyUsage['deliveryKey']
   accumulator: ReplyTextAccumulator
   progressParser: ProgressEventParser
   accepted: boolean
@@ -186,6 +188,7 @@ class AppChatSink implements TurnSink {
    * and an unclaimed turn is proof of liveness just the same.
    */
   private turnRunning = false
+  private readonly usageReply = trackUsageReply()
 
   constructor(
     private readonly appId: string,
@@ -408,9 +411,11 @@ class AppChatSink implements TurnSink {
 
   // ── TurnSink ───────────────────────────────────────────
 
-  onTurnStart(): void {
+  onTurnStart(usage?: SdkReplyUsage): void {
     if (this.disposed) return
+    this.usageReply.reset(usage)
     this.turn = newTurnState()
+    this.turn.deliveryKey = usage?.deliveryKey
     this.current = this.queue.shift() ?? null
     this.turnRunning = true
     // The engine is producing again; whatever is still queued is waiting on
@@ -419,7 +424,7 @@ class AppChatSink implements TurnSink {
     emitRoundChange(this.conversationId)
   }
 
-  onRawMessage(sdkMessage: unknown): void {
+  onRawMessage(sdkMessage: unknown, resultContext?: StreamResult['tokenUsage']): void {
     if (this.disposed) return
     const message = sdkMessage as { type?: string }
 
@@ -446,7 +451,9 @@ class AppChatSink implements TurnSink {
     // protocol-conformance smell; if a future engine needs them, fix the engine
     // adapter, not this consumer.
     if (message?.type !== 'stream_event') {
-      this.getWriter()?.writeEvent(message as Record<string, unknown>)
+      const writer = this.getWriter()
+      if (writer) this.usageReply.record(writer, resultContext !== undefined && message.type === 'result'
+        ? { ...message, _contextUsage: resultContext } : message as Record<string, unknown>)
     }
 
     // Accumulate assistant text for the reply. SDK assistant messages carry
@@ -484,6 +491,11 @@ class AppChatSink implements TurnSink {
     this.cutTurnIfItAskedUser(sdkMessage)
   }
 
+  turnTermination(reason?: StreamResult['stopReason']) {
+    if (this.current?.hooks.readTeamTurnTimeoutMs?.()) return 'deadline'
+    if (this.turn.cutIssued && reason === 'internal') return 'question_delivered'
+  }
+
   onTurnComplete(result: StreamResult): void {
     if (this.disposed) return
     try {
@@ -516,7 +528,10 @@ class AppChatSink implements TurnSink {
     const timeoutMs = this.current?.hooks.readTeamTurnTimeoutMs?.()
     const replyEnding = replyEndingOf(result)
     // Text streamed but cut off reaches no complete block line; the ending keeps what the reply had shown.
-    if (timeoutMs || replyEnding) this.getWriter()?.writeEvent({ type: 'reply_ending', ...(timeoutMs ? { teamTurnTimeoutMs: timeoutMs } : { ending: replyEnding }), ...(result.hasMeaningfulContent ? { content: result.finalContent } : {}) })
+    if (timeoutMs || replyEnding) {
+      const writer = this.getWriter()
+      if (writer) this.usageReply.record(writer, { type: 'reply_ending', ...(timeoutMs ? { teamTurnTimeoutMs: timeoutMs } : { ending: replyEnding }), ...(result.hasMeaningfulContent ? { content: result.finalContent } : {}), ...(result.tokenUsage ? { _contextUsage: result.tokenUsage } : {}) })
+    }
 
     // Raw aggregates define delivery independently of the live UI's streaming state.
     const accumulated = this.turn.accumulator.getReply()
@@ -589,7 +604,11 @@ class AppChatSink implements TurnSink {
     }
     let delivered = false
     try {
-      if (round.hooks.onReply) delivered = (ending ? round.hooks.onReply(content, ending) : round.hooks.onReply(content)) !== false
+      const onReply = round.hooks.onReply
+      if (onReply) {
+        const key = this.turn.deliveryKey
+        delivered = (key ? onReply(content, ending, key) : ending ? onReply(content, ending) : onReply(content)) !== false
+      }
     } catch (err) {
       console.error(`[AppChat][${this.appId}] onReply callback error:`, err)
       delivered = true
@@ -690,7 +709,7 @@ class AppChatSink implements TurnSink {
    * so an error the engine reports while that stop lands is not its outcome.
    */
   private treatOwnCutAsFinished(result: StreamResult): StreamResult {
-    if (!this.turn.cutIssued || result.stopReason !== 'internal' || !result.hasErrorThought) return result
+    if (this.turnTermination(result.stopReason) !== 'question_delivered' || !result.hasErrorThought) return result
     console.log(
       `[AppChat][${this.appId}] Turn ended after its question; engine report while stopping is not a failure: ` +
       `conversation=${this.conversationId} report="${String(result.errorThought?.content ?? '').slice(0, 200)}"`
@@ -749,7 +768,8 @@ class AppChatSink implements TurnSink {
 
   private persistPartial(partial: StreamResult, error: string): void {
     this.persistSessionId(partial)
-    this.getWriter()?.writeEvent({
+    const writer = this.getWriter()
+    if (writer) this.usageReply.record(writer, {
       type: 'turn_snapshot',
       content: partial.hasMeaningfulContent ? partial.finalContent : '',
       thoughts: partial.thoughts,
@@ -910,8 +930,9 @@ export function bindAppChatEngine(sink: TurnSink & { readonly isDisposed?: boole
     return owned
   }
   return {
-    onTurnStart: () => sink.onTurnStart?.(),
-    onRawMessage: message => sink.onRawMessage?.(message),
+    onTurnStart: usage => sink.onTurnStart?.(usage),
+    turnTermination: reason => sink.turnTermination?.(reason),
+    onRawMessage: (message, resultContext) => sink.onRawMessage?.(message, resultContext),
     onTurnComplete: result => sink.onTurnComplete(persist(result)),
     onTurnError: (error, started, partial) => sink.onTurnError?.(error, started, partial ? persist(partial) : undefined),
     onConsumerStopped: partial => sink.onConsumerStopped?.(partial ? persist(partial) : undefined),

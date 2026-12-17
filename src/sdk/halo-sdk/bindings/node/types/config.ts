@@ -624,6 +624,17 @@ export interface Options {
    * identity constants — the host application supplies them.
    */
   requestIdentity?: import('../contracts/llm/request-identity.js').RequestIdentity;
+  /** Opt in to versioned native execution usage frames. Off by default. */
+  usageEvents?: boolean;
+  /** With usageEvents, receives background process settlements even between turns. Takes the place of their stream frames. */
+  onBackgroundTask?: (frame: import('../contracts/core/query-types.js').SDKBackgroundTask) => void;
+  /** Optional wire correlation for an explicitly trusted literal loopback origin. */
+  usageCorrelation?: UsageCorrelation;
+}
+
+export interface UsageCorrelation {
+  sessionKey: string;
+  trustedOrigin: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -632,6 +643,8 @@ export interface Options {
 
 /** Internal resolved configuration derived from Options. */
 export interface QueryConfig {
+  usageEvents?: boolean;
+  usageCorrelation?: UsageCorrelation;
   harnessText?: HarnessTextConfiguration;
   toolDiscovery?: ToolDiscoveryOptions;
   skillCatalog?: import('../contracts/skills/index.js').SkillCatalog;

@@ -11,3 +11,4 @@ pub mod execution;
 pub mod tool_calling;
 pub mod stream_parser;
 mod sse;
+pub(crate) mod usage;

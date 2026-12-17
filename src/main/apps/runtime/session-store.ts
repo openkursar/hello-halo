@@ -44,11 +44,11 @@ import { withToolResultImageFiles } from '../../services/agent/tool-result-image
 
 export interface SessionWriter {
   /**
-   * Append a raw SDK stream event. Images in its tool results are stored as
-   * files beside the transcript (`transcriptImagesDir`) and referenced from the
-   * line; the event itself is not changed.
+   * Append a raw SDK stream event and report whether it was written. Images in
+   * its tool results are stored beside the transcript and referenced from the
+   * line without mutating the event.
    */
-  writeEvent(event: Record<string, unknown>): void
+  writeEvent(event: Record<string, unknown>): boolean
   /**
    * Write the initial trigger message (before stream starts). Images are
    * stored as base64 image blocks in the trigger content (same trade-off as
@@ -151,8 +151,10 @@ export function openSessionWriter(spacePath: string, appId: string, runId: strin
   }
 
   return {
-    writeEvent(event: Record<string, unknown>): void {
-      appendLine({ _ts: new Date().toISOString(), ...withToolResultImageFiles(event, imagesDir) } as StoredEvent)
+    writeEvent(event: Record<string, unknown>): boolean {
+      const { _replyId, ...data } = withToolResultImageFiles(event, imagesDir)
+      return appendLine({ _ts: new Date().toISOString(), ...data,
+        ...(typeof _replyId === 'string' ? { _replyId } : {}) } as StoredEvent)
     },
 
     writeTrigger(content, images, teamOrigin, provenance, references) {
@@ -209,6 +211,7 @@ export function openSessionWriter(spacePath: string, appId: string, runId: strin
 interface ParsedSession {
   messages: TranscriptMessage[]
   openTurnFrom?: string
+  openTurnStart?: number
   /** When each message and thought last changed (see `readSessionUpdate`). */
   changes?: TranscriptChanges
   /**
@@ -315,10 +318,10 @@ function parseSessionFile(filePath: string, previous: ParsedSession | undefined,
       const parsed = parseRange(fd, filePath, resume?.endByte ?? 0, size, resume?.nextLine ?? 1)
       const events = resume ? resume.events.concat(parsed.events) : parsed.events
       const lines = resume ? resume.lines.concat(parsed.lines) : parsed.lines
-      const { messages, openTurnFrom, changes } = toTranscript(events, lines, parsed.trailingEvent, { track, imagesDir: imagesDirOf(filePath) })
+      const { messages, openTurnFrom, openTurnStart, changes } = toTranscript(events, lines, parsed.trailingEvent, { track, imagesDir: imagesDirOf(filePath) })
       return {
         messages,
-        ...(openTurnFrom ? { openTurnFrom } : {}),
+        ...(openTurnFrom ? { openTurnFrom, openTurnStart } : {}),
         ...(changes ? { changes } : {}),
         lineage: resume?.lineage ?? randomUUID().slice(0, 8),
         ino,
@@ -351,6 +354,14 @@ function loadParsedSession(filePath: string, track = false): ParsedSession | nul
   // Converted again from the events already held; the bytes are not read again.
   parsedSessions.delete(filePath)
   return parsedSessions.get(filePath, () => parseSessionFile(filePath, parsed, true))
+}
+
+function loadWholeSession(filePath: string, size: number): ParsedSession | null {
+  if (size > FULL_PARSE_MAX_BYTES && !reportedWholeReads.has(filePath)) {
+    reportedWholeReads.add(filePath)
+    console.warn(`[SessionStore] Whole read of a large transcript (${Math.round(size / 1048576)} MB, not cached): ${filePath}`)
+  }
+  return loadParsedSession(filePath)
 }
 
 function lineIndexPath(filePath: string): string {
@@ -438,12 +449,8 @@ export function readSessionMessages(
         return []
       }
     }
-    if (!reportedWholeReads.has(filePath)) {
-      reportedWholeReads.add(filePath)
-      console.warn(`[SessionStore] Whole read of a large transcript (${Math.round(size / 1048576)} MB, not cached): ${filePath}`)
-    }
   }
-  const messages = loadParsedSession(filePath)?.messages ?? []
+  const messages = loadWholeSession(filePath, size)?.messages ?? []
   return options.limit !== undefined ? messages.slice(-options.limit) : [...messages]
 }
 
@@ -555,13 +562,24 @@ function convertLargeFrom(
  */
 export function readSessionMessagesFrom(spacePath: string, appId: string, runId: string, from: number): TranscriptMessage[] {
   if (!(from > 0)) return readSessionMessages(spacePath, appId, runId)
+  return readSessionMessageRange(spacePath, appId, runId, from).messages
+}
+
+/** The returned rows and the first open-turn index relative to those rows. */
+export function readSessionMessageRange(spacePath: string, appId: string, runId: string, from: number): Pick<ConvertedTranscript, 'messages' | 'openTurnStart'> {
   const filePath = getSessionFilePath(spacePath, appId, runId)
   const size = sessionFileSize(filePath)
-  if (size === null) return []
-  if (size <= FULL_PARSE_MAX_BYTES) {
-    // Under the limit now, so it was rewritten since it was large: its boundaries no longer apply.
-    tailCheckpoints.delete(filePath)
-    return (loadParsedSession(filePath)?.messages ?? []).slice(from)
+  if (size === null) return { messages: [] }
+  function slice(parsed: Pick<ConvertedTranscript, 'messages' | 'openTurnStart'>, offset: number) {
+    return {
+      messages: parsed.messages.slice(offset),
+      ...(parsed.openTurnStart !== undefined && offset < parsed.messages.length ? { openTurnStart: Math.max(0, parsed.openTurnStart - offset) } : {}),
+    }
+  }
+  if (from === 0 || size <= FULL_PARSE_MAX_BYTES) {
+    if (size <= FULL_PARSE_MAX_BYTES) tailCheckpoints.delete(filePath)
+    const parsed = loadWholeSession(filePath, size)
+    return parsed ? slice(parsed, from) : { messages: [] }
   }
   try {
     return withFileDescriptor(filePath, (fd) => {
@@ -569,11 +587,11 @@ export function readSessionMessagesFrom(spacePath: string, appId: string, runId:
       const known = knownTail(filePath, fd, ino, size)
       const start = known?.checkpoints.filter(cp => cp.messageCount <= from).at(-1)
       const { converted, base } = convertLargeFrom(filePath, fd, ino, size, known, start, false)
-      return converted.messages.slice(from - base)
+      return slice(converted, from - base)
     })
   } catch (error) {
     reportUnreadable(filePath, error)
-    return []
+    return { messages: [] }
   }
 }
 

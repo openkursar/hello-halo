@@ -55,6 +55,7 @@ import {
 } from './types/codex-protocol'
 import { emitAgentEvent } from '../events'
 import { resolveQuestion } from '../permission-handler'
+import { observeSdkWait } from '../sdk-frame-observer'
 import type { SessionLiveInputOptions } from '../types'
 
 interface AdapterOptions {
@@ -134,6 +135,7 @@ export class CodexAppServerSession {
       model: options.model,
       mcpServers: options.mcpServers,
       includePartialMessages: options.includePartialMessages,
+      observeUsage: options.observeUsage,
     })
 
     const isReady = (): boolean =>
@@ -615,7 +617,9 @@ export class CodexAppServerSession {
       // server-request handler will translate this to "Cancel" / reject).
       return Promise.resolve({})
     }
-    const id = `codex-ask-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const started = Date.now()
+    const id = `codex-ask-${started}-${Math.random().toString(36).slice(2, 8)}`
+    const conversationId = this.opts.conversationId
     return new Promise<AskQuestionAnswers>((resolve, reject) => {
       // Register with permission-handler so the existing IPC path
       // (`agent:answer-question` → resolveQuestion) routes user answers back
@@ -638,7 +642,7 @@ export class CodexAppServerSession {
         id,
         questions: payload.questions,
       })
-    })
+    }).finally(() => observeSdkWait(conversationId, id, 'elicitation', started))
   }
 }
 

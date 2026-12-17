@@ -68,7 +68,7 @@ import { acquireChatBrowserContext, bindChatBrowserSession, endChatBrowserTurn, 
 import { createCanvasMcpServer } from '../../services/canvas-show'
 import { buildMessageContent, formatCanvasContext } from '../../services/agent/message-utils'
 import { opensWithSlashCommand } from '../../services/agent/opening-context'
-import { closeSessionAndWait, captureToolsetExecutionOptions, openAgentExecution, emitHumanRequest, getToolset, acquireV2Session, formatTurnAttachments, workingDirErrorDetail, engineErrorDetail, hasPendingSessionInput, hasLiveTurn, resolveCredentialsForSdk, buildUserSessionSdkOptions, toEngineSystemPrompt, getEngineCapabilities, getLegacyEngine, resolveHistoricalEngine, getSessionEngineId, usesOnDemandToolLoading, type AgentExecution, type ExecutionSource, type V2SessionLease } from '../../services/agent'
+import { attachSdkUsage, closeSessionAndWait, captureToolsetExecutionOptions, openAgentExecution, emitHumanRequest, getToolset, acquireV2Session, formatTurnAttachments, workingDirErrorDetail, engineErrorDetail, hasPendingSessionInput, hasLiveTurn, resolveCredentialsForSdk, buildUserSessionSdkOptions, toEngineSystemPrompt, getEngineCapabilities, getLegacyEngine, resolveHistoricalEngine, getSessionEngineId, usesOnDemandToolLoading, type AgentExecution, type ExecutionSource, type V2SessionLease } from '../../services/agent'
 import type { CanvasContext } from '../../services/agent/types'
 import type { ContentReference } from '../../../shared/types/content-reference'
 import { messageSummaryText } from '../../../shared/content-reference'
@@ -91,6 +91,7 @@ import {
   getAppChatSinkConversationIds,
   disposeAppChatSink,
   type AppChatRoundHandle,
+  type AppChatRoundHooks,
 } from './app-chat-sink'
 import type { AppChatTurnEnding } from './turn-ending'
 import {
@@ -166,10 +167,10 @@ import { calendarOffered, listMailAccounts, mailAccountSource, organizationMailb
 import { createConversationCollabMcpServer, resolveConversationCollab } from './conversation-collab'
 import { withheldWebSearch, withholdWebSearchBuiltins } from './web-search-switch'
 import { getSpace, getSpaceDir, isSpaceMemoryEnabled } from '../../services/space.service'
-import { readSessionMessages, readSessionMessagesFrom, readSessionTranscript, readSessionMessageThoughts, transcriptImagesDir, deleteTranscriptImages, loadChatEngineState, copyChatEngineState, saveChatEngineRouting, reloadChatInstructions, deleteChatSessionId, copySessionJsonl } from './session-store'
+import { readSessionMessages, readSessionMessagesFrom, readSessionMessageRange, readSessionTranscript, readSessionMessageThoughts, transcriptImagesDir, deleteTranscriptImages, loadChatEngineState, copyChatEngineState, saveChatEngineRouting, reloadChatInstructions, deleteChatSessionId, copySessionJsonl } from './session-store'
 import { prepareAppEngineSession, resolveAppSessionEngine } from './engine-selection'
 import type { Thought, TranscriptMessage, TranscriptPageRequest, TranscriptProvenance } from '../../../shared/types/transcript'
-import { getAppMemoryService, getActivityStore } from './index'
+import { getAppMemoryService, getActivityStore, getAppRuntime } from './index'
 import { resolveExecutionEnvironment, validateExecutionEnvironment, legacySessionEnvironmentKey, resolveChatEnvironment, appChatRunId, validateEnvironmentConnections } from './execution-environment'
 import { getTeamStore, getTeamService, reportingTeamName } from '../team'
 import { resolveParticipantExecution } from './team/participant-execution'
@@ -203,7 +204,7 @@ import { getPendingConversationInputIds } from '../../services/conversation-inte
 import { holdConversationAfterStop } from '../../services/conversation-interop'
 import { getKnowledgeReadDirsForApp } from '../../services/tlon'
 import { getImStreamHandle, clearImStreamHandle } from './im-stream-registry'
-import { createAppChatDelivery, isPersonRequest, reportAdmittedCommunication } from './app-chat-delivery'
+import { createAppChatDelivery, isPersonRequest, reportAdmittedCommunication, teamStartTrigger, usageInitiator } from './app-chat-delivery'
 import { awaitWorkspaceDrain, pendingWorkspaceChange, pendingWorkspaceRecovery } from './workspace-admission'
 export { getAppChatConversationId, buildImSessionKey }
 
@@ -256,6 +257,9 @@ export interface AppChatRequest {
   internalAssistantResult?: boolean
   /** Set only by authenticated input adapters; never copied from client request fields. */
   humanInput?: boolean
+  /** Internal origin of an automated wake, supplied by its producer. */
+  wakeSource?: 'reminder' | 'conversation_send'
+  usageChannel?: 'desktop' | 'remote_web'
   /** Reports mailbox admission, independently of the model turn's eventual result. */
   onAdmitted?: (disposition: import('../../platform/turn-gate').DeliverDisposition) => void
   /** App ID */
@@ -303,7 +307,7 @@ export interface AppChatRequest {
    * short (the step limit, or cut off); `finalContent` is then what was
    * written, possibly nothing.
    */
-  onReply?: (finalContent: string, ending?: AppChatTurnEnding) => boolean | void
+  onReply?: AppChatRoundHooks['onReply']
   /**
    * The final response text for a caller that needs the answer but delivers it
    * nowhere. Unlike `onReply`, it fires even when this message joined a turn
@@ -753,6 +757,7 @@ async function runAppChatTurn(
   request: AppChatRequest,
   turnContext: ChatTurnContext
 ): Promise<void> {
+  const preparingAt = Date.now()
   const {
     appId, message, images, thinkingEnabled, reasoningEffort, onReply, onProgress,
     imFileSend, senderIdentity, imSession, teamContext, relayOrigin, onMessageAccepted,
@@ -1100,6 +1105,9 @@ async function runAppChatTurn(
     appId: app.id,
     appName: app.spec.name,
     runId: deriveRunId(conversationId, appId),
+    usage: { workKind: teamContext ? 'team' : 'human_chat', trigger: 'system', initiator: 'ai', channel: 'internal', conversationId,
+      app: { key: app.id, name: app.spec.name }, workspace: { key: spaceId },
+      team: teamContext ? { key: teamContext.teamId, name: teamPromptCtx?.teamName } : undefined, epochId: teamContext?.epochId },
     imSessions,
     usesImPush,
     exportGate,
@@ -1121,6 +1129,7 @@ async function runAppChatTurn(
     appName: app.spec.name,
     runId: CHAT_RUN_ID,
     sessionKey: conversationId,
+    onDecisionPersisted: entry => getAppRuntime()?.observePersistedDecision?.(entry),
     notificationLevel: app.userOverrides?.notificationLevel,
     workDir,
     refuseFile: path => turnFileExportRefusal(conversationId, path),
@@ -1629,6 +1638,7 @@ async function runAppChatTurn(
   }
   let dispatchAttempted = false
   let dispatchAccepted = false
+  let discardUsageInput: ReturnType<typeof attachSdkUsage>
   let userMessageRecorded = false
   const userRecords: TranscriptMessage[] = []
   const recordUserMessage = () => {
@@ -1678,6 +1688,7 @@ async function runAppChatTurn(
     })
   }
   const reportPreInitFailure = (error: Error): void => {
+    discardUsageInput?.()
     if (failureReported) return
     reportFailure(error)
     try {
@@ -1857,17 +1868,31 @@ async function runAppChatTurn(
     round = sink.beginRound({
       onProgress, onWorkProgress: request.onWorkProgress, onMessageAccepted, onResult: request.onResult,
       readTeamTurnTimeoutMs: request.readTeamTurnTimeoutMs,
-      onReply: (content, ending) => {
+      onReply: (content, ...details) => {
         finalReply = content
+        const [ending] = details
         // Answered with what was written, but its team hears of a failure.
         if (ending?.kind === 'failed') turnFailure = ending.error
-        return onReply ? (ending ? onReply(content, ending) : onReply(content)) : false
+        return onReply ? onReply(content, ...details) : false
       },
     })
     request.onTeamTurnSubmitted?.(() => sessionLease?.isCurrent === true && round?.settled === false && turnContext.start.stoppedBy !== 'user'
       && (!!request.readTeamTurnTimeoutMs?.() || !getConsumerHandle(conversationId)?.getActiveSessionState()?.abortController.signal.aborted))
     turnContext.start.end()
-
+    const memberRunId = startedTeamSession && teamContext ? randomUUID() : undefined
+    const epochTrigger = teamStartTrigger(teamContext)
+    discardUsageInput = attachSdkUsage(sessionLease.session, {
+      context: { workKind: startedTeamSession ? 'team' : 'human_chat',
+        channel: imSession ? 'im' : request.usageChannel ?? 'internal',
+        trigger: request.wakeSource ?? (teamContext?.kind === 'periodic_check' ? 'periodic_check'
+          : teamContext && teamContext.kind !== 'human_message' && !request.humanInput ? 'team_dispatch' : imSession ? 'im_message' : 'user_message'),
+        initiator: usageInitiator(request, epochTrigger),
+        conversationId, app: { key: appId, name: app.spec.name }, workspace: { key: spaceId },
+        team: startedTeamSession ? { key: startedTeamSession.teamId, name: teamPromptCtx?.teamName } : undefined,
+        epochId: startedTeamSession?.epochId, teamTaskId: teamContext?.taskId, runId: memberRunId,
+      },
+      preparingAt,
+    })
     dispatchAttempted = true
     try {
       // A merged batch may contain several different first attachments.
@@ -1882,19 +1907,16 @@ async function runAppChatTurn(
       dispatchAccepted = true
       // The engine accepted the message: from here this is one actual run,
       // however many model/tool rounds it takes. A send that failed never ran.
-      if (startedTeamSession && teamContext) {
+      if (startedTeamSession && teamContext && memberRunId) {
         try {
-          const store = getTeamStore()
           const teamName = reportingTeamName(startedTeamSession.teamId)
-          const epochTrigger = typeof store?.getEpochById === 'function'
-            ? store.getEpochById(teamContext.epochId)?.triggerType
-            : undefined
-          memberRun = { runId: randomUUID(), startedAt: Date.now(), teamName }
+          memberRun = { runId: memberRunId, startedAt: Date.now(), teamName }
           trackTeamMemberRunStarted({
             teamId: startedTeamSession.teamId,
             ...(teamName ? { teamName } : {}),
             appId: startedTeamSession.appId,
-            runId: memberRun.runId,
+            runId: memberRun.runId, activityId: memberRun.runId,
+            epochId: startedTeamSession.epochId, teamTaskId: teamContext.taskId,
             triggerType: teamMemberRunTrigger(teamContext, epochTrigger),
           })
         } catch (error) {
@@ -1905,6 +1927,7 @@ async function runAppChatTurn(
       orgReminder.delivered()
       if (!opensWithSlashCommand(message)) workspaceNotice.delivered()
     } catch (sendErr) {
+      discardUsageInput?.()
       // Nothing reached CC, so no turn will arrive to settle this round.
       round.cancel()
       throw sendErr
@@ -2005,7 +2028,8 @@ async function runAppChatTurn(
           teamId: endedTeamSession.teamId,
           ...(memberRun.teamName ? { teamName: memberRun.teamName } : {}),
           appId: endedTeamSession.appId,
-          runId: memberRun.runId,
+          runId: memberRun.runId, activityId: memberRun.runId,
+          epochId: endedTeamSession.epochId, teamTaskId: teamContext?.taskId,
           status,
           durationMs: Math.max(0, Date.now() - memberRun.startedAt),
         })
@@ -2294,15 +2318,19 @@ export function loadImChatMessages(
  * large transcript whole when that can be avoided.
  */
 export function readTeamMemberMessages(appId: string, teamId: string, epochId: string, from?: number): any[] {
+  const record = teamMemberRecord(appId, teamId, epochId)
+  if (!record) return []
+  return from === undefined ? readSessionMessages(record.spacePath, appId, record.runId) : readSessionMessagesFrom(record.spacePath, appId, record.runId, from)
+}
+
+function teamMemberRecord(appId: string, teamId: string, epochId: string) {
   const app = getAppManager()?.getApp(appId)
   const execution = !app ? getTeamStore()?.participants.getExecution(teamId, epochId, appId) : null
   const spaceId = app?.spaceId ?? execution?.environment.spaceId ?? null
-  if (!spaceId) return []
+  if (!spaceId) return null
   const conversationId = buildTeamSessionKey(appId, teamId, epochId)
   const spacePath = chatRecordPath(appId, conversationId, getSpace(spaceId)?.path ?? '')
-  if (!spacePath) return []
-  const runId = deriveRunId(conversationId, appId)
-  return from === undefined ? readSessionMessages(spacePath, appId, runId) : readSessionMessagesFrom(spacePath, appId, runId, from)
+  return spacePath ? { conversationId, spacePath, runId: deriveRunId(conversationId, appId) } : null
 }
 
 /**
@@ -2317,8 +2345,17 @@ export function readTeamMemberHistory(
   epochId: string,
   sinceSeq?: number
 ): Array<Record<string, unknown> & { seq: number }> {
-  const rows = readTeamMemberMessages(appId, teamId, epochId).map((m, i) => ({ ...m, seq: i + 1 }))
-  return sinceSeq !== undefined && sinceSeq > 0 ? rows.slice(sinceSeq) : rows
+  const record = teamMemberRecord(appId, teamId, epochId)
+  if (!record) return []
+  const from = sinceSeq !== undefined && sinceSeq > 0 ? Math.trunc(sinceSeq) : 0
+  const { messages, openTurnStart } = readSessionMessageRange(record.spacePath, appId, record.runId, from)
+  // A crashed process can leave an init without a result; a queued successor isn't the old turn.
+  const consumer = openTurnStart !== undefined ? getConsumerHandle(record.conversationId) : undefined
+  const pendingFrom = consumer?.isRunning && consumer.getActiveSessionState() ? openTurnStart : undefined
+  return messages.map((message, index) => ({
+    ...message, seq: from + index + 1,
+    ...(pendingFrom !== undefined && index >= pendingFrom ? { teamReplyPending: true } : {}),
+  }))
 }
 
 /**

@@ -3,7 +3,7 @@
  *
  * Re-serializes an upstream Anthropic SSE stream through BaseStreamHandler,
  * enabling all repair logic (no empty text blocks, tool JSON repair, etc.)
- * that would otherwise be bypassed by zero-parsing passthrough.
+ * that would otherwise be bypassed by byte-for-byte passthrough.
  *
  * Used for anthropic_passthrough backends (third-party Anthropic-compatible
  * providers) where the upstream response may have quirks that need correction
@@ -16,6 +16,8 @@ import { BaseStreamHandler, type StreamHandlerOptions } from './base-stream-hand
 import { safeJsonParse } from '../utils'
 import { normalizeAnthropicUsage } from '../converters/response/usage'
 import type { AnthropicStreamEvent } from '../types'
+import type { UsageDispatch } from '../server/usage-dispatch'
+import { NativeUsageStream } from './native-usage-stream'
 
 export class AnthropicStreamHandler extends BaseStreamHandler {
   constructor(res: ExpressResponse, options: StreamHandlerOptions = {}, private readonly onRefusal?: () => void) {
@@ -24,6 +26,7 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
 
   async processStream(stream: unknown): Promise<void> {
     if (!stream) {
+      this.dispatch?.fail('empty_stream')
       this.writer.sendError(502, 'api_error', 'Empty stream from provider')
       return
     }
@@ -82,6 +85,7 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
   private processEvent(event: AnthropicStreamEvent): void {
     switch (event.type) {
       case 'message_start': {
+        this.dispatch?.observe(event.message?.model, event.message?.usage)
         if (event.message?.model) {
           this.updateModel(event.message.model)
         }
@@ -116,6 +120,7 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
         const details = event.delta?.stop_details
         if (details || (details === null && this.state.stopReason !== 'refusal')) this.setStopDetails(details)
         if (event.usage) {
+          this.dispatch?.observe(undefined, event.usage)
           this.updateUsage({ outputTokens: event.usage.output_tokens })
         }
         break
@@ -210,9 +215,10 @@ export async function streamAnthropicPassthrough(
   model?: string,
   debug = false,
   estimateInputTokens?: () => Promise<number>,
-  onRefusal?: () => void
+  onRefusal?: () => void,
+  dispatch?: UsageDispatch
 ): Promise<void> {
-  const handler = new AnthropicStreamHandler(res, { model, debug, estimateInputTokens }, onRefusal)
+  const handler = new AnthropicStreamHandler(res, { model, debug, estimateInputTokens, dispatch }, onRefusal)
   await handler.processStream(stream)
 }
 
@@ -221,7 +227,7 @@ export async function streamAnthropicPassthrough(
  *
  * Unlike streamAnthropicPassthrough (which re-parses and re-serializes through
  * BaseStreamHandler to repair non-standard third-party responses), this does
- * zero parsing. It is used for genuine first-party Anthropic upstreams whose
+ * no conversion. It is used for genuine first-party Anthropic upstreams whose
  * SSE is already well-formed: re-serializing those through the OpenAI-oriented
  * state machine drops interleaved `thinking` text (it keeps only the
  * signature), so they must be piped raw. The caller selects this path via
@@ -231,21 +237,28 @@ export async function streamAnthropicPassthrough(
  */
 export async function pipeAnthropicPassthrough(
   stream: unknown,
-  res: ExpressResponse
+  res: ExpressResponse,
+  dispatch?: UsageDispatch
 ): Promise<void> {
   if (!stream) {
+    dispatch?.fail('empty_stream')
     res.write('event: error\ndata: {"type":"error","error":{"type":"api_error","message":"Empty stream from provider"}}\n\n')
     res.end()
     return
   }
 
+  const usage = dispatch ? new NativeUsageStream(dispatch, 'anthropic') : undefined
   try {
     const nodeStream = Readable.fromWeb(stream as Parameters<typeof Readable.fromWeb>[0])
     for await (const chunk of nodeStream) {
-      res.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      usage?.push(bytes)
+      res.write(bytes)
     }
+    usage?.finish()
     if (!res.writableEnded) res.end()
   } catch {
+    dispatch?.fail('stream_failure')
     // Upstream aborted mid-stream (network drop, client disconnect). Partial
     // SSE has already been written; just close the connection cleanly.
     if (!res.writableEnded) res.end()

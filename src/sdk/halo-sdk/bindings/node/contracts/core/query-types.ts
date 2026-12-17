@@ -109,10 +109,13 @@ export type SDKMessage = {
 } | {
     type: 'system';
     subtype: 'compact_boundary';
+    request_id?: string;
     summary: string;
     compact_metadata: {
         trigger: 'auto' | 'manual';
         pre_tokens: number;
+        /** Estimate of retained context, not provider usage. */
+        post_tokens?: number;
         preserved_segment?: string;
     };
     session_id: string;
@@ -120,6 +123,8 @@ export type SDKMessage = {
 } | {
     type: 'system';
     subtype: 'api_retry';
+    request_id?: string;
+    retry_layer?: UsageRetryLayer;
     attempt: number;
     max_retries: number;
     retry_delay_ms: number;
@@ -131,6 +136,7 @@ export type SDKMessage = {
 } | {
     type: 'system';
     subtype: 'model_fallback';
+    request_id?: string;
     from_model: string;
     to_model: string;
     reason: string;
@@ -184,7 +190,105 @@ export type SDKMessage = {
     source: GoalChangeSource;
     session_id: string;
     uuid: string;
-};
+} | SDKRequestAttempt | SDKToolOutcome | SDKBackgroundTask | SDKSkillLoad | SDKFileChange;
+
+export type UsageRequestPurpose = 'main' | 'max_tokens_continuation' | 'stop_hook_continue'
+    | 'open_work_check' | 'completion_check' | 'goal_change' | 'compaction';
+export type UsageRetryLayer = 'transport' | 'loop';
+export type UsageRetryReason = 'transport_error' | 'rate_limit' | 'overloaded' | 'server_error'
+    | 'stream_incomplete' | 'non_streaming_fallback' | 'model_fallback' | 'reasoning_strip'
+    | 'context_overflow' | 'empty_response' | 'unreadable_tool_call' | 'tool_call_format' | 'image_input' | 'output_limit';
+/** Omission means the provider did not report the component. A reported zero is retained. */
+export type UsageRaw = { input?: number; output?: number; cache_read?: number; cache_creation?: number; reasoning?: number };
+
+export interface SDKRequestAttempt {
+    type: 'system';
+    subtype: 'request_attempt';
+    v: 1;
+    request_id: string;
+    attempt: number;
+    purpose: UsageRequestPurpose;
+    retry_reason: UsageRetryReason | null;
+    retry_layer: UsageRetryLayer | null;
+    provider: string;
+    model: string;
+    response_model: string | null;
+    reasoning_effort: import('../../types/config.js').EffortLevel | null;
+    started_at: number;
+    first_token_at: number | null;
+    ended_at: number;
+    outcome: 'succeeded' | 'failed' | 'cancelled';
+    stop_reason: string | null;
+    http_status: number | null;
+    error_kind: AssistantMessageError | null;
+    retries_exhausted: boolean;
+    provider_request_id: string | null;
+    /** A reported placeholder was discarded, even if another source provided a usable ID. */
+    provider_request_id_placeholder?: true;
+    usage_raw: UsageRaw;
+    usage_inclusive_input: boolean;
+}
+
+export interface SDKToolOutcome {
+    type: 'system';
+    subtype: 'tool_outcome';
+    v: 1;
+    request_id: string | null;
+    tool_use_id: string;
+    tool_name: string;
+    mcp_server: string | null;
+    outcome: 'succeeded' | 'failed' | 'rejected' | 'cancelled';
+    reject_stage: 'unknown_tool' | 'input_invalid' | 'pre_hook' | 'permission' | 'policy' | 'plan_mode' | 'post_validate' | null;
+    decision_source: 'rule' | 'user' | 'hook' | 'mode' | null;
+    error_class: 'tool_error' | 'timeout' | 'mcp_error' | 'aborted' | 'internal' | null;
+    requested_at: number;
+    started_at: number | null;
+    ended_at: number;
+    /** Time spent awaiting the host permission callback; not necessarily human response time. */
+    wait_ms: number | null;
+    background_task_id: string | null;
+}
+
+export interface SDKBackgroundTask {
+    type: 'system';
+    subtype: 'background_task';
+    v: 1;
+    tool_use_id: string;
+    background_task_id: string;
+    started_at: number;
+    ended_at: number;
+    outcome: 'succeeded' | 'failed' | 'cancelled' | 'unknown';
+    /** Command exit code, never the wrapper's code when command start is unverified. */
+    exit_code: number | null;
+    timed_out: boolean;
+    stop_reason: 'exited' | 'timeout' | 'stopped' | 'wait_failed'
+        | 'not_started' | 'start_unconfirmed' | 'termination_unconfirmed';
+}
+
+export interface SDKSkillLoad {
+    type: 'system';
+    subtype: 'skill_load';
+    v: 1;
+    tool_use_id: string | null;
+    name: string;
+    scope: 'global' | 'space' | 'builtin' | 'plugin' | 'unknown';
+    entry_mode: 'user_command' | 'agent_tool' | 'engine_auto';
+    outcome: 'loaded' | 'failed' | 'denied' | 'not_found';
+}
+
+export interface SDKFileChange {
+    type: 'system';
+    subtype: 'file_change';
+    v: 1;
+    tool_use_id: string;
+    operation_index: number;
+    /** In-memory path; consumers should sanitize before persistence. */
+    path: string;
+    added: number;
+    removed: number;
+    method: 'write' | 'edit' | 'patch';
+}
+
 export type AssistantMessageError = 'authentication_failed' | 'billing_error' | 'rate_limit' | 'invalid_request' | 'server_error' | 'unknown' | 'max_output_tokens';
 export interface SDKDeferredToolUse {
     tool_use_id: string;

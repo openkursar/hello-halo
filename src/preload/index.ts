@@ -51,6 +51,8 @@ import { canvasPreviewRpc } from '../shared/rpc/contracts/canvas-preview.contrac
 import { gitRpc } from '../shared/rpc/contracts/git.contract'
 import { browserRpc } from '../shared/rpc/contracts/browser.contract'
 import { codeReviewRpc } from '../shared/rpc/contracts/code-review.contract'
+import { usageRpc } from '../shared/rpc/contracts/usage.contract'
+import { USAGE_CHANGED_EVENT, type UsageChange } from '../shared/types/usage'
 import { configRpc } from '../shared/rpc/contracts/config.contract'
 import { aiGroupsRpc } from '../shared/rpc/contracts/ai-groups.contract'
 import { subagentModelsRpc } from '../shared/rpc/contracts/subagent-models.contract'
@@ -135,7 +137,8 @@ if (process.argv.includes('--halo-org-sign-in=1')) {
 }
 
 // Type definitions for exposed API
-export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRpc>, RpcClient<typeof externalRuntimeRpc> {
+export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRpc>, RpcClient<typeof externalRuntimeRpc>, RpcClient<typeof usageRpc> {
+  onUsageChanged: (callback: (event: UsageChange) => void) => () => void
   // Generic Auth (provider-agnostic)
   authGetProviders: () => Promise<IpcResponse>
   authGetBuiltinProviders: () => Promise<IpcResponse>
@@ -1171,6 +1174,8 @@ const api: HaloAPI = {
 
   // Code review (changes view)
   ...bindRpc(codeReviewRpc),
+  ...bindRpc(usageRpc),
+  onUsageChanged: callback => createEventListener(USAGE_CHANGED_EVENT, callback),
 
   // Health System
   ...bindRpc(healthRpc),

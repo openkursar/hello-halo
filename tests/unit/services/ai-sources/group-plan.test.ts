@@ -147,7 +147,7 @@ describe('memory-only group routing', () => {
     wiring.snapshot = { version: 2, currentId: 'a', sources: [account('a')], groups: [group] }
     wiring.reads.mockClear()
     wiring.releaseFacts.mockClear()
-    const stop = startGroupRouting(vi.fn())
+    const { sourceName, stop } = startGroupRouting(vi.fn())
     const resolve = (id: string) => wiring.resolver!(id)
     const save = (snapshot: AISourcesConfig) => {
       wiring.snapshot = snapshot
@@ -163,6 +163,8 @@ describe('memory-only group routing', () => {
       expect(wiring.reads).toHaveBeenCalledTimes(1)
 
       save({ ...wiring.snapshot!, sources: [account('a', { name: 'Renamed account' })], groups: [{ ...group, name: 'Renamed group' }] })
+      expect(sourceName('a')).toBe('Renamed account')
+      expect(sourceName('removed')).toBeUndefined()
       expect(resolve('g')).not.toBe(first)
       expect(resolve('g')).toMatchObject({ name: 'Renamed group', members: [{ label: { account: 'Renamed account' } }, { label: { account: 'Removed account' } }] })
 

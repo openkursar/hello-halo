@@ -27,6 +27,7 @@ struct ClientState {
     closed: bool,
     generation: Option<u64>,
     client: Option<reqwest::Client>,
+    correlated_client: Option<reqwest::Client>,
 }
 
 pub struct ProviderTransport {
@@ -51,15 +52,38 @@ impl AttemptClient {
     pub async fn client(&self, cancellation: &CancellationToken) -> Result<reqwest::Client> {
         self.transport.prepare(self.bridge.as_deref(), cancellation).await
     }
+
+    pub(super) async fn model_request(
+        &self,
+        url: &str,
+        headers: &Value,
+        body: &Value,
+        usage: Option<&super::usage::RequestUsage>,
+        cancellation: &CancellationToken,
+    ) -> Result<(reqwest::Client, reqwest::Request, bool)> {
+        let correlates = !self.transport.supplied && usage.is_some_and(|usage| {
+            reqwest::Url::parse(url).is_ok_and(|url| usage.correlates(&url))
+        });
+        let client = self.transport.prepare_client(self.bridge.as_deref(), cancellation, correlates).await?;
+        let mut request = client.post(url).body(serialize_model_request(body));
+        for (name, value) in headers.as_object().into_iter().flatten() {
+            if let Some(value) = value.as_str().filter(|_| !super::usage::reserved_header(name)) {
+                request = request.header(name, value);
+            }
+        }
+        let request = request.build().map_err(|error| Error::new("PROVIDER_ERROR", error.without_url().to_string()))?;
+        if cancellation.is_cancelled() { return Err(Error::cancelled()); }
+        Ok((client, request, correlates))
+    }
 }
 
 impl ProviderTransport {
     pub fn new(trust: Option<Arc<HostTrust>>) -> Result<Arc<Self>> {
-        Ok(Arc::new(Self { trust, supplied: false, state: Mutex::new(ClientState { closed: false, generation: None, client: None }) }))
+        Ok(Arc::new(Self { trust, supplied: false, state: Mutex::new(ClientState { closed: false, generation: None, client: None, correlated_client: None }) }))
     }
 
     pub fn supplied(client: reqwest::Client) -> Arc<Self> {
-        Arc::new(Self { trust: None, supplied: true, state: Mutex::new(ClientState { closed: false, generation: None, client: Some(client) }) })
+        Arc::new(Self { trust: None, supplied: true, state: Mutex::new(ClientState { closed: false, generation: None, client: Some(client), correlated_client: None }) })
     }
 
     pub fn trust(&self) -> Option<Arc<HostTrust>> { self.trust.clone() }
@@ -72,9 +96,14 @@ impl ProviderTransport {
         let mut state = self.state.lock().unwrap();
         state.closed = true;
         state.client.take();
+        state.correlated_client.take();
     }
 
     pub async fn prepare(&self, bridge: Option<&dyn HostBridge>, cancellation: &CancellationToken) -> Result<reqwest::Client> {
+        self.prepare_client(bridge, cancellation, false).await
+    }
+
+    async fn prepare_client(&self, bridge: Option<&dyn HostBridge>, cancellation: &CancellationToken, correlated: bool) -> Result<reqwest::Client> {
         self.ensure_open()?;
         if cancellation.is_cancelled() { return Err(Error::cancelled()); }
         if self.trust.is_some() && !self.supplied {
@@ -86,13 +115,20 @@ impl ProviderTransport {
         let generation = snapshot.as_ref().map(|snapshot| snapshot.generation);
         let mut state = self.state.lock().unwrap();
         if state.closed { return Err(Error::new("PROVIDER_CLOSED", "Provider transport is closed")); }
-        if let Some(client) = &state.client {
-            if self.supplied || state.generation == generation { return Ok(client.clone()); }
+        if !self.supplied && state.generation != generation {
+            state.client.take();
+            state.correlated_client.take();
+            state.generation = generation;
         }
-        let builder = crate::http::with_trust(reqwest::Client::builder().no_proxy(), snapshot.as_ref())?;
+        let slot = if correlated { &mut state.correlated_client } else { &mut state.client };
+        if let Some(client) = slot { return Ok(client.clone()); }
+        let mut builder = reqwest::Client::builder().no_proxy();
+        if correlated {
+            builder = builder.redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never());
+        }
+        let builder = crate::http::with_trust(builder, snapshot.as_ref())?;
         let client = builder.build().map_err(|error| Error::new("PROVIDER_ERROR", error.to_string()))?;
-        state.generation = generation;
-        state.client = Some(client.clone());
+        *slot = Some(client.clone());
         Ok(client)
     }
 }

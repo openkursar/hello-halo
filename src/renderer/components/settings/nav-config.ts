@@ -3,7 +3,7 @@
  * Data-driven navigation items for the settings page
  */
 
-import { Brain, Palette, Settings, Globe, Info, Bell, Store, Code, Heart, Network } from 'lucide-react'
+import { Brain, Palette, Settings, Globe, Info, Bell, Store, Code, Heart, Network, BarChart3 } from 'lucide-react'
 import type { SettingsNavItem } from './types'
 
 /**
@@ -61,6 +61,11 @@ export const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     id: 'recommend',
     labelKey: 'Recommend Halo',
     icon: Heart
+  },
+  {
+    id: 'usage',
+    labelKey: 'AI Usage',
+    icon: BarChart3
   },
   {
     id: 'about',

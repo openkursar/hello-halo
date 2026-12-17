@@ -48,13 +48,13 @@ const ctx: ReportToolContext = {
   plansDir: '/config/plans',
 }
 
-function build() {
+function build(overrides: Partial<ReportToolContext> = {}) {
   const entries: ActivityEntry[] = []
   const store = {
     insertEntry: vi.fn((e: ActivityEntry) => entries.push(e)),
     getAllPendingEscalations: vi.fn(() => []),
   } as any
-  createReportToolServer(store, ctx)
+  createReportToolServer(store, { ...ctx, ...overrides })
   const [, description, , handler] = toolMock.mock.calls[toolMock.mock.calls.length - 1]
   return { entries, description: description as string, handler: handler as (input: any) => Promise<any> }
 }
@@ -87,6 +87,17 @@ describe('report_to_user file location', () => {
     await handler({ type: 'output', message: 'Plan ready', data_path: 'outputs/plan.md' })
     expect(resolveReportFile).toHaveBeenCalledWith('outputs/plan.md', '/spaces/s1', undefined)
     expect(entries[0].content.dataPath).toBe('/spaces/s1/outputs/plan.md')
+  })
+
+  it('still reports a saved question when the usage observer fails', async () => {
+    const onReported = vi.fn()
+    const onDecisionPersisted = vi.fn(() => { throw new Error('usage unavailable') })
+    const { entries, handler } = build({ onReported, onDecisionPersisted })
+    const result = await handler({ type: 'escalation', message: 'Review this option?' })
+    expect(entries).toHaveLength(1)
+    expect(onDecisionPersisted).toHaveBeenCalledWith(entries[0])
+    expect(onReported).toHaveBeenCalledOnce()
+    expect(result.isError).not.toBe(true)
   })
 
   it('refuses a bad file before publishing any result or finishing the run', async () => {

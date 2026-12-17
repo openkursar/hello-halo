@@ -71,6 +71,7 @@ export interface CodexResolvedOptions {
    * event-normalizer.aggregateBlock rationale).
    */
   includePartialMessages: boolean
+  observeUsage: boolean
 }
 
 export async function resolveCodexOptions(sdkOptions: Record<string, any>): Promise<CodexResolvedOptions> {
@@ -121,6 +122,7 @@ export async function resolveCodexOptions(sdkOptions: Record<string, any>): Prom
       // to false for automation. Falling back to true keeps live-UI parity
       // with Claude SDK when the caller forgets to set it.
       includePartialMessages: sdkOptions.includePartialMessages !== false,
+      observeUsage: typeof sdkOptions.usageRouterSessionKey === 'string',
     }
   } catch (err) {
     await preparedMcp.bridge?.close().catch(() => {})
@@ -227,15 +229,16 @@ async function buildThreadConfig(
   const router = await ensureOpenAICompatRouter({ debug: false })
   const upstreamApiType = credentials.apiType || inferCodexUpstreamApiType(credentials.baseUrl)
   const backendUrl = normalizeBackendEndpointUrl(credentials.baseUrl, upstreamApiType)
-  const apiKey = encodeBackendConfig(
-    credentialsToBackendConfig(credentials, {
+  const apiKey = encodeBackendConfig({
+    ...credentialsToBackendConfig(credentials, {
       url: backendUrl,
       apiType: upstreamApiType,
       // Codex's own effort reaches the router only as "thinking on", so the
       // picked level rides in the key, as on the Claude path.
       pickedReasoningEffort: pickReasoningEffort(sdkOptions.pickedReasoningEffort),
     }),
-  )
+    usageSessionKey: sdkOptions.usageRouterSessionKey,
+  })
 
   // Codex removed `wire_api = "chat"` (see codex-rs/model-provider-info
   // lib.rs L41 — "wire_api = \"chat\" is no longer supported"). Always

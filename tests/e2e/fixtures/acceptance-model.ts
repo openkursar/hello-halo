@@ -20,6 +20,8 @@ export interface ModelRequest {
 
 export interface ModelReply {
   text?: string
+  openAiUsage?: { prompt_tokens: number; completion_tokens: number; cache_read_input_tokens?: number; total_tokens?: number }
+  anthropicUsage?: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }
   tools?: ModelToolCall[]
   /** Ends the reply without text or a tool call, as a model with nothing to say does. */
   silent?: true
@@ -34,7 +36,7 @@ export interface ModelReply {
 export interface ModelExchange {
   request: ModelRequest
   startedAt: string
-  reply?: Pick<ModelReply, 'text' | 'tools' | 'silent' | 'refusal' | 'failure'>
+  reply?: Pick<ModelReply, 'text' | 'tools' | 'silent' | 'refusal' | 'failure' | 'anthropicUsage' | 'openAiUsage'>
   completed: boolean
   cancelled: boolean
   error?: string
@@ -167,7 +169,7 @@ export async function startAcceptanceModel() {
     const exchange: ModelExchange = { request: normalized, startedAt: new Date().toISOString(), completed: false, cancelled: false }
     exchanges.push(exchange)
     const reply = await handler(normalized)
-    exchange.reply = { text: reply.text, tools: reply.tools, silent: reply.silent, refusal: reply.refusal, failure: reply.failure }
+    exchange.reply = { text: reply.text, tools: reply.tools, silent: reply.silent, refusal: reply.refusal, failure: reply.failure, anthropicUsage: reply.anthropicUsage, openAiUsage: reply.openAiUsage }
     if (reply.failure) {
       const { status, type, message } = reply.failure
       if (!Number.isInteger(status) || status < 400 || status > 599 || !type || !message || reply.text || reply.tools?.length || reply.silent || reply.hold) throw new Error('A scripted provider rejection requires an error status and cannot also contain a successful response')
@@ -189,11 +191,12 @@ export async function startAcceptanceModel() {
     const refusalDetails = reply.refusal
       ? { type: 'refusal', category: reply.refusal.category ?? null, explanation: reply.refusal.explanation ?? null }
       : null
+    const usage = reply.anthropicUsage ?? { input_tokens: 100, output_tokens: 20 }
     if (body.stream === false) {
       if (reply.hold) throw new Error('A held response requires streaming')
       const message = normalized.protocol === 'anthropic'
-        ? { id, type: 'message', role: 'assistant', model, content, stop_reason: reply.refusal ? 'refusal' : calls.length ? 'tool_use' : 'end_turn', stop_sequence: null, ...(refusalDetails ? { stop_details: refusalDetails } : {}), usage: { input_tokens: 100, output_tokens: 20 } }
-        : { id, object: 'chat.completion', created: 0, model, choices: [{ index: 0, message: { role: 'assistant', content: reply.text ?? null, ...(calls.length ? { tool_calls: calls.map(call => ({ id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.input) } })) } : {}) }, finish_reason: calls.length ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } }
+        ? { id, type: 'message', role: 'assistant', model, content, stop_reason: reply.refusal ? 'refusal' : calls.length ? 'tool_use' : 'end_turn', stop_sequence: null, ...(refusalDetails ? { stop_details: refusalDetails } : {}), usage }
+        : { id, object: 'chat.completion', created: 0, model, choices: [{ index: 0, message: { role: 'assistant', content: reply.text ?? null, ...(calls.length ? { tool_calls: calls.map(call => ({ id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.input) } })) } : {}) }, finish_reason: calls.length ? 'tool_calls' : 'stop' }], usage: reply.openAiUsage ?? { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } }
       exchange.completed = true
       response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(message))
       return
@@ -209,7 +212,7 @@ export async function startAcceptanceModel() {
     const event = (type: string, value: unknown) => response.write(`event: ${type}\ndata: ${JSON.stringify(value)}\n\n`)
     const chunk = (delta: unknown, finishReason: string | null = null) => response.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 0, model, choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\n`)
     if (normalized.protocol === 'anthropic') {
-      event('message_start', { type: 'message_start', message: { id, type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 0 } } })
+      event('message_start', { type: 'message_start', message: { id, type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { ...usage, output_tokens: 0 } } })
       for (const [index, block] of content.entries()) {
         if (block.type === 'text') {
           event('content_block_start', { type: 'content_block_start', index, content_block: { type: 'text', text: '' } })
@@ -228,10 +231,11 @@ export async function startAcceptanceModel() {
     if (reply.hold) await Promise.race([reply.hold, closed])
     if (response.destroyed) return
     if (normalized.protocol === 'anthropic') {
-      event('message_delta', { type: 'message_delta', delta: { stop_reason: reply.refusal ? 'refusal' : calls.length ? 'tool_use' : 'end_turn', stop_sequence: null, ...(refusalDetails ? { stop_details: refusalDetails } : {}) }, usage: { output_tokens: 20 } })
+      event('message_delta', { type: 'message_delta', delta: { stop_reason: reply.refusal ? 'refusal' : calls.length ? 'tool_use' : 'end_turn', stop_sequence: null, ...(refusalDetails ? { stop_details: refusalDetails } : {}) }, usage: { output_tokens: usage.output_tokens } })
       event('message_stop', { type: 'message_stop' })
     } else {
       chunk({}, calls.length ? 'tool_calls' : 'stop')
+      if (reply.openAiUsage) response.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 0, model, choices: [], usage: reply.openAiUsage })}\n\n`)
       response.write('data: [DONE]\n\n')
     }
     exchange.completed = true

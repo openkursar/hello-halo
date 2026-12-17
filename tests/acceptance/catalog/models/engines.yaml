@@ -34,6 +34,9 @@ promises:
   account-compatibility:
     en: An engine is checked against the model account the conversation or digital human actually runs on. When a remembered account has been removed, that is the current account shown in the model menu, and changing the engine is not refused because of the removed one. An engine that cannot use the account stays greyed out in the picker, and a line under the picker says in plain words why, such as needing an OpenAI-compatible account or the account working only with Claude Code.
     zh: 引擎按对话或数字人实际在用的模型账号检查。记住的账号已被删除时，实际在用的就是模型菜单里显示的当前账号，切换引擎不会因为那个已删除的账号被拒绝。用不了该账号的引擎在下拉里保持灰色，下拉下方用一句话说明原因，例如需要兼容 OpenAI 的账号，或该账号只能配 Claude Code。
+  usage:
+    en: Work done through the selected engine reports each model call and successful file tool once in Halo’s usage details when the engine supplies that evidence.
+    zh: 所选引擎提供足够信息时，Halo 用量详情对每次模型调用和成功的文件工具操作各记录一次。
   task-tracking:
     en: Claude Code conversations retain the task checklist on non-Claude models when the tool is allowed; an explicitly disabled checklist tool remains unavailable.
     zh: Claude Code 对话在非 Claude 模型上仍保留待办清单能力；用户明确禁用清单工具时，它保持不可用。
@@ -170,6 +173,45 @@ scenarios:
     expected:
       - The requested and actual engine remain Codex with no fallback. A real MCP tool completes, its result reaches the scripted model, and the resumed conversation retains history without replaying the earlier tool action.
     notes: This obligation requires real process execution and is blocked when the fixed artifact cannot execute on the host. It does not establish live providers, authenticated accounts, image input, permission approval, stopping a running turn, live steering or compatibility with other Codex versions. Those require separate evidence.
+  - id: models.engines.codex-usage
+    title: Account for model calls and a structured file patch through Codex
+    verifies: [selection, usage]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, local-codex]
+    preconditions: [The isolated profile uses an explicitly supplied Codex 0.132.0 artifact and a local scripted Responses provider for a model that advertises the native patch tool.]
+    steps: [Complete a chat turn with a native apply_patch tool, then inspect the reply’s usage and activity details.]
+    expected: [Codex handles the turn without fallback. The two model calls and one successful patch are counted once, and file usage matches the actual file created.]
+    notes: Tests the routed tool contract for this fixed runtime. Other file-change shapes, external providers, and timing accuracy are not established.
+  - id: models.engines.cc-usage
+    title: Account for model calls and a file write through Claude Code
+    verifies: [selection, usage]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, local-claude-code]
+    preconditions: [Explicitly select Claude Code 2.1.310 in an isolated profile with a local scripted model and no personal credentials.]
+    steps: [Complete one chat turn with a file write and a follow-up model request. Inspect the reply’s usage and its activity in the dashboard.]
+    expected: [The selected engine handles the turn without fallback. The two model calls and one successful file write are counted once, and file usage matches the actual file created.]
+    notes: Tests one explicitly versioned runtime against a local scripted provider, not live accounts, other adapter or runtime versions, or timing accuracy.
+  - id: models.engines.dsh-usage
+    title: Account for model calls, a skill load, and a file write through bundled dsh
+    verifies: [selection, usage]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions: [The controlled build supplies the locked dsh bundle and a compatible Node interpreter. An isolated workspace contains one synthetic skill and uses a local scripted model.]
+    steps: [Complete one chat turn that loads the skill and creates a two-line file. Inspect the reply’s usage and activity details.]
+    expected: [Bundled dsh handles the turn without fallback. The three model calls, one successful file write, and one successful skill load are recorded once. The displayed file changes match the created file.]
+    notes: The fixture verifies an agent-invoked workspace skill and native write in one bundled runtime. It does not establish slash commands, external providers, tool timing accuracy, or shell writes.
   - id: models.engines.cc-task-tracking
     title:
       en: Keep the task checklist when using a non-Claude model on Claude Code

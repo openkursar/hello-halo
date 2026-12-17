@@ -111,8 +111,16 @@ describe('cache-stable context management', () => {
   it('uses the full envelope for the summary and counts its reported usage', async () => {
     const { provider, summaries, requests } = fixture();
     const compacted = vi.fn();
-    const events = await collect(queryLoop(config(), provider, [work], history(), { onCompact: compacted }));
+    const events = await collect(queryLoop(config({ usageEvents: true }), provider, [work], history(), { onCompact: compacted }));
     expect(summaries).toHaveLength(1);
+    const attempts = events.filter(event => event.type === 'system' && event.subtype === 'request_attempt');
+    expect(attempts.map(attempt => attempt.purpose)).toEqual(['compaction', 'main']);
+    expect(attempts[0].request_id).not.toBe(attempts[1].request_id);
+    expect(attempts[0]).toMatchObject({ usage_raw: { input: 21, output: 17, cache_read: 300 } });
+    const boundary = events.find(event => event.type === 'system' && event.subtype === 'compact_boundary');
+    expect(boundary).toMatchObject({ request_id: attempts[0].request_id, compact_metadata: { post_tokens: expect.any(Number) } });
+    expect(boundary?.compact_metadata.post_tokens).toBeGreaterThan(0);
+    expect(boundary?.compact_metadata.post_tokens).toBeLessThan(boundary!.compact_metadata.pre_tokens);
     expect(summaries[0].systemPrompt).toEqual(requests[0].systemPrompt);
     expect(summaries[0].tools).toEqual(requests[0].tools);
     expect(summaries[0].thinking).toEqual(requests[0].thinking);
@@ -161,12 +169,21 @@ describe('cache-stable context management', () => {
       if (attempts++ === 0) throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
       return response();
     } });
-    const events = await collect(queryLoop(config(), provider, [], history()));
+    const events = await collect(queryLoop(config({ usageEvents: true }), provider, [], history()));
     expect(events.at(-1)).toMatchObject({ is_error: false });
     expect(summaries).toHaveLength(2);
     expect(summaries[1]).toEqual(summaries[0]);
     expect(requests).toHaveLength(1);
-    expect(events.filter(e => e.type === 'system' && e.subtype === 'api_retry')).toHaveLength(1);
+    const receipts = events.filter(e => e.type === 'system' && e.subtype === 'request_attempt')
+      .filter(e => e.purpose === 'compaction');
+    expect(receipts).toMatchObject([
+      { attempt: 1, outcome: 'failed', usage_raw: {} },
+      { attempt: 2, outcome: 'succeeded', retry_reason: 'transport_error', retry_layer: 'loop' },
+    ]);
+    expect(receipts[1]).toMatchObject({ request_id: receipts[0].request_id });
+    expect(events.filter(e => e.type === 'system' && e.subtype === 'api_retry')).toMatchObject([
+      { attempt: 1, request_id: receipts[0].request_id, retry_layer: 'loop' },
+    ]);
   });
 
   it('uses a fallback model when the summary provider has already exhausted its retries', async () => {

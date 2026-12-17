@@ -40,6 +40,7 @@ import type { Message } from '../../types'
 import type { ContentReference } from '../../../shared/types/content-reference'
 import { applyTranscriptUpdate, type TranscriptUpdate } from '../../../shared/transcript-update'
 import { addRunTokenUsage, type RunTokenUsage } from '../../../shared/apps/app-types'
+import { buildRunSenderKey } from '../../../shared/apps/im-keys'
 import { runTokenBreakdown, runTokenTotal } from './run-tokens'
 
 interface SessionDetailViewProps {
@@ -331,6 +332,7 @@ export function SessionDetailView({ appId, runId }: SessionDetailViewProps) {
             key={runId}
             ref={messageListRef}
             sidePadClassName="px-4 sm:px-10"
+            conversationId={buildRunSenderKey(appId, runId)}
             messages={messages}
             streamingContent=""
             isGenerating={false}

@@ -192,6 +192,8 @@ export interface TranscriptProvenance {
 export type ReplyEnding = 'stopped' | 'interrupted' | 'step-limit'
 
 export interface TranscriptMessageMetadata extends TranscriptProvenanceMetadata {
+  /** Usage ledger lookup key, separate from the transcript's message id. */
+  usageReplyId?: string
   /** Set on a reply whose turn ended before its answer was done (assistant replies only). */
   ending?: ReplyEnding
   /** The enforced deadline for this reply, only when the team timer actually expired. */

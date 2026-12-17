@@ -62,6 +62,7 @@ function makeHarness(store: TeamStore, opts?: { busy?: boolean; wake?: WakeDispo
 
   const wakes: { appId: string; body: string; onBusy: string; origin?: string }[] = []
   const published: { op: string; check: TeamCheck }[] = []
+  const onDueDecision = vi.fn()
   const checks = createTeamChecks({
     store,
     scheduler,
@@ -70,6 +71,7 @@ function makeHarness(store: TeamStore, opts?: { busy?: boolean; wake?: WakeDispo
       return opts?.wake ?? 'dispatched'
     },
     publish: (change) => { published.push({ op: change.op, check: change.check }) },
+    onDueDecision,
   })
   checks.registerHandler()
   return {
@@ -77,6 +79,7 @@ function makeHarness(store: TeamStore, opts?: { busy?: boolean; wake?: WakeDispo
     jobs,
     wakes,
     published,
+    onDueDecision,
     scheduler,
     fireDue: (checkId: string) => due!({ id: `team-check:${checkId}`, metadata: { checkId, teamId: TEAM } } as any),
   }
@@ -276,6 +279,7 @@ describe('team periodic checks', () => {
     expect(h.wakes).toHaveLength(1)
     expect(h.wakes[0].onBusy).toBe('buffer')
     expect(store.getCheckById(check.id)!.runCount).toBe(1)
+    expect(h.onDueDecision.mock.calls).toEqual([[check, 'merged', 'mid_turn', expect.any(Number)]])
   })
 
   it('does not count a round the bus skipped after this module let it through', async () => {
@@ -291,6 +295,7 @@ describe('team periodic checks', () => {
     expect(h.wakes).toHaveLength(1)
     expect(store.getCheckById(check.id)).toMatchObject({ runCount: 0, lastRunAt: null })
     expect(h.published).toHaveLength(publishedOnSchedule)
+    expect(h.onDueDecision.mock.calls).toEqual([[check, 'skipped', 'wake_skipped', expect.any(Number)]])
 
     // The next round reuses the number, so the target never sees a gap.
     const dispatching = makeHarness(store)
@@ -405,6 +410,7 @@ describe('team periodic checks', () => {
     expect(store.getCheckById(check.id)).not.toBeNull()
     expect(h.jobs.has(`team-check:${check.id}`)).toBe(true)
     expect(h.wakes).toHaveLength(0)
+    expect(h.onDueDecision.mock.calls).toEqual([[check, 'skipped', 'work_paused', expect.any(Number)]])
   })
 
   it('re-arms a paused run\u2019s checks after a restart, unlike a finished one\u2019s', () => {

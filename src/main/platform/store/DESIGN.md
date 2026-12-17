@@ -214,7 +214,9 @@ share `dataFolderName` by design; see `services/updater/DESIGN.md` §8).
   namespaces migrate. A failed snapshot is logged and does not block startup:
   refusing to start over a precaution would turn a full disk into an unusable
   app. The newest two snapshots are kept; older ones are pruned, since each is
-  a full copy of a database that is routinely hundreds of MB.
+  a full copy of a database that is routinely hundreds of MB. An independently
+  owned append-only ledger can opt out per migration call with
+  `snapshotBeforeMigration: false`; the shared application database keeps snapshots.
 - **Why the snapshot matters.** It is the way back for a user who opened
   their data with a newer build and needs the older one again; the refusal
   dialog points them to it. Reinstalling does not help and is the one action

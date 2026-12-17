@@ -112,6 +112,12 @@ pub fn resolve(options: &Value) -> Result<Value> {
         "settingSources":optional(options,"settingSources"),"conventions":conventions,"toolCallingMode":crate::llm::tool_calling::mode(options),
         "turnEndChecks":{"openWork":nullish(&options["turnEndChecks"],"openWork",json!(true)),"completion":nullish(&options["turnEndChecks"],"completion",json!(false))}
     });
+    if options["usageEvents"] == true {
+        result["usageEvents"] = json!(true);
+        if options["usageCorrelation"].is_object() {
+            result["usageCorrelation"] = options["usageCorrelation"].clone();
+        }
+    }
     if let Some(harness) = options
         .get("harnessText")
         .filter(|value| !is_undefined(value))

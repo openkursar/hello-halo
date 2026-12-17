@@ -26,6 +26,7 @@ import { readSkillNotice, SKILL_NOTICE_TEXT } from '../../../shared/skill-notice
 import { TOOL_IMAGE_FILE_BLOCK } from '../../../shared/tool-result-images'
 import { COMPACTION_STEP_TEXT, readCompaction } from '../../../shared/compaction-step'
 import { readReplyEnding } from '../../../shared/reply-ending'
+import { extractRealAssistantUsage, hasPromptAccounting, isSyntheticAssistantMessage } from '../../../shared/assistant-usage'
 import { TEAM_TURN_TIMEOUT_ERROR, readTeamTimeoutNotice, validTimeoutMs } from '../../../shared/apps/team-turn-timeout'
 
 // ============================================
@@ -53,9 +54,13 @@ export interface StoredEvent {
   _pushedBy?: { appId: string; name: string }
   /** A trigger record's own id, which a later `input_outcome` line refers to */
   _inputId?: string
+  /** The live context reading, including an explicit absence; older records have no field. */
+  _contextUsage?: TokenUsage | null
   /** The SDK message payload */
   message?: {
     role?: string
+    model?: string
+    usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }
     content?: unknown
   }
   [key: string]: unknown
@@ -131,6 +136,7 @@ export function convertEventsToMessages(events: StoredEvent[], lines?: readonly 
 export interface ConvertedTranscript {
   messages: TranscriptMessage[]
   openTurnFrom?: string
+  openTurnStart?: number
   /** With `track`: when each message and thought last changed. */
   changes?: TranscriptChanges
   /** With `checkpoints`: points between native turns, in order, for continuing from one later. */
@@ -197,6 +203,19 @@ export interface ConvertOptions {
   imagesDir?: string
 }
 
+/** Before the live reading was stored, only the last root call and its own recorded window can prove it. */
+function resultContextUsage(result: StoredEvent, assistant: StoredEvent | undefined): TokenUsage | undefined {
+  if (result._contextUsage !== undefined) return result._contextUsage ?? undefined
+  const model = assistant?.message?.model
+  const models = result.modelUsage
+  if (!assistant || !model || !models || typeof models !== 'object' || !Object.hasOwn(models, model)) return
+  const contextWindow = (models as Record<string, { contextWindow?: number } | undefined>)[model]?.contextWindow
+  if (typeof contextWindow !== 'number' || !Number.isSafeInteger(contextWindow) || contextWindow <= 0) return
+  const usage = extractRealAssistantUsage(assistant)
+  if (!usage || !hasPromptAccounting(usage) || !Object.values(usage).every(value => Number.isSafeInteger(value) && value >= 0)) return
+  return { ...usage, contextWindow, totalCostUsd: typeof result.total_cost_usd === 'number' ? result.total_cost_usd : 0 }
+}
+
 export function convertEventsToTranscript(events: StoredEvent[], lines?: readonly number[], options: ConvertOptions = {}): ConvertedTranscript {
   const thoughtIds = createThoughtIdGenerator(options.seed?.thoughtIds ?? 0)
   const generateThoughtId = thoughtIds.next
@@ -236,10 +255,12 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
   let pendingError: string | undefined
   let pendingErrorTs = ''
   let snapshotUsage: TokenUsage | undefined
+  let lastRootAssistant: StoredEvent | undefined
 
   // File line of the event that first put something into the pending assistant
   // turn; becomes the message id on flush.
   let turnFirstLine: number | null = null
+  let replyId: string | undefined
   let nativeTurnStart = 0
   let lastFlushedAnswer = ''
   /** Index in `messages` where the native turn still running at the end began. */
@@ -290,7 +311,7 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
     const record: TranscriptMessage = {
       id: messageId(turnFirstLine ?? lineOf(events.length - 1)),
       role: 'assistant',
-      ...(teamMetadata ? { metadata: teamMetadata } : {}),
+      ...(replyId ? { metadata: { ...teamMetadata, usageReplyId: replyId } } : teamMetadata ? { metadata: teamMetadata } : {}),
       content,
       ...(pendingError ? { error: pendingError } : {}),
       ...(snapshotUsage ? { tokenUsage: snapshotUsage } : {}),
@@ -320,6 +341,7 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
     pendingErrorTs = ''
     snapshotUsage = undefined
     turnFirstLine = null
+    replyId = undefined
   }
 
   /** Keep a record findable by its input id, applying a mark already read. */
@@ -353,6 +375,8 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
     placedLive.clear()
     nativeTurnStart = messages.length
     lastFlushedAnswer = ''
+    lastRootAssistant = undefined
+    replyId = undefined
   }
 
   /** Called before each event: the previous one may have started the turn. */
@@ -386,6 +410,10 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
     noteTurnStart(index - 1)
     currentLine = lineOf(index)
 
+    if ((event.type === 'assistant' || event.type === 'turn_snapshot' || event.type === 'result' || event.type === 'reply_ending')
+      && typeof event._replyId === 'string') {
+      replyId = event._replyId
+    }
     if (event.type === 'system' && event.subtype === 'init') {
       flush()
       closeNativeTurn()
@@ -416,6 +444,7 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
       if (at >= 0) {
         const before = turnReply!
         let reply = shown && !sameWords(before.content, shown) ? withShownWords(before, shown, ts, generateThoughtId) : before
+        if (event._contextUsage) reply = { ...reply, tokenUsage: event._contextUsage }
         const ending = readReplyEnding(event.ending)
         if (timeoutMs) reply = { ...reply, error: TEAM_TURN_TIMEOUT_ERROR, metadata: { ...reply.metadata, teamTurnTimeoutMs: timeoutMs } }
         else if (ending) reply = { ...reply, metadata: { ...reply.metadata, ending } }
@@ -557,6 +586,7 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
         // answering the input that opened its turn.
         if (!live) {
           flush()
+          lastRootAssistant = undefined
           teamMetadata = origin
         }
         const textContent = extractTextContent(content)
@@ -701,6 +731,7 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
 
     // ── Assistant events ──
     if (event.type === 'assistant') {
+      if (event.parent_tool_use_id == null && !isSyntheticAssistantMessage(event)) lastRootAssistant = event
       const content = event.message?.content
       if (!Array.isArray(content)) continue
 
@@ -799,6 +830,11 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
       }
       noteTurnStart(index)
       flush()
+      const usage = event.parent_tool_use_id == null ? resultContextUsage(event, lastRootAssistant) : undefined
+      if (usage && turnReply) {
+        turnReply.tokenUsage = usage
+        touch(turnReply)
+      }
       closeNativeTurn()
       streamBlocks.clear()
       toolUseMap.clear()
@@ -814,7 +850,6 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
   flush()
   releaseLive()
 
-  const openTurnFrom = openTurnStart !== null && openTurnStart < messages.length ? messages[openTurnStart].id : undefined
   const changes = changedAt ? changesOf(messages, changedAt) : undefined
   const stoppedInputs = checkpoints?.length && outcomes.size ? [...outcomes.keys()] : []
   const placed = checkpoints?.map(({ stoppedCount, ...checkpoint }): TranscriptCheckpoint => stoppedCount
@@ -825,7 +860,7 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
     : []
   return {
     messages,
-    ...(openTurnFrom ? { openTurnFrom } : {}),
+    ...(openTurnStart !== null && openTurnStart < messages.length ? { openTurnStart, openTurnFrom: messages[openTurnStart].id } : {}),
     ...(changes ? { changes } : {}),
     ...(placed ? { checkpoints: placed } : {}),
     ...(marksBeforeStart.length ? { marksBeforeStart } : {}),

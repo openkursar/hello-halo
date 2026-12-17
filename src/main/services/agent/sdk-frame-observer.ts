@@ -1,0 +1,175 @@
+import { randomUUID } from 'node:crypto'
+import type { EngineId } from '../../../shared/types/engine'
+import type { ActivityOutcome, UsageEndedBy } from '../../../shared/types/usage'
+import type { StreamResult } from './stream-processor'
+import type { TurnSink } from './turn-sink'
+
+export interface SdkUsageSession {
+  key: string
+  engine: EngineId
+  kind: 'session' | 'query'
+  context?: unknown
+  mcpOwnership?: ReadonlyMap<string, 'halo_builtin' | 'user_configured'>
+  routed: boolean
+}
+
+export interface SdkReplyUsage {
+  linkReply(messageId: string): void
+  readonly deliveryKey: object
+}
+
+type SessionEnd = 'closed' | 'error'
+export interface SdkFrameObserver {
+  opened(info: SdkUsageSession): void
+  frame(key: string, frame: unknown): void
+  ended(key: string, reason: SessionEnd): void
+  attached?(key: string, input: unknown): (() => void) | void
+  finished?(key: string, result: unknown): void
+  claimTurn?(key: string): ((outcome: ActivityOutcome, endedBy: UsageEndedBy) => void) | undefined
+  captureReply?(key: string): SdkReplyUsage | undefined
+  waited?(conversationId: string, id: string, kind: 'ask_user' | 'elicitation', from: number, to: number): void
+  mcpStatus?(name: string, status: 'connected' | 'failed' | 'disconnected', connectMs?: number): void
+}
+
+export function observeSdkMcpStatus(name: string, status: 'connected' | 'failed' | 'disconnected', connectMs?: number) {
+  if (observer?.mcpStatus) observe('mcp', () => observer?.mcpStatus?.(name, status, connectMs))
+}
+
+export function observeSdkWait(conversationId: string, id: string, kind: 'ask_user' | 'elicitation', from: number) {
+  observe('wait', () => observer?.waited?.(conversationId, id, kind, from, Date.now()))
+}
+
+let observer: SdkFrameObserver | undefined
+let lastWarning = Number.NEGATIVE_INFINITY
+
+export function setSdkFrameObserver(next?: SdkFrameObserver): void { observer = next }
+
+function observe(stage: string, callback: () => void) {
+  try { callback() } catch {
+    const now = Date.now()
+    if (now - lastWarning >= 60_000) {
+      lastWarning = now
+      console.warn('[SDK] Usage observation failed; execution continued', { stage })
+    }
+  }
+}
+
+export function prepareSdkObservation<T extends Record<string, any>>(
+  options: T, engine: EngineId, kind: SdkUsageSession['kind'], trustedOrigin?: string,
+): { options: T; observation?: ReturnType<typeof makeObservation> } {
+  const receiver = observer
+  const { usageContext: context, ...prepared } = options
+  if (!receiver) return { options: context === undefined ? options : prepared as T }
+  const key = `s_${randomUUID()}`
+  const url = options.env?.ANTHROPIC_BASE_URL
+  let routed = false
+  if (trustedOrigin && typeof url === 'string') {
+    try { routed = new URL(url).origin === trustedOrigin } catch { /* The adapter owns endpoint validation. */ }
+  }
+  if (engine === 'codex' || engine === 'dsh') {
+    routed = true
+    Object.assign(prepared, { usageRouterSessionKey: key })
+  }
+  const mcpOwnership = new Map<string, 'halo_builtin' | 'user_configured'>()
+  for (const [name, server] of Object.entries(options.mcpServers ?? {}).slice(0, 256)) {
+    if (!server || typeof server !== 'object') continue
+    mcpOwnership.set(name, (server as { type?: string }).type === 'sdk' ? 'halo_builtin' : 'user_configured')
+  }
+  const observation = makeObservation(receiver, { key, engine, kind, routed, context, mcpOwnership })
+  if (engine === 'halo') {
+    Object.assign(prepared, { usageEvents: true, onBackgroundTask: (frame: unknown) => observe('background', () => receiver.frame(key, frame)) },
+      routed ? { usageCorrelation: { sessionKey: key, trustedOrigin } } : {})
+  } else if (engine === 'anthropic') {
+    Object.assign(prepared, { observeEngineUsage: (frame: unknown) => observe('engine', () => receiver.frame(key, frame)) })
+    if (routed) {
+      const headers = String(options.env?.ANTHROPIC_CUSTOM_HEADERS ?? '')
+      Object.assign(prepared, { env: { ...options.env, ANTHROPIC_CUSTOM_HEADERS: [headers, `x-halo-usage-session: ${key}`].filter(Boolean).join('\n') } })
+    }
+  }
+  return { options: prepared as T, observation }
+}
+
+function makeObservation(receiver: SdkFrameObserver, info: SdkUsageSession) {
+  observe('open', () => receiver.opened(info))
+  let ended = false
+  return {
+    key: info.key,
+    async *stream<T>(frames: AsyncIterable<T>): AsyncIterable<T> {
+      for await (const frame of frames) {
+        const candidate = frame as { type?: string; subtype?: string; event?: { type?: string } } | null
+        if (candidate?.type !== 'stream_event' || candidate.event?.type !== 'content_block_delta') {
+          observe('frame', () => receiver.frame(info.key, frame))
+        }
+        if (candidate?.type === 'system' && (candidate.subtype === 'file_change' || candidate.subtype === 'request_attempt' ||
+          candidate.subtype === 'tool_outcome' || candidate.subtype === 'skill_load' || candidate.subtype === 'background_task' || candidate.subtype === 'usage_gap')) continue
+        yield frame
+      }
+    },
+    end(reason: SessionEnd) {
+      if (ended) return
+      ended = true
+      observe('close', () => receiver.ended(info.key, reason))
+    },
+  }
+}
+
+type TurnResult = Pick<StreamResult, 'hasErrorThought' | 'drainTimedOut' | 'reachedMaxTurns' | 'wasAborted' | 'stopReason' | 'isInterrupted'>
+
+/** The turn owner can distinguish a requested stop from a failure that raced with it. */
+export function claimSdkUsageTurn(session: object) {
+  const key = (session as { usageKey?: string }).usageKey
+  const receiver = observer
+  if (!key || !receiver?.claimTurn) return
+  let settle: ReturnType<NonNullable<SdkFrameObserver['claimTurn']>>
+  observe('claim-turn', () => { settle = receiver.claimTurn?.(key) })
+  if (!settle) return
+  return (result: TurnResult | 'error' | 'retired', termination?: ReturnType<NonNullable<TurnSink['turnTermination']>>) => {
+    if (observer !== receiver) return
+    observe('settle-turn', () => {
+      if (termination === 'deadline') settle?.('failed', 'timeout')
+      else if (termination === 'question_delivered') settle?.('succeeded', 'internal_stop')
+      else if (result === 'error' || (result !== 'retired' && result.hasErrorThought)) settle?.('failed', 'error')
+      else if (result === 'retired') settle?.('unknown', 'internal_stop')
+      else if (result.reachedMaxTurns) settle?.('succeeded', 'max_turns')
+      else if (result.wasAborted && result.stopReason === 'user') settle?.('cancelled', 'user_stop')
+      else if (result.wasAborted && result.stopReason === 'controller') settle?.('cancelled', 'controller_stop')
+      else if (result.drainTimedOut) settle?.('unknown', 'internal_stop')
+      else if (result.wasAborted && result.stopReason === 'internal') settle?.('succeeded', 'internal_stop')
+      else if (result.wasAborted || result.isInterrupted) settle?.('unknown', 'internal_stop')
+      else settle?.('succeeded', 'completed')
+    })
+  }
+}
+
+export function attachSdkUsage(session: object | undefined, input: unknown) {
+  const key = (session as { usageKey?: string } | undefined)?.usageKey
+  const receiver = observer
+  if (!key || !receiver?.attached) return
+  let discard: (() => void) | void
+  observe('attach', () => { discard = receiver.attached?.(key, input) })
+  return () => {
+    if (observer === receiver && discard) observe('discard-input', discard)
+    discard = undefined
+  }
+}
+
+export function finishSdkUsage(session: object | undefined, result: unknown) {
+  const key = (session as { usageKey?: string } | undefined)?.usageKey
+  if (key && observer?.finished) observe('finish', () => observer?.finished?.(key, result))
+}
+
+export function captureSdkUsageReply(session: object) {
+  const key = (session as { usageKey?: string }).usageKey
+  const receiver = observer
+  if (!key || !receiver?.captureReply) return
+  let reply: SdkReplyUsage | undefined
+  observe('capture-reply', () => { reply = receiver.captureReply?.(key) })
+  if (!reply) return
+  const captured = reply
+  return {
+    deliveryKey: captured.deliveryKey,
+    linkReply(messageId: string) {
+      if (observer === receiver) observe('link', () => captured.linkReply(messageId))
+    },
+  }
+}

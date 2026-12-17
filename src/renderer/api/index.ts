@@ -37,6 +37,7 @@ import { externalRuntimeApi } from './external-runtime.api'
 import { skillsApi } from './skills.api'
 import { cliToolsApi } from './cli-tools.api'
 import { enterpriseIdentityApi } from './enterprise-identity.api'
+import { usageApi } from './usage.api'
 
 export { onEnterpriseIdentityChanged } from './enterprise-identity.api'
 
@@ -75,6 +76,7 @@ export const api = {
   ...skillsApi,
   ...cliToolsApi,
   ...enterpriseIdentityApi,
+  ...usageApi,
 }
 
 // Export type for the API

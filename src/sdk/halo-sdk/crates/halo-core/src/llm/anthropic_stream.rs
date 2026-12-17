@@ -1,5 +1,5 @@
 use super::anthropic_request::{build_body, build_headers};
-use super::transport::AttemptClient;
+use super::{transport::AttemptClient, usage::{self as usage_events, Attempt, RequestUsage, UsageSchema}};
 use crate::{
     bridge::HostBridge,
     error::{Error, Result},
@@ -44,7 +44,7 @@ impl AnthropicProvider {
             headers.as_object_mut().unwrap().remove("content-type");
             let client = self.http.client(cancellation).await?;
             let mut request = client.get(format!("{}/v1/models?limit=100", self.config["baseUrl"].as_str().unwrap_or("https://api.anthropic.com").trim_end_matches('/')));
-            for (key, value) in headers.as_object().into_iter().flatten() { if let Some(value)=value.as_str() { request=request.header(key,value); } }
+            for (key, value) in headers.as_object().into_iter().flatten() { if let Some(value)=value.as_str().filter(|_| !usage_events::reserved_header(key)) { request=request.header(key,value); } }
             let response = tokio::select! { _=cancellation.cancelled()=>return Err(Error::cancelled()), response=request.send()=>response.map_err(|error|Error::new("PROVIDER_ERROR",error.without_url().to_string()))? };
             if !response.status().is_success() { tracing::warn!(status=response.status().as_u16(), "Provider model list request failed"); return Ok(json!([])); }
             let value:Value=tokio::select! { _=cancellation.cancelled()=>return Err(Error::cancelled()), value=response.json()=>value.map_err(|error|Error::new("PROVIDER_ERROR",error.without_url().to_string()))? };
@@ -76,6 +76,15 @@ impl AnthropicProvider {
         request: Value,
         cancellation: CancellationToken,
     ) -> Result<AnthropicStream> {
+        self.stream_observed(request, cancellation, None).await
+    }
+
+    pub(super) async fn stream_observed(
+        &self,
+        request: Value,
+        cancellation: CancellationToken,
+        usage: Option<Arc<RequestUsage>>,
+    ) -> Result<AnthropicStream> {
         let mut body =
             build_body(&request, &self.config, self.bridge.as_ref(), &cancellation).await?;
         body["stream"] = json!(true);
@@ -94,6 +103,8 @@ impl AnthropicProvider {
             refused: false,
             delay_ms: None,
             body,
+            usage,
+            receipt: None,
         })
     }
 }
@@ -113,10 +124,23 @@ pub struct AnthropicStream {
     refused: bool,
     delay_ms: Option<f64>,
     body: Value,
+    usage: Option<Arc<RequestUsage>>,
+    receipt: Option<Attempt>,
 }
 
 impl AnthropicStream {
     pub async fn next(&mut self) -> Result<Option<Value>> {
+        let result = self.next_event().await;
+        if let Some(receipt) = self.receipt.take_if(|_| match &result {
+            Err(_) | Ok(None) => true,
+            Ok(Some(event)) => matches!(event["type"].as_str(), Some("message_stop")),
+        }) {
+            receipt.finish(result.as_ref().map(|_| ())).await;
+        }
+        result
+    }
+
+    async fn next_event(&mut self) -> Result<Option<Value>> {
         if self.done {
             return Ok(None);
         }
@@ -138,7 +162,7 @@ impl AnthropicStream {
             }
             if self.response.is_none() {
                 if let Err(error) = self.open().await {
-                    self.retry(error, None)?;
+                    self.retry_observed(error).await?;
                     continue;
                 }
                 if !self.events.is_empty() {
@@ -148,10 +172,11 @@ impl AnthropicStream {
             let result = self.read_event().await;
             match result {
                 Ok(Some(raw)) => {
+                    if let Some(receipt) = &mut self.receipt { receipt.anthropic(&raw); }
                     if let Some(event) = map_event(&raw) {
                         match event["type"].as_str() {
                             Some("error") => {
-                                self.retry(stream_error(&event), None)?;
+                                self.retry_observed(stream_error(&event)).await?;
                                 continue;
                             }
                             Some("message_delta") if event["stopReason"] == "refusal" => self.refused = true,
@@ -167,23 +192,17 @@ impl AnthropicStream {
                 }
                 Ok(None) => {
                     self.streaming_failures += 1;
-                    self.retry(
-                        provider_template(
-                            crate::harness::TextId::ProvidersStreamMissingAnthropicEnd,
-                            &[],
-                            None,
-                            true,
-                            false,
-                        ),
-                        None,
-                    )?;
+                    self.retry_observed(provider_template(
+                        crate::harness::TextId::ProvidersStreamMissingAnthropicEnd,
+                        &[], None, true, false,
+                    )).await?;
                 }
                 Err(error) => {
                     if self.cancellation.is_cancelled() {
                         return Err(Error::cancelled());
                     }
                     self.streaming_failures += 1;
-                    self.retry(error, None)?;
+                    self.retry_observed(error).await?;
                 }
             }
         }
@@ -215,17 +234,17 @@ impl AnthropicStream {
         let streaming = self.streaming_failures < 1;
         let mut body = self.body.clone();
         body["stream"] = json!(streaming);
-        let client = self.provider.http.client(&self.cancellation).await?;
-        let mut request = client.post(url).body(super::transport::serialize_model_request(&body));
-        for (key, value) in headers.as_object().into_iter().flatten() {
-            if let Some(value) = value.as_str() {
-                request = request.header(key, value);
-            }
-        }
+        let (client, mut request, correlates) = self.provider.http
+            .model_request(&url, &headers, &body, self.usage.as_deref(), &self.cancellation).await?;
+        self.receipt = self.usage.as_ref().map(|usage| {
+            usage.start("anthropic", &body, UsageSchema::Anthropic, correlates.then_some(&mut request), &self.cancellation)
+        });
         let response = tokio::select! {
+            biased;
             _ = self.cancellation.cancelled() => return Err(Error::cancelled()),
-            response = request.send() => response.map_err(|error| provider_error(&error.without_url().to_string(), None, true, false))?,
+            response = client.execute(request) => response.map_err(|error| provider_error(&error.without_url().to_string(), None, true, false))?,
         };
+        if let Some(receipt) = &mut self.receipt { receipt.http_response(&response); }
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
             let delay = retry_delay(response.headers(), status, self.attempt);
@@ -272,6 +291,7 @@ impl AnthropicStream {
                 _ = self.cancellation.cancelled() => return Err(Error::cancelled()),
                 response = response.json() => response.map_err(|error| provider_error(&error.without_url().to_string(), None, true, false))?,
             };
+            if let Some(receipt) = &mut self.receipt { receipt.complete_response(&complete); }
             if truthy(&complete["error"]) {
                 return Err(stream_error(
                     &json!({"errorType":complete["error"]["type"],"message":complete["error"]["message"]}),
@@ -292,6 +312,23 @@ impl AnthropicStream {
                 .extend(non_streaming_events(&complete, &request));
         }
         Ok(())
+    }
+
+    async fn retry_observed(&mut self, error: Error) -> Result<()> {
+        if self.usage.is_none() || self.refused { return self.retry(error, None); }
+        let reason = if self.streaming_failures == 1 && self.body["stream"] == true && self.response.is_some() {
+            "non_streaming_fallback"
+        } else if self.response.is_some() && error.details.as_ref().is_none_or(|details| details["statusCode"].is_null()) {
+            "stream_incomplete"
+        } else {
+            usage_events::retry_reason(&error)
+        };
+        let result = self.retry(error.clone(), None);
+        if result.is_ok() {
+            if let Some(receipt) = self.receipt.take() { receipt.finish(Err(&error)).await; }
+            self.usage.as_ref().unwrap().retry(reason, "transport");
+        }
+        result
     }
 
     fn retry(&mut self, mut error: Error, delay: Option<f64>) -> Result<()> {
@@ -382,6 +419,7 @@ impl AnthropicStream {
     }
 
     pub async fn close(&mut self) -> Result<()> {
+        if let Some(receipt) = self.receipt.take() { receipt.finish(Err(&Error::cancelled())).await; }
         self.response.take();
         self.decoder = Default::default();
         self.done = true;
@@ -790,7 +828,7 @@ mod tests {
             provider, request: json!({}), cancellation: CancellationToken::new(),
             response: None, decoder: Default::default(), events: VecDeque::new(),
             done: false, attempt: 0, consecutive_overloads: 0, streaming_failures: 1,
-            response_started: false, refused: false, delay_ms: None, body: json!({}),
+            response_started: false, refused: false, delay_ms: None, body: json!({}), usage: None, receipt: None,
         };
         let error = stream.retry(provider_error("invalid", Some(400), false, true), None).unwrap_err();
         assert_eq!(error.details.unwrap()["statusCode"], 400);
@@ -809,7 +847,7 @@ mod tests {
             request, cancellation: CancellationToken::new(), response: None,
             decoder: Default::default(), events: VecDeque::new(), done: false,
             attempt: 0, consecutive_overloads: 0, streaming_failures: 0,
-            response_started: false, refused: false, delay_ms: None, body: json!({}),
+            response_started: false, refused: false, delay_ms: None, body: json!({}), usage: None, receipt: None,
         }
     }
 
@@ -896,7 +934,7 @@ mod tests {
         use crate::session::NativeSession;
         use tokio::io::AsyncWriteExt;
 
-        for (reason, partial, broken_body) in [("refusal", false, false), ("refusal", true, true), ("end_turn", false, false)] {
+        for (reason, partial, broken_body, observe) in [("refusal", false, false, false), ("refusal", false, false, true), ("refusal", true, true, true), ("end_turn", false, false, true)] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let mut events = vec![json!({"type":"message_start","message":{"id":"fixture","model":"fixture","usage":{"input_tokens":17,"output_tokens":0}}})];
@@ -931,8 +969,9 @@ mod tests {
             let session = NativeSession::new(json!({"apiKey":"fixture", "anthropicBaseUrl":format!("http://{address}"),
                 "model":"fixture","cwd":root,"env":{"HOME":root,"CLAUDE_CONFIG_DIR":root.join("state")},
                 "tools":[],"settingSources":[],"skillCatalog":[],"collaboration":false,"persistSession":false,
-                "systemPrompt":"Test assistant.","turnEndChecks":{"completion":false,"openWork":false}})).unwrap();
+                "systemPrompt":"Test assistant.","usageEvents":observe,"turnEndChecks":{"completion":false,"openWork":false}})).unwrap();
             let mut retries = 0;
+            let mut attempts = Vec::new();
             let result = tokio::time::timeout(Duration::from_secs(15), async {
                 loop {
                     let envelope = session.next().await.unwrap().unwrap();
@@ -943,6 +982,7 @@ mod tests {
                     if let Some(id) = envelope["eventId"].as_str() { session.event_consumed(id, None); }
                     let event = &envelope["event"];
                     if event["subtype"] == "api_retry" { retries += 1; }
+                    if event["subtype"] == "request_attempt" { attempts.push(event.clone()); }
                     if event["type"] == "result" { break event.clone(); }
                 }
             }).await;
@@ -951,6 +991,15 @@ mod tests {
             tokio::fs::remove_dir_all(&root).await.unwrap();
             let result = result.expect("the turn must finish within the deadline");
             if reason == "refusal" {
+                assert_eq!(attempts.len(), usize::from(observe));
+                if observe {
+                    let receipt = &attempts[0];
+                    assert_eq!(receipt["attempt"], 1);
+                    assert_eq!(receipt["outcome"], "succeeded");
+                    assert_eq!(receipt["stop_reason"], "refusal");
+                    assert_eq!(receipt["usage_raw"], json!({"input":17,"output":3}));
+                    assert!(receipt["retry_reason"].is_null());
+                }
                 assert_eq!(retries, 0);
                 assert_eq!(result["num_turns"], 1);
                 assert_eq!(result["is_error"], !partial);
@@ -958,6 +1007,11 @@ mod tests {
                 assert_eq!(result["usage"]["input_tokens"].as_f64(), Some(17.0));
                 assert_eq!(result["usage"]["output_tokens"].as_f64(), Some(3.0));
             } else {
+                assert_eq!(attempts.len(), 2);
+                assert_eq!(attempts[0]["request_id"], attempts[1]["request_id"]);
+                assert_eq!(attempts[0]["outcome"], "failed");
+                assert_eq!(attempts[1]["outcome"], "succeeded");
+                assert_eq!(attempts[1]["retry_reason"], "non_streaming_fallback");
                 assert_eq!(retries, 1);
                 assert_eq!(result["is_error"], false);
                 assert_eq!(result["result"], "Recovered.");

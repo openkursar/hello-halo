@@ -35,7 +35,7 @@ import type { DatabaseManager } from '../../platform/store'
 import { getAppManager, type AppManagerService } from '../manager'
 import { previewAppSpaceChange, changeAppDefaultSpace, retainAppEnvironments, repairLegacyAppWorkspaces } from './space-change'
 import { previewWorkspaceDeletion, deleteWorkspacePreservingPeople } from './workspace-deletion'
-import { readSessionMessages, readSessionUpdate } from './session-store'
+import { readSessionMessages, readSessionUpdate, resolveTranscriptPath } from './session-store'
 import { RunProcessClearedError } from './errors'
 import { buildAppCapabilityInventory } from './capability-inventory'
 import { buildPeopleDirectory, flagCollaborationOnly, flagCollaborationOnlyDetail } from './people-directory'
@@ -82,6 +82,7 @@ import { registerSpaceChatToolsets } from './space-toolsets'
 import { handleMcpAppsChange } from '../../services/agent/session-manager'
 import { handleMcpAppsChangeForStatus } from '../../services/agent/mcp-probe'
 import type { AppRuntimeService } from './types'
+import type { RunUsageObserver } from '../../../shared/apps/run-usage'
 import { initSessionBudget, disposeSessionBudget } from './session-budget'
 import { releaseSpaceWatcher, retainSpaceWatcher } from '../../services/watcher-host.service'
 
@@ -254,6 +255,7 @@ interface InitAppRuntimeDeps {
   background: BackgroundService
   /** Lazy, scoped HTTP access for actions carried by owner relay notes. */
   relayActionAccess?: RelayActionAccess
+  observeUsage?: RunUsageObserver
   onWorkspaceDataReady?: () => void
 }
 
@@ -475,6 +477,7 @@ async function initializeAppRuntime(deps: InitAppRuntimeDeps): Promise<AppRuntim
     eventRouter,
     memory: deps.memory,
     background: deps.background,
+    observeUsage: deps.observeUsage,
     getSpacePath: (spaceId: string): string | null => {
       const space = getSpace(spaceId)
       return space?.path ?? null
@@ -642,6 +645,14 @@ export async function getWorkspaceDeletionImpact(spaceId: string) {
 export async function removeWorkspacePreservingPeople(spaceId: string, remove: () => Promise<boolean>): Promise<boolean> {
   await whenAppRuntimeReady()
   return deleteWorkspacePreservingPeople(spaceChangeDependencies(), spaceId, remove)
+}
+
+/** Check a usage link without reading or parsing the transcript. */
+export function hasAppRunTranscript(appId: string, runId: string): boolean {
+  if (/[\\/\u0000]/.test(appId) || /[\\/\u0000]/.test(runId) || !getAppManager()?.getApp(appId)) return false
+  const run = activityStoreRef?.getRun(runId)
+  const spacePath = run?.environment?.spacePath
+  return Boolean(run?.appId === appId && !run.transcriptClearedAt && spacePath && resolveTranscriptPath(spacePath, appId, runId))
 }
 
 function runTranscriptSpacePath(appId: string, runId: string): string {

@@ -18,14 +18,17 @@ import { onWorkspaceChangeReleased, pendingWorkspaceChange } from './workspace-a
 import { peekAppChatSink, type AppChatRoundHandle } from './app-chat-sink'
 import { isBorrowedTeamTurn } from './capability-policy'
 import { getAppManager } from '../manager'
-import { reportingTeamName } from '../team'
+import { getTeamStore, reportingTeamName } from '../team'
+import type { TeamRunTriggerType } from '../../../shared/apps/team-types'
 import { trackDigitalHumanCommunication } from '../../services/analytics/team-events'
+import { observeUsageInput, type UsageContext } from '../../services/usage'
 
 interface PendingChatMessage {
   request: AppChatRequest
   resolve(): void
   reject(error: unknown): void
   cancelled?: boolean
+  queued?: boolean
 }
 
 interface ChatDelivery {
@@ -34,6 +37,34 @@ interface ChatDelivery {
 }
 
 const STOPPED_UNREAD = 'stopped before it was read'
+
+export function teamStartTrigger(team: AppChatRequest['teamContext']): TeamRunTriggerType | undefined {
+  if (team?.kind !== 'run_start') return
+  try {
+    return getTeamStore()?.getEpochById(team.epochId)?.triggerType
+  } catch {
+    console.warn('[AppChat] Team start attribution unavailable', { teamId: team.teamId, epochId: team.epochId })
+  }
+}
+
+export function usageInitiator(request: AppChatRequest, start: TeamRunTriggerType | undefined): UsageContext['initiator'] {
+  const team = request.teamContext
+  if (request.imPermission?.isOwner === false || team?.origin === 'guest') return 'guest'
+  if (team?.origin === 'colleague') return 'colleague'
+  if (request.wakeSource === 'reminder' || team?.kind === 'periodic_check' || start === 'schedule' || start === 'event') return 'system'
+  return request.wakeSource === 'conversation_send' || team?.fromAppId ? 'ai' : 'owner'
+}
+
+function noteInput(request: AppChatRequest, disposition: 'merged' | 'queued' | 'dropped' | 'new_activity') {
+  const conversationId = request.conversationId ?? getAppChatConversationId(request.appId)
+  const team = request.teamContext
+  const context: UsageContext = { conversationId, workKind: team ? 'team' : 'human_chat',
+    app: { key: request.appId }, workspace: { key: request.spaceId }, team: team ? { key: team.teamId } : undefined,
+    epochId: team?.epochId, teamTaskId: team?.taskId, channel: request.imSession ? 'im' : request.usageChannel ?? 'internal',
+    trigger: request.wakeSource ?? (team?.kind === 'periodic_check' ? 'periodic_check' : team && !request.humanInput ? 'team_dispatch' : request.imSession ? 'im_message' : 'user_message'),
+    initiator: usageInitiator(request, teamStartTrigger(team)) }
+  observeUsageInput(context, disposition)
+}
 
 /** The owner's own words to this chat; anything a teammate, a reminder, a guest or another machine sent is not. */
 export function isPersonRequest(request: AppChatRequest): boolean {
@@ -185,11 +216,16 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
     return request.preparationSignal && request.onTeamTurnSubmitted && team
       ? `resumed:${authority}:${team.correlationId}` : authority
   }
+  const noteDropped = (message: PendingChatMessage): void => {
+    if (message.cancelled) return
+    message.cancelled = true
+    noteInput(message.request, 'dropped')
+  }
   const stillRelevant = (message: PendingChatMessage): boolean => {
     if (message.cancelled) return false
     if (!message.request.canStart || message.request.canStart()) return true
     console.log('[AppChatDelivery] Cancelled pending notice: its source is no longer active')
-    message.cancelled = true
+    noteDropped(message)
     message.resolve()
     return false
   }
@@ -214,7 +250,7 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
           const current = refresh()
           if (!current) {
             console.log('[AppChatDelivery] Cancelled deferred notice: destination or authorization changed')
-            message.cancelled = true
+            noteDropped(message)
             message.resolve()
             return false
           }
@@ -222,7 +258,7 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
           const newKey = current.conversationId ?? getAppChatConversationId(current.appId)
           if (oldKey !== newKey || current.appId !== message.request.appId) {
             console.warn(`[AppChatDelivery] Deferred notice changed destination; cancelled: conversation=${oldKey}`)
-            message.cancelled = true
+            noteDropped(message)
             message.resolve()
             return false
           }
@@ -257,6 +293,7 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
         gate.putBack(conversationId, [{ identity: job.identity, messages: indexes.map(index => takenBack(messages[index], true, recordedInputIds?.[index])) }])
       })) return false
       for (const message of messages) {
+        noteInput(message.request, 'merged')
         const observation = sink.observeLiveTurn({
           onReply: message.request.onReply, onResult: message.request.onResult,
           onProgress: message.request.onProgress, onWorkProgress: message.request.onWorkProgress,
@@ -329,11 +366,15 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
         onWorkProgress: requests.find(item => item.onWorkProgress)?.onWorkProgress,
         onResult: (content, ending) => notify(item => item.onResult?.(content, ending)),
         // Every merged item shares this conversation's chat: push the one reply once.
-        onReply: (content, ending) => {
+        onReply: (content, ending, deliveryKey) => {
           for (const target of requests) {
             if (!target.onReply) continue
-            try { if (target.onReply(content, ending) !== false) return true }
-            catch (error) {
+            try {
+              const accepted = deliveryKey === undefined
+                ? target.onReply(content, ending)
+                : target.onReply(content, ending, deliveryKey)
+              if (accepted !== false) return true
+            } catch (error) {
               console.error(`[AppChatDelivery] Delivery callback failed: conversation=${conversationId}`, error)
               return true
             }
@@ -341,7 +382,10 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
           return false
         },
       }
-      void run({ ...request, onHeldBack: heldBack, onSessionRetired: () => releaseDispatch(conversationId, generation) }).then(
+      void run({ ...request, onMessageAccepted: () => {
+        for (const message of live) if (message.queued) noteInput(message.request, 'new_activity')
+        request.onMessageAccepted?.()
+      }, onHeldBack: heldBack, onSessionRetired: () => releaseDispatch(conversationId, generation) }).then(
         () => { for (const message of job.messages) message.resolve() },
         error => { for (const message of job.messages) message.reject(error) },
       ).finally(() => releaseDispatch(conversationId, generation))
@@ -350,6 +394,7 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
     getCoalescingKey: job => job.messages.length === 1 ? job.messages[0].request.coalescingKey : undefined,
     onDiscard: (job, reason) => {
       for (const message of job.messages) {
+        noteDropped(message)
         if (reason === 'superseded' || reason === 'no longer valid' || reason === STOPPED_UNREAD) message.resolve()
         else message.reject(new Error(`Pending chat message cancelled: ${reason}`))
       }
@@ -385,10 +430,12 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
       refreshAppChatTurnStarts(conversationId)
       const identity = authorityOf({ ...request, imPermission })
       return new Promise((resolve, reject) => {
-        void gate.deliver(conversationId, {
-          identity,
-          messages: [{ request: { ...request, imPermission }, resolve, reject }],
-        }).then(disposition => {
+        const pending: PendingChatMessage = { request: { ...request, imPermission }, resolve, reject }
+        void gate.deliver(conversationId, { identity, messages: [pending] }).then(disposition => {
+          if (disposition === 'buffered') {
+            pending.queued = true
+            noteInput(pending.request, 'queued')
+          }
           try { reportAdmittedCommunication(request) }
           catch (error) { console.error(`[AppChatDelivery] Communication accounting failed: conversation=${conversationId}`, error) }
           try { request.onAdmitted?.(disposition) }

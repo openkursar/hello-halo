@@ -77,7 +77,10 @@ import {
   type WebSearchItem,
 } from './types/codex-protocol'
 
+import { codexToolUsage } from './usage'
+
 export interface NormalizerContext {
+  observeUsage?: boolean
   sessionId: string
   model: string
   mcpServers: Record<string, any>
@@ -123,6 +126,7 @@ interface BlockState {
   toolInput: Record<string, unknown>
   /** Original Codex item type — for diagnostics. */
   fromKind: string
+  observedAt?: number
 }
 
 /** What each item id maps to (text block, thinking block, tool block). */
@@ -747,6 +751,7 @@ export class CodexEventNormalizer {
       toolId: itemId,
       toolInput: input,
       fromKind,
+      observedAt: this.context.observeUsage ? Date.now() : undefined,
     }
     this.items.set(itemId, { blockKind: 'tool', state })
     this.hasToolUseInTurn = true
@@ -846,6 +851,7 @@ export class CodexEventNormalizer {
     // session-store JSONL replay can link the result to its tool by id (see
     // `aggregateBlock` for the full rationale).
     messages.push(...this.aggregateBlock('tool', state))
+    if (this.context.observeUsage) messages.push(...codexToolUsage(item, itemId, state.toolName, state.observedAt, Date.now()))
     messages.push(userWithToolResult(itemId, output, isError))
     this.items.delete(itemId)
     return messages

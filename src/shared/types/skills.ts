@@ -124,7 +124,7 @@ export interface SkillCatalogEntry {
   whenToUse?: string
   argumentHint?: string
   haloOnly?: boolean
-  source: { kind: 'file'; path: string }
+  source: { kind: 'file'; path: string; scope?: SkillCopy['scope'] }
 }
 
 export interface SkillInstallationOwner {

@@ -25,6 +25,7 @@ import { MIGRATION_NAMESPACE, migrations } from '../../../../../src/main/apps/te
 import { createMessageBus } from '../../../../../src/main/apps/runtime/team/message-bus'
 import type { MessageBus } from '../../../../../src/main/apps/runtime/team/message-bus'
 import { createOrchestration } from '../../../../../src/main/apps/runtime/team/orchestration'
+import { createTeamUsageObservers } from '../../../../../src/main/apps/runtime/team/usage'
 import type { Orchestration, OrchestrationSessionDeps } from '../../../../../src/main/apps/runtime/team/orchestration'
 import type { TeamEpoch } from '../../../../../src/shared/apps/team-types'
 import { buildTeamSessionKey, nativeConversationChatKey, memberChatKey } from '../../../../../src/shared/apps/im-keys'
@@ -70,6 +71,17 @@ describe('conversation + outcome orchestration', () => {
   let active: Set<string>
   const epochMutations: TeamEpoch[] = []
   const profilePublishes: { teamId: string; appId: string }[] = []
+  const record = vi.fn()
+  const { onEpochEnded } = createTeamUsageObservers(record)
+
+  function expectEndFact(epochId: string) {
+    const { endedAt, endReason, outcome } = store.getEpochById(epochId)!
+    expect(record).toHaveBeenCalledWith({
+      kind: 'epoch_ended', eventId: `team-end:${epochId}:${endedAt}`, occurredAt: endedAt,
+      context: { workKind: 'team', team: { key: TEAM_ID }, trigger: 'system', initiator: 'system', channel: 'internal', epochId },
+      payload: { epochId, endReason, outcome },
+    })
+  }
 
   function build(pending?: Set<string>, lifecycle?: { closeSession?: OrchestrationSessionDeps['closeTeamSession']; onTaskClosed?: (teamId: string, epochId: string) => void; closePrivateCollaborations?: (teamId: string, epochId: string) => Promise<void> }): Orchestration {
     active = new Set<string>()
@@ -85,6 +97,7 @@ describe('conversation + outcome orchestration', () => {
       onTaskClosed: lifecycle?.onTaskClosed,
       closePrivateCollaborations: lifecycle?.closePrivateCollaborations,
       onEpochMutation: (e) => epochMutations.push(e),
+      onEpochEnded,
       hasPendingEscalation: (appId) => pending?.has(appId) ?? false,
       onMemberProfileChanged: (teamId, appId) => profilePublishes.push({ teamId, appId }),
     })
@@ -98,6 +111,7 @@ describe('conversation + outcome orchestration', () => {
     store = new TeamStore(db)
     seedTeam(store)
     epochMutations.length = 0
+    record.mockReset()
     profilePublishes.length = 0
     broadcastToAll.mockClear()
     sendToRenderer.mockClear()
@@ -184,6 +198,7 @@ describe('conversation + outcome orchestration', () => {
     expect(closed).toHaveBeenCalledTimes(1)
     expect(closeSession).toHaveBeenCalledTimes(store.listMembersByTeam(TEAM_ID).length)
     expect(epochMutations).toHaveLength(0)
+    expect(record).not.toHaveBeenCalled()
     expect(orch.noteEpochTurn(TEAM_ID, epoch.id, true)).toBe(true)
   })
 
@@ -342,8 +357,12 @@ describe('conversation + outcome orchestration', () => {
     await orch.sealConversationEpoch(TEAM_ID, convo.id, 'completed', 'first')
     await orch.sealConversationEpoch(TEAM_ID, convo.id, 'stopped', 'second')
 
-    expect(store.getEpochById(convo.id)?.endReason).toBe('completed')
-    expect(store.getEpochById(convo.id)?.summary).toBe('first')
+    const sealed = store.getEpochById(convo.id)!
+    expect(sealed.endReason).toBe('completed')
+    expect(sealed.summary).toBe('first')
+    expect(sealed.outcome).toBeNull()
+    expectEndFact(convo.id)
+    expect(record).toHaveBeenCalledTimes(1)
   })
 
   it('classifies a produced run as "output" on seal', async () => {
@@ -356,6 +375,7 @@ describe('conversation + outcome orchestration', () => {
     })
     await orch.sealEpoch(TEAM_ID, 'completed')
     expect(store.getEpochById(epoch.id)?.outcome).toBe('output')
+    expectEndFact(epoch.id)
   })
 
   it('classifies a silent run as "no_action", and an errored run as "failed"', async () => {
@@ -363,19 +383,25 @@ describe('conversation + outcome orchestration', () => {
     const e1 = await orch.startEpoch(TEAM_ID)
     await orch.sealEpoch(TEAM_ID, 'completed')
     expect(store.getEpochById(e1.id)?.outcome).toBe('no_action')
+    expectEndFact(e1.id)
 
     const e2 = await orch.startEpoch(TEAM_ID)
     await orch.sealEpoch(TEAM_ID, 'error')
     expect(store.getEpochById(e2.id)?.outcome).toBe('failed')
+    expectEndFact(e2.id)
   })
 
   it('a pending escalation keeps the member waiting_user AFTER the run is sealed (P0-5)', async () => {
     const pending = new Set<string>([RESEARCHER_APP])
+    record.mockImplementationOnce(() => { throw new Error('observation unavailable') })
     const orch = build(pending)
     const epoch = await orch.startEpoch(TEAM_ID)
     // With a persisted escalation, the seal classifies as 'escalation'…
     await orch.sealEpoch(TEAM_ID, 'completed')
-    expect(store.getEpochById(epoch.id)?.outcome).toBe('escalation')
+    const sealed = store.getEpochById(epoch.id)!
+    expect(sealed.outcome).toBe('escalation')
+    expectEndFact(epoch.id)
+    expect(epochMutations).toContainEqual(sealed)
     // …and the member still reads waiting_user even though no epoch is open.
     expect(store.getCurrentEpochForTeam(TEAM_ID)).toBeNull()
     expect(orch.getMemberStatus(RESEARCHER_APP)).toBe('waiting_user')

@@ -36,11 +36,10 @@ import type { KBSource } from '../../../shared/types/tlon'
 /**
  * Build the sink for a space conversation.
  *
- * Stateless across turns: every hook derives what it needs from the store, so
- * the same sink instance can serve a session that is rebuilt underneath it.
  */
 export function createConversationSink(spaceId: string, conversationId: string, preparedState?: EngineSessionState): TurnSink {
   let expected = preparedState ?? getConversationEngineState(spaceId, conversationId) ?? {}
+  let linkUsage: ((messageId: string) => void) | undefined
   const commit = (sessionId: string, engineId?: EngineId): boolean => {
     if (!engineId) { saveSessionId(spaceId, conversationId, sessionId); return true }
     const binding = { version: 1 as const, engineId, sessionId }
@@ -49,7 +48,8 @@ export function createConversationSink(spaceId: string, conversationId: string, 
     return true
   }
   return {
-    onTurnStart() {
+    onTurnStart(usage) {
+      linkUsage = usage?.linkReply
       // Placeholder for the assistant reply, created uniformly for user-initiated
       // and autonomous turns — the turn is only ever known to have started here.
       addMessage(spaceId, conversationId, {
@@ -65,7 +65,7 @@ export function createConversationSink(spaceId: string, conversationId: string, 
     },
 
     onTurnComplete(result: StreamResult) {
-      persistTurnResult(spaceId, conversationId, result, commit)
+      persistTurnResult(spaceId, conversationId, result, commit, linkUsage)
 
       const conversation = getConversation(spaceId, conversationId)
       notifyTaskComplete(conversation?.title || 'Conversation')
@@ -78,14 +78,14 @@ export function createConversationSink(spaceId: string, conversationId: string, 
 
     onConsumerStopped(partial) {
       if (partial) {
-        persistTurnResult(spaceId, conversationId, partial, commit, 'Chat session ended before the reply completed.')
+        persistTurnResult(spaceId, conversationId, partial, commit, linkUsage, 'Chat session ended before the reply completed.')
       }
     },
 
     onTurnError(error: Error, turnStarted: boolean, partial?: StreamResult) {
       // A failure before init has no placeholder and must not overwrite the previous reply.
       if (turnStarted && partial) {
-        persistTurnResult(spaceId, conversationId, partial, commit, error.message)
+        persistTurnResult(spaceId, conversationId, partial, commit, linkUsage, error.message)
       } else if (turnStarted) {
         updateLastMessage(spaceId, conversationId, { error: error.message })
       } else {
@@ -125,6 +125,7 @@ function persistTurnResult(
   conversationId: string,
   result: StreamResult,
   commit: (sessionId: string, engineId?: EngineId) => boolean,
+  linkUsage?: (messageId: string) => void,
   error?: string,
 ): void {
   const { finalContent, hasMeaningfulContent, thoughts, tokenUsage, capturedSessionId, hasErrorThought, errorThought } = result
@@ -170,7 +171,7 @@ function persistTurnResult(
       }
     }
 
-    updateLastMessage(spaceId, conversationId, {
+    const savedReply = updateLastMessage(spaceId, conversationId, {
       content: contentToStore,
       thoughts: thoughts.length > 0 ? [...thoughts] : undefined,
       tokenUsage: tokenUsage || undefined,
@@ -178,6 +179,7 @@ function persistTurnResult(
       sources,
       error: error || errorThought?.content,
     })
+    if (savedReply) linkUsage?.(savedReply.id)
   } else {
     // Typically stopped before the model said anything: no blank reply is left behind.
     const outcome = removeEmptyReplyPlaceholder(spaceId, conversationId)

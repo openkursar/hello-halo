@@ -102,6 +102,13 @@ pub struct ToolContext {
     pub cancellation: CancellationToken,
     pub harness: Arc<ResolvedHarness>,
 }
+#[derive(Clone, Copy)]
+pub(crate) struct ToolUsage<'a> {
+    pub events: &'a Arc<dyn EventSink>,
+    pub file_change: &'a (dyn Fn(Value) + Send + Sync),
+    pub background_task: &'a (dyn Fn(&str) + Send + Sync),
+}
+
 #[derive(Clone)]
 pub struct SelectedTool {
     pub definition: Value,
@@ -131,6 +138,9 @@ impl SelectedTool {
         }
         let Some(legacy) = self.legacy_collision_name() else { return false };
         names.into_iter().any(|name| name == legacy)
+    }
+    pub(crate) fn mcp_server(&self) -> Option<&str> {
+        self.mcp_identity().map(|(server, _)| server)
     }
     fn mcp_identity(&self) -> Option<(&str, &str)> {
         let source = self.source.as_ref()?;
@@ -658,13 +668,17 @@ impl ToolRuntime {
         input: Value,
         ctx: ToolContext,
     ) -> Result<Value> {
+        self.execute_selected_observed(tool, input, ctx, None).await
+    }
+    pub(crate) async fn execute_selected_observed(
+        &self, tool: &SelectedTool, input: Value, ctx: ToolContext, usage: Option<ToolUsage<'_>>,
+    ) -> Result<Value> {
         if let Some(binding) = &tool.mcp {
             return binding
                 .execute(input, &ctx.cancellation, &ctx.harness)
                 .await;
         }
-        self.execute(tool.definition["name"].as_str().unwrap_or(""), input, ctx)
-            .await
+        self.execute_observed(tool.definition["name"].as_str().unwrap_or(""), input, ctx, usage).await
     }
     pub fn tool_catalog_revision(&self) -> u64 {
         self.mcp.revision()
@@ -1008,6 +1022,18 @@ impl ToolRuntime {
         }
         Some(marker)
     }
+    pub(crate) fn denied_skill_usage(&self, tool: &SelectedTool, call: &Value, harness: &ResolvedHarness) -> Option<Value> {
+        if tool.mcp.is_some() || tool.definition["name"] != "Skill" { return None; }
+        if self.supplied.read().unwrap().is_some() {
+            if self.supplied_tool("Skill").and_then(|supplied| supplied.implementation.clone()).as_deref() != Some("Skill") { return None; }
+        } else if self.custom("Skill").is_some() { return None; }
+        let name = call["input"]["skill"].as_str().and_then(crate::skills::normalize_name)?;
+        if name.eq_ignore_ascii_case("list") { return None; }
+        let catalog = self.skill_catalog_with_harness(harness);
+        let entry = skill::find_entry(&catalog, &name).unwrap_or(&Value::Null);
+        Some(crate::skills::usage_frame(Some(&call["id"]), entry["name"].as_str().unwrap_or(&name), &entry["source"], "agent_tool", "denied"))
+    }
+
     fn supplied_tool(&self, name: &str) -> Option<Arc<supplied::SuppliedTool>> {
         self.supplied
             .read()
@@ -1044,6 +1070,9 @@ impl ToolRuntime {
             .todo_attachment_with_harness(&self.resolved_harness())
     }
     pub async fn execute(&self, name: &str, input: Value, ctx: ToolContext) -> Result<Value> {
+        self.execute_observed(name, input, ctx, None).await
+    }
+    async fn execute_observed(&self, name: &str, input: Value, ctx: ToolContext, usage: Option<ToolUsage<'_>>) -> Result<Value> {
         if ctx.cancellation.is_cancelled() {
             return Err(Error::cancelled());
         }
@@ -1096,8 +1125,7 @@ impl ToolRuntime {
             .as_ref()
             .and_then(|tool| tool.implementation.as_deref())
             .unwrap_or(name);
-        self.execute_implementation(name, implementation, input, ctx, None)
-            .await
+        self.execute_implementation(name, implementation, input, ctx, None, usage).await
     }
     pub async fn execute_builtin(
         &self,
@@ -1118,7 +1146,7 @@ impl ToolRuntime {
         admitted: Option<FileAdmission>,
     ) -> Result<Value> {
         ctx.cancellation = direct::execution_cancellation(name, ctx.cancellation);
-        self.execute_implementation(name, name, input, ctx, admitted).await
+        self.execute_implementation(name, name, input, ctx, admitted, None).await
     }
     async fn execute_implementation(
         &self,
@@ -1127,10 +1155,11 @@ impl ToolRuntime {
         input: Value,
         ctx: ToolContext,
         admitted: Option<FileAdmission>,
+        usage: Option<ToolUsage<'_>>,
     ) -> Result<Value> {
         let harness = &ctx.harness;
         let result = match implementation {
-            "Read" | "Write" | "Edit" => self.files.execute_admitted(implementation, &input, &ctx, admitted).await?,
+            "Read" | "Write" | "Edit" => self.files.execute_observed(implementation, &input, &ctx, admitted, usage.map(|usage| usage.file_change)).await?,
             "Bash"
                 if self.options["nativeOwner"]
                     .get("backgroundTasksPresent")
@@ -1143,10 +1172,11 @@ impl ToolRuntime {
                         &self.options,
                         (self.options["nativeOwner"]["externalBackgroundTasks"] == true)
                             .then_some(&self.bridge),
+                        usage.is_some(),
                     )
                     .await
             }
-            "Bash" => self.shell.execute(&input, ctx).await,
+            "Bash" => self.shell.execute_observed(&input, ctx, usage.map(|usage| usage.events.clone())).await,
             "TaskStop" | "TaskOutput"
                 if self.options["nativeOwner"]
                     .get("backgroundTasksPresent")
@@ -1158,10 +1188,11 @@ impl ToolRuntime {
                     &ctx,
                     (self.options["nativeOwner"]["externalBackgroundTasks"] == true)
                         .then_some(&self.bridge),
+                    usage.map(|usage| usage.background_task),
                 )
                 .await?
             }
-            "TaskStop" | "TaskOutput" => self.shell.task(implementation, &input, &ctx).await,
+            "TaskStop" | "TaskOutput" => self.shell.task_observed(implementation, &input, &ctx, usage.map(|usage| usage.background_task)).await,
             "Glob" => search::glob(&input, &ctx, &self.files.deny).await,
             "Grep" => {
                 search::grep(
@@ -1196,11 +1227,12 @@ impl ToolRuntime {
                 }
             }
             "Skill" => {
-                let mut result = skill::execute(
+                let mut result = skill::execute_observed(
                     &self.skill_catalog_with_harness(&ctx.harness),
                     &input,
                     skill::ListBudget::new(&self.options, true),
                     &ctx.harness,
+                    usage.map(|usage| (usage.events.as_ref(), ctx.tool_use_id.as_str())),
                 )
                 .await;
                 if result["isError"] != true
@@ -1230,6 +1262,11 @@ impl ToolRuntime {
             }
             _ => failure(harness.render(TextId::ToolsUnknown, &[("name", name)])),
         };
+        if implementation == "Bash" && result["isError"] != true {
+            if let (Some(usage), Some(id)) = (usage, result["metadata"]["task_id"].as_str()) {
+                (usage.background_task)(id);
+            }
+        }
         Ok(result)
     }
     pub fn begin_close(&self) {

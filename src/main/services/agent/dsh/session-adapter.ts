@@ -136,6 +136,7 @@ export class DshSession {
     includePartialMessages: boolean,
     mcpBridge: SdkMcpBridge | null,
     mcpServerNames: string[],
+    observeUsage = false,
   ) {
     this.sessionId = sessionId
     this.launch = launch
@@ -147,6 +148,7 @@ export class DshSession {
       model: init.model,
       includePartialMessages,
       mcpServerNames,
+      observeUsage,
     })
 
     const isReady = (): boolean => !this.closed && this.client !== null && this.client.isAlive()
@@ -192,6 +194,7 @@ export class DshSession {
       sdkOptions.includePartialMessages !== false,
       (sdkOptions.mcpBridge as SdkMcpBridge | undefined) ?? null,
       Array.isArray(sdkOptions.mcpServerNames) ? (sdkOptions.mcpServerNames as string[]) : [],
+      typeof sdkOptions.usageRouterSessionKey === 'string',
     )
     await session.start()
     return session

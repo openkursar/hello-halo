@@ -5,7 +5,7 @@ import type { Options, PermissionMode } from '../types/config.js';
 import type { Goal, GoalInput } from '../types/goal.js';
 import type { WorkerSessionQuery } from '../worker/session.js';
 import { getLogger } from '../utils/logger.js';
-import { loadBinding, nativeError, callbackError, routeNativeLog, type NativeHandle } from './binding.js';
+import { admitUsageReceipt, loadBinding, nativeError, callbackError, routeNativeLog, type NativeHandle } from './binding.js';
 import { registerProcessOwner } from './process-owner.js';
 import { NativeCallbacks } from './callbacks.js';
 import { inheritOptionCapabilities } from './options.js';
@@ -49,6 +49,7 @@ export class NativeSdkSession implements SDKSession {
   readonly query: WorkerSessionQuery;
   private readonly handle: NativeHandle;
   private readonly oneShot: boolean;
+  private readonly onBackgroundTask: Options['onBackgroundTask'];
   private readonly callbacks = new NativeCallbacks();
   private readonly inputs = new Map<string, LiveInputOptions | undefined>();
   private readonly listeners = new Set<(error?: Error) => void>();
@@ -73,6 +74,7 @@ export class NativeSdkSession implements SDKSession {
   constructor(options: Options, ownership?: Parameters<NativeCallbacks['setOwnershipCoordinator']>[0], private readonly closeTimeoutMs?: number) {
     if (ownership) this.callbacks.setOwnershipCoordinator(ownership);
     this.oneShot = (options as Options & { nativeQuery?: boolean }).nativeQuery === true;
+    this.onBackgroundTask = options.usageEvents === true ? options.onBackgroundTask : undefined;
     this.abortController = options.abortController ?? new AbortController();
     this.externalAbort = () => this.close();
     this.ready = new Promise<void>((resolve, reject) => { this.readyResolve = resolve; this.readyReject = reject; });
@@ -133,8 +135,12 @@ export class NativeSdkSession implements SDKSession {
           this.callbacks.cancel(envelope.id);
         } else if (envelope.kind === 'inputConsumed') {
           this.receipt(envelope.id, false);
-        } else if (envelope.kind === 'event' || envelope.kind === 'streamEnd') {
+        } else if (envelope.kind === 'backgroundTask' && this.onBackgroundTask) {
+          this.notifyBackgroundTask(envelope.event);
+        } else if (envelope.kind === 'event' || envelope.kind === 'streamEnd' || envelope.kind === 'backgroundTask' || envelope.kind === 'usage') {
           if (this.retired) continue;
+          if ((envelope.kind === 'usage' || envelope.kind === 'backgroundTask') &&
+              !admitUsageReceipt(this.queue.length, this.queueBytes + raw.length * 2, this.session, envelope.event.subtype)) continue;
           while (!this.retired && (this.queue.length >= 256 || this.queueBytes >= 4 * 1024 * 1024)) {
             await new Promise<void>(resolve => { this.capacity = resolve; });
           }
@@ -162,6 +168,12 @@ export class NativeSdkSession implements SDKSession {
       this.wake?.(); this.wake = undefined;
       this.capacity?.(); this.capacity = undefined;
     }
+  }
+
+  private notifyBackgroundTask(event: import('../contracts/core/query-types.js').SDKBackgroundTask): void {
+    const failed = () => getLogger('Native').warn('Background task observer failed', { taskId: event.background_task_id });
+    try { void Promise.resolve(this.onBackgroundTask?.(event)).catch(failed); }
+    catch { failed(); }
   }
 
   private async invoke(id: string, method: string, params: unknown): Promise<void> {

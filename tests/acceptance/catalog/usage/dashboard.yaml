@@ -1,0 +1,126 @@
+version: 1
+id: usage.dashboard
+module: usage
+title:
+  en: Inspect how Halo has been working
+  zh: 查看 Halo 的 AI 用量
+story:
+  en: Starting from Settings, I can understand local AI usage, narrow it to the work I care about, and inspect the original activity without losing my filters.
+  zh: 我能从设置了解本机 AI 用量，筛出关心的工作，再查看活动详情而不丢失筛选。
+basis: documented
+references:
+  - src/renderer/components/settings/UsageSection.tsx
+  - src/renderer/pages/UsagePage.tsx
+  - src/renderer/components/usage/UsageDashboard.tsx
+  - src/main/services/usage/query/read.ts
+promises:
+  reading: A completed local chat appears in the Settings usage card and the full statistics, where the period, source, breakdown and activity scopes are understandable.
+  navigation: A detail can be inspected and dismissed without losing the selected dashboard scope. Returning from a scoped person or team entry leads back to the expected place.
+  lifecycle: Scoped export does not include conversation content. Clearing requires confirmation and affects the usage ledger, not conversations, files or digital humans.
+  usability: The usage page remains operable with a keyboard, on a narrow viewport, and in dark and light appearances.
+scenarios:
+  - id: usage.dashboard.open-and-filter
+    title: Open full statistics from Settings and inspect one real activity
+    verifies: [reading, navigation]
+    platforms: [darwin, win32, linux]
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions: [An isolated Halo profile has completed two space-chat turns against a local scripted model.]
+    steps: [Open AI Usage in Settings, open full statistics, change the period and select Chat, inspect a recent activity, then open Read files under Tools & skills and follow its record to the activity. Dismiss both dialogs and filter this year's tool usage by model before returning to Settings.]
+    expected:
+      - The card and dashboard show the reported usage. On desktop the tool records open in a centered dialog like recent activity. Escape returns first to the tool record and then to the tool that opened it.
+      - The selected period and source remain after closing the dialogs. The annual view for the selected model retains both replies’ tokens and the single file read. Returning opens the Settings card.
+  - id: usage.dashboard.trigger-and-original-run
+    title: Distinguish a rejected trigger from a run and open the original process
+    verifies: [reading, navigation]
+    platforms: [darwin, win32, linux]
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions: [An isolated digital human has one manually started run held at the local scripted provider.]
+    steps:
+      - Request a duplicate run through authenticated Remote Access while the original is active, then let the original finish.
+      - Open full statistics and scope to independent runs this month. Select Skipped, switch to Chat, then return to independent runs.
+      - Select the successful run, open its activity detail, and follow the original run link.
+    expected:
+      - The duplicate is rejected without starting a second run or contributing tokens or activity counts. The visible rejected row has no metrics or detail action.
+      - The rejected row obeys the selected source and stays visible under Skipped when switching back. The original link opens the saved process with its real result.
+    notes: The rejection uses the existing authenticated loopback endpoint because the desktop UI prevents starting a second run. This case proves the Rejected row under the Skipped filter, not scheduler-generated Skipped rows.
+  - id: usage.dashboard.scoped-entries
+    title: Open and return from a specific scope
+    verifies: [reading, navigation]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      scope: [digital-human, team]
+    expected:
+      - Only the intended scope is selected at entry, and the expected origin and dashboard position are restored on return.
+      - From the team page or a team selection in Settings statistics, a single team's name and this-device scope are visible. Digital humans is selected first, followed by Sources, Models, Tools & skills and Trend. The workspace filter remains available.
+      - Changing a workspace or period keeps the selected grouping. Selecting a second team shows the number of teams and restores the full seven groupings with Sources selected. Clearing a single team returns to the device-wide title and Sources grouping.
+      - Totals, breakdown and recent activity reflect only the selected teams, even when teams share a digital human.
+  - id: usage.dashboard.record-lifecycle
+    title: Keep export and clear operations safely scoped
+    verifies: [lifecycle]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      operation: [desktop-export, cancel-clear, confirm-clear]
+    expected:
+      - The operation matches the visible scope and does not expose content or delete conversations. Cancelling a clear makes no change.
+      - After Save As, the desktop confirmation shows the chosen filename without its folder path.
+    notes: Export checks the saved file with an excluded workspace as a control; the desktop test substitutes only the OS save destination.
+  - id: usage.dashboard.remote-export
+    title: Download a workspace usage CSV through Remote Access
+    verifies: [lifecycle]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, chromium-browser, packaged-app]
+    preconditions: [An isolated packaged desktop records a real chat in each of two workspaces against a local scripted model.]
+    steps: [Sign in through the Remote Access browser, select one workspace and the month in full usage statistics, and download the CSV.]
+    expected: [The downloaded CSV matches the selected period and workspace and does not expose conversation content.]
+    notes: The browser uses loopback Remote Access and saves a real download; the export route is not mocked.
+  - id: usage.dashboard.packaged-export
+    title: Record, inspect, and export scoped usage in the packaged application
+    verifies: [reading, lifecycle]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [packaged-app, halo-sdk]
+    preconditions: [Launch the controlled packaged application with a fresh isolated profile and a local scripted model.]
+    steps: [Complete a chat with each of two digital humans, open full usage statistics from one person’s usage tab, and export.]
+    expected: [The packaged application records both chats, then writes a CSV with only the selected person’s usage and no conversation content.]
+    notes: The desktop test substitutes only the OS save destination.
+  - id: usage.dashboard.layout
+    title: Inspect the dashboard in both themes at desktop and mobile widths
+    verifies: [usability]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      viewport: [desktop, mobile]
+      theme: [dark, light]
+    preconditions: [An isolated Halo profile has completed a team task turn against a local scripted model.]
+    steps: [Select the theme in Appearance, open the dashboard, use the keyboard to open and dismiss the filters and activity details, then select the team and read its local usage.]
+    expected: [The filters, measures and activity details can be reached and read without horizontal page scrolling. Closing a panel with Escape returns focus to its trigger.]
+    notes: The mobile variant uses the actual Electron renderer at a 390px CSS viewport; it does not establish touch or native mobile behavior.

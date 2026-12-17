@@ -11,23 +11,14 @@
  *      the last persisted watermark. Used to catch up on runs that finished
  *      while the backend was unreachable OR while the client was offline.
  *
- * Watermark pair (`lastSnapshotRunId`, `lastSnapshotTs`) lives in
- * config.json under `analytics.*`. Both are exclusive (we ship strictly
- * newer). On success the watermark is advanced to the most recent finished
- * run seen this cycle.
- *
- * Safety:
- *   - No-op when analytics is disabled (telemetry provider empty).
- *   - No-op when no apps are installed (first launch).
- *   - Bounded per-app history (MAX_RUNS_PER_APP) so a pathological history
- *     can't blow up a single snapshot.
- *   - Handler errors are logged, never thrown.
+ * The exclusive cursor is (finishedAt, runId), so tied timestamps can
+ * cross the replay limit and a continued run can finish again.
  */
 
 import type { AppManagerService, InstalledApp } from '../../apps/manager'
-import type { AppRuntimeService } from '../../apps/runtime/types'
-import type { AutomationRun } from '../../apps/runtime/types'
+import type { AppRuntimeService, RunCompletion } from '../../apps/runtime/types'
 import { analytics } from './analytics.service'
+import { trackRunCompletion } from './subscribers/apps.subscriber'
 import { AnalyticsEvents } from './types'
 
 /** Upper bound on runs fetched per app during replay. */
@@ -63,14 +54,22 @@ export async function runStartupSnapshot(
     return
   }
 
+  let apps: InstalledApp[]
   try {
-    await emitInstalledSnapshot(appManager)
+    apps = appManager.listApps()
+  } catch (err) {
+    console.warn('[Analytics/Snapshot] Cannot list apps for snapshot and replay:', err)
+    return
+  }
+
+  try {
+    emitInstalledSnapshot(apps)
   } catch (err) {
     console.warn('[Analytics/Snapshot] installed snapshot failed:', err)
   }
 
   try {
-    await emitRunsReplay(appManager, runtime)
+    emitRunsReplay(apps, runtime)
   } catch (err) {
     console.warn('[Analytics/Snapshot] runs replay failed:', err)
   }
@@ -80,23 +79,9 @@ export async function runStartupSnapshot(
  * Emit a single `installed_apps.snapshot` event summarizing the active
  * app population. Uninstalled apps are excluded.
  */
-async function emitInstalledSnapshot(appManager: AppManagerService): Promise<void> {
-  const apps = appManager.listApps().filter(a => a.status !== 'uninstalled')
-
-  if (apps.length === 0) {
-    // Still emit so the backend knows the install list is empty — otherwise
-    // a newly-provisioned client would appear as "data missing".
-    void analytics.track(AnalyticsEvents.INSTALLED_APPS_SNAPSHOT, {
-      apps: [],
-      count: 0,
-    })
-    return
-  }
-
-  // Structural fields only. The whitelist in telemetry.ts further filters
-  // these if any caller tries to smuggle extra keys — this is a double
-  // safety net.
-  const summaries = apps.map(summarizeApp)
+function emitInstalledSnapshot(apps: InstalledApp[]): void {
+  // An empty snapshot distinguishes no installations from missing data.
+  const summaries = apps.filter(app => app.status !== 'uninstalled').map(summarizeApp)
 
   void analytics.track(AnalyticsEvents.INSTALLED_APPS_SNAPSHOT, {
     apps: summaries,
@@ -120,57 +105,23 @@ function summarizeApp(app: InstalledApp): Record<string, unknown> {
  * Replay finished runs newer than the persisted watermark as
  * `app.run.replay` events, then advance the watermark.
  */
-async function emitRunsReplay(
-  appManager: AppManagerService,
-  runtime: AppRuntimeService
-): Promise<void> {
-  const { lastSnapshotTs = 0, lastSnapshotRunId } = analytics.getSnapshotState()
-  const sinceTs = lastSnapshotTs
-
-  // Walk each app's run history. The store API is per-app, so we pay a
-  // small query-fanout cost but avoid schema changes. The per-app cap plus
-  // the global cap keep this bounded even for long-running installations.
-  const apps = appManager.listApps()
-
-  // Collect eligible runs across all apps, then sort by finishedAt so the
-  // watermark advances correctly and events arrive in order.
-  const candidates: Array<{ app: InstalledApp; run: AutomationRun }> = []
-
+function emitRunsReplay(apps: InstalledApp[], runtime: AppRuntimeService): void {
+  const { lastSnapshotTs = 0, lastSnapshotRunId = '' } = analytics.getSnapshotState()
+  const candidates: Array<{ specId: string; run: RunCompletion }> = []
   for (const app of apps) {
-    const runs = runtime.getRunsForApp(app.id, MAX_RUNS_PER_APP)
-    for (const run of runs) {
-      if (!run.finishedAt) continue
-      if (run.finishedAt <= sinceTs) continue
-      // Guard against re-shipping the exact watermark run if ts happens to tie.
-      if (lastSnapshotRunId && run.runId === lastSnapshotRunId) continue
-      // Only replay terminal states — waiting_user / running are not final.
-      if (run.status !== 'ok' && run.status !== 'error' && run.status !== 'skipped') {
-        continue
+    for (const run of runtime.getRecentRunOutcomes(app.id, MAX_RUNS_PER_APP)) {
+      if (run.finishedAt > lastSnapshotTs || (run.finishedAt === lastSnapshotTs && run.runId > lastSnapshotRunId)) {
+        candidates.push({ specId: app.specId, run })
       }
-      candidates.push({ app, run })
     }
   }
 
   if (candidates.length === 0) return
 
-  candidates.sort((a, b) => (a.run.finishedAt! - b.run.finishedAt!))
-
+  candidates.sort(({ run: a }, { run: b }) => a.finishedAt - b.finishedAt ||
+    (a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0))
   const limited = candidates.slice(0, MAX_REPLAY_EVENTS)
-
-  for (const { app, run } of limited) {
-    void analytics.track(AnalyticsEvents.APP_RUN_REPLAY, {
-      appId: app.id,
-      specId: app.specId,
-      runId: run.runId,
-      trigger: run.triggerType,
-      status: run.status,
-      durationMs: run.durationMs ?? 0,
-      tokensUsed: run.tokensUsed,
-      errorCode: run.errorMessage ? deriveErrorCode(run.errorMessage) : undefined,
-      startedAt: run.startedAt,
-      finishedAt: run.finishedAt,
-    })
-  }
+  for (const { specId, run } of limited) trackRunCompletion(run, specId, 'replay')
 
   // Advance the watermark to the most recent finished run we shipped.
   const last = limited[limited.length - 1]
@@ -182,12 +133,4 @@ async function emitRunsReplay(
   console.log(
     `[Analytics/Snapshot] Replayed ${limited.length} run(s); watermark → ${last.run.finishedAt}`
   )
-}
-
-/** Same derivation used by apps.subscriber — duplicated to avoid cross-dep. */
-function deriveErrorCode(message: string): string | undefined {
-  const trimmed = message.trim()
-  if (!trimmed) return undefined
-  const firstToken = trimmed.split(/[\s:]+/, 1)[0] ?? trimmed
-  return firstToken.slice(0, 48)
 }

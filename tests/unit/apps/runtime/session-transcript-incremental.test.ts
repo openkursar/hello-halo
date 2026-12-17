@@ -20,6 +20,7 @@ import { join } from 'path'
 import {
   FULL_PARSE_MAX_BYTES,
   readSessionMessages,
+  readSessionMessageRange,
   readSessionMessagesFrom,
   readSessionUpdate,
 } from '../../../../src/main/apps/runtime/session-store'
@@ -360,6 +361,23 @@ describe('conversion from a native-turn checkpoint', () => {
     }
     expect(readSessionMessagesFrom(spacePath, 'app-1', 'run-1', from)).toEqual(grown.slice(from))
     expect(readSessionMessages(spacePath, 'app-1', 'run-1').length).toBe(grown.length - 1)
+  })
+
+  it('retains the open turn boundary when a large range starts inside that turn', () => {
+    const padding = JSON.stringify({ type: 'system', padding: ' '.repeat(FULL_PARSE_MAX_BYTES) })
+    const assistant = (text: string) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } })
+    const init = { type: 'system', subtype: 'init' }
+    const result = { type: 'result', result: 'done' }
+    const push = { type: 'push', _pushVia: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'notice' }] } }
+    const events = [init, assistant('done'), result, init, assistant('first'), push, assistant('last')]
+    writeFileSync(filePath, `${padding}\n${events.map(event => JSON.stringify({ ...event, _ts: ts(1) })).join('\n')}\n`)
+    const range = (from: number) => readSessionMessageRange(spacePath, 'app-1', 'run-1', from)
+    expect(range(0).openTurnStart).toBe(1)
+    expect(range(1).openTurnStart).toBe(0)
+    expect(range(2).openTurnStart).toBe(0)
+    expect(range(4).openTurnStart).toBeUndefined()
+    appendFileSync(filePath, `${JSON.stringify(result)}\n`)
+    expect(range(2).openTurnStart).toBeUndefined()
   })
 
   it('the latest boundaries alone equal the last of all of them, stopped inputs included', () => {

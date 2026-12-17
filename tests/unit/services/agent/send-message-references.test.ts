@@ -89,7 +89,6 @@ vi.mock('../../../../src/main/services/agent/reasoning-effort', () => ({ applyRe
 vi.mock('../../../../src/main/services/agent/conversation-sink', () => ({ createConversationSink: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/goal', () => ({ prepareGoalInput: vi.fn(), setGoalForTurn: vi.fn() }))
 vi.mock('../../../../src/main/services/health', () => ({ onAgentError: vi.fn(), runPpidScanAndCleanup: vi.fn(async () => {}) }))
-vi.mock('../../../../src/main/services/agent/stream-processor', () => ({ flushToolStats: vi.fn() }))
 vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({ analytics: { track: vi.fn(async () => {}), trackErrorSurface: vi.fn() } }))
 
 import { sendMessage } from '../../../../src/main/services/agent/send-message'

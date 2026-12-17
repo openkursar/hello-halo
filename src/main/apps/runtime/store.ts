@@ -18,6 +18,7 @@ import type {
   PendingDecisionQuery,
   ParticipantActivityActor,
   EscalationResponse,
+  RunCompletion,
   RunQueryOptions,
   RunStats,
   RunStatus,
@@ -52,6 +53,11 @@ interface RunRow {
 
 interface RunRowWithSummary extends RunRow {
   last_entry_content_json: string | null
+}
+
+interface RunCompletionRow extends Omit<RunCompletion, 'stopped' | 'errorMessage'> {
+  stopped: number | null
+  errorMessage: string | null
 }
 
 interface RunStatsRow {
@@ -185,6 +191,7 @@ export class ActivityStore {
   private readonly stmtGetRunsForApp: Database.Statement
   private readonly stmtGetRunsForAppWithSummary: Database.Statement
   private readonly stmtGetRunStats: Database.Statement
+  private stmtGetRecentRunOutcomes?: Database.Statement
   private readonly stmtGetRecentRunStatuses: Database.Statement
   private readonly stmtGetLatestOutputEntry: Database.Statement
   private readonly stmtUpdateRunStatus: Database.Statement
@@ -368,6 +375,25 @@ export class ActivityStore {
   getRunsForApp(appId: string, limit = 50): AutomationRun[] {
     const rows = this.stmtGetRunsForApp.all(appId, limit) as RunRow[]
     return rows.map(rowToRun)
+  }
+
+  getRecentRunOutcomes(appId: string, limit: number): RunCompletion[] {
+    // Reopening keeps the original started_at, but duration_ms belongs to the latest attempt.
+    // Closing an already finished task must not retroactively turn it into a cancellation.
+    const statement = this.stmtGetRecentRunOutcomes ??= this.db.prepare(`
+      SELECT r.app_id AS appId, r.run_id AS runId, r.trigger_type AS triggerType, r.status,
+        COALESCE(r.finished_at - r.duration_ms, r.started_at) AS startedAt,
+        r.finished_at AS finishedAt, COALESCE(r.duration_ms, 0) AS durationMs,
+        r.error_message AS errorMessage,
+        (r.stopped_at <= r.finished_at OR c.closed_at <= r.finished_at) AS stopped
+      FROM (
+        SELECT app_id, run_id, trigger_type, status, started_at, finished_at, duration_ms, error_message, stopped_at
+        FROM automation_runs WHERE app_id = ? ORDER BY started_at DESC LIMIT ?
+      ) r LEFT JOIN runtime_closed_runs c ON c.run_id = r.run_id
+      WHERE r.finished_at IS NOT NULL AND r.status IN ('ok', 'error', 'skipped')
+    `)
+    const rows = statement.all(appId, limit) as RunCompletionRow[]
+    return rows.map(row => ({ ...row, stopped: !!row.stopped, errorMessage: row.errorMessage ?? undefined }))
   }
 
   /** Get runs for an App with each row's last activity summary attached. */

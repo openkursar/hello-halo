@@ -24,6 +24,7 @@ import type {
 import type { BackendConfig } from '../types'
 import { readGatewayError } from '../../../shared/gateway-error-text'
 import { logHost } from '../../../shared/log-fields'
+import { PRIMARY_USAGE, stripUsageHeaders, type UsageDispatch, type UsageDispatchLane } from '../server/usage-dispatch'
 import { estimateTokensByChars, countTokens } from '../utils/token-counter'
 import { AwsEventStreamParser, type KiroStreamEvent } from './kiro-event-stream'
 
@@ -1146,11 +1147,15 @@ function logDroppedEvents(model: string, parser: AwsEventStreamParser): void {
   }
 }
 
-function readOutputTokens(data: unknown, current: number): number {
+function readOutputTokens(data: unknown, current: number, dispatch?: UsageDispatch): number {
   if (typeof data === 'object' && data !== null) {
     const usage = data as Record<string, number>
-    return usage.outputTokens ?? usage.output_tokens ?? current
+    const reported = usage.outputTokens ?? usage.output_tokens
+    if (dispatch) dispatch.observe(undefined, { output_tokens: reported })
+    return reported ?? current
   }
+  // Bare metering values do not identify their unit. Keep the legacy wire
+  // behavior, but only a named token field can be reported to the ledger.
   return typeof data === 'number' && data > 0 ? data : current
 }
 
@@ -1172,7 +1177,8 @@ async function streamKiroResponseAsAnthropicSSE(
   responseBody: ReadableStream<Uint8Array> | null,
   res: ExpressResponse,
   model: string,
-  estimatedInputTokens: number
+  estimatedInputTokens: number,
+  dispatch?: UsageDispatch
 ): Promise<void> {
   const msgId = generateMessageId()
 
@@ -1222,6 +1228,7 @@ async function streamKiroResponseAsAnthropicSSE(
     if (kind === 'text') emittedText = true
   }
   const fail = (err: KiroResponseError): void => {
+    dispatch?.fail('upstream_error')
     closeBlock()
     console.warn(`[KiroAdapter] Response failed model=${model} type=${err.errorType}: ${err.message.slice(0, 300)}`)
     sseEvent(res, 'error', { type: 'error', error: { type: err.errorType, message: err.message } })
@@ -1247,7 +1254,7 @@ async function streamKiroResponseAsAnthropicSSE(
 
       for (const event of parser.feed(Buffer.from(value))) {
         if (event.type === 'usage') {
-          outputTokens = readOutputTokens(event.data, outputTokens)
+          outputTokens = readOutputTokens(event.data, outputTokens, dispatch)
         } else if (event.type === 'reasoning') {
           sawReasoning = true
           collectedText += event.data
@@ -1296,6 +1303,7 @@ async function streamKiroResponseAsAnthropicSSE(
   // Fall back to rough estimate if Kiro didn't emit a usage event
   if (outputTokens === 0 && collectedText.length > 0) {
     outputTokens = estimateTokensByChars(collectedText)
+    dispatch?.estimate('output', outputTokens, 'kiro_input')
   }
 
   for (const tc of toolCalls) {
@@ -1314,6 +1322,7 @@ async function streamKiroResponseAsAnthropicSSE(
   }
 
   const stopReason = contentLengthExceeded ? 'max_tokens' : toolCalls.length > 0 ? 'tool_use' : 'end_turn'
+  if (dispatch) dispatch.normalized({ ...PRIMARY_USAGE, output: outputTokens === 0 })
   sseEvent(res, 'message_delta', {
     type: 'message_delta',
     delta: { stop_reason: stopReason, stop_sequence: null },
@@ -1330,7 +1339,8 @@ async function streamKiroResponseAsAnthropicSSE(
 async function collectKiroResponse(
   responseBody: ReadableStream<Uint8Array> | null,
   model: string,
-  estimatedInputTokens: number
+  estimatedInputTokens: number,
+  dispatch?: UsageDispatch
 ): Promise<Record<string, unknown>> {
   if (!responseBody) throw emptyResponseError(model, false, null)
 
@@ -1351,7 +1361,7 @@ async function collectKiroResponse(
         } else if (event.type === 'reasoning') {
           reasoningText += event.data
         } else if (event.type === 'usage') {
-          outputTokens = readOutputTokens(event.data, outputTokens)
+          outputTokens = readOutputTokens(event.data, outputTokens, dispatch)
         } else if (event.type === 'stop') {
           const refusal = refusalError(model, event)
           if (refusal) throw refusal
@@ -1406,7 +1416,9 @@ async function collectKiroResponse(
   // Fall back to rough estimate if Kiro didn't emit a usage event
   if (outputTokens === 0 && (fullText.length > 0 || reasoningText.length > 0)) {
     outputTokens = estimateTokensByChars(fullText + reasoningText)
+    dispatch?.estimate('output', outputTokens, 'kiro_input')
   }
+  if (dispatch) dispatch.normalized({ ...PRIMARY_USAGE, output: outputTokens === 0 })
 
   return {
     id: generateMessageId(),
@@ -1448,6 +1460,7 @@ export interface KiroRequestHandlerOptions {
   timeoutMs?: number
   headersTimeoutMs?: number
   debug?: boolean
+  usageLane?: UsageDispatchLane
 }
 
 // ============================================================================
@@ -1528,6 +1541,8 @@ export async function handleKiroRequest(
     controller.abort()
   }, options.headersTimeoutMs)
 
+  stripUsageHeaders(requestHeaders)
+  const dispatch = options.usageLane?.start(config, 'kiro', getModelIdForKiro(anthropicRequest.model), 'kiro')
   try {
     const upstreamResp = await proxyFetch(backendUrl, {
       method: 'POST',
@@ -1536,6 +1551,7 @@ export async function handleKiroRequest(
       signal: controller.signal
     })
 
+    dispatch?.headers(upstreamResp)
     clearTimeout(headersTimeoutHandle)
     console.log(`[KiroAdapter] Upstream HTTP ${upstreamResp.status}`)
 
@@ -1559,6 +1575,7 @@ export async function handleKiroRequest(
     }
 
     const inputTokens = estimateInputTokens(anthropicRequest)
+    dispatch?.estimate('input', inputTokens, 'kiro_input')
 
     if (wantStream) {
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8')
@@ -1573,8 +1590,9 @@ export async function handleKiroRequest(
       }
 
       try {
-        await streamKiroResponseAsAnthropicSSE(upstreamResp.body, res, anthropicRequest.model, inputTokens)
+        await streamKiroResponseAsAnthropicSSE(upstreamResp.body, res, anthropicRequest.model, inputTokens, dispatch)
       } catch (err: unknown) {
+        dispatch?.exception(err)
         if (err instanceof Error && err.name !== 'AbortError') {
           console.error('[KiroAdapter] Stream error:', err.message)
         }
@@ -1583,15 +1601,18 @@ export async function handleKiroRequest(
       }
     } else {
       try {
-        const response = await collectKiroResponse(upstreamResp.body, anthropicRequest.model, inputTokens)
+        const response = await collectKiroResponse(upstreamResp.body, anthropicRequest.model, inputTokens, dispatch)
         res.json(response)
       } catch (err: unknown) {
+        if (err instanceof KiroResponseError) dispatch?.fail('upstream_error')
+        else dispatch?.exception(err)
         const msg = err instanceof Error ? err.message : 'Failed to collect response'
         console.error('[KiroAdapter] Collect error:', msg)
         return sendKiroError(res, err instanceof KiroResponseError ? err.errorType : 'api_error', msg)
       }
     }
   } catch (err: unknown) {
+    dispatch?.exception(err)
     clearTimeout(timeoutHandle)
     if (err instanceof Error && err.name === 'AbortError') {
       console.error('[KiroAdapter] Request timed out')

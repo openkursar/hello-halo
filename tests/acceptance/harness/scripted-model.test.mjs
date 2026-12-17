@@ -36,6 +36,19 @@ for (const protocol of ['anthropic', 'openai']) test(`an intentional ${protocol}
   assert.deepEqual(model.errors, [])
 })
 
+test('Anthropic receipts retain their prompt and cache counts while streamed output arrives at the end', async context => {
+  const model = await startAcceptanceModel()
+  context.after(() => model.close())
+  const usage = { input_tokens: 73, cache_read_input_tokens: 17, cache_creation_input_tokens: 9, output_tokens: 15 }
+  model.respond(() => ({ text: 'Confirmed', anthropicUsage: usage }))
+  const request = stream => fetch(model.url + '/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stream, model: 'fixture', messages: [{ role: 'user', content: 'Check the receipt' }] }) })
+  assert.deepEqual((await (await request(false)).json()).usage, usage)
+  const frames = (await (await request(true)).text()).split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)))
+  assert.deepEqual(frames.find(frame => frame.type === 'message_start').message.usage, { ...usage, output_tokens: 0 })
+  assert.deepEqual(frames.find(frame => frame.type === 'message_delta').usage, { output_tokens: 15 })
+  assert.deepEqual(model.exchanges.map(exchange => exchange.reply.anthropicUsage), [usage, usage])
+})
+
 test('invalid scripted failures remain fixture errors rather than deliberate provider responses', async context => {
   const model = await startAcceptanceModel()
   context.after(() => model.close())

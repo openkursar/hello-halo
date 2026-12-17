@@ -198,7 +198,6 @@ vi.mock('../../../../src/main/services/agent/knowledge-context', () => ({
 }))
 vi.mock('../../../../src/main/services/agent/conversation-sink', () => ({ createConversationSink: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/goal', () => ({ prepareGoalInput: vi.fn(), setGoalForTurn: vi.fn() }))
-vi.mock('../../../../src/main/services/agent/stream-processor', () => ({ flushToolStats: vi.fn() }))
 
 // ============================================
 // Toolset broker: real assembly, a fixed toolset catalog

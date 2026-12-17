@@ -41,6 +41,7 @@ const { pendingRelays, commitRelays, prepareActions, turnHold } = vi.hoisted(() 
   turnHold: { cancelled: false, end: vi.fn() },
 }))
 
+vi.mock('../../../../src/main/services/usage', () => ({ startUsageDelivery: vi.fn(), observeUsageInput: vi.fn() }))
 vi.mock('../../../../src/main/apps/runtime/app-chat-live-turn', () => ({
   getAppChatTurnIdentity: () => undefined,
   appChatMessageIdentity: (permission: any) => permission?.isOwner === false ? 'guest' : 'owner',

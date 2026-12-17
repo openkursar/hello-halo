@@ -23,4 +23,26 @@ describe('member transcript reads the tail once rows carry seq', () => {
     expect(contents).toEqual(['m1', 'm2', 'm3 final', 'm4'])
     release()
   })
+
+  it('refreshes an unfinished reply even after later arrivals, then resumes ordinary tail reads', async () => {
+    const key = ['app', 'space', 'team', 'arrivals'] as const
+    const release = retainTeamSessionHistory(...key)
+    const earlier = { ...row(1), tokenUsage: { inputTokens: 100 } }
+    const pending = { ...row(2), teamReplyPending: true }
+    const arrivals = [row(3), row(4)].map(message => ({ ...message, role: 'system' }))
+    const finished = { ...row(2, 'answer'), tokenUsage: { inputTokens: 499 } }
+    try {
+      env.teamChatMessages.mockResolvedValueOnce({ success: true, data: [earlier, pending, ...arrivals] })
+      await loadTeamSessionHistory(...key)
+      env.teamChatMessages.mockResolvedValueOnce({ success: true, data: [finished, ...arrivals] })
+      const result = await loadTeamSessionHistory(...key)
+      expect(env.teamChatMessages).toHaveBeenLastCalledWith(...key, 1)
+      expect(result.data).toEqual([earlier, finished, ...arrivals])
+      env.teamChatMessages.mockResolvedValueOnce({ success: true, data: [arrivals[1]] })
+      await loadTeamSessionHistory(...key)
+      expect(env.teamChatMessages).toHaveBeenLastCalledWith(...key, 3)
+    } finally {
+      release()
+    }
+  })
 })

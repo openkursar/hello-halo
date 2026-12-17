@@ -46,8 +46,8 @@ import { analytics } from '../../services/analytics/analytics.service'
 import { AnalyticsEvents } from '../../services/analytics/types'
 import { trackDigitalHumanCommunication } from '../../services/analytics/team-events'
 import { truncateUtf16Safe } from './text-truncate'
-import type { AppChatTurnEnding } from './turn-ending'
 import { imErrorReply, imTurnReply } from './im-error-reply'
+import { startUsageDelivery } from '../../services/usage'
 import { getSpace, getSpaceDir } from '../../services/space.service'
 import {
   getPendingRelayStore,
@@ -1283,7 +1283,7 @@ export async function dispatchInboundMessage(
         : undefined,
 
       // Use streaming.finish when available, else fall back to one-shot send
-      onReply: (finalContent: string, ending?: AppChatTurnEnding) => {
+      onReply: (finalContent, ending, deliveryKey) => {
         settleProcessingNotice()
         void analytics.track(AnalyticsEvents.MESSAGE_SENT, {
           source: 'im-reply',
@@ -1307,7 +1307,12 @@ export async function dispatchInboundMessage(
         const sendFn = reply.streaming
           ? () => reply.streaming!.finish(replyText)
           : () => reply.send(replyText)
+        const delivery = startUsageDelivery({ workKind: teamBacking ? 'team' : 'human_chat', trigger: 'im_message',
+          initiator: isOwner ? 'owner' : 'guest', channel: 'im', conversationId,
+          team: teamBacking ? { key: teamBacking.teamId } : undefined, epochId: teamBacking?.epochId,
+          app: { key: app.id, name: app.spec.name }, workspace: app.spaceId ? { key: app.spaceId } : undefined }, 'im', deliveryKey ?? null)
         sendFn().then(() => {
+          delivery?.('accepted')
           // One reply per logical message, counted only once the platform accepted it.
           trackDigitalHumanCommunication({
             messageId: randomUUID(),
@@ -1322,6 +1327,7 @@ export async function dispatchInboundMessage(
             messageKind: 'reply',
           })
         }).catch((err: Error) => {
+          delivery?.('failed')
           console.error(
             `${LOG_TAG} Reply failed: channel=${reply.channel}, chatId=${reply.chatId}`,
             err

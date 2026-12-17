@@ -48,7 +48,11 @@ describe('consumer retirement during sink callbacks', () => {
     params.callbacks.onRawMessage!(init)
 
     expect(noteSessionMcpStatus).toHaveBeenCalledWith('conv', session, init)
-    expect(sink.onRawMessage).toHaveBeenCalledWith(init)
+    expect(sink.onRawMessage).toHaveBeenCalledWith(init, undefined)
+    const result = { type: 'result', usage: { input_tokens: 400 } }
+    const context = { inputTokens: 140, outputTokens: 9, cacheReadTokens: 60, cacheCreationTokens: 0, totalCostUsd: 0, contextWindow: 1200 }
+    params.callbacks.onRawMessage!(result, context)
+    expect(sink.onRawMessage).toHaveBeenCalledWith(result, context)
     consumer.stop()
     resolve({} as StreamResult)
   })

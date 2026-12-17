@@ -22,6 +22,8 @@ pub struct Execution {
     pub tools: Arc<ToolRuntime>,
     pub bridge: Arc<dyn HostBridge>,
     pub events: Arc<dyn EventSink>,
+    pub usage_events: Option<Arc<dyn EventSink>>,
+    pub request_id: Option<String>,
     pub session_id: String,
     pub turn: u32,
     pub cancellation: CancellationToken,
@@ -39,6 +41,10 @@ pub struct Prepared {
     pre: hooks::PreResult,
     note: Option<String>,
     definition: Option<SelectedTool>,
+    requested_at: i64,
+    wait_ms: Option<u64>,
+    reject_stage: Option<&'static str>,
+    decision_source: Option<&'static str>,
 }
 
 fn check(cancel: &CancellationToken) -> Result<()> {
@@ -100,6 +106,8 @@ impl Execution {
     }
 
     fn reject_shell_call(&self, prepared: &mut Prepared, reason: &'static str) {
+        prepared.reject_stage = Some("policy");
+        prepared.decision_source = Some("rule");
         tracing::warn!(session_id=%self.session_id, reason, "Shell call refused by scoped permissions");
         self.denials.lock().unwrap().push(json!({
             "tool_name":"Bash", "tool_use_id":prepared.call["id"], "tool_input":prepared.call["input"]
@@ -136,16 +144,27 @@ impl Execution {
         )
     }
     pub async fn prepare(&self, call: Value, unreadable: Option<&str>, format_recovery: bool) -> Result<Prepared> {
+        self.prepare_at(call, unreadable, format_recovery, self.requested_at()).await
+    }
+    pub(super) fn requested_at(&self) -> i64 {
+        self.usage_events.as_ref().map_or(0, |_| crate::llm::usage::now())
+    }
+    pub(super) async fn prepare_at(&self, call: Value, unreadable: Option<&str>, format_recovery: bool, requested_at: i64) -> Result<Prepared> {
         let mut prepared = Prepared {
             call,
             rejected: None,
             pre: Default::default(),
             note: None,
             definition: None,
+            requested_at,
+            wait_ms: None,
+            reject_stage: None,
+            decision_source: None,
         };
         let outcome = self.prepare_inner(&mut prepared, unreadable).await;
         if let Err(error) = outcome {
             if self.cancellation.is_cancelled() || error.is_abort() {
+                self.record_outcome(&prepared, None, "cancelled", Some("aborted"), None).await;
                 return Err(error);
             }
             tracing::warn!(tool=%prepared.call["name"],session_id=%self.session_id,code=%error.code,"Tool result processing failed");
@@ -167,12 +186,14 @@ impl Execution {
         let name = prepared.call["name"].as_str().unwrap_or("").to_owned();
         let tool_id = prepared.call["id"].as_str().unwrap_or("").to_owned();
         if let Some(unreadable) = unreadable {
+            prepared.reject_stage = Some("input_invalid");
             let result = denied(&prepared.call, unreadable.into());
             prepared.rejected = Some(result);
             return Ok(());
         }
         prepared.definition = self.definitions.iter().find(|tool| tool.definition["name"] == name).cloned();
         if prepared.definition.is_none() {
+            prepared.reject_stage = Some("unknown_tool");
             prepared.rejected = Some(denied(
                 &prepared.call,
                 self.harness.render(
@@ -211,6 +232,8 @@ impl Execution {
         }
         check(&self.cancellation)?;
         if prepared.pre.decision.as_deref() == Some("deny") {
+            prepared.reject_stage = Some("pre_hook");
+            prepared.decision_source = Some("hook");
             let reason = prepared
                 .pre
                 .reason
@@ -270,6 +293,9 @@ impl Execution {
                 check(&self.cancellation)?;
             }
         }
+        if skip {
+            prepared.decision_source = Some(if self.options["permissionMode"] == "bypassPermissions" { "mode" } else { "rule" });
+        }
         let can_use_tool = self.options.get("canUseTool").is_some_and(truthy);
         if !skip
             && !can_use_tool
@@ -281,6 +307,8 @@ impl Execution {
             }
         {
             tracing::warn!(tool=%name,session_id=%self.session_id,"Conditional tool permission requires a host checker");
+            prepared.reject_stage = Some("policy");
+            prepared.decision_source = Some("rule");
             prepared.rejected = Some(denied(
                 &prepared.call,
                 self.harness
@@ -290,7 +318,9 @@ impl Execution {
             return Ok(());
         }
         if !skip && can_use_tool {
+            let waiting = self.usage_events.as_ref().map(|_| Instant::now());
             let decision = self.bridge.call("permissions.call", json!({"callbackId":self.options["canUseTool"]["__haloSdkNativeCallback"],"name":name,"input":prepared.call["input"],"toolUseId":tool_id,"sessionId":self.session_id}), &self.cancellation).await;
+            prepared.wait_ms = waiting.map(|start| start.elapsed().as_millis() as u64);
             let decision = decision.and_then(|reply| {
                 if let Some(input) = reply.get("input") {
                     prepared.call["input"] = input.clone();
@@ -307,7 +337,11 @@ impl Execution {
             check(&self.cancellation)?;
             match decision {
                 Ok(decision) => {
+                    if decision["decisionClassification"].as_str().is_some_and(|classification| matches!(classification, "user_reject" | "user_temporary" | "user_permanent")) {
+                        prepared.decision_source = Some("user");
+                    }
                     if decision["behavior"] == "deny" {
+                        prepared.reject_stage = Some("permission");
                         self.denials.lock().unwrap().push(json!({"tool_name":name,"tool_use_id":tool_id,"tool_input":prepared.call["input"]}));
                         let text = if truthy(&decision["message"]) {
                             self.harness.render(
@@ -331,6 +365,7 @@ impl Execution {
                         return Err(error);
                     }
                     tracing::warn!(tool=%name,session_id=%self.session_id,code=%error.code,"Tool permission check failed");
+                    prepared.reject_stage = Some("permission");
                     prepared.rejected = Some(denied(
                         &prepared.call,
                         self.harness.render(
@@ -382,6 +417,7 @@ impl Execution {
             tool_input::validate_with_harness(&name, schema, &prepared.call["input"], &self.harness)
         };
         if let Some(problem) = problem {
+            prepared.reject_stage = Some("post_validate");
             prepared.rejected = Some(denied(
                 &prepared.call,
                 prepared
@@ -403,11 +439,49 @@ impl Execution {
         }
         self.events.emit(event).await
     }
+    async fn record_outcome(&self, prepared: &Prepared, started_at: Option<i64>, outcome: &str, error_class: Option<&str>, task_id: Option<&str>) {
+        let Some(events) = &self.usage_events else { return; };
+        let mcp = prepared.definition.as_ref().and_then(SelectedTool::mcp_server);
+        let frame = json!({"type":"system","subtype":"tool_outcome","v":1,"request_id":self.request_id,
+            "tool_use_id":prepared.call["id"],"tool_name":prepared.call["name"],"mcp_server":mcp,
+            "outcome":outcome,"reject_stage":prepared.reject_stage,"decision_source":prepared.decision_source,
+            "error_class":error_class,"requested_at":prepared.requested_at,"started_at":started_at,
+            "ended_at":crate::llm::usage::now(),"wait_ms":prepared.wait_ms,"background_task_id":task_id});
+        if let Err(error) = events.try_usage(frame) { tracing::warn!(code=%error.code, "Tool usage frame delivery unavailable"); }
+        if outcome == "rejected" && matches!(prepared.reject_stage, Some("pre_hook" | "permission" | "policy")) {
+            if let Some(frame) = prepared.definition.as_ref().and_then(|tool| self.tools.denied_skill_usage(tool, &prepared.call, &self.harness)) {
+                if let Err(error) = events.try_usage(frame) { tracing::warn!(code=%error.code, "Skill usage frame delivery unavailable"); }
+            }
+        }
+    }
+    pub(super) async fn cancel_unstarted(&self, prepared: &Prepared) {
+        self.record_outcome(prepared, None, "cancelled", Some("aborted"), None).await;
+    }
+    pub(super) async fn cancel_queued(&self, call: Value, requested_at: i64) {
+        if self.usage_events.is_none() { return; }
+        let definition = self.definitions.iter().find(|tool| tool.definition["name"] == call["name"]).cloned();
+        self.cancel_unstarted(&Prepared { call, definition, requested_at, rejected: None, pre: Default::default(), note: None,
+            wait_ms: None, reject_stage: None, decision_source: None }).await;
+    }
     pub async fn run(&self, prepared: Prepared) -> Result<Value> {
-        check(&self.cancellation)?;
+        if let Err(error) = check(&self.cancellation) {
+            self.cancel_unstarted(&prepared).await;
+            return Err(error);
+        }
         let started = Instant::now();
-        self.progress(&prepared.call, None).await?;
-        let result = self.run_inner(&prepared).await;
+        if let Err(error) = self.progress(&prepared.call, None).await {
+            self.record_outcome(&prepared, None, if error.is_abort() { "cancelled" } else { "failed" }, Some(if error.is_abort() { "aborted" } else { "internal" }), None).await;
+            return Err(error);
+        }
+        let mut recorded = false;
+        let result = self.run_inner(&prepared, &mut recorded).await;
+        if !recorded {
+            match &result {
+                Ok(_) if prepared.reject_stage.is_some() => self.record_outcome(&prepared, None, "rejected", None, None).await,
+                Err(error) if self.cancellation.is_cancelled() || error.is_abort() => self.cancel_unstarted(&prepared).await,
+                _ => self.record_outcome(&prepared, None, "failed", Some("internal"), None).await,
+            }
+        }
         let result = match result {
             Ok(mut result) => {
                 if !budgeted(&result) {
@@ -480,7 +554,7 @@ impl Execution {
             .await?;
         result
     }
-    async fn run_inner(&self, prepared: &Prepared) -> Result<Value> {
+    async fn run_inner(&self, prepared: &Prepared, recorded: &mut bool) -> Result<Value> {
         check(&self.cancellation)?;
         if let Some(result) = &prepared.rejected {
             return Ok(result.clone());
@@ -508,6 +582,11 @@ impl Execution {
                 .discovery
                 .as_ref()
                 .is_some_and(|state| state.lock().unwrap().enabled());
+        let started_at = self.usage_events.as_ref().map(|_| crate::llm::usage::now());
+        let change = Mutex::new(None);
+        let task = Mutex::new(None);
+        let record_change = |value| { *change.lock().unwrap() = Some(value); };
+        let record_task = |id: &str| { *task.lock().unwrap() = Some(id.to_owned()); };
         let result = if discovery {
             Ok(self
                 .discovery
@@ -517,13 +596,34 @@ impl Execution {
                 .unwrap()
                 .search(&call["input"], tool_id))
         } else {
-            let execution = self.tools.execute_selected(
+            let execution = self.tools.execute_selected_observed(
                 prepared.definition.as_ref().unwrap(),
                 call["input"].clone(),
                 context,
+                self.usage_events.as_ref().map(|events| crate::tools::ToolUsage { events, file_change: &record_change, background_task: &record_task }),
             );
-            tokio::select! { _ = self.cancellation.cancelled() => return Err(Error::cancelled()), result = execution => result }
+            tokio::select! { _ = self.cancellation.cancelled() => Err(Error::cancelled()), result = execution => result }
         };
+        if let Some(events) = &self.usage_events {
+            if let Some(frame) = change.into_inner().unwrap() {
+                if let Err(error) = events.try_usage(frame) { tracing::warn!(code=%error.code, "File usage frame delivery unavailable"); }
+            }
+            let mcp = prepared.definition.as_ref().and_then(SelectedTool::mcp_server).is_some();
+            let (outcome, error_class) = match &result {
+                Ok(value) if value["isError"] == true => {
+                    let class = if mcp { "mcp_error" }
+                        else if name == "Bash" && value["__haloSdkNativeUsageTimeout"] == true && self.tools.trusted_output_kind(prepared.definition.as_ref().unwrap(), value).is_some() { "timeout" }
+                        else { "tool_error" };
+                    ("failed", Some(class))
+                }
+                Ok(_) => ("succeeded", None),
+                Err(error) if error.is_abort() || self.cancellation.is_cancelled() => ("cancelled", Some("aborted")),
+                Err(error) => ("failed", Some(if mcp { "mcp_error" } else if error.code == "TIMEOUT" { "timeout" } else { "tool_error" })),
+            };
+            let observed_task = task.into_inner().unwrap();
+            self.record_outcome(prepared, started_at, outcome, error_class, observed_task.as_deref()).await;
+            *recorded = true;
+        }
         let mut result = match result {
             Ok(result) => {
                 let mut clean = json!({"content":result["content"]});
@@ -659,7 +759,8 @@ pub(super) mod tests {
     pub struct Events(pub Mutex<Vec<Value>>);
     #[async_trait]
     impl EventSink for Events {
-        async fn emit(&self, event: Value) -> Result<()> {
+        async fn emit(&self, event: Value) -> Result<()> { self.try_usage(event) }
+        fn try_usage(&self, event: Value) -> Result<()> {
             self.0.lock().unwrap().push(event);
             Ok(())
         }
@@ -679,6 +780,7 @@ pub(super) mod tests {
         let execution = Arc::new(Execution {
             options: Arc::new(options), definitions: tools.selected_tools(),
             harness: tools.resolved_harness(), tools, bridge, events: events.clone(),
+            usage_events: None, request_id: None,
             session_id: "test".into(), turn: 1, cancellation: CancellationToken::new(),
             context: Arc::new(super::super::tool_context_bridge::ToolContextBridge::new(Arc::new(Mutex::new(super::super::cost::CostTracker::new("test", 100000.0, json!({})))))),
             discovery: None, completed: Default::default(), denials: Default::default(),

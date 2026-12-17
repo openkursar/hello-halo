@@ -285,11 +285,10 @@ export interface FileChangeItem {
   type: 'fileChange'
   id?: string
   status?: string
-  /** Per-file changes; each carries a unified diff string. */
   changes?: Array<{
     path: string
-    kind?: string
-    /** Unified diff string. */
+    kind?: { type: 'add' | 'delete' } | { type: 'update'; move_path?: string | null }
+    /** Full contents for additions/deletions; unified diff for updates. */
     diff?: string
   }>
 }

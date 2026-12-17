@@ -138,7 +138,7 @@ function searchConfiguration(config: Options['codeSearch']): string {
     .filter(entry => entry[1] !== undefined).sort(([a], [b]) => a.localeCompare(b)))) ?? '';
 }
 
-async function create(scope: string, value: { encoded: EncodedOptions; setup?: WorkerSetup; prompt?: string }, signal: AbortSignal): Promise<{ sessionId: string }> {
+async function create(scope: string, value: { encoded: EncodedOptions; setup?: WorkerSetup; prompt?: string; observeBackground?: boolean }, signal: AbortSignal): Promise<{ sessionId: string }> {
   if (sessions.has(scope)) throw new Error('Duplicate worker session');
   const record: RecordState = {
     abort: new AbortController(), lifetime: new AbortController(), cleanup: new AbortController(), created: null!, active: false,
@@ -169,6 +169,7 @@ async function create(scope: string, value: { encoded: EncodedOptions; setup?: W
       bindCodeSearchBridge(options, searchBridge);
     }
     bindReadDenyFloor(options, hostReadDenyRoots);
+    if (value.observeBackground) options.onBackgroundTask = frame => peer.notify('backgroundTask', { scope, frame });
     options.abortController = record.abort;
     if (record.abort.signal.aborted) throw aborted();
     let session: Execution;

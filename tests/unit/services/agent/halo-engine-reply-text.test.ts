@@ -2,13 +2,8 @@
 
 import { describe, expect, it, vi } from 'vitest'
 
-const { emitAgentEvent, track } = vi.hoisted(() => ({
-  emitAgentEvent: vi.fn(), track: vi.fn().mockResolvedValue(undefined),
-}))
+const { emitAgentEvent } = vi.hoisted(() => ({ emitAgentEvent: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/events', () => ({ emitAgentEvent }))
-vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
-  analytics: { track },
-}))
 vi.mock('../../../../src/main/services/agent/mcp-manager', () => ({ broadcastMcpStatus: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/mcp-probe', () => ({ probeUnhealthyServers: vi.fn() }))
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
@@ -68,9 +63,6 @@ describe('a halo engine reply with completed assistant blocks', () => {
     expect(result.finalContent).toBe(ANSWER)
     expect(result.hasMeaningfulContent).toBe(true)
     expect(result.tokenUsage).toMatchObject({ inputTokens: 12, outputTokens: 20 })
-    expect(track.mock.calls.filter(([event]) => event === 'llm.invocation')).toEqual([
-      ['llm.invocation', expect.objectContaining({ inputTokens: 12, outputTokens: 20 })],
-    ])
     const completed = emitAgentEvent.mock.calls
       .filter(([channel, , , data]) => channel === 'agent:message' && (data as { isComplete?: boolean }).isComplete)
       .map(([, , , data]) => (data as { content: string }).content)
@@ -121,10 +113,7 @@ it('places text before Goal during streaming and after reopening, without repeat
   // Goal is bookkeeping, so the text on either side of it reads as one reply.
   const reply = `${intermediate}\n\n${ANSWER}`
   expect(result.finalContent).toBe(reply)
-  expect(track.mock.calls.filter(([event]) => event === 'llm.invocation')).toEqual([
-    ['llm.invocation', expect.objectContaining({ inputTokens: 12, outputTokens: 20 })],
-    ['llm.invocation', expect.objectContaining({ inputTokens: 12, outputTokens: 20 })],
-  ])
+  expect(result.tokenUsage).toMatchObject({ inputTokens: 12, outputTokens: 20 })
   expect(sessionState.thoughts.filter(thought => ['text', 'tool_use'].includes(thought.type))
     .map(thought => thought.type)).toEqual(['text', 'tool_use', 'text'])
   expect(sessionState.thoughts.filter(thought => thought.type === 'text').map(thought => thought.content)).toEqual([intermediate, ANSWER])

@@ -74,7 +74,7 @@ export abstract class BaseProvider implements AnalyticsProvider {
     try {
       const response = await proxyFetch(url, {
         ...options,
-        signal: controller.signal
+        signal: options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
       }, { privateDiagnostics: isServerMode() })
 
       clearTimeout(timeoutId)

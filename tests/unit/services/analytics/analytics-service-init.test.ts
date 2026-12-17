@@ -13,6 +13,9 @@
 import { describe, it, expect, vi } from 'vitest'
 
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: true } }))
+vi.mock('electron', () => ({ app: { getAppPath: () => import.meta.dirname } }))
+vi.mock('../../../../src/main/foundation/config.service', () => ({ getConfig: vi.fn(), saveConfig: vi.fn() }))
+vi.mock('../../../../src/main/services/proxy-fetch', () => ({ proxyFetch: vi.fn() }))
 
 import { analytics } from '../../../../src/main/services/analytics/analytics.service'
 

@@ -582,7 +582,7 @@ export function TeamSessionChat({
             {(loadState !== 'error' || messages.length > 0) && (renderMessages ? renderMessages(visibleMessages, hasStreaming ? thoughts : [], latestReply?.id) : visibleMessages.map((message, index) => (
               <div key={message.clientKey ?? message.id} className={transcriptRowClass(message)}>
                 {showsTimeLabel(message, previousDrawn(visibleMessages, index)) && <TranscriptTimeLabel timestamp={message.timestamp} />}
-                <MessageRow message={message} hideBrowserLiveView hideTerminalOpen endingShownBelow={interruptedNoticeShown && message === latestReply}
+                <MessageRow message={message} usageConversationId={epochId ? conversationId : undefined} hideBrowserLiveView hideTerminalOpen endingShownBelow={interruptedNoticeShown && message === latestReply}
                   streamedThoughts={message.id === latestReplyId ? streamedThoughts : undefined} />
               </div>
             )))}

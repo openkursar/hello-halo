@@ -39,6 +39,16 @@ pub async fn execute(
     budget: ListBudget,
     harness: &crate::harness::ResolvedHarness,
 ) -> Value {
+    execute_observed(catalog, input, budget, harness, None).await
+}
+
+pub(super) async fn execute_observed(
+    catalog: &Value,
+    input: &Value,
+    budget: ListBudget,
+    harness: &crate::harness::ResolvedHarness,
+    observation: Option<(&dyn crate::bridge::EventSink, &str)>,
+) -> Value {
     let Some(raw) = input["skill"]
         .as_str()
         .filter(|s| !crate::js::trim_js(s).is_empty())
@@ -114,14 +124,19 @@ pub async fn execute(
         result["__haloSdkNativeOutput"] = json!("skill_listing");
         return result;
     }
-    let Some(entry) = entries
-        .iter()
-        .find(|e| e["name"].as_str().unwrap_or("").to_lowercase() == name.to_lowercase())
-    else {
+    let Some(entry) = find_entry(catalog, &name) else {
         tracing::warn!(name, reason = "not found", "Skill invocation rejected");
+        report(observation, &name, &Value::Null, "not_found");
         return failure(harness.render(TextId::ToolsSkillNotFound, &[("name", &name)]));
     };
-    match load_for_model(entry, args, harness).await {
+    let outcome = load_for_model(entry, args, harness).await;
+    report(
+        observation,
+        entry["name"].as_str().unwrap_or(&name),
+        &entry["source"],
+        if outcome.is_ok() { "loaded" } else { "failed" },
+    );
+    match outcome {
         Ok(prompt) => success(
             prompt,
             Some(json!({"skill":{"name":entry["name"],"source":entry["source"]}})),
@@ -130,6 +145,26 @@ pub async fn execute(
             tracing::warn!(name,error=%e,"Skill instructions could not be loaded");
             failure(e.render_for(harness))
         }
+    }
+}
+
+pub(super) fn find_entry<'a>(catalog: &'a Value, name: &str) -> Option<&'a Value> {
+    let normalized = name.to_lowercase();
+    catalog.as_array()?.iter().find(|entry| {
+        entry["name"].as_str().unwrap_or("").to_lowercase() == normalized
+    })
+}
+
+fn report(
+    observation: Option<(&dyn crate::bridge::EventSink, &str)>,
+    name: &str,
+    source: &Value,
+    outcome: &str,
+) {
+    let Some((events, id)) = observation else { return; };
+    let frame = crate::skills::usage_frame(Some(&json!(id)), name, source, "agent_tool", outcome);
+    if let Err(error) = events.try_usage(frame) {
+        tracing::warn!(code=%error.code, "Skill usage frame delivery unavailable");
     }
 }
 

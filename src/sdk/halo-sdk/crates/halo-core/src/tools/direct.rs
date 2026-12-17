@@ -150,11 +150,11 @@ impl DirectToolOwner {
             }
             "Bash" => {
                 self.shell(&context, bridge.resource_activity())
-                    .execute_external(&input, ctx, &context, background)
+                    .execute_external(&input, ctx, &context, background, false)
                     .await
             }
             "TaskOutput" | "TaskStop" => {
-                shell_external::task(&implementation, &input, &ctx, background).await?
+                shell_external::task(&implementation, &input, &ctx, background, None).await?
             }
             "Glob" => search::glob(&input, &ctx, &file::deny_roots(&context)).await,
             "Grep" => {

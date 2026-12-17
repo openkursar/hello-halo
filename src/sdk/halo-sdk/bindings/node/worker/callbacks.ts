@@ -25,7 +25,7 @@ export class HostCallbacks {
     if (options.provider || options.customTools?.length) {
       throw new TypeError('Use providerConfig for a standard worker provider, or a worker setup module for custom providers and tools');
     }
-    const { abortController: _abort, mcpServers, ...plain } = options;
+    const { abortController: _abort, onBackgroundTask: _observeBackground, mcpServers, ...plain } = options;
     const servers: Record<string, unknown> = {};
     const mcpTools: EncodedOptions['mcpTools'] = [];
     for (const [name, config] of Object.entries(mcpServers ?? {})) {

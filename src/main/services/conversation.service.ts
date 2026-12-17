@@ -1320,7 +1320,9 @@ export function saveConversationEngineBinding(spaceId: string, conversationId: s
 /** The readable conversation record; thoughts remain in the separate thoughts file. */
 export function resolveConversationTranscriptPath(spaceId: string, conversationId: string): string | undefined {
   if (conversationId.includes('..')) return undefined
-  const file = join(getConversationsDir(spaceId), `${conversationId}.json`)
+  const space = getSpace(spaceId)
+  if (!space) return undefined
+  const file = join(conversationsDirOf(space), `${conversationId}.json`)
   return existsSync(file) ? file : undefined
 }
 

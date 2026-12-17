@@ -518,7 +518,7 @@ describe('queryLoop — abort handling', () => {
     ]);
   });
 
-  it('settles cancellation during compaction without replacing history', async () => {
+  it.each([false, true])('settles cancellation during compaction without replacing history (usage: %s)', async usageEvents => {
     const controller = new AbortController();
     let started!: () => void;
     const ready = new Promise<void>(resolve => { started = resolve; });
@@ -538,12 +538,14 @@ describe('queryLoop — abort handling', () => {
     }));
     const onHistoryCompacted = vi.fn();
     const history: Message[] = Array.from({ length: 20 }, (_, index) => ({ role: index % 2 ? 'assistant' : 'user', content: 'Saved history '.repeat(100) }));
-    const pending = drain(queryLoop(makeConfig({ contextWindow: 4096, maxTokens: 512, systemPrompt: 'Fixture.', abortSignal: controller.signal, thinking: { type: 'adaptive' }, effort: 'low' }), provider, [], history, { onHistoryCompacted }));
+    const pending = drain(queryLoop(makeConfig({ usageEvents, contextWindow: 4096, maxTokens: 512, systemPrompt: 'Fixture.', abortSignal: controller.signal, thinking: { type: 'adaptive' }, effort: 'low' }), provider, [], history, { onHistoryCompacted }));
     await ready;
     controller.abort();
     const messages = await pending;
     expect(provider.createMessage).toHaveBeenCalledOnce();
     expect(onHistoryCompacted).not.toHaveBeenCalled();
+    const receipts = messages.filter(message => message.type === 'system' && message.subtype === 'request_attempt');
+    expect(receipts).toMatchObject(usageEvents ? [{ purpose: 'compaction', outcome: 'cancelled' }] : []);
     expect(messages.filter(message => message.type === 'result')).toEqual([
       expect.objectContaining({ subtype: 'error_during_execution', num_turns: 0, usage: expect.objectContaining({ input_tokens: 0 }) }),
     ]);

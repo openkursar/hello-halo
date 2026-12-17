@@ -60,6 +60,37 @@ function sampleRun(): StoredEvent[] {
   ]
 }
 
+describe('recorded context at reply completion', () => {
+  const call = (model: string, input?: number): StoredEvent => ({ ...assistant([text('answer')], 2),
+    message: { model, content: [text('answer')], usage: { input_tokens: input, output_tokens: 9, cache_read_input_tokens: input ? 3 : 0 } } })
+  const end = { ...result('answer', 3), usage: { input_tokens: 99000 }, total_cost_usd: 0.25,
+    modelUsage: { first: { inputTokens: 92000, contextWindow: 64000 }, last: { inputTokens: 7000, contextWindow: 98000 } } }
+  const usage = { inputTokens: 41, outputTokens: 9, cacheReadTokens: 3, cacheCreationTokens: 0, contextWindow: 98000, totalCostUsd: 0.25 }
+
+  it('recovers only the last root call and its own recorded window across models, not the turn total', () => {
+    const rows = convertEventsToMessages([call('first', 1800), call('last', 41),
+      { ...call('first', 300), parent_tool_use_id: 'child' }, call('<synthetic>', 32000), end])
+    expect(rows).toHaveLength(1)
+    expect(rows[0].tokenUsage).toEqual(usage)
+  })
+
+  it('does not borrow the previous call, another model window, a previous turn or an explicitly absent live reading', () => {
+    for (const events of [[call('last', 41), call('last'), end], [call('absent', 41), end],
+      [call('last', 41), end, { _ts: ts(4), type: 'system', subtype: 'init' }, result('new', 5)],
+      [call('last', 41), { ...end, _contextUsage: null }], [end]]) {
+      expect(convertEventsToMessages(events).at(-1)?.tokenUsage).toBeUndefined()
+    }
+  })
+
+  it('attaches the reading to the reply, not an interleaved push or a new message', () => {
+    const rows = convertEventsToMessages([call('last', 41), { _ts: ts(3), type: 'push', message: { content: 'notice' } },
+      { ...result('answer', 4), _contextUsage: usage }])
+    expect(rows.map(row => [row.content, row.tokenUsage])).toEqual([['answer', usage], ['notice', undefined]])
+    const stopped = convertEventsToMessages([call('last', 41), { _ts: ts(4), type: 'reply_ending', ending: 'stopped', _contextUsage: usage }])
+    expect(stopped[0]).toMatchObject({ tokenUsage: usage, metadata: { ending: 'stopped' } })
+  })
+})
+
 describe('partial turn checkpoints', () => {
   const checkpoint = (content: string, n: number): StoredEvent => ({
     _ts: ts(n), type: 'turn_snapshot', content,

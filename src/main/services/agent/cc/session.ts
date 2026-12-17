@@ -7,6 +7,7 @@ import { hostSystemPromptText } from '../system-prompt'
 import type { SdkMcpBridge } from '../mcp/sdk-bridge'
 import { buildCcArguments, prepareMcpServers, type CcOptions } from './options'
 import { createNativeSkillPolicy } from './skill-policy'
+import { observeClaudeTools } from './usage-hooks'
 
 interface PendingControl {
   resolve: (value: any) => void
@@ -59,6 +60,7 @@ export class CcSession {
   }
 
   constructor(private readonly options: CcOptions, private readonly launch: CcRuntimeLaunch) {
+    if (typeof options.observeEngineUsage === 'function') observeClaudeTools(options, options.observeEngineUsage)
     this.query = {
       transport: {
         isReady: () => !!this.child && !this.closed && !this.ended && !this.failure,

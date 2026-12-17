@@ -9,7 +9,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConversationReminder } from '../../../../src/main/apps/runtime/reminders'
 
 const env = vi.hoisted(() => ({
-  app: null as null | { id: string; spaceId: string; status: string },
+  app: null as null | { id: string; spaceId: string; status: string; spec: { name: string } },
+  startDelivery: vi.fn(),
   busy: new Set<string>(),
   listeners: new Set<(conversationId: string) => void>(),
   sessions: new Map<string, { instanceId: string; chatId: string; displayName: string; customName?: string }>(),
@@ -42,6 +43,7 @@ vi.mock('../../../../src/main/apps/runtime/im-channels', () => ({
 vi.mock('../../../../src/main/apps/runtime/im-channels/file-send-resolve', () => ({ resolveImFileSend: () => undefined }))
 vi.mock('../../../../src/main/apps/runtime/im-permission-registry', () => ({ setImPermissionContext: env.setPermission }))
 vi.mock('../../../../src/main/services/space.service', () => ({ getSpaceDir: () => '/work' }))
+vi.mock('../../../../src/main/services/usage', () => ({ startUsageDelivery: env.startDelivery }))
 // What a chat is told of a refused local connection is im-error-reply.test's.
 vi.mock('../../../../src/main/services/agent', () => ({ isRefusedLocalConnection: () => false, isEngineSetupError: () => false }))
 
@@ -76,7 +78,8 @@ const sent = () => env.send.mock.calls.map(call => call[0])
 
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
-  env.app = { id: APP, spaceId: 'space-1', status: 'active' }
+  env.app = { id: APP, spaceId: 'space-1', status: 'active', spec: { name: 'Reminder fixture' } }
+  env.startDelivery.mockClear()
   env.busy.clear()
   env.listeners.clear()
   env.sessions.clear()
@@ -176,7 +179,9 @@ describe('deliverReminder', () => {
     request.onMessageAccepted()
     expect(env.setPermission).toHaveBeenCalledWith(conversationId, request.imPermission)
 
-    request.onReply('Time is up!')
+    const deliveryKey = {}
+    request.onReply('Time is up!', undefined, deliveryKey)
+    expect(env.startDelivery.mock.calls[0][2]).toBe(deliveryKey)
     request.onReply('   ')
     expect(pushToChat).toHaveBeenCalledTimes(1)
     expect(pushToChat).toHaveBeenCalledWith('g-1', 'Time is up!', 'group')
@@ -204,6 +209,7 @@ describe('deliverReminder', () => {
       await settle()
     }
 
+    expect(env.startDelivery.mock.calls.map(call => call[2])).toEqual([null, null])
     expect(pushToChat.mock.calls.map(([chatId, text, chatType]) => [chatId, text, chatType])).toEqual([
       ['g-1', withTurnEndingNote('', { kind: 'interrupted' }), 'group'],
       ['g-1', "⚠️ Error: 429 Too Many Requests (quota file '<local path>')", 'group'],

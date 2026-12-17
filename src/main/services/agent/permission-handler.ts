@@ -20,6 +20,7 @@ import { emitAgentEvent } from './events'
 import { isSpaceUnderMaintenance } from './space-maintenance'
 import { parseAppChatKey, parseNativeChatKey, parseTeamSessionKey } from '../../../shared/apps/im-keys'
 import { trackDigitalHumanCommunication } from '../analytics/team-events'
+import { observeSdkWait } from './sdk-frame-observer'
 
 // ============================================
 // Types
@@ -316,6 +317,7 @@ export function createCanUseTool(deps?: CanUseToolDeps): CanUseToolFn {
       }
     } finally {
       removeAbortListener?.()
+      observeSdkWait(conversationId, id, 'ask_user', startedAt)
     }
   }
 }

@@ -352,7 +352,8 @@ describe('TeamService', () => {
 
     it('retains completed history after failed deletion and retries every scope before publishing dissolution', async () => {
       const events: string[] = []
-      const f = buildService({ onOfficeDissolved: () => { events.push('dissolved') } })
+      const onTeamDeleted = vi.fn()
+      const f = buildService({ onTeamDeleted, onOfficeDissolved: () => { events.push('dissolved') } })
       try {
         const team = await f.service.createTeam(manualInput({ members: [] }))
         for (const id of ['first', 'second']) f.store.insertEpoch({ id, teamId: team.id, lifecycle: 'run', startedAt: 1, endedAt: null, endReason: null, summary: null })
@@ -366,7 +367,9 @@ describe('TeamService', () => {
         expect(f.store.getTeamById(team.id)).not.toBeNull()
         expect(f.runtime.closeEpochResources).toHaveBeenCalledTimes(2)
         expect(events).toEqual([])
+        expect(onTeamDeleted).not.toHaveBeenCalled()
         await f.service.dissolveTeam(team.id)
+        expect(onTeamDeleted).toHaveBeenCalledWith(team.id)
         expect(f.runtime.closeEpochResources).toHaveBeenCalledTimes(4)
         expect(events).toEqual(['dissolved'])
         expect(f.store.getTeamById(team.id)).toBeNull()

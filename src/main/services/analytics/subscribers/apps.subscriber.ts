@@ -7,8 +7,7 @@
  *
  * Contract:
  *   - `app.installed` / `app.uninstalled` come from AppManagerService
- *   - `app.run.started` / `app.run.completed` / `app.run.failed` come from
- *     AppRuntimeService
+ *   - `app.run.*` comes from AppRuntimeService, including startup catch-up.
  *
  * All properties forwarded here are structural identifiers (ids, specIds,
  * statuses, timestamps, durations). No user content, no prompts, no file
@@ -20,12 +19,51 @@
 import type { AppManagerService, InstalledApp } from '../../../apps/manager'
 import type {
   AppRuntimeService,
+  RunCompletion,
   RunFinishedEvent,
   RunStartedEvent,
 } from '../../../apps/runtime/types'
 import { analytics } from '../analytics.service'
 import { AnalyticsEvents } from '../types'
-import { deriveErrorCode } from '../error-code'
+import { analyticsEventId } from '../event-id'
+
+// A run failure can be free-form model output. Only emit known codes, never a message fragment.
+function runErrorCode(message = ''): string {
+  if (/^ETIMEDOUT(?:[\s:]|$)/.test(message)) return 'ETIMEDOUT'
+  if (/^ECONNREFUSED(?:[\s:]|$)/.test(message)) return 'ECONNREFUSED'
+  if (/^ENOTFOUND(?:[\s:]|$)/.test(message)) return 'ENOTFOUND'
+  return 'unknown'
+}
+
+function runIdentity(run: RunStartedEvent | RunCompletion, specId?: string) {
+  return {
+    appId: run.appId,
+    specId,
+    runId: run.runId,
+    activityId: `run:${run.runId}`,
+    trigger: run.triggerType,
+    startedAt: run.startedAt,
+  }
+}
+
+export function trackRunCompletion(run: RunCompletion | RunFinishedEvent, specId: string | undefined, source: 'live' | 'replay'): void {
+  const status = run.stopped ? 'cancelled' : run.status
+  if (status === 'waiting_user') return
+  const name = source === 'replay' ? AnalyticsEvents.APP_RUN_REPLAY
+    : status === 'cancelled' ? AnalyticsEvents.APP_RUN_CANCELLED
+    : status === 'error' ? AnalyticsEvents.APP_RUN_FAILED
+    : AnalyticsEvents.APP_RUN_COMPLETED
+
+  void analytics.track(name, {
+    ...runIdentity(run, specId),
+    // A continuation reuses its run ID. Only the latest finish is retained for replay.
+    eventId: analyticsEventId('app.run.finished', run.appId, run.runId, run.finishedAt),
+    status,
+    durationMs: run.durationMs,
+    finishedAt: run.finishedAt,
+    ...(status === 'error' ? { errorCode: runErrorCode(run.errorMessage) } : {}),
+  })
+}
 
 /** Unsubscribe functions returned by the two services, stored for cleanup. */
 type Unsub = () => void
@@ -71,47 +109,16 @@ export function installAppsSubscribers(
 
   unsubscribers.push(
     runtime.onRunStarted((evt: RunStartedEvent) => {
-      // Reverse-lookup specId so the backend can label runs even when the
-      // event payload doesn't carry it directly. The optional chain guards
-      // the tiny race where an uninstall completes between RunStarted/Finished
-      // and this subscriber — losing specId is fine, the appId stays the
-      // aggregation key. specId is gated by SENSITIVE_KEYS at sanitize time,
-      // so open-source builds drop it before transmission.
-      const specId = appManager.getApp(evt.appId)?.specId
       void analytics.track(AnalyticsEvents.APP_RUN_STARTED, {
-        appId: evt.appId,
-        specId,
-        runId: evt.runId,
-        trigger: evt.triggerType,
+        ...runIdentity(evt, appManager.getApp(evt.appId)?.specId),
+        eventId: analyticsEventId(AnalyticsEvents.APP_RUN_STARTED, evt.appId, evt.runId, evt.startedAt),
       })
     })
   )
 
   unsubscribers.push(
-    runtime.onRunFinished((evt: RunFinishedEvent) => {
-      // Split the event into two telemetry names so dashboards can filter
-      // failures without an additional status predicate.
-      const eventName =
-        evt.status === 'error'
-          ? AnalyticsEvents.APP_RUN_FAILED
-          : AnalyticsEvents.APP_RUN_COMPLETED
-
-      const specId = appManager.getApp(evt.appId)?.specId
-      void analytics.track(eventName, {
-        appId: evt.appId,
-        specId,
-        runId: evt.runId,
-        trigger: evt.triggerType,
-        status: evt.status,
-        durationMs: evt.durationMs,
-        tokensUsed: evt.tokensUsed,
-        // Only include errorCode on failures. Keep it to a short identifier;
-        // the detailed message is never forwarded.
-        errorCode:
-          evt.status === 'error' && evt.errorMessage
-            ? deriveErrorCode(evt.errorMessage)
-            : undefined,
-      })
+    runtime.onRunFinished(evt => {
+      trackRunCompletion(evt, appManager.getApp(evt.appId)?.specId, 'live')
     })
   )
 

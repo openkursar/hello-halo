@@ -27,7 +27,7 @@ interface AppState {
   view: AppView
   returnTo: AppView | null
   /** A place in Settings to open on its next visit; consumed there. */
-  settingsFocus: 'claude-code' | 'codex' | 'proxy' | 'work-mailbox' | 'team-turn-timeout' | null
+  settingsFocus: 'claude-code' | 'codex' | 'proxy' | 'work-mailbox' | 'team-turn-timeout' | 'usage' | null
   isLoading: boolean
   error: string | null
 

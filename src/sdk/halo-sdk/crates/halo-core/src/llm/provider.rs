@@ -3,6 +3,7 @@ use super::{
     openai_request,
     openai_stream::{self, OpenAiStream},
     transport::{AttemptClient, ProviderTransport},
+    usage::{Attempt, RequestUsage, UsageSchema},
 };
 use crate::{
     bridge::HostBridge,
@@ -166,6 +167,14 @@ impl Provider {
         request: Value,
         cancellation: CancellationToken,
     ) -> Result<ProviderStream> {
+        self.stream_observed(request, cancellation, None).await
+    }
+    pub(crate) async fn stream_observed(
+        &self,
+        request: Value,
+        cancellation: CancellationToken,
+        usage: Option<Arc<RequestUsage>>,
+    ) -> Result<ProviderStream> {
         let tools = request["tools"].as_array().cloned().unwrap_or_default();
         let configuration = self.configuration.as_ref().unwrap();
         let harness = configuration.resolve(request["model"].as_str().unwrap_or(""));
@@ -184,26 +193,34 @@ impl Provider {
         };
         let inner = match &self.kind {
             ProviderKind::Anthropic(provider) => {
-                RawProviderStream::Anthropic(provider.stream(request, cancellation).await?)
+                RawProviderStream::Anthropic(provider.stream_observed(request, cancellation, usage).await?)
             }
             ProviderKind::OpenAi { config, http } => {
-                RawProviderStream::OpenAi(OpenAiStream::with_http(
+                RawProviderStream::OpenAi(OpenAiStream::with_usage(
                     config.clone(),
                     request,
                     http.clone(),
                     cancellation,
                     &harness,
+                    usage,
                 )?)
             }
             ProviderKind::Custom(bridge) => {
-                let id = bridge
-                    .call("provider.start", request, &cancellation)
-                    .await?;
+                if cancellation.is_cancelled() { return Err(Error::cancelled()); }
+                let receipt = usage.as_ref().map(|usage| usage.start(&configuration.inner_id, &request, UsageSchema::Custom, None, &cancellation));
+                let id = match bridge.call("provider.start", request, &cancellation).await {
+                    Ok(id) => id,
+                    Err(error) => {
+                        if let Some(receipt) = receipt { receipt.finish(Err(&error)).await; }
+                        return Err(error);
+                    }
+                };
                 RawProviderStream::Custom {
                     bridge: bridge.clone(),
                     id,
                     cancellation,
                     done: false,
+                    receipt,
                 }
             }
         };
@@ -214,6 +231,11 @@ impl Provider {
         })
     }
     pub async fn complete(&self, request: Value, cancellation: CancellationToken) -> Result<Value> {
+        self.complete_observed(request, cancellation, None).await
+    }
+    pub(crate) async fn complete_observed(
+        &self, request: Value, cancellation: CancellationToken, usage: Option<Arc<RequestUsage>>,
+    ) -> Result<Value> {
         let tools = request["tools"].as_array().cloned().unwrap_or_default();
         let configuration = self.configuration.as_ref().unwrap();
         let harness = configuration.resolve(request["model"].as_str().unwrap_or(""));
@@ -230,7 +252,7 @@ impl Provider {
         } else {
             request
         };
-        let response = self.complete_raw(request, cancellation, &harness).await?;
+        let response = self.complete_raw(request, cancellation, &harness, usage).await?;
         if let Some((_, harness)) = adapter {
             super::tool_calling::adapt_response(response, &tools, &harness)
         } else {
@@ -242,11 +264,12 @@ impl Provider {
         request: Value,
         cancellation: CancellationToken,
         harness: &crate::harness::ResolvedHarness,
+        usage: Option<Arc<RequestUsage>>,
     ) -> Result<Value> {
         match &self.kind {
             ProviderKind::Anthropic(provider) => {
                 let model = provider.resolve_model(&request)?;
-                let mut stream = provider.stream(request, cancellation).await?;
+                let mut stream = provider.stream_observed(request, cancellation, usage).await?;
                 let mut collector = super::anthropic_response::ResponseCollector::new(model);
                 let outcome = async {
                     while let Some(event) = stream.next().await? {
@@ -259,19 +282,17 @@ impl Provider {
                 outcome
             }
             ProviderKind::OpenAi { config, http } => {
-                openai_stream::complete_with_http(
-                    config,
-                    &request,
-                    http,
-                    &cancellation,
-                    harness,
-                )
-                .await
+                openai_stream::complete_observed(config, &request, http, &cancellation, harness, usage.as_deref()).await
             }
             ProviderKind::Custom(bridge) => {
-                bridge
-                    .call("provider.complete", request, &cancellation)
-                    .await
+                if cancellation.is_cancelled() { return Err(Error::cancelled()); }
+                let receipt = usage.as_ref().map(|usage| usage.start(&self.configuration.as_ref().unwrap().inner_id, &request, UsageSchema::Custom, None, &cancellation));
+                let outcome = bridge.call("provider.complete", request, &cancellation).await;
+                if let Some(mut receipt) = receipt {
+                    if let Ok(response) = &outcome { receipt.complete_response(response); }
+                    receipt.finish(outcome.as_ref().map(|_| ())).await;
+                }
+                outcome
             }
         }
     }
@@ -316,6 +337,7 @@ enum RawProviderStream {
         id: Value,
         cancellation: CancellationToken,
         done: bool,
+        receipt: Option<Attempt>,
     },
 }
 impl ProviderStream {
@@ -347,18 +369,26 @@ impl RawProviderStream {
                 id,
                 cancellation,
                 done,
+                receipt,
             } => {
-                if *done {
-                    return Ok(None);
-                }
-                let result = bridge
-                    .call("provider.next", json!({"streamId":id}), cancellation)
-                    .await?;
-                if result["done"] == true {
-                    *done = true;
-                    Ok(None)
-                } else {
-                    Ok(result.get("value").cloned())
+                if *done { return Ok(None); }
+                let next = bridge.call("provider.next", json!({"streamId":id}), cancellation).await;
+                match next {
+                    Ok(result) if result["done"] == true => {
+                        *done = true;
+                        if let Some(receipt) = receipt.take() { receipt.finish(Ok(())).await; }
+                        Ok(None)
+                    }
+                    Ok(result) => {
+                        if let Some(receipt) = receipt {
+                            receipt.custom(&result["value"]);
+                        }
+                        Ok(result.get("value").cloned())
+                    }
+                    Err(error) => {
+                        if let Some(receipt) = receipt.take() { receipt.finish(Err(&error)).await; }
+                        Err(error)
+                    }
                 }
             }
         }
@@ -372,7 +402,9 @@ impl RawProviderStream {
                 id,
                 done,
                 cancellation,
+                receipt,
             } => {
+                if let Some(receipt) = receipt.take() { receipt.finish(Err(&Error::cancelled())).await; }
                 if !*done {
                     *done = true;
                     let cancelled = cancellation.is_cancelled();

@@ -6,6 +6,8 @@ export interface SkillMetadata {
 export type SkillSource = {
     kind: 'file';
     path: string;
+    /** Explicit source provenance for opt-in usage observations. */
+    scope?: 'global' | 'space' | 'plugin' | 'unknown';
 } | {
     kind: 'builtin';
     name: string;

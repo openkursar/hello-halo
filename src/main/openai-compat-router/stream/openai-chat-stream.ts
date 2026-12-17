@@ -12,6 +12,7 @@ import {
 } from './base-stream-handler'
 import { safeJsonParse } from '../utils'
 import { normalizeOpenAIUsage } from '../converters/response/usage'
+import type { UsageDispatch } from '../server/usage-dispatch'
 import type { OpenAIChatChunk, OpenAIChatAnnotation, AnthropicStopReason } from '../types'
 
 export class OpenAIChatStreamHandler extends BaseStreamHandler {
@@ -28,6 +29,7 @@ export class OpenAIChatStreamHandler extends BaseStreamHandler {
    */
   async processStream(stream: unknown): Promise<void> {
     if (!stream) {
+      this.dispatch?.fail('empty_stream')
       this.writer.sendError(502, 'api_error', 'Empty stream from provider')
       return
     }
@@ -82,6 +84,9 @@ export class OpenAIChatStreamHandler extends BaseStreamHandler {
       return
     }
 
+    if (this.dispatch && (chunk.usage || (chunk.model && chunk.model !== this.state.model))) {
+      this.dispatch.observe(chunk.model, chunk.usage)
+    }
     // Update model if provided
     if (chunk.model) {
       this.updateModel(chunk.model)
@@ -267,8 +272,9 @@ export async function streamOpenAIChatToAnthropic(
   res: ExpressResponse,
   model?: string,
   debug = false,
-  estimateInputTokens?: () => Promise<number>
+  estimateInputTokens?: () => Promise<number>,
+  dispatch?: UsageDispatch
 ): Promise<void> {
-  const handler = new OpenAIChatStreamHandler(res, { model, debug, estimateInputTokens })
+  const handler = new OpenAIChatStreamHandler(res, { model, debug, estimateInputTokens, dispatch })
   await handler.processStream(stream)
 }

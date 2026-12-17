@@ -27,6 +27,8 @@ import type { ImSessionRegistry } from '../../../../src/main/apps/runtime/im-ses
 // Mocks (must be declared before importing dispatch-inbound)
 // ============================================
 
+vi.mock('../../../../src/main/services/usage', () => ({ startUsageDelivery: vi.fn(), observeUsageInput: vi.fn() }))
+
 const callOrder: string[] = []
 
 const { resolveInboundIdentity } = vi.hoisted(() => ({

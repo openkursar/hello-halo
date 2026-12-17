@@ -22,6 +22,8 @@ import { getUpstreamError } from './error-response'
 import { applyProviderAdapter, type AdapterContext } from './provider-adapters'
 import { deferInputTokensEstimate, fillResponseUsageFallback } from '../utils/usage-estimator'
 import { pickSessionAffinityHeaders, pickSessionId } from '../utils'
+import { PRIMARY_USAGE, stripUsageHeaders, type UsageDispatch, type UsageRequest } from './usage-dispatch'
+import { NativeUsageStream } from '../stream/native-usage-stream'
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000
 
@@ -65,6 +67,7 @@ async function fetchUpstream(
       headers['Authorization'] = `Bearer ${apiKey}`
     }
 
+    stripUsageHeaders(headers)
     return await proxyFetch(targetUrl, {
       method: 'POST',
       headers,
@@ -590,7 +593,7 @@ export async function handleResponsesRequest(
   codexRequest: CodexResponsesRequest,
   config: BackendConfig,
   res: ExpressResponse,
-  options: { debug?: boolean; timeoutMs?: number; sdkHeaders?: Record<string, string> } = {}
+  options: { debug?: boolean; timeoutMs?: number; sdkHeaders?: Record<string, string>; usageRequest?: UsageRequest } = {}
 ): Promise<void> {
   const { debug = false, timeoutMs = DEFAULT_TIMEOUT_MS, sdkHeaders } = options
   const { url: backendUrl, key: apiKey, headers: customHeaders, apiType: configApiType, adapterId } = config
@@ -725,7 +728,7 @@ export async function handleResponsesRequest(
     originalRequest: requestToSend, sessionId: pickSessionId(sdkHeaders),
     codexModelCapabilities: config.codexModelCapabilities
   }
-  applyProviderAdapter(backendUrl, openaiRequest as unknown as Record<string, unknown>, requestHeaders, adapterId, adapterContext)
+  const adapter = applyProviderAdapter(backendUrl, openaiRequest as unknown as Record<string, unknown>, requestHeaders, adapterId, adapterContext)
 
   console.log(`[CodexResponsesHandler] Proxy ${apiType} -> ${backendUrl} stream=${codexRequest.stream === true}`)
 
@@ -761,8 +764,11 @@ export async function handleResponsesRequest(
     console.warn('[CodexResponsesHandler][raw] failed to dump outbound:', logErr)
   }
 
+  const lane = options.usageRequest?.lane(res)
+  const dispatch = lane?.start(config, 'openai', openaiRequest.model, adapter?.id ?? apiType, 'internal')
   try {
     const upstreamResp = await fetchUpstream(backendUrl, apiKey, openaiRequest, timeoutMs, undefined, requestHeaders, config.proxyGuard === true)
+    dispatch?.headers(upstreamResp)
     if (!upstreamResp.ok) {
       const errorText = await upstreamResp.text().catch(() => '')
       const { type, message } = getUpstreamError(upstreamResp.status, errorText, apiKey)
@@ -775,7 +781,7 @@ export async function handleResponsesRequest(
       res.setHeader('Connection', 'keep-alive')
 
       if (apiType === 'responses') {
-        await pipeNativeResponsesStream(upstreamResp.body, res, toolNamespaceMap)
+        await pipeNativeResponsesStream(upstreamResp.body, res, toolNamespaceMap, dispatch)
       } else {
         await streamOpenAIChatToAnthropic(
           upstreamResp.body,
@@ -783,22 +789,29 @@ export async function handleResponsesRequest(
           anthropicRequest.model,
           debug,
           deferInputTokensEstimate(anthropicRequest),
+          dispatch,
         )
       }
       return
     }
 
     const openaiResponse = await upstreamResp.json()
+    if (dispatch) dispatch.observe(openaiResponse?.model, openaiResponse?.usage)
     const anthropicResponse = apiType === 'responses'
       ? convertOpenAIResponsesToAnthropic(openaiResponse)
       : convertOpenAIChatToAnthropic(openaiResponse, anthropicRequest.model)
-    fillResponseUsageFallback(anthropicResponse, anthropicRequest)
+    dispatch?.normalized(PRIMARY_USAGE)
+    if (openaiResponse?.error || openaiResponse?.status === 'failed' || openaiResponse?.status === 'cancelled') dispatch?.fail('response_error')
+    fillResponseUsageFallback(anthropicResponse, anthropicRequest, dispatch)
     res.json(anthropicToCodexResponse(anthropicResponse, anthropicRequest.model, toolNamespaceMap))
   } catch (error: any) {
+    dispatch?.exception(error)
     const message = error?.message || String(error)
     // A client-error status, so the engine does not retry a refusal only the user can lift.
     if (parseProxyRequired(message)) return sendResponsesError(res, 403, 'proxy_required_error', message)
     return sendResponsesError(res, 500, 'api_error', message)
+  } finally {
+    lane?.finish()
   }
 }
 
@@ -806,13 +819,16 @@ async function pipeNativeResponsesStream(
   stream: ReadableStream<Uint8Array> | null,
   res: ExpressResponse,
   toolNamespaceMap: CodexToolNamespaceMap,
+  dispatch?: UsageDispatch,
 ): Promise<void> {
   if (!stream) {
+    dispatch?.fail('empty_stream')
     writeCodexSse(res, 'response.failed', { type: 'response.failed', response: { error: { message: 'Empty stream from provider' } } })
     res.end()
     return
   }
 
+  const usage = dispatch ? new NativeUsageStream(dispatch, 'responses') : undefined
   const decoder = new TextDecoder()
   let pending = ''
   const flushEvents = (): void => {
@@ -826,22 +842,26 @@ async function pipeNativeResponsesStream(
   try {
     await stream.pipeTo(new WritableStream({
       write(chunk) {
+        usage?.push(chunk)
         if (toolNamespaceMap.size === 0) { res.write(Buffer.from(chunk)); return }
         pending += decoder.decode(chunk, { stream: true })
         flushEvents()
       },
       close() {
+        usage?.finish()
         pending += decoder.decode()
         flushEvents()
         if (pending) res.write(restoreNativeToolNamespaces(pending, toolNamespaceMap))
         res.end()
       },
       abort(error) {
+        dispatch?.fail('stream_failure')
         writeCodexSse(res, 'response.failed', { type: 'response.failed', response: { error: { message: error?.message || String(error) } } })
         res.end()
       }
     }))
   } catch (error: any) {
+    dispatch?.fail('stream_failure')
     writeCodexSse(res, 'response.failed', { type: 'response.failed', response: { error: { message: error?.message || String(error) } } })
     res.end()
   }

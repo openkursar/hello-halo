@@ -1112,7 +1112,7 @@ export function registerAppsRoutes(app: Express, options: { assistant?: boolean 
       }
       const request = built.request
       const conversationId = request.conversationId
-      sendAppChatMessage(request).catch((error: unknown) => {
+      sendAppChatMessage({ ...request, usageChannel: 'remote_web' }).catch((error: unknown) => {
         const err = error as Error
         console.error(`[HTTP] POST /api/apps/:appId/chat/send background error:`, err.message)
       })

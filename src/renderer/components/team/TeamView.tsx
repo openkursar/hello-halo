@@ -1,7 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
-import { ArrowLeft, Info, Settings, Users, PanelLeft, UserPlus, Play, Pause, BookmarkPlus } from 'lucide-react'
+import { ArrowLeft, Info, Settings, Users, PanelLeft, UserPlus, Play, Pause, BookmarkPlus, BarChart3 } from 'lucide-react'
 import { type RosterMember, type TeamDetail } from '../../../shared/apps/team-types'
 import { useTeamStore, useTeamView, useSelectTeamTask } from '../../stores/team.store'
+import { openUsageDashboard } from '../../stores/usage.store'
 import { useAppsPageStore } from '../../stores/apps-page.store'
 import { usePeopleViewStore } from '../../stores/people-view.store'
 import { useAppsStore } from '../../stores/apps.store'
@@ -162,6 +163,7 @@ export function TeamView({ detail: teamDetail, onBack, spaceEntry = false }: { d
       {isEphemeral && <span className="hidden shrink-0 rounded-full border border-border px-2 py-0.5 text-[10px] text-muted-foreground sm:inline">{t('Temporary collaboration')}</span>}
       {isEphemeral && !detail.team.savedTeamId && <button disabled={saving} onClick={() => void saveTeam()} className="flex shrink-0 items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-primary hover:bg-secondary disabled:opacity-50"><BookmarkPlus size={13} aria-hidden="true" />{t('Keep this team')}</button>}
       {isEphemeral && detail.team.savedTeamId && <button onClick={() => void canvasLifecycle.openTeam(detail.team.savedTeamId!)} className="flex min-h-9 shrink-0 items-center gap-1 rounded-lg border border-border px-2.5 text-xs text-primary hover:bg-secondary"><BookmarkPlus size={13} aria-hidden="true" />{t('Open saved team')}</button>}
+      {!isEphemeral && <button type="button" title={t('Usage')} aria-label={t('Usage')} onClick={() => openUsageDashboard({ teamIds: [detail.team.id] }, detail.team.name)} className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg bg-secondary px-2 text-xs hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><BarChart3 size={14} aria-hidden="true" /><span className="hidden sm:inline">{t('Usage')}</span></button>}
       {taskSidebar && <button onClick={() => setDrawer('tasks')} aria-label={t('Tasks')} className="rounded-lg p-2 hover:bg-secondary lg:hidden"><PanelLeft size={17} /></button>}
       <button onClick={() => setDrawer('members')} aria-label={t('Members')} className="rounded-lg p-2 hover:bg-secondary xl:hidden"><Users size={17} /></button>
       {!roomOnly && <button onClick={() => { setSettingsMember(null); setDrawer('settings') }} aria-label={t('Team settings')} className="rounded-lg p-2 hover:bg-secondary"><Settings size={17} /></button>}

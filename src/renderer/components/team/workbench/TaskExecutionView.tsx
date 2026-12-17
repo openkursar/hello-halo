@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from '../../../i18n'
 import { api } from '../../../api'
 import type { Message } from '../../../types'
+import { buildTeamSessionKey } from '../../../../shared/apps/im-keys'
 import { MessageRow } from '../../chat/MessageRow'
 import { isUnfinishedReply, TeamTurnText } from '../../chat/TeamTurnNotice'
 import { readTeamTurnTimeoutMs } from '../../../../shared/reply-ending'
@@ -16,6 +17,7 @@ export function TaskExecutionView({ teamId, epochId, appId, spaceId, remote }: {
   teamId: string; epochId: string; appId: string; spaceId: string; remote: boolean
 }) {
   const { t } = useTranslation()
+  const usageConversationId = buildTeamSessionKey(appId, teamId, epochId)
   const state = useExecutionState(teamId, epochId, appId, remote)
   const browserTools = useBrowserToolCalls(state.thoughts)
   const [messages, setMessages] = useState<Message[]>([])
@@ -70,7 +72,7 @@ export function TaskExecutionView({ teamId, epochId, appId, spaceId, remote }: {
         <summary className="cursor-pointer text-xs"><span className="font-medium">{label}</span><TaskTimestamp value={turn.input?.timestamp ?? result?.timestamp} recordId={turn.id} format="datetime" className="ml-2 text-muted-foreground" />{preview && <span className="mt-2 block line-clamp-2 break-words leading-5 text-muted-foreground">{preview}</span>}</summary>
         {expanded.has(turn.id) && <div className="mt-3 min-w-0 space-y-3 border-t border-border pt-3 [overflow-wrap:anywhere]">
           {turn.input && <details className="rounded-lg bg-secondary/30 p-3"><summary className="cursor-pointer text-xs text-muted-foreground">{t('View original input')}</summary>{turn.inputs.map((input, index) => <p key={input.id} className={`mt-2 whitespace-pre-wrap text-xs leading-5 ${index > 0 ? 'border-t border-border-faint pt-2' : ''}`}>{input.content}</p>)}</details>}
-          {turn.outputs.map(message => <MessageRow key={message.id} message={message} hideBrowserLiveView hideTerminalOpen defaultThoughtsExpanded showOperations />)}
+          {turn.outputs.map(message => <MessageRow key={message.id} message={message} usageConversationId={usageConversationId} hideBrowserLiveView hideTerminalOpen defaultThoughtsExpanded showOperations />)}
         </div>}
       </details>
     })}

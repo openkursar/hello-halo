@@ -37,7 +37,9 @@ These types are exported from the SDK root. An explicit empty array provides no
 skills, including no bundled defaults. Omission preserves standalone discovery.
 Option resolution validates names, duplicate normalized names, metadata types,
 absolute file paths and known builtin sources, then copies and freezes the
-metadata. Invalid input rejects setup rather than recovering via discovery;
+metadata. A file source may declare `scope` for opt-in usage observation;
+unknown or omitted scopes are not attributed to an application-specific inventory.
+Invalid input rejects setup rather than recovering via discovery;
 validation does not read files or load bodies. The host owns source selection,
 conflict resolution and enablement; the SDK knows no host storage or product state.
 

@@ -58,6 +58,9 @@ import {
 } from '../../../src/main/services/agent/mcp-manager'
 import { getApiCredentials, getDbMcpServers } from '../../../src/main/services/agent/helpers'
 import { query } from '../../../src/main/services/agent/resolved-sdk'
+import { prepareSdkObservation, setSdkFrameObserver } from '../../../src/main/services/agent/sdk-frame-observer'
+import { createUsageCollector } from '../../../src/main/services/usage/collector'
+import type { UsageFact } from '../../../src/main/services/usage/facts'
 import type { ApiCredentials } from '../../../src/main/services/agent/types'
 
 describe('groupToolsByMcpServer', () => {
@@ -74,6 +77,10 @@ describe('groupToolsByMcpServer', () => {
       'web-search': ['web_search', 'news_search'],
       'halo-apps': ['create_automation_app', 'list_automation_apps'],
     })
+  })
+
+  it('counts tools for servers named after object properties', () => {
+    expect(groupToolsByMcpServer(['mcp__constructor__ping'])).toEqual({ constructor: ['ping'] })
   })
 
   it('handles single-tool servers', () => {
@@ -266,6 +273,7 @@ describe('testMcpConnections telemetry', () => {
   const credentialsMock = getApiCredentials as ReturnType<typeof vi.fn>
 
   beforeEach(() => {
+    track.mockClear()
     sdk.resolveCredentialsForSdk.mockImplementation(async (credentials: ApiCredentials) => ({
       anthropicBaseUrl: credentials.baseUrl, anthropicApiKey: credentials.apiKey, sdkModel: credentials.model,
       capabilities: credentials.capabilities, sourceId: credentials.sourceId,
@@ -274,7 +282,71 @@ describe('testMcpConnections telemetry', () => {
   })
 
   afterEach(() => {
+    setSdkFrameObserver()
+    for (const server of getCachedMcpStatus()) removeServerStatus(server.name)
+    vi.clearAllTimers()
+    vi.useRealTimers()
     vi.clearAllMocks()
+  })
+
+  it('keeps the native probe verdict and removal distinct from cached session status', () => {
+    const facts: UsageFact[] = []
+    setSdkFrameObserver(createUsageCollector(fact => facts.push(fact)).observer)
+    broadcastMcpStatus([{ name: 'srv', status: 'failed' }])
+    updateServerStatus('srv', { status: 'needs-auth', latencyMs: 14, errorDetail: 'private detail' })
+    updateServerStatus('srv', { status: 'connected', latencyMs: 0, tools: ['ping'] })
+    removeServerStatus('srv')
+    removeServerStatus('srv')
+
+    expect(track.mock.calls).toEqual([
+      ['mcp.connect', { scene: 'probe', mcpId: 'srv', status: 'needs-auth', connectMs: 14, toolCount: 0 }],
+      ['mcp.connect', { scene: 'probe', mcpId: 'srv', status: 'connected', connectMs: 0, toolCount: 1 }],
+      ['mcp.connect', { scene: 'removal', mcpId: 'srv', status: 'disconnected' }],
+    ])
+    expect(facts).toMatchObject([
+      { kind: 'mcp_server_status', eventId: expect.stringMatching(/^mcp-probe:/), payload: { status: 'failed', connectMs: 14 } },
+      { kind: 'mcp_server_status', eventId: expect.stringMatching(/^mcp-probe:/), payload: { status: 'connected', connectMs: 0 } },
+      { kind: 'mcp_server_status', eventId: expect.stringMatching(/^mcp-probe:/), payload: { status: 'disconnected' } },
+    ])
+  })
+
+  it('reports only fresh server verdicts from a manual query and times the batch, not individual connections', async () => {
+    vi.useFakeTimers()
+    const facts: UsageFact[] = []
+    setSdkFrameObserver(createUsageCollector(fact => facts.push(fact)).observer)
+    broadcastMcpStatus([{ name: 'previous-space', status: 'connected' }])
+    credentialsMock.mockResolvedValue({ apiKey: 'test', provider: 'anthropic' })
+    vi.mocked(getDbMcpServers).mockReturnValue({ srv: { type: 'stdio', command: 'test-mcp' } })
+    vi.mocked(query).mockImplementation(async function* ({ options }) {
+      const { observation } = prepareSdkObservation(options, 'anthropic', 'query')
+      vi.advanceTimersByTime(45)
+      try {
+        yield* observation!.stream((async function* () {
+          yield { type: 'system', subtype: 'init', mcp_servers: [{ name: 'srv', status: 'connected' }], tools: ['Read', 'mcp__srv__ping'] }
+        })())
+      } finally { observation!.end('closed') }
+    })
+
+    expect((await testMcpConnections()).servers).toHaveLength(2)
+    expect(track.mock.calls).toEqual([
+      ['mcp.connect', { scene: 'test', mcpId: 'srv', status: 'connected', probeDurationMs: 45, toolCount: 1 }],
+    ])
+    expect(facts.filter(fact => fact.kind === 'mcp_server_status')).toMatchObject([
+      { context: { feature: 'mcp_test' }, payload: { server: { key: 'srv' } } },
+    ])
+  })
+
+  it('returns the cache after a failed manual query without reporting it as new connection attempts', async () => {
+    vi.useFakeTimers()
+    broadcastMcpStatus([{ name: 'srv', status: 'connected' }])
+    credentialsMock.mockResolvedValue({ apiKey: 'test', provider: 'anthropic' })
+    vi.mocked(getDbMcpServers).mockReturnValue({ srv: { type: 'stdio', command: 'test-mcp' } })
+    vi.mocked(query).mockImplementationOnce(() => { throw new Error('engine unavailable') })
+
+    expect(await testMcpConnections()).toMatchObject({
+      success: false, error: 'engine unavailable', servers: [{ name: 'srv', status: 'connected' }],
+    })
+    expect(track).not.toHaveBeenCalled()
   })
 
   it('forwards the captured account and capabilities to the query without reconstructing them', async () => {

@@ -99,7 +99,11 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
   // Mounted at /api, where Express strips the mount point from req.path;
   // every rule here is written against the full path.
   const path = `${req.baseUrl ?? ''}${req.path}`
-  if (isPublicPath(path)) {
+  // Only the exact download GET may present a CSV ticket instead of a bearer.
+  // The route checks the live export; issuing a ticket still requires the owner.
+  const usageDownload = req.method === 'GET' && path === '/api/usage/export-file' && !req.headers.authorization &&
+    typeof req.query.ticket === 'string' && /^[A-Za-z0-9_-]{43}$/.test(req.query.ticket)
+  if (isPublicPath(path) || usageDownload) {
     return next()
   }
 

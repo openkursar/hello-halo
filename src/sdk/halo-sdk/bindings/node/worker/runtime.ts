@@ -61,6 +61,7 @@ interface Resident {
   closeUnconfirmed?: boolean;
   retirement?: Promise<void>;
   codeSearch?: CodeSearchService;
+  onBackgroundTask?: Options['onBackgroundTask'];
 }
 interface Slot {
   id: string;
@@ -201,6 +202,7 @@ export class WorkerRuntime {
     let slot: Slot;
     try {
       resident.codeSearch = createSessionCodeSearchService(options);
+      if (options.usageEvents === true) resident.onBackgroundTask = options.onBackgroundTask;
       encoded = resident.callbacks.encode(options, resident.codeSearch);
       slot = this.select(placement.group);
     } catch (error) {
@@ -219,7 +221,7 @@ export class WorkerRuntime {
       await slot.ready;
       if (resident.closing || this.closed || options.abortController?.signal.aborted) throw aborted();
       const result = await slot.peer.request<{ sessionId: string }>(scope, 'create', {
-        encoded, setup: placement.setup ?? this.options.setup, prompt,
+        encoded, setup: placement.setup ?? this.options.setup, prompt, observeBackground: !!resident.onBackgroundTask,
       }, { signal: options.abortController?.signal, timeoutMs: this.config.sessionStartupTimeoutMs });
       if (resident.closing || this.closed) throw aborted();
       resident.session = new RemoteSession(scope, result.sessionId, slot.worker.threadId, slot.peer,
@@ -327,6 +329,14 @@ export class WorkerRuntime {
         slot.lastHeartbeat = Date.now(); slot.active = value.active; slot.collaborators = value.collaborators;
         slot.nativeChildren = value.nativeChildren ?? slot.nativeChildren;
       } else if (event === 'stream') slot.residents.get(value.scope)?.session?.acceptBatch(value);
+      else if (event === 'backgroundTask') {
+        const observer = slot.residents.get(value.scope)?.onBackgroundTask;
+        if (observer) {
+          const failed = () => getLogger('Worker').warn('Background task observer failed', { taskId: value.frame.background_task_id });
+          try { void Promise.resolve(observer(value.frame)).catch(failed); }
+          catch { failed(); }
+        }
+      }
       else if (event === 'consumed' || event === 'withdrawn') slot.residents.get(value.scope)?.session?.receipt(value.id, event === 'withdrawn');
       else if (event === 'unlock') {
         const lock = slot.locks.get(value.lockId);

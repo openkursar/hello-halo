@@ -44,13 +44,13 @@ test('token usage popup — follows its count, closes once the pointer is off it
     // portaled to the body and reads "<used> / <limit>".
     const count = (index: number): Locator =>
       scroller.locator(`[data-message-id="${seeded.messageIds[index]}"]`).getByText(`${601 + index}K`, { exact: true })
-    const popups = window.locator('body > div.fixed', { hasText: '/ 1000K' })
+    const popups = window.locator('body > div.fixed', { hasText: '/ 1.00M' })
     const newest = MESSAGE_COUNT - 1
     const older = MESSAGE_COUNT - 3
 
     await count(newest).hover()
     await expect(popups).toHaveCount(1)
-    await expect(popups).toContainText(`${601 + newest}K / 1000K`)
+    await expect(popups).toContainText(`${601 + newest}K / 1.00M`)
 
     // The transcript moves a little under the pointer: the popup stays and
     // keeps sitting just above its count.
@@ -67,12 +67,12 @@ test('token usage popup — follows its count, closes once the pointer is off it
     // closes. (Another count may now be under the pointer and open its own.)
     await window.mouse.wheel(0, -240)
     await settle(window, 400)
-    await expect(popups.filter({ hasText: `${601 + newest}K / 1000K` })).toHaveCount(0)
+    await expect(popups.filter({ hasText: `${601 + newest}K / 1.00M` })).toHaveCount(0)
 
     // The next count hovered shows its popup alone.
     await count(older).hover()
     await expect(popups).toHaveCount(1)
-    await expect(popups).toContainText(`${601 + older}K / 1000K`)
+    await expect(popups).toContainText(`${601 + older}K / 1.00M`)
 
     await window.mouse.move(640, 60)
     await expect(popups).toHaveCount(0)

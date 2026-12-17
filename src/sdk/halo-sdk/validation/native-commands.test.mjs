@@ -221,7 +221,7 @@ test('a file skill tells the provider where to find its resources on tool and sl
     const instructions = 'Read assets/receipt.txt before answering.';
     await writeFile(path, instructions);
     await writeFile(join(directory, 'assets', 'receipt.txt'), 'package receipt');
-    const skillCatalog = [{ name: 'receipt', description: 'Read the package receipt', source: { kind: 'file', path } }];
+    const skillCatalog = [{ name: 'receipt', description: 'Read the package receipt', source: { kind: 'file', path, scope: 'plugin' } }];
     for (const invokeTool of [true, false]) {
       const model = fixtureProvider(async (request, step) => {
         const blocks = request.messages.flatMap(message => typeof message.content === 'string' ? [{ text: message.content }] : message.content);
@@ -246,12 +246,40 @@ test('a file skill tells the provider where to find its resources on tool and sl
         assert.equal(await realpath(file), await realpath(join(directory, 'assets', 'receipt.txt')));
         return { type: 'tool_use', id: 'read-receipt', name: 'Read', input: { file_path: file } };
       });
-      const session = await createSession({ ...f.options, provider: model, tools: ['Skill', 'Read'], skillCatalog, permissionMode: 'bypassPermissions' });
+      const session = await createSession({ ...f.options, provider: model, tools: ['Skill', 'Read'], skillCatalog, permissionMode: 'bypassPermissions', usageEvents: true });
       try {
-        assert.equal(result(await send(session, invokeTool ? 'Read the package receipt' : '/receipt')).result, 'receipt read');
+        const events = await send(session, invokeTool ? 'Read the package receipt' : '/receipt');
+        assert.equal(result(events).result, 'receipt read');
+        assert.deepEqual(events.filter(event => event.subtype === 'skill_load'), [{
+          type: 'system', subtype: 'skill_load', v: 1, tool_use_id: invokeTool ? 'load-receipt' : null,
+          name: 'receipt', scope: 'plugin', entry_mode: invokeTool ? 'agent_tool' : 'user_command', outcome: 'loaded',
+        }]);
       } finally { await session[Symbol.asyncDispose](); }
     }
   } finally { await f.close(); }
+});
+
+test('a pinned but unreadable skill reports failed for both tool and slash invocation', { timeout: 15000 }, async () => {
+  const f = await fixture(); let session;
+  try {
+    const path = join(f.cwd, 'SKILL.md');
+    await writeFile(path, 'Read the fixture asset.');
+    const model = fixtureProvider((_request, step) => step === 1
+      ? { type: 'tool_use', id: 'load-removed', name: 'Skill', input: { skill: 'RECEIPT', args: 'private arguments' } }
+      : { type: 'text', text: 'Skill unavailable.' });
+    session = await createSession({ ...f.options, provider: model, tools: ['Skill'], permissionMode: 'bypassPermissions', usageEvents: true,
+      skillCatalog: [{ name: 'receipt', description: 'Read a receipt', source: { kind: 'file', path, scope: 'global' } }] });
+    await rm(path);
+    const expected = { type: 'system', subtype: 'skill_load', v: 1, name: 'receipt', scope: 'global', outcome: 'failed' };
+    const tool = await send(session, 'Load the receipt skill.');
+    assert.deepEqual(tool.filter(event => event.subtype === 'skill_load'), [{ ...expected, tool_use_id: 'load-removed', entry_mode: 'agent_tool' }]);
+    const feedback = model.requests[1].messages.flatMap(message => Array.isArray(message.content) ? message.content : []).find(block => block.tool_use_id === 'load-removed');
+    assert.equal(feedback?.is_error, true);
+    const slash = await send(session, '/RECEIPT private arguments');
+    assert.equal(result(slash).is_error, true);
+    assert.deepEqual(slash.filter(event => event.subtype === 'skill_load'), [{ ...expected, tool_use_id: null, entry_mode: 'user_command' }]);
+    assert.equal(model.requests.length, 2);
+  } finally { await session?.[Symbol.asyncDispose](); await f.close(); }
 });
 
 test('native controls acknowledge during a blocked provider while resident sessions retain their stream configuration', { timeout: 15000 }, async () => {
@@ -451,6 +479,23 @@ const missingThinkingSignature = (requestRejected = true) => Object.assign(
   new Error('messages.6.content.0.thinking.signature: Field required'), { statusCode: 400, requestRejected },
 );
 
+function assertObservedSummaryRepair(events, reason, input, output) {
+  const attempts = events.filter(event => event.subtype === 'request_attempt');
+  assert.equal(attempts.length, 2);
+  const requestId = attempts[0].request_id;
+  assert.match(requestId, /^rq_/);
+  assert.deepEqual(attempts.map(frame => [frame.v, frame.request_id, frame.attempt, frame.purpose,
+    frame.outcome, frame.retry_reason, frame.retry_layer, frame.usage_raw]), [
+    [1, requestId, 1, 'compaction', 'failed', null, null, {}],
+    [1, requestId, 2, 'compaction', 'succeeded', reason, 'loop', { input, output }],
+  ]);
+  const boundaries = events.filter(event => event.subtype === 'compact_boundary');
+  assert.equal(boundaries.length, 1);
+  assert.equal(boundaries[0].request_id, requestId);
+  assert.equal(result(events).usage.input_tokens, input);
+  assert.equal(result(events).usage.output_tokens, output);
+}
+
 for (const outcome of ['success', 'rejected', 'stream-error', 'cancel', 'checkpoint']) {
   test(`manual compaction recovers rejected reasoning after resume: ${outcome}`, { timeout: 15000 }, async () => {
     const f = await fixture(); let session; let saved; let path;
@@ -582,10 +627,10 @@ test('manual compaction reclaims output space without removing a signed tool exc
     assert.match(interrupted.result, /Fixture stopped before answering the tool result/);
     assert.equal(effects, 1);
     await session[Symbol.asyncDispose]();
-    session = await createSession({ ...active, resume: id, strictResume: true });
+    session = await createSession({ ...active, resume: id, strictResume: true, usageEvents: true });
     const events = await send(session, '/compact');
     assert.equal(result(events).is_error, false, result(events).result);
-    assert.equal(events.filter(event => event.subtype === 'compact_boundary').length, 1);
+    assertObservedSummaryRepair(events, 'reasoning_strip', 31, 17);
     assert.equal(budgets.length, 2);
     assert.ok(budgets[0] >= 1024 && budgets[0] < 2000, JSON.stringify(budgets));
     assert.equal(budgets[1], 3000);
@@ -617,11 +662,13 @@ test('manual summary repairs image input without replacing stored images', { tim
       content: [{ type: 'text', text: 'IMAGE_HANDOVER: Keep the latest user evidence.' }], usage: { input_tokens: 23, output_tokens: 9 } };
   };
   try {
-    session = await seedForManualCompact(f, model);
+    session = await seedForManualCompact(f, model, { usageEvents: true });
     await session.send({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Latest evidence is attached.' }, image] } });
     assert.equal(result(await collect(session.stream())).is_error, false);
     const sends = model.requests.length;
-    assert.equal(result(await send(session, '/compact')).is_error, false);
+    const events = await send(session, '/compact');
+    assert.equal(result(events).is_error, false, result(events).result);
+    assertObservedSummaryRepair(events, 'image_input', 23, 9);
     assert.equal(model.requests.length, sends);
     assert.equal(summaries.length, 2);
     assert.ok(JSON.stringify(summaries[0]).includes(png));

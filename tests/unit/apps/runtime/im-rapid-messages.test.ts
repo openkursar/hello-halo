@@ -42,6 +42,8 @@ const engine = vi.hoisted(() => {
     eventListeners: new Set<(event: any) => void>(),
     turns: new Map<string, Turn>(),
     answered: [] as string[][],
+    deliveryKeys: [] as object[],
+    startDelivery: vi.fn(),
     coldStart: null as Promise<void> | null,
     releaseColdStart: () => {},
     credentials: null as Promise<void> | null,
@@ -70,7 +72,9 @@ const engine = vi.hoisted(() => {
     setTimeout(() => {
       const sink = state.sinks.get(conversationId)
       next.started = true
-      sink.onTurnStart()
+      const deliveryKey = {}
+      state.deliveryKeys.push(deliveryKey)
+      sink.onTurnStart({ deliveryKey, linkReply: vi.fn() })
       for (const listener of state.eventListeners) listener({ channel: 'agent:turn-start', conversationId })
       const answer = `answer to: ${next.inputs.join(' + ')}`
       sink.onRawMessage({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: answer }] } })
@@ -92,6 +96,8 @@ const engine = vi.hoisted(() => {
     state.sessions.clear()
     state.turns.clear()
     state.answered.length = 0
+    state.deliveryKeys.length = 0
+    state.startDelivery.mockClear()
     state.coldStart = null
     state.credentials = null
     state.failNextCredentials = false
@@ -196,6 +202,11 @@ vi.mock('../../../../src/main/services/agent/helpers', () => ({
   getDbMcpServers: vi.fn(() => null),
 }))
 vi.mock('../../../../src/main/services/agent/events', () => ({ onAgentEvent: (listener: (event: any) => void) => { engine.state.eventListeners.add(listener); return { dispose: () => engine.state.eventListeners.delete(listener) } }, emitAgentEvent: vi.fn(), emitHumanRequest: vi.fn() }))
+vi.mock('../../../../src/main/services/usage', () => ({
+  startUsageDelivery: engine.state.startDelivery,
+  observeUsageFact: vi.fn(),
+  observeUsageInput: vi.fn(),
+}))
 vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
   analytics: { track: vi.fn(), trackErrorSurface: vi.fn() },
 }))
@@ -497,6 +508,8 @@ describe('a second IM message arriving while the first is still starting', () =>
     engine.state.releaseColdStart()
     await vi.waitFor(() => expect(first.sent.some(isAnswer)).toBe(true))
     expect(second.sent.some(isAnswer)).toBe(false)
+    expect(engine.state.startDelivery).toHaveBeenCalledOnce()
+    expect(engine.state.startDelivery.mock.calls[0][2]).toBe(engine.state.deliveryKeys[0])
 
     // The session goes away later — idle cleanup, a rebuild, a crash.
     engine.stopConsumer(CHAT)

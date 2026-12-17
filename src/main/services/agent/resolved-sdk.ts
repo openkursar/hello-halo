@@ -8,6 +8,8 @@ import { getEngineAvailability } from './engine-availability'
 import { defaultCapabilitiesFor, type EngineCapabilities } from './capabilities'
 import { tool as defineTool, createSdkMcpServer as defineMcpServer } from './mcp/sdk-server'
 import { withClaudeCodeSkills } from './skill-availability'
+import { prepareSdkObservation } from './sdk-frame-observer'
+import { getRouterInfo } from '../../openai-compat-router'
 import type { ReadSessionToolContextModeOptions, SessionToolContextMode } from '@hello-halo/agent-sdk/native'
 
 export interface SessionPreparation {
@@ -250,22 +252,26 @@ async function borrowEngine(engineId: EngineId, parent?: AbortSignal): Promise<E
   } catch (error) { release(); throw error }
 }
 
-function ownSession(session: any, engineId: EngineId, borrow: EngineBorrow): any {
+function ownSession(session: any, engineId: EngineId, borrow: EngineBorrow, observation?: ReturnType<typeof prepareSdkObservation>['observation']): any {
   let closing: Promise<void> | undefined
   const close = (...args: unknown[]) => {
     if (closing) return
     let result
-    try { result = session.close?.(...args) } catch (error) { borrow.release(); throw error }
+    try { result = session.close?.(...args) } catch (error) { observation?.end('error'); borrow.release(); throw error }
     closing = Promise.resolve(result).then(() => session.flush?.()).catch(error => {
+      observation?.end('error')
       console.warn('[SDK] Engine session cleanup failed', { engineId, error })
-    }).finally(borrow.release)
+    }).finally(() => { observation?.end('closed'); borrow.release() })
     return result
   }
   const flush = async () => { if (closing) await closing; else await session.flush?.() }
+  const stream = observation ? (...args: unknown[]) => observation.stream(session.stream(...args)) : undefined
   const methods = new Map<PropertyKey, unknown>()
   return new Proxy(session, {
     get(target, property) {
       if (property === 'engineId') return engineId
+      if (property === 'usageKey' && observation) return observation.key
+      if (property === 'stream' && stream) return stream
       if (property === 'close' || property === Symbol.dispose) return close
       if (property === 'flush') return flush
       if (property === Symbol.asyncDispose) return async () => { close(); await flush() }
@@ -305,9 +311,14 @@ export async function createSession(
       throw new Error('Session preparation cannot change the captured execution engine')
     }
     const { engineId: _engineId, engineHandoffContent: _engineHandoffContent, engineHandoffRecovered: _engineHandoffRecovered, ...sessionOptions } = preparedOptions
-    const prepared = { ...sessionOptions, abortController: borrow.controller }
-    const session = await create(engineId === 'anthropic' ? withClaudeCodeSkills(prepared) : prepared)
-    return ownSession(session, engineId, borrow)
+    const { options: prepared, observation } = prepareSdkObservation({ ...sessionOptions, abortController: borrow.controller }, engineId, 'session', getRouterInfo()?.baseUrl)
+    try {
+      const session = await create(engineId === 'anthropic' ? withClaudeCodeSkills(prepared) : prepared)
+      return ownSession(session, engineId, borrow, observation)
+    } catch (error) {
+      observation?.end('error')
+      throw error
+    }
   } catch (error) { borrow.release(); throw error }
 }
 
@@ -318,10 +329,14 @@ async function* queryIterable(params: any): AsyncGenerator<any> {
   const engineId = params.options?.engineId ?? await resolveDefaultEngine()
   const borrow = await borrowEngine(engineId, params.options?.abortController?.signal)
   const { engineId: _engineId, engineHandoffContent: _engineHandoffContent, engineHandoffRecovered: _engineHandoffRecovered, ...options } = params.options ?? {}
+  const { options: prepared, observation } = prepareSdkObservation({ ...options, abortController: borrow.controller }, engineId, 'query', getRouterInfo()?.baseUrl)
   try {
-    const prepared = { ...options, abortController: borrow.controller }
-    yield* borrow.module.query({ ...params, options: engineId === 'anthropic' ? withClaudeCodeSkills(prepared) : prepared })
-  } finally { borrow.release() }
+    const frames = borrow.module.query({ ...params, options: engineId === 'anthropic' ? withClaudeCodeSkills(prepared) : prepared })
+    yield* observation ? observation.stream(frames) : frames
+  } catch (error) {
+    observation?.end('error')
+    throw error
+  } finally { observation?.end('closed'); borrow.release() }
 }
 
 /** Startup prewarms only the default; other runtimes start when a session borrows them. */

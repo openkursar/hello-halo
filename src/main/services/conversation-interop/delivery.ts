@@ -42,6 +42,7 @@ import { circuitBreaker } from './circuit-breaker'
 import type { CircuitRejectReason } from './circuit-breaker'
 import * as pendingWait from './pending-wait'
 import type { DeliverFailureReason, DeliverResult, ExternalDeliverResult, WaitOutcome, WaitResult } from './types'
+import { startUsageDelivery } from '../usage'
 
 const LOG_TAG = '[ConversationInterop]'
 
@@ -52,6 +53,7 @@ const DEFAULT_WAIT_TIMEOUT_MS = 120_000
 class ConversationUnavailableError extends Error {}
 
 interface DeliveryJob {
+  usage?: ReturnType<typeof startUsageDelivery>
   identity: string | undefined
   coalescingKey?: string
   batch?: DeliveryJob[]
@@ -212,6 +214,11 @@ function renderedMessageOf(job: DeliveryJob): DispatchedMessage {
   }
 }
 
+function observeDelivery(spaceId: string, fromConversationId?: string) {
+  return startUsageDelivery({ workKind: null, workspace: { key: spaceId }, conversationId: fromConversationId,
+    trigger: 'conversation_send', initiator: 'ai', channel: 'internal' }, 'conversation')
+}
+
 function recordDelivery(jobs: DeliveryJob[], outcomes: DispatchOutcome[], newTurn: boolean): void {
   const conversationId = jobs[0].toConversationId
   if (newTurn) pendingWait.clearActiveCorrelation(conversationId)
@@ -224,6 +231,7 @@ function recordDelivery(jobs: DeliveryJob[], outcomes: DispatchOutcome[], newTur
       pendingWait.addActiveCorrelation(conversationId, job.waitCorrelationId)
     }
     if (outcomes[index]?.messageId) job.result = { messageId: outcomes[index].messageId! }
+    if (!newTurn) job.usage?.(outcomes[index] ? 'delivered' : 'unknown')
   }
 }
 
@@ -387,7 +395,12 @@ const turnGate: TurnGate<DeliveryJob> = createTurnGate<DeliveryJob>(
       return !exhausted
     },
     getCoalescingKey: (job) => job.coalescingKey,
-    onDiscard: (job, reason) => { for (const item of jobsOf(job)) tellWaitingSender(item, new Error(reason)) },
+    onDiscard: (job, reason) => {
+      for (const item of jobsOf(job)) {
+        item.usage?.('failed')
+        tellWaitingSender(item, new Error(reason))
+      }
+    },
     // A turn opened only by records the transcript already holds would show its opener twice.
     canOpenTurn: (job) => jobsOf(job).some((item) => !item.inputRecorded),
   }
@@ -559,15 +572,26 @@ export interface DeliverParams {
 /** One-way handoff (`waitForReply=false`, the default). Delivers now or queues behind the target's current turn. */
 export async function deliverToConversation(params: DeliverParams): Promise<DeliverResult> {
   const forwardDepth = params.forwardDepth ?? 0
+  const usage = observeDelivery(params.spaceId, params.fromConversationId)
 
   const existsAndReply = checkExistsSelfAndReply(params)
-  if (existsAndReply.kind === 'rejected') return { ok: false, reason: existsAndReply.reason, detail: existsAndReply.detail }
-  if (existsAndReply.kind === 'resolved_as_reply') return { ok: true, status: 'resolved_pending_wait' }
+  if (existsAndReply.kind === 'rejected') {
+    usage?.('failed')
+    return { ok: false, reason: existsAndReply.reason, detail: existsAndReply.detail }
+  }
+  if (existsAndReply.kind === 'resolved_as_reply') {
+    usage?.('delivered')
+    return { ok: true, status: 'resolved_pending_wait' }
+  }
 
   const circuitFailure = checkCircuit({ ...params, forwardDepth })
-  if (circuitFailure) return { ok: false, reason: circuitFailure }
+  if (circuitFailure) {
+    usage?.('failed')
+    return { ok: false, reason: circuitFailure }
+  }
 
   const job: DeliveryJob = {
+    usage,
     identity: 'owner',
     spaceId: params.spaceId,
     fromConversationId: params.fromConversationId,
@@ -584,11 +608,14 @@ export async function deliverToConversation(params: DeliverParams): Promise<Deli
   try {
     disposition = (await turnGate.deliver(job.toConversationId, job, 'buffer'))
   } catch (err) {
+    usage?.('failed')
     return refusedOrUnreachable(err)
   }
   if (disposition === 'buffered') {
+    usage?.('accepted')
     return { ok: true, status: 'queued' }
   }
+  if (disposition === 'skipped') usage?.('failed')
 
   // `turnGate.deliver` only resolves 'dispatched' after awaiting the dispatch
   // hook to completion, so `job.result` (written by `dispatchToConversation`,
@@ -608,24 +635,38 @@ export interface DeliverAndWaitParams extends DeliverParams {
  */
 export async function deliverToConversationAndWait(params: DeliverAndWaitParams): Promise<WaitResult> {
   const forwardDepth = params.forwardDepth ?? 0
+  const usage = observeDelivery(params.spaceId, params.fromConversationId)
 
   const existsAndReply = checkExistsSelfAndReply(params)
-  if (existsAndReply.kind === 'rejected') return { ok: false, reason: existsAndReply.reason, detail: existsAndReply.detail }
+  if (existsAndReply.kind === 'rejected') {
+    usage?.('failed')
+    return { ok: false, reason: existsAndReply.reason, detail: existsAndReply.detail }
+  }
   // A send that itself resolves an existing wait is treated as a pure
   // reply — this call's OWN waitForReply is denied, never layered on top.
-  if (existsAndReply.kind === 'resolved_as_reply') return { ok: true, status: 'resolved_pending_wait' }
+  if (existsAndReply.kind === 'resolved_as_reply') {
+    usage?.('delivered')
+    return { ok: true, status: 'resolved_pending_wait' }
+  }
 
   const circuitFailure = checkCircuit({ ...params, forwardDepth })
-  if (circuitFailure) return { ok: false, reason: circuitFailure }
+  if (circuitFailure) {
+    usage?.('failed')
+    return { ok: false, reason: circuitFailure }
+  }
 
   const registered = pendingWait.registerWait({
     fromConversationId: params.fromConversationId,
     toConversationId: params.toConversationId,
     timeoutMs: params.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS,
   })
-  if (!registered.ok) return { ok: false, reason: 'mutual_wait' }
+  if (!registered.ok) {
+    usage?.('failed')
+    return { ok: false, reason: 'mutual_wait' }
+  }
 
   const job: DeliveryJob = {
+    usage,
     identity: 'owner',
     spaceId: params.spaceId,
     fromConversationId: params.fromConversationId,
@@ -640,8 +681,11 @@ export async function deliverToConversationAndWait(params: DeliverAndWaitParams)
   reclaimLeakedReservation(job.toConversationId)
 
   try {
-    await turnGate.deliver(job.toConversationId, job, 'buffer')
+    const disposition = await turnGate.deliver(job.toConversationId, job, 'buffer')
+    if (disposition === 'buffered') usage?.('accepted')
+    else if (disposition === 'skipped') usage?.('failed')
   } catch (err) {
+    usage?.('failed')
     // The dispatch already told the wait why; the same reason is the answer here.
     const outcome: WaitOutcome = { status: 'undelivered', reason: err instanceof Error ? err.message : String(err) }
     pendingWait.abandonWait(registered.correlationId, outcome)
@@ -684,16 +728,25 @@ export interface ExternalDeliverParams {
  * already budgets and receipts these messages.
  */
 export async function deliverExternalMessage(params: ExternalDeliverParams): Promise<ExternalDeliverResult> {
+  const usage = observeDelivery(params.spaceId)
   const target = sourceOfConversation(params.toConversationId)
   const meta = target?.getMeta(params.spaceId, params.toConversationId)
-  if (!target || !meta) return { ok: false, reason: 'not_found' }
+  if (!target || !meta) {
+    usage?.('failed')
+    return { ok: false, reason: 'not_found' }
+  }
   const admission = params.ownWork ? admitOwnWorkReport(target, params.ownWork()) : admitSend(target, meta, false)
-  if (!admission.ok) return { ok: false, reason: admission.reason, detail: admission.detail }
+  if (!admission.ok) {
+    usage?.('failed')
+    return { ok: false, reason: admission.reason, detail: admission.detail }
+  }
   if (bufferedCountFor(params.toConversationId) >= TARGET_MAILBOX_CAP) {
+    usage?.('failed')
     return { ok: false, reason: 'queue_full' }
   }
 
   const job: DeliveryJob = {
+    usage,
     identity: params.identity,
     coalescingKey: params.coalescingKey,
     spaceId: params.spaceId,
@@ -711,10 +764,13 @@ export async function deliverExternalMessage(params: ExternalDeliverParams): Pro
   try {
     disposition = (await turnGate.deliver(job.toConversationId, job, 'buffer'))
   } catch (err) {
+    usage?.('failed')
     return refusedOrUnreachable(err)
   }
   if (disposition === 'buffered') {
+    usage?.('accepted')
     return { ok: true, status: 'queued' }
   }
+  if (disposition === 'skipped') usage?.('failed')
   return { ok: true, status: 'delivered', messageId: job.result?.messageId ?? '', joinedTurn: disposition === 'mid_turn' }
 }

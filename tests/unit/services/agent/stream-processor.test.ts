@@ -9,23 +9,18 @@
  * reply instead of an empty turn.
  *
  * processStream is imported REAL. Only side-effectful leaves are mocked:
- * renderer events (emitAgentEvent), telemetry (analytics.service), and the
- * MCP broadcast/probe pair. `is.dev` is pinned false to silence dev logs.
+ * renderer events and the MCP broadcast/probe pair. `is.dev` is pinned false to silence dev logs.
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 const { emitAgentEvent } = vi.hoisted(() => ({ emitAgentEvent: vi.fn() }))
-const { track } = vi.hoisted(() => ({ track: vi.fn().mockResolvedValue(undefined) }))
 const { broadcastMcpStatus, probeUnhealthyServers } = vi.hoisted(() => ({
   broadcastMcpStatus: vi.fn(),
   probeUnhealthyServers: vi.fn(),
 }))
 
 vi.mock('../../../../src/main/services/agent/events', () => ({ emitAgentEvent }))
-vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
-  analytics: { track },
-}))
 vi.mock('../../../../src/main/services/agent/mcp-manager', () => ({
   broadcastMcpStatus,
 }))
@@ -253,7 +248,6 @@ describe('processStream interruption and retirement', () => {
     }))
     expect(result).toMatchObject({ finalContent: content, stopReason: 'internal', wasAborted: true, hasErrorThought: false, drainTimedOut: false })
     expect(errorEvents()).toEqual([])
-    expect(track.mock.calls.filter(([event, data]) => event === 'llm.invocation' && data.status === 'error')).toEqual([])
   })
 
   it.each(['user', 'controller'] as const)('still reports a %s stop without calling it a provider failure', async reason => {
@@ -583,191 +577,8 @@ describe('processStream thinking-only turns', () => {
   })
 })
 
-describe('processStream telemetry attribution', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-  })
-
-  /**
-   * The stream_event frames one tool call produces. Tool usage is counted on
-   * this path only — parseSDKMessage skips tool_use blocks on plain assistant
-   * envelopes.
-   */
-  function toolUseFrames(
-    index: number,
-    name: string,
-    input: Record<string, unknown>
-  ): Record<string, unknown>[] {
-    return [
-      {
-        type: 'stream_event',
-        event: {
-          type: 'content_block_start',
-          index,
-          content_block: { type: 'tool_use', id: `tool_${index}`, name },
-        },
-      },
-      {
-        type: 'stream_event',
-        event: {
-          type: 'content_block_delta',
-          index,
-          delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) },
-        },
-      },
-      { type: 'stream_event', event: { type: 'content_block_stop', index } },
-    ]
-  }
-
-  function trackedEvent(name: string): Record<string, unknown> | undefined {
-    const call = track.mock.calls.find(([event]: unknown[]) => event === name)
-    return call?.[1] as Record<string, unknown> | undefined
-  }
-
-  it('parses appId and channel out of a channel-qualified conversationId', async () => {
-    await processStream(
-      baseParams({
-        conversationId: 'app-chat:app-123:wecom-bot:group:chat-9',
-        v2Session: fakeSession([
-          systemInit(),
-          ...toolUseFrames(0, 'Bash', { command: 'ls' }),
-          resultCarrying('done'),
-        ]),
-      })
-    )
-
-    // Slicing the "app-chat:" prefix instead of parsing would report the
-    // whole tail as the appId, splitting one digital human into one "app"
-    // per chat session.
-    expect(trackedEvent('tool.usage_summary')).toMatchObject({
-      source: 'app-chat',
-      appId: 'app-123',
-      channel: 'wecom-bot',
-    })
-  })
-
-  it('reports the native digital-human session without a channel qualifier', async () => {
-    await processStream(
-      baseParams({
-        conversationId: 'app-chat:app-123',
-        v2Session: fakeSession([
-          systemInit(),
-          ...toolUseFrames(0, 'Bash', { command: 'ls' }),
-          resultCarrying('done'),
-        ]),
-      })
-    )
-
-    expect(trackedEvent('tool.usage_summary')).toMatchObject({
-      source: 'app-chat',
-      appId: 'app-123',
-      channel: 'native',
-    })
-  })
-
-  it('breaks Skill invocations down by the skill named in the tool input', async () => {
-    await processStream(
-      baseParams({
-        v2Session: fakeSession([
-          systemInit(),
-          ...toolUseFrames(0, 'Skill', { skill: 'code-commit' }),
-          ...toolUseFrames(1, 'Skill', { skill: 'code-commit' }),
-          ...toolUseFrames(2, 'Skill', { skill: 'comment-review' }),
-          resultCarrying('done'),
-        ]),
-      })
-    )
-
-    const summary = trackedEvent('tool.usage_summary')
-    expect(summary).toMatchObject({ source: 'agent' })
-    expect(summary?.skillCalls).toEqual(
-      expect.arrayContaining([
-        { skillId: 'code-commit', count: 2 },
-        { skillId: 'comment-review', count: 1 },
-      ])
-    )
-  })
-})
-
-/**
- * Providers behind the openai-compat router report no usage of their own, so
- * the router writes a zero placeholder into `message_start` and puts the real
- * or estimated counts into the final `message_delta`. The aggregate assistant
- * envelope is built from `message_start`, so reading only that path reports a
- * turn with no token fields at all — which is what production showed for ~96%
- * of `llm.invocation` rows.
- */
-describe('processStream llm.invocation token attribution', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-  })
-
-  function invocations(): Record<string, unknown>[] {
-    return track.mock.calls
-      .filter(([event]: unknown[]) => event === 'llm.invocation')
-      .map(([, props]: unknown[]) => props as Record<string, unknown>)
-  }
-
-  it('attributes message_delta counts to the call whose message_start carried the id', async () => {
-    await processStream(
-      baseParams({
-        v2Session: fakeSession([
-          systemInit(),
-          messageStart('msg_1'),
-          assistantText('msg_1', 'Answer.'),
-          messageDelta({ input_tokens: 9_100, output_tokens: 240 }),
-          resultCarrying('Answer.'),
-        ]),
-      })
-    )
-
-    expect(invocations()).toEqual([
-      expect.objectContaining({ status: 'ok', inputTokens: 9_100, outputTokens: 240 }),
-    ])
-  })
-
-  it('keeps per-call attribution across a multi-call turn', async () => {
-    await processStream(
-      baseParams({
-        v2Session: fakeSession([
-          systemInit(),
-          messageStart('msg_1'),
-          assistantText('msg_1', 'First.'),
-          messageDelta({ input_tokens: 1_000, output_tokens: 10 }),
-          messageStart('msg_2'),
-          assistantText('msg_2', 'Second.'),
-          messageDelta({ input_tokens: 2_000, output_tokens: 20 }),
-          resultCarrying('Second.'),
-        ]),
-      })
-    )
-
-    // Emission order is call order: msg_1 flushes at msg_2's assistant
-    // boundary, msg_2 at stream end. A single shared "last usage" variable
-    // would report 2_000/20 twice.
-    expect(invocations()).toEqual([
-      expect.objectContaining({ inputTokens: 1_000, outputTokens: 10 }),
-      expect.objectContaining({ inputTokens: 2_000, outputTokens: 20 }),
-    ])
-  })
-
-  it('uses final stream counts instead of initial assistant counts', async () => {
-    await processStream(
-      baseParams({
-        v2Session: fakeSession([
-          systemInit(),
-          messageStart('msg_1'),
-          assistantText('msg_1', 'Answer.', { input_tokens: 7, output_tokens: 1 }),
-          messageDelta({ input_tokens: 12, output_tokens: 20 }),
-          resultCarrying('Answer.'),
-        ]),
-      })
-    )
-
-    expect(invocations()).toEqual([
-      expect.objectContaining({ inputTokens: 12, outputTokens: 20 }),
-    ])
-  })
+describe('processStream context usage across assistant and stream frames', () => {
+  beforeEach(() => { vi.clearAllMocks() })
 
   it('merges output-only final counts with input and cache counts, once per call', async () => {
     const initial = { input_tokens: 12, output_tokens: 1, cache_read_input_tokens: 40, cache_creation_input_tokens: 8 }
@@ -780,9 +591,6 @@ describe('processStream llm.invocation token attribution', () => {
         resultCarrying('Answer.'),
       ]),
     }))
-    expect(invocations()).toEqual([
-      expect.objectContaining({ inputTokens: 12, outputTokens: 20 }),
-    ])
     expect(result.tokenUsage).toMatchObject({
       inputTokens: 12, outputTokens: 20, cacheReadTokens: 40, cacheCreationTokens: 8,
     })
@@ -799,9 +607,6 @@ describe('processStream llm.invocation token attribution', () => {
         resultCarrying('Answer.'),
       ]),
     }))
-    expect(invocations()).toEqual([
-      expect.objectContaining({ inputTokens: 12, outputTokens: 20 }),
-    ])
     expect(result.tokenUsage).toMatchObject({ inputTokens: 12, outputTokens: 20, cacheReadTokens: 40 })
   })
 
@@ -815,9 +620,6 @@ describe('processStream llm.invocation token attribution', () => {
         resultCarrying('Answer.'),
       ]),
     }))
-    expect(invocations()).toEqual([
-      expect.objectContaining({ inputTokens: 12, outputTokens: 20 }),
-    ])
     expect(result.tokenUsage).toMatchObject({ inputTokens: 12, outputTokens: 20, cacheReadTokens: 40 })
   })
 
@@ -832,60 +634,7 @@ describe('processStream llm.invocation token attribution', () => {
         resultCarrying('Second.'),
       ]),
     }))
-    expect(invocations()).toEqual([
-      expect.objectContaining({ inputTokens: 12, outputTokens: 20 }),
-      expect.objectContaining({ inputTokens: 7, outputTokens: 3 }),
-    ])
     expect(result.tokenUsage).toMatchObject({ inputTokens: 7, outputTokens: 3 })
-  })
-
-  it('still emits the call when nothing reported usage', async () => {
-    await processStream(
-      baseParams({
-        v2Session: fakeSession([
-          systemInit(),
-          messageStart('msg_1'),
-          assistantText('msg_1', 'Answer.'),
-          messageDelta({ output_tokens: 0 }),
-          resultCarrying('Answer.'),
-        ]),
-      })
-    )
-
-    const [invocation] = invocations()
-    expect(invocation).toMatchObject({ status: 'ok' })
-    expect(invocation).not.toHaveProperty('inputTokens')
-    expect(invocation).not.toHaveProperty('outputTokens')
-  })
-
-  it('attributes usage to a call that failed before any assistant envelope', async () => {
-    await processStream(
-      baseParams({
-        // No result frame → isInterrupted, and no assistant envelope → the
-        // error tail-emit is the only llm.invocation for this turn.
-        v2Session: fakeSession([
-          systemInit(),
-          messageStart('msg_1'),
-          messageDelta({ input_tokens: 4_200, output_tokens: 15 }),
-        ]),
-      })
-    )
-
-    expect(invocations()).toEqual([
-      expect.objectContaining({ status: 'error', inputTokens: 4_200, outputTokens: 15 }),
-    ])
-  })
-
-  it('reports no tokens for a failed call that never produced output', async () => {
-    await processStream(
-      baseParams({
-        v2Session: fakeSession([systemInit(), messageStart('msg_1')]),
-      })
-    )
-
-    const [invocation] = invocations()
-    expect(invocation).toMatchObject({ status: 'error' })
-    expect(invocation).not.toHaveProperty('inputTokens')
   })
 })
 
@@ -1112,14 +861,17 @@ describe('processStream context gauge', () => {
   /** Run a turn and return the StreamResult handed to the sink. */
   async function runTurn(messages: unknown[]): Promise<{ tokenUsage: TokenUsage | null }> {
     const onComplete = vi.fn()
+    const onRawMessage = vi.fn()
     await processStream(
       baseParams({
         v2Session: fakeSession(messages),
-        callbacks: { onComplete },
+        callbacks: { onComplete, onRawMessage },
         contextWindow: 272_000,
       })
     )
-    return onComplete.mock.calls[0][0] as { tokenUsage: TokenUsage | null }
+    const result = onComplete.mock.calls[0][0] as { tokenUsage: TokenUsage | null }
+    expect(onRawMessage).toHaveBeenLastCalledWith(messages.at(-1), result.tokenUsage)
+    return result
   }
 
   it("shows the last call's prompt on a multi-call turn, not the turn total", async () => {

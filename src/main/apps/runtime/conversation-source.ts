@@ -149,6 +149,7 @@ function dispatchBatch(
       appId: ref.appId,
       spaceId,
       conversationId,
+      wakeSource: 'conversation_send',
       message: messages.map((message) => message.turnInput).join('\n\n'),
       recorded: {
         content: first.record.content,

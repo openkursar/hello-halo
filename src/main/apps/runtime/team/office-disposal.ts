@@ -4,7 +4,9 @@ import { buildTeamSessionKey, isRemoteMember } from '../../../../shared/apps/tea
 import type { TeamRuntime } from './index'
 
 /** Keep the replica and private leases until its local owners have actually closed. */
-export async function disposeJoinedOfficeWork(store: TeamStore, runtime: TeamRuntime | null, teamId: string): Promise<void> {
+export async function disposeJoinedOfficeWork(
+  store: TeamStore, runtime: TeamRuntime | null, teamId: string, onTeamDeleted?: (teamId: string) => void,
+): Promise<void> {
   const release = store.beginDisposal(teamId)
   try {
     const epochs = store.listEpochsByTeam(teamId)
@@ -22,14 +24,14 @@ export async function disposeJoinedOfficeWork(store: TeamStore, runtime: TeamRun
     if (!runtime) throw new Error('Team execution services are unavailable. The office was retained for cleanup.')
     const failures: unknown[] = []
     for (const scope of store.listPrivateCollaborations(teamId)) {
-      try { await disposeJoinedOfficeWork(store, runtime, scope.id) } catch (error) { failures.push(error) }
+      try { await disposeJoinedOfficeWork(store, runtime, scope.id, onTeamDeleted) } catch (error) { failures.push(error) }
     }
     for (const epoch of epochs) {
       try { await runtime.closeEpochResources(teamId, epoch.id) } catch (error) { failures.push(error) }
     }
     if (failures.length) throw new AggregateError(failures, 'The dissolved office still has sessions that could not close; its records were retained.')
     await releaseParticipantWorkspaces(store, teamId)
-    store.purgeJoinedOffice(teamId)
+    if (store.purgeJoinedOffice(teamId)) onTeamDeleted?.(teamId)
     await runtime.teamFolders?.remove(teamId, epochs.map(epoch => epoch.id))
   } finally { release() }
 }

@@ -112,6 +112,7 @@ export interface TeamServiceDeps {
   reportRoster?: (teamId: string, reason: 'created' | 'updated') => void
   /** Capture a roster before dissolution; the returned emitter runs after the rows are deleted. */
   captureDissolvedRoster?: (teamId: string) => (() => void) | null
+  onTeamDeleted?: (teamId: string) => void
 
   // ── Federation egress hooks (injected; the service never imports federation) ──
   //
@@ -1639,8 +1640,10 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     // runtime disarms as each row goes.
     for (const check of store.listChecksByTeam(teamId)) rt?.checks.cancelById(check.id)
     const sources = store.listSavedTeamSources(teamId)
-    store.deleteTeam(teamId)
-    reportDissolved?.()
+    if (store.deleteTeam(teamId)) {
+      deps.onTeamDeleted?.(teamId)
+      reportDissolved?.()
+    }
     for (const source of sources) emitUpdated(source.id, { team: requireTeam(source.id) })
     await rt?.teamFolders.remove(teamId, epochIds)
 
@@ -2193,7 +2196,8 @@ export async function proposeMembersViaSdk(goal: string, owningSpaceId: string):
     // SDK stream messages overlap; only the `result` message is authoritative.
     let resultText = ''
     let lastAssistant = ''
-    for await (const msg of agent.query({ prompt, options })) {
+    const usageContext = { context: { workKind: 'team', feature: 'team_setup', trigger: 'manual', initiator: 'owner', channel: 'internal' } }
+    for await (const msg of agent.query({ prompt, options: { ...options, usageContext } })) {
       const m = msg as { type?: string; result?: unknown }
       if (m?.type === 'result' && typeof m.result === 'string') {
         resultText = m.result

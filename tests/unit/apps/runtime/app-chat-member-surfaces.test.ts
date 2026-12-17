@@ -51,7 +51,7 @@ vi.mock('../../../../src/main/services/agent/session-manager', () => ({
   v2Sessions,
   closeV2Session: vi.fn(),
   acquireV2Session: vi.fn(async () => ({
-    session: { send, setMaxThinkingTokens: vi.fn() },
+    session: { send, usageKey: 'member-session', setMaxThinkingTokens: vi.fn() },
     isCurrent: true,
     isUsable: true,
     onRetired: () => () => {},
@@ -106,6 +106,7 @@ const { buildPromptContext, getDelegatedPolicy } = vi.hoisted(() => ({
 // (live instances, the board) keep their real implementations.
 const teamRuntimeReady = vi.hoisted(() => ({ current: true }))
 const teamAuthority = vi.hoisted(() => ({ ready: true,
+  triggerType: undefined as string | undefined,
   current: null as ReturnType<typeof import('./fixtures/participant-service').createScopedParticipantService> | null,
   // The real participant service, for turns whose admission depends on how a stop left the conversation.
   real: null as import('../../../../src/main/apps/team/participant-service').ParticipantService | null,
@@ -118,7 +119,9 @@ vi.mock('../../../../src/main/apps/team', async importOriginal => {
   const actual = await importOriginal<typeof import('../../../../src/main/apps/team')>()
   const { createScopedParticipantService } = await import('./fixtures/participant-service')
   teamAuthority.current = createScopedParticipantService()
-  return { ...actual, getTeamStore: () => participantFixture.current ? { getTeamById: () => ({ ephemeral: true }) } : null,
+  return { ...actual, getTeamStore: () => teamAuthority.triggerType
+    ? { getTeamById: () => null, getEpochById: () => ({ triggerType: teamAuthority.triggerType }) }
+    : participantFixture.current ? { getTeamById: () => ({ ephemeral: true }) } : null,
     getTeamService: () => teamAuthority.ready
       ? { participants: teamAuthority.real ?? teamAuthority.current!.service, getCollaborationScope: () => null, getCollabForConversation: () => null } : null }
 })
@@ -403,6 +406,7 @@ import { setActiveImChannelManager } from '../../../../src/main/apps/runtime/im-
 import { buildTeamSessionKey } from '../../../../src/shared/apps/team-types'
 import { fullCapabilityPolicy } from '../../../../src/shared/apps/capability-policy'
 import { registerToolset } from '../../../../src/main/services/agent/toolsets'
+import { setSdkFrameObserver } from '../../../../src/main/services/agent/sdk-frame-observer'
 import { buildLocalSessionKey, getAppChatConversationId } from '../../../../src/shared/apps/im-keys'
 import * as conversationMcp from '../../../../src/main/apps/conversation-mcp'
 import { registerExecutionHost } from './fixtures/execution-host'
@@ -507,6 +511,27 @@ function keptMemberContext(): void {
     roster: [],
   })
 }
+
+describe('team run usage', () => {
+  it.each([['schedule', 'system'], ['event', 'system'], ['manual', 'owner'], ['http', 'owner']])(
+    'attributes the first %s turn to %s', async (triggerType, initiator) => {
+      keptMemberContext()
+      const request = memberTurn()
+      request.teamContext = { ...request.teamContext!, kind: 'run_start', fromAppId: null }
+      const attached = vi.fn()
+      teamAuthority.triggerType = triggerType
+      setSdkFrameObserver({ opened: vi.fn(), ended: vi.fn(), frame: vi.fn(), attached })
+      try {
+        await sendAppChatMessage(request)
+        expect(attached).toHaveBeenCalledWith('member-session', expect.objectContaining({
+          context: expect.objectContaining({ workKind: 'team', initiator }),
+        }))
+      } finally {
+        teamAuthority.triggerType = undefined
+        setSdkFrameObserver()
+      }
+    })
+})
 
 describe('source authority at dispatch', () => {
   it.each([true, false])('revalidates a source after engine acquisition (revoked=%s) before recording or sending it', async revoked => {

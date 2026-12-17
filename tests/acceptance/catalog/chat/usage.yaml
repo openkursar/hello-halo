@@ -19,6 +19,12 @@ promises:
   meaning:
     en: Context usage and reported cost are not conflated with an independent provider invoice.
     zh: 上下文用量及报告费用不被等同于独立的服务商账单。
+  attribution:
+    en: Completed replies open their own usage record, even without an old token summary, and the same reply keeps the same attribution after reopening. Missing usage is not presented as zero.
+    zh: 已完成的每条回复都可查看自己的用量，即使没有旧概要；重新打开后归属不变。缺失的用量不显示为零。
+  last-context:
+    en: A reply’s ring and number describe its last recorded model context, including prompt caches but not generated output. Turn totals count all calls separately. Without a recorded window, neither the current model settings nor the turn total stand in for context.
+    zh: 回复旁的圆圈和数字表示最后一次有记录的模型上下文，包含提示缓存，不含生成内容；本轮总用量另计全部调用。没有当时的窗口记录时，不用当前模型设置或本轮累计用量代替。
   compaction-accounting:
     en: Reported usage includes summary requests as well as ordinary work. Missing usage never becomes an invalid number or a locally estimated provider charge; context-size estimates are kept separate from billing totals.
     zh: 报告的用量包含总结请求及普通工作。缺失用量不会变成无效数字，也不会用本地估算伪造服务费用；上下文大小估算与计费总量分开。
@@ -59,7 +65,8 @@ scenarios:
       - regression
     evidence: app-e2e
     mode: scripted
-    automation: planned
+    automation: automated
+    requirements: [halo-sdk]
     preconditions:
       - en: A controlled provider response reports known input, cache and output usage.
         zh: 受控模型响应报告已知输入、缓存及输出用量。
@@ -69,6 +76,82 @@ scenarios:
     expected:
       - en: Displayed values follow the documented calculation and missing price data is not a fabricated invoice.
         zh: 显示符合文档计算，缺失价格数据不伪造账单。
+  - id: chat.usage.reply-attribution
+    title: Read two replies with distinct totals before and after restart
+    verifies: [display, attribution]
+    platforms: *a1
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      surface: [space-chat, digital-human-chat, im-history, team-member-chat, independent-run, team-task-replay]
+    preconditions: [A controlled local model returns known, distinct token totals for two replies.]
+    steps: [Finish both replies, open the popup on each, restart Halo, reopen the conversation or record, and recheck both popups.]
+    expected:
+      - Each reply presents only its own total and model calls, and repeating the inspection after restart preserves those values.
+      - In space chat, hovering opens the details, clicking toggles them, and leaving dismisses them. Enter and Escape still work.
+    notes: Space and digital-human chats reopen through the workspace conversation list. The local team variants compare the same saved reply IDs in the Task room or in the member execution records; this does not establish cross-device usage.
+  - id: chat.usage.team-live-settlement
+    title: Inspect a local task reply that received a teammate’s message while it ran
+    verifies: [display, attribution, last-context]
+    platforms: *a1
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps: [Finish a first reply in the task room, start a second reply, and have another local teammate send it a message before it finishes. Inspect both replies during the second turn and after it finishes.]
+    expected:
+      - Only the finished reply offers usage while work continues, including when the task is reopened during the turn.
+      - The second reply shows the last call’s context and its own complete turn total after the teammate’s message arrives. The first reply still shows its original total.
+  - id: chat.usage.context-and-turn
+    title:
+      en: Distinguish the last model context from the whole reply before and after restart
+      zh: 重启前后均能区分最后一次模型上下文与本轮累计用量
+    verifies: [last-context, display, meaning]
+    platforms: *a1
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      surface: [space-chat, team-member-chat, team-task-replay]
+    steps: [Complete a reply with two differently sized model calls and a real file read between them. Inspect the same reply and reopen it after restarting Halo.]
+    expected:
+      - The number and ring reflect only the second call’s prompt and caches. The separate turn total includes both calls and their generated output.
+      - The popup shows the total and call count first, followed by input, output and reported cache components. The separate context section shows a percentage and used versus available tokens for the recorded window.
+  - id: chat.usage.historical-team-context
+    title:
+      en: Inspect a team reply with or without evidence of its historical window
+      zh: 根据当时记录查看团队旧回复的上下文窗口
+    verifies: [last-context, meaning]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      window: [recorded, missing, without-call-receipt]
+    steps: [Complete a member reply and reopen its history as an older record whose original window differs from the current setting or is missing. Inspect its number, ring and popup.]
+    expected: [The original usage total and call count remain available. A recorded historical window is used with the original call rather than the current model setting. Without the original window or an individual prompt receipt context is marked unrecorded without a number, filled ring or percentage.]
+    notes: While the application is closed the isolated transcript is restated in the older format, with the scripted provider’s receipt on the real assistant message and a historical or absent model window. The usage ledger remains the one recorded by the actual model call.
+  - id: chat.usage.reply-fallback
+    title: Inspect completed, failed and stopped replies without confusing missing usage with zero
+    verifies: [attribution, meaning]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      record: [legacy-summary, no-record, failed-reply, stopped-reply]
+    expected: [The popup presents only known figures for the selected reply and distinguishes an unavailable value from zero.]
+    notes: The archived-history cases seed saved conversation messages, never ledger facts. The failure and stop cases drive real turns against a scripted provider. On the stopped turn the provider explicitly sends zero output at stream start and omits the cache fields.
   - id: chat.usage.compaction-accounting
     title: Count summary usage without billing local context estimates
     verifies:

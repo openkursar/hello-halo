@@ -9,6 +9,9 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import fs from 'fs'
 import path from 'path'
 
+const markUsageDeleted = vi.hoisted(() => vi.fn())
+vi.mock('../../../src/main/services/usage', () => ({ markUsageDeleted }))
+
 // Lets a test make the index rename fail, the way a file held open by another
 // process (an antivirus scan on Windows) fails it.
 vi.mock('../../../src/main/services/app-bridge', () => ({
@@ -52,6 +55,7 @@ describe('Space Service', () => {
     // Reset the module-level registry so each test gets a fresh load from the new testDir
     _resetSpaceRegistry()
     _resetActivityState()
+    markUsageDeleted.mockClear()
     renameFault.failures = 0
     renameFault.code = 'EPERM'
     await initializeApp()
@@ -194,6 +198,7 @@ describe('Space Service', () => {
       expect(fs.existsSync(haloDir)).toBe(true)
 
       await deleteSpace(space.id)
+      expect(markUsageDeleted).toHaveBeenCalledWith('workspace', space.id)
 
       // .halo should be deleted, but space directory may remain (for custom paths)
       expect(fs.existsSync(haloDir)).toBe(false)
@@ -216,6 +221,7 @@ describe('Space Service', () => {
       renameFault.failures = Infinity
 
       expect(await deleteSpace(space.id)).toBe(false)
+      expect(markUsageDeleted).not.toHaveBeenCalled()
       expect(listSpaces().map(s => s.id)).toContain(space.id)
       expect(fs.existsSync(path.join(space.path, '.halo'))).toBe(true)
 

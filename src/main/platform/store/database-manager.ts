@@ -309,7 +309,7 @@ export function createDatabaseManager(appDbPath: string): DatabaseManager {
       )
     },
 
-    runMigrations(db: Database.Database, namespace: string, migrations: Migration[]): void {
+    runMigrations(db: Database.Database, namespace: string, migrations: Migration[], options): void {
       if (!namespace || typeof namespace !== 'string') {
         throw new Error('[Store] Migration namespace must be a non-empty string')
       }
@@ -420,7 +420,7 @@ export function createDatabaseManager(appDbPath: string): DatabaseManager {
 
       try {
         // Snapshot before the schema changes shape, with the original FK setting.
-        if (currentVersion > 0 && !db.memory && !snapshotted.has(db.name)) {
+        if (options?.snapshotBeforeMigration !== false && currentVersion > 0 && !db.memory && !snapshotted.has(db.name)) {
           snapshotted.add(db.name)
           snapshotBeforeMigration(db, db.name, BACKUP_SUFFIX, MAX_BACKUPS)
         }

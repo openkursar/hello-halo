@@ -8,7 +8,7 @@ use crate::harness::TextId;
 use crate::{
     bridge::EventSink,
     error::{Error, Result},
-    llm::provider::Provider,
+    llm::{provider::Provider, usage::{self, RequestUsage}},
     tools::{ToolRuntime,SelectedTool},
 };
 use serde_json::{json, Value};
@@ -159,6 +159,9 @@ pub(crate) async fn turn(
     let mut format_failures=HashSet::new();
     let mut recovery=FailureRecovery::default();
     let mut own_replies=HashSet::new();
+    let mut request_usage: Option<Arc<RequestUsage>> = None;
+    let mut compaction_usage: Option<Arc<RequestUsage>> = None;
+    let mut purpose = "main";
     loop {
         if turn_index as f64+1.0+completed_turns as f64>max_turns {break;}
         turn_index+=1;
@@ -169,6 +172,8 @@ pub(crate) async fn turn(
         if let Some(current)=session.owner.apply_controls(&mut active_options).await? {
             if current != model_revision {
                 model_revision=current;
+                request_usage = None;
+                purpose = "main";
                 *allowance.lock().unwrap()=Default::default();
                 reactive_compactions=0;capacity_recovery=false;budget.reset();context.compaction.reset();recovery.used_fallback=false;recovery.retry_attempt=0;
             }
@@ -222,11 +227,14 @@ pub(crate) async fn turn(
             let mut attachments=working_attachments(session,tools,discovery,messages,&mut active_skills,&context.harness).await?;
             if let Some(state)=super::compact::collaboration::attachment(session,tools,&cancellation,&context.harness).await?{attachments.push(state);}
             let snapshot=discovery.as_ref().map(|state|state.lock().unwrap().snapshot());
-            match super::compact::session::compact_request(session,options,provider,messages,budget,&request,&injected,&attachments,snapshot,allowance.clone(),&cancellation,super::compact::session::CompactTrigger::Automatic { reactive: must_recover }).await {
+            match super::compact::session::compact_request(session,options,provider,messages,budget,&request,&injected,&attachments,snapshot,allowance.clone(),&cancellation,super::compact::session::CompactTrigger::Automatic { reactive: must_recover }, &mut compaction_usage).await {
                 Ok(result)=>{own_replies=result.retained_indices(&own_replies);transient.clear();turns_since_goal=0;context.compaction.deferred_history_tokens=None;context.compaction.compacted_history_tokens=Some(budget.estimate_request(&json!({"messages":messages})));if overflow_pending{reactive_compactions+=1;}else if must_recover{capacity_recovery=true;}overflow_pending=false;turn_index-=1;continue;},
-                Err(error) if error.code=="COMPACT_ERROR"&&!cancellation.is_cancelled()&&!must_recover=>{context.compaction.deferred_history_tokens=Some(history_tokens);tracing::warn!(reason=%error.message,input_tokens=estimate,"Proactive summary was unusable; continuing with retained context below the input capacity");turn_index-=1;continue;},
+                Err(error) if error.code=="COMPACT_ERROR"&&!cancellation.is_cancelled()&&!must_recover=>{compaction_usage=None;context.compaction.deferred_history_tokens=Some(history_tokens);tracing::warn!(reason=%error.message,input_tokens=estimate,"Proactive summary was unusable; continuing with retained context below the input capacity");turn_index-=1;continue;},
                 Err(error)=>{
-                    if recovery.recover(&error,true,false,None,session,&mut active_options,context,budget,messages,&own_replies,&allowance,&mut reactive_compactions,&mut capacity_recovery,&mut overflow_pending,&cancellation).await?{turn_index-=1;continue;}
+                    if let Some(reason) = recovery.recover(&error,true,false,None,compaction_usage.as_deref(),session,&mut active_options,context,budget,messages,&own_replies,&allowance,&mut reactive_compactions,&mut capacity_recovery,&mut overflow_pending,&cancellation).await?{
+                        if let Some(usage) = &compaction_usage { usage.retry(reason, "loop"); }
+                        turn_index-=1;continue;
+                    }
                     if !cancellation.is_cancelled()&&error.code!="BUDGET_EXCEEDED"&&super::loop_failure::provider(&error).is_none(){return Err(Error::template("CONTEXT_RECOVERY",TextId::ContextExecutionContextRecoveryFailed,&[("error",error.as_harness_message())]));}
                     return Err(error);
                 },
@@ -237,7 +245,10 @@ pub(crate) async fn turn(
         request["maxTokens"]=json!(maximum);
         let started = Instant::now();
         let turn_cancel = cancellation.child_token();
-        let opened=provider.stream(request.clone(),turn_cancel.clone()).await;
+        if request_usage.is_none() {
+            request_usage = RequestUsage::new(options, purpose, || session.usage_events());
+        }
+        let opened=provider.stream_observed(request.clone(),turn_cancel.clone(),request_usage.clone()).await;
         let (mut stream,mut failure)=match opened{Ok(stream)=>(Some(stream),None),Err(error)=>(None,Some(error))};
         let mut content_started=false;
         let execution = Arc::new(Execution {
@@ -245,6 +256,8 @@ pub(crate) async fn turn(
             tools: tools.clone(),
             bridge: session.clone(),
             events: session.tool_events(),
+            usage_events: request_usage.as_ref().map(|_| session.usage_events()),
+            request_id: request_usage.as_ref().map(|usage| usage.id().to_owned()),
             session_id: session.session_id.clone(),
             turn: turn_index,
             cancellation: turn_cancel,
@@ -299,7 +312,9 @@ pub(crate) async fn turn(
                     break;
                 }
                 let retry_status = event["status"].as_f64();
-                session.emit(json!({"type":"system","subtype":"api_retry","attempt":event["attempt"],"max_retries":event["maxRetries"],"retry_delay_ms":event["delayMs"],"error_status":event["status"],"error":super::loop_failure::classify(retry_status),"error_message":event["message"],"session_id":session.session_id,"uuid":id()})).await?;
+                let mut retry = json!({"type":"system","subtype":"api_retry","attempt":event["attempt"],"max_retries":event["maxRetries"],"retry_delay_ms":event["delayMs"],"error_status":event["status"],"error":super::loop_failure::classify(retry_status),"error_message":event["message"],"session_id":session.session_id,"uuid":id()});
+                if let Some(usage) = &request_usage { usage.tag(&mut retry, Some("transport")); }
+                session.emit(retry).await?;
                 continue;
             }
             if event["type"]=="content_block_start"||event["type"].as_str().is_some_and(|kind|kind.ends_with("_delta")&&kind!="message_delta"){content_started=true;}
@@ -396,6 +411,7 @@ pub(crate) async fn turn(
             Ok(results) => results,
             Err(_) => calls.iter().map(|call| execution.completed.lock().unwrap().get(call["id"].as_str().unwrap_or("")).cloned().unwrap_or_else(|| json!({"toolUseId":call["id"],"isError":true,"content":context.harness.text(if cancellation.is_cancelled(){TextId::ContextToolsInterruptedUser}else{TextId::ContextToolsInterruptedStream})}))).collect(),
         };
+        let mut format_retry = false;
         if failure.is_none() {
             for result in results.iter_mut().filter(|result| result["formatRecovery"] == true) {
                 let call_id = result["toolUseId"].as_str().unwrap_or("");
@@ -409,6 +425,7 @@ pub(crate) async fn turn(
                     tracing::warn!(session_id=%session.session_id, attempts=format_recoveries, "CallTool format recovery stopped without progress");
                 } else {
                     format_recoveries += 1;
+                    format_retry = true;
                 }
             }
         }
@@ -539,7 +556,10 @@ pub(crate) async fn turn(
         }
         if let Some(mut error) = failure {
             if accumulated.committed==0 && !cancellation.is_cancelled() {
-                if recovery.recover(&error,false,content_started,Some(&request),session,&mut active_options,context,budget,messages,&own_replies,&allowance,&mut reactive_compactions,&mut capacity_recovery,&mut overflow_pending,&cancellation).await?{turn_index-=1;continue;}
+                if let Some(reason) = recovery.recover(&error,false,content_started,Some(&request),request_usage.as_deref(),session,&mut active_options,context,budget,messages,&own_replies,&allowance,&mut reactive_compactions,&mut capacity_recovery,&mut overflow_pending,&cancellation).await?{
+                    if let Some(usage) = &request_usage { usage.retry(reason, "loop"); }
+                    turn_index-=1;continue;
+                }
             }
             if accumulated.committed>0&&!cancellation.is_cancelled(){
                 let template = if error.details.as_ref().is_some_and(|details| details["toolResultPersistenceFailed"] == true) {
@@ -561,6 +581,7 @@ pub(crate) async fn turn(
             }
             empty_response_retries += 1;
             tracing::warn!(session_id=%session.session_id,model,retry=empty_response_retries,"Model returned no usable completion or tool call; resending the retained request");
+            if let Some(usage) = &request_usage { usage.retry("empty_response", "loop"); }
             continue;
         }
         empty_response_retries = 0;
@@ -575,24 +596,32 @@ pub(crate) async fn turn(
                 }
                 format_recoveries += 1;
                 push_transient(messages, &mut transient, json!({"role":"user","content":context.harness.text(TextId::ContextDiscoveryTextCall),"isMeta":true}));
+                if let Some(usage) = &request_usage { usage.retry("tool_call_format", "loop"); }
                 continue;
             }
             if let Some(detail)=accumulated.unreadable_tool_call{
                 if unreadable_retries<crate::prompt::constants()["UNREADABLE_TOOL_CALL_RETRY_LIMIT"].as_u64().unwrap_or(2){
                     unreadable_retries+=1;tracing::warn!(attempt=unreadable_retries,"Unreadable tool call; asking the model to resend");
-                    push_transient(messages,&mut transient,json!({"role":"user","content":context.harness.render(TextId::ContextExecutionUnreadableRetry,&[("detail",&detail)]),"isMeta":true}));continue;
+                    push_transient(messages,&mut transient,json!({"role":"user","content":context.harness.render(TextId::ContextExecutionUnreadableRetry,&[("detail",&detail)]),"isMeta":true}));
+                    if let Some(usage) = &request_usage { usage.retry("unreadable_tool_call", "loop"); }
+                    continue;
                 }
                 tracing::warn!(session_id=%session.session_id, limit=unreadable_retries,"Unreadable tool call recovery exhausted without execution");
                 return Err(Error::template("TOOL_FORMAT_RECOVERY", TextId::ContextExecutionUnreadableExhausted, &[]));
             }
-            if stop.as_deref()==Some("max_tokens")&&max_tokens_recovery<crate::prompt::constants()["MAX_TOKENS_RECOVERY_LIMIT"].as_u64().unwrap_or(3){max_tokens_recovery+=1;push_transient(messages,&mut transient,json!({"role":"user","content":context.harness.text(crate::harness::TextId::ContextRecoveryMaxTokens),"isMeta":true}));continue;}
+            request_usage = None;
+            purpose = "main";
+            if stop.as_deref() == Some("max_tokens") && max_tokens_recovery < crate::prompt::constants()["MAX_TOKENS_RECOVERY_LIMIT"].as_u64().unwrap_or(3) {
+                max_tokens_recovery += 1;
+                push_transient(messages, &mut transient, json!({"role":"user","content":context.harness.text(crate::harness::TextId::ContextRecoveryMaxTokens),"isMeta":true}));
+                purpose = "max_tokens_continuation";
+                continue;
+            }
             if stop.as_deref() == Some("refusal") && no_answer && answer_before_check.is_empty() {
                 tracing::warn!(session_id=%session.session_id,model,"Model declined the request under its usage policy");
                 return Err(refusal_error(stop_details.as_ref()));
             }
             if stop.as_deref() == Some("refusal") {
-                // The answer already delivered stays as it is; this line only
-                // says why the turn did not continue.
                 tracing::warn!(session_id=%session.session_id,model,"Model declined to continue after part of the answer");
             }
             if no_answer && answer_before_check.is_empty() && stop.as_deref() != Some("end_turn") {
@@ -602,23 +631,23 @@ pub(crate) async fn turn(
             }
             let(prevent,blocking)=hooks::stop_with_harness(options,&session.session_id,session.as_ref(),session.as_ref(),&cancellation,&context.harness).await?;
             if prevent{return Ok(None);}
-            if !blocking.is_empty(){for mut message in blocking{message["isMeta"]=json!(true);push_transient(messages,&mut transient,message);}max_tokens_recovery=0;continue;}
+            if !blocking.is_empty(){for mut message in blocking{message["isMeta"]=json!(true);push_transient(messages,&mut transient,message);}max_tokens_recovery=0;purpose="stop_hook_continue";continue;}
             let mut check=None;
             if options["turnEndChecks"]["openWork"]!=false{
                 let goal=session.owner.goal(tools).await?;let todos=session.owner.todos(tools).await?;let todos=todos.as_array().map(Vec::as_slice).unwrap_or(&[]);
                 let text=super::goal_reminders::open_work_check_text_with_harness(&goal,todos,&context.harness);let key=super::goal_reminders::open_work_state_key(&goal,todos);
                 if text.is_none(){context.turn_end.asked=None;}
                 // The same unfinished state is asked about once; a turn without work on it (a plain question) does not ask again.
-                else if open_checked.as_ref()!=Some(&key)&&(run_worked||context.turn_end.asked.as_ref()!=Some(&key)){open_checked=Some(key.clone());context.turn_end.asked=Some(key);check=text;}
+                else if open_checked.as_ref()!=Some(&key)&&(run_worked||context.turn_end.asked.as_ref()!=Some(&key)){open_checked=Some(key.clone());context.turn_end.asked=Some(key);check=text;purpose="open_work_check";}
             }
-            if check.is_none()&&options["turnEndChecks"]["completion"]==true&&!completion_checked{completion_checked=true;check=Some(super::goal_reminders::completion_check_text(&context.harness).into());}
+            if check.is_none()&&options["turnEndChecks"]["completion"]==true&&!completion_checked{completion_checked=true;check=Some(super::goal_reminders::completion_check_text(&context.harness).into());purpose="completion_check";}
             if let Some(check)=check{
                 if !crate::js::trim_js(&text).is_empty(){answer_before_check=text;}
                 if let Some(notice)=super::loop_notices::build_notice_message_with_harness(&[json!({"label":context.harness.text(crate::harness::TextId::ContextNoticesBackgroundUpdates),"items":session.owner.notices(tools).await?}),json!({"text":check})],&context.harness){push_transient(messages,&mut transient,notice);}max_tokens_recovery=0;continue;
             }
             let change=session.owner.goal_change(tools).await?;if !change.is_null(){
                 if let Some(notice)=super::loop_notices::build_notice_message_with_harness(&[json!({"text":super::goal_reminders::goal_change_notice_text_with_harness(&change["previous"],&change["current"],&context.harness)})],&context.harness){push_transient(messages,&mut transient,notice);}
-                session.emit(json!({"type":"system","subtype":"goal_updated","goal":change["current"],"source":"user","session_id":session.session_id,"uuid":id()})).await?;turns_since_goal=0;continue;
+                session.emit(json!({"type":"system","subtype":"goal_updated","goal":change["current"],"source":"user","session_id":session.session_id,"uuid":id()})).await?;turns_since_goal=0;purpose="goal_change";continue;
             }
             if drain_input(session,options,messages).await?{max_tokens_recovery=0;continue;}
             if stop.as_deref() == Some("max_tokens") {
@@ -627,6 +656,12 @@ pub(crate) async fn turn(
             return Ok(Some((if crate::js::trim_js(&text).is_empty(){answer_before_check}else{text},turn_index,stop,session.api_time_ms.load(std::sync::atomic::Ordering::Relaxed))));
         }
         max_tokens_recovery=0;
+        if format_retry {
+            if let Some(usage) = &request_usage { usage.retry("tool_call_format", "loop"); }
+        } else {
+            request_usage = None;
+            purpose = "main";
+        }
     }
     session.emit(json!({"type":"system","subtype":"max_turns_reached","max_turns":crate::js::number_value(max_turns),"turn_count":turn_index as u64+completed_turns,"session_id":session.session_id,"uuid":id()})).await?;
     Err(Error::template("MAX_TURNS_EXCEEDED",TextId::ContextExecutionMaxTurns,&[("completed",(turn_index as u64+completed_turns).to_string().into()),("maximum",crate::js::to_string(&crate::js::number_value(max_turns)).into())]))
@@ -967,6 +1002,7 @@ impl FailureRecovery {
         compacting: bool,
         content_started: bool,
         request: Option<&Value>,
+        request_usage: Option<&RequestUsage>,
         execution: &LoopExecution,
         options: &mut Value,
         context: &mut LoopContext,
@@ -978,9 +1014,9 @@ impl FailureRecovery {
         capacity: &mut bool,
         overflow: &mut bool,
         cancel: &CancellationToken,
-    ) -> Result<bool> {
+    ) -> Result<Option<&'static str>> {
         if cancel.is_cancelled() || error.is_abort() || error.code == "BUDGET_EXCEEDED" {
-            return Ok(false);
+            return Ok(None);
         }
         let model = options["model"].as_str().unwrap_or("");
         let image_messages = request.and_then(|request|request["messages"].as_array()).map(Vec::as_slice).unwrap_or(messages.as_slice());
@@ -989,7 +1025,7 @@ impl FailureRecovery {
             context.compaction.reset();
             tracing::warn!(session_id=%execution.session_id,model,"Provider rejected image input; retrying once with explicit text notices while retaining original history");
             execution.owner.context_state(model,None,None).await?;
-            return Ok(true);
+            return Ok(Some("image_input"));
         }
         if !compacting && !content_started {
             if let Some(request) = request {
@@ -1000,7 +1036,7 @@ impl FailureRecovery {
                         .correct(request, error, &execution.session_id)
                 {
                     budget.configure_output(request["thinking"].clone(), Some(limit));
-                    return Ok(true);
+                    return Ok(Some("output_limit"));
                 }
             }
         }
@@ -1019,7 +1055,7 @@ impl FailureRecovery {
                     "Provider rejected recorded reasoning; resending without it"
                 );
                 execution.owner.history_replaced(messages).await?;
-                return Ok(true);
+                return Ok(Some("reasoning_strip"));
             }
         }
         let provider = super::loop_failure::provider(error);
@@ -1038,16 +1074,11 @@ impl FailureRecovery {
                 let delay = crate::retry::delay_for_attempt(self.retry_attempt);
                 self.retry_attempt += 1;
                 tracing::warn!(attempt=self.retry_attempt,status=?failure.status,reason=%error.message,"Provider call failed; retrying");
-                execution
-                    .emit(super::loop_failure::retry_event(
-                        &execution.session_id,
-                        self.retry_attempt,
-                        delay,
-                        error,
-                    ))
-                    .await?;
+                let mut retry = super::loop_failure::retry_event(&execution.session_id, self.retry_attempt, delay, error);
+                if let Some(usage) = request_usage { usage.tag(&mut retry, Some("loop")); }
+                execution.emit(retry).await?;
                 tokio::select! {_=cancel.cancelled()=>{},_=tokio::time::sleep(std::time::Duration::from_secs_f64(delay/1000.0))=>{}}
-                return Ok(true);
+                return Ok(Some(usage::retry_reason(error)));
             }
             if can_fallback && (immediate || failure.retryable) {
                 let from = options["model"].as_str().unwrap_or("").to_owned();
@@ -1067,8 +1098,10 @@ impl FailureRecovery {
                 *capacity = false;
                 budget.reset();
                 context.compaction.reset();
-                execution.emit(json!({"type":"system","subtype":"model_fallback","from_model":from,"to_model":to,"reason":reason,"error_status":failure.status,"session_id":execution.session_id,"uuid":id()})).await?;
-                return Ok(true);
+                let mut fallback = json!({"type":"system","subtype":"model_fallback","from_model":from,"to_model":to,"reason":reason,"error_status":failure.status,"session_id":execution.session_id,"uuid":id()});
+                if let Some(usage) = request_usage { usage.tag(&mut fallback, None); }
+                execution.emit(fallback).await?;
+                return Ok(Some("model_fallback"));
             }
         }
         if !compacting
@@ -1077,9 +1110,9 @@ impl FailureRecovery {
             && *reactive < 1
         {
             *overflow = true;
-            return Ok(true);
+            return Ok(Some("context_overflow"));
         }
-        Ok(false)
+        Ok(None)
     }
 }
 

@@ -95,6 +95,7 @@ describe('AppManager', () => {
   let store: AppManagerStore
   let service: AppManagerService
   let spacePaths: Record<string, string>
+  const onDigitalHumansDeleted = vi.fn()
 
   /**
    * Create fresh service instance with in-memory DB and temp directories.
@@ -121,8 +122,9 @@ describe('AppManager', () => {
     }
     mkdirSync(globalDir, { recursive: true })
 
+    onDigitalHumansDeleted.mockClear()
     const deps: AppManagerDeps = {
-      store,
+      store, onDigitalHumansDeleted,
       getSpacePath: (spaceId: string) => spacePaths[spaceId] ?? null,
       getAppDataPath: (spaceId: string) => spacePaths[spaceId] ?? null,
       getGlobalAppDir: () => globalDir,
@@ -486,9 +488,23 @@ describe('AppManager', () => {
       const appId = await service.install(TEST_SPACE_ID, createTestSpec())
       await service.uninstall(appId)
       expect(service.getApp(appId)).not.toBeNull()
+      expect(onDigitalHumansDeleted).not.toHaveBeenCalled()
 
       await service.deleteApp(appId)
       expect(service.getApp(appId)).toBeNull()
+      expect(onDigitalHumansDeleted).toHaveBeenCalledWith([appId])
+    })
+
+    it('reports only permanently pruned people in one batch', async () => {
+      const first = await service.install(TEST_SPACE_ID, createTestSpec())
+      const second = await service.install(TEST_SPACE_ID_2, createTestSpec())
+      const tool = await service.install(TEST_SPACE_ID, createTestSpec({ name: 'tool', type: 'mcp',
+        mcp_server: { transport: 'stdio', command: 'node', args: [] } }))
+      for (const id of [first, second, tool]) await service.uninstall(id)
+      dbManager.getAppDatabase().prepare('UPDATE installed_apps SET uninstalled_at = 1').run()
+      expect(service.pruneUninstalledApps()).toBe(3)
+      expect(onDigitalHumansDeleted).toHaveBeenCalledTimes(1)
+      expect(new Set(onDigitalHumansDeleted.mock.calls[0][0])).toEqual(new Set([first, second]))
     })
 
     it('should purge work directory on permanent deletion', async () => {

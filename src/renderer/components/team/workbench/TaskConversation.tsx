@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ArrowRight, CheckCircle2, ChevronDown, ChevronRight, Clock3 } from 'lucide-react'
 import type { TeamActivity, TeamDetail } from '../../../../shared/apps/team-types'
 import { parseSpaceCoordinatorAppId } from '../../../../shared/apps/team-types'
+import { buildTeamSessionKey } from '../../../../shared/apps/im-keys'
 import type { Message } from '../../../types'
 import type { ActivityEntry } from '../../../../shared/apps/app-types'
 import { EscalationCard } from '../../apps/EscalationCard'
@@ -26,6 +27,7 @@ export function TaskConversation({ messages, activities, epochId, appId, detail,
   endingShownBelow?: string
 }) {
   const { t } = useTranslation()
+  const conversationId = messages.length && appId && epochId ? buildTeamSessionKey(appId, detail.team.id, epochId) : undefined
   const hasHumanConversation = conversationMessages(messages).some(message => message.role === 'user')
   useEffect(() => { if (hasHumanConversation && appId) onHumanConversation?.(appId) }, [hasHumanConversation, appId, onHumanConversation])
   const attached = useMemo(() => new Map(decisions.map(decision => [decision.id, decisionMessageId(decision, messages)])), [decisions, messages])
@@ -96,7 +98,7 @@ export function TaskConversation({ messages, activities, epochId, appId, detail,
         const messageId = row.message.id
         const requests = decisions.filter(decision => attached.get(decision.id) === messageId)
         const carried = inputs.get(messageId)
-        return <MessageRow key={row.id} message={row.message} hideBrowserLiveView hideTerminalOpen injectionMessages={carried?.injections} arrivals={carried?.arrivals} afterThoughts={requests.length ? requests.map(decisionCard) : undefined} endingShownBelow={messageId === endingShownBelow} />
+        return <MessageRow key={row.id} message={row.message} usageConversationId={conversationId} hideBrowserLiveView hideTerminalOpen injectionMessages={carried?.injections} arrivals={carried?.arrivals} afterThoughts={requests.length ? requests.map(decisionCard) : undefined} endingShownBelow={messageId === endingShownBelow} />
       }
       const updates = row.activities
       const latest = updates[updates.length - 1]

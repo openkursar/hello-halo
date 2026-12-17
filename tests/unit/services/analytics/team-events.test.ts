@@ -69,20 +69,18 @@ describe('team usage event contract', () => {
   })
 
   it('sends run start and finish under one run id with the team name', () => {
-    trackTeamMemberRunStarted({
-      teamId: 'team-1', teamName: 'Research', appId: 'app-1', runId: 'run-1', triggerType: 'agent_message',
-    })
-    trackTeamMemberRunFinished({
-      teamId: 'team-1', teamName: 'Research', appId: 'app-1', runId: 'run-1', status: 'completed', durationMs: 42,
-    })
+    const identity = { teamId: 'team-1', teamName: 'Research', appId: 'app-1', runId: 'run-1',
+      epochId: 'epoch-1', teamTaskId: 'task-1', activityId: 'activity-1' }
+    trackTeamMemberRunStarted({ ...identity, triggerType: 'agent_message' })
+    trackTeamMemberRunFinished({ ...identity, status: 'completed', durationMs: 42 })
 
     expect(tracked.map(item => item.name)).toEqual([
       AnalyticsEvents.TEAM_MEMBER_RUN_STARTED,
       AnalyticsEvents.TEAM_MEMBER_RUN_FINISHED,
     ])
-    expect(tracked[0].properties.runId).toBe('run-1')
-    expect(tracked[0].properties.teamName).toBe('Research')
-    expect(tracked[1].properties.runId).toBe('run-1')
+    expect(tracked[0].properties).toMatchObject(identity)
+    expect(tracked[1].properties).toMatchObject(identity)
+    expect(tracked[0].properties.eventId).not.toBe(tracked[1].properties.eventId)
     expect(tracked[1].properties.status).toBe('completed')
     expect(tracked[1].properties.durationMs).toBe(42)
   })

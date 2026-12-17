@@ -4,10 +4,16 @@ use super::{
 };
 use crate::{
     bridge::EventSink,
-    core::{hooks, image_input, loop_failure, loop_owner::LoopExecution, messages, token_budget::TokenBudget},
+    core::{
+        hooks, image_input, loop_failure, loop_owner::LoopExecution, messages,
+        token_budget::TokenBudget,
+    },
     error::{Error, Result},
     harness::ResolvedHarness,
-    llm::provider::Provider,
+    llm::{
+        provider::Provider,
+        usage::{self, RequestUsage},
+    },
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -122,25 +128,31 @@ impl ManualReplay {
         }
     }
 
-    fn recover(&mut self, error: &Error, records: &[Value], model: &str, session_id: &str) -> bool {
+    fn recover(
+        &mut self,
+        error: &Error,
+        records: &[Value],
+        model: &str,
+        session_id: &str,
+    ) -> Option<&'static str> {
         // An error emitted after the response starts is not a rejected request.
         if !error.details.as_ref().is_some_and(|details| details["requestRejected"] == true) {
-            return false;
+            return None;
         }
         if !self.omit_unsigned_thinking && loop_failure::status(error) == Some(400.0) && loop_failure::invalid_thinking(error) {
             let unsigned = messages::count_unsigned_thinking(records);
             if unsigned > 0 {
                 self.omit_unsigned_thinking = true;
                 tracing::warn!(session_id, unsigned, "Provider rejected recorded reasoning; retrying the manual summary without unsigned thinking blocks");
-                return true;
+                return Some("reasoning_strip");
             }
         }
         if !self.images_retried && self.images.rejected(model, error, records) {
             self.images_retried = true;
             tracing::warn!(session_id, model, "Provider rejected recorded images; retrying the manual summary with text notices while retaining original history");
-            return true;
+            return Some("image_input");
         }
-        false
+        None
     }
 }
 
@@ -151,6 +163,9 @@ struct Summary<'a> {
     session: &'a LoopExecution,
     harness: &'a ResolvedHarness,
     manual_replay: Option<&'a Mutex<ManualReplay>>,
+    options: &'a Value,
+    resumed_usage: Mutex<Option<Arc<RequestUsage>>>,
+    last_usage: Mutex<Option<Arc<RequestUsage>>>,
 }
 impl Summary<'_> {
     fn output_for(&self, request: &Value, requested: f64) -> f64 {
@@ -175,6 +190,11 @@ impl SummaryProvider for Summary<'_> {
         let requested = sent["maxTokens"].as_f64().unwrap_or(0.0);
         let mut measure_output = true;
         let mut attempt = 0u32;
+        let request_usage = self.resumed_usage.lock().unwrap().take()
+            .or_else(|| RequestUsage::new(self.options, "compaction", || self.session.usage_events()));
+        if request_usage.is_some() {
+            *self.last_usage.lock().unwrap() = request_usage.clone();
+        }
         loop {
             check_cancel(cancel)?;
             let mut request = sent.clone();
@@ -194,7 +214,11 @@ impl SummaryProvider for Summary<'_> {
             }
             request["maxTokens"] = sent["maxTokens"].clone();
             let replay = self.manual_replay.map(move |state| (state, records));
-            match self.provider.complete(request, cancel.clone()).await {
+            match self
+                .provider
+                .complete_observed(request, cancel.clone(), request_usage.clone())
+                .await
+            {
                 Ok(response) => return Ok(response),
                 Err(error) => {
                     if cancel.is_cancelled() {
@@ -212,14 +236,18 @@ impl SummaryProvider for Summary<'_> {
                                 .unwrap()
                                 .configure_output(sent["thinking"].clone(), Some(limit));
                             sent["maxTokens"] = json!(limit);
+                            if let Some(usage) = &request_usage { usage.retry("output_limit", "loop"); }
                             continue;
                         }
                     }
-                    if replay.is_some_and(|(state, records)| {
+                    if let Some(reason) = replay.and_then(|(state, records)| {
                         state.lock().unwrap().recover(
                             &error, &records, sent["model"].as_str().unwrap_or(""), &self.session.session_id,
                         )
                     }) {
+                        if let Some(usage) = &request_usage {
+                            usage.retry(reason, "loop");
+                        }
                         measure_output = true;
                         continue;
                     }
@@ -236,7 +264,12 @@ impl SummaryProvider for Summary<'_> {
                     let delay = crate::retry::delay_for_attempt(attempt);
                     attempt += 1;
                     tracing::warn!(attempt,status,reason=%error.message,"Summary request failed; retrying the same summary segment");
-                    self.session.emit(json!({"type":"system","subtype":"api_retry","attempt":attempt,"max_retries":10,"retry_delay_ms":delay,"error_status":status,"error":"unknown","error_message":error.message,"session_id":self.session.session_id,"uuid":uuid::Uuid::new_v4().to_string()})).await?;
+                    let mut retry = json!({"type":"system","subtype":"api_retry","attempt":attempt,"max_retries":10,"retry_delay_ms":delay,"error_status":status,"error":"unknown","error_message":error.message,"session_id":self.session.session_id,"uuid":uuid::Uuid::new_v4().to_string()});
+                    if let Some(usage) = &request_usage {
+                        usage.tag(&mut retry, Some("loop"));
+                        usage.retry(usage::retry_reason(&error), "loop");
+                    }
+                    self.session.emit(retry).await?;
                     tokio::select! {_=cancel.cancelled()=>return Err(Error::cancelled()),_=tokio::time::sleep(std::time::Duration::from_secs_f64(delay/1000.0))=>{}}
                 }
             }
@@ -324,7 +357,7 @@ impl CompactTrigger<'_> {
     }
 }
 
-pub async fn compact_request(
+pub(crate) async fn compact_request(
     session: &Arc<LoopExecution>,
     options: &Value,
     provider: &Provider,
@@ -337,6 +370,7 @@ pub async fn compact_request(
     allowance: Arc<Mutex<OutputAllowance>>,
     cancel: &CancellationToken,
     trigger: CompactTrigger<'_>,
+    retry_usage: &mut Option<Arc<RequestUsage>>,
 ) -> Result<CompactResult> {
     let harness = session
         .harness
@@ -394,6 +428,9 @@ pub async fn compact_request(
         session,
         harness: &harness,
         manual_replay: manual_replay.as_ref(),
+        options,
+        resumed_usage: Mutex::new(retry_usage.take()),
+        last_usage: Mutex::default(),
     };
     let callbacks = Callbacks {
         session,
@@ -423,7 +460,14 @@ pub async fn compact_request(
     session
         .api_time_ms
         .fetch_add(started.elapsed().as_millis() as u64, Ordering::Relaxed);
-    let result = result?;
+    let last_usage = summary_provider.last_usage.into_inner().unwrap();
+    let result = match result {
+        Ok(result) => result,
+        Err(error) => {
+            *retry_usage = last_usage;
+            return Err(error);
+        }
+    };
     if result.summary.is_empty() || result.tokens_freed <= 0.0 {
         return Err(compact_error_template(
             "no_progress",
@@ -449,13 +493,10 @@ pub async fn compact_request(
     *messages = result.messages.clone();
     session.owner.history_replaced(messages).await?;
     budget.reset();
+    let post_tokens = budget.estimate_request(&json!({"messages":messages}));
     session
         .owner
-        .context_state(
-            request["model"].as_str().unwrap_or(""),
-            Some(budget.estimate_request(&json!({"messages":messages}))),
-            None,
-        )
+        .context_state(request["model"].as_str().unwrap_or(""), Some(post_tokens), None)
         .await?;
     let mut input = hooks::input(options, "PostCompact", &session.session_id);
     input["transcript_path"] = json!(archive);
@@ -479,6 +520,11 @@ pub async fn compact_request(
         tokens_freed = result.tokens_freed,
         "Context compacted"
     );
-    session.emit(json!({"type":"system","subtype":"compact_boundary","summary":result.summary,"compact_metadata":{"trigger":trigger.name(),"pre_tokens":pre_tokens},"session_id":session.session_id,"uuid":uuid::Uuid::new_v4().to_string()})).await?;
+    let mut boundary = json!({"type":"system","subtype":"compact_boundary","summary":result.summary,"compact_metadata":{"trigger":trigger.name(),"pre_tokens":pre_tokens},"session_id":session.session_id,"uuid":uuid::Uuid::new_v4().to_string()});
+    if let Some(usage) = last_usage {
+        usage.tag(&mut boundary, None);
+        boundary["compact_metadata"]["post_tokens"] = json!(post_tokens);
+    }
+    session.emit(boundary).await?;
     Ok(result)
 }

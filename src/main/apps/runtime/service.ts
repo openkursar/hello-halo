@@ -47,6 +47,7 @@ import type {
   RunFinishedEvent,
   RuntimeUnsubscribe,
 } from './types'
+import type { RunUsageObservation } from '../../../shared/apps/run-usage'
 import { AppNotRunnableError, EscalationNotFoundError, ConcurrencyLimitError } from './errors'
 import { Semaphore } from './concurrency'
 import { executeRun } from './execute'
@@ -155,12 +156,6 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     }
   }
 
-  /** Map RunOutcome -> the DB-aligned status used in RunFinishedEvent. */
-  function outcomeToStatus(outcome: RunOutcome): 'ok' | 'error' | 'skipped' {
-    if (outcome === 'error') return 'error'
-    if (outcome === 'skipped' || outcome === 'noop') return 'skipped'
-    return 'ok'
-  }
   // Each run has its own execution key ("{appId}:{counter}") so concurrent runs
   // of one App never overwrite each other's abort controller. While an app has
   // a run in flight it holds the process alive (a closed window must not end it).
@@ -194,19 +189,31 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     mergeJobs: (jobs) => jobs.flat(),
     deliverMidTurn: (appId, triggers) => {
       const runs = listActiveRuns(appId)
-      // Unread when a person stopped the run: they wait for the app's next run.
-      return !pendingWorkspaceChange(appId) && runs.length === 1 && tryInjectIntoActiveRun(appId, runs[0].runId, triggers.map((trigger) => ({ text: renderEventInput(trigger) })),
+      if (pendingWorkspaceChange(appId) || runs.length !== 1) return false
+      const { runId } = runs[0]
+      const merged = tryInjectIntoActiveRun(appId, runId, triggers.map((trigger) => ({ text: renderEventInput(trigger) })),
         () => eventGate.putBack(appId, [triggers]))
+      if (merged) for (const trigger of triggers) {
+        observeTrigger(appId, trigger.usageEvent?.trigger ?? trigger.type, 'merged', undefined, runId, trigger.usageEvent?.id)
+      }
+      return merged
     },
     dispatch: async (appId, triggers) => {
       const admission = admitAutomaticRun(appId)
       if ('skipReason' in admission) throw new Error(admission.skipReason)
       const trigger: TriggerContext = triggers.length === 1 ? triggers[0] : {
-        type: 'event', description: triggers.map(renderEventInput).join('\n\n'),
+        type: 'event', description: triggers.map(renderEventInput).join('\n\n'), usageEvent: triggers[0]?.usageEvent,
         eventPayload: { events: triggers.map((entry) => ({ description: entry.description, payload: entry.eventPayload && eventPayloadForModel(entry.eventPayload) })) },
       }
       void executeWithConcurrency(admission.app, trigger, {
-        ...(triggers.length > 1 ? { recordedInputs: triggers.map((entry) => ({ text: renderEventInput(entry) })) } : {}),
+        ...(triggers.length > 1 ? {
+          recordedInputs: triggers.map((entry) => ({ text: renderEventInput(entry) })),
+          onStarted: ({ runId, startedAt }) => {
+            for (const entry of triggers.slice(1)) if (entry.usageEvent) {
+              observeTrigger(appId, entry.usageEvent.trigger, 'merged', 'coalesced', runId, entry.usageEvent.id, admission.app, startedAt)
+            }
+          },
+        } : {}),
       }).catch((error) => {
         console.error('[Runtime] Event execution failed', { appId, error })
       }).finally(() => {
@@ -216,7 +223,12 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     },
   }, {
     retryDispatch: () => false,
-    onDiscard: (triggers, reason) => console.warn('[Runtime] Pending events cancelled', { count: triggers.length, reason }),
+    onDiscard: (triggers, reason) => {
+      console.warn('[Runtime] Pending events cancelled', { count: triggers.length, reason })
+      for (const { usageEvent } of triggers) if (usageEvent) {
+        observeTrigger(usageEvent.appId, usageEvent.trigger, 'rejected', reason, undefined, usageEvent.id)
+      }
+    },
   })
 
   const releaseWorkspaceSubscription = onWorkspaceChangeReleased(appId => {
@@ -247,20 +259,24 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
   }
 
   async function deliverAutomationEvent(appId: string, event: AutomationEvent, subscription: string): Promise<void> {
+    const source = event.source === 'file-watcher' ? 'file' : event.source === 'webhook' ? 'webhook' : 'event'
+    const triggerId = randomUUID()
     const app = appManager.getApp(appId)
     if (!app || !['active', 'waiting_user'].includes(app.status)) {
+      observeTrigger(appId, source, 'rejected', 'app_unavailable', undefined, triggerId, app)
       console.warn('[Runtime] Event ignored for unavailable automation', { appId, eventType: event.type, status: app?.status })
       return
     }
     if (!isAppBusy(appId)) {
       const admission = admitAutomaticRun(appId)
       if ('skipReason' in admission) {
+        observeTrigger(appId, source, 'skipped', admission.reasonCode, undefined, triggerId, app)
         console.log('[Runtime] Event execution paused', { appId, reason: admission.skipReason })
         return
       }
     }
     try {
-      await eventGate.deliver(appId, [buildEventTriggerContext(event.type, event.payload, app, subscription)])
+      await eventGate.deliver(appId, [{ ...buildEventTriggerContext(event.type, event.payload, app, subscription), usageEvent: { id: triggerId, appId, trigger: source } }])
     } catch (error) {
       console.error('[Runtime] Event delivery failed', { appId, eventType: event.type, error })
     }
@@ -422,8 +438,43 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     broadcastToAll('app:activity_entry:new', { appId: entry.appId, entry: entry as unknown as Record<string, unknown> })
   }
 
+  function observeUsage(observation: RunUsageObservation) {
+    try {
+      deps.observeUsage?.(observation)
+    } catch {
+      console.warn('[Runtime] Usage observation was dropped', { appId: observation.appId, kind: observation.kind })
+    }
+  }
+
+  function observeTrigger(appId: string, trigger: NonNullable<RunUsageObservation['trigger']>, decision: 'accepted' | 'rejected' | 'skipped' | 'merged',
+    reasonCode?: string, runId?: string, triggerId?: string, app?: InstalledApp | null, at = Date.now()) {
+    if (!deps.observeUsage) return
+    observeUsage({ kind: 'trigger', triggerId: triggerId ?? randomUUID(), decision, reasonCode, runId, appId, appName: app?.spec.name,
+      workspaceId: app?.spaceId ?? undefined, trigger, at })
+  }
+
+  function observeDecision(entry: ActivityEntry, opened: boolean) {
+    if (!deps.observeUsage) return
+    try {
+      const app = appManager.getApp(entry.appId)
+      const run = entry.content.teamContext ? null : store.getRun(entry.runId)
+      const team = entry.content.teamContext
+      const identity = { runId: entry.runId, appId: entry.appId, appName: app?.spec.name,
+        workspaceId: run?.environment?.spaceId ?? app?.spaceId ?? undefined, trigger: run?.triggerType, decisionId: entry.id,
+        workKind: team ? 'team' as const : run ? undefined : 'human_chat' as const, conversationId: run ? undefined : entry.sessionKey,
+        teamId: team?.teamId, epochId: team?.epochId, teamTaskId: team?.taskId }
+      if (opened) observeUsage({ ...identity, kind: 'decision_opened', at: entry.ts, questionCount: getEscalationQuestions(entry.content).length })
+      else if (entry.userResponse) observeUsage({ ...identity, kind: 'decision_closed', at: entry.userResponse.ts, reason: 'answered' })
+      else if (entry.content.resolution && entry.content.resolution.reason !== 'legacy_system_closed') observeUsage({ ...identity,
+        kind: 'decision_closed', at: entry.content.resolution.ts, reason: entry.content.resolution.reason === 'expired' ? 'expired' : 'cancelled' })
+    } catch {
+      console.warn('[Runtime] Decision usage attribution unavailable', { runId: entry.runId, decisionId: entry.id })
+    }
+  }
+
   function emitActivityEntry(entry: ActivityEntry): void {
     store.insertEntry(entry)
+    if (entry.type === 'escalation') observeDecision(entry, true)
     publishEntry(entry)
   }
 
@@ -444,20 +495,20 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
    * never resume a stopped app or displace work already under way, so a refusal
    * is a skip rather than an error.
    */
-  function admitAutomaticRun(appId: string): { app: InstalledApp } | { skipReason: string } {
+  function admitAutomaticRun(appId: string): { app: InstalledApp } | { app?: InstalledApp; skipReason: string; reasonCode: string } {
     const app = appManager.getApp(appId)
-    if (!app) return { skipReason: 'app no longer installed' }
-    if (app.status !== 'active' && app.status !== 'waiting_user') return { skipReason: `status=${app.status}` }
+    if (!app) return { skipReason: 'app no longer installed', reasonCode: 'app_unavailable' }
+    if (app.status !== 'active' && app.status !== 'waiting_user') return { app, skipReason: `status=${app.status}`, reasonCode: 'app_unavailable' }
 
     // A question put to the user is the app declaring it cannot proceed alone.
     // Starting the next run regardless would work around the person it just
     // asked. Read from the stored questions rather than the app's status, which
     // is a cache of the same fact and can be absent.
-    if (store.hasPendingSoloEscalation(appId)) return { skipReason: 'awaiting a user decision' }
+    if (store.hasPendingSoloEscalation(appId)) return { app, skipReason: 'awaiting a user decision', reasonCode: 'decision_pending' }
 
     // The previous run may still be going when the next trigger lands (a long
     // run, or one held behind the global slot limit).
-    if (isAppBusy(appId) || store.hasQueuedSoloContinuation(appId)) return { skipReason: 'previous run still active or continuation queued' }
+    if (isAppBusy(appId) || store.hasQueuedSoloContinuation(appId)) return { app, skipReason: 'previous run still active or continuation queued', reasonCode: 'app_busy' }
 
     return { app }
   }
@@ -475,13 +526,16 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
   function admitManualRun(appId: string, watchable = false): { app: InstalledApp; trigger: TriggerContext } {
     const app = appManager.getApp(appId)
     if (!app) {
+      observeTrigger(appId, 'manual', 'rejected', 'app_unavailable')
       throw new AppNotFoundError(appId)
     }
 
     if (!['active', 'waiting_user', 'paused', 'error'].includes(app.status)) {
+      observeTrigger(appId, 'manual', 'rejected', 'app_unavailable', undefined, undefined, app)
       throw new AppNotRunnableError(appId, app.status)
     }
     if (isAppBusy(appId) || store.hasQueuedSoloContinuation(appId)) {
+      observeTrigger(appId, 'manual', 'rejected', 'app_busy', undefined, undefined, app)
       throw new ConcurrencyLimitError(DEFAULT_MAX_CONCURRENT, appId)
     }
 
@@ -495,12 +549,14 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     trigger: TriggerContext,
     reason: string,
     details?: Partial<ActivityEntry['content']>,
+    reasonCode = 'not_admitted',
   ): AppRunResult {
     const now = Date.now()
     const runId = randomUUID()
     const sessionKey = `${app.id}:${runId}`
     store.insertRun({ runId, appId: app.id, sessionKey, status: 'skipped', triggerType: trigger.type, startedAt: now })
     store.completeRun(runId, { status: 'skipped', finishedAt: now, durationMs: 0 })
+    observeTrigger(app.id, trigger.usageEvent?.trigger ?? trigger.type, 'skipped', reasonCode, runId, trigger.usageEvent?.id, app, now)
     emitActivityEntry({ id: randomUUID(), appId: app.id, runId, sessionKey, type: 'run_skipped', ts: now, content: { ...details, summary: reason, status: 'skipped' } })
     console.log('[Runtime] Queued automatic execution skipped', { appId: app.id, runId, reason })
     return { appId: app.id, runId, sessionKey, outcome: 'noop', startedAt: now, finishedAt: now, durationMs: 0 }
@@ -548,6 +604,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     })
     if (status === 'workday') return true
     if (status === 'day_off') {
+      observeTrigger(appId, 'schedule', 'skipped', 'day_off', undefined, undefined, app)
       console.log(`[Runtime] Scheduled run not started: not a working day, app=${appId}`)
       return false
     }
@@ -557,7 +614,9 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       calendarGapNotedOn.set(appId, today)
       recordSkippedAutomatic(app, buildScheduleTriggerContext(job, app),
         'The holiday calendar does not cover today, so this scheduled run was skipped. Run it manually if needed.',
-        { workdayCalendarGap: true })
+        { workdayCalendarGap: true }, 'calendar_unavailable')
+    } else {
+      observeTrigger(appId, 'schedule', 'skipped', 'calendar_unavailable', undefined, undefined, app)
     }
     return false
   }
@@ -619,7 +678,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
           console.warn('[Runtime] Queued execution stopped before it started; decisions retained', { appId: app.id, runId: options?.existingRunId, reason })
           throw new Error(reason)
         }
-        return recordSkippedAutomatic(app, trigger, reason)
+        return recordSkippedAutomatic(app, trigger, reason, undefined, 'queue_cancelled')
       } finally {
         allQueued.delete(queuedController)
         if (allQueued.size === 0) queuedExecutions.delete(app.id)
@@ -679,9 +738,10 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
 
     try {
       if (options?.existingRunId) store.reopenRun(options.existingRunId)
-      const result = await executeRun({
+      const { recordedStatus, ...result } = await executeRun({
         app,
         trigger,
+        queuedAt: busySince,
         store,
         memory,
         abortSignal: abortController.signal,
@@ -690,6 +750,9 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         existingSessionKey: options?.existingSessionKey,
         recordedInputs: options?.recordedInputs,
         onPendingInputAbandoned: () => { pendingInputAbandoned = true },
+        observeUsage: deps.observeUsage,
+        usageStopReason: runId => intentionallyStoppedRuns.has(runId) ? 'user_stop'
+          : shuttingDown ? 'shutdown' : abortController.signal.aborted ? 'controller_stop' : undefined,
         onCleanupFailure: cleanup => {
           const pending = failedWorkspaceCleanup.get(app.id) ?? new Set<() => Promise<void>>()
           pending.add(cleanup)
@@ -713,6 +776,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         onRunStarted: ({ runId, sessionKey, startedAt }) => {
           executingRunId = runId
           activeExecutions.set(runId, { controller: abortController, startedAt })
+          observeTrigger(app.id, trigger.usageEvent?.trigger ?? trigger.type, 'accepted', undefined, runId, trigger.usageEvent?.id, app, startedAt)
           emitRunStarted({
             appId: app.id,
             runId,
@@ -751,11 +815,11 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         sessionKey: result.sessionKey,
         triggerType: trigger.type,
         outcome: result.outcome,
-        status: outcomeToStatus(result.outcome),
+        status: recordedStatus,
         startedAt: result.startedAt,
         finishedAt: result.finishedAt,
         durationMs: result.durationMs,
-        tokensUsed: result.tokensUsed,
+        stopped: intentionallyStoppedRuns.has(result.runId),
         errorMessage: result.errorMessage,
       })
 
@@ -920,6 +984,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
 
   function publishDecision(entry: ActivityEntry): void {
     try {
+      if (entry.userResponse || entry.content.resolution) observeDecision(entry, false)
       publishEntry(entry)
       if (entry.userResponse) {
         const payload = { appId: entry.appId, entryId: entry.id, response: entry.userResponse, ...entry.content.teamContext }
@@ -1190,6 +1255,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
   // ── Service Implementation ──────────────────────────
 
   const service: AppRuntimeService = {
+    observePersistedDecision(entry) { observeDecision(entry, true) },
     // ── Activation ──────────────────────────────────
 
     async activate(appId: string): Promise<void> {
@@ -1735,6 +1801,8 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       // Live run → inject into the current turn; the AI absorbs it at the next
       // tool boundary (steer an in-progress run).
       if (tryInjectIntoActiveRun(appId, runId, [{ text: trimmed, references }], inputIds => markRunInputsStopped(runId, inputIds))) {
+        observeUsage({ kind: 'mid_turn_input', disposition: 'merged', runId, appId, appName: app.spec.name,
+          workspaceId: app.spaceId ?? undefined, at: Date.now() })
         console.log(`[Runtime] Injected into live run: app=${appId}, run=${runId.slice(0, 8)}`)
         return
       }
@@ -1790,6 +1858,10 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
 
     getRunsForApp(appId: string, limit?: number): AutomationRun[] {
       return store.getRunsForApp(appId, limit)
+    },
+
+    getRecentRunOutcomes(appId: string, limit: number) {
+      return store.getRecentRunOutcomes(appId, limit)
     },
 
     getRunsForAppWithSummary(appId: string, options?: RunQueryOptions): AutomationRunWithSummary[] {
@@ -1920,6 +1992,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     // calendar may wait for its first download and the answer can change.
     const precheck = admitAutomaticRun(appId)
     if ('skipReason' in precheck) {
+      observeTrigger(appId, 'schedule', 'skipped', precheck.reasonCode, undefined, undefined, precheck.app)
       console.log(`[Runtime] Skipping scheduled run: app=${appId}, ${precheck.skipReason}`)
       return 'skipped'
     }
@@ -1927,6 +2000,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
 
     const admission = admitAutomaticRun(appId)
     if ('skipReason' in admission) {
+      observeTrigger(appId, 'schedule', 'skipped', admission.reasonCode, undefined, undefined, admission.app)
       console.log(`[Runtime] Skipping scheduled run: app=${appId}, ${admission.skipReason}`)
       return 'skipped'
     }
@@ -1952,7 +2026,10 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
   })
 
   // ── Listen for App status changes ───────────────────
-  appManager.onAppStatusChange((appId: string, _oldStatus: AppStatus, newStatus: AppStatus) => {
+  appManager.onAppStatusChange((appId: string, oldStatus: AppStatus, newStatus: AppStatus) => {
+    if (deps.observeUsage && oldStatus !== newStatus) {
+      observeUsage({ kind: 'app_state_changed', appId, from: oldStatus, to: newStatus, at: Date.now() })
+    }
     // When an app is paused, deactivate it
     if (newStatus === 'paused' || newStatus === 'error') {
       for (const controller of queuedAutomatic.get(appId) ?? []) controller.abort('Automatic execution paused before it started')

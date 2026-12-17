@@ -15,6 +15,7 @@ import type { AnthropicStopReason, AnthropicRefusalDetails, AnthropicWebSearchRe
 import { safeJsonParse } from '../utils'
 import { estimateUsageTokens } from '../utils/usage-estimator'
 import { createEmptyUsage, type NormalizedUsage } from '../converters/response/usage'
+import { NORMALIZED_USAGE, type UsageDispatch } from '../server/usage-dispatch'
 
 // ============================================================================
 // Stream State
@@ -98,6 +99,7 @@ export interface StreamHandlerOptions {
    * settled long before stream finish, so the await never blocks.
    */
   estimateInputTokens?: () => Promise<number>
+  dispatch?: UsageDispatch
 }
 
 export abstract class BaseStreamHandler {
@@ -105,6 +107,7 @@ export abstract class BaseStreamHandler {
   protected state: StreamState
   protected debug: boolean
   private estimateInputTokens?: () => Promise<number>
+  protected readonly dispatch?: UsageDispatch
 
   // Tool call tracking
   protected toolCallMap = new Map<number, ToolCallState>()
@@ -122,6 +125,7 @@ export abstract class BaseStreamHandler {
     this.state = createInitialState(options.model || 'unknown')
     this.debug = options.debug ?? false
     this.estimateInputTokens = options.estimateInputTokens
+    this.dispatch = options.dispatch
   }
 
   /**
@@ -226,7 +230,10 @@ export abstract class BaseStreamHandler {
     if (this.pendingError) {
       this.closeCurrentBlock()
       await this.applyUsageFallback()
-      if (this.state.started) this.writer.writeMessageDelta(null, this.state.usage)
+      if (this.state.started) {
+        this.dispatch?.normalized(NORMALIZED_USAGE)
+        this.writer.writeMessageDelta(null, this.state.usage)
+      }
       this.writer.writeError(this.pendingError)
       this.writer.end()
       return
@@ -277,6 +284,7 @@ export abstract class BaseStreamHandler {
     await this.applyUsageFallback()
 
     // Write message_delta
+    this.dispatch?.normalized(NORMALIZED_USAGE)
     this.writer.writeMessageDelta(this.state.stopReason || 'end_turn', this.state.usage, this.state.stopDetails)
 
     // Write message_stop
@@ -323,6 +331,7 @@ export abstract class BaseStreamHandler {
 
       if (needInput) {
         usage.inputTokens = await this.estimateInputTokens!()
+        this.dispatch?.estimate('input', usage.inputTokens)
       }
       if (needOutput) {
         let raw = estimateUsageTokens(this.state.accumulatedText)
@@ -330,7 +339,10 @@ export abstract class BaseStreamHandler {
         for (const tc of this.toolCallMap.values()) {
           raw += estimateUsageTokens(tc.arguments)
         }
-        if (raw > 0) usage.outputTokens = raw
+        if (raw > 0) {
+          usage.outputTokens = raw
+          this.dispatch?.estimate('output', raw)
+        }
       }
       if (needInput || needOutput) {
         console.log(
@@ -642,6 +654,7 @@ export abstract class BaseStreamHandler {
     const firstDeferred = this.deferredBlocks?.[0]
     const input = rejectedTool ?? (firstDeferred?.type === 'tool_use' ? firstDeferred.tool : undefined) ?? (tool === undefined ? undefined : this.toolCallMap.get(tool))
     console.warn(`[StreamHandler] Rejected model response (model=${this.state.model}, stop=${this.state.stopReason ?? 'missing'}, reason=${reason}, tool=${input?.name ?? 'none'}, chars=${input?.arguments.length ?? 0}${this.streamFailure ? `, ${this.streamFailure}` : ''})`)
+    this.dispatch?.fail(reason)
     this.pendingError = message
     this.state.finished = true
   }

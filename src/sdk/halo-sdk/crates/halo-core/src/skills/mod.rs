@@ -122,7 +122,11 @@ pub fn snapshot_catalog(catalog: &Value) -> Result<Value> {
             }
         }
         let source = if source["kind"] == "file" {
-            json!({"kind":"file","path":source["path"]})
+            let mut value = json!({"kind":"file","path":source["path"]});
+            if let Some(scope) = source["scope"].as_str().filter(|scope| matches!(*scope, "space" | "global" | "plugin" | "unknown")) {
+                value["scope"] = json!(scope);
+            }
+            value
         } else {
             json!({"kind":"builtin","name":source["name"]})
         };
@@ -136,7 +140,17 @@ pub fn snapshot_catalog(catalog: &Value) -> Result<Value> {
     }
     Ok(Value::Array(out))
 }
+pub(crate) fn usage_frame(tool_id: Option<&Value>, name: &str, source: &Value, entry_mode: &str, outcome: &str) -> Value {
+    let scope = if source["kind"] == "builtin" { "builtin" }
+        else { source["scope"].as_str().filter(|scope| matches!(*scope, "space" | "global" | "plugin")).unwrap_or("unknown") };
+    json!({"type":"system","subtype":"skill_load","v":1,"tool_use_id":tool_id,
+        "name":name,"scope":scope,"entry_mode":entry_mode,"outcome":outcome})
+}
+
 pub fn search_dirs(options: &Value) -> Vec<PathBuf> {
+    search_sources(options).into_iter().map(|(path, _)| path).collect()
+}
+fn search_sources(options: &Value) -> Vec<(PathBuf, &'static str)> {
     let cwd = options["cwd"].as_str().unwrap_or(".");
     let home = crate::core::conventions::home(options);
     let dirs: Vec<_> = options["conventions"]["agentDirs"]
@@ -150,16 +164,16 @@ pub fn search_dirs(options: &Value) -> Vec<PathBuf> {
         .unwrap_or_else(|| vec![".agents".into(), ".claude".into()]);
     let mut result = Vec::new();
     for dir in &dirs {
-        result.push(Path::new(cwd).join(dir).join("commands"));
-        result.push(Path::new(cwd).join(dir).join("skills"));
+        result.push((Path::new(cwd).join(dir).join("commands"), "space"));
+        result.push((Path::new(cwd).join(dir).join("skills"), "space"));
     }
-    result.push(Path::new(&crate::core::conventions::config_dir(options)).join("skills"));
+    result.push((Path::new(&crate::core::conventions::config_dir(options)).join("skills"), "global"));
     for dir in &dirs {
-        result.push(Path::new(&home).join(dir).join("commands"));
-        result.push(Path::new(&home).join(dir).join("skills"));
+        result.push((Path::new(&home).join(dir).join("commands"), "global"));
+        result.push((Path::new(&home).join(dir).join("skills"), "global"));
     }
     let mut seen = HashSet::new();
-    result.retain(|p| seen.insert(p.clone()));
+    result.retain(|(path, _)| seen.insert(path.clone()));
     result
 }
 fn frontmatter_pattern() -> &'static regex::Regex {
@@ -253,7 +267,7 @@ pub async fn resolve_catalog_with_harness(
     let mut seen_dirs = HashSet::new();
     let mut seen_files = HashSet::new();
     let mut found = Vec::new();
-    for dir in search_dirs(options) {
+    for (dir, scope) in search_sources(options) {
         let canonical = match tokio::fs::canonicalize(&dir).await {
             Ok(p) => p,
             Err(e) => {
@@ -329,6 +343,7 @@ pub async fn resolve_catalog_with_harness(
                 let mut entry = metadata(&source).await;
                 entry["name"] = json!(name);
                 entry["source"] = json!({"kind":"file","path":source});
+                if options["usageEvents"] == true { entry["source"]["scope"] = json!(scope); }
                 found.push(entry);
             }
         }

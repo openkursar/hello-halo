@@ -112,6 +112,7 @@ pub(super) async fn task(
     input: &Value,
     ctx: &ToolContext,
     bridge: Option<&Arc<dyn HostBridge>>,
+    record: Option<&(dyn Fn(&str) + Send + Sync)>,
 ) -> Result<Value> {
     let harness = &ctx.harness;
     let Some(id) = input["task_id"].as_str().filter(|id| !id.is_empty()) else { return Ok(failure(harness.text(TextId::ToolsShellMissingTaskId))); };
@@ -144,6 +145,7 @@ pub(super) async fn task(
             None,
         ));
     }
+    if let Some(record) = record.filter(|_| entry["id"] == id) { record(id); }
     let outcome: Result<Value> = async {
         let reference = json!({"entryId":entry["nativeEntryId"],"id":id});
         if input["block"] != false && entry.get("completedAt") == Some(&Value::Null) {

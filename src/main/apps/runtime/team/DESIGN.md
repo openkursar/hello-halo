@@ -103,6 +103,9 @@ import app-chat execution. Integration modules (`index`, `orchestration`,
 `participant-execution`, `tool-session`, `source-delivery`) bind these adapters
 to the existing app-chat executor through injected or lazy dependencies.
 Bootstrap owns cross-module subscriptions and disposes them before their stores.
+Usage observes committed local task changes and epoch ends, separately from
+replication and session release. Replaying an office write or disposing its
+local resources does not create a second usage fact.
 
 ## Files
 

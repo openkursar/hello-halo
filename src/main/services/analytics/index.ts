@@ -17,7 +17,9 @@
  */
 
 // Core service
-export { analytics, initAnalytics, trackEvent } from './analytics.service'
+export { analytics, initAnalytics, trackEvent, isUsageTelemetryEnabled, prepareUsageTelemetryBatch } from './analytics.service'
+export { USAGE_BATCH_EVENTS,
+  type PreparedUsageTelemetryBatch, type UsageTelemetrySendResult } from './providers/usage-batch'
 
 // Type definitions
 export {

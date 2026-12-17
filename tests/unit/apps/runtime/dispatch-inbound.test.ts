@@ -28,6 +28,7 @@ import { classifySessionSource, type ImChannelInstanceConfig, type ImSessionReco
 
 // ── App manager (getApp) ──
 const getAppMock = vi.fn()
+vi.mock('../../../../src/main/services/usage', () => ({ startUsageDelivery: vi.fn(), observeUsageInput: vi.fn() }))
 vi.mock('../../../../src/main/apps/manager', () => ({
   getAppManager: () => ({ getApp: getAppMock }),
 }))

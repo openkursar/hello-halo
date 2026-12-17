@@ -10,15 +10,17 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 pub struct ToolScheduler {
-    sender: Option<mpsc::UnboundedSender<(Value, Option<String>, bool)>>,
+    sender: Option<mpsc::UnboundedSender<(Value, Option<String>, bool, i64)>>,
     task: tokio::task::JoinHandle<Result<Vec<Value>>>,
     cancellation: CancellationToken,
+    usage_events: bool,
 }
 
 impl ToolScheduler {
     pub fn new(execution: Arc<Execution>) -> Self {
-        let (sender, mut receiver) = mpsc::unbounded_channel::<(Value, Option<String>, bool)>();
+        let (sender, mut receiver) = mpsc::unbounded_channel::<(Value, Option<String>, bool, i64)>();
         let cancellation = execution.cancellation.clone();
+        let usage_events = execution.usage_events.is_some();
         let task = crate::runtime::spawn(async move {
             let configured = execution.options["env"]["HALO_MAX_TOOL_CONCURRENCY"]
                 .as_str()
@@ -38,7 +40,7 @@ impl ToolScheduler {
                         .as_array()
                         .is_some_and(|hooks| !hooks.is_empty())
                 });
-            let mut queue = VecDeque::<(usize, Value, Option<String>, bool)>::new();
+            let mut queue = VecDeque::<(usize, Value, Option<String>, bool, i64)>::new();
             let mut active =
                 FuturesUnordered::<BoxFuture<'static, (usize, bool, Result<Value>)>>::new();
             let mut preparing: Option<BoxFuture<'static, Result<(usize, bool, Prepared)>>> = None;
@@ -61,12 +63,12 @@ impl ToolScheduler {
                         }
                         ready = Some((index, safe, prepared));
                     } else if preparing.is_none() && (!exclusive_preparation || active.is_empty()) {
-                        if let Some((index, call, unreadable, format_recovery)) = queue.pop_front() {
+                        if let Some((index, call, unreadable, format_recovery, requested_at)) = queue.pop_front() {
                             let execution = execution.clone();
                             preparing = Some(
                                 async move {
                                     let prepared =
-                                        execution.prepare(call, unreadable.as_deref(), format_recovery).await?;
+                                        execution.prepare_at(call, unreadable.as_deref(), format_recovery, requested_at).await?;
                                     let safe = execution.concurrency_safe(&prepared.call).await;
                                     Ok((index, safe, prepared))
                                 }
@@ -88,13 +90,17 @@ impl ToolScheduler {
                     }
                     incoming = receiver.recv(), if !closed => {
                         match incoming {
-                            Some((call,unreadable,format_recovery)) => { queue.push_back((next,call,unreadable,format_recovery)); next += 1; }
+                            Some((call,unreadable,format_recovery,requested_at)) => { queue.push_back((next,call,unreadable,format_recovery,requested_at)); next += 1; }
                             None => closed = true,
                         }
                     }
                     prepared = async { preparing.as_mut().unwrap().await }, if preparing.is_some() => {
                         preparing = None;
-                        match prepared { Ok(prepared) if failure.is_none() => ready = Some(prepared), Ok(_) => {}, Err(error) => { failure.get_or_insert(error); execution.cancellation.cancel(); closed = true; } }
+                        match prepared {
+                            Ok(prepared) if failure.is_none() => ready = Some(prepared),
+                            Ok((_, _, prepared)) => execution.cancel_unstarted(&prepared).await,
+                            Err(error) => { failure.get_or_insert(error); execution.cancellation.cancel(); closed = true; }
+                        }
                     }
                     completed = active.next(), if !active.is_empty() => {
                         let (index,safe,result) = completed.unwrap();
@@ -102,14 +108,28 @@ impl ToolScheduler {
                         match result { Ok(result) => { results.insert(index,result); }, Err(error) => { failure.get_or_insert(error); execution.cancellation.cancel(); closed = true; } }
                     }
                 }
-                if failure.is_some() && (!queue.is_empty() || ready.is_some()) {
-                    tracing::warn!(
-                        queued = queue.len() + usize::from(ready.is_some()),
-                        running = active.len(),
-                        "Queued tool calls discarded because execution stopped"
-                    );
-                    queue.clear();
-                    ready = None;
+                if failure.is_some() && (!queue.is_empty() || ready.is_some() || !receiver.is_closed() || !receiver.is_empty()) {
+                    receiver.close();
+                    let queued = queue.len() + receiver.len() + usize::from(ready.is_some());
+                    let budget = if usage_events { queued.min(64) } else { 0 };
+                    let mut remaining = budget;
+                    if let Some((_, _, prepared)) = ready.take().filter(|_| remaining > 0) {
+                        execution.cancel_unstarted(&prepared).await;
+                        remaining -= 1;
+                    }
+                    for (_, call, _, _, requested_at) in queue.drain(..).take(remaining) {
+                        execution.cancel_queued(call, requested_at).await;
+                        remaining -= 1;
+                    }
+                    while remaining > 0 {
+                        let Ok((call, _, _, requested_at)) = receiver.try_recv() else { break; };
+                        execution.cancel_queued(call, requested_at).await;
+                        remaining -= 1;
+                    }
+                    while receiver.try_recv().is_ok() {}
+                    if queued > 0 {
+                        tracing::warn!(queued, running=active.len(), usage_omitted=if usage_events { queued - budget } else { 0 }, "Queued tool calls discarded because execution stopped");
+                    }
                 }
             }
             if let Some(error) = failure {
@@ -122,6 +142,7 @@ impl ToolScheduler {
             sender: Some(sender),
             task,
             cancellation,
+            usage_events,
         }
     }
     pub fn enqueue(&self, call: Value, unreadable: Option<String>, format_recovery: bool) -> Result<()> {
@@ -131,7 +152,7 @@ impl ToolScheduler {
         self.sender
             .as_ref()
             .ok_or_else(|| Error::new("SCHEDULER_CLOSED", "Tool scheduler is closed"))?
-            .send((call, unreadable, format_recovery))
+            .send((call, unreadable, format_recovery, if self.usage_events { crate::llm::usage::now() } else { 0 }))
             .map_err(|_| Error::new("SCHEDULER_CLOSED", "Tool scheduler is closed"))
     }
     pub fn stop(&self) {
@@ -231,6 +252,23 @@ mod tests {
         complete(b);
         assert_eq!(first.finish().await.unwrap().len(), 1);
         assert_eq!(second.finish().await.unwrap().len(), 1);
+    }
+    #[tokio::test]
+    async fn interrupted_queue_has_bounded_receipts_and_runs_no_waiting_tool() {
+        let (mut execution, mut receiver, events) = fixture(json!({}));
+        std::sync::Arc::get_mut(&mut execution).unwrap().usage_events = Some(events.clone());
+        let scheduler = ToolScheduler::new(execution);
+        scheduler.enqueue(call("active", "Exclusive"), None, false).unwrap();
+        let active = request(&mut receiver, "tools.execute").await;
+        for index in 0..300 { scheduler.enqueue(call(&index.to_string(), "Exclusive"), None, false).unwrap(); }
+        scheduler.stop();
+        assert!(scheduler.finish().await.unwrap_err().is_abort());
+        drop(active);
+        assert!(receiver.try_recv().is_err());
+        let frames = events.0.lock().unwrap();
+        let receipts: Vec<_> = frames.iter().filter(|frame| frame["subtype"] == "tool_outcome").collect();
+        assert_eq!(receipts.len(), 65);
+        assert!(receipts.iter().all(|frame| frame["outcome"] == "cancelled"));
     }
     #[tokio::test]
     async fn cancelled_turn_and_empty_producer_start_no_work() {

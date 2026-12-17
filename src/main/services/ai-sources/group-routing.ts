@@ -30,9 +30,9 @@ export function getGroupRoutes(sessionKeys: readonly string[]): GroupRouteInfo[]
 
 /**
  * Register the group resolver with the router and start following its reports.
- * `onRoute` receives each change worth showing. Returns a function that undoes both.
+ * Shares the captured account labels with observers without another configuration read.
  */
-export function startGroupRouting(onRoute: (info: GroupRouteInfo) => void): () => void {
+export function startGroupRouting(onRoute: (info: GroupRouteInfo) => void) {
   const manager = getAISourceManager()
   let snapshot: AISourcesConfig | undefined = getConfig().aiSources
   let groups = normalizeGroups(snapshot?.groups)
@@ -52,10 +52,13 @@ export function startGroupRouting(onRoute: (info: GroupRouteInfo) => void): () =
     onGroupRouteFact(fact => routeState.record(fact)),
     routeState.onChange(onRoute),
   ]
-  return () => {
-    setGroupPlanResolver(null)
-    stopConfig()
-    for (const subscription of subscriptions) subscription.dispose()
+  return {
+    sourceName: (id: string) => snapshot?.sources.find(source => source.id === id)?.name,
+    stop() {
+      setGroupPlanResolver(null)
+      stopConfig()
+      for (const subscription of subscriptions) subscription.dispose()
+    },
   }
 }
 

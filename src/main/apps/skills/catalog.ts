@@ -223,6 +223,6 @@ export function effectiveSkillCatalog(context: SkillLibraryContext): SkillCatalo
   return catalog.candidates.filter(item => effective.has(item.copy.id)).map(item => {
     const metadata = item.metadata ?? (item.app?.userOverrides.skill?.managedTool ? readToolSkillMetadata(item.filePath) : readSkillMetadata(item.filePath))
     return { name: item.copy.name, description: item.copy.description, argumentHint: metadata.argumentHint, whenToUse: metadata.whenToUse,
-      ...(item.copy.claudePlugin ? { haloOnly: true } : {}), source: { kind: 'file', path: item.filePath } }
+      ...(item.copy.claudePlugin ? { haloOnly: true } : {}), source: { kind: 'file', path: item.filePath, scope: item.copy.scope } }
   })
 }

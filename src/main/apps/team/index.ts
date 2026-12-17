@@ -143,6 +143,7 @@ interface InitTeamServiceDeps {
   getTriggerSync?: TeamServiceDeps['getTriggerSync']
   reportRoster?: TeamServiceDeps['reportRoster']
   captureDissolvedRoster?: TeamServiceDeps['captureDissolvedRoster']
+  onTeamDeleted?: TeamServiceDeps['onTeamDeleted']
   // Federation egress hooks: roster/membership/lifecycle mutations are projected
   // to office peers by the injected federation layer (the service itself imports
   // no federation). Optional — absent in a non-federated build.
@@ -177,6 +178,7 @@ export function initTeamService(deps: InitTeamServiceDeps): TeamService {
     getTriggerSync: deps.getTriggerSync,
     reportRoster: deps.reportRoster,
     captureDissolvedRoster: deps.captureDissolvedRoster,
+    onTeamDeleted: deps.onTeamDeleted,
     onRosterMutated: deps.onRosterMutated,
     onParticipantCreated: deps.onParticipantCreated,
     onMemberProfileChanged: deps.onMemberProfileChanged,

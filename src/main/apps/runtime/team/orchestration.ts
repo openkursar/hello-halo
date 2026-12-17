@@ -364,6 +364,8 @@ export interface OrchestrationDeps {
    * the lifecycle path.
    */
   onEpochMutation?: (epoch: TeamEpoch) => void
+  onRunAccepted?: (team: NonNullable<ReturnType<TeamStore['getTeamById']>>, epoch: TeamEpoch, trigger: TeamRunTrigger) => void
+  onEpochEnded?: (event: { teamId: string; epochId: string; endedAt: number; endReason: EpochEndReason; outcome: EpochOutcome | null }) => void
   /**
    * Whether a member has a PERSISTED unanswered escalation in this team (the
    * activity-store truth that survives a seal and a restart, P0-5). In-memory
@@ -1508,6 +1510,9 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     }
     store.insertEpoch(epoch, runTrigger.type)
     claimRun(teamId, epoch.id)
+    try { deps.onRunAccepted?.(team, epoch, runTrigger) } catch (err) {
+      console.error(`${LOG_TAG} onRunAccepted observer failed: team=${teamId} epoch=${epoch.id}`, err)
+    }
     observeEpoch(teamId, epoch.id)
     refreshRunProjection(teamId, false)
     publishEpoch(epoch.id)
@@ -1660,8 +1665,12 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     summary: string | null,
     outcome: EpochOutcome | null
   ): Promise<void> {
-    store.endEpoch(epochId, Date.now(), endReason, summary, outcome)
+    const endedAt = Date.now()
+    store.endEpoch(epochId, endedAt, endReason, summary, outcome)
     publishEpoch(epochId)
+    try { deps.onEpochEnded?.({ teamId, epochId, endedAt, endReason, outcome }) } catch {
+      console.warn(`${LOG_TAG} Epoch end observation failed: team=${teamId} epoch=${epochId}`)
+    }
     // Release admission before asynchronous resource cleanup can yield.
     forgetRun(teamId, epochId)
 

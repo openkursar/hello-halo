@@ -598,6 +598,37 @@ mod migration_tests {
         shell.context_async_call("backgroundTasks.wait", &json!([id]), &json!({}),
             &CancellationToken::new(), ctx.harness.clone()).await.unwrap()
     }
+    #[derive(Default)]
+    struct BackgroundReceipts(StdMutex<Vec<Value>>);
+
+    #[async_trait::async_trait]
+    impl crate::bridge::EventSink for BackgroundReceipts {
+        async fn emit(&self, _: Value) -> crate::error::Result<()> {
+            panic!("background settlement must not wait for output capacity");
+        }
+        fn try_usage(&self, frame: Value) -> crate::error::Result<()> {
+            self.0.lock().unwrap().push(frame);
+            Ok(())
+        }
+    }
+
+    async fn observed_task(shell: &ShellTools, mut input: Value, ctx: &ToolContext) -> (Value, Value) {
+        let receipts = Arc::new(BackgroundReceipts::default());
+        let mut launch = ctx.clone();
+        launch.tool_use_id = uuid::Uuid::new_v4().to_string();
+        input["run_in_background"] = json!(true);
+        let result = shell.execute_observed(&input, launch.clone(), Some(receipts.clone())).await;
+        assert_eq!(result["isError"], false, "{result}");
+        let id = &result["metadata"]["task_id"];
+        let task = tokio::time::timeout(Duration::from_secs(10), wait(shell, id, ctx)).await.unwrap();
+        let mut frames = receipts.0.lock().unwrap();
+        assert_eq!(frames.len(), 1);
+        let frame = frames.pop().unwrap();
+        assert_eq!(&frame["background_task_id"], id);
+        assert_eq!(frame["tool_use_id"], launch.tool_use_id);
+        (task, frame)
+    }
+
     async fn read_preview(shell: &ShellTools, task: &Value, ctx: &ToolContext) -> Value {
         shell.context_async_call("backgroundTasks.readOutput", &json!([task]), &json!({}),
             &CancellationToken::new(), ctx.harness.clone()).await.unwrap()
@@ -655,7 +686,7 @@ mod migration_tests {
         let (root,shell,mut ctx)=fixture().await;
         let state=ShellState{cwd:ctx.cwd.clone(),env:HashMap::new()};
         let command="printf '%s|%s|%s|%s' \"$LANG\" \"$LC_ALL\" \"$AGENT_MODE\" \"$GIT_EDITOR\"";
-        let execute=|context:ToolContext,base:Value|{ let state=state.clone(); let processes=shell.processes.clone(); async move {run(command,state,&context,None,CancellationToken::new(),None,None,processes,base,std::env::temp_dir(),None,None).await} };
+        let execute=|context:ToolContext,base:Value|{ let state=state.clone(); let processes=shell.processes.clone(); async move {run(command,state,&context,None,CancellationToken::new(),None,None,processes,base,std::env::temp_dir(),None,None,None).await} };
         let base=json!({"PATH":"/usr/bin:/bin","AGENT_SHELL":"/bin/bash","LANG":"","LC_ALL":""});
         let result=execute(ctx.clone(),base.clone()).await.unwrap();assert_eq!(result.stdout,"C.UTF-8|C.UTF-8|1|true");
         ctx.env=json!({"AGENT_SHELL":"/bin/bash","LANG":"caller","GIT_EDITOR":"custom"});ctx.env["AGENT_MODE"]=crate::js::undefined();
@@ -850,8 +881,11 @@ mod migration_tests {
         let content = result["content"].as_str().unwrap();
         assert!(content.starts_with("Command reached its 300ms deadline"), "{content}");
         assert!(content.contains("before") && !content.contains("was terminated"), "{content}");
-        let background = shell.execute(&json!({"command": command, "timeout": 300, "run_in_background": true}), ctx.clone()).await;
-        let task = tokio::time::timeout(Duration::from_secs(10), wait(&shell, &background["metadata"]["task_id"], &ctx)).await.unwrap();
+        let (task, frame) = observed_task(&shell, json!({"command": command, "timeout": 300}), &ctx).await;
+        assert_eq!(frame["stop_reason"], "termination_unconfirmed");
+        assert_eq!(frame["outcome"], "unknown");
+        assert_eq!(frame["exit_code"], Value::Null);
+        assert_eq!(frame["timed_out"], true);
         assert_eq!(task["status"], "failed");
         assert!(task["error"].as_str().unwrap().contains("could not all be confirmed stopped"), "{}", task["error"]);
         finish(root, shell).await;
@@ -892,8 +926,10 @@ mod migration_tests {
         let foreground = shell.execute(&json!({"command": "echo ran > actual"}), ctx.clone()).await;
         assert_eq!(foreground["isError"], true);
         assert!(foreground["content"].as_str().unwrap().starts_with("Command result unconfirmed"), "{}", foreground["content"]);
-        let background = shell.execute(&json!({"command": "echo ran > actual", "run_in_background": true}), ctx.clone()).await;
-        let task = tokio::time::timeout(Duration::from_secs(10), wait(&shell, &background["metadata"]["task_id"], &ctx)).await.unwrap();
+        let (task, frame) = observed_task(&shell, json!({"command": "echo ran > actual"}), &ctx).await;
+        assert_eq!(frame["stop_reason"], "start_unconfirmed");
+        assert_eq!(frame["outcome"], "unknown");
+        assert_eq!(frame["exit_code"], Value::Null);
         assert_eq!(task["status"], "failed");
         assert!(task["error"].as_str().unwrap().starts_with("Unconfirmed:"), "{}", task["error"]);
         assert!(!root.join("actual").exists());
@@ -938,8 +974,10 @@ mod migration_tests {
         let content = foreground["content"].as_str().unwrap();
         assert!(content.starts_with("Command not started: the shell ended with code 0"), "{content}");
         assert!(!content.contains("(No output)"));
-        let background = shell.execute(&json!({"command": command, "run_in_background": true}), ctx.clone()).await;
-        let task = wait(&shell, &background["metadata"]["task_id"], &ctx).await;
+        let (task, frame) = observed_task(&shell, json!({"command": command}), &ctx).await;
+        assert_eq!(frame["stop_reason"], "not_started");
+        assert_eq!(frame["outcome"], "failed");
+        assert_eq!(frame["exit_code"], Value::Null);
         assert_eq!(task["status"], "failed");
         assert!(task["error"].as_str().unwrap().starts_with("Not started: the shell ended with code 0"));
         assert!(!marker.exists());
@@ -2082,6 +2120,42 @@ fn script_argument(cmd: &mut Command, shell: &str, path: &Path) {
     let _ = shell;
     cmd.arg(path);
 }
+
+struct BackgroundObserver {
+    task_id: String,
+    events: Arc<dyn crate::bridge::EventSink>,
+}
+
+impl BackgroundObserver {
+    fn settle(
+        &self,
+        tool_id: &str,
+        started_at: i64,
+        ended_at: i64,
+        started: Started,
+        status: &std::io::Result<std::process::ExitStatus>,
+        timed_out: bool,
+        aborted: bool,
+        unconfirmed: bool,
+    ) {
+        let (outcome, reason, exit_code) = match status {
+            _ if unconfirmed => ("unknown", "termination_unconfirmed", None),
+            Err(_) => ("unknown", "wait_failed", None),
+            Ok(_) if timed_out => ("failed", "timeout", None),
+            Ok(_) if aborted => ("cancelled", "stopped", None),
+            Ok(_) if started == Started::No => ("failed", "not_started", None),
+            Ok(_) if started == Started::Unknown => ("unknown", "start_unconfirmed", None),
+            Ok(status) => (if status.success() { "succeeded" } else { "failed" }, "exited", status.code()),
+        };
+        let frame = json!({"type":"system","subtype":"background_task","v":1,
+            "tool_use_id":tool_id,"background_task_id":self.task_id,"started_at":started_at,"ended_at":ended_at,
+            "outcome":outcome,"exit_code":exit_code,"timed_out":timed_out,"stop_reason":reason});
+        if let Err(error) = self.events.try_usage(frame) {
+            tracing::warn!(code=%error.code, task_id=%self.task_id, "Background task receipt delivery unavailable");
+        }
+    }
+}
+
 struct RunResult {
     pid: u32,
     code: i32,
@@ -2110,6 +2184,7 @@ async fn run(
     temporary_directory: PathBuf,
     activity: Option<Arc<crate::resource_activity::ResourceActivity>>,
     sink: Option<Arc<CaptureSink>>,
+    observer: Option<BackgroundObserver>,
 ) -> Result<RunResult, Error> {
     let (state, warning) = resolve_directory(state, &ctx.cwd).await?;
     let warning = warning
@@ -2201,6 +2276,7 @@ async fn run(
             return Err(message);
         }
     };
+    let observation = observer.map(|observer| (observer, crate::llm::usage::now()));
     let pid = child.id().unwrap();
     let stdout_pipe = child.stdout.take().unwrap();
     let stderr_pipe = child.stderr.take().unwrap();
@@ -2310,6 +2386,10 @@ async fn run(
         .all(|pipe| matches!(pipe, Ok(drained) if drained.eof));
     let stdout = stdout.map(|drained| drained.text);
     let stderr = stderr.map(|drained| drained.text);
+    let started = read_start(&start_file.path).await;
+    if let Some((observer, started_at)) = observation {
+        observer.settle(&ctx.tool_use_id, started_at, crate::llm::usage::now(), started, &status, timed_out, aborted, unconfirmed);
+    }
     let stdout = stdout.map_err(|e| {
         Error::template(
             "SHELL_CAPTURE",
@@ -2328,7 +2408,6 @@ async fn run(
     if let Some(file) = &mut script_file {
         file.cleanup().await;
     }
-    let started = read_start(&start_file.path).await;
     start_file.cleanup().await;
     let parsed = match &mut state_file {
         Some(file) => {
@@ -2843,7 +2922,7 @@ impl ShellTools {
                 let timeout = request["timeoutMs"]
                     .as_f64()
                     .map(|value| value.max(0.0) as u64);
-                let result = self.background(command, state, ctx, timeout).await;
+                let result = self.background(command, state, ctx, timeout, None).await;
                 if result["isError"] == true {
                     return Err(Error::new(
                         "BACKGROUND_START",
@@ -2872,11 +2951,16 @@ impl ShellTools {
     }
 
     pub async fn execute(&self, input: &Value, ctx: ToolContext) -> Value {
+        self.execute_observed(input, ctx, None).await
+    }
+    pub(super) async fn execute_observed(&self, input: &Value, ctx: ToolContext, usage: Option<Arc<dyn crate::bridge::EventSink>>) -> Value {
         self.execute_with_environment(
             input,
             ctx,
             self.base_environment.clone(),
             self.temporary_directory.clone(),
+            usage.is_some(),
+            usage,
         )
         .await
     }
@@ -2886,6 +2970,7 @@ impl ShellTools {
         ctx: ToolContext,
         options: &Value,
         bridge: Option<&Arc<dyn crate::bridge::HostBridge>>,
+        observe: bool,
     ) -> Value {
         if crate::js::truthy(&input["run_in_background"]) {
             let Some(command) = input["command"]
@@ -2908,6 +2993,8 @@ impl ShellTools {
             ctx,
             crate::core::conventions::process_environment(options),
             crate::core::conventions::temp_dir(options),
+            observe,
+            None,
         )
         .await
     }
@@ -2917,6 +3004,8 @@ impl ShellTools {
         ctx: ToolContext,
         base_environment: Value,
         temporary_directory: PathBuf,
+        observe: bool,
+        usage: Option<Arc<dyn crate::bridge::EventSink>>,
     ) -> Value {
         let harness = ctx.harness.clone();
         let Some(command) = input["command"].as_str().filter(|s| !s.is_empty()) else {
@@ -2939,6 +3028,7 @@ impl ShellTools {
                         .get("timeout")
                         .filter(|value| !crate::js::is_undefined(value))
                         .map(|_| timeout),
+                    usage,
                 )
                 .await;
         }
@@ -2978,6 +3068,7 @@ impl ShellTools {
             temporary_directory,
             self.activity.clone(),
             sink,
+            None,
         );
         tokio::pin!(running);
         let result = tokio::select! {
@@ -3101,6 +3192,7 @@ impl ShellTools {
                     failure(text)
                 };
                 result["__haloSdkNativeOutput"] = json!("bash_preview");
+                if observe && r.timed_out { result["__haloSdkNativeUsageTimeout"] = json!(true); }
                 if notice_used {
                     if let Some(path) = saved_path {
                         result["__haloSdkNativeSavedOutput"] = json!(path);
@@ -3120,6 +3212,7 @@ impl ShellTools {
         state: ShellState,
         ctx: ToolContext,
         timeout: Option<u64>,
+        usage: Option<Arc<dyn crate::bridge::EventSink>>,
     ) -> Value {
         let harness = ctx.harness.clone();
         {
@@ -3215,6 +3308,7 @@ impl ShellTools {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .insert(id.clone(), task.clone());
+        let observer = usage.map(|events| BackgroundObserver { task_id: id.clone(), events });
         let command = command.to_owned();
         let output = Arc::new(Mutex::new(PersistedOutput {
             file,
@@ -3248,6 +3342,7 @@ impl ShellTools {
                 temporary_directory,
                 activity.clone(),
                 None,
+                observer,
             )
             .await;
             let finalization_activity = activity.as_ref().map(|activity| activity.lease());
@@ -3465,7 +3560,12 @@ impl ShellTools {
             Some(json!({"task_id":id,"output_file":path})),
         )
     }
+    #[cfg(test)]
     pub async fn task(&self, name: &str, input: &Value, ctx: &ToolContext) -> Value {
+        self.task_observed(name, input, ctx, None).await
+    }
+
+    pub(super) async fn task_observed(&self, name: &str, input: &Value, ctx: &ToolContext, record: Option<&(dyn Fn(&str) + Send + Sync)>) -> Value {
         let harness = &ctx.harness;
         let Some(id) = input["task_id"].as_str().filter(|s| !s.is_empty()) else {
             return failure(harness.text(TextId::ToolsShellMissingTaskId));
@@ -3492,6 +3592,7 @@ impl ShellTools {
                 None,
             );
         }
+        if let Some(record) = record { record(id); }
         let notified = task.done.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();

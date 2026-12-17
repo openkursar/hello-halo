@@ -133,7 +133,9 @@ export {
 
 export type { BuiltinSkillDefinition, SkillCatalog, SkillEntry, SkillMetadata, SkillSource } from './contracts/skills/index.js';
 export type { SDKSession, SessionCloseOptions, SessionRuntimeStats } from './contracts/core/session.js';
-export type { SDKMessage, QueryLoopOptions, MutableConfigOverrides } from './contracts/core/query-types.js';
+export type { SDKMessage, QueryLoopOptions, MutableConfigOverrides, SDKRequestAttempt, SDKToolOutcome,
+  SDKBackgroundTask, SDKSkillLoad, SDKFileChange, UsageRequestPurpose, UsageRetryReason, UsageRetryLayer, UsageRaw } from './contracts/core/query-types.js';
+export type { UsageCorrelation } from './types/config.js';
 export type { ModelUsageEntry, ModelPricing, ModelPricingTable } from './contracts/core/cost.js';
 export type { PromptProfile } from './contracts/prompt/profiles/index.js';
 export type { PromptProfileId, PromptProfileSelection } from './types/config.js';

@@ -85,7 +85,7 @@ export interface DatabaseManager {
    * @param namespace - Unique identifier for the module (e.g., "scheduler").
    * @param migrations - Array of migration steps, in any order (sorted internally).
    */
-  runMigrations(db: Database.Database, namespace: string, migrations: Migration[]): void
+  runMigrations(db: Database.Database, namespace: string, migrations: Migration[], options?: { snapshotBeforeMigration?: boolean }): void
 
   /**
    * Execute a function inside a database transaction.

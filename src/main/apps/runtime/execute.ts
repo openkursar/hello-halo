@@ -25,6 +25,7 @@ import type { ActivityStore } from './store'
 import type {
   TriggerContext,
   AppRunResult,
+  RunFinishedEvent,
   RunStatus,
   ActivityEntry,
 } from './types'
@@ -49,7 +50,6 @@ import {
   unregisterActiveSession,
   explainEngineError,
   createSession,
-  createModelCallTelemetry,
   openAgentExecution,
   captureToolsetExecutionOptions,
   captureDelegatedModelContext,
@@ -79,6 +79,10 @@ import { createConversationCollabMcpServer, resolveConversationCollab } from './
 import { withheldWebSearch, withholdWebSearchBuiltins } from './web-search-switch'
 import { buildRunSenderKey } from '../../../shared/apps/im-keys'
 import { closeRunSender, openRunSender } from './run-conversation-source'
+import { attachSdkUsage, captureSdkUsageReply, finishSdkUsage } from '../../services/agent'
+import { trackUsageReply } from './usage-reply'
+import type { UsageAttach } from '../../services/usage'
+import { runResultFailed, type RunUsageObserver, type RunUsageResult } from '../../../shared/apps/run-usage'
 import { getConfig, resolveClaudeConfigDir } from '../../foundation/config.service'
 import { openSessionWriter, loadChatEngineState, saveChatEngineBinding, saveChatEngineRouting, type SessionWriter } from './session-store'
 import { prepareAppEngineSession, resolveAppSessionEngine } from './engine-selection'
@@ -106,6 +110,7 @@ export interface ExecuteRunOptions {
   app: InstalledApp
   /** What triggered this run */
   trigger: TriggerContext
+  queuedAt?: number
   /** Activity store for recording results */
   store: ActivityStore
   /** Memory service for AI memory tools and prompt instructions */
@@ -129,6 +134,8 @@ export interface ExecuteRunOptions {
   recordedInputs?: RunSupplement[]
   /** Accepted additions still pending when a safety cut closes the engine remain unprocessed. */
   onPendingInputAbandoned?: () => void
+  observeUsage?: RunUsageObserver
+  usageStopReason?: (runId: string) => 'user_stop' | 'controller_stop' | 'shutdown' | undefined
   /** Retain failed writer cleanup so workspace maintenance can retry it before moving files. */
   onCleanupFailure?: (cleanup: () => Promise<void>) => void
   /**
@@ -217,7 +224,7 @@ const SESSION_KEY_PREFIX = 'app-run'
  * @returns Run result including outcome, timing, and token usage
  * @throws RunExecutionError on unrecoverable failure
  */
-export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResult> {
+export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResult & { recordedStatus: RunFinishedEvent['status'] }> {
   const { trigger, store, memory, abortSignal, emitEntry, existingRunId, existingSessionKey, onRunStarted } = options
   let app = options.app
 
@@ -282,6 +289,18 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     })
   }
 
+  const usageTrigger = trigger.usageEvent?.trigger ?? trigger.type
+  const executionId = options.observeUsage ? randomUUID() : undefined
+  let settleUsage: ReturnType<RunUsageObserver> = undefined
+  if (executionId) {
+    try {
+      settleUsage = options.observeUsage?.({ kind: 'execution_admitted', runId, executionId, resumed: isResuming,
+        appId: app.id, appName: app.spec.name, workspaceId: app.spaceId ?? undefined, trigger: usageTrigger, at: options.queuedAt ?? startedAt })
+    } catch {
+      console.warn('[Runtime] Run admission usage was dropped', { runId })
+    }
+  }
+
   // Emit run-started lifecycle hook. Fires after the DB row exists and before
   // the AI session is built, so subscribers see "running" runs in real time.
   // Callback errors are isolated in the caller — this site never throws.
@@ -305,6 +324,29 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
   // Closed once, through its lease when it has one: by a stop the engine did
   // not answer in time, or when the run ends.
   let sessionClosed = false
+  let sentToEngine = false
+  let engineEnding: 'failed' | 'interrupted' | undefined
+  const abortController = new AbortController()
+  const usageStopReason = () => abortController.signal.reason === 'question_delivered' ? 'internal_stop'
+    : options.usageStopReason?.(runId) ?? (abortSignal?.aborted ? 'controller_stop' : undefined)
+  function finishUsage(status: RunStatus, at: number, missingConnections = false): void {
+    if (!settleUsage) return
+    try {
+      const stopped = usageStopReason()
+      const endedBy = stopped === 'internal_stop' ? stopped : engineEnding === 'failed' ? 'error' : stopped ?? (engineEnding === 'interrupted' ? 'internal_stop'
+        : status === 'error' ? 'error' : status === 'waiting_user' ? 'internal_stop' : 'completed')
+      const result: RunUsageResult = { at, endedBy, outcome: !sentToEngine ? 'never_ran' : endedBy === 'error' ? 'failed'
+        : stopped === 'internal_stop' ? (status === 'waiting_user' ? 'awaiting' : 'succeeded')
+        : stopped === 'shutdown' ? 'unknown' : stopped ? 'cancelled' : status === 'waiting_user' ? 'awaiting'
+        : engineEnding === 'interrupted' ? 'unknown' : 'succeeded' }
+      if (!sentToEngine) result.reasonCode = stopped ? 'stopped_before_send' : missingConnections ? 'missing_connections' : 'setup_failed'
+      finishSdkUsage(session, result)
+      settleUsage(result)
+      settleUsage = undefined
+    } catch {
+      console.warn('[Runtime] Run completion usage was dropped', { runId })
+    }
+  }
   let sessionPid: number | null | undefined
   const closeSession = (): void => {
     if (sessionClosed) return
@@ -399,8 +441,6 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       runSenderKey = openRunSender({ appId: app.id, runId, spaceId: app.spaceId!, name: app.spec.name, startedAt })
     }
 
-    // Create an abort controller that respects the external signal
-    const abortController = new AbortController()
     if (abortSignal) {
       if (abortSignal.aborted) {
         abortController.abort()
@@ -562,6 +602,9 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       appId: app.id,
       appName: app.spec.name,
       runId,
+      usage: { workKind: 'automation', trigger: trigger.usageEvent?.trigger ?? trigger.type,
+        initiator: 'ai', channel: 'internal', conversationId: runSender, runId,
+        app: { key: app.id, name: app.spec.name }, workspace: { key: environment.spaceId! } },
       imSessions,
       usesImPush,
       exportGate,
@@ -707,6 +750,12 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       registerActiveSession(sessionKey, createSessionState(app.spaceId!, sessionKey, abortController))
       managedSessionActive = true
     }
+    const usageInitiator = usageTrigger === 'manual' || usageTrigger === 'continue_followup' || usageTrigger === 'escalation_followup' ? 'owner' : 'system'
+    if (executionId) attachSdkUsage(session, { executionId, runStopReason: usageStopReason,
+      context: { workKind: 'automation', trigger: usageTrigger, initiator: usageInitiator, channel: usageTrigger === 'http' || usageTrigger === 'webhook' ? 'http' : 'internal',
+        app: { key: app.id, name: app.spec.name }, workspace: { key: app.spaceId! }, conversationId: runSender, runId },
+      queuedAt: options.queuedAt ?? startedAt, preparingAt: startedAt, provenance: isResuming ? 'resumed' : 'new',
+    } satisfies UsageAttach)
     console.log(`[Runtime][${runTag}] V2 session created, sending initial message`)
 
     // ── 5b. Open session writer for "View process" ────────
@@ -776,17 +825,22 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       abortController,
       runTag,
       writer: sessionWriter,
+      usageReply: trackUsageReply(),
+      captureUsageReply: () => captureSdkUsageReply(session!),
       turnAskedUser: hasUnansweredEscalation,
       runId,
       onPendingInputAbandoned: options.onPendingInputAbandoned,
       engineId,
-      appId: app.id,
-      conversationId: sessionKey,
-      displayModel: resolvedCreds.displayModel,
       onSessionId: persistEngineSession,
       reportSaved: () => reportedAt === agentExecution.inputRevision,
+      observeResult: settleUsage ? (frame: Record<string, unknown>) => {
+        engineEnding = runResultFailed(frame) ? 'failed'
+          : frame.subtype === 'error_during_execution' || frame.subtype === 'error_interrupted' || frame.stop_reason === 'interrupted' ? 'interrupted' : undefined
+      } : undefined,
       onSent: () => {
         orgReminder.delivered()
+        engineEnding = undefined
+        sentToEngine = true
         if (!opensWithSlashCommand(initialMessage)) workspaceNotice.delivered()
       },
       spaceId: app.spaceId ?? undefined,
@@ -855,7 +909,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     const finishedAt = Date.now()
     const durationMs = finishedAt - startedAt
 
-    let finalStatus: RunStatus
+    let finalStatus: RunFinishedEvent['status']
     let outcome: AppRunResult['outcome']
     let finalErrorMessage: string | undefined
     // Stopped from outside: the stop, not the model, is why nothing was reported.
@@ -898,6 +952,8 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       tokensUsed: totalTokens || undefined,
       errorMessage: finalErrorMessage,
     })
+
+    finishUsage(finalStatus, finishedAt)
 
     // Persist the CC session id for every outcome. The subprocess is closed in
     // `finally` to free resources, but the on-disk session stays resumable — this
@@ -986,6 +1042,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       appId: app.id,
       runId,
       sessionKey,
+      recordedStatus: finalStatus,
       outcome,
       startedAt,
       finishedAt,
@@ -1016,6 +1073,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       tokensUsed: totalTokens || undefined,
       errorMessage,
     })
+    finishUsage('error', finishedAt, !!missing)
 
     // Insert a run_error activity entry so it shows in the Activity Thread
     const errorEntry: ActivityEntry = {
@@ -1058,6 +1116,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       appId: app.id,
       runId,
       sessionKey,
+      recordedStatus: 'error',
       outcome: 'error',
       startedAt,
       finishedAt,
@@ -1118,14 +1177,14 @@ interface RunTurnContext {
   abortController: AbortController
   runTag: string
   writer?: SessionWriter
+  observeResult?: (frame: Record<string, unknown>) => void
+  usageReply: ReturnType<typeof trackUsageReply>
+  captureUsageReply: () => ReturnType<typeof captureSdkUsageReply>
   /** Whether this turn has raised an escalation; when it has, the run ends at the next safe point (see escalation-cut.ts). */
   turnAskedUser?: () => boolean
   runId?: string
   onPendingInputAbandoned?: () => void
   engineId: EngineId
-  appId: string
-  conversationId: string
-  displayModel?: string
   onSessionId: (sessionId: string) => void
   /** A report was saved and no input has arrived since. */
   reportSaved: () => boolean
@@ -1160,9 +1219,6 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     runId,
     onPendingInputAbandoned,
     engineId,
-    appId,
-    conversationId,
-    displayModel,
   } = turn
   const result: StreamResult = {
     finalText: '',
@@ -1177,24 +1233,15 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     return result
   }
 
-  const callTelemetry = createModelCallTelemetry({
-    engineId,
-    conversationId,
-    source: 'app-run',
-    appId,
-    displayModel,
-  })
   let messageCount = 0
   let toolUseCount = 0
-  let streamFailed = false
-  let streamErrorText: string | undefined
   const cutPoint = new TurnCutPoint()
   let stopNoticed = false
 
   const readMessage = (sdkMessage: unknown): 'stop' | void => {
     if (!sdkMessage || typeof sdkMessage !== 'object') return
-    callTelemetry.observe(sdkMessage)
     const msgType = (sdkMessage as { type?: string }).type
+    if (msgType === 'result') turn.observeResult?.(sdkMessage as Record<string, unknown>)
 
     // Stopped: nothing more is handled, but the interrupted turn still reports
     // its tokens in the result that ends the stream, which the execution counts
@@ -1209,10 +1256,16 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
 
     messageCount++
 
-    // Persist assistant/user messages to the run JSONL for "View process" reload.
-    // (No stream_event frames arrive — partials are off.)
-    if (writer && (msgType === 'assistant' || msgType === 'user')) {
-      writer.writeEvent(sdkMessage as Record<string, unknown>)
+    // Store turn boundaries so the incremental reader can resume from them.
+    // No stream_event frames arrive — partials are off.
+    if (msgType === 'system' && (sdkMessage as { subtype?: string }).subtype === 'init') {
+      turn.usageReply.reset(turn.captureUsageReply())
+      writer?.writeEvent({ type: 'system', subtype: 'init' })
+    }
+    if (writer && (msgType === 'assistant' || msgType === 'user' || msgType === 'result')) {
+      const event = sdkMessage as Record<string, unknown>
+      const record = msgType === 'result' ? { type: 'result', subtype: event.subtype, is_error: event.is_error } : event
+      turn.usageReply.record(writer, record)
     }
 
     // A failed model request told as an assistant message carrying `error`
@@ -1250,7 +1303,7 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     // answer will resume against is now complete.
     if (cutPoint.observe(sdkMessage) && turnAskedUser?.()) {
       console.log(`[Runtime][${runTag}] Escalation raised — ending the run here; the answer resumes it`)
-      abortController.abort()
+      abortController.abort('question_delivered')
       return 'stop'
     }
   }
@@ -1264,8 +1317,6 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     if (abortController.signal.aborted) {
       console.log(`[Runtime][${runTag}] Stream aborted (expected)`)
     } else {
-      streamFailed = true
-      streamErrorText = streamErr instanceof Error ? streamErr.message : String(streamErr)
       console.error(`[Runtime][${runTag}] Stream processing error:`, streamErr)
       throw new RunExecutionError(
         'unknown',
@@ -1277,11 +1328,6 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     // Close acceptance before any asynchronous run finalization can receive a late message.
     if (runId) unregisterActiveRun(runId)
     if (abortController.signal.aborted && execution.session.hasPendingInput?.()) onPendingInputAbandoned?.()
-    callTelemetry.finish({
-      failed: streamFailed || abortController.signal.aborted || result.aiReportedError,
-      errorText: result.aiReportedErrorDetail ?? streamErrorText
-        ?? (abortController.signal.aborted ? 'aborted' : undefined),
-    })
   }
   result.reportToolCalled = turn.reportSaved()
 

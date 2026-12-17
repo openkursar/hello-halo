@@ -211,7 +211,7 @@ vi.mock('../../../../src/main/apps/runtime/execute', () => ({
     appId: opts.app?.id ?? '',
     runId: opts.existingRunId ?? 'run-mock',
     sessionKey: opts.existingSessionKey ?? 'sk-mock',
-    outcome: 'useful',
+    recordedStatus: 'ok', outcome: 'useful',
     startedAt: 0,
     finishedAt: 1,
     durationMs: 1,
@@ -580,6 +580,29 @@ describe('ActivityStore', () => {
       expect(runs[0].startedAt).toBe(1400)
       expect(runs[1].startedAt).toBe(1300)
       expect(runs[2].startedAt).toBe(1200)
+    })
+
+    it('replays only settled attempts and distinguishes a stopped attempt from a later task closure', () => {
+      const now = Date.now()
+      for (const runId of ['running', 'waiting', 'stopped', 'closed', 'failed']) {
+        store.insertRun({ runId, appId: testAppId, sessionKey: runId, status: 'running', triggerType: 'manual', startedAt: now - 5000 })
+      }
+      store.completeRun('waiting', { status: 'waiting_user', finishedAt: now, durationMs: 5000 })
+      store.markRunStopped('stopped')
+      store.closeRun('closed')
+      for (const runId of ['stopped', 'closed']) {
+        store.completeRun(runId, { status: 'error', finishedAt: now + 1000, durationMs: 1000 })
+      }
+      store.completeRun('failed', { status: 'error', finishedAt: now - 1000, durationMs: 1000 })
+      store.closeRun('failed')
+
+      const outcomes = store.getRecentRunOutcomes(testAppId, 10)
+      expect(outcomes).toHaveLength(3)
+      expect(outcomes).toEqual(expect.arrayContaining([
+        expect.objectContaining({ runId: 'stopped', stopped: true, startedAt: now }),
+        expect.objectContaining({ runId: 'closed', stopped: true }),
+        expect.objectContaining({ runId: 'failed', stopped: false }),
+      ]))
     })
 
     it('should get running run for app', () => {
@@ -1707,9 +1730,9 @@ describe('AppRuntimeService', () => {
   }
 
   // Helper to create the service
-  function createService() {
+  function createService(observeUsage?: Parameters<typeof createAppRuntimeService>[0]['observeUsage']) {
     return createAppRuntimeService({
-      store,
+      store, observeUsage,
       appManager: mockAppManager,
       scheduler: mockScheduler,
       eventRouter: mockEventRouter,
@@ -1784,8 +1807,10 @@ describe('AppRuntimeService', () => {
     let service: ReturnType<typeof createService>
     const send = vi.fn((_text: string) => true)
     const writeTrigger = vi.fn()
+    const observeUsage = vi.fn()
 
     beforeEach(() => {
+      observeUsage.mockClear()
       vi.mocked(executeRun).mockClear()
       send.mockReset().mockReturnValue(true)
       writeTrigger.mockClear()
@@ -1802,9 +1827,9 @@ describe('AppRuntimeService', () => {
         await new Promise<void>((resolve) => { finish = resolve })
         unregisterActiveRun(runId)
         store.completeRun(runId, { status: 'ok', finishedAt: 2, durationMs: 1 })
-        return { appId: app.id, runId, sessionKey: runId, outcome: 'useful', startedAt: 1, finishedAt: 2, durationMs: 1 }
+        return { appId: app.id, runId, sessionKey: runId, recordedStatus: 'ok', outcome: 'useful', startedAt: 1, finishedAt: 2, durationMs: 1 }
       })
-      service = createService()
+      service = createService(observeUsage)
     })
 
     function readyRun(): void {
@@ -1831,6 +1856,10 @@ describe('AppRuntimeService', () => {
       await expect(service.triggerManually(app.id)).rejects.toThrow(ConcurrencyLimitError)
       const onJobDue = mockScheduler.onJobDue.mock.calls[0][1]
       expect(await onJobDue({ id: 'scheduled', schedule: { kind: 'every', every: '1m' }, metadata: { appId: app.id } })).toBe('skipped')
+      expect(observeUsage).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'trigger', trigger: 'schedule', decision: 'skipped', reasonCode: 'app_busy',
+        appId: app.id, workspaceId: app.spaceId, appName: app.spec.name,
+      }))
       finish()
       await running
     })
@@ -3165,7 +3194,7 @@ describe('AppRuntimeService', () => {
       const tokenUsage = { inputTokens: 120, outputTokens: 80, cacheReadTokens: 9000, cacheCreationTokens: 300 }
       vi.mocked(executeRun).mockImplementationOnce(async () => {
         store.insertRun({ runId: 'run-usage', appId, sessionKey: 'sk-usage', status: 'running', triggerType: 'manual', startedAt: 1 })
-        return { appId, runId: 'run-usage', sessionKey: 'sk-usage', outcome: 'useful', startedAt: 1, finishedAt: 2, durationMs: 1, tokensUsed: 200, tokenUsage }
+        return { appId, runId: 'run-usage', sessionKey: 'sk-usage', recordedStatus: 'ok', outcome: 'useful', startedAt: 1, finishedAt: 2, durationMs: 1, tokensUsed: 200, tokenUsage }
       })
 
       await createService().triggerManually(appId)
@@ -3190,7 +3219,7 @@ describe('AppRuntimeService', () => {
       vi.mocked(executeRun).mockImplementationOnce(async () => {
         store.insertRun({ runId: 'failed-latest', appId, sessionKey: 'sk-latest', status: 'running', triggerType: 'manual', startedAt: 2000 })
         store.completeRun('failed-latest', { status: 'error', finishedAt: 2001, durationMs: 1, errorMessage: 'API Error: 529 overloaded' })
-        return { appId, runId: 'failed-latest', sessionKey: 'sk-latest', outcome: 'error', startedAt: 2000, finishedAt: 2001, durationMs: 1, errorMessage: 'API Error: 529 overloaded' }
+        return { appId, runId: 'failed-latest', sessionKey: 'sk-latest', recordedStatus: 'error', outcome: 'error', startedAt: 2000, finishedAt: 2001, durationMs: 1, errorMessage: 'API Error: 529 overloaded' }
       })
 
       await createService().triggerManually(appId)
@@ -3311,7 +3340,7 @@ describe('AppRuntimeService', () => {
         store.insertRun({ runId, appId: testAppId, sessionKey: `sk-${runId}`, status: 'running', triggerType: opts.trigger.type, startedAt })
         opts.onRunStarted?.({ runId, sessionKey: `sk-${runId}`, startedAt })
         vi.setSystemTime(startedAt + minutes * MIN)
-        return { appId: testAppId, runId, sessionKey: `sk-${runId}`, outcome: 'useful', startedAt, finishedAt: Date.now(), durationMs: minutes * MIN }
+        return { appId: testAppId, runId, sessionKey: `sk-${runId}`, recordedStatus: 'ok', outcome: 'useful', startedAt, finishedAt: Date.now(), durationMs: minutes * MIN }
       })
     }
 
@@ -3335,8 +3364,27 @@ describe('AppRuntimeService', () => {
       expect(latest.content.skippedSchedules).toBeUndefined()
     })
 
+    it.each([['waiting_user', 'useful'], ['ok', 'noop']] as const)('reports the stored status %s independently of the scheduler outcome %s', async (status, outcome) => {
+      const service = createService()
+      const finished = vi.fn()
+      service.onRunFinished(finished)
+      const runId = randomUUID()
+      vi.mocked(executeRun).mockImplementationOnce(async () => {
+        store.insertRun({ appId: testAppId, runId, sessionKey: runId, triggerType: 'manual', status: 'running', startedAt: T0 })
+        store.completeRun(runId, { status, finishedAt: T0 + 1, durationMs: 1 })
+        return { appId: testAppId, runId, sessionKey: runId, recordedStatus: status, outcome, startedAt: T0, finishedAt: T0 + 1, durationMs: 1 }
+      })
+      const result = await service.triggerManually(testAppId)
+      expect(result.outcome).toBe(outcome)
+      expect(result).not.toHaveProperty('recordedStatus')
+      expect(finished).toHaveBeenCalledWith(expect.objectContaining({ runId, status: store.getRun(runId)?.status }))
+      expect(store.getRecentRunOutcomes(testAppId, 1).map(run => run.status)).toEqual(status === 'ok' ? ['ok'] : [])
+    })
+
     it('tells the scheduler a stopped run did not fail, so its next time is neither backed off nor counted toward disabling it', async () => {
       const service = createService()
+      const finished = vi.fn()
+      service.onRunFinished(finished)
       const onJobDue = mockScheduler.onJobDue.mock.calls[0][1]
       const job = { id: `${testAppId}:quarter-hour`, schedule: { kind: 'every', every: '15m' }, metadata: { appId: testAppId, subscriptionId: 'quarter-hour' } }
       vi.mocked(executeRun).mockImplementationOnce(async (opts: any) => {
@@ -3344,16 +3392,19 @@ describe('AppRuntimeService', () => {
         store.insertRun({ runId: 'run-stopped', appId: testAppId, sessionKey: 'sk-stopped', status: 'running', triggerType: 'schedule', startedAt })
         opts.onRunStarted?.({ runId: 'run-stopped', sessionKey: 'sk-stopped', startedAt })
         await service.stopRun(testAppId, 'run-stopped')
-        return { appId: testAppId, runId: 'run-stopped', sessionKey: 'sk-stopped', outcome: 'error', startedAt, finishedAt: startedAt, durationMs: 0, errorMessage: 'Stopped before reporting results' }
+        return { appId: testAppId, runId: 'run-stopped', sessionKey: 'sk-stopped', recordedStatus: 'error', outcome: 'error', startedAt, finishedAt: startedAt, durationMs: 0, errorMessage: 'Stopped before reporting results' }
       })
 
       expect(await onJobDue(job)).toBe('noop')
 
       // A run that failed on its own is still an error to the scheduler.
       vi.mocked(executeRun).mockImplementationOnce(async () => ({
-        appId: testAppId, runId: 'run-failed', sessionKey: 'sk-failed', outcome: 'error', startedAt: T0, finishedAt: T0, durationMs: 0, errorMessage: 'model unavailable',
+        appId: testAppId, runId: 'run-failed', sessionKey: 'sk-failed', recordedStatus: 'error', outcome: 'error', startedAt: T0, finishedAt: T0, durationMs: 0, errorMessage: 'model unavailable',
       }))
       expect(await onJobDue(job)).toBe('error')
+      expect(finished.mock.calls.map(([event]) => [event.runId, event.stopped])).toEqual([
+        ['run-stopped', true], ['run-failed', false],
+      ])
     })
 
     it('counts a continued run’s running time from the continuation, not from the run’s first start', async () => {
@@ -3366,7 +3417,7 @@ describe('AppRuntimeService', () => {
       vi.mocked(executeRun).mockImplementationOnce(async (opts: any) => {
         opts.onRunStarted?.({ runId: 'run-old', sessionKey: 'sk-old', startedAt: Date.now() })
         runningAtMs = service.getAppState(testAppId)?.runningAtMs
-        return { appId: testAppId, runId: 'run-old', sessionKey: 'sk-old', outcome: 'useful', startedAt: Date.now(), finishedAt: Date.now(), durationMs: 0 }
+        return { appId: testAppId, runId: 'run-old', sessionKey: 'sk-old', recordedStatus: 'ok', outcome: 'useful', startedAt: Date.now(), finishedAt: Date.now(), durationMs: 0 }
       })
 
       await service.continueFailedRun(testAppId, 'run-old')
@@ -3488,7 +3539,7 @@ describe('AppRuntimeService', () => {
           appId: opts.app.id,
           runId,
           sessionKey: `sk-${runId}`,
-          outcome: 'useful',
+          recordedStatus: 'ok', outcome: 'useful',
           startedAt: 111,
           finishedAt: 222,
           durationMs: 111,
@@ -3965,7 +4016,7 @@ describe('AppRuntimeService', () => {
       vi.mocked(executeRun).mockImplementationOnce(async (options: any) => {
         signal = options.abortSignal
         await new Promise<void>(resolve => { finish = resolve })
-        return { appId: app.id, runId: 'manual-run', sessionKey: 'manual-session', outcome: 'useful', startedAt: 0, finishedAt: 1, durationMs: 1 }
+        return { appId: app.id, runId: 'manual-run', sessionKey: 'manual-session', recordedStatus: 'ok', outcome: 'useful', startedAt: 0, finishedAt: 1, durationMs: 1 }
       })
       const service = createService()
       const manual = service.triggerManually(app.id)
@@ -4015,7 +4066,7 @@ describe('AppRuntimeService', () => {
       const releases: Array<() => void> = []
       vi.mocked(executeRun).mockImplementation(async (options: any) => {
         await new Promise<void>(resolve => releases.push(resolve))
-        return { appId: options.app.id, runId: options.app.id, sessionKey: options.app.id, outcome: 'useful', startedAt: 0, finishedAt: 1, durationMs: 1 }
+        return { appId: options.app.id, runId: options.app.id, sessionKey: options.app.id, recordedStatus: 'ok', outcome: 'useful', startedAt: 0, finishedAt: 1, durationMs: 1 }
       })
       const service = createService()
       const running = [...apps.keys()].slice(0, 10).map(id => service.triggerManually(id))
@@ -4056,7 +4107,7 @@ describe('AppRuntimeService', () => {
       vi.mocked(executeRun).mockImplementationOnce(async (options: any) => {
         signal = options.abortSignal
         await new Promise<void>(resolve => { finish = resolve })
-        return { appId: app.id, runId: 'manual-run', sessionKey: 'manual-session', outcome: 'useful', startedAt: 0, finishedAt: 1, durationMs: 1 }
+        return { appId: app.id, runId: 'manual-run', sessionKey: 'manual-session', recordedStatus: 'ok', outcome: 'useful', startedAt: 0, finishedAt: 1, durationMs: 1 }
       })
       const service = createService()
       const running = service.triggerManually(app.id)
@@ -4124,7 +4175,7 @@ describe('AppRuntimeService', () => {
       const releases: Array<() => void> = []
       vi.mocked(executeRun).mockImplementation(async (options: any) => {
         if (options.app.id !== 'person-10') await new Promise<void>(resolve => releases.push(resolve))
-        return { appId: options.app.id, runId: options.app.id, sessionKey: options.app.id, outcome: 'useful', startedAt: 0, finishedAt: 1, durationMs: 1 }
+        return { appId: options.app.id, runId: options.app.id, sessionKey: options.app.id, recordedStatus: 'ok', outcome: 'useful', startedAt: 0, finishedAt: 1, durationMs: 1 }
       })
       const service = createService()
       const runs = [...apps.keys()].map(id => service.triggerManually(id))
@@ -4140,7 +4191,7 @@ describe('AppRuntimeService', () => {
       for (let index = 0; index < 3; index++) {
         store.insertRun({ runId: `failure-${index}`, appId: app.id, sessionKey: `failure-${index}`, status: 'error', triggerType: 'manual', startedAt: index })
       }
-      vi.mocked(executeRun).mockResolvedValueOnce({ appId: app.id, runId: 'failure-2', sessionKey: 'failure-2', outcome: 'error', errorMessage: 'Connection unavailable', startedAt: 0, finishedAt: 1, durationMs: 1 })
+      vi.mocked(executeRun).mockResolvedValueOnce({ appId: app.id, runId: 'failure-2', sessionKey: 'failure-2', recordedStatus: 'error', outcome: 'error', errorMessage: 'Connection unavailable', startedAt: 0, finishedAt: 1, durationMs: 1 })
       const service = createService()
       await service.triggerManually(app.id)
       expect(service.getAppState(app.id).automaticEnabled).toBe(false)

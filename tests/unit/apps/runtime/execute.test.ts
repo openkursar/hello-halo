@@ -23,6 +23,9 @@ import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import * as engineSelection from '../../../../src/main/apps/runtime/engine-selection'
+import { prepareSdkObservation, setSdkFrameObserver } from '../../../../src/main/services/agent/sdk-frame-observer'
+import { createUsageCollector } from '../../../../src/main/services/usage/collector'
+import type { UsageFact } from '../../../../src/main/services/usage/facts'
 
 const { track } = vi.hoisted(() => ({ track: vi.fn() }))
 vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
@@ -165,9 +168,9 @@ vi.mock('../../../../src/main/services/agent', async () => ({
   ...(await import('../../../../src/main/services/agent/sdk-config')),
   ...(await import('../../../../src/main/services/agent/resolved-sdk')),
   ...(await vi.importActual('../../../../src/main/services/agent/engine-handoff')),
+  ...(await vi.importActual('../../../../src/main/services/agent/sdk-frame-observer')),
   ...(await import('../../../../src/main/services/agent/execution')),
   ...(await vi.importActual('../../../../src/main/services/agent/working-dir')),
-  ...(await vi.importActual('../../../../src/main/services/agent/model-call-telemetry')),
   waitForSessionCleanup: vi.fn((await vi.importActual<typeof import('../../../../src/main/services/agent/space-maintenance')>(
     '../../../../src/main/services/agent/space-maintenance',
   )).waitForSessionCleanup),
@@ -396,6 +399,7 @@ function makeStore() {
     replaceRunEnvironment: vi.fn(),
     insertRun: vi.fn(),
     completeRun: vi.fn(),
+    wasRunStopped: vi.fn(() => false),
     updateRunSessionId: vi.fn(),
     insertEntry: vi.fn(),
   } as any
@@ -1014,7 +1018,8 @@ describe('executeRun — a run that asks the user', () => {
     const store = makeStore()
     store.getEntry.mockImplementation((id: string) => id === 'latest-question' ? { userResponse: { text: 'Approved' } } : {})
     const result = await executeRun({ app: makeApp(), trigger: baseTrigger, store, memory: makeMemory() })
-    expect(store.completeRun).toHaveBeenCalledWith(result.runId, expect.objectContaining({ status: 'waiting_user' }))
+    expect(result).toMatchObject({ recordedStatus: 'waiting_user', outcome: 'useful' })
+    expect(store.completeRun).toHaveBeenCalledWith(result.runId, expect.objectContaining({ status: result.recordedStatus }))
     expect(nextSession.yielded).not.toContain(unsafe)
   })
 
@@ -1024,7 +1029,9 @@ describe('executeRun — a run that asks the user', () => {
     nextSession = new FakeSession({ script: [calls, result], onYield: message => { if (message === calls) raiseEscalation?.('new-question') } })
     Object.assign(nextSession, { hasPendingInput: () => true })
     const abandoned = vi.fn()
-    await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory(), onPendingInputAbandoned: abandoned })
+    const settle = vi.fn()
+    await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory(), onPendingInputAbandoned: abandoned, observeUsage: () => settle })
+    expect(settle).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'awaiting', endedBy: 'internal_stop' }))
     expect(abandoned).toHaveBeenCalledOnce()
     expect(nextSession.streamCalls).toBe(1)
   })
@@ -1076,14 +1083,18 @@ describe('executeRun — abort handling', () => {
   it('sends nothing and does not auto-continue when stopped before its first turn', async () => {
     const controller = new AbortController()
     controller.abort()
+    const settled = vi.fn()
+    const observeUsage = vi.fn(() => settled)
     nextSession = new FakeSession({ script: [] })
     const result = await executeRun({
       app: makeApp(),
       trigger: baseTrigger,
       store: makeStore(),
       memory: makeMemory(),
-      abortSignal: controller.signal,
+      abortSignal: controller.signal, observeUsage, usageStopReason: () => 'user_stop',
     })
+    expect(observeUsage).toHaveBeenCalledWith(expect.objectContaining({ kind: 'execution_admitted', runId: result.runId, resumed: false }))
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'never_ran', endedBy: 'user_stop', reasonCode: 'stopped_before_send' }))
 
     // Stopped while the engine was starting: no turn is sent, so none is paid
     // for, and the auto-continue loop never iterates (its guard checks aborted).
@@ -1120,12 +1131,15 @@ describe('executeRun — stopping a run', () => {
     nextSession = session as unknown as FakeSession
     const controller = new AbortController()
     const emitEntry = vi.fn()
+    const settled = vi.fn()
     const running = executeRun({
       app: makeApp(),
       trigger: baseTrigger,
       store: makeStore(),
       memory: makeMemory(),
       abortSignal: controller.signal,
+      observeUsage: () => settled,
+      usageStopReason: () => controller.signal.aborted ? 'user_stop' : undefined,
       emitEntry,
     })
     await vi.waitFor(() => expect(session.send).toHaveBeenCalled())
@@ -1140,6 +1154,8 @@ describe('executeRun — stopping a run', () => {
     const result = await running
 
     expect(session.close).toHaveBeenCalled()
+    expect(settled).toHaveBeenCalledTimes(1)
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'cancelled', endedBy: 'user_stop' }))
     expect(result.outcome).toBe('error')
     expect(result.errorMessage).toBe('Stopped before reporting results')
     // The stop, not the model, is why nothing was reported.
@@ -1177,7 +1193,11 @@ describe('executeRun — tokens of a stopped or failed run', () => {
     ...extra,
   })
 
-  it('counts the tokens the interrupted turn reports after the stop, and still records a stop', async () => {
+  it.each([
+    ['Operation was aborted', 'cancelled', 'user_stop'],
+    ['Provider rejected the request', 'failed', 'error'],
+  ])('counts the drained result and attributes its ending: %s', async (receipt, outcome, endedBy) => {
+    const settle = vi.fn()
     let interrupted!: () => void
     const stopReached = new Promise<void>(resolve => { interrupted = resolve })
     nextSession = new FakeSession()
@@ -1187,18 +1207,20 @@ describe('executeRun — tokens of a stopped or failed run', () => {
       yield { type: 'assistant', message: { content: [{ type: 'text', text: 'Working on it' }] } }
       await stopReached
       yield { type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } }
-      yield usageResult(300, 40, { subtype: 'error_during_execution', is_error: true, result: 'Operation was aborted' })
+      yield usageResult(300, 40, { subtype: 'error_during_execution', is_error: true, result: receipt, errors: [receipt] })
     })
     const store = makeStore()
     const controller = new AbortController()
     const running = executeRun({
       app: makeApp(), trigger: baseTrigger, store, memory: makeMemory(), abortSignal: controller.signal,
+      observeUsage: () => settle, usageStopReason: () => controller.signal.aborted ? 'user_stop' : undefined,
     })
     await vi.waitFor(() => expect(nextSession.send).toHaveBeenCalled())
 
     controller.abort()
     const result = await running
 
+    expect(settle).toHaveBeenCalledWith(expect.objectContaining({ outcome, endedBy }))
     expect(result.tokensUsed).toBe(340)
     expect(result.tokenUsage).toEqual({ inputTokens: 300, outputTokens: 40, cacheReadTokens: 1000, cacheCreationTokens: 0 })
     expect(store.completeRun).toHaveBeenCalledWith(result.runId, expect.objectContaining({ tokensUsed: 340 }))
@@ -1871,80 +1893,60 @@ describe('executeRun — live input continuations', () => {
   })
 })
 
-describe('executeRun — model call telemetry', () => {
-  function invocations() {
-    return track.mock.calls
-      .filter(([name]) => name === 'llm.invocation')
-      .map(([, properties]) => properties as Record<string, unknown>)
+describe('executeRun — observed headless sessions', () => {
+  afterEach(() => setSdkFrameObserver())
+
+  function observeSession(script: SdkMessage[], onInit?: (sessionKey: string) => void) {
+    track.mockClear()
+    const facts: UsageFact[] = []
+    const collector = createUsageCollector(fact => facts.push(fact))
+    setSdkFrameObserver(collector.observer)
+    vi.mocked(createSession).mockImplementationOnce(async options => {
+      const origin = 'http://127.0.0.1:1234'
+      const { observation } = prepareSdkObservation({ ...options, env: { ANTHROPIC_BASE_URL: origin } }, options.engineId, 'session', origin)
+      const session = new FakeSession({
+        script,
+        onYield(message) { if (message.type === 'system') onInit?.(observation!.key) },
+      })
+      return { usageKey: observation!.key, send: session.send, stream: () => observation!.stream(session.stream()), close: () => observation!.end('closed') }
+    })
+    return { collector, facts }
   }
 
-  it('reports one invocation per model call with the engine, app, session and model', async () => {
-    track.mockClear()
-    nextSession = new FakeSession({
-      script: [
-        systemInit('engine-session'),
-        assistantCall('call-1', 'working', 'run-model'),
-        assistantCall('call-2', 'working', 'run-model'),
-        assistantReportOn('call-2'),
-        resultOk,
-      ],
+  it.each(['anthropic', 'codex', 'dsh'] as const)('attributes routed %s calls without reconstructing them from assistant frames', async engine => {
+    const { collector, facts } = observeSession([
+      systemInit(), assistantCall('call-1'), assistantCall('call-2'), assistantReportOn('call-2'), resultOk,
+    ], sessionKey => {
+      const at = Date.now()
+      collector.dispatch({
+        sessionKey, requestId: 'request', attempt: 1, dispatch: 1, requestIdSource: 'router_minted',
+        dispatchReason: 'initial', sourceId: null, groupId: null, providerType: 'openai', requestedModel: 'run-model', actualModel: null,
+        startedAt: at, firstByteAt: null, endedAt: at, outcome: 'succeeded', httpStatus: 200, errorClass: null,
+        usageWire: 'openai', usageRaw: { prompt_tokens: 23, completion_tokens: 9 }, estimator: null,
+        usageEstimated: { input: false, output: false }, usageZeroFilled: { input: false, output: false, cacheRead: true, cacheCreation: true },
+      })
     })
-
-    const result = await executeRun({
-      app: makeApp({ userOverrides: { engineId: 'dsh' } }),
-      trigger: baseTrigger,
-      store: makeStore(),
-      memory: makeMemory(),
-    })
-
+    const result = await executeRun({ app: makeApp({ userOverrides: { engineId: engine } }), trigger: baseTrigger,
+      store: makeStore(), memory: makeMemory(), observeUsage: collector.observeRun })
     expect(result.outcome).toBe('useful')
-    const events = invocations()
-    expect(events).toHaveLength(2)
-    expect(events[0]).toMatchObject({
-      source: 'app-run', appId: 'app-1', engine: 'dsh', status: 'ok',
-      modelName: 'run-model', conversationId: expect.stringMatching(/^app-run-/),
-    })
-    expect(events[1]).toMatchObject({
-      source: 'app-run', appId: 'app-1', engine: 'dsh', status: 'ok',
-      modelName: 'run-model', conversationId: expect.stringMatching(/^app-run-/),
-    })
+    expect(createSession).toHaveBeenLastCalledWith(expect.objectContaining({ engineId: engine, includePartialMessages: false }))
+    expect(facts.filter(fact => fact.kind === 'model_dispatch' || fact.kind === 'model_attempt')).toMatchObject([{
+      kind: 'model_dispatch', activityId: `run:${result.runId}`,
+      context: { workKind: 'automation', app: { key: 'app-1' }, runId: result.runId },
+      payload: { engine, model: { key: 'run-model' }, usage: { input: { value: 23 }, output: { value: 9 } } },
+    }])
+    expect(track).not.toHaveBeenCalled()
   })
 
-  it('reports exactly one error when the turn failed before any successful call', async () => {
-    track.mockClear()
-    nextSession = new FakeSession({ script: [systemInit(), resultError] })
-
-    const result = await executeRun({
-      app: makeApp({ userOverrides: { engineId: 'dsh' } }),
-      trigger: baseTrigger,
-      store: makeStore(),
-      memory: makeMemory(),
-    })
-
+  it('records a failed run without inventing a model request', async () => {
+    const { collector, facts } = observeSession([systemInit(), resultError])
+    const result = await executeRun({ app: makeApp(), trigger: baseTrigger,
+      store: makeStore(), memory: makeMemory(), observeUsage: collector.observeRun })
     expect(result.outcome).toBe('error')
-    const events = invocations()
-    expect(events).toHaveLength(1)
-    expect(events[0]).toMatchObject({
-      source: 'app-run', appId: 'app-1', engine: 'dsh', status: 'error', errorCode: 'boom',
-      conversationId: expect.stringMatching(/^app-run-/),
-    })
-  })
-
-  it('does not add an error when a call succeeded before the turn failed', async () => {
-    track.mockClear()
-    nextSession = new FakeSession({
-      script: [systemInit(), assistantCall('call-1', 'working', 'run-model'), resultError],
-    })
-
-    await executeRun({
-      app: makeApp({ userOverrides: { engineId: 'dsh' } }),
-      trigger: baseTrigger,
-      store: makeStore(),
-      memory: makeMemory(),
-    })
-
-    const events = invocations()
-    expect(events).toHaveLength(1)
-    expect(events[0]).toMatchObject({ status: 'ok', modelName: 'run-model' })
+    expect(facts.filter(fact => fact.kind === 'activity_ended')).toMatchObject([{
+      activityId: `run:${result.runId}`, payload: { outcome: 'failed', endedBy: 'error' },
+    }])
+    expect(facts.some(fact => fact.kind === 'model_attempt' || fact.kind === 'model_dispatch')).toBe(false)
+    expect(track).not.toHaveBeenCalled()
   })
 })

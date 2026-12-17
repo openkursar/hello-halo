@@ -1704,5 +1704,57 @@
   {
     "method": "POST",
     "path": "/api/enterprise-identity/mailbox-reconnect"
+  },
+  {
+    "method": "POST",
+    "path": "/api/usage/get-summary"
+  },
+  {
+    "method": "POST",
+    "path": "/api/usage/get-breakdown"
+  },
+  {
+    "method": "POST",
+    "path": "/api/usage/get-trend"
+  },
+  {
+    "method": "POST",
+    "path": "/api/usage/get-tools"
+  },
+  {
+    "method": "POST",
+    "path": "/api/usage/get-fact-list"
+  },
+  {
+    "method": "POST",
+    "path": "/api/usage/get-activities"
+  },
+  {
+    "method": "POST",
+    "path": "/api/usage/get-activity-detail"
+  },
+  {
+    "method": "POST",
+    "path": "/api/usage/get-anomalies"
+  },
+  {
+    "method": "POST",
+    "path": "/api/usage/get-message-usage"
+  },
+  {
+    "method": "POST",
+    "path": "/api/usage/get-status"
+  },
+  {
+    "method": "POST",
+    "path": "/api/usage/export-csv"
+  },
+  {
+    "method": "POST",
+    "path": "/api/usage/export-ticket"
+  },
+  {
+    "method": "GET",
+    "path": "/api/usage/export-file"
   }
 ]
