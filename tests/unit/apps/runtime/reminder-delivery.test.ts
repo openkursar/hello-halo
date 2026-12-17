@@ -100,6 +100,7 @@ describe('deliverReminder', () => {
       appId: APP, spaceId: 'space-1', conversationId: `app-chat:${APP}`,
       message: expect.stringMatching(/^\[Reminder you set in this conversation on 2026-10-06 10:30 · due 2026-10-06 11:30\]\n\nTell them the hour is up\.$/),
     })])
+    expect(sent()[0].recorded).toEqual({ content: sent()[0].message, provenance: { source: 'reminder' } })
     expect(sent()[0]).not.toHaveProperty('imSession')
   })
 

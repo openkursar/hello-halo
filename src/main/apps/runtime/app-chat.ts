@@ -264,6 +264,8 @@ export interface AppChatRequest {
   internalAssistantResult?: boolean
   /** Set only by authenticated input adapters; never copied from client request fields. */
   humanInput?: boolean
+  /** Host-resolved author for a direct team input. For display, not permissions. */
+  teamInputAuthor?: import('../../../shared/types/transcript').TeamInputAuthor
   /** Reports mailbox admission, independently of the model turn's eventual result. */
   onAdmitted?: (disposition: import('../../platform/turn-gate').DeliverDisposition) => void
   /** App ID */
@@ -648,8 +650,8 @@ export function sendAppChatMessage(request: AppChatRequest): Promise<void> {
  * Take back the owner's message still waiting behind the running turn of
  * `conversationId`. False once it is no longer waiting (its turn began).
  */
-export function withdrawWaitingAppChatMessage(conversationId: string, message: string): boolean {
-  const taken = chatDelivery?.withdraw(conversationId, message) ?? false
+export function withdrawWaitingAppChatMessage(conversationId: string, selector: string | { correlationId: string }): boolean {
+  const taken = chatDelivery?.withdraw(conversationId, selector) ?? false
   console.log(`[AppChat] Withdraw waiting message: conversation=${conversationId} taken=${taken}`)
   return taken
 }
@@ -1290,6 +1292,7 @@ async function runAppChatTurn(
   const sdkOptions = await prepare(() => buildUserSessionSdkOptions({
     engineId,
     selfApiAccess: usesHaloApi,
+    selfApiAppId: appId,
     organizationAccess: servesOwner,
     credentials: resolvedCreds,
     workDir,
@@ -1571,7 +1574,7 @@ async function runAppChatTurn(
       return false
     }
     const fallback = prepareNonVisionImageFallback({
-      scope: { spaceId, conversationId, workDir }, credentials, images: liveImages,
+      scope: { spaceId, conversationId, workDir }, credentials, images: liveImages, liveInput: true,
     })
     if (needsFallback && (!fallback || fallback.filePaths.length !== imageCount)) {
       console.warn(`[AppChat] Live image addition refused: conversation=${conversationId} reason=incomplete image preparation`)
@@ -1674,7 +1677,7 @@ async function runAppChatTurn(
     userRecords.push(sink.writeUserMessage(
       request.recorded?.content ?? message,
       images,
-      teamContext ? { kind: teamContext.kind ?? 'human_message', correlationId: teamContext.correlationId } : undefined,
+      teamContext ? { kind: teamContext.kind ?? 'human_message', correlationId: teamContext.correlationId, author: request.teamInputAuthor } : undefined,
       request.recorded?.provenance,
       request.references
     ))

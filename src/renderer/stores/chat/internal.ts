@@ -263,7 +263,7 @@ export interface ChatState {
    */
   injectMessage: (conversationId: string, message: string, references?: ContentReference[], images?: ImageAttachment[]) => Promise<boolean>
   /** Drop a message from the "queued for the running turn" list. */
-  dequeueMessage: (conversationId: string, message: string) => void
+  dequeueMessage: (conversationId: string, message: QueuedMessage) => void
   /** Empty a conversation's history in place (digital-human default sessions). */
   clearConversation: (conversationId: string) => Promise<boolean>
   /** Delete a local digital-human session and everything held for it. */

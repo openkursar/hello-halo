@@ -22,8 +22,8 @@ promises:
     en: Large directories remain bounded and usable at narrow widths.
     zh: 大量数字人时列表仍有限加载，窄屏也可操作。
   live-status:
-    en: A digital human working a team turn reads as working wherever its status shows — the space rail, the people switcher and the directory — and a team lead appears in its space’s rail marked as the team lead, without a Chat action there; it stays selectable as a recipient in the composer.
-    zh: 正在处理团队任务的数字人，在所有显示状态的地方（空间右栏、人员切换条、目录）都显示为工作中；团队 Lead 出现在所在空间的右栏并标为团队 Lead，右栏不提供聊天按钮，但在输入框中仍可选为收件人。
+    en: The workspace rail, people switcher and directory show when a digital human is working on a team task. My persistent team lead is marked as Team lead in the rail, offers Chat there and remains selectable in the composer.
+    zh: 数字人处理团队任务时，空间右栏、人员切换条和目录都显示工作中。自有的长期团队 Lead 在右栏带有团队 Lead 标识，提供聊天入口，在输入框中也仍可选为收件人。
   tags:
     en: I can put my own tags on digital humans and MCP servers, filter a list by one tag, find items by a tag through search, and rename or delete a tag across that list; tags stay on this computer and never change the item itself.
     zh: 我能给数字人和 MCP 服务打上自己的标签，按一个标签筛选列表，搜索时能命中标签，并能在该列表内重命名或删除标签；标签只保存在本机，不改变条目本身。
@@ -63,11 +63,15 @@ scenarios:
       - en: A saved team with its lead and a member installed in the current space; no scheduled run is in progress.
         zh: 当前空间有一个已保存团队，含 Lead 和一名成员；没有定时运行在进行。
     steps:
-      - en: Send the member a message in the team view, then look at the space rail’s digital humans tab and the people switcher while it answers, and after it finishes.
-        zh: 在团队视图给成员发消息，在其回复期间及结束后查看空间右栏数字人标签和人员切换条。
+      - en: Start a task from the saved team’s details. In the home conversation, choose the member and send a message.
+        zh: 从已保存团队的详情页发起任务，在首页会话中选中成员并发送消息。
+      - en: Check the workspace rail, directory and people switcher before, during and after the reply. Hover over the lead in the rail, then click the row to open its details.
+        zh: 在发送前、回复期间和结束后查看空间右栏、目录和人员切换条。悬停右栏中的 Lead，再点击该行打开详情。
     expected:
-      - en: The member reads Working while it answers and Standing by afterwards; the lead is listed with a team lead mark and no Chat action.
-        zh: 成员回复期间显示工作中，结束后显示待命；Lead 带团队 Lead 标识列出，且无聊天入口。
+      - en: All three surfaces show Standing by before and after the reply and Working while the member answers. The reply is saved in that member’s task conversation.
+        zh: 三处状态在发送前和回复结束后均为待命，回复期间均为工作中。回复保存在该成员的任务会话中。
+      - en: My persistent lead has a Team lead mark and a Chat action on hover. Clicking the row opens that lead’s details.
+        zh: 自有的长期 Lead 带团队 Lead 标识，悬停时显示聊天入口，点击行本身打开该 Lead 的详情。
   - id: people.directory.tags
     title:
       en: Tag, filter, rename and delete

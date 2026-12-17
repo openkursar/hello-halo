@@ -236,7 +236,8 @@ export interface FederationManagerDeps {
    * has to reach the sender as a non-delivery rather than an empty answer.
    */
   runLocalTurn?: (
-    request: SerializedWakeRequest
+    request: SerializedWakeRequest,
+    inputAuthor?: import('../../../../shared/types/transcript').TeamInputAuthor
   ) => Promise<{ finalMessage: string | null; undelivered?: { reason: string } }>
   /**
    * Fired once per bound member when its owner node is confirmed-offline.
@@ -1806,7 +1807,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       // owner role). Absent → a wake for a host-owned member would log+drop.
       getWakeAuthority: () => believedAuthorityNode(officeId) ?? deps.getLocalNodeId(),
       canDispatchWake: (from, request) => canDispatchWake(officeId, from, request),
-      onWake: deps.runLocalTurn ? (request, sink) => runOrForwardWakeOnHost(officeId, request, sink) : undefined,
+      onWake: deps.runLocalTurn ? (request, sink, from) => runOrForwardWakeOnHost(officeId, request, sink, from) : undefined,
       onReceiptWait: (id, ms, from) => receipts.wait(id, officeId, from, ms),
       onTurnComplete: (correlationId, outcome, from) => dispatchTurnComplete(correlationId, outcome, from, officeId),
       // Host role: a joiner left → drop the members it brought and re-converge.
@@ -2440,7 +2441,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
    *                    locally, so a joiner→joiner dispatch produced an empty
    *                    reply and the real owner never executed.
    */
-  function runOrForwardWakeOnHost(officeId: string, request: SerializedWakeRequest, sink: WakeReceiptSink) {
+  function runOrForwardWakeOnHost(officeId: string, request: SerializedWakeRequest, sink: WakeReceiptSink, from: NodeId) {
     const self = deps.getLocalNodeId()
     const member = deps.teamStore.getMember(officeId, request.appId)
     if (!member) {
@@ -2448,13 +2449,24 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       sink.complete({ kind: 'undelivered', reason: 'recipient-not-member' })
       return
     }
+    const humanInput = request.teamContext.kind === 'human_message' && request.teamContext.fromAppId === null
+    // Only the authenticated authority can attest which node a relayed input came from.
+    const relayedFrom = request.relayedInputAuthorNodeId
+    const authorNode = humanInput && from === believedAuthorityNode(officeId) && typeof relayedFrom === 'string'
+      ? relayedFrom : from
     const owner = member.ownerNodeId
-    // A host-owned member is stored SELF-relative (SELF sentinel), not under the
-    // host's absolute node id — both mean "run it here".
-    if (!owner || owner === SELF_NODE_ID || owner === self) return deps.runLocalTurn!(request)
+    if (!owner || owner === SELF_NODE_ID || owner === self) {
+      const displayName = humanInput ? deps.federationStore.getNode(officeId, authorNode)?.displayName?.trim()
+        || deps.teamStore.listMembersByTeam(officeId).find(m => m.ownerNodeId === authorNode)?.ownerDisplayName?.trim() : undefined
+      return displayName ? deps.runLocalTurn!(request, { nodeId: authorNode, displayName }) : deps.runLocalTurn!(request)
+    }
 
     const correlationId = randomUUID()
-    const forwardedRequest = { ...request, teamContext: { ...request.teamContext, correlationId } }
+    const forwardedRequest = {
+      ...request,
+      relayedInputAuthorNodeId: humanInput ? authorNode : undefined,
+      teamContext: { ...request.teamContext, correlationId },
+    }
     console.log(`${LOG_TAG} relay wake app=${request.appId} → owner=${owner} office=${officeId} corr=${correlationId}`)
     const subscription = receipts.register(correlationId, outcome => {
       clearTimeout(timer)
@@ -2847,7 +2859,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
         ...(deps.getMemberBusy ? { getMemberBusy: (appId: string) => deps.getMemberBusy!(appId, officeId) } : {}),
         canDispatchWake: (from, request) => canDispatchWake(officeId, from, request),
         onWake: deps.runLocalTurn
-          ? (request, sink) => runOrForwardWakeOnHost(officeId, request, sink)
+          ? (request, sink, from) => runOrForwardWakeOnHost(officeId, request, sink, from)
           : undefined,
         // JOINED office: the joiner woke a HOST-owned member over its upstream link;
         // the host ran it and refluxed turn-complete back here. Dispatch it to the

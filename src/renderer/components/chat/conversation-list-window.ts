@@ -32,7 +32,8 @@ const OVERSCAN = 600
 
 export const ROW_ESTIMATE_PX: Record<string, number> = {
   item: 33.5, 'dh-item': 33.5, 'team-item': 33.5,
-  'dh-header': 34, 'team-header': 34,
+  'dh-header': 34, 'team-header': 34, 'category-header': 34,
+  'category-more': 26, 'category-empty': 26, 'source-location': 26, 'chat-empty': 26, 'team-load-more': 26,
   more: 26, 'team-empty': 26, 'team-hidden': 26, 'team-retry': 33.5,
 }
 const DEFAULT_ESTIMATE_PX = 33.5
@@ -50,20 +51,22 @@ export function useScrollWindow(scroller: RefObject<HTMLElement>, target: unknow
   useEffect(() => {
     const el = scroller.current
     if (!el || typeof el.addEventListener !== 'function' || typeof el.clientHeight !== 'number') return
-    const update = () => {
+    const update = (initial = false) => {
       const next = { at: Math.floor(el.scrollTop / STEP), height: Math.ceil(el.clientHeight / STEP) * STEP }
       const prev = current.current
       if (prev && prev.at === next.at && prev.height === next.height) return
       current.current = next
       // Synchronously, before the frame paints: a long jump (scrollbar drag,
       // bringing a far row into view) never shows an empty stretch.
-      flushSync(() => setStep(next))
+      if (initial) setStep(next)
+      else flushSync(() => setStep(next))
     }
-    update()
-    el.addEventListener('scroll', update, { passive: true })
-    const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null
+    update(true)
+    const onChange = () => update()
+    el.addEventListener('scroll', onChange, { passive: true })
+    const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(onChange) : null
     resize?.observe(el)
-    return () => { el.removeEventListener('scroll', update); resize?.disconnect() }
+    return () => { el.removeEventListener('scroll', onChange); resize?.disconnect() }
   }, [scroller, target])
 
   return step && { top: step.at * STEP - OVERSCAN, bottom: (step.at + 1) * STEP + step.height + OVERSCAN }

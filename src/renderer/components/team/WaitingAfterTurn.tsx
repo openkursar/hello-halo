@@ -23,12 +23,26 @@ export type TurnServesOther = 'colleague' | 'guest'
 export interface WaitingMessage {
   key: string
   content: string
-  /** When it was sent; the record its own turn writes is never older. */
+  correlationId?: string
+  hasImages?: boolean
   at: number
   servesOther?: TurnServesOther
 }
 
 const kept = new Map<string, WaitingMessage[]>()
+const readers = new Map<string, number>()
+const retired = new Set<string>()
+
+// Only the display copy can expire. The runtime owns delivery and the transcript.
+function retire(conversationId: string) {
+  if (readers.has(conversationId) || !kept.has(conversationId)) return
+  retired.add(conversationId)
+  for (const id of retired) {
+    if (retired.size <= 32) break
+    retired.delete(id)
+    kept.delete(id)
+  }
+}
 /** A record written this long before the send still counts as its own (clock skew). */
 const RECORD_SLACK_MS = 2000
 
@@ -37,15 +51,17 @@ export function stillWaiting(waiting: readonly WaitingMessage[], messages: reado
   const recorded = messages.filter(message => message.role === 'user')
   const left = [...recorded]
   return waiting.filter(item => {
-    const index = left.findIndex(message => (message.content ?? '').trim() === item.content.trim()
-      && Date.parse(message.timestamp) >= item.at - RECORD_SLACK_MS)
+    const index = left.findIndex(message => item.correlationId
+      ? message.metadata?.correlationId === item.correlationId
+      : (message.content ?? '').trim() === item.content.trim() && Date.parse(message.timestamp) >= item.at - RECORD_SLACK_MS)
     if (index < 0) return true
     left.splice(index, 1)
     return false
   })
 }
 
-export function useWaitingAfterTurn({ appId, conversationId, messages, isGenerating, enabled }: {
+export function useWaitingAfterTurn({ appId, conversationId, messages, isGenerating, turnStartedAt, enabled }: {
+  turnStartedAt?: number
   appId: string
   conversationId: string
   messages: readonly Message[]
@@ -57,15 +73,30 @@ export function useWaitingAfterTurn({ appId, conversationId, messages, isGenerat
   const [servesOther, setServesOther] = useState<TurnServesOther | undefined>()
 
   const setWaiting = useCallback((update: (prev: WaitingMessage[]) => WaitingMessage[]) => {
-    setWaitingState(prev => {
-      const next = update(prev)
-      if (next.length) kept.set(conversationId, next)
-      else kept.delete(conversationId)
-      return next
-    })
+    const prev = kept.get(conversationId) ?? []
+    const next = update(prev)
+    if (next === prev) return
+    if (next.length) {
+      kept.set(conversationId, next)
+      retire(conversationId)
+    } else {
+      kept.delete(conversationId)
+      retired.delete(conversationId)
+    }
+    setWaitingState(next)
   }, [conversationId])
 
-  useEffect(() => { setWaitingState(kept.get(conversationId) ?? []) }, [conversationId])
+  useEffect(() => {
+    retired.delete(conversationId)
+    readers.set(conversationId, (readers.get(conversationId) ?? 0) + 1)
+    setWaitingState(kept.get(conversationId) ?? [])
+    return () => {
+      const remaining = (readers.get(conversationId) ?? 1) - 1
+      if (remaining) readers.set(conversationId, remaining)
+      else readers.delete(conversationId)
+      retire(conversationId)
+    }
+  }, [conversationId])
 
   // Gone from here once its own turn has recorded it.
   useEffect(() => {
@@ -74,7 +105,7 @@ export function useWaitingAfterTurn({ appId, conversationId, messages, isGenerat
       const next = stillWaiting(prev, messages)
       return next.length === prev.length ? prev : next
     })
-  }, [messages, setWaiting])
+  }, [messages, setWaiting, waiting])
 
   // Whose request the running turn serves, so the composer can say so before anything is typed.
   useEffect(() => {
@@ -83,22 +114,18 @@ export function useWaitingAfterTurn({ appId, conversationId, messages, isGenerat
       return
     }
     let cancelled = false
-    const read = () => {
-      void api.appChatStatus(appId, conversationId).then(response => {
-        if (!cancelled && response.success) setServesOther(response.data?.isGenerating ? response.data.servesOther : undefined)
-      }).catch(() => {})
-    }
-    read()
-    // The identity is stamped as the turn starts, and the next turn may serve someone else.
-    const timer = setInterval(read, 2000)
-    return () => { cancelled = true; clearInterval(timer) }
-  }, [appId, conversationId, enabled, isGenerating])
+    setServesOther(undefined)
+    void api.appChatStatus(appId, conversationId).then(response => {
+      if (!response.success) throw new Error(response.error || 'No turn status')
+      if (!cancelled && response.data?.isGenerating && response.data.servesOther) setServesOther(response.data.servesOther)
+    }).catch(() => console.warn('[TeamChat] Could not determine whose turn is running', { appId, conversationId }))
+    return () => { cancelled = true }
+  }, [appId, conversationId, enabled, isGenerating, turnStartedAt])
 
-  const add = useCallback((content: string, serves?: TurnServesOther): WaitingMessage => {
-    const item: WaitingMessage = { key: `waiting-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, content, at: Date.now(), servesOther: serves }
-    if (serves) setServesOther(serves)
-    setWaiting(prev => [...prev, item])
-    return item
+  const add = useCallback((item: Omit<WaitingMessage, 'key'>) => {
+    const key = item.correlationId ?? `waiting-${item.at}-${Math.random().toString(36).slice(2, 8)}`
+    if (item.servesOther) setServesOther(item.servesOther)
+    setWaiting(prev => [...prev, { ...item, key }])
   }, [setWaiting])
 
   const remove = useCallback((key: string) => {
@@ -107,8 +134,9 @@ export function useWaitingAfterTurn({ appId, conversationId, messages, isGenerat
 
   /** False when it was no longer waiting: its turn had begun. */
   const withdraw = useCallback(async (item: WaitingMessage): Promise<boolean> => {
-    const response = await api.appChatWithdraw({ appId, conversationId, message: item.content })
-    if (!response.success || !response.data?.withdrawn) return false
+    const response = await api.appChatWithdraw({ appId, conversationId, message: item.content, correlationId: item.correlationId })
+    if (!response.success || typeof response.data?.withdrawn !== 'boolean') throw new Error('Withdrawal not confirmed')
+    if (!response.data.withdrawn) return false
     remove(item.key)
     return true
   }, [appId, conversationId, remove])
@@ -122,12 +150,26 @@ export function WaitingAfterTurnPanel({ waiting, onWithdraw }: {
 }) {
   const { t } = useTranslation()
   const [late, setLate] = useState<string | null>(null)
+  const [failed, setFailed] = useState<string | null>(null)
+  const [pending, setPending] = useState<string | null>(null)
+  const withdraw = async (item: WaitingMessage) => {
+    setPending(item.key)
+    setFailed(null)
+    try {
+      if (!await onWithdraw(item)) setLate(item.key)
+    } catch {
+      console.warn('[TeamChat] Withdrawal not confirmed', { correlationId: item.correlationId })
+      setFailed(item.key)
+    } finally {
+      setPending(null)
+    }
+  }
   if (waiting.length === 0) return null
   const serves = waiting.find(item => item.servesOther)?.servesOther
   return (
     // The same quiet surface as the queued additions it stands in for.
     <div className="mt-2 rounded-lg border border-border-soft bg-card px-3.5 py-2">
-      <div className="mb-1 flex select-none items-center gap-1.5 text-xs text-faint-foreground">
+      <div className="mb-1 flex select-none items-center gap-1.5 text-xs text-subtle-foreground">
         <Clock className="h-3 w-3" />
         <span>{t('After this turn')}</span>
       </div>
@@ -135,22 +177,22 @@ export function WaitingAfterTurnPanel({ waiting, onWithdraw }: {
         {waiting.map(item => (
           <div key={item.key} className="group/waiting flex items-start gap-1.5 text-xs text-subtle-foreground">
             <span className="mt-px shrink-0 select-none">↳</span>
-            <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">{item.content}</span>
+            <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">{item.content || (item.hasImages ? t('Image') : t('References'))}</span>
             {late !== item.key && <button
               type="button"
-              onClick={() => {
-                setLate(null)
-                void onWithdraw(item).then(taken => { if (!taken) setLate(item.key) })
-              }}
-              className="shrink-0 rounded px-1 text-faint-foreground transition-colors ease-halo hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              disabled={pending !== null}
+              onClick={() => void withdraw(item)}
+              className="shrink-0 rounded px-1 text-subtle-foreground transition-colors ease-halo hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             >
               {t('Withdraw')}
             </button>}
           </div>
         ))}
       </div>
-      <p className="mt-1 text-[11px] leading-4 text-faint-foreground">
-        {late && waiting.some(item => item.key === late)
+      <p className="mt-1 text-[11px] leading-4 text-subtle-foreground">
+        {failed && waiting.some(item => item.key === failed)
+          ? t('Could not confirm whether your message was unsent. Try again.')
+          : late && waiting.some(item => item.key === late)
           ? t('Already being handled — it can no longer be withdrawn')
           : serves === 'guest'
             ? t('It is working on a guest’s request; this won’t be added to it')

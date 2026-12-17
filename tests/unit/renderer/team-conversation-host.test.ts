@@ -7,6 +7,8 @@ vi.mock('react', () => ({
   useEffect: (effect: any, deps: any[]) => env.runner.effect(effect, deps),
 }))
 vi.mock('../../../src/renderer/i18n', () => ({ useTranslation: () => ({ t: (text: string) => text }) }))
+const markSeen = vi.hoisted(() => vi.fn())
+vi.mock('../../../src/renderer/stores/team-chat-seen.store', () => ({ useTeamChatSeenStore: { getState: () => ({ since: 1, seen: {}, markSeen }) } }))
 vi.mock('../../../src/renderer/stores/team.store', () => ({
   TeamViewContext: { Provider: 'provider' },
   useTeamStore: { getState: () => ({ retainTeamView: () => () => {} }) },
@@ -36,17 +38,17 @@ class Runner {
   state(initial: any) { const i = this.index++; this.slots[i] ??= { value: initial }; return [this.slots[i].value, (value: any) => { this.slots[i].value = value; this.dirty = true }] }
   ref(initial: any) { const i = this.index++; return this.slots[i] ??= { current: initial } }
   effect(effect: any, deps: any[]) { const i = this.index++; const old = this.slots[i]; if (!old || deps.some((dep, n) => !Object.is(dep, old.deps[n]))) { const slot = { deps, cleanup: undefined as any }; this.slots[i] = slot; this.effects.push(() => { old?.cleanup?.(); slot.cleanup = effect() }) } }
-  render(target = env.target, flush = true) {
+  render(target = env.target, flush = true, isVisible = true) {
     do {
       this.index = 0; this.dirty = false; env.runner = this
-      const host = TeamConversationHost({ spaceId: 'space', target }) as any
+      const host = TeamConversationHost({ spaceId: 'space', target, isVisible }) as any
       const view = host.props.children.type(host.props.children.props)
       this.result = view.type(view.props)
     } while (this.dirty)
     if (flush) this.flush()
     return this.room()
   }
-  room() { return this.result.props.children.find((child: any) => child?.type === 'room') }
+  room() { return [this.result.props.children].flat().find((child: any) => child?.type === 'room') }
   flush() { this.effects.splice(0).forEach(effect => effect()) }
   close() { this.slots.forEach(slot => slot?.cleanup?.()) }
 }
@@ -127,8 +129,30 @@ it('waits for the board before choosing a participant', () => {
   env.conversations = [{ epochId: 'task', kind: 'native', createdByMe: false, involvedMe: true }]
   env.target = { teamId: 'team', epochId: 'task', teamName: 'Crew' }
   const runner = new Runner()
-  try { runner.render() } catch { /* the loading view has no room */ }
-  expect(runner.result.props.className).toContain('items-center')
+  expect(runner.render()).toBeUndefined()
+  expect(env.select).not.toHaveBeenCalled()
+  env.board = { board: { tasks: [] }, activities: [{ actorAppId: 'owned' }] }
+  env.involved.mockReturnValue('owned')
+  expect(runner.render().props.selectedAppId).toBe('owned')
+  expect(env.target.appId).toBe('owned')
+  runner.close()
+})
+it('acknowledges a finish in the open room without requiring a desktop sidebar', () => {
+  markSeen.mockClear()
+  env.target = { teamId: 'team', epochId: 'task', teamName: 'Crew', appId: 'owned' }
+  const runner = new Runner()
+  runner.render()
+  const task = { epochId: 'task', kind: 'native', startedAt: 2, lastActivityAt: 3, active: true }
+  env.conversations = [task]
+  runner.render()
+  expect(markSeen).not.toHaveBeenCalled()
+  env.conversations = [{ ...task, active: false, finishedAt: 4 }]
+  runner.render(env.target, true, false)
+  expect(markSeen).not.toHaveBeenCalled()
+  runner.render()
+  expect(markSeen).toHaveBeenCalledWith('team:team:task', expect.any(Number))
+  runner.render()
+  expect(markSeen).toHaveBeenCalledTimes(1)
   runner.close()
 })
 it('opens team progress in the canvas instead of a drawer, once per linked record', () => {

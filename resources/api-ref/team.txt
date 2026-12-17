@@ -34,8 +34,9 @@ operations on this page:
   POST   /api/teams/<teamId>/members                                 Add an existing digital human to a team
   PATCH  /api/teams/<teamId>/members/<appId>                         Rewrite what a member is responsible for in this team
   DELETE /api/teams/<teamId>/members/<appId>                         Remove a member from a team   !! destructive
-  POST   /api/teams/<teamId>/members/<appId>/send                    Send a message to one team member in one conversation and wait for its reply
+  POST   /api/teams/<teamId>/members/<appId>/send                    Send a human direct chat to one team member and wait for its reply
   POST   /api/teams/<teamId>/members/<appId>/stop                    Stop the turn one team member is running in one conversation
+  POST   /api/teams/<teamId>/members/<appId>/team-send               Send from the current digital human to another member of a saved team
   GET    /api/teams/<teamId>/outputs                                 List every file a team produced across its work, newest first
   POST   /api/teams/<teamId>/pause                                   Stop all open runs of this team
   POST   /api/teams/<teamId>/run                                     Start independent work with a standing team
@@ -90,7 +91,7 @@ DELETE /api/teams/<teamId>                                         Dissolve a te
 GET    /api/teams/<teamId>/artifacts                               List files each member produced in the current or latest run
      curl -s "$HALO_API_URL/api/teams/<teamId>/artifacts" -H "Authorization: Bearer $HALO_API_TOKEN" | head -c 4000
      # out: {success:true,data:[{appId,memberName,spaceId,epochId,artifacts:[{name,type:"file"|"folder",path,relativePath,size?,createdAt}]}]}
-     # note: For a specific past run use GET /api/teams/:teamId/epochs/:epochId/artifacts. Read a file with your own file tools at its path.
+     # note: For a specific past run use GET /api/teams/:teamId/epochs/:epochId/artifacts. relativePath is the published ref. Use path only for a confirmed local file. For another computer, never try the same path locally. In the matching team and task, use team_read_artifact with the published ref if available. Otherwise use the team’s Outputs view or ask the publisher.
 
 GET    /api/teams/<teamId>/chat-messages                           Read one member's transcript in one team conversation
      curl -s "$HALO_API_URL/api/teams/<teamId>/chat-messages?appId=<appId — a member appId from GET /api/teams/:teamId/detail>&epochId=<epochId — a conversation from GET /api/teams/:teamId/conversations>" -H "Authorization: Bearer $HALO_API_TOKEN" | tail -c 4000
@@ -157,6 +158,7 @@ GET    /api/teams/<teamId>/epochs                                  List a team's
 GET    /api/teams/<teamId>/epochs/<epochId>/artifacts              List files produced during one run
      curl -s "$HALO_API_URL/api/teams/<teamId>/epochs/<epochId>/artifacts" -H "Authorization: Bearer $HALO_API_TOKEN" | head -c 4000
      # out: {success:true,data:[{appId,memberName,spaceId,epochId,artifacts:[...]}]}
+     # note: relativePath is the published ref. Use path only for a confirmed local file. For another computer, never try the same path locally. In the matching team and task, use team_read_artifact with the published ref if available. Otherwise use the team’s Outputs view or ask the publisher.
 
 GET    /api/teams/<teamId>/epochs/<epochId>/board                  Get the tasks, findings and members of one run
      curl -s "$HALO_API_URL/api/teams/<teamId>/epochs/<epochId>/board" -H "Authorization: Bearer $HALO_API_TOKEN"
@@ -209,7 +211,7 @@ DELETE /api/teams/<teamId>/members/<appId>                         Remove a memb
      # out: {success:true}
      # note: The digital human itself stays installed unless Halo created it only for this team.
 
-POST   /api/teams/<teamId>/members/<appId>/send                    Send a message to one team member in one conversation and wait for its reply
+POST   /api/teams/<teamId>/members/<appId>/send                    Send a human direct chat to one team member and wait for its reply
      # note: reversible — can be undone or corrected afterward.
      curl -sX POST "$HALO_API_URL/api/teams/<teamId>/members/<appId>/send" \
           -H "Authorization: Bearer $HALO_API_TOKEN" \
@@ -217,6 +219,7 @@ POST   /api/teams/<teamId>/members/<appId>/send                    Send a messag
           -d '{"message":"Please re-check the pricing section","epochId":"<epochId — a conversation from GET /api/teams/:teamId/conversations>"}'
      # body: {"message": "Please re-check the pricing section", "epochId": "<epochId — a conversation from GET /api/teams/:teamId/conversations>"}
      # out: {success:true,data:{ok,finalMessage,reason?,delivery?:"queued"|"mid_turn"}}
+     # note: Human direct chat only. Digital humans use the team_send tool in the target team conversation or the team-send endpoint outside it. This route rejects digital-human session credentials.
      # note: epochId is required: the message lands in that conversation and no other is chosen for you. Pick it by label; if more than one could be meant, ask the user using the labels. Without it the call fails with code halo.team.conversation_required and lists recent conversations as candidates.
      # note: Sending into a conversation marked completed reopens it — ask the user first. A member with no conversation yet: open one with POST /api/teams/:teamId/conversations, then send into it. Pass memberAppId there only for a member on this computer: naming one whose origin is "remote" in GET /api/teams/:teamId/detail is refused, so for such a member open the conversation without it.
      # note: Blocks until the member finishes its turn (can take minutes) and returns its final message. delivery "queued"/"mid_turn" means the member was busy: the message was accepted but no reply exists yet — read it later with GET /api/teams/:teamId/chat-messages. ok:false with reason UNDELIVERED means it never arrived; reason CONVERSATION_NOT_FOUND means that epochId is not a conversation of this team — list conversations again. reason TASK_ENDED means its owner ended the task by hand; only they can pick it up again. Works for members on other computers too.
@@ -231,10 +234,22 @@ POST   /api/teams/<teamId>/members/<appId>/stop                    Stop the turn
      # out: {success:true,data:{ok,stopped,reason?}}  — stopped:false means nothing was running
      # note: epochId is required, as for send. To stop the whole team run instead, POST /api/teams/:teamId/pause.
 
+POST   /api/teams/<teamId>/members/<appId>/team-send               Send from the current digital human to another member of a saved team
+     # note: reversible — can be undone or corrected afterward.
+     curl -sX POST "$HALO_API_URL/api/teams/<teamId>/members/<appId>/team-send" \
+          -H "Authorization: Bearer $HALO_API_TOKEN" \
+          -H "Content-Type: application/json" \
+          -d '{"message":"Please re-check the pricing section","epochId":"<epochId from GET /api/teams/:teamId/conversations>"}'
+     # body: {"message":"Please re-check the pricing section","epochId":"<epochId from GET /api/teams/:teamId/conversations>"}
+     # out: {success:boolean,data?:{messageId,delivery,remoteTarget?},error?:string}
+     # note: Inside the target team conversation, use the team_send tool instead. Use this endpoint from a digital-human session outside that conversation, only if it is a local member of the saved team.
+     # note: Use an explicit existing epochId. Omission returns halo.team.conversation_required with up to ten recent eligible tasks for this sender and recipient. Ask the user if several could match. The authenticated session supplies the sender, never the request body.
+     # note: This is asynchronous team delivery: the receipt is not a reply. Do not retry via human direct chat if the send is denied or undelivered.
+
 GET    /api/teams/<teamId>/outputs                                 List every file a team produced across its work, newest first
      curl -s "$HALO_API_URL/api/teams/<teamId>/outputs?offset=0&limit=30&since=<ms>&q=<text>" -H "Authorization: Bearer $HALO_API_TOKEN"
      # out: {success:true,data:{outputs:[{epochId,appId,memberName,ref,name,path,at}],total}}
-     # note: limit defaults to 30 (max 100). since keeps files last declared at or after that time; q matches file and member names; total counts the filtered set. epochId names the work the file came from. Read a file with your own file tools at its path.
+     # note: limit defaults to 30 (max 100). since keeps files last declared at or after that time; q matches file and member names; total counts the filtered set. epochId names the work the file came from. Use path only for a confirmed local file. For another computer, never try the same path locally. In the matching team and task, use team_read_artifact with the published ref if available. Otherwise use the team’s Outputs view or ask the publisher.
 
 POST   /api/teams/<teamId>/pause                                   Stop all open runs of this team
      # note: reversible — can be undone or corrected afterward.

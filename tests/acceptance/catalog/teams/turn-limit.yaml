@@ -16,8 +16,8 @@ references:
   - tests/e2e/specs/acceptance-team-turn-limit.spec.ts
 promises:
   duration:
-    en: A confirmed timeout names the member and the limit that applied to that turn, not the current preference. It does not claim that the assignment was completed.
-    zh: 确认超时时，提示写明成员名和该轮实际适用的时限，不以当前设置代替，也不声称任务完成。
+    en: The team summary shows unfinished work and the member’s status identifies a timeout. Opening the collaboration record or the member’s saved reply shows the member’s name and the limit that applied to that turn, not the current preference.
+    zh: 团队摘要显示工作未完成，成员状态说明超时。打开协作记录或成员已保存的回复，可以看到成员名和该轮实际适用的时限，而不是当前设置。
   settings:
     en: In my member’s conversation on the desktop, one action beside the notice brings the time limit into view and focuses it in Advanced settings. A change takes effect after Halo restarts.
     zh: 在桌面端自己的成员对话中，提示旁的操作直接打开高级设置，将单轮时限滚入视野并聚焦；更改在 Halo 重启后生效。
@@ -42,9 +42,11 @@ scenarios:
     steps:
       - Set the time limit to five minutes, restart the isolated desktop, then ask the lead to delegate work to a new member.
       - Keep the member’s model reply in progress without advancing clocks or simulating a timeout notification.
-      - Read the lead’s notice and team summary after the timer fires. Open the team, select the member, expand their saved work and follow the time-limit action.
+      - After the timer fires, check the notice delivered to the lead, the team summary and the member’s status.
+      - Open the collaboration record from team progress, then open the member’s saved reply and follow its time-limit action.
     expected:
-      - The lead, team summary and member roster describe the same member and five-minute limit. The member's saved reply records that limit without marking the work complete. Its settings action focuses the five-minute field.
+      - The lead receives a notice naming the member and the five-minute limit. The team summary shows a problem and no completed tasks. The member’s status says they did not finish in time.
+      - Both the collaboration record and the saved reply name the member and the five-minute limit. The action beside the reply opens settings and focuses the visible five-minute field.
     notes: Only the model endpoint is scripted. This is a real local collaboration, not a cross-device delivery test.
   - id: teams.turn-limit.open-setting
     title:

@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type Dispatch, type MouseEvent, type ReactNode, type SetStateAction } from 'react'
-import { ArrowUpRight, ChevronRight, Loader2, MinusCircle, Square } from 'lucide-react'
+import { ArrowUpRight, ChevronRight, Loader2, MinusCircle } from 'lucide-react'
 import type { TeamActivity, TeamConversation, TeamDetail, TeamPendingEscalation } from '../../../../shared/apps/team-types'
 import { parseSpaceCoordinatorAppId } from '../../../../shared/apps/team-types'
 import { useTranslation } from '../../../i18n'
@@ -17,7 +17,7 @@ import { latestActs, newestOutputs, type TaskOutput } from '../workbench/task-re
 import { formatSpan, taskTime } from '../workbench/time'
 import type { TaskActivityData } from '../workbench/useTaskActivity'
 import { DecisionCard, type HeldDecisions } from './DecisionCard'
-import { isLive, isTeamWork, taskState, type TaskStateKey } from './status'
+import { isLive, isQuiet, isTeamWork, taskState, type TaskStateKey } from './status'
 import { endedText, MoreToggle, sourceLabel, taskOrigin, taskSource } from './task-ui'
 import { DECISION_ANCHOR, STEPS_HIDDEN_KEY, stepsHidden, TaskSteps } from './TaskSteps'
 import { TeamScene } from './TeamScene'
@@ -51,7 +51,7 @@ export function useTaskOverview(detail: TeamDetail, task: TeamConversation, data
  * One task under its title, the same in the team page and in the canvas beside a chat:
  * status, the brief, questions answered in place, who is on it, the steps and what came out.
  */
-export function TaskBody({ detail, task, taskSpaceId, data, overview, held, open, setOpen, onOpenMember, onOpenAll, onOpenExchange, onContinue, onEnd }: {
+export function TaskBody({ detail, task, taskSpaceId, data, overview, held, open, setOpen, onOpenMember, onOpenAll, onOpenExchange, onContinue }: {
   detail: TeamDetail
   task: TeamConversation
   taskSpaceId: string | null
@@ -67,8 +67,6 @@ export function TaskBody({ detail, task, taskSpaceId, data, overview, held, open
   onOpenExchange: (activityId: string) => void
   /** Where a person writes to pick stopped work up again; absent where that conversation is already open. */
   onContinue?: () => void
-  /** Closes unfinished work by hand; absent where this person may not. */
-  onEnd?: () => void
 }) {
   const { progress, stateKey, lastActs, outputs } = overview
   const { decisions, answeringId, setAnswering } = held
@@ -82,7 +80,7 @@ export function TaskBody({ detail, task, taskSpaceId, data, overview, held, open
   const linked = useLinkedHover()
 
   return <div ref={linked.ref} onMouseOver={linked.onMouseOver} onMouseLeave={linked.onMouseLeave}>
-    <StatusLine detail={detail} task={task} stateKey={stateKey} data={data} onWaits={showDecisions} onEnd={onEnd} />
+    <StatusLine detail={detail} task={task} stateKey={stateKey} data={data} onWaits={showDecisions} />
 
     {/* An open task's questions sit inside its brief, under the line naming who waits; a finished one has none to hold them. */}
     <div>
@@ -145,26 +143,24 @@ function taskSpan(task: TeamConversation, finished: boolean, data: TaskActivityD
  * of a finished task's time went on waiting for answers; work that is not running says
  * when it last moved instead.
  */
-function StatusLine({ detail, task, stateKey, data, onWaits, onEnd }: { detail: TeamDetail; task: TeamConversation; stateKey: TaskStateKey; data: TaskActivityData; onWaits: () => void; onEnd?: () => void }) {
+function StatusLine({ detail, task, stateKey, data, onWaits }: { detail: TeamDetail; task: TeamConversation; stateKey: TaskStateKey; data: TaskActivityData; onWaits: () => void }) {
   const { t } = useTranslation()
   const finished = stateKey === 'done'
   const ended = finished && !!task.endedManually
   const span = taskSpan(task, finished, data)
   const waits = useWaitText(detail.roster, data.activities, finished && !ended ? span : null)
   const lastActive = t('Last active {{time}}', { time: formatTimeAgo(task.lastActivityAt, t) })
-  const time = stateKey === 'idle' ? `${taskState(detail, task).fact.kind === 'stalled' ? t('Stopped partway') : t('Idle')} · ${lastActive}`
+  const time = isQuiet(stateKey) ? `${stateKey === 'stalled' ? t('Stopped partway') : t('Idle')} · ${lastActive}`
     : ended ? lastActive
     : stateKey !== 'running' && !finished ? lastActive
     : span === null ? null : finished ? t('Took {{time}}', { time: formatSpan(span, t) }) : t('Running for {{time}}', { time: formatSpan(span, t) })
-  return <p className="mt-1 flex min-w-0 items-center gap-1.5 text-[12.5px] text-faint-foreground">
-    {ended ? <><MinusCircle size={14} aria-hidden="true" className="shrink-0" /><span className="shrink-0 text-subtle-foreground">{endedText(task.endedBy, task.endedByMe, t)}</span><span aria-hidden="true">·</span></>
+  return <p className="mt-1 flex min-w-0 items-center gap-1.5 text-[12.5px] text-subtle-foreground">
+    {ended ? <><MinusCircle size={14} aria-hidden="true" className="shrink-0 text-faint-foreground" /><span className="shrink-0 text-subtle-foreground">{endedText(task.endedBy, task.endedByMe, t)}</span><span aria-hidden="true">·</span></>
       : finished && <><CompletedMark /><span className="shrink-0 text-subtle-foreground">{t('Completed')}</span><span aria-hidden="true">·</span></>}
     <span className="min-w-0 truncate">
       {[taskOrigin(detail, task, t) ?? sourceLabel(taskSource(task), t), time].filter(Boolean).join(' · ')}
       {waits && <> · <button onClick={onWaits} className="rounded underline decoration-faint-foreground/50 underline-offset-[3px] transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{waits}</button></>}
     </span>
-    {/* Ending changes the state this line reports, so it is offered here rather than beside the panel's action. */}
-    {onEnd && <><span aria-hidden="true">·</span><button onClick={onEnd} className="inline-flex shrink-0 items-center gap-1 rounded text-subtle-foreground underline-offset-[3px] transition-colors hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><Square size={9} fill="currentColor" strokeWidth={0} aria-hidden="true" />{t('End task')}</button></>}
   </p>
 }
 
@@ -231,13 +227,13 @@ function Brief({ detail, task, data, progress, stateKey, onOpenMember, onContinu
   const held = progress.members
     .filter(row => row.state === 'waiting' && !row.decisionId && !pendingIds.has(row.appId))
     .map(row => ({ appId: row.appId, owner: roster.find(member => member.appId === row.appId)?.owner?.trim(), question: openQuestion(data.activities, row.appId) }))
-  for (const { appId, owner, question } of held) rows.push({ key: `owner:${appId}`, appId, name: nameOf(appId), kind: 'confirm', on: owner ? t('Needs {{name}} to confirm', { name: owner }) : t('Needs its owner to confirm'), note: question?.text, noteTitle: question?.text, action: question && <span className="text-[12px] text-faint-foreground">{formatTimeAgo(question.at, t)}</span> })
+  for (const { appId, owner, question } of held) rows.push({ key: `owner:${appId}`, appId, name: nameOf(appId), kind: 'confirm', on: owner ? t('Needs {{name}} to confirm', { name: owner }) : t('Needs its owner to confirm'), note: question?.text, noteTitle: question?.text, action: question && <span className="text-[12px] text-subtle-foreground">{formatTimeAgo(question.at, t)}</span> })
   // A lone hold, when nothing else needs the user, names its owner and wait in the heading.
   const single = held.length === 1 && !errors && !data.pending.length ? held[0] : null
   const heldTitle = !held.length ? null
     : !single?.owner ? t('Waiting for someone')
       : [t('Waiting for {{owner}} to confirm', { owner: single.owner }), single.question && t('Waited {{time}}', { time: formatSpan(Math.max(0, Date.now() - single.question.at), t) })].filter(Boolean).join(' · ')
-  const stalled = !rows.length && stateKey === 'idle' && taskState(detail, task).fact.kind === 'stalled'
+  const stalled = !rows.length && stateKey === 'stalled'
   const { tone, title } = activeBriefHead(errors > 0, decisions.length > 0, stalled ? t('Stopped partway') : heldTitle, t)
   // Work whose member failed or waits is told above; the footer names only work that is moving.
   const working = isLive(stateKey) ? subtaskBoard(data.tasks, progress.members).groups.find(group => group.id === 'working')?.tasks ?? [] : []
@@ -255,7 +251,7 @@ function Brief({ detail, task, data, progress, stateKey, onOpenMember, onContinu
       {t('Continue in conversation')}<ChevronRight size={13} aria-hidden="true" />
     </button>}</>} />)
   }
-  if (!items.length) items.push(<p key="calm">{stateKey === 'idle' ? t('Nothing is running right now.') : t('Going normally, nothing needs you.')}</p>)
+  if (!items.length) items.push(<p key="calm">{isQuiet(stateKey) ? t('Nothing is running right now.') : t('Going normally, nothing needs you.')}</p>)
   return <BriefCard tone={tone} title={title} className={card} footer={footer}>
     {items}
   </BriefCard>
@@ -282,7 +278,7 @@ function Outputs({ data, outputs }: { data: TaskActivityData; outputs: readonly 
   if (!outputs.length && data.artifacts.status === 'ready') return null
   return <section className={SECTION} aria-label={t('Outputs')}>
     <h3 className="mb-2 ml-0.5 flex items-baseline gap-1.5 text-[13px] font-medium text-foreground/85">
-      {t('Outputs')}{outputs.length > 0 && <span className="font-normal tabular-nums text-faint-foreground">{outputs.length}</span>}
+      {t('Outputs')}{outputs.length > 0 && <span className="font-normal tabular-nums text-subtle-foreground">{outputs.length}</span>}
     </h3>
     {outputs.length > 0 && <div className="-mx-2">
       {(all ? outputs : outputs.slice(0, OUTPUT_LIMIT)).map(output => <OutputRow key={output.entry.path} output={output} onOpen={() => void data.artifacts.openEntry(output.entry)} />)}
@@ -290,7 +286,7 @@ function Outputs({ data, outputs }: { data: TaskActivityData; outputs: readonly 
     {outputs.length > OUTPUT_LIMIT && <MoreToggle up={all} flush onClick={() => setAll(value => !value)}>
       {all ? t('Show less') : t('Show {{count}} more', { count: outputs.length - OUTPUT_LIMIT })}
     </MoreToggle>}
-    {data.artifacts.status === 'loading' && <p role="status" className="mt-1 flex items-center gap-2 text-xs text-faint-foreground"><Loader2 size={14} className="animate-spin" />{t('Loading outputs…')}</p>}
+    {data.artifacts.status === 'loading' && <p role="status" className="mt-1 flex items-center gap-2 text-xs text-subtle-foreground"><Loader2 size={14} className="animate-spin text-faint-foreground" />{t('Loading outputs…')}</p>}
     {data.artifacts.status === 'failed' && <p role="alert" className="mt-1 text-xs text-destructive">{t('Could not load outputs.')} <button className="underline" onClick={data.retry}>{t('Retry')}</button></p>}
   </section>
 }
@@ -318,6 +314,6 @@ function OutputRow({ output, onOpen }: { output: TaskOutput; onOpen: () => void 
     className="flex h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left transition-colors hover:bg-secondary/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
     <FileIcon extension={dot > 0 ? entry.name.slice(dot + 1) : ''} size={16} className="shrink-0" />
     <span className="min-w-0 truncate text-[13px]">{entry.name}</span>
-    {meta && <span className="min-w-0 max-w-[45%] shrink-0 truncate text-[11px] tabular-nums text-faint-foreground">{meta}</span>}
+    {meta && <span className="min-w-0 max-w-[45%] shrink-0 truncate text-[11px] tabular-nums text-subtle-foreground">{meta}</span>}
   </button>
 }

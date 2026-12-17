@@ -23,8 +23,12 @@ export const createAgentEventsSlice: ChatSlice<'handleAgentInputArrived' | 'hand
       const arrivals = messages.map(message => ({ ...message, clientKey: message.id }))
       const queued = [...session.queuedMessages]
       for (const message of arrivals) {
+        if (!queued.length) break
+        if (message.source !== 'injection') continue
         const summary = messageSummaryText(message.content, message.metadata?.references)
-        const at = queued.findIndex(pending => pending.summary === summary)
+        const at = queued.findIndex(pending => pending.summary === summary &&
+          (pending.images?.length ?? 0) === (message.images?.length ?? 0) &&
+          !pending.images?.some((image, index) => image.id !== message.images?.[index]?.id))
         if (at >= 0) queued.splice(at, 1)
       }
       const sessions = new Map(state.sessions)

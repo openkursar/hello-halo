@@ -1,6 +1,5 @@
-import type { Locator, Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import type { HaloAPI } from '../../../src/preload'
-import { buildTeamSessionKey } from '../../../src/shared/apps/im-keys'
 import type { TeamConversation, TeamDetail, TeamMember, EpochBoard } from '../../../src/shared/apps/team-types'
 import {
   test, expect, acceptance, sendAcceptanceMessage, waitForAcceptanceIdle, readAcceptanceConversation,
@@ -8,7 +7,9 @@ import {
 import { collaboratorReceipt, hasRetiredDailyTeamTool, type CollaboratorReceipt } from '../fixtures/acceptance-collaboration'
 import { modelTool, type AcceptanceModel } from '../fixtures/acceptance-model'
 import { openManagedConversation } from '../fixtures/acceptance-management'
-import { navigateToApps, navigateToChat, openCollaborationTeamView } from '../fixtures/helpers'
+import { navigateToChat } from '../fixtures/helpers'
+import { openTeamCard } from '../fixtures/acceptance-team-pages'
+import { selectTaskMember } from '../fixtures/acceptance-task-member'
 
 type StoredMessage = { id: string; role: string; content: string }
 type Collaboration = {
@@ -17,29 +18,23 @@ type Collaboration = {
   source: Awaited<ReturnType<typeof readAcceptanceConversation>>
   spaceId: string
   members: TeamMember[]
-  roles: Map<string, keyof typeof facts>
+  roles: Map<string, MemberName>
 }
 
-const startMessage = 'Prepare two reviewers for this collaboration. I will talk to each reviewer in the task room.'
-const readyMessage = 'The two reviewers are ready in the original collaboration.'
+const startMessage = 'Ask two reviewers to check the release schedule and the review checklist separately.'
+const readyMessage = 'Both reviewers have reported their findings.'
 const memberNames = ['Analyst', 'Reviewer'] as const
-const facts = { Analyst: 'amber-718', Reviewer: 'violet-263' }
+type MemberName = typeof memberNames[number]
+const reviews = {
+  Analyst: { assignment: 'Check whether the release schedule includes a buffer.', reply: 'The schedule allows two extra days.' },
+  Reviewer: { assignment: 'Check whether the review checklist names an approver.', reply: 'The checklist names the project owner.' },
+}
 
 function scriptCollaboration(model: AcceptanceModel) {
-  const resumed: Array<{ member: string; ownHistory: boolean; otherHistory: boolean }> = []
-  const created = new Map<keyof typeof facts, CollaboratorReceipt>()
+  const created = new Map<MemberName, CollaboratorReceipt>()
   const errors: string[] = []
   model.respond(request => {
     if (hasRetiredDailyTeamTool(request)) errors.push('A retired daily team tool was advertised.')
-    const resume = request.lastUserText.match(/Continue our earlier discussion, (Analyst|Reviewer), without repeating my reference\./)
-    if (resume) {
-      const member = resume[1] as keyof typeof facts
-      const other = member === 'Analyst' ? 'Reviewer' : 'Analyst'
-      resumed.push({ member, ownHistory: request.text.includes(facts[member]), otherHistory: request.text.includes(facts[other]) })
-      return { text: `${member} has received the continuation.` }
-    }
-    const remember = request.lastUserText.match(/Remember my private reference, (Analyst|Reviewer): ([a-z]+-\d+)\./)
-    if (remember) return { text: `${remember[1]} recorded ${remember[2]} for this task.` }
     const introduction = request.lastUserText.match(/Confirm you are reachable after restart, ([^.]+)\./)
     if (introduction) return { text: `${introduction[1]} is reachable in the retained task.` }
     if (request.text.includes(startMessage)) {
@@ -48,20 +43,20 @@ function scriptCollaboration(model: AcceptanceModel) {
         const receipt = request.toolResults.find(result => result.id === id)
         if (!receipt) return { tools: [modelTool(request, 'spawn_agent', {
           name: member,
-          prompt: `RETAINED_COLLABORATOR_${member}: Wait for the person to provide a review brief in this task. Do not publish private conversation contents.`,
+          prompt: reviews[member].assignment,
         }, id)] }
         try { created.set(member, collaboratorReceipt(receipt)) }
         catch (error) { errors.push(String(error)); return { text: 'The reviewer could not be created.' } }
       }
-      const ready = memberNames.every(member => request.text.includes(`RETAINED_READY_${member}`))
-      return { text: ready ? (request.text.includes(readyMessage) ? 'Both reviewers remain available in the task room.' : readyMessage) : 'The reviewers are being prepared.' }
+      const ready = memberNames.every(member => request.text.includes(reviews[member].reply))
+      return { text: ready ? (request.text.includes(readyMessage) ? 'Both reviews are complete.' : readyMessage) : 'The reviews are underway.' }
     }
-    const pending = request.text.match(/RETAINED_COLLABORATOR_(Analyst|Reviewer)/)
-    if (pending) return { text: `RETAINED_READY_${pending[1]}` }
+    const pending = memberNames.find(member => request.text.includes(reviews[member].assignment))
+    if (pending) return { text: reviews[pending].reply }
     errors.push(`Unexpected retained-collaboration model request ${request.sequence}`)
     return { text: 'No matching fixture work.' }
   })
-  return { resumed, created, errors }
+  return { created, errors }
 }
 
 type CollaborationScript = ReturnType<typeof scriptCollaboration>
@@ -98,14 +93,9 @@ async function taskHistory(page: Page, task: { teamId: string; epochId: string; 
 
 const memberHistory = (page: Page, collab: Collaboration, member: TeamMember) => taskHistory(page, { teamId: collab.detail.team.id, epochId: collab.task.epochId, spaceId: collab.spaceId }, member)
 
-function teamHeader(page: Page, name: string) {
-  return page.getByRole('heading', { name, exact: true, level: 1 }).locator('xpath=ancestor::header')
-}
-
-async function openSourceRoom(page: Page, name: string) {
-  await openCollaborationTeamView(page)
-  await expect(teamHeader(page, name)).toBeVisible()
-  await expect(page.getByRole('region', { name: 'Task room', exact: true })).toBeVisible()
+async function expectSourceTeam(page: Page) {
+  await expect(page.getByText('Temporary team', { exact: true })).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Team members', exact: true })).toBeVisible()
 }
 
 async function prepareCollaboration(page: Page, script: CollaborationScript): Promise<Collaboration> {
@@ -134,16 +124,18 @@ async function prepareCollaboration(page: Page, script: CollaborationScript): Pr
   const directory = await page.evaluate(() => (globalThis as unknown as { halo: HaloAPI }).halo.teamList())
   expect(directory.success).toBe(true)
   expect((directory.data as Array<{ id: string }>).some(team => team.id === detail.team.id)).toBe(false)
-  await openSourceRoom(page, detail.team.name)
+  await expectSourceTeam(page)
   return { detail, members, roles, task: tasks[0], source, spaceId: turn.spaceId }
 }
 
 interface SavedTeam { teamId: string; detail: TeamDetail }
 
 async function keepCollaboration(page: Page, collab: Collaboration): Promise<SavedTeam> {
-  await teamHeader(page, collab.detail.team.name).getByRole('button', { name: 'Keep this team', exact: true }).click()
-  await expect(teamHeader(page, collab.detail.team.name).getByRole('button', { name: 'Open saved team', exact: true })).toBeVisible()
-  await expect(teamHeader(page, collab.detail.team.name).getByRole('button', { name: 'Keep this team', exact: true })).toHaveCount(0)
+  await page.getByRole('group', { name: 'Team members', exact: true }).getByRole('button', { name: /View team progress$/ }).click()
+  const keep = page.getByRole('button', { name: 'Keep this team', exact: true })
+  await keep.click()
+  await expect(page.getByRole('button', { name: 'Open saved team', exact: true })).toBeVisible()
+  await expect(keep).toHaveCount(0)
   const original = await readDetail(page, collab.detail.team.id)
   expect(original.team.savedTeamId, 'Keeping must link the saved team to its collaboration').toBeTruthy()
   return { teamId: original.team.savedTeamId!, detail: await readDetail(page, original.team.savedTeamId!) }
@@ -197,61 +189,21 @@ async function openOriginalConversation(page: Page, collab: Collaboration) {
 
 async function openOriginalTask(page: Page, collab: Collaboration) {
   await openOriginalConversation(page, collab)
-  await openSourceRoom(page, collab.detail.team.name)
+  await expectSourceTeam(page)
 }
 
 async function openSavedTeam(page: Page, saved: SavedTeam) {
-  await navigateToApps(page)
-  await page.getByRole('button', { name: 'Teams', exact: true }).click()
-  const card = page.getByRole('button').filter({ has: page.getByRole('heading', { name: saved.detail.team.name, exact: true, level: 2 }) })
-  await expect(card, 'Only the saved team is listed; the temporary collaboration stays out of the Teams page').toHaveCount(1)
-  await card.click()
-  await expect(teamHeader(page, saved.detail.team.name)).toBeVisible()
-  await expect(page.getByRole('region', { name: 'Task room', exact: true })).toBeVisible()
-}
-
-async function selectMember(page: Page, collab: Collaboration, member: TeamMember): Promise<Locator> {
-  const select = page.getByRole('button', { name: `View ${member.memberName}’s work in this task`, exact: true })
-  if (!await select.isVisible()) await teamHeader(page, collab.detail.team.name).getByRole('button', { name: 'Members', exact: true }).click()
-  await select.click()
-  const room = page.getByRole('region', { name: 'Task room', exact: true })
-  await expect(room.locator('textarea')).toBeVisible()
-  const target = room.getByRole('combobox', { name: 'Choose who to talk to', exact: true })
-  if (await target.count()) await expect(target).toHaveValue(member.appId)
-  else await expect(room.getByTitle(member.memberName, { exact: true })).toBeVisible()
-  return room
+  await openTeamCard(page, saved.detail.team.name)
+  await page.getByRole('button', { name: 'Start task', exact: true }).first().click()
 }
 
 async function sendInNewTask(page: Page, member: TeamMember, message: string, response: string) {
-  const room = page.getByRole('region', { name: 'Task room', exact: true })
-  const target = room.getByRole('combobox', { name: 'Choose who to talk to', exact: true })
-  await expect(room.locator('textarea')).toBeVisible()
-  await target.selectOption(member.appId)
-  await expect(target).toHaveValue(member.appId)
+  const room = await selectTaskMember(page, member.appId, member.memberName)
   await room.locator('textarea').fill(message)
   await room.locator('textarea').press('Enter')
   const reply = room.locator('.message-assistant [data-message-content]').filter({ hasText: response })
   await expect(reply).toHaveCount(1, { timeout: 30000 })
   await expect(reply).toBeVisible()
-}
-
-async function sendToMember(page: Page, collab: Collaboration, member: TeamMember, message: string, response: string) {
-  const room = await selectMember(page, collab, member)
-  await room.locator('textarea').fill(message)
-  await room.locator('textarea').press('Enter')
-  await expect(room.locator('textarea')).toHaveValue('')
-  const reply = room.locator('.message-assistant [data-message-content]').filter({ hasText: response })
-  await expect(reply).toHaveCount(1, { timeout: 30000 })
-  await expect(reply).toHaveText(response)
-  await expect(reply).toBeVisible()
-  await expect.poll(async () => {
-    const result = await page.evaluate(({ appId, conversationId }) => (globalThis as unknown as { halo: HaloAPI }).halo.appChatSessionState(appId, conversationId), {
-      appId: member.appId, conversationId: buildTeamSessionKey(member.appId, collab.detail.team.id, collab.task.epochId),
-    })
-    expect(result.success).toBe(true)
-    return (result.data as { isActive: boolean }).isActive
-  }).toBe(false)
-  await expect.poll(async () => (await memberHistory(page, collab, member)).filter(item => item.role === 'assistant' && item.content === response).length).toBe(1)
 }
 
 test('keeping a collaboration saves its members as a separate team, leaves the collaboration as it was, and every member of the saved team can chat on a new task after restart', acceptance('teams.collaboration.keep-existing'), async ({ model, acceptanceApp, window }, testInfo) => {
@@ -283,17 +235,41 @@ test('keeping a collaboration saves its members as a separate team, leaves the c
   await testInfo.attach('saved-team', { body: JSON.stringify({ saved: await readDetail(reopened, saved.teamId), tasks, original: await readDetail(reopened, collab.detail.team.id) }, null, 2), contentType: 'application/json' })
 })
 
-test('keeping a collaboration leaves its original task, member histories and context readable and continuing after restart, and gives the saved team none of them', acceptance('teams.collaboration.keep-history'), async ({ model, acceptanceApp, window }, testInfo) => {
+test('after restart each temporary member’s work is read-only in the original conversation and absent from the saved team', acceptance('teams.collaboration.keep-history'), async ({ model, acceptanceApp, window }, testInfo) => {
   test.setTimeout(240000)
   const script = scriptCollaboration(model)
-  const { resumed } = script
   const collab = await prepareCollaboration(window, script)
+  const rail = window.getByRole('group', { name: 'Team members', exact: true })
+  const room = window.getByRole('region', { name: 'Conversation', exact: true })
+  await expect(rail.locator('[aria-pressed="true"]')).toHaveCount(0)
+  for (const member of collab.members) {
+    const button = rail.locator(`[data-app-id="${member.appId}"]`)
+    await expect(button).toBeVisible()
+    await expect(button).toContainText(member.memberName)
+    await button.click()
+    await expect(button).toHaveAttribute('aria-pressed', 'true')
+    await expect(rail.locator('[aria-pressed="true"]')).toHaveCount(1)
+    const role = collab.roles.get(member.appId)!
+    await expect(room.getByText(reviews[role].reply, { exact: true })).toBeVisible()
+    await expect(room).not.toContainText(reviews[role === 'Analyst' ? 'Reviewer' : 'Analyst'].reply)
+  }
+  await room.getByRole('button', { name: 'Back to main chat', exact: true }).click()
+  await expect(window.locator('.message-assistant [data-message-content]').filter({ hasText: readyMessage })).toBeVisible()
+  await expectSourceTeam(window)
+  await expect(rail.locator('[aria-pressed="true"]')).toHaveCount(0)
   const before = new Map<string, StoredMessage[]>()
   for (const member of collab.members) {
     const role = collab.roles.get(member.appId)!
-    const fact = facts[role]
-    await sendToMember(window, collab, member, `Remember my private reference, ${role}: ${fact}.`, `${role} recorded ${fact} for this task.`)
-    before.set(member.appId, await memberHistory(window, collab, member))
+    const { assignment, reply } = reviews[role]
+    const other = reviews[role === 'Analyst' ? 'Reviewer' : 'Analyst']
+    const history = await memberHistory(window, collab, member)
+    expect(history.some(message => message.content.includes(assignment))).toBe(true)
+    expect(history.filter(message => message.role === 'assistant' && message.content === reply)).toHaveLength(1)
+    for (const message of history) {
+      expect(message.content).not.toContain(other.assignment)
+      expect(message.content).not.toContain(other.reply)
+    }
+    before.set(member.appId, history)
   }
   const saved = await keepCollaboration(window, collab)
   const reopened = await acceptanceApp.restart()
@@ -301,24 +277,23 @@ test('keeping a collaboration leaves its original task, member histories and con
   await expectOriginalIntact(reopened, collab, saved)
   for (const member of collab.members) {
     expect(await memberHistory(reopened, collab, member)).toEqual(before.get(member.appId))
-    const room = await selectMember(reopened, collab, member)
+    const room = await selectTaskMember(reopened, member.appId, member.memberName)
     const role = collab.roles.get(member.appId)!
-    const fact = facts[role]
-    const other = memberNames.find(name => name !== role)!
-    await expect(room.locator('.message-assistant [data-message-content]').filter({ hasText: `${role} recorded ${fact} for this task.` })).toBeVisible()
-    await expect(room.getByText(`${other} recorded ${facts[other]} for this task.`, { exact: true })).toHaveCount(0)
-    await sendToMember(reopened, collab, member, `Continue our earlier discussion, ${role}, without repeating my reference.`, `${role} has received the continuation.`)
-    const after = await memberHistory(reopened, collab, member)
-    expect(after.slice(0, before.get(member.appId)!.length)).toEqual(before.get(member.appId))
-    expect(after.length).toBeGreaterThan(before.get(member.appId)!.length)
-    expect(JSON.stringify(after)).not.toContain(facts[other])
+    const { assignment, reply } = reviews[role]
+    const other = reviews[role === 'Analyst' ? 'Reviewer' : 'Analyst']
+    await expect(room.getByText(reply, { exact: true })).toBeVisible()
+    await room.getByRole('button', { name: 'Received a message from Main chat', exact: true }).click()
+    await expect(room.getByText(assignment, { exact: false })).toBeVisible()
+    await expect(room).not.toContainText(other.assignment)
+    await expect(room).not.toContainText(other.reply)
+    await expect(room.getByRole('status').filter({ hasText: 'Temporary team members can’t be messaged directly' })).toBeVisible()
+    await expect(room.getByRole('textbox')).toHaveCount(0)
+    await room.getByRole('button', { name: 'Back to main chat', exact: true }).press('Enter')
+    await expect(reopened.locator('.message-assistant [data-message-content]').filter({ hasText: readyMessage })).toBeVisible()
   }
   await expectOriginalIntact(reopened, collab, saved)
   await expectSavedTeam(reopened, collab, saved)
-  await openOriginalConversation(reopened, collab)
-  await expect(reopened.locator('.message-assistant [data-message-content]').filter({ hasText: readyMessage })).toContainText(readyMessage)
   expect((await readAcceptanceConversation(reopened, collab.spaceId, collab.source.id)).messages).toEqual(collab.source.messages)
   expect(script.errors).toEqual([])
-  await testInfo.attach('retained-member-contexts', { body: JSON.stringify({ before: Object.fromEntries(before), resumed }, null, 2), contentType: 'application/json' })
-  expect(resumed.sort((a, b) => a.member.localeCompare(b.member))).toEqual(memberNames.map(member => ({ member, ownHistory: true, otherHistory: false })))
+  await testInfo.attach('retained-member-histories', { body: JSON.stringify(Object.fromEntries(before), null, 2), contentType: 'application/json' })
 })

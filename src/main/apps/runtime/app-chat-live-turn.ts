@@ -24,7 +24,7 @@ import type { ContentReference } from '../../../shared/types/content-reference'
 import type { ImageAttachment } from '../../../shared/types/image-attachment'
 import type { ImPermissionContext } from './im-permission-registry'
 import type { AppChatInjectResult } from '../../../shared/apps/app-types'
-import type { TeamRequestOrigin, TeamTriggerContext } from '../../../shared/apps/team-types'
+import type { TeamRequestOrigin } from '../../../shared/apps/team-types'
 import { createTurnGate } from '../../platform/turn-gate'
 import { pendingWorkspaceChange } from './workspace-admission'
 import { parseAppChatKey, parseNativeChatKey, parseTeamSessionKey } from '../../../shared/apps/im-keys'
@@ -289,10 +289,10 @@ export function appChatMessageIdentity(permission?: ImPermissionContext, origin?
 
 export interface AppChatLiveMessage {
   text: string
-  recorded?: { content: string; provenance?: TranscriptProvenance; teamOrigin?: Pick<TeamTriggerContext, 'kind' | 'correlationId'> }
+  recorded?: { content: string; provenance?: TranscriptProvenance; teamOrigin?: import('../../../shared/types/transcript').TeamInputOrigin }
   references?: ContentReference[]
   images?: ImageAttachment[]
-  recordedMessages?: Array<{ content: string; images?: ImageAttachment[]; provenance?: TranscriptProvenance; references?: ContentReference[]; teamOrigin?: Pick<TeamTriggerContext, 'kind' | 'correlationId'> }>
+  recordedMessages?: Array<{ content: string; images?: ImageAttachment[]; provenance?: TranscriptProvenance; references?: ContentReference[]; teamOrigin?: import('../../../shared/types/transcript').TeamInputOrigin }>
   /** Taken back after a stop and handed over again: its record already stands where it first arrived. */
   inputRecorded?: boolean
   recordedInputIds?: readonly string[]
@@ -309,7 +309,7 @@ export interface UnwrittenStoppedInput {
   images?: ImageAttachment[]
   provenance?: TranscriptProvenance
   references?: ContentReference[]
-  teamOrigin?: Pick<TeamTriggerContext, 'kind' | 'correlationId'>
+  teamOrigin?: import('../../../shared/types/transcript').TeamInputOrigin
 }
 
 /**
@@ -424,7 +424,7 @@ export function injectIntoAppChat(
   const onWithdrawn = (): void => {
     if (recorded) keepStoppedInputs(conversationId, [recorded])
   }
-  if (!prepared || !sendIntoLiveTurn(conversationId, prepared.text, prepared.images, { onWithdrawn })) return false
+  if (!prepared || !sendIntoLiveTurn(conversationId, prepared.text, prepared.images, { onWithdrawn, hadImages: !!images?.length })) return false
 
   // Written only once the engine has taken it, and deliberately after: the
   // transcript is a record of what happened, and until the send returns nothing

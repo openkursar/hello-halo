@@ -9,11 +9,9 @@
 
 import { forwardRef, memo, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Timer } from 'lucide-react'
+import { ArrowUpRight, CheckCircle2, MinusCircle, Timer } from 'lucide-react'
 import { useTranslation } from '../../i18n'
-import { TaskStatusDot } from '../pulse/TaskStatusDot'
-import { AutomationAvatar } from '../apps/AutomationAvatar'
-import { TeamAvatar } from '../team/TeamAvatar'
+import { TASK_STATUS_COLOR_CLASS, TaskStatusDot } from '../pulse/TaskStatusDot'
 import { taskStatusLabel, type RowHoverCard } from './conversation-row-format'
 
 export interface ConversationHoverCardHandle {
@@ -52,14 +50,21 @@ export const ConversationHoverCard = memo(forwardRef<ConversationHoverCardHandle
 
   if (!card || suppressed) return null
   const statusLabel = card.status ? taskStatusLabel(card.status, t) : undefined
-  // Three lines, one kind of thing each: whose it is and when (the time always at
-  // the right), the title, then who started it and its state — left out when
-  // there is neither, so a plain conversation's card stays two lines.
-  const footer = [
+  const details = [
     card.note && <span key="note" className="min-w-0 truncate">{card.note}</span>,
     card.checks && <span key="checks" className="flex shrink-0 items-center gap-1"><Timer className="h-3 w-3" strokeWidth={1.8} aria-hidden="true" />{card.checks}</span>,
-    card.status && statusLabel && <span key="status" className="flex shrink-0 items-center gap-1"><TaskStatusDot status={card.status} size="sm" />{statusLabel}</span>,
   ].filter(Boolean)
+  const status = card.outcome ? (
+    <span className={`flex items-center gap-1 ${card.outcome.ended ? 'text-faint-foreground' : 'text-halo-success'}`}>
+      {card.outcome.ended ? <MinusCircle className="h-3 w-3 shrink-0" aria-hidden="true" /> : <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />}
+      {card.outcome.label}
+    </span>
+  ) : card.status && card.status !== 'idle' && statusLabel && (
+    <span className={`task-status-text flex items-center gap-1 ${TASK_STATUS_COLOR_CLASS[card.status]}`}>
+      <TaskStatusDot status={card.status} size="sm" />
+      <span className="min-w-0 break-words">{statusLabel}</span>
+    </span>
+  )
   // Fixed-positioned and portaled: the row lists scroll, and a scroll
   // container clips anything reaching past its edge.
   return createPortal(
@@ -67,21 +72,29 @@ export const ConversationHoverCard = memo(forwardRef<ConversationHoverCardHandle
       ref={cardRef}
       role="tooltip"
       style={{ top: card.top, left: card.left }}
-      className="pointer-events-none fixed z-[60] w-max min-w-[160px] max-w-[300px] rounded-lg border border-border-faint bg-popover px-3.5 py-3 shadow-soft"
+      className="pointer-events-none fixed z-[60] w-max min-w-[200px] max-w-[300px] rounded-lg border border-border-faint bg-popover px-3 py-2.5 shadow-soft"
     >
-      {(card.owner || card.time) && (
-        <span className="mb-1.5 flex items-center gap-3 text-[11px] leading-4 text-faint-foreground">
-          {card.owner && <span className="flex min-w-0 items-center gap-1.5">
-            {card.ownerMark ? <TeamAvatar mark={card.ownerMark} size={16} /> : <AutomationAvatar name={card.owner} size={14} />}
-            <span className="truncate">{card.owner}</span>
-          </span>}
-          {card.time && <span className="ml-auto shrink-0 tabular-nums">{card.time}</span>}
+      <span className="line-clamp-3 break-words text-[13px] font-normal leading-5 text-foreground">{card.label}</span>
+      {(status || card.time) && (
+        <span className="mt-1 flex items-center gap-1.5 text-[11px] leading-4 text-faint-foreground">
+          {status}
+          {status && card.time && <span aria-hidden="true">·</span>}
+          {card.time && <span className="shrink-0 tabular-nums">{card.time}</span>}
         </span>
       )}
-      <span className="block text-[13px] font-medium leading-5 text-foreground line-clamp-3">{card.label}</span>
-      {footer.length > 0 && (
+      {card.elsewhere && (
+        <span className="mt-1.5 block text-[11px] leading-4 text-muted-foreground">
+          <span className="block">{card.elsewhere.where}</span>
+          {/* The arrow follows the action it stands for, as it ends the row in the list. */}
+          <span className="flex items-center gap-1 text-faint-foreground">
+            {card.elsewhere.hint}
+            <ArrowUpRight className="h-3 w-3 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+          </span>
+        </span>
+      )}
+      {details.length > 0 && (
         <span className="mt-1.5 flex items-center gap-1.5 overflow-hidden whitespace-nowrap text-[11px] leading-4 text-faint-foreground">
-          {footer.flatMap((item, index) => index ? [<span key={`sep-${index}`} aria-hidden="true">·</span>, item] : [item])}
+          {details.flatMap((item, index) => index ? [<span key={`sep-${index}`} aria-hidden="true">·</span>, item] : [item])}
         </span>
       )}
     </div>,

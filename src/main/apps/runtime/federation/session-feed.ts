@@ -111,6 +111,7 @@ export function historyRowFingerprint(msg: SerializedHistoryMessage): string {
     ...(msg.ending ? { ending: msg.ending } : {}),
     ...(msg.teamTurnTimeoutMs ? { teamTurnTimeoutMs: msg.teamTurnTimeoutMs } : {}),
     ...(msg.teamTurnNotice ? { teamTurnNotice: msg.teamTurnNotice } : {}),
+    ...(msg.role === 'user' && msg.teamInputAuthor ? { teamInputAuthor: msg.teamInputAuthor } : {}),
   })
 }
 

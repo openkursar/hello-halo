@@ -7,7 +7,7 @@ import Database from 'better-sqlite3'
 
 export const teamTables = ['teams', 'team_members', 'team_edges', 'blackboard_tasks', 'blackboard_findings', 'team_epochs', 'team_triggers', 'team_checks', 'team_activity', 'team_tool_audit'] as const
 export const legacyTeamVersion = 19
-export const currentTeamVersion = 29
+export const currentTeamVersion = 30
 /** Columns appended by migrations after the frozen checkpoint; rows that predate them hold NULL. */
 export const columnsAddedSinceFrozen: Partial<Record<typeof teamTables[number], readonly string[]>> = {
   teams: ['saved_team_id', 'roster_revision'],
@@ -120,9 +120,14 @@ export function readTeamMigration(file: string) {
   try { return readState(db) } finally { db.close() }
 }
 
+const tablesAddedSinceFrozen = [
+  'team_participants', 'collaboration_requests', 'collaboration_request_heads', 'collaboration_request_sources',
+  'collaboration_source_bindings', 'collaboration_recipient_fences', 'collaboration_recipient_epochs',
+]
+
 function namespaceControls(db: Database.Database) {
   const tables = db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as Array<{ name: string; sql: string }>
-  return tables.filter(table => !teamTables.includes(table.name as typeof teamTables[number]) && table.name !== '_migrations')
+  return tables.filter(table => !teamTables.includes(table.name as typeof teamTables[number]) && !tablesAddedSinceFrozen.includes(table.name) && table.name !== '_migrations')
     .map(table => ({ ...table, sha256: createHash('sha256').update(JSON.stringify(rows(db, table.name))).digest('hex') }))
 }
 
@@ -136,11 +141,29 @@ export function prepareLegacyTeam(profile: string, child: Pick<ChildProcess, 'ex
     assert.equal(before.version, currentTeamVersion, 'Review the frozen team layout before accepting a new target version')
     assert.equal(before.tables.teams.length, 1, 'The isolated fixture must contain only its own explicitly created team')
     assert.equal(before.tables.teams[0].id, ids.teamId)
-    assert.ok(before.tables.team_epochs.some(epoch => epoch.id === ids.epochId && epoch.task_status === 'completed'))
+    const team = before.tables.teams[0]
+    const task = before.tables.team_epochs.find(epoch => epoch.id === ids.epochId)
+    assert.ok(task && task.team_id === ids.teamId && task.task_status === 'completed' && task.end_reason === 'ended')
+    assert.equal(team.roster_revision, 1, 'The fixture updates the reviewer once')
+    // v19 had no roster counter or manual ending. The frozen board below adds the completed subtask.
+    team.roster_revision = 0
+    task.task_ended_by = null
+    task.end_reason = 'completed'
     for (const table of teamTables) assert.deepEqual(frozenLayout(db, table), oldLayout.pragma(`table_info(${table})`), `Review changed table layout: ${table}`)
     const controls = namespaceControls(db)
     db.pragma('foreign_keys = OFF')
     db.transaction(() => {
+      for (const table of tablesAddedSinceFrozen) {
+        const records = rows(db, table)
+        if (table === 'collaboration_recipient_epochs') {
+          const incarnation = records[0]?.incarnation
+          assert.ok(typeof incarnation === 'string' && incarnation.length > 0)
+          assert.deepEqual(records, [{ team_id: ids.teamId, epoch_id: ids.epochId, incarnation }])
+        } else {
+          assert.deepEqual(records, [], `Cannot represent ${table} records in v19`)
+        }
+        db.exec(`DROP TABLE ${table}`)
+      }
       for (const table of [...teamTables].reverse()) db.exec(`DROP TABLE ${table}`)
       installFrozenTeamSchema(db)
       for (const table of teamTables) for (const record of before.tables[table]) insert(db, table, frozenRecord(table, record))

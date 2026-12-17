@@ -72,9 +72,9 @@ describe('Chat Completions — stream_options.include_usage (issue #181)', () =>
 })
 
 describe('Responses API — stream_options.include_usage (issue #181)', () => {
-  it('injects stream_options.include_usage when stream is true', () => {
-    // See `anthropic-to-openai-responses.ts` for why this is needed despite
-    // the native Responses API returning usage unconditionally.
+  it('injects stream_options.include_usage when stream is true (gateway)', () => {
+    // Translation-style gateways (litellm and friends) map Responses onto
+    // Chat Completions internally, where usage is gated by this field.
     const request: AnthropicRequest = {
       model: 'claude-3-opus',
       stream: true,
@@ -86,6 +86,22 @@ describe('Responses API — stream_options.include_usage (issue #181)', () => {
 
     expect(result.request.stream).toBe(true)
     expect(result.request.stream_options).toEqual({ include_usage: true })
+  })
+
+  it('omits stream_options when the caller targets the native OpenAI host', () => {
+    // OpenAI's /v1/responses rejects the parameter outright:
+    // Unknown parameter: 'stream_options.include_usage'.
+    const request: AnthropicRequest = {
+      model: 'gpt-6.2-astra',
+      stream: true,
+      max_tokens: 1024,
+      messages: [{ role: 'user', content: 'Hello!' }]
+    }
+
+    const result = convertAnthropicToOpenAIResponses(request, { omitStreamOptions: true })
+
+    expect(result.request.stream).toBe(true)
+    expect(result.request.stream_options).toBeUndefined()
   })
 
   it('omits stream_options when stream is false', () => {
@@ -115,7 +131,7 @@ describe('Responses API — stream_options.include_usage (issue #181)', () => {
     expect(result.request.stream_options).toBeUndefined()
   })
 
-  it('injects stream_options.include_usage for reasoning model requests', () => {
+  it('injects stream_options.include_usage for reasoning model requests (gateway)', () => {
     // Symmetry with the Chat Completions path.
     const request: AnthropicRequest = {
       model: 'o1-mini',

@@ -123,7 +123,10 @@ learned the hard way:
   periodic check (`check_delete`) is explicitly allowed to anyone, so the row
   names people the stopping machine need not own. These are admitted per-node —
   the sender must still own a member allowed to make coordination writes, so a
-  read-only participant gains nothing.
+  read-only participant gains nothing. A member rename carries an entire epoch,
+  not permission to reopen work ended by hand. The authority merges the title
+  into the sealed row and replicates that result. Only a write from the hosting
+  node can resume it, including when an election moved authority elsewhere.
 
 **The office record (`post_activity`)**
 

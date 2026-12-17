@@ -77,10 +77,12 @@ export function TaskList({ wide, compact = false, detail, tasks, filters, onFilt
         chats.push(task)
         if (!chatState && isMoving(key)) chatState = key
       } else if (key === 'waiting_user' || asksUser(detail, task)) yours.push(task)
-      else if (key === 'running') moving.push(task)
+      // A failure and work that stopped partway both wait for someone to pick them up, so they share a group.
+      else if (key === 'error' || key === 'stalled') stopped.push(task)
       else if (key === 'waiting_member') others.push(task)
       else if (key === 'done') done.push(task)
-      else stopped.push(task)
+      // Running, or (rarely) team work in which nothing has happened yet.
+      else moving.push(task)
     }
     done.sort((a, b) => (b.finishedAt ?? b.lastActivityAt) - (a.finishedAt ?? a.lastActivityAt))
     return { sorted, yours, moving, others, stopped, done, chats, chatState }
@@ -129,8 +131,8 @@ export function TaskList({ wide, compact = false, detail, tasks, filters, onFilt
     </div>
 
     {error && <p role="alert" className="mt-1 rounded-xl bg-destructive/10 px-3 py-2 text-[13px] text-destructive">{error} <button onClick={() => void useTeamStore.getState().loadConversations(detail.team.id)} className="underline">{t('Retry')}</button></p>}
-    {loading && !tasks.length && <p role="status" className="flex items-center justify-center gap-2 py-10 text-[13px] text-faint-foreground"><Loader2 size={14} className="animate-spin" aria-hidden="true" />{t('Loading tasks…')}</p>}
-    {!loading && !filtered.length && <div className="py-10 text-center text-[13px] text-faint-foreground">
+    {loading && !tasks.length && <p role="status" className="flex items-center justify-center gap-2 py-10 text-[13px] text-subtle-foreground"><Loader2 size={14} className="animate-spin text-faint-foreground" aria-hidden="true" />{t('Loading tasks…')}</p>}
+    {!loading && !filtered.length && <div className="py-10 text-center text-[13px] text-subtle-foreground">
       <p>{tasks.length ? t('No matching tasks.') : t('No tasks yet.')}</p>
       {filtering && <button onClick={() => onFilters(NO_TASK_FILTERS)} className="mt-2 text-subtle-foreground underline hover:text-foreground">{t('Clear filters')}</button>}
     </div>}
@@ -140,6 +142,9 @@ export function TaskList({ wide, compact = false, detail, tasks, filters, onFilt
         <GroupToggle title={t('Awaiting your confirmation')} count={groups.yours.length} open={open.yours} onToggle={() => toggle('yours')} />
         {open.yours && rows(groups.yours)}
       </section>}
+      {/* Work that failed or stopped partway needs someone to pick it up, so it comes before what is moving. */}
+      {groups.stopped.length > 0 && <SteppedGroup teamId={detail.team.id} title={t('Errored or stopped')} items={groups.stopped} open={open.stopped} onToggle={() => toggle('stopped')} rows={rows}
+        moreLabel={count => t('View {{count}} more', { count })} />}
       {groups.moving.length > 0 && <section>
         <GroupToggle title={t('In progress')} count={groups.moving.length} open={open.moving} onToggle={() => toggle('moving')} />
         {open.moving && rows(groups.moving)}
@@ -148,9 +153,6 @@ export function TaskList({ wide, compact = false, detail, tasks, filters, onFilt
         <GroupToggle title={t('Waiting on others')} count={groups.others.length} open={open.others} onToggle={() => toggle('others')} />
         {open.others && rows(groups.others)}
       </section>}
-      {/* Quiet work with nothing left open shares this group, so its heading claims no more than that nothing runs; each row says why it stopped. */}
-      {groups.stopped.length > 0 && <SteppedGroup teamId={detail.team.id} title={t('Not in progress')} items={groups.stopped} open={open.stopped} onToggle={() => toggle('stopped')} rows={rows}
-        moreLabel={count => t('View {{count}} more', { count })} />}
       {/* A whole column of finished work stays quieter than the live groups above it. */}
       {groups.done.length > 0 && <SteppedGroup teamId={detail.team.id} title={t('Completed')} items={groups.done} open={open.done} onToggle={() => toggle('done')} rows={rows}
         moreLabel={count => t('View {{count}} earlier', { count })} className="[&_[data-done]]:opacity-[.55]" />}
@@ -194,7 +196,7 @@ function SteppedGroup({ teamId, title, items, open, onToggle, rows, moreLabel, c
 
 function GroupToggle({ title, count, open, onToggle, children }: { title: string; count: number; open: boolean; onToggle: () => void; children?: ReactNode }) {
   return <button onClick={onToggle} aria-expanded={open} className="mb-1.5 ml-0.5 flex items-baseline gap-1.5 text-[13px] font-medium text-foreground/85 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
-    {title}<span className="tabular-nums text-faint-foreground">{count}</span>
+    {title}<span className="tabular-nums text-subtle-foreground">{count}</span>
     {children}
     <ChevronDown size={13} aria-hidden="true" className={`self-center text-faint-foreground transition-transform ${open ? '' : '-rotate-90'}`} />
   </button>
@@ -219,7 +221,7 @@ function EmptyTeam({ onStartTask }: { onStartTask?: () => void }) {
       </div>
       <div className="mt-6 space-y-7">
         {[t('In progress'), t('Completed')].map((title, group) => <div key={group}>
-          <p className="mb-1.5 ml-0.5 text-[13px] font-medium text-faint-foreground/70">{title}</p>
+          <p className="mb-1.5 ml-0.5 text-[13px] font-medium text-subtle-foreground">{title}</p>
           {GHOST_ROWS[group].map(([line, summary], index) => <div key={index} className="flex items-start gap-3 py-2">
             <span className="flex h-[22px] w-[18px] shrink-0 items-center justify-center"><i className="size-2 rounded-full bg-foreground/10" /></span>
             <span className="min-w-0 flex-1 pt-1.5">

@@ -79,7 +79,7 @@ export function taskProgress(input: TaskProgressInput): TaskProgress {
     members: members.map((row, index) => ({ row, index })).sort((a, b) => RANK[a.row.state] - RANK[b.row.state] || a.index - b.index).map(({ row }) => row),
     counts,
     total: input.tasks.length,
-    finished: input.completed || settled,
+    finished: !input.decisions.length && (input.completed || settled),
   }
 }
 

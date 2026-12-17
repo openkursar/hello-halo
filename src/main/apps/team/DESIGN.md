@@ -38,6 +38,15 @@ activity plus epoch id. Page projection reads only selected-epoch statistics,
 without transcripts or artifact counts. This is separate from the workbench's
 complete per-team list. IPC and remote HTTP expose the same service contract.
 
+For the task panel, `attentionSince` narrows `mine` to candidates before paging:
+local questions, busy work, failures and newly updated or finished tasks. Sparse
+indexes on failures and finishes (v30) keep older exceptions reachable. The
+client follows the cursor and applies its own read times to the shared state.
+Work pulses with known task IDs and individual failures refresh only those IDs
+under `mine`; membership changes and unscoped events reconcile the full selection.
+The client saves its baseline when a team first appears. Read times do not expire
+independently of that baseline, which would mark settled work unread again.
+
 Optional `epochIds` resolves persisted pins independently of the recency page,
 using the identical local/joined, native, non-ephemeral scope. It accepts at most
 100 nonempty string IDs, cannot accompany a cursor, and returns `nextCursor: null`.
@@ -383,7 +392,9 @@ authorised collector; product channels already receive the existing
     totals and pages stay consistent. Time (`since`) and text filters also
     apply in SQL after the latest-declaration grouping; text matches the
     ref's file name and member names, while task titles, derived in the
-    renderer, arrive as `textEpochIds`.
+    renderer, arrive as `textEpochIds`. Remote title searches send the IDs in
+    the body of an internal POST to avoid truncating matches to fit a URL.
+    Both routes derive producer visibility from the caller, never the body.
   - The first `spawn_agent` lazily ensures the conversation's scope, then adds
     a participant. The host captures the source model, engine and effective
     permissions; the model supplies only its assignment and optional name or

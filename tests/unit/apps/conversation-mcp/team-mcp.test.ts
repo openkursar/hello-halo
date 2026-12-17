@@ -17,7 +17,7 @@ vi.mock('../../../../src/main/apps/runtime/team', async () => ({
   getActiveTeamRuntime: () => refs.runtime,
 }))
 vi.mock('../../../../src/main/services/space.service', () => ({ getSpace: (id: string) => id === 'space-1' ? { path: refs.directory } : null }))
-vi.mock('../../../../src/main/services/conversation.service', () => ({ getConversation: (spaceId: string, id: string) => spaceId === 'space-1' && id === 'conversation-1' ? { title: 'Plan the launch' } : null }))
+vi.mock('../../../../src/main/services/conversation.service', () => ({ cachedConversationTitle: (spaceId: string, id: string) => spaceId === 'space-1' && id === 'conversation-1' ? 'Plan the launch' : undefined }))
 vi.mock('../../../../src/main/apps/manager', () => ({ getAppManager: () => ({ getApp: () => refs.app, listEffectiveMcpApps: () => [] }) }))
 vi.mock('../../../../src/main/http/websocket', () => ({ broadcastToAll: vi.fn() }))
 vi.mock('../../../../src/main/foundation/window.service', () => ({ sendToRenderer: vi.fn() }))

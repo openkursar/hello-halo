@@ -250,6 +250,8 @@ export interface SessionSdkOptionsParams {
    * instruction can reach.
    */
   selfApiAccess?: boolean
+  /** Runtime-provided digital-human identity, never supplied by a tool call. */
+  selfApiAppId?: string
   /**
    * Enabled-toolset guides section for toolset-broker sessions (main chat).
    * Chat callers pass buildToolsetSection(spaceId, conversationId) — possibly ''.
@@ -1037,7 +1039,7 @@ async function assembleSdkOptions(
       // http/routes graph into every consumer of this module, and the listener
       // is only ever needed once a session actually asks for it.
       const { ensureSelfApiServer } = await import('../../http/self-api')
-      selfApi = await ensureSelfApiServer(spaceId)
+      selfApi = await ensureSelfApiServer(spaceId, params.selfApiAppId)
     } catch (error) {
       console.error('[SDK Config] Self-API loopback server failed to start; HALO_API_* env vars omitted:', error)
     }

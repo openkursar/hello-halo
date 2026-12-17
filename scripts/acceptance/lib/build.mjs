@@ -189,6 +189,10 @@ async function prepareProductConfig(root) {
   for (const provider of product.authProviders ?? []) {
     if (typeof provider.path === 'string' && provider.path.startsWith('./')) provider.path = path.relative(directory, path.resolve(root, provider.path))
   }
+  const identity = product.enterpriseIdentity
+  if (typeof identity?.provider === 'string' && identity.provider) {
+    identity.provider = path.relative(directory, path.resolve(root, identity.provider))
+  }
   await fs.writeFile(path.join(directory, 'product.json'), JSON.stringify(product, null, 2))
 }
 

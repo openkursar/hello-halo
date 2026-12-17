@@ -15,6 +15,14 @@ import type {
 } from './types/transcript'
 import type { WorkspaceNoticeKind } from './apps/app-types'
 
+/** Display-only attribution, never a permission or execution identity. */
+export function readTeamInputAuthor(raw: unknown): import('./types/transcript').TeamInputAuthor | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const { nodeId, displayName } = raw as Record<string, unknown>
+  return typeof nodeId === 'string' && nodeId.trim() && typeof displayName === 'string' && displayName.trim()
+    ? { nodeId, displayName: displayName.trim() } : undefined
+}
+
 export const DEFAULT_TRANSCRIPT_PAGE_SIZE = 50
 export const MAX_TRANSCRIPT_PAGE_SIZE = 200
 /** Most messages a `through` page may span. */

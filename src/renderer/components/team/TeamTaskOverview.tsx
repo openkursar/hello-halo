@@ -8,6 +8,7 @@ import { openPersonTeam } from '../../utils/people-navigation'
 import { AutomationAvatar } from '../apps/AutomationAvatar'
 import type { HeldDecisions } from './detail/DecisionCard'
 import { TaskBody, type TaskOverview } from './detail/TaskBody'
+import { useEndTask } from './detail/useEndTask'
 import { progressMemberName } from './workbench/progress-labels'
 import type { TaskActivityData } from './workbench/useTaskActivity'
 
@@ -22,6 +23,7 @@ export function TeamTaskOverview({ detail, task, taskSpaceId, data, overview, he
   onGo: (page: 'history' | 'members') => void
 }) {
   const { t } = useTranslation()
+  const endTask = useEndTask(detail, task, overview.stateKey)
   const roster = detail.roster
   const stateOf = new Set(overview.progress.members.map(row => row.appId))
   const memberNames = [...overview.progress.members.map(row => row.appId), ...roster.filter(member => !stateOf.has(member.appId)).map(member => member.appId)]
@@ -41,7 +43,12 @@ export function TeamTaskOverview({ detail, task, taskSpaceId, data, overview, he
       {detail.team.ephemeral && <><span className="flex-1" /><KeepTeam team={detail.team} /></>}
     </div>
 
-    <h2 title={taskTitle} className="mt-3 line-clamp-2 break-words text-[18px] font-semibold leading-[1.45] tracking-[-0.01em]">{taskTitle}</h2>
+    {endTask.error}
+    <div className="mt-3 flex items-start gap-3">
+      <h2 title={taskTitle} className="line-clamp-2 min-w-0 flex-1 break-words text-[18px] font-semibold leading-[1.45] tracking-[-0.01em]">{taskTitle}</h2>
+      {endTask.button}
+    </div>
+    {endTask.dialog}
     <TaskBody detail={detail} task={task} taskSpaceId={taskSpaceId} data={data} overview={overview} held={held} open={open} setOpen={setOpen}
       onOpenMember={onTalkTo} onOpenAll={() => onGo('history')} onOpenExchange={onOpenExchange} />
   </>

@@ -95,8 +95,8 @@ export interface StreamingSectionProps {
    */
   senderName?: string
 
-  /** See MessageRow `authorName`: the person, other than the reader, behind the inputs. */
-  authorName?: string
+  /** Align unattributed remote transcript inputs on the left. */
+  remoteInputs?: boolean
 
   /** A failed model request the engine is waiting to resend. */
   apiRetry?: ApiRetryNoticeState | null
@@ -119,7 +119,7 @@ function useShownTextIds(thoughts: readonly Thought[], text: string): ReadonlySe
   }, [thoughts, text])
 }
 
-const ArrivedInputSection = memo(function ArrivedInputSection({ input, thoughts, text, embedded, authorName }: LiveInputSection & { embedded: boolean; authorName?: string }) {
+const ArrivedInputSection = memo(function ArrivedInputSection({ input, thoughts, text, embedded, remoteInputs }: LiveInputSection & { embedded: boolean; remoteInputs?: boolean }) {
   const shownBelow = useShownTextIds(thoughts, text)
   return <>
     <div className={embedded ? 'w-full' : 'w-[85%]'}>
@@ -133,7 +133,7 @@ const ArrivedInputSection = memo(function ArrivedInputSection({ input, thoughts,
       )}
       {text && <StreamingBubble content={text} isStreaming={false} thoughts={[]} textBlockVersion={input.textBlockVersion} />}
     </div>
-    <MessageRow message={input.message} hideBrowserLiveView hideTerminalOpen authorName={authorName} />
+    <MessageRow message={input.message} hideBrowserLiveView hideTerminalOpen remoteInputs={remoteInputs} />
   </>
 })
 
@@ -157,7 +157,7 @@ export function StreamingSection({
   openers,
   openerReveal,
   senderName,
-  authorName,
+  remoteInputs,
   apiRetry = null,
   onStop,
 }: StreamingSectionProps) {
@@ -191,7 +191,7 @@ export function StreamingSection({
   const shownBelow = useShownTextIds(replyThoughts, replyText)
   return (
     <div className={`animate-fade-in pb-4 ${className}`}>
-      {layout.sections.map(section => <ArrivedInputSection key={section.input.message.clientKey ?? section.input.message.id} {...section} embedded={embedded} authorName={authorName} />)}
+      {layout.sections.map(section => <ArrivedInputSection key={section.input.message.clientKey ?? section.input.message.id} {...section} embedded={embedded} remoteInputs={remoteInputs} />)}
       <div className={`${embedded ? 'w-full' : 'w-[85%]'} relative`}>
         {openers?.length ? (
           <ReplyOpeners senderName={senderName} openers={openers} reveal={openerReveal} />

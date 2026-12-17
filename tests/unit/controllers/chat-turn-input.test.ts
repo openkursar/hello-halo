@@ -6,6 +6,7 @@
 
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 
+vi.mock('../../../src/main/http/identity', () => ({ getLocalIdentity: () => ({ id: 'node-a', displayName: 'Operator A' }) }))
 const refs = vi.hoisted(() => ({ store: null as unknown, serviceReady: true }))
 vi.mock('../../../src/main/apps/team', () => ({ getTeamStore: () => refs.store, getTeamService: () => refs.serviceReady ? { participants: {} } : null }))
 
@@ -105,8 +106,12 @@ describe('human input to temporary members', () => {
     const currentFence = store.recipientFences.rotate(target)
     const conversationId = buildTeamSessionKey(target.appId, target.teamId, target.epochId)
     const result = toAppChatRequest(target.appId, { spaceId: 'space', conversationId, message: 'Continue the review.',
+      teamInputAuthor: { nodeId: 'forged', displayName: 'Not the operator' },
       teamContext: { ...target, requestId: 'stopped-request', recipientFence: oldFence } })
-    expect(result).toMatchObject({ ok: true, request: { humanInput: true, teamContext: { recipientFence: currentFence } } })
+    expect(result).toMatchObject({ ok: true, request: {
+      humanInput: true, teamContext: { recipientFence: currentFence },
+      teamInputAuthor: { nodeId: 'node-a', displayName: 'Operator A' },
+    } })
     if (!result.ok) throw new Error(result.error)
     expect(result.request.teamContext?.requestId).not.toBe('stopped-request')
     expect(result.request.teamContext?.requestId).toEqual(expect.any(String))

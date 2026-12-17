@@ -17,7 +17,7 @@ const { writeTrigger, livePreparation, announceLiveInputs, markInputsStopped } =
   writeTrigger: vi.fn(),
   markInputsStopped: vi.fn(),
   announceLiveInputs: vi.fn(),
-  livePreparation: { handler: undefined as undefined | ((text: string, images?: unknown[]) => unknown), identity: 'owner' },
+  livePreparation: { handler: undefined as undefined | ((text: string, images?: unknown[]) => unknown), identity: 'owner' as string | undefined },
 }))
 const { rounds, consumers } = vi.hoisted(() => ({
   rounds: new Set<string>(),
@@ -454,8 +454,11 @@ describe('live app-chat input preparation', () => {
   it('keeps original owner images when preparation replaces them with OCR instructions', () => {
     const send = vi.fn()
     liveTurn(CONVO, send)
+    const invalidate = vi.fn()
+    v2Sessions.get(CONVO).invalidateImageAttachments = invalidate
     livePreparation.handler = () => ({ text: 'read saved-image.png' })
     expect(injectIntoAppChat(CONVO, 'look', undefined, undefined, images)).toBe(true)
+    expect(invalidate).toHaveBeenCalledOnce()
     expect(send).toHaveBeenCalledWith('read saved-image.png')
     expect(writeTrigger).toHaveBeenCalledWith('look', images, undefined, undefined, undefined)
   })
@@ -513,6 +516,17 @@ describe('live app-chat input preparation', () => {
     liveTurn(CONVO, vi.fn())
     livePreparation.identity = 'owner'
     expect(appChatTurnServesOther(CONVO)).toBeUndefined()
+  })
+
+  it('returns the owner’s addition without injecting or queuing it when the turn identity is unknown', async () => {
+    const send = vi.fn()
+    liveTurn(CONVO, send)
+    livePreparation.identity = undefined
+    livePreparation.handler = vi.fn(text => ({ text }))
+    expect(await injectIntoAppChatWhenLive(CONVO, 'owner-only context')).toBe('refused')
+    expect(livePreparation.handler).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+    expect(writeTrigger).not.toHaveBeenCalled()
   })
 
   it('leaves images with the caller when live preparation cannot accept them', async () => {

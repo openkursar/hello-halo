@@ -247,7 +247,7 @@ export function describeModelVision(
 /**
  * Known reasoning model prefixes.
  *
- * OpenAI's reasoning family (o1, o3, o4-mini, gpt-5 thinking variants)
+ * OpenAI's reasoning family (o1/o3/o4 and GPT-5.x/GPT-6.x)
  * deprecates `max_tokens` and only accepts `max_completion_tokens`. Matching
  * these ids lets the OpenAI-compat router emit the right field and avoid an
  * upstream 400. Prefixes are matched with a token-boundary guard (see
@@ -257,8 +257,10 @@ export function describeModelVision(
 const REASONING_MODEL_PREFIXES: string[] = [
   // OpenAI reasoning family — rejects max_tokens, accepts max_completion_tokens
   'o1', 'o3', 'o4',
-  // GPT-5 thinking variants — same restriction
-  'gpt-5-thinking', 'gpt-5-reasoning'
+  // GPT-5.x / GPT-6.x and the `chat-latest` alias — same restriction. These
+  // normally reach OpenAI through /v1/responses, but a third-party gateway
+  // that follows OpenAI's model naming still needs the right token field.
+  'gpt-5', 'gpt-6', 'chat-latest'
 ]
 
 /**
@@ -277,4 +279,39 @@ export function isReasoningModelById(modelId: string | undefined | null): boolea
     const next = lower[prefix.length]
     return next === undefined || next === '-' || next === '.'
   })
+}
+
+/**
+ * Model families OpenAI serves only (or primarily) through the Responses API.
+ *
+ * GPT-5.x and GPT-6.x are Responses-first: their native host rejects several
+ * Chat Completions parameters (notably `reasoning_effort` combined with
+ * function tools), so when the configured endpoint belongs to api.openai.com
+ * we must address `/v1/responses` even if the user only supplied the common
+ * base URL (or the default `/v1/chat/completions`).
+ *
+ * Deliberately excludes GPT-4.x and older: those are Chat Completions models
+ * and are out of scope for this compatibility switch.
+ *
+ * Accepts a wire id or a proxy-prefixed id such as `openai/gpt-6.2-astra`.
+ */
+export function isResponsesApiModelById(modelId: string | undefined | null): boolean {
+  if (!modelId) return false
+  const lower = modelId.toLowerCase()
+  // Proxy prefixes (`openai/...`, `azure/...`) are not part of the model name.
+  const bare = lower.slice(lower.lastIndexOf('/') + 1)
+
+  const isFamily = (family: string): boolean => {
+    if (!bare.startsWith(family)) return false
+    const next = bare[family.length]
+    return next === undefined || next === '-' || next === '.'
+  }
+  if (isFamily('gpt-5') || isFamily('gpt-6')) return true
+
+  // Alias currently pointing at the GPT-5 generation on the native host.
+  if (bare.startsWith('chat-latest')) {
+    const next = bare['chat-latest'.length]
+    return next === undefined || next === '-' || next === '.'
+  }
+  return false
 }

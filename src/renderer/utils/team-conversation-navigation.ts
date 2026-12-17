@@ -1,14 +1,27 @@
 import { api } from '../api'
 import i18n from '../i18n'
 import { useAppStore } from '../stores/app.store'
+import { useCanvasStore } from '../stores/canvas.store'
+import { canvasLifecycle } from '../services/canvas-lifecycle'
+import { MOBILE_BREAKPOINT } from '../hooks/useIsMobile'
 import { useCollabMemberViewStore } from '../stores/collab-member-view.store'
-import { navigateToConversation } from './conversation-navigation'
+import { navigateToAppChat, navigateToConversation } from './conversation-navigation'
+import { isAppChatKey, nativeChatAppId } from '../../shared/apps/im-keys'
 import { useChatStore, type TeamChatTarget } from '../stores/chat.store'
 import { useNotificationStore } from '../stores/notification.store'
 import { useSpaceStore } from '../stores/space.store'
 import { useTeamChatHiddenStore } from '../stores/team-chat-hidden.store'
 import { teamTaskKey } from '../stores/team-chat-pins.store'
+import { requestCategoryReveal } from '../stores/conversation-categories.store'
 import type { TeamDetail } from '../../shared/apps/team-types'
+
+const mobileLayout = () => typeof window !== 'undefined' && window.innerWidth < MOBILE_BREAKPOINT
+
+function revealConversation(spaceId: string) {
+  const canvas = useCanvasStore.getState()
+  if (canvas.isMaximized) canvas.setMaximized(false)
+  if (mobileLayout()) canvasLifecycle.collapseInSpace(spaceId)
+}
 
 /** Opens a task on the homepage; false when its space is not on this computer. */
 function tryOpenTeamConversation(spaceId: string, target: TeamChatTarget): boolean {
@@ -21,6 +34,7 @@ function tryOpenTeamConversation(spaceId: string, target: TeamChatTarget): boole
     return false
   }
   if (target.epochId) useTeamChatHiddenStore.getState().restore(spaceId, teamTaskKey(target.teamId, target.epochId))
+  revealConversation(spaceId)
   useChatStore.getState().selectTeamConversation(spaceId, target)
   spaces.setCurrentSpace(space)
   useAppStore.getState().navigate('space')
@@ -78,13 +92,15 @@ export async function openTeamWork(target: TeamWorkTarget, loaded?: TeamDetail):
     if (detail.team.ephemeral) return openCollabWork(detail, target)
     const spaceId = localTeamSpace(detail)
     if (!spaceId) return false
-    return tryOpenTeamConversation(spaceId, {
+    const opened = tryOpenTeamConversation(spaceId, {
       teamId: target.teamId,
       epochId: target.epochId,
       teamName: detail.team.name,
       ...(target.appId ? { appId: target.appId } : {}),
       ...(target.decisionEntryId ? { entryId: target.decisionEntryId, decision: true, revealSeq: Date.now() } : {}),
     })
+    if (opened) requestCategoryReveal(spaceId, teamTaskKey(target.teamId, target.epochId))
+    return opened
   } catch (error) {
     console.warn('[TeamNavigation] Team task could not be opened on the homepage', { teamId: target.teamId, epochId: target.epochId, error })
     return false
@@ -96,18 +112,28 @@ export async function openTeamWork(target: TeamWorkTarget, loaded?: TeamDetail):
  * that conversation, on the member who asked or reported, at their question when
  * there is one. False when that conversation is not on this computer.
  */
-export function openCollabWork(detail: TeamDetail, target: Pick<TeamWorkTarget, 'appId' | 'decisionEntryId'>): boolean {
+export function openCollabWork(detail: TeamDetail, target: TeamWorkTarget): boolean {
   const conversationId = detail.team.coordinatorConversationId
   const spaceId = detail.team.owningSpaceId
   if (!conversationId || !spaceId) return false
   const spaces = useSpaceStore.getState()
-  if (spaces.haloSpace?.id !== spaceId && !spaces.spaces.some(space => space.id === spaceId)) return false
-  const member = target.appId && detail.roster.some(row => row.appId === target.appId) ? target.appId : null
+  if (spaces.currentSpace?.id !== spaceId && spaces.haloSpace?.id !== spaceId && !spaces.spaces.some(space => space.id === spaceId)) return false
+  const owner = nativeChatAppId(conversationId)
+  if (!owner && isAppChatKey(conversationId)) {
+    console.warn('[TeamNavigation] Collaboration source is not a homepage chat', { teamId: target.teamId, epochId: target.epochId })
+    return false
+  }
+  // Temporary members belong to the task, not the team's permanent roster.
+  const question = detail.pendingEscalations?.find(entry => entry.epochId === target.epochId && entry.appId === target.appId &&
+    (!target.decisionEntryId || entry.entryId === target.decisionEntryId))
+  const member = question?.appId ?? detail.roster.find(row => row.appId === target.appId)?.appId
   if (member) {
     useCollabMemberViewStore.getState().open(conversationId, member,
       target.decisionEntryId ? { entryId: target.decisionEntryId, seq: Date.now() } : undefined)
   } else useCollabMemberViewStore.getState().close()
-  navigateToConversation(spaceId, conversationId)
+  revealConversation(spaceId)
+  if (owner) navigateToAppChat(spaceId, owner, conversationId)
+  else navigateToConversation(spaceId, conversationId)
   return true
 }
 
@@ -133,6 +159,8 @@ export async function openTeamTask(target: { teamId: string; epochId: string; sp
 /** Whether this task is the conversation on screen right now. */
 export function isViewingTeamTask(teamId: string, epochId: string): boolean {
   if (useAppStore.getState().view !== 'space') return false
+  const canvas = useCanvasStore.getState()
+  if (canvas.isMaximized || (canvas.isOpen && mobileLayout())) return false
   const chat = useChatStore.getState()
   const selected = chat.spaceStates.get(chat.currentSpaceId ?? '')?.selectedTeamChat
   return selected?.teamId === teamId && selected.epochId === epochId

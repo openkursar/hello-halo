@@ -99,7 +99,7 @@ describe('sendMessage / injectMessage', () => {
 
   it('injects text, references or both, never nothing', () => {
     expect(injectMessage({ conversationId: 'c', message: '', references: [reference] })).toEqual({ success: true })
-    expect(m.injectMessage).toHaveBeenCalledWith('c', '', [reference], undefined)
+    expect(m.injectMessage).toHaveBeenCalledWith('c', '', [reference], undefined, undefined)
     expect(injectMessage({ conversationId: 'c', message: '  ' }).success).toBe(false)
     expect(injectMessage({ conversationId: 'c', message: 'x', references: [{}] }).success).toBe(false)
   })
@@ -107,10 +107,20 @@ describe('sendMessage / injectMessage', () => {
   it('accepts image-only input and rejects malformed attachments without fallback', () => {
     const images = [{ id: 'image', type: 'image', mediaType: 'image/png', data: 'aGVsbG8=' }]
     expect(injectMessage({ conversationId: 'c', message: '', images })).toEqual({ success: true })
-    expect(m.injectMessage).toHaveBeenCalledWith('c', '', undefined, images)
+    expect(m.injectMessage).toHaveBeenCalledWith('c', '', undefined, images, undefined)
     m.injectMessage.mockClear()
     expect(injectMessage({ conversationId: 'c', message: 'text', images: [{}] }))
       .toMatchObject({ success: false, data: { retryable: false } })
+    expect(m.injectMessage).not.toHaveBeenCalled()
+  })
+
+  it('bounds live images by the whole batch, ignoring client size hints and refusing a text-only fallback', () => {
+    const image = { id: 'img', type: 'image', mediaType: 'image/png', data: 'AAAA'.repeat(1024 * 1024), size: 1 }
+    m.injectMessage.mockClear()
+    for (const images of [Array(7).fill(image), Array(11).fill({ ...image, data: 'AAAA' })]) {
+      expect(injectMessage({ conversationId: 'c', message: 'text', images }))
+        .toMatchObject({ success: false, error: expect.stringContaining('20 MB'), data: { retryable: false } })
+    }
     expect(m.injectMessage).not.toHaveBeenCalled()
   })
 

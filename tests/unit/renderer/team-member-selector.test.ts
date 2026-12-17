@@ -200,10 +200,16 @@ describe('task member navigation', () => {
     const locked = renderToStaticMarkup(createElement(LockedComposer, { reason: 'Only Taylor can send messages.', roomy: true }))
     expect(locked).toContain('Only Taylor can send messages.')
     expect(locked).toContain('role="status"')
-    expect(locked).toContain('aria-disabled="true"')
+    expect(locked).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Send message"/)
     expect(locked).toContain('max-w-chat')
-    expect(locked).not.toContain('<button')
-    expect(renderToStaticMarkup(createElement(LockedComposer, { reason: 'x', roomy: false, onStop: vi.fn() }))).toContain('Stop generation')  })
+    const working = renderToStaticMarkup(createElement(LockedComposer, {
+      reason: 'x', roomy: false, onStop: vi.fn(), action: createElement('button', { type: 'button' }, 'Return'),
+    }))
+    expect(working).not.toContain('aria-disabled="true"')
+    expect(working).toContain('Stop generation')
+    expect(working).toContain('Return')
+    expect(working.match(/disabled=""/g)).toHaveLength(1)
+  })
   it('lets replies of a local member open their file changes in the canvas, but not a remote member\'s', () => {
     const chat = readFileSync(new URL('../../../src/renderer/components/team/TeamSessionChat.tsx', import.meta.url), 'utf8')
     expect(chat).toContain('!isRemote && spaceId && epochId ? { spaceId, conversationId } : null')

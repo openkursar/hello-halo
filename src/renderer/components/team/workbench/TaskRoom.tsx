@@ -10,6 +10,7 @@ import { useTeamViewPrefsStore } from '../../../stores/team-view-prefs.store'
 import { useTranslation } from '../../../i18n'
 import { TeamSessionChat } from '../TeamSessionChat'
 import { TeamTurnView } from '../../chat/TeamTurnNotice'
+import { TeamInputViewer } from '../../chat/MessageRow'
 import { useTaskDecisions } from './useTaskDecisions'
 import { decisionHasReceipt, isTeamBackgroundTurn } from './model'
 import type { TaskBoardState } from './useTaskBoard'
@@ -47,8 +48,8 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
   const setDefault = useTeamViewPrefsStore(s => s.setDefaultMember)
   const appId = selectedAppId && !parseSpaceCoordinatorAppId(selectedAppId) ? selectedAppId : null
   const member = detail.roster.find(m => m.appId === appId)
-  // Another person's member: what is said to it in its chat is said by its owner.
-  const authorName = member?.sameMachine === false ? member.owner ?? undefined : undefined
+  // A remote transcript doesn't establish who wrote its input messages.
+  const remoteInputs = member?.sameMachine === false
   const presence = useMemberPresence(detail.team.id, appId ?? '')
   const epochId = task?.epochId ?? null
   const [renaming, setRenaming] = useState(false)
@@ -123,10 +124,21 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
     setRevealActivity({ appId: targetAppId, activityId })
     onSelectMember(target)
   }
+  const memberDecisions = decisions.filter(entry => entry.appId === appId || !ids.includes(entry.appId))
+  // Streaming text does not change history. Keep its decision list stable until a receipt moves a card into the live reply.
+  let shownDecisions = memberDecisions
+  const timelineDecisions = (thoughts: import('../../../types').Thought[]) => {
+    if (!memberDecisions.length || !thoughts.length) return memberDecisions
+    const next = memberDecisions.filter(entry => !decisionHasReceipt(entry, thoughts))
+    if (next.length !== shownDecisions.length || next.some((entry, i) => entry !== shownDecisions[i])) shownDecisions = next
+    return shownDecisions
+  }
+  const clearDecision = () => setFocusedDecision(null)
+  const answered = (entry: (typeof decisions)[number]) => { decisionHistory.answered(entry); refresh() }
   const timeline = (messages: import('../../../types').Message[], liveThoughts: import('../../../types').Thought[] = [], endingShownBelow?: string) => <>
-    <TaskConversation liveReply={homepageConversation ? senderShown => execution(messages, senderShown) : undefined}
-      onOpenMember={homepageConversation ? openMember : undefined} revealActivity={revealActivity?.appId === appId ? revealActivity.activityId : null} onActivityRevealed={clearReveal} homepageConversation={homepageConversation} authorName={authorName} endingShownBelow={endingShownBelow} readonly={blocked || !!returnToMain || !!viewOnly || !!task?.readonly || !appId || !ids.includes(appId)} messages={messages} activities={boardState.activities} epochId={epochId} appId={appId ?? undefined} detail={detail} showEmpty={!!appId && !!epochId && !boardState.failed && !!boardState.board} working={busy || generating} onActivity={onActivity}
-      taskCompleted={!!task?.completed} emptyActions={emptyActions} onHumanConversation={rememberConversation} focusDecision={focusedDecision} onDecisionFocused={() => setFocusedDecision(null)} decisions={decisions.filter(entry => (entry.appId === appId || !ids.includes(entry.appId)) && !decisionHasReceipt(entry, liveThoughts))} onAnswered={entry => { decisionHistory.answered(entry); refresh() }} />
+    <TaskConversation liveReply={homepageConversation ? execution : undefined}
+      onOpenMember={homepageConversation ? openMember : undefined} revealActivity={revealActivity?.appId === appId ? revealActivity.activityId : null} onActivityRevealed={clearReveal} homepageConversation={homepageConversation} remoteInputs={remoteInputs} endingShownBelow={endingShownBelow} readonly={blocked || !!returnToMain || !!viewOnly || !!task?.readonly || !appId || !ids.includes(appId)} messages={messages} activities={boardState.activities} epochId={epochId} appId={appId ?? undefined} detail={detail} showEmpty={!!appId && !!epochId && !boardState.failed && !!boardState.board} working={busy || generating} onActivity={onActivity}
+      taskCompleted={!!task?.completed} emptyActions={emptyActions} onHumanConversation={rememberConversation} focusDecision={focusedDecision} onDecisionFocused={clearDecision} decisions={timelineDecisions(liveThoughts)} onAnswered={answered} />
     {!homepageConversation && execution(messages)}
   </>
   const memberLabel = member ? <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" title={member.memberName}>
@@ -164,7 +176,7 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
   const memberName = member?.memberName
   const localLimit = member?.sameMachine === true
   const turnView = useMemo(() => memberName ? { name: memberName, local: localLimit } : null, [memberName, localLimit])
-  return <TeamTurnView.Provider value={turnView}><section className="flex h-full min-h-0 min-w-0 flex-col" aria-label={homepageConversation ? t('Conversation') : t('Task room')}>
+  return <TeamInputViewer.Provider value={detail.viewerNodeId}><TeamTurnView.Provider value={turnView}><section className="flex h-full min-h-0 min-w-0 flex-col" aria-label={homepageConversation ? t('Conversation') : t('Task room')}>
     {!homepageConversation && <header className="flex min-h-14 shrink-0 items-center gap-2 border-b border-border px-4 py-2">
       {renaming ? <form className="flex min-w-0 flex-1 items-center gap-2" onSubmit={event => { event.preventDefault(); void saveTitle() }}>
         <input autoFocus aria-label={t('Task title')} maxLength={200} value={title} onChange={event => setTitle(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); setRenaming(false); setRenameError(false) } }} className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 text-sm" />
@@ -195,7 +207,7 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
       draftKey={`${detail.team.id}:${task?.workItemId ?? epochId ?? 'draft'}:${appId}`}
       ensureEpochId={epochId ? undefined : ensureEpoch} toolbarSlot={homepageConversation ? undefined : picker} composerAdjacentSlot={homepageConversation ? picker : undefined}
       topSlot={viewOnly?.header} senderName={homepageConversation ? member.memberName : undefined}
-      authorName={authorName}
+      remoteInputs={remoteInputs}
       placeholder={homepageConversation ? t('Message {{name}}…', { name: member.memberName }) : undefined}
       aboveInput={reminder} renderMessages={timeline}
       renderAfterStreaming={thoughts => {
@@ -206,5 +218,5 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
       emptyTitle={homepageConversation || task ? t('No messages yet') : t('What would you like the team to do?')}
       emptyHint={task ? undefined : homepageConversation ? t('Tell the team what you need. Send it and the task begins.') : t('Send your first message to create a task. Your digital human will coordinate with the team.')}
     /></ConversationReferenceScope> : <><div className="min-h-0 flex-1 overflow-y-auto p-4">{viewOnly?.header}{timeline([])}<p className="mt-6 text-center text-sm text-muted-foreground">{task && !boardState.board && !boardState.failed ? t('Loading task…') : t('Bring one of your digital humans into this team to start talking.')}</p></div>{homepageConversation && !viewOnly && <div className="shrink-0 px-6 pb-[18px]"><div className="mx-auto max-w-chat">{picker}</div></div>}</>}
-  </section></TeamTurnView.Provider>
+  </section></TeamTurnView.Provider></TeamInputViewer.Provider>
 }

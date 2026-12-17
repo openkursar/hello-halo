@@ -40,6 +40,18 @@ export type AppStatus = 'active' | 'paused' | 'error' | 'needs_login' | 'waiting
  */
 export type RunOutcome = 'useful' | 'noop' | 'error' | 'skipped'
 
+export interface AppChatSendReceipt {
+  conversationId: string
+  correlationId?: string
+}
+
+export interface AppChatWithdrawRequest {
+  appId: string
+  conversationId: string
+  message: string
+  correlationId?: string
+}
+
 export interface AppChatInjectRequest {
   appId: string
   conversationId: string

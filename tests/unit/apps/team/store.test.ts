@@ -237,7 +237,7 @@ describe('TeamStore', () => {
     describe('mine scope', () => {
       const NOW = 10 * 24 * 3600_000
       const WEEK = 7 * 24 * 3600_000
-      const scope = (overrides?: Partial<NativeTaskScope>): NativeTaskScope => ({ viewer: 'me', involvedSince: NOW - WEEK, attentionEpochIds: [], ...overrides })
+      const scope = (overrides?: Partial<NativeTaskScope>): NativeTaskScope => ({ viewer: 'me', involvedSince: NOW - WEEK, attentionEpochIds: [], involvedAppIds: ['mine-app'], ...overrides })
       const task = (id: string, createdBy: string | null, lastActivityAt: number, teamId = 'team-1') =>
         store.insertEpoch(makeEpoch({
           id, teamId, chatKey: `native:${id}`, lifecycle: 'conversation', startedAt: lastActivityAt, lastActivityAt,
@@ -296,6 +296,40 @@ describe('TeamStore', () => {
         const rows = store.listNativeTaskEpochs(SPACE_A, ['mine-app'], 5, undefined, ['theirs'])
         expect(rows.map(row => row.id)).toEqual(['theirs'])
       })
+
+      it('counts a reply by the viewer\u2019s digital human kept in another space, within teams this space lists', () => {
+        // A joined team this space lists through 'here-app'; only 'away-app', kept
+        // in another space, replied in the task.
+        store.insertTeam(makeTeam({ id: 'joined', name: 'Joined', owningSpaceId: 'office', hostNodeId: 'host' }))
+        store.addMember(makeMember({ teamId: 'joined', appId: 'here-app', memberName: 'here', origin: 'remote', ownerNodeId: 'SELF' }))
+        store.addMember(makeMember({ teamId: 'joined', appId: 'away-app', memberName: 'away', origin: 'remote', ownerNodeId: 'SELF' }))
+        task('replied', 'someone', NOW, 'joined')
+        store.insertActivity({ id: 'r1', teamId: 'joined', epochId: 'replied', kind: 'reply', actorAppId: 'away-app', targetAppId: 'their-app', subject: 's', body: 'b', refId: null, correlationId: null, status: 'ok', createdAt: NOW })
+        const listed = (involvedAppIds: string[]) => store.listNativeTaskEpochs(SPACE_B, ['here-app'], 20, undefined, undefined, scope({ involvedAppIds })).map(row => row.id)
+        expect(listed(['here-app'])).toEqual([])
+        expect(listed(['here-app', 'away-app'])).toEqual(['replied'])
+        // A space with none of the team's members still does not list the team.
+        expect(store.listNativeTaskEpochs(SPACE_B, ['unrelated'], 20, undefined, undefined, scope({ involvedAppIds: ['unrelated', 'away-app'] }))).toEqual([])
+      })
+    })
+
+    it('reads which of the given digital humans took part in each task, latest first', () => {
+      store.insertTeam(makeTeam())
+      for (const id of ['e1', 'e2']) store.insertEpoch(makeEpoch({ id, chatKey: `native:${id}`, lifecycle: 'conversation', startedAt: 1 }), 'event')
+      const act = (id: string, epochId: string, actorAppId: string, targetAppId: string | null, createdAt: number) =>
+        store.insertActivity({ id, teamId: 'team-1', epochId, kind: 'reply', actorAppId, targetAppId, subject: 's', body: 'b', refId: null, correlationId: null, status: 'ok', createdAt })
+      act('x1', 'e1', 'a', 'other', 10)
+      act('x2', 'e1', 'other', 'b', 30)
+      act('x3', 'e1', 'a', 'other', 20)
+      act('x4', 'e2', 'other', 'zzz', 40)
+      store.insertTask(makeTask({ id: 'bt', epochId: 'e2', assigneeAppId: 'b', createdByAppId: 'other' }))
+      const rows = store.listNativeTaskParticipation('team-1', ['e1', 'e2'], ['a', 'b'])
+      expect(rows.filter(row => row.epochId === 'e1')).toEqual([
+        { epochId: 'e1', appId: 'b', lastAt: 30 },
+        { epochId: 'e1', appId: 'a', lastAt: 20 },
+      ])
+      expect(rows.filter(row => row.epochId === 'e2').map(row => row.appId)).toEqual(['b'])
+      expect(store.listNativeTaskParticipation('team-1', ['e1'], [])).toEqual([])
     })
   })
 
@@ -795,6 +829,22 @@ describe('TeamStore', () => {
       expect(store.getEpochById('epoch-1')!.firstHumanTurnAt).toBe(4000)
       store.upsertEpoch({ ...stamped, id: 'replica', firstHumanTurnAt: 7000 })
       expect(store.getEpochById('replica')!.firstHumanTurnAt).toBe(7000)
+    })
+
+    it.each([-1000, 1000])('replicates a late rename without reopening manually ended work (clock offset %i)', offset => {
+      store.insertTeam(makeTeam())
+      store.insertEpoch(makeEpoch())
+      const open = store.getEpochById('epoch-1')!
+      store.updateWorkItem(open.id, { status: 'completed', endedBy: 'owner' })
+      store.endEpoch(open.id, 300, 'ended', 'Stopped here')
+      const updatedAt = store.getEpochById(open.id)!.workItem!.updatedAt + offset
+      const renamed = { ...open, title: 'New title', workItem: { ...open.workItem!, title: 'New title', updatedAt } }
+      const canonical = store.applyMemberEpoch(renamed, false)
+      expect(canonical).toMatchObject({ endedAt: 300, endReason: 'ended', summary: 'Stopped here',
+        workItem: { title: 'New title', status: 'completed', endedBy: 'owner' } })
+      expect(canonical.workItem!.updatedAt).toBeGreaterThanOrEqual(updatedAt)
+      const resumed = { ...renamed, workItem: { ...renamed.workItem, updatedAt: canonical.workItem!.updatedAt + 1 } }
+      expect(store.applyMemberEpoch(resumed, true)).toMatchObject({ endReason: null, workItem: { status: 'open', endedBy: null } })
     })
 
     it('cannot revive cleared context with a delayed replica but accepts explicit completed-task resume', () => {

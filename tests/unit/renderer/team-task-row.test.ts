@@ -74,12 +74,22 @@ describe('task row', () => {
 
   it('leads with a check once done, a still blue dot while running and a dot otherwise', () => {
     expect(row({ completed: true })).toContain('data-done=""')
+    // The team answered and went quiet with nothing left open: done, as the homepage calls it.
+    expect(row({})).toContain('data-done=""')
     const running = row({ active: true })
     expect(running).toContain('bg-primary')
     expect(running).not.toContain('animate-')
-    const idle = row({})
+    const idle = row({ lastActivityAt: 1 })
     expect(idle).not.toContain('bg-primary')
     expect(idle).not.toContain('<svg')
+  })
+
+  it('distinguishes abandoned subtasks from work waiting on another person', () => {
+    const stalled = row({ subtasks: { done: 1, open: 2 } })
+    expect(stalled).toContain('2 subtasks left')
+    const waiting = row({ waitingMemberAppIds: ['a'] })
+    expect(waiting).toMatch(/waiting for a confirmation|Waiting for someone/)
+    expect(waiting).not.toContain('data-done')
   })
 
   it('tells work a person ended apart from finished work, and names who ended it', () => {

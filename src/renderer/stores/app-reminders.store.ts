@@ -16,19 +16,35 @@ const EMPTY: ConversationReminderView[] = []
 
 interface AppRemindersState {
   byApp: Record<string, ConversationReminderView[]>
-  load: (appId: string) => Promise<void>
+  load: (appId: string) => Promise<ConversationReminderView[] | null>
   cancel: (appId: string, reminderId: string) => Promise<boolean>
 }
 
-const requested = new Set<string>()
-let subscribed = false
+interface ReminderReader {
+  count: number
+  timer?: ReturnType<typeof setTimeout>
+  release?: ReturnType<typeof setTimeout>
+  revision: number
+}
+
+const readers = new Map<string, ReminderReader>()
+let unsubscribe: (() => void) | undefined
 
 export const useAppRemindersStore = create<AppRemindersState>((set, get) => ({
   byApp: {},
   load: async (appId) => {
-    const res = await api.appListReminders(appId)
-    if (!res.success) return
-    set(state => ({ byApp: { ...state.byApp, [appId]: res.data ?? [] } }))
+    const owner = readers.get(appId)
+    const revision = owner && ++owner.revision
+    try {
+      const res = await api.appListReminders(appId)
+      if (!res.success) throw new Error('Reminder list unavailable')
+      const reminders = res.data ?? []
+      if (owner && readers.get(appId) === owner && owner.revision === revision) set(state => ({ byApp: { ...state.byApp, [appId]: reminders } }))
+      return reminders
+    } catch {
+      console.warn('[AppReminders] Could not refresh reminders', { appId })
+      return null
+    }
   },
   cancel: async (appId, reminderId) => {
     const res = await api.appCancelReminder(appId, reminderId)
@@ -38,25 +54,47 @@ export const useAppRemindersStore = create<AppRemindersState>((set, get) => ({
 }))
 
 /** Read a digital human's reminders once, and again whenever one of its sessions moves. */
-export function ensureAppReminders(appId: string): void {
-  if (!subscribed) {
-    subscribed = true
-    const timers = new Map<string, ReturnType<typeof setTimeout>>()
-    api.onImSessionUpdated?.(data => {
-      const appId = (data as { appId?: string } | null)?.appId
-      if (!appId || !requested.has(appId) || timers.has(appId)) return
-      timers.set(appId, setTimeout(() => { timers.delete(appId); void useAppRemindersStore.getState().load(appId) }, 400))
+function retainReminders(appId: string): () => void {
+  if (!readers.size) {
+    unsubscribe = api.onImSessionUpdated?.(data => {
+      const id = (data as { appId?: string } | null)?.appId
+      if (!id) return
+      const reader = readers.get(id)
+      if (!reader || reader.timer) return
+      reader.timer = setTimeout(() => {
+        reader.timer = undefined
+        void useAppRemindersStore.getState().load(id)
+      }, 400)
     })
   }
-  if (requested.has(appId)) return
-  requested.add(appId)
-  void useAppRemindersStore.getState().load(appId)
+  const reader: ReminderReader = readers.get(appId) ?? { count: 0, revision: 0 }
+  readers.set(appId, reader)
+  clearTimeout(reader.release)
+  reader.release = undefined
+  reader.count++
+  if (!reader.revision) void useAppRemindersStore.getState().load(appId)
+  return () => {
+    if (--reader.count) return
+    // A virtualized row may remount immediately when scrolling back across the boundary.
+    const release = () => {
+      clearTimeout(reader.timer)
+      readers.delete(appId)
+      if (!readers.size) { unsubscribe?.(); unsubscribe = undefined }
+      useAppRemindersStore.setState(state => {
+        if (!(appId in state.byApp)) return state
+        const { [appId]: _removed, ...byApp } = state.byApp
+        return { byApp }
+      })
+    }
+    if (readers.size > 32) release()
+    else reader.release = setTimeout(release, 800)
+  }
 }
 
 /** The reminders standing in one conversation of a digital human. */
 export function useConversationReminders(appId: string | null | undefined, conversationId: string | null | undefined): ConversationReminderView[] {
   const all = useAppRemindersStore(state => (appId ? state.byApp[appId] : undefined) ?? EMPTY)
-  useEffect(() => { if (appId) ensureAppReminders(appId) }, [appId])
+  useEffect(() => appId ? retainReminders(appId) : undefined, [appId])
   return useMemo(() => !conversationId || all === EMPTY ? EMPTY
     : all.filter(reminder => reminder.conversationId === conversationId && reminder.nextAt !== null), [all, conversationId])
 }

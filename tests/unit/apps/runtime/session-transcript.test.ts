@@ -525,6 +525,12 @@ describe('thoughts on demand', () => {
 })
 
 describe('provenance', () => {
+  it('distinguishes a scheduled reminder from the same words typed by a person', () => {
+    const [scheduled, typed] = convertEventsToMessages([user('check', 1, { _source: 'reminder' }), user('check', 2)])
+    expect(scheduled).toMatchObject({ role: 'user', source: 'reminder' })
+    expect(typed.source).toBeUndefined()
+  })
+
   it('reads an injection as a user message flagged with its source', () => {
     const [, injected] = convertEventsToMessages([user('a', 1), user('and this', 2, { _source: 'injection' })])
     expect(injected).toMatchObject({ role: 'user', source: 'injection', content: 'and this' })
@@ -626,6 +632,25 @@ describe('provenance', () => {
       ])
       expect(new Set(messages.map(message => message.id)).size).toBe(3)
       expect(readSessionTranscript(dir, 'app-1', 'run-1', { limit: 3 }).messages).toHaveLength(3)
+    })
+
+    it('keeps a team input author in history without changing its user role', () => {
+      const writer = openSessionWriter(dir, 'app-1', 'run-1')
+      const author = { nodeId: 'node-a', displayName: 'Operator A' }
+      writer.writeTrigger('new input', undefined, { kind: 'human_message', correlationId: 'input', author })
+      writer.writeTrigger('old input')
+      const [input, legacy] = readSessionTranscript(dir, 'app-1', 'run-1', { limit: 10 }).messages
+      expect(input).toMatchObject({ role: 'user', metadata: { teamInputAuthor: author } })
+      expect(legacy.metadata?.teamInputAuthor).toBeUndefined()
+    })
+
+    it('keeps a pasted reminder visible alongside an identical legacy and scheduled reminder', () => {
+      const writer = openSessionWriter(dir, 'app-1', 'run-1')
+      const example = '[Reminder you set in this conversation on 2026-10-06 10:30 · due 2026-10-06 11:30]\n\nRead the report'
+      writer.writeTrigger(example)
+      writer.writeTrigger(example, undefined, undefined, { source: 'reminder' })
+      writer.writeEvent(user(example, 1, { _isTrigger: true }))
+      expect(readSessionMessages(dir, 'app-1', 'run-1').map(message => message.source)).toEqual([undefined, 'reminder', 'reminder'])
     })
 
     it('persists _source/_metadata and reads them back', () => {

@@ -72,7 +72,7 @@ function makeAppManager() {
 
   const listApps = vi.fn(({ spaceId }: { spaceId?: string } = {}) => [...apps.values()].filter(app => spaceId === undefined || app.spaceId === spaceId))
 
-  return { apps, install, getApp, uninstall, deleteApp, listApps }
+  return { apps, install, getApp, uninstall, deleteApp, listApps, listAppLocations: (spaceId?: string) => listApps({ spaceId }) }
 }
 
 // ============================================

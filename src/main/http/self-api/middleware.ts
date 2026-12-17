@@ -17,7 +17,7 @@ import type { NextFunction, Request, Response } from 'express'
 import { API_REF_GROUP_IDS } from '../../services/api-ref/groups'
 import { getApiRefPath } from '../../services/api-ref/resource-path'
 import { classify } from './scope'
-import { resolveSelfApiToken } from './token-store'
+import { resolveSelfApiCaller } from './token-store'
 import { resolveSelfApiGrant, SELF_API_GRANT_PREFIX } from './grant-store'
 
 const BEARER_PATTERN = /^Bearer\s+(\S.*)$/i
@@ -151,6 +151,7 @@ export function selfApiErrorHandler(
 export function selfApiAuthMiddleware(req: Request, res: Response, next: NextFunction): void {
   const token = extractToken(req)
   const isGrant = token?.startsWith(SELF_API_GRANT_PREFIX) ?? false
+  const caller = token && !isGrant ? resolveSelfApiCaller(token) : null
   if (isGrant) {
     const result = resolveSelfApiGrant(token!, req.method, requestTarget(req))
     if (result.decision !== 'allowed') {
@@ -161,7 +162,7 @@ export function selfApiAuthMiddleware(req: Request, res: Response, next: NextFun
       ))
       return
     }
-  } else if (!token || !resolveSelfApiToken(token)) {
+  } else if (!caller) {
     res.status(401).json(unauthorizedBody())
     return
   }
@@ -205,6 +206,7 @@ export function selfApiAuthMiddleware(req: Request, res: Response, next: NextFun
     return
   }
 
-  // Regular tokens remain space-independent; grants add only their literal action bound.
+  // This attests the caller, not their permission to act in any team.
+  if (caller?.appId) res.locals.selfApiAppId = caller.appId
   next()
 }

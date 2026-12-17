@@ -23,6 +23,7 @@ const env = vi.hoisted(() => {
 })
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
+  useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
   useState: (value: any) => env.mount.state(value),
   useRef: (value: any) => env.mount.ref(value),
   useMemo: (compute: any) => compute(),
@@ -32,6 +33,7 @@ vi.mock('react', async original => ({
 }))
 vi.mock('zustand/react/shallow', () => ({ useShallow: (select: any) => select }))
 vi.mock('../../../src/renderer/api', () => ({ api: {} }))
+vi.mock('../../../src/renderer/utils/team-conversation-navigation', () => ({ openTeamConversation: vi.fn() }))
 vi.mock('../../../src/renderer/i18n', () => ({ useTranslation: () => ({ t: (text: string) => text }) }))
 vi.mock('../../../src/renderer/stores/team-chat-seen.store', async original => ({ ...await original<typeof import('../../../src/renderer/stores/team-chat-seen.store')>(), useTeamChatSeenStore: (select: any) => select({ seen: {}, since: 1000, markSeen: () => {} }) }))
 vi.mock('../../../src/renderer/stores/apps-page.store', () => ({ useAppsPageStore: { getState: () => ({ setShowInstallDialog: () => {} }) } }))
@@ -52,7 +54,7 @@ vi.mock('../../../src/renderer/stores/conversation-list-prefs.store', async orig
 vi.mock('../../../src/renderer/hooks/useAppChatConversationRows', () => ({ useAppChatConversationRows: () => env.rows }))
 vi.mock('../../../src/renderer/hooks/useTeamConversationRows', async original => ({
   ...await original<typeof import('../../../src/renderer/hooks/useTeamConversationRows')>(),
-  useTeamConversationRows: () => ({ tasks: env.team.tasks, teams: env.team.teams, pins: [], hidden: {}, error: false, cursor: null, loadMore: () => {}, refresh: () => {} }),
+  useTeamConversationRows: () => ({ tasks: env.team.tasks, pageKeys: new Set(env.team.tasks.map(t => `team:${t.teamId}:${t.epochId}`)), teams: env.team.teams, pins: [], hidden: {}, error: false, cursor: null, loadMore: () => {}, refresh: () => {} }),
 }))
 vi.mock('../../../src/renderer/components/apps/AutomationAvatar', () => ({ AutomationAvatar: () => null }))
 vi.mock('../../../src/renderer/services/home-telemetry', () => ({ markEntry: vi.fn(), trackHome: vi.fn(), trackNavigate: vi.fn() }))
@@ -62,6 +64,8 @@ vi.mock('../../../src/renderer/utils/people-navigation', () => ({ openPersonActi
 import { ConversationList } from '../../../src/renderer/components/chat/ConversationList'
 import { planReveal, STICKY_HEADING_PX } from '../../../src/renderer/components/chat/conversation-list-reveal'
 import { useConversationListPrefs } from '../../../src/renderer/stores/conversation-list-prefs.store'
+import { getCategories, requestCategoryReveal, saveCategories, setCategoryScope } from '../../../src/renderer/stores/conversation-categories.store'
+import { planMove } from '../../../src/renderer/components/chat/conversation-category-model'
 
 /** One mounted list: its hook state lives here, and its effects run after each render. */
 class Mount {
@@ -121,7 +125,7 @@ function nodes(tree: any): any[] { if (!tree || typeof tree !== 'object') return
 
 const ROW = 32
 /** Keys of the rows the list draws, in order. */
-const drawnKeys = (tree: any): string[] => nodes(tree).filter(node => node.props?.['data-row-key']).map(node => node.props['data-row-key'])
+const drawnKeys = (tree: any): string[] => nodes(tree).map(node => node.props?.['data-row-key'] ?? node.props?.rowKey).filter(Boolean)
 
 /**
  * A stand-in for the scrolling column: `height` px tall, its rows 32px each
@@ -194,10 +198,56 @@ beforeEach(() => {
 
 afterEach(() => { vi.unstubAllGlobals() })
 
+describe('revealing a category', () => {
+  afterEach(() => setCategoryScope(''))
+
+  it('keeps an open conversation folded after a move and reveals it again on each explicit jump', () => {
+    setCategoryScope('folded')
+    const mount = new Mount()
+    attach(mount.settle(), 160)
+    mount.settle()
+    const initial = getCategories('s1')
+    const groups = Array.from({ length: 7 }, (_, i) => ({ id: `g${i}`, name: `Group ${i}` }))
+    const move = planMove({ ...initial, groups, open: { g6: false } }, [{ kind: 'chat', conversationId: 'c00' }], 'g6')!
+    expect(saveCategories('s1', initial, move.next)).toBe(true)
+    expect(drawnKeys(mount.settle())).not.toContain('c00')
+    for (let i = 0; i < 2; i++) {
+      const section = nodes(mount.settle()).find(node => node.props?.section === 'categories')
+      section.props.onToggle('categories')
+      expect(drawnKeys(mount.settle())).not.toContain('category:g0')
+      requestCategoryReveal('s1', 'c00')
+      const tree = mount.settle()
+      expect(drawnKeys(tree).filter(key => key === 'c00')).toHaveLength(1)
+      expect(useConversationListPrefs.getState().sectionOpen.s1.categories).toBe(false)
+      expect(getCategories('s1').open.g6).toBe(false)
+      expect(getCategories('s1').showAll).toBe(false)
+      const header = nodes(tree).find(node => node.props?.row?.group?.id === 'g6')
+      header.props.onToggle()
+      expect(drawnKeys(mount.settle())).not.toContain('c00')
+    }
+  })
+
+  it('waits for a restored task without switching chats or overwriting a saved fold', () => {
+    setCategoryScope('restore')
+    const initial = getCategories('s1')
+    const move = planMove(initial, [{ kind: 'team', teamId: 'crew', epochId: 'late' }], 'g', 'Release')!
+    expect(saveCategories('s1', initial, { ...move.next, open: { g: false } })).toBe(true)
+    const mount = new Mount()
+    attach(mount.settle(), 190)
+    requestCategoryReveal('s1', 'team:crew:late')
+    expect(drawnKeys(mount.settle())).not.toContain('team:crew:late')
+    env.team.tasks = [{ epochId: 'late', teamId: 'crew', spaceId: 's1', teamName: 'Crew', kind: 'native', label: 'Delayed', readonly: false, startedAt: 1, lastActivityAt: 1 }]
+    expect(drawnKeys(mount.settle()).filter(key => key === 'team:crew:late')).toHaveLength(1)
+    expect(getCategories('s1').open.g).toBe(false)
+    expect(env.chat.spaceStates.get('s1').currentConversationId).toBe('c00')
+  })
+})
+
 describe('planReveal', () => {
   const rows = (...keys: string[]) => keys.map(key => ({ key }))
   const panes = (open = { pinned: true, teams: true, 'digital-humans': true, conversations: true }) => ({
     pinned: { rows: rows('p1', 'p2'), open: open.pinned },
+    categories: { rows: rows('category:release', 'filed'), open: true },
     teams: { rows: rows('team:t', 'team:t:e1'), open: open.teams },
     'digital-humans': { rows: rows('dh-header:a', 'd1'), open: open['digital-humans'] },
     conversations: { rows: rows('c1', 'c2', 'c3'), open: open.conversations },

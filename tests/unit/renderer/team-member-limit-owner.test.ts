@@ -6,6 +6,7 @@ import { TeamTurnNotice } from '../../../src/renderer/components/chat/TeamTurnNo
 import { TaskRoom } from '../../../src/renderer/components/team/workbench/TaskRoom'
 import { TeamActivityDrawer } from '../../../src/renderer/components/team/workbench/TeamActivityDrawer'
 
+vi.mock('../../../src/renderer/components/chat/MessageRow', async () => ({ TeamInputViewer: (await import('react')).createContext(undefined) }))
 const viewer = vi.hoisted(() => ({ remote: false }))
 vi.mock('../../../src/renderer/api', () => ({ api: { isRemoteMode: () => viewer.remote } }))
 vi.mock('../../../src/renderer/i18n', () => ({ useTranslation: () => ({

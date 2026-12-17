@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../../src/renderer/i18n', () => ({ useTranslation: () => ({ t: (text: string) => text }) }))
 vi.mock('../../../src/renderer/api', () => ({ api: {} }))
+vi.mock('../../../src/renderer/stores/space.store', () => ({ useSpaceStore: { getState: () => ({ spaces: [] }) } }))
 vi.mock('../../../src/renderer/utils/people-navigation', () => ({ openPersonTeam: vi.fn() }))
 vi.mock('../../../src/renderer/components/apps/AutomationAvatar', () => ({ AutomationAvatar: ({ name, size }: any) => createElement('span', { 'data-avatar': name, 'data-size': size }) }))
 vi.mock('../../../src/renderer/stores/chat.store', () => ({ useChatStore: (select: any) => select({ spaceStates: new Map(), getSession: () => ({ isGenerating: false }) }) }))
@@ -16,6 +17,7 @@ vi.mock('../../../src/renderer/stores/team-view-prefs.store', () => ({ useTeamVi
 vi.mock('../../../src/renderer/components/team/workbench/useTaskDecisions', () => ({ useTaskDecisions: () => ({ entries: [] }) }))
 vi.mock('../../../src/renderer/components/team/workbench/members', () => ({ ownedTaskMembers: (detail: any) => detail.roster }))
 vi.mock('../../../src/renderer/components/team/workbench/TaskMemberSelector', () => ({ TaskMemberSelector: () => null }))
+vi.mock('../../../src/renderer/components/chat/MessageRow', async () => ({ TeamInputViewer: (await import('react')).createContext(undefined) }))
 vi.mock('../../../src/renderer/components/team/workbench/TaskConversation', () => ({ TaskConversation: () => null }))
 vi.mock('../../../src/renderer/components/team/workbench/ExecutionStatus', () => ({ ExecutionStatus: () => null }))
 vi.mock('../../../src/renderer/components/team/TeamSessionChat', () => ({ TeamSessionChat: (props: any) => createElement('div', { 'data-picker': props.toolbarSlot ? 'toolbar' : props.composerAdjacentSlot ? 'composer' : 'none' }, props.emptyContent ?? props.emptyTitle, props.emptyHint) }))
@@ -60,17 +62,20 @@ describe('homepage team conversation presentation', () => {
     expect(folded).toContain('pulse-dot-waiting')
     expect(row({ type: 'team-header', teamId: 'team', name: 'Crew', collapsed: false, attention: 'waiting' })).not.toContain('pulse-dot')
   })
-  it('tells the state of a task by its dot alone and keeps the time at the end of the row', () => {
+  it('shows task status by its dot without adding a timestamp or status text', () => {
     const at = (status: string) => row({ type: 'team-item', key: 'team:team:epoch', task: { ...task, lastActivityAt: Date.now() }, starred: false, status })
     for (const [status, dot] of [['waiting', 'pulse-dot-waiting'], ['completed-unseen', 'pulse-dot-completed'], ['error', 'pulse-dot-error']]) {
       const html = at(status)
       expect(html).toContain(dot)
-      expect(html).toContain('tabular-nums')
+      expect(html).not.toContain('just now')
       expect(html).not.toMatch(/Needs your reply|>Completed<|>Errored</)
     }
   })
   it('offers an open empty team its first task, and tasks removed from the list back', () => {
-    expect(row({ type: 'team-empty', key: 'team-empty:team', teamId: 'team', name: 'Crew' })).toContain('Start the first task')
+    const empty = { type: 'team-empty' as const, key: 'team-empty:team', teamId: 'team', name: 'Crew' }
+    expect(row({ ...empty, firstTask: true })).toContain('Start the first task')
+    expect(row(empty)).toContain('Start task')
+    expect(row({ ...empty, firstTask: false })).not.toContain('Start the first task')
     expect(row({ type: 'team-hidden', key: 'team-hidden:team', teamId: 'team', count: 2 })).toContain('Show {{count}} removed')
   })
   it('uses a simple draft while preserving workbench onboarding', () => {

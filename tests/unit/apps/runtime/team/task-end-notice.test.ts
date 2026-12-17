@@ -13,7 +13,7 @@ vi.mock('../../../../../src/main/apps/runtime/team/board-archive', () => ({
   createBoardArchive: () => ({ sweep: vi.fn(), clearEpoch: vi.fn() }),
 }))
 
-import { createTeamRuntime, type TeamRuntime } from '../../../../../src/main/apps/runtime/team'
+import { createTeamRuntime, setActiveTeamRuntime, type TeamRuntime } from '../../../../../src/main/apps/runtime/team'
 import { firstLine, TASK_NOTICE_REPEAT_WINDOW_MS, TASK_QUIET_CONFIRM_MS, type TaskEndNoticeSink } from '../../../../../src/main/apps/runtime/team/task-end-notice'
 import { createDatabaseManager } from '../../../../../src/main/platform/store/database-manager'
 import { TeamStore } from '../../../../../src/main/apps/team/store'
@@ -28,7 +28,7 @@ describe('team task end notifications', () => {
   let store: TeamStore
   let completionEnabled: boolean
   let waitingOnPerson: boolean
-  let notify: ReturnType<typeof vi.fn>
+  const notify = vi.fn<Parameters<TaskEndNoticeSink['notify']>, ReturnType<TaskEndNoticeSink['notify']>>()
   let runtime: TeamRuntime
 
   function addTeam(id: string, extra: { hostNodeId?: string } = {}) {
@@ -49,7 +49,7 @@ describe('team task end notifications', () => {
     addTeam('team')
     completionEnabled = true
     waitingOnPerson = false
-    notify = vi.fn()
+    notify.mockReset()
     const sink: TaskEndNoticeSink = {
       viewerIdentity: () => ME,
       completionEnabled: () => completionEnabled,
@@ -66,6 +66,7 @@ describe('team task end notifications', () => {
   })
 
   afterEach(() => {
+    setActiveTeamRuntime(null)
     vi.useRealTimers()
     database.closeAll()
   })
@@ -101,6 +102,22 @@ describe('team task end notifications', () => {
       { appId: 'lead', teamId: 'team', epochId }, 'completed')
   })
 
+  it('keeps notices on re-registration but cancels pending and late notices on shutdown', () => {
+    setActiveTeamRuntime(runtime)
+    turn(task())
+    setActiveTeamRuntime(runtime)
+    settle()
+    expect(notify).toHaveBeenCalledTimes(1)
+
+    const late = task()
+    runtime.noteMemberTurnStarted({ appId: 'lead', teamId: 'team', epochId: late })
+    turn(task())
+    setActiveTeamRuntime(null)
+    runtime.noteMemberTurnEnded({ appId: 'lead', teamId: 'team', epochId: late, fate: { kind: 'ended' } })
+    settle()
+    expect(notify).toHaveBeenCalledTimes(1)
+  })
+
   it('does not call a task finished while a member is still working in it', () => {
     const epochId = task()
     runtime.noteMemberTurnStarted({ appId: 'first', teamId: 'team', epochId })
@@ -114,8 +131,51 @@ describe('team task end notifications', () => {
     expect(notify.mock.calls[0][1]).toBe('Lead: All done.')
   })
 
-  it('announces a failed lead turn with its reason, even with completion notifications off', () => {
+  it('respects muted task notifications on failure', () => {
     completionEnabled = false
+    turn(task(), { kind: 'error', message: 'Model quota exceeded' })
+    settle()
+    expect(notify).not.toHaveBeenCalled()
+  })
+
+  it('skips settlement while disabled and does not count muted notices toward the repeat window', () => {
+    const epochId = task()
+    const failures = vi.spyOn(store, 'listActivityOfFailedEpochs')
+    completionEnabled = false
+    turn(epochId)
+    settle()
+    expect(failures).not.toHaveBeenCalled()
+    completionEnabled = true
+    notify.mockReturnValueOnce(false)
+    turn(epochId)
+    settle()
+    turn(epochId)
+    settle()
+    expect(notify).toHaveBeenCalledTimes(2)
+  })
+
+  it('checks remote decisions only in the task that raised them and respects a recorded answer', () => {
+    store.addMember({ teamId: 'team', appId: 'remote', memberName: 'Remote', role: '', isLead: false,
+      aiProvisioned: false, addedAt: 1, ownerNodeId: 'other', origin: 'remote', awaitingDecision: true })
+    const epochId = task()
+    const decision = (status: 'escalation' | 'ok') => store.insertActivity({
+      id: status, teamId: 'team', epochId, kind: 'decision', actorAppId: 'remote', targetAppId: null,
+      subject: 'Confirm', body: null, refId: 'decision', correlationId: null, status, createdAt: Date.now(),
+    })
+    decision('escalation')
+    turn(epochId)
+    settle()
+    expect(notify).not.toHaveBeenCalled()
+    turn(task())
+    settle()
+    expect(notify).toHaveBeenCalledTimes(1)
+    decision('ok')
+    turn(epochId)
+    settle()
+    expect(notify).toHaveBeenCalledTimes(2)
+  })
+
+  it('announces a failed lead turn with its reason when enabled', () => {
     const epochId = task()
     turn(epochId, { kind: 'error', message: 'Model quota exceeded\nstack…' })
     settle()
@@ -209,8 +269,7 @@ describe('team task end notifications', () => {
     expect(notify).toHaveBeenCalledTimes(2)
   })
 
-  it('still announces a failure in a round a periodic check began', () => {
-    completionEnabled = false
+  it('announces a failure in a round a periodic check began when enabled', () => {
     const epochId = task()
     checkRound(epochId, { kind: 'error', message: 'Model unavailable' })
     settle()

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowRight, ArrowUpRight, CheckCircle2, ChevronDown, ChevronRight, Clock3 } from 'lucide-react'
 import type { TeamActivity, TeamDetail } from '../../../../shared/apps/team-types'
 import { parseSpaceCoordinatorAppId } from '../../../../shared/apps/team-types'
@@ -16,7 +16,7 @@ import { TranscriptTimeLabel } from '../../chat/TranscriptTimeLabel'
 import { TaskTimestamp } from './TaskTimestamp'
 import { taskTime } from './time'
 import { undeliveredParties } from '../../../../shared/apps/team-failures'
-import { activityLevel, conversationMessages, decisionMessageId, isCheckRunRow, isFoldableCheckRun, isReportActivity, COLLABORATION_PREVIEW_LIMIT, taskConversationRows, type SharedTaskDecision } from './model'
+import { activityLevel, activityPage, CONVERSATION_PAGE_SIZE, isTeamBackgroundTurn, decisionMessageId, isCheckRunRow, isFoldableCheckRun, isReportActivity, COLLABORATION_PREVIEW_LIMIT, taskConversationRows, type SharedTaskDecision } from './model'
 import { UndeliveredNote } from './UndeliveredNote'
 import { CheckRunLine } from './CheckRunLine'
 import { ReportCard } from './ReportCard'
@@ -39,7 +39,7 @@ function markArrival(article: HTMLElement) {
   { duration: 1800, easing: 'ease-out' })
 }
 
-export function TaskConversation({ messages, activities, epochId, appId, detail, showEmpty, working = false, onActivity, decisions = [], onAnswered, focusDecision, onDecisionFocused, emptyActions, onHumanConversation, taskCompleted = false, homepageConversation = false, readonly = false, authorName, liveReply, onOpenMember, revealActivity, onActivityRevealed, endingShownBelow }: {
+export const TaskConversation = memo(function TaskConversation({ messages, activities, epochId, appId, detail, showEmpty, working = false, onActivity, decisions = [], onAnswered, focusDecision, onDecisionFocused, emptyActions, onHumanConversation, taskCompleted = false, homepageConversation = false, readonly = false, remoteInputs, liveReply, onOpenMember, revealActivity, onActivityRevealed, endingShownBelow }: {
   messages: Message[]; activities: TeamActivity[]; epochId: string | null; appId?: string; detail: TeamDetail; showEmpty: boolean; onActivity: (id?: string) => void
   /** The member is running a turn here, drawn by `liveReply`, so the conversation is not empty. */
   working?: boolean
@@ -49,10 +49,10 @@ export function TaskConversation({ messages, activities, epochId, appId, detail,
   taskCompleted?: boolean
   homepageConversation?: boolean
   readonly?: boolean
-  /** See MessageRow `authorName`. */
-  authorName?: string
+  /** See MessageRow `remoteInputs`. */
+  remoteInputs?: boolean
   /** The reply being written; `senderShown` when the received line above already names the member. */
-  liveReply?: (senderShown: boolean) => ReactNode
+  liveReply?: (messages: Message[], senderShown: boolean) => ReactNode
   /** Switches to the other party of a collaboration message, to read it where they received or sent it. */
   onOpenMember?: (appId: string, activityId: string) => void
   revealActivity?: string | null; onActivityRevealed?: () => void
@@ -60,7 +60,7 @@ export function TaskConversation({ messages, activities, epochId, appId, detail,
   endingShownBelow?: string
 }) {
   const { t } = useTranslation()
-  const hasHumanConversation = conversationMessages(messages).some(message => message.role === 'user')
+  const hasHumanConversation = useMemo(() => !isTeamBackgroundTurn(messages), [messages])
   useEffect(() => { if (hasHumanConversation && appId) onHumanConversation?.(appId) }, [hasHumanConversation, appId, onHumanConversation])
   const attached = useMemo(() => new Map(decisions.map(decision => [decision.id, decisionMessageId(decision, messages)])), [decisions, messages])
   const inputs = useMemo(() => inputsByReply(messages), [messages])
@@ -91,8 +91,8 @@ export function TaskConversation({ messages, activities, epochId, appId, detail,
   const reveal = useMemo(() => revealActivity ? { messageId: revealActivity } : undefined, [revealActivity])
   const revealFor = (updates: TeamActivity[]) => reveal && updates.some(activity => activity.id === reveal.messageId) ? reveal : undefined
   const [olderPage, setOlderPage] = useState(0)
-  const end = Math.max(0, rows.length - olderPage * 50)
-  const visibleRows = rows.slice(Math.max(0, end - 50), end)
+  const end = Math.max(0, rows.length - olderPage * CONVERSATION_PAGE_SIZE)
+  const visibleRows = rows.slice(Math.max(0, end - CONVERSATION_PAGE_SIZE), end)
   // Time lines are decided over every loaded row on the timeline (messages, and on the
   // homepage the member's own lines and reports), so paging never moves one.
   const timed = useMemo(() => {
@@ -126,7 +126,7 @@ export function TaskConversation({ messages, activities, epochId, appId, detail,
       const { messageId } = (event as CustomEvent<{ messageId: string }>).detail
       const index = rowsRef.current.findIndex(row => row.message?.id === messageId)
       if (index < 0) return
-      setOlderPage(Math.floor((rowsRef.current.length - 1 - index) / 50))
+      setOlderPage(Math.floor((rowsRef.current.length - 1 - index) / CONVERSATION_PAGE_SIZE))
       setRevealing(messageId)
     }
     window.addEventListener('search:navigate-to-message', onNavigate)
@@ -142,7 +142,7 @@ export function TaskConversation({ messages, activities, epochId, appId, detail,
     const card = document.getElementById(`decision-${focusDecision}`)
     if (!card) {
       const index = rows.findIndex(row => row.decision?.id === focusDecision || row.message?.id === attached.get(focusDecision))
-      if (index >= 0) setOlderPage(Math.floor((rows.length - 1 - index) / 50))
+      if (index >= 0) setOlderPage(Math.floor((rows.length - 1 - index) / CONVERSATION_PAGE_SIZE))
       return
     }
     const frame = requestAnimationFrame(() => {
@@ -157,13 +157,14 @@ export function TaskConversation({ messages, activities, epochId, appId, detail,
   }, [focusDecision, rows, attached, olderPage, onDecisionFocused])
   useEffect(() => {
     if (!revealActivity) return
-    const index = rows.findIndex(row => (row.message ? [...row.openers ?? [], ...row.dispatches ?? []] : row.activities ?? []).some(activity => activity.id === revealActivity))
-    if (index < 0) { onActivityRevealed?.(); return }
-    const page = Math.floor((rows.length - 1 - index) / 50)
+    const page = activityPage(rows, revealActivity)
+    if (page === undefined) return
     if (page !== olderPage) { setOlderPage(page); return }
     // After the transcript has settled at its end, so the jump is not pinned back down.
     const frame = requestAnimationFrame(() => {
-      root.current?.querySelector(`[data-message-id="${CSS.escape(revealActivity)}"]`)?.scrollIntoView({ block: 'center' })
+      const target = root.current?.querySelector(`[data-message-id="${CSS.escape(revealActivity)}"]`)
+      if (!target) return
+      target.scrollIntoView({ block: 'center' })
       onActivityRevealed?.()
     })
     return () => cancelAnimationFrame(frame)
@@ -248,7 +249,7 @@ export function TaskConversation({ messages, activities, epochId, appId, detail,
       {emptyActions}
     </div>}
     {showEmpty && !homepageConversation && !hasHumanConversation && <div className="rounded-xl border border-dashed border-border p-4"><p className="text-sm leading-6 text-muted-foreground">{t('You have not talked to this digital human in this task yet.')}</p>{emptyActions}</div>}
-    {rows.length > 50 && <nav className="flex items-center justify-between text-xs text-primary"><button disabled={end <= 50} onClick={() => setOlderPage(value => value + 1)} className="min-h-9 disabled:opacity-40">{t('Older messages')}</button><button disabled={olderPage === 0} onClick={() => setOlderPage(value => Math.max(0, value - 1))} className="min-h-9 disabled:opacity-40">{t('Newer messages')}</button></nav>}
+    {rows.length > CONVERSATION_PAGE_SIZE && <nav className="flex items-center justify-between text-xs text-primary"><button disabled={end <= CONVERSATION_PAGE_SIZE} onClick={() => setOlderPage(value => value + 1)} className="min-h-9 disabled:opacity-40">{t('Older messages')}</button><button disabled={olderPage === 0} onClick={() => setOlderPage(value => Math.max(0, value - 1))} className="min-h-9 disabled:opacity-40">{t('Newer messages')}</button></nav>}
     {visibleRows.map(row => {
       if (homepageConversation && !!appId && isCheckRunRow(row)) return <Fragment key={row.id}>{segmentTime(row.id)}<CheckRunLine message={row.message!} reports={(row as { reports?: TeamActivity[] }).reports} /></Fragment>
       if (row.decision) return decisionCard(row.decision)
@@ -276,7 +277,7 @@ export function TaskConversation({ messages, activities, epochId, appId, detail,
         // A round reads in the order it happened: the reply, who it talked to on the way, then what it reported at the end.
         const reportCards = row.reports?.length ? <div className={dispatchLine ? '-mt-4 mb-7' : ''}>{row.reports.map(report => <ReportCard key={report.id} activity={report} />)}</div> : null
         const afterReply = reportCards ? <>{dispatchLine}{reportCards}</> : dispatchLine
-        return <Fragment key={row.id}>{segmentTime(row.id)}<MessageRow message={row.message} openersLine={openersLine} afterReply={afterReply} hideBrowserLiveView hideTerminalOpen senderName={homepageConversation && appId ? name(appId) : undefined} authorName={authorName} injectionMessages={carried?.injections} arrivals={carried?.arrivals} afterThoughts={requests.length ? requests.map(decisionCard) : undefined} actionsOnHover={messageId !== latestReplyId} endingShownBelow={messageId === endingShownBelow} /></Fragment>
+        return <Fragment key={row.id}>{segmentTime(row.id)}<MessageRow message={row.message} openersLine={openersLine} afterReply={afterReply} hideBrowserLiveView hideTerminalOpen senderName={homepageConversation && appId ? name(appId) : undefined} remoteInputs={remoteInputs} injectionMessages={carried?.injections} arrivals={carried?.arrivals} afterThoughts={requests.length ? requests.map(decisionCard) : undefined} actionsOnHover={messageId !== latestReplyId} endingShownBelow={messageId === endingShownBelow} /></Fragment>
       }
       const updates = row.activities
       const latest = updates[updates.length - 1]
@@ -310,6 +311,6 @@ export function TaskConversation({ messages, activities, epochId, appId, detail,
           footer={partyLinks(run, 'targetAppId')} reveal={revealFor(run)}
         />}</div>)}</Fragment>
     })}
-    {liveReply?.(endsWithReceived)}
+    {liveReply?.(messages, endsWithReceived)}
   </div>
-}
+})

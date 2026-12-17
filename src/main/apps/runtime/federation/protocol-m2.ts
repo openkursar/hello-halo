@@ -439,6 +439,8 @@ export interface SerializedHistoryMessage {
    * otherwise and from older owners; a viewer accepts only values it knows.
    */
   ending?: string
+  /** Display attribution recorded by the transcript owner for a human input. */
+  teamInputAuthor?: import('../../../../shared/types/transcript').TeamInputAuthor
   teamTurnTimeoutMs?: number
   teamTurnNotice?: import('../../../../shared/apps/team-turn-timeout').SerializedTeamTimeoutNotice
 }

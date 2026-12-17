@@ -1778,20 +1778,37 @@ html.platform-desktop body::after {
 }
 
 .pulse-dot-generating {
-  background-color: hsl(var(--primary));
+  --task-status-color: hsl(var(--primary));
 }
 
-.pulse-dot-waiting {
-  background-color: hsl(var(--halo-warning));
+.pulse-dot-waiting,
+.pulse-dot-waiting-others {
+  --task-status-color: hsl(var(--halo-warning));
 }
 
 .pulse-dot-completed {
-  background-color: hsl(var(--halo-success));
+  --task-status-color: hsl(var(--halo-success));
+}
+
+.pulse-dot-error,
+.pulse-dot-stalled {
+  --task-status-color: hsl(var(--halo-error));
+}
+
+.pulse-dot:not(.pulse-dot-waiting-others) {
+  background-color: var(--task-status-color);
+}
+
+.pulse-dot.pulse-dot-completed {
   animation: pulse-dot-appear 0.3s ease-out;
 }
 
-.pulse-dot-error {
-  background-color: hsl(var(--halo-error));
+.pulse-dot.pulse-dot-waiting-others {
+  box-shadow: inset 0 0 0 1.5px var(--task-status-color);
+}
+
+.task-status-text {
+  color: var(--task-status-color);
 }
 
 /* Pulse panel */

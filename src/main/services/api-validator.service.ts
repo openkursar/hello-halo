@@ -13,7 +13,7 @@
  */
 
 import { createSession } from './agent/resolved-sdk'
-import { ensureOpenAICompatRouter, encodeBackendConfig, normalizeApiUrl } from '../openai-compat-router'
+import { ensureOpenAICompatRouter, encodeBackendConfig, normalizeApiUrl, resolveOpenAIWireEndpoint } from '../openai-compat-router'
 import type { BackendConfig } from '../openai-compat-router'
 import { buildSdkEnv } from './agent/sdk-config'
 import { getTempSpacePath } from '../foundation/config.service'
@@ -103,6 +103,11 @@ export async function validateApiConnection(params: ValidateApiParams): Promise<
 
   // Step 1: Normalize URL
   const normalizedUrl = normalizeApiUrl(apiUrl, provider)
+  // GPT-5.x/GPT-6.x on OpenAI's own API only work through /v1/responses.
+  // The test must hit the same endpoint a real chat will use.
+  const wire = provider === 'openai' && model
+    ? resolveOpenAIWireEndpoint(normalizedUrl, model)
+    : { url: normalizedUrl, apiType: undefined }
 
   // Step 2: Build backend config for router
   let anthropicBaseUrl: string
@@ -113,9 +118,10 @@ export async function validateApiConnection(params: ValidateApiParams): Promise<
     const routerInfo = await ensureOpenAICompatRouter({ debug: false })
 
     const backendConfig: BackendConfig = {
-      url: normalizedUrl,
+      url: wire.url,
       key: apiKey
     }
+    if (wire.apiType) backendConfig.apiType = wire.apiType
 
     anthropicBaseUrl = routerInfo.baseUrl
     anthropicApiKey = encodeBackendConfig(backendConfig)
@@ -179,7 +185,7 @@ export async function validateApiConnection(params: ValidateApiParams): Promise<
     const sdkOptions: Record<string, unknown> = {
       engineId: 'halo',
       model: testModel,
-      apiCredentials: { baseUrl: normalizedUrl, apiKey, model: testModel, provider },
+      apiCredentials: { baseUrl: wire.url, apiKey, model: testModel, provider },
       // Halo's own temp space, never the OS temp dir: on macOS the latter is the
       // shared $TMPDIR that Chromium fills with short-lived `.<bundle-id>.XXXXXX`
       // files, and a CLI subprocess rooted there races their deletion (ENOENT).

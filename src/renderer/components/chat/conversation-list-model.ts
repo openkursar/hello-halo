@@ -17,9 +17,9 @@ export const LIST_PEEK = 10
 /** How many more one press of "More" shows, per kind of list. */
 export const MORE_STEP = { rows: 10, groups: 10, conversations: 20 } as const
 
-export type AttentionStatus = 'waiting' | 'error' | 'completed-unseen'
+export type AttentionStatus = 'waiting' | 'error' | 'stalled' | 'completed-unseen'
 
-const RANK: Record<AttentionStatus, number> = { waiting: 0, error: 1, 'completed-unseen': 2 }
+const RANK: Record<AttentionStatus, number> = { waiting: 0, error: 1, stalled: 2, 'completed-unseen': 3 }
 
 /** The order the person should get to things in; absent for what does not need them. */
 export function attentionRank(status: TaskStatus | undefined): number | undefined {
@@ -46,7 +46,7 @@ export function attentionFirst<T>(items: readonly T[], rank: (item: T) => number
 }
 
 /** The most urgent of several states, for a folded heading. */
-const HEADING_ORDER: TaskStatus[] = ['waiting', 'error', 'completed-unseen', 'generating']
+const HEADING_ORDER: TaskStatus[] = ['waiting', 'error', 'stalled', 'completed-unseen', 'generating', 'waiting-others']
 export function headingStatus(statuses: Iterable<TaskStatus | undefined>): TaskStatus | undefined {
   const present = new Set(statuses)
   return HEADING_ORDER.find(status => present.has(status))

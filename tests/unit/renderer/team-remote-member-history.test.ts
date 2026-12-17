@@ -68,6 +68,20 @@ describe('a team member running on another computer', () => {
     expect(messages[1].metadata).toBeUndefined()
   })
 
+  it('restores valid human attribution from the dedicated wire field only', async () => {
+    const author = { nodeId: 'node-a', displayName: 'Operator A' }
+    const rows = [
+      { ...wire(1, 'user', 'Start'), teamInputAuthor: author },
+      wire(2, 'user', 'Legacy input'),
+      { ...wire(3, 'assistant', 'Reply'), teamInputAuthor: author },
+      { ...wire(4, 'user', 'Invalid author'), teamInputAuthor: { ...author, displayName: '  ' } },
+      { ...wire(5, 'user', 'Unexpected metadata'), metadata: { teamInputAuthor: author } },
+    ]
+    const { messages } = await openRemoteMember(rows)
+    expect(messages[0]).toMatchObject({ role: 'user', metadata: { teamInputAuthor: author } })
+    expect(messages.slice(1).map(row => row.metadata)).toEqual([undefined, undefined, undefined, undefined])
+  })
+
   it('uses a confirmed time limit only on the owner’s assistant reply', async () => {
     const rows = [
       { ...wire(1, 'user', 'Start'), teamTurnTimeoutMs: 30_000 },
@@ -94,6 +108,23 @@ describe('a team member running on another computer', () => {
     expect(tail.slice(0, 4).map(message => message.id)).toEqual(ids)
     expect(tail[3].content).toBe('Rollout added, with dates')
     expect(new Set(tail.map(message => message.id)).size).toBe(5)
+  })
+
+  it('drops a retracted tail from cache and screen without losing an optimistic arrival', async () => {
+    const { epochId, messages } = await openRemoteMember([...remoteTranscript, wire(5, 'user', 'queued'), wire(6, 'system', 'withdrawn')])
+    const read = async () => (await loadTeamSessionHistory('remote-member', 'space', 'team', epochId)).data as Message[]
+    const tail = [remoteTranscript[3], wire(5, 'user', 'queued')]
+    env.teamChatMessages.mockResolvedValueOnce({ success: true, data: tail, stale: true })
+    expect(await read()).toHaveLength(6)
+    env.teamChatMessages.mockResolvedValueOnce({ success: true, data: tail })
+    const corrected = await read()
+    expect(corrected).toHaveLength(5)
+    expect(mergeTeamSessionHistory([...messages, arrival], corrected)).toEqual([...corrected, arrival])
+    env.teamChatMessages.mockResolvedValueOnce({ success: true, data: [] }).mockResolvedValueOnce({ success: true, data: remoteTranscript.slice(0, 2) })
+    const shorter = await read()
+    expect(shorter).toEqual(messages.slice(0, 2))
+    expect(mergeTeamSessionHistory(corrected, shorter)).toEqual(shorter)
+    expect(mergeTeamSessionHistory(shorter, [])).toEqual([])
   })
 
   it('keeps each execution record and report apart', async () => {

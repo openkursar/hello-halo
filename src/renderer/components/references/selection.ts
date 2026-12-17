@@ -23,6 +23,8 @@ export interface OfferedSelection {
   draft: ReferenceDraft
   /** Where the selection is on screen; the bar sits under it. */
   rect: SelectionRect
+  /** A diff may finish laying out neighboring files after the user selects a line. */
+  measureAfterScroll?: (scrollTarget: EventTarget | null) => SelectionRect | null
   /** Collapses the selection once it became a card, so the bar does not return for it. */
   collapse?: () => void
   /**

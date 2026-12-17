@@ -415,12 +415,8 @@ export function createReportToolServer(
       console.log(`[Runtime][${runTag}] Activity entry created: type=${safeType}, app=${runContext.appId}, entry=${entryId}`)
 
       // Send system desktop notification based on notification level.
-      // A team member waiting on a person always reaches them: the member's own
-      // level is for its solo runs, and a teammate set to quiet would otherwise
-      // leave the whole team stuck without a word.
       const level = runContext.notificationLevel ?? 'important'
       const shouldNotify =
-        (!!team && safeType === 'escalation') ||
         level === 'all' ||
         (level === 'important' && (safeType === 'escalation' || safeType === 'milestone' || safeType === 'output'))
       if (shouldNotify) {

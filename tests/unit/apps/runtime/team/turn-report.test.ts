@@ -596,6 +596,40 @@ describe('a member that answered nobody', () => {
     expect(woken.recordReply).not.toHaveBeenCalled()
   })
 
+  it.each(['timeout', 'error', 'undelivered'] as const)('does not promote waiting text to a successful reply on a late %s', status => {
+    const { report, recordReply } = setup({ exchanges: [exchange('ask', LEAD, 'app-writer', 1), exchange('help', 'app-writer', 'app-editor', 2)] })
+    runTurn(report, 'app-writer', [], { ...asked, finalReply: 'Still waiting.' })
+    const reply = { teamId: TEAM, epochId: EPOCH, kind: 'reply' as const, actorAppId: 'app-editor', targetAppId: 'app-writer', subject: 'review' }
+    report.noteAct({ ...reply, status })
+    expect(recordReply).not.toHaveBeenCalled()
+    report.noteAct({ ...reply, status: 'ok' })
+    expect(recordReply).toHaveBeenCalledTimes(1)
+  })
+
+  it('settles a replicated handoff only once, after every helper has answered on the record', () => {
+    const exchanges = [exchange('ask', LEAD, 'app-writer', 1), exchange('help', 'app-writer', 'app-editor', 2), exchange('check', 'app-writer', 'other', 3)]
+    const { report, recordReply } = setup({ exchanges })
+    runTurn(report, 'app-writer', [], asked)
+    exchanges.push(exchange('report', 'app-editor', null, 4, 'finding'), { ...exchange('failed', 'other', 'app-writer', 5, 'reply'), status: 'timeout' })
+    report.reconcileHeldAnswers(TEAM, new Set([EPOCH]))
+    exchanges.push(exchange('answer', 'other', 'app-writer', 6, 'reply'))
+    report.reconcileHeldAnswers(TEAM, new Set(['another']))
+    expect(recordReply).not.toHaveBeenCalled()
+    report.reconcileHeldAnswers(TEAM)
+    report.reconcileHeldAnswers(TEAM, new Set([EPOCH]))
+    expect(recordReply).toHaveBeenCalledTimes(1)
+    expect(recordReply).toHaveBeenCalledWith(expect.objectContaining({ actorAppId: 'app-writer', targetAppId: LEAD }))
+  })
+
+  it('leaves the answer to the next turn if catch-up includes a helper message', () => {
+    const exchanges = [exchange('ask', LEAD, 'app-writer', 1), exchange('help', 'app-writer', 'app-editor', 2)]
+    const { report, recordReply } = setup({ exchanges })
+    runTurn(report, 'app-writer', [], asked)
+    exchanges.push(exchange('wake', 'app-editor', 'app-writer', 3), exchange('report', 'app-editor', null, 4, 'finding'))
+    report.reconcileHeldAnswers(TEAM)
+    expect(recordReply).not.toHaveBeenCalled()
+  })
+
   it('files nothing when woken by a helper with no ask left open', () => {
     const { report, recordReply } = setup({ exchanges: [
       exchange('help', 'app-writer', 'app-editor', 2), exchange('back', 'app-editor', 'app-writer', 3),
@@ -617,14 +651,14 @@ describe('a member that answered nobody', () => {
     expect(recordReply).not.toHaveBeenCalled()
   })
 
-  it('has its closing text filed as its answer to the asker', () => {
+  it('marks an unsent closing note separately from a delivered reply', () => {
     const { report, recordReply } = setup()
     runTurn(report, 'app-writer', [], asked)
 
     expect(recordReply).toHaveBeenCalledTimes(1)
     expect(recordReply).toHaveBeenCalledWith(expect.objectContaining({
       teamId: TEAM, epochId: EPOCH, kind: 'reply', actorAppId: 'app-writer', targetAppId: LEAD,
-      subject: 'Done: three salty snacks reviewed.', body: FINAL.trim(), correlationId: 'corr-1', status: 'ok',
+      subject: 'Done: three salty snacks reviewed.', body: FINAL.trim(), correlationId: 'corr-1', status: 'ok', refId: 'turn-closing',
     }))
   })
 

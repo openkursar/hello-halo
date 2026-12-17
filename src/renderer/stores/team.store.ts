@@ -1079,9 +1079,9 @@ export const useTeamStore = create<TeamState>((set, get) => ({
       if (!asked.size || (!shown() && !get().views[teamId])) return
       const known = new Set([...(shown() ? get().conversations : []), ...(get().views[teamId]?.conversations ?? [])].map(item => item.epochId))
       // A task the list has not seen yet takes its place by a whole read.
-      if ([...asked].some(id => !known.has(id))) { void get().loadConversations(teamId); return }
+      if (asked.size > 100 || [...asked].some(id => !known.has(id))) { void get().loadConversations(teamId); return }
       const generation = conversationGenerations.get(teamId) ?? 0
-      void api.teamListConversations(teamId, { epochIds: [...asked].slice(0, 100) }).then(res => {
+      void api.teamListConversations(teamId, { epochIds: [...asked] }).then(res => {
         // A whole read started meanwhile carries these tasks too.
         if (generation !== (conversationGenerations.get(teamId) ?? 0) || !res.success || !Array.isArray(res.data)) return
         const fresh = res.data as TeamConversation[]

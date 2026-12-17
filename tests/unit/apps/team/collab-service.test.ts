@@ -38,6 +38,7 @@ function makeAppManager() {
       return id
     }),
     getApp: vi.fn((appId: string) => apps.get(appId) ?? null),
+    listAppLocations: (spaceId?: string) => [...apps.values()].filter(app => spaceId === undefined || app.spaceId === spaceId),
     listApps: vi.fn(({ spaceId }: { spaceId?: string } = {}) => [...apps.values()].filter(app => spaceId === undefined || app.spaceId === spaceId)),
     updateOverrides: vi.fn((appId: string, overrides: Record<string, unknown>) => {
       Object.assign(apps.get(appId)!.userOverrides, overrides)
@@ -624,5 +625,9 @@ describe('temporary space collaborations', () => {
     })
     expect(ctx.service.listOutputs(team.id, { offset: 1, limit: 1 }).outputs).toMatchObject([{ memberName: 'lead', path: '/work/project/plan.md', at: 1000 }])
     expect(ctx.service.listOutputs(team.id, { producers: [researcher.appId] }).total).toBe(1)
+    const textEpochIds = [...Array.from({ length: 200 }, (_, i) => `other-${i}`), epochId]
+    const matches = ctx.service.listOutputs(team.id, { text: 'Monthly', textEpochIds, producers: [researcher.appId] })
+    expect(matches.total).toBe(1)
+    expect(matches.outputs).toMatchObject([{ epochId, name: 'sources.md' }])
   })
 })

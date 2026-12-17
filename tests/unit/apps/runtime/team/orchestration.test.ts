@@ -34,6 +34,7 @@ import { MIGRATION_NAMESPACE, migrations } from '../../../../../src/main/apps/te
 import { createMessageBus } from '../../../../../src/main/apps/runtime/team/message-bus'
 import type { MessageBus, TurnCompletion } from '../../../../../src/main/apps/runtime/team/message-bus'
 import { createOrchestration } from '../../../../../src/main/apps/runtime/team/orchestration'
+import { makeLocationAwareSessionDeps } from '../../../../../src/main/apps/runtime/federation/session-deps'
 import type { OrchestrationSessionDeps } from '../../../../../src/main/apps/runtime/team/orchestration'
 import { createTurnReport, type NoteTurnEndedInput } from '../../../../../src/main/apps/runtime/team/turn-report'
 import { buildTeamEntry } from '../../../../../src/main/apps/runtime/team/team-prompt'
@@ -1535,7 +1536,6 @@ describe('TeamOrchestration', () => {
     })
 
     it.each<TurnCompletion>([{ kind: 'error', message: 'owner failed' }, { kind: 'timeout' }, { kind: 'escalation', content: 'decision' }])('preserves a direct owner $kind across the location adapter and bus', async outcome => {
-      const { makeLocationAwareSessionDeps } = await import('../../../../../src/main/apps/runtime/federation/session-deps')
       seedTeam(store, { collabMode: 'free' })
       const epoch = makeEpoch(store)
       const local = makeSession().deps

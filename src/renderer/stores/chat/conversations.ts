@@ -8,6 +8,7 @@ import { readTransition } from './task-read'
 import { useGoalStore } from '../goal.store'
 import { useThinkingLevelStore } from '../thinking-level.store'
 import { useGoalUiStore } from '../goal-ui.store'
+import { categoryStorageKey, forgetCategoryRow } from '../conversation-categories.store'
 import { cacheConversation } from './backend/cache'
 import { deleteAppChatSession, digitalHumanSpaceId, backendFor, openOnce } from './backend'
 import i18n from '../../i18n'
@@ -330,11 +331,12 @@ export const createConversationsSlice: ChatSlice<'setCurrentSpace' | 'openConver
   // Delete conversation
   deleteConversation: async (spaceId, conversationId) => {
     try {
+      const categoryKey = categoryStorageKey(spaceId)
       const response = await api.deleteConversation(spaceId, conversationId)
 
       if (response.success) {
-        const wasCurrent =
-          get().spaceStates.get(spaceId)?.currentConversationId === conversationId
+        const space = get().spaceStates.get(spaceId)
+        const wasCurrent = space?.currentConversationId === conversationId && !space.selectedTeamChat && !space.selectedAppChat
 
         set((state) => {
           // Clean up session state
@@ -359,6 +361,7 @@ export const createConversationsSlice: ChatSlice<'setCurrentSpace' | 'openConver
           const newConversations = existingState.conversations.filter((c) => c.id !== conversationId)
 
           newSpaceStates.set(spaceId, {
+            ...existingState,
             conversations: newConversations,
             currentConversationId:
               existingState.currentConversationId === conversationId
@@ -376,6 +379,7 @@ export const createConversationsSlice: ChatSlice<'setCurrentSpace' | 'openConver
         })
         useGoalStore.getState().forget(conversationId)
         useGoalUiStore.getState().forget(conversationId)
+        if (categoryKey === categoryStorageKey(spaceId)) forgetCategoryRow(spaceId, conversationId)
 
         // Deleting the last conversation would leave the space with no current
         // conversation — every consumer (sendMessage, toolsets, KB) degrades to

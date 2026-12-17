@@ -4,6 +4,9 @@ import type { RosterMember, TeamDetail } from '../../../shared/apps/team-types'
 import { TeamViewContext, useTeamStore, useTeamView } from '../../stores/team.store'
 import { useChatStore, type TeamChatTarget } from '../../stores/chat.store'
 import { useTeamViewPrefsStore } from '../../stores/team-view-prefs.store'
+import { teamTaskKey } from '../../stores/team-chat-pins.store'
+import { useTeamChatSeenStore } from '../../stores/team-chat-seen.store'
+import { teamTaskStateKey } from '../../../shared/apps/team-task-state'
 import { useTranslation } from '../../i18n'
 import { useCanvasActions } from '../../hooks/useCanvasLifecycle'
 import type { RevealTarget } from '../../services/canvas-lifecycle'
@@ -12,15 +15,19 @@ import { useTaskBoard } from './workbench/useTaskBoard'
 import { useAppsStore } from '../../stores/apps.store'
 import { detailForTask, involvedOwnMember, ownedTaskMembers } from './workbench/members'
 
+interface TeamConversationProps { spaceId: string; target: TeamChatTarget; isVisible?: boolean }
+
 /** Homepage host; team records and execution remain owned by the team module. */
-export function TeamConversationHost({ spaceId, target }: { spaceId: string; target: TeamChatTarget }) {
-  useEffect(() => useTeamStore.getState().retainTeamView(target.teamId), [target.teamId])
-  return <TeamViewContext.Provider value={target.teamId}>
-    <TeamConversationView key={target.teamId} spaceId={spaceId} target={target} />
+export function TeamConversationHost(props: TeamConversationProps) {
+  const { teamId } = props.target
+  useEffect(() => useTeamStore.getState().retainTeamView(teamId), [teamId])
+  return <TeamViewContext.Provider value={teamId}>
+    <TeamConversationView key={teamId} {...props} />
   </TeamViewContext.Provider>
 }
 
-function TeamConversationView({ spaceId, target }: { spaceId: string; target: TeamChatTarget }) {
+function TeamConversationView(props: TeamConversationProps) {
+  const { target } = props
   const { t } = useTranslation()
   const detail = useTeamView(view => view.detail)
   const loading = useTeamView(view => view.isLoadingDetail)
@@ -30,10 +37,10 @@ function TeamConversationView({ spaceId, target }: { spaceId: string; target: Te
       <button onClick={() => void useTeamStore.getState().loadDetail(target.teamId)} className="rounded px-3 py-2 text-sm text-primary">{t('Retry')}</button>
     </>}
   </div>
-  return <TeamConversationRoom spaceId={spaceId} target={target} teamDetail={detail} />
+  return <TeamConversationRoom {...props} teamDetail={detail} />
 }
 
-function TeamConversationRoom({ spaceId, target, teamDetail }: { spaceId: string; target: TeamChatTarget; teamDetail: TeamDetail }) {
+function TeamConversationRoom({ spaceId, target, teamDetail, isVisible = true }: TeamConversationProps & { teamDetail: TeamDetail }) {
   const { t } = useTranslation()
   const conversations = useTeamView(view => view.conversations)
   const loading = useTeamView(view => view.isLoadingConversations)
@@ -75,12 +82,20 @@ function TeamConversationRoom({ spaceId, target, teamDetail }: { spaceId: string
   useEffect(() => {
     if (useChatStore.getState().spaceStates.get(spaceId)?.selectedTeamChat !== target) return
     // Until the task loads, the fallback member is only a guess; pinning it would outrank the task's own member.
-    if (target.epochId && !task) return
+    if (resolvingParticipant || (target.epochId && !task)) return
     if ((selectedAppId && !target.appId) || (task && task.label !== target.label) || detail.team.name !== target.teamName) {
       select({ ...target, appId: target.appId ?? selectedAppId ?? undefined, label: task?.label ?? target.label, teamName: detail.team.name })
     }
-  }, [selectedAppId, task, detail.team.name, target, select, spaceId])
+  }, [resolvingParticipant, selectedAppId, task, detail.team.name, target, select, spaceId])
   const taskEpochId = task?.epochId
+  const completedAt = isVisible && task && selectedAppId && !resolvingParticipant && teamTaskStateKey(task) === 'done'
+    ? Math.max(task.lastActivityAt, task.finishedAt ?? 0) : undefined
+  useEffect(() => {
+    if (!taskEpochId || completedAt === undefined) return
+    const key = teamTaskKey(target.teamId, taskEpochId)
+    const { seen, since, markSeen } = useTeamChatSeenStore.getState()
+    if (completedAt > Math.max(since, seen[key] ?? 0)) markSeen(key, Math.max(Date.now(), completedAt))
+  }, [target.teamId, taskEpochId, completedAt])
   const openProgress = useCallback((reveal?: RevealTarget) => {
     if (taskEpochId) void openTeamTask({ spaceId, teamId: target.teamId, epochId: taskEpochId }, t('Team progress'), reveal ? { reveal } : {})
   }, [openTeamTask, spaceId, target.teamId, taskEpochId, t])

@@ -25,6 +25,14 @@ describe('waiting after the turn', () => {
     expect(stillWaiting(items, [user(' use ai-terminal ', at + 60_000)])).toEqual([])
   })
 
+  it('matches image-only messages by receipt even if history arrives before the send response', () => {
+    const first = { ...waiting('a', ''), correlationId: 'one' }
+    const second = { ...waiting('b', ''), correlationId: 'two' }
+    const recorded = { role: 'user' as const, id: 'u', content: '', timestamp: new Date(at).toISOString(), metadata: { correlationId: 'two' } }
+    expect(stillWaiting([first], [recorded])).toEqual([first])
+    expect(stillWaiting([first, second], [recorded])).toEqual([first])
+  })
+
   it('lets identical messages go one record at a time', () => {
     const items = [waiting('a', 'again'), waiting('b', 'again')]
     expect(stillWaiting(items, [user('again', at + 1000)]).map(item => item.key)).toEqual(['b'])

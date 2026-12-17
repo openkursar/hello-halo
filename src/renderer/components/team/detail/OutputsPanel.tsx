@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ChevronDown, FolderOpen, Loader2, MoreHorizontal, Search, X } from 'lucide-react'
 import type { TFunction } from 'i18next'
 import type { TeamConversation, TeamDetail, TeamOutput, TeamOutputFilter } from '../../../../shared/apps/team-types'
-import { parseSpaceCoordinatorAppId, TEAM_OUTPUT_TEXT_EPOCHS_MAX } from '../../../../shared/apps/team-types'
+import { parseSpaceCoordinatorAppId } from '../../../../shared/apps/team-types'
 import { api } from '../../../api'
 import { useDebouncedValue } from '../../../hooks/useDebouncedValue'
 import { useTranslation } from '../../../i18n'
@@ -87,7 +87,7 @@ export function OutputsPanel({ detail, tasks, docked, onOpenTask, onClose, openF
     const { detail: currentDetail, tasks: currentTasks, t: translate } = titles.current
     const needle = text.toLocaleLowerCase()
     const textEpochIds = needle
-      ? currentTasks.filter(task => taskTitle(currentDetail, task, translate).toLocaleLowerCase().includes(needle)).slice(0, TEAM_OUTPUT_TEXT_EPOCHS_MAX).map(task => task.epochId)
+      ? currentTasks.filter(task => taskTitle(currentDetail, task, translate).toLocaleLowerCase().includes(needle)).map(task => task.epochId)
       : undefined
     filter.current = { since: rangeStart(range), text: text || undefined, textEpochIds }
     stale.current = true
@@ -113,7 +113,7 @@ export function OutputsPanel({ detail, tasks, docked, onOpenTask, onClose, openF
     <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
       <div className="px-5 pb-10 pt-3 sm:px-6">
         <h2 className="mb-3 flex items-baseline gap-2 text-[18px] font-semibold leading-7">
-          {t('Outputs')}{counted && total !== null && total > 0 && <span className="text-[13px] font-normal tabular-nums text-faint-foreground">
+          {t('Outputs')}{counted && total !== null && total > 0 && <span className="text-[13px] font-normal tabular-nums text-subtle-foreground">
             {filtering ? t('{{count}} found', { count: total }) : t('{{count}} in all', { count: total })}
           </span>}
         </h2>
@@ -137,12 +137,12 @@ export function OutputsPanel({ detail, tasks, docked, onOpenTask, onClose, openF
             </Popover>
           </div>
         </div>}
-        {total === 0 && status === 'ready' && (filtering ? <div className="py-10 text-center text-[13px] text-faint-foreground">
+        {total === 0 && status === 'ready' && (filtering ? <div className="py-10 text-center text-[13px] text-subtle-foreground">
           <p>{t('No matching outputs.')}</p>
           <button onClick={clearFilters} className="mt-2 text-subtle-foreground underline hover:text-foreground">{t('Clear filters')}</button>
         </div> : <div className="py-10 text-center">
           <p className="text-[13.5px] font-medium text-foreground">{t('No delivered files yet')}</p>
-          <p className="mx-auto mt-1 max-w-xs text-[12.5px] leading-5 text-faint-foreground">{t('When the team finishes tasks, the documents, sheets and images it produces appear here.')}</p>
+          <p className="mx-auto mt-1 max-w-xs text-[12.5px] leading-5 text-subtle-foreground">{t('When the team finishes tasks, the documents, sheets and images it produces appear here.')}</p>
         </div>)}
         <div className="space-y-6">
           {groups.map(group => <section key={group.key}>
@@ -159,7 +159,7 @@ export function OutputsPanel({ detail, tasks, docked, onOpenTask, onClose, openF
           </section>)}
         </div>
         <div ref={endRef} />
-        {status === 'loading' && <p role="status" className="mt-3 flex items-center gap-2 text-xs text-faint-foreground"><Loader2 size={14} className="animate-spin" />{t('Loading outputs…')}</p>}
+        {status === 'loading' && <p role="status" className="mt-3 flex items-center gap-2 text-xs text-subtle-foreground"><Loader2 size={14} className="animate-spin text-faint-foreground" />{t('Loading outputs…')}</p>}
         {status === 'failed' && <p role="alert" className="mt-3 text-xs text-destructive">{t('Could not load outputs.')} <button className="underline" onClick={() => void load(stale.current)}>{t('Retry')}</button></p>}
       </div>
     </div>
@@ -192,7 +192,7 @@ function OutputRow({ output, taskLabel, onOpen, onOpenTask, onReveal }: {
       <button onClick={onOpen} title={output.name} className="block max-w-full truncate rounded text-left text-[13px] font-medium text-foreground after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-primary">
         {output.name}
       </button>
-      <span className="mt-px flex min-w-0 items-center gap-1 text-[11.5px] text-faint-foreground">
+      <span className="mt-px flex min-w-0 items-center gap-1 text-[11.5px] text-subtle-foreground">
         {by && <span className="shrink-0">{by} ·</span>}
         {taskLabel && <>
           <button onClick={onOpenTask} title={taskLabel} className="relative z-10 min-w-0 truncate rounded hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{taskLabel}</button>

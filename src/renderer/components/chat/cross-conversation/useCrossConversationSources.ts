@@ -5,7 +5,7 @@
  */
 
 import { useMemo } from 'react'
-import type { Message } from '../../../types'
+import type { ConversationMeta, Message } from '../../../types'
 import { useChatStore } from '../../../stores/chat.store'
 import { useAppsStore } from '../../../stores/apps.store'
 import { nativeChatAppId, parseRunSenderKey } from '../../../../shared/apps/im-keys'
@@ -24,28 +24,29 @@ export interface CrossConversationSource {
 }
 
 const NO_SOURCES: ReadonlyMap<string, CrossConversationSource> = new Map()
-const MISSING = '\u0000'
-const SEPARATOR = '\u0001'
+const titleIndexes = new WeakMap<readonly ConversationMeta[], ReadonlyMap<string, string>>()
+
+function titlesFor(conversations: readonly ConversationMeta[]) {
+  let titles = titleIndexes.get(conversations)
+  if (!titles) {
+    titles = new Map(conversations.map(row => [row.id, row.title]))
+    titleIndexes.set(conversations, titles)
+  }
+  return titles
+}
 
 /** The deliveries among `messages` from other conversations, by message id. */
 export function useCrossConversationSources(messages: readonly Message[]): ReadonlyMap<string, CrossConversationSource> {
   const currentSpaceId = useChatStore(s => s.currentSpaceId)
   const apps = useAppsStore(s => s.apps)
-  // Space conversations are named by the live list; digital humans' chats and runs are not in it.
-  const listed = useMemo(() => [...new Set(messages.flatMap(message => {
-    const id = readProvenance(message)?.fromConversationId
-    return id && !nativeChatAppId(id) && parseRunSenderKey(id) === null ? [id] : []
-  }))], [messages])
-  // One string, so the row re-renders only when one of these titles changes, not with every list update.
-  const titles = useChatStore(s => {
-    if (!currentSpaceId || listed.length === 0) return ''
-    const conversations = s.getSpaceState(currentSpaceId).conversations
-    return listed.map(id => conversations.find(c => c.id === id)?.title ?? MISSING).join(SEPARATOR)
-  })
+  const hasSpaceSource = useMemo(() => messages.some(message => {
+    const id = message.metadata?.fromConversationId
+    return id && !nativeChatAppId(id) && parseRunSenderKey(id) === null
+  }), [messages])
+  const conversations = useChatStore(s => hasSpaceSource && currentSpaceId ? s.spaceStates.get(currentSpaceId)?.conversations : undefined)
 
   return useMemo(() => {
-    const live = new Map<string, string>()
-    if (listed.length) titles.split(SEPARATOR).forEach((title, index) => { if (title !== MISSING) live.set(listed[index], title) })
+    const live = conversations && titlesFor(conversations)
     const sources = new Map<string, CrossConversationSource>()
     for (const message of messages) {
       const provenance = readProvenance(message)
@@ -59,12 +60,12 @@ export function useCrossConversationSources(messages: readonly Message[]): Reado
         const app = apps.find(a => a.id === appId)
         const spaceId = app && app.status !== 'uninstalled' ? app.spaceId : undefined
         if (spaceId) open = () => navigateToAppChat(spaceId, appId, id)
-      } else if (!fromRun && live.has(id)) {
+      } else if (!fromRun && live?.has(id)) {
         title = live.get(id)!
         if (currentSpaceId) open = () => navigateToConversation(currentSpaceId, id)
       }
       sources.set(message.id, { title, summary: provenance.summary, fromRun, ...(open ? { open } : {}) })
     }
     return sources.size ? sources : NO_SOURCES
-  }, [messages, listed, titles, apps, currentSpaceId])
+  }, [messages, conversations, apps, currentSpaceId])
 }

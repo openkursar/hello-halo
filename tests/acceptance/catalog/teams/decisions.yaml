@@ -44,7 +44,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: planned
+    automation: automated
     preconditions:
       - en: A task includes internal coordination and human exchanges.
         zh: 任务含内部协作及人与成员的交流。
@@ -110,7 +110,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: planned
+    automation: automated
     preconditions:
       - en: Use the isolated fixture described by the referenced executable test.
         zh: 使用引用测试中定义的隔离测试资料。
@@ -131,7 +131,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: planned
+    automation: automated
     preconditions:
       - en: Use the isolated fixture described by the referenced executable test.
         zh: 使用引用测试中定义的隔离测试资料。
@@ -158,7 +158,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: planned
+    automation: automated
     preconditions:
       - en: Prepare an isolated workspace with the records and failure conditions described by this scenario.
         zh: 在隔离空间准备本场景所述记录及失败条件。
@@ -170,8 +170,8 @@ scenarios:
         zh: 预览有界，完整任务记录可达，无关任务或成员对话不混入。
   - id: teams.decisions.delegated-audience
     title:
-      en: Keep requested answers separate from earlier internal work
-      zh: 把请求的回答与较早内部工作区分
+      en: See a member’s earlier reply to a teammate when asking that member directly
+      zh: 直接询问成员时，能看到该成员早先给队友的回复
     verifies:
       - audience
     platforms: *a3
@@ -179,16 +179,20 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: planned
+    automation: automated
     preconditions:
-      - en: Prepare an isolated workspace with the records and failure conditions described by this scenario.
-        zh: 在隔离空间准备本场景所述记录及失败条件。
+      - en: Lead has answered my question after consulting Research. Research has replied to Lead but has not yet heard from me.
+        zh: Lead 咨询 Research 后已回答我的问题。Research 已回复 Lead，我还没直接联系过 Research。
     steps:
-      - en: Inspect delegated results, then directly ask the contributing member and inspect activity.
-        zh: 查看委托结果，再直接询问贡献成员并查看活动。
+      - en: Open the task on the homepage, inspect Lead’s conversation and the collaboration record, then switch to Research.
+        zh: 从首页打开任务，查看 Lead 的对话和协作记录，再切换到 Research。
+      - en: Ask Research for an explanation, then switch to Lead and back to Research after the system reports that validation is complete.
+        zh: 请 Research 解释结果，等系统通知验证完成后，切到 Lead 再切回 Research。
     expected:
-      - en: Human-facing answers appear where requested while earlier internal results stay in task activity.
-        zh: 面向人的回答出现在请求位置，较早内部结果留在任务活动。
+      - en: Research’s earlier reply to Lead appears exactly once in Research’s conversation both before and after direct contact. Lead’s conclusion and Research’s answers stay in their respective conversations.
+        zh: 直接联系前后，Research 早先给 Lead 的回复在 Research 对话中都只显示一次。Lead 的结论和 Research 的回答各自留在对应成员的对话中。
+      - en: Team and system inputs do not appear as my messages. The collaboration record retains the earlier reply and the validation notice, but not Lead’s conclusion or Research’s answers to me.
+        zh: 队友和系统的输入不会显示成我的消息。协作记录保留早先给队友的回复和验证通知，不混入 Lead 给我的结论或 Research 给我的回答。
   - id: teams.decisions.unknown-time
     title:
       en: Keep records with invalid dates readable
@@ -200,7 +204,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: planned
+    automation: automated
     preconditions:
       - en: Prepare an isolated workspace with the records and failure conditions described by this scenario.
         zh: 在隔离空间准备本场景所述记录及失败条件。
@@ -221,7 +225,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: planned
+    automation: automated
     preconditions:
       - en: Prepare an isolated workspace with the records and failure conditions described by this scenario.
         zh: 在隔离空间准备本场景所述记录及失败条件。

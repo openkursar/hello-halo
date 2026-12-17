@@ -38,11 +38,16 @@ export interface ConversationReminderView {
  */
 export const REMINDER_TURN_PREFIX = '[Reminder you set in this conversation'
 
+const localMinute = String.raw`\d{4}-\d{2}-\d{2} \d{2}:\d{2}`
+const legacyHeader = new RegExp(`^(?: at the request of .+)? on ${localMinute} · due ${localMinute}(?:, delivered late at ${localMinute})?(?:; it came due [0-9]+ more times? while this conversation was busy)?$`)
+
 /** The reminder's own words when `content` is a reminder's turn; null for anything else. */
 export function readReminderTurn(content: string): { message: string } | null {
   // An IM group turn carries its sender tag first.
   const text = content.replace(/^<msg-sender [^>]*\/>\n/, '')
   if (!text.startsWith(REMINDER_TURN_PREFIX)) return null
   const end = text.indexOf(']\n\n')
-  return { message: end >= 0 ? text.slice(end + 3).trim() : '' }
+  if (end < 0 || !legacyHeader.test(text.slice(REMINDER_TURN_PREFIX.length, end))) return null
+  const message = text.slice(end + 3).trim()
+  return message ? { message } : null
 }

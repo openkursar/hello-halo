@@ -41,6 +41,7 @@ import { ImageAttachmentPreview } from './ImageAttachmentPreview'
 import { KnowledgeBaseButton } from './KnowledgeBaseButton'
 import { processImage, isValidImageType, formatFileSize } from '../../utils/imageProcessor'
 import { continueDigitalHumanConversation } from '../../utils/conversation-navigation'
+import { preloadMarkdownPlugins } from '../../lib/streamdown-plugins'
 import { completeSlashCommand, prefillSkillCommand } from '../../utils/skill-command'
 import type { ImageAttachment } from '../../types'
 import type { FileQueryItem } from '../../../shared/types/artifact'
@@ -289,6 +290,8 @@ export const InputArea = memo(function InputArea({ onSend, onInject, supportsIma
   const [images, setImages] = useState<ImageAttachment[]>(() => draftKey ? inputDrafts.get(draftKey)?.images ?? [] : [])
   const [instanceKey] = useState(() => `composer-${++composerInstanceSeq}`)
   const referenceKey = referenceKeyProp ?? draftKey ?? instanceKey
+  const currentReferenceKey = useRef(referenceKey)
+  currentReferenceKey.current = referenceKey
   const references = useComposerReferences(referenceKey)
   const writingComment = useHasNewCommentText(referenceKey)
   useEffect(() => {
@@ -1056,7 +1059,7 @@ export const InputArea = memo(function InputArea({ onSend, onInject, supportsIma
           images: [...new Map([...sentImages, ...(saved?.images ?? [])].map(image => [image.id, image])).values()],
         }
         inputDrafts.set(recoveryKey, restored)
-        useComposerReferencesStore.getState().restore(recoveryKey, sentReferences)
+        useComposerReferencesStore.getState().restore(currentReferenceKey.current, sentReferences)
         draftRecoverySubscribers.get(recoveryKey)?.forEach(listener => listener(restored))
       }
       void result.then(accepted => {
@@ -1519,6 +1522,7 @@ export const InputArea = memo(function InputArea({ onSend, onInject, supportsIma
               onChange={(e) => {
                 if (isOnboardingSendStep) return
                 const val = e.target.value
+                if (val) preloadMarkdownPlugins()
                 setContent(val)
                 if (!val) {
                   composerOriginRef.current = null

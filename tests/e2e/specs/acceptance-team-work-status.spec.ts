@@ -4,6 +4,7 @@ import type { AutomationAppState } from '../../../src/shared/apps/app-types'
 import { buildTeamSessionKey } from '../../../src/shared/apps/im-keys'
 import type { Team, TeamConversation, TeamDetail } from '../../../src/shared/apps/team-types'
 import { openPeoplePage, openTeamCard } from '../fixtures/acceptance-team-pages'
+import { selectTaskMember } from '../fixtures/acceptance-task-member'
 import { test, expect, acceptance } from '../fixtures/acceptance-app'
 import { createModelGate } from '../fixtures/acceptance-model'
 import { navigateToChat } from '../fixtures/helpers'
@@ -55,7 +56,9 @@ async function expectRail(page: Page, lead: string, status: 'Working' | 'Standin
   await member.hover()
   await expect(member.getByRole('button', { name: 'Chat', exact: true })).toBeVisible()
   await leadRow.hover()
-  await expect(leadRow.getByRole('button', { name: 'Chat', exact: true })).toHaveCount(0)
+  const chat = leadRow.getByRole('button', { name: 'Chat', exact: true })
+  await expect(chat).toBeVisible()
+  await expect(chat).toBeEnabled()
   return { rail, leadRow }
 }
 
@@ -79,19 +82,17 @@ async function expectSwitcher(page: Page, status: 'Working' | 'Standing by') {
   await expect(tooltip).toHaveCount(0)
 }
 
-async function sendInTeamView(page: Page, memberAppId: string) {
+async function sendInNewTask(page: Page, memberAppId: string) {
   await openTeamCard(page, teamName)
-  const room = page.getByRole('region', { name: 'Task room', exact: true })
-  const target = room.getByRole('combobox', { name: 'Choose who to talk to', exact: true })
-  await expect(room.locator('textarea')).toBeVisible()
-  await target.selectOption(memberAppId)
-  await expect(target).toHaveValue(memberAppId)
-  await room.locator('textarea').fill(message)
-  await room.locator('textarea').press('Enter')
-  await expect(room.locator('textarea')).toHaveValue('')
+  await page.getByRole('button', { name: 'Start task', exact: true }).first().click()
+  const room = await selectTaskMember(page, memberAppId, memberName)
+  const composer = room.getByPlaceholder(`Message ${memberName}…`, { exact: true })
+  await composer.fill(message)
+  await composer.press('Enter')
+  await expect(composer).toHaveValue('')
 }
 
-test('a team member reads Working in the space rail and the people switcher while it answers in the team view and Standing by afterwards, and the lead is listed with its mark and no Chat action', acceptance('people.directory.team-work-status'), async ({ model, window }, testInfo) => {
+test('the directory, rail and switcher reflect a team task reply and the owned lead offers Chat and details', acceptance('people.directory.team-work-status'), async ({ model, window }, testInfo) => {
   test.setTimeout(180000)
   await window.setViewportSize({ width: 1440, height: 1000 })
   const gate = createModelGate()
@@ -118,7 +119,7 @@ test('a team member reads Working in the space rail and the people switcher whil
   await expectRail(window, leadName, 'Standing by')
   await expectSwitcher(window, 'Standing by')
 
-  await sendInTeamView(window, dev)
+  await sendInNewTask(window, dev)
   await expect.poll(() => model.exchanges.filter(exchange => exchange.request.lastUserText.includes(message)).length).toBe(1)
   await expect.poll(() => teamWorking(window, dev)).toBe(true)
   await expectRail(window, leadName, 'Working')

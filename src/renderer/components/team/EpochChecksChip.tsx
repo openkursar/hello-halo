@@ -54,7 +54,11 @@ export function ChecksPopover({ teamId, checks, side, align, label, triggerClass
       id: check.id,
       meta: [check.createdByMemberName === check.targetMemberName ? check.targetMemberName : `${check.createdByMemberName} → ${check.targetMemberName}`, describeRhythm(check.schedule, t, i18n.language)].join(' · '),
       text: check.instruction,
-      ...(!check.reachable ? { warning: t('Not running: {{owner}}’s computer is offline', { owner: check.targetOwner || t('its owner') }) } : {}),
+      ...(!check.reachable ? {
+        warning: check.targetOwner
+          ? t('Not running: {{owner}}’s computer is offline', { owner: check.targetOwner })
+          : t('Not running: its owner’s computer is offline'),
+      } : {}),
       ...(onOpenTask && work ? { link: { label: t('In {{work}}', { work }), onOpen: () => onOpenTask(check.epochId) } } : {}),
       stats: [t('Runs so far: {{n}}', { n: check.runCount }), check.lastRunAt ? t('Latest run {{time}}', { time: formatStandingTime(check.lastRunAt) }) : t('Not run yet')].join(' · '),
     }

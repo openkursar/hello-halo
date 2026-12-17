@@ -39,12 +39,34 @@ promises:
     en: From the team page I can find and open every file the team delivered, and get back to the task that produced it.
     zh: 在团队页里我能找到并打开团队交付的所有文件，并回到产生它的任务。
   attention:
-    en: On the team page I can see everything waiting on me at once and fix tasks stopped by the same model setting in one step.
-    zh: 在团队页里我能一次看到所有等我处理的事，并一步处理因同一模型设置停下的多个任务。
+    en: On the team page I can find tasks awaiting my confirmation together, separate from those waiting on others.
+    zh: 在团队页里，我能集中看到等我确认的任务，并与等待他人确认的任务区分开。
   ending:
     en: On the machine hosting the team I can end unfinished work that nobody is carrying on, including work someone else started, and everyone can tell it was ended by a person rather than finished.
     zh: 在托管团队的机器上，我能结束没人接着做的未完成任务（包括别人发起的），所有人都能看出它是被人结束的，而不是完成了。
+questions:
+  - en: Should the team page let me change the model setting for several stopped tasks at once when they share the same cause?
+    zh: 多个任务因同一模型设置停下时，团队页是否应支持一次更改这些任务的模型设置？
 scenarios:
+  - id: teams.tasks.needs-you
+    title:
+      en: Find the tasks waiting for my confirmation
+      zh: 找到等我确认的任务
+    verifies: [attention]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: none
+    automation: planned
+    preconditions:
+      - en: Two tasks await my confirmation, a third awaits a teammate and a fourth is running.
+        zh: 两个任务等我确认，一个任务等队友确认，另一个任务正在运行。
+    steps:
+      - en: Open the team's unfiltered task list, then open each task awaiting my confirmation.
+        zh: 打开团队未筛选的任务列表，逐一打开等我确认的任务。
+    expected:
+      - en: The first group shows the two tasks awaiting my confirmation and a count of two. Each opens its own question. The teammate's task appears under Waiting on others and the running task is outside both groups.
+        zh: 首组列出等我确认的两个任务，计数为二。分别打开后能看到各自的问题。等队友确认的任务列在“等待他人”下，运行中的任务不在这两组中。
   - id: teams.tasks.homepage
     title:
       en: Open team conversations from the home conversation list
@@ -91,8 +113,8 @@ scenarios:
       - en: Expand each group, select and pin a conversation, and rename it through its more menu.
         zh: 展开两类分组，选择并置顶会话，再通过更多菜单重命名。
     expected:
-      - en: Both use consistent spacing, selection, hover and accessible touch controls; only supported actions are offered. Team headers, pinned conversations and compact entries share up to four tightly overlapping member faces from the available list summary, lead first when available, within the same 18px footprint as a personal avatar. There is no backing plate or outer border; only individual face separators follow the theme background. Two faces are centered side by side, three use two above one centered below, one uses a single face and none uses the team initial. No empty cells are shown. Changing the chat recipient does not change the team avatar or open a member picker from it.
-        zh: 两者具有一致的间距、选中、悬停与可访问触控操作，且只展示支持的操作。团队分组、置顶会话及收起入口复用列表摘要中最多四位成员紧密交叠的头像，有 Lead 时排首位，整体与个人头像同为 18px。不显示底板背景或外框，只保留随主题背景变化的单头像分隔线。两位居中并排，三位上二下一且下方居中，一位显示单头像，无成员信息时显示团队首字，不显示空格。切换聊天成员不改变团队头像，头像不打开成员选择器。
+      - en: Both use consistent spacing, selection, hover and accessible touch controls; only supported actions are offered. Team headers, pinned conversations and compact entries share up to four tightly overlapping member faces from the available list summary, lead first when available. In the sidebar, both team and digital-human group avatars are 20px. Pinned conversations use a smaller 14px avatar centered in the original 18px click target. There is no backing plate or outer border; only individual face separators follow the theme background. Two faces are centered side by side, three use two above one centered below, one uses a single face and none uses the team initial. No empty cells are shown. Changing the chat recipient does not change the team avatar or open a member picker from it.
+        zh: 两者具有一致的间距、选中、悬停与可访问触控操作，且只展示支持的操作。团队分组、置顶会话及收起入口复用列表摘要中最多四位成员紧密交叠的头像，有 Lead 时排首位。侧栏中团队和数字人的分组头像均为 20px，置顶会话用较小的 14px 头像，居中放在原有的 18px 点击区内。不显示底板背景或外框，只保留随主题背景变化的单头像分隔线。两位居中并排，三位上二下一且下方居中，一位显示单头像，无成员信息时显示团队首字，不显示空格。切换聊天成员不改变团队头像，头像不打开成员选择器。
       - en: Personal and team group names start at the same horizontal position using equal-width avatar slots and the same action columns. Both avatars' left edges align with the Digital Humans section label. Nested conversation titles align with these names; status indicators stay in the left gutter without shifting titles. Clicking a team avatar opens that team's details, not a conversation or a group toggle; the name and chevron still expand or collapse the group. The new-conversation button retains its behavior.
         zh: 个人与团队分组共用等宽头像列和操作列，两类头像左边缘与“数字人”分类标签对齐，名称起点对齐。分组内会话标题与名称左对齐，状态点放在左侧留白，不挤动标题。点击团队头像进入该团队详情，不打开会话或切换分组；名称及箭头仍展开或收起分组，新建会话按钮保持原有行为。
       - en: Renaming or pinning affects only the chosen conversation and never completes or deletes team work.
@@ -227,7 +249,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: planned
+    automation: automated
     preconditions:
       - en: Two owned members have different unsent drafts in one task.
         zh: 同一任务中两位自己的成员各有不同草稿。
@@ -298,6 +320,8 @@ scenarios:
     expected:
       - en: '"Not in progress" shows its first ten tasks and opens the rest a step at a time, like Completed; a task there with an open subtask says on its row that no one is carrying it on and on its status line that it stopped partway; one merely left quiet opens its status line with "Idle". Ending asks first; for the teammate''s task the confirmation names who started it. Ending work that waits on others also says it withdraws the confirmations still waiting on someone. Running or finished work, a plain Q&A chat and an IM chat offer no way to end it.'
         zh: '“未在进行”先显示前十个，其余分步展开，与“已完成”一致；其中还有未完成子任务的任务，行上写明没人继续推进、状态行写明停下了；只是闲置的，状态行以“空闲”开头。结束前先确认；队友发起的任务，确认中写明是谁发起的。结束正在等待他人的任务时，确认中还说明会撤回仍在等人确认的事项。正在运行或已完成的任务、普通问答和 IM 会话都不提供结束入口。'
+      - en: Team progress in the chat canvas offers End task to the right of the task title under the same conditions as the team page, with the same confirmation. Cancel leaves the task unchanged.
+        zh: 对话画布的团队进展在任务标题右侧提供“结束任务”，显示条件和二次确认与团队详情页一致。取消不改变任务状态。
       - en: An ended task moves to Completed in gray and says who ended it ("Ended by me", or "Ended by <name>" when someone else ended it; "Ended manually" when that was not recorded), never shows a success summary and is not counted as finished this month. A new message from a person reopens it and clears who ended it.
         zh: 结束后的任务以灰色移入“已完成”，并写明是谁结束的（“由我结束”；他人结束时显示“由 <名字> 人工结束”；未记录时显示“已人工结束”），不显示成功摘要，也不计入本月完成数。人发新消息会重新打开它，并清除结束人记录。
       - en: The joined machine offers no way to end tasks, and the service refuses an end request there. Nothing overflows at a narrow width in either theme.
@@ -320,10 +344,10 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: planned
+    automation: automated
     preconditions:
-      - en: Use the isolated fixture described by the referenced executable test.
-        zh: 使用引用测试中定义的隔离测试资料。
+      - en: Two tasks in one team have distinct collaboration records.
+        zh: 同一团队的两个任务有各自的协作记录。
     steps:
       - en: Type a draft, select a second task and its activity, then return.
         zh: 输入草稿，选择另一任务及其活动，再返回。
@@ -362,10 +386,10 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: planned
+    automation: automated
     preconditions:
-      - en: Use the isolated fixture described by the referenced executable test.
-        zh: 使用引用测试中定义的隔离测试资料。
+      - en: A saved team has two existing tasks and a writable lead.
+        zh: 已保存的团队有两个已有任务，可向负责人发消息。
     steps:
       - en: Open a new team conversation, type a message and send.
         zh: 打开新团队对话，输入消息并发送。
@@ -402,7 +426,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: planned
+    automation: automated
     preconditions:
       - en: Use the isolated fixture described by the referenced executable test.
         zh: 使用引用测试中定义的隔离测试资料。
@@ -423,7 +447,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: planned
+    automation: automated
     preconditions:
       - en: Use the isolated fixture described by the referenced executable test.
         zh: 使用引用测试中定义的隔离测试资料。
@@ -499,7 +523,7 @@ scenarios:
       - regression
     evidence: ui
     mode: none
-    automation: planned
+    automation: automated
     preconditions:
       - en: Use isolated representative data for the selected product surface.
         zh: 为选定功能使用隔离的代表性数据。
@@ -540,7 +564,7 @@ scenarios:
     profiles: [regression]
     evidence: ui
     mode: none
-    automation: planned
+    automation: automated
     preconditions:
       - en: An isolated renderer fixture provides a standing team with two tasks, local and remote temporary participants in only the first task, and a pending local participant decision.
         zh: 隔离界面数据提供一个持久团队和两个任务，只有第一个任务含本地及远端临时参与者，并含本地参与者待确认事项。

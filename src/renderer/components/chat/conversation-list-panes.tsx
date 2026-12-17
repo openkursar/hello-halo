@@ -1,8 +1,7 @@
 /**
  * The pinned pane's height: a drag hook and its handle. Pinned stays in place
  * above the scrolling list, so it keeps a height of its own; the scrolling list
- * below fills the rest, is marked `data-fill-pane`, and keeps a heading plus one
- * row under any resize.
+ * below fills the rest and keeps room for the sticky headings and one row.
  */
 
 import { useEffect, useRef, useState } from 'react'
@@ -17,8 +16,6 @@ const LISTED_ROW = 34
 const PANE_DEFAULT_HEIGHT: Record<ResizablePane, number> = {
   pinned: 5 * LISTED_ROW,
 }
-/** Room the filling pane keeps under a drag: its header plus one row. */
-const FILL_PANE_MIN_HEIGHT = 36 + ROW_HEIGHT
 
 /**
  * Space a pane may grow into: the column's unused height, plus whatever the
@@ -29,7 +26,10 @@ function growRoom(column: HTMLElement): number {
   let fillSpare = 0
   for (const child of Array.from(column.children) as HTMLElement[]) {
     used += child.offsetHeight
-    if (child.hasAttribute('data-fill-pane')) fillSpare = Math.max(0, child.offsetHeight - FILL_PANE_MIN_HEIGHT)
+    if (child.hasAttribute('data-fill-pane')) {
+      const minHeight = parseFloat(getComputedStyle(child).minHeight)
+      fillSpare = Math.max(0, child.offsetHeight - minHeight)
+    }
   }
   return Math.max(0, column.clientHeight - used) + fillSpare
 }

@@ -19,6 +19,7 @@ vi.mock('../../../../src/main/services/agent/live-turn', () => ({ hasLiveTurn: (
 vi.mock('../../../../src/main/services/agent/image-attachments', () => ({
   modelAcceptsImages: (capability: { supportsVision?: boolean }) => capability.supportsVision !== false,
   prepareNonVisionImageFallback: m.fallback,
+  conversationImageBatch: (_id: string, input: unknown) => [input],
 }))
 vi.mock('../../../../src/main/services/conversation.service', () => ({ addMessage: m.addMessage, updateMessageById: m.updateMessage }))
 vi.mock('../../../../src/main/services/agent/helpers', () => ({ getWorkingDir: () => '/work' }))
@@ -56,7 +57,7 @@ describe('injectMessage with references', () => {
   it('delivers image-only input and persists original images', () => {
     const images = [{ id: 'image', type: 'image' as const, mediaType: 'image/png' as const, data: 'aGVsbG8=' }]
     injectMessage('conv-1', '', undefined, images)
-    expect(m.liveSend).toHaveBeenCalledWith('conv-1', '', images, expect.any(Object))
+    expect(m.liveSend).toHaveBeenCalledWith('conv-1', '', images, expect.objectContaining({ onWithdrawn: expect.any(Function) }), undefined)
     expect(m.addMessage).toHaveBeenCalledWith('space-1', 'conv-1', { role: 'user', content: '', source: 'injection', images })
   })
 
@@ -71,7 +72,7 @@ describe('injectMessage with references', () => {
     m.sessions.set('conv-1', { spaceId: 'space-1', imageInput: { model: 'text-model', supportsVision: false, ocrAvailable: true } })
     m.fallback.mockReturnValue({ contextBlock: 'OCR paths\n', filePaths: ['/image.png'] })
     injectMessage('conv-1', 'read', undefined, images)
-    expect(m.liveSend).toHaveBeenCalledWith('conv-1', 'OCR paths\nread', undefined, expect.any(Object))
+    expect(m.liveSend).toHaveBeenCalledWith('conv-1', 'OCR paths\nread', undefined, expect.objectContaining({ onWithdrawn: expect.any(Function), hadImages: true }), undefined)
     expect(m.addMessage).toHaveBeenCalledWith('space-1', 'conv-1', expect.objectContaining({ content: 'read', images }))
   })
 

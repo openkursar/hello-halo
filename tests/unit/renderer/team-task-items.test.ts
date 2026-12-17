@@ -17,6 +17,12 @@ describe('team tasks in the task panel', () => {
     expect(merged.map(item => [item.epochId, item.spaceId])).toEqual([['a', 's1'], ['b', 's1'], ['c', 's2']])
   })
 
+  it('opens a task from the space that handles it, not one listing it through digital humans kept elsewhere', () => {
+    const away = { elsewhere: [{ appId: 'avatar', appName: 'Avatar', spaceId: 's2' }] }
+    const merged = mergeSpaceTasks([[task('a', away), task('b', away)], [task('a', { spaceId: 's2' })]])
+    expect(merged.map(item => [item.epochId, item.spaceId, !!item.elsewhere])).toEqual([['a', 's2', false], ['b', 's1', true]])
+  })
+
   it('keeps only what needs the person: a question, a failure or a finish not yet opened', () => {
     const tasks = [task('ask', { waitingForMe: true }), task('busy', { active: true }), task('broke', { failure: { appId: 'm', activityId: 'x', reason: 'Model quota exceeded\nretry later' } }), task('done'), task('old', { lastActivityAt: 10 })]
     const needs = teamTaskNeeds(tasks, { 'team:crew:done': 50 }, 20)

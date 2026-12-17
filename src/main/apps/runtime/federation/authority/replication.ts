@@ -157,6 +157,8 @@ const REPLICATION_REPORT_INTERVAL_MS = 5 * 60_000
 // ── Member-write record passed to the authority's kernel apply ──
 
 export interface MemberWriteRecord {
+  /** Authenticated peer for epoch writes, never taken from the epoch payload. */
+  fromNode?: NodeId
   teamId: string
   epochId: string
   op: Exclude<ReplicationOp, 'roster_join' | 'roster_leave'>
@@ -839,6 +841,7 @@ export function createReplication(deps: ReplicationDeps): Replication {
     // Apply through the authority's kernel blackboard, which re-fires onWrite →
     // captureLocalWrite, so the member write joins the single-writer log + fan-out.
     deps.applyMemberWrite({
+      ...(frame.op === 'epoch_upsert' ? { fromNode: from } : {}),
       teamId,
       epochId,
       op: frame.op,

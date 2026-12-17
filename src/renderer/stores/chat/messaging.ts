@@ -51,20 +51,20 @@ export const createMessagingSlice: ChatSlice<'sendMessage' | 'stopGeneration' | 
     const trimmed = message.trim()
     const pointedAt = references?.length ? references : undefined
     if (!trimmed && !pointedAt && !images?.length) return false
-    const queued = messageSummaryText(trimmed, pointedAt)
+    const queued = { summary: messageSummaryText(trimmed, pointedAt), ...(images?.length ? { images } : {}) }
 
     set((state) => {
       const newSessions = new Map(state.sessions)
       const session = newSessions.get(conversationId) || createEmptySessionState()
       newSessions.set(conversationId, {
         ...session,
-        queuedMessages: [...session.queuedMessages, { summary: queued, ...(images?.length ? { images } : {}) }]
+        queuedMessages: [...session.queuedMessages, queued]
       })
       return { sessions: newSessions }
     })
 
     try {
-      return await backendFor(conversationId).inject({ set, get }, conversationId, trimmed, pointedAt, images)
+      return await backendFor(conversationId).inject({ set, get }, conversationId, trimmed, queued, pointedAt)
     } catch (error) {
       console.error('[ChatStore] injectMessage failed:', error)
       get().dequeueMessage(conversationId, queued)
@@ -72,10 +72,10 @@ export const createMessagingSlice: ChatSlice<'sendMessage' | 'stopGeneration' | 
     }
   },
 
-  dequeueMessage: (conversationId: string, message: string) => {
+  dequeueMessage: (conversationId, message) => {
     set((state) => {
       const session = state.sessions.get(conversationId)
-      const index = session?.queuedMessages.findIndex(queued => queued.summary === message) ?? -1
+      const index = session?.queuedMessages.indexOf(message) ?? -1
       if (!session || index < 0) return state
       const newSessions = new Map(state.sessions)
       newSessions.set(conversationId, {

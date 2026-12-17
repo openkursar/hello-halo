@@ -687,16 +687,17 @@ describe('untrusted wake fields', () => {
   it("records a person's 1:1 from another machine as that person's message, not team data", () => {
     const person = { ...makeRequest(MEMBER_M), recordedMessages: [{
       content: 'please check the numbers',
-      teamOrigin: { kind: 'message' as const, correlationId: 'forged' },
+      teamOrigin: { kind: 'message' as const, correlationId: 'forged', author: { nodeId: 'forged', displayName: 'Forged' } },
       provenance: { source: 'team-message' as const, metadata: { teamId: OFFICE } },
     }] }
     person.teamContext.kind = 'human_message'
     person.teamContext.fromAppId = null
-    const arrived = withExternalOrigin(person, { teamName: 'Real team', fromMemberName: null })
+    const author = { nodeId: 'origin-a', displayName: 'Operator A' }
+    const arrived = withExternalOrigin(person, { teamName: 'Real team', fromMemberName: null, inputAuthor: author })
     expect(arrived.teamContext).toMatchObject({ kind: 'message', origin: 'colleague', personalChat: true })
     expect(arrived.recordedMessages).toEqual([{
       content: 'please check the numbers',
-      teamOrigin: { kind: 'human_message', correlationId: person.teamContext.correlationId },
+      teamOrigin: { kind: 'human_message', correlationId: person.teamContext.correlationId, author },
     }])
 
     // An older sender supplies no records: the rendered message is the person's text.

@@ -14,8 +14,10 @@ export interface CollaborationReminder { raw: string; members: string[]; lines: 
 
 /** Reads the plain-language reminder the way a model would: member names from its Members line. */
 export function collaborationReminder(text: string): CollaborationReminder | undefined {
-  const match = text.match(/<system-reminder>\nCollaboration state when this conversation was compacted[\s\S]*?<\/system-reminder>/)
-  if (!match) return
+  const match = text.match(/^Collaboration state when this conversation was compacted[\s\S]*?(?=<\/system-reminder>)/m)
+  if (!match || match.index === undefined) return
+  const prefix = text.slice(0, match.index)
+  if (prefix.lastIndexOf('<system-reminder>') <= prefix.lastIndexOf('</system-reminder>')) return
   const lines = match[0].split('\n')
   const roster = lines.find(line => line.startsWith('Members ('))?.replace(/^Members \(\d+\): /, '').replace(/\.$/, '') ?? ''
   const members = [...roster.matchAll(/(?:^|, )([^,(]+?) \([^)]*\)/g)].map(item => item[1])
@@ -62,7 +64,12 @@ export function createCollaborationCompactionScript(trigger: 'manual' | 'auto') 
         const index = Number(member[1])
         if (request.text.includes('COMPACTION_FOLLOWUP')) {
           if (!request.text.includes(references[index])) return fail(`Member ${index} lost its private assignment`)
-          return { text: `COMPACTION_REPORT_${index}: ${references[index]}` }
+          const report = `COMPACTION_REPORT_${index}: ${references[index]}`
+          const id = `compact-report-${index}`
+          const sent = request.toolResults.find(result => result.id === id)
+          if (!sent) return call(request, 'team_send', { to: 'lead', message: report }, id)
+          if (sent.error) return fail(`Member ${index} could not report to the lead`)
+          return { text: report }
         }
         return { text: `COMPACTION_MEMBER_READY_${index}` }
       }

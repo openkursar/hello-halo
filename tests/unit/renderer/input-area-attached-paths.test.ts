@@ -170,6 +170,22 @@ it.each(['refused', 'failed'])('restores images, text and references when inject
   expect(cards(restored)).toHaveLength(1)
 })
 
+it.each([false, true])('returns a refused team reference to the conversation, not its text draft (inject=%s)', async inject => {
+  const sender = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true)
+  const own = { ...props, draftKey: `team:work:${inject}`, referenceKey: `member:task:${inject}`, isGenerating: inject, onSend: sender, onInject: sender }
+  const composer = mount(own)
+  await drop(composer.render(), [PDF])
+  toolbar(composer.type('Review this')).props.onSend()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(cards(mount({ ...own, referenceKey: 'another-member' }).render())).toHaveLength(0)
+  const retry = mount(own).render()
+  expect(cards(retry)).toHaveLength(1)
+  toolbar(retry).props.onSend()
+  const submitted = sender.mock.calls.map(call => inject ? call[1] : call[3]?.references)
+  expect(submitted[0]).toHaveLength(1)
+  expect(submitted[1]).toEqual(submitted[0])
+})
+
 it.each([false, true])('preserves submitted and newly attached images after delayed failure (inject=%s)', async inject => {
   props.isGenerating = inject
   props.draftKey = `image-delayed-failure-${inject}`

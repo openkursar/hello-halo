@@ -1,6 +1,6 @@
 import { memo } from 'react'
 import type { TeamMarkSpec } from '../../hooks/useTeamConversationRows'
-import { teamMarkImageUrl } from '../apps/avatar-image'
+import { teamMarkImageUrl } from './avatar-image'
 
 const BASE = 20
 

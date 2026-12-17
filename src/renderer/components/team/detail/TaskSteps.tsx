@@ -60,7 +60,7 @@ export function TaskSteps({ detail, data, progress, stateKey, lastActs, open, on
       ...group('done').map(row => ({ row, state: row.status === 'rejected' ? 'rejected' : 'done' }) as Step),
       ...group('failed').map(row => ({ row, state: 'failed' }) as Step),
       ...group('waiting').map(row => ({ row, state: 'waiting' }) as Step),
-      ...group('working').map(row => ({ row, state: stateKey === 'idle' ? 'stalled' : 'running' }) as Step),
+      ...group('working').map(row => ({ row, state: stateKey === 'idle' || stateKey === 'stalled' ? 'stalled' : 'running' }) as Step),
       ...group('pending').map(row => ({ row, state: 'todo' }) as Step),
     ]
   }, [data.tasks, progress.members, stateKey])
@@ -108,7 +108,7 @@ export function TaskSteps({ detail, data, progress, stateKey, lastActs, open, on
     </h3>
     {!hidden && !steps.length && !decisions.length && (!data.loaded && !data.failed
       ? <p role="status" className="flex items-center gap-2 text-xs text-faint-foreground"><Loader2 size={14} className="animate-spin" />{t('Loading conversation…')}</p>
-      : <ol className="pl-3"><NoSteps detail={detail} settled={progress.finished || stateKey === 'idle'} onOpenMember={onOpenMember} /></ol>)}
+      : <ol className="pl-3"><NoSteps detail={detail} settled={progress.finished || stateKey === 'idle' || stateKey === 'stalled'} onOpenMember={onOpenMember} /></ol>)}
     {!hidden && shown.length > 0 && <ol className="pl-3 [container-type:inline-size]">
       {foldable > 0 && <FoldItem count={foldable} open={!!open[FOLD_KEY]} onToggle={() => onToggle(FOLD_KEY)} />}
       {lines}

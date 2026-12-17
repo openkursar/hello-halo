@@ -51,15 +51,18 @@ const getEpochBoard = vi.fn<[string, string], unknown>()
 const sendToMember = vi.fn<[unknown], Promise<unknown>>()
 const stopMember = vi.fn<[unknown], Promise<unknown>>()
 const listConversations = vi.fn<[string], unknown[]>()
+const openArtifact = vi.fn()
 const listArtifacts = vi.fn<[string, string?], Promise<unknown[]>>()
 const listOutputs = vi.fn<[string, { offset?: number; limit?: number; producers?: string[] }?], unknown>()
 
 vi.mock('../../../../src/main/apps/team', async () => ({
+  createScopeGate: (await import('../../../../src/main/apps/team/scope-gate')).createScopeGate,
   workMemberPrincipalId: (await vi.importActual<typeof import('../../../../src/main/apps/team/work-members')>('../../../../src/main/apps/team/work-members')).workMemberPrincipalId,
   getTeamService: () => ({
     getTeam: (teamId: string) => getTeamById(teamId),
     openTeamDetail: async (teamId: string) => getTeamDetail(teamId),
     listEpochs: (teamId: string) => listEpochs(teamId),
+    listTeamItems: (spaceId?: string) => [spaceId ? { id: 'team', hasTaskHistory: true } : { id: 'team', taskSpaceIds: ['space'] }],
     listNativeTasks: (input: unknown) => listNativeTasks(input),
     getTeamDetail: (teamId: string) => getTeamDetail(teamId),
     getEpochRoster: (teamId: string, epochId: string) => getEpochRoster(teamId, epochId),
@@ -67,6 +70,7 @@ vi.mock('../../../../src/main/apps/team', async () => ({
     sendToMember: (input: unknown) => sendToMember(input),
     stopMember: (input: unknown) => stopMember(input),
     listConversations: (teamId: string) => listConversations(teamId),
+    openArtifact,
     listArtifacts: (teamId: string, epochId?: string) => listArtifacts(teamId, epochId),
     listOutputs: (teamId: string, page?: { offset?: number; limit?: number; producers?: string[] }) => listOutputs(teamId, page),
   }),
@@ -116,6 +120,9 @@ vi.mock('../../../../src/main/services/agent', async () => ({
 }))
 
 import { registerTeamRoutes } from '../../../../src/main/http/routes/team.routes'
+import { redeemDownloadTicket } from '../../../../src/main/http/auth/download-ticket'
+import { fileURLToPath } from 'url'
+import { isTeamOutputSearch, parseTeamOutputSearch } from '../../../../src/main/http/team-search-body'
 
 // ── Test server ──────────────────────────────────────────────────────────────
 
@@ -127,7 +134,9 @@ import { registerTeamRoutes } from '../../../../src/main/http/routes/team.routes
  */
 function buildApp(officeId: string | null, identity = 'id-reader', assistant = false): Express {
   const app = express()
-  app.use(express.json())
+  const json = express.json()
+  app.use((req, res, next) => isTeamOutputSearch(req.method, req.path) ? next() : json(req, res, next))
+  app.use(parseTeamOutputSearch)
   app.use((req, _res, next) => {
     if (officeId) {
       ;(req as unknown as { officeCredential: { officeId: string; identity: string } }).officeCredential = {
@@ -161,6 +170,44 @@ it('binds the test listener to the IPv4 address used by its client', async () =>
   await withServer(app, async base => {
     const response = await fetch(`${base}/listener`)
     expect(await response.json()).toEqual({ address: '127.0.0.1', family: 'IPv4' })
+  })
+})
+
+it('shares local task routing and first-task history only with the owner', async () => {
+  for (const app of [buildApp(null), buildApp('team'), buildApp(null, 'id-reader', true)].entries()) {
+    const [index, server] = app
+    await withServer(server, async base => {
+      const global = await (await fetch(`${base}/api/teams`)).json()
+      const scoped = await (await fetch(`${base}/api/teams?spaceId=space`)).json()
+      expect(global.data).toEqual([index === 0 ? { id: 'team', taskSpaceIds: ['space'] } : { id: 'team' }])
+      expect(scoped.data).toEqual([index === 0 ? { id: 'team', hasTaskHistory: true } : { id: 'team' }])
+    })
+  }
+})
+
+it('issues only the remote owner a ticket for the resolved team copy, ignoring any supplied path', async () => {
+  const filePath = fileURLToPath(import.meta.url)
+  const request = (base: string) => fetch(`${base}/api/teams/X/artifacts/download-ticket`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ epochId: 'task', ref: 'out/report.pdf', path: '/other/report.pdf' }),
+  })
+  getTeamById.mockReturnValue({ leadAppId: 'lead' })
+  for (const app of [buildApp('X'), buildApp(null, 'reader', true)]) {
+    await withServer(app, async base => { expect((await request(base)).status).toBe(403) })
+  }
+  expect(openArtifact).not.toHaveBeenCalled()
+  await withServer(buildApp(null), async base => {
+    getEpochById.mockReturnValueOnce({ id: 'task', teamId: 'Y' })
+    expect((await request(base)).status).toBe(404)
+    expect(openArtifact).not.toHaveBeenCalled()
+    getEpochById.mockReturnValue({ id: 'task', teamId: 'X' })
+    openArtifact.mockResolvedValueOnce({ ok: false, reason: 'ambiguous' })
+    expect((await request(base)).status).toBe(404)
+    openArtifact.mockResolvedValueOnce({ ok: true, copied: true, path: filePath })
+    const body = await (await request(base)).json()
+    expect(openArtifact).toHaveBeenLastCalledWith('X', 'task', 'out/report.pdf')
+    expect(body.data).toEqual({ ticket: expect.any(String) })
+    expect(redeemDownloadTicket(body.data.ticket)).toMatchObject({ filePath, ino: expect.any(Number) })
   })
 })
 
@@ -668,6 +715,18 @@ describe('GET /api/teams/:teamId/outputs', () => {
       expect(body).toEqual({ success: true, data: { outputs: [], total: 0 } })
     })
     expect(listOutputs).toHaveBeenLastCalledWith('X', { offset: 30, limit: 30, producers: undefined })
+  })
+
+  it('keeps long localized title matches out of the URL and ignores client producer claims', async () => {
+    const epochs = Array.from({ length: 3000 }, (_, i) => `00000000-0000-0000-0000-${String(i).padStart(12, '0')}`)
+    listOutputs.mockReturnValue({ outputs: [], total: 0 })
+    await withServer(buildApp(null), async base => {
+      const res = await fetch(`${base}/api/teams/X/outputs/search?q=plan&offset=2`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ epochs, producers: ['fake'] }),
+      })
+      expect(res.status).toBe(200)
+    })
+    expect(listOutputs).toHaveBeenLastCalledWith('X', expect.objectContaining({ offset: 2, producers: undefined, text: 'plan', textEpochIds: epochs }))
   })
 
   it('passes the time and text filters through', async () => {

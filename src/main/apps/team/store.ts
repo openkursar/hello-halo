@@ -51,6 +51,7 @@ import type {
   TaskPatch,
   TeamStore as ITeamStore,
   NativeTaskScope,
+  NativeTaskParticipation,
 } from './types'
 import type { TeamActivity, TeamCheck, TeamDelegatedPolicy, TeamRequestOrigin, TeamToolAudit } from '../../../shared/apps/team-types'
 import type {
@@ -60,7 +61,7 @@ import type {
   TeamMemberRuntimeStatus,
   RosterBusyEntry,
 } from '../../../shared/apps/team-types'
-import { SELF_NODE_ID } from '../../../shared/apps/team-types'
+import { isEndedByHand, SELF_NODE_ID } from '../../../shared/apps/team-types'
 import { capabilityPolicyFromPreset } from '../../../shared/apps/capability-policy'
 
 /**
@@ -225,15 +226,6 @@ function rowToActivity(row: TeamActivityRow): TeamActivity {
     createdAt: row.created_at,
   }
 }
-
-/** Enough of a message to hold its first non-empty line. */
-const EXCHANGE_OPENING_CHARS = 600
-/**
- * The most recent exchanges per epoch that settle delegated work. A conversation
- * that ran longer settles from its latest exchanges; older asks it leaves out were
- * long since answered or are named by the board.
- */
-const EXCHANGES_PER_EPOCH = 300
 
 function rowToEpoch(row: TeamEpochRow): TeamEpoch {
   return {
@@ -728,9 +720,12 @@ export class TeamStore implements ITeamStore {
    * (`localAppIds`: the space's installed apps) — the same rule that lists its
    * conversations there, so a joined team shows in that space before its first one.
    */
-  listStandingTeams(spaceId?: string, localAppIds: readonly string[] = []): Team[] {
+  listStandingTeams(spaceId?: string, localAppIds: readonly string[] = []): Array<Team & { hasTaskHistory?: boolean }> {
     const query = spaceId
-      ? this.db.prepare(`SELECT * FROM teams team WHERE team.ephemeral = 0
+      ? this.db.prepare(`SELECT team.*, EXISTS (
+          SELECT 1 FROM team_epochs INDEXED BY idx_epochs_native_recency WHERE team_id = team.id
+            AND ((lifecycle = 'conversation' AND chat_key GLOB 'native:*') OR (lifecycle = 'run' AND first_human_turn_at IS NOT NULL))
+        ) AS has_tasks FROM teams team WHERE team.ephemeral = 0
           AND ((team.host_node_id IS NULL AND team.owning_space_id = @spaceId)
             OR (team.host_node_id IS NOT NULL AND EXISTS (
               SELECT 1 FROM team_members member WHERE member.team_id = team.id
@@ -739,7 +734,8 @@ export class TeamStore implements ITeamStore {
             )))
           ORDER BY team.created_at DESC, team.id ASC`).all({ spaceId, appIds: JSON.stringify(localAppIds) })
       : this.db.prepare('SELECT * FROM teams WHERE ephemeral = 0 ORDER BY created_at DESC, id ASC').all()
-    return (query as TeamRow[]).map(rowToTeam)
+    return (query as Array<TeamRow & { has_tasks?: number }>).map(row =>
+      spaceId ? { ...rowToTeam(row), hasTaskHistory: row.has_tasks === 1 } : rowToTeam(row))
   }
 
   /**
@@ -1491,31 +1487,54 @@ export class TeamStore implements ITeamStore {
     return (this.stmtListActivityByEpochSince.all(teamId, epochId, sinceCreatedAt) as TeamActivityRow[]).map(rowToActivity)
   }
 
-  /**
-   * The exchanges of the given epochs with each body cut to its opening: the
-   * reader names the work from a message's first line, and a whole report is
-   * paid for on every list refresh otherwise.
-   */
+  /** Delegation counts depend on delivery and reply order, not the text used for task titles. */
   listExchangesByEpochs(teamId: string, epochIds: string[]): TeamActivity[] {
     if (!epochIds.length) return []
-    return (this.db.prepare(`SELECT id, team_id, epoch_id, kind, actor_app_id, target_app_id, subject, body, ref_id, correlation_id, status, created_at
-      FROM (SELECT id, team_id, epoch_id, kind, actor_app_id, target_app_id, subject,
-          substr(body, 1, ${EXCHANGE_OPENING_CHARS}) AS body, ref_id, correlation_id, status, created_at, rowid AS row_order,
-          ROW_NUMBER() OVER (PARTITION BY epoch_id ORDER BY created_at DESC, rowid DESC) AS recency
+    // The first contact establishes direction. Keep the latest success and failure,
+    // and the first ask since each recipient last answered, even across long runs.
+    return (this.db.prepare(`WITH exchanges AS (
+        SELECT rowid AS rid, epoch_id, actor_app_id AS sender, target_app_id AS recipient, kind,
+          COALESCE(status IN ('undelivered', 'error', 'timeout'), 0) AS failed,
+          ROW_NUMBER() OVER (ORDER BY created_at, rowid) AS position
         FROM team_activity
-        WHERE team_id = ? AND epoch_id IN (SELECT value FROM json_each(?)) AND kind IN ('message', 'reply', 'finding'))
-      WHERE recency <= ${EXCHANGES_PER_EPOCH}
-      ORDER BY created_at ASC, row_order ASC`).all(teamId, JSON.stringify(epochIds)) as TeamActivityRow[]).map(rowToActivity)
+        WHERE team_id = ? AND epoch_id IN (SELECT value FROM json_each(?)) AND kind IN ('message', 'reply', 'finding')
+      ), bounds AS (
+        SELECT epoch_id, sender, recipient, kind, failed, MIN(position) AS first, MAX(position) AS last
+        FROM exchanges GROUP BY epoch_id, sender, recipient, kind, failed
+      ), answers AS (
+        SELECT epoch_id, sender, recipient, MAX(last) AS last FROM bounds
+        WHERE NOT failed AND (recipient IS NOT NULL OR kind = 'finding') GROUP BY epoch_id, sender, recipient
+      ), retained AS (
+        SELECT first FROM bounds UNION SELECT last FROM bounds UNION
+        SELECT MIN(ask.position) FROM exchanges ask
+        LEFT JOIN answers direct ON direct.epoch_id = ask.epoch_id AND direct.sender = ask.recipient AND direct.recipient = ask.sender
+        LEFT JOIN answers shared ON shared.epoch_id = ask.epoch_id AND shared.sender = ask.recipient AND shared.recipient IS NULL
+        WHERE ask.kind = 'message' AND NOT ask.failed AND ask.position > COALESCE(direct.last, 0) AND ask.position > COALESCE(shared.last, 0)
+        GROUP BY ask.epoch_id, ask.sender, ask.recipient
+      )
+      SELECT id, team_id, epoch_id, kind, actor_app_id, target_app_id, subject, NULL AS body, ref_id, correlation_id, status, created_at
+      FROM team_activity WHERE rowid IN (SELECT rid FROM exchanges WHERE position IN (SELECT * FROM retained))
+      ORDER BY created_at, rowid`).all(teamId, JSON.stringify(epochIds)) as TeamActivityRow[]).map(rowToActivity)
   }
 
-  /** Whole records of the given epochs that hold any failure, without bodies; epochs without one are skipped. */
+  // Rank only failures; a later successful action is enough to settle one, even in a long history.
   listActivityOfFailedEpochs(teamId: string, epochIds: string[]): TeamActivity[] {
     if (!epochIds.length) return []
-    return (this.db.prepare(`SELECT id, team_id, epoch_id, kind, actor_app_id, target_app_id, subject, NULL AS body, ref_id, correlation_id, status, created_at
-      FROM team_activity
-      WHERE team_id = @teamId AND epoch_id IN (
-        SELECT DISTINCT epoch_id FROM team_activity
+    const failedMember = `CASE WHEN kind = 'reply' AND status IN ('undelivered', 'error', 'timeout') THEN actor_app_id
+      WHEN status = 'undelivered' THEN NULLIF(target_app_id, '') END`
+    return (this.db.prepare(`WITH failures AS (
+        SELECT rowid AS rid, epoch_id, created_at, ${failedMember} AS member FROM team_activity
         WHERE team_id = @teamId AND epoch_id IN (SELECT value FROM json_each(@epochIds)) AND status IN ('undelivered', 'error', 'timeout')
+      ), ranked AS (
+        SELECT *, ROW_NUMBER() OVER (PARTITION BY epoch_id, member ORDER BY created_at DESC, rid DESC) AS position
+        FROM failures WHERE member IS NOT NULL
+      )
+      SELECT id, team_id, epoch_id, kind, actor_app_id, target_app_id, subject, NULL AS body, ref_id, correlation_id, status, created_at
+      FROM team_activity WHERE rowid IN (
+        SELECT f.rid FROM ranked f WHERE f.position = 1 AND NOT EXISTS (
+          SELECT 1 FROM team_activity WHERE team_id = @teamId AND epoch_id = f.epoch_id
+            AND created_at > f.created_at AND actor_app_id = f.member AND (${failedMember}) IS NULL
+        )
       )
       ORDER BY created_at ASC, rowid ASC`).all({ teamId, epochIds: JSON.stringify(epochIds) }) as TeamActivityRow[]).map(rowToActivity)
   }
@@ -1547,13 +1566,24 @@ export class TeamStore implements ITeamStore {
                 AND other.origin = 'remote' AND other.owner_node_id != 'SELF'))
             OR (COALESCE(candidate.last_activity_at, candidate.started_at) >= @involvedSince AND (
               EXISTS (SELECT 1 FROM team_activity act WHERE act.team_id = candidate.team_id AND act.epoch_id = candidate.id
-                AND (act.actor_app_id IN (SELECT value FROM json_each(@appIds)) OR act.target_app_id IN (SELECT value FROM json_each(@appIds))))
+                AND (act.actor_app_id IN (SELECT value FROM json_each(@involved)) OR act.target_app_id IN (SELECT value FROM json_each(@involved))))
               OR EXISTS (SELECT 1 FROM blackboard_tasks task WHERE task.team_id = candidate.team_id AND task.epoch_id = candidate.id
-                AND (task.created_by_app_id IN (SELECT value FROM json_each(@appIds)) OR task.assignee_app_id IN (SELECT value FROM json_each(@appIds)))))))` : ''
-    const walk = this.db.prepare(`SELECT candidate.* FROM team_epochs candidate ${epochIds === undefined ? 'INDEXED BY idx_epochs_native_recency' : ''}
+                AND (task.created_by_app_id IN (SELECT value FROM json_each(@involved)) OR task.assignee_app_id IN (SELECT value FROM json_each(@involved)))))))` : ''
+    const attention = scope?.attentionSince !== undefined
+    const candidates = attention ? `AND candidate.id IN (
+      SELECT value FROM json_each(@attention)
+      UNION ALL SELECT value FROM json_each(@busy)
+      UNION ALL SELECT epoch_id FROM team_activity WHERE team_id = @teamId AND status IN ('undelivered', 'error', 'timeout')
+      UNION ALL SELECT id FROM team_epochs WHERE team_id = @teamId AND end_reason IN ('completed', 'ended') AND ended_at > @since
+      UNION ALL SELECT id FROM team_epochs INDEXED BY idx_epochs_native_recency WHERE team_id = @teamId
+        AND ((lifecycle = 'conversation' AND chat_key GLOB 'native:*') OR (lifecycle = 'run' AND first_human_turn_at IS NOT NULL))
+        AND COALESCE(last_activity_at, started_at) > @since
+    )` : ''
+    const walk = this.db.prepare(`SELECT candidate.* FROM team_epochs candidate ${epochIds === undefined && !attention ? 'INDEXED BY idx_epochs_native_recency' : ''}
       WHERE candidate.team_id = @teamId
         AND ((candidate.lifecycle = 'conversation' AND candidate.chat_key GLOB 'native:*') OR (candidate.lifecycle = 'run' AND candidate.first_human_turn_at IS NOT NULL))
         ${epochIds !== undefined ? 'AND candidate.id IN (SELECT value FROM json_each(@epochIds))' : ''}
+        ${candidates}
         ${scopeFilter}
         ${cursor ? 'AND (COALESCE(candidate.last_activity_at, candidate.started_at), candidate.id) < (@at, @id)' : ''}
       ORDER BY COALESCE(candidate.last_activity_at, candidate.started_at) DESC, candidate.id DESC
@@ -1561,13 +1591,53 @@ export class TeamStore implements ITeamStore {
     const extra = {
       ...(cursor ? { at: cursor.at, id: cursor.id } : {}),
       ...(epochIds !== undefined ? { epochIds: JSON.stringify(epochIds) } : {}),
-      ...(scope ? { viewer: scope.viewer, involvedSince: scope.involvedSince, attention: JSON.stringify(scope.attentionEpochIds) } : {}),
+      ...(scope ? { viewer: scope.viewer, involvedSince: scope.involvedSince, attention: JSON.stringify(scope.attentionEpochIds), involved: JSON.stringify(scope.involvedAppIds) } : {}),
     }
-    const rows = teamIds.flatMap(teamId => walk.all({ ...extra, appIds: bindings.appIds, teamId, limit }) as TeamEpochRow[])
+    const rows = teamIds.flatMap(teamId => walk.all({
+      ...extra, teamId, limit,
+      ...(attention ? { since: scope.attentionSince, busy: JSON.stringify(scope.busyEpochIds?.(teamId) ?? []) } : {}),
+    }) as TeamEpochRow[])
     const activityOf = (row: TeamEpochRow) => row.last_activity_at ?? row.started_at
     rows.sort((left, right) => activityOf(right) - activityOf(left) || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0))
     rows.length = Math.min(rows.length, limit)
     return rows.map(row => this.hydrateEpoch(row))
+  }
+
+  listNativeTaskParticipation(teamId: string, epochIds: string[], appIds: string[]): NativeTaskParticipation[] {
+    if (epochIds.length === 0 || appIds.length === 0) return []
+    const rows = this.db.prepare(`SELECT epoch_id, app_id, MAX(at) AS last_at FROM (
+        SELECT epoch_id, actor_app_id AS app_id, created_at AS at FROM team_activity
+          WHERE team_id = @teamId AND epoch_id IN (SELECT value FROM json_each(@epochs)) AND actor_app_id IN (SELECT value FROM json_each(@apps))
+        UNION ALL SELECT epoch_id, target_app_id, created_at FROM team_activity
+          WHERE team_id = @teamId AND epoch_id IN (SELECT value FROM json_each(@epochs)) AND target_app_id IN (SELECT value FROM json_each(@apps))
+        UNION ALL SELECT epoch_id, created_by_app_id, updated_at FROM blackboard_tasks
+          WHERE team_id = @teamId AND epoch_id IN (SELECT value FROM json_each(@epochs)) AND created_by_app_id IN (SELECT value FROM json_each(@apps))
+        UNION ALL SELECT epoch_id, assignee_app_id, updated_at FROM blackboard_tasks
+          WHERE team_id = @teamId AND epoch_id IN (SELECT value FROM json_each(@epochs)) AND assignee_app_id IN (SELECT value FROM json_each(@apps))
+      ) GROUP BY epoch_id, app_id ORDER BY last_at DESC, app_id ASC`)
+      .all({ teamId, epochs: JSON.stringify(epochIds), apps: JSON.stringify(appIds) }) as { epoch_id: string; app_id: string; last_at: number }[]
+    return rows.map(row => ({ epochId: row.epoch_id, appId: row.app_id, lastAt: row.last_at }))
+  }
+
+  listUnansweredDecisionMembers(teamId: string, epochIds?: string[]): Map<string, string[]> {
+    const scope = epochIds === undefined ? '' : 'AND request.epoch_id IN (SELECT value FROM json_each(@epochs))'
+    const bindings = { teamId, ...(epochIds === undefined ? {} : { epochs: JSON.stringify(epochIds) }) }
+    const waiting = this.db.prepare(`SELECT DISTINCT request.epoch_id, request.actor_app_id
+      FROM team_activity request
+      JOIN team_members member ON member.team_id = request.team_id AND member.app_id = request.actor_app_id
+      JOIN team_epochs epoch ON epoch.team_id = request.team_id AND epoch.id = request.epoch_id
+      WHERE request.team_id = @teamId ${scope} AND request.kind = 'decision' AND request.status = 'escalation'
+        AND request.ref_id IS NOT NULL
+        AND COALESCE(epoch.task_status, 'open') = 'open'
+        AND NOT EXISTS (
+          SELECT 1 FROM team_activity answer
+          WHERE answer.team_id = request.team_id AND answer.epoch_id = request.epoch_id
+            AND answer.kind = 'decision' AND answer.status = 'ok' AND answer.ref_id = request.ref_id
+        )
+      ORDER BY request.epoch_id, request.actor_app_id`).all(bindings) as { epoch_id: string; actor_app_id: string }[]
+    const members = new Map<string, string[]>()
+    for (const row of waiting) members.set(row.epoch_id, [...(members.get(row.epoch_id) ?? []), row.actor_app_id])
+    return members
   }
 
   getConversationStats(teamId: string, ownAppIds: string[], epochIds?: string[], detailed = true): {
@@ -1576,10 +1646,8 @@ export class TeamStore implements ITeamStore {
     unansweredDecisionMembers: Map<string, string[]>
     subtasks: Map<string, { done: number; open: number }>
     teamwork: Set<string>
-    participants: Map<string, string[]>
   } {
-    const scopeOf = (column: string) => epochIds === undefined ? '' : ` AND ${column} IN (SELECT value FROM json_each(@epochs))`
-    const scope = scopeOf('epoch_id')
+    const scope = epochIds === undefined ? '' : ' AND epoch_id IN (SELECT value FROM json_each(@epochs))'
     const bindings = { teamId, own: JSON.stringify(ownAppIds), ...(epochIds === undefined ? {} : { epochs: JSON.stringify(epochIds) }) }
     const involved = ownAppIds.length ? this.db.prepare(`SELECT DISTINCT epoch_id FROM team_activity
       WHERE team_id = @teamId ${scope} AND (actor_app_id IN (SELECT value FROM json_each(@own)) OR target_app_id IN (SELECT value FROM json_each(@own)))
@@ -1589,36 +1657,12 @@ export class TeamStore implements ITeamStore {
       SELECT epoch_id, ref FROM blackboard_findings WHERE team_id = @teamId ${scope} AND ref IS NOT NULL AND ref != ''
       UNION SELECT epoch_id, result_ref AS ref FROM blackboard_tasks WHERE team_id = @teamId ${scope} AND result_ref IS NOT NULL AND result_ref != ''
     ) GROUP BY epoch_id`).all(bindings) as { epoch_id: string; count: number }[] : []
-    const waiting = this.db.prepare(`SELECT DISTINCT request.epoch_id, request.actor_app_id
-      FROM team_activity request
-      JOIN team_members member ON member.team_id = request.team_id AND member.app_id = request.actor_app_id
-      JOIN team_epochs epoch ON epoch.team_id = request.team_id AND epoch.id = request.epoch_id
-      WHERE request.team_id = @teamId ${scopeOf('request.epoch_id')} AND request.kind = 'decision' AND request.status = 'escalation'
-        AND request.ref_id IS NOT NULL
-        AND COALESCE(epoch.task_status, 'open') = 'open'
-        AND NOT EXISTS (
-          SELECT 1 FROM team_activity answer
-          WHERE answer.team_id = request.team_id AND answer.epoch_id = request.epoch_id
-            AND answer.kind = 'decision' AND answer.status = 'ok' AND answer.ref_id = request.ref_id
-        )
-      ORDER BY request.epoch_id, request.actor_app_id`).all(bindings) as { epoch_id: string; actor_app_id: string }[]
-    const unansweredDecisionMembers = new Map<string, string[]>()
-    for (const row of waiting) unansweredDecisionMembers.set(row.epoch_id, [...(unansweredDecisionMembers.get(row.epoch_id) ?? []), row.actor_app_id])
-    const taking = detailed ? this.db.prepare(`SELECT DISTINCT epoch_id, app_id FROM (
-      SELECT epoch_id, actor_app_id AS app_id FROM team_activity WHERE team_id = @teamId ${scope}
-      UNION ALL SELECT epoch_id, target_app_id FROM team_activity WHERE team_id = @teamId ${scope} AND target_app_id IS NOT NULL
-      UNION ALL SELECT epoch_id, created_by_app_id FROM blackboard_tasks WHERE team_id = @teamId ${scope}
-      UNION ALL SELECT epoch_id, assignee_app_id FROM blackboard_tasks WHERE team_id = @teamId ${scope} AND assignee_app_id IS NOT NULL
-      UNION ALL SELECT epoch_id, author_app_id FROM blackboard_findings WHERE team_id = @teamId ${scope}
-    ) WHERE app_id IN (SELECT app_id FROM team_members WHERE team_id = @teamId)`).all(bindings) as { epoch_id: string; app_id: string }[] : []
-    const participants = new Map<string, string[]>()
-    for (const row of taking) participants.set(row.epoch_id, [...(participants.get(row.epoch_id) ?? []), row.app_id])
+    const unansweredDecisionMembers = this.listUnansweredDecisionMembers(teamId, epochIds)
     return {
       involved: new Set(involved.map(row => row.epoch_id)),
       outputCounts: new Map(counts.map(row => [row.epoch_id, row.count])),
       unansweredDecisionMembers,
       ...this.getSubtaskStats(teamId, epochIds),
-      participants,
     }
   }
 
@@ -1665,10 +1709,13 @@ export class TeamStore implements ITeamStore {
       ...(page.text ? { text: `%${page.text.replace(/[\\%_]/g, '\\$&')}%` } : {}),
       ...(page.text && page.textEpochIds?.length ? { textEpochs: JSON.stringify(page.textEpochIds) } : {}),
     }
-    const rows = this.db.prepare(`${matched} ORDER BY at DESC, epoch_id, ref LIMIT @limit OFFSET @offset`)
-      .all({ ...bindings, limit: page.limit, offset: page.offset }) as Array<{ epoch_id: string; ref: string; app_id: string; at: number }>
-    const { total } = this.db.prepare(`SELECT COUNT(*) AS total FROM (${matched})`).get(bindings) as { total: number }
-    return { rows: rows.map(row => ({ epochId: row.epoch_id, appId: row.app_id, ref: row.ref, at: row.at })), total }
+    // Keep the count even when an older page has disappeared since the last read.
+    const rows = this.db.prepare(`WITH matches AS MATERIALIZED (${matched}),
+        page AS (SELECT * FROM matches ORDER BY at DESC, epoch_id, ref LIMIT @limit OFFSET @offset)
+      SELECT page.*, counts.total FROM (SELECT COUNT(*) AS total FROM matches) counts LEFT JOIN page ON 1
+      ORDER BY at DESC, epoch_id, ref`)
+      .all({ ...bindings, limit: page.limit, offset: page.offset }) as Array<{ epoch_id: string | null; ref: string; app_id: string; at: number; total: number }>
+    return { rows: rows.flatMap(row => row.epoch_id === null ? [] : [{ epochId: row.epoch_id, appId: row.app_id, ref: row.ref, at: row.at }]), total: rows[0].total }
   }
 
   listActivityByTeam(teamId: string): TeamActivity[] {
@@ -1803,6 +1850,28 @@ export class TeamStore implements ITeamStore {
     this.db.transaction(() => this.upsertEpochRecord(epoch, triggerType))()
   }
 
+  /** Only the hosting owner can reopen manually ended work, even after an authority election. */
+  applyMemberEpoch(epoch: TeamEpoch, fromHost: boolean): TeamEpoch {
+    return this.db.transaction(() => {
+      const current = this.getEpochById(epoch.id)
+      if (current && current.teamId !== epoch.teamId) throw new Error(`Epoch belongs to another team: ${epoch.id}`)
+      if (!fromHost && current && isEndedByHand(current) && current.workItem) {
+        // A rename carries a whole optimistic row. Its clock may be ahead of the host's.
+        const incoming = epoch.workItem
+        const updatedAt = incoming && incoming.id === epoch.id && incoming.teamId === epoch.teamId && Number.isFinite(incoming.updatedAt)
+          ? Math.max(current.workItem.updatedAt, incoming.updatedAt) : current.workItem.updatedAt
+        const title = epoch.title ?? null
+        if (epoch.endReason !== 'ended' || incoming?.status !== 'completed') {
+          console.warn('[TeamStore] Preserved manual end on stale member write', { teamId: epoch.teamId, epochId: epoch.id })
+        }
+        this.upsertEpochRecord({ ...current, title, workItem: { ...current.workItem, title, updatedAt } })
+      } else {
+        this.upsertEpochRecord(epoch)
+      }
+      return this.getEpochById(epoch.id)!
+    })()
+  }
+
   private upsertEpochRecord(epoch: TeamEpoch, triggerType?: TeamRunTriggerType): void {
     const existing = this.stmtGetEpochById.get(epoch.id) as TeamEpochRow | undefined
     if (!existing) {
@@ -1868,6 +1937,32 @@ export class TeamStore implements ITeamStore {
     return row ? this.hydrateEpoch(row) : null
   }
 
+  recentMemberTasks(teamId: string, assignee: string | null, epochId?: string): TeamEpoch[] {
+    const rows = this.db.prepare(`SELECT e.* FROM team_epochs e ${epochId === undefined ? 'INDEXED BY idx_epochs_native_recency' : ''}
+      WHERE e.team_id = @teamId ${epochId === undefined ? '' : 'AND e.id = @epochId'}
+        AND ((e.lifecycle = 'conversation' AND e.chat_key GLOB 'native:*') OR (e.lifecycle = 'run' AND e.first_human_turn_at IS NOT NULL))
+        AND COALESCE(e.task_status, 'open') = 'open' AND e.ended_at IS NULL
+        AND (@assignee IS NULL OR EXISTS (SELECT 1 FROM blackboard_tasks t
+          WHERE t.team_id = e.team_id AND t.epoch_id = e.id AND t.assignee_app_id = @assignee))
+      ORDER BY COALESCE(e.last_activity_at, e.started_at) DESC, e.id DESC LIMIT 10`).all({ teamId, assignee, epochId: epochId ?? null }) as TeamEpochRow[]
+    return rows.map(row => this.hydrateEpoch(row))
+  }
+
+  listEpochsById(teamId: string, epochIds: string[]): TeamEpoch[] {
+    if (!epochIds.length) return []
+    const rows = this.db.prepare(`SELECT e.* FROM json_each(?) ids CROSS JOIN team_epochs e ON e.id = ids.value
+      WHERE e.team_id = ? ORDER BY e.started_at DESC, e.rowid`).all(JSON.stringify([...new Set(epochIds)]), teamId) as TeamEpochRow[]
+    return rows.map(row => this.hydrateEpoch(row))
+  }
+
+  listEpochPage(teamId: string, limit: number, before?: { at: number; id: string }): TeamEpoch[] {
+    const rows = this.db.prepare(`SELECT * FROM team_epochs WHERE team_id = @teamId
+      ${before ? 'AND (COALESCE(last_activity_at, started_at), id) < (@at, @id)' : ''}
+      ORDER BY COALESCE(last_activity_at, started_at) DESC, id DESC LIMIT @limit`)
+      .all({ teamId, limit, ...before }) as TeamEpochRow[]
+    return rows.map(row => this.hydrateEpoch(row))
+  }
+
   listEpochsByTeam(teamId: string): TeamEpoch[] {
     return (this.stmtListEpochsByTeam.all(teamId) as TeamEpochRow[]).map(row => this.hydrateEpoch(row))
   }
@@ -1929,6 +2024,13 @@ export class TeamStore implements ITeamStore {
 
   listChecksByEpoch(teamId: string, epochId: string): TeamCheck[] {
     return (this.stmtListChecksByEpoch.all(teamId, epochId) as TeamCheckRow[]).map(rowToCheck)
+  }
+
+  countChecksByEpochs(teamId: string, epochIds: string[]): Map<string, number> {
+    const rows = this.db.prepare(`SELECT epoch_id, COUNT(*) AS count FROM team_checks
+      WHERE team_id = ? AND epoch_id IN (SELECT value FROM json_each(?)) GROUP BY epoch_id`)
+      .all(teamId, JSON.stringify(epochIds)) as Array<{ epoch_id: string; count: number }>
+    return new Map(rows.map(row => [row.epoch_id, row.count]))
   }
 
   listChecksByTeam(teamId: string): TeamCheck[] {

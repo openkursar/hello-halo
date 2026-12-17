@@ -3,7 +3,7 @@ import { getTeamService, participantName, type ParticipantSource } from '../team
 import { getAppManager } from '../manager'
 import { getActiveTeamRuntime, createCoordinationMcpServer, type TeamMcpContext } from '../runtime/team'
 import { getSpace } from '../../services/space.service'
-import { getConversation } from '../../services/conversation.service'
+import { cachedConversationTitle } from '../../services/conversation.service'
 import type { ToolsetScope } from '../../services/agent/toolsets'
 import { createDelegatedModelEndpoint } from '../../services/agent'
 import { isSpaceConversationId, nativeChatAppId } from '../../../shared/apps/im-keys'
@@ -48,7 +48,7 @@ function sourceOf(scope: SpaceTeamMcpScope): ParticipantSource {
  */
 function conversationTitle(spaceId: string, conversationId: string): string {
   try {
-    return getConversation(spaceId, conversationId)?.title?.trim() ?? ''
+    return cachedConversationTitle(spaceId, conversationId)?.trim() ?? ''
   } catch (error) {
     console.warn('[TeamMcp] Conversation title unavailable; naming the team from the brief', { spaceId, conversationId, error })
     return ''

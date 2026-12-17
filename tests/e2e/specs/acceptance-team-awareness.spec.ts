@@ -31,7 +31,7 @@ test('in its own chat a digital human reads its team live, is refused an unnamed
   const question = `Tell the tester in the 555241 work that requirement 555241 is done. ${token}`
   const relay = `Coordinator relaying for the owner: requirement 555241 is done (${token}).`
   const testerReply = `Noted, I will verify 555241 now (${token}).`
-  const finalAnswer = `I told the tester in Requirement 555241; it was delivered and the tester will verify it (${token}).`
+  const finalAnswer = `I sent the update to the tester in Requirement 555241 (${token}).`
   const base = `/api/teams/${team.id}`
   const askerRequests: ModelRequest[] = []
   const testerRequests: ModelRequest[] = []
@@ -52,7 +52,7 @@ test('in its own chat a digital human reads its team live, is refused an unnamed
     if (results.has('relay-named')) return { text: finalAnswer }
     if (results.has('unnamed')) {
       return { tools: [modelTool(request, 'Bash', {
-        command: selfApi('POST', `${base}/members/${testerId}/send`, { message: relay, epochId: intended.epochId }),
+        command: selfApi('POST', `${base}/members/${testerId}/team-send`, { message: relay, epochId: intended.epochId }),
         description: 'Relay the result into the conversation it belongs to', timeout: 120000,
       }, 'relay-named')] }
     }
@@ -60,7 +60,7 @@ test('in its own chat a digital human reads its team live, is refused an unnamed
       return { tools: [modelTool(request, 'Bash', {
         command: [
           selfApi('GET', `${base}/chat-messages?appId=${testerId}`),
-          selfApi('POST', `${base}/members/${testerId}/send`, { message: relay }),
+          selfApi('POST', `${base}/members/${testerId}/team-send`, { message: relay }),
           selfApi('POST', `${base}/members/${testerId}/stop`, {}),
         ].join('; echo; '),
         description: 'Try the member calls without naming a conversation',
@@ -104,13 +104,24 @@ test('in its own chat a digital human reads its team live, is refused an unnamed
   }
   const refused = result('unnamed')
   expect(refused?.error).toBe(false)
-  expect(refused!.text.match(/halo\.team\.conversation_required/g)).toHaveLength(3)
-  expect(refused!.text).toContain(intended.label)
-  expect(refused!.text).toContain(unrelated.label)
+  const responses = refused!.text.trim().split(/\r?\n/).map(line => JSON.parse(line))
+  expect(responses).toHaveLength(3)
+  for (const [index, response] of responses.entries()) {
+    expect(response.success).toBe(false)
+    expect.soft(response, ['Read', 'Team send', 'Stop'][index]).toMatchObject({
+      code: 'halo.team.conversation_required',
+      candidates: expect.arrayContaining([expect.objectContaining(intended), expect.objectContaining(unrelated)]),
+    })
+  }
   const relayed = result('relay-named')
   expect(relayed?.error).toBe(false)
-  expect(relayed!.text).toContain('"ok":true')
-  expect(relayed!.text).toContain(testerReply)
+  const receipt = JSON.parse(relayed!.text)
+  expect(receipt).toMatchObject({ success: true, data: { messageId: expect.any(String) } })
+  expect(receipt.data.delivery).not.toBe('undelivered')
+  const target = { appId: testerId, spaceId: space.id, teamId: team.id, epochId: intended.epochId }
+  await expect.poll(async () => (await memberTranscript(window, target)).some(message =>
+    message.role === 'assistant' && message.content.includes(testerReply)
+  ), { timeout: 30000, message: 'The tester actually answers in the named conversation' }).toBe(true)
 
   expect(testerRequests).toHaveLength(1)
   expect(testerRequests[0].lastUserText).toContain(relay)
@@ -125,8 +136,10 @@ test('in its own chat a digital human reads its team live, is refused an unnamed
   expect(testerPrompt).toContain('read_halo_doc')
   expect(testerPrompt).not.toContain('Settings > Remote Access')
 
-  const inIntended = await memberTranscript(window, { appId: testerId, spaceId: space.id, teamId: team.id, epochId: intended.epochId })
-  expect(inIntended.filter(message => message.role === 'user' && message.content.includes(relay))).toHaveLength(1)
+  const inIntended = await memberTranscript(window, target)
+  expect(inIntended.filter(message => message.content.includes(relay))).toEqual([
+    { role: 'system', content: expect.stringContaining('[Team message from lead]') },
+  ])
   expect(inIntended.some(message => message.role === 'assistant' && message.content.includes(testerReply))).toBe(true)
   expect(await memberTranscript(window, { appId: testerId, spaceId: space.id, teamId: team.id, epochId: unrelated.epochId })).toEqual([])
   expect(unexpected, 'Every model request belongs to the asker or the tester').toEqual([])

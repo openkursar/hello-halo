@@ -286,6 +286,21 @@ export interface NativeTaskScope {
   involvedSince: number
   /** Tasks a decision is waiting on the viewer for. */
   attentionEpochIds: string[]
+  attentionSince?: number
+  busyEpochIds?: (teamId: string) => string[]
+  /**
+   * Every digital human of the viewer on this computer, whatever space it is in:
+   * a task one of them took part in is the viewer's in every space that lists its
+   * team. Which teams a space lists still follows that space's own members.
+   */
+  involvedAppIds: string[]
+}
+
+/** One of the viewer's digital humans that took part in a task, and when it last did. */
+export interface NativeTaskParticipation {
+  epochId: string
+  appId: string
+  lastAt: number
 }
 
 // ── TeamStore Interface ──
@@ -319,7 +334,7 @@ export interface TeamStore {
   getTeamByName(spaceId: string, name: string, ephemeral?: boolean): Team | null
   listTeams(): Team[]
   listTeamsBySpace(spaceId: string): Team[]
-  listStandingTeams(spaceId?: string, localAppIds?: readonly string[]): Team[]
+  listStandingTeams(spaceId?: string, localAppIds?: readonly string[]): Array<Team & { hasTaskHistory?: boolean }>
   updateTeamFields(teamId: string, fields: TeamFieldUpdate): void
   updateTeamStatus(teamId: string, status: TeamStatus): void
   updateTeamLeadAppId(teamId: string, leadAppId: string | null): void
@@ -449,19 +464,21 @@ export interface TeamStore {
   listRecentActivityByEpoch(teamId: string, epochId: string, limit: number): TeamActivity[]
   /** Acts of an epoch created strictly after `sinceCreatedAt`, oldest first. */
   listActivityByEpochSince(teamId: string, epochId: string, sinceCreatedAt: number): TeamActivity[]
-  /** Messages, replies and findings of the given epochs, oldest first, each body cut to its opening line: what settles delegated work. */
+  /** Unanswered requests on the shared record, grouped by open task. */
+  listUnansweredDecisionMembers(teamId: string, epochIds?: string[]): Map<string, string[]>
+  /** Exchanges needed to settle delegations, oldest first, without bodies. */
   listExchangesByEpochs(teamId: string, epochIds: string[]): TeamActivity[]
-  /** Whole records, oldest first and without bodies, of those given epochs that hold any failure. */
+  /** Latest unanswered failure per member, oldest first, without bodies. */
   listActivityOfFailedEpochs(teamId: string, epochIds: string[]): TeamActivity[]
   /** Conversations people started here, and runs a person has since written into. */
   listNativeTaskEpochs(spaceId: string, localAppIds: string[], limit: number, cursor?: { at: number; id: string }, epochIds?: string[], scope?: NativeTaskScope): TeamEpoch[]
-  /** `detailed` adds output counts and participants, which only a team's own task list shows. */
+  /** Which of the given digital humans took part in each given task (activity either way, board work created or taken). */
+  listNativeTaskParticipation(teamId: string, epochIds: string[], appIds: string[]): NativeTaskParticipation[]
+  /** `detailed` adds output counts. */
   getConversationStats(teamId: string, ownAppIds: string[], epochIds?: string[], detailed?: boolean): SubtaskStats & {
     involved: Set<string>
     outputCounts: Map<string, number>
     unansweredDecisionMembers: Map<string, string[]>
-    /** Members with any trace per epoch: activity either way, board work created or taken, findings. */
-    participants: Map<string, string[]>
   }
   getSubtaskStats(teamId: string, epochIds?: string[]): SubtaskStats
   /** Declared files across the team's runs, newest first; `producers` keeps only those members' declarations. */
@@ -516,8 +533,13 @@ export interface TeamStore {
    * authority as single writer; later writes win field-by-field on re-apply.
    */
   upsertEpoch(epoch: TeamEpoch, triggerType?: TeamRunTriggerType): void
+  /** Admit a member's write and return the canonical row for authority replication. */
+  applyMemberEpoch(epoch: TeamEpoch, fromHost: boolean): TeamEpoch
   getEpochSummaryStats(teamId: string): Map<string, { taskCount: number; doneCount: number; lastActivityAt: number }>
   getLatestEpochForTeam(teamId: string): TeamEpoch | null
+  recentMemberTasks(teamId: string, assignee: string | null, epochId?: string): TeamEpoch[]
+  listEpochsById(teamId: string, epochIds: string[]): TeamEpoch[]
+  listEpochPage(teamId: string, limit: number, before?: { at: number; id: string }): TeamEpoch[]
   listEpochsByTeam(teamId: string): TeamEpoch[]
   getCurrentEpochForTeam(teamId: string): TeamEpoch | null
   /** The open (not sealed) 'conversation' epoch for a (team, chat), or null. */
@@ -534,6 +556,7 @@ export interface TeamStore {
   getCheckById(checkId: string): TeamCheck | null
   deleteCheck(checkId: string): boolean
   listChecksByEpoch(teamId: string, epochId: string): TeamCheck[]
+  countChecksByEpochs(teamId: string, epochIds: string[]): Map<string, number>
   listChecksByTeam(teamId: string): TeamCheck[]
   /** Used at boot to re-arm the alarms this machine owns. */
   listAllChecks(): TeamCheck[]

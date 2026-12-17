@@ -43,11 +43,9 @@ export function AppRemindersSection({ appId }: { appId: string }) {
   const [cancelling, setCancelling] = useState<string | null>(null)
 
   const load = useCallback(async () => {
-    const res = await api.appListReminders(appId)
-    setLoadFailed(!res.success)
-    setReminders(res.success && res.data ? res.data : [])
-    // The chat's mark and the list rows read the same reminders; hand them what this read.
-    if (res.success) useAppRemindersStore.setState(state => ({ byApp: { ...state.byApp, [appId]: res.data ?? [] } }))
+    const list = await useAppRemindersStore.getState().load(appId)
+    setLoadFailed(list === null)
+    setReminders(list ?? [])
   }, [appId])
 
   useEffect(() => {

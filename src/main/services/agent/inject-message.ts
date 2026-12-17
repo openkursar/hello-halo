@@ -16,7 +16,7 @@ import { getWorkingDir } from './helpers'
 import { formatReferencesBlock } from './references'
 import type { ContentReference } from '../../../shared/types/content-reference'
 import type { ImageAttachment } from './types'
-import { modelAcceptsImages, prepareNonVisionImageFallback } from './image-attachments'
+import { conversationImageBatch, modelAcceptsImages, prepareNonVisionImageFallback } from './image-attachments'
 
 /**
  * Inject a message into an active V2 session mid-turn.
@@ -59,7 +59,7 @@ export function injectMessage(conversationId: string, message: string, reference
     if (!capability || (!modelAcceptsImages(capability) && !capability.ocrAvailable)) {
       throw Object.assign(new Error('Images cannot be added to this running turn. Send them after the current reply finishes.'), { retryable: false })
     }
-    const fallback = prepareNonVisionImageFallback({ scope: { spaceId, conversationId, workDir }, credentials: capability, images })
+    const fallback = prepareNonVisionImageFallback({ scope: { spaceId, conversationId, workDir }, credentials: capability, images, liveInput: true })
     if (fallback) {
       if (fallback.filePaths.length !== images.length) {
         throw Object.assign(new Error('Could not prepare all attached images. Please try again.'), { retryable: false })
@@ -70,6 +70,7 @@ export function injectMessage(conversationId: string, message: string, reference
       throw Object.assign(new Error('Could not prepare attached images. Please try again.'), { retryable: false })
     }
   }
+  const inputBatch = (input: Message) => engineImages?.length ? conversationImageBatch(conversationId, input) : [input]
   let recorded: Message | undefined
   const onWithdrawn = () => {
     if (!recorded) {
@@ -83,9 +84,9 @@ export function injectMessage(conversationId: string, message: string, reference
       console.warn(`[Agent][${conversationId}] Stopped live input ${recorded.id} is no longer stored; mark skipped`)
       return
     }
-    emitAgentEvent('agent:input-stopped', spaceId, conversationId, { messages: [stopped] })
+    emitAgentEvent('agent:input-stopped', spaceId, conversationId, { messages: inputBatch(stopped) })
   }
-  if (!sendIntoLiveTurn(conversationId, text, engineImages, { onWithdrawn }, requester)) {
+  if (!sendIntoLiveTurn(conversationId, text, engineImages, { onWithdrawn, hadImages: !!images?.length }, requester)) {
     throw new Error('The live turn cannot accept input; send this message through the normal send entry')
   }
   try {
@@ -97,7 +98,7 @@ export function injectMessage(conversationId: string, message: string, reference
       ...(images?.length ? { images } : {}),
       ...(references && references.length > 0 ? { metadata: { references } } : {}),
     })
-    emitAgentEvent('agent:input-arrived', spaceId, conversationId, { messages: [recorded], live: true })
+    emitAgentEvent('agent:input-arrived', spaceId, conversationId, { messages: inputBatch(recorded), live: true })
     console.log(`[Agent][${conversationId}] Live input accepted and recorded: chars=${text.length}`)
   } catch (error) {
     console.error(`[Agent][${conversationId}] Accepted live input could not be recorded or announced:`, error)

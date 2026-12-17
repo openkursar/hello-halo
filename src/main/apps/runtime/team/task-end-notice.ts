@@ -20,7 +20,8 @@
  * A finished round is announced only when a person or a run set it going: a
  * person's message, a person's answer to a decision, or a run's start. A round
  * that a periodic check or another internal wake began, and the lead merely
- * closed, is background upkeep and stays quiet. A failure is announced either way.
+ * closed, is background upkeep and stays quiet. Failures from either origin
+ * follow the same notification setting.
  */
 
 import { openMemberFailures } from '../../../../shared/apps/team-failures'
@@ -43,9 +44,9 @@ export type TaskEndNoticeKind = 'completed' | 'failed'
 export interface TaskEndNoticeSink {
   /** This machine's person, as task records name their creator. */
   viewerIdentity(): string | null
-  /** The person's "notify when a task completes" setting. Failures are not gated by it. */
+  /** Task completion and failure share the person's notification preference. */
   completionEnabled(): boolean
-  notify(title: string, body: string, target: { appId: string; teamId: string; epochId: string }, kind: TaskEndNoticeKind): void
+  notify(title: string, body: string, target: { appId: string; teamId: string; epochId: string }, kind: TaskEndNoticeKind): void | false
 }
 
 export interface TaskEndNoticeDeps {
@@ -169,19 +170,30 @@ export function createTaskEndNotice(deps: TaskEndNoticeDeps): TaskEndNotice {
   }
 
   function deliver(kind: TaskEndNoticeKind, team: Team, epoch: TeamEpoch, appId: string, body: string): void {
+    if (!sink.completionEnabled()) return
     const last = lastSent.get(epoch.id)
     const at = now()
     if (last && last.kind === kind && at - last.at < repeatWindowMs) {
       console.log(`${LOG_TAG} repeat suppressed: team=${team.id} epoch=${epoch.id} kind=${kind}`)
       return
     }
-    lastSent.set(epoch.id, { kind, at })
+    for (const [id, sent] of lastSent) {
+      if (at - sent.at < repeatWindowMs) break
+      lastSent.delete(id)
+    }
+
     // Same shape as a team member's own notification: the team and the task in
     // the title, who says what in the body.
     const title = [team.name, epoch.workItem?.title || epoch.title].filter(Boolean).join(' · ')
-    console.log(`${LOG_TAG} notify: team=${team.id} epoch=${epoch.id} kind=${kind} app=${appId}`)
-    try { sink.notify(title, body, { appId, teamId: team.id, epochId: epoch.id }, kind) }
-    catch (error) { console.error(`${LOG_TAG} notification failed: team=${team.id} epoch=${epoch.id}`, error) }
+    try {
+      if (sink.notify(title, body, { appId, teamId: team.id, epochId: epoch.id }, kind) === false) {
+        console.log(`${LOG_TAG} muted: team=${team.id} epoch=${epoch.id} kind=${kind} app=${appId}`)
+        return
+      }
+      lastSent.delete(epoch.id)
+      lastSent.set(epoch.id, { kind, at })
+      console.log(`${LOG_TAG} submitted: team=${team.id} epoch=${epoch.id} kind=${kind} app=${appId}`)
+    } catch (error) { console.error(`${LOG_TAG} notification failed: team=${team.id} epoch=${epoch.id}`, error) }
   }
 
   /** A failure that happened in this round and nothing has answered since, as the task list reads it. */
@@ -195,7 +207,14 @@ export function createTaskEndNotice(deps: TaskEndNoticeDeps): TaskEndNotice {
     return { appId: failure.appId, reason: failure.reason || row.subject || '' }
   }
 
+  function enabled(): boolean {
+    if (sink.completionEnabled()) return true
+    if (watches.size || awaitingAnswer.size || lastSent.size) dispose()
+    return false
+  }
+
   function settle(teamId: string, epochId: string): void {
+    if (!enabled()) return
     const current = watches.get(epochId)
     if (!current) return
     current.timer = undefined
@@ -229,13 +248,14 @@ export function createTaskEndNotice(deps: TaskEndNoticeDeps): TaskEndNotice {
     // A person stopped the member they talk to; the round ends with them, not with the team.
     if (!front || front.fate.kind !== 'ended' || !frontAppId) return
     // Upkeep a check or another internal wake began, closed by the lead: not news.
-    if (!current.prompted || !sink.completionEnabled()) return
+    if (!current.prompted) return
     const name = nameOf(teamId, epochId, frontAppId)
     deliver('completed', team, epoch, frontAppId, says(name, firstLine(front.reply) || firstLine(epoch.summary)) || name)
   }
 
   function noteWorkChanged(teamId: string, epochId: string): void {
     try {
+      if (!enabled()) return
       const working = deps.isWorking(teamId, epochId)
       const current = working ? watch(teamId, epochId) : watches.get(epochId)
       if (!current) return
@@ -257,6 +277,7 @@ export function createTaskEndNotice(deps: TaskEndNoticeDeps): TaskEndNotice {
 
   function noteTurnEnded(turn: TaskEndNoticeTurn): void {
     try {
+      if (!enabled()) return
       const current = watch(turn.teamId, turn.epochId)
       if (!current) return
       if (isPrompt(turn.triggerKind)) current.prompted = true
@@ -271,6 +292,7 @@ export function createTaskEndNotice(deps: TaskEndNoticeDeps): TaskEndNotice {
 
   function noteSealed(teamId: string, epochId: string, endReason: EpochEndReason): void {
     try {
+      if (!enabled()) return
       const watched = drop(epochId)
       if (endReason !== 'stopped') awaitingAnswer.delete(epochId)
       // Interrupted runs sealed at startup were not watched here: nobody is told

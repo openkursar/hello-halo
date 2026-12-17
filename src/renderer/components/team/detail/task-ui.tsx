@@ -15,7 +15,8 @@ import { describeRhythm } from '../check-format'
 const STATE_DOT: Partial<Record<TaskStateKey, string>> = {
   running: 'bg-primary',
   waiting_user: 'bg-halo-warning',
-  waiting_member: 'bg-halo-warning',
+  waiting_member: 'border-[1.5px] border-halo-warning',
+  stalled: 'bg-halo-error',
   error: 'bg-halo-error',
   idle: 'bg-border',
 }
@@ -24,9 +25,16 @@ export function stateLabel(key: TaskStateKey, t: TFunction): string {
   if (key === 'waiting_user') return t('Waiting for you')
   if (key === 'waiting_member') return t('Waiting for someone')
   if (key === 'error') return t('Errored')
+  if (key === 'stalled') return t('Stopped partway')
   if (key === 'done') return t('Completed')
   if (key === 'idle') return t('Idle')
   return t('In progress')
+}
+
+/** Why stopped work stopped: the steps left and that nobody carries them on. */
+export function stalledText(task: Pick<TeamConversation, 'subtasks'>, t: TFunction): string {
+  const open = task.subtasks?.open ?? 0
+  return open ? t('{{count}} subtasks left, no one is carrying them on', { count: open }) : t('No one is carrying it on')
 }
 
 export function factText(key: TaskStateKey, fact: TaskFact, roster: readonly RosterMember[], t: TFunction): string {
@@ -164,7 +172,7 @@ export const TaskRow = memo(function TaskRow({ detail, task, selected = false, o
   // finished rows had a second line and others none, and those summaries read as delivery notes, not results.
   const fact = (state.fact.kind === 'none' && (state.key === 'done' || state.key === 'idle'))
     || (state.fact.kind === 'summary' && (state.key === 'done' || state.fact.text === title))
-    ? '' : factText(state.key, state.fact, detail.roster, t)
+    ? '' : state.fact.kind === 'stalled' ? stalledText(task, t) : factText(state.key, state.fact, detail.roster, t)
   // A run someone started by hand says nothing its row needs.
   const origin = task.kind === 'run' && (task.triggerType ?? 'manual') === 'manual' ? null : taskOrigin(detail, task, t)
   const time = formatListTime(task.lastActivityAt, t, undefined, i18n.language)
@@ -194,7 +202,7 @@ export const TaskRow = memo(function TaskRow({ detail, task, selected = false, o
       </span>
     </span>
     {/* A column of its own, level with the title: the line under it stops short instead of running beneath the time. */}
-    <span className="flex h-[22px] min-w-[4.5rem] shrink-0 items-center justify-end whitespace-nowrap text-xs tabular-nums text-faint-foreground">{time}</span>
+    <span className="flex h-[22px] min-w-[4.5rem] shrink-0 items-center justify-end whitespace-nowrap text-xs tabular-nums text-subtle-foreground">{time}</span>
   </button>
 }, sameRow)
 
@@ -210,7 +218,7 @@ export function CollaborationRecordLink({ count, onOpen, className = '' }: { cou
 export function SectionHeading({ title, count, children }: { title: string; count?: number; children?: ReactNode }) {
   return <div className="mb-1.5 ml-0.5 flex items-baseline gap-1.5">
     <h3 className="text-[13px] font-medium text-foreground/85">{title}</h3>
-    {count !== undefined && <span className="text-[13px] tabular-nums text-faint-foreground">{count}</span>}
+    {count !== undefined && <span className="text-[13px] tabular-nums text-subtle-foreground">{count}</span>}
     {children && <div className="ml-auto self-center">{children}</div>}
   </div>
 }

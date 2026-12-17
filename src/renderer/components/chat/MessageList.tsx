@@ -18,7 +18,6 @@
  */
 
 import { useRef, useMemo, useCallback, useState, forwardRef, useImperativeHandle } from 'react'
-import { readReminderTurn } from '../../../shared/apps/conversation-reminders'
 import type { ReactNode } from 'react'
 import { MessageRow } from './MessageRow'
 import { TranscriptTimeLabel } from './TranscriptTimeLabel'
@@ -367,7 +366,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
         continue
       }
       // A reminder coming due opens its turn in the person's place; only the reply it drew is shown.
-      if (message.role === 'user' && readReminderTurn(message.content)) {
+      if (message.source === 'reminder') {
         out.push(<div key={key} data-transcript-index={index} />)
         continue
       }
@@ -393,7 +392,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
             className={contentWidthClass}
             senderName={message.role === 'assistant' || receivedLineKey(message) !== null ? senderName : undefined}
             endingShownBelow={interruptedNoticeShown && index === latestReply}
-            reminderRun={index > 0 && displayMessages[index - 1].role === 'user' && !!readReminderTurn(displayMessages[index - 1].content)}
+            reminderRun={message.role === 'assistant' && displayMessages[index - 1]?.source === 'reminder'}
           />
         </div>
       )

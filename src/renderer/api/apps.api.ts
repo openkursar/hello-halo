@@ -445,7 +445,7 @@ export const appsApi = {
   // App Chat
   // conversationId addresses a specific native/local session; omit for the app's
   // native default session.
-  appChatSend: async (request: { appId: string; spaceId: string; message: string; images?: ImageAttachment[]; thinkingEnabled?: boolean; reasoningEffort?: ReasoningEffortLevel; canvasContext?: CanvasContext; references?: ContentReference[]; conversationId?: string; teamContext?: unknown }): Promise<ApiResponse<{ conversationId: string }>> => {
+  appChatSend: async (request: { appId: string; spaceId: string; message: string; images?: ImageAttachment[]; thinkingEnabled?: boolean; reasoningEffort?: ReasoningEffortLevel; canvasContext?: CanvasContext; references?: ContentReference[]; conversationId?: string; teamContext?: unknown }): Promise<ApiResponse<import('../../shared/apps/app-types').AppChatSendReceipt>> => {
     // Subscribe to agent events so remote/Capacitor clients receive streaming updates.
     // The view also subscribes on mount (via useConversationDetail), but the API-level
     // subscription mirrors sendMessage's pattern and ensures coverage if the API is
@@ -490,11 +490,11 @@ export const appsApi = {
 
   // Take back a message still waiting behind a turn that serves someone else
   // (`afterTurn` from appChatInject); withdrawn is false once its turn began.
-  appChatWithdraw: async (input: { appId: string; conversationId: string; message: string }): Promise<ApiResponse<{ withdrawn: boolean }>> => {
+  appChatWithdraw: async (input: import('../../shared/apps/app-types').AppChatWithdrawRequest): Promise<ApiResponse<{ withdrawn: boolean }>> => {
     if (isElectron()) {
       return window.halo.appChatWithdraw(input)
     }
-    return httpRequest('POST', `/api/apps/${input.appId}/chat/withdraw`, { conversationId: input.conversationId, message: input.message })
+    return httpRequest('POST', `/api/apps/${input.appId}/chat/withdraw`, { conversationId: input.conversationId, message: input.message, correlationId: input.correlationId })
   },
 
   appChatStatus: async (appId: string, conversationId?: string): Promise<ApiResponse<{ isGenerating: boolean; conversationId: string; servesOther?: 'colleague' | 'guest' }>> => {

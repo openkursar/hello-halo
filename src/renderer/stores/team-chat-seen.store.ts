@@ -8,10 +8,17 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { TaskStatus } from '../types'
-import type { NativeTeamTask } from '../hooks/useTeamConversationRows'
+import type { NativeTeamTask } from '../../shared/apps/team-types'
+import { teamTaskStateKey } from '../../shared/apps/team-task-state'
 
-/** Records older than this are dropped on the next write; the tasks are long settled by then. */
-const KEEP_MS = 60 * 24 * 60 * 60 * 1000
+let baselineSaved = false
+
+/** Persist on first use by a team, even if the person never opens its first completion. */
+export function rememberTeamBaseline(): void {
+  if (baselineSaved) return
+  useTeamChatSeenStore.setState({ since: useTeamChatSeenStore.getState().since })
+  baselineSaved = true
+}
 
 interface TeamChatSeenState {
   /**
@@ -29,27 +36,36 @@ export const useTeamChatSeenStore = create<TeamChatSeenState>()(persist((set) =>
   seen: {},
   markSeen: (key, at = Date.now()) => set(state => {
     if ((state.seen[key] ?? 0) >= at) return state
-    const cutoff = at - KEEP_MS
-    const seen: Record<string, number> = {}
-    for (const [k, v] of Object.entries(state.seen)) if (v >= cutoff) seen[k] = v
-    seen[key] = at
-    return { seen }
+    return { seen: { ...state.seen, [key]: at } }
   }),
-}), { name: 'halo-team-chat-seen' }))
+}), {
+  name: 'halo-team-chat-seen',
+  merge: (saved, current) => {
+    baselineSaved = !!saved
+    return { ...current, ...(saved as Partial<TeamChatSeenState>) }
+  },
+}))
 
 /**
- * A team task's state for the list, most urgent first: a question for the
- * person; a failure they have not opened since; work done since they last
- * looked that has now stopped (the team went quiet, or someone ended it), as a
- * regular conversation says "done" once its reply is in; work in progress.
- * A task the person ended themselves is not news to them.
+ * A team task's dot in the homepage list. The state is the one the team's own
+ * task list files it under (teamTaskStateKey); this only adds what the person
+ * has seen. Anything still unsettled stays lit until it settles: a question, a
+ * failure, work that stopped partway, a wait on a teammate, work in progress.
+ * A finished task is news only until it is opened, as a regular conversation
+ * says "done" once its reply is in; one the person ended themselves is not news.
  */
 export function teamTaskStatus(task: NativeTeamTask, seenAt: number | undefined, since: number): TaskStatus {
-  if (task.waitingForMe) return 'waiting'
-  if (task.active) return 'generating'
-  const lastLook = Math.max(seenAt ?? 0, since)
-  if (task.failure && task.lastActivityAt > lastLook) return 'error'
-  if (task.endedByMe) return 'idle'
-  if (Math.max(task.lastActivityAt, task.finishedAt ?? 0) > lastLook) return 'completed-unseen'
-  return 'idle'
+  switch (teamTaskStateKey(task)) {
+    case 'error': return 'error'
+    case 'waiting_user': return 'waiting'
+    case 'stalled': return 'stalled'
+    case 'waiting_member': return 'waiting-others'
+    case 'running': return 'generating'
+    case 'idle': return 'idle'
+    case 'done': {
+      if (task.endedByMe) return 'idle'
+      const lastLook = Math.max(seenAt ?? 0, since)
+      return Math.max(task.lastActivityAt, task.finishedAt ?? 0) > lastLook ? 'completed-unseen' : 'idle'
+    }
+  }
 }

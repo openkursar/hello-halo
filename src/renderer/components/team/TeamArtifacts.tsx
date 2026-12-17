@@ -151,7 +151,7 @@ export function useOpenTeamArtifact(teamId: string, openInCanvas?: OpenOutput) {
     // Remote mode has no local application to open into, and the returned path
     // would name the server's disk — download the bytes instead.
     if (api.isRemoteMode()) {
-      void downloadArtifact(entry.path)
+      void downloadArtifact({ teamId, epochId: entry.epochId, ref: entry.ref, name: entry.name })
       return
     }
     const result = await resolve(entry)
@@ -163,7 +163,7 @@ export function useOpenTeamArtifact(teamId: string, openInCanvas?: OpenOutput) {
     }
     if (openInCanvas) openInCanvas(result.path, entry.name)
     else void api.openArtifact(result.path)
-  }, [resolve, notify, t, openInCanvas])
+  }, [teamId, resolve, notify, t, openInCanvas])
 }
 
 /** Show one shared file of a team in the system file manager. Desktop only; a teammate's file is shown as its local copy. */

@@ -1,8 +1,9 @@
 import { parseSpaceCoordinatorAppId, type RosterMember, type TeamConversation, type TeamDetail, type TeamMemberFailure, type TeamPendingEscalation } from '../../../../shared/apps/team-types'
+import { TEAM_TASK_STATE_PRIORITY, teamTaskStateKey, type TeamTaskStateKey } from '../../../../shared/apps/team-task-state'
 import { failureCause, isSettingsCause, ownsModelSettings, type FailureCause } from '../workbench/progress'
 
-/** One task-level state shared by every list, card and filter on the team detail page. */
-export type TaskStateKey = 'waiting_user' | 'error' | 'waiting_member' | 'running' | 'idle' | 'done'
+/** One task-level state shared by every list, card and filter on the team detail page, and by the homepage rows. */
+export type TaskStateKey = TeamTaskStateKey
 
 /** The single fact a task row shows under its title, chosen in the same order as the state. */
 export type TaskFact =
@@ -21,8 +22,7 @@ export interface TaskState {
   priority: number
 }
 
-/** A failure (red) outranks everything, then a question for the person (orange). */
-const PRIORITY: Record<TaskStateKey, number> = { error: 0, waiting_user: 1, waiting_member: 2, running: 3, idle: 4, done: 5 }
+const PRIORITY = TEAM_TASK_STATE_PRIORITY
 
 /** Decisions on this machine waiting for the user, oldest first. */
 export function taskDecisions(detail: TeamDetail, epochId: string): TeamPendingEscalation[] {
@@ -54,37 +54,34 @@ export function asksUser(detail: TeamDetail, task: TeamConversation): boolean {
   return !!task.waitingForMe || taskDecisions(detail, task.epochId).length > 0
 }
 
+/**
+ * The task's state as every list files it (see teamTaskStateKey), with the fact this
+ * page can tell about it from the team's live roster and pending questions.
+ */
 export function taskState(detail: TeamDetail, task: TeamConversation): TaskState {
-  const finished = !!task.completed || task.finishedAt !== undefined
-  // A failure on open work outranks a question for the person: the task may not get past it either way.
-  if (!finished) {
-    const failedMember = detail.roster.find(member => member.status === 'error' && busyOn(member, task.epochId))
-    if (failedMember) return state('error', { kind: 'error', memberName: failedMember.memberName })
-    const failure = task.failure
-    if (failure && !task.active) {
-      return state('error', { kind: 'error', memberName: detail.roster.find(member => member.appId === failure.appId)?.memberName, failure })
-    }
-  }
-
+  const failedMember = detail.roster.find(member => member.status === 'error' && busyOn(member, task.epochId))
   const decision = taskDecisions(detail, task.epochId)[0]
-  if (decision || task.waitingForMe) return state('waiting_user', { kind: 'decision', memberName: decision?.memberName, question: decision?.question })
-
-  if (finished) return state('done', task.endedManually ? { kind: 'ended', by: task.endedBy, byMe: task.endedByMe } : task.summary ? { kind: 'summary', text: task.summary } : { kind: 'none' })
-
-  const waitingId = task.waitingMemberAppIds?.[0]
-  if (waitingId) {
-    const member = detail.roster.find(item => item.appId === waitingId)
-    return state('waiting_member', { kind: 'waiting', memberName: member?.memberName, owner: member?.sameMachine === false ? member.owner ?? undefined : undefined })
-  }
-
   const worker = detail.roster.find(member => busyOn(member, task.epochId))
-  if (worker) return state('running', { kind: 'working', memberName: worker.memberName, label: busyOn(worker, task.epochId)?.label || undefined })
-  const fact: TaskFact = task.summary ? { kind: 'summary', text: task.summary } : { kind: 'none' }
-  if (task.active) return state('running', fact)
-  const subtasks = task.subtasks
-  if (subtasks && subtasks.done > 0 && !subtasks.open) return state('done', fact)
-  // Steps left open with nobody on them say so; without such evidence no one can tell whether the work is finished.
-  return state('idle', subtasks?.open ? { kind: 'stalled' } : fact)
+  const key = teamTaskStateKey(task, { memberFailed: !!failedMember, asksUser: !!decision, working: !!worker })
+  const nameOf = (appId: string | undefined) => detail.roster.find(member => member.appId === appId)?.memberName
+  const summary: TaskFact = task.summary ? { kind: 'summary', text: task.summary } : { kind: 'none' }
+  switch (key) {
+    case 'error': {
+      if (failedMember) return state('error', { kind: 'error', memberName: failedMember.memberName })
+      const failure = task.failure
+      if (failure && !task.active) return state('error', { kind: 'error', memberName: nameOf(failure.appId), failure })
+      return state('error', { kind: 'error', memberName: nameOf(task.stuckMemberAppId) })
+    }
+    case 'waiting_user': return state('waiting_user', { kind: 'decision', memberName: decision?.memberName, question: decision?.question })
+    case 'done': return state('done', task.endedManually ? { kind: 'ended', by: task.endedBy, byMe: task.endedByMe } : summary)
+    case 'waiting_member': {
+      const member = detail.roster.find(item => item.appId === task.waitingMemberAppIds?.[0])
+      return state('waiting_member', { kind: 'waiting', memberName: member?.memberName, owner: member?.sameMachine === false ? member.owner ?? undefined : undefined })
+    }
+    case 'running': return state('running', worker ? { kind: 'working', memberName: worker.memberName, label: busyOn(worker, task.epochId)?.label || undefined } : summary)
+    case 'stalled': return state('stalled', { kind: 'stalled' })
+    default: return state('idle', summary)
+  }
 }
 
 /**
@@ -102,7 +99,12 @@ export function needsUser(key: TaskStateKey): boolean {
 
 /** Open and not left idle: moving, or held up on a question or a failure. */
 export function isLive(key: TaskStateKey): boolean {
-  return key !== 'done' && key !== 'idle'
+  return key !== 'done' && key !== 'idle' && key !== 'stalled'
+}
+
+/** Quiet without being done: nothing has happened yet, or the work stopped partway. */
+export function isQuiet(key: TaskStateKey): boolean {
+  return key === 'idle' || key === 'stalled'
 }
 
 /** Moving: someone is on it, or it is held up on a member. */

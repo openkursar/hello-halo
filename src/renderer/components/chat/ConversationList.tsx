@@ -11,12 +11,20 @@
  * behind "More"; what needs the person comes first (see conversation-list-model).
  */
 
-import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, memo } from 'react'
+import { lazy, Suspense, useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, memo } from 'react'
 import { useAppRemindersStore, useConversationReminders } from '../../stores/app-reminders.store'
 import { createPortal } from 'react-dom'
 import { useShallow } from 'zustand/react/shallow'
 import { Plus } from '../icons/ToolIcons'
 import { EllipsisVertical, Pin, Pencil, Trash2, ChevronRight, Timer } from 'lucide-react'
+import { useCategories, useCategoryScope, useCategoryReveal, requestCategoryReveal, clearCategoryReveal } from '../../stores/conversation-categories.store'
+import { publishSidebarCandidates } from '../../stores/sidebar-candidates.store'
+import { buildSidebarIndex } from '../../hooks/useSidebarCandidates'
+import { categoryLines, splitCategories, type CategoryLine, type MemberRow, type SourceConversations } from './conversation-category-model'
+import { CategoryHeader, ManageCategories, CategoryDragArea, DraggableConversation, SourceLocationRow } from './CategoryRows'
+import { CategoryMenu } from './CategoryMenu'
+import { useCategoryActions } from './useCategoryActions'
+import { useRowMenu } from './useRowMenu'
 import { useTranslation } from '../../i18n'
 import { useChatStore, useAllConversationStatuses } from '../../stores/chat.store'
 import { useSpaceStore } from '../../stores/space.store'
@@ -26,7 +34,7 @@ import { useAppChatPinsStore } from '../../stores/app-chat-pins.store'
 import {
   useConversationListPrefs, isSectionOpen, isListFolded, type ConversationSection, type ConversationListLayout,
 } from '../../stores/conversation-list-prefs.store'
-import { SCROLLING_SECTIONS, STICKY_HEADING_PX, useConversationReveal } from './conversation-list-reveal'
+import { presentSections, SCROLLING_SECTIONS, STICKY_HEADING_PX, useConversationReveal } from './conversation-list-reveal'
 import { usePaneResize, PaneResizeHandle } from './conversation-list-panes'
 import { MORE_STEP, attentionFirst, attentionRank, headingStatus, nextShown, peek, rowRank, type HeldRow, type Peeked } from './conversation-list-model'
 import { api } from '../../api'
@@ -50,10 +58,12 @@ import { ConversationHoverCard, type ConversationHoverCardHandle } from './Conve
 import { sameRowProps } from './row-memo'
 import { useFocusedRow, useRowHeights, useScrollWindow, windowRows } from './conversation-list-window'
 
-// Width constraints (in pixels)
+const CategoryDialog = lazy(() => import('./CategoryDialog').then(module => ({ default: module.CategoryDialog })))
+
 const MIN_WIDTH = 140
 const MAX_WIDTH = 360
 const DEFAULT_WIDTH = 260
+const FOLDED_WIDTH = 56
 // Dragging the resize handle below this width folds the list to its 56px icon
 // strip; dragging it back out past the same threshold opens the list again.
 const DRAG_COLLAPSE_THRESHOLD = 100
@@ -65,6 +75,8 @@ interface ConversationListProps {
    * (prototype's `.body.canvas-open .conv`): grouping/pin hidden, each
    * conversation just a status dot. */
   canvasOpen?: boolean
+  /** Check the space left for the canvas when the folded strip grows by this much. */
+  canExpandInline?: (extraWidth: number) => boolean
 }
 
 
@@ -90,7 +102,6 @@ function hoverCardFor(
     const reminders = (useAppRemindersStore.getState().byApp[row.row.appId] ?? []).filter(reminder => reminder.conversationId === row.row.id && reminder.nextAt !== null).length
     return {
       label: appChatSessionLabel(row.row, t),
-      owner: row.row.digitalHumanName,
       ...(reminders ? { checks: t('Reminders: {{n}}', { n: reminders }) } : {}),
       time: formatRowTime(row.row.updatedAt, t),
       status,
@@ -106,17 +117,17 @@ function hoverCardFor(
 /** One line of the list: a group heading and its rows share one flat list per section. */
 type ConversationRow =
   | TeamListRow
-  | { type: 'item'; key: string; conversation: ConversationMeta }
+  | CategoryLine
+  | { type: 'source-location'; key: string; conversations: SourceConversations }
+  | { type: 'chat-empty'; key: string }
+  | { type: 'team-load-more'; key: string }
   /** `status`: shown after the name — what is most urgent inside while folded, else whether it works anywhere. */
   | { type: 'dh-header'; key: string; appId: string; name: string; uninstalled: boolean; collapsed: boolean; status?: TaskStatus }
   /** The way to the rest of a list (`list` is its key in the "More" choices), or back to its first few. */
   | { type: 'more'; key: string; list: string; rest: number; expanded: boolean; step: number; unit: 'rows' | 'teams' | 'digital-humans'; nested: boolean }
-  /** `standalone` rows sit outside their digital human's section (i.e. in
-   *  Pinned), so they carry the avatar/name context the section header would
-   *  otherwise provide. */
-  | { type: 'dh-item'; key: string; row: AppChatConversationRow; standalone: boolean }
 
-type PinnedRow = Extract<ConversationRow, { type: 'item' | 'dh-item' }>
+
+type PinnedRow = Extract<ConversationRow, { type: 'item' | 'dh-item' | 'team-item' }>
 
 const EMPTY_SECTION_CHOICES: Partial<Record<ConversationSection, boolean>> = {}
 const EMPTY_GROUP_CHOICES: Record<string, boolean> = {}
@@ -145,15 +156,14 @@ function firstShowing(key: string, selection: string): boolean {
 // Titles run to the row's edge and fade out instead of ending in an ellipsis;
 // the hover actions float over that edge rather than reserving room for it.
 const ROW_TITLE = 'flex-1 min-w-0 overflow-hidden whitespace-nowrap [mask-image:linear-gradient(to_right,black_calc(100%_-_20px),transparent)]'
-// Always in view (touch has no hover); gives way to the row actions.
-const ROW_TIME = 'shrink-0 text-[11px] font-normal tabular-nums text-faint-foreground transition-opacity group-hover:opacity-0 group-data-[menu-open]:opacity-0 group-has-[:focus-visible]:opacity-0'
 // Shown only while the row itself is highlighted (hover, open menu, keyboard
 // focus), since their fade-in backdrop is the row's highlight colour.
-const ROW_ACTIONS = 'absolute inset-y-0 right-1.5 flex items-center gap-0.5 pl-5 bg-[linear-gradient(to_right,transparent,hsl(var(--secondary))_20px)] opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto group-data-[menu-open]:opacity-100 group-data-[menu-open]:pointer-events-auto has-[:focus-visible]:opacity-100 has-[:focus-visible]:pointer-events-auto'
+const ROW_ACTIONS = 'absolute inset-y-0 right-1.5 flex items-center gap-0.5 pl-5 bg-[linear-gradient(to_right,transparent,hsl(var(--secondary))_20px)] opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto group-data-[menu-open]:opacity-100 group-data-[menu-open]:pointer-events-auto has-[:focus-visible]:opacity-100 has-[:focus-visible]:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:static [@media(hover:none)]:pl-0 [@media(hover:none)]:bg-none'
 // `theme-dark:` rows win over plain state variants, so the open-menu text is restated for dark.
 // A row of the scrolling column. Only rows near the viewport are mounted (see
 // conversation-list-window), so there is no per-row containment to pay for.
 const LIST_ROW = 'flow-root px-2 pb-0.5'
+const SOURCE_AVATAR_SIZE = 14
 // A dot of the folded strip: 24px tall, 2px apart (the strip's gap-0.5).
 const STRIP_DOT_PX = 26
 const ROW_HIGHLIGHT = 'data-[menu-open]:bg-secondary data-[menu-open]:text-foreground theme-dark:data-[menu-open]:text-foreground has-[:focus-visible]:bg-secondary'
@@ -165,7 +175,7 @@ const ROW_HIGHLIGHT = 'data-[menu-open]:bg-secondary data-[menu-open]:text-foreg
  * click goes to the section instead of folding it.
  * No uppercase/letter-spacing: both are no-ops on CJK labels and only loosen them oddly.
  */
-function SectionHeaderButton({ section, label, hint, collapsed, attention, onToggle, docked = false, count, onJump, className }: {
+function SectionHeaderButton({ section, label, hint, collapsed, attention, onToggle, docked = false, count, onJump, hasAction, className }: {
   section: ConversationSection
   label: string
   /** Hover-only: the distinction between sections is one-time knowledge, not worth permanent space. */
@@ -178,6 +188,7 @@ function SectionHeaderButton({ section, label, hint, collapsed, attention, onTog
   /** How many it lists, shown while docked. */
   count?: number
   onJump?: (section: ConversationSection) => void
+  hasAction?: boolean
   className?: string
 }) {
   return (
@@ -199,11 +210,12 @@ function SectionHeaderButton({ section, label, hint, collapsed, attention, onTog
       // pl-2.5 matches the rows' inset, so a label starts where its titles do.
       className={cn('group flex w-full items-center gap-1 rounded-sm pl-2.5 pr-1.5 pb-1 text-xs font-medium text-subtle-foreground hover:text-muted-foreground transition-colors ease-halo', className)}
     >
-      <span>{label}</span>
+      <span className="truncate">{label}</span>
       {(collapsed || docked) && attention && <TaskStatusDot status={attention} size="sm" />}
       {docked && count !== undefined && <span className="font-normal tabular-nums text-faint-foreground">{count}</span>}
+      {hasAction && <span aria-hidden="true" className="w-8 shrink-0" />}
       <ChevronRight className={cn(
-        'ml-auto w-3 h-3 shrink-0 transition-[transform,opacity]',
+        'ml-auto w-3 h-3 shrink-0 transition-[transform,opacity] [@media(hover:none)]:opacity-100 group-focus-within/section:opacity-100',
         docked ? '-rotate-90 opacity-0 group-hover/section:opacity-100 group-focus-visible:opacity-100'
           : collapsed ? 'opacity-100' : 'rotate-90 opacity-0 group-hover/section:opacity-100 group-focus-visible:opacity-100'
       )} />
@@ -241,29 +253,31 @@ function PersonAvatarLink({ appId, name, size, className }: {
 }
 
 /**
- * Pinned rows, regular and digital-human mixed in one recency order so
- * neither kind pushes the other out of view. Rendered in their own fixed area
- * above the scrolling list.
+ * Sort all three sources together, parsing each pinned timestamp only once.
  */
-function buildPinnedRows(conversations: ConversationMeta[], appChatRows: AppChatConversationRow[]): PinnedRow[] {
+function buildPinnedRows(conversations: ConversationMeta[], appChatRows: AppChatConversationRow[], teams: Extract<TeamListRow, { type: 'team-item' }>[]): PinnedRow[] {
   return [
     ...conversations.filter(conv => conv.starred)
       .map(conv => ({ at: Date.parse(conv.updatedAt) || 0, row: { type: 'item' as const, key: conv.id, conversation: conv } })),
     ...appChatRows.filter(row => row.starred)
       .map(row => ({ at: row.updatedAt, row: { type: 'dh-item' as const, key: row.id, row, standalone: true } })),
+    ...teams.map(row => ({ at: row.task.lastActivityAt, row })),
   ].sort((a, b) => b.at - a.at).map(entry => entry.row)
 }
 
 /** Unpinned digital-human sessions per digital human, in the apps' own order, newest session first. */
-function groupDigitalHumanSessions(appChatRows: AppChatConversationRow[]): { appId: string; rows: AppChatConversationRow[] }[] {
-  const byApp = new Map<string, AppChatConversationRow[]>()
+function groupDigitalHumanSessions(appChatRows: AppChatConversationRow[], assigned: (key: string) => string | undefined) {
+  const byApp = new Map<string, { appId: string; meta: AppChatConversationRow; rows: AppChatConversationRow[] }>()
   for (const row of appChatRows) {
-    if (row.starred) continue
-    const list = byApp.get(row.appId) ?? []
-    list.push(row)
-    byApp.set(row.appId, list)
+    let group = byApp.get(row.appId)
+    if (!group) {
+      group = { appId: row.appId, meta: row, rows: [] }
+      byApp.set(row.appId, group)
+    }
+    if (!row.starred && !assigned(row.id)) group.rows.push(row)
   }
-  return [...byApp].map(([appId, rows]) => ({ appId, rows: [...rows].sort((a, b) => b.updatedAt - a.updatedAt) }))
+  for (const group of byApp.values()) group.rows.sort((a, b) => b.updatedAt - a.updatedAt)
+  return [...byApp.values()]
 }
 
 /** A "More" line for `list`, or nothing when everything already shows. */
@@ -377,7 +391,6 @@ const ConversationItemRow = memo(function ConversationItemRow({ conversation, st
           {status !== 'idle' && <TaskStatusDot status={status} size="sm" />}
 
           <span className={ROW_TITLE}>{conversation.title}</span>
-          <span className={ROW_TIME}>{formatRowTime(conversation.updatedAt, t)}</span>
 
           <div className={ROW_ACTIONS}>
             <button
@@ -453,7 +466,8 @@ const AppChatItemRow = memo(function AppChatItemRow({ row, standalone, status, a
         <PersonAvatarLink
           appId={row.appId}
           name={row.digitalHumanName}
-          size={18}
+          size={SOURCE_AVATAR_SIZE}
+          className="h-[18px] w-[18px] items-center justify-center"
         />
       )}
 
@@ -477,14 +491,10 @@ const AppChatItemRow = memo(function AppChatItemRow({ row, standalone, status, a
           {standalone && row.isDefault ? row.digitalHumanName : sessionLabel}
         </span>
       )}
-      {row.status === 'paused' && !edit && (
-        <span className="text-[11px] text-muted-foreground shrink-0">{t('Paused')}</span>
-      )}
       {/* A static mark, as on a team task: this conversation has reminders standing in it. */}
       {!edit && reminders > 0 && <span role="img" aria-label={t('Reminders: {{n}}', { n: reminders })} className="shrink-0 text-faint-foreground transition-opacity group-hover:opacity-0 group-data-[menu-open]:opacity-0"><Timer className="h-3 w-3" strokeWidth={1.8} aria-hidden="true" /></span>}
-      {!edit && <span className={ROW_TIME}>{formatRowTime(row.updatedAt, t)}</span>}
 
-      {!row.uninstalled && (
+      {!row.uninstalled && !edit && (
         <div className={ROW_ACTIONS}>
           <button
             onClick={(e) => onTogglePin(e, row)}
@@ -552,6 +562,7 @@ function useStableHandler<A extends unknown[], R>(fn: (...args: A) => R): (...ar
 
 export const ConversationList = memo(function ConversationList({
   canvasOpen = false,
+  canExpandInline,
 }: ConversationListProps) {
   const { t } = useTranslation()
 
@@ -572,11 +583,45 @@ export const ConversationList = memo(function ConversationList({
   const layoutConfig = useAppStore(state => state.config?.layout)
 
   const selectedTeamChat = useChatStore(state => state.spaceStates.get(state.currentSpaceId ?? '')?.selectedTeamChat)
-  const teamList = useTeamConversationRows(currentSpaceId)
+  const spaceKey = currentSpaceId ?? ''
+  const categoryScope = useCategoryScope()
+  const categories = useCategories(spaceKey)
+  const request = useCategoryReveal(spaceKey)
+  const [located, setLocated] = useState<typeof request>(null)
+  const location = request ?? (located?.space === spaceKey ? located : null)
+  const restoreTask = location?.team
+  const requested = useMemo(() => {
+    const refs = Object.values(categories.byRow).flatMap(({ ref }) => ref.kind === 'team' ? [ref] : [])
+    const { teamId, epochId } = selectedTeamChat ?? {}
+    if (restoreTask) refs.unshift({ kind: 'team', ...restoreTask })
+    return teamId && epochId ? [{ teamId, epochId }, ...refs] : refs
+  }, [categories.byRow, restoreTask, selectedTeamChat?.teamId, selectedTeamChat?.epochId])
+  const teamList = useTeamConversationRows(currentSpaceId, true, requested)
   const allAppChatRows = useAppChatConversationRows(currentSpaceId)
   const toggleAppChatPin = useAppChatPinsStore(s => s.toggleAppChatPin)
-
-  const spaceKey = currentSpaceId ?? ''
+  const candidateIndex = useMemo(() => buildSidebarIndex(conversations, allAppChatRows, teamList, categories, t),
+    [conversations, allAppChatRows, teamList.tasks, teamList.pins, teamList.hidden, teamList.pageKeys, categories.groups, categories.byRow, t])
+  const candidates = useMemo(() => [...candidateIndex.values()], [candidateIndex])
+  useLayoutEffect(() => spaceKey ? publishSidebarCandidates(spaceKey, candidates, teamList.cursor ? teamList.loadMore : undefined) : undefined,
+    [spaceKey, candidates, teamList.cursor, teamList.loadMore])
+  const organize = useCategoryActions(spaceKey, categoryScope, categories, candidateIndex, teamList.pageKeys)
+  const canOrganize = !!spaceKey && !!categoryScope
+  const fullTeamGroups = useMemo(() => {
+    const tasks = teamList.tasks.filter(task => organize.byKey.has(teamTaskKey(task.teamId, task.epochId)) ||
+      (task.teamId === selectedTeamChat?.teamId && task.epochId === selectedTeamChat.epochId) ||
+      (task.teamId === restoreTask?.teamId && task.epochId === restoreTask.epochId))
+    return buildTeamGroups(tasks, teamList.teams, teamList.pins, teamList.hidden)
+  }, [teamList.tasks, teamList.teams, teamList.pins, teamList.hidden, organize.byKey, selectedTeamChat?.teamId, selectedTeamChat?.epochId, restoreTask])
+  const lookupGroups = useMemo(() => {
+    const groups = new Map<string, 'loading' | 'error'>()
+    for (const key of teamList.pendingKeys ?? []) groups.set(categories.byRow[key]?.categoryId, 'loading')
+    for (const key of teamList.failedKeys ?? []) groups.set(categories.byRow[key]?.categoryId, 'error')
+    return groups
+  }, [teamList.pendingKeys, teamList.failedKeys, categories.byRow])
+  const split = useMemo(() => splitCategories(categories, conversations, allAppChatRows, fullTeamGroups),
+    [categories.groups, categories.byRow, conversations, allAppChatRows, fullTeamGroups])
+  const { teams: teamGroups, chats: sourceChats, assigned } = split
+  const sourceApps = useMemo(() => allAppChatRows.filter(row => !row.starred && !assigned(row.id)), [allAppChatRows, assigned])
   const sectionChoices = useConversationListPrefs(s => s.sectionOpen[spaceKey]) ?? EMPTY_SECTION_CHOICES
   const appGroupChoices = useConversationListPrefs(s => s.appGroupOpen[spaceKey]) ?? EMPTY_GROUP_CHOICES
   const setAppGroupOpen = useConversationListPrefs(s => s.setAppGroupOpen)
@@ -605,6 +650,7 @@ export const ConversationList = memo(function ConversationList({
   }, [updateAutoOpen])
 
   const pinnedOpen = auto.sections.has('pinned') || isSectionOpen(sectionChoices, 'pinned')
+  const categoriesOpen = auto.sections.has('categories') || isSectionOpen(sectionChoices, 'categories')
   const teamsOpen = auto.sections.has('teams') || isSectionOpen(sectionChoices, 'teams')
   const digitalHumansOpen = auto.sections.has('digital-humans') || isSectionOpen(sectionChoices, 'digital-humans')
   const conversationsOpen = auto.sections.has('conversations') || isSectionOpen(sectionChoices, 'conversations')
@@ -621,7 +667,7 @@ export const ConversationList = memo(function ConversationList({
 
   // A digital human's group starts closed and opens on its own when it holds the
   // open conversation or a session needs attention; that stays until the user folds it.
-  const selectedAppId = selectedAppChat?.appId
+  const selectedAppId = selectedAppChat && sourceApps.some(row => row.id === selectedAppChat.conversationId) ? selectedAppChat.appId : undefined
   const isAppGroupOpen = useCallback((appId: string, groupRows: AppChatConversationRow[]) => {
     if (auto.apps.has(appId)) return true
     const choice = appGroupChoices[appId]
@@ -650,8 +696,7 @@ export const ConversationList = memo(function ConversationList({
   }, [selectedAppId, selectedAppChatId, selectedAppChatPinned, updateAutoOpen, spaceKey])
   // A group that needs attention stays open after the session settles, unless the user folded it.
   useEffect(() => {
-    const waiting = allAppChatRows.filter(row =>
-      !row.starred && conversationStatuses.has(row.id) && appGroupChoices[row.appId] === undefined)
+    const waiting = sourceApps.filter(row => conversationStatuses.has(row.id) && appGroupChoices[row.appId] === undefined)
     if (waiting.length === 0) return
     updateAutoOpen(prev => {
       if (waiting.every(row => prev.apps.has(row.appId))) return prev
@@ -659,7 +704,7 @@ export const ConversationList = memo(function ConversationList({
       for (const row of waiting) apps.add(row.appId)
       return { ...prev, apps }
     })
-  }, [allAppChatRows, conversationStatuses, appGroupChoices, updateAutoOpen])
+  }, [sourceApps, conversationStatuses, appGroupChoices, updateAutoOpen])
 
   // Width state - initialized from persisted config
   const initialWidth = layoutConfig?.sidebarWidth
@@ -675,7 +720,37 @@ export const ConversationList = memo(function ConversationList({
   const setListFolded = useConversationListPrefs(s => s.setListFolded)
   const [dragFolded, setDragFolded] = useState<boolean | null>(null)
   const dragFoldedRef = useRef<boolean | null>(null)
-  const folded = dragFolded ?? savedFolded
+  const [overlaySpace, setOverlaySpace] = useState<string | null>(null)
+  const floating = canvasOpen && savedFolded && overlaySpace === spaceKey
+  const folded = !floating && (dragFolded ?? savedFolded)
+  const expandButtonRef = useRef<HTMLButtonElement>(null)
+  const expandedButtonRef = useRef<HTMLButtonElement>(null)
+  const moveToggleFocus = useRef(false)
+
+  useLayoutEffect(() => {
+    if (!moveToggleFocus.current) return
+    moveToggleFocus.current = false
+    const target = folded ? expandButtonRef.current : expandedButtonRef.current
+    target?.focus()
+  }, [folded])
+
+  useEffect(() => {
+    setOverlaySpace(null)
+  }, [spaceKey, canvasOpen])
+
+  const expandList = () => {
+    moveToggleFocus.current = true
+    if (canvasOpen && canExpandInline?.(width - FOLDED_WIDTH) === false) {
+      setOverlaySpace(spaceKey)
+    } else {
+      setListFolded(listLayout, false)
+    }
+  }
+
+  const closeFloatingList = useCallback(() => {
+    moveToggleFocus.current = true
+    setOverlaySpace(null)
+  }, [])
 
   // Sync width when config arrives asynchronously
   useEffect(() => {
@@ -688,7 +763,9 @@ export const ConversationList = memo(function ConversationList({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingTitle, setEditingTitle] = useState('')
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null)
-  const [menuPosition, setMenuPosition] = useState<{ top: number; left: number } | null>(null)
+  const [menuPosition, setMenuPosition] = useState<HTMLElement | null>(null)
+  const [dragKey, setDragKey] = useState<string>()
+  const [teamAnchor, setTeamAnchor] = useState<string>()
   const containerRef = useRef<HTMLDivElement>(null)
   const editContainerRef = useRef<HTMLDivElement>(null)
   const editInputRef = useRef<HTMLInputElement | null>(null)
@@ -697,14 +774,20 @@ export const ConversationList = memo(function ConversationList({
   /** Hovered row's identity card. Which row is hovered lives in the card, not
    * here, so moving the pointer between rows renders the card alone. */
   const hoverCardHandle = useRef<ConversationHoverCardHandle>(null)
-  const showHoverCard = useCallback((el: HTMLElement, card: RowHoverCard) => hoverCardHandle.current?.show(el, card), [])
+  const sourceMenuOpen = useRef(false)
+  const onSourceMenuChange = useCallback((open: boolean) => {
+    sourceMenuOpen.current = open
+    if (open) hoverCardHandle.current?.hide()
+  }, [])
+  const showHoverCard = useStableHandler((el: HTMLElement, card: RowHoverCard) => {
+    if (sourceMenuOpen.current) return
+    hoverCardHandle.current?.show(el, card)
+  })
   const hideHoverCard = useCallback(() => hoverCardHandle.current?.hide(), [])
 
   // ── What each row needs from the person ──
   const teamSeen = useTeamChatSeenStore(s => s.seen)
   const teamSeenSince = useTeamChatSeenStore(s => s.since)
-  const teamGroups = useMemo(() => buildTeamGroups(teamList.tasks, teamList.teams, teamList.pins, teamList.hidden),
-    [teamList.tasks, teamList.teams, teamList.pins, teamList.hidden])
   const teamStatuses = useMemo(() => {
     const statuses = new Map<string, TaskStatus>()
     for (const task of teamList.tasks) {
@@ -723,13 +806,6 @@ export const ConversationList = memo(function ConversationList({
   const selectedKey = selectedTeamChat
     ? (selectedTeamChat.epochId ? teamTaskKey(selectedTeamChat.teamId, selectedTeamChat.epochId) : `team:${selectedTeamChat.teamId}`)
     : selectedAppChat ? selectedAppChat.conversationId : currentConversationId
-
-  // A team task on screen is seen, also when it finishes or fails while it is.
-  const selectedTeamTask = selectedTeamChat?.epochId ? teamList.tasks.find(task => task.teamId === selectedTeamChat.teamId && task.epochId === selectedTeamChat.epochId) : undefined
-  const markTeamSeen = useTeamChatSeenStore(s => s.markSeen)
-  useEffect(() => {
-    if (selectedTeamChat?.epochId) markTeamSeen(teamTaskKey(selectedTeamChat.teamId, selectedTeamChat.epochId))
-  }, [selectedTeamChat?.teamId, selectedTeamChat?.epochId, selectedTeamTask?.finishedAt, selectedTeamTask?.failure, selectedTeamTask?.lastActivityAt, markTeamSeen])
 
   // A row the person opens while it needs them keeps its place until they open
   // something else, so it does not move from under the pointer once seen.
@@ -763,19 +839,27 @@ export const ConversationList = memo(function ConversationList({
   }, [teamGroups, selectedTeamChat?.teamId, selectedTeamChat?.epochId])
   useEffect(() => {
     if (!selectedTeamChat || selectedTeamPinned === undefined) return
-    if (!firstShowing(`${spaceKey}|team`, `${selectedTeamChat.teamId}:${selectedTeamChat.epochId}:${selectedTeamChat.entryId ?? ''}`)) return
-    if (selectedTeamPinned) return
+    if (!firstShowing(`${spaceKey}|team`, `${selectedTeamChat.teamId}:${selectedTeamChat.epochId}:${selectedTeamChat.entryId ?? ''}:${selectedTeamChat.revealSeq ?? ''}`)) return
+    if (selectedTeamPinned || (selectedKey && assigned(selectedKey))) return
     updateAutoOpen(prev => ({ sections: new Set(prev.sections).add('teams'), apps: new Set(prev.apps).add(`team:${selectedTeamChat.teamId}`) }))
-  }, [selectedTeamChat?.teamId, selectedTeamChat?.epochId, selectedTeamChat?.entryId, selectedTeamPinned, updateAutoOpen, spaceKey])
+  }, [selectedTeamChat?.teamId, selectedTeamChat?.epochId, selectedTeamChat?.entryId, selectedTeamChat?.revealSeq, selectedTeamPinned, assigned, selectedKey, updateAutoOpen, spaceKey])
+  const [autoCategory, setAutoCategory] = useState<string>()
+  useLayoutEffect(() => { setAutoCategory(undefined); setLocated(null) }, [spaceKey, categoryScope])
+  useEffect(() => { setLocated(null) }, [selectedKey])
+  useEffect(() => {
+    if (!request) return
+    setLocated(request)
+    clearCategoryReveal(request)
+  }, [request])
+  const targetKey = location?.key ?? selectedKey
+  const targetTeam = targetKey && targetKey !== selectedKey ? restoreTask?.teamId ?? organize.byKey.get(targetKey)?.teamId : selectedTeamChat?.teamId
+  const sourceTeamId = (targetKey === selectedKey && selectedTeamPinned) || (targetKey && assigned(targetKey)) ? undefined : targetTeam
 
-  const teamPinnedRows = useMemo<ConversationRow[]>(() => teamGroups.flatMap(group => group.pinned.map(task => {
+  const teamPinnedRows = useMemo(() => teamGroups.flatMap(group => group.pinned.map(task => {
     const key = teamTaskKey(group.teamId, task.epochId)
     return { type: 'team-item' as const, key, task, standalone: true, starred: true, avatar: group.avatar, status: statusOf(key) }
   })), [teamGroups, statusOf])
-  const pinnedRows = useMemo<ConversationRow[]>(() => [...buildPinnedRows(conversations, allAppChatRows), ...teamPinnedRows].sort((a, b) => {
-    const time = (row: ConversationRow) => row.type === 'team-item' ? row.task.lastActivityAt : row.type === 'dh-item' ? row.row.updatedAt : row.type === 'item' ? Date.parse(row.conversation.updatedAt) : 0
-    return time(b) - time(a)
-  }), [conversations, allAppChatRows, teamPinnedRows])
+  const pinnedRows = useMemo(() => buildPinnedRows(conversations, allAppChatRows, teamPinnedRows), [conversations, allAppChatRows, teamPinnedRows])
 
   // A team opens on its own while something in it needs the person or is under
   // way, or holds the open task; a fold the person chose wins.
@@ -787,82 +871,132 @@ export const ConversationList = memo(function ConversationList({
       return { group, rows, keyOf, rank: ranks.length ? Math.min(...ranks) : undefined, heading: headingStatus(group.tasks.map(task => statusOf(keyOf(task)))) }
     })
     const ordered = attentionFirst(arranged, entry => entry.rank)
-    const groups = peek(ordered, shownChoices.teams, entry => entry.group.teamId === selectedTeamChat?.teamId)
+    const groups = peek(ordered, shownChoices.teams, entry => entry.group.teamId === sourceTeamId)
     const out: ConversationRow[] = []
     for (const { group, rows, keyOf, heading } of groups.visible) {
       const choice = appGroupChoices[group.key]
-      const open = auto.apps.has(group.key) || (choice ?? (heading !== undefined || selectedTeamChat?.teamId === group.teamId))
+      const open = auto.apps.has(group.key) || (choice ?? (heading !== undefined || sourceTeamId === group.teamId))
       out.push({ type: 'team-header', key: group.key, teamId: group.teamId, name: group.name, collapsed: !open, avatar: group.avatar, ...(heading ? { attention: heading as Exclude<TaskStatus, 'idle'> } : {}) })
       if (!open) continue
-      const shown = peek(rows, shownChoices[group.key], task => keyOf(task) === selectedKey)
+      const shown = peek(rows, shownChoices[group.key], task => keyOf(task) === targetKey)
       for (const task of shown.visible) out.push({ type: 'team-item', key: keyOf(task), task, standalone: false, starred: false, avatar: group.avatar, status: statusOf(keyOf(task)) })
       out.push(...moreRow(group.key, shown, MORE_STEP.rows, 'rows', true))
-      if (group.tasks.length === 0 && group.pinned.length === 0 && group.hidden === 0) out.push({ type: 'team-empty', key: `team-empty:${group.teamId}`, teamId: group.teamId, name: group.name })
+      const moved = organize.bySource.get(group.key)
+      if (moved) out.push({ type: 'source-location', key: `location:${group.key}`, conversations: moved })
+      else if (!rows.length && !group.hidden && !teamList.loading && !teamList.error) {
+        out.push({ type: 'team-empty', key: `team-empty:${group.teamId}`, teamId: group.teamId, name: group.name, firstTask: group.hasTaskHistory === false })
+      }
       if (group.hidden > 0) out.push({ type: 'team-hidden', key: `team-hidden:${group.teamId}`, teamId: group.teamId, count: group.hidden })
     }
     out.push(...moreRow('teams', groups, MORE_STEP.groups, 'teams', false))
     if (teamList.error) out.push({ type: 'team-retry', key: 'team:retry' })
+    else if (teamList.cursor) out.push({ type: 'team-load-more', key: 'team:load-more' })
     return out
-  }, [teamGroups, rankOf, statusOf, shownChoices, selectedTeamChat?.teamId, selectedKey, appGroupChoices, auto.apps, teamList.error])
+  }, [teamGroups, rankOf, statusOf, shownChoices, sourceTeamId, targetKey, appGroupChoices, auto.apps, teamList.loading, teamList.error, teamList.cursor, organize.bySource])
   const teamsAttention = useMemo(() => headingStatus(teamGroups.flatMap(group => group.tasks.map(task => statusOf(teamTaskKey(group.teamId, task.epochId))))), [teamGroups, statusOf])
 
   const digitalHumanRows = useMemo<ConversationRow[]>(() => {
-    const arranged = groupDigitalHumanSessions(allAppChatRows).map(({ appId, rows }) => {
+    const arranged = groupDigitalHumanSessions(allAppChatRows, assigned).map(({ appId, rows, meta }) => {
       const ranks = rows.map(row => rankOf(row.id)).filter((rank): rank is number => rank !== undefined)
-      return { appId, rows: attentionFirst(rows, row => rankOf(row.id)), rank: ranks.length ? Math.min(...ranks) : undefined }
+      return { appId, meta, rows: attentionFirst(rows, row => rankOf(row.id)), rank: ranks.length ? Math.min(...ranks) : undefined }
     })
     const ordered = attentionFirst(arranged, entry => entry.rank)
     const groups = peek(ordered, shownChoices['digital-humans'], entry => entry.appId === selectedAppId)
     const out: ConversationRow[] = []
-    for (const { appId, rows } of groups.visible) {
+    for (const { appId, rows, meta } of groups.visible) {
       const collapsed = !isAppGroupOpen(appId, rows)
       const inside = headingStatus(rows.map(row => statusOf(row.id)))
       const status = collapsed ? headingStatus([inside, workingApps.has(appId) ? 'generating' : undefined]) : workingApps.has(appId) ? 'generating' : undefined
-      out.push({ type: 'dh-header', key: `dh-header:${appId}`, appId, name: rows[0].digitalHumanName, uninstalled: rows[0].uninstalled, collapsed, ...(status ? { status } : {}) })
+      out.push({ type: 'dh-header', key: `dh-header:${appId}`, appId, name: meta.digitalHumanName, uninstalled: meta.uninstalled, collapsed, ...(status ? { status } : {}) })
       if (collapsed) continue
-      const shown = peek(rows, shownChoices[`dh:${appId}`], row => row.id === selectedKey)
+      const source = `dh:${appId}`
+      const shown = peek(rows, shownChoices[source], row => row.id === selectedKey)
       for (const row of shown.visible) out.push({ type: 'dh-item', key: row.id, row, standalone: false })
-      out.push(...moreRow(`dh:${appId}`, shown, MORE_STEP.rows, 'rows', true))
+      out.push(...moreRow(source, shown, MORE_STEP.rows, 'rows', true))
+      const moved = organize.bySource.get(source)
+      if (moved) out.push({ type: 'source-location', key: `location:${source}`, conversations: moved })
     }
     out.push(...moreRow('digital-humans', groups, MORE_STEP.groups, 'digital-humans', false))
     return out
-  }, [allAppChatRows, rankOf, statusOf, shownChoices, selectedAppId, selectedKey, isAppGroupOpen, workingApps])
+  }, [allAppChatRows, assigned, organize.bySource, rankOf, statusOf, shownChoices, selectedAppId, selectedKey, isAppGroupOpen, workingApps])
 
+  const unstarredChats = useMemo(() => sourceChats.filter(conv => !conv.starred), [sourceChats])
   const conversationRows = useMemo<ConversationRow[]>(() => {
-    const rows = attentionFirst(conversations.filter(conv => !conv.starred), conv => rankOf(conv.id))
+    const rows = attentionFirst(unstarredChats, conv => rankOf(conv.id))
+    if (!rows.length && canOrganize) return [{ type: 'chat-empty', key: 'chat-empty' }]
     const shown = peek(rows, shownChoices.conversations, conv => conv.id === selectedKey)
     return [
       ...shown.visible.map(conv => ({ type: 'item' as const, key: conv.id, conversation: conv })),
       ...moreRow('conversations', shown, MORE_STEP.conversations, 'rows', false),
     ]
-  }, [conversations, rankOf, shownChoices.conversations, selectedKey])
-  const conversationsAttention = useMemo(() => headingStatus(conversations.filter(conv => !conv.starred).map(conv => statusOf(conv.id))), [conversations, statusOf])
+  }, [unstarredChats, canOrganize, rankOf, shownChoices.conversations, selectedKey])
+  const conversationsAttention = useMemo(() => headingStatus(unstarredChats.map(conv => statusOf(conv.id))), [unstarredChats, statusOf])
 
-  // The icon strip shows the open list's rows, without headings or "More"; a
-  // session needing the person shows there even inside a folded group.
+  const categoryRows = useMemo(() => categoriesOpen ? categoryLines(categories, split, autoCategory, targetKey, statusOf, rankOf) : [],
+    [categoriesOpen, categories, split, autoCategory, targetKey, statusOf, rankOf])
+  const categoriesAttention = useMemo(() => {
+    if (categoriesOpen || !split.members.size) return undefined
+    const statuses = new Set<TaskStatus>()
+    for (const rows of split.members.values()) for (const row of rows) statuses.add(statusOf(row.key))
+    return headingStatus(statuses)
+  }, [categoriesOpen, split.members, statusOf])
+  const openPath = (key: string) => {
+    const group = assigned(key)
+    if (group && split.members.get(group)?.some(row => row.key === key)) {
+      if (!categoriesOpen) autoOpenSection('categories')
+      setAutoCategory(group)
+      return
+    }
+    const item = organize.byKey.get(key)
+    if (item?.hidden || item?.pinned || group) return
+    const team = item?.teamId ?? (key === targetKey ? targetTeam : undefined)
+    const source = team ? `team:${team}` : item?.appId
+    if (source) updateAutoOpen(prev => prev.apps.has(source) ? prev : { ...prev, apps: new Set(prev.apps).add(source) })
+  }
+
+  // Include selected and actionable rows even behind a group fold or a page boundary.
   const stripRows = useMemo(() => {
     if (!folded) return null
     const listed = (rows: ConversationRow[], open: boolean) => open ? rows.filter(row => row.type === 'item' || row.type === 'dh-item' || row.type === 'team-item') : []
-    const dhListed = new Set(listed(digitalHumanRows, digitalHumansOpen).map(row => row.key))
-    const dhWaiting = allAppChatRows.filter(row => !row.starred && !dhListed.has(row.id) && attentionRank(statusOf(row.id)) !== undefined)
-      .map(row => ({ type: 'dh-item' as const, key: row.id, row, standalone: false }))
-    return [
-      ...listed(pinnedRows, pinnedOpen),
-      ...listed(teamRows, teamsOpen),
-      ...listed(digitalHumanRows, digitalHumansOpen),
-      ...dhWaiting,
-      ...listed(conversationRows, conversationsOpen),
-    ]
-  }, [folded, pinnedRows, pinnedOpen, teamRows, teamsOpen, digitalHumanRows, digitalHumansOpen, allAppChatRows, statusOf, conversationRows, conversationsOpen])
+    const result = new Map<string, MemberRow>()
+    const add = (row: MemberRow) => result.set(row.key, row)
+    const needed = (key: string) => key === selectedKey || key === targetKey || attentionRank(statusOf(key)) !== undefined
+    for (const row of listed(pinnedRows, true)) if (pinnedOpen || needed(row.key)) add(row)
+    for (const section of SCROLLING_SECTIONS) {
+      if (section === 'digital-humans') {
+        listed(digitalHumanRows, digitalHumansOpen).forEach(add)
+        for (const row of sourceApps) if (needed(row.id)) add({ type: 'dh-item', key: row.id, row, standalone: false })
+      } else if (section === 'teams') {
+        listed(teamRows, teamsOpen).forEach(add)
+        for (const group of teamGroups) for (const task of group.tasks) {
+          const key = teamTaskKey(group.teamId, task.epochId)
+          if (needed(key)) add({ type: 'team-item', key, task, standalone: false, starred: false, avatar: group.avatar, status: statusOf(key) })
+        }
+      } else if (section === 'categories') {
+        listed(categoryRows, categoriesOpen).forEach(add)
+        for (const rows of split.members.values()) for (const row of rows) {
+          if (needed(row.key)) add(row.type === 'team-item' ? { ...row, status: statusOf(row.key) } : row)
+        }
+      } else if (section === 'conversations') {
+        listed(conversationRows, conversationsOpen).forEach(add)
+        for (const conversation of sourceChats) if (!conversation.starred && needed(conversation.id)) add({ type: 'item', key: conversation.id, conversation })
+      }
+    }
+    return [...result.values()]
+  }, [folded, pinnedRows, pinnedOpen, categoryRows, categoriesOpen, teamRows, teamsOpen, digitalHumanRows, digitalHumansOpen, sourceApps, statusOf, conversationRows, conversationsOpen, sourceChats, teamGroups, split, selectedKey, targetKey])
+  const panes = {
+    pinned: { rows: pinnedRows, open: pinnedOpen },
+    categories: { rows: categoryRows, open: categoriesOpen, present: categories.groups.length > 0 },
+    teams: { rows: teamRows, open: teamsOpen },
+    'digital-humans': { rows: digitalHumanRows, open: digitalHumansOpen },
+    conversations: { rows: conversationRows, open: conversationsOpen },
+  }
   const reveal = useConversationReveal({
     spaceId: spaceKey,
     conversationId: selectedKey,
-    panes: {
-      pinned: { rows: pinnedRows, open: pinnedOpen },
-      teams: { rows: teamRows, open: teamsOpen },
-      'digital-humans': { rows: digitalHumanRows, open: digitalHumansOpen },
-      conversations: { rows: conversationRows, open: conversationsOpen },
-    },
+    request, openPath,
+    navigation: selectedTeamChat?.revealSeq ?? selectedTeamChat?.entryId,
+    panes,
     strip: stripRows,
     openSection: autoOpenSection,
   })
@@ -870,13 +1004,13 @@ export const ConversationList = memo(function ConversationList({
   const pickRow = useCallback((key: string) => {
     reveal.pickedInList(key)
     holdRow(key)
-  }, [reveal.pickedInList, holdRow])
+    if (floating) closeFloatingList()
+  }, [reveal.pickedInList, holdRow, floating, closeFloatingList])
   // Its most urgent session status, for the folded digital-humans header; one of
   // its digital humans working anywhere counts as generating.
   const digitalHumanAttention = useMemo(() => {
-    const sectionRows = allAppChatRows.filter(row => !row.starred)
-    return headingStatus([...sectionRows.map(row => statusOf(row.id)), sectionRows.some(row => workingApps.has(row.appId)) ? 'generating' : undefined])
-  }, [allAppChatRows, statusOf, workingApps])
+    return headingStatus([...sourceApps.map(row => statusOf(row.id)), allAppChatRows.some(row => workingApps.has(row.appId)) ? 'generating' : undefined])
+  }, [sourceApps, allAppChatRows, statusOf, workingApps])
 
   // ── Pinned pane: its own height, the scrolling column takes the rest ──
   const listColumnRef = useRef<HTMLDivElement>(null)
@@ -884,17 +1018,18 @@ export const ConversationList = memo(function ConversationList({
 
   // ── Only the rows near the viewport are mounted; the rest are gaps of their height ──
   const windowScroller = folded ? reveal.stripRef : reveal.scrollerRef
-  const view = useScrollWindow(windowScroller, folded)
+  const dragEnabled = categories.groups.length > 0
+  const scrollTarget = folded ? 'strip' : dragEnabled ? 'draggable' : 'list'
+  const view = useScrollWindow(windowScroller, scrollTarget)
   const rowHeights = useRowHeights()
-  const focusedRow = useFocusedRow(windowScroller, folded)
+  const focusedRow = useFocusedRow(windowScroller, scrollTarget)
   // Mounted wherever they are: the open row (the list scrolls to it by its element),
   // one whose menu is open or that is being renamed, and the one holding focus.
-  const keepMounted = (key: string) => key === selectedKey || key === held?.key || key === menuOpenId || key === editingId || key === focusedRow.current
+  const keepMounted = (key: string) => key === selectedKey || key === targetKey || key === dragKey || key === teamAnchor || key === held?.key || key === menuOpenId || key === editingId || key === focusedRow.current
   useLayoutEffect(() => { if (!folded) rowHeights.measure(reveal.scrollerRef.current) })
 
   // ── Headings of sections further down wait at the bottom of the column ──
-  const scrollingSections = SCROLLING_SECTIONS.filter(section =>
-    (section === 'teams' ? teamRows : section === 'digital-humans' ? digitalHumanRows : conversationRows).length > 0)
+  const scrollingSections = presentSections(panes)
   const sectionAnchors = useRef(new Map<ConversationSection, HTMLElement>())
   const [docked, setDocked] = useState<ReadonlySet<ConversationSection>>(() => new Set())
   const scrollingKey = scrollingSections.join(',')
@@ -929,7 +1064,7 @@ export const ConversationList = memo(function ConversationList({
     const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null
     resize?.observe(column)
     return () => { cancelAnimationFrame(frame); column.removeEventListener('scroll', schedule); resize?.disconnect() }
-  }, [reveal.scrollerRef, scrollingKey, teamRows, digitalHumanRows, conversationRows])
+  }, [reveal.scrollerRef, scrollingKey, categoryRows, categoriesOpen, teamRows, digitalHumanRows, conversationRows, teamsOpen, digitalHumansOpen, conversationsOpen, folded])
   const jumpToSection = useCallback((section: ConversationSection) => {
     // After the next paint, so a section opened by the same click has its rows to scroll to.
     requestAnimationFrame(() => {
@@ -943,9 +1078,10 @@ export const ConversationList = memo(function ConversationList({
     })
   }, [reveal.scrollerRef, scrollingKey])
   const sectionCount: Partial<Record<ConversationSection, number>> = {
+    categories: categories.groups.length,
     teams: teamGroups.reduce((sum, group) => sum + group.tasks.length, 0),
-    'digital-humans': allAppChatRows.filter(row => !row.starred).length,
-    conversations: conversations.filter(conv => !conv.starred).length,
+    'digital-humans': sourceApps.length,
+    conversations: unstarredChats.length,
   }
 
   const showMore = (row: Extract<ConversationRow, { type: 'more' }>) => {
@@ -1024,24 +1160,24 @@ export const ConversationList = memo(function ConversationList({
     }
   }, [isDragging, listLayout, setListFolded])
 
-  // Close dropdown menu on outside click
   useEffect(() => {
-    if (!menuOpenId) return
-    const handleClickOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenuOpenId(null)
-        setMenuPosition(null)
-      }
+    if (!floating) return
+    const dismissOutside = (event: PointerEvent) => {
+      const target = event.target as Node
+      if (containerRef.current?.contains(target) || menuRef.current?.contains(target) || (typeof Element !== 'undefined' && target instanceof Element && target.closest('[data-category-layer]'))) return
+      setOverlaySpace(null)
     }
-    document.addEventListener('click', handleClickOutside)
-    return () => document.removeEventListener('click', handleClickOutside)
-  }, [menuOpenId])
+    document.addEventListener('pointerdown', dismissOutside)
+    return () => document.removeEventListener('pointerdown', dismissOutside)
+  }, [floating])
 
-  // Reset menu state when conversations change (e.g. space switch)
-  useEffect(() => {
+  const closeMenu = useCallback(() => {
     setMenuOpenId(null)
     setMenuPosition(null)
-  }, [conversations])
+  }, [])
+  useRowMenu(menuPosition, menuRef, closeMenu)
+  useLayoutEffect(closeMenu, [closeMenu, spaceKey, categoryScope, folded])
+  useLayoutEffect(() => { if (menuPosition && !menuPosition.isConnected) closeMenu() })
 
   useEffect(() => {
     if (!editingId) {
@@ -1125,11 +1261,16 @@ export const ConversationList = memo(function ConversationList({
     useChatStore.getState().createConversation(spaceId)
   }
 
+  const onUnpin = useStableHandler((key: string) => {
+    if (assigned(key)) requestCategoryReveal(spaceKey, key)
+  })
   const handleTogglePin = (e: React.MouseEvent, conv: ConversationMeta) => {
     e.stopPropagation()
     trackHome('home.conversation.action', { action: conv.starred ? 'unpin' : 'pin', kind: 'normal' })
     const spaceId = useSpaceStore.getState().currentSpace?.id
-    if (spaceId) useChatStore.getState().toggleStarConversation(spaceId, conv.id, !conv.starred)
+    if (spaceId) void useChatStore.getState().toggleStarConversation(spaceId, conv.id, !conv.starred).then(saved => {
+      if (saved && conv.starred && useChatStore.getState().currentSpaceId === spaceId) onUnpin(conv.id)
+    })
   }
 
   const openMoreMenu = (e: React.MouseEvent, conversationId: string) => {
@@ -1140,13 +1281,7 @@ export const ConversationList = memo(function ConversationList({
       setMenuPosition(null)
       return
     }
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    const MENU_HEIGHT_ESTIMATE = 90
-    const spaceBelow = window.innerHeight - rect.bottom - 4
-    const top = spaceBelow >= MENU_HEIGHT_ESTIMATE
-      ? rect.bottom + 4
-      : Math.max(4, rect.top - MENU_HEIGHT_ESTIMATE - 4)
-    setMenuPosition({ top, left: rect.right })
+    setMenuPosition(e.currentTarget as HTMLElement)
     setMenuOpenId(conversationId)
   }
 
@@ -1178,6 +1313,7 @@ export const ConversationList = memo(function ConversationList({
     trackHome('home.conversation.action', { action: row.starred ? 'unpin' : 'pin', kind: 'digital_human' })
     const spaceId = useSpaceStore.getState().currentSpace?.id
     if (spaceId) toggleAppChatPin(spaceId, row.id)
+    if (row.starred) onUnpin(row.id)
   }
 
   // Two-step confirm inside the same portal menu used for regular
@@ -1239,23 +1375,64 @@ export const ConversationList = memo(function ConversationList({
     onSelect={onSelectAppChat} onTogglePin={onToggleAppChatPinRow} onOpenMenu={onOpenMenu}
     onHover={showHoverCard} onHoverEnd={hideHoverCard} />
 
-  const hoverCardElement = <ConversationHoverCard ref={hoverCardHandle} suppressed={!!editingId || !!menuOpenId} />
+  const hoverCardElement = <ConversationHoverCard ref={hoverCardHandle} suppressed={!!editingId || !!menuOpenId || !!dragKey || !!teamAnchor || !!organize.mode} />
 
   const renderDigitalHumanHeader = (row: Extract<ConversationRow, { type: 'dh-header' }>) => <DigitalHumanHeaderRow
     appId={row.appId} name={row.name} uninstalled={row.uninstalled} collapsed={row.collapsed} status={row.status}
     onToggle={toggleAppCollapsed} onNew={onNewAppChat} />
 
-  const renderTeamRow = (row: TeamListRow, compact = false) => <TeamConversationRow key={row.key} row={row} spaceId={spaceKey}
-    onToggle={onToggleTeam} onRefresh={onRefreshTeams}
+  const moveRow = useStableHandler((key: string, id: string | null) => organize.move([key], id))
+  const showHidden = useStableHandler((teamId: string) => organize.setMode({ kind: 'hidden', teamId }))
+  const categoryMenu = useCallback((key: string, close: () => void) => canOrganize && <CategoryMenu key={key}
+    groups={categories.groups} current={assigned(key)} onClose={close} onMove={id => moveRow(key, id)}
+    onCreate={() => organize.setMode({ kind: 'create', keys: [key] })} />, [canOrganize, categories.groups, assigned, moveRow, organize.setMode])
+  const renderTeamRow = (row: TeamListRow, compact = false) => <TeamConversationRow key={`${categoryScope}:${spaceKey}:${row.key}`} row={row} spaceId={spaceKey}
+    categoryMenu={organize.byKey.has(row.key) ? categoryMenu : undefined} onHidden={showHidden} onUnpin={onUnpin} onAnchor={setTeamAnchor}
+    onToggle={onToggleTeam} onRefresh={onRefreshTeams} standaloneAvatarSize={SOURCE_AVATAR_SIZE}
     onPick={pickRow} onHover={showHoverCard} onHoverEnd={hideHoverCard} compact={compact} />
   const renderMoreRow = (row: Extract<ConversationRow, { type: 'more' }>) => <button type="button" onClick={() => showMore(row)}
-    className={cn('flex w-full items-center rounded-sm py-1 pr-1.5 text-left text-xs text-faint-foreground transition-colors ease-halo hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary', row.nested ? 'pl-[38px]' : 'pl-2.5')}>
+    className={cn('flex w-fit items-center rounded-sm px-2 py-1 text-left text-xs text-faint-foreground transition-colors ease-halo hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary', row.nested ? 'ml-[30px] max-w-[calc(100%-30px)]' : 'ml-0.5 max-w-[calc(100%-2px)]')}>
     {row.rest === 0 ? t('Show less')
       : row.unit === 'teams' ? t('{{count}} more teams', { count: row.rest })
         : row.unit === 'digital-humans' ? t('{{count}} more digital humans', { count: row.rest })
           : t('{{count}} more', { count: row.rest })}
   </button>
+  const minorAction = 'flex w-full items-center rounded-sm px-2.5 py-1 text-left text-xs text-muted-foreground hover:bg-secondary hover:text-foreground'
   const renderListRow = (row: ConversationRow) => {
+    if (row.type === 'category-header') return <CategoryHeader row={row}
+      onToggle={() => {
+        if (organize.save({ ...categories, open: { ...categories.open, [row.group.id]: !row.open } }) && autoCategory === row.group.id) setAutoCategory(undefined)
+      }} />
+    if (row.type === 'category-more') {
+      const { groupId, rest, urgent } = row
+      const toggle = () => {
+        if (groupId) {
+          const shown = { ...categories.shown }
+          if (rest) shown[groupId] = nextShown(shown[groupId], MORE_STEP.rows)
+          else delete shown[groupId]
+          organize.save({ ...categories, shown })
+        } else if (organize.save({ ...categories, showAll: rest > 0 })) setAutoCategory(undefined)
+      }
+      const hint = urgent ? t('{{count}} need attention', { count: row.needs }) : undefined
+      return <div className="ml-0.5 flex w-fit max-w-[calc(100%-2px)] items-center rounded-sm hover:bg-secondary">
+        <button type="button" className={cn('min-w-0 rounded-sm py-1 pl-2 text-left text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary', !urgent && 'pr-2')} onClick={toggle}>
+          {!rest ? t('Show less') : groupId ? t('{{count}} more', { count: rest }) : t('More categories')}
+        </button>
+        {urgent && <button type="button" title={hint} aria-label={hint} onClick={() => organize.open(urgent)}
+          className="relative grid h-6 w-6 shrink-0 place-items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+          <TaskStatusDot status={statusOf(urgent)} size="sm" className="!animate-none" />
+        </button>}
+      </div>
+    }
+    if (row.type === 'category-empty' || row.type === 'chat-empty') {
+      const unresolved = row.type === 'category-empty' && row.assigned
+      const lookup = row.type === 'category-empty' && lookupGroups.get(row.groupId)
+      if (lookup === 'error') return <button type="button" className={minorAction} onClick={onRefreshTeams}>{t('Retry')}</button>
+      return <p className="px-2.5 py-1 text-xs text-faint-foreground">{unresolved ? lookup === 'loading' ? t('Loading...') : t('No visible conversations') : t('No conversations yet')}</p>
+    }
+    if (row.type === 'source-location') return <SourceLocationRow key={`${categoryScope}:${spaceKey}:${row.key}`} conversations={row.conversations}
+      onMenuChange={onSourceMenuChange} onOpen={key => { organize.open(key); if (floating) closeFloatingList() }} />
+    if (row.type === 'team-load-more') return <button type="button" disabled={teamList.loading} onClick={teamList.loadMore} className={cn(minorAction, 'ml-0.5 w-fit max-w-[calc(100%-2px)] px-2')}>{t('Load more tasks')}</button>
     if (row.type === 'more') return renderMoreRow(row)
     if (row.type === 'team-header' || row.type === 'team-item' || row.type === 'team-retry' || row.type === 'team-hidden' || row.type === 'team-empty') return renderTeamRow(row)
     if (row.type === 'dh-header') return renderDigitalHumanHeader(row)
@@ -1269,13 +1446,26 @@ export const ConversationList = memo(function ConversationList({
         ref={containerRef}
         className="relative w-14 h-full flex-shrink-0 border-r border-border-faint bg-background flex flex-col items-center"
       >
-        <div className="w-full px-2 pt-2.5 pb-1.5">
+        <div className="flex flex-col items-center gap-1 pt-2.5 pb-2">
           <button
-            onClick={() => handleCreateConversation('rail_collapsed')}
-            className="flex h-9 w-full items-center justify-center rounded-sm bg-secondary/60 text-foreground transition-colors ease-halo hover:bg-surface-hover"
-            title={t('New conversation')}
+            ref={expandButtonRef}
+            type="button"
+            onClick={expandList}
+            className="flex size-8 items-center justify-center rounded-sm text-muted-foreground transition-colors ease-halo hover:bg-surface-hover hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+            title={t('Expand conversation list')}
+            aria-label={t('Expand conversation list')}
+            aria-expanded={false}
           >
-            <Plus className="w-4 h-4" />
+            <ChevronRight className="size-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => handleCreateConversation('rail_collapsed')}
+            className="flex size-8 items-center justify-center rounded-sm text-foreground transition-colors ease-halo hover:bg-surface-hover focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+            title={t('New conversation')}
+            aria-label={t('New conversation')}
+          >
+            <Plus className="size-4" aria-hidden="true" />
           </button>
         </div>
         {/* Same rows as the expanded list, minus its section headers, so
@@ -1343,17 +1533,46 @@ export const ConversationList = memo(function ConversationList({
     )
   }
 
+  const headings: Record<typeof scrollingSections[number], { label: string; attention?: TaskStatus; hint?: string }> = {
+    categories: { label: t('Categories'), attention: categoriesAttention },
+    teams: { label: t('Teams'), attention: teamsAttention, hint: t('Conversations with your teams in this workspace') },
+    'digital-humans': { label: t('Digital Humans'), attention: digitalHumanAttention, hint: t('Conversations with digital humans available in this workspace') },
+    conversations: { label: t('Conversations'), attention: conversationsAttention, hint: t('Your direct conversations with Halo') },
+  }
   /** Running offset of the scrolling column's content while its sections are laid out below. */
   let contentY = 0
+  const manageSection = categories.groups.length ? 'categories' : 'conversations'
+  const renderLine = (row: ConversationRow, section: ConversationSection) => {
+    const nested = section === 'categories' && row.type !== 'category-header' && !(row.type === 'category-more' && !row.groupId)
+    const className = nested ? 'flow-root pl-6 pr-2 pb-0.5' : LIST_ROW
+    return categories.groups.length && (row.type === 'item' || row.type === 'dh-item' || (row.type === 'team-item' && organize.byKey.has(row.key)))
+      ? <DraggableConversation key={row.key} rowKey={row.key} className={className}>{renderListRow(row)}</DraggableConversation>
+      : <div key={row.key} data-row-key={row.key} className={className}>{renderListRow(row)}</div>
+  }
   return (
     <>
+    {organize.mode && <Suspense fallback={null}><CategoryDialog key={`${categoryScope}:${spaceKey}`} mode={organize.mode} groups={categories.groups} counts={split.counts}
+      items={candidates} hasMore={!!teamList.cursor} loading={teamList.loading} onLoadMore={teamList.loadMore} {...organize.dialog} /></Suspense>}
+    {floating && <div aria-hidden="true" className="w-14 shrink-0" />}
     <div
       ref={containerRef}
-      className="border-r border-border-faint flex flex-col bg-background relative"
-      style={{ width, transition: isDragging ? 'none' : 'width 0.2s ease' }}
+      className={cn(
+        'border-r border-border-faint flex flex-col bg-background',
+        floating ? 'absolute inset-y-0 left-0 z-30 max-w-full shadow-lg' : 'relative',
+      )}
+      style={{ width }}
+      onKeyDown={floating ? (event) => {
+        if (event.key !== 'Escape' || event.defaultPrevented) return
+        event.stopPropagation()
+        if (menuOpenId) {
+          setMenuOpenId(null)
+          setMenuPosition(null)
+        } else closeFloatingList()
+      } : undefined}
     >
-      <div className="flex flex-col gap-2 px-2.5 pt-4 pb-3">
+      <div className="px-2.5 pt-4 pb-3">
         <button
+          ref={expandedButtonRef}
           onClick={() => handleCreateConversation('list')}
           className="flex h-8 w-full items-center justify-center gap-1.5 rounded-sm bg-secondary/60 text-xs font-medium text-foreground transition-colors ease-halo hover:bg-surface-hover"
         >
@@ -1362,6 +1581,7 @@ export const ConversationList = memo(function ConversationList({
         </button>
       </div>
 
+      <CategoryDragArea enabled={dragEnabled} onMove={organize.move} onDrag={setDragKey}>
       <div ref={listColumnRef} className="flex-1 min-h-0 flex flex-col">
       {/* Pinned stays put: a pane of its own at the top, scrolling inside past its height. */}
       {pinnedRows.length > 0 && (
@@ -1372,7 +1592,7 @@ export const ConversationList = memo(function ConversationList({
           </div>
           {pinnedOpen && <>
             <div ref={reveal.pinnedRef} className="min-h-8 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable]" style={{ maxHeight: pinnedResize.height }}>
-              {pinnedRows.map(row => <div key={row.key} data-row-key={row.key} className="flow-root px-2 pb-0.5">{renderListRow(row)}</div>)}
+              {pinnedRows.map(row => renderLine(row, 'pinned'))}
             </div>
             <PaneResizeHandle label={t('Resize pinned list')} height={pinnedResize.height} dragging={pinnedResize.dragging} handleProps={pinnedResize.handleProps} />
           </>}
@@ -1381,46 +1601,47 @@ export const ConversationList = memo(function ConversationList({
 
       {/* The rest scrolls as one. Headings are siblings of the rows rather than wrapping them, so each
           can stay on top while its rows go by, and those further down can wait stacked at the bottom. */}
-      <div ref={reveal.scrollerRef} data-fill-pane="" className={cn('flex-1 min-h-[68px] overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable]', pinnedRows.length > 0 && 'border-t border-border-faint')}>
-        {([
-          { section: 'teams', rows: teamRows, open: teamsOpen, label: t('Teams'), attention: teamsAttention, hint: t('Conversations with your teams in this workspace') },
-          { section: 'digital-humans', rows: digitalHumanRows, open: digitalHumansOpen, label: t('Digital Humans'), attention: digitalHumanAttention, hint: t('Conversations with digital humans available in this workspace') },
-          { section: 'conversations', rows: conversationRows, open: conversationsOpen, label: t('Conversations'), attention: conversationsAttention, hint: t('Your direct conversations with Halo') },
-        ] satisfies Array<{ section: ConversationSection; rows: ConversationRow[]; open: boolean; label: string; attention?: TaskStatus; hint?: string }>)
-          .filter(({ rows }) => rows.length > 0)
-          .flatMap(({ section, rows, open, label, attention, hint }, index, all) => {
-            // Where this section's rows start in the column: every heading and row above it.
-            contentY += STICKY_HEADING_PX
-            const items = open ? windowRows(rows, contentY, rowHeights.heightOf, view, keepMounted) : []
-            if (open) for (const row of rows) contentY += rowHeights.heightOf(row)
-            return [
+      <div ref={reveal.scrollerRef} data-fill-pane="" style={{ minHeight: (scrollingSections.length + 1) * STICKY_HEADING_PX }}
+        className={cn('flex-1 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable]', pinnedRows.length > 0 && 'border-t border-border-faint')}>
+        {scrollingSections.flatMap((section, index, all) => {
+          const { rows, open } = panes[section]
+          const { label, attention, hint } = headings[section]
+          const showManager = section === manageSection && canOrganize
+          contentY += STICKY_HEADING_PX
+          const items = open ? windowRows<ConversationRow>(rows, contentY, rowHeights.heightOf, view, keepMounted) : []
+          if (open) for (const row of rows) contentY += rowHeights.heightOf(row)
+          return [
             <div key={`anchor:${section}`} aria-hidden="true" ref={el => { if (el) sectionAnchors.current.set(section, el); else sectionAnchors.current.delete(section) }} />,
-            <div key={`heading:${section}`}
+            <div key={`heading:${section}`} data-section={section}
               // Centred: stacked on top or waiting at the bottom, each heading sits between dividers.
               className={cn('group/section sticky z-10 flex flex-col justify-center bg-background px-2', index > 0 && 'border-t border-border-faint')}
               style={{ top: index * STICKY_HEADING_PX, bottom: (all.length - 1 - index) * STICKY_HEADING_PX, height: STICKY_HEADING_PX }}>
-              <SectionHeaderButton section={section} label={label} hint={hint} collapsed={!open} attention={attention} onToggle={toggleSection}
-                docked={docked.has(section)} count={sectionCount[section]} onJump={jumpToSection} className="pb-0" />
+              <div className="relative">
+                <SectionHeaderButton section={section} label={label} hint={hint} collapsed={!open} attention={attention} onToggle={toggleSection}
+                  docked={docked.has(section)} count={sectionCount[section]} onJump={jumpToSection} hasAction={showManager} className="pb-0" />
+                {showManager && <ManageCategories onClick={() => organize.setMode({ kind: 'manage' })} />}
+              </div>
             </div>,
             ...items.map(item => 'gap' in item
               ? <div key={item.key} aria-hidden="true" style={{ height: item.gap }} />
-              : <div key={item.row.key} data-row-key={item.row.key} className={LIST_ROW}>{renderListRow(item.row)}</div>),
+              : renderLine(item.row, section)),
           ]
-          })}
+        })}
         {/* Room after the last row as a spacer, not padding: a sticky heading stops at the
             padding's edge, so the headings waiting at the bottom would let rows show beneath them. */}
         <div aria-hidden="true" className="h-3" />
       </div>
       </div>
 
-      {/* Drag handle - on right side */}
-      <div
+      </CategoryDragArea>
+      {/* The floating list is temporary and doesn't change the docked layout. */}
+      {!floating && <div
         className={`absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-primary/50 transition-colors z-20 ${
           isDragging ? 'bg-primary/50' : ''
         }`}
         onMouseDown={handleMouseDown}
         title={t('Drag to resize width')}
-      />
+      />}
     </div>
 
     {hoverCardElement}
@@ -1433,8 +1654,8 @@ export const ConversationList = memo(function ConversationList({
         return createPortal(
           <div
             ref={menuRef}
-            className="fixed z-[9999] min-w-[140px] bg-popover border border-border rounded-lg shadow-lg py-1"
-            style={{ top: menuPosition.top, left: menuPosition.left, transform: 'translateX(-100%)' }}
+            role="menu" data-category-layer=""
+            className="no-drag fixed z-[9999] min-w-[140px] max-w-[240px] max-h-[calc(100dvh-16px)] overflow-y-auto bg-popover border border-border rounded-lg shadow-lg py-1"
           >
             <button
               onClick={(e) => {
@@ -1447,6 +1668,7 @@ export const ConversationList = memo(function ConversationList({
               <Pencil className="w-3.5 h-3.5" />
               <span>{t('Rename')}</span>
             </button>
+            {categoryMenu(conv.id, closeMenu)}
             <button
               onClick={(e) => {
                 e.stopPropagation()
@@ -1466,17 +1688,14 @@ export const ConversationList = memo(function ConversationList({
         )
       }
 
-      // Digital-human row menu: delete only (rename is meaningless —
-      // the title is always the digital-human's own name), with an inline
-      // confirm step since it either clears history or drops a local session.
       const dhRow = allAppChatRows.find(r => r.id === menuOpenId)
       if (!dhRow) return null
       const confirming = pendingDeleteAppChatId === dhRow.id
       return createPortal(
         <div
           ref={menuRef}
-          className="fixed z-[9999] min-w-[160px] bg-popover border border-border rounded-lg shadow-lg py-1"
-          style={{ top: menuPosition.top, left: menuPosition.left, transform: 'translateX(-100%)' }}
+          role="menu" data-category-layer=""
+          className="no-drag fixed z-[9999] min-w-[160px] max-w-[240px] max-h-[calc(100dvh-16px)] overflow-y-auto bg-popover border border-border rounded-lg shadow-lg py-1"
         >
           {confirming ? (
             <div className="px-3 py-2">
@@ -1513,6 +1732,7 @@ export const ConversationList = memo(function ConversationList({
                 <Pencil className="w-3.5 h-3.5" />
                 <span>{t('Rename')}</span>
               </button>
+              {categoryMenu(dhRow.id, closeMenu)}
               <button
                 onClick={(e) => { e.stopPropagation(); setPendingDeleteAppChatId(dhRow.id) }}
                 className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-destructive hover:bg-destructive/10 transition-colors"

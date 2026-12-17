@@ -9,10 +9,7 @@
  * - Row click → the app's detail overview page (the detail page is the
  *   observation surface; chat lives on the main conversation board).
  * - Hover reveals a "Chat" pill → continues this digital human's latest
- *   conversation on the main board (starting one when it has none), like every
- *   other "Chat" button. A team lead is listed with its mark but has no pill:
- *   its work arrives through the team, and the input's selector does not offer
- *   it either.
+ *   conversation on the main board (starting one when it has none).
  */
 
 import { useEffect, useMemo } from 'react'

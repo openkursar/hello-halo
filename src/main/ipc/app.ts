@@ -105,8 +105,7 @@ import type { ActivityQueryOptions, RunQueryOptions, EscalationResponse, AppChat
 import { getSpace } from '../services/space.service'
 import { resolveUserInjectTarget } from '../controllers/app-chat-target.controller'
 import type { AppChatInjectRequest } from '../../shared/apps/app-types'
-import { isImageAttachmentInput } from '../../shared/types/image-attachment'
-import { parseTurnReferences, toAppChatRequest } from '../controllers/chat-turn-input'
+import { localTeamInputAuthor, parseLiveImages, parseTurnReferences, toAppChatRequest, withdrawalTarget } from '../controllers/chat-turn-input'
 import type { ContentReference } from '../../shared/types/content-reference'
 import { broadcastToAll } from '../http/websocket'
 import * as appController from '../controllers/app.controller'
@@ -713,7 +712,7 @@ export function registerAppHandlers(): void {
         console.log(`[AppIPC] app:chat-send: appId=${request.appId} conversationId=${conversationId}`)
         return {
           success: true,
-          data: { conversationId }
+          data: { conversationId, correlationId: built.request.teamContext?.correlationId }
         }
       } catch (error: unknown) {
         const err = error as Error
@@ -753,16 +752,19 @@ export function registerAppHandlers(): void {
         const message = typeof input?.message === 'string' ? input.message.trim() : ''
         const references = parseTurnReferences(input?.references)
         if (!references.ok) return { success: false, error: references.error }
-        if (input?.images !== undefined && (!Array.isArray(input.images) || !input.images.every(isImageAttachmentInput))) {
-          console.warn('[AppIPC] app:chat-inject rejected: invalid images')
-          return { success: false, error: 'Invalid images' }
+        const parsed = parseLiveImages(input?.images)
+        if (!parsed.ok) {
+          console.warn('[AppIPC] app:chat-inject rejected:', parsed.error)
+          return { success: false, error: parsed.error }
         }
-        if ((!message && !references.references && !input?.images?.length) || !input?.conversationId) {
+        if ((!message && !references.references && !parsed.images) || !input?.conversationId) {
           return { success: false, error: 'Missing conversationId or message' }
         }
         const target = resolveUserInjectTarget(input.appId, input.conversationId)
         if (!target.ok) return { success: false, error: target.error }
-        const outcome = await injectIntoAppChatWhenLive(target.conversationId, message, { source: 'injection' }, references.references, input.images, 'desktop')
+        const outcome = await injectIntoAppChatWhenLive(target.conversationId, message, {
+          source: 'injection', ...(target.teamContext ? { metadata: { teamInputAuthor: localTeamInputAuthor() } } : {}),
+        }, references.references, parsed.images, 'desktop')
         if (outcome === 'refused') return { success: false, error: 'The running turn could not accept this addition. Your message has not been sent.' }
         console.log(`[AppIPC] app:chat-inject: appId=${input.appId} conversationId=${input.conversationId} outcome=${outcome}`)
         return { success: true, data: appChatAdditionResult(outcome, target.conversationId) }
@@ -777,13 +779,16 @@ export function registerAppHandlers(): void {
     // The person takes back a message still waiting behind a turn that serves
     // someone else (`afterTurn` from app:chat-inject). `withdrawn: false` once
     // it is no longer waiting: its own turn already began.
-    appChatWithdraw: async (input: { appId: string; conversationId: string; message: string }) => {
+    appChatWithdraw: async (input: import('../../shared/apps/app-types').AppChatWithdrawRequest) => {
       try {
-        const message = typeof input?.message === 'string' ? input.message.trim() : ''
-        if (!message || !input?.conversationId) return { success: false, error: 'Missing conversationId or message' }
+        const selector = withdrawalTarget(input ?? {})
+        if (!selector || !input?.conversationId) {
+          console.warn('[AppIPC] Withdrawal refused: invalid conversation or message selector')
+          return { success: false, error: 'Missing conversationId or message' }
+        }
         const target = resolveUserInjectTarget(input.appId, input.conversationId)
         if (!target.ok) return { success: false, error: target.error }
-        return { success: true, data: { withdrawn: withdrawWaitingAppChatMessage(target.conversationId, message) } }
+        return { success: true, data: { withdrawn: withdrawWaitingAppChatMessage(target.conversationId, selector) } }
       } catch (error: unknown) {
         const err = error as Error
         console.error('[AppIPC] app:chat-withdraw error:', err.message)

@@ -26,7 +26,7 @@ import {
   pipeAnthropicPassthrough,
   collectAnthropicMessage
 } from '../stream'
-import { isNativeAnthropicHost, normalizeAnthropicReasoning, normalizeClaudeCodeAttribution, normalizeSystemPrompt, resolveClaudeCodeUserAgent, safeJsonParse, pickSessionAffinityHeaders, pickSessionId, inlineToolSchemaRefs } from '../utils'
+import { isNativeAnthropicHost, isNativeOpenAIHost, normalizeAnthropicReasoning, normalizeClaudeCodeAttribution, normalizeSystemPrompt, resolveClaudeCodeUserAgent, safeJsonParse, pickSessionAffinityHeaders, pickSessionId, inlineToolSchemaRefs } from '../utils'
 import { proxyFetch } from '../../services/proxy-fetch'
 import { getApiTypeFromUrl, isValidEndpointUrl, getEndpointUrlError, shouldForceStream } from './api-type'
 import { runInterceptors } from '../interceptors'
@@ -498,7 +498,10 @@ async function handleOpenAIConversion(
     const convertOptions = {
       visionOverride: config.visionOverride,
       reasoningEffort: config.reasoningEffort,
-      pickedReasoningEffort: config.pickedReasoningEffort
+      pickedReasoningEffort: config.pickedReasoningEffort,
+      // OpenAI's own /v1/responses rejects stream_options; gateways need it
+      // for usage. apiType === 'responses' here, so this only affects that path.
+      omitStreamOptions: isNativeOpenAIHost(backendUrl)
     }
     const openaiRequest = apiType === 'responses'
       ? convertAnthropicToOpenAIResponses(requestToSend, convertOptions).request

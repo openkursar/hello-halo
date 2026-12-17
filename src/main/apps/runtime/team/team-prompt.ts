@@ -110,6 +110,7 @@ export function buildTeamEntry(ctx: TeamPromptContext, reportToUserAvailable = t
     '## Team communication',
     '',
     '- Send teammate replies/results to the actual requester with `team_send(to, message)`; use to:"lead" for the lead.',
+    '  Use this tool for all teammate messages in this conversation, never the human direct-chat API.',
     '  A final reply is not a team message; do not redirect every reply to the lead.',
     '- Human conversations with your owner are private and do not notify the lead.',
     '- When a team-work turn ends, the lead receives an independent notification',

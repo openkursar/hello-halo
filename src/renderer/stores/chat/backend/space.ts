@@ -4,11 +4,11 @@
  * store always had for them, gathered behind the backend interface.
  */
 import { api } from '../internal'
-import type { Conversation, ConversationMeta, Message, Thought, ImageAttachment } from '../internal'
+import type { Conversation, ConversationMeta, Message, Thought } from '../internal'
 import i18n from '../../../i18n'
 import { useNotificationStore } from '../../notification.store'
 import { previewFromMessages, titleFromFirstMessage } from '../../../../shared/conversation-title'
-import { messageSummaryText } from '../../../../shared/content-reference'
+import type { QueuedMessage } from '../../../types'
 import type { ContentReference } from '../../../../shared/types/content-reference'
 import { buildCanvasContext } from './canvas-context'
 import { cacheConversation, cacheLoadedThoughts } from './cache'
@@ -17,7 +17,6 @@ import { beginTurn, endTurnWithError, finishedTurnState } from './turn'
 import { createPendingUserMessage, isPendingMessage, joinFromAnchor, reconcileTranscript, rereadAnchor } from './reconcile'
 import type { ChatBackend, SendRequest, BackendContext, OpenOptions } from './types'
 import { noteTurnEnded } from '../../../services/home-telemetry'
-import { useNotificationStore } from '../../notification.store'
 import { mergeArrivingMessages } from '../../../utils/live-inputs'
 
 function metaFromConversation(conversation: Conversation): ConversationMeta {
@@ -303,11 +302,12 @@ async function stop(ctx: BackendContext, conversationId: string): Promise<void> 
   }
 }
 
-async function inject(ctx: BackendContext, conversationId: string, message: string, references?: ContentReference[], images?: ImageAttachment[]): Promise<boolean> {
+async function inject(ctx: BackendContext, conversationId: string, message: string, queued: QueuedMessage, references?: ContentReference[]): Promise<boolean> {
+  const { images } = queued
   const response = await api.injectMessage({ conversationId, message, ...(images?.length ? { images } : {}), ...(references?.length ? { references } : {}) })
   if (!response || response.success !== false) return true
   if (response.code === 'PROJECT_TURN_DESKTOP_ONLY') {
-    ctx.get().dequeueMessage(conversationId, messageSummaryText(message, references))
+    ctx.get().dequeueMessage(conversationId, queued)
     useNotificationStore.getState().show({
       title: i18n.t('Only the desktop app can add to this reply while it uses project tools.'),
       variant: 'warning',
@@ -315,14 +315,14 @@ async function inject(ctx: BackendContext, conversationId: string, message: stri
     })
     return false
   }
-  if (response.data?.retryable === false) {
+  if (response.code === 'PAYLOAD_TOO_LARGE' || response.data?.retryable === false) {
     useNotificationStore.getState().show({ title: i18n.t('Failed to add message'), body: response.error, variant: 'warning', duration: 8000 })
     throw new Error(response.error || i18n.t('Failed to add message'))
   }
   // No live session took it (the turn ended in the meantime): the text still
   // has to go somewhere, and a fresh turn is where it belongs.
   console.warn(`[ChatStore] Injection into ${conversationId} refused (${response.error ?? 'unknown'}); sending it as a new message`)
-  ctx.get().dequeueMessage(conversationId, messageSummaryText(message, references))
+  ctx.get().dequeueMessage(conversationId, queued)
   return send(ctx, conversationId, { content: message, images, ...(references?.length ? { options: { references } } : {}) })
 }
 

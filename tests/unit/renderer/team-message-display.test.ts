@@ -17,6 +17,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
   useMemo: (compute: () => unknown) => compute(),
+  useContext: () => undefined,
 }))
 vi.mock('../../../src/renderer/i18n', () => ({
   useTranslation: () => ({

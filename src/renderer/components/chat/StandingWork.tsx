@@ -61,8 +61,8 @@ export function StandingWorkPopover({ title, subtitle, items, side, align, label
         <header className="flex items-center gap-2.5 border-b border-border-faint px-4 pb-2.5 pt-3 text-left">
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-secondary text-subtle-foreground"><Timer size={14} strokeWidth={1.8} aria-hidden="true" /></span>
           <span className="min-w-0">
-            <span className="flex items-baseline gap-1.5 text-sm font-semibold text-foreground">{title}<span className="text-xs font-normal tabular-nums text-faint-foreground">{items.length}</span></span>
-            <span className="block truncate text-xs text-faint-foreground">{subtitle}</span>
+            <span className="flex items-baseline gap-1.5 text-sm font-semibold text-foreground">{title}<span className="text-xs font-normal tabular-nums text-subtle-foreground">{items.length}</span></span>
+            <span className="block truncate text-xs text-subtle-foreground">{subtitle}</span>
           </span>
         </header>
         <ul className="max-h-[min(26rem,60vh)] divide-y divide-border-faint overflow-y-auto text-left">

@@ -17,7 +17,7 @@
 import { forwardRef, useState, useCallback, useEffect, useRef, useMemo } from 'react'
 import { ConversationRemindersMark } from '../apps/ConversationReminders'
 import { useShallow } from 'zustand/react/shallow'
-import type { ReactNode } from 'react'
+import type { ComponentType, ReactNode } from 'react'
 import { SquareCheckBig, Code, Bot, FileText, BookOpen, AlertCircle } from 'lucide-react'
 import brandMarkAnimated from '../../assets/brand/halo-mark-animated.svg'
 import { useSpaceStore } from '../../stores/space.store'
@@ -41,7 +41,6 @@ import { useActiveGroup } from '../../hooks/useActiveGroup'
 import { useActiveModelTarget } from '../../hooks/useActiveModelTarget'
 import { useSelectionAcceptsImages } from '../../hooks/useSelectionAcceptsImages'
 import { useConversationMentionCandidates } from './cross-conversation'
-import { TeamCollabBar, TeamCollabMemberView } from '../team'
 import { ScrollToBottomButton } from './ScrollToBottomButton'
 import { AutomationAvatar } from '../apps/AutomationAvatar'
 import {
@@ -85,9 +84,14 @@ import { isConversationCollabEnabled } from '../../../shared/apps/app-types'
 interface ChatViewProps {
   isCompact?: boolean
   isVisible?: boolean
+  collaboration: {
+    Bar: ComponentType<{ spaceId: string; conversationId?: string; onOpenMember: (appId: string, focus?: CollabMemberFocus) => void }>
+    MemberView: ComponentType<{ spaceId: string; conversationId: string; appId: string; focus?: CollabMemberFocus; onSelect: (appId: string) => void; onReturn: () => void }>
+  }
 }
 
-export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps) {
+export function ChatView({ isCompact = false, isVisible = true, collaboration }: ChatViewProps) {
+  const { Bar: TeamCollabBar, MemberView: TeamCollabMemberView } = collaboration
   const { t } = useTranslation()
   const { currentSpace } = useSpaceStore()
   // Subscriptions are per field on purpose. The chat store is the shared

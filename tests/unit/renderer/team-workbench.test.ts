@@ -3,7 +3,7 @@ import { executionTurns } from '../../../src/renderer/components/team/workbench/
 import { failureCause, progressSummary, taskProgress } from '../../../src/renderer/components/team/workbench/progress'
 import { failureFix } from '../../../src/renderer/components/team/workbench/progress-labels'
 import { describe, expect, it } from 'vitest'
-import { taskConversationRows, COLLABORATION_PREVIEW_LIMIT, conversationMessages, activityLevel, taskGroup, visibleTasks, taskActivityRows, filterTaskActivityRows, taskReportMessages, isTeamBackgroundTurn, decisionMessageId, sharedTaskDecisions, taskParticipants, reportGaps, isCheckRunRow, type ConversationRow } from '../../../src/renderer/components/team/workbench/model'
+import { activityPage, taskConversationRows, COLLABORATION_PREVIEW_LIMIT, conversationMessages, activityLevel, taskGroup, visibleTasks, taskActivityRows, filterTaskActivityRows, taskReportMessages, isTeamBackgroundTurn, decisionMessageId, sharedTaskDecisions, taskParticipants, reportGaps, isCheckRunRow, type ConversationRow } from '../../../src/renderer/components/team/workbench/model'
 import { undeliveredParties } from '../../../src/shared/apps/team-failures'
 import { conversationLabel } from '../../../src/renderer/components/team/run-history'
 import { isTeamWork, liveTaskCount, memberState, settingsFailure, sortByState, taskState } from '../../../src/renderer/components/team/detail/status'
@@ -52,9 +52,18 @@ describe('task detail status projection', () => {
   it('does not infer a stuck state from silence', () => {
     expect(taskState(detail, task()).key).toBe('idle')
   })
+  it('calls work done once the team went quiet with nothing left open, as the homepage does', () => {
+    expect(taskState(detail, task({ lastActivityAt: 5 })).key).toBe('done')
+    expect(taskState(detail, task({ lastActivityAt: 5, waitingMemberAppIds: ['a'] })).key).toBe('waiting_member')
+  })
+  it('reads a member the live list has as failed on the task as an error, not running', () => {
+    const state = taskState({ ...detail, roster: [member()] } as never, task({ active: true, stuckMemberAppId: 'a' }))
+    expect(state.key).toBe('error')
+    expect(state.fact).toEqual({ kind: 'error', memberName: 'Ana' })
+  })
   it('settles work nobody is on by its board', () => {
     expect(taskState(detail, task({ subtasks: { done: 2, open: 0 } })).key).toBe('done')
-    expect(taskState(detail, task({ subtasks: { done: 1, open: 1 } })).key).toBe('idle')
+    expect(taskState(detail, task({ subtasks: { done: 1, open: 1 } })).key).toBe('stalled')
     expect(taskState(detail, task({ active: true, subtasks: { done: 2, open: 0 } })).key).toBe('running')
   })
   it('tells team work from a question the lead simply answered', () => {
@@ -63,7 +72,8 @@ describe('task detail status projection', () => {
   })
   it('orders tasks by need, then by recency', () => {
     const rows = [task({ epochId: 'done', completed: true, lastActivityAt: 9 }), task({ epochId: 'old', lastActivityAt: 1 }), task({ epochId: 'ask', waitingForMe: true, lastActivityAt: 0 }), task({ epochId: 'new', lastActivityAt: 5 })]
-    expect(sortByState(detail, rows).map(row => row.epochId)).toEqual(['ask', 'new', 'old', 'done'])
+    // `new` moved after it began, so it is done; `old` never did, so nothing can be said of it yet.
+    expect(sortByState(detail, rows).map(row => row.epochId)).toEqual(['ask', 'old', 'done', 'new'])
   })
   it('puts a failure ahead of a question for the person', () => {
     const rows = [task({ epochId: 'ask', waitingForMe: true, lastActivityAt: 9 }), task({ epochId: 'failed', failure: { appId: 'a', activityId: 'lost' }, lastActivityAt: 0 })]
@@ -280,6 +290,11 @@ describe('conversation collaboration awareness', () => {
     const last = compact[compact.length - 1] as { dispatches?: TeamActivity[]; received?: TeamActivity[]; openers?: TeamActivity[] }
     expect(last.dispatches?.map(row => row.id)).toEqual(['to-writer'])
     expect(last.received?.map(row => row.id)).toEqual(['mid-turn'])
+    const paged = [...compact, ...Array.from({ length: 50 }, (_, i) => ({ id: `later-${i}`, activities: [update(`later-${i}`)] }))]
+    expect(activityPage(paged, 'mid-turn')).toBe(1)
+    expect(activityPage(paged, 'to-writer')).toBe(1)
+    expect(activityPage(paged, 'later-0')).toBe(0)
+    expect(activityPage(paged, 'not-yet-loaded')).toBeUndefined()
     expect(last.openers).toBeUndefined()
   })
   it('on the homepage, draws what a member reported under the turn that reported it', () => {
@@ -342,6 +357,13 @@ describe('conversation progress', () => {
     expect(progress.members[1].taskTitle).toBe('draft')
     expect(progress.counts).toMatchObject({ done: 1, in_progress: 1, pending: 1 })
     expect(progress.total).toBe(3)
+  })
+  it('keeps a sealed task waiting until its last decision is answered', () => {
+    const sealed = { ...base, completed: true, tasks: [work('draft', 'writer', 'done')] }
+    const pending = taskProgress({ ...sealed, decisions: [{ id: 'd1', appId: 'analyst', question: 'Use Q3 data?' }] })
+    expect(pending.finished).toBe(false)
+    expect(progressSummary(pending, 'lead')).toEqual({ kind: 'waiting', count: 1 })
+    expect(taskProgress(sealed).finished).toBe(true)
   })
   it('shows a lost message until the recipient acts again, and a decision only its owner can answer', () => {
     const lost = { ...activity, id: 'lost', actorAppId: 'lead', targetAppId: 'writer', status: 'undelivered', createdAt: 1000 } as TeamActivity

@@ -10,7 +10,6 @@
 import { jsonrepair } from 'jsonrepair'
 import { join } from 'path'
 import { isStopAcknowledgement, isTransparentTool } from '../../services/agent/constants'
-import type { TeamTriggerContext } from '../../../shared/apps/team-types'
 import type { ImageAttachment, ImageMediaType } from '../../../shared/types/image-attachment'
 import type { ContentReference } from '../../../shared/types/content-reference'
 import type {
@@ -21,8 +20,9 @@ import type {
   TranscriptProvenanceMetadata,
   TranscriptSource,
 } from '../../../shared/types/transcript'
-import { roleForTranscriptSource, summarizeThoughts } from '../../../shared/transcript'
+import { readTeamInputAuthor, roleForTranscriptSource, summarizeThoughts } from '../../../shared/transcript'
 import { readSkillNotice, SKILL_NOTICE_TEXT } from '../../../shared/skill-notice'
+import { readReminderTurn } from '../../../shared/apps/conversation-reminders'
 import { TOOL_IMAGE_FILE_BLOCK } from '../../../shared/tool-result-images'
 import { COMPACTION_STEP_TEXT, readCompaction } from '../../../shared/compaction-step'
 import { readReplyEnding } from '../../../shared/reply-ending'
@@ -40,9 +40,9 @@ export interface StoredEvent {
   type: string
   /** Whether this is a synthetic trigger message (not from SDK stream) */
   _isTrigger?: boolean
-  _teamOrigin?: Pick<TeamTriggerContext, 'kind' | 'correlationId'>
+  _teamOrigin?: import('../../../shared/types/transcript').TeamInputOrigin
   /** How a user-side record entered the conversation (absent = ordinary turn) */
-  _source?: TranscriptSource
+  _source?: TranscriptSource | 'direct'
   /** Provenance details stored beside `_source` */
   _metadata?: TranscriptProvenanceMetadata
   /** Places the user pointed at with a trigger message, in the order they added them */
@@ -548,7 +548,10 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
         }
       } else {
         // Normal user message (trigger or escalation response).
-        const source = parseSource(event._source)
+        const textContent = extractTextContent(content)
+        // Only unmarked legacy triggers predate the distinction between a reminder and a pasted example.
+        const source = !event._source && event._isTrigger && !event._teamOrigin && readReminderTurn(textContent)
+          ? 'reminder' : parseSource(event._source)
         const provenance = source ? pickProvenanceMetadata(event._metadata, source) : {}
         const live = event._isTrigger === true && provenance.inputMode === 'live'
           && (source === 'team-message' || source === 'cross-conversation')
@@ -559,7 +562,6 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
           flush()
           teamMetadata = origin
         }
-        const textContent = extractTextContent(content)
         const line = lineOf(index)
         // Image blocks become bubble attachments only for trigger records (our
         // own format) — SDK round-trip user events may carry image blocks that
@@ -570,9 +572,11 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
           ? event._references
           : undefined
         if (textContent || images.length > 0 || references) {
+          const author = event._isTrigger && !source ? readTeamInputAuthor(event._teamOrigin?.author) : undefined
           const metadata = {
             ...origin,
             ...provenance,
+            ...(author ? { teamInputAuthor: author } : {}),
             ...(references ? { references } : {}),
           }
           const record: TranscriptMessage = {
@@ -875,6 +879,7 @@ function extractImageAttachments(content: unknown, line: number): ImageAttachmen
 }
 
 const TRANSCRIPT_SOURCES: ReadonlySet<string> = new Set<TranscriptSource>([
+  'reminder',
   'injection',
   'cross-conversation',
   'cross-conversation-notice',
@@ -941,6 +946,10 @@ function pickProvenanceMetadata(raw: unknown, recordSource: TranscriptSource): T
   const picked: TranscriptProvenanceMetadata = {}
   for (const key of PROVENANCE_STRING_KEYS) {
     if (typeof source[key] === 'string') picked[key] = source[key] as string
+  }
+  if (recordSource === 'injection') {
+    const author = readTeamInputAuthor(source.teamInputAuthor)
+    if (author) picked.teamInputAuthor = author
   }
   if (typeof source.forwardDepth === 'number') picked.forwardDepth = source.forwardDepth
   if (source.fromMemberName === null || typeof source.fromMemberName === 'string') {

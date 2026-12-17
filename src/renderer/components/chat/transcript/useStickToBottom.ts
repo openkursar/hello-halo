@@ -142,6 +142,7 @@ export function useStickToBottom({ nearEndThreshold = 100, onAtBottomChange, liv
   const [content, setContent] = useState<HTMLElement | null>(null)
   const following = useRef(true)
   const lastTop = useRef(0)
+  const viewportHeight = useRef(0)
   const reportedAtBottom = useRef<boolean | null>(null)
   const onAtBottomChangeRef = useRef(onAtBottomChange)
   onAtBottomChangeRef.current = onAtBottomChange
@@ -222,6 +223,7 @@ export function useStickToBottom({ nearEndThreshold = 100, onAtBottomChange, liv
   useLayoutEffect(() => {
     if (!scroller) return
     lastTop.current = scroller.scrollTop
+    viewportHeight.current = scroller.clientHeight
     if (following.current) pin(scroller)
     report(scroller)
   }, [scroller, content, pin, report])
@@ -236,15 +238,15 @@ export function useStickToBottom({ nearEndThreshold = 100, onAtBottomChange, liv
   useEffect(() => {
     if (!scroller) return
     const observer = new ResizeObserver((entries) => {
-      // A scroll made inside a frame callback (a reveal jumping to an older card) reaches
-      // onScroll only next frame, after this. Read it here as onScroll would, or the
-      // pin below pulls the view straight back to the end.
-      if (following.current && movedUpUnseen(scroller.scrollTop, lastTop.current, distanceToEnd(scroller))) {
+      const viewportChanged = entries.some(e => e.target === scroller)
+      if (viewportChanged) viewportHeight.current = scroller.clientHeight
+      // A taller viewport can clamp scrollTop before the content reflows. Only
+      // treat an unseen upward jump as a reveal when the viewport stayed put.
+      if (following.current && !viewportChanged && movedUpUnseen(scroller.scrollTop, lastTop.current, distanceToEnd(scroller))) {
         following.current = false
         lastTop.current = scroller.scrollTop
       }
       if (following.current) {
-        const viewportChanged = entries.some(e => e.target === scroller)
         const readerCaused = !liveRef.current && performance.now() < interactedUntil.current
         if (viewportChanged || !readerCaused) {
           const grewWhileStreaming = liveRef.current && !viewportChanged && distanceToEnd(scroller) > GLIDE_LAND_PX && !prefersReducedMotion()
@@ -276,7 +278,7 @@ export function useStickToBottom({ nearEndThreshold = 100, onAtBottomChange, liv
     const onScroll = () => {
       const top = scroller.scrollTop
       if (distanceToEnd(scroller) <= REATTACH_PX) following.current = true
-      else if (top < lastTop.current - 1) following.current = false
+      else if (top < lastTop.current - 1 && scroller.clientHeight <= viewportHeight.current) following.current = false
       lastTop.current = top
       captureAnchor(scroller, content)
       report(scroller)

@@ -11,6 +11,7 @@ const injectIntoAppChat = vi.fn()
 const withdrawWaiting = vi.fn()
 const sendAppChatMessage = vi.fn()
 const team = vi.hoisted(() => ({ ready: false, remote: false }))
+vi.mock('../../../../src/main/http/identity/device-key', () => ({ getLocalIdentity: () => ({ id: 'local', displayName: 'Owner' }) }))
 
 vi.mock('../../../../src/main/http/routes/_shared', () => ({
   AppAlreadyInstalledError: class extends Error {},
@@ -143,6 +144,11 @@ describe('POST chat/inject', () => {
       const foreign = await post('/api/apps/app-1/chat/withdraw', { conversationId: 'app-chat:app-2', message: 'x' })
       expect(foreign.status).toBe(400)
       expect(withdrawWaiting).toHaveBeenCalledTimes(1)
+      const receipt = { conversationId: 'app-chat:app-1:team:t1:e1', message: '', correlationId: 'queued-image' }
+      expect((await post('/api/apps/app-1/chat/withdraw', receipt)).body.data.withdrawn).toBe(true)
+      expect(withdrawWaiting).toHaveBeenLastCalledWith(receipt.conversationId, { correlationId: receipt.correlationId })
+      expect((await post('/api/apps/app-1/chat/withdraw', { ...receipt, message: 'duplicate', correlationId: 7 })).status).toBe(400)
+      expect(withdrawWaiting).toHaveBeenCalledTimes(2)
     })
   })
 
@@ -172,7 +178,7 @@ describe('POST chat/inject', () => {
     await withServer(async post => {
       const res = await post('/api/apps/app-1/chat/inject', { conversationId: 'app-chat:app-1:team:t1:e1', message: 'also check this' })
       expect(res.body).toEqual({ success: true, data: { delivered: true } })
-      expect(injectIntoAppChat).toHaveBeenCalledWith('app-chat:app-1:team:t1:e1', 'also check this', { source: 'injection' }, undefined, undefined, 'http_api')
+      expect(injectIntoAppChat).toHaveBeenCalledWith('app-chat:app-1:team:t1:e1', 'also check this', { source: 'injection', metadata: { teamInputAuthor: { nodeId: 'local', displayName: 'Owner' } } }, undefined, undefined, 'http_api')
     })
   })
 

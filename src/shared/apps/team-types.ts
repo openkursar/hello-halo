@@ -22,6 +22,13 @@ import type { TaskStatus, BlackboardTask, BlackboardFinding, TeamActivity as Pro
 export type { TaskStatus, BlackboardTask, BlackboardFinding, TeamActivityKind, TeamActivityStatus } from '@hello-halo/agent-sdk/collaboration'
 export interface TeamActivity extends ProtocolActivity { teamTurnTimeoutMs?: number }
 
+/** A closing note settles a delegation for the human timeline, not a message to another agent. */
+export const TURN_CLOSING_REF = 'turn-closing'
+export function isTurnClosingActivity(activity: TeamActivity): boolean {
+  // Older nodes stored the text without a marker. Delivery receipts have no body.
+  return activity.kind === 'reply' && activity.status === 'ok' && (activity.refId === TURN_CLOSING_REF || activity.body != null)
+}
+
 import type { CapabilityPolicy } from './capability-policy'
 import { parseTeamChatKey, parseSpaceCollabChatKey } from './im-keys'
 
@@ -473,10 +480,13 @@ export interface TeamConversation {
   waitingForMe?: boolean
   /** Members whose owners currently owe a decision in this task. */
   waitingMemberAppIds?: string[]
-  /** Members who took part in this task in roster order; only on a team's own task list. */
-  participantAppIds?: string[]
   /** The newest failure still holding up unfinished work, read from the task's whole record. */
   failure?: TeamMemberFailure
+  /**
+   * A member still serving this unfinished task whose live status reads failed:
+   * its failure is not on the record yet, so lists would otherwise read it as running.
+   */
+  stuckMemberAppId?: string
 }
 
 /** A member stopped in one task: a message that never reached it, or its own failed turn. */
@@ -870,6 +880,10 @@ export type TeamRosterFace = Pick<TeamLocalMember, 'appId' | 'memberName' | 'isL
 
 export interface TeamListItem {
   id: string
+  /** Spaces listing this team's tasks, when requested across all spaces. */
+  taskSpaceIds?: string[]
+  /** Whether this team has started a task, independent of the visible page. */
+  hasTaskHistory?: boolean
   name: string
   status: TeamStatus
   /** Includes the lead. */
@@ -906,6 +920,8 @@ export interface TeamListItem {
 
 export interface TeamDetail {
   team: Team
+  /** This installation's identity for comparing recorded team input authors. */
+  viewerNodeId?: string
   /** An old saved collaboration must be normalized by its owner before new work. */
   legacyCoordinator?: { ownedHere: boolean; ownerName: string | null; repairFailed?: boolean; repairDeferred?: boolean }
   members: TeamMember[]
@@ -1019,9 +1035,6 @@ export interface TeamOutputFilter {
   /** Tasks the caller matched to `text` by title; their files match as well. */
   textEpochIds?: string[]
 }
-
-/** Keeps a title-matched task list small enough for a query string. */
-export const TEAM_OUTPUT_TEXT_EPOCHS_MAX = 200
 
 /** Files produced by one member during a run, grouped for the team artifacts view. */
 export interface TeamArtifactGroup {
@@ -1392,16 +1405,34 @@ export interface TeamListNativeTasksInput {
   epochIds?: string[]
   /**
    * `mine` keeps what concerns the viewer: tasks they started, tasks waiting on
-   * them, and recent tasks one of their digital humans took part in. Ignored
-   * when `epochIds` is given.
+   * them, and recent tasks one of their digital humans took part in. Applies
+   * to targeted refreshes too; pins omit this filter.
    */
   scope?: 'mine'
+  /** Include older questions and failures alongside work updated or finished after this time. */
+  attentionSince?: number
+}
+
+export type NativeTeamTask = TeamNativeTaskPage['items'][number]
+
+/** One of the person's digital humans, kept in another space, that took part in a task. */
+export interface NativeTaskElsewhere {
+  appId: string
+  appName: string
+  spaceId: string
 }
 
 export interface TeamNativeTaskPage {
   items: (TeamConversation & {
     teamName: string
     spaceId: string
+    /**
+     * Present when this task concerns the person only through digital humans
+     * kept in other spaces — none from the listed space took part, and the
+     * person neither started it nor owes a decision here. Most recent first;
+     * the task is handled in the first one's space.
+     */
+    elsewhere?: NativeTaskElsewhere[]
   })[]
   nextCursor: string | null
 }

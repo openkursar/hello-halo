@@ -86,13 +86,12 @@ export const useMathPlugin = createLazyPluginHook<MathPlugin>(async () => {
   }
 })
 
-/**
- * Loads both plugins ahead of the first transcript. A renderer that mounts
- * before they arrive renders every reply plain and then again once they land,
- * which is what made the first conversation opened after launch slow; started
- * when the app is idle after its first screen, they are ready by then.
- */
+let preloadScheduled = false
+
+/** Warm once on real composer input, never on the automatic focus at startup. */
 export function preloadMarkdownPlugins(): void {
+  if (preloadScheduled) return
+  preloadScheduled = true
   const start = () => {
     void useCodePlugin.preload().catch(error => console.warn('[Markdown] Code highlighter preload failed:', error))
     void useMathPlugin.preload().catch(error => console.warn('[Markdown] Math preload failed:', error))

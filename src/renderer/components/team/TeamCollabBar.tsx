@@ -44,29 +44,55 @@ export function TeamCollabMemberView({ spaceId, conversationId, appId, focus, on
   const collab = useCollabSummary(conversationId)
   useEffect(() => { if (collab === null || (collab && !collab.members.length)) onReturn() }, [collab, onReturn])
   return <div className="flex min-h-0 flex-1 flex-col">
-    <CollabScope spaceId={spaceId} collab={collab}>
+    {collab === undefined && <MemberFallback onReturn={onReturn} />}
+    <CollabScope spaceId={spaceId} collab={collab} onReturn={onReturn}>
       {work => <CollabMemberRoom {...work} appId={appId} focus={focus} onSelect={onSelect} onReturn={onReturn} />}
     </CollabScope>
   </div>
 }
 
-function CollabScope({ spaceId, collab, children }: { spaceId: string; collab: CollabSummary | null | undefined; children: (work: CollabWork) => ReactNode }) {
-  if (!collab || !collab.members.length) return null
-  return <CollabTeam key={collab.teamId} spaceId={spaceId} collab={collab}>{children}</CollabTeam>
+function MemberFallback({ onReturn, retry }: { onReturn: () => void; retry?: () => void }) {
+  const { t } = useTranslation()
+  return <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-4">
+    <p role={retry ? 'alert' : 'status'} className="text-sm text-muted-foreground">{retry ? t('This collaboration’s conversation is unavailable.') : t('Loading conversation…')}</p>
+    <div className="flex flex-wrap justify-center gap-2 text-sm text-primary">
+      {retry && <button type="button" className="rounded px-3 py-2 hover:bg-secondary" onClick={retry}>{t('Retry')}</button>}
+      <button type="button" className="rounded px-3 py-2 hover:bg-secondary" onClick={onReturn}>{t('Back to main chat')}</button>
+    </div>
+  </div>
 }
 
-function CollabTeam({ spaceId, collab, children }: { spaceId: string; collab: CollabSummary; children: (work: CollabWork) => ReactNode }) {
-  useEffect(() => useTeamStore.getState().retainTeamView(collab.teamId), [collab.teamId])
-  return <TeamViewContext.Provider value={collab.teamId}>
-    <CollabRoom spaceId={spaceId} collab={collab}>{children}</CollabRoom>
+interface CollabRoomProps {
+  spaceId: string
+  collab: CollabSummary
+  children: (work: CollabWork) => ReactNode
+  onReturn?: () => void
+}
+
+function CollabScope({ collab, ...props }: Omit<CollabRoomProps, 'collab'> & { collab: CollabSummary | null | undefined }) {
+  const teamId = collab?.members.length ? collab.teamId : undefined
+  useEffect(() => teamId ? useTeamStore.getState().retainTeamView(teamId) : undefined, [teamId])
+  if (!teamId || !collab) return null
+  return <TeamViewContext.Provider key={teamId} value={teamId}>
+    <CollabRoom {...props} collab={collab} />
   </TeamViewContext.Provider>
 }
 
-function CollabRoom({ spaceId, collab, children }: { spaceId: string; collab: CollabSummary; children: (work: CollabWork) => ReactNode }) {
+function CollabRoom({ spaceId, collab, children, onReturn }: CollabRoomProps) {
   const teamDetail = useTeamView(view => view.detail)
   const task = useTeamView(view => view.conversations).find(item => item.epochId === collab.epochId)
-  if (!teamDetail || !task) return null
+  if (!teamDetail || !task) return onReturn ? <UnavailableMember teamId={collab.teamId} missingTeam={!teamDetail} missingTask={!task} onReturn={onReturn} /> : null
   return <>{children({ spaceId, collab, teamDetail, task })}</>
+}
+
+function UnavailableMember({ teamId, missingTeam, missingTask, onReturn }: { teamId: string; missingTeam: boolean; missingTask: boolean; onReturn: () => void }) {
+  const loading = useTeamView(view => (missingTeam && view.isLoadingDetail) || (missingTask && view.isLoadingConversations))
+  const retry = () => {
+    const store = useTeamStore.getState()
+    if (missingTeam) void store.loadDetail(teamId)
+    if (missingTask) void store.loadConversations(teamId)
+  }
+  return <MemberFallback onReturn={onReturn} retry={loading ? undefined : retry} />
 }
 
 /** Collaborators join this one task, so only its board lists them. */
@@ -111,8 +137,8 @@ function CollabMemberRoom({ spaceId, collab, teamDetail, task, appId, focus, onS
   const openProgress = useOpenProgress(spaceId, collab, task)
   const gone = !!boardState.board && !detail.roster.some(member => member.appId === appId)
   useEffect(() => { if (gone) onReturn() }, [gone, onReturn])
-  if (!boardState.board && !boardState.failed) return null
-  return <Suspense fallback={null}><TaskRoom homepageConversation returnToMain={onReturn} detail={detail} task={task} selectedAppId={appId} boardState={boardState} tasks={[]}
+  if (!boardState.board) return <MemberFallback onReturn={onReturn} retry={boardState.failed ? boardState.retry : undefined} />
+  return <Suspense fallback={<MemberFallback onReturn={onReturn} />}><TaskRoom homepageConversation returnToMain={onReturn} detail={detail} task={task} selectedAppId={appId} boardState={boardState} tasks={[]}
     decisionTarget={focus?.entryId} decisionSeq={focus?.seq}
     onSelectMember={member => onSelect(member.appId)} onCreated={() => {}} onTask={() => {}}
     onActivity={activityId => openProgress(activityId ? { activityId } : undefined)} onExecution={memberAppId => openProgress({ memberAppId })}

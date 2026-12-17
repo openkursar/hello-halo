@@ -24,6 +24,7 @@ import { ServerConnectPage } from './pages/ServerConnectPage'
 import type { ServerAddedInfo } from './pages/ServerConnectPage'
 import { ServerListPage } from './pages/ServerListPage'
 import { useServerStore } from './stores/server.store'
+import { useCategoryIdentity } from './hooks/useCategoryIdentity'
 import type { ServerEntry } from './stores/server.store'
 import { clearPendingServerUrl, setAuthToken } from './api/transport'
 import { SearchPanel } from './components/search/SearchPanel'
@@ -58,7 +59,6 @@ import { useTeamStore } from './stores/team.store'
 import { canvasLifecycle } from './services/canvas-lifecycle'
 import { mountBrowserHost } from './browser-host'
 import { dismissBootSplash } from './lib/boot-splash'
-import { preloadMarkdownPlugins } from './lib/streamdown-plugins'
 import { trackNavigate } from './services/home-telemetry'
 import type { TeamUpdatedEvent, TeamBlackboardEvent, TeamMessageEvent, TeamPresenceEvent, TeamOfficeStatusEvent } from '../shared/apps/team-types'
 
@@ -86,7 +86,6 @@ const RAIL_VIEWS: AppView[] = ['space', 'settings', 'apps', 'tlon', 'store', 'sp
 function BootSplashRelease() {
   useEffect(() => {
     dismissBootSplash()
-    preloadMarkdownPlugins()
   }, [])
   return null
 }
@@ -183,6 +182,7 @@ export default function App() {
 
   const { t } = useTranslation()
   const { view, config, initialize, setMcpStatus, navigate, completeDeferredGitBashCheck, completeGitBashSetup } = useAppStore()
+  useCategoryIdentity(!!config)
   const isTaskPanelOpen = useTaskPanelStore(s => s.isOpen)
   const platform = usePlatform()
   const isMacElectron = isElectron() && platform.isMac

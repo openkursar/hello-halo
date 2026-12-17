@@ -159,7 +159,7 @@ function unwrittenInput(request: AppChatRequest): UnwrittenStoppedInput {
     images: request.images,
     provenance: request.recorded?.provenance,
     references: request.references,
-    teamOrigin: team ? { kind: team.kind ?? 'human_message', correlationId: team.correlationId } : undefined,
+    teamOrigin: team ? { kind: team.kind ?? 'human_message', correlationId: team.correlationId, author: request.teamInputAuthor } : undefined,
   }
 }
 
@@ -245,7 +245,11 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
       const observations: AppChatRoundHandle[] = []
       if (!injectIntoAppChatBatch(conversationId, messages.map(({ request }) => ({
         text: formatCanvasContext(request.canvasContext) + request.message,
-        recorded: request.recorded,
+        recorded: request.teamInputAuthor && request.teamContext ? {
+          ...request.recorded,
+          content: request.recorded?.content ?? request.message,
+          teamOrigin: { kind: request.teamContext.kind, correlationId: request.teamContext.correlationId, author: request.teamInputAuthor },
+        } : request.recorded,
         references: request.references,
         images: request.images,
         recordedMessages: request.recordedMessages,
@@ -321,7 +325,7 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
           images: item.images,
           provenance: item.recorded?.provenance,
           references: item.references,
-          teamOrigin: item.teamContext,
+          teamOrigin: item.teamContext && { kind: item.teamContext.kind, correlationId: item.teamContext.correlationId, author: item.teamInputAuthor },
         }]),
         inputRecorded: undefined,
         recordedInputIds: requests.flatMap(item => item.recordedInputIds ?? []),
@@ -412,13 +416,18 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
      * The person takes back their own message while it still waits behind the
      * running turn (one serving someone else). Only a message nothing has read
      * or recorded yet: once its turn opened it is the conversation's, and this
-     * answers false. Identical waiting messages are taken back latest first.
+     * answers false. Only older clients select by text, latest first.
      */
-    withdraw(conversationId: string, message: string): boolean {
+    withdraw(conversationId: string, selector: string | { correlationId: string }): boolean {
       const waiting = gate.bufferedJobs(conversationId)
-      const target = [...waiting].reverse().find(job => job.messages.length === 1
-        && isPersonRequest(job.messages[0].request) && !job.messages[0].request.inputRecorded
-        && job.messages[0].request.message.trim() === message.trim())
+      const target = [...waiting].reverse().find(job => {
+        if (job.messages.length !== 1) return false
+        const { request } = job.messages[0]
+        if (!isPersonRequest(request) || request.inputRecorded) return false
+        return typeof selector === 'string'
+          ? !!selector.trim() && request.message.trim() === selector.trim()
+          : request.teamContext?.correlationId === selector.correlationId
+      })
       if (!target) return false
       const request = target.messages[0].request
       let taken = false

@@ -162,4 +162,3 @@ export function capStage(ordered: readonly CrewEntry[], links: readonly CrewLink
   })
   return { shown, hidden: ordered.length - shown.length }
 }
-

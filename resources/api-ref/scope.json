@@ -521,6 +521,10 @@
   },
   {
     "method": "POST",
+    "path": "/api/teams/:teamId/members/:appId/team-send"
+  },
+  {
+    "method": "POST",
     "path": "/api/teams/:teamId/members/:appId/send"
   },
   {

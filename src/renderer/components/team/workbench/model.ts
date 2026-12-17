@@ -239,6 +239,17 @@ export type ConversationRow =
   | { id: string; sharedDecision: SharedTaskDecision; message?: never; activities?: never; decision?: never; additions?: never }
   | { id: string; additions: Message[]; message?: never; activities?: never; decision?: never; sharedDecision?: never }
 
+export const CONVERSATION_PAGE_SIZE = 50
+
+/** Pages count back from the newest row, including exchanges folded into a reply. */
+export function activityPage(rows: readonly ConversationRow[], activityId: string): number | undefined {
+  const matches = (activity: TeamActivity) => activity.id === activityId
+  const index = rows.findIndex(row => row.message
+    ? row.openers?.some(matches) || row.dispatches?.some(matches) || row.received?.some(matches)
+    : row.activities?.some(matches))
+  return index < 0 ? undefined : Math.floor((rows.length - 1 - index) / CONVERSATION_PAGE_SIZE)
+}
+
 export interface SharedTaskDecision {
   refId: string
   appId: string
@@ -321,6 +332,7 @@ export function taskConversationRows(messages: Message[], activities: TeamActivi
   const conversation = compact ? homepageMessages(messages) : conversationMessages(messages)
   const carriedBy = compact ? carriedByReply(messages, conversation) : new Map<string, Set<string>>()
   const carried = new Set([...carriedBy.values()].flatMap(ids => [...ids]))
+  const uniqueActivities = [...new Map(activities.map(activity => [activity.id, activity])).values()]
   const entries: Array<{
     id: string
     at: number | null
@@ -334,7 +346,7 @@ export function taskConversationRows(messages: Message[], activities: TeamActivi
     ...looseAdditions(messages, conversation).map(addition => ({ id: `addition:${addition.id}`, at: taskTime(addition.timestamp), addition })),
     ...decisions.map(decision => ({ id: `decision:${decision.id}`, at: taskTime(decision.ts), decision, message: undefined, activity: undefined })),
     ...sharedDecisions.map(sharedDecision => ({ id: `shared-decision:${sharedDecision.refId}`, at: taskTime(sharedDecision.requestedAt), sharedDecision })),
-    ...[...new Map(activities.map(activity => [activity.id, activity])).values()]
+    ...uniqueActivities
       .filter(activity => appId && epochId && activity.epochId === epochId && (compact && isReportActivity(activity) && activity.actorAppId === appId ||
         (activity.kind === 'message' || activity.kind === 'reply') && activity.targetAppId &&
         activity.actorAppId !== activity.targetAppId &&
@@ -360,7 +372,7 @@ export function taskConversationRows(messages: Message[], activities: TeamActivi
   }
   const withOpeners = attachOpeners(rows, appId)
   if (!compact) return withOpeners
-  return attachReceived(attachDispatches(withOpeners, appId), activities, carriedBy, epochId, appId)
+  return attachReceived(attachDispatches(withOpeners, appId), uniqueActivities, carriedBy, epochId, appId)
 }
 
 /**
@@ -370,14 +382,22 @@ export function taskConversationRows(messages: Message[], activities: TeamActivi
  */
 function attachReceived(rows: ConversationRow[], activities: TeamActivity[], carriedBy: Map<string, Set<string>>, epochId: string | null, appId?: string): ConversationRow[] {
   if (!appId || !epochId || !carriedBy.size) return rows
-  const incoming = [...new Map(activities.map(activity => [activity.id, activity])).values()]
-    .filter(activity => activity.epochId === epochId && activity.targetAppId === appId && activity.actorAppId !== appId
-      && (activity.kind === 'message' || activity.kind === 'reply') && !!activity.correlationId && activityLevel(activity) !== 'attention')
-    .sort((a, b) => compareTaskTimes(taskTime(a.createdAt), taskTime(b.createdAt)))
+  const incoming = new Map<string, TeamActivity[]>()
+  for (const activity of activities) {
+    const id = activity.correlationId
+    if (!id || activity.epochId !== epochId || activity.targetAppId !== appId || activity.actorAppId === appId
+      || (activity.kind !== 'message' && activity.kind !== 'reply') || activityLevel(activity) === 'attention') continue
+    const group = incoming.get(id)
+    if (group) group.push(activity)
+    else incoming.set(id, [activity])
+  }
   return rows.map(row => {
-    const ids = row.message && carriedBy.get(row.message.id)
-    const received = ids ? incoming.filter(activity => ids.has(activity.correlationId!)) : []
-    return received.length ? { ...row, received } as ConversationRow : row
+    if (!row.message) return row
+    const ids = carriedBy.get(row.message.id)
+    if (!ids) return row
+    const received = [...ids].flatMap(id => incoming.get(id) ?? [])
+      .sort((a, b) => compareTaskTimes(taskTime(a.createdAt), taskTime(b.createdAt)))
+    return received.length ? { ...row, received } : row
   })
 }
 
@@ -408,13 +428,16 @@ function attachDispatches(rows: ConversationRow[], appId?: string): Conversation
       result.push(row)
       return
     }
-    const dispatched = row.activities.filter(activity => activity.kind === 'message' && activity.actorAppId === appId && activityLevel(activity) !== 'attention')
-    const reported = row.activities.filter(activity => isReportActivity(activity) && activity.actorAppId === appId)
+    const dispatched: TeamActivity[] = [], reported: TeamActivity[] = [], rest: TeamActivity[] = []
+    for (const activity of row.activities) {
+      if (activity.kind === 'message' && activity.actorAppId === appId && activityLevel(activity) !== 'attention') dispatched.push(activity)
+      else if (activity.actorAppId === appId && isReportActivity(activity)) reported.push(activity)
+      else rest.push(activity)
+    }
     if (replyFollows) { pending.push(...dispatched); pendingReports.push(...reported) } else if (reply) {
       if (dispatched.length) reply.dispatches = [...(reply.dispatches ?? []), ...dispatched]
       if (reported.length) reply.reports = [...(reply.reports ?? []), ...reported]
     }
-    const rest = row.activities.filter(activity => !dispatched.includes(activity) && !reported.includes(activity))
     if (rest.length) result.push({ id: row.id, activities: rest })
   })
   return result

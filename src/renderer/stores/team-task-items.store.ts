@@ -4,7 +4,7 @@
  * not opened — named by its task, not just its team.
  *
  * The homepage list reads one space's tasks; the panel is the place that spans
- * spaces, so this reads each local space's own list (the same "mine" scope:
+ * spaces, so this reads only the spaces listing a changed team (the same "mine" scope:
  * started by the person, waiting on them, or worked on by their digital humans)
  * and keeps only what needs them. Reads are coalesced and happen on team and
  * decision events, while something is subscribed.
@@ -19,13 +19,11 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { api } from '../api'
 import { useSpaceStore } from './space.store'
 import { teamTaskKey } from './team-chat-pins.store'
-import { teamTaskStatus, useTeamChatSeenStore } from './team-chat-seen.store'
-import type { NativeTeamTask } from '../hooks/useTeamConversationRows'
-import type { TeamBlackboardEvent, TeamUpdatedEvent } from '../../shared/apps/team-types'
+import { rememberTeamBaseline, teamTaskStatus, useTeamChatSeenStore } from './team-chat-seen.store'
+import type { NativeTeamTask, TeamBlackboardEvent, TeamListItem, TeamUpdatedEvent } from '../../shared/apps/team-types'
 import { isFailedActivity } from '../../shared/apps/team-failures'
 import type { TaskStatus } from '../types'
 
-const PER_SPACE = 30
 const COALESCE_MS = 2000
 
 let tasks: NativeTeamTask[] = []
@@ -35,8 +33,11 @@ let timer: ReturnType<typeof setTimeout> | undefined
 let reading = false
 let again = false
 let stop: (() => void) | null = null
-/** Known to have no team at all: nothing to read until a team event says otherwise. */
-let teamless = false
+let spacesByTeam: Map<string, string[]> | undefined
+const pages = new Map<string, NativeTeamTask[]>()
+// A null entry supersedes individual updates when the list itself may have changed.
+const changedTeams = new Map<string, Set<string> | null>()
+let refreshAll = true
 
 function publish(next: NativeTeamTask[]) {
   tasks = next
@@ -49,13 +50,18 @@ function localSpaceIds(): string[] {
   return [...new Set([spaces.haloSpace?.id, ...spaces.spaces.map(space => space.id)].filter((id): id is string => !!id))]
 }
 
-/** Each space's tasks into one list; a task several spaces list opens from the first of them. */
+/**
+ * Each space's tasks into one list, each task once: a task several spaces list
+ * opens from the first space that handles it itself, and only from a space that
+ * lists it through digital humans kept elsewhere when no other lists it.
+ */
 export function mergeSpaceTasks(pages: readonly (readonly NativeTeamTask[])[]): NativeTeamTask[] {
   const merged = new Map<string, NativeTeamTask>()
   for (const page of pages) {
     for (const task of page) {
       const key = teamTaskKey(task.teamId, task.epochId)
-      if (!merged.has(key)) merged.set(key, task)
+      const known = merged.get(key)
+      if (!known || (known.elsewhere?.length && !task.elsewhere?.length)) merged.set(key, task)
     }
   }
   return [...merged.values()]
@@ -72,24 +78,55 @@ export function teamTaskNeeds(tasks: readonly NativeTeamTask[], seen: Record<str
 async function read() {
   if (reading) { again = true; return }
   reading = true
+  const all = refreshAll || !spacesByTeam
+  const changed = [...changedTeams]
+  changedTeams.clear()
+  refreshAll = false
   try {
-    if (teamless) return
-    const teams = await api.teamList()
-    if (teams.success && Array.isArray(teams.data) && teams.data.length === 0) {
-      teamless = true
-      if (users > 0) publish([])
-      return
+    const local = localSpaceIds()
+    if (all) {
+      const teams = await api.teamList()
+      if (!users) return
+      if (!teams.success || !Array.isArray(teams.data)) throw new Error('Team list unavailable')
+      spacesByTeam = new Map((teams.data as TeamListItem[]).map(team => [team.id, team.taskSpaceIds ?? local]))
     }
-    const pages: NativeTeamTask[][] = []
-    for (const spaceId of localSpaceIds()) {
+    if (spacesByTeam!.size) rememberTeamBaseline()
+    const affected = new Set(all ? [...spacesByTeam!.values()].flat() : changed.flatMap(([id]) => spacesByTeam?.get(id) ?? []))
+    if (all) for (const id of pages.keys()) if (!affected.has(id) || !local.includes(id)) pages.delete(id)
+    for (const spaceId of local) {
+      if (!affected.has(spaceId)) continue
       try {
-        const page = await api.teamListNativeTasks({ spaceId, limit: PER_SPACE, scope: 'mine' })
-        if (page.success && page.data) pages.push(page.data.items)
-      } catch (error) {
-        console.warn('[TeamTaskItems] A space\'s team tasks could not be read', { spaceId, error })
+        const { since, seen } = useTeamChatSeenStore.getState()
+        const updates = changed.filter(([id]) => spacesByTeam?.get(id)?.includes(spaceId))
+        const targeted = !all && pages.has(spaceId) && updates.every(([, ids]) => ids !== null)
+        const ids = new Set(targeted ? updates.flatMap(([, keys]) => [...keys!]) : [])
+        const items = targeted ? pages.get(spaceId)!.filter(task => !ids.has(task.epochId)) : []
+        const pending = [...ids]
+        let cursor: string | undefined
+        let start = 0
+        do {
+          const query = targeted ? { epochIds: pending.slice(start, start + 100) } : { attentionSince: since, cursor }
+          const page = await api.teamListNativeTasks({ spaceId, limit: 100, scope: 'mine', ...query })
+          if (!users) return
+          if (!page.success || !page.data) throw new Error('Task list unavailable')
+          for (const task of page.data.items) {
+            const status = teamTaskStatus(task, seen[teamTaskKey(task.teamId, task.epochId)], since)
+            if (task.active || status === 'waiting' || status === 'error' || status === 'completed-unseen') items.push(task)
+          }
+          if (cursor && page.data.nextCursor === cursor) throw new Error('Task cursor did not advance')
+          cursor = page.data.nextCursor ?? undefined
+          start += 100
+        } while (targeted ? start < pending.length : cursor)
+        pages.set(spaceId, items)
+      } catch {
+        refreshAll = true
+        console.warn('[TeamTaskItems] Could not refresh tasks; retaining previous page', { spaceId })
       }
     }
-    if (users > 0) publish(mergeSpaceTasks(pages))
+    if (users > 0) publish(mergeSpaceTasks(local.map(id => pages.get(id) ?? [])))
+  } catch {
+    refreshAll = true
+    console.warn('[TeamTaskItems] Could not refresh team membership')
   } finally {
     reading = false
     if (again && users > 0) { again = false; schedule() }
@@ -114,28 +151,63 @@ export function teamEventMatters(event: TeamUpdatedEvent, known: readonly Native
     || [...active].some(epochId => !ofTeam.some(task => task.epochId === epochId))
 }
 
+function refreshMembership() {
+  refreshAll = true
+  schedule()
+}
+
+function refreshTeam(teamId: string, epochIds?: string[]) {
+  if (!spacesByTeam?.has(teamId)) return refreshMembership()
+  const pending = changedTeams.get(teamId)
+  if (!epochIds?.length || pending === null) changedTeams.set(teamId, null)
+  else {
+    const ids = pending ?? new Set<string>()
+    for (const id of epochIds) ids.add(id)
+    changedTeams.set(teamId, ids)
+  }
+  schedule()
+}
+
 function onTeamUpdated(data: unknown) {
   const event = data as TeamUpdatedEvent
-  if (teamless && !event.removed) teamless = false
-  if (teamEventMatters(event, tasks)) schedule()
+  if (event.removed || !event.changed || event.changed.includes('members')) return refreshMembership()
+  if (!teamEventMatters(event, tasks)) return
+  if (event.activeEpochIds && event.changed.every(key => key === 'status' || key === 'work')) {
+    const previous = tasks.filter(task => task.teamId === event.teamId && task.active).map(task => task.epochId)
+    refreshTeam(event.teamId, [...previous, ...event.activeEpochIds])
+  } else refreshTeam(event.teamId)
 }
 
 function onBoard(data: unknown) {
   const activity = (data as TeamBlackboardEvent).activity
   // A failure is recorded as an activity; the next thing the member does clears it.
-  if (activity && (isFailedActivity(activity) || tasks.some(task => task.epochId === activity.epochId && task.failure))) schedule()
+  if (activity && (isFailedActivity(activity) || tasks.some(task => task.epochId === activity.epochId && task.failure))) refreshTeam(activity.teamId, [activity.epochId])
+}
+
+function onDecision(data: unknown) {
+  const { teamId } = data as { teamId?: string }
+  if (teamId) refreshTeam(teamId)
+  else if (spacesByTeam?.size || !spacesByTeam) refreshMembership()
 }
 
 function start() {
+  refreshAll = true
   void read()
   const offTeam = api.onTeamUpdated(onTeamUpdated)
   const offBoard = api.onTeamBlackboard(onBoard)
-  const offAsked = api.onAppEscalation(schedule)
-  const offAnswered = api.onAppEscalationResolved(schedule)
+  const offAsked = api.onAppEscalation(onDecision)
+  const offAnswered = api.onAppEscalationResolved(onDecision)
   const offSpaces = useSpaceStore.subscribe((state, previous) => {
-    if (state.spaces !== previous.spaces || state.haloSpace !== previous.haloSpace) schedule()
+    if (state.spaces !== previous.spaces || state.haloSpace !== previous.haloSpace) refreshMembership()
   })
-  stop = () => { offTeam(); offBoard(); offAsked(); offAnswered(); offSpaces(); clearTimeout(timer); timer = undefined }
+  stop = () => {
+    offTeam(); offBoard(); offAsked(); offAnswered(); offSpaces()
+    clearTimeout(timer)
+    timer = undefined
+    spacesByTeam = undefined
+    changedTeams.clear()
+    pages.clear()
+  }
 }
 
 function subscribe(listener: () => void) {

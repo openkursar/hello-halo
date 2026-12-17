@@ -49,6 +49,7 @@ vi.mock('../../../../src/renderer/i18n', () => ({
 }))
 
 import { createGettersSlice } from '../../../../src/renderer/stores/chat/getters'
+import { useNotificationStore } from '../../../../src/renderer/stores/notification.store'
 import { createConversationsSlice } from '../../../../src/renderer/stores/chat/conversations'
 import { createMessagingSlice } from '../../../../src/renderer/stores/chat/messaging'
 import { createAgentEventsSlice } from '../../../../src/renderer/stores/chat/agent-events'
@@ -153,14 +154,34 @@ describe('pending supplement display', () => {
     expect(store.getState().sessions.get(DH)!.queuedMessages).toEqual([])
   })
 
-  it('dequeues only the first exact summary match and preserves other images', async () => {
+  it.each([[DH, ''], ['c1', 'same']] as const)('matches out-of-order image arrivals and refusals in %s', async (conversationId, text) => {
+    const store = makeStore()
+    const inject = conversationId === DH ? apiMock.appChatInject : apiMock.injectMessage
+    const other = [{ ...images[0], id: 'image-2' }]
+    let refuse!: () => void
+    inject.mockReturnValueOnce(new Promise(resolve => { refuse = () => resolve({ success: false, data: { retryable: false } }) }))
+    inject.mockResolvedValueOnce({ success: true })
+    const first = store.getState().injectMessage(conversationId, text, undefined, images)
+    await store.getState().injectMessage(conversationId, text, undefined, other)
+    store.getState().handleAgentInputArrived({ spaceId: SPACE, conversationId, live: true, messages: [
+      m('other-source', 'user', text, { images }),
+      m('accepted', 'user', text, { source: 'injection', images: [{ ...other[0], data: '', url: 'halo-file://preview' }] }),
+    ] })
+    expect(store.getState().sessions.get(conversationId)!.queuedMessages).toEqual([{ summary: text, images }])
+    refuse()
+    expect(await first).toBe(false)
+    expect(store.getState().sessions.get(conversationId)!.queuedMessages).toEqual([])
+  })
+
+  it('withdraws only the named pending request even when the text and images are identical', async () => {
     const store = makeStore()
     await store.getState().injectMessage(DH, 'same', undefined, images)
     await store.getState().injectMessage(DH, 'same', undefined, images)
     await store.getState().injectMessage(DH, 'same suffix', undefined, images)
-    store.getState().dequeueMessage(DH, 'missing')
-    expect(store.getState().sessions.get(DH)!.queuedMessages).toHaveLength(3)
-    store.getState().dequeueMessage(DH, 'same')
+    const [first, second] = store.getState().sessions.get(DH)!.queuedMessages
+    store.getState().dequeueMessage(DH, second)
+    store.getState().dequeueMessage(DH, second)
+    expect(store.getState().sessions.get(DH)!.queuedMessages[0]).toBe(first)
     expect(store.getState().sessions.get(DH)!.queuedMessages).toEqual([
       { summary: 'same', images }, { summary: 'same suffix', images },
     ])
@@ -588,8 +609,10 @@ describe('a digital-human turn', () => {
 
   it('takes a queued message back when it could not be delivered', async () => {
     const store = await opened()
+    useNotificationStore.getState().clear()
     apiMock.appChatInject.mockResolvedValue({ success: false, error: 'nope' })
     expect(await store.getState().injectMessage(DH, 'lost')).toBe(false)
+    expect(useNotificationStore.getState().toasts.map(toast => toast.body)).toEqual(['nope'])
     expect(store.getState().sessions.get(DH)!.queuedMessages).toEqual([])
   })
 
@@ -835,10 +858,13 @@ describe('space conversations through the same verbs', () => {
     }
   })
 
-  it('restores an unsupported live image addition without starting another turn', async () => {
+  it.each([
+    { error: 'Images require OCR in this turn', data: { retryable: false } },
+    { error: 'Request is too large', code: 'PAYLOAD_TOO_LARGE' },
+  ])('restores a rejected live addition without starting another turn: $error', async refusal => {
     const store = spaceStore()
     store.setState({ sessions: new Map([['c1', { ...createEmptySessionState(), isGenerating: true }]]) })
-    apiMock.injectMessage.mockResolvedValue({ success: false, error: 'Images require OCR in this turn', data: { retryable: false } })
+    apiMock.injectMessage.mockResolvedValue({ success: false, ...refusal })
     expect(await store.getState().injectMessage('c1', 'look', undefined, images)).toBe(false)
     expect(apiMock.sendMessage).not.toHaveBeenCalled()
     expect(store.getState().sessions.get('c1')!.queuedMessages).toEqual([])

@@ -22,6 +22,17 @@ import type {
 import type { ImageAttachment } from '../../shared/types/image-attachment'
 import type { ContentReference } from '../../shared/types/content-reference'
 
+let pendingTeamList: Promise<ApiResponse> | undefined
+
+async function readTeams(spaceId?: string): Promise<ApiResponse> {
+  if (isElectron()) {
+    await ensureExtendedServicesReady()
+    return window.halo.teamList(spaceId)
+  }
+  const qs = spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : ''
+  return httpRequest('GET', `/api/teams${qs}`)
+}
+
 export const teamApi = {
   teamListNativeTasks: async (input: TeamListNativeTasksInput): Promise<ApiResponse<TeamNativeTaskPage>> => {
     if (isElectron()) {
@@ -33,17 +44,15 @@ export const teamApi = {
     if (input.cursor !== undefined) query.set('cursor', input.cursor)
     if (input.epochIds !== undefined) query.set('epochIds', JSON.stringify(input.epochIds))
     if (input.scope !== undefined) query.set('scope', input.scope)
+    if (input.attentionSince !== undefined) query.set('attentionSince', String(input.attentionSince))
     return httpRequest('GET', `/api/teams/native-tasks?${query}`)
   },
 
   // ===== Teams =====
-  teamList: async (spaceId?: string): Promise<ApiResponse> => {
-    if (isElectron()) {
-      await ensureExtendedServicesReady()
-      return window.halo.teamList(spaceId)
-    }
-    const qs = spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : ''
-    return httpRequest('GET', `/api/teams${qs}`)
+  teamList: (spaceId?: string): Promise<ApiResponse> => {
+    if (spaceId) return readTeams(spaceId)
+    // The rail and team directory mount together. Never cache a completed roster read.
+    return pendingTeamList ??= readTeams().finally(() => { pendingTeamList = undefined })
   },
 
   teamGet: async (teamId: string): Promise<ApiResponse> => {
@@ -66,7 +75,9 @@ export const teamApi = {
     const query = new URLSearchParams({ offset: String(offset), limit: String(limit) })
     if (filter.since !== undefined) query.set('since', String(filter.since))
     if (filter.text) query.set('q', filter.text)
-    if (filter.text && filter.textEpochIds?.length) query.set('epochs', filter.textEpochIds.join(','))
+    if (filter.text && filter.textEpochIds?.length) {
+      return httpRequest('POST', `/api/teams/${teamId}/outputs/search?${query}`, { epochs: filter.textEpochIds })
+    }
     return httpRequest('GET', `/api/teams/${teamId}/outputs?${query}`)
   },
 

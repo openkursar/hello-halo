@@ -131,7 +131,7 @@ describe('temporary participant migrations on populated v21 storage', () => {
 
     manager.runMigrations(db, MIGRATION_NAMESPACE, migrations)
 
-    expect(db.prepare('SELECT version FROM _migrations WHERE namespace = ?').get(MIGRATION_NAMESPACE)).toEqual({ version: 29 })
+    expect(db.prepare('SELECT version FROM _migrations WHERE namespace = ?').get(MIGRATION_NAMESPACE)).toEqual({ version: 30 })
     // The reporting migration only adds defaulted columns; every legacy value stays.
     expect(withoutReportingColumns(legacySnapshot(db))).toEqual(before)
     for (const table of addedTables) expect(db.prepare(`SELECT * FROM ${table}`).all()).toEqual([])

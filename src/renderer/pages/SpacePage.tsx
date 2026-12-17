@@ -22,7 +22,7 @@ import { useCanvasStore, useCanvasIsOpen, useCanvasIsMaximized } from '../stores
 import { canvasLifecycle } from '../services/canvas-lifecycle'
 import { useSearchStore } from '../stores/search.store'
 import { ChatView } from '../components/chat/ChatView'
-import { TeamConversationHostLazy } from '../components/team'
+import { TeamCollabBar, TeamCollabMemberView, TeamConversationHostLazy } from '../components/team'
 import { ArtifactRail } from '../components/artifact/ArtifactRail'
 import { ConversationList } from '../components/chat/ConversationList'
 import { ChatHistoryPanel } from '../components/chat/ChatHistoryPanel'
@@ -40,6 +40,7 @@ import { useLayoutPreferences } from '../hooks/useLayoutPreferences'
 import { usePointerDrag } from '../hooks/usePointerDrag'
 import { useConversationTouchedFiles } from '../hooks/useConversationTouchedFiles'
 import { useRailYield } from '../hooks/useRailYield'
+import { canvasTooNarrow } from '../utils/rail-yield'
 import { useWindowMaximize } from '../components/canvas/viewers/useWindowMaximize'
 import { X, MessageSquare, Folder } from 'lucide-react'
 import { SearchIcon } from '../components/search/SearchIcon'
@@ -69,6 +70,8 @@ function persistLayout(update: Partial<LayoutConfig>) {
     console.error('[SpacePage] Failed to persist layout:', err)
   )
 }
+
+const collaboration = { Bar: TeamCollabBar, MemberView: TeamCollabMemberView }
 
 export function SpacePage() {
   const { t } = useTranslation()
@@ -125,6 +128,10 @@ export function SpacePage() {
   // the user's own setting stays as it is, so the rail comes back by itself.
   const mainRowRef = useRef<HTMLDivElement>(null)
   const canvasBoxRef = useRef<HTMLDivElement>(null)
+  const canExpandConversationList = useCallback((extraWidth: number) => {
+    const canvasBox = canvasBoxRef.current
+    return !canvasBox || !canvasTooNarrow(canvasBox.clientWidth, extraWidth)
+  }, [])
   const {
     yielded: railYielded,
     mayAutoOpen: railMayAutoOpen,
@@ -458,14 +465,14 @@ export function SpacePage() {
         )}
 
         {/* Main content */}
-        <div ref={mainRowRef} className="flex-1 flex overflow-hidden">
+        <div ref={mainRowRef} className="relative flex-1 flex overflow-hidden">
           {/* Conversation list sidebar - always visible on desktop (prototype has
               no "fully hidden" state, only the narrow icon strip, which it
               starts as beside an open canvas); the list keeps its own width and
               fold choices. Unmounted when the canvas is maximized (matches the
               chat view) or on mobile. */}
           {!isMobile && !isCanvasMaximized && (
-            <ConversationList canvasOpen={isCanvasOpen} />
+            <ConversationList canvasOpen={isCanvasOpen} canExpandInline={canExpandConversationList} />
           )}
 
           {/* Desktop Layout */}
@@ -486,7 +493,7 @@ export function SpacePage() {
                     maxWidth: isCanvasOpen ? chatWidthMax : undefined,
                   }}
                 >
-                  {selectedTeamChat ? <Suspense fallback={null}><TeamConversationHostLazy spaceId={currentSpace.id} target={selectedTeamChat} /></Suspense> : <ChatView isCompact={isCanvasOpen} />}
+                  {selectedTeamChat ? <Suspense fallback={null}><TeamConversationHostLazy spaceId={currentSpace.id} target={selectedTeamChat} isVisible={composerVisible} /></Suspense> : <ChatView collaboration={collaboration} isCompact={isCanvasOpen} />}
 
                   {/* Drag handle for chat width - only when canvas is open */}
                   {isCanvasOpen && (
@@ -524,7 +531,7 @@ export function SpacePage() {
           {/* Mobile Layout */}
           {isMobile && (
             <div className="flex-1 flex flex-col min-w-0 isolate">
-              {selectedTeamChat ? <Suspense fallback={null}><TeamConversationHostLazy spaceId={currentSpace.id} target={selectedTeamChat} /></Suspense> : <ChatView isCompact={false} isVisible={!isCanvasOpen} />}
+              {selectedTeamChat ? <Suspense fallback={null}><TeamConversationHostLazy spaceId={currentSpace.id} target={selectedTeamChat} isVisible={composerVisible} /></Suspense> : <ChatView collaboration={collaboration} isCompact={false} isVisible={!isCanvasOpen} />}
             </div>
           )}
 

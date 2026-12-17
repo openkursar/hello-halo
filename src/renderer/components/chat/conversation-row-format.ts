@@ -5,16 +5,17 @@
  */
 
 import type { AppChatConversationRow } from '../../hooks/useAppChatConversationRows'
-import type { NativeTeamTask, TeamMarkSpec } from '../../hooks/useTeamConversationRows'
+import type { NativeTeamTask } from '../../hooks/useTeamConversationRows'
 import type { TaskStatus } from '../../types'
+import { teamTaskStateKey, type TeamTaskStateKey } from '../../../shared/apps/team-task-state'
 
-/**
- * What the hover card shows for a row: who it belongs to and when, its title,
- * then who started it and its state. `owner` is the digital human or team the
- * row belongs to; `ownerMark` marks a team and carries what its mark is drawn
- * from (team id and member count).
- */
-export interface RowHoverCard { label: string; owner?: string; ownerMark?: TeamMarkSpec; note?: string; checks?: string; time?: string; status?: TaskStatus }
+export interface RowHoverCard {
+  label: string; note?: string; checks?: string; time?: string; status?: TaskStatus
+  /** A team task that is over: done, or ended by a person. Told whether or not it has been seen, as its team's list tells it. */
+  outcome?: { ended: boolean; label: string }
+  /** A task of the person's handled in another space: where, and what opening it does. */
+  elsewhere?: { where: string; hint: string }
+}
 
 /** Words for a row's status dot, for places where the colour alone is not enough. */
 export function taskStatusLabel(status: TaskStatus, t: (s: string) => string): string | undefined {
@@ -23,6 +24,8 @@ export function taskStatusLabel(status: TaskStatus, t: (s: string) => string): s
     case 'waiting': return t('Needs you')
     case 'completed-unseen': return t('Done')
     case 'error': return t('Failed')
+    case 'stalled': return t('Stopped partway')
+    case 'waiting-others': return t('Waiting for someone')
     default: return undefined
   }
 }
@@ -52,15 +55,46 @@ export function formatRowTime(timestamp: string | number, t: (s: string) => stri
 
 
 /** Provenance (`note`) appears only for tasks someone else started. */
-export function teamTaskHoverCard(task: NativeTeamTask, t: (s: string, opts?: Record<string, unknown>) => string, mark?: TeamMarkSpec, status?: TaskStatus): RowHoverCard {
+/**
+ * Where a task listed here through the person's digital humans in another
+ * space is handled, in words: the space it opens in and who took part there.
+ * Undefined for a task of this space. `spaceName` resolves a local space's name.
+ */
+export function teamTaskElsewhere(task: NativeTeamTask, t: (s: string, opts?: Record<string, unknown>) => string, spaceName: (spaceId: string) => string | undefined): RowHoverCard['elsewhere'] {
+  const first = task.elsewhere?.[0]
+  if (!first) return undefined
+  const names = [...new Set(task.elsewhere!.filter(entry => entry.spaceId === first.spaceId).map(entry => entry.appName))].join(', ')
+  const space = spaceName(first.spaceId)
   return {
+    where: space ? t('{{names}} took part · in the {{space}} workspace', { names, space }) : t('{{names}} took part · in another workspace', { names }),
+    hint: t('Opening it switches to that workspace'),
+  }
+}
+
+/** The dot each unsettled team task state is drawn with, the same one its homepage row shows. */
+const TEAM_STATE_DOT: Partial<Record<TeamTaskStateKey, TaskStatus>> = {
+  error: 'error', waiting_user: 'waiting', stalled: 'stalled', waiting_member: 'waiting-others', running: 'generating',
+}
+
+/**
+ * A team task's card always names where it stands, in its team list's words: the
+ * row's dot goes out once finished work has been seen, the card does not.
+ */
+export function teamTaskHoverCard(task: NativeTeamTask, t: (s: string, opts?: Record<string, unknown>) => string, status?: TaskStatus, elsewhere?: RowHoverCard['elsewhere']): RowHoverCard {
+  const key = teamTaskStateKey(task)
+  const ended = !!task.endedManually
+  const outcome = key === 'done'
+    ? { ended, label: !ended ? t('Completed') : task.endedByMe ? t('Ended by me') : task.endedBy ? t('Ended by {{name}}', { name: task.endedBy }) : t('Ended manually') }
+    : undefined
+  return {
+    ...(elsewhere ? { elsewhere } : {}),
     label: task.label || t('New task'),
-    owner: task.teamName,
-    ...(mark ? { ownerMark: mark } : {}),
     note: task.startedBy ? t('Started by {{name}}', { name: task.startedBy }) : undefined,
     ...(task.checkCount ? { checks: t('Periodic checks: {{n}}', { n: task.checkCount }) } : {}),
     time: formatRowTime(task.lastActivityAt, t),
-    status: status && status !== 'idle' ? status : task.waitingForMe ? 'waiting' : task.active ? 'generating' : undefined,
+    ...(outcome ? { outcome } : {}),
+    // The row's own reading where it has one (it may know more than this task's fields); else the task's.
+    status: outcome ? undefined : status && status !== 'idle' && status !== 'completed-unseen' ? status : TEAM_STATE_DOT[key],
   }
 }
 

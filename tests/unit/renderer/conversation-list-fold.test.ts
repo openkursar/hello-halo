@@ -27,6 +27,7 @@ const env = vi.hoisted(() => {
 })
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
+  useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
   useState: (value: any) => env.mount.state(value),
   useRef: (value: any) => env.mount.ref(value),
   useMemo: (compute: any) => compute(),
@@ -37,6 +38,7 @@ vi.mock('react', async original => ({
 vi.mock('zustand/react/shallow', () => ({ useShallow: (select: any) => select }))
 vi.mock('../../../src/renderer/api', () => ({ api: { setConfig: (...args: unknown[]) => env.setConfig(...args) } }))
 vi.mock('../../../src/renderer/i18n', () => ({ useTranslation: () => ({ t: (text: string) => text }) }))
+vi.mock('../../../src/renderer/utils/team-conversation-navigation', () => ({ openTeamConversation: vi.fn() }))
 vi.mock('../../../src/renderer/stores/chat.store', () => ({
   useChatStore: Object.assign((select: any) => select(env.chat), { getState: () => env.chat }),
   useAllConversationStatuses: () => new Map(),
@@ -70,7 +72,7 @@ vi.mock('../../../src/renderer/utils/people-navigation', () => ({ openPersonActi
 import { ConversationList } from '../../../src/renderer/components/chat/ConversationList'
 import { useConversationListPrefs } from '../../../src/renderer/stores/conversation-list-prefs.store'
 
-type Props = { canvasOpen?: boolean }
+type Props = { canvasOpen?: boolean; canExpandInline?: (extra: number) => boolean }
 
 /** One mounted list: its hook state lives here, and its effects run after each render. */
 class Mount {
@@ -171,6 +173,45 @@ describe('the conversation list form', () => {
   it('starts folded beside the canvas and open at its width without it', () => {
     expect(drawn(new Mount().render(besideCanvas))).toBe('strip')
     expect(drawn(new Mount().render(withoutCanvas))).toBe(300)
+  })
+
+  it('shows an expand button whenever folded and restores the saved width without resizing', () => {
+    const expand = (tree: unknown) => nodes(tree).find(node => node.props?.['aria-label'] === 'Expand conversation list')
+    const list = new Mount()
+    const autoFolded = list.render(besideCanvas)
+    expect(expand(autoFolded).props['aria-expanded']).toBe(false)
+    expand(autoFolded).props.onClick()
+    expect(drawn(list.render(besideCanvas))).toBe(300)
+    expect(expand(list.render(besideCanvas))).toBeUndefined()
+    expect(drawn(new Mount().render(besideCanvas))).toBe(300)
+
+    const manualFolded = drag(list, withoutCanvas, [40])
+    expect(expand(manualFolded).props['aria-expanded']).toBe(false)
+    expand(manualFolded).props.onClick()
+    expect(drawn(list.render(withoutCanvas))).toBe(300)
+    expect(env.setConfig).not.toHaveBeenCalled()
+  })
+
+  it('opens a temporary list without taking space from the canvas when it would be too narrow', () => {
+    const props = { canvasOpen: true, canExpandInline: vi.fn(() => false) }
+    const list = new Mount()
+    const button = (tree: unknown, label: string) => nodes(tree).find(node => node.props?.['aria-label'] === label)
+    button(list.render(props), 'Expand conversation list').props.onClick()
+    const open = list.render(props)
+    expect(props.canExpandInline).toHaveBeenCalledWith(300 - 56)
+    expect(nodes(open).find(node => node.props?.style?.width === 300).props.className).toContain('absolute')
+    expect(nodes(open).some(node => node.props?.className === 'w-14 shrink-0')).toBe(true)
+    expect(button(open, 'Expand conversation list')).toBeUndefined()
+    expect(button(open, 'Collapse conversation list')).toBeUndefined()
+    const panel = nodes(open).find(node => node.props?.style?.width === 300)
+    panel.props.onKeyDown({ key: 'Escape', stopPropagation() {} })
+    expect(drawn(list.render(props))).toBe('strip')
+
+    button(list.render(props), 'Expand conversation list').props.onClick()
+    list.render(props)
+    document.dispatchEvent(new Event('pointerdown'))
+    expect(drawn(list.render(props))).toBe('strip')
+    expect(useConversationListPrefs.getState().listFolded).toEqual({})
   })
 
   it('stays open beside the canvas once dragged open, when it is mounted again', () => {

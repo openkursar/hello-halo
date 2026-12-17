@@ -5,7 +5,7 @@
  * (the prototype only ever modeled the first one — its CMDK_ITEMS are a
  * static demo list, title-match only, no real full-text search):
  *
- * - Quick jump: instant, as-you-type title/name matching across
+ * - Quick jump: instant, as-you-type title, source and category matching across
  *   conversations (current space), tasks, digital humans, and knowledge
  *   bases — click a row, it opens immediately. Matches the prototype's
  *   grouped-by-type results and its empty-query "quick actions + recent"
@@ -21,7 +21,7 @@
  * again.
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Search, Loader2, MessageSquare, CornerDownRight, ChevronDown, Check,
   SquarePen, Bot, FolderKanban, BookOpen, Settings, SquareCheckBig
@@ -36,8 +36,12 @@ import { useTlonStore } from '@/stores/tlon.store'
 import { useSearchStore } from '@/stores/search.store'
 import { useTranslation } from '@/i18n'
 import { openSearchResultConversation } from '@/utils/conversation-navigation'
+import { requestCategoryReveal } from '../../stores/conversation-categories.store'
+import { useSidebarCandidatesStore, type SidebarSnapshot } from '../../stores/sidebar-candidates.store'
+import { useSearchSidebarSnapshot } from '../../hooks/useSidebarCandidates'
 import type { SearchResult as SearchResultItem } from '../../../shared/types/search'
-import { useQuickJumpCandidates, type QuickJumpItem, type QuickJumpType } from './useQuickJumpCandidates'
+import { matchQuickJumps, useQuickJumpCandidates, type QuickJumpItem, type QuickJumpType } from './useQuickJumpCandidates'
+import { openQuickJumpConversation } from './quick-jump-navigation'
 import { searchSession } from './search-session'
 import { trackNavigate } from '@/services/home-telemetry'
 
@@ -59,11 +63,30 @@ const TYPE_ICON: Record<QuickJumpType, typeof MessageSquare> = {
 const GROUP_ORDER: QuickJumpType[] = ['conv', 'agent', 'task', 'kb']
 
 export function SearchPanel({ isOpen, onClose }: SearchPanelProps) {
-  const inputRef = useRef<HTMLInputElement>(null)
-  const { t } = useTranslation()
-  const { navigate } = useAppStore()
+  return isOpen ? <OpenSearchPanel onClose={onClose} /> : null
+}
 
-  const { currentSpaceId, selectConversation, setCurrentSpace, loadConversations, createConversation } = useChatStore()
+const SearchWithoutSidebar = memo(function SearchWithoutSidebar({ spaceId, publish }: {
+  spaceId: string
+  publish: (snapshot?: SidebarSnapshot) => void
+}) {
+  const snapshot = useSearchSidebarSnapshot(spaceId)
+  useEffect(() => {
+    publish(snapshot)
+    return () => publish(undefined)
+  }, [publish, snapshot])
+  return null
+})
+
+function OpenSearchPanel({ onClose }: Pick<SearchPanelProps, 'onClose'>) {
+  const inputRef = useRef<HTMLInputElement>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const { t } = useTranslation()
+  const navigate = useAppStore(state => state.navigate)
+
+  const currentSpaceId = useChatStore(state => state.currentSpaceId)
+  const setCurrentSpace = useChatStore(state => state.setCurrentSpace)
+  const createConversation = useChatStore(state => state.createConversation)
   // The conversation on screen (a selected digital human's, else the regular one)
   // is what "this conversation" means for a search scope.
   const currentConversationId = useChatStore(selectActiveConversationId)
@@ -85,7 +108,6 @@ export function SearchPanel({ isOpen, onClose }: SearchPanelProps) {
     showHighlightBar
   } = useSearchStore()
 
-  const candidates = useQuickJumpCandidates()
   const spaceName = useSpaceNameResolver()
   const currentSpaceName = currentSpaceId ? spaceName(currentSpaceId) : ''
   const recentLabel = currentSpaceName ? t('Recent in {{space}}', { space: currentSpaceName }) : t('Recent')
@@ -96,62 +118,57 @@ export function SearchPanel({ isOpen, onClose }: SearchPanelProps) {
   // box — show its results/progress instead of the quick-jump layer.
   const showDeepSearch = isSearching || results !== null
 
-  // Every way the panel closes (Esc, backdrop, a pick, the highlight bar
-  // taking over) flips isOpen, so the session is closed here and nowhere else.
+  const mode = showDeepSearch ? 'none' : query.trim() ? 'all' : 'recent'
+  const sidebar = useSidebarCandidatesStore(state => mode === 'all' && currentSpaceId ? state.get(currentSpaceId) : undefined)
+  const [fallback, setFallback] = useState<SidebarSnapshot>()
+  const snapshot = sidebar ?? (fallback?.spaceId === currentSpaceId ? fallback : undefined)
+  const candidates = useQuickJumpCandidates(snapshot, mode)
+
   useEffect(() => {
-    if (!isOpen) return
     const state = useSearchStore.getState()
     searchSession.open(state.openSurface, state.searchScope, state.query)
     return () => searchSession.close()
-  }, [isOpen])
+  }, [])
 
   useEffect(() => {
-    if (!isOpen) return
     const unsubscribe = api.onSearchProgress((data: unknown) => {
       const progressData = data as { current: number; total: number; searchId: string }
       setProgress({ current: progressData.current, total: progressData.total })
     })
     return unsubscribe
-  }, [isOpen])
+  }, [setProgress])
 
   useEffect(() => {
-    if (isOpen) setTimeout(() => inputRef.current?.focus(), 30)
-  }, [isOpen])
+    const timer = setTimeout(() => inputRef.current?.focus(), 30)
+    return () => clearTimeout(timer)
+  }, [])
 
   // Esc closes. ⌘K's toggle-closed behavior lives centrally in
   // useSearchShortcuts (see its comment) so there's exactly one place
   // deciding open-vs-close instead of two listeners racing each other.
   useEffect(() => {
-    if (!isOpen) return
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape' && !e.isComposing) onClose()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [isOpen, onClose])
+  }, [onClose])
 
-  const recentConversations = useMemo(() => {
-    return candidates
-      .filter(c => c.type === 'conv')
-      .slice()
-      .sort((a, b) => new Date(b.updatedAt ?? 0).getTime() - new Date(a.updatedAt ?? 0).getTime())
-      .slice(0, 5)
-  }, [candidates])
-
-  const quickHits = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return []
-    return candidates.filter(c => c.title.toLowerCase().includes(q))
+  const recentConversations = mode === 'recent' ? candidates : []
+  const groups = useMemo(() => {
+    const hits = matchQuickJumps(candidates, query)
+    let offset = 0
+    return GROUP_ORDER.map(type => {
+      const items = hits.filter(hit => hit.type === type)
+      const group = { type, items, offset }
+      offset += items.length
+      return group
+    })
   }, [candidates, query])
+  const quickHits = useMemo(() => groups.flatMap(group => group.items), [groups])
 
-  // Hits in the order they are rendered (grouped by type), for pick ranks.
-  const displayedHits = useMemo(
-    () => GROUP_ORDER.flatMap(type => quickHits.filter(h => h.type === type)),
-    [quickHits]
-  )
-
-  const openQuickJumpItem = async (item: QuickJumpItem) => {
-    if (item.type === 'agent' && item.appId) {
+  const openQuickJumpItem = (item: QuickJumpItem) => {
+    if (item.target === 'agent') {
       trackNavigate('apps', 'search', 'search')
       navigate('apps')
       // The page keeps the tab it was left on; a digital human opens in its own tab.
@@ -160,25 +177,14 @@ export function SearchPanel({ isOpen, onClose }: SearchPanelProps) {
       onClose()
       return
     }
-    if (item.type === 'kb' && item.kbId) {
+    if (item.target === 'kb') {
       trackNavigate('tlon', 'search', 'search')
       navigate('tlon')
       useTlonStore.getState().selectKB(item.kbId)
       onClose()
       return
     }
-    if ((item.type === 'conv' || item.type === 'task') && item.conversationId && item.spaceId) {
-      if (item.spaceId !== currentSpaceId) {
-        const targetSpace = item.spaceId === 'halo-temp' && haloSpace ? haloSpace : spaces.find(s => s.id === item.spaceId)
-        if (!targetSpace) return
-        setSpaceStoreCurrentSpace(targetSpace)
-        setCurrentSpace(item.spaceId)
-        await new Promise(resolve => setTimeout(resolve, 100))
-      }
-      await loadConversations(item.spaceId)
-      await selectConversation(item.conversationId)
-      onClose()
-    }
+    if (openQuickJumpConversation(item)) onClose()
   }
 
   const runNewConversation = async () => {
@@ -273,10 +279,10 @@ export function SearchPanel({ isOpen, onClose }: SearchPanelProps) {
         setCurrentSpace(result.spaceId)
         await new Promise(resolve => setTimeout(resolve, 100))
       }
+      navigate('space')
       await openSearchResultConversation(result)
-
-      const resultsArray = results ?? []
-      showHighlightBar(searchedQuery, resultsArray, resultsArray.findIndex(r => r.messageId === result.messageId))
+      requestCategoryReveal(result.spaceId, result.conversationId)
+      showHighlightBar(searchedQuery, results ?? [], index)
       onClose()
 
       setTimeout(() => {
@@ -306,8 +312,8 @@ export function SearchPanel({ isOpen, onClose }: SearchPanelProps) {
     searchSession.pick('recent', 'conv', index + 1)
     return openQuickJumpItem(item)
   }
-  const activateHit = (item: QuickJumpItem) => {
-    searchSession.pick('quick_hit', item.type, displayedHits.indexOf(item) + 1)
+  const activateHit = (item: QuickJumpItem, index: number) => {
+    searchSession.pick('quick_hit', item.type, index + 1)
     return openQuickJumpItem(item)
   }
   const activateSearchMessages = (rank: number) => {
@@ -315,25 +321,30 @@ export function SearchPanel({ isOpen, onClose }: SearchPanelProps) {
     return handleSearch()
   }
 
-  // Flat, keyboard-navigable row list for the quick-jump layer (empty-query
-  // actions+recent, or title-match hits+the "search in messages" row).
-  // Deep-search results are mouse/Esc only, same as before this pass.
-  const rows = useMemo(() => {
-    if (showDeepSearch) return []
-    if (!query.trim()) {
-      return [
-        ...quickActions.map((a, i) => ({ key: a.key, onActivate: () => activateAction(a, i) })),
-        ...recentConversations.map((c, i) => ({ key: c.key, onActivate: () => activateRecent(c, i) })),
-      ]
+  // Keep message search first when nothing matches, even with more tasks to load.
+  const more = snapshot?.more
+  const rowCount = showDeepSearch ? 0 : mode === 'recent' ? quickActions.length + recentConversations.length
+    : quickHits.length + 1 + (more ? 1 : 0)
+  const activateSelection = () => {
+    if (mode === 'recent') {
+      const action = quickActions[selectedIndex]
+      if (action) return activateAction(action, selectedIndex)
+      const index = selectedIndex - quickActions.length
+      if (recentConversations[index]) return activateRecent(recentConversations[index], index)
+    } else if (quickHits[selectedIndex]) {
+      return activateHit(quickHits[selectedIndex], selectedIndex)
+    } else if (selectedIndex === quickHits.length) {
+      return activateSearchMessages(selectedIndex + 1)
+    } else {
+      more?.()
     }
-    return [
-      ...quickHits.map(h => ({ key: h.key, onActivate: () => activateHit(h) })),
-      { key: 'action:search-messages', onActivate: () => activateSearchMessages(quickHits.length + 1) },
-    ]
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showDeepSearch, query, quickActions, recentConversations, quickHits])
+  }
 
-  useEffect(() => { setSelectedIndex(0) }, [query, showDeepSearch])
+  useEffect(() => { setSelectedIndex(0) }, [query, showDeepSearch, currentSpaceId])
+  useEffect(() => {
+    if (selectedIndex >= rowCount && selectedIndex > 0) setSelectedIndex(Math.max(0, rowCount - 1))
+    else if (rowCount) bodyRef.current?.querySelector('[data-selected]')?.scrollIntoView({ block: 'nearest' })
+  }, [rowCount, selectedIndex])
 
   const handleQueryChange = (value: string) => {
     searchSession.noteQuery(value)
@@ -345,23 +356,17 @@ export function SearchPanel({ isOpen, onClose }: SearchPanelProps) {
   }
 
   const handleInputKeyDown = (e: React.KeyboardEvent) => {
-    if (scopeMenuOpen) return
-    if (e.key === 'ArrowDown') {
-      if (!rows.length) return
+    if (scopeMenuOpen || e.nativeEvent.isComposing) return
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!rowCount) return
       e.preventDefault()
-      setSelectedIndex(i => Math.min(i + 1, rows.length - 1))
-    } else if (e.key === 'ArrowUp') {
-      if (!rows.length) return
-      e.preventDefault()
-      setSelectedIndex(i => Math.max(i - 1, 0))
+      const step = e.key === 'ArrowDown' ? 1 : -1
+      setSelectedIndex(i => Math.max(0, Math.min(i + step, rowCount - 1)))
     } else if (e.key === 'Enter') {
       e.preventDefault()
-      if (rows.length) rows[selectedIndex]?.onActivate()
-      else activateSearchMessages(1)
+      activateSelection()
     }
   }
-
-  if (!isOpen) return null
 
   const scopeLabels: Record<SearchScope, string> = {
     conversation: t('Current conversation'),
@@ -372,6 +377,9 @@ export function SearchPanel({ isOpen, onClose }: SearchPanelProps) {
 
   return (
     <>
+      {mode === 'all' && currentSpaceId && !sidebar && (
+        <SearchWithoutSidebar key={currentSpaceId} spaceId={currentSpaceId} publish={setFallback} />
+      )}
       <div className="fixed inset-0 z-[100] bg-black/40" onClick={onClose} />
       <div className="fixed left-1/2 top-[11%] -translate-x-1/2 z-[101] w-[min(640px,92vw)] max-h-[72vh] bg-card border border-border rounded-2xl shadow-pop flex flex-col overflow-hidden">
         {/* Top bar: icon + input + scope pill */}
@@ -415,7 +423,7 @@ export function SearchPanel({ isOpen, onClose }: SearchPanelProps) {
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-2">
+        <div ref={bodyRef} className="flex-1 overflow-y-auto p-2">
           {showDeepSearch ? (
             isSearching ? (
               <div className="text-center py-8">
@@ -528,8 +536,7 @@ export function SearchPanel({ isOpen, onClose }: SearchPanelProps) {
                   {t('No quick-jump matches — try searching message content below')}
                 </div>
               ) : (
-                GROUP_ORDER.map(type => {
-                  const group = quickHits.filter(h => h.type === type)
+                groups.map(({ type, items: group, offset }) => {
                   if (!group.length) return null
                   const typeLabel: Record<QuickJumpType, string> = {
                     conv: currentSpaceName ? t('Conversations in {{space}}', { space: currentSpaceName }) : t('Conversations'),
@@ -543,16 +550,19 @@ export function SearchPanel({ isOpen, onClose }: SearchPanelProps) {
                         <span className="min-w-0 truncate" title={typeLabel[type]}>{typeLabel[type]}</span>
                         <span className="flex-shrink-0">{group.length}</span>
                       </div>
-                      {group.map(item => {
-                        const idx = quickHits.indexOf(item)
+                      {group.map((item, i) => {
+                        const idx = offset + i
+                        const note = item.target === 'team' && item.hidden ? t('Hidden · Open to restore')
+                          : item.target === 'app' && item.uninstalled ? t('Uninstalled') : null
                         return (
                           <CmdkRow
                             key={item.key}
-                            icon={TYPE_ICON[item.type]}
+                            icon={item.target === 'app' ? Bot : TYPE_ICON[item.type]}
                             title={item.title}
+                            note={note}
                             meta={item.meta}
                             selected={idx === selectedIndex}
-                            onClick={() => activateHit(item)}
+                            onClick={() => activateHit(item, idx)}
                             onMouseMove={() => setSelectedIndex(idx)}
                           />
                         )
@@ -569,6 +579,15 @@ export function SearchPanel({ isOpen, onClose }: SearchPanelProps) {
                   onClick={() => activateSearchMessages(quickHits.length + 1)}
                   onMouseMove={() => setSelectedIndex(quickHits.length)}
                 />
+                {more && (
+                  <CmdkRow
+                    icon={ChevronDown}
+                    title={t('Load more team tasks')}
+                    selected={quickHits.length + 1 === selectedIndex}
+                    onClick={() => { more(); inputRef.current?.focus() }}
+                    onMouseMove={() => setSelectedIndex(quickHits.length + 1)}
+                  />
+                )}
               </div>
             </>
           )}
@@ -589,6 +608,7 @@ function CmdkRow({
   icon: Icon,
   title,
   meta,
+  note,
   selected,
   onClick,
   onMouseMove,
@@ -596,6 +616,7 @@ function CmdkRow({
   icon: typeof MessageSquare
   title: string
   meta?: string
+  note?: string | null
   selected: boolean
   onClick: () => void
   onMouseMove: () => void
@@ -603,6 +624,7 @@ function CmdkRow({
   return (
     <button
       onClick={onClick}
+      data-selected={selected ? '' : undefined}
       onMouseMove={onMouseMove}
       className={cn(
         'w-full flex items-center gap-[11px] px-[10px] py-2 rounded-md text-left transition-colors ease-halo',
@@ -617,7 +639,12 @@ function CmdkRow({
       </span>
       <span className="flex-1 min-w-0">
         <span className="block text-[13px] truncate">{title}</span>
-        {meta && <span className="block text-[11px] text-subtle-foreground truncate mt-px">{meta}</span>}
+        {meta && (
+          <span className="block text-[11px] text-subtle-foreground mt-px sm:truncate" title={meta}>
+            {note && <span className="block sm:inline sm:mr-2 text-muted-foreground">{note}</span>}
+            <span className="block truncate sm:inline">{meta}</span>
+          </span>
+        )}
       </span>
     </button>
   )

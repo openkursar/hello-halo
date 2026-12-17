@@ -9,6 +9,8 @@ vi.mock('react', () => ({
   useEffect: (effect: any, deps: any[]) => env.runner.effect(effect, deps),
 }))
 vi.mock('../../../src/renderer/api', () => ({ api: env.api }))
+const forgetCategoryTeam = vi.hoisted(() => vi.fn())
+vi.mock('../../../src/renderer/stores/conversation-categories.store', () => ({ forgetCategoryTeam }))
 vi.mock('../../../src/renderer/stores/team-chat-pins.store', () => ({
   teamTaskKey: (team: string, epoch: string) => `team:${team}:${epoch}`,
   useTeamChatPinsStore: Object.assign((select: any) => select({ pinned: env.pinned }), { getState: () => ({ pinned: env.pinned }) }),
@@ -42,6 +44,7 @@ const emit = () => env.listeners.forEach(listener => listener({ teamId: 't', cha
 beforeEach(() => {
   vi.useFakeTimers()
   vi.spyOn(console, 'error').mockImplementation(() => {})
+  forgetCategoryTeam.mockClear()
   env.pinned = {}
   env.hidden = {}
   env.reconcile = vi.fn()
@@ -147,6 +150,12 @@ describe('team conversation metadata', () => {
     expect(runner.result.tasks).toHaveLength(150)
     expect(runner.result.cursor).toBe('150')
     expect(env.api.teamListNativeTasks.mock.calls.map(([options]: any) => options.cursor)).toEqual([undefined, '50', '100'])
+    env.api.teamListNativeTasks.mockClear()
+    env.listeners.forEach(listener => listener({ teamId: 't', changed: ['work'] }))
+    await vi.advanceTimersByTimeAsync(250); await runner.settle()
+    expect(runner.result.tasks).toHaveLength(150)
+    expect(runner.result.cursor).toBe('150')
+    expect(env.api.teamListNativeTasks).toHaveBeenCalledTimes(1)
   })
 
   it('marks rows from a work pulse in place and reads again only the tasks that started or stopped', async () => {
@@ -295,6 +304,196 @@ describe('team conversation metadata', () => {
     expect(runner.result.tasks).toHaveLength(1)
     expect(env.api.teamListNativeTasks).toHaveBeenCalledTimes(2)
     expect(env.listeners.size).toBe(1)
+  })
+})
+
+describe('team conversation references', () => {
+  it('resolves missing references once, without treating an exact result as a mine page', async () => {
+    const recent = Array.from({ length: 50 }, (_, i) => task(String(i)))
+    let requested = [...recent, task('50'), task('outside'), task('wrong'), task('unavailable')]
+    env.pinned.s = ['team:t:0', 'team:t:50', 'team:t:pin']
+    env.hidden.s = { 'team:t:hidden': { waiting: false } }
+    env.api.teamListNativeTasks.mockImplementation(async ({ epochIds, cursor }: { epochIds?: string[]; cursor?: string }) => {
+      if (epochIds) return page([task('50'), task('outside'), task('wrong', 'another'), task('unavailable', 't', 'other'), task('unsolicited'), task('pin'), task('hidden')])
+      return cursor ? page([{ ...task('50'), label: 'Updated' }]) : page(recent, 'next')
+    })
+    const runner = mount(() => useTeamConversationRows('s', true, requested)); await runner.settle()
+    expect(env.api.teamListNativeTasks.mock.calls.map(([options]: any) => options)).toEqual([
+      { spaceId: 's', scope: 'mine', limit: 50 },
+      { spaceId: 's', epochIds: ['50', 'outside', 'wrong', 'unavailable', 'pin', 'hidden'], limit: 100 },
+    ])
+    expect(runner.result.pageKeys).toEqual(new Set(recent.map(item => `team:t:${item.epochId}`)))
+    expect(runner.result.tasks).toHaveLength(54)
+    expect(runner.result.cursor).toBe('next')
+    requested = requested.toReversed().map(item => ({ ...item }))
+    runner.render(); await runner.settle()
+    expect(env.api.teamListNativeTasks).toHaveBeenCalledTimes(2)
+    runner.result.loadMore(); await runner.settle()
+    expect(runner.result.tasks).toHaveLength(54)
+    expect(runner.result.pageKeys.size).toBe(51)
+    expect(runner.result.tasks.find(item => item.epochId === '50')?.label).toBe('Updated')
+    expect(runner.result.pageKeys.has('team:t:outside')).toBe(false)
+    requested = []; env.pinned.s = []; env.hidden.s = {}
+    runner.render(); await runner.settle()
+    expect(runner.result.tasks.map(item => item.epochId)).toEqual([...recent.map(item => item.epochId), '50'])
+    expect(env.api.teamListNativeTasks).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps the page and successful batches if the middle batch fails; retries only failed references', async () => {
+    const requested = Array.from({ length: 201 }, (_, i) => task(`old-${i}`))
+    let fail = true
+    env.api.teamListNativeTasks.mockImplementation(async ({ epochIds }: { epochIds?: string[] }) => {
+      if (!epochIds) return page([task('mine')], 'next')
+      if (fail && epochIds.includes('old-100')) throw new Error('Offline')
+      return page(epochIds.map(id => task(id)))
+    })
+    const runner = mount(() => useTeamConversationRows('s', true, requested)); await runner.settle()
+    expect(runner.result).toMatchObject({ error: true, loading: false, cursor: 'next' })
+    expect(runner.result.tasks).toHaveLength(102)
+    expect(runner.result.tasks.map(row => row.epochId)).toContain('old-200')
+    expect(runner.result.pageKeys).toEqual(new Set(['team:t:mine']))
+    fail = false
+    env.api.teamListNativeTasks.mockClear()
+    runner.result.refresh(); await vi.advanceTimersByTimeAsync(250); await runner.settle()
+    expect(env.api.teamListNativeTasks.mock.calls.map(([options]: any) => options)).toEqual([
+      { spaceId: 's', limit: 50, scope: 'mine' },
+      { spaceId: 's', limit: 100, epochIds: requested.slice(100, 200).map(row => row.epochId) },
+    ])
+    expect(runner.result.tasks).toHaveLength(202)
+    expect(runner.result.error).toBe(false)
+  })
+
+  it('does not lose loaded rows, exact results or the cursor on an append failure', async () => {
+    env.api.teamListNativeTasks.mockResolvedValueOnce(page([task('new')], 'older'))
+      .mockResolvedValueOnce(page([task('old')]))
+      .mockRejectedValueOnce(new Error('Disconnected'))
+      .mockResolvedValueOnce(page([task('next')]))
+    const runner = mount(() => useTeamConversationRows('s', true, [task('old')])); await runner.settle()
+    runner.result.loadMore(); await runner.settle()
+    expect(runner.result).toMatchObject({ error: true, cursor: 'older', loading: false })
+    expect(runner.result.tasks.map(row => row.epochId)).toEqual(['old', 'new'])
+    expect(runner.result.pageKeys).toEqual(new Set(['team:t:new']))
+    runner.result.loadMore(); await runner.settle()
+    expect(runner.result.error).toBe(false)
+    expect(runner.result.pageKeys).toEqual(new Set(['team:t:new', 'team:t:next']))
+  })
+
+  it('rejects a late exact response after removing and re-adding the same key', async () => {
+    const pending = deferred<ReturnType<typeof page>>()
+    let requested = [task('old')]
+    env.api.teamListNativeTasks.mockResolvedValueOnce(page([])).mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(page([{ ...task('old'), label: 'new label' }]))
+    const runner = mount(() => useTeamConversationRows('s', true, requested)); await runner.settle()
+    requested = []; runner.render()
+    expect(runner.result.loading).toBe(false)
+    requested = [task('old')]; runner.render(); await runner.settle()
+    pending.resolve(page([task('old')]))
+    await runner.settle()
+    expect(runner.result.tasks.map(row => row.label)).toEqual(['new label'])
+    expect(runner.result.pageKeys.size).toBe(0)
+    expect(env.listeners.size).toBe(1)
+  })
+
+  it('rechecks hidden questions and refreshes only the affected team, including work and board changes', async () => {
+    env.hidden.s = { 'team:t:hidden': { waiting: false } }
+    let hidden = task('hidden')
+    env.api.teamListNativeTasks.mockImplementation(async ({ epochIds }: { epochIds?: string[] }) =>
+      epochIds ? page([hidden, task('away', 'other')]) : page([task('mine')]))
+    const runner = mount(() => useTeamConversationRows('s', true, [task('away', 'other')])); await runner.settle()
+    env.api.teamListNativeTasks.mockClear()
+    hidden = { ...hidden, waitingForMe: true }
+    emit(); await vi.advanceTimersByTimeAsync(250); await runner.settle()
+    expect(env.reconcile.mock.lastCall?.[1].get('team:t:hidden')).toBe(true)
+    const pulse = () => env.listeners.forEach(listener => listener({ teamId: 't', changed: ['work'], activeEpochIds: ['hidden'] }))
+    hidden = { ...hidden, active: true }
+    pulse(); await runner.settle()
+    expect(runner.result.tasks.find(item => item.epochId === 'hidden')?.active).toBe(true)
+    await vi.advanceTimersByTimeAsync(250); await runner.settle()
+    pulse(); await vi.advanceTimersByTimeAsync(250); await runner.settle()
+    hidden = { ...hidden, failure: { appId: 'm', activityId: 'x' } }
+    env.boardListeners.forEach(listener => listener({ teamId: 't', epochId: 'hidden', activity: { status: 'error' } }))
+    await vi.advanceTimersByTimeAsync(250); await runner.settle()
+    expect(runner.result.tasks.find(item => item.epochId === 'hidden')?.failure).toEqual(hidden.failure)
+    expect(env.api.teamListNativeTasks.mock.calls.map(([options]: any) => options.epochIds)).toEqual([undefined, ['hidden'], ['hidden'], ['hidden']])
+  })
+
+  it('keeps a task that leaves the source page only while referenced and ignores quiet work pulses', async () => {
+    const prior = task('old')
+    let requested = [prior]
+    env.api.teamListNativeTasks.mockResolvedValueOnce(page([prior]))
+      .mockResolvedValueOnce(page([task('new')])).mockResolvedValueOnce(page([prior]))
+      .mockResolvedValueOnce(page([task('new')]))
+    const runner = mount(() => useTeamConversationRows('s', true, requested)); await runner.settle()
+    expect(env.api.teamListNativeTasks).toHaveBeenCalledTimes(1)
+    emit(); await vi.advanceTimersByTimeAsync(250); await runner.settle()
+    expect(runner.result.tasks.map(row => row.epochId)).toEqual(['old', 'new'])
+    expect(runner.result.pageKeys).toEqual(new Set(['team:t:new']))
+    env.listeners.forEach(listener => listener({ teamId: 't', changed: ['status', 'work'] }))
+    await vi.advanceTimersByTimeAsync(250); await runner.settle()
+    expect(env.api.teamListNativeTasks.mock.calls.map(([options]: any) => options.epochIds)).toEqual([undefined, undefined, ['old'], undefined])
+    requested = []; runner.render(); await runner.settle()
+    expect(runner.result.tasks).toEqual([task('new')])
+  })
+
+  it('keeps the newer mine page when an older exact lookup finishes late', async () => {
+    const stale = deferred<ReturnType<typeof page>>()
+    env.api.teamListNativeTasks.mockResolvedValueOnce(page([], 'next')).mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce(page([{ ...task('old'), label: 'fresher' }]))
+    const runner = mount(() => useTeamConversationRows('s', true, [task('old')])); await runner.settle()
+    runner.result.loadMore(); await runner.settle()
+    stale.resolve(page([task('old')]))
+    await runner.settle()
+    expect(runner.result.pageKeys).toEqual(new Set(['team:t:old']))
+    expect(runner.result.tasks.map(row => row.label)).toEqual(['fresher'])
+    expect(runner.result.loading).toBe(false)
+  })
+
+  it('revokes rows on membership changes and does not forget the category without a removal', async () => {
+    const stale = deferred<ReturnType<typeof page>>()
+    env.api.teamListNativeTasks.mockResolvedValueOnce(page([task('mine')]))
+      .mockResolvedValueOnce(page([task('old')])).mockReturnValueOnce(stale.promise)
+    const runner = mount(() => useTeamConversationRows('s', true, [task('old')])); await runner.settle()
+    runner.result.refresh(); await vi.advanceTimersByTimeAsync(250); await runner.settle()
+    env.listeners.forEach(listener => listener({ teamId: 't', changed: ['members'] }))
+    await runner.settle()
+    expect(runner.result.tasks).toEqual([])
+    stale.resolve(page([task('mine')]))
+    await runner.settle(); await vi.advanceTimersByTimeAsync(250); await runner.settle()
+    expect(runner.result.tasks).toEqual([])
+    expect(runner.result.pageKeys.size).toBe(0)
+    expect(forgetCategoryTeam).not.toHaveBeenCalled()
+  })
+
+  it('rejects an old lookup if a joined team loses access before it has any rows', async () => {
+    const pending = deferred<ReturnType<typeof page>>()
+    env.api.teamListNativeTasks.mockResolvedValueOnce(page([])).mockReturnValueOnce(pending.promise)
+    const runner = mount(() => useTeamConversationRows('s', true, [task('old')])); await runner.settle()
+    env.listeners.forEach(listener => listener({ teamId: 't', changed: ['members'], team: { id: 't', hostNodeId: 'host', owningSpaceId: 'remote' } as any }))
+    pending.resolve(page([task('old')]))
+    await runner.settle()
+    expect(runner.result.tasks).toEqual([])
+    await vi.advanceTimersByTimeAsync(250); await runner.settle()
+    expect(runner.result.tasks).toEqual([])
+    expect(runner.result.loading).toBe(false)
+    expect(forgetCategoryTeam).not.toHaveBeenCalled()
+  })
+
+  it('forgets a removed team and discards both pending lookups and delayed summaries', async () => {
+    const stale = deferred<ReturnType<typeof page>>()
+    const summary = deferred<any>()
+    env.api.teamList.mockReturnValueOnce(summary.promise)
+    env.api.teamListNativeTasks.mockResolvedValueOnce(page([task('mine'), task('stay', 'other')])).mockReturnValueOnce(stale.promise)
+    const runner = mount(() => useTeamConversationRows('s', true, [task('old')])); await runner.settle()
+    env.listeners.forEach(listener => listener({ teamId: 't', removed: true }))
+    await runner.settle()
+    stale.resolve(page([task('old')]))
+    summary.resolve({ success: true, data: [{ id: 't', name: 'Deleted' }] })
+    await runner.settle()
+    expect(forgetCategoryTeam).toHaveBeenCalledWith('s', 't')
+    expect(runner.result.teams).toEqual([])
+    expect(runner.result.pageKeys).toEqual(new Set(['team:other:stay']))
+    expect(runner.result.tasks).toEqual([task('stay', 'other')])
+    expect(runner.result.loading).toBe(false)
   })
 })
 

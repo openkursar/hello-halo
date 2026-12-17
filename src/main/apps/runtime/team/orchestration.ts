@@ -66,7 +66,7 @@ const RECORD_SUMMARY_LIMIT = 200
 
 interface TeamInputRecord {
   content: string
-  teamOrigin?: Pick<TeamTriggerContext, 'kind' | 'correlationId'>
+  teamOrigin?: import('../../../../shared/types/transcript').TeamInputOrigin
   provenance?: TranscriptProvenance
 }
 
@@ -225,13 +225,9 @@ export interface Orchestration {
   /** Return the newly saved title, if the person's message named this native conversation. */
   maybeAutoNameConversation(teamId: string, epochId: string, fromHuman: boolean, message: string): string | undefined
   /**
-   * Record activity and resume an execution scope. Only a human request may reopen archived work.
-   * `ambient` is a periodic check's wake: it still runs the turn but is not activity a person
-   * would read as the work having moved, so it does not restamp the recency a list is ordered by.
-   */
-  /**
-   * `outsider`: the person is not this node's owner (a colleague reaching in, a
-   * guest). Work its owner ended by hand is picked up again only by that owner.
+   * Only a human request can reopen completed work. If the owner ended it by hand,
+   * only that owner can reopen it, not a colleague or guest (`outsider`).
+   * An `ambient` check runs without moving the conversation up the list.
    */
   noteEpochTurn(teamId: string, epochId: string, fromHuman?: boolean, options?: { ambient?: boolean; outsider?: boolean }): boolean
   closeEpochResources(teamId: string, epochId: string, options?: { disposing?: boolean }): Promise<void>
@@ -320,6 +316,7 @@ export interface Orchestration {
 }
 
 export interface OrchestrationDeps {
+  localInputAuthor?: () => import('../../../../shared/types/transcript').TeamInputAuthor
   recordLateActivity?: (input: PostActivityInput) => void
   onWorkChanged?: (teamId: string, epochId: string) => void
   hasPendingTurnReports?: (teamId: string, epochId: string) => boolean
@@ -1049,7 +1046,10 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
   function recordDelivery({ envelope, trigger }: TeamDelivery, content: string): TeamInputRecord {
     const record: TeamInputRecord = {
       content,
-      teamOrigin: { kind: trigger.kind, correlationId: trigger.correlationId },
+      teamOrigin: {
+        kind: trigger.kind, correlationId: trigger.correlationId,
+        ...(trigger.kind === 'human_message' && !trigger.origin ? { author: deps.localInputAuthor?.() } : {}),
+      },
     }
     if (!trigger.kind || trigger.kind === 'human_message') return record
     const summary = envelope.body.split('\n').find((line) => line.trim())

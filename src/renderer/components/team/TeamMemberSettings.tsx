@@ -262,9 +262,9 @@ function MemberChecks({ teamId, checks }: { teamId: string; checks: TeamCheckVie
             {/* A check whose target cannot be reached must not read as alive. */}
             {!check.reachable && (
               <p className="mt-0.5 text-xs text-muted-foreground">
-                {t('Not running: {{owner}}’s computer is offline', {
-                  owner: check.targetOwner || t('its owner'),
-                })}
+                {check.targetOwner
+                  ? t('Not running: {{owner}}’s computer is offline', { owner: check.targetOwner })
+                  : t('Not running: its owner’s computer is offline')}
               </p>
             )}
           </div>

@@ -160,6 +160,10 @@ describe('a reminder coming due', () => {
     expect(readReminderTurn(turn)).toEqual({ message: 'Stand up and stretch.' })
     expect(readReminderTurn(`<msg-sender id="u-1" name="Li" />\n${turn}`)).toEqual({ message: 'Stand up and stretch.' })
     expect(readReminderTurn('Remind me every 10 minutes to stand up')).toBeNull()
+    expect(readReminderTurn('[Reminder you set in this conversation')).toBeNull()
+    expect(readReminderTurn('[Reminder you set in this conversation]\n\nAn example')).toBeNull()
+    expect(readReminderTurn(turn.split(']\n\n')[0])).toBeNull()
+    expect(readReminderTurn(renderReminderTurn(reminder, NOW, NOW + 10 * MIN, 3))).toEqual({ message: reminder.message })
   })
 })
 

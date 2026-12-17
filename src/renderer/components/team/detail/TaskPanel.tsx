@@ -2,10 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, RefreshCw } from 'lucide-react'
 import type { TeamConversation, TeamDetail } from '../../../../shared/apps/team-types'
 import type { TeamTaskViewMemory } from '../../../services/canvas-lifecycle'
-import { useConfirmDialog } from '../../../hooks/useConfirmDialog'
 import { useTranslation } from '../../../i18n'
 import { useCollabMemberViewStore } from '../../../stores/collab-member-view.store'
-import { useTeamStore } from '../../../stores/team.store'
 import { useTeamViewPrefsStore } from '../../../stores/team-view-prefs.store'
 import { navigateToConversation } from '../../../utils/conversation-navigation'
 import { openTeamConversation } from '../../../utils/team-conversation-navigation'
@@ -18,7 +16,7 @@ import { useTaskBoard } from '../workbench/useTaskBoard'
 import { CollaborationRecord } from './CollaborationRecord'
 import { useHeldDecisions } from './DecisionCard'
 import { PanelBar, PanelClose } from './PanelBar'
-import { asksUser, isTeamWork } from './status'
+import { useEndTask } from './useEndTask'
 import { imChannelName, PANEL_ACTION, taskTitle } from './task-ui'
 import { TaskBody, useTaskOverview } from './TaskBody'
 
@@ -121,14 +119,16 @@ export function TaskPanel({ detail: teamDetail, task, taskSpaceId, docked, memor
     if (!taskSpaceId) return
     openTeamConversation(taskSpaceId, { teamId: detail.team.id, epochId: task.epochId, teamName: detail.team.name, label: task.label })
   }
-  const endTask = useEndTask(detail.team.id, task.epochId, task.createdByMe ? undefined : task.startedBy, overview.stateKey === 'waiting_member' || overview.stateKey === 'waiting_user' || asksUser(detail, task))
-  // Team work that is not running, waiting on others included, can be closed by hand, on the team's host only.
-  // A plain chat has nothing to stop, and an IM chat cannot be picked up again after ending: its next message
-  // starts a new session.
-  const canEnd = detail.team.hostNodeId == null && isTeamWork(task) && task.kind !== 'im' && overview.stateKey !== 'done' && overview.stateKey !== 'running'
-  const action = task.kind === 'im'
-    ? <p className="min-w-0 truncate text-right text-xs text-faint-foreground">{t('Reply in {{channel}}', { channel: imChannelName(task, t) })}</p>
-    : <button onClick={openConversation} disabled={!taskSpaceId} className={PANEL_ACTION}>{t('Open conversation')}<span aria-hidden="true">↗</span></button>
+  const endTask = useEndTask(detail, task, overview.stateKey)
+  const actions = <div className="flex min-w-0 items-center gap-4">
+    {task.kind === 'im'
+      ? <p className="min-w-0 truncate text-right text-xs text-faint-foreground">{t('Reply in {{channel}}', { channel: imChannelName(task, t) })}</p>
+      : <>
+        {endTask.button}
+        <button onClick={openConversation} disabled={!taskSpaceId} className={PANEL_ACTION}>{t('Open conversation')}<span aria-hidden="true">↗</span></button>
+      </>}
+    {docked && <PanelClose onClose={onClose} />}
+  </div>
   const title = taskTitle(detail, task, t)
 
   if (record) return <CollaborationRecord detail={detail} task={task} data={data} member={record.member ? detail.roster.find(member => member.appId === record.member) : undefined}
@@ -141,19 +141,16 @@ export function TaskPanel({ detail: teamDetail, task, taskSpaceId, docked, memor
   }
 
   return <div className="flex h-full min-h-0 flex-col">
-    {!docked && <PanelBar docked={docked} onBack={onClose} onClose={onClose}>{action}</PanelBar>}
+    {!docked && <PanelBar docked={docked} onBack={onClose} onClose={onClose}>{actions}</PanelBar>}
     <div onScroll={docked ? event => onScroll(event.currentTarget.scrollTop) : undefined} className={`relative min-h-0 flex-1 overflow-y-auto ${docked && stuck ? '[--page-sticky-top:3rem]' : ''}`}>
       {docked && <div className="sticky top-0 z-10 h-0">
         <div className={`absolute inset-x-0 top-0 flex h-12 items-center gap-2 border-b border-border-soft bg-background pl-5 pr-3 transition-[opacity,visibility] duration-150 sm:pl-6 ${stuck ? 'visible opacity-100' : 'invisible opacity-0'}`}>
           <p title={title} className="min-w-0 flex-1 truncate text-[13.5px] font-medium">{title}</p>
-          {action}
-          <PanelClose onClose={onClose} />
+          {actions}
         </div>
       </div>}
       <div className={`px-5 pb-12 sm:px-6 ${docked ? 'pt-4' : 'pt-1'}`}>
-        {endTask.failed && <div role="alert" className="mb-3 flex items-start gap-2 rounded-xl bg-destructive/5 p-3 text-xs text-destructive">
-          <AlertCircle size={15} className="shrink-0" /><span className="flex-1">{t('Could not end this task. Try again.')}</span>
-        </div>}
+        {endTask.error}
         {data.failed && <div role="alert" className="mb-3 flex items-start gap-2 rounded-xl bg-destructive/5 p-3 text-xs text-destructive">
           <AlertCircle size={15} className="shrink-0" /><span className="flex-1">{t('Could not load conversation history.')}</span>
           <button onClick={data.retry} className="inline-flex shrink-0 items-center gap-1 rounded hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><RefreshCw size={12} />{t('Retry')}</button>
@@ -162,42 +159,12 @@ export function TaskPanel({ detail: teamDetail, task, taskSpaceId, docked, memor
         <div ref={titleRowRef} className="flex items-start gap-3">
           <h2 title={title} className="line-clamp-2 min-w-0 flex-1 break-words py-[3px] text-[18px] font-semibold leading-[1.45] tracking-[-0.01em]">{title}</h2>
           {detail.team.ephemeral && <KeepTeam team={detail.team} />}
-          {docked && <div className="-mr-2 flex shrink-0 items-center gap-1">{action}<PanelClose onClose={onClose} /></div>}
+          {docked && <div className="-mr-2 flex shrink-0 items-center">{actions}</div>}
         </div>
         <TaskBody detail={detail} task={task} taskSpaceId={taskSpaceId} data={data} overview={overview} held={held} open={open} setOpen={setOpen}
-          onOpenMember={openMember} onOpenAll={openAll} onOpenExchange={id => showActivity(id, Date.now())} onContinue={task.kind === 'im' || !taskSpaceId ? undefined : openConversation}
-          onEnd={canEnd ? endTask.end : undefined} />
+          onOpenMember={openMember} onOpenAll={openAll} onOpenExchange={id => showActivity(id, Date.now())} onContinue={task.kind === 'im' || !taskSpaceId ? undefined : openConversation} />
       </div>
     </div>
-    {endTask.DialogComponent}
+    {endTask.dialog}
   </div>
-}
-
-/** Closes unfinished work for good: members stop, the record stays, and a new message from a person picks it up again. */
-function useEndTask(teamId: string, epochId: string, startedBy: string | undefined, waitingOnOthers: boolean) {
-  const { t } = useTranslation()
-  const ending = useRef(false)
-  const [failed, setFailed] = useState(false)
-  const { showConfirm, DialogComponent } = useConfirmDialog()
-  const end = async () => {
-    if (ending.current) return
-    const message = startedBy
-      ? t('{{name}} started this task and will see that you ended it. Members will stop working on it. Its outputs and record are kept, and sending it a new message picks it up again.', { name: startedBy })
-      : t('Members will stop working on it. Its outputs and record are kept, and sending it a new message picks it up again.')
-    const confirmed = await showConfirm({
-      title: t('End this task?'),
-      // Every question still open on the task, yours included, is withdrawn on ending it.
-      message: waitingOnOthers ? `${message} ${t('Confirmations still waiting on someone are withdrawn.')}` : message,
-      confirmLabel: t('End task'),
-      cancelLabel: t('Cancel'),
-      variant: 'danger',
-    })
-    if (!confirmed) return
-    ending.current = true
-    setFailed(false)
-    const ok = await useTeamStore.getState().archiveConversation(teamId, epochId)
-    ending.current = false
-    setFailed(!ok)
-  }
-  return { end: () => void end(), failed, DialogComponent }
 }

@@ -9,6 +9,18 @@ description:
 paths:
   - src/main/services/conversation.service.ts
   - src/renderer/components/chat/ConversationList.tsx
+  - src/renderer/components/chat/CategoryDialog.tsx
+  - src/renderer/components/chat/CategoryMenu.tsx
+  - src/renderer/components/chat/CategoryRows.tsx
+  - src/renderer/components/chat/useCategoryActions.ts
+  - src/renderer/components/chat/useRowMenu.ts
+  - src/renderer/components/chat/conversation-category-model.ts
+  - src/renderer/components/chat/conversation-list-reveal.ts
+  - src/renderer/components/chat/conversation-list-window.ts
+  - src/renderer/hooks/useCategoryIdentity.ts
+  - src/renderer/hooks/useSidebarCandidates.ts
+  - src/renderer/stores/conversation-categories.store.ts
+  - src/renderer/stores/sidebar-candidates.store.ts
   - src/renderer/stores/conversation-list-prefs.store.ts
   - src/renderer/stores/chat.store.ts
   - src/renderer/stores/app-chat-sessions.ts

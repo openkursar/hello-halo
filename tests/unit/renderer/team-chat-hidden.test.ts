@@ -40,8 +40,8 @@ describe('removed team tasks', () => {
 
 describe('team task hover card', () => {
   const task: any = { teamName: 'Crew', label: 'Plan', lastActivityAt: Date.now() }
-  it('names the team and shows provenance only for tasks others started', () => {
-    expect(teamTaskHoverCard(task, t)).toMatchObject({ label: 'Plan', owner: 'Crew', note: undefined })
+  it('shows provenance only for tasks others started', () => {
+    expect(teamTaskHoverCard(task, t)).toMatchObject({ label: 'Plan', note: undefined })
     expect(teamTaskHoverCard({ ...task, startedBy: 'Ann' }, t).note).toBe('Started by Ann')
   })
   it('falls back to the new-task label', () => {

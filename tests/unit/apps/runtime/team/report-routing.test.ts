@@ -139,16 +139,17 @@ describe('report routing (§5.3)', () => {
     expect(entries[0].content.source).not.toHaveProperty('memberName')
   })
 
-  it('a team member waiting on a person notifies even when its own notifications are off', async () => {
-    const { store } = makeStore()
+  it('keeps a muted member’s question in the activity list without a desktop notification', async () => {
+    const { store, entries } = makeStore()
     const quiet = { appId: 'app-researcher', appName: 'Researcher', runId: 'chat', sessionKey: 'app-chat:app-researcher:team:team-1', teamContext: TRIGGER, notificationLevel: 'none' as const }
     await getReportHandler(quiet, store)({ type: 'milestone', message: 'Halfway' })
     expect(notifyAppEvent).not.toHaveBeenCalled()
     await getReportHandler(quiet, store)({ type: 'escalation', message: 'Skip or wait?' })
-    expect(notifyAppEvent).toHaveBeenCalledTimes(1)
+    expect(entries.some(entry => entry.type === 'escalation')).toBe(true)
+    expect(notifyAppEvent).not.toHaveBeenCalled()
     const { teamContext: _team, ...solo } = quiet
     await getReportHandler({ ...solo, sessionKey: 'app-chat:app-researcher' }, store)({ type: 'escalation', message: 'Skip or wait?' })
-    expect(notifyAppEvent).toHaveBeenCalledTimes(1)
+    expect(notifyAppEvent).not.toHaveBeenCalled()
   })
 
   it('team escalation → tagged entry written AND captured as report_escalation', async () => {

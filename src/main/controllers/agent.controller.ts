@@ -22,8 +22,7 @@ import { analytics } from '../services/analytics/analytics.service'
 import { isReasoningEffortLevel } from '../../shared/constants/reasoning-effort'
 import { PROJECT_ANSWER_DESKTOP_ONLY } from '../../shared/constants/agent-errors'
 import type { AgentInjectRequest, AgentInjectResult, AgentSendRequest } from '../../shared/types/agent-send'
-import { isImageAttachmentInput } from '../../shared/types/image-attachment'
-import { parseCanvasContext, parseTurnReferences } from './chat-turn-input'
+import { parseCanvasContext, parseLiveImages, parseTurnReferences } from './chat-turn-input'
 
 export interface ControllerResponse<T = unknown> {
   success: boolean
@@ -98,11 +97,12 @@ export function injectMessage(body: unknown, requester?: 'desktop-owner'): Contr
   const fields = (body && typeof body === 'object' ? body : {}) as Partial<Record<keyof AgentInjectRequest, unknown>>
   const references = parseTurnReferences(fields.references)
   if (!references.ok) return { success: false, error: references.error }
-  if (fields.images !== undefined && (!Array.isArray(fields.images) || !fields.images.every(isImageAttachmentInput))) {
-    console.warn('[Agent] Image injection refused: invalid image attachments')
-    return { success: false, error: 'Invalid image attachments', data: { retryable: false } }
+  const parsed = parseLiveImages(fields.images)
+  if (!parsed.ok) {
+    console.warn('[Agent] Image injection refused:', parsed.error)
+    return { success: false, error: parsed.error, data: { retryable: false } }
   }
-  const images = Array.isArray(fields.images) && fields.images.length ? fields.images.filter(isImageAttachmentInput) : undefined
+  const { images } = parsed
   const message = typeof fields.message === 'string' ? fields.message : ''
   if (typeof fields.conversationId !== 'string' || !fields.conversationId || (!message.trim() && !references.references && !images)) {
     return { success: false, error: 'Missing required fields: conversationId, message' }

@@ -8,7 +8,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
-export type ConversationSection = 'pinned' | 'teams' | 'digital-humans' | 'conversations'
+export type ConversationSection = 'pinned' | 'categories' | 'teams' | 'digital-humans' | 'conversations'
 
 /** Panes whose height the user can drag: pinned, which stays above the scrolling list. */
 export type ResizablePane = 'pinned'
@@ -23,6 +23,7 @@ export type ConversationListLayout = 'with-canvas' | 'without-canvas'
  */
 const DEFAULT_SECTION_OPEN: Record<ConversationSection, boolean> = {
   pinned: true,
+  categories: true,
   teams: true,
   'digital-humans': false,
   conversations: true,

@@ -189,6 +189,10 @@ export function commentCard(window: Page, name: string | RegExp): Locator {
  */
 export async function commentOnWord(window: Page, line: Locator, word: string, note: string): Promise<void> {
   await doubleClickWord(window, line, word)
+  await commentOnSelection(window, note)
+}
+
+export async function commentOnSelection(window: Page, note: string): Promise<void> {
   await selectionBar(window).getByRole('button', { name: 'Comment' }).click()
   const box = window.getByRole('textbox', { name: 'Comment' })
   await expect(box).toBeFocused()

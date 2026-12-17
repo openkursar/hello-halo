@@ -431,6 +431,17 @@ class ReferencePlugin {
     offerSelection(this, {
       draft,
       rect: { left: head.left, right: head.left, top: start?.top ?? head.top, bottom: end?.bottom ?? head.bottom },
+      measureAfterScroll: target => {
+        if (this.destroyed || !view.dom.isConnected || !selection.eq(view.state.selection.main)) return null
+        const point = view.coordsAtPos(selection.head)
+        if (!point || point.bottom <= 0 || point.top >= window.innerHeight) return null
+        if (target instanceof Element && target.contains(view.dom)) {
+          const box = target.getBoundingClientRect()
+          if (point.bottom <= box.top || point.top >= box.bottom) return null
+        }
+        return { left: point.left, right: point.left, top: view.coordsAtPos(selection.from)?.top ?? point.top,
+          bottom: view.coordsAtPos(selection.to)?.bottom ?? point.bottom }
+      },
       collapse,
       refocus: () => {
         if (!this.destroyed) view.focus()

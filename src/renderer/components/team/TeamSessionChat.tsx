@@ -21,6 +21,7 @@ import { injectTeamSessionMessage } from './session-input'
 import { useWaitingAfterTurn, WaitingAfterTurnPanel, type TurnServesOther } from './WaitingAfterTurn'
 import { mergeArrivingMessages, withoutLiveInputs, withStoppedInputs } from '../../utils/live-inputs'
 import { usePeopleViewStore } from '../../stores/people-view.store'
+import { useNotificationStore } from '../../stores/notification.store'
 import { useChatStore } from '../../stores/chat.store'
 import { useAppsStore } from '../../stores/apps.store'
 import { useSelectionAcceptsImages } from '../../hooks/useSelectionAcceptsImages'
@@ -81,8 +82,8 @@ export interface TeamSessionChatProps {
   composerAdjacentSlot?: React.ReactNode
   /** Label above each reply, naming the digital human that wrote it. */
   senderName?: string
-  /** Who wrote the user messages, when it is not the reader (another person's member). */
-  authorName?: string
+  /** Plain inputs in a remote transcript are not the viewer's own. */
+  remoteInputs?: boolean
   /**
    * Draft mode: when `epochId` is null, this lazily creates the conversation on
    * the FIRST send and returns its epoch id — so the user lands on a ready input
@@ -102,7 +103,7 @@ type LoadState = 'loading' | 'loaded' | 'error' | 'empty'
 
 export function TeamSessionChat({
   appId, spaceId, teamId, epochId, isRemote, ownerName, reachability = 'online',
-  readonly = false, readonlyMessage, readonlyAction, placeholder, emptyTitle, emptyHint, emptyContent, emptyCentered = false, topSlot, aboveInput, composerAdjacentSlot, senderName, authorName, ensureEpochId, toolbarSlot, renderMessages, renderAfterStreaming, isBackgroundTurn, draftKey,
+  readonly = false, readonlyMessage, readonlyAction, placeholder, emptyTitle, emptyHint, emptyContent, emptyCentered = false, topSlot, aboveInput, composerAdjacentSlot, senderName, remoteInputs, ensureEpochId, toolbarSlot, renderMessages, renderAfterStreaming, isBackgroundTurn, draftKey,
 }: TeamSessionChatProps) {
   const { t } = useTranslation()
   // Named outside the sentences it fills, so the string extractor finds it.
@@ -153,13 +154,15 @@ export function TeamSessionChat({
     pendingQuestion, error, errorType, textBlockVersion, apiRetry, liveInputs,
   } = session
 
-  const quietMessages = isGenerating ? withoutLiveInputs(messages, liveInputs ?? []) : messages
+  const quietMessages = useMemo(() => isGenerating && liveInputs?.length ? withoutLiveInputs(messages, liveInputs) : messages,
+    [isGenerating, messages, liveInputs])
   const backgroundTurn = isBackgroundTurn?.(quietMessages) ?? false
   // A turn this view does not stream shows only what the owner added to it.
   const ownAdditions = useMemo(() => (liveInputs ?? [])
     .filter(({ message }) => message.source === 'injection')
     .map(({ message }) => ({ message, textBlockVersion: 0, textOffset: 0 })), [liveInputs])
-  const visibleMessages = backgroundTurn && isGenerating ? withoutLiveInputs(messages, ownAdditions) : quietMessages
+  const visibleMessages = useMemo(() => backgroundTurn && isGenerating ? withoutLiveInputs(messages, ownAdditions) : quietMessages,
+    [backgroundTurn, isGenerating, messages, ownAdditions, quietMessages])
   const latestReply = visibleMessages.findLastIndex(message => message.role === 'assistant')
   const lastAssistant = latestReply >= 0 ? visibleMessages[latestReply] : undefined
   const unfinished = isUnfinishedReply(error)
@@ -294,9 +297,9 @@ export function TeamSessionChat({
         setOwnerUnreachable(false)
         const batch = (res.data as Message[]) ?? []
         const seqOf = (m: Message): number | undefined => (m as { seq?: number }).seq
-        const maxSeq = batch.reduce((hi, m) => Math.max(hi, seqOf(m) ?? 0), cursor)
+        const maxSeq = batch.reduce((hi, m) => Math.max(hi, seqOf(m) ?? 0), 0)
         if (incremental) {
-          if (batch.length > 0) setMessages(prev => mergeTeamSessionHistory(prev, batch))
+          setMessages(prev => mergeTeamSessionHistory(prev, batch))
           seqCursorRef.current = maxSeq
           setLoadState('loaded')
         } else if (draftCommit && batch.length === 0) {
@@ -509,22 +512,15 @@ export function TeamSessionChat({
   // The owner's words behind a turn serving someone else: sent now, waiting in
   // the runtime's mailbox for that turn to end, shown below it until their own
   // turn records them.
-  const waitingAfter = useWaitingAfterTurn({ appId, conversationId, messages, isGenerating, enabled: !isRemote && !readonly && !!epochId })
+  const waitingAfter = useWaitingAfterTurn({ appId, conversationId, messages, isGenerating, turnStartedAt: session.turnStartedAt, enabled: !isRemote && !readonly && !!epochId })
   const sendBehindTurn = useCallback(async (content: string, images: ImageAttachment[] | undefined, references: ContentReference[] | undefined, servesOther: TurnServesOther | undefined) => {
     if (!epochId) return false
-    const item = waitingAfter.add(content, servesOther)
-    const teamContext = { teamId, epochId, correlationId: `user-${Date.now()}`, fromAppId: null, wait: false }
-    try {
-      const res = await api.appChatSend({ appId, spaceId, message: content, images, conversationId, teamContext, ...(references?.length ? { references } : {}) })
-      if (res.success) return true
-      waitingAfter.remove(item.key)
-      useChatStore.getState().setSessionError(conversationId, String(res.error || t('Failed to send message')))
-    } catch (err) {
-      waitingAfter.remove(item.key)
-      useChatStore.getState().setSessionError(conversationId, String((err as Error).message || t('Failed to send message')))
-    }
-    return false
-  }, [appId, spaceId, teamId, epochId, conversationId, waitingAfter.add, waitingAfter.remove, t])
+    const sentAt = Date.now()
+    const res = await api.appChatSend({ appId, spaceId, message: content, images, conversationId, ...(references?.length ? { references } : {}) })
+    if (!res.success) throw new Error(res.error || t('Failed to send message'))
+    waitingAfter.add({ content, at: sentAt, servesOther, correlationId: res.data?.correlationId, hasImages: !!images?.length })
+    return true
+  }, [appId, spaceId, epochId, conversationId, waitingAfter.add, t])
 
   const handleInject = useCallback(async (content: string, references?: ContentReference[], images?: ImageAttachment[]) => {
     if (isRemote || readonly || !epochId) return false
@@ -535,8 +531,10 @@ export function TeamSessionChat({
         servesOther => sendBehindTurn(content, images, references?.length ? references : undefined, servesOther)
       )
     } catch (error) {
-      useChatStore.getState().setSessionError(conversationId,
-        error instanceof Error ? error.message : t('Failed to add message'))
+      console.warn('[TeamSessionChat] Addition rejected', { conversationId })
+      const title = t('Failed to add message')
+      const body = error instanceof Error && error.message !== title ? error.message : undefined
+      useNotificationStore.getState().show({ title, body, variant: 'warning', duration: 8000 })
       return false
     }
   }, [appId, conversationId, epochId, isRemote, readonly, handleSend, sendBehindTurn, t])
@@ -606,7 +604,7 @@ export function TeamSessionChat({
     apiRetry={apiRetry}
     onStop={handleStop}
     senderName={senderName}
-    authorName={authorName}
+    remoteInputs={remoteInputs}
   />
 
   const showEmpty = loadState === 'empty' && !epochId && !hasStreaming && !showRelayedTranscript
@@ -670,13 +668,13 @@ export function TeamSessionChat({
             {(loadState !== 'error' || messages.length > 0) && (renderMessages ? renderMessages(visibleMessages, hasStreaming ? thoughts : [], endedReply?.id) : visibleMessages.map((message, index) => (
               <div key={message.clientKey ?? message.id} className={transcriptRowClass(message)}>
                 {showsTimeLabel(message, previousDrawn(visibleMessages, index)) && <TranscriptTimeLabel timestamp={message.timestamp} />}
-                <MessageRow message={message} hideBrowserLiveView hideTerminalOpen senderName={senderName} authorName={authorName} actionsOnHover={index !== latestReply}
+                <MessageRow message={message} hideBrowserLiveView hideTerminalOpen senderName={senderName} remoteInputs={remoteInputs} actionsOnHover={index !== latestReply}
                   endingShownBelow={message === endedReply} streamedThoughts={message.id === latestReplyId ? streamedThoughts : undefined} />
               </div>
             )))}
 
             {(hasStreaming || hasLiveInputs || showRelayedTranscript || pendingQuestion) && <div className="mt-4">{readonlyQuestion ?? (backgroundTurn
-              ? (pendingQuestion || hasLiveInputs) && <StreamingSection streamingContent="" isStreaming={false} thoughts={[]} isThinking={false} textBlockVersion={0} liveInputs={hasLiveInputs ? ownAdditions : undefined} showBrowserViewButton={false} pendingQuestion={pendingQuestion} onAnswerQuestion={handleAnswerQuestion} senderName={senderName} authorName={authorName} />
+              ? (pendingQuestion || hasLiveInputs) && <StreamingSection streamingContent="" isStreaming={false} thoughts={[]} isThinking={false} textBlockVersion={0} liveInputs={hasLiveInputs ? ownAdditions : undefined} showBrowserViewButton={false} pendingQuestion={pendingQuestion} onAnswerQuestion={handleAnswerQuestion} senderName={senderName} remoteInputs={remoteInputs} />
               : streamingSection)}</div>}
             {hasStreaming && renderAfterStreaming?.(thoughts)}
             {waitingAfter.waiting.length > 0 && <div className="pb-4"><WaitingAfterTurnPanel waiting={waitingAfter.waiting} onWithdraw={waitingAfter.withdraw} /></div>}
@@ -752,7 +750,7 @@ export function TeamSessionChat({
           {aboveInput}
           <InputArea
             key={inputIdentity.current.key}
-            draftKey={draftKey}
+            draftKey={draftKey ?? inputIdentity.current.key}
             referenceKey={referenceScope?.conversationId}
             toolbarSlot={toolbarSlot}
             hideToolsetControls

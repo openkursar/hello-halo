@@ -7,7 +7,8 @@
  * Shared across: MessageList (space and digital-human chat), ImChatView, SessionDetailView.
  */
 
-import { memo, useMemo, type ReactNode } from 'react'
+import { createContext, memo, useContext, useMemo, type ReactNode } from 'react'
+import { useTranslation } from '../../i18n'
 import { MessageItem } from './MessageItem'
 import { CollapsedThoughtProcess, LazyCollapsedThoughtProcess } from './CollapsedThoughtProcess'
 import { InjectionAnnotation } from './InjectionAnnotation'
@@ -24,6 +25,8 @@ import { ContinuityNotice, isContinuityNotice } from './ContinuityNotice'
 import { ReplyEndingNote } from './ReplyEndingNote'
 import type { Message, Thought } from '../../types'
 import { ReminderRunLine } from '../apps/ConversationReminders'
+
+export const TeamInputViewer = createContext<string | undefined>(undefined)
 
 export interface MessageRowProps {
   afterThoughts?: ReactNode
@@ -92,12 +95,8 @@ export interface MessageRowProps {
    */
   senderName?: string
 
-  /**
-   * The person who wrote this transcript's user messages, when that is not the
-   * reader (someone else's digital human). Their messages move to the left under
-   * this name, so the right side always means the reader.
-   */
-  authorName?: string
+  /** Align inputs from a remote transcript on the left without guessing their author. */
+  remoteInputs?: boolean
 
   /** The chat shows how this reply ended right below it (the notice after a stop), so the reply's own note steps aside. */
   endingShownBelow?: boolean
@@ -126,10 +125,12 @@ export const MessageRow = memo(function MessageRow({
   actionsOnHover = false,
   className = '',
   senderName,
-  authorName,
+  remoteInputs,
   endingShownBelow = false,
   reminderRun = false,
 }: MessageRowProps) {
+  const viewerNodeId = useContext(TeamInputViewer)
+  const { t } = useTranslation()
   const hasInlineThoughts = Array.isArray(message.thoughts) && message.thoughts.length > 0
   const processThoughts = useMemo(() => hasInlineThoughts && arrivals?.length
     ? mergeArrivalThoughts(message.thoughts as Thought[], arrivals.map(toArrivalThought))
@@ -181,11 +182,13 @@ export const MessageRow = memo(function MessageRow({
 
   const hasSeparatedThoughts = message.thoughts === null && !!message.thoughtsSummary
 
-  // Sender label — plain text, always the topmost element of the row (above
-  // thoughts, above the bubble): the reply's sender, or another person's name.
-  const fromOther = message.role === 'user' && !!authorName
+  // Old remote rows have a transcript location, not a verified author.
+  const author = message.metadata?.teamInputAuthor
+  const pendingOwnInput = message.id.startsWith('pending-user-')
+  const fromOther = message.role === 'user' && !pendingOwnInput && (author && viewerNodeId
+    ? author.nodeId !== viewerNodeId : !!remoteInputs)
   const senderLabel = message.role !== 'assistant'
-    ? fromOther ? <div className="mb-2 text-sm font-semibold text-foreground">{authorName}</div> : null
+    ? fromOther ? <div className="mb-2 text-sm font-semibold text-foreground">{author?.displayName || t('From a remote conversation')}</div> : null
     : openersLine ? openersLine
     : openers?.length ? <ReplyOpeners senderName={senderName} openers={openers} reveal={openerReveal} />
     : senderName ? <div className="mb-2 text-sm font-semibold text-foreground">{senderName}</div>

@@ -22,7 +22,7 @@ import type { NoteTurnEndedInput } from './turn-report'
 import type { TeamChecks } from './checks'
 import type { BoardDigest } from './board-digest'
 import type { BoardArchive } from './board-archive'
-import type { Orchestration, OrchestrationSessionDeps } from './orchestration'
+import type { Orchestration, OrchestrationDeps, OrchestrationSessionDeps } from './orchestration'
 import type { MessageBus, TurnCompletion, CircuitLimits, TeamDeliveryHooks } from './message-bus'
 import type { Blackboard, BlackboardWriteRecord } from './blackboard'
 import type { TeamPromptContext } from './team-prompt'
@@ -164,6 +164,8 @@ async function resolveImRoute(
 }
 
 export interface TeamRuntime {
+  /** Release work observers and pending notices before the team store closes. */
+  dispose?(): void
   /** Includes queued deliveries, pending reports and member-private descendants. */
   hasPendingWork(teamId: string, epochId: string): boolean
   onWorkChanged: Event<{ teamId: string; epochId: string }>
@@ -226,6 +228,8 @@ export interface TeamRuntime {
    * announce AFTER the ledger write, never before.
    */
   noteMemberStatusChanged(teamId: string, appId?: string): void
+  /** Recheck local handoffs after remote exchanges land; a snapshot has no epoch list. */
+  reconcileHeldAnswers(teamId: string, epochIds?: ReadonlySet<string>): void
   /**
    * A member's team-channel turn began on this machine. Opens the window its
    * acts are counted in, so the turn-end report can tell "filed nothing" apart
@@ -326,6 +330,7 @@ export interface TeamRuntime {
 }
 
 export interface CreateTeamRuntimeDeps {
+  localInputAuthor?: OrchestrationDeps['localInputAuthor']
   store: TeamStore
   session?: OrchestrationSessionDeps
   circuitOverrides?: Partial<CircuitLimits>
@@ -530,6 +535,7 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     store,
     bus,
     session,
+    localInputAuthor: deps.localInputAuthor,
     recordLateActivity: input => { board?.postActivity(input) },
     turnTimeoutMs: deps.turnTimeoutMs,
     maxConcurrentTurns: deps.maxConcurrentTurns,
@@ -636,8 +642,14 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
       sink: deps.taskEndNotice,
       // A person's own turn in the task is watched too, not only the bus's.
       isWorking: (teamId, epochId) => hasPendingWork(teamId, epochId) || orchestration!.getActiveEpochIds(teamId).has(epochId),
-      isWaitingOnPerson: (teamId, epochId) =>
-        listWorkMembers(store, teamId, epochId).some(member => deps.hasPendingEscalation?.(member.appId, teamId, epochId) === true),
+      isWaitingOnPerson: (teamId, epochId) => {
+        const members = listWorkMembers(store, teamId, epochId)
+        if (members.some(member => deps.hasPendingEscalation?.(member.appId, teamId, epochId))) return true
+        const remote = members.filter(member => isRemoteMember(member) && 'awaitingDecision' in member && member.awaitingDecision)
+        if (!remote.length) return false
+        const waiting = store.listUnansweredDecisionMembers(teamId, [epochId]).get(epochId)
+        return remote.some(member => waiting?.includes(member.appId))
+      },
     })
     workChanged.event(({ teamId, epochId }) => notice.noteWorkChanged(teamId, epochId))
     taskEndNotice = notice
@@ -646,6 +658,11 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
   console.log(`${LOG_TAG} created`)
 
   return {
+    dispose() {
+      workChanged.dispose()
+      taskEndNotice?.dispose()
+      taskEndNotice = null
+    },
     hasPendingWork,
     onWorkChanged: workChanged.event,
     bus,
@@ -672,11 +689,15 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     getObservableStatus: (teamId) => orchestration!.getObservableStatus(teamId),
     getMemberBusy: (appId, teamId) => orchestration!.getMemberBusy(appId, teamId),
     noteMemberStatusChanged: (teamId, appId) => orchestration!.noteMemberStatusChanged(teamId, appId),
+    reconcileHeldAnswers: turnReport.reconcileHeldAnswers,
     noteMemberTurnStarted: (params) => { orchestration!.noteMemberTurnStarted(params); turnReport.noteTurnStarted(params) },
     stopMemberTurn: ({ appId, teamId, epochId, controller, expectedRequestId }) => session.stopTeamSession(appId, teamId, epochId, controller, expectedRequestId),
     holdSessionAfterStop: (sessionKey) => bus.holdSession(sessionKey).map(({ envelope, trigger }) => ({
       text: envelope.body,
-      teamOrigin: { kind: trigger.kind, correlationId: trigger.correlationId },
+      teamOrigin: {
+        kind: trigger.kind, correlationId: trigger.correlationId,
+        ...(trigger.kind === 'human_message' && !trigger.origin ? { author: deps.localInputAuthor?.() } : {}),
+      },
     })),
     noteMemberTurnEnded: (params, options) => {
       orchestration!.noteMemberTurnEnded(params)
@@ -973,6 +994,7 @@ export function createDefaultSessionDeps(store: TeamStore): OrchestrationSession
 let _activeRuntime: TeamRuntime | null = null
 
 export function setActiveTeamRuntime(runtime: TeamRuntime | null): void {
+  if (_activeRuntime !== runtime) _activeRuntime?.dispose?.()
   _activeRuntime = runtime
 }
 

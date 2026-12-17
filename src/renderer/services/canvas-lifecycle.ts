@@ -2268,6 +2268,13 @@ class CanvasLifecycle {
     return this.tabs.get(tabId)
   }
 
+  /** Reveal a conversation without closing tabs or disturbing the space being left. */
+  collapseInSpace(spaceId: string): void {
+    if (!this.currentSpaceId || this.currentSpaceId === spaceId) this.setOpen(false)
+    const parked = this.parkedSpaces.get(spaceId)
+    if (parked) parked.isOpen = false
+  }
+
   /** Whether a tab is still kept in its original space, even if parked. */
   hasSpaceTab(spaceId: string, tabId: string): boolean {
     return !this.removedSpaces.has(spaceId) && !!this.spaceTabs(spaceId)?.has(tabId)
