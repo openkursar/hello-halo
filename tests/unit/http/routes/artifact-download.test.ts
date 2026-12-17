@@ -12,7 +12,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import express from 'express'
 import type { AddressInfo } from 'net'
 import type { Server } from 'http'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
+import { issueDownloadTicket } from '../../../../src/main/http/auth/download-ticket'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
@@ -159,6 +160,22 @@ describe('ticket download links', () => {
     } finally {
       later.mockRestore()
     }
+  })
+
+  it('serves the fetched team copy twice but never a missing or replaced copy', async () => {
+    const filePath = join(dir, 'fetched.txt')
+    writeFileSync(filePath, 'published')
+    const { dev, ino, ctimeMs } = statSync(filePath)
+    const ticket = issueDownloadTicket({ filePath, dev, ino, ctimeMs })
+    const url = `${base}/api/artifacts/file/${ticket}`
+    expect(await (await fetch(url)).text()).toBe('published')
+    expect(await (await fetch(url)).text()).toBe('published')
+    renameSync(filePath, `${filePath}.old`)
+    const missing = await fetch(url)
+    expect(missing.status).toBe(404)
+    expect(await missing.text()).not.toContain(dir)
+    writeFileSync(filePath, 'replacement')
+    expect((await fetch(url)).status).toBe(404)
   })
 
   it('refuse an unknown ticket, and issue none for a missing file or a folder', async () => {

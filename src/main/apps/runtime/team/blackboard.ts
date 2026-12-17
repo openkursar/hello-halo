@@ -9,7 +9,7 @@ import type { PostTaskInput, UpdateTaskInput, PostFindingInput, PostActivityInpu
 export type { PostTaskInput, UpdateTaskInput, PostFindingInput, PostActivityInput, PublishedRefClaim, PublishedRefConflict, BlackboardWriteRecord } from '@hello-halo/agent-sdk/collaboration'
 import { broadcastToAll } from '../../../http/websocket'
 import { sendToRenderer } from '../../../foundation/window.service'
-import { TEAM_EVENTS, isRemoteMember } from '../../../../shared/apps/team-types'
+import { TEAM_EVENTS, isRemoteMember, isTurnClosingActivity, TURN_CLOSING_REF } from '../../../../shared/apps/team-types'
 import { findConflictingPublisher } from '../../team/artifact-refs'
 import type { TeamStore } from '../../team'
 import { listWorkMembers } from '../../team'
@@ -171,7 +171,9 @@ export function createBlackboard(deps: BlackboardDeps): Blackboard {
     // into a re-read of the whole conversation.
     const activities = store
       .listRecentActivityByEpoch(teamId, epochId, SNAPSHOT_ACTIVITY_LIMIT)
-      .map((a) => ({ ...a, body: null }))
+      .map((a) => isTurnClosingActivity(a)
+        ? { ...a, body: null, subject: '', targetAppId: null, refId: TURN_CLOSING_REF }
+        : { ...a, body: null })
 
     if (filter?.mine) tasks = tasks.filter((t) => t.assigneeAppId === callerAppId)
     if (filter?.status) tasks = tasks.filter((t) => t.status === filter.status)

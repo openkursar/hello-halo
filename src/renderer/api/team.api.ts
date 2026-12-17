@@ -4,6 +4,9 @@ import { ensureExtendedServicesReady } from './bootstrap-ready'
 import type { ApiResponse } from './_shared'
 import type {
   CreateTeamInput,
+  TeamConversationQuery,
+  TeamListNativeTasksInput,
+  TeamNativeTaskPage,
   UpdateTeamInput,
   TeamMemberInput,
   UpdateTeamMemberInput,
@@ -11,21 +14,45 @@ import type {
   ProposedMember,
   TeamTriggerInput,
   TeamArtifactOpenResult,
+  TeamOutputPage,
+  TeamOutputFilter,
   TeamRunResult,
   EpochRoster,
 } from '../../shared/apps/team-types'
 import type { ImageAttachment } from '../../shared/types/image-attachment'
 import type { ContentReference } from '../../shared/types/content-reference'
 
+let pendingTeamList: Promise<ApiResponse> | undefined
+
+async function readTeams(spaceId?: string): Promise<ApiResponse> {
+  if (isElectron()) {
+    await ensureExtendedServicesReady()
+    return window.halo.teamList(spaceId)
+  }
+  const qs = spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : ''
+  return httpRequest('GET', `/api/teams${qs}`)
+}
+
 export const teamApi = {
-  // ===== Teams =====
-  teamList: async (spaceId?: string): Promise<ApiResponse> => {
+  teamListNativeTasks: async (input: TeamListNativeTasksInput): Promise<ApiResponse<TeamNativeTaskPage>> => {
     if (isElectron()) {
       await ensureExtendedServicesReady()
-      return window.halo.teamList(spaceId)
+      return window.halo.teamListNativeTasks(input)
     }
-    const qs = spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : ''
-    return httpRequest('GET', `/api/teams${qs}`)
+    const query = new URLSearchParams({ spaceId: input.spaceId })
+    if (input.limit !== undefined) query.set('limit', String(input.limit))
+    if (input.cursor !== undefined) query.set('cursor', input.cursor)
+    if (input.epochIds !== undefined) query.set('epochIds', JSON.stringify(input.epochIds))
+    if (input.scope !== undefined) query.set('scope', input.scope)
+    if (input.attentionSince !== undefined) query.set('attentionSince', String(input.attentionSince))
+    return httpRequest('GET', `/api/teams/native-tasks?${query}`)
+  },
+
+  // ===== Teams =====
+  teamList: (spaceId?: string): Promise<ApiResponse> => {
+    if (spaceId) return readTeams(spaceId)
+    // The rail and team directory mount together. Never cache a completed roster read.
+    return pendingTeamList ??= readTeams().finally(() => { pendingTeamList = undefined })
   },
 
   teamGet: async (teamId: string): Promise<ApiResponse> => {
@@ -41,6 +68,17 @@ export const teamApi = {
   teamListArtifacts: async (teamId: string): Promise<ApiResponse> => {
     if (isElectron()) return window.halo.teamListArtifacts(teamId)
     return httpRequest('GET', `/api/teams/${teamId}/artifacts`)
+  },
+
+  teamListOutputs: async (teamId: string, offset: number, limit: number, filter: TeamOutputFilter = {}): Promise<ApiResponse<TeamOutputPage>> => {
+    if (isElectron()) return window.halo.teamListOutputs({ teamId, offset, limit, ...filter })
+    const query = new URLSearchParams({ offset: String(offset), limit: String(limit) })
+    if (filter.since !== undefined) query.set('since', String(filter.since))
+    if (filter.text) query.set('q', filter.text)
+    if (filter.text && filter.textEpochIds?.length) {
+      return httpRequest('POST', `/api/teams/${teamId}/outputs/search?${query}`, { epochs: filter.textEpochIds })
+    }
+    return httpRequest('GET', `/api/teams/${teamId}/outputs?${query}`)
   },
 
   /**
@@ -122,9 +160,14 @@ export const teamApi = {
 
   // ===== Conversations (office-shared session objects) =====
   /** Every open conversation of this office (native / IM / member), newest first. */
-  teamListConversations: async (teamId: string): Promise<ApiResponse> => {
-    if (isElectron()) return window.halo.teamListConversations(teamId)
-    return httpRequest('GET', `/api/teams/${teamId}/conversations`)
+  teamListConversations: async (teamId: string, query?: TeamConversationQuery): Promise<ApiResponse> => {
+    if (isElectron()) return window.halo.teamListConversations(teamId, query)
+    const params = new URLSearchParams()
+    if (query?.epochIds !== undefined) params.set('epochIds', JSON.stringify(query.epochIds))
+    if (query?.limit !== undefined) params.set('limit', String(query.limit))
+    if (query?.cursor !== undefined) params.set('cursor', query.cursor)
+    const suffix = params.size ? `?${params}` : ''
+    return httpRequest('GET', `/api/teams/${teamId}/conversations${suffix}`)
   },
 
   /** Open a brand-new native team conversation ("New session"). */

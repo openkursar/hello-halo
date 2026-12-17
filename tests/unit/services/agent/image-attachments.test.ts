@@ -12,8 +12,14 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mkdtempSync, existsSync, readFileSync, readdirSync } from 'fs'
+import { createHash } from 'crypto'
 import { tmpdir } from 'os'
 import { join } from 'path'
+
+vi.mock('crypto', async original => {
+  const crypto = await original<typeof import('crypto')>()
+  return { ...crypto, createHash: vi.fn(crypto.createHash) }
+})
 
 const spaceRef = vi.hoisted(() => ({ value: null as { path: string; isTemp: boolean } | null }))
 
@@ -147,6 +153,21 @@ describe('prepareNonVisionImageFallback', () => {
 })
 
 describe('withInputImageFiles', () => {
+  it('reuses the live OCR filename only for unchanged content and media type', () => {
+    const images = [image(), image(), image()]
+    const prepared = prepareNonVisionImageFallback({ scope, credentials: creds({}), images, liveInput: true })!
+    images[1].data = Buffer.from('new bytes').toString('base64')
+    images[2].mediaType = 'image/jpeg'
+    vi.mocked(createHash).mockClear()
+    const [out] = withInputImageFiles(scope.spaceId, [{ role: 'user', content: '', images } as TranscriptMessage])
+    expect(createHash).toHaveBeenCalledTimes(2)
+    const paths = out.images!.map(item => haloFileUrlToPath(item.url!))
+    expect(paths[0]).toBe(prepared.filePaths[0])
+    expect(readFileSync(paths[1]).toString()).toBe('new bytes')
+    expect(paths[2]).toMatch(/\.jpg$/)
+    expect(images[0].data).not.toBe('')
+  })
+
   it('hands the renderer an empty-host halo-file URL that decodes back to the saved file', () => {
     spaceRef.value!.path = join(spaceRef.value!.path, 'my #1 space?')
     const message = { role: 'user', content: 'see', images: [image()] } as unknown as TranscriptMessage

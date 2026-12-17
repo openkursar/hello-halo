@@ -4,7 +4,7 @@
  * The verbs act on the conversation on screen (or the one named) and are
  * carried out by that conversation's backend; see ./backend.
  */
-import type { ChatSlice } from './internal'
+import type { ChatSlice, ImageAttachment } from './internal'
 import { api, createEmptySessionState } from './internal'
 import { selectActiveConversationId } from './active'
 import { conversationKind, backendFor } from './backend'
@@ -47,11 +47,11 @@ export const createMessagingSlice: ChatSlice<'sendMessage' | 'stopGeneration' | 
   // Add a message to the turn that is running. It shows in the queued panel at
   // once and is taken back if the backend could not deliver it. A message may
   // be only the places the user pointed at; the panel then names them.
-  injectMessage: async (conversationId: string, message: string, references?: ContentReference[]) => {
+  injectMessage: async (conversationId: string, message: string, references?: ContentReference[], images?: ImageAttachment[]) => {
     const trimmed = message.trim()
     const pointedAt = references?.length ? references : undefined
-    if (!trimmed && !pointedAt) return false
-    const queued = messageSummaryText(trimmed, pointedAt)
+    if (!trimmed && !pointedAt && !images?.length) return false
+    const queued = { summary: messageSummaryText(trimmed, pointedAt), ...(images?.length ? { images } : {}) }
 
     set((state) => {
       const newSessions = new Map(state.sessions)
@@ -64,7 +64,7 @@ export const createMessagingSlice: ChatSlice<'sendMessage' | 'stopGeneration' | 
     })
 
     try {
-      return await backendFor(conversationId).inject({ set, get }, conversationId, trimmed, pointedAt)
+      return await backendFor(conversationId).inject({ set, get }, conversationId, trimmed, queued, pointedAt)
     } catch (error) {
       console.error('[ChatStore] injectMessage failed:', error)
       get().dequeueMessage(conversationId, queued)
@@ -72,7 +72,7 @@ export const createMessagingSlice: ChatSlice<'sendMessage' | 'stopGeneration' | 
     }
   },
 
-  dequeueMessage: (conversationId: string, message: string) => {
+  dequeueMessage: (conversationId, message) => {
     set((state) => {
       const session = state.sessions.get(conversationId)
       const index = session?.queuedMessages.indexOf(message) ?? -1

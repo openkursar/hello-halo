@@ -23,4 +23,12 @@ export interface ConvertRequestOptions {
    * `reasoningEffort` and is clamped to what the upstream accepts.
    */
   pickedReasoningEffort?: ReasoningEffortLevel
+  /**
+   * Drop `stream_options` from a Responses request. OpenAI's first-party
+   * `/v1/responses` endpoint rejects it (`Unknown parameter:
+   * 'stream_options.include_usage'`); usage already arrives in
+   * `response.completed`. Translation-style gateways (litellm and friends)
+   * still need it, so the caller omits it only for the native host.
+   */
+  omitStreamOptions?: boolean
 }

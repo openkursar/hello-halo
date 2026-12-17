@@ -35,6 +35,9 @@ import {
   rejectIfRemoteMcpForbidden,
   restartAppChat,
   injectIntoAppChatWhenLive,
+  appChatAdditionResult,
+  appChatTurnServesOther,
+  withdrawWaitingAppChatMessage,
   sendAppChatMessage,
   stopAppChat,
   stopAppChatConversation,
@@ -50,9 +53,9 @@ import type {
   UninstallOptions,
 } from './_shared'
 import { resolveAppChatTarget, resolveUserInjectTarget, type AppChatTarget } from '../../controllers/app-chat-target.controller'
-import type { EscalationAnswerPayload } from '../../../shared/apps/app-types'
+import type { AppChatInjectRequest, EscalationAnswerPayload } from '../../../shared/apps/app-types'
 import { resolveHttpImChat, buildImSessionKey } from '../../../shared/apps/im-keys'
-import { parseTurnReferences, toAppChatRequest } from '../../controllers/chat-turn-input'
+import { localTeamInputAuthor, parseLiveImages, parseTurnReferences, toAppChatRequest, withdrawalTarget } from '../../controllers/chat-turn-input'
 import { getStudioSummary, listPeopleDirectory, flagListedApps, flagAppDetail, getAppCapabilityInventory, getAppSpaceChangePreview, moveAppDefaultSpace, readAppRunMessages, readAppRunUpdate, RunProcessClearedError, getDigitalHumanMemoryStatus, consolidateDigitalHumanMemoryNow, listAppReminders, cancelAppReminder, countClearableChats, clearAllChats } from '../../apps/runtime'
 
 async function respondOperation(res: Response, name: string, operation: () => unknown | Promise<unknown>): Promise<void> {
@@ -1111,6 +1114,15 @@ export function registerAppsRoutes(app: Express, options: { assistant?: boolean 
         return
       }
       const request = built.request
+      if (assistant && res.locals.selfApiAppId && request.teamContext) {
+        console.warn('[HTTP] Team chat refused: digital-human caller', { appId, senderAppId: res.locals.selfApiAppId })
+        res.status(403).json({
+          success: false,
+          code: 'halo.team.use_team_send',
+          error: 'In a team conversation use team_send; otherwise use POST /api/teams/:teamId/members/:appId/team-send with the selected epochId. Do not fall back to direct chat.',
+        })
+        return
+      }
       const conversationId = request.conversationId
       sendAppChatMessage(request).catch((error: unknown) => {
         const err = error as Error
@@ -1120,7 +1132,7 @@ export function registerAppsRoutes(app: Express, options: { assistant?: boolean 
       console.log('[HTTP] POST /api/apps/%s/chat/send (conversationId=%s)', appId, conversationId)
       res.json({
         success: true,
-        data: { conversationId }
+        data: { conversationId, correlationId: request.teamContext?.correlationId }
       })
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
@@ -1134,13 +1146,19 @@ export function registerAppsRoutes(app: Express, options: { assistant?: boolean 
   app.post('/api/apps/:appId/chat/inject', async (req: Request, res: Response) => {
     try {
       const { appId } = req.params
-      const { conversationId, message, references: rawReferences } = (req.body ?? {}) as { conversationId?: unknown; message?: unknown; references?: unknown }
+      const { conversationId, message, references: rawReferences, images } = (req.body ?? {}) as Partial<Record<keyof AppChatInjectRequest, unknown>>
       const references = parseTurnReferences(rawReferences)
       if (!references.ok) {
         res.status(400).json({ success: false, error: references.error })
         return
       }
-      if (typeof conversationId !== 'string' || typeof message !== 'string' || (!message.trim() && !references.references)) {
+      const parsed = parseLiveImages(images)
+      if (!parsed.ok) {
+        console.warn('[HTTP] chat/inject rejected:', parsed.error)
+        res.status(400).json({ success: false, error: parsed.error })
+        return
+      }
+      if (typeof conversationId !== 'string' || typeof message !== 'string' || (!message.trim() && !references.references && !parsed.images)) {
         res.status(400).json({ success: false, error: 'Missing required fields: conversationId, message' })
         return
       }
@@ -1149,11 +1167,42 @@ export function registerAppsRoutes(app: Express, options: { assistant?: boolean 
         res.status(target.status).json({ success: false, error: target.error })
         return
       }
-      const outcome = await injectIntoAppChatWhenLive(target.conversationId, message.trim(), { source: 'injection' }, references.references, appChatClientChannel(req))
+      const outcome = await injectIntoAppChatWhenLive(target.conversationId, message.trim(), {
+        source: 'injection', ...(target.teamContext ? { metadata: { teamInputAuthor: localTeamInputAuthor() } } : {}),
+      }, references.references, parsed.images, appChatClientChannel(req))
+      if (outcome === 'refused') {
+        res.json({ success: false, error: 'The running turn could not accept this addition. Your message has not been sent.' })
+        return
+      }
       console.log('[HTTP] POST /api/apps/%s/chat/inject (conversationId=%s, outcome=%s)', appId, conversationId, outcome)
-      res.json({ success: true, data: { delivered: outcome === 'delivered', ...(outcome === 'stopped' ? { stopped: true } : {}) } })
+      res.json({ success: true, data: appChatAdditionResult(outcome, target.conversationId) })
     } catch (error) {
       console.error('[HTTP] POST /api/apps/:appId/chat/inject failed:', error)
+      res.json({ success: false, error: (error as Error).message })
+    }
+  })
+
+  // POST /api/apps/:appId/chat/withdraw — the person takes back a message still
+  // waiting behind a turn that serves someone else (`afterTurn` from chat/inject).
+  // `withdrawn: false` once its own turn has begun.
+  app.post('/api/apps/:appId/chat/withdraw', async (req: Request, res: Response) => {
+    try {
+      const { appId } = req.params
+      const { conversationId } = req.body ?? {}
+      const selector = withdrawalTarget(req.body ?? {})
+      if (typeof conversationId !== 'string' || !selector) {
+        console.warn('[HTTP] Withdrawal refused: invalid conversation or message selector')
+        res.status(400).json({ success: false, error: 'Missing required fields: conversationId, message' })
+        return
+      }
+      const target = resolveUserInjectTarget(appId, conversationId)
+      if (!target.ok) {
+        res.status(target.status).json({ success: false, error: target.error })
+        return
+      }
+      res.json({ success: true, data: { withdrawn: withdrawWaitingAppChatMessage(target.conversationId, selector) } })
+    } catch (error) {
+      console.error('[HTTP] POST /api/apps/:appId/chat/withdraw failed:', error)
       res.json({ success: false, error: (error as Error).message })
     }
   })
@@ -1212,6 +1261,7 @@ export function registerAppsRoutes(app: Express, options: { assistant?: boolean 
           data: {
             isGenerating: isAppChatConversationGenerating(target.conversationId),
             conversationId: target.conversationId,
+            ...(appChatTurnServesOther(target.conversationId) ? { servesOther: appChatTurnServesOther(target.conversationId) } : {}),
           }
         })
         return

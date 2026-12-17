@@ -74,7 +74,7 @@ import type { ContentReference } from '../../../shared/types/content-reference'
 import { messageSummaryText } from '../../../shared/content-reference'
 import { titleFromFirstMessage } from '../../../shared/conversation-title'
 import { prepareWorkspaceNotice } from './workspace-notice'
-import { prepareNonVisionImageFallback } from '../../services/agent/image-attachments'
+import { modelAcceptsImages, prepareNonVisionImageFallback } from '../../services/agent/image-attachments'
 import {
   closeV2Session,
   getConsumerHandle,
@@ -116,7 +116,7 @@ import type { ImSessionContext } from './im-channels/im-prompt'
 import { buildRestrictionNotice } from './team/team-prompt'
 import { getActiveTeamRuntime } from './team'
 import { consumeIntentionalStop } from './intentional-stop'
-import { TEAM_MCP_SERVER_NAME } from '../../../shared/apps/team-types'
+import { isEndedByHand, TEAM_MCP_SERVER_NAME } from '../../../shared/apps/team-types'
 import {
   applyCapabilityPolicy,
   describeAppliedPolicy,
@@ -205,6 +205,14 @@ import { getKnowledgeReadDirsForApp } from '../../services/tlon'
 import { getImStreamHandle, clearImStreamHandle } from './im-stream-registry'
 import { createAppChatDelivery, isPersonRequest, reportAdmittedCommunication } from './app-chat-delivery'
 import { awaitWorkspaceDrain, pendingWorkspaceChange, pendingWorkspaceRecovery } from './workspace-admission'
+
+/** Why a turn into a closed task was refused, in the words the person reads. */
+function closedTaskMessage(epochId: string): string {
+  const epoch = getTeamStore()?.getEpochById(epochId)
+  return epoch && isEndedByHand(epoch)
+    ? 'This task was ended by its owner. Only they can pick it up again.'
+    : 'This task is closed; a human must resume it.'
+}
 export { getAppChatConversationId, buildImSessionKey }
 
 // ============================================
@@ -256,6 +264,8 @@ export interface AppChatRequest {
   internalAssistantResult?: boolean
   /** Set only by authenticated input adapters; never copied from client request fields. */
   humanInput?: boolean
+  /** Host-resolved author for a direct team input. For display, not permissions. */
+  teamInputAuthor?: import('../../../shared/types/transcript').TeamInputAuthor
   /** Reports mailbox admission, independently of the model turn's eventual result. */
   onAdmitted?: (disposition: import('../../platform/turn-gate').DeliverDisposition) => void
   /** App ID */
@@ -636,6 +646,16 @@ export function sendAppChatMessage(request: AppChatRequest): Promise<void> {
   return chatDelivery.send(request)
 }
 
+/**
+ * Take back the owner's message still waiting behind the running turn of
+ * `conversationId`. False once it is no longer waiting (its turn began).
+ */
+export function withdrawWaitingAppChatMessage(conversationId: string, selector: string | { correlationId: string }): boolean {
+  const taken = chatDelivery?.withdraw(conversationId, selector) ?? false
+  console.log(`[AppChat] Withdraw waiting message: conversation=${conversationId} taken=${taken}`)
+  return taken
+}
+
 function assertCollaborationDelivery(request: AppChatRequest): void {
   const context = request.teamContext
   if (!context) return
@@ -813,7 +833,7 @@ async function runAppChatTurn(
       caller.requestId = adopted
     }
     const fromHuman = !!request.collaborationRequestId || teamContext.personalChat || (teamContext.kind ?? 'human_message') === 'human_message'
-    if (getActiveTeamRuntime()?.noteEpochTurn(teamContext.teamId, teamContext.epochId, fromHuman) === false) throw new Error('This task is closed; a human must resume it.')
+    if (getActiveTeamRuntime()?.noteEpochTurn(teamContext.teamId, teamContext.epochId, fromHuman, { ambient: teamContext.kind === 'periodic_check', outsider: !!teamContext.origin }) === false) throw new Error(closedTaskMessage(teamContext.epochId))
     // A relayed turn-end notice arrives without its request; it reports the stopped work, not new work.
     if (!caller.requestId && teamContext.kind !== 'member_stopped') {
       participants.beginWake({ teamId: teamContext.teamId, epochId: teamContext.epochId, appId })
@@ -996,7 +1016,7 @@ async function runAppChatTurn(
     // Every team turn (user/IM/teammate) stamps the epoch's activity, and wakes
     // it when hibernated so coordination resumes and member replies route back.
     const fromHuman = !teamContext.kind || teamContext.kind === 'human_message'
-    if (!participants && getActiveTeamRuntime()?.noteEpochTurn(teamContext.teamId, teamContext.epochId, fromHuman) === false) throw new Error('This task is closed; a human must resume it.')
+    if (!participants && getActiveTeamRuntime()?.noteEpochTurn(teamContext.teamId, teamContext.epochId, fromHuman, { ambient: teamContext.kind === 'periodic_check', outsider: !!teamContext.origin }) === false) throw new Error(closedTaskMessage(teamContext.epochId))
     // Auto-name a native "New session" from the person's first message (parity
     // with the space chat). A teammate-driven turn's input is a relayed
     // envelope, never the user's words.
@@ -1272,6 +1292,7 @@ async function runAppChatTurn(
   const sdkOptions = await prepare(() => buildUserSessionSdkOptions({
     engineId,
     selfApiAccess: usesHaloApi,
+    selfApiAppId: appId,
     organizationAccess: servesOwner,
     credentials: resolvedCreds,
     workDir,
@@ -1543,10 +1564,22 @@ async function runAppChatTurn(
       ? resolveParticipantExecution(participantStore, manager, teamContext.teamId, teamContext.epochId, appId)?.app : null)
     return !!current && !!isImEnvelopeCurrent() && permissionEnvelope(current) === configurationAtStart
   }, (text, liveImages) => {
+    const imageCount = liveImages?.length ?? 0
+    const needsFallback = imageCount > 0 && !modelAcceptsImages(credentials)
+    const refusal = needsFallback && (applied?.enforced
+      ? 'permission boundary enforced'
+      : !v2Sessions.get(conversationId)?.imageInput?.ocrAvailable ? 'session OCR unavailable' : undefined)
+    if (refusal) {
+      console.warn(`[AppChat] Live image addition refused: conversation=${conversationId} reason=${refusal}`)
+      return false
+    }
     const fallback = prepareNonVisionImageFallback({
-      scope: { spaceId, conversationId, workDir }, credentials, images: liveImages,
+      scope: { spaceId, conversationId, workDir }, credentials, images: liveImages, liveInput: true,
     })
-    if (applied?.enforced && fallback?.filePaths.length) return false
+    if (needsFallback && (!fallback || fallback.filePaths.length !== imageCount)) {
+      console.warn(`[AppChat] Live image addition refused: conversation=${conversationId} reason=incomplete image preparation`)
+      return false
+    }
     const input = (fallback?.contextBlock ?? '') + text
     return { text: applied?.enforced || opensWithWithheldSkill(input, withheldSkills) ? inertCommandText(input) : input, images: fallback ? undefined : liveImages }
   })
@@ -1644,7 +1677,7 @@ async function runAppChatTurn(
     userRecords.push(sink.writeUserMessage(
       request.recorded?.content ?? message,
       images,
-      teamContext ? { kind: teamContext.kind ?? 'human_message', correlationId: teamContext.correlationId } : undefined,
+      teamContext ? { kind: teamContext.kind ?? 'human_message', correlationId: teamContext.correlationId, author: request.teamInputAuthor } : undefined,
       request.recorded?.provenance,
       request.references
     ))
@@ -2042,10 +2075,12 @@ async function runAppChatTurn(
           triggerKind: teamContext?.personalChat ? 'human_message' : teamContext?.kind ?? 'human_message',
           ...(servedOrigin ? { origin: servedOrigin } : {}),
           ...(teamRequestId ? { requestId: teamRequestId } : {}),
+          // Every turn's closing words: the lead's answer to a person is what the
+          // task-end notification shows; the lead's report ignores human turns.
+          ...(finalReply ? { finalReply } : {}),
           ...(teamContext?.kind && teamContext.kind !== 'human_message' && !teamContext.personalChat ? {
             requestSummary: message.replace(/^\[[^\]\n]+\]\s*/, ''),
             requestFromAppId: teamContext.fromAppId,
-            finalReply,
           } : {}),
         }, { report: (!request.internalAssistantResult || !!participant
           || request.recordedMessages?.some(input => input.provenance?.source !== 'team-message'

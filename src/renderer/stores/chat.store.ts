@@ -17,6 +17,7 @@ import type { MemoryPressureLevel } from '../../shared/types/memory-pressure'
 import { PULSE_READ_GRACE_PERIOD_MS } from './chat/internal'
 import type { ChatState, SpaceState, SessionState } from './chat/internal'
 import type { Conversation, ConversationMeta, SessionInitInfo, PulseItem, TaskStatus } from './chat/internal'
+import type { ConversationTaskStatus } from '../types'
 import { createGettersSlice } from './chat/getters'
 import { createConversationsSlice } from './chat/conversations'
 import { createMessagingSlice } from './chat/messaging'
@@ -28,7 +29,7 @@ import { selectActiveConversationId, selectActiveSession } from './chat/active'
 
 export { selectActiveConversationId, selectActiveConversation, selectActiveSession } from './chat/active'
 export { conversationKind, digitalHumanAppId } from './chat/backend'
-export type { ChatState } from './chat/internal'
+export type { ChatState, TeamChatTarget } from './chat/internal'
 export { holdOpenThoughts } from './chat/open-thoughts'
 
 export const useChatStore = create<ChatState>((set, get) => ({
@@ -195,7 +196,9 @@ function _computePulseItems(state: ChatState): PulseItem[] {
     'generating': 1,
     'completed-unseen': 2,
     'error': 3,
-    'idle': 4
+    'stalled': 4,
+    'waiting-others': 5,
+    'idle': 6
   }
   items.sort((a, b) => {
     const pa = priorityOrder[a.status]
@@ -343,7 +346,7 @@ export function useIsGenerating(): boolean {
 export function deriveTaskStatus(
   session: SessionState | undefined,
   hasUnseenCompletion: boolean
-): TaskStatus {
+): ConversationTaskStatus {
   if (session) {
     if (session.pendingToolApproval || session.pendingQuestion?.status === 'active') return 'waiting'
     if (session.error && session.errorType !== 'interrupted' && !session.errorSeen) return 'error'

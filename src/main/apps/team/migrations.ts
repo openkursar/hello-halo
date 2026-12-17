@@ -591,5 +591,17 @@ export const migrations: Migration[] = [
     up(db) {
       db.exec('ALTER TABLE teams ADD COLUMN roster_revision INTEGER NOT NULL DEFAULT 0')
     }
+  },
+  {
+    version: 30,
+    description: 'Index task attention candidates independently of homepage recency',
+    up(db) {
+      db.exec(`
+        CREATE INDEX idx_activity_failed_tasks ON team_activity(team_id, epoch_id)
+          WHERE status IN ('undelivered', 'error', 'timeout');
+        CREATE INDEX idx_epochs_finished ON team_epochs(team_id, ended_at)
+          WHERE end_reason IN ('completed', 'ended');
+      `)
+    }
   }
 ]

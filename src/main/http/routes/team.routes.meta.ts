@@ -1,6 +1,7 @@
 import type { RouteModuleMeta } from './_meta-types'
 
 const APP_ID = '<appId — a member appId from GET /api/teams/:teamId/detail>'
+const READ_OUTPUT = 'Use path only for a confirmed local file. For another computer, never try the same path locally. In the matching team and task, use team_read_artifact with the published ref if available. Otherwise use the team’s Outputs view or ask the publisher.'
 
 /**
  * Only the routes that decide who may reach this machine stay internal:
@@ -14,14 +15,16 @@ const APP_ID = '<appId — a member appId from GET /api/teams/:teamId/detail>'
 export const MODULE: RouteModuleMeta = {
   file: 'team',
   routes: {
+    'GET /api/teams/native-tasks': { expose: 'internal' },
     'GET /api/teams': {
       expose: 'ai',
       group: 'team',
       summary: 'List saved teams, optionally only those owned by one space',
-      returns: '{success:true,data:[{id,name,status:"idle"|"running"|"waiting_user"|"error",memberCount,hasWaitingUser,waitingCount?,leadAppId,localMembers:[{appId,memberName,isLead}],hostNodeId?,updatedAt}]}',
+      returns: '{success:true,data:[{id,name,status:"idle"|"running"|"waiting_user"|"error",memberCount,hasWaitingUser,waitingCount?,leadAppId,localMembers:[{appId,memberName,isLead}],roster:[{appId,memberName,isLead}],hostNodeId?,updatedAt}]}',
       notes: [
         'Optional query: ?spaceId=. Omitting it lists every space, which is what the Halo app shows; pass $HALO_SPACE_ID to narrow it, and say which of the two you did.',
         'Only saved teams appear in this directory. Work inside a conversation is managed through its current collaboration tools.',
+        'memberCount includes the lead.',
         'hostNodeId set means the team is hosted on someone else\'s computer and was joined from here — it can be read and its members messaged, but not edited or run.',
       ].join('\n'),
     },
@@ -35,7 +38,7 @@ export const MODULE: RouteModuleMeta = {
         'memberSourcing "manual": members are existing digital humans (appId from GET /api/apps). memberSourcing "ai": omit members and send "confirmedProposal": [{memberName, role, responsibility}] (up to 5) beside "input" — POST /api/teams/propose-members drafts one; Halo creates a new digital human for each.',
         'collabMode: "free" (members contact anyone) or "structured" (edges are generated from the lead; edit them with PUT /api/teams/:teamId/edges). escalationRouting: "user" (questions go to the user) or "lead".',
         'Creates digital humans (the lead, and AI-sourced members) as a side effect; on any failure the whole team is rolled back.',
-        'Create a persistent team only when the user asked for one. Members\' delegated permissions are set in the Halo app — see this page\'s withheld list.',
+        'Create a persistent team only when the user asked for one that lasts. A temporary or test team for the current conversation is not this route: use the spawn_agent tool. Members\' delegated permissions are set in the Halo app — see this page\'s withheld list.',
       ].join('\n'),
       impact: 'reversible',
     },
@@ -81,16 +84,30 @@ export const MODULE: RouteModuleMeta = {
         'A member on another computer is fetched from its owner; stale:true means a cached copy because the owner is offline, and a 502 means it is unavailable right now.',
       ].join('\n'),
     },
+    'POST /api/teams/:teamId/members/:appId/team-send': {
+      expose: 'ai',
+      group: 'team',
+      summary: 'Send from the current digital human to another member of a saved team',
+      body: '{"message":"Please re-check the pricing section","epochId":"<epochId from GET /api/teams/:teamId/conversations>"}',
+      returns: '{success:boolean,data?:{messageId,delivery,remoteTarget?},error?:string}',
+      notes: [
+        'Inside the target team conversation, use the team_send tool instead. Use this endpoint from a digital-human session outside that conversation, only if it is a local member of the saved team.',
+        'Use an explicit existing epochId. Omission returns halo.team.conversation_required with up to ten recent eligible tasks for this sender and recipient. Ask the user if several could match. The authenticated session supplies the sender, never the request body.',
+        'This is asynchronous team delivery: the receipt is not a reply. Do not retry via human direct chat if the send is denied or undelivered.',
+      ].join('\n'),
+      impact: 'reversible',
+    },
     'POST /api/teams/:teamId/members/:appId/send': {
       expose: 'ai',
       group: 'team',
-      summary: 'Send a message to one team member in one conversation and wait for its reply',
+      summary: 'Send a human direct chat to one team member and wait for its reply',
       body: '{"message": "Please re-check the pricing section", "epochId": "<epochId — a conversation from GET /api/teams/:teamId/conversations>"}',
       returns: '{success:true,data:{ok,finalMessage,reason?,delivery?:"queued"|"mid_turn"}}',
       notes: [
+        'Human direct chat only. Digital humans use the team_send tool in the target team conversation or the team-send endpoint outside it. This route rejects digital-human session credentials.',
         'epochId is required: the message lands in that conversation and no other is chosen for you. Pick it by label; if more than one could be meant, ask the user using the labels. Without it the call fails with code halo.team.conversation_required and lists recent conversations as candidates.',
         'Sending into a conversation marked completed reopens it — ask the user first. A member with no conversation yet: open one with POST /api/teams/:teamId/conversations, then send into it. Pass memberAppId there only for a member on this computer: naming one whose origin is "remote" in GET /api/teams/:teamId/detail is refused, so for such a member open the conversation without it.',
-        'Blocks until the member finishes its turn (can take minutes) and returns its final message. delivery "queued"/"mid_turn" means the member was busy: the message was accepted but no reply exists yet — read it later with GET /api/teams/:teamId/chat-messages. ok:false with reason UNDELIVERED means it never arrived; reason CONVERSATION_NOT_FOUND means that epochId is not a conversation of this team — list conversations again. Works for members on other computers too.',
+        'Blocks until the member finishes its turn (can take minutes) and returns its final message. delivery "queued"/"mid_turn" means the member was busy: the message was accepted but no reply exists yet — read it later with GET /api/teams/:teamId/chat-messages. ok:false with reason UNDELIVERED means it never arrived; reason CONVERSATION_NOT_FOUND means that epochId is not a conversation of this team — list conversations again. reason TASK_ENDED means its owner ended the task by hand; only they can pick it up again. Works for members on other computers too.',
       ].join('\n'),
       impact: 'reversible',
     },
@@ -108,14 +125,24 @@ export const MODULE: RouteModuleMeta = {
       group: 'team',
       summary: 'List files each member produced in the current or latest run',
       returns: '{success:true,data:[{appId,memberName,spaceId,epochId,artifacts:[{name,type:"file"|"folder",path,relativePath,size?,createdAt}]}]}',
-      notes: 'For a specific past run use GET /api/teams/:teamId/epochs/:epochId/artifacts. Read a file with your own file tools at its path.',
+      notes: `For a specific past run use GET /api/teams/:teamId/epochs/:epochId/artifacts. relativePath is the published ref. ${READ_OUTPUT}`,
+    },
+    'POST /api/teams/:teamId/artifacts/download-ticket': { expose: 'internal' },
+    'POST /api/teams/:teamId/outputs/search': { expose: 'internal' },
+    'GET /api/teams/:teamId/outputs': {
+      expose: 'ai',
+      group: 'team',
+      summary: 'List every file a team produced across its work, newest first',
+      query: '?offset=0&limit=30&since=<ms>&q=<text>',
+      returns: '{success:true,data:{outputs:[{epochId,appId,memberName,ref,name,path,at}],total}}',
+      notes: `limit defaults to 30 (max 100). since keeps files last declared at or after that time; q matches file and member names; total counts the filtered set. epochId names the work the file came from. ${READ_OUTPUT}`,
     },
     'GET /api/teams/:teamId/conversations': {
       expose: 'ai',
       group: 'team',
       summary: 'List a team\'s conversations (its tasks and chats), newest first',
-      returns: '{success:true,data:[{epochId,teamId,kind:"native"|"im"|"member"|"run"|"collab",label,readonly,completed,memberAppId?,channel?,summary?,startedAt,lastActivityAt,active?,waitingUser?}]}',
-      notes: 'Each one has its own context; a member message, transcript read or stop names one by epochId. completed:true means it has ended (finished or archived). active:true means a member is working in it right now.',
+      returns: '{success:true,data:[{epochId,teamId,kind:"native"|"im"|"member"|"run"|"collab",label,readonly,completed,memberAppId?,channel?,summary?,startedAt,lastActivityAt,active?,waitingUser?,endedManually?,endedBy?}]}',
+      notes: 'Optional query: epochIds (JSON array, at most 100) reads just those; limit (1-500) pages newest first, and the next page passes cursor="<lastActivityAt>:<epochId>" of the last row. Without them every conversation is returned. Each one has its own context; a member message, transcript read or stop names one by epochId. completed:true means it has ended (finished or archived); endedManually:true means a person ended it by hand before every board subtask was done, and endedBy names who. active:true means a member is working in it right now.',
     },
     'POST /api/teams/:teamId/conversations': {
       expose: 'ai',
@@ -140,7 +167,7 @@ export const MODULE: RouteModuleMeta = {
       group: 'team',
       summary: 'Archive (close) a team conversation',
       returns: '{success:true}',
-      notes: 'The conversation stays in run history (GET /api/teams/:teamId/epochs) but can no longer take messages.',
+      notes: 'Only on the node hosting the team. Work with at least one board subtask, all of them done, is archived as finished; anything else (including work with no board subtasks) is recorded as ended by a person. The conversation stays in run history (GET /api/teams/:teamId/epochs); a person\'s new message reopens it.',
       impact: 'irreversible',
     },
     'GET /api/teams/:teamId/epochs': {
@@ -165,6 +192,7 @@ export const MODULE: RouteModuleMeta = {
       expose: 'ai',
       group: 'team',
       summary: 'List files produced during one run',
+      notes: `relativePath is the published ref. ${READ_OUTPUT}`,
       returns: '{success:true,data:[{appId,memberName,spaceId,epochId,artifacts:[...]}]}',
     },
     'PATCH /api/teams/:teamId': {

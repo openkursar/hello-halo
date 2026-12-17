@@ -24,8 +24,13 @@ const sidebar = (page: Page) => page.getByTitle('Drag to resize width', { exact:
 /** The row or dot the list marks as the conversation on screen. */
 const current = (page: Page) => sidebar(page).locator('[aria-current="true"]')
 
-/** Scroll offset of the virtual list holding `row`. */
-const scrollOffset = (row: Locator) => row.evaluate(element => element.closest('[data-virtuoso-scroller]')?.scrollTop ?? -1)
+/** Pinned rows, regular rows and folded dots each scroll in their own pane. */
+const scrollOffset = (row: Locator) => row.evaluate(element => {
+  for (let pane = element.parentElement; pane; pane = pane.parentElement) {
+    if (['auto', 'scroll'].includes(getComputedStyle(pane).overflowY)) return pane.scrollTop
+  }
+  throw new Error('The conversation row has no scrolling pane')
+})
 
 async function listWidth(page: Page): Promise<number> {
   const box = await sidebar(page).boundingBox()
@@ -166,6 +171,14 @@ test('after a conversation link opens a conversation, the list shows it highligh
     ].join('\n\n'),
   }])
 
+  // Both workspaces have previously expanded More. Otherwise a link replaces the
+  // tenth row with its target, leaving no long list (or adjacent rows) to scroll.
+  await window.evaluate(({ key, spaces }) => {
+    const prefs = JSON.parse(localStorage.getItem(key) ?? '{"state":{},"version":0}')
+    const shown = prefs.state.shown ??= {}
+    for (const id of spaces) shown[id] = { ...shown[id], conversations: 50 }
+    localStorage.setItem(key, JSON.stringify(prefs))
+  }, { key: PREFS_KEY, spaces: [HOME, other.id] })
   await window.reload({ waitUntil: 'domcontentloaded' })
   try {
     await resizeFileWindow(managementApp.app, window, 1280, 800)
@@ -247,7 +260,7 @@ test('after a conversation link opens a conversation, the list shows it highligh
     const dot = current(window)
     await expect(dot).toHaveCount(1)
     await expect(dot).toBeInViewport({ ratio: 0.9 })
-    const dotOffset = await dot.evaluate(element => element.parentElement?.scrollTop ?? -1)
+    const dotOffset = await scrollOffset(dot)
     expect(dotOffset, 'Reaching the oldest dot must scroll the strip').toBeGreaterThan(0)
     expect(await listWidth(window)).toBeLessThan(100)
     observations.push({ step: 'strip', scrollTop: dotOffset })

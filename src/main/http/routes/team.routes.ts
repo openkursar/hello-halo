@@ -1,11 +1,15 @@
 /** Digital Team REST API routes. Thin delegation to TeamService. */
-import type { Express, Request, Response } from 'express'
+import type { Express, Request as ExpressRequest, Response } from 'express'
 import { z } from 'zod'
-import { getTeamService, getTeamStore, workMemberPrincipalId } from '../../apps/team'
+import { lstat } from 'fs/promises'
+import { issueDownloadTicket } from '../auth/download-ticket'
+import { validateFilePath } from './_path-guard'
+
+type Request = ExpressRequest<Record<string, string>>
+import { createScopeGate, getTeamService, getTeamStore, workMemberPrincipalId } from '../../apps/team'
 import { readTeamMemberHistory } from '../../apps/runtime/app-chat'
 import { getOfficeCredential } from '../auth/middleware'
 import { resolveOfficeMemberAppIds } from '../identity/office-membership'
-import { createScopeGate } from '../../apps/runtime/federation/authority/scope-gate'
 import { getFederationManager } from '../../apps/runtime/federation/manager'
 import { CAPABILITY_MCP_TOGGLES } from '../../../shared/apps/capability-policy'
 import {
@@ -19,6 +23,7 @@ import type { OfficeScope } from '../../apps/federation/index'
 import type { ImageAttachment } from '../../../shared/types/image-attachment'
 import type {
   CreateTeamInput,
+  TeamConversationQuery,
   UpdateTeamInput,
   TeamMemberInput,
   UpdateTeamMemberInput,
@@ -166,13 +171,10 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
   // identity owns; seeing PEERS' artifacts requires a board-wide scope (full
   // visibility AND discoverable). Fail-closed: a credential mapping to no member
   // sees nothing. PIN requests (no credential) pass through unchanged.
-  function projectArtifactsForCredential(
-    req: Request,
-    teamId: string,
-    groups: TeamArtifactGroup[],
-  ): TeamArtifactGroup[] {
+  /** The members whose files this caller may see; null means every member's. */
+  function visibleProducers(req: Request, teamId: string): string[] | null {
     const cred = getOfficeCredential(req)
-    if (!cred) return groups
+    if (!cred) return null
     const store = getTeamStore()
     if (!store) return []
     const ownAppIds = resolveOfficeMemberAppIds(teamId, cred.identity)
@@ -185,8 +187,16 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
       const scope = gate.parseScope(member)
       return scope.visibility === 'full' && scope.discoverable
     })
-    if (canSeePeers) return groups
-    return groups.filter((g) => ownAppIds.includes(g.appId))
+    return canSeePeers ? null : ownAppIds
+  }
+
+  function projectArtifactsForCredential(
+    req: Request,
+    teamId: string,
+    groups: TeamArtifactGroup[],
+  ): TeamArtifactGroup[] {
+    const visible = visibleProducers(req, teamId)
+    return visible ? groups.filter((g) => visible.includes(g.appId)) : groups
   }
 
   // GET /api/teams — list teams (optional ?spaceId=)
@@ -195,8 +205,60 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
       const service = getServiceOrFail(res)
       if (!service) return
       const spaceId = typeof req.query.spaceId === 'string' && req.query.spaceId ? req.query.spaceId : undefined
-      res.json({ success: true, data: service.listTeamItems(spaceId) })
+      const teams = service.listTeamItems(spaceId)
+      // Local space routing is only for the owner's sidebar and task list.
+      const data = options.assistant || getOfficeCredential(req)
+        ? teams.map(({ taskSpaceIds: _spaces, hasTaskHistory: _history, ...team }) => team) : teams
+      res.json({ success: true, data })
     } catch (error) {
+      res.json({ success: false, error: (error as Error).message })
+    }
+  })
+
+  app.get('/api/teams/native-tasks', async (req: Request, res: Response) => {
+    if (getOfficeCredential(req)) {
+      console.warn('[TeamRoutes] Homepage task listing refused for office-scoped credentials')
+      res.status(403).json({ success: false, error: 'Forbidden' })
+      return
+    }
+    try {
+      const service = getServiceOrFail(res)
+      if (!service) return
+      const { spaceId, limit, cursor, epochIds, scope } = req.query
+      if (typeof spaceId !== 'string' || (limit !== undefined && typeof limit !== 'string') ||
+          (cursor !== undefined && typeof cursor !== 'string') ||
+          (epochIds !== undefined && typeof epochIds !== 'string') ||
+          (req.query.attentionSince !== undefined && (typeof req.query.attentionSince !== 'string' || !/^\d+$/.test(req.query.attentionSince))) ||
+          (scope !== undefined && scope !== 'mine')) {
+        console.warn('[TeamRoutes] Homepage task listing refused: invalid query shape')
+        res.status(400).json({ success: false, error: 'Invalid native task query' })
+        return
+      }
+      let parsedEpochIds: string[] | undefined
+      if (epochIds !== undefined) {
+        try {
+          const parsed: unknown = JSON.parse(epochIds as string)
+          if (!Array.isArray(parsed) || parsed.length > 100 ||
+              parsed.some(id => typeof id !== 'string' || !id.trim()) || cursor !== undefined) {
+            throw new Error('Invalid epochIds')
+          }
+          parsedEpochIds = parsed
+        } catch {
+          console.warn('[TeamRoutes] Homepage task listing refused: invalid epochIds query')
+          res.status(400).json({ success: false, error: 'Invalid native task epochIds query' })
+          return
+        }
+      }
+      res.json({ success: true, data: service.listNativeTasks({
+        spaceId,
+        ...(parsedEpochIds !== undefined ? { epochIds: parsedEpochIds } : {}),
+        ...(limit !== undefined ? { limit: Number(limit) } : {}),
+        ...(cursor !== undefined ? { cursor } : {}),
+        ...(scope === 'mine' ? { scope } : {}),
+        ...(req.query.attentionSince !== undefined ? { attentionSince: Number(req.query.attentionSince) } : {}),
+      }) })
+    } catch (error) {
+      console.warn('[TeamRoutes] native task listing failed:', error)
       res.json({ success: false, error: (error as Error).message })
     }
   })
@@ -392,6 +454,41 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
     }
   })
 
+  // A digital human outside a team conversation can address existing work explicitly.
+  // Never accept a sender ID from the body or infer one from the recipient.
+  app.post('/api/teams/:teamId/members/:appId/team-send', async (req: Request, res: Response) => {
+    const senderAppId = options.assistant && !getOfficeCredential(req) ? res.locals.selfApiAppId as string | undefined : undefined
+    if (!senderAppId) {
+      console.warn('[Team] Peer send refused: no digital-human caller', req.params)
+      res.status(403).json({ success: false, error: 'This route requires a digital-human session credential.' })
+      return
+    }
+    const parsed = z.object({ epochId: z.string().trim().optional(), message: z.string().trim().min(1) }).strict().safeParse(req.body)
+    if (!parsed.success) {
+      console.warn('[Team] Peer send refused: invalid request', { ...req.params, senderAppId })
+      res.status(400).json({ success: false, error: 'Provide only epochId and message. If the conversation is unclear, ask the user which one to use.' })
+      return
+    }
+    const service = getServiceOrFail(res)
+    if (!service) return
+    try {
+      const { teamId, appId } = req.params
+      const { epochId, message } = parsed.data
+      if (!epochId) {
+        const candidates = service.memberSendCandidates(teamId, senderAppId, appId)
+        console.warn('[Team] Peer send refused: missing conversation', { teamId, senderAppId, appId, choices: candidates.length })
+        res.status(400).json({ success: false, code: 'halo.team.conversation_required', candidates,
+          error: 'Name the conversation with "epochId". If more than one could be meant, ask the user using the labels.' })
+        return
+      }
+      const result = await service.sendAsTeamMember({ teamId, appId, senderAppId, epochId, message })
+      res.json({ success: result.delivery !== 'undelivered', data: result })
+    } catch (error) {
+      console.warn('[Team] Peer send failed', { ...req.params, senderAppId, epochId: parsed.data.epochId }, error)
+      res.json({ success: false, error: (error as Error).message })
+    }
+  })
+
   // POST /api/teams/:teamId/members/:appId/send — dispatch a message to one
   // member for ONE run. The only write an office-member credential may reach
   // (the rest of the allowlist is read-only). Two scope gates apply to a
@@ -399,6 +496,15 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
   // is unrestricted): the caller must not be read-only (canCoordinationWrite),
   // and a lead-only target is reachable only by the office lead (canContact).
   app.post('/api/teams/:teamId/members/:appId/send', async (req: Request, res: Response) => {
+    if (options.assistant && res.locals.selfApiAppId) {
+      console.warn('[Team] Direct chat refused: digital-human caller', { ...req.params, senderAppId: res.locals.selfApiAppId })
+      res.status(403).json({
+        success: false,
+        code: 'halo.team.use_team_send',
+        error: 'This route is for human direct chat. In a team conversation use team_send; otherwise use POST /api/teams/:teamId/members/:appId/team-send with the selected epochId. Do not fall back to direct chat.',
+      })
+      return
+    }
     try {
       const teamId = req.params.teamId
       const targetAppId = req.params.appId
@@ -530,6 +636,50 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
     }
   })
 
+  app.post('/api/teams/:teamId/artifacts/download-ticket', async (req: Request, res: Response) => {
+    if (options.assistant || getOfficeCredential(req)) {
+      console.warn('[TeamRoutes] Artifact download refused: remote owner required')
+      res.status(403).json({ success: false, error: 'Forbidden' })
+      return
+    }
+    const { teamId } = req.params
+    const { epochId, ref } = req.body ?? {}
+    if (typeof epochId !== 'string' || !epochId || typeof ref !== 'string' || !ref) {
+      console.warn('[TeamRoutes] Artifact download refused: missing task or reference')
+      res.status(400).json({ success: false, error: 'Missing epochId or ref' })
+      return
+    }
+    const service = getServiceOrFail(res)
+    if (!service) return
+    try {
+      if (getTeamStore()?.getEpochById(epochId)?.teamId !== teamId) {
+        console.warn(`[TeamRoutes] Artifact download refused: team=${teamId} task not in team`)
+        res.status(404).json({ success: false, error: 'File not found' })
+        return
+      }
+      const result = await service.openArtifact(teamId, epochId, ref)
+      if (!result.ok || !result.path) {
+        console.warn(`[TeamRoutes] Artifact download refused: team=${teamId} reason=${result.reason ?? 'missing'}`)
+        res.status(404).json({ success: false, error: result.reason ?? 'File not found' })
+        return
+      }
+      const filePath = result.copied ? result.path : validateFilePath(res, result.path, 'read')
+      if (!filePath) return
+      const stats = await lstat(filePath)
+      if (!stats.isFile()) {
+        console.warn(`[TeamRoutes] Artifact download refused: team=${teamId} not a regular file`)
+        res.status(404).json({ success: false, error: 'File not found' })
+        return
+      }
+      const { dev, ino, ctimeMs } = stats
+      const ticket = issueDownloadTicket(result.copied ? { filePath, dev, ino, ctimeMs } : filePath)
+      res.json({ success: true, data: { ticket } })
+    } catch (error) {
+      console.warn(`[TeamRoutes] Artifact download failed: team=${teamId}`, (error as NodeJS.ErrnoException).code)
+      res.status(500).json({ success: false, error: 'Could not prepare download' })
+    }
+  })
+
   // GET /api/teams/:teamId/artifacts — per-member product listing (current/latest run)
   app.get('/api/teams/:teamId/artifacts', async (req: Request, res: Response) => {
     try {
@@ -543,6 +693,42 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
     }
   })
 
+  function listOutputs(req: Request, res: Response) {
+    try {
+      if (!officeGateOk(req, res, req.params.teamId)) return
+      const service = getServiceOrFail(res)
+      if (!service) return
+      const offset = Number(req.query.offset)
+      const limit = Number(req.query.limit)
+      const since = typeof req.query.since === 'string' ? Number(req.query.since) : NaN
+      const producers = visibleProducers(req, req.params.teamId) ?? undefined
+      res.json({
+        success: true,
+        data: service.listOutputs(req.params.teamId, {
+          offset: Number.isFinite(offset) ? offset : undefined,
+          limit: Number.isFinite(limit) ? limit : undefined,
+          producers,
+          since: Number.isFinite(since) ? since : undefined,
+          text: typeof req.query.q === 'string' ? req.query.q : undefined,
+          textEpochIds: req.method === 'POST' ? req.body.epochs
+            : typeof req.query.epochs === 'string' ? req.query.epochs.split(',').filter(Boolean) : undefined,
+        }),
+      })
+    } catch (error) {
+      console.warn('[TeamRoutes] Output listing failed', { teamId: req.params.teamId }, error)
+      res.json({ success: false, error: (error as Error).message })
+    }
+  }
+  app.get('/api/teams/:teamId/outputs', listOutputs)
+  app.post('/api/teams/:teamId/outputs/search', (req: Request, res: Response) => {
+    if (!Array.isArray(req.body?.epochs) || !req.body.epochs.every((id: unknown) => typeof id === 'string' && id.length > 0)) {
+      console.warn('[TeamRoutes] Invalid task list for output search', { teamId: req.params.teamId })
+      res.status(400).json({ success: false, error: 'Invalid task list' })
+      return
+    }
+    listOutputs(req, res)
+  })
+
   // ── Conversations (office-shared session objects) ──
   // GET /api/teams/:teamId/conversations — every open conversation, newest first.
   app.get('/api/teams/:teamId/conversations', async (req: Request, res: Response) => {
@@ -550,7 +736,21 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
       if (!officeGateOk(req, res, req.params.teamId)) return
       const service = getServiceOrFail(res)
       if (!service) return
-      res.json({ success: true, data: service.listConversations(req.params.teamId) })
+      const { epochIds, limit, cursor } = req.query
+      const query: TeamConversationQuery = {}
+      try {
+        if (epochIds !== undefined) {
+          const parsed: unknown = JSON.parse(String(epochIds))
+          if (!Array.isArray(parsed)) throw new Error('Invalid epochIds')
+          query.epochIds = parsed as string[]
+        }
+        if (limit !== undefined) query.limit = Number(limit)
+        if (cursor !== undefined) query.cursor = String(cursor)
+      } catch {
+        res.status(400).json({ success: false, error: 'Invalid conversation list query' })
+        return
+      }
+      res.json({ success: true, data: service.listConversations(req.params.teamId, query) })
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
     }

@@ -134,6 +134,19 @@ it('retains a witnessed deadline in the open workbench but does not infer one fr
   expect(env.api.teamChatMessages).not.toHaveBeenCalled()
 })
 
+it('keeps every task when a burst exceeds the targeted refresh limit', async () => {
+  prepare()
+  vi.useFakeTimers()
+  const conversations = Array.from({ length: 101 }, (_, i) => ({ epochId: `burst-${i}`, label: 'old' }))
+  env.api.teamListConversations = vi.fn(async (_teamId, query) => ({ success: true, data: conversations
+    .filter(item => !query || query.epochIds.includes(item.epochId))
+    .map(item => ({ ...item, label: 'updated' })) }))
+  useTeamStore.setState({ currentTeamId: 'burst', conversations: conversations as never })
+  useTeamStore.getState().refreshConversations('burst', conversations.map(item => item.epochId))
+  await vi.advanceTimersByTimeAsync(500)
+  expect(useTeamStore.getState().conversations.map(item => item.label)).toEqual(Array(101).fill('updated'))
+})
+
 it('a successful team update with the activity drawer mounted stays within three IPCs', async () => {
   prepare()
   const detail: any = { team: { id: 't', name: 'Team' }, members: [], roster: [{ appId: 'a', memberName: 'A', spaceId: 's' }], activities: [], tasks: [], findings: [] }

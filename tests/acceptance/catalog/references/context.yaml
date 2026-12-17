@@ -47,8 +47,8 @@ scenarios:
       - en: Open a diff and a readable source file.
         zh: 打开差异及可读源文件。
     steps:
-      - en: Create a comment and selection reference, inspect the list, remove a group and undo.
-        zh: 创建评论及选区引用，检查列表，移除分组后撤销。
+      - en: Select a word in the diff, scroll slightly with the selection still visible and comment on it. Add a selection reference, inspect the list, remove a group and undo.
+        zh: 在差异中选中一个词，轻微滚动并保持选区可见，然后添加评论。添加选区引用，检查列表，移除分组后撤销。
     expected:
       - en: Cards identify the right sources and removal/undo changes only the selected references.
         zh: 卡片指向正确来源，移除与撤销仅影响选定引用。

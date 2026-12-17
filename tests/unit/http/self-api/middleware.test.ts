@@ -15,12 +15,14 @@ vi.mock('../../../../src/main/services/api-ref/resource-path', () => ({
     if (file === 'scope.json') {
       return [
         { method: 'GET', path: '/api/apps' },
+        { method: 'POST', path: '/api/teams/:teamId/members/:appId/team-send', group: 'team' },
         { method: 'GET', path: '/api/spaces/:spaceId/artifacts' },
       ]
     }
     if (file === 'routes.json') {
       return [
         { method: 'GET', path: '/api/apps' },
+        { method: 'POST', path: '/api/teams/:teamId/members/:appId/team-send', group: 'team' },
         { method: 'GET', path: '/api/apps/:appId', group: 'digital-human' },
         { method: 'GET', path: '/api/config' },
         { method: 'GET', path: '/api/spaces/:spaceId/artifacts', group: 'workspace' },
@@ -39,6 +41,7 @@ function fakeReqRes(method: string, path: string, token?: string) {
   const req: any = { method, path, url: path, headers: token ? { authorization: `Bearer ${token}` } : {}, query: {}, body: {} }
   const res: any = {
     statusCode: 200,
+    locals: {},
     sent: undefined,
     status(code: number) {
       res.statusCode = code
@@ -59,6 +62,15 @@ describe('selfApiAuthMiddleware error envelopes', () => {
     resetScopeCache()
     resetSelfApiTokens()
     token = issueSelfApiToken('space-a')
+  })
+
+  it('stamps the authenticated digital human, not a sender claimed in the request', () => {
+    const { req, res } = fakeReqRes('POST', '/api/teams/team/members/recipient/team-send', issueSelfApiToken('space-a', 'actual-app'))
+    req.body = { senderAppId: 'someone-else' }
+    let admitted = false
+    selfApiAuthMiddleware(req, res, () => { admitted = true })
+    expect(admitted).toBe(true)
+    expect(res.locals.selfApiAppId).toBe('actual-app')
   })
 
   it('401 carries a code, never asks for the token, never echoes it', () => {

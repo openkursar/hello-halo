@@ -34,6 +34,7 @@ const teamExecution = vi.hoisted(() => ({ ready: true }))
 
 const sendAppChatMessage = vi.fn<[Record<string, unknown>], Promise<void>>()
 const injectIntoAppChatWhenLive = vi.fn()
+const withdrawWaiting = vi.fn()
 const stopAppChat = vi.fn<[string], Promise<void>>()
 const stopAppChatConversation = vi.fn<[string], Promise<void>>()
 const clearAppChat = vi.fn<[string, string, string | undefined], Promise<void>>()
@@ -82,6 +83,10 @@ vi.mock('../../../../src/main/http/routes/_shared', () => {
     restartAppChat: vi.fn(),
     sendAppChatMessage: (request: Record<string, unknown>) => sendAppChatMessage(request),
     injectIntoAppChatWhenLive: (...args: unknown[]) => injectIntoAppChatWhenLive(...args),
+    appChatAdditionResult: (outcome: string) => outcome === 'stopped' ? { delivered: false, stopped: true }
+      : outcome === 'after_turn' ? { delivered: false, afterTurn: true, servesOther: 'colleague' } : { delivered: outcome === 'delivered' },
+    appChatTurnServesOther: () => undefined,
+    withdrawWaitingAppChatMessage: (...args: unknown[]) => withdrawWaiting(...args),
     stopAppChat: (appId: string) => stopAppChat(appId),
     stopAppChatConversation: (conversationId: string) => stopAppChatConversation(conversationId),
     writeMcpCommandBlockedResponse: vi.fn(),
@@ -121,16 +126,17 @@ const TEAM_ID = 'team-7'
 const EPOCH_ID = 'epoch-9'
 const TEAM_KEY = buildTeamSessionKey(LEAD_APP, TEAM_ID, EPOCH_ID)
 
-function buildApp(): Express {
+function buildApp(caller?: string): Express {
   const app = express()
   app.use(express.json())
-  registerAppsRoutes(app)
+  if (caller) app.use((_req, res, next) => { res.locals.selfApiAppId = caller; next() })
+  registerAppsRoutes(app, { assistant: !!caller })
   return app
 }
 
-async function withServer(fn: (base: string) => Promise<void>): Promise<void> {
+async function withServer(fn: (base: string) => Promise<void>, caller?: string): Promise<void> {
   const server: Server = await new Promise((resolve) => {
-    const s = buildApp().listen(0, () => resolve(s))
+    const s = buildApp(caller).listen(0, () => resolve(s))
   })
   try {
     const { port } = server.address() as AddressInfo
@@ -167,6 +173,20 @@ beforeEach(() => {
 // ── 1. A team session is reachable over HTTP at all ──────────────────────────
 
 describe('team sessions over the remote HTTP path', () => {
+  it('refuses a digital human on team sends but keeps its ordinary chats available', async () => {
+    await withServer(async base => {
+      const path = `/api/apps/${LEAD_APP}/chat/send`
+      const body = { spaceId: 'space-a', message: 'More work', humanInput: true, selfApiAppId: null }
+      const blocked = await post(base, path, { ...body, conversationId: ` ${TEAM_KEY} ` })
+      expect(blocked.status).toBe(403)
+      expect(await blocked.json()).toMatchObject({ success: false, code: 'halo.team.use_team_send' })
+      expect(sendAppChatMessage).not.toHaveBeenCalled()
+      const ordinary = await post(base, path, body)
+      expect((await ordinary.json()).success).toBe(true)
+      expect(sendAppChatMessage).toHaveBeenCalledTimes(1)
+    }, 'another-app')
+  })
+
   it.each(['legacy', 'completed collaboration', 'repaired unsealed collaboration'] as const)('keeps %s history and controls accessible while refusing new sends', async kind => {
     if (kind === 'legacy') getTeamById.mockReturnValue({ leadAppId: spaceCoordinatorAppId('source-chat'), ephemeral: false })
     else {
@@ -234,8 +254,10 @@ describe('team sessions over the remote HTTP path', () => {
       })
 
       expect(res.status).toBe(200)
-      expect(await res.json()).toEqual({ success: true, data: { conversationId: TEAM_KEY } })
+      const receipt = await res.json()
+      expect(receipt).toEqual({ success: true, data: { conversationId: TEAM_KEY, correlationId: expect.any(String) } })
       expect(sendAppChatMessage).toHaveBeenCalledTimes(1)
+      expect(sendAppChatMessage.mock.calls[0][0].teamContext).toMatchObject({ correlationId: receipt.data.correlationId })
       expect(sendAppChatMessage.mock.calls[0][0]).toMatchObject({
         appId: LEAD_APP,
         spaceId: 'space-a',

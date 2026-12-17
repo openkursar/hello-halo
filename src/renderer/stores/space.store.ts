@@ -8,6 +8,7 @@ import { api } from '../api'
 import { canvasLifecycle } from '../services/canvas-lifecycle'
 import { useChatStore } from './chat.store'
 import { useConversationListPrefs } from './conversation-list-prefs.store'
+import { categoryStorageKey, forgetCategorySpace } from './conversation-categories.store'
 import type { Space, CreateSpaceInput, SpacePreferences } from '../types'
 
 /** A summary is a filesystem scan per workspace; the selector dropdown asks
@@ -202,6 +203,7 @@ export const useSpaceStore = create<SpaceState>((set, get) => ({
   // Delete space
   deleteSpace: async (spaceId) => {
     try {
+      const categoryKey = categoryStorageKey(spaceId)
       const response = await api.deleteSpace(spaceId)
 
       if (response.success) {
@@ -228,6 +230,7 @@ export const useSpaceStore = create<SpaceState>((set, get) => ({
         // (removes orphan pinned conversations, cached metadata, etc.)
         useChatStore.getState().resetSpace(spaceId)
         useConversationListPrefs.getState().forgetSpace(spaceId)
+        if (categoryKey === categoryStorageKey(spaceId)) forgetCategorySpace(spaceId)
 
         return 'deleted'
       }
@@ -242,6 +245,7 @@ export const useSpaceStore = create<SpaceState>((set, get) => ({
   // Remove an unreachable space's registry entry (does not touch disk)
   forgetSpace: async (spaceId) => {
     try {
+      const categoryKey = categoryStorageKey(spaceId)
       const response = await api.forgetSpace(spaceId)
 
       if (response.success) {
@@ -251,6 +255,7 @@ export const useSpaceStore = create<SpaceState>((set, get) => ({
         }))
         useChatStore.getState().resetSpace(spaceId)
         useConversationListPrefs.getState().forgetSpace(spaceId)
+        if (categoryKey === categoryStorageKey(spaceId)) forgetCategorySpace(spaceId)
         return true
       }
 

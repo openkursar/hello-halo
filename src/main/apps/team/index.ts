@@ -44,6 +44,8 @@ export type { TeamService, TeamServiceDeps } from './service'
 export type { TeamParticipants, ParticipantExecution } from './participants'
 export type { ParticipantService, ParticipantSource, CollaborationCaller, ParticipantMaintenance, ParticipantMaintenanceScope } from './participant-service'
 export { participantName } from './participant-names'
+// One persisted member policy for local delivery, HTTP and the office authority.
+export { createScopeGate, parseOfficeScope, type ScopeGate } from './scope-gate'
 export type { CollaborationSourceBinding, CollaborationSourceBindings } from './source-bindings'
 export type { TeamParticipant } from '../../../shared/apps/team-types'
 export { getWorkMember, findWorkMember, listWorkMembers, isWorkEdgeAllowed, workMemberPrincipalId } from './work-members'

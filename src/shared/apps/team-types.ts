@@ -22,6 +22,13 @@ import type { TaskStatus, BlackboardTask, BlackboardFinding, TeamActivity as Pro
 export type { TaskStatus, BlackboardTask, BlackboardFinding, TeamActivityKind, TeamActivityStatus } from '@hello-halo/agent-sdk/collaboration'
 export interface TeamActivity extends ProtocolActivity { teamTurnTimeoutMs?: number }
 
+/** A closing note settles a delegation for the human timeline, not a message to another agent. */
+export const TURN_CLOSING_REF = 'turn-closing'
+export function isTurnClosingActivity(activity: TeamActivity): boolean {
+  // Older nodes stored the text without a marker. Delivery receipts have no body.
+  return activity.kind === 'reply' && activity.status === 'ok' && (activity.refId === TURN_CLOSING_REF || activity.body != null)
+}
+
 import type { CapabilityPolicy } from './capability-policy'
 import { parseTeamChatKey, parseSpaceCollabChatKey } from './im-keys'
 
@@ -38,7 +45,8 @@ export type MemberSourcing = 'manual' | 'ai'
 
 export type EscalationRouting = 'user' | 'lead'
 export type TeamStatus = 'idle' | 'running' | 'waiting_user' | 'error'
-export type EpochEndReason = 'completed' | 'stopped' | 'timeout' | 'error' | 'cleared'
+/** 'ended': a person closed the task before it was done; final like 'completed', and only a person reopens it. */
+export type EpochEndReason = 'completed' | 'ended' | 'stopped' | 'timeout' | 'error' | 'cleared'
 
 /**
  * Execution mode of an epoch:
@@ -184,6 +192,16 @@ export interface TeamParticipant extends TeamMember {
   isTemporary: true
 }
 
+/** A collaborator is addressed by its given name plus the start of its id, so alike names stay distinct. */
+export function temporaryMemberHandle(name: string, appId: string): string {
+  return `${name}-${appId.slice(0, 8)}`
+}
+
+/** The name people read: a collaborator's given name, without the id suffix that only addressing needs. */
+export function memberDisplayName(member: Pick<TeamMember, 'appId' | 'memberName' | 'role'>): string {
+  return member.role && member.memberName === temporaryMemberHandle(member.role, member.appId) ? member.role : member.memberName
+}
+
 /**
  * The owner's answer to "what may my teammates make this digital human do".
  * Read in permissive mode: an unset switch grants, so the switches only ever
@@ -259,6 +277,8 @@ export interface TeamWorkItem {
   title: string | null
   status: 'open' | 'completed'
   createdBy: string | null
+  /** Who closed it by hand; cleared whenever it opens again. */
+  endedBy?: string | null
   createdAt: number
   updatedAt: number
 }
@@ -296,6 +316,29 @@ export interface TeamEpoch {
    * to `startedAt` for rows written before migration v11.
    */
   lastActivityAt?: number
+  /**
+   * When a person first wrote into a run epoch; from then on the run is listed
+   * beside conversations. Null for runs nobody has written into and for
+   * conversation epochs. Replicated so every node lists the same runs.
+   */
+  firstHumanTurnAt?: number | null
+}
+
+/**
+ * Narrows a team's task list. `epochIds` reads only those tasks (at most 100),
+ * which is how a list refreshes the one task an event names. `limit` pages the
+ * list newest first; the next page passes `cursor` built from the last row as
+ * `${lastActivityAt}:${epochId}`. With neither, every task is read.
+ */
+export interface TeamConversationQuery {
+  epochIds?: string[]
+  limit?: number
+  cursor?: string
+}
+
+/** Work a person ended before it was finished, and nobody has picked up since. */
+export function isEndedByHand(epoch: Pick<TeamEpoch, 'endReason' | 'workItem'>): boolean {
+  return epoch.endReason === 'ended' && epoch.workItem?.status === 'completed'
 }
 
 // ── Periodic checks (member-level recurring wake, scoped to one epoch) ──
@@ -392,11 +435,26 @@ export type TeamConversationKind = 'native' | 'im' | 'member' | 'run' | 'collab'
 export interface TeamConversation {
   workItemId?: string
   completed?: boolean
+  /** When the work was ended as done or by a person; absent while open and again once it resumes. */
+  finishedAt?: number
+  /** A person ended it before it was done. */
+  endedManually?: boolean
+  /** Display name of whoever ended it by hand, when it was someone else and can be told. */
+  endedBy?: string
+  endedByMe?: boolean
   createdByMe?: boolean
+  /** Display name of the person who started the task, when it is someone else and can be told. */
+  startedBy?: string
   involvedMe?: boolean
   triggerType?: TeamRunTriggerType
   summary?: string | null
   artifactCount?: number
+  /** Board subtasks by outcome; absent when the work was never split. */
+  subtasks?: { done: number; open: number }
+  /** True once the lead brought another member into the work. */
+  teamwork?: boolean
+  /** Periodic checks standing in this work: a member's recurring instruction to a teammate. Absent when none. */
+  checkCount?: number
 
   epochId: string
   teamId: string
@@ -422,6 +480,25 @@ export interface TeamConversation {
   waitingForMe?: boolean
   /** Members whose owners currently owe a decision in this task. */
   waitingMemberAppIds?: string[]
+  /** The newest failure still holding up unfinished work, read from the task's whole record. */
+  failure?: TeamMemberFailure
+  /**
+   * A member still serving this unfinished task whose live status reads failed:
+   * its failure is not on the record yet, so lists would otherwise read it as running.
+   */
+  stuckMemberAppId?: string
+}
+
+/** A member stopped in one task: a message that never reached it, or its own failed turn. */
+export interface TeamMemberFailure {
+  appId: string
+  /** The record that tells it. */
+  activityId: string
+  /** Whose message never arrived; absent when the member's own turn failed. */
+  senderAppId?: string | null
+  /** Failed own turn: why, as the engine reported it. */
+  reason?: string
+  timedOut?: boolean
 }
 
 /** One busy assignment of a member: which thing it is serving, with a label. */
@@ -799,10 +876,17 @@ export interface TeamLocalMember {
   isSystemCoordinator?: boolean
 }
 
+export type TeamRosterFace = Pick<TeamLocalMember, 'appId' | 'memberName' | 'isLead'>
+
 export interface TeamListItem {
   id: string
+  /** Spaces listing this team's tasks, when requested across all spaces. */
+  taskSpaceIds?: string[]
+  /** Whether this team has started a task, independent of the visible page. */
+  hasTaskHistory?: boolean
   name: string
   status: TeamStatus
+  /** Includes the lead. */
   memberCount: number
   hasWaitingUser: boolean
   /** How many decisions are waiting on the user (drives the "N waiting" badge). */
@@ -819,6 +903,8 @@ export interface TeamListItem {
    * `memberCount`.
    */
   localMembers: TeamLocalMember[]
+  /** Every member wherever it runs, lead first — for faces, not for picking targets. */
+  roster: TeamRosterFace[]
   /**
    * Set when this office is hosted by another node — this reader joined it.
    * `hostNodeId != null` is the established "did I join this, or do I own
@@ -834,6 +920,8 @@ export interface TeamListItem {
 
 export interface TeamDetail {
   team: Team
+  /** This installation's identity for comparing recorded team input authors. */
+  viewerNodeId?: string
   /** An old saved collaboration must be normalized by its owner before new work. */
   legacyCoordinator?: { ownedHere: boolean; ownerName: string | null; repairFailed?: boolean; repairDeferred?: boolean }
   members: TeamMember[]
@@ -921,6 +1009,33 @@ export interface TeamArtifact {
   size?: number
 }
 
+/** One file the team produced, in the team-wide outputs listing. Opening goes by `epochId` + `ref`. */
+export interface TeamOutput {
+  epochId: string
+  appId: string
+  memberName: string
+  ref: string
+  name: string
+  /** Resolved against this machine; only a hint when the producer runs elsewhere. */
+  path: string
+  /** When it was last declared (ms). */
+  at: number
+}
+
+export interface TeamOutputPage {
+  outputs: TeamOutput[]
+  total: number
+}
+
+export interface TeamOutputFilter {
+  /** Only files last declared at or after this time (ms). */
+  since?: number
+  /** Matches file names and producer names. */
+  text?: string
+  /** Tasks the caller matched to `text` by title; their files match as well. */
+  textEpochIds?: string[]
+}
+
 /** Files produced by one member during a run, grouped for the team artifacts view. */
 export interface TeamArtifactGroup {
   appId: string
@@ -994,9 +1109,10 @@ export interface CollabSummary {
  * What a `team:updated` changed, so a listener reloads only that. 'status' is
  * the office row alone (carried on the event); 'members' the roster, members and
  * edges; 'board' the open board's tasks, findings, activity and checks; 'epochs'
- * the run history; 'conversations' the task list.
+ * the run history; 'conversations' the task list; 'work' who is working where
+ * (members' busy state and which tasks are active), with membership unchanged.
  */
-export type TeamUpdatedChange = 'status' | 'members' | 'board' | 'epochs' | 'conversations'
+export type TeamUpdatedChange = 'status' | 'members' | 'board' | 'epochs' | 'conversations' | 'work'
 
 export interface TeamUpdatedEvent {
   teamId: string
@@ -1010,6 +1126,12 @@ export interface TeamUpdatedEvent {
    * alone resets a working office back to idle — prefer this when present.
    */
   liveStatus?: TeamStatus
+  /**
+   * On a 'work' change: every open epoch some member is serving right now, so
+   * a task list can mark its rows without reading the team again. Absent on
+   * every other change, and on nodes that do not run the members themselves.
+   */
+  activeEpochIds?: string[]
   removed?: boolean
   /**
    * Why the office left this node's list. Only set for a removal the user did NOT
@@ -1275,7 +1397,48 @@ export const TEAM_EVENTS = {
   memberHistory: 'team:member-history',
 } as const
 
+export interface TeamListNativeTasksInput {
+  spaceId: string
+  limit?: number
+  cursor?: string
+  /** Resolve at most 100 nonempty IDs within the same scope; incompatible with cursor. */
+  epochIds?: string[]
+  /**
+   * `mine` keeps what concerns the viewer: tasks they started, tasks waiting on
+   * them, and recent tasks one of their digital humans took part in. Applies
+   * to targeted refreshes too; pins omit this filter.
+   */
+  scope?: 'mine'
+  /** Include older questions and failures alongside work updated or finished after this time. */
+  attentionSince?: number
+}
+
+export type NativeTeamTask = TeamNativeTaskPage['items'][number]
+
+/** One of the person's digital humans, kept in another space, that took part in a task. */
+export interface NativeTaskElsewhere {
+  appId: string
+  appName: string
+  spaceId: string
+}
+
+export interface TeamNativeTaskPage {
+  items: (TeamConversation & {
+    teamName: string
+    spaceId: string
+    /**
+     * Present when this task concerns the person only through digital humans
+     * kept in other spaces — none from the listed space took part, and the
+     * person neither started it nor owes a decision here. Most recent first;
+     * the task is handled in the first one's space.
+     */
+    elsewhere?: NativeTaskElsewhere[]
+  })[]
+  nextCursor: string | null
+}
+
 export const TEAM_IPC = {
+  listNativeTasks: 'team:list-native-tasks',
   list: 'team:list',
   get: 'team:get',
   create: 'team:create',
@@ -1291,6 +1454,7 @@ export const TEAM_IPC = {
   pause: 'team:pause',
   getDetail: 'team:get-detail',
   listArtifacts: 'team:list-artifacts',
+  listOutputs: 'team:list-outputs',
   openArtifact: 'team:open-artifact',
   listTriggers: 'team:list-triggers',
   setTrigger: 'team:set-trigger',

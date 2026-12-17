@@ -105,6 +105,22 @@ describe('conversation + outcome orchestration', () => {
 
   afterEach(() => { dbManager.closeAll() })
 
+  it('lets only its owner pick up work they ended by hand; a colleague is refused, finished work stays open to anyone', () => {
+    const orch = build()
+    const ended = orch.ensureConversationEpoch(TEAM_ID, nativeConversationChatKey('ended-by-hand'))
+    store.updateWorkItem(ended.id, { status: 'completed', endedBy: 'owner' })
+    store.endEpoch(ended.id, Date.now(), 'ended', null)
+    expect(orch.noteEpochTurn(TEAM_ID, ended.id, true, { outsider: true })).toBe(false)
+    expect(store.getEpochById(ended.id)?.workItem?.status).toBe('completed')
+    expect(orch.noteEpochTurn(TEAM_ID, ended.id, true)).toBe(true)
+    expect(store.getEpochById(ended.id)?.workItem?.status).toBe('open')
+
+    const finished = orch.ensureConversationEpoch(TEAM_ID, nativeConversationChatKey('finished'))
+    store.updateWorkItem(finished.id, { status: 'completed' })
+    store.endEpoch(finished.id, Date.now(), 'completed', null)
+    expect(orch.noteEpochTurn(TEAM_ID, finished.id, true, { outsider: true })).toBe(true)
+  })
+
   it('awaits private assistant teardown before releasing a completed parent and retries failures', async () => {
     let release!: () => void
     const blocked = new Promise<void>(resolve => { release = resolve })

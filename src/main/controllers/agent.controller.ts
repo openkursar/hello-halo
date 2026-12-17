@@ -21,8 +21,8 @@ import type { AgentRequest } from '../services/agent'
 import { analytics } from '../services/analytics/analytics.service'
 import { isReasoningEffortLevel } from '../../shared/constants/reasoning-effort'
 import { PROJECT_ANSWER_DESKTOP_ONLY } from '../../shared/constants/agent-errors'
-import type { AgentInjectRequest, AgentSendRequest } from '../../shared/types/agent-send'
-import { parseCanvasContext, parseTurnReferences } from './chat-turn-input'
+import type { AgentInjectRequest, AgentInjectResult, AgentSendRequest } from '../../shared/types/agent-send'
+import { parseCanvasContext, parseLiveImages, parseTurnReferences } from './chat-turn-input'
 
 export interface ControllerResponse<T = unknown> {
   success: boolean
@@ -93,22 +93,28 @@ export async function sendMessage(body: unknown, requester?: 'desktop-owner'): P
 /**
  * Add a message to the turn a space conversation is running.
  */
-export function injectMessage(body: unknown, requester?: 'desktop-owner'): ControllerResponse & { code?: ProjectTurnInputError['code'] } {
+export function injectMessage(body: unknown, requester?: 'desktop-owner'): ControllerResponse<AgentInjectResult> & { code?: ProjectTurnInputError['code'] } {
   const fields = (body && typeof body === 'object' ? body : {}) as Partial<Record<keyof AgentInjectRequest, unknown>>
   const references = parseTurnReferences(fields.references)
   if (!references.ok) return { success: false, error: references.error }
+  const parsed = parseLiveImages(fields.images)
+  if (!parsed.ok) {
+    console.warn('[Agent] Image injection refused:', parsed.error)
+    return { success: false, error: parsed.error, data: { retryable: false } }
+  }
+  const { images } = parsed
   const message = typeof fields.message === 'string' ? fields.message : ''
-  if (typeof fields.conversationId !== 'string' || !fields.conversationId || (!message.trim() && !references.references)) {
+  if (typeof fields.conversationId !== 'string' || !fields.conversationId || (!message.trim() && !references.references && !images)) {
     return { success: false, error: 'Missing required fields: conversationId, message' }
   }
   try {
-    agentInjectMessage(fields.conversationId, message, references.references, requester)
+    agentInjectMessage(fields.conversationId, message, references.references, images, requester)
     return { success: true }
   } catch (error: unknown) {
     const err = error as Error
     if (error instanceof ProjectTurnInputError) return { success: false, error: error.message, code: error.code }
     console.error('[Agent] inject-message failed:', err)
-    return { success: false, error: err.message }
+    return { success: false, error: err.message, ...('retryable' in err && err.retryable === false ? { data: { retryable: false } } : {}) }
   }
 }
 

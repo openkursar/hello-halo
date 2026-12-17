@@ -23,7 +23,8 @@ import type { TranscriptMessage, TranscriptProvenance } from '../../../shared/ty
 import type { ContentReference } from '../../../shared/types/content-reference'
 import type { ImageAttachment } from '../../../shared/types/image-attachment'
 import type { ImPermissionContext } from './im-permission-registry'
-import type { TeamRequestOrigin, TeamTriggerContext } from '../../../shared/apps/team-types'
+import type { AppChatInjectResult } from '../../../shared/apps/app-types'
+import type { TeamRequestOrigin } from '../../../shared/apps/team-types'
 import { createTurnGate } from '../../platform/turn-gate'
 import { pendingWorkspaceChange } from './workspace-admission'
 import { parseAppChatKey, parseNativeChatKey, parseTeamSessionKey } from '../../../shared/apps/im-keys'
@@ -288,10 +289,10 @@ export function appChatMessageIdentity(permission?: ImPermissionContext, origin?
 
 export interface AppChatLiveMessage {
   text: string
-  recorded?: { content: string; provenance?: TranscriptProvenance; teamOrigin?: Pick<TeamTriggerContext, 'kind' | 'correlationId'> }
+  recorded?: { content: string; provenance?: TranscriptProvenance; teamOrigin?: import('../../../shared/types/transcript').TeamInputOrigin }
   references?: ContentReference[]
   images?: ImageAttachment[]
-  recordedMessages?: Array<{ content: string; images?: ImageAttachment[]; provenance?: TranscriptProvenance; references?: ContentReference[]; teamOrigin?: Pick<TeamTriggerContext, 'kind' | 'correlationId'> }>
+  recordedMessages?: Array<{ content: string; images?: ImageAttachment[]; provenance?: TranscriptProvenance; references?: ContentReference[]; teamOrigin?: import('../../../shared/types/transcript').TeamInputOrigin }>
   /** Taken back after a stop and handed over again: its record already stands where it first arrived. */
   inputRecorded?: boolean
   recordedInputIds?: readonly string[]
@@ -308,7 +309,7 @@ export interface UnwrittenStoppedInput {
   images?: ImageAttachment[]
   provenance?: TranscriptProvenance
   references?: ContentReference[]
-  teamOrigin?: Pick<TeamTriggerContext, 'kind' | 'correlationId'>
+  teamOrigin?: import('../../../shared/types/transcript').TeamInputOrigin
 }
 
 /**
@@ -413,16 +414,17 @@ export function injectIntoAppChat(
   conversationId: string,
   text: string,
   provenance?: TranscriptProvenance,
-  references?: ContentReference[]
+  references?: ContentReference[],
+  images?: ImageAttachment[]
 ): boolean {
   const engineText = references && references.length > 0 ? formatReferencesBlock(references, undefined) + text : text
-  const prepared = prepareLiveInput(conversationId, engineText)
+  const prepared = prepareLiveInput(conversationId, engineText, images)
   let recorded: TranscriptMessage | undefined
   // The person's own words: a stop before they were read voids them, marked where they stand.
   const onWithdrawn = (): void => {
     if (recorded) keepStoppedInputs(conversationId, [recorded])
   }
-  if (!prepared || !sendIntoLiveTurn(conversationId, prepared.text, prepared.images, { onWithdrawn })) return false
+  if (!prepared || !sendIntoLiveTurn(conversationId, prepared.text, prepared.images, { onWithdrawn, hadImages: !!images?.length })) return false
 
   // Written only once the engine has taken it, and deliberately after: the
   // transcript is a record of what happened, and until the send returns nothing
@@ -430,8 +432,8 @@ export function injectIntoAppChat(
   // here, so this ordering costs the reader nothing.
   try {
     const sink = peekAppChatSink(conversationId)
-    recorded = provenance || references
-      ? sink?.writeUserMessage(text, undefined, undefined, provenance, references)
+    recorded = provenance || references || images
+      ? sink?.writeUserMessage(text, images, undefined, provenance, references)
       : sink?.writeUserMessage(text)
     if (recorded) sink?.announceLiveInputs?.([recorded])
   } catch (err) {
@@ -448,15 +450,43 @@ export function injectIntoAppChat(
  * What became of a person's addition: added to the running turn, left for a
  * turn of its own because nothing is in flight, or held back because the turn
  * it was meant for was stopped — the person stopped it, so the text goes back
- * to them rather than starting work they just halted.
+ * to them rather than starting work they just halted. A refusal while work is
+ * still live also returns the addition to its author, never to a new turn —
+ * except `after_turn`: the running turn serves someone else (a colleague's or a
+ * guest's request), so the owner's words never join it by design. They are not
+ * an addition to that work but the owner's own next message, which the caller
+ * sends to wait behind it.
  */
-export type AppChatAdditionOutcome = 'delivered' | 'no_turn' | 'stopped'
+export type AppChatAdditionOutcome = 'delivered' | 'no_turn' | 'stopped' | 'refused' | 'after_turn'
 
-const ownerAdditions = createTurnGate<{ text: string; provenance?: TranscriptProvenance; references?: ContentReference[] }>({
+/** What an addition's caller is told; `afterTurn` asks it to send the text as the owner's next message. */
+export type AppChatAdditionResult = AppChatInjectResult
+
+export function appChatAdditionResult(outcome: Exclude<AppChatAdditionOutcome, 'refused'>, conversationId: string): AppChatAdditionResult {
+  if (outcome === 'stopped') return { delivered: false, stopped: true }
+  if (outcome === 'after_turn') {
+    const servesOther = appChatTurnServesOther(conversationId)
+    return { delivered: false, afterTurn: true, ...(servesOther ? { servesOther } : {}) }
+  }
+  return { delivered: outcome === 'delivered' }
+}
+
+/**
+ * Whose request the running turn serves, when it is not the owner's: the
+ * owner's additions wait for it to end rather than join it. Undefined while the
+ * owner's own (or nothing) runs, and while the turn's identity is unknown.
+ */
+export function appChatTurnServesOther(conversationId: string): 'colleague' | 'guest' | undefined {
+  const identity = getAppChatTurnIdentity(conversationId)
+  if (!identity || identity === 'owner') return undefined
+  return identity === 'colleague' ? 'colleague' : 'guest'
+}
+
+const ownerAdditions = createTurnGate<{ text: string; provenance?: TranscriptProvenance; references?: ContentReference[]; images?: ImageAttachment[] }>({
   isBusy: isAppChatConversationGenerating,
   getJobIdentity: () => 'owner',
   getActiveIdentity: getAppChatTurnIdentity,
-  deliverMidTurn: (key, message) => injectIntoAppChat(key, message.text, message.provenance, message.references),
+  deliverMidTurn: (key, message) => injectIntoAppChat(key, message.text, message.provenance, message.references, message.images),
   dispatch: async () => { throw new Error('An addition requires a live turn') },
 })
 
@@ -475,6 +505,7 @@ export async function injectIntoAppChatWhenLive(
   text: string,
   provenance?: TranscriptProvenance,
   references?: ContentReference[],
+  images?: ImageAttachment[],
   clientChannel: 'desktop' | 'remote_web' | 'mobile_app' | 'http_api' = 'http_api'
 ): Promise<AppChatAdditionOutcome> {
   if (!hasLiveTurn(conversationId) && isAppChatConversationGenerating(conversationId)) {
@@ -499,8 +530,10 @@ export async function injectIntoAppChatWhenLive(
       return 'stopped'
     }
   }
-  const delivered = ownerAdditions.tryDeliverLive(conversationId, { text, provenance, references })
-  if (!delivered) return 'no_turn'
+  if (!ownerAdditions.tryDeliverLive(conversationId, { text, provenance, references, images })) {
+    if (!isAppChatConversationGenerating(conversationId)) return 'no_turn'
+    return appChatTurnServesOther(conversationId) ? 'after_turn' : 'refused'
+  }
 
   // A real-time addition is its own original user message.
   const team = parseTeamSessionKey(conversationId)

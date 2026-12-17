@@ -9,10 +9,7 @@
  * - Row click → the app's detail overview page (the detail page is the
  *   observation surface; chat lives on the main conversation board).
  * - Hover reveals a "Chat" pill → continues this digital human's latest
- *   conversation on the main board (starting one when it has none), like every
- *   other "Chat" button. A team lead is listed with its mark but has no pill:
- *   its work arrives through the team, and the input's selector does not offer
- *   it either.
+ *   conversation on the main board (starting one when it has none).
  */
 
 import { useEffect, useMemo } from 'react'
@@ -41,7 +38,7 @@ export function DigitalHumansTab({ onItemsChange }: DigitalHumansTabProps) {
   const { t } = useTranslation()
   const spaceId = useSpaceStore(state => state.currentSpace?.id ?? '')
   const appStates = useAppsStore(s => s.appStates)
-  const digitalHumans = useSpaceDigitalHumans(spaceId, { includeCoordinators: true })
+  const digitalHumans = useSpaceDigitalHumans(spaceId)
   const teams = useTeamStore(s => s.teams)
   const coordinators = useMemo(() => coordinatorIds(teams), [teams])
 
@@ -87,7 +84,7 @@ export function DigitalHumansTab({ onItemsChange }: DigitalHumansTabProps) {
             name={name || app.id}
             description={coordinator ? `${t('Team lead')} · ${status}` : status}
             onClick={() => handleOpenOverview(app.id)}
-            onUse={coordinator ? undefined : () => { if (app.spaceId) void handleOpenChat(app.id, app.spaceId) }}
+            onUse={() => { if (app.spaceId) void handleOpenChat(app.id, app.spaceId) }}
             useLabel={t('Chat')}
           />
         )

@@ -21,6 +21,7 @@ import { join } from 'path'
 import { supportsVisionById } from '../../../shared/constants/model-capabilities'
 import { toHaloFileUrl } from '../../../shared/halo-file-url'
 import { getSpace } from '../space.service'
+import { withImageFiles, type Message } from '../conversation.service'
 import type { ApiCredentials, ImageAttachment, ImageMediaType } from './types'
 import type { ToolsetScope } from './toolsets/types'
 
@@ -39,13 +40,16 @@ const MEDIA_TYPE_EXTENSIONS: Record<ImageMediaType, string> = {
  * matches the renderer input gate and the OpenAI-compat router keep/strip
  * decision: explicit user override > provider-declared flag > id heuristic.
  */
-export function modelAcceptsImages(credentials: ApiCredentials): boolean {
+export function modelAcceptsImages(credentials: Pick<ApiCredentials, 'model' | 'supportsVision' | 'visionOverride'>): boolean {
   return (
     credentials.visionOverride ??
     credentials.supportsVision ??
     supportsVisionById(credentials.model)
   )
 }
+
+// OCR and the desktop input event share attachment objects, not necessarily a directory.
+const preparedNames = new WeakMap<ImageAttachment, Pick<ImageAttachment, 'data' | 'mediaType'> & { fileName: string }>()
 
 /** Content-addressed file name: dedupes re-sends of the same image. */
 export function attachmentFileName(image: ImageAttachment): string {
@@ -105,8 +109,9 @@ export interface NonVisionImageFallback {
  */
 export function prepareNonVisionImageFallback(params: {
   scope: ToolsetScope
-  credentials: ApiCredentials
+  credentials: Pick<ApiCredentials, 'model' | 'supportsVision' | 'visionOverride'>
   images?: ImageAttachment[]
+  liveInput?: boolean
 }): NonVisionImageFallback | null {
   const { scope, credentials, images } = params
   if (!images || images.length === 0) return null
@@ -129,10 +134,12 @@ export function prepareNonVisionImageFallback(params: {
     mkdirSync(dir, { recursive: true })
     for (const image of images) {
       try {
-        const filePath = join(dir, attachmentFileName(image))
+        const fileName = attachmentFileName(image)
+        const filePath = join(dir, fileName)
         if (!existsSync(filePath)) {
           writeFileSync(filePath, Buffer.from(image.data, 'base64'))
         }
+        if (params.liveInput) preparedNames.set(image, { data: image.data, mediaType: image.mediaType, fileName })
         entries.push({ path: filePath, name: image.name })
       } catch (e) {
         console.error(`[Agent][${scope.conversationId}] Failed to persist image attachment ${image.name ?? image.id}:`, e)
@@ -151,24 +158,37 @@ export function prepareNonVisionImageFallback(params: {
   }
 }
 
+// Only locally recorded space inputs may select a conversation directory.
+// Keep the association on the event batch, out of storage and relay payloads.
+const previewOwners = new WeakMap<Message[], string>()
+
+export function conversationImageBatch(conversationId: string, message: Message): Message[] {
+  const messages = [message]
+  previewOwners.set(messages, conversationId)
+  return messages
+}
+
 /** Desktop input deltas use file URLs; remote clients retain the original portable payload. */
-export function withInputImageFiles(
-  spaceId: string,
-  messages: import('../../../shared/types/transcript').TranscriptMessage[],
-): import('../../../shared/types/transcript').TranscriptMessage[] {
+export function withInputImageFiles(spaceId: string, messages: Message[]): Message[] {
   if (!messages.some(message => message.images?.some(image => image.data))) return messages
   const space = getSpace(spaceId)
   if (!space) {
     console.warn(`[Agent] Live input images kept inline: space=${spaceId} is unavailable`)
     return messages
   }
+  const id = previewOwners.get(messages)
+  if (id) return withImageFiles(spaceId, { id, messages }).messages
   const dir = space.isTemp ? join(space.path, 'attachments') : join(space.path, '.halo', 'attachments')
   return messages.map(message => {
     if (!message.images?.some(image => image.data)) return message
     const images = message.images.map(image => {
       if (!image.data) return image
       try {
-        const filePath = join(dir, attachmentFileName(image))
+        const prepared = preparedNames.get(image)
+        if (prepared) preparedNames.delete(image)
+        const fileName = prepared && prepared.data === image.data && prepared.mediaType === image.mediaType
+          ? prepared.fileName : attachmentFileName(image)
+        const filePath = join(dir, fileName)
         if (!existsSync(filePath)) {
           mkdirSync(dir, { recursive: true })
           writeFileSync(filePath, Buffer.from(image.data, 'base64'))

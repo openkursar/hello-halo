@@ -22,16 +22,26 @@ import { TaskStatusDot } from '../pulse/TaskStatusDot'
 import { appChatSessionLabel } from './conversation-row-format'
 import { trackHome } from '../../services/home-telemetry'
 import { openDigitalHumanChat } from '../../utils/conversation-navigation'
+import { buildTeamGroups, useTeamConversationRows, type TeamListRow } from '../../hooks/useTeamConversationRows'
+import { teamTaskKey } from '../../stores/team-chat-pins.store'
+import { teamTaskStatus, useTeamChatSeenStore } from '../../stores/team-chat-seen.store'
+import { attentionFirst, attentionRank, headingStatus } from './conversation-list-model'
+import type { TaskStatus } from '../../types'
+import { TeamConversationRow } from './TeamConversationRow'
+import { useConversationListPrefs } from '../../stores/conversation-list-prefs.store'
+
+const EMPTY_GROUPS: Record<string, boolean> = {}
 
 /** One line of the list: a section heading, a space conversation, or a digital human's. */
 type HistoryItem =
+  | TeamListRow
   | { type: 'header'; key: string; label: string }
   | { type: 'conversation'; key: string; conversation: ConversationMeta }
   | { type: 'digital-human'; key: string; row: AppChatConversationRow }
 
-/** Pinned first, then newest — the order the sidebar's pinned section reads in. */
+/** Newest first — the order the sidebar's lists read in. */
 function sortDigitalHumanRows(rows: AppChatConversationRow[]): AppChatConversationRow[] {
-  return [...rows].sort((a, b) => Number(b.starred) - Number(a.starred) || b.updatedAt - a.updatedAt)
+  return [...rows].sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
 // Format relative time
@@ -74,11 +84,11 @@ export function ChatHistoryPanel() {
   // The regular conversation is not "current" while a digital human is on screen.
   const currentConversationId = useChatStore(state => {
     const spaceState = state.spaceStates.get(state.currentSpaceId ?? '')
-    return spaceState?.selectedAppChat ? undefined : spaceState?.currentConversationId ?? undefined
+    return spaceState?.selectedAppChat || spaceState?.selectedTeamChat ? undefined : spaceState?.currentConversationId ?? undefined
   })
   const selectedAppChatId = useChatStore(state => {
     const spaceState = state.spaceStates.get(state.currentSpaceId ?? '')
-    return spaceState?.selectedAppChat?.conversationId
+    return spaceState?.selectedTeamChat ? undefined : spaceState?.selectedAppChat?.conversationId
   })
   const currentSpaceId = useChatStore(state => state.currentSpaceId)
   const currentSpace = useSpaceStore(state => state.currentSpace)
@@ -90,17 +100,55 @@ export function ChatHistoryPanel() {
   // Only read while the list is open; the sidebar keeps its own copy warm.
   const appChatRows = useAppChatConversationRows(currentSpaceId, { enabled: isExpanded })
   const toggleAppChatPin = useAppChatPinsStore(s => s.toggleAppChatPin)
+  const teamList = useTeamConversationRows(currentSpaceId, isExpanded)
+  const selectedTeamChat = useChatStore(s => s.spaceStates.get(currentSpaceId ?? '')?.selectedTeamChat)
+  const groups = useConversationListPrefs(s => s.appGroupOpen[currentSpaceId ?? '']) ?? EMPTY_GROUPS
+  const setGroupOpen = useConversationListPrefs(s => s.setAppGroupOpen)
+  // The same order as the sidebar: Pinned, Teams, Digital Humans, Conversations,
+  // each with what needs the person first. The sheet lists everything (no "More"),
+  // so it is the place to scroll the whole history.
+  const teamSeen = useTeamChatSeenStore(s => s.seen)
+  const teamSeenSince = useTeamChatSeenStore(s => s.since)
   const historyItems = useMemo<HistoryItem[]>(() => {
-    const conversationItems: HistoryItem[] = conversations.map(conversation => ({ type: 'conversation', key: conversation.id, conversation }))
-    if (appChatRows.length === 0) return conversationItems
-    return [
-      { type: 'header', key: 'header:digital-humans', label: t('Digital Humans') },
-      ...sortDigitalHumanRows(appChatRows).map((row): HistoryItem => ({ type: 'digital-human', key: row.id, row })),
-      ...(conversationItems.length > 0 ? [{ type: 'header', key: 'header:conversations', label: t('Conversations') } as HistoryItem] : []),
-      ...conversationItems,
+    const statusOf = (key: string): TaskStatus => conversationStatuses.get(key) ?? 'idle'
+    const teamStatus = (task: (typeof teamList.tasks)[number]) => {
+      const key = teamTaskKey(task.teamId, task.epochId)
+      return teamTaskStatus(task, teamSeen[key], teamSeenSince)
+    }
+    const conversationItems: HistoryItem[] = attentionFirst(conversations, conversation => attentionRank(statusOf(conversation.id)))
+      .map(conversation => ({ type: 'conversation', key: conversation.id, conversation }))
+    const teamGroups = buildTeamGroups(teamList.tasks, teamList.teams, teamList.pins, teamList.hidden)
+    if (appChatRows.length === 0 && teamGroups.length === 0 && !teamList.error && !teamList.loading) return conversationItems
+    const teamPinned: HistoryItem[] = teamGroups.flatMap(group => group.pinned.map(task => ({ type: 'team-item' as const, key: teamTaskKey(group.teamId, task.epochId), task, standalone: true, starred: true, avatar: group.avatar, status: teamStatus(task) })))
+    const pinned: HistoryItem[] = [
+      ...conversationItems.filter(item => item.type === 'conversation' && item.conversation.starred),
+      ...sortDigitalHumanRows(appChatRows.filter(row => row.starred)).map((row): HistoryItem => ({ type: 'digital-human', key: row.id, row })),
+      ...teamPinned,
     ]
-  }, [conversations, appChatRows, t])
-  const totalCount = conversations.length + appChatRows.length
+    const arranged = attentionFirst(teamGroups.map(group => {
+      const tasks = attentionFirst(group.tasks, task => attentionRank(teamStatus(task)))
+      const heading = headingStatus(group.tasks.map(teamStatus))
+      return { group, tasks, heading, rank: attentionRank(heading) }
+    }), entry => entry.rank)
+    const teamItems: HistoryItem[] = arranged.flatMap(({ group, tasks, heading }): HistoryItem[] => {
+      const open = groups[group.key] ?? (heading !== undefined || selectedTeamChat?.teamId === group.teamId)
+      return [
+        { type: 'team-header', key: group.key, teamId: group.teamId, name: group.name, collapsed: !open, avatar: group.avatar, ...(heading ? { attention: heading as Exclude<TaskStatus, 'idle'> } : {}) },
+        ...(open ? tasks.map((task): HistoryItem => ({ type: 'team-item', key: teamTaskKey(group.teamId, task.epochId), task, standalone: false, starred: false, avatar: group.avatar, status: teamStatus(task) })) : []),
+        ...(open && group.hidden > 0 ? [{ type: 'team-hidden' as const, key: `team-hidden:${group.teamId}`, teamId: group.teamId, count: group.hidden }] : []),
+      ]
+    })
+    const humans = attentionFirst(sortDigitalHumanRows(appChatRows.filter(row => !row.starred)), row => attentionRank(statusOf(row.id)))
+    return [
+      ...(pinned.length ? [{ type: 'header' as const, key: 'header:pinned', label: t('Pinned') }, ...pinned] : []),
+      ...(teamItems.length || teamList.error ? [{ type: 'header' as const, key: 'header:teams', label: t('Teams') }, ...teamItems] : []),
+      ...(teamList.error ? [{ type: 'team-retry' as const, key: 'team:retry' }] : []),
+      ...(humans.length ? [{ type: 'header' as const, key: 'header:digital-humans', label: t('Digital Humans') }, ...humans.map((row): HistoryItem => ({ type: 'digital-human', key: row.id, row }))] : []),
+      ...(conversationItems.length > 0 ? [{ type: 'header', key: 'header:conversations', label: t('Conversations') } as HistoryItem] : []),
+      ...conversationItems.filter(item => item.type === 'conversation' && !item.conversation.starred),
+    ]
+  }, [conversations, appChatRows, teamList.tasks, teamList.teams, teamList.pins, teamList.hidden, teamList.error, teamList.loading, groups, selectedTeamChat?.teamId, conversationStatuses, teamSeen, teamSeenSince, t])
+  const totalCount = conversations.length + appChatRows.length + teamList.tasks.length
   const [isAnimatingOut, setIsAnimatingOut] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingTitle, setEditingTitle] = useState('')
@@ -548,6 +596,9 @@ export function ChatHistoryPanel() {
   }
 
   const renderListItem = (_index: number, item: HistoryItem) => {
+    if (item.type === 'team-header' || item.type === 'team-item' || item.type === 'team-retry' || item.type === 'team-hidden' || item.type === 'team-empty') return <TeamConversationRow
+      row={item} spaceId={currentSpaceId ?? ''} onToggle={(id, open) => setGroupOpen(currentSpaceId ?? '', `team:${id}`, !open)}
+      onRefresh={teamList.refresh} onSelected={handleClose} />
     if (item.type === 'header') {
       return <div className="px-4 pt-3 pb-1 text-xs font-medium text-muted-foreground">{item.label}</div>
     }
@@ -574,6 +625,7 @@ export function ChatHistoryPanel() {
             data={historyItems}
             overscan={200}
             computeItemKey={(_index, item) => item.key}
+            endReached={teamList.loadMore}
             itemContent={renderListItem}
           />
         </div>

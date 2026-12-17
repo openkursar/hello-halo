@@ -595,6 +595,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     const sdkOptions = await buildUserSessionSdkOptions({
       engineId,
       selfApiAccess: usesHaloApi,
+      selfApiAppId: app.id,
       organizationAccess: true,
       credentials: resolvedCreds,
       workDir,

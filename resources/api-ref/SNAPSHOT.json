@@ -1,16 +1,16 @@
 {
-  "totalRoutes": 370,
+  "totalRoutes": 376,
   "expose": {
-    "ai": 216,
+    "ai": 218,
     "wrapped": 10,
-    "internal": 144,
+    "internal": 148,
     "unlabeled": 0
   },
   "groups": {
     "conversation": 12,
     "workspace": 28,
     "digital-human": 54,
-    "team": 31,
+    "team": 33,
     "knowledge-base": 22,
     "channels": 22,
     "settings": 23,

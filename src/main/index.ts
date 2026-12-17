@@ -147,7 +147,7 @@ app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled')
 // Must be called before app.whenReady() and requestSingleInstanceLock() so that
 // each build variant (e.g. Halo vs Halo-Enterprise) uses its own userData directory.
 // This isolates cookies, sessions, localStorage, Claude SDK config, etc.
-import { getDataFolderName, DEFAULT_DATA_FOLDER_NAME, getMacIconPath, getUpdateChannel, loadProductConfig, getAppUserModelId, offersOrgSignIn } from './foundation/product-config'
+import { getDataFolderName, DEFAULT_DATA_FOLDER_NAME, getMacIconPath, getUpdateChannel, loadProductConfig, getAppUserModelId, offersOrgSignIn, getHelpLinks } from './foundation/product-config'
 import {
   clearRunningInstance,
   explainLostSingleInstanceLock,
@@ -463,7 +463,7 @@ function createAppMenu(): void {
         {
           label: 'Learn More',
           click: async () => {
-            await shell.openExternal('https://github.com/openkursar/hello-halo')
+            await shell.openExternal(getHelpLinks().docsUrl ?? 'https://github.com/openkursar/hello-halo')
           }
         }
       ]
@@ -489,6 +489,11 @@ function createWindow(): void {
   const product = loadProductConfig()
   const additionalArguments = [`--halo-display-scale=${currentDisplayScale()}`, `--halo-boot-theme=${theme}`]
   if (offersOrgSignIn()) additionalArguments.push('--halo-org-sign-in=1')
+  // Only declared links travel; the renderer keeps its public defaults otherwise.
+  const helpLinks = getHelpLinks()
+  if (helpLinks.docsUrl || helpLinks.feedbackUrl) {
+    additionalArguments.push(`--halo-help-links=${encodeURIComponent(JSON.stringify(helpLinks))}`)
+  }
 
   // Create the browser window
   mainWindow = new BrowserWindow({

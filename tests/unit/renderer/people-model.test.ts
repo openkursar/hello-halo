@@ -10,7 +10,7 @@ describe('digital human work projection', () => {
     const apps = ['system', 'owner', 'Lead researcher', 'throwaway'].map(id => ({ id, spec: { type: 'automation' }, ...(id === 'throwaway' ? { collaborationOnly: true } : {}) }) as InstalledApp)
     expect(visibleDigitalHumans(apps).map(app => app.id)).toEqual(['system', 'owner', 'Lead researcher'])
   })
-  it('keeps coordinators out of the recipients a person addresses directly', () => {
+  it('tells dedicated coordinators, labelled as a lead, apart from temporary collaborators', () => {
     const teams = [
       { localMembers: [{ appId: 'system', isLead: true, isSystemCoordinator: true }, { appId: 'owner', isLead: true, isSystemCoordinator: false }] },
     ] as TeamListItem[]

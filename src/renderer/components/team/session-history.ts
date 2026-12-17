@@ -1,6 +1,7 @@
 import { api } from '../../api'
 import type { Message } from '../../types'
 import { readReplyEnding, readTeamTurnTimeoutMs } from '../../../shared/reply-ending'
+import { readTeamInputAuthor } from '../../../shared/transcript'
 import { readTeamTimeoutNotice, type SerializedTeamTimeoutNotice } from '../../../shared/apps/team-turn-timeout'
 
 type HistoryResult = Awaited<ReturnType<typeof api.teamChatMessages>>
@@ -58,7 +59,7 @@ export function peekTeamSessionHistory(appId: string, spaceId: string, teamId: s
   return (sources.get(key) ?? retired.get(key))?.messages ?? null
 }
 
-type HistoryRow = Message & { seq?: number }
+type HistoryRow = Message & { seq?: number; ts?: number }
 
 const REMOTE_ROW_ID = 'remote-seq-'
 /** Wide enough for any seq, so these ids compare as text in seq order. */
@@ -68,21 +69,30 @@ const SEQ_WIDTH = String(Number.MAX_SAFE_INTEGER).length
  * Rows of a member on another computer come as its owner serialized them, with
  * `seq` but no `id`. Every team surface keys and matches messages by id, so such
  * a row takes one derived from its seq: the same on every read, and never an id
- * the owner itself assigns. These rows carry no `timestamp` either, so lists
- * order them by comparing ids as text, hence the padding. Of the owner's
- * metadata only the ending and validated team notices are reconstructed here.
+ * the owner itself assigns, padded so ids compare as text in seq order. Their
+ * time comes as epoch-ms `ts`; surfaces that interleave them with team records
+ * read `timestamp`. Reconstruct metadata only from the dedicated wire fields.
  */
-function withRowId(row: HistoryRow & { ending?: unknown; teamTurnTimeoutMs?: unknown; teamTurnNotice?: SerializedTeamTimeoutNotice }, teamId: string, epochId: string): HistoryRow {
+function withRowId(row: HistoryRow & { ending?: unknown; teamTurnTimeoutMs?: unknown; teamTurnNotice?: SerializedTeamTimeoutNotice; teamInputAuthor?: unknown }, teamId: string, epochId: string): HistoryRow {
   if (row.id) return row
-  const { ending: sent, teamTurnTimeoutMs: limit, teamTurnNotice, metadata: _metadata, ...rest } = row
+  const { ending: sent, teamTurnTimeoutMs: limit, teamTurnNotice, teamInputAuthor: sentAuthor, metadata: _metadata, ...rest } = row
   const id = `${REMOTE_ROW_ID}${String(row.seq).padStart(SEQ_WIDTH, '0')}`
+  const timestamp = !row.timestamp && typeof row.ts === 'number' && Number.isFinite(row.ts) ? new Date(row.ts).toISOString() : row.timestamp
   if (row.role === 'system' && teamTurnNotice) {
     const facts = readTeamTimeoutNotice(teamTurnNotice.source, teamTurnNotice)
-    if (facts) return { ...rest, id, source: 'team-message', metadata: { teamId, epochId, teamTriggerKind: 'member_stopped', fromMemberName: null, ...facts } }
+    if (facts) return { ...rest, id, ...(timestamp ? { timestamp } : {}), source: 'team-message', metadata: { teamId, epochId, teamTriggerKind: 'member_stopped', fromMemberName: null, ...facts } }
   }
   const ending = readReplyEnding(sent)
   const teamTurnTimeoutMs = row.role === 'assistant' ? readTeamTurnTimeoutMs(limit) : undefined
-  return { ...rest, id, ...(ending || teamTurnTimeoutMs ? { metadata: { ending, teamTurnTimeoutMs } } : {}) }
+  const author = row.role === 'user' ? readTeamInputAuthor(sentAuthor) : undefined
+  return {
+    ...rest, id, ...(timestamp ? { timestamp } : {}),
+    ...(ending || teamTurnTimeoutMs || author ? { metadata: {
+      ...(ending ? { ending } : {}),
+      ...(teamTurnTimeoutMs ? { teamTurnTimeoutMs } : {}),
+      ...(author ? { teamInputAuthor: author } : {}),
+    } } : {}),
+  }
 }
 
 const seqOf = (message: Message) => (message as HistoryRow).seq
@@ -118,12 +128,15 @@ export function mergeTeamSessionHistory(shown: readonly Message[], batch: readon
     if (seq !== undefined) bySeq.set(seq, message)
   }
   const appendSeqs = new Set(bySeq.keys())
-  const replaced = shown.map((message) => {
+  const replaced: Message[] = []
+  for (const message of shown) {
     const seq = seqOf(message)
-    if (seq === undefined || !bySeq.has(seq)) return message
-    appendSeqs.delete(seq)
-    return keepScreenState(bySeq.get(seq)!, message)
-  })
+    if (seq === undefined) replaced.push(message)
+    else if (bySeq.has(seq)) {
+      appendSeqs.delete(seq)
+      replaced.push(keepScreenState(bySeq.get(seq)!, message))
+    }
+  }
   const unstored = replaced.filter(message => seqOf(message) === undefined)
   const fresh = batch
     .filter((message) => { const seq = seqOf(message); return seq !== undefined && appendSeqs.has(seq) })
@@ -149,12 +162,28 @@ export function loadTeamSessionHistory(...args: Parameters<typeof api.teamChatMe
     let result: HistoryResult
     do {
       source.dirty = false
-      const since = source.messages && source.cursor > 1 ? source.cursor - 1 : undefined
+      // A reply keeps its row while what arrives during its turn is stored after
+      // it, so it can still change behind the last row: re-read from it.
+      const lastReply = source.messages?.findLast(message => message.role === 'assistant')
+      const from = Math.min(source.cursor, (lastReply && seqOf(lastReply)) || source.cursor)
+      let since = source.messages && from > 1 ? from - 1 : undefined
       result = await api.teamChatMessages(appId, spaceId, teamId, epochId, since)
       if (!result.success) return result
+      // A remote owner can retract even the overlap row. Only a full read can tell how far back.
+      if (since && !result.stale && Array.isArray(result.data) && !result.data.length && source.messages?.[0]?.id.startsWith(REMOTE_ROW_ID)) {
+        since = undefined
+        result = await api.teamChatMessages(appId, spaceId, teamId, epochId, since)
+        if (!result.success) return result
+      }
       const batch = ((result.data ?? []) as HistoryRow[]).map(row => withRowId(row, teamId, epochId))
       if (since !== undefined && source.messages) {
-        const rows = new Map(source.messages.map(message => [seqOf(message) ?? message.id, message]))
+        const firstSeq = batch.length ? seqOf(batch[0]) : undefined
+        const boundary = result.stale ? source.cursor : firstSeq === undefined ? since : firstSeq - 1
+        const rows = new Map<number | string, Message>()
+        for (const message of source.messages) {
+          const seq = seqOf(message)
+          if (seq === undefined || seq <= boundary) rows.set(seq ?? message.id, message)
+        }
         for (const message of batch) rows.set(seqOf(message) ?? message.id, message)
         source.messages = [...rows.values()]
       } else source.messages = batch

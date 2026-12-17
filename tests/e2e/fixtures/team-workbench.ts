@@ -1,30 +1,44 @@
-import type { ElectronApplication, Page } from '@playwright/test'
+import { expect, type ElectronApplication, type Page } from '@playwright/test'
 import { waitForHomePage, navigateToApps } from './helpers'
+
+export async function selectTaskMember(page: Page, name: string) {
+  const item = taskMemberRail(page).getByRole('button', { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( · |$)`) })
+  await item.click()
+  await expect(item).toHaveAttribute('aria-pressed', 'true')
+}
+
+export function taskMemberRail(page: Page) {
+  return page.getByRole('region', { name: 'Conversation' }).getByRole('group', { name: 'Team members', exact: true })
+}
 
 interface WorkbenchFixtureOptions {
   goalFreeCreation?: boolean
   temporaryParticipants?: boolean
   ownCount?: number
+  remoteLead?: boolean
   withDecision?: boolean
   historyFailure?: boolean
   readonlyKind?: 'im' | 'run'
   allowCreate?: boolean
   sendFailure?: boolean
-  sendFailureDelay?: number
   timestampAnomalies?: boolean
   provenanceMessages?: boolean
   collaborationJourney?: boolean
   remoteDecision?: boolean
+  /** Several tasks stopped because own members' models are gone, beside a question and an unrelated stop. */
+  stoppedModels?: { members: string[] }
+  /** A dozen tasks stopped partway with nobody on them, one started by a teammate, beside one that teammate ended; ending one is recorded. */
+  endable?: boolean
   legacyRecovery?: { ownedHere: boolean; ownerName: string | null; repairFailed?: boolean; repairDeferred?: boolean }
 }
 
 /** Deterministic IPC boundary fixture; all rendering and interaction use the built app. */
 export async function openTeamWorkbench(app: ElectronApplication, page: Page, options: WorkbenchFixtureOptions = {}) {
   await waitForHomePage(page)
-  await app.evaluate(({ ipcMain }, { ownCount: count = 2, withDecision: decision, historyFailure, readonlyKind, allowCreate, sendFailure, sendFailureDelay = 500, timestampAnomalies, provenanceMessages, collaborationJourney, remoteDecision, legacyRecovery, temporaryParticipants, goalFreeCreation }) => {
+  await app.evaluate(({ ipcMain, BrowserWindow }, { ownCount: count = 2, remoteLead, withDecision: decision, historyFailure, readonlyKind, allowCreate, sendFailure, timestampAnomalies, provenanceMessages, collaborationJourney, remoteDecision, legacyRecovery, temporaryParticipants, goalFreeCreation, stoppedModels, endable }) => {
     const now = Date.now() - 60_000
     const roster = [
-      { appId: 'lead', memberName: 'Lead', sameMachine: count > 0, isLead: true },
+      { appId: 'lead', memberName: 'Lead', sameMachine: count > 0 && !remoteLead, isLead: true },
       { appId: 'research', memberName: 'Research', sameMachine: count > 1, isLead: false },
       { appId: 'remote', memberName: 'Remote Analyst', sameMachine: false, isLead: false },
     ].map(member => ({
@@ -40,15 +54,35 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
       { appId: 'temporary-remote', memberName: 'Remote Collaborator', sameMachine: false, isLead: false, spaceId: null, role: 'Review', status: 'idle', presence: 'online', busy: [], owner: 'Taylor' },
     ] : []
     const taskMembers = taskRoster.map(member => ({ ...member, teamId: team.id, epochId: 'epoch-0', parentAppId: 'lead', isTemporary: true, aiProvisioned: false, addedAt: now, origin: member.sameMachine ? 'local' : 'remote', ownerNodeId: member.sameMachine ? 'self' : 'peer' }))
-    const tasks = ['Product research', 'Release notes'].map((label, index) => ({ epochId: `epoch-${index}`, workItemId: `work-${index}`, teamId: team.id, kind: 'native', label, readonly: false, startedAt: now, lastActivityAt: now + index, createdByMe: true, involvedMe: true, completed: false }))
+    const tasks = ['Product research', 'Release notes'].map((label, index) => ({ epochId: `epoch-${index}`, workItemId: `work-${index}`, teamId: team.id, kind: 'native', label, readonly: false, startedAt: now, lastActivityAt: now + index, createdByMe: true, involvedMe: true, completed: false,
+      ...(index === 0 ? { subtasks: { done: 1, open: 1 } } : { teamwork: true }) }))
     if (remoteDecision) Object.assign(tasks[0], { waitingUser: true, waitingForMe: false, waitingMemberAppIds: ['remote'] })
-    if (readonlyKind) Object.assign(tasks[0], { kind: readonlyKind, readonly: true, memberAppId: 'lead' })
+    if (readonlyKind) Object.assign(tasks[0], { kind: readonlyKind, readonly: readonlyKind === 'im', memberAppId: 'lead' })
+    if (stoppedModels) {
+      const stop = (label: string, appId: string, reason: string, index: number) => ({ ...tasks[1], epochId: `stopped-${index}`, workItemId: `stopped-${index}`, label, lastActivityAt: now - index * 60_000,
+        failure: { appId, activityId: `failed-${index}`, reason } })
+      const owners = stoppedModels.members
+      tasks.push(
+        stop('Draft the launch plan', owners[0], 'model_not_found: gpt-4o', 1),
+        stop('Price the competitors', owners[1 % owners.length], 'model_not_found: gpt-4o', 2),
+        stop('Run the regression pass', owners[2 % owners.length], 'model_not_found: gpt-4o', 3),
+        stop('Write the weekly report', 'research', 'Tool crashed while writing output/report.md', 4),
+      )
+    }
+    if (endable) {
+      const stalled = (label: string, index: number, extra: object = {}) => ({ ...tasks[1], epochId: `stalled-${index}`, workItemId: `stalled-${index}`, label, lastActivityAt: now - index * 60_000, subtasks: { done: 1, open: 1 }, ...extra })
+      tasks.push(stalled('Survey partner pricing', 0, { createdByMe: false, startedBy: 'Taylor' }))
+      for (let index = 1; index < 12; index++) tasks.push(stalled(`Stalled draft ${index}`, index))
+      tasks.push(stalled('Archive the old wiki', 12, { createdByMe: false, startedBy: 'Taylor', completed: true, finishedAt: now - 3_600_000, endedManually: true, endedBy: 'Taylor' }))
+    }
     const activities = [
       ...Array.from({ length: 100 }, (_, index) => ({ id: `coord-${index}`, epochId: 'epoch-0', actorAppId: 'research', targetAppId: 'lead', subject: `Research update ${index + 1}`, body: `Evidence from source ${index + 1}. Ready for review.`, kind: 'message', status: 'sent', createdAt: now + index * 100 })),
       { id: 'unrelated', epochId: 'epoch-0', actorAppId: 'remote', targetAppId: 'research', subject: 'Unrelated coordination record', body: 'This must stay out of the Lead conversation.', kind: 'message', status: 'sent', createdAt: now + 11000 },
       { id: 'other-task', epochId: 'epoch-1', actorAppId: 'remote', targetAppId: 'lead', subject: 'Release notes coordination', body: 'Only visible in the second task.', kind: 'message', status: 'sent', createdAt: now + 12000 },
       ...(remoteDecision ? [{ id: 'decision-request:remote-1', epochId: 'epoch-0', actorAppId: 'remote', targetAppId: null, subject: 'Approve the evidence?', body: 'Should Taylor approve the collected evidence before publication?', kind: 'decision', status: 'escalation', createdAt: now + 13000, refId: 'remote-1' }] : []),
     ].map(activity => ({ ...activity, teamId: team.id, refId: 'refId' in activity ? activity.refId : null }))
+    // Keep both the initial handoff and the final response on the first activity page.
+    if (collaborationJourney) activities.splice(1, 99)
     if (timestampAnomalies) {
       const timestamps: Array<{ id: string; value?: unknown }> = [
         { id: 'iso', value: new Date(now).toISOString() },
@@ -69,7 +103,7 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
       { id: 'work-done', teamId: team.id, epochId: 'epoch-0', title: 'Collect product documentation', status: 'done', assigneeAppId: 'remote', note: '', createdAt: now, updatedAt: now },
     ]
     const findings = [{ id: 'finding-1', teamId: team.id, epochId: 'epoch-0', appId: 'research', ref: 'research-notes.md', content: 'Evidence and source links', createdAt: now }]
-    const detail = { team, members, roster, edges: [], tasks: work, findings, activities, pendingEscalations: decision ? [{ entryId: 'decision-1', epochId: 'epoch-0', appId: 'lead', memberName: 'Lead', question: 'Approve the research scope?', entry: { id: 'decision-1', appId: 'lead', type: 'escalation', ts: now, content: { question: 'Approve the research scope?', choices: ['Approve scope', 'Revise scope'] } } }] : [], checks: [] }
+    const detail = { team, members, roster, edges: [], tasks: work, findings, activities, pendingEscalations: decision ? [{ entryId: 'decision-1', epochId: 'epoch-0', appId: 'lead', memberName: 'Lead', question: 'Approve the research scope?', entry: { id: 'decision-1', appId: 'lead', type: 'escalation', ts: now, content: { question: 'Approve the research scope?', choices: ['Approve scope', 'Revise scope'], teamContext: { teamId: team.id, epochId: 'epoch-0' } } } }] : [], checks: [] }
     const temporaryDecision = { id: 'temporary-decision', appId: 'temporary', type: 'escalation', ts: now, userResponse: undefined as any, content: { question: 'Approve this investigation?', choices: ['Approve investigation', 'Revise investigation'], teamContext: { teamId: team.id, epochId: 'epoch-0' } } }
     if (temporaryParticipants) Object.assign(detail, { pendingEscalations: [{ entryId: temporaryDecision.id, appId: 'temporary', epochId: 'epoch-0', memberName: 'Investigator', question: temporaryDecision.content.question, entry: temporaryDecision }] })
     if (legacyRecovery) Object.assign(detail, { legacyCoordinator: legacyRecovery })
@@ -89,9 +123,13 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
         return { success: true, data: team }
       })
     }
-    bind('team:list', () => ({ success: true, data: [{ ...team, memberCount: roster.length, hasWaitingUser: false, updatedAt: now, localMembers: roster.filter(member => member.sameMachine) }] }))
+    bind('team:list', () => ({ success: true, data: [{ ...team, memberCount: roster.length, hasWaitingUser: false, updatedAt: now, localMembers: roster.filter(member => member.sameMachine), roster }] }))
     bind('team:get-detail', () => ({ success: true, data: detail }))
     bind('team:list-conversations', () => ({ success: true, data: tasks }))
+    bind('team:list-native-tasks', () => ({ success: true, data: {
+      items: tasks.filter(task => task.kind === 'native').map(task => ({ ...task, teamName: team.name, spaceId: team.owningSpaceId })),
+      nextCursor: null,
+    } }))
     bind('team:list-epochs', () => ({ success: true, data: [] }))
     const reads = { board: 0, roster: 0 }
     ;(globalThis as any).workbenchReads = reads
@@ -127,7 +165,7 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
         { id: 'lead-final', role: 'assistant', content: 'Final research conclusion after consulting Research.', timestamp: new Date(now + 12500).toISOString(), metadata: { teamTriggerKind: 'message' } },
       ] : []),
       ...(provenanceMessages ? [
-        { id: 'stopped-system', role: 'user', content: '[System] A teammate stopped its work. Internal notification.', timestamp: new Date(now + 13000).toISOString(), metadata: { teamTriggerKind: 'member_stopped' } },
+        { id: 'stopped-system', role: 'user', content: '[System] A teammate stopped its work. Internal notification.\n' + 'The assigned review has stopped. '.repeat(6) + 'End of internal notification.', timestamp: new Date(now + 13000).toISOString(), metadata: { teamTriggerKind: 'member_stopped' } },
         { id: 'stopped-report', role: 'assistant', content: 'Internal response to the teammate stopping.', timestamp: new Date(now + 14000).toISOString() },
         { id: 'human-system-quote', role: 'user', content: '[System] This is my literal message, not a system event.', timestamp: new Date(now + 15000).toISOString(), metadata: { teamTriggerKind: 'human_message' } },
         { id: 'human-legacy-quote', role: 'user', content: '[System] This older human message has no origin metadata.', timestamp: new Date(now + 16000).toISOString() },
@@ -136,26 +174,56 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
     ] : [] }
     })
     bind('app:chat-session-state', () => ({ success: true, data: null }))
-    bind('app:respond-escalation', ({ response }) => { temporaryDecision.userResponse = response; detail.pendingEscalations = []; return { success: true } })
-    if (temporaryParticipants) bind('app:get-activity', ({ appId, options }) => ({ success: true, data: appId === 'temporary' && options?.epochId === 'epoch-0' ? [temporaryDecision] : [] }))
+    const questions = detail.pendingEscalations.map(({ entry }) => entry)
+    bind('app:respond-escalation', ({ appId, escalationId, response }) => {
+      const entry = questions.find(item => item.appId === appId && item.id === escalationId)
+      if (!entry || !detail.pendingEscalations.some(item => item.entryId === escalationId)) return { success: false, error: 'Unknown or resolved question' }
+      Object.assign(entry, { userResponse: response })
+      detail.pendingEscalations = detail.pendingEscalations.filter(item => item.entryId !== escalationId)
+      return { success: true, data: entry }
+    })
+    if (temporaryParticipants || decision) bind('app:get-activity', ({ appId, options }) => ({ success: true, data: options?.epochId === 'epoch-0' ? questions.filter(item => item.appId === appId) : [] }))
     bind('app:chat-status', () => ({ success: true, data: { isGenerating: false } }))
+    const notifyTasks = () => {
+      for (const window of BrowserWindow.getAllWindows()) window.webContents.send('team:updated', { teamId: team.id, changed: ['conversations'] })
+    }
+    const submission = { opened: [] as string[], sent: [] as Array<{ appId: string; epochId: string; message: string }> }
+    if (allowCreate) (globalThis as any).workbenchSubmission = submission
     bind('team:open-conversation', ({ title, memberAppId }) => {
-      if (!allowCreate || memberAppId) throw new Error('Changing members must not create a conversation')
+      if (!allowCreate) throw new Error('Changing members must not create a conversation')
+      if (memberAppId !== team.leadAppId) throw new Error('The first message must address the selected lead')
       const epochId = `created-${tasks.length}`
+      submission.opened.push(epochId)
       tasks.push({ ...tasks[1], epochId, workItemId: epochId, label: title, lastActivityAt: Date.now() })
+      notifyTasks()
       return { success: true, data: { epochId } }
+    })
+    bind('team:archive-conversation', ({ epochId }) => {
+      const task = tasks.find(item => item.epochId === epochId)
+      if (!task) return { success: false, error: 'Unknown fixture task' }
+      Object.assign(task, { completed: true, finishedAt: Date.now(), endedManually: true, endedByMe: true })
+      notifyTasks()
+      return { success: true }
     })
     bind('team:rename-conversation', ({ epochId, title }) => {
       const task = tasks.find(item => item.epochId === epochId)
       if (!task) return { success: false, error: 'Unknown fixture task' }
       task.label = title
+      notifyTasks()
       return { success: true }
     })
-    bind('app:chat-send', async ({ conversationId, appId }) => {
-      if (collaborationJourney && appId === 'research') researchEngaged = true
+    bind('app:chat-send', async ({ conversationId, appId, message, teamContext }) => {
+      if (allowCreate) submission.sent.push({ appId, epochId: teamContext.epochId, message })
+      if (collaborationJourney && appId === 'research' && teamContext.epochId === 'epoch-0' && message === 'Explain your findings to me.') {
+        researchEngaged = true
+        for (const window of BrowserWindow.getAllWindows()) window.webContents.send('team:member-history', { teamId: team.id, epochId: teamContext.epochId, appId })
+      }
       if (sendFailure) {
         sendFailure = false
-        await new Promise(resolve => setTimeout(resolve, sendFailureDelay))
+        // Release the rejection at a specific member selection, independent of renderer speed.
+        await new Promise<void>(resolve => {
+          ;(globalThis as any).pendingWorkbenchSend = { appId, message, epochId: teamContext.epochId, rejectSend: resolve }
+        })
         return { success: false, error: 'Fixture send rejected' }
       }
       return { success: true, data: { conversationId } }
@@ -177,8 +245,33 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
   await page.getByRole('button', { name: /^Teams\b|^团队/ }).click()
   await page.getByRole('button', { name: /Workbench review/ }).click()
   await page.setViewportSize({ width: 1440, height: 1000 })
-  const sidebar = page.getByRole('navigation', { name: 'Tasks', exact: true })
-  if (options.readonlyKind) await sidebar.getByRole('searchbox', { name: 'Search tasks' }).fill('Product research')
-  await sidebar.getByRole('button', { name: /Product research/ }).click()
-  if (options.ownCount !== 0 && !options.historyFailure) await page.getByRole('region', { name: 'Task room' }).getByText('Please research this product.', { exact: true }).waitFor()
+  // Opening task details also reads member histories; leave the first read to the conversation.
+  if (options.legacyRecovery || options.stoppedModels || options.endable || options.historyFailure) return
+  const taskRow = page.getByRole('button', { name: /Product research/ }).first()
+  await expect(taskRow).toBeVisible()
+  await taskRow.click()
+  if (options.ownCount !== 0) {
+    await expect(page.getByRole('region', { name: 'Task details', exact: true }).getByRole('heading', { name: 'Product research', exact: true })).toBeVisible()
+  }
+}
+
+/**
+ * Conversations live on the homepage; the team page only watches. Opens the seeded
+ * team's task there and returns its room.
+ */
+export async function openTaskConversation(page: Page, label = 'Product research') {
+  await page.getByRole('button', { name: 'Conversation', exact: true }).first().click()
+  await openHomepageTeamGroup(page)
+  await page.getByRole('button', { name: label, exact: true }).click()
+  const room = page.getByRole('region', { name: 'Conversation', exact: true })
+  await expect(room).toHaveCount(1)
+  return room
+}
+
+/** The seeded team's group in the homepage list, opened: teams have a section of their own. */
+export async function openHomepageTeamGroup(page: Page) {
+  const section = page.getByRole('button', { name: 'Teams', exact: true })
+  if (await section.getAttribute('aria-expanded') === 'false') await section.click()
+  const group = page.getByRole('button', { name: 'Workbench review', exact: true })
+  if (await group.getAttribute('aria-expanded') !== 'true') await group.click()
 }

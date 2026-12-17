@@ -1,21 +1,14 @@
 /**
  * Team view preferences — client-local, per-office view choices.
  *
- * These are pure presentation preferences (how the office renders on THIS
- * screen), deliberately kept out of the team domain model and backend: an
- * office's coordination data never carries a skin. Persisted to localStorage,
- * keyed by team id, mirroring the per-space layout-preference pattern.
+ * These are pure presentation preferences (how the office reads on THIS
+ * screen), deliberately kept out of the team domain model and backend.
+ * Persisted to localStorage, keyed by team id, mirroring the per-space
+ * layout-preference pattern.
  */
 
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-
-/** How the office topology renders: plain status cards, or cartoon workstations. */
-export type OfficeSkin = 'default' | 'cartoon'
-
-/** Cartoon is the default: the workstation metaphor reads more clearly than an
- *  abstract node graph. One click switches any office back to plain cards. */
-export const DEFAULT_OFFICE_SKIN: OfficeSkin = 'cartoon'
 
 interface TeamViewPrefsState {
   memberByTask: Record<string, Record<string, string>>
@@ -26,9 +19,6 @@ interface TeamViewPrefsState {
   groupsByTeam: Record<string, Record<string, boolean>>
   setTaskGroup: (teamId: string, group: string, open: boolean) => void
 
-  /** teamId → chosen skin. Absent means "use the default". */
-  skinByTeam: Record<string, OfficeSkin>
-  setOfficeSkin: (teamId: string, skin: OfficeSkin) => void
   /**
    * teamId → the digital human of MINE this office's conversations open onto.
    * Opening a team should land on your own digital human, and on the one you
@@ -37,6 +27,9 @@ interface TeamViewPrefsState {
    */
   defaultMemberByTeam: Record<string, string>
   setDefaultMember: (teamId: string, appId: string) => void
+  /** Width the user dragged the team page's docked detail panel to; null follows the window. */
+  detailPanelWidth: number | null
+  setDetailPanelWidth: (width: number | null) => void
 }
 
 export const useTeamViewPrefsStore = create<TeamViewPrefsState>()(
@@ -50,9 +43,6 @@ export const useTeamViewPrefsStore = create<TeamViewPrefsState>()(
       setTaskGroup: (teamId, group, open) => set(state => ({ groupsByTeam: {
         ...state.groupsByTeam, [teamId]: { ...state.groupsByTeam[teamId], [group]: open },
       } })),
-      skinByTeam: {},
-      setOfficeSkin: (teamId, skin) =>
-        set((state) => ({ skinByTeam: { ...state.skinByTeam, [teamId]: skin } })),
       defaultMemberByTeam: {},
       setDefaultMember: (teamId, appId) =>
         set((state) =>
@@ -60,6 +50,8 @@ export const useTeamViewPrefsStore = create<TeamViewPrefsState>()(
             ? state
             : { defaultMemberByTeam: { ...state.defaultMemberByTeam, [teamId]: appId } }
         ),
+      detailPanelWidth: null,
+      setDetailPanelWidth: (width) => set({ detailPanelWidth: width }),
     }),
     {
       name: 'halo-team-view-prefs',
@@ -67,17 +59,12 @@ export const useTeamViewPrefsStore = create<TeamViewPrefsState>()(
         memberByTask: state.memberByTask,
         taskByTeam: state.taskByTeam,
         groupsByTeam: state.groupsByTeam,
-        skinByTeam: state.skinByTeam,
         defaultMemberByTeam: state.defaultMemberByTeam,
+        detailPanelWidth: state.detailPanelWidth,
       }),
     },
   ),
 )
-
-/** The office skin for a team, falling back to the default when unset. */
-export function useOfficeSkin(teamId: string): OfficeSkin {
-  return useTeamViewPrefsStore((state) => state.skinByTeam[teamId] ?? DEFAULT_OFFICE_SKIN)
-}
 
 /**
  * Which digital human of yours a team conversation talks to. Candidates must be

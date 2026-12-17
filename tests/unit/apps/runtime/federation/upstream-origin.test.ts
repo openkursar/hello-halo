@@ -37,7 +37,7 @@ async function harness(gateway = false, existingOffice = true, history = false, 
   const roster: RosterFrame = { kind: 'roster', officeId: OFFICE, version: 1, snapshot: {
     team: { id: OFFICE, name: 'Office', goal: 'Review', leadAppId: 'sender', collabMode: 'free', hostNodeId: OLD },
     members: [{ appId: TARGET, memberName: 'Target', role: 'Member', isLead: false, ownerNodeId: SELF, memberIdentity: null, ownerDisplayName: null },
-      { appId: 'sender', memberName: 'Sender', role: 'Member', isLead: true, ownerNodeId: PEER, memberIdentity: null, ownerDisplayName: null }], edges: [] } }
+      { appId: 'sender', memberName: 'Sender', role: 'Member', isLead: true, ownerNodeId: PEER, memberIdentity: null, ownerDisplayName: 'Operator A' }], edges: [] } }
   if (existingOffice) team.materializeJoinedOffice({ hostNodeId: OLD, selfNodeId: SELF, snapshot: roster.snapshot })
   let authority = OLD
   const realGetTeam = team.getTeamById.bind(team)
@@ -89,6 +89,17 @@ describe('upstream transport identity', () => {
     const h = await harness(false, false)
     h.send(h.wake(OLD))
     await waitFor(() => h.run.mock.calls.length === 1)
+  })
+
+  it('attributes a human input relayed by the authenticated authority to its original node', async () => {
+    const h = await harness()
+    const frame = h.wake(OLD)
+    frame.request.teamContext.kind = 'human_message'
+    frame.request.teamContext.fromAppId = null
+    frame.request.relayedInputAuthorNodeId = PEER
+    h.send(frame)
+    await waitFor(() => h.run.mock.calls.length === 1)
+    expect(h.run).toHaveBeenCalledWith(expect.anything(), { nodeId: PEER, displayName: 'Operator A' })
   })
 
   it('does not relabel an old LAN socket as the new authority or accept its forged envelope sender', async () => {
