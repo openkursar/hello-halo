@@ -159,3 +159,35 @@ describe('Standard Compute built-in provider', () => {
     ])
   })
 })
+
+describe('bf16.ai built-in provider', () => {
+  it('registers an OpenAI-compatible provider with dynamic model discovery', () => {
+    const provider = getBuiltinProvider('bf16')
+
+    expect(provider).toMatchObject({
+      id: 'bf16',
+      name: 'bf16.ai',
+      authType: 'api-key',
+      apiUrl: 'https://api.bf16.ai/v1',
+      modelsUrl: 'https://api.bf16.ai/v1/models',
+      website: 'https://bf16.ai/',
+      region: 'global'
+    })
+    expect(provider?.recommended).toBeUndefined()
+    expect(provider?.notes).toBeUndefined()
+    expect(getAllProviderIds()).toContain('bf16')
+  })
+
+  it('defaults to DeepSeek V4.1 Flash 1214, with the virtual auto router last', () => {
+    expect(getDefaultModel('bf16')).toBe('deepseek/deepseek-v4.1-flash-uncensored')
+    expect(getBuiltinProvider('bf16')?.models?.map(model => model.id)).toEqual([
+      'deepseek/deepseek-v4.1-flash-uncensored',
+      'deepseek/deepseek-v4.1-flash-uncensored-fast',
+      'qwen/qwen4-35b-a3b-uncensored',
+      'zai-org/glm-5.3-flash-uncensored',
+      'zai-org/glm-5.3-uncensored',
+      'moonshotai/kimi-k3.1-pro-uncensored',
+      'bf16/auto'
+    ])
+  })
+})

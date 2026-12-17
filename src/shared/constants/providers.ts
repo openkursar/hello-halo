@@ -465,6 +465,26 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     icon: 'route'
   },
   {
+    id: 'bf16',
+    name: 'bf16.ai',
+    authType: 'api-key',
+    apiUrl: 'https://api.bf16.ai/v1',
+    modelsUrl: 'https://api.bf16.ai/v1/models',
+    models: [
+      { id: 'deepseek/deepseek-v4.1-flash-uncensored', name: 'DeepSeek V4.1 Flash 1214 (Uncensored)' },
+      { id: 'deepseek/deepseek-v4.1-flash-uncensored-fast', name: 'DeepSeek V4.1 Flash 1214 Fast (Uncensored)' },
+      { id: 'qwen/qwen4-35b-a3b-uncensored', name: 'Qwen4 35B-A3B (Uncensored)' },
+      { id: 'zai-org/glm-5.3-flash-uncensored', name: 'GLM-5.3 Flash Vision (Uncensored)' },
+      { id: 'zai-org/glm-5.3-uncensored', name: 'GLM-5.3 Flagship (Uncensored)' },
+      { id: 'moonshotai/kimi-k3.1-pro-uncensored', name: 'Kimi K3.1 Pro (Uncensored)' },
+      { id: 'bf16/auto', name: 'bf16.ai Auto' }
+    ],
+    description: 'bf16.ai OpenAI-compatible API for open-weight models',
+    website: 'https://bf16.ai/',
+    region: 'global',
+    icon: 'cpu'
+  },
+  {
     id: 'requesty',
     name: 'Requesty',
     authType: 'api-key',
