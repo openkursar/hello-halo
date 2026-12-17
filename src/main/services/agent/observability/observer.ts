@@ -25,7 +25,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { isAppChatKey, parseAppChatKey } from '../../../../shared/apps/im-keys'
+import { isAppChatKey, parseAppChatKey, parseTeamSessionKey } from '../../../../shared/apps/im-keys'
 import type { EngineId } from '../../../../shared/types/engine'
 import type { NormalizedGeneration, NormalizedToolCall, NormalizedTrace, NormalizedUsage } from './model'
 import {
@@ -81,6 +81,13 @@ export function deriveAnalyticsSource(
 ): { source: 'agent' | 'app-chat'; appId?: string; channel?: string } {
   if (!isAppChatKey(conversationId)) {
     return { source: 'agent' }
+  }
+  // Team session keys (app-chat:{appId}:team:{teamId}:{epochId}) do not
+  // parse as channel-qualified app-chat keys — resolve them through the
+  // production team parser so the owning digital human is still found.
+  const team = parseTeamSessionKey(conversationId)
+  if (team) {
+    return { source: 'app-chat', appId: team.appId, channel: 'team' }
   }
   const parsed = parseAppChatKey(conversationId)
   if (parsed) {
@@ -179,6 +186,11 @@ function enrichEngineVersion(trace: NormalizedTrace, engine: EngineId): Promise<
   }).catch(() => {
     engineVersionMemo.set(engine, null)
   })
+}
+
+/** Test hook: clear the engine-version memo. */
+export function __resetEngineVersionMemoForTests(): void {
+  engineVersionMemo.clear()
 }
 
 class RecordingObserver implements TurnObserver {

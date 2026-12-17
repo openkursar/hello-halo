@@ -165,7 +165,7 @@ describe('shared retry queue', () => {
     for (let i = 0; i < MAX_PENDING_TRACES; i++) {
       rest.push(exporter.export(makeTrace({ id: `trace-${i}`, name: `marker-${i}`, generations: [], toolCalls: [] })))
     }
-    expect(warn.mock.calls.filter(c => String(c[0]).includes('Pending queue full')).length).toBe(1)
+    expect(warn.mock.calls.filter(c => String(c[0]).includes('Pending bound reached')).length).toBe(1)
     release()
     await Promise.all([first, ...rest])
     const bodies = fetchMock.mock.calls.map(c => (c[1]?.body as string | undefined) ?? '')
@@ -237,4 +237,32 @@ describe('drain race (queued between loop exit and promise clear)', () => {
     expect(bodies.some(b => b.includes('marker-a'))).toBe(true)
     expect(bodies.some(b => b.includes('marker-b'))).toBe(true)
   })
+})
+
+describe('retained-bytes bound', () => {
+  it('a stalled receiver with large results is bounded by bytes, not just count', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    const fetchMock = vi.fn().mockImplementation(async () => { await gate; return new Response('', { status: 200 }) })
+    const exporter = new LangsmithExporter({ baseUrl: 'http://ls', publicKey: 'p', secretKey: 's' }, fetchMock)
+
+    const head = makeTrace({ id: 'head', name: 'marker-head', toolCalls: [{
+      id: 't-big', traceId: 'head', name: 'Write', startedAt: '2026-12-10T10:00:01.000Z',
+      output: 'x'.repeat(70 * 1024 * 1024), // one large result
+    }] })
+    const first = exporter.export(head)
+    await new Promise(r => setTimeout(r, 10)) // head in flight, gate held
+    // Push small traces past the 64 MiB retained bound while the head stalls.
+    // The head's original record (70 MiB) plus its prepared payload counts
+    // toward the bound, so a handful of pushes must trigger eviction even
+    // though the record count is far below the cap.
+    const fillers: Promise<void>[] = []
+    for (let i = 0; i < 20; i++) {
+      fillers.push(exporter.export(makeTrace({ id: `filler-${i}`, name: `filler-${i}`, generations: [], toolCalls: [] })))
+    }
+    expect(warn.mock.calls.filter(c => String(c[0]).includes('Pending bound reached')).length).toBeGreaterThan(0)
+    release()
+    await Promise.all([first, ...fillers])
+  }, 20_000)
 })

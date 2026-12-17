@@ -30,6 +30,12 @@ export const MAX_ATTEMPTS = 3
 export const FETCH_TIMEOUT_MS = 10_000
 /** In-memory pending bound: full turn content queues here, so it cannot grow without limit. */
 export const MAX_PENDING_TRACES = 50
+/** Retained-bytes bound: original records plus prepared payloads together. */
+export const MAX_PENDING_BYTES = 64 * 1024 * 1024
+
+function byteSize(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value), 'utf8')
+}
 /** Request-body ceiling for one OTLP POST; oversized payloads are truncated with a marker. */
 export const MAX_BATCH_BYTES = 4 * 1024 * 1024
 
@@ -38,6 +44,8 @@ interface PendingTrace {
   attempts: number
   /** Prepared once before enqueueing — retries must not repeat the work. */
   prepared: unknown
+  /** Retained size (original record + prepared payload) for the bytes bound. */
+  bytes: number
 }
 
 export abstract class QueuedExporter implements ObservabilityExporter {
@@ -52,15 +60,29 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     return undefined
   }
 
-  export(trace: NormalizedTrace): Promise<void> {
-    if (this.pending.length >= MAX_PENDING_TRACES) {
-      // During a drain the head is in flight — evict the oldest WAITING
-      // entry, never the in-flight one.
-      const evictIndex = this.drainPromise && this.pending.length > 1 ? 1 : 0
-      const evicted = this.pending.splice(evictIndex, 1)[0]
-      console.warn(`[Observability] Pending queue full — dropping oldest trace ${evicted?.trace.id}`)
+  private retainedBytes = 0
+
+  /** Evict the oldest WAITING entry (never the in-flight head) and account its bytes. */
+  private evictOldestWaiting(): void {
+    const evictIndex = this.drainPromise && this.pending.length > 1 ? 1 : 0
+    const evicted = this.pending.splice(evictIndex, 1)[0]
+    if (evicted) {
+      this.retainedBytes -= evicted.bytes
+      console.warn(`[Observability] Pending bound reached — dropping oldest trace ${evicted.trace.id}`)
     }
-    this.pending.push({ trace, attempts: 0, prepared: this.prepare(trace) })
+  }
+
+  export(trace: NormalizedTrace): Promise<void> {
+    const prepared = this.prepare(trace)
+    const bytes = byteSize(trace) + byteSize(prepared)
+    // Bound BOTH record count and retained bytes; a stalled receiver with
+    // large results must not grow memory without limit.
+    while (this.pending.length > 0 &&
+           (this.pending.length >= MAX_PENDING_TRACES || this.retainedBytes + bytes > MAX_PENDING_BYTES)) {
+      this.evictOldestWaiting()
+    }
+    this.retainedBytes += bytes
+    this.pending.push({ trace, attempts: 0, prepared, bytes })
     return this.ensureDrain()
   }
 
@@ -93,7 +115,8 @@ export abstract class QueuedExporter implements ObservabilityExporter {
       // Removal is by reference: the queue may have been reordered while the
       // attempt was in flight; a blind shift could discard an unattempted trace.
       const idx = this.pending.indexOf(entry)
-      if (idx === -1) continue // evicted while in flight — nothing to remove
+      if (idx === -1) continue // evicted while in flight — bytes already accounted
+      this.retainedBytes -= entry.bytes
       if (synced) {
         this.pending.splice(idx, 1)
         continue

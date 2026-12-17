@@ -31,7 +31,8 @@ vi.mock('../../../../../src/main/services/agent/observability/observability-sett
 }))
 vi.mock('../../../../../src/main/services/agent/engine-availability', () => ({ getEngineAvailability: availabilityMock }))
 
-import { createTurnObserver, deriveAnalyticsSource } from '../../../../../src/main/services/agent/observability/observer'
+import { createTurnObserver, deriveAnalyticsSource, __resetEngineVersionMemoForTests } from '../../../../../src/main/services/agent/observability/observer'
+import { buildImSessionKey, buildTeamSessionKey } from '../../../../../src/shared/apps/im-keys'
 import type { NormalizedTrace } from '../../../../../src/main/services/agent/observability/model'
 
 async function flushed(): Promise<void> {
@@ -506,8 +507,8 @@ describe('round-4 boundary behavior', () => {
   it('resolves the digital-human owner for every supported chat key shape', async () => {
     const cases: Array<[string, string, string | undefined]> = [
       ['app-chat:dh-9', 'dh-9', 'native'],                    // native default
-      ['app-chat:dh-9:wecom:direct:room-1', 'dh-9', 'wecom'], // IM channel
-      ['app-chat:dh-9:team:direct:lead-1', 'dh-9', 'team'],   // team channel
+      [buildImSessionKey('dh-9', 'wecom', 'direct', 'room-1'), 'dh-9', 'wecom'], // IM channel via the production helper
+      [buildTeamSessionKey('dh-9', 'team-1', 'epoch-2'), 'dh-9', 'team'], // team channel via the production helper
     ]
     for (const [conversationId, appId, channel] of cases) {
       exporterExport.mockClear()
@@ -522,5 +523,23 @@ describe('round-4 boundary behavior', () => {
       expect(trace.metadata.appId).toBe(appId)
       expect(trace.metadata.channel).toBe(channel)
     }
+  })
+})
+
+describe('engine version enrichment', () => {
+  it('probes availability once per engine, not once per turn', async () => {
+    availabilityMock.mockClear()
+    __resetEngineVersionMemoForTests()
+    for (let i = 0; i < 3; i++) {
+      const obs = createTurnObserver({ spaceId: 's', conversationId: 'c', engineId: 'codex', displayModel: 'm' })
+      obs.onFrame({ type: 'system', subtype: 'init', session_id: 's1' })
+      obs.onFrame({ type: 'assistant', message: { id: `m${i}`, content: [{ type: 'text', text: `t${i}` }] } })
+      obs.onFrame({ type: 'result', subtype: 'success' })
+      obs.onTurnEnd({ finalContent: `t${i}` })
+      await flushed()
+    }
+    expect(availabilityMock.mock.calls.length).toBe(1) // memoized across turns
+    const traces = exporterExport.mock.calls.map(c => c[0] as NormalizedTrace)
+    expect(traces.every(t => t.metadata.engineVersion === '9.9.9')).toBe(true)
   })
 })
