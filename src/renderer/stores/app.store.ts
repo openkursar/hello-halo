@@ -4,7 +4,7 @@
 
 import { create } from 'zustand'
 import { api } from '../api'
-import { isCapacitor } from '../api/transport'
+import { isCapacitor, isRelayAppShell } from '../api/transport'
 import type { HaloConfig, AppView, McpServerStatus } from '../types'
 import { hasAnyAISource } from '../types'
 import { useSpaceStore } from './space.store'
@@ -426,6 +426,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (isCapacitor()) {
           console.log('[Store] Capacitor mode: config load failed, showing server list')
           set({ view: 'serverList' })
+        } else if (isRelayAppShell()) {
+          // Relay shell: the desktop setup wizard is not reachable from a
+          // browser — the device list (with its access-code gate) is the
+          // surface that can re-establish the connection.
+          console.log('[Store] Relay shell: config load failed, showing device list')
+          set({ view: 'serverList' })
         } else {
           set({ error: response.error || 'Failed to load configuration' })
           set({ view: 'setup' })
@@ -433,8 +439,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     } catch (error) {
       console.error('[Store] Failed to initialize:', error)
-      if (isCapacitor()) {
-        console.log('[Store] Capacitor mode: init error, showing server list')
+      if (isCapacitor() || isRelayAppShell()) {
+        console.log('[Store] Capacitor/relay mode: init error, showing server list')
         set({ view: 'serverList' })
       } else {
         set({ error: 'Failed to initialize application' })

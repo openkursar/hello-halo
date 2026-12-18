@@ -379,10 +379,12 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   enableTunnel: () => Promise<IpcResponse>
   disableTunnel: () => Promise<IpcResponse>
   getRemoteStatus: () => Promise<IpcResponse>
+  getRemoteConnections: () => Promise<IpcResponse>
   getRemoteQRCode: (includeToken?: boolean) => Promise<IpcResponse>
   setRemotePassword: (password: string) => Promise<IpcResponse>
   regenerateRemotePassword: () => Promise<IpcResponse>
   resetTunnelAddress: () => Promise<IpcResponse>
+  onRemoteClientCount: (callback: (count: number) => void) => () => void
   onRemoteStatusChange: (callback: (data: unknown) => void) => () => void
 
   // Security policy (renderer-safe slice — see ipc/security.ts)
@@ -1052,6 +1054,7 @@ const api: HaloAPI = {
 
   // Remote Access
   ...bindRpc(remoteRpc),
+  onRemoteClientCount: (callback) => createEventListener('remote:client-count', callback),
   onRemoteStatusChange: (callback) => createEventListener('remote:status-change', callback),
 
   // Security policy

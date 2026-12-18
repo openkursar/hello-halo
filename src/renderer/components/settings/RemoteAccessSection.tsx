@@ -3,7 +3,8 @@
  * Manages remote access and tunnel settings
  */
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
+import { RefreshCw } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { Switch, switchRowHover } from '../ui/Switch'
 import { api } from '../../api'
@@ -15,6 +16,55 @@ import {
   type PasswordPolicyCode,
 } from '../../../shared/auth/password-policy'
 import type { RemoteAccessStatus } from './types'
+import type { RemoteConnection } from '../../../shared/rpc/contracts/remote.contract'
+
+function ConnectionDetails({ refresh }: { refresh: () => void }) {
+  const { t } = useTranslation()
+  const [rows, setRows] = useState<RemoteConnection[] | null>([])
+  const [revision, reload] = useState(0)
+  useEffect(() => {
+    let current = true
+    const invalidate = () => { current = false; reload(value => value + 1) }
+    const off = api.onRemoteClientCount(invalidate)
+    void api.getRemoteConnections().then(result => {
+      if (current) setRows(result.success ? result.data as RemoteConnection[] : null)
+    }).catch(() => { if (current) setRows(null) })
+    return () => { current = false; off() }
+  }, [revision])
+
+  if (rows?.length === 0) return null
+  return <div className="rounded-lg bg-secondary/50 p-4">
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-sm text-muted-foreground">{t('Active connections')}</span>
+      <div className="flex items-center gap-2">
+        {rows && <span className="text-sm text-halo-success">{t('{{count}} connections', { count: rows.length })}</span>}
+        <button onClick={() => { refresh(); reload(value => value + 1) }} title={t('Refresh')} aria-label={t('Refresh')}
+          className="text-muted-foreground hover:text-foreground transition-colors">
+          <RefreshCw className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </div>
+    {!rows ? <p role="alert" className="text-sm text-destructive">{t('Could not load connections')}</p> :
+      <ul className="mt-2 space-y-1.5">{rows.map(row => {
+        const source = row.source === 'relay' ? 'Halo Relay' : row.source === 'local' ? t('Local or proxy connection') : t('Direct connection')
+        const time = new Date(row.connectedAt)
+        const mobile = /Android|iOS/.test(row.device)
+        const computer = /Windows|macOS|Linux/.test(row.device)
+        return <li key={row.id} className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs">
+          <div className="min-w-0 [overflow-wrap:anywhere]">
+            <bdi className="font-medium">{row.account || source}</bdi>
+            {row.account && <span className="ml-2 text-muted-foreground">{source}</span>}
+            {row.address && <span className="ml-2 text-muted-foreground">{row.address}</span>}
+            {row.device && <span className="ml-2 text-muted-foreground">{row.device}</span>}
+          </div>
+          <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
+            {(mobile || computer) && <span className="text-primary">{mobile ? t('Phone') : t('Computer')}</span>}
+            <time dateTime={time.toISOString()} title={time.toLocaleString()}>{time.toTimeString().slice(0, 5)}</time>
+          </div>
+        </li>
+      })}</ul>}
+  </div>
+}
 
 type TranslateFn = (text: string, options?: Record<string, unknown>) => string
 
@@ -70,35 +120,51 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
   const [showReset, setShowReset] = useState(false)
   const [isResetting, setIsResetting] = useState(false)
   const [resetError, setResetError] = useState<string | null>(null)
+  const [tunnelError, setTunnelError] = useState<string | null>(null)
 
-  // Load remote access status
+  // A count can arrive while the initial snapshot or a manual refresh is in flight.
+  const latestCount = useRef<{ clients: number } | null>(null)
   useEffect(() => {
+    const unsubscribeCount = api.onRemoteClientCount(clients => {
+      latestCount.current = { clients }
+      setRemoteStatus(status => status && status.clients !== clients ? { ...status, clients } : status)
+    })
+    const unsubscribe = api.onRemoteStatusChange((data) => {
+      const status = data as RemoteAccessStatus
+      latestCount.current = { clients: status.clients }
+      setRemoteStatus(status)
+    })
     loadRemoteStatus()
 
-    const unsubscribe = api.onRemoteStatusChange((data) => {
-      setRemoteStatus(data as RemoteAccessStatus)
-    })
-
     return () => {
+      unsubscribeCount()
       unsubscribe()
     }
   }, [])
 
-  // Load QR code only when the public tunnel is live — it encodes the
-  // public URL, so without a tunnel there is nothing meaningful to scan.
+  // Load the QR when it encodes something scannable. A relay QR encodes the
+  // browser entry and exists from the pairing stage onward; a Cloudflare QR
+  // encodes the public URL and needs the live tunnel. LAN-only shows none —
+  // scanning it off-network reads as a bug.
+  const relayEntryReady = remoteStatus?.tunnel.mode === 'relay' &&
+    (remoteStatus.tunnel.status === 'running' || remoteStatus.tunnel.status === 'starting')
+  const publicTunnelReady = remoteStatus?.tunnel.mode !== 'relay' && remoteStatus?.tunnel.status === 'running' && !!remoteStatus.tunnel.url
+  const qrReady = !!(remoteStatus?.enabled && (relayEntryReady || publicTunnelReady))
   useEffect(() => {
-    if (remoteStatus?.enabled && remoteStatus.tunnel.status === 'running') {
+    if (qrReady) {
       loadQRCode()
     } else {
       setQrCode(null)
     }
-  }, [remoteStatus?.enabled, remoteStatus?.tunnel.status, remoteStatus?.tunnel.url])
+  }, [qrReady, remoteStatus?.tunnel.url])
 
   const loadRemoteStatus = async () => {
     try {
+      const before = latestCount.current
       const response = await api.getRemoteStatus()
       if (response.success && response.data) {
-        setRemoteStatus(response.data as RemoteAccessStatus)
+        const status = response.data as RemoteAccessStatus
+        setRemoteStatus(before === latestCount.current ? status : { ...status, ...latestCount.current })
       }
     } catch (error) {
       console.error('[RemoteAccessSection] loadRemoteStatus error:', error)
@@ -125,9 +191,11 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
     setIsEnablingRemote(true)
     setEnableError(null)
     try {
+      const before = latestCount.current
       const response = await api.enableRemoteAccess()
       if (response.success && response.data) {
-        setRemoteStatus(response.data as RemoteAccessStatus)
+        const status = response.data as RemoteAccessStatus
+        setRemoteStatus(before === latestCount.current ? status : { ...status, ...latestCount.current })
       } else if (response.code === 'CREDENTIAL_RESTORE_FAILED') {
         setEnableError(
           t(
@@ -144,18 +212,26 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
     }
   }
 
+  const relayConnecting = remoteStatus?.tunnel.mode === 'relay' && remoteStatus.tunnel.status === 'starting'
+  const canStopTunnel = remoteStatus?.tunnel.status === 'running' || relayConnecting
+  const tunnelBusy = isEnablingTunnel || (remoteStatus?.tunnel.status === 'starting' && !relayConnecting)
+
   const handleToggleTunnel = async () => {
-    if (remoteStatus?.tunnel.status === 'running') {
+    if (canStopTunnel) {
       await api.disableTunnel()
     } else {
       setIsEnablingTunnel(true)
+      setTunnelError(null)
       try {
-        await api.enableTunnel()
+        const result = await api.enableTunnel()
+        if (!result.success) setTunnelError(result.error || 'Connection failed')
+      } catch {
+        setTunnelError('Connection failed')
       } finally {
         setIsEnablingTunnel(false)
       }
     }
-    loadRemoteStatus()
+    // Tunnel status and socket count arrive independently; no polling needed.
   }
 
   const copyToClipboard = (text: string) => {
@@ -314,7 +390,7 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
                               setCustomPassword('')
                               loadRemoteStatus()
                             } else {
-                              setPasswordError(res.error || t('Failed to set password'))
+                              setPasswordError(res.error ? t(res.error) : t('Failed to set password'))
                             }
                           } catch (error) {
                             setPasswordError(t('Failed to set password'))
@@ -344,43 +420,32 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
                   <p className="text-xs text-red-500">{passwordError}</p>
                 )}
               </div>
-
-              {remoteStatus.clients > 0 && (
-                <div className="flex items-center justify-between text-sm">
-                  <span className="text-muted-foreground">{t('Connected Devices')}</span>
-                  <span className="text-green-500">{t('{{count}} devices', { count: remoteStatus.clients })}</span>
-                </div>
-              )}
             </div>
+
+            {remoteStatus.clients > 0 && <ConnectionDetails refresh={loadRemoteStatus} />}
 
             {/* Tunnel Section — hidden entirely under security.tunnelSafe.
                 Showing a permanently-off toggle would be dead UI and would
                 misleadingly imply the user could turn the feature on. */}
             {!tunnelDisabledByPolicy && (
-              <div className="pt-4 border-t border-border">
-                <div className="flex items-center justify-between mb-3">
+              <div className="pt-4 border-t border-border space-y-3">
+                <div className="flex items-center justify-between">
                   <div>
                     <p className="font-medium">{t('Internet Access')}</p>
                     <p className="text-sm text-muted-foreground">
-                      {t('Get a permanent public address for this device — it stays the same across restarts')}
+                      {t('Access this device from anywhere through the relay')}
                     </p>
                   </div>
                   <button
                     onClick={handleToggleTunnel}
-                    disabled={isEnablingTunnel || remoteStatus.tunnel.status === 'starting'}
-                    className={`px-4 py-2 rounded-lg text-sm transition-colors ${
-                      remoteStatus.tunnel.status === 'running'
-                        ? 'bg-red-500/20 text-red-500 hover:bg-red-500/30'
+                    disabled={tunnelBusy}
+                    className={`shrink-0 px-4 py-2 rounded-lg text-sm transition-colors ${
+                      canStopTunnel
+                        ? 'bg-destructive/20 text-destructive hover:bg-destructive/30'
                         : 'bg-primary/20 text-primary hover:bg-primary/30'
                     }`}
                   >
-                    {isEnablingTunnel
-                      ? t('Connecting...')
-                      : remoteStatus.tunnel.status === 'running'
-                        ? t('Stop Tunnel')
-                        : remoteStatus.tunnel.status === 'starting'
-                          ? t('Connecting...')
-                          : t('Start Tunnel')}
+                    {tunnelBusy ? t('Connecting...') : canStopTunnel ? t('Turn Off') : t('Turn On')}
                   </button>
                 </div>
 
@@ -445,16 +510,59 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
                   </div>
                 )}
 
-                {remoteStatus.tunnel.status === 'error' && (
-                  <div className="bg-red-500/10 border border-red-500/30 rounded-lg p-3">
-                    <p className="text-sm text-red-500">
-                      {t('Tunnel connection failed')}: {remoteStatus.tunnel.error}
+                {(remoteStatus.tunnel.status === 'error' || (tunnelError && remoteStatus.tunnel.status === 'stopped')) && (
+                  <div role="alert" className="bg-destructive/10 rounded-lg p-3">
+                    <p className="text-sm text-destructive">
+                      {t('Tunnel connection failed')}: {t(remoteStatus.tunnel.error || tunnelError || 'Connection failed')}
                     </p>
                   </div>
                 )}
 
-                {/* Address management */}
-                <div className="mt-4">
+                {remoteStatus.tunnel.mode === 'relay' && (
+                  <div className="flex items-center justify-between rounded-lg border border-border-faint bg-secondary/50 px-4 py-3">
+                    <span className="text-sm text-muted-foreground">
+                      {t('Relay tunnel')}
+                    </span>
+                    <span className={`flex items-center gap-2 text-sm ${remoteStatus.relay?.connected ? '' : 'text-muted-foreground'}`}>
+                      <span className={`inline-block h-2 w-2 rounded-full ${remoteStatus.relay?.connected ? 'bg-green-500' : 'bg-muted-foreground/40'}`} />
+                      {remoteStatus.relay?.connected ? (
+                        <>
+                          <span className="font-medium">{remoteStatus.relay.name}</span>
+                          <span className="text-muted-foreground">{t('Connected')}</span>
+                        </>
+                      ) : (
+                        remoteStatus.relayPairing ? t('Pairing…') : relayConnecting ? t('Connecting...') : t('Not connected')
+                      )}
+                    </span>
+                  </div>
+                )}
+
+                {remoteStatus.tunnel.mode === 'relay' && remoteStatus.relayPairing && (
+                  <div className="rounded-lg border border-primary/40 bg-primary/5 p-4">
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium">
+                          {t('Relay pairing code')}
+                        </p>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {t(
+                            'Enter this code on your phone\'s "My Devices" page to bind this computer. Valid for {{minutes}} minutes.',
+                            { minutes: Math.max(1, Math.ceil((remoteStatus.relayPairing.expiresAt - Date.now()) / 60000)) }
+                          )}
+                        </p>
+                      </div>
+                      <code
+                        className="shrink-0 rounded-lg bg-background border border-border px-4 py-2 text-2xl font-semibold tracking-[0.4em]"
+                        style={{ fontFamily: 'ui-monospace, monospace' }}
+                      >
+                        {remoteStatus.relayPairing.code}
+                      </code>
+                    </div>
+                  </div>
+                )}
+
+                {remoteStatus.tunnel.mode !== 'relay' && (
+                <div>
                   <button
                     onClick={() => {
                       setShowReset(!showReset)
@@ -489,6 +597,7 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
                     </div>
                   )}
                 </div>
+                )}
               </div>
             )}
 

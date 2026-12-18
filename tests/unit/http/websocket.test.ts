@@ -40,7 +40,7 @@ const authenticateWebSocket = vi.fn()
 const parseCredentialType = vi.fn((_token: string) => 'remote-control')
 const verifyOfficeCredential = vi.fn(() => null)
 vi.mock('../../../src/main/http/auth/index', () => ({
-  authenticateWebSocket: (...args: unknown[]) => authenticateWebSocket(...args),
+  webSocketAuthResult: (...args: unknown[]) => authenticateWebSocket(...args) ? 'accepted' : 'invalid',
   parseCredentialType: (token: string) => parseCredentialType(token),
   verifyOfficeCredential: (_token: string) => verifyOfficeCredential(),
 }))
@@ -77,21 +77,29 @@ vi.mock('../../../src/main/services/browser-live', () => ({
 
 import {
   initWebSocket,
+  getRemoteConnections,
+  disconnectRemoteControlClients,
+  setClientCountHandler,
   broadcastToWebSocket,
   shutdownWebSocket,
 } from '../../../src/main/http/websocket'
 
+import { registerRelayViewer, takeRelayViewer } from '../../../src/main/services/remote/relay-viewer'
+import { setRelayViewerSource } from '../../../src/main/http/relay-viewer-port'
+
+setRelayViewerSource({ take: takeRelayViewer })
+
 interface FakeClient {
   emitMessage(msg: unknown): void
   sent: unknown[]
-  ws: { readyState: number; send: (s: string) => void; close: () => void }
+  ws: EventEmitter & { readyState: number; send: (s: string) => void; close: () => void }
 }
 
 /**
  * Simulate a new WS connection and return handles to drive it. Each returned
  * client mirrors the socket the manager wires listeners onto.
  */
-function connect(server: FakeWebSocketServer, ip = '1.2.3.4'): FakeClient {
+function connect(server: FakeWebSocketServer, ip = '1.2.3.4', headers = {}): FakeClient {
   const socket = new EventEmitter() as EventEmitter & {
     readyState: number
     send: (data: string) => void
@@ -104,7 +112,7 @@ function connect(server: FakeWebSocketServer, ip = '1.2.3.4'): FakeClient {
   })
   socket.close = vi.fn()
 
-  server.emit('connection', socket, { socket: { remoteAddress: ip } })
+  server.emit('connection', socket, { headers, socket: { remoteAddress: ip } })
 
   return {
     emitMessage(msg: unknown) {
@@ -127,6 +135,61 @@ describe('websocket handleClientMessage', () => {
     terminalInput.mockReset()
     terminalResize.mockReset()
     shutdownWebSocket()
+  })
+
+  it('reports only socket counts and coalesces duplicate cleanup and shutdown', async () => {
+    const server = startServer()
+    const count = vi.fn()
+    setClientCountHandler(count)
+    try {
+      const a = connect(server)
+      await Promise.resolve()
+      const b = connect(server)
+      await Promise.resolve()
+      a.ws.emit('error', new Error('test disconnect'))
+      await Promise.resolve()
+      a.ws.emit('close', 1006)
+      await Promise.resolve()
+      b.ws.emit('close', 1000)
+      await Promise.resolve()
+      connect(server); connect(server)
+      await Promise.resolve()
+      shutdownWebSocket()
+      await Promise.resolve()
+      expect(count.mock.calls).toEqual([[1], [2], [1], [0], [2], [0]])
+    } finally {
+      setClientCountHandler(null)
+      shutdownWebSocket()
+    }
+  })
+
+  it('lists only verified remote connections and removes them immediately on password rotation', async () => {
+    const server = startServer()
+    const ref = registerRelayViewer(Buffer.from('fixture').toString('base64url'), 'iPhone')
+    const headers = { 'x-halo-remote-user': 'relay', 'x-halo-viewer-ref': ref.ref, 'user-agent': 'Windows Chrome/1' }
+    const direct = connect(server, '192.0.2.1', headers)
+    const relay = connect(server, '127.0.0.1', headers)
+    expect(takeRelayViewer(ref.ref)).toBeUndefined()
+    expect(getRemoteConnections()).toEqual([])
+    authenticateWebSocket.mockReturnValue(true)
+    const auth = { type: 'auth', payload: { token: 'test-only', account: 'untrusted' } }
+    const invalidate = vi.fn()
+    setClientCountHandler(invalidate)
+    try {
+      direct.emitMessage(auth); relay.emitMessage(auth)
+      await Promise.resolve()
+      expect(invalidate).toHaveBeenCalledWith(2)
+      const rows = getRemoteConnections()
+      expect(rows).toEqual([
+        { id: expect.any(String), connectedAt: expect.any(Number), source: 'direct', address: '192.0.2.1', device: 'Chrome · Windows', account: undefined },
+        { id: expect.any(String), connectedAt: expect.any(Number), source: 'relay', address: undefined, device: 'iOS', account: 'fixture' }
+      ])
+      expect(JSON.stringify(direct.sent)).not.toContain('fixture')
+      direct.ws.emit('close', 1000)
+      expect(getRemoteConnections()).toEqual([rows[1]])
+      disconnectRemoteControlClients()
+      expect(getRemoteConnections()).toEqual([])
+    } finally { setClientCountHandler(null); shutdownWebSocket() }
   })
 
   it('rejects subscribe from an unauthenticated client', () => {

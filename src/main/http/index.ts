@@ -3,5 +3,5 @@
  */
 
 export { startHttpServer, stopHttpServer, isServerRunning, getServerInfo, getWebhookIngressRouter } from './server'
-export { initWebSocket, shutdownWebSocket, broadcastToWebSocket, broadcastToAll, getClientCount } from './websocket'
+export { initWebSocket, shutdownWebSocket, broadcastToWebSocket, broadcastToAll, getClientCount, setClientCountHandler, getRemoteConnections } from './websocket'
 export { authMiddleware, generateAccessToken, getAccessToken, clearAccessToken, validateToken } from './auth/index'

@@ -10,12 +10,16 @@
  */
 
 import { useState, useEffect, useCallback } from 'react'
-import { Plus, Trash2, Monitor, Wifi, WifiOff, Loader2 } from 'lucide-react'
+import { Plus, Trash2, Monitor, Wifi, WifiOff, Loader2, ArrowLeft, KeyRound } from 'lucide-react'
 import { useServerStore } from '../stores/server.store'
 import type { ServerEntry } from '../stores/server.store'
 import { useAppStore } from '../stores/app.store'
 import { api } from '../api'
+import { hasDeviceDirectory, isRelayAppShell } from '../api/transport'
 import { setAuthToken } from '../api/transport'
+import { getDeviceDirectory, relayManageUrl } from '../api/device-directory.api'
+import { DeviceManagerPage } from './DeviceManagerPage'
+import type { DirectoryDevice } from '../../shared/remote-device-directory'
 import { useTranslation } from '../i18n'
 
 type ServerStatus = 'checking' | 'online' | 'offline'
@@ -137,6 +141,9 @@ export function ServerListPage({ onServerSelected, onAddServer }: ServerListPage
   const [statusMap, setStatusMap] = useState<Record<string, ServerStatus>>({})
   const [connectingId, setConnectingId] = useState<string | null>(null)
   const [deleteConfirm, setDeleteConfirm] = useState<DeleteConfirm | null>(null)
+  // Relay web mode: the device list lives on the relay (multi-binding +
+  // per-session routing), not in the local server store.
+  const relayMode = hasDeviceDirectory()
 
   // Check server status on mount
   useEffect(() => {
@@ -169,10 +176,10 @@ export function ServerListPage({ onServerSelected, onAddServer }: ServerListPage
       )
     }
 
-    if (servers.length > 0) {
+    if (!relayMode && servers.length > 0) {
       checkServers()
     }
-  }, [servers])
+  }, [servers, relayMode])
 
   // Handle server selection — activate, set token, connect WS, then navigate
   const handleConnect = useCallback(async (server: ServerEntry) => {
@@ -216,6 +223,10 @@ export function ServerListPage({ onServerSelected, onAddServer }: ServerListPage
     console.log(`[ServerList] Deleted server: ${deleteConfirm.name}`)
     setDeleteConfirm(null)
   }, [deleteConfirm, removeServer])
+
+  if (relayMode) {
+    return isRelayAppShell() && window.location.hash === '#connect' ? <RelayDeviceEntry /> : <DeviceManagerPage />
+  }
 
   return (
     <div className="h-full w-full flex flex-col bg-background">
@@ -262,16 +273,17 @@ export function ServerListPage({ onServerSelected, onAddServer }: ServerListPage
         )}
       </div>
 
-      {/* Add server button — fixed at bottom */}
-      <div className="flex-shrink-0 px-4 pb-4 safe-area-bottom" style={{ paddingBottom: 'max(16px, var(--sab))' }}>
-        <button
-          onClick={onAddServer}
-          className="w-full py-3.5 rounded-xl bg-primary text-primary-foreground font-medium flex items-center justify-center gap-2 active:scale-[0.98] transition-transform"
-        >
-          <Plus className="w-5 h-5" />
-          {t('Add Device')}
-        </button>
-      </div>
+      {!isRelayAppShell() && (
+        <div className="flex-shrink-0 px-4 pb-4 safe-area-bottom" style={{ paddingBottom: 'max(16px, var(--sab))' }}>
+          <button
+            onClick={onAddServer}
+            className="w-full py-3.5 rounded-xl bg-primary text-primary-foreground font-medium flex items-center justify-center gap-2 active:scale-[0.98] transition-transform"
+          >
+            <Plus className="w-5 h-5" />
+            {t('Add Device')}
+          </button>
+        </div>
+      )}
 
       {/* Connecting overlay */}
       {connectingId && (
@@ -312,6 +324,120 @@ export function ServerListPage({ onServerSelected, onAddServer }: ServerListPage
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+// #connect is a navigation hint, not authorization. Resolve the selection from the directory.
+function RelayDeviceEntry() {
+  const [gate, setGate] = useState<DirectoryDevice | null>(null)
+  const back = () => window.location.replace(relayManageUrl())
+  useEffect(() => {
+    if (window.location.hash !== '#connect') return back()
+    let cancelled = false
+    getDeviceDirectory().then(dir => {
+      if (cancelled) return
+      const device = dir?.devices.find(d => d.id === dir.currentDeviceId && d.online)
+      if (!device) return back()
+      setGate(device)
+    })
+    return () => { cancelled = true }
+  }, [])
+  return gate ? <DeviceAccessGate device={gate} onCancel={back} /> : null
+}
+
+// Relay routing does not authorize access to the selected desktop.
+
+function DeviceAccessGate({ device, onCancel }: { device: DirectoryDevice; onCancel: () => void }) {
+  const { t } = useTranslation()
+  const [code, setCode] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const handleSubmit = useCallback(async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (busy) return
+    const trimmed = code.trim()
+    if (!trimmed) {
+      setError(t('Please enter the access code'))
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      const result = await api.login(trimmed)
+      if (result.success) {
+        // Reload to pick up the session marker before requesting a WebSocket ticket.
+        window.location.reload()
+        return
+      }
+      setError(result.error === 'Too many failed attempts. Try again later.'
+        ? t('Too many failed attempts. Try again later.')
+        : result.error || t('Invalid access code'))
+      setBusy(false)
+    } catch {
+      setError(t('Connection failed'))
+      setBusy(false)
+    }
+  }, [busy, code, t])
+
+  return (
+    <div className="h-full w-full flex flex-col bg-background relative">
+      <div
+        className="flex-shrink-0 px-6 pt-4 pb-3 safe-area-top"
+        style={{ paddingTop: 'max(16px, var(--sat))' }}
+      >
+        <button
+          onClick={onCancel}
+          className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors"
+          aria-label={t('Back to devices')}
+        >
+          <ArrowLeft className="w-4 h-4" />
+          {t('My Devices')}
+        </button>
+      </div>
+
+      <div className="flex-1 flex flex-col items-center justify-center px-6 pb-16">
+        <div className="w-full max-w-sm flex flex-col items-center">
+          <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center mb-5">
+            <KeyRound className="w-8 h-8 text-primary" />
+          </div>
+          <h1 className="text-xl font-semibold text-foreground text-center">
+            {device.name}
+          </h1>
+          <p className="text-sm text-muted-foreground mt-2 mb-8 text-center max-w-[260px]">
+            {t('Enter the access code shown in that device\'s Halo settings')}
+          </p>
+
+          <form onSubmit={handleSubmit} className="w-full space-y-3">
+            <input
+              type="password"
+              inputMode="text"
+              value={code}
+              onChange={e => setCode(e.target.value)}
+              placeholder={t('Access Code')}
+              autoFocus
+              autoComplete="off"
+              disabled={busy}
+              className="w-full px-4 py-3 rounded-xl bg-card border border-border text-foreground
+                placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/40
+                text-center tracking-[0.2em]"
+            />
+            <p className="text-sm text-destructive min-h-[1.4rem] text-center" aria-live="polite">
+              {error}
+            </p>
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full py-3 rounded-xl bg-primary text-primary-foreground font-medium
+                hover:opacity-90 transition-opacity disabled:opacity-50 flex items-center justify-center gap-2"
+            >
+              {busy && <Loader2 className="w-4 h-4 animate-spin" />}
+              {t('Connect')}
+            </button>
+          </form>
+        </div>
+      </div>
     </div>
   )
 }

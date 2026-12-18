@@ -80,6 +80,8 @@ export const eventsApi = {
     onEvent('terminal:data', callback),
   onTerminalLifecycle: (callback: (data: unknown) => void) =>
     onEvent('terminal:lifecycle', callback),
+  onRemoteClientCount: (callback: (count: number) => void) =>
+    onEvent('remote:client-count', callback),
   onRemoteStatusChange: (callback: (data: unknown) => void) =>
     onEvent('remote:status-change', callback),
   onCredentialDecryptFailed: (callback: (data: unknown) => void) =>

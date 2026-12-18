@@ -1,7 +1,6 @@
 /**
  * Unit tests for platform detection, URL derivation, Git repository API routing
  * and HTTP error responses across desktop, remote-browser and Capacitor transports.
- * The WebSocket lifecycle is out of scope.
  *
  * The test env is node, so window/document/Capacitor are stubbed on globalThis
  * per-test and torn down afterwards. The module reads these globals at call
@@ -26,6 +25,8 @@ import {
   setServerUrl,
   clearServerUrl,
   httpRequest,
+  connectWebSocket,
+  disconnectWebSocket,
 } from '../../../src/renderer/api/transport'
 
 // Track which globals a test installed so afterEach can remove them cleanly.
@@ -45,6 +46,34 @@ afterEach(() => {
   installed.clear()
   // Reset the module's pending-URL singleton so tests don't leak state.
   clearServerUrl()
+})
+
+it('skips known desktop disconnects and coalesces ambiguous relay probes', async () => {
+  vi.useFakeTimers()
+  const fetchSpy = vi.fn((url: string) => url.endsWith('/ws-ticket') ? Promise.resolve(Response.json({ ticket: 'a'.repeat(64) })) : new Promise(() => {}))
+  vi.stubGlobal('fetch', fetchSpy)
+  vi.stubGlobal('navigator', { onLine: true })
+  setGlobal('window', {})
+  setGlobal('document', { baseURI: 'https://relay.example/', querySelector: () => ({ content: 'marker' }) })
+  let close!: (event: {code: number}) => void
+  vi.stubGlobal('WebSocket', class {
+    set onclose(handler: typeof close) { close = handler }
+  })
+  try {
+    connectWebSocket()
+    await vi.advanceTimersByTimeAsync(0)
+    close({ code: 1001 })
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    close({ code: 1006 })
+    await vi.advanceTimersByTimeAsync(2000)
+    close({ code: 1006 })
+    expect(fetchSpy.mock.calls.filter(([url]) => url.endsWith('/session'))).toHaveLength(1)
+    expect(fetchSpy.mock.calls.filter(([url]) => url.endsWith('/ws-ticket'))).toHaveLength(3)
+  } finally {
+    disconnectWebSocket()
+    vi.useRealTimers()
+  }
 })
 
 describe('work roster API routing', () => {

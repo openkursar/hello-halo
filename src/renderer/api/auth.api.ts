@@ -15,6 +15,7 @@ import {
 import type {
   ApiResponse,
 } from './_shared'
+import { isRelayAppShell } from './transport'
 import type { OAuthCompleteResult } from '../../shared/types/ai-sources'
 import type { OAuthLoginStart } from '../../shared/rpc/contracts/auth.contract'
 
@@ -30,7 +31,9 @@ export const authApi = {
     }
 
     const result = await httpRequest<void>('POST', '/api/remote/login', { token })
-    if (result.success) {
+    // Relay login sets an HttpOnly cookie. DeviceAccessGate reloads the
+    // shell and obtains a fresh document marker before WS initialization.
+    if (result.success && !isRelayAppShell()) {
       setAuthToken(token)
       connectWebSocket()
     }

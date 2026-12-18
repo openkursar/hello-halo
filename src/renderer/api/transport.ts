@@ -10,6 +10,7 @@
 import { ENTERPRISE_IDENTITY_CHANGED_EVENT } from '../../shared/rpc/contracts/enterprise-identity.contract'
 import { CLI_TOOLS_CHANGED_EVENT } from '../../shared/rpc/contracts/cli-tools.contract'
 import i18n from '../i18n'
+import { relayManageUrl } from './device-directory.api'
 
 // ---------------------------------------------------------------------------
 // Platform detection
@@ -40,6 +41,14 @@ declare const __CAPACITOR__: boolean | undefined
 /** Detect if running as remote web client (browser tab) */
 export function isRemoteClient(): boolean {
   return !isElectron() && !isCapacitor()
+}
+
+/** Directory discovery alone never opts a provider into official browser credentials. */
+export function hasDeviceDirectory(): boolean {
+  return isRemoteClient() && typeof document !== 'undefined' && !!document.querySelector?.('meta[name="halo-device-directory-v1"]')
+}
+export function isRelayAppShell(): boolean {
+  return hasDeviceDirectory() && !!document.querySelector('meta[name="halo-binding"]')
 }
 
 // ---------------------------------------------------------------------------
@@ -159,6 +168,10 @@ export function getRemoteServerUrl(): string {
 /** Get stored auth token */
 export function getAuthToken(): string | null {
   try {
+    if (isRelayAppShell()) {
+      // Non-secret document marker only. The actual grant is HttpOnly.
+      return document.querySelector<HTMLMetaElement>('meta[name="halo-session"]')?.content || null
+    }
     return localStorage.getItem('halo_remote_token')
   } catch {
     return null
@@ -168,13 +181,14 @@ export function getAuthToken(): string | null {
 /** Set auth token */
 export function setAuthToken(token: string): void {
   try {
-    localStorage.setItem('halo_remote_token', token)
+    if (!isRelayAppShell()) localStorage.setItem('halo_remote_token', token)
   } catch { /* ignore */ }
 }
 
 /** Clear auth token */
 export function clearAuthToken(): void {
   try {
+    if (isRelayAppShell()) document.querySelector('meta[name="halo-session"]')?.remove()
     localStorage.removeItem('halo_remote_token')
   } catch { /* ignore */ }
 }
@@ -199,6 +213,9 @@ export async function httpRequest<T>(
     return { success: false, error: 'Server URL not configured' }
   }
 
+  if (isRelayAppShell() && !token && path !== '/api/remote/login') {
+    return { success: false, error: 'Device not authorized' }
+  }
   const url = `${baseUrl}${path}`
 
   try {
@@ -206,6 +223,9 @@ export async function httpRequest<T>(
       method,
       headers: {
         'Content-Type': 'application/json',
+        ...(isRelayAppShell() && path === '/api/remote/login' ? {
+          'X-Halo-Binding': document.querySelector<HTMLMetaElement>('meta[name="halo-binding"]')?.content ?? ''
+        } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {})
       },
       body: body ? JSON.stringify(body) : undefined
@@ -214,6 +234,11 @@ export async function httpRequest<T>(
     // Handle 401 - token expired or invalid
     if (response.status === 401) {
       console.warn(`[HTTP] ${method} ${path.split('?')[0]} - 401 Unauthorized`)
+      if (!token && isRelayAppShell()) {
+        // Let the access gate render its localized invalid-code message.
+        if (method === 'POST' && path === '/api/remote/login') return { success: false }
+        return { success: false, error: 'Unauthorized' }
+      }
       // A request from the last connection cannot sign out the current one.
       if (baseUrl !== getRemoteServerUrl() || token !== getAuthToken()) return { success: false, error: 'Unauthorized' }
       clearAuthToken()
@@ -222,6 +247,9 @@ export async function httpRequest<T>(
         // In Capacitor: dispatch DOM event so App.tsx can navigate to ServerConnect
         // Do NOT reload — there is no server-rendered login page
         window.dispatchEvent(new CustomEvent('halo:auth-expired'))
+      } else if (isRelayAppShell()) {
+        // The relay owns this page even when the app has not mounted yet.
+        window.location.replace(relayManageUrl())
       } else {
         // Remote browser: reload → server shows login page
         document.cookie = 'halo_authenticated=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;'
@@ -279,6 +307,7 @@ export async function httpRequest<T>(
 let wsConnection: WebSocket | null = null
 let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null
 let wsReconnectAttempt = 0
+let sessionProbe: AbortController | null = null
 const WS_BACKOFF_BASE_MS = 1000
 const WS_BACKOFF_MAX_MS = 30000
 const wsEventListeners = new Map<string, Set<(data: unknown) => void>>()
@@ -330,8 +359,10 @@ function emitWsState(state: WsConnectionState) {
   }
 }
 
+let ticketRequest: AbortController | null = null
+
 export function connectWebSocket(): void {
-  if (isElectron()) return
+  if (isElectron() || ticketRequest) return
   if (wsConnection && wsConnection.readyState <= WebSocket.OPEN) return
 
   const token = getAuthToken()
@@ -346,11 +377,36 @@ export function connectWebSocket(): void {
     return
   }
 
+  if (!isRelayAppShell()) return openSocket(baseUrl, token)
+  const pending = ticketRequest = new AbortController()
+  const timeout = setTimeout(() => pending.abort(), 10000)
+  emitWsState('connecting')
+  void fetch(`${baseUrl}/api/relay/ws-ticket`, {
+    method: 'POST', redirect: 'error', cache: 'no-store', signal: pending.signal,
+    headers: { Authorization: `Bearer ${token}` }
+  }).then(async res => {
+    if (ticketRequest !== pending || token !== getAuthToken()) return
+    if (res.status === 401) return window.location.replace(relayManageUrl())
+    if (!res.ok) throw Error('Ticket unavailable')
+    const { ticket } = await res.json()
+    if (!/^[a-f0-9]{64}$/.test(ticket)) throw Error('Invalid ticket')
+    if (ticketRequest === pending && token === getAuthToken()) openSocket(baseUrl, token, ticket)
+  }).catch(() => {
+    if (ticketRequest !== pending) return
+    emitWsState('disconnected')
+    wsReconnectTimer = setTimeout(connectWebSocket, Math.min(WS_BACKOFF_BASE_MS * 2 ** wsReconnectAttempt++, WS_BACKOFF_MAX_MS))
+  }).finally(() => {
+    clearTimeout(timeout)
+    if (ticketRequest === pending) ticketRequest = null
+  })
+}
+
+function openSocket(baseUrl: string, token: string, ticket?: string): void {
   const wsUrl = `${baseUrl.replace(/^http/, 'ws')}/ws`
   console.log(`[WS] Connecting to: ${wsUrl} (attempt: ${wsReconnectAttempt})`)
   wsBrowserLive = false
   wsBrowserCredentials = false
-  const connection = new WebSocket(wsUrl)
+  const connection = new WebSocket(ticket ? `${wsUrl}?ticket=${ticket}` : wsUrl)
   wsConnection = connection
   emitWsState('connecting')
 
@@ -366,6 +422,8 @@ export function connectWebSocket(): void {
       if (message.type === 'auth:success') {
         console.log('[WS] Authenticated')
         wsReconnectAttempt = 0
+        sessionProbe?.abort()
+        sessionProbe = null
         wsBrowserLive = message.payload?.browserLive === true
         // Older servers advertised both capabilities through browserLive.
         wsBrowserCredentials = wsBrowserLive && (message.payload?.browserCredentials ?? true) === true
@@ -395,7 +453,7 @@ export function connectWebSocket(): void {
     }
   }
 
-  connection.onclose = () => {
+  connection.onclose = (event) => {
     if (authenticatedSocket === connection) authenticatedSocket = null
     if (wsConnection !== connection) return
     console.log('[WS] Disconnected')
@@ -404,6 +462,30 @@ export function connectWebSocket(): void {
     wsBrowserCredentials = false
     emitWsState('disconnected')
 
+    if (isRelayAppShell() && token === getAuthToken()) {
+      const expire = () => {
+        if (token !== getAuthToken() || wsConnection) return
+        clearAuthToken()
+        window.location.replace(relayManageUrl())
+      }
+      if (event.code === 4001) return expire()
+      // Suspended tabs and failed handshakes can miss the unbind frame.
+      // A network error alone must not revoke access; 1001 means the desktop went offline.
+      if (event.code !== 1001 && event.code !== 1013 && !sessionProbe && navigator.onLine !== false) {
+        const probe = new AbortController()
+        sessionProbe = probe
+        const timeout = setTimeout(() => probe.abort(), 5000)
+        void fetch(`${baseUrl}/api/relay/session`, { cache: 'no-store', redirect: 'error', signal: probe.signal })
+          .then(async response => {
+            if (!response.ok) return
+            const state = await response.json()
+            if (sessionProbe === probe && typeof state.document === 'string' && state.document !== token) expire()
+          }).catch(() => {}).finally(() => {
+            clearTimeout(timeout)
+            if (sessionProbe === probe) sessionProbe = null
+          })
+      }
+    }
     if (!isElectron() && getAuthToken()) {
       wsReconnectAttempt++
       const delay = Math.min(
@@ -421,6 +503,10 @@ export function connectWebSocket(): void {
 }
 
 export function disconnectWebSocket(): void {
+  ticketRequest?.abort()
+  ticketRequest = null
+  sessionProbe?.abort()
+  sessionProbe = null
   wsReconnectAttempt = 0
   _subscribedConversations.clear()
 
@@ -539,6 +625,7 @@ export function onEvent<T = unknown>(channel: string, callback: (data: T) => voi
       'terminal:data': 'onTerminalData',
       'terminal:lifecycle': 'onTerminalLifecycle',
       'remote:status-change': 'onRemoteStatusChange',
+      'remote:client-count': 'onRemoteClientCount',
       'credential:decrypt-failed': 'onCredentialDecryptFailed',
       'ai-sources:catalog-changed': 'onModelCatalogChanged',
       [ENTERPRISE_IDENTITY_CHANGED_EVENT]: 'onEnterpriseIdentityChanged',

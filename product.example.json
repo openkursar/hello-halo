@@ -1,6 +1,8 @@
 {
   "$schema": "./product.schema.json",
   "name": "Halo",
+  "relayDisplayName": "Halo",
+  "tunnelProvider": "cloudflare",
   "appId": "com.halo.app",
   "dataFolderName": "halo",
   "version": "1.0.0",
