@@ -17,7 +17,7 @@ vi.mock('../../../../src/main/foundation/config.service', () => ({
 vi.mock('../../../../src/main/foundation/product-config', () => ({ loadProductConfig: () => ({ name: 'Halo', tunnelProvider: env.provider }) }))
 vi.mock('../../../../src/main/foundation/device-identity', () => ({ getDeviceIdentity: () => 'device' }))
 vi.mock('../../../../src/main/foundation/host-identity', () => ({ getLocalIp: () => '192.0.2.1' }))
-vi.mock('../../../../src/main/foundation/relay-session', () => ({ attachRelaySigningKey: () => vi.fn() }))
+vi.mock('../../../../src/main/services/remote/relay-session', () => ({ attachRelaySigningKey: () => vi.fn(), issueRelaySession: () => undefined, validRelaySession: () => false }))
 vi.mock('../../../../src/main/http/websocket', () => ({ disconnectRemoteControlClients: vi.fn() }))
 vi.mock('../../../../src/main/http/auth/index', () => ({
   setCustomAccessToken: env.set, generateAccessToken: env.generate, encodeForStorage: (s: string) => `wrapped:${s}`
@@ -50,7 +50,9 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.stubGlobal('fetch', post)
   env.sockets.length = 0
-  env.provider = undefined
+  // The product pins the Halo relay for these lifecycle tests; selection is
+  // no longer inferred from the user's relay.serverUrl (default: Cloudflare).
+  env.provider = 'halo'
   env.safe = false
   env.password = undefined
   env.unreadable = false
@@ -108,6 +110,7 @@ it('blocks reset before any side effect even before start or on an unreadable sn
 })
 
 it('retains hostname reset without a configured relay', async () => {
+  env.provider = undefined
   env.relay.serverUrl = ' '
   expect(getRemoteAccessStatus().tunnel.mode).toBeNull()
   await expect(resetTunnelAddress()).resolves.toBeNull()

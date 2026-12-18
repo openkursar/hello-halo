@@ -55,8 +55,6 @@
   "{{count}} decisions waiting for you_other": "{{count}} decisions waiting for you",
   "{{count}} declared MCP dependency is not installed in this workspace._one": "{{count}} declared MCP dependency is not installed in this workspace.",
   "{{count}} declared MCP dependency is not installed in this workspace._other": "{{count}} declared MCP dependencies are not installed in this workspace.",
-  "{{count}} devices_one": "{{count}} devices",
-  "{{count}} devices_other": "{{count}} devices",
   "{{count}} digital humans depend on it — they will lose access to its tools. You can reinstall it later from the Uninstalled group._one": "{{count}} digital humans depend on it — they will lose access to its tools. You can reinstall it later from the Uninstalled group.",
   "{{count}} digital humans depend on it — they will lose access to its tools. You can reinstall it later from the Uninstalled group._other": "{{count}} digital humans depend on it — they will lose access to its tools. You can reinstall it later from the Uninstalled group.",
   "{{count}} digital humans may be affected._one": "{{count}} digital humans may be affected.",
@@ -931,7 +929,6 @@
   "Connected · {{count}} tools_one": "Connected · {{count}} tools",
   "Connected · {{count}} tools_other": "Connected · {{count}} tools",
   "Connected · no messages received yet": "Connected · no messages received yet",
-  "Connected Devices": "Connected Devices",
   "Connected workspaces": "Connected workspaces",
   "Connected workspaces can use this knowledge base in their conversations.": "Connected workspaces can use this knowledge base in their conversations.",
   "Connected. The AI can use this mailbox now.": "Connected. The AI can use this mailbox now.",
@@ -4242,5 +4239,8 @@
   "Access Code": "Access Code",
   "Phone": "Phone",
   "Turn Off": "Turn Off",
-  "Turn On": "Turn On"
+  "Turn On": "Turn On",
+  "{{count}} connections_one": "{{count}} connection",
+  "{{count}} connections_other": "{{count}} connections",
+  "Active connections": "Active connections"
 }

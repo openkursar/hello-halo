@@ -11,7 +11,7 @@ vi.mock('../../../../src/main/foundation/config.service', () => ({
   saveConfig: (patch: typeof env) => Object.assign(env.relay, patch.relay)
 }))
 vi.mock('../../../../src/main/services/remote/reverse-http2', () => ({ serveReverse: env.serve }))
-vi.mock('../../../../src/main/foundation/relay-session', () => ({ attachRelaySigningKey: env.attach }))
+vi.mock('../../../../src/main/services/remote/relay-session', () => ({ attachRelaySigningKey: env.attach, issueRelaySession: () => undefined, validRelaySession: () => false }))
 const post = vi.fn()
 const token = 'a'.repeat(64)
 beforeEach(() => {

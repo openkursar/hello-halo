@@ -1,10 +1,17 @@
 import os from 'node:os'
 import { postRelay, relayCA, type RelayTrust } from './relay-tls'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { registerRelayViewer } from '../../foundation/relay-viewer'
-import { attachRelaySigningKey } from '../../foundation/relay-session'
+import { registerRelayViewer, takeRelayViewer } from './relay-viewer'
+import { attachRelaySigningKey, issueRelaySession, validRelaySession } from './relay-session'
+import { setRelaySessionCrypto } from '../../http/auth/relay-session-port'
+import { setRelayViewerSource } from '../../http/relay-viewer-port'
 import { getConfig, isConfigUnreadable, saveConfig } from '../../foundation/config.service'
 import { serveReverse } from './reverse-http2'
+
+// Assembly: hand the narrow relay capabilities to the HTTP layer. HTTP never
+// imports the relay client, so the dependency stays one-directional.
+setRelaySessionCrypto({ issue: issueRelaySession, valid: validRelaySession })
+setRelayViewerSource({ take: takeRelayViewer })
 
 export interface RelayPairingState { name: string; code: string; expiresAt: number }
 const configError = 'Cannot read or save the device identity. Check the desktop configuration and folder permissions, then retry.'

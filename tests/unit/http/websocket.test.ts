@@ -84,7 +84,10 @@ import {
   shutdownWebSocket,
 } from '../../../src/main/http/websocket'
 
-import { registerRelayViewer, takeRelayViewer } from '../../../src/main/foundation/relay-viewer'
+import { registerRelayViewer, takeRelayViewer } from '../../../src/main/services/remote/relay-viewer'
+import { setRelayViewerSource } from '../../../src/main/http/relay-viewer-port'
+
+setRelayViewerSource({ take: takeRelayViewer })
 
 interface FakeClient {
   emitMessage(msg: unknown): void

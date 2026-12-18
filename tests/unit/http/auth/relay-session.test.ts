@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { attachRelaySigningKey, issueRelaySession, validRelaySession } from '../../../../src/main/foundation/relay-session'
+import { attachRelaySigningKey, issueRelaySession, validRelaySession } from '../../../../src/main/services/remote/relay-session'
 
 it('requires independent browser grants for each pairing, not each reconnect', () => {
   const close = attachRelaySigningKey('first')

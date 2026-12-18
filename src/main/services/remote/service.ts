@@ -1,4 +1,4 @@
-import { cloudflare, configuredProvider, halo, persistNamedTunnel, relayState, type TunnelFallbackReason, type TunnelProvider } from './providers'
+import { cloudflare, configuredProvider, halo, persistNamedTunnel, relayState, browserEntryUrl, type TunnelFallbackReason, type TunnelProvider } from './providers'
 export type { TunnelFallbackReason } from './providers'
 /**
  * Remote Access Service - Coordinates HTTP server and tunnel
@@ -39,11 +39,17 @@ export type { RelayPairingState } from './relay-client'
 let active: { provider: TunnelProvider; controller: AbortController } | undefined
 let stopping: Promise<void> | undefined
 
+/**
+ * Only the selected provider is ever stopped or subscribed. Stopping the
+ * other implementation would tear down state it never owned; a switch must
+ * wait for the old instance to exit instead of stopping both at once.
+ */
 function stopProviders(): Promise<void> {
   if (stopping) return stopping
+  const current = active
   active?.controller.abort()
-  active = undefined
-  stopping = Promise.all([halo.stop(), cloudflare.stop()]).then(() => {}).finally(() => { stopping = undefined })
+  assignActive(undefined)
+  stopping = (current ? current.provider.stop() : Promise.resolve()).finally(() => { stopping = undefined })
   return stopping
 }
 
@@ -58,7 +64,17 @@ function usesRelay(): boolean {
   }
 }
 
+type StatusCallback = (status: RemoteAccessStatus) => void
+let statusCallback: StatusCallback | null = null
 let unsubscribe: (() => void) | undefined
+
+/** Track the active provider and keep the status subscription on it alone. */
+function assignActive(entry: { provider: TunnelProvider; controller: AbortController } | undefined): void {
+  active = entry
+  if (!statusCallback) return
+  unsubscribe?.()
+  unsubscribe = entry ? entry.provider.subscribe(() => statusCallback?.(getRemoteAccessStatus())) : undefined
+}
 
 /**
  * Persist the access token to config so it survives restarts. The token
@@ -117,10 +133,6 @@ export interface RemoteAccessStatus {
     name: string | null
   }
 }
-
-// Callback for status updates
-type StatusCallback = (status: RemoteAccessStatus) => void
-let statusCallback: StatusCallback | null = null
 
 /**
  * Enable remote access (start HTTP server)
@@ -273,7 +285,7 @@ export async function enableTunnel(): Promise<string> {
   const controller = new AbortController()
   if (active?.provider === halo && halo.snapshot().status !== 'error' && halo.snapshot().status !== 'stopped') return ''
   active?.controller.abort()
-  active = { provider, controller }
+  assignActive({ provider, controller })
   try {
     // Commit synchronous acceptance before a pairing task can write credentials.
     const accepted = provider.start({ localPort: serverInfo.port, signal: controller.signal })
@@ -288,8 +300,17 @@ export async function enableTunnel(): Promise<string> {
     statusCallback?.(getRemoteAccessStatus())
     return url
   } catch (error) {
-    if (active?.controller === controller) active = undefined
+    if (active?.controller === controller) assignActive(undefined)
     throw error
+  }
+}
+
+/** Snapshot of the provider that would start next, for idle display. */
+function idleProvider(): TunnelProvider {
+  try {
+    return configuredProvider()
+  } catch {
+    return cloudflare
   }
 }
 
@@ -345,7 +366,7 @@ export async function resetTunnelAddress(): Promise<string | null> {
  */
 export function getRemoteAccessStatus(): RemoteAccessStatus {
   const serverInfo = getServerInfo()
-  const provider = usesRelay() ? halo : cloudflare
+  const provider = active?.provider ?? idleProvider()
   const localIp = getLocalIp()
 
   return {
@@ -367,38 +388,47 @@ export function getRemoteAccessStatus(): RemoteAccessStatus {
 }
 
 /**
- * Set status callback for real-time updates
+ * Set status callback for real-time updates. Events come from the single
+ * active provider; a provider switch re-subscribes through assignActive.
  */
 export function onRemoteAccessStatusChange(callback: StatusCallback): void {
   statusCallback = callback
 
   unsubscribe?.()
   const notify = () => statusCallback?.(getRemoteAccessStatus())
-  const offHalo = halo.subscribe(notify)
-  const offCloud = cloudflare.subscribe(notify)
-  unsubscribe = () => { offHalo(); offCloud() }
+  unsubscribe = (active?.provider ?? idleProvider()).subscribe(notify)
 }
 
 /**
  * Generate QR code data for easy mobile access.
  *
- * Only the public tunnel URL is encoded — a LAN URL in a QR code fails
- * silently whenever the phone is not on the same Wi-Fi, which reads as a
- * bug. No tunnel, no QR.
+ * Cloudflare: only the public tunnel URL is encoded — a LAN URL in a QR
+ * code fails silently whenever the phone is not on the same Wi-Fi. No
+ * tunnel, no QR.
+ *
+ * Relay: the QR encodes the browser entry, not the dial endpoint. The
+ * entry exists from the moment the client is accepted, so a phone can
+ * scan during the pairing stage instead of typing the address. It never
+ * carries the access password, device credentials or a long-term grant;
+ * pairing and login still gate access.
  */
 export async function generateQRCode(includeToken: boolean = false): Promise<string | null> {
   const status = getRemoteAccessStatus()
 
-  if (!status.enabled || status.tunnel.status !== 'running' || !status.tunnel.url) {
-    return null
-  }
+  if (!status.enabled) return null
 
-  let url = status.tunnel.url
-
-  // Optionally include token in URL for auto-login
-  if (includeToken && status.server.token) {
-    url = `${url}?token=${status.server.token}`
+  let url: string | null = null
+  if (status.tunnel.mode === 'relay') {
+    if (status.tunnel.status !== 'running' && status.tunnel.status !== 'starting') return null
+    url = browserEntryUrl()
+  } else if (status.tunnel.status === 'running' && status.tunnel.url) {
+    url = status.tunnel.url
+    // Optionally include token in URL for auto-login
+    if (includeToken && status.server.token) {
+      url = `${url}?token=${status.server.token}`
+    }
   }
+  if (!url) return null
 
   try {
     const QRCode = await import('qrcode')

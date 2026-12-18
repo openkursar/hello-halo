@@ -35,9 +35,9 @@ function ConnectionDetails({ refresh }: { refresh: () => void }) {
   if (rows?.length === 0) return null
   return <div className="rounded-lg bg-secondary/50 p-4">
     <div className="flex items-center justify-between gap-2">
-      <span className="text-sm text-muted-foreground">{t('Connected Devices')}</span>
+      <span className="text-sm text-muted-foreground">{t('Active connections')}</span>
       <div className="flex items-center gap-2">
-        {rows && <span className="text-sm text-halo-success">{t('{{count}} devices', { count: rows.length })}</span>}
+        {rows && <span className="text-sm text-halo-success">{t('{{count}} connections', { count: rows.length })}</span>}
         <button onClick={() => { refresh(); reload(value => value + 1) }} title={t('Refresh')} aria-label={t('Refresh')}
           className="text-muted-foreground hover:text-foreground transition-colors">
           <RefreshCw className="w-3.5 h-3.5" />
@@ -142,15 +142,21 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
     }
   }, [])
 
-  // Load QR code only when the public tunnel is live — it encodes the
-  // public URL, so without a tunnel there is nothing meaningful to scan.
+  // Load the QR when it encodes something scannable. A relay QR encodes the
+  // browser entry and exists from the pairing stage onward; a Cloudflare QR
+  // encodes the public URL and needs the live tunnel. LAN-only shows none —
+  // scanning it off-network reads as a bug.
+  const relayEntryReady = remoteStatus?.tunnel.mode === 'relay' &&
+    (remoteStatus.tunnel.status === 'running' || remoteStatus.tunnel.status === 'starting')
+  const publicTunnelReady = remoteStatus?.tunnel.mode !== 'relay' && remoteStatus?.tunnel.status === 'running' && !!remoteStatus.tunnel.url
+  const qrReady = !!(remoteStatus?.enabled && (relayEntryReady || publicTunnelReady))
   useEffect(() => {
-    if (remoteStatus?.enabled && remoteStatus.tunnel.status === 'running' && remoteStatus.tunnel.url) {
+    if (qrReady) {
       loadQRCode()
     } else {
       setQrCode(null)
     }
-  }, [remoteStatus?.enabled, remoteStatus?.tunnel.status, remoteStatus?.tunnel.url])
+  }, [qrReady, remoteStatus?.tunnel.url])
 
   const loadRemoteStatus = async () => {
     try {

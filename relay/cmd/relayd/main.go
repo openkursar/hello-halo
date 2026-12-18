@@ -79,7 +79,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		log.Printf("Web recovery mode: %v", err)
 	}
-	s := relay.New(relay.Config{Auth: provider, ACL: authz.New(trusted, os.Getenv("RELAY_NG_SIGN")), Store: store, Web: bundle, TunnelPort: listener.Port, Audit: logger, Telemetry: sink, Sessions: sessions}, tunnel.NewHub())
+	s := relay.New(relay.Config{Auth: provider, ACL: authz.New(trusted, os.Getenv("RELAY_NG_SIGN")), Store: store, Web: bundle, TunnelPort: listener.Port, Audit: logger, Telemetry: sink, Sessions: sessions, Watermark: env("RELAY_WATERMARK", "0") == "1"}, tunnel.NewHub())
 	mux := http.NewServeMux()
 	mux.Handle("/", s.Handler())
 	if dev {

@@ -14,7 +14,7 @@ import { getTeamStore } from '../apps/team'
 import { parseTeamSessionKey } from '../../shared/apps/im-keys'
 import { shouldDeliverAgentEvent } from '../../shared/agent-event-visibility'
 import { clearDetailConversations, setDetailConversations } from '../services/conversation-detail'
-import { takeRelayViewer } from '../foundation/relay-viewer'
+import { takeRelayViewer } from './relay-viewer-port'
 import type { RemoteConnection } from '../../shared/rpc/contracts/remote.contract'
 import { isServerMode } from '../foundation/runtime-mode'
 

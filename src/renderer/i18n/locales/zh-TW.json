@@ -65,8 +65,6 @@
   "{{count}} decisions waiting for you_other": "{{count}} 個決策等待您處理",
   "{{count}} declared MCP dependency is not installed in this workspace._one": "{{count}} 個已聲明的 MCP 依賴項目未安裝在此工作區中。",
   "{{count}} declared MCP dependency is not installed in this workspace._other": "{{count}} 個已聲明的 MCP 依賴項目未安裝在此工作區中。",
-  "{{count}} devices_one": "{{count}} 個裝置",
-  "{{count}} devices_other": "{{count}} 個裝置",
   "{{count}} digital humans depend on it — they will lose access to its tools. You can reinstall it later from the Uninstalled group._one": "{{count}} 個數位人依賴此項目 — 他們將無法使用其工具。您之後可以從「已解除安裝」群組重新安裝。",
   "{{count}} digital humans depend on it — they will lose access to its tools. You can reinstall it later from the Uninstalled group._other": "{{count}} 個數位人依賴此項目 — 他們將無法使用其工具。您之後可以從「已解除安裝」群組重新安裝。",
   "{{count}} digital humans may be affected._one": "{{count}} 個數位人可能受到影響。",
@@ -941,7 +939,6 @@
   "Connected · {{count}} tools_one": "已連線 · {{count}} 個工具",
   "Connected · {{count}} tools_other": "已連線 · {{count}} 個工具",
   "Connected · no messages received yet": "已連線 · 尚未收到任何訊息",
-  "Connected Devices": "已連接裝置",
   "Connected workspaces": "已連接的工作區",
   "Connected workspaces can use this knowledge base in their conversations.": "已連接的工作區可以在對話中使用這個知識庫。",
   "Connected. The AI can use this mailbox now.": "已連線。AI 現在可以使用此信箱。",
@@ -4262,5 +4259,8 @@
   "Pairing was refused. Check the relay address and version, then retry.": "配對遭拒。請檢查中繼位址和版本後重試。",
   "Relay tunnel": "遠端中繼",
   "Turn Off": "關閉",
-  "Turn On": "開啟"
+  "Turn On": "開啟",
+  "{{count}} connections_one": "{{count}} 個連線",
+  "{{count}} connections_other": "{{count}} 個連線",
+  "Active connections": "目前連線"
 }

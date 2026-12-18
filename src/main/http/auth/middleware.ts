@@ -15,7 +15,7 @@
 import type { Request, Response, NextFunction } from 'express'
 
 import { getAccessToken, validateToken } from './token-store'
-import { issueRelaySession, validRelaySession } from '../../foundation/relay-session'
+import { relaySessionIssue, relaySessionValid } from './relay-session-port'
 import { checkLock, recordFailure, recordSuccess } from './rate-limit'
 import { logAuthEvent } from './audit'
 import { notifyLockout } from './alert'
@@ -132,7 +132,7 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction):
     return
   }
 
-  if (!(relayRequest(req) ? validRelaySession(token, getAccessToken()) : validateToken(token))) {
+  if (!(relayRequest(req) ? relaySessionValid(token, getAccessToken()) : validateToken(token))) {
     // No audit/lockout side effects here — /api/* surface is for already
     // authenticated clients hitting downstream endpoints. The login path
     // owns failure accounting.
@@ -179,7 +179,7 @@ export function handleLogin(req: Request, res: Response): void {
     recordSuccess(ip)
     logAuthEvent('login_success', { ip, ua })
     if (relayRequest(req)) {
-      const session = issueRelaySession(submitted)
+      const session = relaySessionIssue(submitted)
       if (!session) {
         res.status(503).json({ success: false, error: 'Relay disconnected' })
         return
@@ -218,7 +218,7 @@ export function webSocketAuthResult(token: string, ip: string, relay: boolean): 
     return 'locked'
   }
 
-  if (relay ? validRelaySession(token, getAccessToken()) : validateToken(token)) {
+  if (relay ? relaySessionValid(token, getAccessToken()) : validateToken(token)) {
     recordSuccess(ip)
     logAuthEvent('ws_auth_success', { ip })
     return 'accepted'
