@@ -24,9 +24,20 @@ struct Inbox {
     closed: bool,
     stream_requested: bool,
     inputs: VecDeque<PendingInput>,
+    live_pending: tokio::sync::watch::Sender<bool>,
     bytes: usize,
     turn: CancellationToken,
     work_receipt: Option<String>,
+}
+
+impl Inbox {
+    fn set_live_pending(&self, value: bool) {
+        self.live_pending.send_if_modified(|pending| {
+            let changed = *pending != value;
+            *pending = value;
+            changed
+        });
+    }
 }
 
 pub(crate) struct Command {
@@ -342,6 +353,7 @@ impl NativeSession {
                 closed: false,
                 stream_requested: false,
                 inputs: VecDeque::new(),
+                live_pending: tokio::sync::watch::Sender::new(false),
                 bytes: 0,
                 turn: CancellationToken::new(),
                 work_receipt: None,
@@ -451,6 +463,9 @@ impl NativeSession {
             live,
             bytes,
         });
+        if live {
+            inbox.set_live_pending(true);
+        }
         drop(inbox);
         if !live {
             if let Some(owner) = self.owned_collaboration.lock().unwrap().as_ref() {
@@ -460,6 +475,10 @@ impl NativeSession {
         self.ensure_work();
         self.wake.notify_one();
         Ok(true)
+    }
+
+    pub(crate) fn live_input_signal(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.inbox.lock().unwrap().live_pending.subscribe()
     }
 
     pub fn has_pending_input(&self) -> bool {
@@ -498,6 +517,7 @@ impl NativeSession {
             }
         });
         inbox.bytes = inbox.inputs.iter().map(|input| input.bytes).sum();
+        inbox.set_live_pending(false);
         Ok(withdrawn)
     }
 
@@ -625,6 +645,7 @@ impl NativeSession {
         inbox.stream_requested = false;
         inbox.turn.cancel();
         inbox.inputs.clear();
+        inbox.set_live_pending(false);
         inbox.bytes = 0;
         drop(inbox);
         if first && !self.forcing.load(std::sync::atomic::Ordering::Acquire) {
@@ -1030,6 +1051,9 @@ impl NativeSession {
     pub(crate) fn take_inputs(&self) -> Vec<PendingInput> {
         let mut inbox = self.inbox.lock().unwrap();
         inbox.bytes = 0;
+        if !inbox.inputs.is_empty() {
+            inbox.set_live_pending(false);
+        }
         inbox.inputs.drain(..).collect()
     }
 

@@ -458,6 +458,7 @@ pub(crate) async fn turn(
             reactive_compactions=0;capacity_recovery=false;overflow_pending=false;
             let mut notice=None;
             for result in &results{
+                if result["deferredForInput"] == true { continue; }
                 if let Some(call)=calls.iter().find(|call|call["id"]==result["toolUseId"]){
                     let content=result["content"].as_str().unwrap_or("");let mut record=json!({"toolName":call["name"],"inputDigest":super::stagnation::content_digest(&crate::js::stringify(&call["input"])),"isError":result["isError"]==true,"resultDigest":super::stagnation::content_digest(content)});
                     if result["isError"]==true{record["errorType"]=json!(crate::js::utf16_prefix(content,80));}

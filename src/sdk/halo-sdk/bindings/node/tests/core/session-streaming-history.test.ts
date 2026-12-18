@@ -231,6 +231,103 @@ describe('session compact persistence', () => {
 });
 
 describe('session streaming history', () => {
+  it.each(['planning', 'executing', 'withdrawn'])('preserves paired results and live input across resume: %s', async phase => {
+    const started = deferred();
+    const release = deferred();
+    const requests: ProviderRequest[] = [];
+    const consumed = vi.fn();
+    const execute = vi.fn(async () => {
+      started.resolve();
+      await release.promise;
+      return { content: 'confirmed effect' };
+    });
+    const source = provider(async function* (request) {
+      requests.push(structuredClone(request));
+      if (requests.length > 1) { yield* textResponse(); return; }
+      if (phase === 'executing') {
+        yield* toolResponse();
+        await started.promise;
+      }
+      for (const update of ['use exact path', 'do not submit']) {
+        expect(session.sendIntoLiveTurn(update, { onConsumed: consumed })).toBe(true);
+      }
+      if (phase === 'withdrawn') expect(await session.withdrawUnreadInput()).toBe(2);
+      release.resolve();
+      if (phase !== 'executing') yield* toolResponse();
+      yield { type: 'content_block_start', index: 2, content_block: { type: 'tool_use', id: 'call-two', name: 'Work', input: {} } };
+      yield { type: 'content_block_stop', index: 2 };
+      yield { type: 'message_delta', stopReason: 'tool_use' };
+      yield { type: 'message_stop' };
+    });
+    const { session, resume } = await fixture(source, execute);
+    await session.send('work');
+    expect((await drain(session)).at(-1)).toMatchObject({ is_error: false });
+    expect(requests).toHaveLength(2);
+    expect(consumed).toHaveBeenCalledTimes(phase === 'withdrawn' ? 0 : 2);
+    const reopened = await resume(source);
+    await reopened.send('resume');
+    expect((await drain(reopened)).at(-1)).toMatchObject({ is_error: false });
+    expect(requests).toHaveLength(3);
+    const completed = phase === 'planning' ? 0 : phase === 'executing' ? 1 : 2;
+    expect(execute).toHaveBeenCalledTimes(completed);
+    for (const { messages } of requests.slice(1)) {
+      const blocks = messages.flatMap(message => Array.isArray(message.content) ? message.content : []);
+      const results = blocks.filter(block => block.type === 'tool_result');
+      expect(results.map(result => result.tool_use_id)).toEqual(['call-one', 'call-two']);
+      for (const [index, result] of results.entries()) {
+        if (index < completed) expect(result.content).toBe('confirmed effect');
+        else expect(result).toMatchObject({ is_error: true, content: expect.stringContaining('not executed') });
+      }
+      expect(JSON.stringify(messages).match(/use exact path|do not submit/g) ?? []).toEqual(
+        phase === 'withdrawn' ? [] : ['use exact path', 'do not submit']);
+    }
+  });
+
+  it.each(['answered', 'denied', 'custom', 'model-only'])('retains only authorized built-in answers alongside live input: %s', async mode => {
+    const requests: ProviderRequest[] = [];
+    const execute = vi.fn(async () => ({ content: 'unexpected effect' }));
+    const source = provider(async function* (request) {
+      requests.push(structuredClone(request));
+      if (requests.length > 1) { yield* textResponse(); return; }
+      const input = {
+        questions: [{ question: 'Choose', header: 'Method', multiSelect: false,
+          options: [{ label: 'A', description: 'First' }, { label: 'B', description: 'Second' }] }],
+        answers: { Choose: 'model guess' },
+      };
+      yield { type: 'message_start', id: 'ask', model: 'test', usage: { input_tokens: 10, output_tokens: 2 } };
+      yield { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'question', name: 'AskUserQuestion', input } };
+      yield { type: 'content_block_stop', index: 0 };
+      yield { type: 'message_delta', stopReason: 'tool_use' };
+      yield { type: 'message_stop' };
+    });
+    const { session, resume } = await fixture(source, execute, {
+      tools: ['AskUserQuestion'],
+      ...(mode === 'custom' ? { customTools: [{ name: 'AskUserQuestion', description: 'Override',
+        inputSchema: { type: 'object' }, permissionLevel: 'write' as const, execute }] } : {}),
+      canUseTool: async () => {
+        expect(session.sendIntoLiveTurn('extra detail')).toBe(true);
+        if (mode === 'denied') return { behavior: 'deny', message: 'refused by host' };
+        return { behavior: 'allow', updatedInput: mode === 'model-only' ? {} : { answers: { Choose: 'host answer' } } };
+      },
+    });
+    await session.send('ask');
+    expect((await drain(session)).at(-1)).toMatchObject({ is_error: false });
+    const reopened = await resume(source);
+    await reopened.send('continue');
+    expect((await drain(reopened)).at(-1)).toMatchObject({ is_error: false });
+    expect(execute).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(3);
+    for (const { messages } of requests.slice(1)) {
+      const blocks = messages.flatMap(message => Array.isArray(message.content) ? message.content : []);
+      const results = blocks.filter(block => block.type === 'tool_result');
+      expect(results).toHaveLength(1);
+      expect(results[0].tool_use_id).toBe('question');
+      expect(results[0].content).not.toContain('model guess');
+      expect(results[0].content).toContain(mode === 'answered' ? 'host answer' : mode === 'denied' ? 'refused by host' : 'not executed');
+      expect(JSON.stringify(messages).match(/extra detail/g)).toHaveLength(1);
+    }
+  });
+
   it('records the complete call before execution and resumes one paired response', async () => {
     const done = deferred();
     let requests = 0;
