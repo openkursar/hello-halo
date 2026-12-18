@@ -34,7 +34,7 @@ export function ConversationEngineSelector({ conversation, spaceId }: { conversa
   const [error, setError] = useState<string | null>(null)
   const mounted = useRef(true)
   const pending = useRef(false)
-  const labels: Record<EngineId, string> = { halo: t('Halo SDK'), anthropic: t('Claude Code'), codex: t('Codex SDK'), dsh: t('DeepSeek dsh') }
+  const labels: Record<EngineId, string> = { halo: t('Halo SDK'), anthropic: t('Claude Code'), codex: t('Codex SDK'), dsh: t('DeepSeek dsh'), pi: t('Pi') }
   const choices = listEngineChoices({ report, remote: api.isRemoteMode(), saved: conversation.engineOverride })
   const selectedSource = sources?.version === 2 ? engineSourceOf(resolveModelSelection(sources, conversation)) : undefined
   const current = actualEngine ?? report?.defaultEngine ?? report?.activeEngine ?? 'halo'

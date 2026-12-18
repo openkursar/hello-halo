@@ -18,6 +18,7 @@ import path from 'path'
 import fs from 'fs'
 import crypto from 'crypto'
 import { fileURLToPath, pathToFileURL } from 'url'
+import { isEngineId, type EngineId as TestSdkEngine } from '../../../src/shared/types/engine'
 import type { RegistrySource } from '../../../src/shared/store/store-types'
 
 // ESM compatibility: __dirname is not available in ES modules
@@ -41,7 +42,7 @@ if (ACCEPTANCE_MODE === 'brokered-live') {
   }
 }
 
-if (TEST_SDK_ENGINE && !['anthropic', 'halo', 'codex', 'dsh'].includes(TEST_SDK_ENGINE)) {
+if (TEST_SDK_ENGINE && !isEngineId(TEST_SDK_ENGINE)) {
   throw new Error('HALO_TEST_SDK_ENGINE must name a supported SDK engine')
 }
 
@@ -59,8 +60,6 @@ if (TEST_API_KEY && (!TEST_API_URL || !TEST_MODEL || !TEST_PROVIDER)) {
 }
 
 // Types for the fixture
-type TestSdkEngine = 'anthropic' | 'halo' | 'codex' | 'dsh'
-
 interface ElectronFixtures {
   appStoreRegistries: RegistrySource[] | undefined
   sdkEngine: TestSdkEngine | undefined

@@ -122,6 +122,9 @@ export const agentApi = {
     return httpRequest('GET', `/api/agent/engine-capabilities${engineId ? `?engineId=${encodeURIComponent(engineId)}` : ''}`)
   },
 
+  scanLocalEngine: () => window.halo.scanLocalEngine(),
+  connectLocalEngine: (path: string) => window.halo.connectLocalEngine(path),
+
   // Engines this build can run, the active one, and the configured engine when
   // startup had to degrade away from it. Drives the Settings engine selector.
   getEngineAvailability: async (): Promise<ApiResponse> => {

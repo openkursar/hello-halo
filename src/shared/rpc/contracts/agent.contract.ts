@@ -4,7 +4,8 @@
  * their own envelopes, so these are raw passthrough. Event forwarding
  * (onAgentEvent / onAgentBroadcast) stays outside the contract.
  */
-import { rawRpcMethod } from '../define'
+import type { LocalEngineInstallation } from '../../types/engine'
+import { rawRpcMethod, type RpcResponse } from '../define'
 
 export const agentRpc = {
   sendMessage: rawRpcMethod('agent:send-message'),
@@ -15,6 +16,8 @@ export const agentRpc = {
   ensureSessionWarm: rawRpcMethod('agent:ensure-session-warm'),
   answerQuestion: rawRpcMethod('agent:answer-question'),
   getEngineCapabilities: rawRpcMethod('agent:get-engine-capabilities'),
+  scanLocalEngine: rawRpcMethod<[], RpcResponse<string[]>>('agent:scan-local-engine'),
+  connectLocalEngine: rawRpcMethod<[path: string], RpcResponse<LocalEngineInstallation>>('agent:connect-local-engine'),
   getEngineAvailability: rawRpcMethod('agent:get-engine-availability'),
   injectMessage: rawRpcMethod('agent:inject-message'),
   testMcpConnections: rawRpcMethod('agent:test-mcp'),

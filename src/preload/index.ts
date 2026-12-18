@@ -263,6 +263,8 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   answerQuestion: (data: { conversationId: string; id: string; answers: Record<string, string> }) => Promise<IpcResponse>
   injectMessage: (data: AgentInjectRequest) => Promise<IpcResponse>
   getEngineCapabilities: (engineId?: EngineId) => Promise<IpcResponse>
+  scanLocalEngine: RpcClient<typeof agentRpc>['scanLocalEngine']
+  connectLocalEngine: RpcClient<typeof agentRpc>['connectLocalEngine']
   getEngineAvailability: () => Promise<IpcResponse>
   listToolsets: (data: { spaceId: string; conversationId: string }) => Promise<IpcResponse>
   openToolset: (data: { spaceId: string; conversationId: string; toolsetId: string }) => Promise<IpcResponse>

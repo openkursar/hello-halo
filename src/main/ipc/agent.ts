@@ -28,8 +28,8 @@ import {
 import type { GoalInput } from '../../shared/types/goal'
 import type { AgentInjectRequest, AgentSendRequest } from '../../shared/types/agent-send'
 import * as agentController from '../controllers/agent.controller'
-import { getEngineCapabilities, getActiveEngine, getDegradedFromEngine, resolveDefaultEngine } from '../services/agent/resolved-sdk'
-import { getEngineAvailability } from '../services/agent/engine-availability'
+import { EngineUnavailableError, getEngineCapabilities, getActiveEngine, getDegradedFromEngine, resolveDefaultEngine } from '../services/agent/resolved-sdk'
+import { connectLocalEngine, getEngineAvailability, scanLocalEngine } from '../services/agent/engine-availability'
 import { defaultCapabilitiesFor } from '../services/agent/capabilities'
 import { resolveCodexPendingQuestion } from '../services/agent/codex'
 import { getMainWindow } from '../foundation/window.service'
@@ -151,7 +151,17 @@ export function registerAgentHandlers(): void {
   // IPC Handlers
   // ============================================
 
-  const { sendMessage, injectMessage, setGoal, ensureSessionWarm: warm, ...agentMethods } = agentRpc
+  const { sendMessage, injectMessage, setGoal, ensureSessionWarm: warm, scanLocalEngine: scan, connectLocalEngine: connect, ...agentMethods } = agentRpc
+  ipcMain.handle(scan.channel, async event => {
+    if (!isDesktopOwner(event)) return { success: false }
+    try { return { success: true, data: await scanLocalEngine() } }
+    catch { return { success: false } }
+  })
+  ipcMain.handle(connect.channel, async (event, path: string) => {
+    if (!isDesktopOwner(event)) return { success: false }
+    try { return { success: true, data: await connectLocalEngine(path) } }
+    catch { return { success: false } }
+  })
   ipcMain.handle(warm.channel, (event, spaceId: string, conversationId: string) => {
     if (isDesktopOwner(event)) {
       ensureSessionWarm(spaceId, conversationId).catch(error => console.error('[IPC] ensureSessionWarm error:', error))
@@ -257,7 +267,10 @@ export function registerAgentHandlers(): void {
     // it to offer only runnable engines and to explain a degradation.
     getEngineAvailability: async () => {
       try {
-        await resolveDefaultEngine()
+        // A stale default must not prevent Settings from listing recovery options.
+        try { await resolveDefaultEngine() } catch (error) {
+          if (!(error instanceof EngineUnavailableError)) throw error
+        }
         return {
           success: true,
           data: {

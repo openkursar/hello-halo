@@ -18,7 +18,9 @@ jobs:
     name: Precommit gate (typecheck + unit tests of changed files)
     # The same platform the precommit gate is run on locally.
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
     steps:
       - uses: actions/checkout@v4
         with:
@@ -68,3 +70,24 @@ jobs:
           fi
           echo "Checking $(wc -l < "$changed" | tr -d ' ') changed file(s) against $base"
           tr '\n' '\0' < "$changed" | xargs -0 node scripts/precommit-gate.mjs
+
+      - name: Check the full test project for new type errors
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          base="$RUNNER_TEMP/test-types-base"
+          git worktree add --detach "$base" "$PR_BASE"
+          ln -s "$PWD/node_modules" "$base/node_modules"
+          node scripts/check-test-types.mjs "$base"
+
+      - name: Build the desktop application
+        run: npm run build
+
+      - name: Run engine integration unit tests
+        run: >-
+          npm run test:unit --
+          tests/unit/services/agent/pi/
+          tests/unit/services/agent/engine-
+          tests/unit/apps/runtime/engine-selection.test.ts
+          tests/unit/renderer/engine-setup-entry.test.ts
