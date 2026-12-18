@@ -1,0 +1,177 @@
+/**
+ * ObservabilitySection — settings/consent round trips at the component-logic
+ * level, following the repo's hook-runner pattern (no DOM): destination
+ * changes stay drafts until Save, cancel saves nothing, a failed save keeps
+ * drafts, enabling always asks consent, transport validation gates enabling,
+ * and the generic OTLP target needs no secret.
+ */
+
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+const env = vi.hoisted(() => ({
+  runner: null as any,
+  setConfig: vi.fn(),
+  confirm: vi.fn(),
+  effects: [] as Array<{ effect: () => void | (() => void); deps?: any[] }>,
+  lastDeps: undefined as any[] | undefined,
+}))
+
+vi.mock('react', async original => ({
+  ...await original<typeof import('react')>(),
+  useState: (value: any) => env.runner.state(value),
+  useCallback: (fn: any) => fn,
+  useEffect: (effect: () => void | (() => void), deps?: any[]) => { env.effects.push({ effect, deps }) },
+}))
+vi.mock('../../../src/renderer/i18n', () => ({
+  useTranslation: () => ({ t: (text: string) => text }),
+}))
+vi.mock('../../../src/renderer/api', () => ({
+  api: { setConfig: env.setConfig },
+}))
+vi.mock('../../../src/renderer/hooks/useConfirmDialog', () => ({
+  useConfirmDialog: () => ({ showConfirm: env.confirm, DialogComponent: null }),
+}))
+
+import { ObservabilitySection } from '../../../src/renderer/components/settings/ObservabilitySection'
+
+class ComponentRunner {
+  values: any[] = []
+  index = 0
+  state(initial: any) {
+    const index = this.index++
+    if (!(index in this.values)) this.values[index] = typeof initial === 'function' ? initial() : initial
+    return [this.values[index], (update: any) => { this.values[index] = typeof update === 'function' ? update(this.values[index]) : update }]
+  }
+  render(component: () => any) { this.index = 0; env.runner = this; const tree = component(); this.runEffects(); return tree }
+  runEffects() {
+    // Dep-aware, like React: an effect re-runs only when its deps change.
+    for (const { effect, deps } of env.effects.splice(0)) {
+      const last = env.lastDeps
+      const changed = !deps || !last || deps.length !== last.length || deps.some((d, i) => d !== last[i])
+      if (changed) effect()
+      env.lastDeps = deps
+    }
+  }
+}
+
+function nodes(tree: any): any[] {
+  if (!tree || typeof tree !== 'object') return []
+  // Keep the component element itself (so its props, like a Switch's
+  // onCheckedChange, stay reachable) alongside its rendered children.
+  if (typeof tree.type === 'function') return [tree, ...nodes(tree.type(tree.props))]
+  return [tree, ...[tree.props?.children].flat(Infinity).flatMap(nodes)]
+}
+const textOf = (node: any): string =>
+  node && typeof node === 'object'
+    ? [node?.props?.children].flat(Infinity).map(child => typeof child === 'string' ? child : child && typeof child === 'object' ? textOf(child) : '').join('')
+    : ''
+const buttonWith = (tree: any, text: string) => nodes(tree).filter(n => n.type === 'button' && textOf(n) === text)
+const selectIn = (tree: any) => nodes(tree).find(n => n.type === 'select')
+const openPanel = (tree: any, render: () => any) => {
+  const accordion = nodes(tree).find(n => n.props?.['aria-controls'] === 'observability-panel')
+  accordion.props.onClick()
+  return render()
+}
+const switchIn = (tree: any) => nodes(tree).find(n => n.props && typeof n.props.onCheckedChange === 'function')
+const alertsIn = (tree: any) => nodes(tree).filter(n => n.props?.role === 'alert').map(textOf)
+const settle = () => new Promise(r => setTimeout(r, 0))
+
+function configWith(langfuse: Record<string, unknown>) {
+  return { observability: { langfuse } } as any
+}
+const baseConfig = { enabled: false, baseUrl: 'https://lf.example', publicKey: 'pk', secretKey: 'sk' }
+
+beforeEach(() => {
+  env.effects.length = 0
+  env.lastDeps = undefined
+  env.setConfig.mockReset().mockResolvedValue({ success: true, data: configWith(baseConfig) })
+  env.confirm.mockReset().mockResolvedValue(true)
+})
+
+describe('settings round trips', () => {
+  it('destination edits are drafts until Save commits them', async () => {
+    const runner = new ComponentRunner()
+    let saved: any = null
+    env.setConfig.mockImplementation(async (_patch: any) => { return { success: true, data: null } })
+    let tree = runner.render(() => ObservabilitySection({ config: configWith(baseConfig), setConfig: (c: any) => { saved = c } }) as any)
+    const render = () => runner.render(() => ObservabilitySection({ config: configWith(baseConfig), setConfig: (c: any) => { saved = c } }) as any)
+    tree = openPanel(tree, render)
+    const select = selectIn(tree)
+    expect(select.props.value).toBe('langfuse')
+    // Changing the target must NOT save yet.
+    select.props.onChange({ target: { value: 'otlp' } })
+    tree = render()
+    expect(env.setConfig).not.toHaveBeenCalled()
+    // Save commits the drafted destination.
+    buttonWith(tree, 'Save')[0].props.onClick()
+    await settle()
+    expect(env.setConfig).toHaveBeenCalledTimes(1)
+    expect(env.setConfig.mock.calls[0][0].observability.langfuse.format).toBe('otlp')
+  })
+
+  it('cancel (no Save) persists nothing', () => {
+    const runner = new ComponentRunner()
+    let tree = runner.render(() => ObservabilitySection({ config: configWith(baseConfig), setConfig: vi.fn() }) as any)
+    tree = openPanel(tree, () => runner.render(() => ObservabilitySection({ config: configWith(baseConfig), setConfig: vi.fn() }) as any))
+    selectIn(tree).props.onChange({ target: { value: 'langsmith' } })
+    expect(env.setConfig).not.toHaveBeenCalled()
+  })
+
+  it('a failed save keeps the drafts for retry', async () => {
+    const runner = new ComponentRunner()
+    env.setConfig.mockRejectedValue(new Error('disk full'))
+    const render = () => runner.render(() => ObservabilitySection({ config: configWith(baseConfig), setConfig: vi.fn() }) as any)
+    let tree = openPanel(render(), render)
+    selectIn(tree).props.onChange({ target: { value: 'otlp' } })
+    tree = render()
+    buttonWith(tree, 'Save')[0].props.onClick()
+    await settle()
+    expect(env.setConfig).toHaveBeenCalledTimes(1)
+    tree = render()
+    expect(alertsIn(tree).join(' ')).toContain('Could not save')
+    // Draft survives: the select still shows the unsaved destination.
+    expect(selectIn(tree).props.value).toBe('otlp')
+  })
+
+  it('enabling asks consent, and a declined dialog saves nothing', async () => {
+    const runner = new ComponentRunner()
+    env.confirm.mockResolvedValue(false)
+    const render = () => runner.render(() => ObservabilitySection({ config: configWith(baseConfig), setConfig: vi.fn() }) as any)
+    let tree = openPanel(render(), render)
+    switchIn(tree).props.onCheckedChange(true)
+    await settle()
+    expect(env.confirm).toHaveBeenCalledTimes(1) // consent fires at the enable point
+    expect(env.setConfig).not.toHaveBeenCalled() // declined → nothing saved
+    env.confirm.mockResolvedValue(true)
+    tree = render()
+    switchIn(tree).props.onCheckedChange(true)
+    await settle()
+    expect(env.setConfig).toHaveBeenCalledTimes(1)
+    expect(env.setConfig.mock.calls[0][0].observability.langfuse.enabled).toBe(true)
+  })
+
+  it('transport validation blocks enabling without required fields', async () => {
+    const runner = new ComponentRunner()
+    const noUrl = { ...baseConfig, baseUrl: '' }
+    const render = () => runner.render(() => ObservabilitySection({ config: configWith(noUrl), setConfig: vi.fn() }) as any)
+    const tree = openPanel(render(), render)
+    switchIn(tree).props.onCheckedChange(true)
+    await settle()
+    expect(env.confirm).not.toHaveBeenCalled()
+    expect(env.setConfig).not.toHaveBeenCalled()
+    expect(alertsIn(render()).join(' ')).toContain('before enabling observability')
+  })
+
+  it('the generic OTLP target does not require a secret', async () => {
+    const runner = new ComponentRunner()
+    const noSecret = { enabled: false, baseUrl: 'https://collector.example', publicKey: '', secretKey: '' }
+    const render = () => runner.render(() => ObservabilitySection({ config: configWith(noSecret), setConfig: vi.fn() }) as any)
+    let tree = openPanel(render(), render)
+    selectIn(tree).props.onChange({ target: { value: 'otlp' } })
+    tree = render()
+    switchIn(tree).props.onCheckedChange(true)
+    await settle()
+    expect(env.confirm).toHaveBeenCalledTimes(1) // validation passed → consent asked
+    expect(env.setConfig.mock.calls[0]?.[0].observability.langfuse.format).toBe('otlp')
+  })
+})

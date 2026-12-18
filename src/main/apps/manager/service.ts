@@ -914,6 +914,9 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
           console.warn('[AppManager] Engine preference was rejected', { appId, reason: app.spec.type !== 'automation' ? 'not-automation' : 'unknown-engine' })
           throw new Error(app.spec.type !== 'automation' ? 'engineId applies to digital humans only' : 'Invalid engineId')
         }
+        if (key === 'observabilityEnabled' && value != null && typeof value !== 'boolean') {
+          throw new Error('observabilityEnabled must be a boolean')
+        }
         if (value == null) {
           delete merged[key]
         } else if (key === 'chatReasoningEffort' && !isReasoningEffortLevel(value)) {
