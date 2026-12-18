@@ -151,6 +151,7 @@ pub struct ToolRuntime {
     files: file::FileTools,
     shell: Arc<shell::ShellTools>,
     owns_shell: AtomicBool,
+    live_input: Option<tokio::sync::watch::Receiver<bool>>,
     web: web::WebTool,
     output: Arc<output::OutputStore>,
     mcp: mcp::McpTools,
@@ -256,6 +257,7 @@ impl ToolRuntime {
             definitions: Vec::new(),
             shell,
             owns_shell: AtomicBool::new(true),
+            live_input: None,
             web,
             output,
             catalog: json!([]),
@@ -266,6 +268,12 @@ impl ToolRuntime {
             supplied: RwLock::new(None),
             supplied_revision: AtomicU64::new(0),
         }
+    }
+    pub(crate) fn attach_live_input(&mut self, pending: tokio::sync::watch::Receiver<bool>) {
+        self.live_input = Some(pending);
+    }
+    pub(crate) fn has_live_input(&self) -> bool {
+        self.live_input.as_ref().is_some_and(|pending| *pending.borrow())
     }
     pub fn attach_collaboration(
         &mut self,
@@ -830,6 +838,26 @@ impl ToolRuntime {
             }
         }
     }
+    pub(crate) fn is_answered_question(&self, tool: &SelectedTool, input: &Value) -> bool {
+        if tool.definition["name"] != "AskUserQuestion" || tool.mcp.is_some() || tool.source.is_some() {
+            return false;
+        }
+        let answered = match &input["answers"] {
+            Value::Object(answers) => !answers.is_empty(),
+            Value::Array(answers) => !answers.is_empty(),
+            _ => false,
+        };
+        if !answered {
+            return false;
+        }
+        if let Some(supplied) = self.supplied.read().unwrap().as_ref() {
+            return supplied.get("AskUserQuestion").is_some_and(|tool| {
+                tool.implementation.as_deref() == Some("AskUserQuestion")
+                    && !tool.descriptor["__haloSdkNativeMcp"].is_object()
+            });
+        }
+        self.custom("AskUserQuestion").is_none()
+    }
     pub(crate) fn uses_builtin_shell(&self) -> bool {
         if let Some(supplied) = self.supplied.read().unwrap().as_ref() {
             return supplied.get("Bash").is_some_and(|tool| tool.implementation.as_deref() == Some("Bash"));
@@ -878,6 +906,9 @@ impl ToolRuntime {
     ) -> bool {
         if let Some(tool) = self.supplied_tool(name) {
             if tool.descriptor["isConcurrencySafe"]["__haloSdkNativeCallback"].is_string() {
+                if self.has_live_input() {
+                    return false;
+                }
                 return match self
                     .bridge
                     .call(
@@ -897,7 +928,7 @@ impl ToolRuntime {
             return self.is_concurrency_safe(name, input);
         }
         if let Some(tool) = self.custom(name) {
-            if tool.get("isConcurrencySafe").is_none() {
+            if tool.get("isConcurrencySafe").is_none() || self.has_live_input() {
                 return false;
             }
             return match self
@@ -1161,7 +1192,7 @@ impl ToolRuntime {
                 )
                 .await?
             }
-            "TaskStop" | "TaskOutput" => self.shell.task(implementation, &input, &ctx).await,
+            "TaskStop" | "TaskOutput" => self.shell.task_with_input(implementation, &input, &ctx, self.live_input.as_ref()).await,
             "Glob" => search::glob(&input, &ctx, &self.files.deny).await,
             "Grep" => {
                 search::grep(

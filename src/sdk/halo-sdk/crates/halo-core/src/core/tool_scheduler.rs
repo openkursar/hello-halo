@@ -172,6 +172,68 @@ mod tests {
     async fn quiet(receiver: &mut mpsc::UnboundedReceiver<Request>) {
         assert!(tokio::time::timeout(std::time::Duration::from_millis(20), receiver.recv()).await.is_err());
     }
+    struct InputOnProgress(tokio::sync::watch::Sender<bool>);
+    #[async_trait::async_trait]
+    impl crate::bridge::EventSink for InputOnProgress {
+        async fn emit(&self, _event: Value) -> Result<()> {
+            self.0.send_replace(true);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn live_input_before_preparation_and_during_progress_obeys_the_same_result_budget() {
+        let (mut execution, mut receiver, _) = fixture(json!({"toolResultBudget":8}));
+        let (sender, signal) = tokio::sync::watch::channel(false);
+        let owner = Arc::get_mut(&mut execution).unwrap();
+        Arc::get_mut(&mut owner.tools).unwrap().attach_live_input(signal);
+        owner.events = Arc::new(InputOnProgress(sender));
+        let scheduler = ToolScheduler::new(execution.clone());
+        scheduler.enqueue(call("progress", "Exclusive"), None, false).unwrap();
+        scheduler.enqueue(call("early", "Exclusive"), None, false).unwrap();
+        let results = tokio::time::timeout(std::time::Duration::from_secs(3), scheduler.finish()).await.unwrap().unwrap();
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0]["content"], results[1]["content"]);
+        for result in results {
+            assert_eq!(result["isError"], true);
+            assert!(result["content"].as_str().unwrap().encode_utf16().count() <= 8);
+            assert_eq!(execution.completed.lock().unwrap()[result["toolUseId"].as_str().unwrap()], result);
+        }
+    }
+
+    #[tokio::test]
+    async fn live_input_during_permission_preserves_running_work_and_defers_the_rest() {
+        let (mut execution, mut receiver, events) = fixture(json!({
+            "permissionMode":"default", "canUseTool":{"__haloSdkNativeCallback":"permission"}
+        }));
+        let (sender, signal) = tokio::sync::watch::channel(false);
+        let tools = &mut Arc::get_mut(&mut execution).unwrap().tools;
+        Arc::get_mut(tools).unwrap().attach_live_input(signal);
+        let scheduler = ToolScheduler::new(execution.clone());
+        scheduler.enqueue(call("0", "Safe"), None, false).unwrap();
+        let allow = || Ok(json!({"result":{"behavior":"allow"}}));
+        request(&mut receiver, "permissions.call").await.reply.send(allow()).unwrap();
+        let first = start(&mut receiver, "0").await;
+        scheduler.enqueue(call("1", "Exclusive"), None, false).unwrap();
+        scheduler.enqueue(call("2", "Safe"), None, false).unwrap();
+        let permission = request(&mut receiver, "permissions.call").await;
+        sender.send_replace(true);
+        permission.reply.send(allow()).unwrap();
+        complete(first);
+        let results = tokio::time::timeout(std::time::Duration::from_secs(3), scheduler.finish()).await.unwrap().unwrap();
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0]["content"], "0");
+        for (index, result) in results.iter().enumerate().skip(1) {
+            assert_eq!(result["toolUseId"], index.to_string());
+            assert_eq!(result["isError"], true);
+            assert!(result["content"].as_str().unwrap().contains("not executed"));
+        }
+        assert!(events.0.lock().unwrap().iter().all(|event| event["tool_use_id"] == "0"));
+        assert!(receiver.try_recv().is_err());
+        assert!(!execution.cancellation.is_cancelled());
+    }
+
     #[tokio::test]
     async fn safe_calls_overlap_refill_capacity_and_retain_admission_order() {
         let (execution, mut receiver, _) = fixture(json!({"env":{"HALO_MAX_TOOL_CONCURRENCY":"2"}}));

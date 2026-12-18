@@ -1392,6 +1392,43 @@ mod encoding_tests {
     }
 
     #[tokio::test]
+    async fn live_input_wakes_waiters_without_stopping_the_background_task() {
+        let (directory, shell, ctx) = fixture();
+        let command = "printf started; while [ ! -f release ]; do sleep 0.02; done; printf done";
+        let launch = shell.execute(&json!({"command":command,"run_in_background":true,"timeout":20000}), ctx.clone()).await;
+        let id = &launch["metadata"]["task_id"];
+        wait_for_raw(launch["metadata"]["output_file"].as_str().unwrap(), b"started").await;
+        let input = json!({"task_id":id,"timeout":10000});
+        let (sender, signal) = tokio::sync::watch::channel(false);
+        let wait = || shell.task_with_input("TaskOutput", &input, &ctx, Some(&signal));
+        let mut first = Box::pin(wait());
+        assert!(futures::poll!(&mut first).is_pending());
+        sender.send_replace(true);
+        let (during, before) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(first, wait())
+        }).await.unwrap();
+        for result in [during, before] {
+            let value: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+            assert_eq!(value["retrieval_status"], "not_ready");
+            assert_eq!(value["task"]["status"], "running");
+            assert_eq!(value["task"]["task_id"], *id);
+        }
+        sender.send_replace(false);
+        let mut resumed = Box::pin(wait());
+        assert!(futures::poll!(&mut resumed).is_pending());
+        tokio::fs::write(directory.path().join("release"), "").await.unwrap();
+        let done = task_output(&shell, &ctx, id, true).await;
+        sender.send_replace(true);
+        let result = resumed.await;
+        let simultaneous: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+        assert_eq!(simultaneous, done);
+        assert_eq!(done["retrieval_status"], "success");
+        assert_eq!(done["task"]["result"], "starteddone");
+        assert!(*signal.borrow());
+        shell.close().await;
+    }
+
+    #[tokio::test]
     async fn background_preview_decodes_interleaved_stdout_and_stderr_separately() {
         let (directory, shell, ctx) = fixture();
         let command = r"printf '\302'; while [ ! -f first ]; do sleep 0.02; done; printf X >&2; while [ ! -f second ]; do sleep 0.02; done; printf '\251'";
@@ -3465,7 +3502,17 @@ impl ShellTools {
             Some(json!({"task_id":id,"output_file":path})),
         )
     }
-    pub async fn task(&self, name: &str, input: &Value, ctx: &ToolContext) -> Value {
+    #[cfg(test)]
+    async fn task(&self, name: &str, input: &Value, ctx: &ToolContext) -> Value {
+        self.task_with_input(name, input, ctx, None).await
+    }
+    pub(super) async fn task_with_input(
+        &self,
+        name: &str,
+        input: &Value,
+        ctx: &ToolContext,
+        live_input: Option<&tokio::sync::watch::Receiver<bool>>,
+    ) -> Value {
         let harness = &ctx.harness;
         let Some(id) = input["task_id"].as_str().filter(|s| !s.is_empty()) else {
             return failure(harness.text(TextId::ToolsShellMissingTaskId));
@@ -3502,7 +3549,21 @@ impl ShellTools {
                 .as_f64()
                 .unwrap_or(30000.)
                 .clamp(0., 600000.) as u64;
-            tokio::select! {_=notified=>{},_=tokio::time::sleep(Duration::from_millis(timeout))=>{},_=ctx.cancellation.cancelled()=>return failure(harness.render(TextId::ToolsShellWaitCancelled, &[("id", id)]))}
+            let input_ready = async {
+                if let Some(mut pending) = live_input.cloned() {
+                    if pending.wait_for(|ready| *ready).await.is_ok() {
+                        return;
+                    }
+                }
+                std::future::pending::<()>().await
+            };
+            tokio::select! {
+                biased;
+                _ = ctx.cancellation.cancelled() => return failure(harness.render(TextId::ToolsShellWaitCancelled, &[("id", id)])),
+                _ = notified => {},
+                _ = input_ready => {},
+                _ = tokio::time::sleep(Duration::from_millis(timeout)) => {},
+            }
         }
         let mut value = task
             .value

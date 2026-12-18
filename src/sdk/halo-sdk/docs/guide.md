@@ -870,7 +870,11 @@ await session.flush();
 
 `session.sendIntoLiveTurn(message)` synchronously accepts the same text or
 multimodal envelope as `send`. The query loop combines messages in arrival order
-before the next model step after the current tools finish. Input arriving while
+before the next model step. Pending live input defers calls that have not yet
+been dispatched: each gets a result saying it did not run, without automatic
+replay. Dispatched actions finish normally. A blocking built-in `TaskOutput`
+returns the current status early; the background command keeps its original
+ID and deadline. Input arriving while
 the model finishes its answer keeps the query running. If the result already
 escaped, re-entering `stream()` immediately consumes the pending continuation.
 `hasPendingInput()` identifies that gap so a host must not mark the session idle

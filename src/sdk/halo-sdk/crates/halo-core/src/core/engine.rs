@@ -39,6 +39,7 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
         session.prepared_working.clone(),
     );
     tools.set_harness(resolved_harness.clone());
+    tools.attach_live_input(session.live_input_signal());
     if let Some(binding) = &session.inherited_collaboration {
         tools.attach_collaboration(binding.clone());
     } else if let Some(settings) = crate::collaboration::local_settings(&options)? {

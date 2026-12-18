@@ -58,6 +58,16 @@ state is shared across sessions. Arbitrary tool hooks require conservative
 serialization; an ordinary host permission callback does not disable parallel
 safe execution.
 
+The session inbox publishes whether accepted live input remains unread. Its
+signal belongs to the session, not the shell checkpoint. The scheduler checks
+before preparation and execution checks again after asynchronous preparation
+and progress delivery. Superseded calls retain paired non-execution results;
+dispatched work settles normally. A host answer already authorized for the
+built-in AskUserQuestion is an outcome to retain, not a new action to defer.
+Only the native TaskOutput wait also observes
+that signal, returning the current task snapshot without stopping the process.
+The existing input drain owns consumption, ordering, hooks and withdrawal.
+
 The built-in shell evaluates conditional rules against the effective command
 rather than the model's tool name alone. A bounded syntax analysis identifies
 command spans and literal file targets without running the shell. Rule matches
