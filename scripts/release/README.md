@@ -29,6 +29,32 @@ declaration files. The public repo never references any variant by name.
    participating repo must be clean and pushed. In `--mode dev` dirty state
    is allowed but the record is marked `dirty` and publish must not happen.
 
+## Building Linux ARM64 SDKs on Apple Silicon
+
+Run from an isolated client checkout using native ARM64 Node (22.14 or newer),
+`npm`, Xcode Command Line Tools and the SDK's pinned Rust host toolchain. The
+producer does not install anything globally or publish anything. Use two
+separate paths on the build volume **outside the client checkout**. The output
+must not exist; the parent directories must exist.
+
+```sh
+node scripts/build-linux-arm64-sdk.mjs --output "$STAGE/linux-sdk" --cache "$BUILD_CACHE/linux-sdk"
+```
+
+The producer builds the committed SDK tree with its own npm and Cargo locks.
+A dirty SDK fails rather than being silently omitted. The first build can
+fetch pinned inputs; `<cache>/archives/` may instead be populated with the
+original Zig and Rust standard library tarballs. A compiled SDK or compiler
+unpacked by a previous build is not an input. Each run compiles from source.
+
+On success `<output>/dist` is the complete Linux-only distribution for
+packaging. `src/sdk/halo-sdk/dist` contains both Linux and macOS libraries for
+host-side tests. Do not merge these directories: install the Linux-only tree
+as a whole when packaging. `<output>/receipt.json` records the exact SDK Git
+tree, native source identity, lockfile digests, tools, Linux library digest and
+content digests of both distributions. Compare receipts to audit a rebuild;
+these static checks do not replace launching the packaged app on Linux.
+
 ## Files
 
 | File | Where | Role |

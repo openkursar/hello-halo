@@ -30,6 +30,18 @@ function legacySnapshot(db: Database.Database) {
   return Object.fromEntries(Object.entries(snapshot(db, legacyTables)).map(([table, rows]) => [table, rows.map(row => withoutAddedColumns(table, row as Record<string, unknown>))]))
 }
 
+/** Reporting columns are new defaults, not changes to the legacy row. */
+function withoutReportingColumns(snapshot: Record<string, Array<Record<string, unknown>>>) {
+  return {
+    ...snapshot,
+    teams: snapshot.teams.map(row => {
+      expect(row.roster_revision).toBe(0)
+      const { roster_revision: _revision, ...rest } = row
+      return rest
+    }),
+  }
+}
+
 function withoutAddedColumns(table: string, row: Record<string, unknown>) {
   const added = columnsAddedLater[table] ?? []
   for (const column of added) expect(row[column] ?? null).toBeNull()
@@ -112,15 +124,16 @@ const execution: ParticipantExecution = {
 }
 
 describe('temporary participant migrations on populated v21 storage', () => {
-  it('upgrades to v25 without changing any legacy row or field and reruns as a no-op', () => {
+  it('upgrades to the current schema without changing any legacy row or field and reruns as a no-op', () => {
     const { manager, db } = populatedLegacyDatabase()
     const before = legacySnapshot(db)
     expect(Object.values(before).every(rows => rows.length > 0)).toBe(true)
 
     manager.runMigrations(db, MIGRATION_NAMESPACE, migrations)
 
-    expect(db.prepare('SELECT version FROM _migrations WHERE namespace = ?').get(MIGRATION_NAMESPACE)).toEqual({ version: 28 })
-    expect(legacySnapshot(db)).toEqual(before)
+    expect(db.prepare('SELECT version FROM _migrations WHERE namespace = ?').get(MIGRATION_NAMESPACE)).toEqual({ version: 29 })
+    // The reporting migration only adds defaulted columns; every legacy value stays.
+    expect(withoutReportingColumns(legacySnapshot(db))).toEqual(before)
     for (const table of addedTables) expect(db.prepare(`SELECT * FROM ${table}`).all()).toEqual([])
     expect(db.pragma('foreign_keys', { simple: true })).toBe(1)
     expect(db.pragma('foreign_key_check')).toEqual([])
@@ -142,7 +155,7 @@ describe('temporary participant migrations on populated v21 storage', () => {
     store.participants.insert(participant('active-helper', 'standing', 'standing-work'), execution)
     store.participants.insert(participant('history-helper', 'standing', 'standing-history'), execution)
     store.participants.insert(participant('source-helper', 'source', 'source-work'), execution)
-    expect(legacySnapshot(db)).toEqual(before)
+    expect(withoutReportingColumns(legacySnapshot(db))).toEqual(before)
     expect(store.listMembersByTeam('standing').map(member => member.memberName)).toContain('coordinator')
     expect(store.listMembersByAppId('active-helper')).toEqual([])
     expect(store.listDirectoryMemberships().some(member => member.appId === 'active-helper')).toBe(false)
@@ -170,7 +183,11 @@ describe('temporary participant migrations on populated v21 storage', () => {
     expect(store.participants.listByTeam('standing')).toEqual([])
     expect(db.prepare('SELECT * FROM team_participants').all()).toEqual([sourceParticipant])
     expect(store.participants.getExecution('source', 'source-work', 'source-helper')).toEqual(execution)
-    expect(db.prepare('SELECT * FROM teams WHERE id = ?').get('source')).toEqual({ ...before.teams[1] as object, saved_team_id: null })
+    expect(db.prepare('SELECT * FROM teams WHERE id = ?').get('source')).toEqual({
+      ...before.teams[1] as object,
+      saved_team_id: null,
+      roster_revision: 0,
+    })
     expect(withoutAddedColumns('team_epochs', db.prepare('SELECT * FROM team_epochs WHERE id = ?').get('source-work') as Record<string, unknown>)).toEqual(before.team_epochs[2])
     expect(db.pragma('foreign_keys', { simple: true })).toBe(1)
     expect(db.pragma('foreign_key_check')).toEqual([])

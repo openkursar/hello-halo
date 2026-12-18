@@ -18,6 +18,8 @@ Start with the checks for the actual scope (2.1), then review all changed files 
 
 #### 2.1 Automated Gate (blocking)
 
+For commit-only requests, run only the checks below; no builds, E2E, or acceptance runs unless requested.
+
 - **SDK-only:** run the required checks in `src/sdk/halo-sdk/TESTING.md` from the SDK directory; the host gate is not a substitute.
 - **Halo-only:** run the root gate below.
 - **Both:** run both scopes and the affected integration checks.

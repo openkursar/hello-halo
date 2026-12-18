@@ -35,6 +35,8 @@ export interface SdkMcpServerInstance {
   readonly version?: string
   readonly description?: string
   readonly instructions?: string
+  /** Client deadline for bridges to engines with shorter default tool timeouts. */
+  readonly toolCallTimeoutMs?: number
   listTools(): SdkMcpToolDescriptor[]
   callTool(name: string, args: Record<string, unknown>, extra?: { signal?: AbortSignal }): Promise<unknown>
 }
@@ -58,6 +60,7 @@ export interface StdioMcpServer {
 
 export interface HttpMcpServer {
   transport: 'http'
+  toolCallTimeoutMs?: number
   url: string
   headers: Record<string, string>
 }

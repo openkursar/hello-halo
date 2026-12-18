@@ -10,23 +10,29 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 const m = vi.hoisted(() => ({
   sendMessage: vi.fn(async () => {}),
   injectMessage: vi.fn(),
+  pendingConversation: vi.fn(),
+  projectSession: vi.fn(),
+  resolveQuestion: vi.fn(),
 }))
 
 vi.mock('../../../src/main/services/agent', () => ({
   sendMessage: m.sendMessage,
   injectMessage: m.injectMessage,
+  ProjectTurnInputError: class ProjectTurnInputError extends Error {},
   stopGeneration: vi.fn(),
   isGenerating: vi.fn(),
   getActiveSessions: vi.fn(),
   getSessionState: vi.fn(),
   testMcpConnections: vi.fn(),
   probeMcpApp: vi.fn(),
-  resolveQuestion: vi.fn(),
+  resolveQuestion: m.resolveQuestion,
+  getPendingQuestionConversation: m.pendingConversation,
+  hasProjectMcpSession: m.projectSession,
 }))
 vi.mock('../../../src/main/apps/runtime', () => ({ markIntentionalStop: vi.fn() }))
 vi.mock('../../../src/main/services/analytics/analytics.service', () => ({ analytics: { trackErrorSurface: vi.fn() } }))
 
-import { injectMessage, sendMessage, toAgentRequest } from '../../../src/main/controllers/agent.controller'
+import { answerQuestion, injectMessage, sendMessage, toAgentRequest } from '../../../src/main/controllers/agent.controller'
 
 const canvasContext = {
   isOpen: true,
@@ -88,12 +94,12 @@ describe('sendMessage / injectMessage', () => {
 
   it('passes the built request to the service', async () => {
     expect(await sendMessage({ spaceId: 's', conversationId: 'c', message: 'x', images: [] })).toEqual({ success: true })
-    expect(m.sendMessage).toHaveBeenCalledWith({ spaceId: 's', conversationId: 'c', message: 'x' })
+    expect(m.sendMessage).toHaveBeenCalledWith({ spaceId: 's', conversationId: 'c', message: 'x' }, undefined, undefined)
   })
 
   it('injects text, references or both, never nothing', () => {
     expect(injectMessage({ conversationId: 'c', message: '', references: [reference] })).toEqual({ success: true })
-    expect(m.injectMessage).toHaveBeenCalledWith('c', '', [reference])
+    expect(m.injectMessage).toHaveBeenCalledWith('c', '', [reference], undefined)
     expect(injectMessage({ conversationId: 'c', message: '  ' }).success).toBe(false)
     expect(injectMessage({ conversationId: 'c', message: 'x', references: [{}] }).success).toBe(false)
   })
@@ -103,5 +109,21 @@ describe('sendMessage / injectMessage', () => {
     m.injectMessage.mockImplementationOnce(() => { throw new Error('No active V2 session for conversation: c') })
     expect(injectMessage({ conversationId: 'c', message: 'x' })).toEqual({ success: false, error: 'No active V2 session for conversation: c' })
     error.mockRestore()
+  })
+})
+
+describe('answerQuestion', () => {
+  it('refuses a remote answer while project tools own the pending conversation', () => {
+    m.pendingConversation.mockReturnValue('c1')
+    m.projectSession.mockReturnValue(true)
+    expect(answerQuestion('spoofed', 'q1', { q: 'a' }, { remote: true }).success).toBe(false)
+    expect(m.resolveQuestion).not.toHaveBeenCalled()
+  })
+
+  it('answers on the local path', () => {
+    m.pendingConversation.mockReturnValue('c1')
+    m.projectSession.mockReturnValue(false)
+    m.resolveQuestion.mockReturnValue(true)
+    expect(answerQuestion('c1', 'q1', { q: 'a' })).toEqual({ success: true })
   })
 })

@@ -283,7 +283,7 @@
         "allowedSensitiveFields": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Whitelist of SENSITIVE_KEYS property names permitted to be sent. Recognized keys: specId, spaceName, modelName, sourceName, mcpId, skillId, imBotName, inputTokens, outputTokens, errorCode."
+          "description": "Whitelist of SENSITIVE_KEYS property names permitted to be sent. Recognized keys: specId, spaceName, modelName, sourceName, mcpId, skillId, imBotName, inputTokens, outputTokens, errorCode, teamId, teamName, memberName, appId, runId, messageId, senderAppId, recipientAppId, recipientAppName."
         },
         "collectHostIdentity": {
           "type": "boolean",

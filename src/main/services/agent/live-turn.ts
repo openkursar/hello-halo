@@ -21,6 +21,7 @@ import { v2Sessions, getConsumerHandle, activeSessions, hasPendingSessionInput }
 import { buildMessageContent } from './message-utils'
 import type { ImageAttachment } from './types'
 import { isSpaceUnderMaintenance } from './space-maintenance'
+import { getProjectMcpMount } from './project-mcp'
 
 const LOG_TAG = '[Agent][LiveTurn]'
 
@@ -31,6 +32,8 @@ export function hasLiveTurn(conversationId: string): boolean {
 }
 
 export interface LiveInputOptions {
+  /** The engine may receive paths instead of the original images on non-vision models. */
+  hadImages?: boolean
   /**
    * The person stopped the turn before the engine read this input, so it will
    * never run. Called at most once, inside that stop; never for input the
@@ -44,13 +47,17 @@ export interface LiveInputOptions {
  * next tool boundary or an immediate continuation if the turn is already ending.
  * False leaves ownership with the caller; no input was enqueued.
  */
-export function sendIntoLiveTurn(conversationId: string, text: string, images: ImageAttachment[] | undefined, options: LiveInputOptions): boolean {
+export function sendIntoLiveTurn(conversationId: string, text: string, images: ImageAttachment[] | undefined, options: LiveInputOptions, requester?: 'desktop-owner'): boolean {
   const info = v2Sessions.get(conversationId)
   if (!info) {
     console.warn(`${LOG_TAG} No live session for ${conversationId}; not delivered`)
     return false
   }
   if (isSpaceUnderMaintenance(info.spaceId)) return false
+  if (requester !== 'desktop-owner' && getProjectMcpMount(info.session)) {
+    console.warn(`${LOG_TAG} Input refused for ${conversationId}; project tools require local desktop input`)
+    return false
+  }
   if (!hasLiveTurn(conversationId)) {
     console.warn(`${LOG_TAG} No turn in flight for ${conversationId}; not delivered`)
     return false
@@ -68,9 +75,11 @@ export function sendIntoLiveTurn(conversationId: string, text: string, images: I
   }
   try {
     const content = buildMessageContent(text, images)
-    return info.session.sendIntoLiveTurn(typeof content === 'string' ? content : {
+    const accepted = info.session.sendIntoLiveTurn(typeof content === 'string' ? content : {
       type: 'user', session_id: '', parent_tool_use_id: null, message: { role: 'user', content },
     }, { onWithdrawn })
+    if (accepted && (images?.length || options.hadImages)) info.invalidateImageAttachments?.()
+    return accepted
   } catch (err) {
     console.error(`${LOG_TAG} Delivery into the running turn of ${conversationId} failed:`, err)
     return false

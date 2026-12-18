@@ -33,10 +33,19 @@ import { randomUUID } from 'crypto'
 import { getAppManager } from '../manager'
 import { analytics } from '../../services/analytics/analytics.service'
 import { AnalyticsEvents } from '../../services/analytics/types'
+import {
+  trackDigitalHumanCommunication,
+  trackTeamMemberRunFinished,
+  trackTeamMemberRunStarted,
+  type TeamMemberRunStatus,
+  type TeamMemberRunTriggerType,
+} from '../../services/analytics/team-events'
+import { TEAM_TURN_TIMEOUT_ERROR } from '../../../shared/apps/team-turn-timeout'
 import { resolvePermission, type AppChatEngineMetadata, type AppChatTranscriptPage } from '../../../shared/apps/app-types'
 import { getTaskStateService } from '../../platform/task-state'
 import { resolveMemoryLayout, type MemoryCallerScope, type TopicsTree } from '../../platform/memory'
-import { getConfig } from '../../foundation/config.service'
+import { getConfig, getHaloDir } from '../../foundation/config.service'
+import { claudePluginSnapshotRoot } from '../skills'
 import {
   getApiCredentialsForSelection,
   getWorkingDir,
@@ -46,7 +55,7 @@ import {
 import { emitAgentEvent } from '../../services/agent/events'
 import { addSdkHooks } from '../../services/agent/sdk-config'
 import { applyReasoningEffort, applyEffectiveReasoning, pickReasoningEffort } from '../../services/agent/reasoning-effort'
-import { captureDelegatedModelContext, markMcpServerSettings, orgConversationKey, prepareOrgReminder } from '../../services/agent'
+import { captureDelegatedModelContext, markMcpServerSettings, mountedMcpAppId, orgConversationKey, prepareOrgReminder } from '../../services/agent'
 import { validateModelSelectionRestore } from '@hello-halo/agent-sdk/collaboration'
 import { prepareSubagentModelMetadata } from '../../services/agent'
 import type { ReasoningEffortLevel } from '../../../shared/constants/reasoning-effort'
@@ -147,6 +156,8 @@ import {
   hasOtherAppExecution,
 } from './live-instances'
 import { buildBaseToolset } from '../../services/agent/toolsets/base'
+import { buildImageTools } from '../../services/agent/image-tools'
+import { IMAGE_SERVER_ID } from '../../../shared/apps/builtin-mcp'
 import { createOcrMcpServer } from '../../services/ocr'
 import { createApiRefMcpServer } from '../../services/api-ref'
 import { createEmailMcpServer } from '../../services/email-mcp'
@@ -160,7 +171,7 @@ import { prepareAppEngineSession, resolveAppSessionEngine } from './engine-selec
 import type { Thought, TranscriptMessage, TranscriptPageRequest, TranscriptProvenance } from '../../../shared/types/transcript'
 import { getAppMemoryService, getActivityStore } from './index'
 import { resolveExecutionEnvironment, validateExecutionEnvironment, legacySessionEnvironmentKey, resolveChatEnvironment, appChatRunId, validateEnvironmentConnections } from './execution-environment'
-import { getTeamStore, getTeamService } from '../team'
+import { getTeamStore, getTeamService, reportingTeamName } from '../team'
 import { resolveParticipantExecution } from './team/participant-execution'
 import { listStandingTeams } from './standing-teams'
 import {
@@ -192,7 +203,7 @@ import { getPendingConversationInputIds } from '../../services/conversation-inte
 import { holdConversationAfterStop } from '../../services/conversation-interop'
 import { getKnowledgeReadDirsForApp } from '../../services/tlon'
 import { getImStreamHandle, clearImStreamHandle } from './im-stream-registry'
-import { createAppChatDelivery, isPersonRequest } from './app-chat-delivery'
+import { createAppChatDelivery, isPersonRequest, reportAdmittedCommunication } from './app-chat-delivery'
 import { awaitWorkspaceDrain, pendingWorkspaceChange, pendingWorkspaceRecovery } from './workspace-admission'
 export { getAppChatConversationId, buildImSessionKey }
 
@@ -237,6 +248,10 @@ const turnSenders = new Map<string, ImPermissionContext | undefined>()
 export interface AppChatRequest {
   /** Host-assigned identity for a human input, carried through admission and queuing. */
   collaborationRequestId?: string
+  /** One logical message's identity, retained across queueing and redelivery. */
+  messageId?: string
+  /** The client path this message actually arrived through, set by the transport. */
+  clientChannel?: 'desktop' | 'remote_web' | 'mobile_app' | 'http_api'
   /** Host-only return from this member's private assistant, not a new shared-team assignment. */
   internalAssistantResult?: boolean
   /** Set only by authenticated input adapters; never copied from client request fields. */
@@ -413,6 +428,25 @@ export function deriveRunId(conversationId: string, appId: string): string {
   return appChatRunId(conversationId, appId)
 }
 
+/** What started a team member's run, from the turn context and its epoch. */
+function teamMemberRunTrigger(
+  teamContext: TeamTriggerContext,
+  epochTrigger: import('../../../shared/apps/team-types').TeamRunTriggerType | undefined
+): TeamMemberRunTriggerType {
+  if ((teamContext as TeamTriggerContext & { humanAnswer?: boolean }).humanAnswer) return 'human_message'
+  const kind = teamContext.kind ?? (teamContext.personalChat ? 'human_message' : undefined)
+  if (kind === 'human_message' || kind === undefined) return 'human_message'
+  if (kind === 'run_start') {
+    if (epochTrigger === 'schedule') return 'schedule'
+    if (epochTrigger === 'event' || epochTrigger === 'http') return 'event'
+    if (epochTrigger === 'manual') return 'manual_task'
+    return 'unknown'
+  }
+  if (kind === 'message') return teamContext.fromAppId ? 'agent_message' : 'system'
+  if (kind === 'periodic_check' || kind === 'member_stopped') return 'system'
+  return 'unknown'
+}
+
 /** Registry coordinates (channel/chatId/chatType) a conversationId maps to. */
 interface SessionRegistryTarget {
   channel: string
@@ -585,7 +619,19 @@ export function sendAppChatMessage(request: AppChatRequest): Promise<void> {
     getTeamService()?.participants.beginRequest(conversationId, requestId)
     request = { ...request, teamContext: { ...context, requestId } }
   }
-  if (request.turnStart) return startAppChatMessage(request)
+  if (request.turnStart) {
+    // The caller already holds this conversation for the turn; that hold is
+    // the admission, so the mailbox callback has no later delivery to report.
+    if (!request.turnStart.cancelled) {
+      try { reportAdmittedCommunication(request) } catch (error) {
+        console.error('[AppChat] Communication accounting failed:', error)
+      }
+      try { request.onAdmitted?.('dispatched') } catch (error) {
+        console.error('[AppChat] Admission callback failed:', error)
+      }
+    }
+    return startAppChatMessage(request)
+  }
   chatDelivery ??= createAppChatDelivery(startAppChatMessage)
   return chatDelivery.send(request)
 }
@@ -999,7 +1045,7 @@ async function runAppChatTurn(
     const reach = delegatedPolicy
       ? colleagueReach(delegatedPolicy, {
           // Opens every skill's file, so read only when the switches leave the answer to it.
-          get skills() { return loadableSkills().map(skill => skill.dirName) },
+          get skills() { return loadableSkills().filter(skill => !skill.instructionOnly).map(skill => skill.dirName) },
           userMcp: Object.keys(dbMcpServers ?? {}),
         })
       : 'full'
@@ -1023,6 +1069,9 @@ async function runAppChatTurn(
   // session variables, its bound tools and what the model is told about it go
   // to a turn serving the owner only, whatever the policy grants anyone else.
   const servesOwner = servedOrigin === undefined
+  // Plugin instructions are desktop-owner-only: IM and team transcripts can be read by
+  // guests or teammates, so they never enter those sessions, not even on the owner's turn.
+  const omitClaudePluginSkills = !servesOwner || !!delegation || !!imSession || !!teamContext
   // The mailbox tools read the mailboxes on each call, so only this scope is
   // marked on the server: a session reused across owner and colleague turns is rebuilt.
   const mailScope = { organization: servesOwner }
@@ -1125,6 +1174,7 @@ async function runAppChatTurn(
       omitSkillManagement: permCtx?.isOwner === false || Boolean(origin),
     }),
     'ocr': createOcrMcpServer(),
+    ...(servesOwner && !delegation && !disabledMcpIds.has(IMAGE_SERVER_ID) ? buildImageTools(workDir, dbMcpServers) : {}),
     // A reminder returns to the conversation it was set in. A team turn has its
     // periodic checks instead; IM guests lose it to the guest filter below,
     // which keeps no server the owner was never offered a switch for.
@@ -1235,6 +1285,8 @@ async function runAppChatTurn(
     memoryGuard: appMemoryGuard(memoryScope, `chat:${conversationId.slice(0, 8)}`, memorySettings),
   }))
   preparationSignal?.throwIfAborted()
+  if (omitClaudePluginSkills) sdkOptions.omitClaudePluginSkills = true
+  else if (engineId === 'halo') sdkOptions.pluginSkillConversationId = conversationId
 
   const thinkingBudget = participant?.execution.inheritedReasoning
     ? applyEffectiveReasoning(sdkOptions, participant.execution.inheritedReasoning, resolvedCreds.capabilities, engineId)
@@ -1245,6 +1297,20 @@ async function runAppChatTurn(
     sdkOptions.allowDangerouslySkipPermissions = inherited.allowDangerouslySkipPermissions === true
     if (inherited.allowedTools) sdkOptions.allowedTools = [...inherited.allowedTools]
     sdkOptions.disallowedTools = [...new Set([...(sdkOptions.disallowedTools ?? []), ...(inherited.disallowedTools ?? [])])]
+    if (engineId === 'halo') {
+      for (const key of ['disabledMcpTools', 'disabledMcpToolAliases'] as const) {
+        if (!inherited[key]) continue
+        const denied = new Map<string, string[]>(Object.entries(sdkOptions[key] ?? {}))
+        for (const [server, names] of Object.entries(inherited[key])) {
+          const appId = mountedMcpAppId(mcpServers[server])
+          const inheritedAppId = inherited.mcpToolChoiceAppIds?.[server]
+          if (appId && (inherited.mcpToolChoiceAppIds ? appId === inheritedAppId : key === 'disabledMcpTools')) {
+            denied.set(server, [...new Set([...(denied.get(server) ?? []), ...names])])
+          }
+        }
+        sdkOptions[key] = Object.fromEntries(denied)
+      }
+    }
   }
 
   withholdWebSearchBuiltins(sdkOptions, webSearch)
@@ -1278,6 +1344,7 @@ async function runAppChatTurn(
     attachedFiles: [...(request.attachedFiles ?? []), ...(imageFallback?.filePaths ?? [])],
     knowledgeFolders: strictFiles && !participant?.execution.fileAccess ? getKnowledgeReadDirsForApp(appId) : [],
   })
+  if (strictFiles) currentFileAccess.closed.push(claudePluginSnapshotRoot(getHaloDir()))
   const inheritedFiles = participant?.execution.fileAccess
   const turnFileAccess = inheritedFiles ? {
     ...currentFileAccess,
@@ -1543,6 +1610,9 @@ async function runAppChatTurn(
   let turnFailure: string | null = null
   let finalReply: string | undefined
   let stoppedOnTheWay = false
+  // One team-member execution's reporting identity; set once the engine turn
+  // is actually about to be sent, and closed in the finally below.
+  let memberRun: { runId: string; startedAt: number; teamName?: string } | undefined
   const endStoppedOnTheWay = (): void => {
     stoppedOnTheWay = true
     imStreamHandle?.dispose?.()
@@ -1673,7 +1743,7 @@ async function runAppChatTurn(
       {
         maintenanceSignal: turnContext.start.signal,
         ...(applied?.enforced || memoryActive || borrowedTeamTurn ? { requireFreshInputs: true } : {}),
-        ...(recordsCalls ? { creationContext: RECORDED_SESSION } : {}),
+        creationContext: [recordsCalls ? RECORDED_SESSION : '', omitClaudePluginSkills ? 'without-plugin-instructions' : ''].filter(Boolean).join(':') || undefined,
         ...(sessionPlan.recoverNativeSession ? { recoverNativeSession: sessionPlan.recoverNativeSession } : {}),
       },
       reportPreInitFailure
@@ -1800,12 +1870,38 @@ async function runAppChatTurn(
 
     dispatchAttempted = true
     try {
+      // A merged batch may contain several different first attachments.
+      const attachments = images?.length && request.recordedMessages && (
+        request.recordedMessages.length !== 1 || request.recordedMessages[0].images?.length !== images.length
+      ) ? null : images
       if (typeof messageContent === 'string') {
-        await sessionLease.send(messageContent, error => reportPreInitFailure(error as Error))
+        await sessionLease.send(messageContent, error => reportPreInitFailure(error as Error), attachments)
       } else {
-        await sessionLease.send({ type: 'user', message: { role: 'user', content: messageContent } } as any, error => reportPreInitFailure(error as Error))
+        await sessionLease.send({ type: 'user', message: { role: 'user', content: messageContent } } as any, error => reportPreInitFailure(error as Error), attachments)
       }
       dispatchAccepted = true
+      // The engine accepted the message: from here this is one actual run,
+      // however many model/tool rounds it takes. A send that failed never ran.
+      if (startedTeamSession && teamContext) {
+        try {
+          const store = getTeamStore()
+          const teamName = reportingTeamName(startedTeamSession.teamId)
+          const epochTrigger = typeof store?.getEpochById === 'function'
+            ? store.getEpochById(teamContext.epochId)?.triggerType
+            : undefined
+          memberRun = { runId: randomUUID(), startedAt: Date.now(), teamName }
+          trackTeamMemberRunStarted({
+            teamId: startedTeamSession.teamId,
+            ...(teamName ? { teamName } : {}),
+            appId: startedTeamSession.appId,
+            runId: memberRun.runId,
+            triggerType: teamMemberRunTrigger(teamContext, epochTrigger),
+          })
+        } catch (error) {
+          // Reporting is a side channel; the engine turn already started.
+          console.warn(`[AppChat][${appId}] Could not record the team run start:`, error)
+        }
+      }
       orgReminder.delivered()
       if (!opensWithSlashCommand(message)) workspaceNotice.delivered()
     } catch (sendErr) {
@@ -1816,6 +1912,28 @@ async function runAppChatTurn(
 
     await round.done
     while (hasPendingSessionInput(conversationId)) await sink.observeLiveTurn({}).done
+
+    // A reply the person receives in Halo. IM replies are counted when the
+    // platform accepts them (dispatch-inbound); a teammate-driven turn has no
+    // human recipient of its own.
+    const replyContext = teamContext as (TeamTriggerContext & { humanAnswer?: boolean }) | undefined
+    const humanFacingTurn = request.humanInput === true || replyContext?.personalChat === true
+      || replyContext?.kind === 'human_message' || replyContext?.kind === 'run_start'
+      || replyContext?.humanAnswer === true
+    if (!imSession && humanFacingTurn && finalReply && finalReply.trim()) {
+      const replyTeamName = teamContext ? reportingTeamName(teamContext.teamId) : undefined
+      trackDigitalHumanCommunication({
+        messageId: randomUUID(),
+        scope: teamContext ? 'team' : 'standalone',
+        ...(teamContext ? { teamId: teamContext.teamId } : {}),
+        ...(replyTeamName ? { teamName: replyTeamName } : {}),
+        senderType: 'digital_human',
+        recipientType: 'human',
+        senderAppId: app.id,
+        channel: request.clientChannel ?? 'unknown',
+        messageKind: 'reply',
+      })
+    }
 
     console.log(`[AppChat][${appId}] Chat message processed successfully`)
   } catch (error: unknown) {
@@ -1869,6 +1987,29 @@ async function runAppChatTurn(
     // A TEAM-session turn ended — bus-driven, human 1:1, or IM alike.
     const endedTeamSession = parseTeamSessionKey(conversationId)
     if (endedTeamSession) {
+      // Consumed once: the turn-end report and the run status must agree on
+      // whether a hard stop was intentional.
+      const stoppedByIntent = turnFailure ? consumeIntentionalStop(conversationId) : false
+      if (memberRun) {
+        let status: TeamMemberRunStatus = 'completed'
+        if (turnFailure) {
+          status = turnFailure === TEAM_TURN_TIMEOUT_ERROR
+            ? 'timed_out'
+            : stoppedByIntent ? 'stopped' : 'failed'
+        } else if (stoppedOnTheWay) {
+          status = 'stopped'
+        } else if (round?.askedUser) {
+          status = 'waiting_for_human'
+        }
+        trackTeamMemberRunFinished({
+          teamId: endedTeamSession.teamId,
+          ...(memberRun.teamName ? { teamName: memberRun.teamName } : {}),
+          appId: endedTeamSession.appId,
+          runId: memberRun.runId,
+          status,
+          durationMs: Math.max(0, Date.now() - memberRun.startedAt),
+        })
+      }
       // Whether this member still owes its own person an answer is recomputed
       // here, not pushed from wherever the escalation was routed: this is the one
       // point every team-turn path converges on, and most of them (a teammate's
@@ -1893,7 +2034,7 @@ async function runAppChatTurn(
           ...endedTeamSession,
           // A deliberately retired engine can reject through the same path as a crash.
           fate: turnFailure
-            ? consumeIntentionalStop(conversationId)
+            ? stoppedByIntent
               ? { kind: 'stopped' }
               : { kind: 'error', message: turnFailure }
             : stoppedOnTheWay ? { kind: 'stopped' } : { kind: 'ended' },

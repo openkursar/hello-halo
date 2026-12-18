@@ -277,7 +277,7 @@ async function consumeLoop(v2Session: V2SDKSession, state: ConsumerState): Promi
             state.currentSessionState = sessionState
             // The dispatched turn is acknowledged — hand the busy-window
             // ownership from turnsAwaitingInit over to currentSessionState.
-            markTurnInitReceived(conversationId)
+            markTurnInitReceived(conversationId, sessionState)
 
             sink.onTurnStart?.()
             if (state.consumerAbort.signal.aborted) return

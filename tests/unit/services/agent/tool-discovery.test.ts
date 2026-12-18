@@ -63,14 +63,15 @@ describe('Halo tool discovery policy', () => {
 
   it('defers terminal while retaining browser, core and unknown services eagerly', () => {
     const policies = buildToolDiscoveryOptions({
-      canvas: { type: 'sdk' },
+      canvas: { type: 'sdk' }, 'image-gen': { type: 'sdk' },
       'halo-apps': { type: 'sdk' }, 'halo-email': { type: 'sdk' }, 'halo-notify': { type: 'sdk' },
       'ai-browser': { type: 'sdk' }, 'ai-terminal': { type: 'sdk' },
       'halo-docs': { type: 'sdk' }, 'halo-api-ref': { type: 'sdk' },
       'halo-team': { type: 'sdk' }, 'halo-report': { type: 'sdk' },
       custom: { type: 'http' }, unknown: { type: 'sdk' },
     })!
-    expect(Object.keys(policies.services)).toEqual(['ai-terminal', 'canvas', 'halo-apps', 'halo-email'])
+    expect(Object.keys(policies.services)).toEqual(['ai-terminal', 'canvas', 'halo-apps', 'halo-email', 'image-gen'])
+    expect(policies.services['image-gen']).toEqual({ identity: 'builtin:image-gen', loading: 'deferred' })
     // Rarely called: one summary line stays in every request instead of the whole definition.
     expect(policies.services.canvas).toEqual({ identity: 'builtin:canvas', loading: 'deferred', summary: expect.stringContaining('in front of the user') })
     expect(Object.values(policies.services).every(service => service.loading === 'deferred')).toBe(true)

@@ -34,8 +34,6 @@ import {
   extractToolResultBlocks
 } from './content-blocks'
 
-import { deepClone } from '../utils'
-
 // ============================================================================
 // Anthropic -> OpenAI Chat Completions
 // ============================================================================
@@ -86,6 +84,50 @@ function movedImagesNote(count: number): string {
   return count === 1
     ? 'Image attached in the following user message.'
     : `${count} images attached in the following user message.`
+}
+
+// Claude Code also uses inline system rows for user supplements and runtime data.
+// Keep only their text at user authority; a contiguous run shares one tool-result group.
+function normalizeInlineContext(messages: AnthropicMessage[]): AnthropicMessage[] {
+  let normalized: AnthropicMessage[] | undefined
+  for (let index = 0; index < messages.length;) {
+    const message = messages[index]
+    if (message?.role !== 'user' && message?.role !== 'system') {
+      normalized?.push(message)
+      index++
+      continue
+    }
+
+    const start = index
+    let hasInlineContext = false
+    do {
+      hasInlineContext ||= messages[index].role === 'system'
+      index++
+    } while (messages[index]?.role === 'user' || messages[index]?.role === 'system')
+
+    if (!hasInlineContext) {
+      if (normalized) for (let next = start; next < index; next++) normalized.push(messages[next])
+      continue
+    }
+
+    normalized ??= messages.slice(0, start)
+    const content: AnthropicContentBlock[] = []
+    for (let next = start; next < index; next++) {
+      const { role, content: blocks } = messages[next]
+      if (typeof blocks === 'string' && blocks) {
+        content.push({ type: 'text', text: blocks })
+      } else if (Array.isArray(blocks)) {
+        for (const block of blocks) {
+          if (role === 'user') content.push(block)
+          else if (block?.type === 'text' && typeof block.text === 'string' && block.text) {
+            content.push({ type: 'text', text: block.text })
+          }
+        }
+      }
+    }
+    if (content.length > 0) normalized.push({ role: 'user', content })
+  }
+  return normalized ?? messages
 }
 
 /**
@@ -140,10 +182,7 @@ export function convertAnthropicMessagesToOpenAIChat(
     return { messages: result, hasImages }
   }
 
-  // Deep clone to avoid mutation
-  const msgsCopy = deepClone(messages)
-
-  for (const msg of msgsCopy) {
+  for (const msg of normalizeInlineContext(messages)) {
     if (!msg || (msg.role !== 'user' && msg.role !== 'assistant')) {
       continue
     }
@@ -317,10 +356,7 @@ export function convertAnthropicMessagesToResponsesInput(
     return result
   }
 
-  // Deep clone to avoid mutation
-  const msgsCopy = deepClone(messages)
-
-  for (const msg of msgsCopy) {
+  for (const msg of normalizeInlineContext(messages)) {
     if (!msg || (msg.role !== 'user' && msg.role !== 'assistant')) {
       continue
     }

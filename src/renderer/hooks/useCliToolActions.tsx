@@ -5,7 +5,7 @@
  * refusal is said where the action was taken; a removal asks first.
  */
 
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { api } from '../api'
 import { useTranslation } from '../i18n'
 import { sameDeviceCheck, useCliToolsStore } from '../stores/cli-tools.store'
@@ -22,14 +22,13 @@ export function useCliToolActions(tool: CliToolView) {
   const setOverview = useCliToolsStore(state => state.setOverview)
   const showToast = useNotificationStore(state => state.show)
   const { showConfirm, DialogComponent } = useConfirmDialog()
-  const [busy, setBusy] = useState(false)
+  const busy = useCliToolsStore(state => state.writes.get(tool.id) === 'change')
+  const beginWrite = useCliToolsStore(state => state.beginWrite)
+  const endWrite = useCliToolsStore(state => state.endWrite)
   const [error, setError] = useState<string | null>(null)
-  const running = useRef(false)
 
   async function run(action: () => Answer, done?: string): Promise<boolean> {
-    if (running.current) return false
-    running.current = true
-    setBusy(true)
+    if (!beginWrite(tool.id, 'change')) return false
     setError(null)
     const sameDevice = sameDeviceCheck()
     try {
@@ -50,8 +49,7 @@ export function useCliToolActions(tool: CliToolView) {
       if (sameDevice()) setError(cliToolsErrorText(t, 'UNEXPECTED', ''))
       return false
     } finally {
-      running.current = false
-      setBusy(false)
+      endWrite(tool.id)
     }
   }
 

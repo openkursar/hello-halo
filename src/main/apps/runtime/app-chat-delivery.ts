@@ -1,7 +1,7 @@
 import { createTurnGate } from '../../platform/turn-gate'
 import { onAgentEvent, emitAgentEvent, formatCanvasContext } from '../../services/agent'
 import type { AppChatRequest } from './app-chat'
-import type { TranscriptMessage } from '../../../shared/types/transcript'
+import type { TranscriptMessage, TranscriptProvenance } from '../../../shared/types/transcript'
 import {
   appChatMessageIdentity,
   getAppChatTurnIdentity,
@@ -17,6 +17,9 @@ import { getAppChatConversationId, parseAppChatKey, parseNativeChatKey, parseTea
 import { onWorkspaceChangeReleased, pendingWorkspaceChange } from './workspace-admission'
 import { peekAppChatSink, type AppChatRoundHandle } from './app-chat-sink'
 import { isBorrowedTeamTurn } from './capability-policy'
+import { getAppManager } from '../manager'
+import { reportingTeamName } from '../team'
+import { trackDigitalHumanCommunication } from '../../services/analytics/team-events'
 
 interface PendingChatMessage {
   request: AppChatRequest
@@ -41,6 +44,93 @@ export function isPersonRequest(request: AppChatRequest): boolean {
     && !request.recorded?.provenance && request.imPermission?.isOwner !== false
     && !request.recordedMessages?.some(message => message.provenance
       || (message.teamOrigin?.kind && message.teamOrigin.kind !== 'human_message'))
+}
+
+type TeamContextWithTelemetry = NonNullable<AppChatRequest['teamContext']> & { humanAnswer?: boolean }
+
+/**
+ * A message is a consultation only when a person wrote it. Runtime wakes
+ * (`run_start`, an answered decision) and teammate traffic have their own
+ * accounting and must not inflate the consultation count.
+ */
+function isHumanConsultation(request: AppChatRequest): boolean {
+  const team = request.teamContext as TeamContextWithTelemetry | undefined
+  if (team?.humanAnswer) return false
+  if (team?.kind === 'run_start' || team?.kind === 'periodic_check' || team?.kind === 'member_stopped') return false
+  if (team?.kind === 'message') return false
+  return request.humanInput === true || team?.personalChat === true || team?.kind === 'human_message'
+}
+
+/**
+ * Count a message once the receiver's mailbox accepted it. IM arrivals are
+ * counted in dispatch-inbound, where each original message is admitted before
+ * it can be merged; this path covers desktop, remote web and mobile clients.
+ */
+export function reportAdmittedCommunication(request: AppChatRequest): void {
+  try {
+    reportAdmittedCommunicationUnsafe(request)
+  } catch (error) {
+    // Admission already happened; reporting must not turn it into a failure.
+    console.warn('[AppChat] Communication accounting failed:', error)
+  }
+}
+
+function reportAdmittedCommunicationUnsafe(request: AppChatRequest): void {
+  const team = request.teamContext as TeamContextWithTelemetry | undefined
+  const scope = team ? 'team' as const : 'standalone' as const
+  const app = getAppManager()?.getApp(request.appId)
+  const teamName = team ? reportingTeamName(team.teamId) : undefined
+  // A direct member message built through the team bus has no transport-level
+  // message id; the bus correlation identifies that one logical message.
+  const messageId = request.messageId ?? (isHumanConsultation(request) ? team?.correlationId : undefined)
+
+  if (!request.imSession && isHumanConsultation(request) && messageId) {
+    trackDigitalHumanCommunication({
+      messageId,
+      scope,
+      ...(team ? { teamId: team.teamId } : {}),
+      ...(teamName ? { teamName } : {}),
+      senderType: request.clientChannel === 'http_api' ? 'api_client' : 'human',
+      recipientType: 'digital_human',
+      recipientAppId: request.appId,
+      ...(scope === 'standalone' && app?.spec.name ? { recipientAppName: app.spec.name } : {}),
+      channel: request.clientChannel ?? 'unknown',
+      messageKind: 'message',
+    })
+  }
+
+  // Every directed teammate message accepted in this request counts, even
+  // when several were merged into one turn. The envelope id and sender travel
+  // on each record's provenance; a decision answer is a person's input, not a
+  // teammate's message.
+  if (!team) return
+  const records: Array<{ provenance?: TranscriptProvenance }> = [
+    ...(request.recorded ? [request.recorded] : []),
+    ...(request.recordedMessages ?? []),
+  ]
+  const seen = new Set<string>()
+  for (const record of records) {
+    const provenance = record.provenance
+    if (provenance?.source !== 'team-message') continue
+    const metadata = provenance.metadata
+    if (metadata?.teamTriggerKind !== 'message' || metadata.teamHumanAnswer === true) continue
+    const teamMessageId = metadata.teamMessageId
+    const fromAppId = metadata.teamFromAppId
+    if (!teamMessageId || !fromAppId || seen.has(teamMessageId)) continue
+    seen.add(teamMessageId)
+    trackDigitalHumanCommunication({
+      messageId: teamMessageId,
+      scope: 'team',
+      teamId: team.teamId,
+      ...(teamName ? { teamName } : {}),
+      senderType: 'digital_human',
+      recipientType: 'digital_human',
+      senderAppId: fromAppId,
+      recipientAppId: request.appId,
+      channel: 'team_internal',
+      messageKind: 'message',
+    })
+  }
 }
 
 /** Handed back after a stop: delivered again later, recorded once, its earlier callers already answered. */
@@ -299,6 +389,8 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
           identity,
           messages: [{ request: { ...request, imPermission }, resolve, reject }],
         }).then(disposition => {
+          try { reportAdmittedCommunication(request) }
+          catch (error) { console.error(`[AppChatDelivery] Communication accounting failed: conversation=${conversationId}`, error) }
           try { request.onAdmitted?.(disposition) }
           catch (error) { console.error(`[AppChatDelivery] Admission callback failed: conversation=${conversationId}`, error) }
         }).catch(error => {

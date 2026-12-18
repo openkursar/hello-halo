@@ -12,6 +12,7 @@ import { Check, ChevronDown, Loader2, Search, X } from 'lucide-react'
 import type { ModelOption } from '../../types'
 import { useTranslation } from '../../i18n'
 import { useDismiss } from '../../hooks/useDismiss'
+import { accountForm } from './AccountForm'
 
 interface ModelDropdownProps {
   models: ModelOption[]
@@ -69,14 +70,12 @@ export function ModelDropdown({ models, value, onChange, loading = false, onRemo
         aria-expanded={open}
         aria-busy={loading || undefined}
         onClick={() => (open ? close() : setOpen(true))}
-        className="w-full flex items-center justify-between gap-2 px-3 py-2 bg-input
-                 border border-border rounded-lg text-foreground
-                 hover:border-primary/50 focus:outline-none focus:ring-2 focus:ring-primary/30"
+        className={`${accountForm.input} flex items-center justify-between gap-2 hover:border-primary/50`}
       >
         <span className="truncate">{selected?.name || value || t('Select model')}</span>
         {loading
           ? <Loader2 size={18} className="shrink-0 animate-spin text-muted-foreground" aria-label={t('Loading models…')} />
-          : <ChevronDown size={18} className={`shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />}
+          : <ChevronDown size={16} className={`shrink-0 text-muted-foreground transition-transform ${open ? 'rotate-180' : ''}`} />}
       </button>
 
       {open && (

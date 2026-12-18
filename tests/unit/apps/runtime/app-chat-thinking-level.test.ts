@@ -12,7 +12,8 @@ vi.mock('../../../../src/main/apps/team', async importOriginal => {
   const actual = await importOriginal<typeof import('../../../../src/main/apps/team')>()
   const { createScopedParticipantService } = await import('./fixtures/participant-service')
   authority.current = createScopedParticipantService()
-  return { ...actual, getTeamService: () => ({ participants: authority.current!.service, getCollaborationScope: () => null, getCollabForConversation: () => null }) }
+  return {
+  ...actual, reportingTeamName: () => undefined, getTeamService: () => ({ participants: authority.current!.service, getCollaborationScope: () => null, getCollabForConversation: () => null }) }
 })
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
@@ -59,6 +60,7 @@ const { registry, createLocalSession } = vi.hoisted(() => {
 })
 
 vi.mock('../../../../src/main/services/agent/session-manager', () => ({
+  hasDispatchedTurn: () => false,
   v2Sessions,
   closeV2Session,
   acquireV2Session: vi.fn(),
@@ -100,7 +102,7 @@ vi.mock('../../../../src/main/services/agent/permission-handler', () => ({
   createCanUseTool: vi.fn(),
 }))
 vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
-  analytics: { track: vi.fn(), trackErrorSurface: vi.fn() },
+  analytics: { track: vi.fn(async () => {}), trackErrorSurface: vi.fn() },
 }))
 
 vi.mock('../../../../src/main/services/agent/events', () => ({ emitHumanRequest: vi.fn(), emitAgentEvent: vi.fn(), onAgentEvent: vi.fn(() => () => {}) }))
@@ -127,6 +129,8 @@ vi.mock('../../../../src/main/services/email-mcp', () => ({
 }))
 
 vi.mock('../../../../src/main/foundation/config.service', () => ({
+  getHaloDir: () => '/tmp/halo-test',
+  isProjectMcpEnabled: () => false,
   getConfig: vi.fn().mockReturnValue({}),
   getTempSpacePath: vi.fn().mockReturnValue('/tmp/halo-test/temp'),
   onApiConfigChange: vi.fn(),

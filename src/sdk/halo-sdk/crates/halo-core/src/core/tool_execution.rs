@@ -71,6 +71,45 @@ fn assign(target: &mut Value, update: &Value) {
 }
 
 impl Execution {
+    fn shell_denial(&self, input: &Value) -> Option<&'static str> {
+        use super::bash_permissions::Denial;
+        let command = input["command"].as_str()?;
+        let rules = self.options["disallowedTools"]
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .map(trim_js);
+        match super::bash_permissions::check_denials(command, rules) {
+            Denial::Match => Some("matched"),
+            Denial::Unknown => Some("unverified"),
+            Denial::NoMatch => None,
+        }
+    }
+
+    async fn respects_shell_path_denials(&self, input: &Value) -> bool {
+        let has_path_denial = self.options["disallowedTools"].as_array().is_some_and(|rules| {
+            rules.iter().filter_map(Value::as_str).map(trim_js)
+                .any(|rule| rule.starts_with("Read(") || rule.starts_with("Edit("))
+        });
+        if !has_path_denial {
+            return true;
+        }
+        let Some(command) = input["command"].as_str() else { return true };
+        let Some(paths) = super::bash_permissions::static_targets(command) else { return false };
+        self.tools.permits_shell_paths(&self.options, paths, false).await
+    }
+
+    fn reject_shell_call(&self, prepared: &mut Prepared, reason: &'static str) {
+        tracing::warn!(session_id=%self.session_id, reason, "Shell call refused by scoped permissions");
+        self.denials.lock().unwrap().push(json!({
+            "tool_name":"Bash", "tool_use_id":prepared.call["id"], "tool_input":prepared.call["input"]
+        }));
+        prepared.rejected = Some(denied(
+            &prepared.call,
+            self.harness.text(TextId::PermissionsDenied).into(),
+        ));
+    }
+
     pub async fn concurrency_safe(&self, call: &Value) -> bool {
         if call["name"] == "ToolSearch"
             && self
@@ -203,15 +242,43 @@ impl Execution {
             .filter_map(Value::as_str)
             .map(trim_js)
             .collect();
-        let skip = !self.tools.requires_user_interaction(&name)
+        let builtin_shell = name == "Bash" && self.tools.uses_builtin_shell();
+        if builtin_shell {
+            if let Some(reason) = self.shell_denial(&prepared.call["input"]) {
+                self.reject_shell_call(prepared, reason);
+                return Ok(());
+            }
+        }
+        if builtin_shell && !self.respects_shell_path_denials(&prepared.call["input"]).await {
+            self.reject_shell_call(prepared, "path-denial");
+            return Ok(());
+        }
+        check(&self.cancellation)?;
+        let mut skip = !self.tools.requires_user_interaction(&name)
             && (self.options["permissionMode"] == "bypassPermissions"
                 || rules.iter().any(|rule| *rule == name));
+        if !skip && builtin_shell && rules.iter().any(|rule| rule.starts_with("Bash(")) {
+            let mut paths = Vec::new();
+            let matched = prepared.call["input"]["command"].as_str().is_some_and(|command| {
+                super::bash_permissions::allows_with_context(command, rules.iter().copied(), |kind, path| {
+                    paths.push((kind, path.to_owned()));
+                    true
+                })
+            });
+            if matched {
+                skip = self.tools.permits_shell_paths(&self.options, paths, true).await;
+                check(&self.cancellation)?;
+            }
+        }
         let can_use_tool = self.options.get("canUseTool").is_some_and(truthy);
         if !skip
             && !can_use_tool
-            && rules
-                .iter()
-                .any(|rule| rule.starts_with(&format!("{name}(")))
+            && {
+                let has_condition = |name: &str| rules.iter().any(|rule| rule.strip_prefix(name).is_some_and(|rest| rest.starts_with('(')));
+                has_condition(&name) || (!rules.is_empty() && prepared.definition.as_ref().is_some_and(|tool| {
+                    tool.matches_mcp_name_rules(rules.iter().filter_map(|rule| rule.split_once('(').map(|(name, _)| name)))
+                }))
+            }
         {
             tracing::warn!(tool=%name,session_id=%self.session_id,"Conditional tool permission requires a host checker");
             prepared.rejected = Some(denied(
@@ -276,6 +343,17 @@ impl Execution {
             }
         }
         let effective = crate::js::data::stringify(&prepared.call["input"]);
+        if builtin_shell && effective != after_hooks {
+            if let Some(reason) = self.shell_denial(&prepared.call["input"]) {
+                self.reject_shell_call(prepared, reason);
+                return Ok(());
+            }
+            if !self.respects_shell_path_denials(&prepared.call["input"]).await {
+                self.reject_shell_call(prepared, "path-denial");
+                return Ok(());
+            }
+            check(&self.cancellation)?;
+        }
         if effective != original {
             let source = match (after_hooks != original, effective != after_hooks) {
                 (true, true) => self.harness.text(TextId::PermissionsSourceHookAndCallback),

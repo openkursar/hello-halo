@@ -17,6 +17,7 @@
 
 import { BrowserWindow } from 'electron'
 import { BaseProvider, BaseProviderOptions } from './base'
+import { projectProductEvent } from '../product-projection'
 import type { AnalyticsEvent, UserContext } from '../types'
 
 /**
@@ -33,6 +34,11 @@ export interface BaiduProviderConfig extends BaseProviderOptions {
  */
 export class BaiduProvider extends BaseProvider {
   readonly name = 'Baidu'
+  readonly purposes = ['product'] as const
+
+  project(event: AnalyticsEvent): AnalyticsEvent | null {
+    return projectProductEvent(event)
+  }
 
   private siteId: string
 
@@ -75,21 +81,15 @@ export class BaiduProvider extends BaseProvider {
         return
       }
 
-      // Build Baidu Analytics event params
-      // _hmt.push(['_trackEvent', category, action, opt_label, opt_value])
+      // The renderer bridge calls _hmt.push(['_trackEvent', category, action,
+      // label, value]); it does not forward event properties as dimensions.
+      // GA carries the projected params; Baidu provides the event-level count.
       const trackData = {
         type: 'trackEvent',
         category: 'app',
         action: event.name,
         label: context.appVersion,
         value: event.timestamp || Date.now(),
-        // Extra info (Baidu Analytics custom variables)
-        customVars: {
-          userId: this._userId,
-          platform: context.platform,
-          arch: context.arch,
-          ...event.properties
-        }
       }
 
       // Wait for renderer to load before sending

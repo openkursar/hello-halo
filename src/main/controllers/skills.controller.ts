@@ -51,14 +51,14 @@ function parseInput<T>(schema: z.ZodType<T>, input: unknown): T {
   throw new Error(field ? `Invalid skill request field: ${field}` : 'Invalid skill request.')
 }
 
-export function listSkills(input: unknown) {
+export function listSkills(input: unknown, desktop = false) {
   const query = parseInput(listSchema, input)
-  return getSkillLibrary().list(query)
+  return getSkillLibrary().list(query, desktop)
 }
 
-export function readSkill(input: unknown) {
+export function readSkill(input: unknown, desktop = false) {
   const ref = parseInput(refSchema, input)
-  return getSkillLibrary().read(ref)
+  return getSkillLibrary().read(ref, desktop)
 }
 
 export function saveSkill(input: unknown) {

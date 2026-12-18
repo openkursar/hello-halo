@@ -14,6 +14,7 @@ const { library, manager, settings, docs, teamStore } = vi.hoisted(() => ({
   docs: { consulted: false },
 }))
 
+vi.mock('../../../../src/main/services/ai-sources', () => ({ getImageSource: () => undefined }))
 vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({
   tool: (name: string, description: string, schema: z.ZodRawShape, handler: Function) => ({ name, description, schema, handler }),
   createSdkMcpServer: (options: unknown) => options,

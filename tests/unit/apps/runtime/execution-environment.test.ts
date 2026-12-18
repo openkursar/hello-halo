@@ -542,7 +542,12 @@ describe('missingConnections', () => {
   })
 
   it('leaves out what the owner switched off and the built-in capabilities', () => {
-    expect(missingConnections(person([{ id: 'docs', enabled: false }, { id: 'ai-browser' }, { id: 'web-search' }]), manager([]), 'space')).toEqual([])
+    expect(missingConnections(person([{ id: 'docs', enabled: false }, { id: 'ai-browser' }, { id: 'web-search' }, { id: 'image-gen' }]), manager([]), 'space')).toEqual([])
+  })
+
+  it('keeps an installed image service visible when paused', () => {
+    expect(missingConnections(person([{ id: 'image-gen' }]), manager([connection('image-gen', 'paused')]), 'space'))
+      .toMatchObject([{ id: 'image-gen', state: 'disabled' }])
   })
 
   it('counts a connection as usable when any instance of it is running', () => {

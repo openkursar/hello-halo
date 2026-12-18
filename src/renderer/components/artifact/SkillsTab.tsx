@@ -14,7 +14,9 @@
  * with a matching InstalledApp record — "use" only needs the directory slug.
  */
 
-import { useState, useEffect } from 'react'
+import { lazy, Suspense, useState, useEffect } from 'react'
+import { CapabilityDialog } from '../apps/CapabilityDialog'
+import type { SkillRef } from '../../../shared/types/skills'
 import { Loader2 } from 'lucide-react'
 import { APP_TYPE_GLYPH } from '../store/app-type-glyph'
 import { api } from '../../api'
@@ -26,6 +28,8 @@ import type { AvailableSkill } from '../../../shared/apps/app-types'
 import { SpaceResourceRow } from './SpaceResourceRow'
 import { AppTypeIcon } from '../store/AppTypeIcon'
 import { setComposerOrigin, trackHome } from '../../services/home-telemetry'
+
+const SkillInfoCard = lazy(() => import('../apps/SkillInfoCard').then(module => ({ default: module.SkillInfoCard })))
 
 interface SkillsTabProps {
   /** Receives the skill count once known (null while loading) and whether the fetch succeeded. */
@@ -39,6 +43,7 @@ export function SkillsTab({ onItemsChange }: SkillsTabProps) {
   const [skills, setSkills] = useState<AvailableSkill[]>([])
   const [loading, setLoading] = useState(true)
   const [loadFailed, setLoadFailed] = useState(false)
+  const [preview, setPreview] = useState<SkillRef | null>(null)
 
   useEffect(() => {
     if (!spaceId) {
@@ -84,13 +89,10 @@ export function SkillsTab({ onItemsChange }: SkillsTabProps) {
     })
   }
 
-  // Discovery guarantees every returned skill has a readable SKILL.md at
-  // this fixed path (main/apps/skill-discovery.ts) — same file the "use"
-  // command above ultimately invokes, opened read-only in the canvas so
-  // there's room to actually read it instead of squeezing it into the rail.
   const handleViewDetail = (skill: AvailableSkill) => {
     trackHome('home.rail.item.click', { tab: 'skill', action: 'open' })
-    useCanvasStore.getState().openFile(`${skill.path}/SKILL.md`, skill.name)
+    if (skill.instructionSkillId) setPreview({ spaceId, id: skill.instructionSkillId })
+    else void useCanvasStore.getState().openFile(`${skill.path}/SKILL.md`, skill.name)
   }
 
   if (loading) {
@@ -125,6 +127,13 @@ export function SkillsTab({ onItemsChange }: SkillsTabProps) {
           onUse={() => handleUse(skill)}
         />
       ))}
+      {preview?.spaceId === spaceId && (
+        <CapabilityDialog title={t('Skills')} onClose={() => setPreview(null)}>
+          <Suspense fallback={<Loader2 aria-hidden="true" className="m-4 h-4 w-4 animate-spin" />}>
+            <SkillInfoCard skillRef={preview} showUse={false} stickyHeader={false} />
+          </Suspense>
+        </CapabilityDialog>
+      )}
     </div>
   )
 }

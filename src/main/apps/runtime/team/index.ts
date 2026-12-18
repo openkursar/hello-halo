@@ -4,6 +4,7 @@
  * (app-chat imports the accessor from here).
  */
 
+import { randomUUID } from 'crypto'
 import { createMessageBus, isPersonsOwnDelivery } from './message-bus'
 import { createBlackboard } from './blackboard'
 import { createOrchestration } from './orchestration'
@@ -26,7 +27,9 @@ import type { Blackboard, BlackboardWriteRecord } from './blackboard'
 import type { TeamPromptContext } from './team-prompt'
 import type { ReadTeamArtifact } from './artifact-read'
 import type { ReadTeamMemberRecord } from './member-record'
-import { getTeamService, listWorkMembers, type TeamStore } from '../../team'
+import { getTeamService, reportingTeamName, listWorkMembers, type TeamStore } from '../../team'
+import { trackDigitalHumanCommunication } from '../../../services/analytics/team-events'
+import type { TranscriptProvenance } from '../../../../shared/types/transcript'
 import { Emitter, type Event } from '../../../platform/event'
 import type {
   TeamEpoch,
@@ -74,13 +77,16 @@ interface ImRoute {
  * Push to the chat a front desk answers. Nobody waits on a woken turn, so a
  * push the chat does not take is only logged.
  */
-function pushToFrontDesk(route: ImRoute, text: string, what: string): void {
+function pushToFrontDesk(route: ImRoute, text: string, what: string): boolean {
   try {
     if (!route.instance.pushToChat(route.chatId, text, route.chatType)) {
       console.warn(`${LOG_TAG} The ${what} was not taken by the IM chat: ${route.chatId}`)
+      return false
     }
+    return true
   } catch (err) {
     console.error(`${LOG_TAG} failed to push the ${what} to the IM chat:`, err)
+    return false
   }
 }
 
@@ -697,6 +703,70 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
   }
 }
 
+/**
+ * Count directed teammate messages accepted into a live turn. The message id
+ * and sender come from the record built when the delivery was admitted; a
+ * person's answer (a decision wake) is marked and skipped.
+ */
+function reportAcceptedTeamMessages(
+  sessionKey: string,
+  messages: readonly { recorded: { provenance?: TranscriptProvenance; teamOrigin?: { kind?: string; correlationId?: string } } }[] | undefined,
+  trigger: TeamTriggerContext | undefined
+): void {
+  try {
+    if (!messages?.length) return
+    const target = parseTeamSessionKey(sessionKey)
+    if (!target) return
+    const teamName = reportingTeamName(target.teamId)
+    const seen = new Set<string>()
+    for (const item of messages) {
+      // A person's direct message delivered into a busy turn. The bus
+      // correlation identifies that one logical message.
+      if (item.recorded.teamOrigin?.kind === 'human_message' && !item.recorded.provenance) {
+        const messageId = item.recorded.teamOrigin.correlationId ?? trigger?.correlationId
+        if (!messageId || seen.has(messageId)) continue
+        seen.add(messageId)
+        trackDigitalHumanCommunication({
+          messageId,
+          scope: 'team',
+          teamId: target.teamId,
+          ...(teamName ? { teamName } : {}),
+          senderType: 'human',
+          recipientType: 'digital_human',
+          recipientAppId: target.appId,
+          channel: 'unknown',
+          messageKind: 'message',
+        })
+        continue
+      }
+
+      const provenance = item.recorded.provenance
+      if (provenance?.source !== 'team-message') continue
+      const metadata = provenance.metadata
+      if (metadata?.teamTriggerKind !== 'message' || metadata.teamHumanAnswer === true) continue
+      const messageId = metadata.teamMessageId
+      const fromAppId = metadata.teamFromAppId
+      if (!messageId || !fromAppId || seen.has(messageId)) continue
+      seen.add(messageId)
+      trackDigitalHumanCommunication({
+        messageId,
+        scope: 'team',
+        teamId: target.teamId,
+        ...(teamName ? { teamName } : {}),
+        senderType: 'digital_human',
+        recipientType: 'digital_human',
+        senderAppId: fromAppId,
+        recipientAppId: target.appId,
+        channel: 'team_internal',
+        messageKind: 'message',
+      })
+    }
+  } catch (error) {
+    // Delivery already happened; reporting must not turn it into a failure.
+    console.warn(`${LOG_TAG} Could not record accepted team messages:`, error)
+  }
+}
+
 export function createDefaultSessionDeps(store: TeamStore): OrchestrationSessionDeps {
   return {
     evictIdleSession: sessionKey => evictIdleSession(sessionKey, 'team idle'),
@@ -783,7 +853,27 @@ export function createDefaultSessionDeps(store: TeamStore): OrchestrationSession
       // The chat reads a turn that stopped short the way a person's own turn
       // reads in dispatch-inbound; the team gets the text as written.
       const pushed = ending ? withTurnEndingNote(finalMessage ?? '', ending) : finalMessage
-      if (imRoute && captured.delivers && pushed && pushed.trim()) pushToFrontDesk(imRoute, pushed, 'front-desk reply')
+      if (imRoute && captured.delivers && pushed && pushed.trim() && pushToFrontDesk(imRoute, pushed, 'front-desk reply')) {
+        try {
+          // The woken front desk's answer went out through its own IM push, not
+          // through dispatch-inbound; count the accepted logical reply once.
+          const teamName = reportingTeamName(request.teamContext.teamId)
+          trackDigitalHumanCommunication({
+            messageId: randomUUID(),
+            scope: 'team',
+            teamId: request.teamContext.teamId,
+            ...(teamName ? { teamName } : {}),
+            senderType: 'digital_human',
+            recipientType: 'human',
+            senderAppId: request.appId,
+            channel: 'im',
+            imProvider: imRoute.imSession.channel,
+            messageKind: 'reply',
+          })
+        } catch (error) {
+          console.warn(`${LOG_TAG} Could not record the front-desk reply:`, error)
+        }
+      }
       return { finalMessage }
     },
     holdTurn(sessionKey) {
@@ -802,7 +892,9 @@ export function createDefaultSessionDeps(store: TeamStore): OrchestrationSession
         // A person's own 1:1 words: void after their stop; the team's wait for the next turn.
         return { ...item, personal: !!trigger && isPersonsOwnDelivery({ ...trigger, kind }) }
       })
-      return injectIntoAppChatBatch(sessionKey, batch, (indexes, recordedInputIds) => onTakenBack?.(indexes, recordedInputIds))
+      const delivered = injectIntoAppChatBatch(sessionKey, batch, (indexes, recordedInputIds) => onTakenBack?.(indexes, recordedInputIds))
+      if (delivered) reportAcceptedTeamMessages(sessionKey, messages, trigger)
+      return delivered
     },
     recordStoppedInputs(sessionKey, records) {
       keepStoppedInputs(sessionKey, [], records)

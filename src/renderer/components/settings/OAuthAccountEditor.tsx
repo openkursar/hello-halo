@@ -11,7 +11,8 @@
  */
 
 import { useRef, useState } from 'react'
-import { ChevronDown, Loader2 } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
+import { accountForm, AccountSelect } from './AccountForm'
 import type { AISource } from '../../types'
 import type { ModelCapabilityOverride } from '../../../shared/types/model-capabilities'
 import { useTranslation } from '../../i18n'
@@ -69,9 +70,9 @@ export function OAuthAccountEditor({ source, onSaved, onCancel, onSavingChange }
   }
 
   return (
-    <div className="space-y-4">
+    <div className={accountForm.fields}>
       {named && <div>
-        <label htmlFor="oauthAccountName" className="block text-sm font-medium text-muted-foreground mb-1">
+        <label htmlFor="oauthAccountName" className={accountForm.label}>
           {t('Display Name')}
         </label>
         <input
@@ -82,44 +83,34 @@ export function OAuthAccountEditor({ source, onSaved, onCancel, onSavingChange }
           onKeyDown={event => {
             if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) void handleSave()
           }}
-          className="w-full px-3 py-2 bg-input border border-border rounded-lg
-                   text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+          className={accountForm.input}
         />
       </div>}
 
       <div>
-        <label htmlFor="oauthAccountModel" className="block text-sm font-medium text-muted-foreground mb-1">
+        <label htmlFor="oauthAccountModel" className={accountForm.label}>
           {t('Model')}
         </label>
         {models.length > 0 || modelId ? (
-          <div className="relative">
-            <select
-              id="oauthAccountModel"
-              value={modelId}
-              onChange={event => setModelId(event.target.value)}
-              className="w-full px-3 py-2 pr-9 bg-input border border-border rounded-lg
-                       text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 appearance-none"
-            >
-              {modelId && !catalogModel && <option value={modelId}>{modelId}</option>}
-              {groupModels(models).map(section => {
-                const options = section.models.map(model => (
-                  <option key={model.id} value={model.id}>
-                    {model.name || model.id}
-                  </option>
-                ))
-                return section.group
-                  ? <optgroup key={section.group} label={groupLabel(section.group)}>{options}</optgroup>
-                  : options
-              })}
-            </select>
-            <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
-          </div>
+          <AccountSelect id="oauthAccountModel" value={modelId} onChange={event => setModelId(event.target.value)}>
+            {modelId && !catalogModel && <option value={modelId}>{modelId}</option>}
+            {groupModels(models).map(section => {
+              const options = section.models.map(model => (
+                <option key={model.id} value={model.id}>
+                  {model.name || model.id}
+                </option>
+              ))
+              return section.group
+                ? <optgroup key={section.group} label={groupLabel(section.group)}>{options}</optgroup>
+                : options
+            })}
+          </AccountSelect>
         ) : (
           <div className="w-full px-3 py-2 bg-input border border-border rounded-lg text-sm text-muted-foreground">
             {t('No models available')}
           </div>
         )}
-        <p className="mt-1 text-xs text-muted-foreground">
+        <p className={accountForm.hint}>
           {t('Choose a model to adjust its settings. The model in use does not change.')}
         </p>
       </div>
@@ -141,18 +132,18 @@ export function OAuthAccountEditor({ source, onSaved, onCancel, onSavingChange }
         </div>
       )}
 
-      <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:items-center sm:justify-end">
+      <div className={accountForm.actions}>
         <button
           onClick={onCancel}
           disabled={saving}
-          className="min-h-11 sm:min-h-9 rounded-lg bg-secondary px-4 text-sm text-foreground hover:bg-surface-hover disabled:opacity-50"
+          className={accountForm.cancel}
         >
           {t('Cancel')}
         </button>
         <button
           onClick={handleSave}
           disabled={saving || (named && !trimmedName)}
-          className="flex min-h-11 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:opacity-50 sm:min-h-9"
+          className={accountForm.save}
         >
           {saving && <Loader2 size={16} className="animate-spin" />}
           {t('Save')}

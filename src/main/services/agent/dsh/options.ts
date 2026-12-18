@@ -186,7 +186,7 @@ async function resolveMcpServers(
 
   const bridge = new SdkMcpBridge(sdk)
   for (const [name, url] of Object.entries(await bridge.start())) {
-    mcpServers[name] = { transport: 'http', url, headers: {} }
+    mcpServers[name] = { transport: 'http', url, headers: {}, toolCallTimeoutMs: sdk[name].toolCallTimeoutMs }
   }
   return { mcpServers, bridge }
 }

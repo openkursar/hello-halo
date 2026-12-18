@@ -1095,6 +1095,14 @@ staging directory, strips only parsed source-map comments, and scans actual ASAR
 unpacked and extra-resource bytes before signing. This never edits shared
 `node_modules` or changes the independent SDK's development build policy.
 
+Local Windows packaging follows the selected product. A repository-owned variant
+under `halo-local/` can place `build.local.json` beside its product file to choose
+its `electronBuilder` overlay and an optional `prepare` npm script declared in
+that directory's own `package.json`. Local builds reuse release packaging without
+reading `electron-builder.env`, signing the installer, producing signed update
+artifacts, or publishing. The shared packaging hook checks the declared
+organization sign-in entry; overlays check any additional product files.
+
 Experimental products use their own appId, productName, dataFolderName and
 deepLinkScheme. Development data lives in `.<dataFolderName>-dev`; packaged data
 and Electron userData use the product identity. An update provider of `disabled`

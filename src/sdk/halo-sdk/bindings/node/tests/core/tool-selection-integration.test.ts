@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { query, createSession, createSdkMcpServer, tool as mcpTool } from '../../index.js';
 import type { Options, LlmProvider, ProviderRequest, StreamEvent, Tool, SDKMessage } from '../../index.js';
+import { bridgeSdkMcpTools } from '../../native/mcp-bridge.js';
+import { filterTools } from '../../native/tools.js';
 import { setup as fixtureSetup } from '../../worker/fixtures/setup.mjs';
 
 let directory: string;
@@ -72,6 +74,50 @@ for (const mode of ['query', 'session'] as const) describe(`${mode} tool composi
     const { requests } = await run(mode, { tools: ['Read', 'Grep'], customTools: [custom('Read'), custom('Blocked')],
       mcpServers: { fixture: server }, disallowedTools: ['Blocked', 'mcp__fixture__hidden'] });
     expect(requests[0].tools?.map(tool => tool.name)).toEqual(['Grep', 'Read']);
+  });
+
+  it('keeps a denial attached to the same Chinese tool after the server reorders its list', async () => {
+    const calls: string[] = [];
+    const server = (names: string[]) => ({ shop: createSdkMcpServer({ name: 'shop', tools: names.map(name =>
+      mcpTool(name, `Operation: ${name}`, {}, async () => {
+        calls.push(name);
+        return { content: [{ type: 'text', text: name }] };
+      })) }) });
+    const names = ['订单', '客户'];
+    const initial = await run(mode, { mcpServers: server(names) });
+    const published = initial.requests[0].tools ?? [];
+    expect(published).toHaveLength(2);
+    const ids = names.map(name => published.find(item => item.description === `Operation: ${name}`)!.name);
+    expect(ids[0]).not.toBe(ids[1]);
+    const current = await run(mode, { mcpServers: server([...names].reverse()), disallowedTools: [ids[0]],
+      permissionMode: 'bypassPermissions' }, ids.map(name => ({ name })));
+    expect(current.requests[0].tools?.map(item => item.name)).toEqual([ids[1]]);
+    expect(calls).toEqual(['客户']);
+  });
+
+  it('preserves the ambiguous legacy denial but not the legacy approval', async () => {
+    const handler = vi.fn(async () => ({ content: [] }));
+    const server = createSdkMcpServer({ name: 'fixture', tools: ['a.b', 'a/b'].map(name => mcpTool(name, 'Fixture.', {}, handler)) });
+    const legacy = 'mcp__fixture__a_b';
+    const tools = bridgeSdkMcpTools(server);
+    expect(tools).toHaveLength(2);
+    expect(filterTools(tools, { disallowedTools: [legacy] })).toEqual([]);
+    expect(filterTools(tools, { allowedTools: [legacy] })).toEqual([]);
+    expect(filterTools(tools, { disallowedTools: [tools[0].name] })).toEqual([tools[1]]);
+    const utf16 = bridgeSdkMcpTools(createSdkMcpServer({ name: 'fixture', tools: ['\uD800', '\uD801'].map(name => mcpTool(name, 'UTF-16', {}, handler)) }));
+    expect(utf16).toHaveLength(2);
+    expect(filterTools(utf16, { disallowedTools: ['mcp__fixture___'] })).toEqual([]);
+    const calls = tools.map(({ name }) => ({ name }));
+    const extra = { mcpServers: { configured: server } };
+    const denied = await run(mode, { ...extra, disallowedTools: [legacy], permissionMode: 'bypassPermissions' }, calls);
+    expect(denied.requests[0].tools).toEqual([]);
+    expect(handler).not.toHaveBeenCalled();
+    const checker = vi.fn(async (_name: string) => ({ behavior: 'deny' as const }));
+    await run(mode, { ...extra, allowedTools: [legacy], canUseTool: checker }, calls);
+    expect(checker.mock.calls.map(call => call[0])).toEqual(calls.map(call => call.name));
+    expect(handler).not.toHaveBeenCalled();
+    await run(mode, { ...extra, allowedTools: [`${legacy}(restricted)`] }, calls);
+    expect(handler).not.toHaveBeenCalled();
   });
 
   it('uses allowedTools only for approval and still checks other visible tools', async () => {

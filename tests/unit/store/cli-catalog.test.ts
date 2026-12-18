@@ -208,7 +208,107 @@ describe('cli catalog: listing', () => {
   })
 })
 
+describe('cli catalog: while bundled tools are set up', () => {
+  it('lists at once without applying the catalog status, and applies it on the read after', async () => {
+    const presetDir = join(dir, 'preset')
+    mkdirSync(presetDir)
+    const shipped = bundleOf('1.0.0')
+    writeFileSync(join(presetDir, `${ID}-1.0.0-r1.zip`), shipped.bytes)
+    writeFileSync(join(presetDir, 'catalog.json'), JSON.stringify(catalogBody([
+      { id: ID, source: 'builtin', revoked: false, latest: '1.0.0', versions: [{ version: '1.0.0', bundle: { ...shipped.ref, url: '/x' } }] },
+    ])))
+    const fetchCliCatalog = vi.fn(async () => served([tool([versionEntry('1.0.0', shipped)], { revoked: true })]))
+    const { catalog, host } = await load({ fetchCliCatalog }, presetDir)
+
+    const early = await catalog.fetchCliCatalog()
+    expect(early.preparation).toBeDefined()
+    expect(early.tools.map(t => t.id)).toEqual([ID])
+    expect((await host.readCliToolState())!.tools[ID].revoked).toBeFalsy()
+
+    const settled = await catalog.fetchCliCatalog()
+    expect(settled.preparation).toBeUndefined()
+    expect((await host.readCliToolState())!.tools[ID].revoked).toBe(true)
+  })
+
+  it('asks the store once while the tools are set up, a new store at once, and the store again after', async () => {
+    const presetDir = join(dir, 'preset')
+    mkdirSync(presetDir)
+    const shipped = bundleOf('1.0.0')
+    writeFileSync(join(presetDir, `${ID}-1.0.0-r1.zip`), shipped.bytes)
+    writeFileSync(join(presetDir, 'catalog.json'), JSON.stringify(catalogBody([
+      { id: ID, source: 'builtin', revoked: false, latest: '1.0.0', versions: [{ version: '1.0.0', bundle: { ...shipped.ref, url: '/x' } }] },
+    ])))
+    const fetchCliCatalog = vi.fn(async () => served([tool([versionEntry('1.0.0', shipped)])]))
+    const { catalog, host } = await load({ fetchCliCatalog }, presetDir)
+    const { CliToolStore } = await import('../../../src/main/services/cli-tools/store')
+    const registry = await import('../../../src/main/store/registry.service')
+    let release!: (value: number) => void
+    vi.spyOn(CliToolStore.prototype, 'collectPendingCleanup').mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+
+    for (let i = 0; i < 3; i++) expect((await catalog.fetchCliCatalog()).preparation).toBeDefined()
+    expect(fetchCliCatalog).toHaveBeenCalledTimes(1)
+    vi.mocked(registry.getPrimaryRegistry).mockReturnValue({ ...PRIMARY, url: 'http://other.test' })
+    expect((await catalog.fetchCliCatalog()).preparation).toBeDefined()
+    expect(fetchCliCatalog).toHaveBeenCalledTimes(2)
+
+    release(0)
+    await host.prepareCliTools()
+    expect((await catalog.fetchCliCatalog()).preparation).toBeUndefined()
+    expect(fetchCliCatalog).toHaveBeenCalledTimes(3)
+  })
+})
+
 describe('cli catalog: install and revocation', () => {
+  it('does not download a bundle preparation installed after the request arrived', async () => {
+    const presetDir = join(dir, 'preset')
+    mkdirSync(presetDir)
+    const shipped = bundleOf('1.0.0')
+    const tools = [tool([versionEntry('1.0.0', shipped)], { source: 'builtin' })]
+    writeFileSync(join(presetDir, `${ID}-1.0.0-r1.zip`), shipped.bytes)
+    writeFileSync(join(presetDir, 'catalog.json'), JSON.stringify(catalogBody(tools)))
+    const downloadCliPackage = downloads(shipped)
+    const { catalog, host } = await load({ fetchCliCatalog: async () => served(tools), downloadCliPackage }, presetDir)
+    expect(host.peekCliToolPreparation()).toEqual({ pending: {} })
+    const [first, second] = await Promise.all([1, 2].map(() => catalog.installCliTool({ id: ID, version: '1.0.0' })))
+    expect(first.installed?.current).toBe('1.0.0')
+    expect(second).toEqual(first)
+    expect(downloadCliPackage).not.toHaveBeenCalled()
+  })
+
+  it.each(['revoked', 'changed size', 'corrupt preset'])('never reuses a preset if the catalog or verification refuses it: %s', async scenario => {
+    const presetDir = join(dir, 'preset')
+    mkdirSync(presetDir)
+    const shipped = bundleOf('1.0.0')
+    const entry = versionEntry('1.0.0', shipped)
+    writeFileSync(join(presetDir, `${ID}-1.0.0-r1.zip`), scenario === 'corrupt preset' ? Buffer.from('invalid') : shipped.bytes)
+    writeFileSync(join(presetDir, 'catalog.json'), JSON.stringify(catalogBody([tool([entry], { source: 'builtin' })])))
+    if (scenario === 'changed size') entry.bundle.size += 1
+    const downloadCliPackage = downloads(shipped)
+    const { catalog } = await load({ fetchCliCatalog: async () => served([tool([entry], { revoked: scenario === 'revoked' })]), downloadCliPackage }, presetDir)
+    const install = catalog.installCliTool({ id: ID, version: '1.0.0' })
+    if (scenario === 'corrupt preset') await expect(install).resolves.toMatchObject({ installed: { current: '1.0.0' } })
+    else await expect(install).rejects.toThrow()
+    expect(downloadCliPackage).toHaveBeenCalledTimes(scenario === 'revoked' ? 0 : 1)
+  })
+
+  it('shares an identical download and import across clients, including a failed attempt, and allows retry', async () => {
+    const shipped = bundleOf('1.0.0')
+    let reject!: (e: Error) => void
+    const downloadCliPackage = vi.fn().mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail }))
+      .mockResolvedValue(shipped.bytes)
+    const { catalog, host } = await load({ fetchCliCatalog: async () => served([tool([versionEntry('1.0.0', shipped)])]), downloadCliPackage })
+    await host.prepareCliTools()
+    const [entry] = (await catalog.loadCatalog())!.tools[0].versions
+    const failed = Promise.allSettled([catalog.downloadAndInstall(entry), catalog.downloadAndInstall(entry)])
+    reject(new Error('offline'))
+    expect((await failed).map(result => result.status)).toEqual(['rejected', 'rejected'])
+    expect(downloadCliPackage).toHaveBeenCalledTimes(1)
+    const [one, two] = await Promise.all([1, 2].map(() => catalog.installCliTool({ id: ID, version: '1.0.0' })))
+    expect(downloadCliPackage).toHaveBeenCalledTimes(2)
+    expect(one.installed?.current).toBe('1.0.0')
+    expect(two).toEqual(one)
+  })
+
   it('installs only the bundle the user asked for, with its skill, and keeps no download', async () => {
     const shipped = bundleOf('1.0.0', { skill: { 'SKILL.md': '---\ndescription: Example.\n---\nRun `tool --check`.\n', 'refs/a.md': 'a' } })
     const fetchCliCatalog = vi.fn(async () => served([tool([versionEntry('1.0.0', shipped)])]))
@@ -421,6 +521,17 @@ describe('cli catalog: revalidation', () => {
     expect((await catalog.fetchCliCatalog()).tools.map(t => t.id)).toEqual([ID])
     expect((await catalog.fetchCliCatalog()).tools.map(t => t.id)).toEqual([ID])
     expect(fetchCliCatalog.mock.calls.map(call => call[1])).toEqual([undefined, '"v1"'])
+  })
+
+  it('refuses an unchanged answer to a read that sent no ETag', async () => {
+    const fetchCliCatalog = vi.fn()
+      .mockResolvedValueOnce(served([tool([versionEntry('1.0.0')])]))
+      .mockResolvedValue({ status: 'unchanged' })
+    const { catalog } = await load({ fetchCliCatalog })
+
+    expect((await catalog.fetchCliCatalog()).tools.map(t => t.id)).toEqual([ID])
+    await expect(catalog.fetchCliCatalog()).rejects.toMatchObject({ code: 'CLI_CATALOG_INVALID' })
+    expect(fetchCliCatalog.mock.calls.map(call => call[1])).toEqual([undefined, undefined])
   })
 })
 

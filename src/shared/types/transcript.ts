@@ -164,6 +164,11 @@ export interface TranscriptProvenanceMetadata {
   teamName?: string
   fromMemberName?: string | null
   teamTriggerKind?: string
+  /** The bus envelope id and sender, retained for communication accounting. */
+  teamMessageId?: string
+  teamFromAppId?: string | null
+  /** A runtime wake carrying a person's answer, not a teammate's message. */
+  teamHumanAnswer?: boolean
   teamTurnTimeouts?: Array<{ memberName: string; timeoutMs?: number }>
   teamTurnReceiptWaits?: Array<{ memberName: string; receiptWaitMs: number }>
   teamTurnOtherEndings?: Array<{ memberName: string; kind: 'stopped' | 'error' | 'never_ran' | 'ended' }>

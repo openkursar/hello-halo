@@ -1,17 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { listSubagentSourceModels } from '../../../../src/shared/subagent-models'
 import type { AIGroup, AISourcesConfig } from '../../../../src/shared/types/ai-sources'
-const store = vi.hoisted(() => ({ value: {} as { aiSources: AISourcesConfig }, saves: 0, unreadable: false, fail: false }))
+const store = vi.hoisted(() => ({ value: {} as { aiSources: AISourcesConfig }, saves: 0, unreadable: false, fail: false, publish: (_config: AISourcesConfig) => {} }))
 vi.mock('../../../../src/main/foundation/config.service', () => ({
   getConfig: () => store.value,
-  onAiSourcesConfigChange: () => () => {},
+  onAiSourcesConfigChange: (handler: (config: AISourcesConfig) => void) => { store.publish = handler },
   isConfigUnreadable: () => store.unreadable,
   saveConfig: (patch: typeof store.value) => {
     if (store.fail) throw new Error('write failed')
     store.saves++; store.value = patch
   },
 }))
-import { clearBuiltinSubagentModel, createSubagentModel, deleteSubagentModel, getSubagentModelSettings, listSubagentModels, seedSubagentModelSettings, setSubagentModelSelectionMode, updateSubagentModel } from '../../../../src/main/services/ai-sources/subagent-models'
+import { clearBuiltinSubagentModel, createSubagentModel, deleteSubagentModel, getSubagentModelConfigurationSnapshot, getSubagentModelSettings, listSubagentModels, seedSubagentModelSettings, setSubagentModelSelectionMode, updateSubagentModel } from '../../../../src/main/services/ai-sources/subagent-models'
 const target = { kind: 'model' as const, sourceId: 'account', modelId: 'm1' }
 const input = { name: 'Review', description: 'Check boundaries', target }
 beforeEach(() => {
@@ -20,6 +20,17 @@ beforeEach(() => {
   store.value = { aiSources: { version: 2, currentId: 'account', sources: [{ id: 'account', name: 'Account', provider: 'custom', authType: 'api-key', apiKey: 'synthetic-key', apiUrl: 'https://example.invalid', model: 'm1', availableModels: [{ id: 'm1', name: 'M1' }, { id: 'm2', name: 'M2' }], createdAt: '', updatedAt: '' }] } }
 })
 describe('model assignment persistence', () => {
+  it('preserves active model references across image-only saves but not an account change', () => {
+    store.value.aiSources.sources[0].accountId = undefined
+    createSubagentModel(input)
+    const snapshot = getSubagentModelConfigurationSnapshot()
+    const config = JSON.parse(JSON.stringify(store.value.aiSources)) as AISourcesConfig
+    store.publish({ ...config, images: { revision: 1, endpoints: [] } })
+    expect(getSubagentModelConfigurationSnapshot()).toBe(snapshot)
+    config.sources[0].apiUrl = 'https://replacement.invalid'
+    store.publish({ ...config, images: { revision: 2, endpoints: [] } })
+    expect(getSubagentModelConfigurationSnapshot()?.revision).not.toBe(snapshot?.revision)
+  })
   it('projects empty fixed slots without writing or activating', () => {
     expect(listSubagentModels().profiles.map(profile => profile.id)).toEqual(['builtin:small', 'builtin:medium', 'builtin:large'])
     expect(getSubagentModelSettings()).toBeUndefined()

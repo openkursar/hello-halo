@@ -1049,6 +1049,11 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
           teamName: store.getTeamById(envelope.teamId)?.name ?? envelope.teamId,
           fromMemberName: trigger.fromAppId ? memberName(envelope.teamId, trigger.fromAppId, envelope.epochId) : null,
           teamTriggerKind: trigger.kind,
+          // Accounting identity: the bus envelope is the logical message, and
+          // the sender is what makes a directed teammate message countable.
+          teamMessageId: envelope.id,
+          teamFromAppId: trigger.fromAppId,
+          ...((trigger as TeamTriggerContext & { humanAnswer?: boolean }).humanAnswer ? { teamHumanAnswer: true } : {}),
           ...(trigger.kind === 'member_stopped' && trigger.fromAppId === null ? teamTimeoutNotice(trigger.turnEnded) : undefined),
           // The content carries the framing the member read; the card shows the sender's own words.
           ...(summary ? { summary: oneLineExcerpt(summary, RECORD_SUMMARY_LIMIT) } : {}),
@@ -1399,7 +1404,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
       taskRef: taskId,
       createdAt: Date.now(),
     }
-    const trigger: TeamTriggerContext = {
+    const trigger: TeamTriggerContext & { humanAnswer?: boolean } = {
       teamId,
       epochId,
       correlationId,
@@ -1407,6 +1412,9 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
       wait: false,
       taskId,
       kind: 'message',
+      // This wake carries a person's answer, not a teammate's message; the
+      // communication report must not count it as digital-human traffic.
+      humanAnswer: true,
       // The question's record is the only thing that still knows whose request
       // the asking turn served: an unstamped wake would resume an outside
       // request with the owner's own reach.

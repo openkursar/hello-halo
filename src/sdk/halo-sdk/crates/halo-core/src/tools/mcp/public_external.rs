@@ -54,7 +54,7 @@ impl ExternalTool {
         entry
             .snapshot
             .execute(
-                entry.tool.definition["name"].as_str().unwrap_or(""),
+                &entry.tool,
                 input,
                 &CancellationToken::new(),
                 harness,

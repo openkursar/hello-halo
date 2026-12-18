@@ -11,6 +11,7 @@
  * every masked/encrypted field is auditable at code-review time.
  */
 
+import { validImageSettings, type ImageSettings } from '../../shared/image-sources'
 import {
   encodeForStorage,
   tryDecodeFromStorage,
@@ -73,6 +74,15 @@ function visitSensitiveFields(config: Record<string, unknown>, fn: Visitor): voi
       if (oauth) {
         if (typeof oauth.accessToken === 'string') fn(oauth, 'accessToken', `${base}.oauth.accessToken`, `AI source "${name}" access token`)
         if (typeof oauth.refreshToken === 'string') fn(oauth, 'refreshToken', `${base}.oauth.refreshToken`, `AI source "${name}" refresh token`)
+      }
+    })
+  }
+
+  const images = aiSources?.images as Record<string, unknown> | undefined
+  if (Array.isArray(images?.endpoints)) {
+    images.endpoints.forEach((endpoint, i) => {
+      if (typeof endpoint?.apiKey === 'string') {
+        fn(endpoint, 'apiKey', `aiSources.images.endpoints[${idSegment(endpoint, i)}].apiKey`, `Image source "${asStr(endpoint.name)}" API key`)
       }
     })
   }
@@ -288,8 +298,9 @@ export function maskConfigFields(config: Record<string, unknown>): Record<string
   return clone
 }
 
-function isOAuthField(path: string, key: string): boolean {
-  return path.startsWith('aiSources.sources[') && (key === 'accessToken' || key === 'refreshToken')
+function isPrivateSourceField(path: string, key: string): boolean {
+  return path.startsWith('aiSources.images.endpoints[') ||
+    (path.startsWith('aiSources.sources[') && (key === 'accessToken' || key === 'refreshToken'))
 }
 
 function maskSelectedFields(
@@ -297,6 +308,11 @@ function maskSelectedFields(
   shouldMask?: (path: string, key: string) => boolean,
 ): Record<string, unknown> {
   const clone = JSON.parse(JSON.stringify(config)) as Record<string, unknown>
+  const sources = clone.aiSources as { images?: ImageSettings } | undefined
+  if (sources && !validImageSettings(sources.images)) {
+    // Never send malformed credential containers to a client or imply automatic selection.
+    sources.images = { revision: -1, endpoints: [] }
+  }
   visitSensitiveFields(clone, (parent, key, path) => {
     if (typeof parent[key] === 'string' && parent[key] && (!shouldMask || shouldMask(path, key))) {
       parent[key] = MASK_SENTINEL
@@ -305,15 +321,15 @@ function maskSelectedFields(
   return clone
 }
 
-/** Hide managed tokens on desktop without changing the existing API-key editor contract. */
+/** Keep managed tokens and image keys private without changing the chat API-key editor. */
 export function maskOAuthFields(config: Record<string, unknown>): Record<string, unknown> {
-  return maskSelectedFields(config, isOAuthField)
+  return maskSelectedFields(config, isPrivateSourceField)
 }
 
-/** Mask SMTP passwords and managed tokens in desktop config responses; API keys stay editable. */
+/** Desktop settings also conceal SMTP passwords. */
 export function maskDesktopConfigFields(config: Record<string, unknown>): Record<string, unknown> {
   return maskSelectedFields(config, (path, key) => (
-    path === SMTP_PASSWORD_PATH || path === LEGACY_EMAIL_PASSWORD_PATH || isOAuthField(path, key)
+    path === SMTP_PASSWORD_PATH || path === LEGACY_EMAIL_PASSWORD_PATH || isPrivateSourceField(path, key)
   ))
 }
 

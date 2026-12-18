@@ -14,6 +14,7 @@ import { useCliToolsStore } from '../../stores/cli-tools.store'
 import {
   isBuiltInTool, PROBLEM_TONE_CLASS, toolDescription, toolProblem, toolSourceLabel, toolVersionLabel,
 } from '../../services/cli-tools-labels'
+import { PreparationBadge } from './CliToolPreparation'
 import { CliToolIcon } from './CliToolIcon'
 import type { CliToolView } from '../../../shared/types/cli-tools'
 
@@ -28,7 +29,7 @@ export function CliToolCard({ tool, deliveryFailed, onOpen }: CliToolCardProps) 
   const { t } = useTranslation()
   const actions = useCliToolActions(tool)
   const load = useCliToolsStore(state => state.load)
-  const { busyId, result, install } = useCliToolInstall()
+  const { busy, step, result, install } = useCliToolInstall(tool.id)
   const [menu, setMenu] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
   const menuTrigger = useRef<HTMLButtonElement>(null)
@@ -49,8 +50,6 @@ export function CliToolCard({ tool, deliveryFailed, onOpen }: CliToolCardProps) 
   const problem = toolProblem(t, tool)
   const description = toolDescription(tool)
   const version = toolVersionLabel(tool)
-  const updating = busyId === tool.id
-  const busy = actions.busy || busyId !== null
   const failure = actions.error ?? (result && !result.ok ? result.text : null)
   const iconButton = 'rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-40'
   const update = async (target: string) => {
@@ -77,7 +76,7 @@ export function CliToolCard({ tool, deliveryFailed, onOpen }: CliToolCardProps) 
             <MoreHorizontal className="h-3.5 w-3.5" />
           </button>
           {menu && <div className="absolute right-0 top-full z-20 mt-1 min-w-[160px] rounded-lg border border-border bg-popover py-1 shadow-lg">
-            <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-halo-error hover:bg-secondary"
+            <button type="button" disabled={busy} className="flex w-full disabled:opacity-40 items-center gap-2 px-3 py-2 text-left text-xs text-halo-error hover:bg-secondary"
               onClick={() => { setMenu(false); void actions.removeTool() }}>
               <Trash2 className="h-3.5 w-3.5" />{t('Delete')}
             </button>
@@ -96,10 +95,10 @@ export function CliToolCard({ tool, deliveryFailed, onOpen }: CliToolCardProps) 
         : deliveryFailed && <span className="shrink-0 text-halo-warning">{t('Needs attention')}</span>}
       <span className="ml-auto flex shrink-0 items-center gap-1.5">
         {version && <span className="font-mono">v{version}</span>}
-        {tool.catalogUpdate && !tool.revoked && (
+        {step ? <PreparationBadge step={step} /> : tool.catalogUpdate && !tool.revoked && (
           <button type="button" disabled={busy} onClick={event => { event.stopPropagation(); void update(tool.catalogUpdate!) }}
             className="inline-flex items-center gap-1 rounded-full border border-halo-success/30 bg-halo-success/10 px-1.5 py-0.5 text-halo-success hover:bg-halo-success/20 disabled:opacity-60">
-            {updating && <Loader2 className="h-3 w-3 animate-spin" />}{t('Update to v{{version}}', { version: tool.catalogUpdate })}
+            {t('Update to v{{version}}', { version: tool.catalogUpdate })}
           </button>
         )}
       </span>

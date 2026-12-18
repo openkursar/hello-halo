@@ -6,17 +6,21 @@
 import {
   sendMessage as agentSendMessage,
   injectMessage as agentInjectMessage,
+  ProjectTurnInputError,
   stopGeneration as agentStopGeneration,
   isGenerating,
   getActiveSessions,
   getSessionState as agentGetSessionState,
   testMcpConnections as agentTestMcpConnections,
   probeMcpApp as agentProbeMcpApp,
-  resolveQuestion
+  resolveQuestion,
+  getPendingQuestionConversation,
+  hasProjectMcpSession
 } from '../services/agent'
 import type { AgentRequest } from '../services/agent'
 import { analytics } from '../services/analytics/analytics.service'
 import { isReasoningEffortLevel } from '../../shared/constants/reasoning-effort'
+import { PROJECT_ANSWER_DESKTOP_ONLY } from '../../shared/constants/agent-errors'
 import type { AgentInjectRequest, AgentSendRequest } from '../../shared/types/agent-send'
 import { parseCanvasContext, parseTurnReferences } from './chat-turn-input'
 
@@ -70,14 +74,14 @@ export function toAgentRequest(body: unknown): { ok: true; request: AgentRequest
 /**
  * Send a message to the agent
  */
-export async function sendMessage(body: unknown): Promise<ControllerResponse> {
+export async function sendMessage(body: unknown, requester?: 'desktop-owner'): Promise<ControllerResponse> {
   const parsed = toAgentRequest(body)
   if (!parsed.ok) {
     console.warn(`[Agent] Send refused at the boundary: ${parsed.error}`)
     return { success: false, error: parsed.error }
   }
   try {
-    await agentSendMessage(parsed.request)
+    await agentSendMessage(parsed.request, undefined, requester)
     return { success: true }
   } catch (error: unknown) {
     const err = error as Error
@@ -89,7 +93,7 @@ export async function sendMessage(body: unknown): Promise<ControllerResponse> {
 /**
  * Add a message to the turn a space conversation is running.
  */
-export function injectMessage(body: unknown): ControllerResponse {
+export function injectMessage(body: unknown, requester?: 'desktop-owner'): ControllerResponse & { code?: ProjectTurnInputError['code'] } {
   const fields = (body && typeof body === 'object' ? body : {}) as Partial<Record<keyof AgentInjectRequest, unknown>>
   const references = parseTurnReferences(fields.references)
   if (!references.ok) return { success: false, error: references.error }
@@ -98,10 +102,11 @@ export function injectMessage(body: unknown): ControllerResponse {
     return { success: false, error: 'Missing required fields: conversationId, message' }
   }
   try {
-    agentInjectMessage(fields.conversationId, message, references.references)
+    agentInjectMessage(fields.conversationId, message, references.references, requester)
     return { success: true }
   } catch (error: unknown) {
     const err = error as Error
+    if (error instanceof ProjectTurnInputError) return { success: false, error: error.message, code: error.code }
     console.error('[Agent] inject-message failed:', err)
     return { success: false, error: err.message }
   }
@@ -182,9 +187,15 @@ export function getSessionState(conversationId: string): ControllerResponse {
 export function answerQuestion(
   conversationId: string,
   id: string,
-  answers: Record<string, string>
+  answers: Record<string, string>,
+  options: { remote?: boolean } = {}
 ): ControllerResponse {
   try {
+    // A remote answer must not steer a turn using desktop-only project tools.
+    const owner = getPendingQuestionConversation(id)
+    if (options.remote && owner && hasProjectMcpSession(owner)) {
+      return { success: false, error: PROJECT_ANSWER_DESKTOP_ONLY }
+    }
     const resolved = resolveQuestion(id, answers)
     if (!resolved) {
       return { success: false, error: 'Question is no longer pending or answers are invalid' }

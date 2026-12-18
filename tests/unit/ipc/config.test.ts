@@ -1,15 +1,23 @@
 vi.mock('../../../src/main/services/agent', () => ({ getDefaultEngine: () => 'halo' }))
+vi.mock('../../../src/main/apps/skills', () => ({ clearClaudePluginSkills: vi.fn() }))
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
   controllerFetchModelsMock,
   fetchModelListMock,
-  registerRawRpcHandlersMock
+  registerRawRpcHandlersMock,
+  registerConfigSave,
+  getMainWindowMock,
 } = vi.hoisted(() => ({
   controllerFetchModelsMock: vi.fn(),
   fetchModelListMock: vi.fn(),
-  registerRawRpcHandlersMock: vi.fn()
+  registerRawRpcHandlersMock: vi.fn(),
+  registerConfigSave: vi.fn(),
+  getMainWindowMock: vi.fn(),
 }))
+
+vi.mock('electron', () => ({ ipcMain: { handle: registerConfigSave } }))
+vi.mock('../../../src/main/foundation/window.service', () => ({ getMainWindow: getMainWindowMock }))
 
 vi.mock('../../../src/main/controllers/config.controller', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../src/main/controllers/config.controller')>(),
@@ -52,13 +60,16 @@ vi.mock('../../../src/main/services/health', () => ({
 }))
 
 vi.mock('../../../src/shared/rpc/contracts/config.contract', () => ({
-  configRpc: {},
+  configRpc: { setConfig: { channel: 'config:set' } },
   CONFIG_UNREADABLE_CODE: 'CONFIG_UNREADABLE',
   CONFIG_RELOAD_REQUIRED_CODE: 'CONFIG_RELOAD_REQUIRED'
 }))
 
 vi.mock('../../../src/main/ipc/rpc', () => ({
-  registerRawRpcHandlers: registerRawRpcHandlersMock
+  registerRawRpcHandlers: (contract: unknown, handlers: Record<string, unknown>) => {
+    const [, save] = registerConfigSave.mock.calls.at(-1)!
+    registerRawRpcHandlersMock(contract, { ...handlers, setConfig: (...args: unknown[]) => save({}, ...args) })
+  }
 }))
 
 import { registerConfigHandlers } from '../../../src/main/ipc/config'
@@ -79,6 +90,23 @@ describe('config IPC model fetching', () => {
     controllerFetchModelsMock.mockReset()
     fetchModelListMock.mockReset()
     registerRawRpcHandlersMock.mockReset()
+  })
+
+  it('allows only the main frame of the desktop window to change project MCP', async () => {
+    const mainFrame = {}, subFrame = {}
+    const sender = { mainFrame }
+    getMainWindowMock.mockReturnValueOnce({ webContents: sender, isDestroyed: () => false })
+      .mockReturnValueOnce({ webContents: sender, isDestroyed: () => false })
+    vi.mocked(getConfig).mockReturnValue({ agent: {} } as ReturnType<typeof getConfig>)
+    vi.mocked(saveConfig).mockClear()
+    registerConfigHandlers()
+    const [, save] = registerConfigSave.mock.calls.at(-1)!
+    const updates = { agent: { includeProjectMcp: true } }
+
+    expect(await save({ sender, senderFrame: subFrame }, updates)).toMatchObject({ success: false })
+    expect(saveConfig).not.toHaveBeenCalled()
+    expect(await save({ sender, senderFrame: mainFrame }, updates)).toMatchObject({ success: true })
+    expect(saveConfig).toHaveBeenCalledWith(updates)
   })
 
   it('returns cached and failed refresh outcomes alongside the updated configuration', async () => {

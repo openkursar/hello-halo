@@ -15,6 +15,7 @@ import {
   getHaloSpace,
   getSpace,
   getSpaceDir,
+  getProjectWorkingDir,
   setSpaceWorkingDir,
   workingDirProblem,
   workingDirChangeProblem,
@@ -53,6 +54,17 @@ describe('setSpaceWorkingDir', () => {
     expect(getSpace(space.id)?.workingDir).toBe(after)
     // Halo's own data for the space did not move.
     expect(getSpace(space.id)?.path).toBe(space.path)
+  })
+
+  it('identifies a user-selected project folder without treating Halo-managed storage as a project', async () => {
+    const project = folder('mcp-project')
+    const space = await createSpace({ name: 'Project', icon: 'folder' })
+    expect(getProjectWorkingDir(space.id)).toBeUndefined()
+    expect(getProjectWorkingDir(getHaloSpace().id)).toBeUndefined()
+
+    await setSpaceWorkingDir(space.id, project)
+    _resetSpaceRegistry()
+    expect(getProjectWorkingDir(space.id)).toBe(project)
   })
 
   it('gives a space in the default location a folder of its own', async () => {

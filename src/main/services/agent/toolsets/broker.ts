@@ -7,6 +7,9 @@
 import { getConfig, saveConfig } from '../../../foundation/config.service'
 import { emitAgentEvent } from '../events'
 import { buildBaseToolset } from './base'
+import { getImageSource } from '../../ai-sources'
+import { buildImageTools } from '../image-tools'
+import { IMAGE_SERVER_ID } from '../../../../shared/apps/builtin-mcp'
 import { getAvailableToolsets, getToolset } from './registry'
 import { getOpenToolsets, getExcludedToolsets, markOpen, markClosed, setToolsetContextMode } from './state'
 import { isToolsetIncluded, isToolsetConfigurable } from './selection'
@@ -19,8 +22,8 @@ import type { ToolsetDefinition, ToolsetOpener, ToolsetScope, ToolsetStatus, Too
  * servers + broker meta server + currently-open toolsets. Toolset changes take
  * effect via a session rebuild (see openToolset/closeToolset).
  */
-export function buildCreationTimeServers(scope: ToolsetScope): Record<string, unknown> {
-  return buildMcpServerRecord(scope)
+export function buildCreationTimeServers(scope: ToolsetScope, installed: Record<string, unknown> | null = null): Record<string, unknown> {
+  return buildMcpServerRecord(scope, installed)
 }
 
 /**
@@ -33,6 +36,7 @@ export function automaticToolsetsKey(): string {
   return getAvailableToolsets()
     .filter(def => def.contextManaged === true)
     .map(def => (def.variant ? `${def.id}:${variantOf(def)}` : def.id))
+    .concat(getImageSource() ? [IMAGE_SERVER_ID] : [])
     .sort()
     .join(',')
 }
@@ -102,7 +106,7 @@ export function setConversationInteropFactory(factory: ConversationInteropFactor
  * silently vanish). Callers therefore invoke this only at actual session
  * creation (see getOrCreateV2Session's buildMcpServers parameter).
  */
-export function buildMcpServerRecord(scope: ToolsetScope): Record<string, unknown> {
+export function buildMcpServerRecord(scope: ToolsetScope, installed: Record<string, unknown> | null = null): Record<string, unknown> {
   // Space chat takes the whole base toolset.
   const record: Record<string, unknown> = buildBaseToolset({ spaceId: scope.spaceId })
 
@@ -128,6 +132,8 @@ export function buildMcpServerRecord(scope: ToolsetScope): Record<string, unknow
       )
     )
   }
+
+  Object.assign(record, buildImageTools(scope.workDir, installed))
 
   // A space conversation can always bring its work in front of the user.
   add('canvas', () => createCanvasMcpServer({ spaceId: scope.spaceId, conversationId: scope.conversationId, workDir: scope.workDir }))

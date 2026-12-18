@@ -20,7 +20,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
-const { channel, appChatCalls, turn } = vi.hoisted(() => ({
+const { channel, appChatCalls, turn, communication } = vi.hoisted(() => ({
   channel: {
     config: undefined as Record<string, unknown> | undefined,
     instance: undefined as Record<string, unknown> | undefined,
@@ -34,6 +34,7 @@ const { channel, appChatCalls, turn } = vi.hoisted(() => ({
    * how it failed. `joined`: it joined a turn whose reply another caller sends.
    */
   turn: { reply: 'answer for the person', ending: undefined as AppChatTurnEnding | undefined, failure: undefined as Error | undefined, joined: false },
+  communication: [] as Record<string, unknown>[],
 }))
 
 vi.mock('../../../../../src/main/apps/runtime/app-chat-live-turn', () => ({
@@ -68,6 +69,10 @@ vi.mock('../../../../../src/main/apps/runtime/im-session-registry', () => ({
 
 // What a chat is told of a refused local connection is im-error-reply.test's.
 vi.mock('../../../../../src/main/services/agent', () => ({ isRefusedLocalConnection: () => false, isEngineSetupError: () => false }))
+
+vi.mock('../../../../../src/main/services/analytics/team-events', () => ({
+  trackDigitalHumanCommunication: (input: Record<string, unknown>) => { communication.push(input) },
+}))
 
 vi.mock('../../../../../src/main/apps/runtime/app-chat', () => ({
   sendAppChatMessage: async (request: Record<string, unknown>) => {
@@ -119,6 +124,7 @@ function wake(store: TeamStore) {
 
 beforeEach(() => {
   appChatCalls.length = 0
+  communication.length = 0
   pushToChat.mockClear()
   turn.reply = 'answer for the person'
   turn.ending = undefined
@@ -144,6 +150,22 @@ describe('woken front-desk turn — the IM route is resolved in full', () => {
     // The half that was missing. Its ABSENCE is what changed the tool set
     // between the two routes and destroyed the turn.
     expect(typeof request.imFileSend).toBe('function')
+  })
+
+  it('counts the accepted front-desk reply once, after the IM chat takes it', async () => {
+    await wake(storeWithEpoch())
+
+    expect(pushToChat).toHaveBeenCalled()
+    expect(communication).toEqual([expect.objectContaining({
+      scope: 'team',
+      teamId: TEAM_ID,
+      senderType: 'digital_human',
+      recipientType: 'human',
+      senderAppId: MEMBER_APP_ID,
+      channel: 'im',
+      imProvider: 'wecom-bot',
+      messageKind: 'reply',
+    })])
   })
 
   it.each([

@@ -43,6 +43,7 @@ export const configRpc = {
   refreshStaleModelCatalogs: rawRpcMethod('ai-sources:refresh-stale-catalogs'),
   aiSourcesSwitchSource: rawRpcMethod('ai-sources:switch-source'),
   aiSourcesSetModel: rawRpcMethod('ai-sources:set-model'),
+  changeImageSettings: rawRpcMethod<[change: import('../../image-sources').ImageSettingsChange]>('ai-sources:change-image-settings'),
   aiSourcesAddSource: rawRpcMethod('ai-sources:add-source'),
   aiSourcesUpdateSource: rawRpcMethod('ai-sources:update-source'),
   aiSourcesDeleteSource: rawRpcMethod('ai-sources:delete-source'),

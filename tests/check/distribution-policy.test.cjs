@@ -123,6 +123,34 @@ test('actual ASAR and extraResources sentinels are rejected', async () => {
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
 
+test('organization sign-in must point to a real file in the packaged app', async () => {
+  const asar = require('@electron/asar')
+  const { openPackagedApp, validateOrganizationSignIn } = require('../../scripts/lib/packaged-app.cjs')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-org-sign-in-package-'))
+  try {
+    const app = path.join(root, 'app')
+    const broken = path.join(root, 'broken')
+    const complete = path.join(root, 'complete')
+    fs.mkdirSync(path.join(app, 'providers'), { recursive: true })
+    const provider = 'providers/account.js'
+    fs.writeFileSync(path.join(app, 'product.json'), JSON.stringify({ enterpriseIdentity: { provider: `./${provider}` } }))
+    const check = resources => {
+      const pkg = openPackagedApp(resources)
+      validateOrganizationSignIn(pkg, JSON.parse(pkg.read('product.json')))
+    }
+    await asar.createPackage(app, path.join(broken, 'app.asar'))
+    assert.doesNotThrow(() => validateOrganizationSignIn(openPackagedApp(broken), {}))
+    assert.throws(() => check(broken), /missing from the packaged app: providers\/account\.js/)
+    fs.writeFileSync(path.join(app, provider), 'export default {}')
+    const archive = path.join(complete, 'app.asar')
+    await asar.createPackageWithOptions(app, archive, { unpack: '**/*.js' })
+    assert.doesNotThrow(() => check(complete))
+    assert.equal(openPackagedApp(complete).isUnpackedFile(provider), true)
+    fs.unlinkSync(path.join(`${archive}.unpacked`, provider))
+    assert.throws(() => check(complete), /missing from the packaged app: providers\/account\.js/)
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
 test('missing unpacked entries fail unless explicitly pruned for the target', async () => {
   const asar = require('@electron/asar')
   const { assertDistribution, isPrunedNativeEntry } = require('../../scripts/lib/distribution-scan.cjs')
@@ -136,6 +164,17 @@ test('missing unpacked entries fail unless explicitly pruned for the target', as
   assert.equal(isPrunedNativeEntry('resources/dsh-runtime/node_modules/node-pty/src/conpty.h', 'darwin-arm64'), true)
   assert.equal(isPrunedNativeEntry('resources/dsh-runtime/node_modules/node-pty/lib/index.js', 'darwin-arm64'), false)
   assert.equal(isPrunedNativeEntry('node_modules/@hello-halo/agent-sdk/dist/native/halo-sdk.darwin-arm64.node', 'darwin-arm64'), false)
+  for (const relative of [
+    'node_modules/@parcel/watcher-linux-arm64-glibc/watcher.node',
+    'node_modules/@napi-rs/canvas-linux-arm64-gnu/skia.linux-arm64-gnu.node',
+    'node_modules/node-pty/prebuilds/linux-arm64/pty.node',
+    'node_modules/@vscode/ripgrep-linux-arm64/bin/rg',
+    'node_modules/better-sqlite3/prebuilds/linux-arm64.node',
+  ]) {
+    assert.equal(isPrunedNativeEntry(relative, 'linux-arm64'), false, relative)
+    assert.equal(isPrunedNativeEntry(relative, 'linux-x64'), true, relative)
+  }
+  assert.equal(isPrunedNativeEntry('node_modules/cloudflared/bin/cloudflared', 'linux-arm64'), false)
   const host = `${process.platform}-${process.arch}`
   const crossTarget = ['darwin-arm64', 'darwin-x64'].find(target => target !== host)
   assert.equal(isPrunedNativeEntry('node_modules/node-pty/build/Release/spawn-helper', crossTarget), true)
@@ -179,4 +218,32 @@ test('staging sanitizes nested maps without modifying the source tree', () => {
     assert.ok(fs.existsSync(path.join(source, 'node_modules/a/index.js.map')))
     assert.match(fs.readFileSync(path.join(source, 'node_modules/a/index.js'), 'utf8'), /sourceMappingURL/)
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+test('Windows-style archive entries are read as listed and checked with forward slashes', () => {
+  const { asarEntry } = require('../../scripts/lib/distribution-scan.cjs')
+  assert.deepEqual(asarEntry('\\halo-local\\variant\\build'), {
+    raw: 'halo-local\\variant\\build',
+    relative: 'halo-local/variant/build'
+  })
+  assert.deepEqual(asarEntry('/node_modules/a.js'), { raw: 'node_modules/a.js', relative: 'node_modules/a.js' })
+})
+
+test('a Windows archive entry is located by its normalized path', () => {
+  const { listedEntryName } = require('../../scripts/lib/packaged-module-resolution.cjs')
+  assert.equal(listedEntryName(['\\out\\main\\index.cjs'], 'out/main/index.cjs'), 'out\\main\\index.cjs')
+  assert.equal(listedEntryName(['/out/main/index.cjs'], 'out/main/index.cjs'), 'out/main/index.cjs')
+  assert.equal(listedEntryName([], 'out/main/index.cjs'), 'out/main/index.cjs')
+})
+
+test('a packaged executable is waited for only while a lock is held', () => {
+  const { waitUntilWritable } = require('../../scripts/lib/packaged-module-resolution.cjs')
+  const file = path.join(os.tmpdir(), `halo-writable-${process.pid}`)
+  fs.writeFileSync(file, 'x')
+  try {
+    assert.doesNotThrow(() => waitUntilWritable(file, 100))
+    assert.throws(() => waitUntilWritable(os.tmpdir(), 100))
+  } finally {
+    fs.rmSync(file, { force: true })
+  }
 })

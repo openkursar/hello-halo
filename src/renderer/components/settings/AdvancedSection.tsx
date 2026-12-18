@@ -732,7 +732,6 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
           </div>
         </div>
 
-        {/* Claude CLI Integration */}
         <CLIConfigSection />
       </div>
 

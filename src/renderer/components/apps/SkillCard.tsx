@@ -55,7 +55,7 @@ export function SkillCard({ group, spaceMap, contextSpaceId, onOpen, onChanged }
         </div>
         <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">/{group.name}</p>
       </div>
-      <div className="flex shrink-0 items-center gap-0.5 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+      {!copy?.claudePlugin && <div className="flex shrink-0 items-center gap-0.5 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
         <button type="button" title={copy?.enabled ? t('Disable') : t('Enable')} aria-label={copy?.enabled ? t('Disable') : t('Enable')} disabled={!copy || (unavailable && !copy.enabled) || actions.busy || group.conflict}
           onClick={() => void actions.toggle()} className={iconButton}>
           {actions.busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : copy?.enabled ? <PowerOff className="h-3.5 w-3.5" /> : <Power className="h-3.5 w-3.5" />}
@@ -74,7 +74,7 @@ export function SkillCard({ group, spaceMap, contextSpaceId, onOpen, onChanged }
             </>}
           </div>}
         </div>
-      </div>
+      </div>}
     </div>
     {display.description && <p className="mt-2.5 line-clamp-2 text-xs text-muted-foreground">{display.description}</p>}
     {actions.error && <p role="alert" className="mt-2 text-xs text-halo-error">{actions.error}</p>}

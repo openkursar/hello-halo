@@ -228,6 +228,7 @@ export interface SessionState {
   abortController: AbortController
   spaceId: string
   conversationId: string
+  images?: readonly ImageAttachment[]
   thoughts: Thought[]  // Backend accumulates thoughts (Single Source of Truth)
   /** The model request the engine is waiting to resend, if any (see api-retry.ts). */
   apiRetry?: PendingApiRetry | null
@@ -299,11 +300,15 @@ export type V2SDKSession = {
  * so no toolset snapshot needs to be tracked here.
  */
 export interface V2SessionInfo {
+  desktopProjectTools?: boolean
+  pluginSkillConversationId?: string
   engineId: EngineId
   /** Whether installed services' loading preferences shape this session (tool-discovery `usesOnDemandToolLoading`). */
   onDemandToolLoading?: boolean
   /** Exact installed instances in the final mounted pool, after entry-level policy filtering. */
   mcpContextAppIds?: ReadonlySet<string>
+  /** Present only when the built-in image server belongs to this consumer. */
+  invalidateImageAttachments?: () => void
   session: V2SDKSession
   spaceId: string
   conversationId: string
@@ -369,8 +374,11 @@ export interface McpServerStatusInfo {
     version: string
   }
   error?: string
-  /** Short tool names provided by this server (without mcp__ prefix) */
+  /** Tool names for display, possibly aliases reported by an external engine. */
   tools?: string[]
+  /** Complete original names reported by the native SDK or connection probe. */
+  originalToolNames?: string[]
+  toolNamesAppId?: string
   /**
    * Human-readable failure reason from the native connection probe
    * (e.g. "HTTP 401 Unauthorized", "connect ECONNREFUSED ..."). The SDK

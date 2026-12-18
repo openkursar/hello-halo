@@ -8,10 +8,10 @@
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Locator, Page, TestInfo } from '@playwright/test'
+import { screenshots } from '../fixtures/cli-tools-screenshots'
 import { writePackage } from '../../unit/services/cli-tools/helpers'
 import { acceptance, expect, test } from '../fixtures/acceptance-app'
-import { navigateToApps, setTheme } from '../fixtures/helpers'
+import { navigateToApps } from '../fixtures/helpers'
 
 const product = fileURLToPath(new URL('../../../product.example.json', import.meta.url))
 const TOOL_ID = 'com.example.reports'
@@ -29,31 +29,6 @@ function createPresets(profile: string): string {
     extra: { 'guide/README.md': `---\ndescription: ${PURPOSE}\n---\n# Weekly reports\n\nRun \`reports latest\` to print the newest report.\n` },
   })
   return dir
-}
-
-/** Dark and light, desktop and phone width: the target stays inside the window with nothing overflowing sideways. */
-async function screenshots(page: Page, name: string, target: Locator, info: TestInfo) {
-  const directory = process.env.HALO_CLI_TOOLS_SCREENSHOTS
-  if (directory) mkdirSync(directory, { recursive: true })
-  for (const theme of ['dark', 'light'] as const) {
-    await page.emulateMedia({ colorScheme: theme })
-    await setTheme(page, theme)
-    for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
-      await page.setViewportSize(viewport)
-      await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(viewport.width)
-      await target.scrollIntoViewIfNeeded()
-      const file = `${name}-${theme}-${viewport.width}.png`
-      const path = directory ? join(directory, file) : info.outputPath(file)
-      await page.screenshot({ path, animations: 'disabled' })
-      await info.attach(file, { path, contentType: 'image/png' })
-      const fits = await target.evaluate(element => {
-        const { left, right } = element.getBoundingClientRect()
-        return left >= 0 && right <= window.innerWidth + 1 && element.scrollWidth <= element.clientWidth + 1
-      })
-      expect.soft(fits, `${name} should fit the width at ${viewport.width}px in ${theme} mode`).toBe(true)
-    }
-  }
-  await page.setViewportSize({ width: 1280, height: 900 })
 }
 
 test.use({ productConfigPath: product, cliPresetDirectory: { forProfile: createPresets }, isolatedPath: true })

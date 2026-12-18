@@ -14,6 +14,9 @@ import { useAppsPageStore } from '../../stores/apps-page.store'
 import { useCliToolsStore } from '../../stores/cli-tools.store'
 import { useTranslation } from '../../i18n'
 import { authLabel, cliCatalogErrorText, installTarget, sideEffectsLabel, toolDescription } from '../../services/cli-tools-labels'
+import { useCliToolPreparationUpdates } from '../../hooks/useCliToolPreparationUpdates'
+import { useCliToolActivity } from '../../hooks/useCliToolInstall'
+import { PreparationBadge, PreparationNotice, ToolReadRetry } from '../apps/CliToolPreparation'
 import { CliToolIcon } from '../apps/CliToolIcon'
 import { StoreNotice } from './StoreNotice'
 
@@ -29,6 +32,8 @@ export function StoreCliTools({ reloadKey = 0 }: { reloadKey?: number }) {
   const searchQuery = useAppsPageStore(s => s.storeSearchQuery)
   const open = useAppsPageStore(s => s.setStoreCliSelectedId)
   const catalog = useCliToolsStore(s => s.catalog)
+  useCliToolPreparationUpdates(true)
+  const preparation = useCliToolsStore(s => s.catalogPreparation)
   const catalogError = useCliToolsStore(s => s.catalogError)
   const loadCatalog = useCliToolsStore(s => s.loadCatalog)
   const installed = useCliToolsStore(s => s.overview?.tools)
@@ -65,12 +70,8 @@ export function StoreCliTools({ reloadKey = 0 }: { reloadKey?: number }) {
   const shownTools = catalog.filter(tool => matchesQuery(tool, searchQuery))
   return (
     <div className="w-full px-6 sm:px-10 pt-4 pb-6">
-      {catalogError && (
-        <p role="alert" className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          {cliCatalogErrorText(t, catalogError)}
-          <button type="button" onClick={() => void loadCatalog()} className="text-primary">{t('Retry')}</button>
-        </p>
-      )}
+      {preparation && <PreparationNotice />}
+      <ToolReadRetry catalog />
       {catalog.length === 0 ? (
         <div className="rounded-[10px] border border-border-soft bg-card py-12 text-center text-[13px] text-muted-foreground">
           {t('No command-line tools are available yet')}
@@ -103,6 +104,7 @@ interface CliToolCardProps {
 
 function CliToolCard({ tool, description, onOpen }: CliToolCardProps) {
   const { t } = useTranslation()
+  const { step } = useCliToolActivity(tool.id)
   const target = installTarget(tool)
   const current = tool.installed?.current ?? null
   const shown = target ?? tool.versions[0]
@@ -133,7 +135,7 @@ function CliToolCard({ tool, description, onOpen }: CliToolCardProps) {
         {tool.revoked
           ? <span className="text-destructive">{t('Revoked')}</span>
           : !target && <span className="text-halo-warning">{t('Not available for this device')}</span>}
-        {updateAvailable
+        {step ? <span className="ml-auto"><PreparationBadge step={step} /></span> : updateAvailable
           ? <span className="ml-auto flex-shrink-0 text-halo-success">{t('Update available')}</span>
           : current && (
             <span className="ml-auto flex items-center gap-0.5 flex-shrink-0 text-muted-foreground/60">

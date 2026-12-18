@@ -71,6 +71,7 @@ const { getImStreamHandle, clearImStreamHandle } = vi.hoisted(() => {
 })
 
 vi.mock('../../../../src/main/services/agent/session-manager', () => ({
+  hasDispatchedTurn: () => false,
   v2Sessions,
   closeV2Session,
   acquireV2Session: vi.fn(),
@@ -106,7 +107,7 @@ vi.mock('../../../../src/main/services/agent/permission-handler', () => ({
   createCanUseTool: vi.fn(),
 }))
 vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
-  analytics: { track: vi.fn(), trackErrorSurface: vi.fn() },
+  analytics: { track: vi.fn(async () => {}), trackErrorSurface: vi.fn() },
 }))
 
 vi.mock('../../../../src/main/services/agent/events', () => ({
@@ -140,6 +141,8 @@ vi.mock('../../../../src/main/services/email-mcp', () => ({
 }))
 
 vi.mock('../../../../src/main/foundation/config.service', () => ({
+  getHaloDir: () => '/tmp/halo-test',
+  isProjectMcpEnabled: () => false,
   getConfig: vi.fn().mockReturnValue({}),
   getTempSpacePath: vi.fn().mockReturnValue('/tmp/halo-test/temp'),
   onApiConfigChange: vi.fn(),

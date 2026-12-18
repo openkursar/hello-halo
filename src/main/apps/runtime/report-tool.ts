@@ -19,8 +19,10 @@ import { notifyAppEvent } from '../../services/notification.service'
 import { isServerMode } from '../../foundation/runtime-mode'
 import { reportOutputDir, resolveReportFile } from './report-output'
 import { getActiveTeamRuntime } from './team'
+import { reportingTeamName } from '../team'
 import { withTeamTaskReceipt } from './team-task-context'
 import { oneLineExcerpt } from './text-truncate'
+import { trackDigitalHumanCommunication } from '../../services/analytics/team-events'
 import type { TeamTriggerContext } from '../../../shared/apps/team-types'
 
 // ============================================
@@ -350,7 +352,36 @@ export function createReportToolServer(
         }
       }
 
-      if (persisted) runContext.onReported?.()
+      if (persisted) {
+        runContext.onReported?.()
+        // The escalation IS the question a person must answer. A turn's final
+        // reply is a separate message and is counted where it is delivered.
+        if (safeType === 'escalation') {
+          const teamName = team ? reportingTeamName(team.teamId) : undefined
+          trackDigitalHumanCommunication({
+            messageId: entryId,
+            scope: team ? 'team' : 'standalone',
+            ...(team ? { teamId: team.teamId } : {}),
+            ...(teamName ? { teamName } : {}),
+            senderType: 'digital_human',
+            recipientType: 'human',
+            senderAppId: runContext.appId,
+            channel: 'unknown',
+            messageKind: 'decision',
+          })
+        } else if (!team && (safeType === 'run_complete' || safeType === 'output')) {
+          // A standalone digital human's final report is the answer a person reads.
+          trackDigitalHumanCommunication({
+            messageId: entryId,
+            scope: 'standalone',
+            senderType: 'digital_human',
+            recipientType: 'human',
+            senderAppId: runContext.appId,
+            channel: 'unknown',
+            messageKind: 'reply',
+          })
+        }
+      }
 
       if (persisted && team) {
         try {

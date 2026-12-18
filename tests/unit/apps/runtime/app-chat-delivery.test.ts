@@ -48,8 +48,19 @@ vi.mock('../../../../src/main/apps/runtime/app-chat-sink', () => ({
   }),
 }))
 vi.mock('../../../../src/main/apps/runtime/im-permission-registry', () => ({ getImPermissionContext: () => undefined }))
+vi.mock('../../../../src/main/apps/manager', () => ({
+  getAppManager: () => ({ getApp: () => ({ spec: { name: 'Digital Human' } }) }),
+}))
+vi.mock('../../../../src/main/apps/team', () => ({
+  getTeamStore: () => ({ getTeamById: (id: string) => id === 'team-1' ? { name: 'Research', ephemeral: false } : null }),
+  reportingTeamName: (id: string) => id === 'team-1' ? 'Research' : undefined,
+}))
+const communication = vi.hoisted(() => [] as Array<Record<string, unknown>>)
+vi.mock('../../../../src/main/services/analytics/team-events', () => ({
+  trackDigitalHumanCommunication: (input: Record<string, unknown>) => { communication.push(input) },
+}))
 
-import { createAppChatDelivery, isPersonRequest } from '../../../../src/main/apps/runtime/app-chat-delivery'
+import { createAppChatDelivery, isPersonRequest, reportAdmittedCommunication } from '../../../../src/main/apps/runtime/app-chat-delivery'
 import { acquireAppWorkspaceChange } from '../../../../src/main/apps/runtime/workspace-admission'
 
 const KEY = 'app-chat:person'
@@ -69,6 +80,7 @@ beforeEach(() => {
   env.events.clear()
   env.writeStoppedInput.mockClear()
   env.markInputsStopped.mockClear()
+  communication.length = 0
 })
 afterEach(() => {
   for (const resolve of env.accepted) resolve()
@@ -567,5 +579,117 @@ describe('a person stopping the chat', () => {
     expect(env.writeStoppedInput).not.toHaveBeenCalled()
     expect(next.message).toBe('reminder due\n\nafter the stop')
     expect(next.recordedMessages?.map(item => item.content)).toEqual(['after the stop'])
+  })
+})
+
+describe('admitted communication accounting', () => {
+  it("counts a person's message to a digital human with the real client channel", () => {
+    reportAdmittedCommunication(request('hello', {
+      humanInput: true, messageId: 'message-1', clientChannel: 'mobile_app',
+    }))
+    expect(communication).toEqual([{
+      messageId: 'message-1',
+      scope: 'standalone',
+      senderType: 'human',
+      recipientType: 'digital_human',
+      recipientAppId: 'person',
+      recipientAppName: 'Digital Human',
+      channel: 'mobile_app',
+      messageKind: 'message',
+    }])
+  })
+
+  it('counts a direct API message as an API client, not a person', () => {
+    reportAdmittedCommunication(request('hello', {
+      humanInput: true, messageId: 'message-2', clientChannel: 'http_api',
+    }))
+    expect(communication[0]).toMatchObject({ senderType: 'api_client', channel: 'http_api' })
+  })
+
+  it('keeps a team conversation in the team scope', () => {
+    reportAdmittedCommunication(request('hello', {
+      humanInput: true, messageId: 'message-3', clientChannel: 'desktop',
+      teamContext: { teamId: 'team-1', epochId: 'epoch-1', correlationId: 'corr', fromAppId: null, wait: false },
+    }))
+    expect(communication[0]).toMatchObject({ scope: 'team', teamId: 'team-1', teamName: 'Research' })
+  })
+
+  it('uses the bus correlation when a direct member message has no transport id', () => {
+    reportAdmittedCommunication(request('hello', {
+      clientChannel: 'desktop',
+      teamContext: { teamId: 'team-1', epochId: 'epoch-1', correlationId: 'bus-corr', fromAppId: null, wait: false, kind: 'human_message' },
+    }))
+    expect(communication[0]).toMatchObject({ messageId: 'bus-corr', scope: 'team', teamId: 'team-1', teamName: 'Research' })
+  })
+
+  it('leaves IM arrivals to dispatch-inbound, which sees each original message', () => {
+    reportAdmittedCommunication(request('hello', {
+      humanInput: true, messageId: 'message-4', clientChannel: 'remote_web',
+      imSession: { channel: 'wecom-bot', chatType: 'direct', sessionId: 's', displayName: 'Chat' },
+    }))
+    expect(communication).toEqual([])
+  })
+
+  it('counts a directed teammate message once its target accepted it', () => {
+    reportAdmittedCommunication(request('work', {
+      conversationId: 'app-chat:person:team:team-1:epoch-1',
+      teamContext: { teamId: 'team-1', epochId: 'epoch-1', correlationId: 'corr', fromAppId: 'app-lead', wait: false, kind: 'message' },
+      recordedMessages: [{
+        content: 'work',
+        teamOrigin: { kind: 'message', correlationId: 'corr' },
+        provenance: { source: 'team-message', metadata: {
+          teamId: 'team-1', epochId: 'epoch-1', teamTriggerKind: 'message',
+          teamMessageId: 'bus-message-1', teamFromAppId: 'app-lead',
+        } },
+      }],
+    }))
+    expect(communication).toEqual([{
+      messageId: 'bus-message-1',
+      scope: 'team',
+      teamId: 'team-1',
+      teamName: 'Research',
+      senderType: 'digital_human',
+      recipientType: 'digital_human',
+      senderAppId: 'app-lead',
+      recipientAppId: 'person',
+      channel: 'team_internal',
+      messageKind: 'message',
+    }])
+  })
+
+  it('counts every teammate message merged into one turn, regardless of the first trigger', () => {
+    const teamMessage = (id: string, from: string, answer = false) => ({
+      content: id,
+      provenance: { source: 'team-message' as const, metadata: {
+        teamId: 'team-1', epochId: 'epoch-1', teamTriggerKind: 'message',
+        teamMessageId: id, teamFromAppId: from, ...(answer ? { teamHumanAnswer: true } : {}),
+      } },
+    })
+    reportAdmittedCommunication(request('merged', {
+      conversationId: 'app-chat:person:team:team-1:epoch-1',
+      teamContext: { teamId: 'team-1', epochId: 'epoch-1', correlationId: 'corr', fromAppId: null, wait: false, kind: 'run_start' },
+      recordedMessages: [
+        teamMessage('bus-1', 'app-lead'),
+        teamMessage('bus-2', 'app-peer'),
+        teamMessage('bus-1', 'app-lead'),
+        teamMessage('answer-1', 'app-lead', true),
+      ],
+    }))
+    expect(communication.map(item => item.messageId)).toEqual(['bus-1', 'bus-2'])
+  })
+
+  it("does not count a person's answer or a runtime wake as teammate traffic", () => {
+    reportAdmittedCommunication(request('answer', {
+      conversationId: 'app-chat:person:team:team-1:epoch-1',
+      teamContext: { teamId: 'team-1', epochId: 'epoch-1', correlationId: 'corr', fromAppId: 'app-lead', wait: false, kind: 'message', humanAnswer: true } as never,
+      recordedMessages: [{
+        content: 'answer',
+        provenance: { source: 'team-message', metadata: {
+          teamId: 'team-1', epochId: 'epoch-1', teamTriggerKind: 'message',
+          teamMessageId: 'bus-message-2', teamFromAppId: 'app-lead', teamHumanAnswer: true,
+        } },
+      }],
+    }))
+    expect(communication).toEqual([])
   })
 })

@@ -32,6 +32,9 @@ import { OrgAccountCard, ORG_CARD_ID } from '../org-sign-in/OrgAccountCard'
 import { OrgSignInOption } from '../org-sign-in/OrgSignInOption'
 import { organizationOptionIndex, orgCardAccount, orgMailboxSetupCapability, orgSettingsPlacement } from '../org-sign-in/org-sign-in-view'
 
+import { Disclosure } from '../ui/Disclosure'
+
+const ImageSources = lazy(() => import('./ImageSources'))
 const SubagentModelsManager = lazy(() => import('../subagent-models/SubagentModelsManager'))
 
 function getLocalizedText(value: LocalizedText): string {
@@ -751,6 +754,14 @@ export function AISourcesSection({ config, setConfig, onOpenMailboxSettings }: A
             )}
           </div>
         )}
+
+        <div className="space-y-3 border-t border-border pt-4 [&>button]:text-muted-foreground">
+          <Disclosure title={t('Image generation')} keepMounted>
+            <Suspense fallback={<Loader2 className="size-4 animate-spin" />}>
+              <ImageSources config={aiSources} onSaved={images => setConfig({ ...config, aiSources: { ...aiSources, images } })} />
+            </Suspense>
+          </Disclosure>
+        </div>
       </div>
       {DialogComponent}
       <DelegatedLoginDialog

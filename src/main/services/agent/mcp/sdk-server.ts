@@ -53,6 +53,7 @@ export function createSdkMcpServer(options: {
   version?: string
   description?: string
   instructions?: string
+  toolCallTimeoutMs?: number
   tools?: SdkMcpToolDefinition[]
 }): SdkMcpServerConfig {
   const { name, version = '1.0.0', description, instructions, tools = [] } = options
@@ -66,6 +67,7 @@ export function createSdkMcpServer(options: {
     version,
     description,
     instructions,
+    toolCallTimeoutMs: options.toolCallTimeoutMs,
     async callTool(toolName: string, args: Record<string, unknown>, extra?: { signal?: AbortSignal }) {
       const registeredTool = registered.find((candidate) => candidate.definition.name === toolName)
       if (!registeredTool) return undefined
