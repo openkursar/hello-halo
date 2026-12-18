@@ -386,7 +386,13 @@ export class PiEventNormalizer {
     const message = event.message as Record<string, unknown> | undefined
     if (message && typeof message === 'object') {
       const stopReason = typeof message.stopReason === 'string' ? message.stopReason : null
-      if (stopReason) this.stopReason = stopReason
+      // Pi can retry after a failed turn. Only the last attempt decides the result.
+      if (stopReason) {
+        this.stopReason = stopReason
+        this.failureMessage = stopReason === 'error'
+          ? String(message.errorMessage || 'Pi could not complete the request')
+          : null
+      }
       const finalText = readFinalText(message.content)
       if (finalText) this.finalText = finalText
       // turn_end carries the authoritative usage when message_update never did.

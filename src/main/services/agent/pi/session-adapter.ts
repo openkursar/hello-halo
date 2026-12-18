@@ -33,7 +33,6 @@
 
 import { randomUUID } from 'crypto'
 import { rmSync } from 'fs'
-import path from 'path'
 import { PiEventNormalizer } from './event-normalizer'
 import type { SessionLiveInputOptions } from '../types'
 import type { PiLaunchSpec, PiRpcClient, PiSessionEvent } from './types'
@@ -60,8 +59,7 @@ interface LiveInput {
 
 export class PiSession {
   private readonly normalizer: PiEventNormalizer
-  private readonly factory: PiClientFactory
-  private readonly systemPromptFile: string | null
+  private readonly sessionDir: string | null
   private readonly provider: string
   /** The id reported by `get_state`; set at start. */
   sessionId: string
@@ -110,14 +108,12 @@ export class PiSession {
 
   private constructor(
     sessionId: string,
-    factory: PiClientFactory,
-    systemPromptFile: string | null,
+    sessionDir: string | null,
     model: string,
     provider: string,
   ) {
     this.sessionId = sessionId
-    this.factory = factory
-    this.systemPromptFile = systemPromptFile
+    this.sessionDir = sessionDir
     this.provider = provider
     this.normalizer = new PiEventNormalizer({ sessionId, model, mcpServerNames: [] })
 
@@ -156,13 +152,12 @@ export class PiSession {
     const sessionId = (typeof sdkOptions.resume === 'string' && sdkOptions.resume) || randomUUID()
     const session = new PiSession(
       sessionId,
-      factory,
-      (sdkOptions.systemPromptFile as string | undefined) ?? null,
+      (sdkOptions.sessionDir as string | undefined) ?? null,
       model,
       provider,
     )
     session.client = client
-    await session.start(client)
+    await session.start(client, model)
     return session
   }
 
@@ -170,17 +165,29 @@ export class PiSession {
   // Lifecycle
   // --------------------------------------------------------------------------
 
-  private async start(client: PiRpcClient): Promise<void> {
+  private async start(client: PiRpcClient, model: string): Promise<void> {
     if (this.starting) return this.starting
-    this.starting = this.doStart(client)
+    this.starting = this.doStart(client, model)
     return this.starting
   }
 
-  private async doStart(client: PiRpcClient): Promise<void> {
+  private async doStart(client: PiRpcClient, model: string): Promise<void> {
     try {
       this.unsubscribe = client.onEvent((event) => this.onEvent(event))
-      this.unsubscribeExit = client.onExit((error) => this.notifyExit(error))
+      this.unsubscribeExit = client.onExit(error => {
+        if (this.closed) return
+        if (this.turnOpen || this.dispatching) {
+          const frames = this.turnOpen ? [] : this.normalizer.beginTurn()
+          this.turnOpen = false
+          this.pushFrames([...frames, ...this.normalizer.endTurn(error?.message || 'Pi stopped unexpectedly')])
+        }
+        this.notifyExit(error)
+        void this.close()
+      })
       const state = await client.getState()
+      if (this.sessionDir && (state.provider !== this.provider || state.model !== model)) {
+        throw new Error('Pi did not select the requested Halo provider and model')
+      }
       if (state.sessionId) {
         // The resumed session may carry pi's own id (e.g. a --session-id
         // reopen normalizes to the stored session's id) — report the real one.
@@ -199,7 +206,7 @@ export class PiSession {
       } catch (closeErr) {
         console.error('[pi][session] failed to stop the child after a failed start:', closeErr)
       }
-      this.cleanupSystemPromptFile()
+      this.cleanupSessionDir()
       throw err
     }
   }
@@ -300,7 +307,7 @@ export class PiSession {
     const client = this.client
     this.detachClient()
     try { await client?.close() } catch { /* best-effort */ }
-    this.cleanupSystemPromptFile()
+    this.cleanupSessionDir()
     this.notifyExit()
     this.wakeFrameWaiters()
   }
@@ -314,7 +321,7 @@ export class PiSession {
   async interrupt(): Promise<void> {
     const client = this.client
     if (!client || this.closed) return
-    if (!this.turnOpen) return
+    if (!this.turnOpen && !this.dispatching) return
     try {
       await client.abort()
     } catch (error) {
@@ -346,7 +353,7 @@ export class PiSession {
     this.dispatching = true
     client.prompt({ ...input, ...(steering ? { streamingBehavior: 'steer' as const } : {}) })
       .then(({ disposition }) => {
-        if (disposition === 'handled' && !steering) {
+        if (!this.closed && disposition === 'handled' && !steering) {
           // An extension consumed the input without starting a run — close the
           // turn immediately so the consumer is not left waiting for events
           // that will never arrive.
@@ -354,6 +361,7 @@ export class PiSession {
         }
       })
       .catch((error) => {
+        if (this.closed) return
         console.error(`[pi][session] prompt dispatch failed: session=${this.sessionId}`, error)
         if (!steering) {
           // A rejected idle prompt never opens a turn — settle an empty one
@@ -414,10 +422,10 @@ export class PiSession {
     for (const waiter of waiters) waiter()
   }
 
-  private cleanupSystemPromptFile(): void {
-    if (!this.systemPromptFile) return
+  private cleanupSessionDir(): void {
+    if (!this.sessionDir) return
     try {
-      rmSync(path.dirname(this.systemPromptFile), { recursive: true, force: true })
+      rmSync(this.sessionDir, { recursive: true, force: true })
     } catch {
       // Best-effort cleanup of a temp dir.
     }

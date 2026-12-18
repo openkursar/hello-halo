@@ -62,6 +62,8 @@ describe('pi transport failure contract', () => {
 
     await expect(pending).rejects.toThrow('EPIPE')
     expect(exitError).toBeDefined()
+    expect(client.isAlive()).toBe(false)
+    await expect(client.getState()).rejects.toThrow('not running')
 
     // The real child follows with its exit event; then close() settles.
     child.emit('exit', 1, null)

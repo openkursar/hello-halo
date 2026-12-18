@@ -21,7 +21,8 @@
  *   signal otherwise.
  */
 
-import { spawn, spawnSync, type ChildProcess } from 'child_process'
+import { spawn, type ChildProcess } from 'child_process'
+import { piCommand } from '../resolve'
 import { randomUUID } from 'crypto'
 import type { PiLaunchSpec, PiPromptDisposition, PiRpcClient, PiSessionEvent } from '../types'
 
@@ -70,7 +71,7 @@ class PiRpcConnection implements PiRpcClient {
   }
 
   isAlive(): boolean {
-    return !this.exited && !this.startFailed && this.child !== null
+    return !this.exitNotified && !this.exited && this.child !== null
   }
 
   onEvent(handler: (event: PiSessionEvent) => void): () => void {
@@ -83,10 +84,11 @@ class PiRpcConnection implements PiRpcClient {
     return () => this.exitHandlers.delete(handler)
   }
 
-  async getState(): Promise<{ sessionId: string; model?: string }> {
+  async getState(): Promise<{ sessionId: string; model?: string; provider?: string }> {
     const data = await this.command('get_state', {})
     return {
       sessionId: String(data?.sessionId ?? ''),
+      provider: data?.model?.provider,
       model: typeof data?.model === 'object' && data.model ? String(data.model.id ?? '') : undefined,
     }
   }
@@ -135,9 +137,9 @@ class PiRpcConnection implements PiRpcClient {
       for (const waiter of this.exitWaiters.splice(0)) waiter()
       return
     }
-    killProcessTree(child)
     await new Promise<void>((resolve) => {
       this.exitWaiters.push(resolve)
+      killProcessTree(child)
     })
   }
 
@@ -146,17 +148,14 @@ class PiRpcConnection implements PiRpcClient {
   // --------------------------------------------------------------------------
 
   private spawnChild(): void {
-    const command = this.launch.command
-    // npm's Windows shims are .cmd/.bat files, which spawn() cannot execute
-    // without a shell — a detected npm-global pi would otherwise read as broken.
-    const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(command)
+    const { command, args, windowsVerbatimArguments } = piCommand(this.launch.command, this.launch.args)
     // Own process group on POSIX so close() takes pi's bash/MCP grandchildren
     // down with it; Windows has no such groups, so taskkill walks the tree.
-    const child = spawn(command, this.launch.args, {
+    const child = spawn(command, args, {
       cwd: this.launch.cwd,
       env: this.launch.env,
       stdio: ['pipe', 'pipe', 'pipe'],
-      shell: useShell,
+      windowsVerbatimArguments,
       detached: process.platform !== 'win32',
       // Halo-owned launches never surface a background console on Windows.
       windowsHide: true,
@@ -251,7 +250,7 @@ class PiRpcConnection implements PiRpcClient {
 
   private command(command: string, params: Record<string, unknown>): Promise<any> {
     const child = this.child
-    if (this.exited || !child?.stdin) {
+    if (!this.isAlive() || !child?.stdin) {
       return Promise.reject(new Error('pi process is not running'))
     }
     const stdin = child.stdin
@@ -300,15 +299,17 @@ class PiRpcConnection implements PiRpcClient {
  */
 function killProcessTree(child: ChildProcess): void {
   if (process.platform === 'win32') {
-    if (child.pid) {
-      try {
-        spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true })
-      } catch {
-        try { child.kill('SIGKILL') } catch { /* already gone */ }
-      }
-    } else {
-      try { child.kill('SIGKILL') } catch { /* already gone */ }
+    const stop = () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
     }
+    if (!child.pid) return stop()
+    try {
+      const task = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        windowsHide: true, timeout: KILL_GRACE_MS, stdio: 'ignore',
+      })
+      task.once('error', stop)
+      task.once('close', code => { if (code !== 0) stop() })
+    } catch { stop() }
     return
   }
   if (child.pid) {

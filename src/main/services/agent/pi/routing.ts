@@ -8,7 +8,25 @@
  */
 
 /** Provider name pi is launched with; the loopback router speaks this dialect. */
-export const PI_PROVIDER = 'anthropic'
+export const PI_PROVIDER = 'halo-loopback'
+
+// Pi resolves endpoints from its model registry, even for the Anthropic API.
+// Register the selected Halo model without changing the user's models.json.
+export function routerExtension(model: string, baseUrl: string, limits: { contextWindow?: number; maxOutputTokens?: number }) {
+  const definition = {
+    name: 'Halo',
+    baseUrl,
+    api: 'anthropic-messages',
+    apiKey: '$HALO_PI_ROUTER_KEY',
+    models: [{
+      id: model, name: model, reasoning: false, input: ['text', 'image'],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: limits.contextWindow ?? 128000,
+      maxTokens: limits.maxOutputTokens ?? 8192,
+    }],
+  }
+  return `export default function (pi) { pi.registerProvider("${PI_PROVIDER}", ${JSON.stringify(definition)}) }`
+}
 
 /** Used when no source names a model at all. */
 export const PI_FALLBACK_MODEL = 'claude-sonnet-4-20250514'

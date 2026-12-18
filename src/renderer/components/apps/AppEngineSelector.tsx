@@ -66,10 +66,7 @@ export function AppEngineSelector({ app, onChange }: Props) {
   const defaultEngine = availability?.defaultEngine ?? availability?.activeEngine ?? 'halo'
   const chosen = app.userOverrides.engineId ?? defaultEngine
   const choices = listEngineChoices({ report: availability, remote: api.isRemoteMode(), saved: app.userOverrides.engineId })
-    // pi is the local owner's own coding engine: Halo-managed MCP tools
-    // (features.mcp false) silently disappear on it, and digital humans run
-    // on those tools — offering pi here would produce apps that half-work.
-    .filter(choice => choice.engineId !== 'pi')
+    .filter(choice => capabilities[choice.engineId]?.features.mcp !== false)
   const descriptor = capabilities[chosen]
   const unavailable = availability && !availability.engines.find(item => item.engineId === chosen)?.available
   const compatibility = getEngineSourceCompatibility(chosen, source)
@@ -126,7 +123,7 @@ export function AppEngineSelector({ app, onChange }: Props) {
       onChange={event => void change(event.target.value)}
       className="w-full min-w-0 rounded-lg border border-border bg-secondary px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
     >
-      <option value="" disabled={incompatibleLabel(defaultEngine) !== null}>{t('Default for new sessions')} · {labels[defaultEngine]}{incompatibleLabel(defaultEngine) ? ` · ${incompatibleLabel(defaultEngine)}` : ''}</option>
+      <option value="" disabled={capabilities[defaultEngine]?.features.mcp === false || incompatibleLabel(defaultEngine) !== null}>{t('Default for new sessions')} · {labels[defaultEngine]}{incompatibleLabel(defaultEngine) ? ` · ${incompatibleLabel(defaultEngine)}` : ''}</option>
       {choices.map(({ engineId, kind }) => {
         const incompatible = incompatibleLabel(engineId)
         return <option key={engineId} value={engineId} disabled={kind === 'unavailable' || incompatible !== null}>
@@ -139,7 +136,8 @@ export function AppEngineSelector({ app, onChange }: Props) {
     {saving && <p role="status" className="text-xs text-muted-foreground">{t('Saving…')}</p>}
     {unavailable && <AppEngineUnavailableNotice engineId={chosen} label={labels[chosen]} />}
     {!compatibility.compatible && <p role="alert" className="text-xs text-destructive">{compatibility.code === 'codex-unsupported-group' ? t('Codex cannot use a load-balancing group. Choose a single model account or another engine.') : t(compatibility.message)}</p>}
-    {restrictedTeamSupport && <p className="flex items-start gap-1.5 text-xs text-halo-warning"><AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span>{t('This engine cannot enforce all team and guest permissions. Requests requiring those protections will be refused; permissions will not be relaxed.')}</span></p>}
+    {descriptor?.features.mcp === false && <p role="alert" className="text-xs text-halo-warning">{t('Digital humans require Halo tools. Choose an engine with MCP support.')}</p>}
+    {descriptor?.features.mcp !== false && restrictedTeamSupport && <p className="flex items-start gap-1.5 text-xs text-halo-warning"><AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span>{t('This engine cannot enforce all team and guest permissions. Requests requiring those protections will be refused; permissions will not be relaxed.')}</span></p>}
     {!app.userOverrides.engineId && <p className="text-xs text-muted-foreground">{t('Existing conversations keep their engine. The default applies when a new conversation or task starts.')}</p>}
     {error && <div role="alert" className="space-y-1 text-xs text-destructive"><p>{error}</p>{!availability && <button type="button" className="rounded underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary" disabled={loading} onClick={() => void load()}>{t('Try again')}</button>}</div>}
     {DialogComponent}

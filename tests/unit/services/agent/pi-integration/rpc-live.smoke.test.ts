@@ -1,53 +1,81 @@
-/**
- * LIVE smoke test — drives the real local pi binary through the real transport
- * (PiRpcClient over stdio) and the real PiSession turn machinery. Gated behind
- * PI_LIVE=1 so CI/hermetic runs never touch the machine's pi install.
- */
-import { describe, expect, it } from 'vitest'
-import { PiSession } from '../../../../../src/main/services/agent/pi/session-adapter'
-import { createPiRpcClient } from '../../../../../src/main/services/agent/pi/transport'
-import { resolvePiExecutable } from '../../../../../src/main/services/agent/pi/resolve'
+/** Real Pi and Halo router, isolated profile and a scripted local model. */
+import { describe, expect, it, vi } from 'vitest'
+import { createServer } from 'node:http'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { checkPiInstallation, findPiInstallations } from '../../../../../src/main/services/agent/pi/resolve'
 
-const LIVE = process.env.PI_LIVE === '1'
+const config = vi.hoisted(() => ({ agent: {} as Record<string, unknown> }))
+vi.mock('../../../../../src/main/foundation/config.service', async importOriginal => ({
+  ...await importOriginal<object>(), getConfig: () => config,
+}))
 
-describe.skipIf(!LIVE)('pi adapter — live RPC smoke (real local pi)', () => {
-  it('runs a full turn: prompt → stream events → agent_settled → result frame', async () => {
-    const executable = resolvePiExecutable()
-    expect(executable).toBeTruthy()
-
-    const session = await PiSession.create({
-      cwd: process.cwd(),
-      command: executable!,
-      // No --provider/--model: the user's own pi default model and login apply,
-      // which is exactly the production "use the local install" experience.
-      args: ['--mode', 'rpc', '--thinking', 'off', '--approve'],
-      env: { ...process.env } as Record<string, string>,
-      clientFactory: (launch: any) => createPiRpcClient({ launch }),
+describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
+  it('routes a custom Halo model through the real router and streams one result', async () => {
+    const [command] = await findPiInstallations()
+    expect(command).toBeTruthy()
+    config.agent.piRuntime = await checkPiInstallation(command)
+    expect(config.agent.piRuntime).toBeTruthy()
+    const { createPiSdkModule } = await import('../../../../../src/main/services/agent/pi')
+    const { stopOpenAICompatRouter } = await import('../../../../../src/main/openai-compat-router')
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-live-'))
+    writeFileSync(path.join(root, 'sample.txt'), 'PONG')
+    const requests: { model: string; authorized: boolean }[] = []
+    const server = createServer(async (request, response) => {
+      let body = ''
+      for await (const chunk of request) body += chunk
+      const { model } = JSON.parse(body)
+      requests.push({ model, authorized: request.headers.authorization === 'Bearer local-fixture' })
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      const call = { index: 0, id: 'call_1', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: 'sample.txt' }) } }
+      for (const choice of requests.length === 1 ? [
+        { delta: { role: 'assistant', tool_calls: [call] }, finish_reason: null },
+        { delta: {}, finish_reason: 'tool_calls' },
+      ] : [
+        { delta: { role: 'assistant', content: 'PONG' }, finish_reason: null },
+        { delta: {}, finish_reason: 'stop' },
+      ]) {
+        response.write('data: ' + JSON.stringify({ id: 'local', model, choices: [{ index: 0, ...choice }] }) + '\n\n')
+      }
+      response.end('data: [DONE]\n\n')
     })
-
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    let session
     try {
-      const collected: any[] = []
-      const reading = (async () => {
-        for await (const frame of session.stream()) {
-          collected.push(frame)
-          if (frame?.type === 'result') break
-        }
-      })()
-
-      session.send('Reply with exactly the token PONG and nothing else.')
-      await reading
-
-      expect(collected[0]).toMatchObject({ type: 'system', subtype: 'init' })
-      const streamedText = collected
-        .filter((f) => f.event?.type === 'content_block_delta')
-        .map((f) => f.event.delta?.text ?? '')
-        .join('')
-      const result = collected.at(-1)
-      expect(result).toMatchObject({ type: 'result', subtype: 'success', is_error: false })
-      expect((result.result + streamedText).toUpperCase()).toContain('PONG')
-      expect(result.usage?.output_tokens ?? streamedText.length).toBeGreaterThan(0)
+      if (!address || typeof address === 'string') throw new Error('Local model did not start')
+      vi.stubEnv('PI_CODING_AGENT_DIR', path.join(root, 'agent'))
+      vi.stubEnv('PI_SKIP_VERSION_CHECK', '1')
+      vi.stubEnv('ANTHROPIC_API_KEY', 'ambient-fixture')
+      session = await createPiSdkModule().createSession({
+        cwd: root,
+        apiCredentials: {
+          baseUrl: `http://127.0.0.1:${address.port}/v1/chat/completions`,
+          apiKey: 'local-fixture', model: 'custom-halo-model', apiType: 'chat_completions',
+        },
+      })
+      session.send('Read sample.txt and return its contents.')
+      const frames = []
+      for await (const frame of session.stream()) frames.push(frame)
+      expect(requests).toEqual(Array(2).fill({ model: 'custom-halo-model', authorized: true }))
+      const blocks = frames.flatMap(frame => frame.message?.content ?? [])
+      const calls = blocks.filter(block => block.type === 'tool_use')
+      expect(calls).toMatchObject([{ name: 'Read', input: { path: 'sample.txt' } }])
+      expect(blocks.filter(block => block.type === 'tool_result')).toMatchObject([
+        { tool_use_id: calls[0].id, content: expect.stringContaining('PONG'), is_error: false },
+      ])
+      expect(frames[0]).toMatchObject({ type: 'system', subtype: 'init' })
+      expect(frames.filter(frame => frame.event?.type === 'content_block_delta')
+        .map(frame => frame.event.delta.text).join('')).toBe('PONG')
+      expect(frames.at(-1)).toMatchObject({ type: 'result', subtype: 'success', is_error: false })
     } finally {
-      await session.close()
+      await session?.close()
+      await stopOpenAICompatRouter()
+      server.closeAllConnections()
+      server.close()
+      vi.unstubAllEnvs()
+      rmSync(root, { recursive: true, force: true })
     }
   }, 60_000)
 })

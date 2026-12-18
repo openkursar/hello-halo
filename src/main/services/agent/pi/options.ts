@@ -1,21 +1,7 @@
-/**
- * Resolve Halo's SDK options into what the pi child process needs to launch.
- *
- * The explicit resolve step the other adapter sessions also have
- * (`dsh/options.ts`, `codex/options.ts`): credentials are captured in the
- * supplied SDK options; only process paths are read here. The session adapter
- * and normalizer stay free of global state and testable without a subprocess.
- *
- * pi is the user's own install running against the loopback router, exactly
- * like the Claude Code CLI: the router is the only code that turns a source
- * descriptor into a request, so the child gets `ANTHROPIC_BASE_URL` pointed at
- * it and the descriptor encoded as the key. pi's Anthropic provider honors
- * those variables, and the user's own pi configuration (agent dir, skills,
- * MCP servers) keeps working because the child inherits the user's environment
- * and home directory.
- */
-
-import { mkdtempSync, writeFileSync } from 'fs'
+/** Build one session's Pi launch spec without modifying the user's Pi profile. */
+import { getConfig } from '../../../foundation/config.service'
+import { clampModelRuntimeLimits } from '../../../../shared/constants/model-runtime-limits'
+import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
 import type { EffectiveReasoning } from '@hello-halo/agent-sdk/collaboration'
@@ -24,21 +10,16 @@ import { isReasoningEffortLevel } from '../../../../shared/constants/reasoning-e
 import { credentialsToBackendConfig } from '../helpers'
 import { getCleanUserEnv, getSdkApiCredentials } from '../sdk-config'
 import { hostSystemPromptText } from '../system-prompt'
-import { resolvePiExecutable } from './resolve'
-import { PI_PROVIDER, resolvePiModel } from './routing'
+import { selectedPiExecutable } from './resolve'
+import { PI_PROVIDER, resolvePiModel, routerExtension } from './routing'
 import type { PiLaunchSpec } from './types'
 
 export interface PiResolvedOptions {
   launch: PiLaunchSpec
   model: string
   provider: string
-  /**
-   * Temp file holding Halo's engine-neutral system-prompt append, passed via
-   * `--append-system-prompt <file>` (a path reads the file's contents, which
-   * sidesteps OS argument-length limits). Owned by the PiSession that consumes
-   * these options — deleted when the session closes.
-   */
-  systemPromptFile: string | null
+  /** Private directory containing the provider extension and optional prompt. */
+  sessionDir: string
 }
 
 export async function resolvePiOptions(
@@ -47,11 +28,9 @@ export async function resolvePiOptions(
   const credentials = getSdkApiCredentials(sdkOptions)
   const workDir = sdkOptions.cwd || process.cwd()
 
-  const executable = resolvePiExecutable()
+  const executable = await selectedPiExecutable(getConfig().agent?.piRuntime)
   if (!executable) {
-    throw new Error(
-      'pi executable not found. Install pi (https://pi.dev) or set HALO_PI_PATH to its binary.'
-    )
+    throw new Error('Reconnect the local Pi installation in Settings.')
   }
 
   const { model, fellBack } = resolvePiModel(sdkOptions.model, credentials.model)
@@ -80,56 +59,37 @@ export async function resolvePiOptions(
   }
   const apiKey = encodeBackendConfig(backend)
 
-  // Halo's layer for engines that write their own guidance: identity and
-  // product context, nothing that names a tool (see system-prompt.ts). pi
-  // reads the append from a file, which keeps multi-KB prompts inside OS
-  // argument limits on every platform.
-  const appendText = hostSystemPromptText(sdkOptions.systemPrompt)
-  let systemPromptFile: string | null = null
-  if (appendText) {
-    const dir = mkdtempSync(path.join(tmpdir(), 'halo-pi-'))
-    systemPromptFile = path.join(dir, 'append-system-prompt.md')
-    writeFileSync(systemPromptFile, appendText, 'utf-8')
-  }
-
-  // The child must see the user's own environment — HOME (pi's agent dir with
-  // its login and settings) and PATH (the tools pi's bash discovers) are the
-  // point of driving the user's install — but never ambient AI credentials:
-  // start from the cleaned user env (AI SDK and self-API variables stripped,
-  // exactly what the other engine subprocesses get) and set only the router
-  // variables. An inherited ANTHROPIC_* value would bypass the loopback router
-  // and lose the descriptor, model routing and the encoded key.
   const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(getCleanUserEnv())) {
     if (value !== undefined) env[key] = value
   }
-  env.ANTHROPIC_BASE_URL = router.baseUrl
-  env.ANTHROPIC_API_KEY = apiKey
+  env.HALO_PI_ROUTER_KEY = apiKey
 
-  const args = [
-    '--mode', 'rpc',
-    '--provider', PI_PROVIDER,
-    '--model', model,
-    // Reasoning depth is the router's job (the picked level rides in the
-    // encoded descriptor); a second effort layer on the engine would
-    // double-apply it.
-    '--thinking', 'off',
-    // Trust project-local files for this run: pi loads the working directory's
-    // AGENTS.md / .pi configuration without an interactive trust prompt, which
-    // a headless RPC child could never answer.
-    '--approve',
-  ]
-  if (systemPromptFile) args.push('--append-system-prompt', systemPromptFile)
-
-  // A replayed Halo session id reopens the stored pi session with that id,
-  // creating it when unknown — the same resume contract the CC engine has.
-  const resume = typeof sdkOptions.resume === 'string' ? sdkOptions.resume : ''
-  if (resume) args.push('--session-id', resume)
-
-  return {
-    launch: { command: executable, args, env, cwd: workDir },
-    model,
-    provider: PI_PROVIDER,
-    systemPromptFile,
+  const appendText = hostSystemPromptText(sdkOptions.systemPrompt)
+  const sessionDir = mkdtempSync(path.join(tmpdir(), 'halo-pi-'))
+  try {
+    const extension = path.join(sessionDir, 'provider.mjs')
+    const limits = clampModelRuntimeLimits(credentials.capabilities)
+    writeFileSync(extension, routerExtension(model, router.baseUrl, limits))
+    const args = [
+      '--mode', 'rpc', '--extension', extension,
+      '--provider', PI_PROVIDER, '--model', model,
+      '--thinking', 'off', '--approve',
+    ]
+    if (appendText) {
+      const prompt = path.join(sessionDir, 'append-system-prompt.md')
+      writeFileSync(prompt, appendText)
+      args.push('--append-system-prompt', prompt)
+    }
+    if (typeof sdkOptions.resume === 'string' && sdkOptions.resume) args.push('--session-id', sdkOptions.resume)
+    return {
+      launch: { command: executable, args, env, cwd: workDir },
+      model,
+      provider: PI_PROVIDER,
+      sessionDir,
+    }
+  } catch (error) {
+    rmSync(sessionDir, { recursive: true, force: true })
+    throw error
   }
 }

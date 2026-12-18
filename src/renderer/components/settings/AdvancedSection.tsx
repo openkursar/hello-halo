@@ -9,6 +9,7 @@ import { useTranslation } from '../../i18n'
 import { api } from '../../api'
 import type { EngineAvailabilityReport, EngineId, HaloConfig } from '../../types'
 import { CLIConfigSection } from './CLIConfigSection'
+import { LocalEnginePanel } from './LocalEnginePanel'
 import { RuntimeSection } from './external-runtime/RuntimeSection'
 import type { RuntimeId } from '../../../shared/types/external-runtime'
 import { Switch, switchRowHover } from '../ui/Switch'
@@ -18,7 +19,7 @@ import { useAppStore } from '../../stores/app.store'
 import { DEFAULT_DISABLED_TOOLS } from '../../../shared/constants/disabled-tools'
 import { DEFAULT_MAX_TURNS } from '../../../shared/constants/agent-limits'
 import { hasExplicitCcSelection } from '../../../shared/types/cc-runtime'
-import { ENGINE_IDS } from '../../../shared/types/engine'
+import { ENGINE_IDS, requiresLocalInstallation } from '../../../shared/types/engine'
 import {
   DEFAULT_MAX_RESIDENT_SESSIONS,
   MAX_MAX_RESIDENT_SESSIONS,
@@ -170,11 +171,11 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
     const focus = useAppStore.getState().settingsFocus
     return focus === 'codex' ? 'codex' : focus === 'claude-code' ? 'anthropic' : null
   })
-  const [runtimeOpen, setRuntimeOpen] = useState<RuntimeId | null>(() => focusedRuntime
-    ?? (configuredEngine === 'anthropic' || configuredEngine === 'codex' ? configuredEngine : null))
+  const [runtimeOpen, setRuntimeOpen] = useState<EngineId | null>(() => focusedRuntime
+    ?? (requiresLocalInstallation(configuredEngine) ? configuredEngine : null))
   const engineChoice = useRef(0)
   const runtimePanelId = useId()
-  const runtimeDisclosure = useRef<Partial<Record<RuntimeId, HTMLButtonElement | null>>>({})
+  const runtimeDisclosure = useRef<Partial<Record<EngineId, HTMLButtonElement | null>>>({})
   const engineCards = useRef<Partial<Record<EngineId, HTMLDivElement | null>>>({})
   const pendingReveal = useRef(focusedRuntime)
 
@@ -233,7 +234,7 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
     },
     pi: {
       title: t('Pi'),
-      description: t('Runs the pi agent (pi.dev) installed on this computer — Halo finds your local install and drives it directly, using your own pi login, skills and configuration. Best used with Claude models. Experimental.'),
+      description: t('Connect Pi (pi.dev) for your own coding on this computer. Pi uses your local skills and project settings with the model account selected in Halo. Experimental.'),
     },
   }
 
@@ -257,7 +258,8 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
   const handleSdkEngineChange = async (engine: EngineId) => {
     setEngineError(null)
     const external = engine === 'anthropic' || engine === 'codex'
-    setRuntimeOpen(external ? engine : null)
+    setRuntimeOpen(requiresLocalInstallation(engine) ? engine : null)
+    if (engine === 'pi' && (!engineAvailability || !isEngineAvailable(engine))) return
     const choice = ++engineChoice.current
     if (external) {
       try {
@@ -308,7 +310,7 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
     }
   }
 
-  const handleRuntimeReady = async (runtimeId: RuntimeId) => {
+  const handleRuntimeReady = async (runtimeId: EngineId) => {
     const choice = engineChoice.current
     const availability = await api.getEngineAvailability()
     const settings = await api.getConfig({ snapshot: true })
@@ -474,11 +476,11 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
 
           <div className="space-y-2">
             {ENGINE_ORDER.map(engineId => {
-              if (!localRuntimeSetup && (engineId === 'anthropic' || engineId === 'codex')) return null
+              if (!localRuntimeSetup && requiresLocalInstallation(engineId)) return null
               const copy = ENGINE_COPY[engineId]
               // The active engine stays selectable even if its runtime went
               // missing, so the user is never locked out of their own setting.
-              const external = engineId === 'anthropic' || engineId === 'codex'
+              const external = requiresLocalInstallation(engineId)
               const available = external || isEngineAvailable(engineId) || sdkEngine === engineId
               return (
                 <div
@@ -510,11 +512,16 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
                         {!available && engineUnavailableReason(engineId) && <p className="mt-1 text-xs text-muted-foreground">{engineUnavailableReason(engineId)}</p>}
                       </div>
                     </label>
-                    {external && <button ref={element => { runtimeDisclosure.current[engineId] = element }} type="button" aria-label={engineId === 'codex' ? t('Set up Codex') : t('Set up Claude Code')} aria-expanded={runtimeOpen === engineId} aria-controls={`${runtimePanelId}-${engineId}`} onClick={() => setRuntimeOpen(open => open === engineId ? null : engineId)} className="m-2 shrink-0 rounded p-2 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
+                    {external && <button ref={element => { runtimeDisclosure.current[engineId] = element }} type="button" aria-label={engineId === 'pi' ? t('Set up Pi') : engineId === 'codex' ? t('Set up Codex') : t('Set up Claude Code')} aria-expanded={runtimeOpen === engineId} aria-controls={`${runtimePanelId}-${engineId}`} onClick={() => setRuntimeOpen(open => open === engineId ? null : engineId)} className="m-2 shrink-0 rounded p-2 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
                       {runtimeOpen === engineId ? <ChevronDown aria-hidden="true" className="h-4 w-4" /> : <ChevronRight aria-hidden="true" className="h-4 w-4" />}
                     </button>}
                   </div>
-                  {external && runtimeOpen === engineId && <RuntimeSection key={engineId} runtimeId={engineId} id={`${runtimePanelId}-${engineId}`} onUse={() => handleRuntimeReady(engineId)} onClose={() => { setRuntimeOpen(null); runtimeDisclosure.current[engineId]?.focus() }} configured={isEngineAvailable(engineId)} onReady={() => revealFocusedCard(engineId)} />}
+                  {engineId === 'pi' && runtimeOpen === engineId && <LocalEnginePanel
+                    id={`${runtimePanelId}-pi`} selected={config?.agent?.piRuntime}
+                    available={engineAvailability?.engines.find(item => item.engineId === engineId)?.available}
+                    onConnected={() => handleRuntimeReady(engineId)}
+                  />}
+                  {external && engineId !== 'pi' && runtimeOpen === engineId && <RuntimeSection key={engineId} runtimeId={engineId} id={`${runtimePanelId}-${engineId}`} onUse={() => handleRuntimeReady(engineId)} onClose={() => { setRuntimeOpen(null); runtimeDisclosure.current[engineId]?.focus() }} configured={isEngineAvailable(engineId)} onReady={() => revealFocusedCard(engineId)} />}
                 </div>
               )
             })}

@@ -175,6 +175,19 @@ describe('PiEventNormalizer — turn framing', () => {
     expect(result).toMatchObject({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn' })
   })
 
+  it('reports a terminal provider failure but clears it on a successful retry', () => {
+    const failed = { type: 'turn_end', message: { role: 'assistant', stopReason: 'error', errorMessage: 'Overloaded' } }
+    const n = createNormalizer()
+    n.beginTurn()
+    n.handle(failed)
+    expect(n.endTurn().at(-1)).toMatchObject({ is_error: true, result: 'Overloaded' })
+    n.beginTurn()
+    n.handle(failed)
+    n.handle({ type: 'turn_start' })
+    n.handle({ type: 'turn_end', message: { role: 'assistant', stopReason: 'stop', content: 'Recovered' } })
+    expect(n.endTurn().at(-1)).toMatchObject({ is_error: false, result: 'Recovered' })
+  })
+
   it('maps a stream error to an error result', () => {
     const n = createNormalizer()
     n.beginTurn()

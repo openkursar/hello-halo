@@ -162,6 +162,7 @@ export interface AgentConfig {
   maxTurns: number;         // Maximum tool call turns per message
   sdkEngine?: 'anthropic' | 'halo' | 'codex' | 'dsh' | 'pi';
   ccRuntime?: CcRuntimeConfig;
+  piRuntime?: import('../../shared/types/engine').LocalEngineInstallation
   codexRuntime?: RuntimeConfig;
   configDirMode?: 'halo' | 'cc' | 'custom';  // Claude CLI config directory mode
   customConfigDir?: string;  // Custom config dir path (when configDirMode === 'custom')

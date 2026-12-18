@@ -38,7 +38,7 @@ export interface PiSessionEvent {
  */
 export interface PiRpcClient {
   /** Current session id, from `get_state`. Available once the process answered. */
-  getState(): Promise<{ sessionId: string; model?: string }>
+  getState(): Promise<{ sessionId: string; model?: string; provider?: string }>
   /**
    * Send a user prompt. `streamingBehavior` selects pi's steer (delivered
    * before the next model call of the running turn) or follow-up (delivered

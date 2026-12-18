@@ -17,7 +17,6 @@ import { PI_CAPABILITIES } from './capabilities'
 import { resolvePiOptions } from './options'
 import { createPiRpcClient } from './transport'
 import { rmSync } from 'fs'
-import path from 'path'
 import type { PiSdkModule } from './types'
 
 setPiClientFactory((launch) => createPiRpcClient({ launch }))
@@ -54,11 +53,11 @@ async function createSession(options: Record<string, any>): Promise<PiSession> {
       cwd: resolved.launch.cwd,
       model: resolved.model,
       provider: resolved.provider,
-      systemPromptFile: resolved.systemPromptFile,
+      sessionDir: resolved.sessionDir,
     })
   } catch (err) {
-    // The session owns the file once created; on failure only this scope can.
-    resolved.systemPromptFile && rmSync(path.dirname(resolved.systemPromptFile), { recursive: true, force: true })
+    // A synchronous factory failure leaves the directory with the caller.
+    rmSync(resolved.sessionDir, { recursive: true, force: true })
     throw err
   }
 }

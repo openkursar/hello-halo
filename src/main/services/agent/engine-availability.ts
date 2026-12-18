@@ -9,9 +9,10 @@ import { createHash } from 'crypto'
 import { existsSync, readFileSync } from 'fs'
 import path from 'path'
 import { app } from 'electron'
-import { ENGINE_IDS, type EngineId } from '../../../shared/types/engine'
+import { ENGINE_IDS, requiresLocalInstallation, type LocalEngineInstallation, type EngineId } from '../../../shared/types/engine'
 import { hasExplicitCcSelection } from '../../../shared/types/cc-runtime'
-import { getConfig } from '../../foundation/config.service'
+import { DEFAULT_MAX_TURNS } from '../../../shared/constants/agent-limits'
+import { getConfig, saveConfig } from '../../foundation/config.service'
 
 export interface EngineAvailability {
   engineId: EngineId
@@ -51,7 +52,7 @@ export async function getEngineAvailability(
   // External installations can change while running; pi is the user's own
   // install like CC/Codex, so its probe re-runs instead of being cached for
   // the process lifetime. Bundled engines stay cached.
-  const fresh = engineIds.filter(id => id === 'anthropic' || id === 'codex' || id === 'pi' || !probes.has(id))
+  const fresh = engineIds.filter(id => requiresLocalInstallation(id) || !probes.has(id))
   for (const engineId of fresh) probes.set(engineId,
     (engineId === 'codex' || engineId === 'anthropic') && engineIds.length > 1 ? readExternalStatus(engineId) : probeEngine(engineId))
 
@@ -210,37 +211,33 @@ async function probeDsh(): Promise<EngineAvailability> {
   }
 }
 
-/**
- * pi is the user's own local install, so the probe is a filesystem scan for
- * the executable plus a `pi --version` run — the same shape as the dsh
- * interpreter probe, and deliberately not a package check (nothing ships in
- * the build). The scan mirrors what `pi/resolve.ts` does at launch so
- * Settings and the session adapter can never disagree about what counts as
- * installed.
- */
+/** Scan only on an explicit desktop action. Selection never changes the default engine. */
+export async function scanLocalEngine(): Promise<string[]> {
+  const { findPiInstallations } = await import('./pi/resolve')
+  return findPiInstallations()
+}
+
+let selectionRevision = 0
+
+export async function connectLocalEngine(executable: string): Promise<LocalEngineInstallation> {
+  const revision = ++selectionRevision
+  const { checkPiInstallation } = await import('./pi/resolve')
+  const selected = await checkPiInstallation(executable)
+  if (!selected || revision !== selectionRevision) throw new Error('Installation could not be verified')
+  const agent = getConfig().agent
+  saveConfig({ agent: { maxTurns: DEFAULT_MAX_TURNS, ...agent, piRuntime: selected } })
+  return selected
+}
+
 async function probePi(): Promise<EngineAvailability> {
-  const absent = (reason: string): EngineAvailability =>
-    ({ engineId: 'pi', available: false, version: '', fingerprint: '', reason })
-
-  let resolver: typeof import('./pi/resolve')
-  try {
-    resolver = await import('./pi/resolve')
-  } catch (error) {
-    console.warn('[SDK] pi availability probe failed:', (error as Error).message)
-    return absent('the pi adapter failed to load')
+  const absent = { engineId: 'pi', available: false, version: '', fingerprint: '' } as const
+  const selected = getConfig().agent?.piRuntime
+  if (!selected) return { ...absent, reason: 'Connect a local Pi installation in Settings' }
+  const { selectedPiExecutable } = await import('./pi/resolve')
+  if (!await selectedPiExecutable(selected)) {
+    return { ...absent, reason: 'The selected Pi installation changed or moved. Reconnect it in Settings.' }
   }
-
-  const executable = resolver.resolvePiExecutable()
-  if (!executable) {
-    return absent('no pi installation found — install pi (https://pi.dev) or set HALO_PI_PATH to its binary')
-  }
-
-  const version = await resolver.probePiVersion(executable)
-  if (!version) {
-    return absent(`pi was found at ${executable} but pi --version failed — the install looks broken`)
-  }
-
-  return { engineId: 'pi', available: true, version, fingerprint: '' }
+  return { engineId: 'pi', available: true, version: selected.version, fingerprint: '' }
 }
 
 // ============================================

@@ -820,6 +820,7 @@ interface HaloConfig {
     /** Default that legacy sessions used before the first live default-engine change. */
     legacySdkEngine?: 'anthropic' | 'halo' | 'codex' | 'dsh' | 'pi'
     ccRuntime?: CcRuntimeConfig
+    piRuntime?: import('../../shared/types/engine').LocalEngineInstallation
     codexRuntime?: RuntimeConfig
     /** Enable Digital Humans MCP tools (automation app management) */
     enableDigitalHumans?: boolean

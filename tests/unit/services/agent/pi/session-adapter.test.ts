@@ -271,6 +271,17 @@ describe('PiSession — lifecycle', () => {
     expect(exits).toHaveLength(1)
   })
 
+  it('settles the open stream when the child exits between events', async () => {
+    const { session, client } = await createSession()
+    const reading = collectTurn(session)
+    session.send('hello')
+    client.emit({ type: 'agent_start' }, { type: 'turn_start' })
+    client.crash()
+    const frames = await reading
+    expect(frames.filter(frame => frame.type === 'result')).toMatchObject([{ is_error: true }])
+    expect(session.hasPendingInput()).toBe(false)
+  })
+
   it('a crash is announced through onExit', async () => {
     const { session, client } = await createSession()
     const exits: string[] = []

@@ -9,5 +9,4 @@
 
 export { createPiSdkModule } from './module'
 export { PI_CAPABILITIES } from './capabilities'
-export { resolvePiExecutable } from './resolve'
 export type { PiSdkModule } from './types'

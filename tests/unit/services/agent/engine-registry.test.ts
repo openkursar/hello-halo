@@ -25,6 +25,7 @@ vi.mock('@hello-halo/agent-sdk/worker', () => ({}))
 vi.mock('../../../../src/main/services/agent/halo', () => ({ createHaloSdkModule: () => state.factories.get('halo')!() }))
 vi.mock('../../../../src/main/services/agent/cc', () => ({ createCcSdkModule: () => state.factories.get('anthropic')!() }))
 vi.mock('../../../../src/main/services/agent/codex', () => ({ createCodexSdkModule: () => state.factories.get('codex')!() }))
+vi.mock('../../../../src/main/services/agent/pi', () => ({ createPiSdkModule: () => state.factories.get('pi')!() }))
 vi.mock('../../../../src/main/services/agent/dsh', () => ({ createDshSdkModule: () => state.factories.get('dsh')!() }))
 
 function deferred() {
@@ -64,7 +65,7 @@ beforeEach(async () => {
   state.modules.clear()
   state.unavailable.clear()
   state.probed = []
-  for (const id of ['halo', 'anthropic', 'codex', 'dsh']) state.factories.set(id, () => makeModule(id))
+  for (const id of ['halo', 'anthropic', 'codex', 'dsh', 'pi']) state.factories.set(id, () => makeModule(id))
   sdk = await import('../../../../src/main/services/agent/resolved-sdk')
 })
 afterEach(async () => { await sdk.closeSdkRuntime() })
@@ -206,17 +207,17 @@ describe('session-owned engine registry', () => {
     second.close(); await second.flush()
   })
 
-  it('refuses an unavailable explicit CC default and recovers its installation without restart', async () => {
-    state.configured = 'anthropic'
-    state.unavailable.add('anthropic')
+  it.each(['anthropic', 'pi'] as const)('refuses an unavailable explicit %s default and recovers without restart', async id => {
+    state.configured = id
+    state.unavailable.add(id)
     await sdk.initSdk()
     expect(sdk.getActiveEngine()).toBeNull()
     await expect(sdk.resolveDefaultEngine()).rejects.toMatchObject({ code: 'ENGINE_UNAVAILABLE' })
-    expect(state.probed.every(engine => engine === 'anthropic')).toBe(true)
-    await expect(sdk.createSession({ engineId: 'anthropic' })).rejects.toMatchObject({ code: 'ENGINE_UNAVAILABLE', engineId: 'anthropic' })
-    state.unavailable.delete('anthropic')
-    expect(await sdk.resolveDefaultEngine()).toBe('anthropic')
-    expect(sdk.getStartupEngine()).toBe('anthropic')
+    expect(state.probed.every(engine => engine === id)).toBe(true)
+    await expect(sdk.createSession({ engineId: id })).rejects.toMatchObject({ code: 'ENGINE_UNAVAILABLE', engineId: id })
+    state.unavailable.delete(id)
+    expect(await sdk.resolveDefaultEngine()).toBe(id)
+    expect(sdk.getStartupEngine()).toBe(id)
   })
 
   it('releases failed creation without closing another engine', async () => {
