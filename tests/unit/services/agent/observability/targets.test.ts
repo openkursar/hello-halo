@@ -266,3 +266,75 @@ describe('retained-bytes bound', () => {
     await Promise.all([first, ...fillers])
   }, 20_000)
 })
+
+describe('retained-size accounting', () => {
+  const sizedTrace = (id: string, chars: number) => makeTrace({ id, name: id, generations: [], toolCalls: [], input: 'q'.repeat(chars) })
+
+  it('counts bytes on admission, through a failed retry, and releases on sync', async () => {
+    let firstGate: (() => void) | null = null
+    let status = 500
+    const fetchMock = vi.fn().mockImplementation(async () => {
+      if (!firstGate) await new Promise<void>(r => { firstGate = r }) // hold only the first attempt
+      return new Response('', { status })
+    })
+    const exporter = new LangsmithExporter({ baseUrl: 'http://ls', publicKey: 'p', secretKey: 's' }, fetchMock)
+    const trace = sizedTrace('a', 10_000)
+    // Same preparation the exporter performs internally (its prepare hook).
+    const prepared = preparePayload(trace, 'generic')
+    const expected = Buffer.byteLength(JSON.stringify(trace), 'utf8') + Buffer.byteLength(JSON.stringify(prepared), 'utf8')
+
+    const first = exporter.export(trace)
+    await new Promise(r => setTimeout(r, 5)) // in flight, held
+    expect(exporter.retainedSize()).toBe(expected) // admission counts the in-flight head
+    firstGate!() // fails (500) and stays queued for retry — bytes still counted
+    await first
+    expect(exporter.retainedSize()).toBe(expected)
+
+    status = 200
+    const second = exporter.export(sizedTrace('b', 100)) // triggers the retry of 'a' (now ungated)
+    await second
+    expect(exporter.retainedSize()).toBeLessThan(expected) // 'a' synced and released
+    await exporter.dispose()
+    expect(exporter.retainedSize()).toBe(0)
+  })
+
+  it('an entry larger than the whole budget is admitted alone with accounted bytes', async () => {
+    let gateRelease!: () => void
+    const held = new Promise<void>(r => { gateRelease = r })
+    const fetchMock = vi.fn().mockImplementation(async () => { await held; return new Response('', { status: 200 }) })
+    const exporter = new LangsmithExporter({ baseUrl: 'http://ls', publicKey: 'p', secretKey: 's' }, fetchMock)
+    const big = sizedTrace('big', 1024)
+    const huge = sizedTrace('huge', 70 * 1024 * 1024)
+    const first = exporter.export(big)
+    await new Promise(r => setTimeout(r, 5)) // 'big' held in flight
+    const second = exporter.export(huge) // evicts 'big', admitted alone over the budget
+    expect(exporter.retainedSize()).toBeGreaterThan(64 * 1024 * 1024)
+    await new Promise(r => setTimeout(r, 5))
+    gateRelease() // let the huge attempt finish
+    await Promise.all([first, second])
+    await new Promise(r => setTimeout(r, 5))
+    await exporter.dispose()
+    expect(exporter.retainedSize()).toBe(0)
+  })
+})
+
+describe('shutdown with a stalled receiver', () => {
+  it('unrelated teardown is not delayed behind the flush (bounded race)', async () => {
+    let release!: () => void
+    const held = new Promise<void>(r => { release = r })
+    const fetchMock = vi.fn().mockImplementation(async () => { await held; return new Response('', { status: 200 }) })
+    const exporter = new LangsmithExporter({ baseUrl: 'http://ls', publicKey: 'p', secretKey: 's' }, fetchMock)
+    const pending = exporter.export(makeTrace({ id: 'stalled', name: 'stalled' }))
+    await new Promise(r => setTimeout(r, 5))
+
+    // The bootstrap pattern: race the flush against a short bound. A stalled
+    // sender must not serialize unrelated teardown behind it.
+    const teardown = Promise.race([
+      exporter.dispose().then(() => 'flushed' as const),
+      new Promise<string>(r => setTimeout(() => r('bounded' as const), 100)),
+    ])
+    expect(await teardown).toBe('bounded')
+    release()
+    await pending // the stalled export settles once the receiver frees up
+  })
+})

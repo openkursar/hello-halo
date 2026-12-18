@@ -56,6 +56,11 @@ function getConfigCached(): ReturnType<typeof getConfig> {
   }
 }
 
+/** Test hook: clear the config snapshot cache. */
+export function __resetConfigSnapshotForTests(): void {
+  configSnapshot = null
+}
+
 export function resolveObservability(appId?: string): ResolvedObservability {
   const config = getConfigCached().observability?.langfuse ?? null
   let enabled = config?.enabled === true

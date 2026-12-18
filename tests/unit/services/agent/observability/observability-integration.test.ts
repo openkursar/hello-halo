@@ -9,8 +9,16 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mkdtempSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const getConfigMock = vi.hoisted(() => vi.fn())
+// A REAL file backs the settings cache: statSync succeeds, so the mtime
+// cache is genuinely exercised (hit while unchanged, miss after a touch) —
+// no bypass. Mutating its mtime simulates a settings write on disk.
+const configFile = mkdtempSync(join(tmpdir(), 'observability-')) + '/config.json'
+writeFileSync(configFile, '{}')
 const overridesByApp = vi.hoisted(() => ({ current: new Map<string, boolean>() }))
 const getAppManagerMock = vi.hoisted(() => vi.fn((): { getApp: (appId: string) => { userOverrides: { observabilityEnabled: boolean } } | null } | null => ({
   getApp: (appId: string) => {
@@ -24,15 +32,13 @@ const availabilityMock = vi.hoisted(() => vi.fn().mockResolvedValue([
 
 vi.mock('../../../../../src/main/foundation/config.service', () => ({
   getConfig: getConfigMock,
-  // A nonexistent path: statSync fails, so the settings cache is bypassed
-  // and every resolve reads the current mock — what these tests want.
-  getConfigPath: () => '/nonexistent/observability-test-config.json',
+  getConfigPath: () => configFile,
 }))
 vi.mock('../../../../../src/main/services/app-bridge', () => ({ getAppManager: getAppManagerMock }))
 vi.mock('../../../../../src/main/services/agent/engine-availability', () => ({ getEngineAvailability: availabilityMock }))
 
-import { createTurnObserver } from '../../../../../src/main/services/agent/observability/observer'
-import { __resetEngineVersionMemoForTests } from '../../../../../src/main/services/agent/observability/observer'
+import { createTurnObserver, __resetEngineVersionMemoForTests } from '../../../../../src/main/services/agent/observability/observer'
+import { __resetConfigSnapshotForTests } from '../../../../../src/main/services/agent/observability/observability-settings'
 import { __resetExporterForTests } from '../../../../../src/main/services/agent/observability/exporter'
 import { buildImSessionKey, buildTeamSessionKey } from '../../../../../src/shared/apps/im-keys'
 import type { NormalizedTrace } from '../../../../../src/main/services/agent/observability/model'
@@ -43,6 +49,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   __resetExporterForTests()
   __resetEngineVersionMemoForTests()
+  __resetConfigSnapshotForTests()
+  utimesSync(configFile, new Date(), new Date()) // fresh mtime per test
   overridesByApp.current.clear()
   posts.length = 0
   getConfigMock.mockReturnValue({
@@ -106,7 +114,10 @@ describe('real resolver decisions against a fake receiver', () => {
     turn('app-chat:dh-9') // no override
     await flushed()
     expect(posts).toHaveLength(1)
+    // The saved setting reaches the resolver through the real cache path:
+    // new values AND a fresh mtime (a write on disk bumps it).
     getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: false } } })
+    utimesSync(configFile, new Date(), new Date())
     turn('app-chat:dh-9')
     await flushed()
     expect(posts).toHaveLength(1) // still one — inherited Off suppressed the second turn
@@ -140,23 +151,33 @@ describe('real resolver decisions against a fake receiver', () => {
     expect(posts).toHaveLength(0)
   })
 
-  it('the next turn after an idle session uses the new destination and excludes the idle wait', async () => {
+  it('a resident reader waiting across a settings change (through the real mtime cache) uses the new destination on the next turn', async () => {
+    const callsBefore = getConfigMock.mock.calls.length
     turn('conv-space')
     await flushed()
     expect(posts).toHaveLength(1)
     expect(posts[0].url).toBe('http://lf-a/api/public/otel/v1/traces')
 
-    await new Promise(r => setTimeout(r, 60)) // idle interval; a resident consumer blocks here
+    // Same settings, next turn of the same resident session: the mtime cache
+    // must HIT — getConfig (read/parse/decrypt) is not re-run.
+    turn('conv-space')
+    await flushed()
+    expect(getConfigMock.mock.calls.length).toBe(callsBefore + 1)
+
+    await new Promise(r => setTimeout(r, 60)) // idle interval; the resident reader blocks here
     const secondTurnStart = Date.now()
 
+    // A settings write on disk: new values AND a fresh mtime (cache MISS).
     getConfigMock.mockReturnValue({
       observability: { langfuse: { enabled: true, baseUrl: 'http://lf-b', publicKey: 'pk', secretKey: 'sk' } },
     })
+    utimesSync(configFile, new Date(), new Date())
     turn('conv-space')
     await flushed()
-    expect(posts).toHaveLength(2)
-    expect(posts[1].url).toBe('http://lf-b/api/public/otel/v1/traces') // only the new destination
-    const spans = JSON.parse(posts[1].body).resourceSpans[0].scopeSpans[0].spans
+    expect(getConfigMock.mock.calls.length).toBe(callsBefore + 2) // cache miss read the new file
+    expect(posts).toHaveLength(3)
+    expect(posts[2].url).toBe('http://lf-b/api/public/otel/v1/traces') // only the new destination
+    const spans = JSON.parse(posts[2].body).resourceSpans[0].scopeSpans[0].spans
     const startedNs = Number(spans[0].startTimeUnixNano)
     expect(startedNs / 1e6).toBeGreaterThanOrEqual(secondTurnStart - 5) // idle excluded
   })

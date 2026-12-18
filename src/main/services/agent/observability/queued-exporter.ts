@@ -76,14 +76,24 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     const prepared = this.prepare(trace)
     const bytes = byteSize(trace) + byteSize(prepared)
     // Bound BOTH record count and retained bytes; a stalled receiver with
-    // large results must not grow memory without limit.
+    // large results must not grow memory without limit. A failed send keeps
+    // counting until the entry is actually released (removal subtracts); the
+    // in-flight head counts from admission to removal.
     while (this.pending.length > 0 &&
            (this.pending.length >= MAX_PENDING_TRACES || this.retainedBytes + bytes > MAX_PENDING_BYTES)) {
       this.evictOldestWaiting()
     }
+    // An entry larger than the entire budget is admitted alone: everything
+    // older has been evicted above (or nothing was queued), it is attempted
+    // up to MAX_ATTEMPTS, and its own bytes are accounted from admission.
     this.retainedBytes += bytes
     this.pending.push({ trace, attempts: 0, prepared, bytes })
     return this.ensureDrain()
+  }
+
+  /** Currently retained bytes (original records + prepared payloads). Test-visible. */
+  retainedSize(): number {
+    return this.retainedBytes
   }
 
   private ensureDrain(): Promise<void> {
@@ -116,13 +126,17 @@ export abstract class QueuedExporter implements ObservabilityExporter {
       // attempt was in flight; a blind shift could discard an unattempted trace.
       const idx = this.pending.indexOf(entry)
       if (idx === -1) continue // evicted while in flight — bytes already accounted
-      this.retainedBytes -= entry.bytes
+      // Bytes count until the entry is ACTUALLY released: only a removal
+      // (synced, drop after MAX_ATTEMPTS) subtracts; a failed send that
+      // stays queued for retry keeps counting.
       if (synced) {
+        this.retainedBytes -= entry.bytes
         this.pending.splice(idx, 1)
         continue
       }
       if (entry.attempts >= MAX_ATTEMPTS) {
         console.warn(`[Observability] Dropping trace ${entry.trace.id} after ${entry.attempts} attempts`)
+        this.retainedBytes -= entry.bytes
         this.pending.splice(idx, 1)
         continue
       }
