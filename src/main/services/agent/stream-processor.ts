@@ -52,7 +52,7 @@ import {
   type ToolMessageContext
 } from './tool-message-handler'
 import { isStopAcknowledgement, isTransparentTool } from './constants'
-import { isAppChatKey, isSpaceConversationId, parseAppChatKey } from '../../../shared/apps/im-keys'
+import { isAppChatKey, isSpaceConversationId } from '../../../shared/apps/im-keys'
 import { hasInlineToolImages } from './tool-result-images'
 import { noteThoughtChanged } from './live-thought-changes'
 import { getConversationImagesDir } from '../conversation.service'
@@ -60,6 +60,7 @@ import { analytics } from '../analytics/analytics.service'
 import { AnalyticsEvents } from '../analytics/types'
 import { createModelCallTelemetry, type ModelCallTelemetry } from './model-call-telemetry'
 import { beginApiRetry, endApiRetry, parseApiRetryMessage } from './api-retry'
+import { createTurnObserver, deriveAnalyticsSource, type TurnObserver } from './observability/observer'
 import { explainEngineError } from './local-connection'
 
 // Unified fallback error suffix - guides user to check logs
@@ -187,28 +188,6 @@ export function flushToolStats(conversationId: string): {
     totalErrors,
     durationMs: Date.now() - stats.startedAt,
   }
-}
-
-/**
- * Derive the telemetry `source` / `appId` / `channel` for events emitted
- * from stream-processor. Digital-human traffic rides virtual conversationIds
- * under the `app-chat:` namespace; channel-qualified sessions (IM, HTTP,
- * native multi-session) carry four more segments, so the appId must be
- * parsed rather than sliced off the prefix — otherwise every chat session
- * reports a distinct "appId" and per-digital-human aggregation breaks.
- */
-function deriveAnalyticsSource(
-  conversationId: string
-): { source: 'agent' | 'app-chat'; appId?: string; channel?: string } {
-  if (!isAppChatKey(conversationId)) {
-    return { source: 'agent' }
-  }
-  const parsed = parseAppChatKey(conversationId)
-  if (parsed) {
-    return { source: 'app-chat', appId: parsed.appId, channel: parsed.channel }
-  }
-  // Native default session: "app-chat:{appId}", no channel qualifier.
-  return { source: 'app-chat', appId: conversationId.slice('app-chat:'.length), channel: 'native' }
 }
 
 /**
@@ -379,9 +358,43 @@ export async function processStream(params: ProcessStreamParams): Promise<Stream
   const settle = () => (params.sessionSignal?.aborted ? deltas.discard() : deltas.flush())
   params.abortController.signal.addEventListener('abort', settle)
   params.sessionSignal?.addEventListener('abort', settle)
+
+  // Observability tap, created LAZILY at the turn's first frame: a resident
+  // consumer blocks inside stream() between turns, so constructing here
+  // would bind settings, destination and start time to the idle wait. The
+  // observer is created on first frame (the real turn boundary), shared
+  // no-op when disabled; a failure must never break the conversation.
+  const obsRef: { current: TurnObserver | null } = { current: null }
+  const turnObserver = (): TurnObserver => {
+    if (!obsRef.current) {
+      try {
+        obsRef.current = createTurnObserver({
+          spaceId: params.spaceId,
+          conversationId: params.conversationId,
+          engineId: params.engineId,
+          displayModel: params.displayModel,
+          ...(typeof params.messageContent === 'string' ? { messageContent: params.messageContent } : {}),
+        })
+      } catch (error) {
+        console.warn(`[Agent][${params.conversationId}] Observability unavailable for this stream:`, error)
+        obsRef.current = { onFrame: () => undefined, onTurnEnd: () => undefined }
+      }
+    }
+    return obsRef.current
+  }
+
   try {
-    const result = await consumeStream(params, deltas, callTelemetry)
+    const result = await consumeStream(params, deltas, callTelemetry, turnObserver)
     return params.engineId ? { ...result, engineId: params.engineId } : result
+  } catch (error) {
+    // A turn that died mid-stream is still reported (interrupted) — the
+    // observer is best-effort and must never mask the original error.
+    try {
+      obsRef.current?.onTurnEnd({ finalContent: '', isInterrupted: true })
+    } catch (observabilityError) {
+      console.warn(`[Agent][${params.conversationId}] Observability turn-end failed:`, observabilityError)
+    }
+    throw error
   } finally {
     params.abortController.signal.removeEventListener('abort', settle)
     params.sessionSignal?.removeEventListener('abort', settle)
@@ -394,7 +407,13 @@ async function consumeStream(
   params: ProcessStreamParams,
   deltas: DeltaCoalescer,
   callTelemetry: ModelCallTelemetry,
+  getObserver: () => TurnObserver,
 ): Promise<StreamResult> {
+  // Lazily bound at the turn's first frame (the accessor defers settings,
+  // destination and start time to the real turn boundary); reused for the
+  // turn-end report so an in-progress snapshot stays consistent.
+  const obsRef: { current: TurnObserver | null } = { current: null }
+  const turnObserver = (): TurnObserver => (obsRef.current ??= getObserver())
   const {
     v2Session,
     sessionState,
@@ -470,6 +489,9 @@ async function consumeStream(
 
   // Text block merge strategy:
   // AI sometimes splits its final reply across consecutive text blocks. We merge them.
+  // A broken observer must not flood the stream log per frame.
+  let observabilityFrameWarned = false
+
   // A "substantive" tool_use breaks continuity — text before it is transitional
   // ("let me do X…") and should not appear in the final bubble.
   // Transparent tools are bookkeeping/coordination-only and do NOT break continuity.
@@ -652,6 +674,17 @@ async function consumeStream(
     assertSessionActive()
     loopIterationCount++
     callTelemetry.observe(sdkMessage)
+
+    // Observability sees every frame, including drain frames, before any
+    // handling; it never throws, and its export fires after the turn ends.
+    try {
+      turnObserver().onFrame(sdkMessage)
+    } catch (observabilityError) {
+      if (!observabilityFrameWarned) {
+        observabilityFrameWarned = true
+        console.warn(`[Agent][${conversationId}] Observability frame failed:`, observabilityError)
+      }
+    }
 
     // Track first event for no-event detection
     if (!firstEventFired) {
@@ -1523,6 +1556,20 @@ async function consumeStream(
     failed: !internalStop && (hasErrorThought || isInterrupted || wasAborted),
     errorText: errorThought?.content ?? (wasAborted ? 'aborted' : 'interrupted'),
   })
+
+  // Observability: report the finished turn (fire-and-forget inside the
+  // observer; failures retry in the exporter and never reach this path).
+  try {
+    obsRef.current?.onTurnEnd({
+      finalContent: result.finalContent,
+      wasAborted: result.wasAborted,
+      isInterrupted: result.isInterrupted,
+      hasErrorThought: result.hasErrorThought,
+      endedQuietly: result.endedQuietly,
+    })
+  } catch (observabilityError) {
+    console.warn(`[Agent][${conversationId}] Observability turn-end failed:`, observabilityError)
+  }
 
   return result
 }

@@ -61,6 +61,7 @@ import { setConversationInteropFactory } from '../services/agent/toolsets/broker
 import { followOrganizationSignIn, getAISourceManager, startGroupRouting, watchListedSources } from '../services/ai-sources'
 import { setRequestCredentialResolver } from '../openai-compat-router'
 import { initSpaceMemoryConsolidation, disposeSpaceMemoryConsolidation } from '../services/memory-consolidation'
+import { disposeExporter } from '../services/agent'
 import { markExtendedServicesReady } from './state'
 import { getMainWindow, sendToRenderer } from '../foundation/window.service'
 import { initializeHealthSystem, setSessionCleanupFn } from '../services/health'
@@ -1824,6 +1825,10 @@ export function initializeExtendedServices(): void {
  */
 export async function cleanupExtendedServices(): Promise<void> {
   let cacheShutdown: Promise<void> | null = null
+  // Observability flush starts FIRST but is only awaited at the very end
+  // (bounded) — it runs concurrently with all unrelated teardown below.
+  const observabilityFlush = disposeExporter()
+    .catch(error => console.error('[Bootstrap] Observability shutdown failed:', error))
   // Withdraw tool credentials first: nothing may use them once quitting starts.
   shutdownEnterpriseIdentity()
   const runtimeManagerShutdown = shutdownExternalRuntimes().catch(error => console.error('[Bootstrap] External runtime shutdown failed:', error))
@@ -1942,6 +1947,14 @@ export async function cleanupExtendedServices(): Promise<void> {
   } finally {
     await (cacheShutdown ?? cleanupAllCaches())
   }
+
+  // Observability: the flush STARTED concurrently with teardown above and is
+  // only awaited now, bounded — a stalled receiver must not delay unrelated
+  // cleanup inside the ~5s quit budget.
+  await Promise.race([
+    observabilityFlush,
+    new Promise(resolve => setTimeout(resolve, 3_000)),
+  ])
 
   console.log('[Bootstrap] Extended services cleaned up')
 }
