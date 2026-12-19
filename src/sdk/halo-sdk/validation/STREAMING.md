@@ -33,8 +33,13 @@ One warmup pair and three measured pairs run by default, alternating which mode
 runs first. The script asserts two model requests, four permission checks, exactly
 one execution per tool, ordered tool results, a correct final response, and actual
 safe-tool concurrency. Separate short checks cover read/write/read barriers and
-cancellation while two tools are active. Any failed correctness check exits
-nonzero; a speed improvement cannot substitute for correctness.
+cancellation while two tools are active. A scoped-hook check registers pre-hooks
+for Write, Edit, MultiEdit and NotebookEdit and a post-hook for Bash. The supplied
+Read fixture waits for Grep to start, proving overlap without a timing threshold.
+Only the Write pre-hook and Bash post-hook may run, in order, with no active
+tool. These are custom tools, not real file or shell operations. Any failed
+correctness check exits nonzero; a speed improvement cannot substitute for
+correctness.
 
 The benchmark is deliberately small. Production latency also includes actual
 model generation, tool durations, permissions requiring a person, transport,

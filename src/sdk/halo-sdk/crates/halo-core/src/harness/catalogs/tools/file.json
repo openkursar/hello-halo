@@ -1,4 +1,8 @@
 {
+  "tools.file.read_retargeted": {
+    "text": "The path resolved to a different location after waiting for access. No content was read. Verify the target before retrying.",
+    "slots": []
+  },
   "tools.file.changed": {
     "text": "The file changed after your last Read. This includes changes made through Bash. Nothing was written. Call Read again, then retry.",
     "slots": []

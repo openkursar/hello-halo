@@ -63,6 +63,64 @@ impl Drop for Fixture {
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }
+#[cfg(unix)]
+#[tokio::test]
+async fn a_read_queued_on_a_retargeted_link_cannot_record_the_new_file() {
+    let fixture = Fixture::new();
+    let first = fixture.path("first");
+    let second = fixture.path("second");
+    let link = fixture.path("link");
+    std::fs::write(&first, "before").unwrap();
+    std::fs::write(&second, "after").unwrap();
+    std::os::unix::fs::symlink(&first, &link).unwrap();
+    let admitted = FileAdmission::admit(&link);
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&second, &link).unwrap();
+    let result = fixture.tools.execute_admitted(
+        "Read", &json!({"file_path":link}), &fixture.context(), Some(admitted),
+    ).await.unwrap();
+    assert_eq!(result["isError"], true);
+    assert_eq!(result["content"], crate::harness::baseline().text(TextId::ToolsFileReadRetargeted));
+    assert!(fixture.tools.recorded(&file_identity(&first)).is_none());
+    assert!(fixture.tools.recorded(&file_identity(&second)).is_none());
+}
+
+#[tokio::test]
+async fn a_cancelled_read_cannot_publish_late_state_or_block_a_newer_read() {
+    use std::time::Duration;
+    use tokio::{sync::oneshot, time::timeout};
+    let fixture = Fixture::new();
+    let path = fixture.path("late.txt");
+    let ctx = fixture.context();
+    std::fs::write(&path, "first").unwrap();
+    let (started, ready) = oneshot::channel();
+    let (release, paused) = std::sync::mpsc::channel();
+    let (finished, done) = oneshot::channel();
+    bounded::pause::install(path.clone(), move || {
+        started.send(()).unwrap();
+        paused.recv_timeout(Duration::from_secs(5)).unwrap();
+        finished.send(()).unwrap();
+    });
+    let input = json!({"file_path":path});
+    let read = fixture.tools.execute_admitted("Read", &input, &ctx, None);
+    let (cancelled, ()) = timeout(Duration::from_secs(3), async {
+        tokio::join!(read, async {
+            ready.await.unwrap();
+            ctx.cancellation.cancel();
+        })
+    }).await.expect("cancellation must release the lock before the worker returns");
+    assert_eq!(cancelled.unwrap()["isError"], true);
+    assert!(fixture.tools.recorded(&file_identity(&path)).is_none());
+    std::fs::write(&path, "second").unwrap();
+    let newer = timeout(Duration::from_secs(3), fixture.read(&path)).await.unwrap();
+    assert_eq!(content(&newer), "1\tsecond\n");
+    release.send(()).unwrap();
+    done.await.unwrap();
+    let edit = fixture.edit(&path, "second", "third").await;
+    assert_eq!(edit["isError"], false, "{edit}");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "third");
+}
+
 fn content(result: &Value) -> &str {
     result["content"].as_str().unwrap()
 }

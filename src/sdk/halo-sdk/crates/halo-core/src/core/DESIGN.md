@@ -17,10 +17,9 @@ Implementation filenames below refer to Rust modules.
 
 ## Preset instructions
 
-`Options.ultraEffort` defaults to false. It adds a fullest-effort instruction to
-`How you work` and replaces the failure-response guidance; identity and all other
-guidance remain the same. The normal mode has no separate effort instruction and
-answers a failed attempt without repetitive retries or scope expansion.
+`Options.ultraEffort` defaults to false. It adds two instructions to `How you work`:
+fullest effort and recovery from failed attempts. Both modes share the same
+identity, request scope, verification and communication guidance.
 UltraEffort encourages fullest effort, varied approaches and useful parallel
 collaboration with at most four active agents including the source agent. This is
 prompt guidance, not a new runtime concurrency limit.
@@ -54,8 +53,9 @@ hooks, permission decisions and schema validation to a copy of model arguments.
 `tool_scheduler.rs` prepares the queue head, checks concurrency against the
 effective input, then starts eligible work. Safe calls overlap up to the per-turn
 limit. An unsafe call waits for earlier work and blocks later work. No scheduler
-state is shared across sessions. Arbitrary tool hooks require conservative
-serialization; an ordinary host permission callback does not disable parallel
+state is shared across sessions. When tool hooks are configured, only explicitly
+read-only, noninteractive, concurrency-safe calls with no matching tool hooks
+can overlap. An ordinary host permission callback does not disable parallel
 safe execution.
 
 The session inbox publishes whether accepted live input remains unread. Its
@@ -67,6 +67,12 @@ built-in AskUserQuestion is an outcome to retain, not a new action to defer.
 Only the native TaskOutput wait also observes
 that signal, returning the current task snapshot without stopping the process.
 The existing input drain owns consumption, ordering, hooks and withdrawal.
+
+Background launch feedback names only the built-in controls available to the
+session. A custom tool with the same name is not a task control. Optional hints
+must fit alongside the receipt. File hints are omitted when path restrictions
+would require a filesystem lookup. Standalone calls and completion notices do
+not assume a particular session tool set.
 
 The built-in shell evaluates conditional rules against the effective command
 rather than the model's tool name alone. A bounded syntax analysis identifies
@@ -87,6 +93,14 @@ JavaScript-facing Read, Write and Edit calls enter the canonical-path queue
 before asynchronous dispatch. Write and Edit retain the caller's read record
 at admission, so an earlier operation cannot grant a queued call a newer read.
 Independent paths can overlap; model-loop scheduling remains a separate boundary.
+
+Read and directory traversal use bounded blocking work with a five-second queue
+limit and a 120-second inactivity limit, not a deadline for an advancing scan.
+Search can use at most ten of the sixteen slots. Cancellation releases the caller;
+a blocked system call retains its slot until it actually returns. A late result
+cannot update the session's read state. This does not cover synchronous admission
+or writes. External content search has a separate 120-second execution deadline
+and bounded process cleanup. An incomplete search is not a negative result.
 
 Whole-file Write does not require a prior or complete Read. Reading is a task
 choice, not write authorization. Existing read records still detect changed files;
@@ -116,11 +130,14 @@ or invocation count does not create an additional termination path. Normal
 completion still runs Stop hooks and checks incoming input and user goal changes.
 
 `turn_end.rs` holds the last checked state in `LoopContext` and counts quiet
-requests for todo reminders. Check memory lasts for that execution context; it
-is not persisted in the transcript. Unchanged state is not checked again in the
-same turn or a later plain question. A later turn that calls a tool other than
-Goal or TodoWrite can check it again. A changed unfinished state is eligible
-independently. Todo reminders apply with or without a Goal.
+requests for todo reminders. This memory is not persisted in the transcript.
+Only a valid, uncancelled work response to a request carrying the check acknowledges
+it. A rejected argument schema, a summary or a reply after compaction removed
+the notice cannot acknowledge it. An executed tool need not have succeeded.
+Unchanged state is not checked twice within a turn or on a plain follow-up. A later
+turn using a tool other than Goal or TodoWrite can retry an unanswered check or
+recheck an active goal, but does not reopen an acknowledged unchanged checklist.
+Changed unfinished state and quiet-interval reminders remain independent.
 
 ## Failure and cancellation
 

@@ -131,6 +131,16 @@ impl Execution {
         );
         result
     }
+
+    pub(super) fn is_unhooked_read(&self, call: &Value) -> bool {
+        call["name"].as_str().is_some_and(|name| {
+            !name.is_empty()
+                && self.tools.permission_level(name) == "readonly"
+                && !self.tools.requires_user_interaction(name)
+                && !hooks::has_tool_hooks(&self.options, Some(name))
+        })
+    }
+
     pub async fn concurrency_safe(&self, call: &Value) -> bool {
         if call["name"] == "ToolSearch"
             && self
@@ -411,17 +421,19 @@ impl Execution {
             tool_input::validate_with_harness(&name, schema, &prepared.call["input"], &self.harness)
         };
         if let Some(problem) = problem {
-            prepared.rejected = Some(denied(
+            let mut result = denied(
                 &prepared.call,
                 prepared
                     .note
                     .as_ref()
                     .map(|note| format!("{note}\n\n{problem}"))
                     .unwrap_or(problem),
-            ));
+            );
+            result["invalidArguments"] = json!(true);
             if deferred {
-                prepared.rejected.as_mut().unwrap()["formatRecovery"] = json!(true);
+                result["formatRecovery"] = json!(true);
             }
+            prepared.rejected = Some(result);
         }
         Ok(())
     }
@@ -708,7 +720,7 @@ pub(super) mod tests {
         options["permissionMode"] = options.get("permissionMode").cloned().unwrap_or(json!("bypassPermissions"));
         options["tools"] = json!([]);
         options["customTools"] = json!([
-            {"name":"Safe","description":"safe","inputSchema":{"type":"object","properties":{"value":{"type":"string"}}},"isConcurrencySafe":{"__haloSdkNativeCallback":"safe"}},
+            {"name":"Safe","description":"safe","permissionLevel":"readonly","inputSchema":{"type":"object","properties":{"value":{"type":"string"}}},"isConcurrencySafe":{"__haloSdkNativeCallback":"safe"}},
             {"name":"Exclusive","description":"exclusive","inputSchema":{"type":"object"}}
         ]);
         let (sender, receiver) = mpsc::unbounded_channel();

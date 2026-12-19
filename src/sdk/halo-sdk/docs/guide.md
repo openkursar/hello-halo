@@ -453,10 +453,12 @@ these responses; the SDK does not concatenate or rank them.
 A completed list or repeated list updates do not end the loop themselves. Normal
 completion still passes through the Stop hook and pending-input checks.
 
-The same unfinished state is not checked again within the turn. Across turns,
-an unchanged state is checked again only after a tool other than `Goal` or
-`TodoWrite` was called, so a plain follow-up question does not repeat the check.
-A changed unfinished state remains eligible for a new check.
+The same unfinished state is checked at most once per turn. In the same live
+session, a plain follow-up does not repeat that check. A later turn using a tool
+other than `Goal` or `TodoWrite` can recheck an active goal or retry an unanswered
+reminder. It does not reopen an unchanged checklist after a successful response.
+A changed unfinished state remains eligible for a new check. A request that fails
+or never runs because of a limit does not count as a response.
 
 While a todo list has unfinished items, the harness reminds the model of it after
 15 model requests without a change to the list, whether or not a goal is set. The
@@ -465,9 +467,9 @@ context only.
 
 ## Workflows and Prompt Profiles
 
-`ultraEffort` adds a fullest-effort instruction and changes the response to failed
-attempts. In the normal mode, a failed attempt leads to a correction without
-repetitive retries or scope expansion. UltraEffort encourages fullest effort,
+The default preset distinguishes discussion from delegated work and asks for
+verification proportionate to the request and its risks. `ultraEffort` adds
+instructions for sustained effort and recovery from failed attempts. It encourages
 different approaches and method combinations, and useful parallel collaboration
 with no more than four active agents in total, including the source agent. The
 agent-count wording is guidance, not a runtime admission limit. Identity and all

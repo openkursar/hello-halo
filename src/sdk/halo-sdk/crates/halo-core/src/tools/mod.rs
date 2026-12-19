@@ -858,6 +858,61 @@ impl ToolRuntime {
         }
         self.custom("AskUserQuestion").is_none()
     }
+    fn background_tool_available(&self, name: &str) -> bool {
+        if self.excludes_tool(name) {
+            return false;
+        }
+        if let Some(supplied) = self.supplied.read().unwrap().as_ref() {
+            return supplied.get(name).is_some_and(|tool| {
+                tool.implementation.as_deref() == Some(name)
+                    && !tool.descriptor["__haloSdkNativeMcp"].is_object()
+                    && !tool.descriptor["mcpSource"].is_object()
+            });
+        }
+        self.custom(name).is_none() && self.definitions.iter().any(|tool| tool["name"] == name)
+    }
+
+    fn background_guidance(&self, result: &mut Value, harness: &ResolvedHarness) {
+        if result["metadata"]["task_id"].as_str().is_none_or(str::is_empty) {
+            return;
+        }
+        let path = result["metadata"]["output_file"].as_str().filter(|path| !path.is_empty());
+        let receipt = result["content"].as_str().unwrap_or_default();
+        let includes_path = path.is_some_and(|path| receipt.contains(path));
+        let custom = match path {
+            None => harness.has_override(TextId::ToolsShellBackgroundNoFile),
+            Some(_) => harness.has_override(TextId::ToolsShellBackgroundStarted)
+                || harness.has_override(TextId::ToolsShellBackgroundReceipt)
+                || harness.has_override(TextId::ToolsShellBackgroundPathOmitted),
+        };
+        if custom {
+            return;
+        }
+        let mut content = receipt.trim_end().to_owned();
+        let budget = self.options["toolResultBudget"].as_u64().unwrap_or(50_000) as usize;
+        let mut remaining = budget.saturating_sub(crate::js::utf16_len(&content));
+        let mut append = |id| {
+            let hint = harness.text(id);
+            let size = crate::js::utf16_len(hint) + 1;
+            if size <= remaining && !hint.is_empty() {
+                content.push(' ');
+                content.push_str(hint);
+                remaining -= size;
+            }
+        };
+        if self.background_tool_available("TaskOutput") {
+            append(TextId::ToolsShellWaitHint);
+        }
+        if self.background_tool_available("TaskStop") {
+            append(TextId::ToolsShellStopHint);
+        }
+        // The reported path can be an alias. Do not resolve it on the async executor for a hint.
+        if includes_path && self.files.deny.is_empty() && self.background_tool_available("Read") {
+            append(TextId::ToolsShellReadHint);
+        }
+        result["content"] = json!(content);
+    }
+
     pub(crate) fn uses_builtin_shell(&self) -> bool {
         if let Some(supplied) = self.supplied.read().unwrap().as_ref() {
             return supplied.get("Bash").is_some_and(|tool| tool.implementation.as_deref() == Some("Bash"));
@@ -1162,22 +1217,27 @@ impl ToolRuntime {
         let harness = &ctx.harness;
         let result = match implementation {
             "Read" | "Write" | "Edit" => self.files.execute_admitted(implementation, &input, &ctx, admitted).await?,
-            "Bash"
-                if self.options["nativeOwner"]
-                    .get("backgroundTasksPresent")
-                    .is_some() =>
-            {
-                self.shell
-                    .execute_external(
-                        &input,
-                        ctx,
-                        &self.options,
-                        (self.options["nativeOwner"]["externalBackgroundTasks"] == true)
-                            .then_some(&self.bridge),
-                    )
-                    .await
+            "Bash" => {
+                let background = crate::js::truthy(&input["run_in_background"])
+                    .then(|| ctx.harness.clone());
+                let mut result = if self.options["nativeOwner"].get("backgroundTasksPresent").is_some() {
+                    self.shell
+                        .execute_external(
+                            &input,
+                            ctx,
+                            &self.options,
+                            (self.options["nativeOwner"]["externalBackgroundTasks"] == true)
+                                .then_some(&self.bridge),
+                        )
+                        .await
+                } else {
+                    self.shell.execute(&input, ctx).await
+                };
+                if let Some(harness) = background.filter(|_| result["isError"] != true) {
+                    self.background_guidance(&mut result, &harness);
+                }
+                result
             }
-            "Bash" => self.shell.execute(&input, ctx).await,
             "TaskStop" | "TaskOutput"
                 if self.options["nativeOwner"]
                     .get("backgroundTasksPresent")

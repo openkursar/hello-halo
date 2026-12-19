@@ -165,6 +165,37 @@ pub(super) fn command_timeout(input: &Value) -> u64 {
     })
     .clamp(0., 600000.) as u64
 }
+pub(super) fn background_receipt(
+    harness: &ResolvedHarness,
+    warning: &str,
+    id: &str,
+    path: Option<&str>,
+    timeout: Option<u64>,
+    budget: usize,
+    managed: bool,
+) -> String {
+    let deadline = timeout
+        .map(|value| harness.render(TextId::ToolsShellDeadline, &[("timeout", &value.to_string())]))
+        .unwrap_or_else(|| harness.text(TextId::ToolsShellNoDeadline).into());
+    let base = [("warning", warning), ("id", id), ("deadline", deadline.as_str())];
+    let Some(path) = path else {
+        return harness.render(TextId::ToolsShellBackgroundNoFile, &base);
+    };
+    let fields = [("warning", warning), ("id", id), ("path", path), ("deadline", deadline.as_str())];
+    let started = TextId::ToolsShellBackgroundStarted;
+    if managed || harness.has_override(started) {
+        let message = harness.render(started, &fields);
+        if harness.has_override(started) || crate::js::utf16_len(&message) <= budget {
+            return message;
+        }
+    }
+    let receipt = harness.render(TextId::ToolsShellBackgroundReceipt, &fields);
+    if crate::js::utf16_len(&receipt) > budget && !harness.has_override(TextId::ToolsShellBackgroundReceipt) {
+        return harness.render(TextId::ToolsShellBackgroundPathOmitted, &base);
+    }
+    receipt
+}
+
 fn shell_path(env: &Value) -> Result<String, Error> {
     let lookup = |name: &str| env[name].as_str().map(str::to_owned);
     let supported = |s: &str| s.contains("bash") || s.contains("zsh");
@@ -2938,7 +2969,7 @@ impl ShellTools {
                 }
                 json!({"cwd":state.cwd,"envVars":state.env.iter().map(|(name,value)| json!([name,value])).collect::<Vec<_>>()})
             };
-            return super::shell_external::start(command, state, input, &ctx, bridge).await;
+            return super::shell_external::start(command, state, input, &ctx, bridge, self.result_budget).await;
         }
         self.execute_with_environment(
             input,
@@ -3474,30 +3505,12 @@ impl ShellTools {
                 return result;
             }
         }
+        let warning = cwd_warning
+            .map(|warning| format!("{}\n", warning.render(&harness)))
+            .unwrap_or_default();
         success(
-            harness.render(
-                TextId::ToolsShellBackgroundStarted,
-                &[
-                    (
-                        "warning",
-                        &cwd_warning
-                            .map(|warning| format!("{}\n", warning.render(&harness)))
-                            .unwrap_or_default(),
-                    ),
-                    ("id", &id),
-                    ("path", &path.to_string_lossy()),
-                    (
-                        "deadline",
-                        &timeout
-                            .map(|ms| {
-                                harness.render(
-                                    TextId::ToolsShellDeadline,
-                                    &[("timeout", &ms.to_string())],
-                                )
-                            })
-                            .unwrap_or_else(|| harness.text(TextId::ToolsShellNoDeadline).into()),
-                    ),
-                ],
+            background_receipt(
+                &harness, &warning, &id, Some(&path.to_string_lossy()), timeout, self.result_budget, true,
             ),
             Some(json!({"task_id":id,"output_file":path})),
         )

@@ -280,7 +280,8 @@ describe('grouped worker runtime with real threads', () => {
     for (const entry of requests) {
       const prompt = JSON.stringify(entry.request.systemPrompt);
       expect(prompt.includes("Put your fullest effort into solving the user's task")).toBe(ultraEffort);
-      expect(prompt.includes('Avoid repetitive attempts or scope expansion.')).toBe(!ultraEffort);
+      expect(prompt.includes('An unchanged retry needs a reason')).toBe(ultraEffort);
+      expect(prompt).toContain('Read existing work before changing it.');
       expect(prompt).toContain('# Communicating');
       expect(entry.threadId).toBe(current.threadId);
     }

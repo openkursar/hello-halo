@@ -283,6 +283,77 @@ describe('session streaming history', () => {
     }
   });
 
+  it('settles concurrent reads and defers a queued hook and later work when live input arrives', async () => {
+    const release = deferred();
+    const requests: ProviderRequest[] = [];
+    const consumed = vi.fn();
+    const hook = vi.fn(async () => ({}));
+    const allowed: string[] = [];
+    const started: string[] = [];
+    const names = ['Inspect', 'Inspect', 'Save', 'Inspect'];
+    let queued = false;
+    const source = provider(async function* (request) {
+      requests.push(structuredClone(request));
+      if (requests.length > 1) { yield* textResponse(); return; }
+      yield { type: 'message_start', id: 'batch', model: 'test', usage: { input_tokens: 10, output_tokens: 2 } };
+      for (const [index, name] of names.entries()) {
+        yield { type: 'content_block_start', index, content_block: { type: 'tool_use', id: `call-${index}`, name, input: {} } };
+        yield { type: 'content_block_stop', index };
+      }
+      queued = true;
+      yield { type: 'message_delta', stopReason: 'tool_use' };
+      yield { type: 'message_stop' };
+    });
+    const execute: Tool['execute'] = async (_input, context) => {
+      started.push(context.toolUseId!);
+      await release.promise;
+      return { content: `finished ${context.toolUseId}`, isError: false };
+    };
+    const { session, resume } = await fixture(source, execute, {
+      customTools: [
+        { name: 'Inspect', description: 'Inspect', inputSchema: { type: 'object' }, permissionLevel: 'readonly', isConcurrencySafe: () => true, execute },
+        { name: 'Save', description: 'Save', inputSchema: { type: 'object' }, permissionLevel: 'write', execute },
+      ],
+      hooks: { PreToolUse: [{ matcher: 'Save', hooks: [hook] }] },
+      permissionMode: 'default',
+      canUseTool: async (_name, _input, context) => {
+        allowed.push(context.toolUseID);
+        return { behavior: 'allow', updatedInput: {} };
+      },
+    });
+    await session.send('Inspect and save.');
+    const pending = drain(session);
+    try {
+      await vi.waitFor(() => {
+        expect(queued).toBe(true);
+        expect(started).toEqual(['call-0', 'call-1']);
+      }, { timeout: 2000 });
+      expect(session.sendIntoLiveTurn('Do not save.', { onConsumed: consumed })).toBe(true);
+    } finally {
+      release.resolve();
+    }
+    expect((await pending).at(-1)).toMatchObject({ is_error: false });
+    expect(requests).toHaveLength(2);
+    const reopened = await resume(source);
+    await reopened.send('Continue.');
+    expect((await drain(reopened)).at(-1)).toMatchObject({ is_error: false });
+    expect(requests).toHaveLength(3);
+    expect(started).toEqual(['call-0', 'call-1']);
+    expect(allowed).toEqual(started);
+    expect(hook).not.toHaveBeenCalled();
+    expect(consumed).toHaveBeenCalledOnce();
+    for (const { messages } of requests.slice(1)) {
+      const blocks = messages.flatMap(message => Array.isArray(message.content) ? message.content : []);
+      expect(blocks.filter(block => block.type === 'tool_result')).toMatchObject([
+        { tool_use_id: 'call-0', content: 'finished call-0' },
+        { tool_use_id: 'call-1', content: 'finished call-1' },
+        { tool_use_id: 'call-2', is_error: true, content: expect.stringContaining('not executed') },
+        { tool_use_id: 'call-3', is_error: true, content: expect.stringContaining('not executed') },
+      ]);
+      expect(JSON.stringify(messages).match(/Do not save\./g)).toHaveLength(1);
+    }
+  });
+
   it.each(['answered', 'denied', 'custom', 'model-only'])('retains only authorized built-in answers alongside live input: %s', async mode => {
     const requests: ProviderRequest[] = [];
     const execute = vi.fn(async () => ({ content: 'unexpected effect' }));
