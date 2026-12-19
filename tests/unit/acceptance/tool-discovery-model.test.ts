@@ -15,6 +15,26 @@ describe('scripted model tool discovery', () => {
       .toEqual({ call: { id: 'work', name: 'mcp__crm__lookup', input: { id: '42' } } })
   })
 
+  it('calls the advertised compact name verbatim in either loading mode', () => {
+    const name = `mcp__long_connection__lookup_T${'a'.repeat(24)}`
+    const input = { id: '42' }
+    expect(planModelTool(request([name]), 'lookup', input, 'work'))
+      .toEqual({ call: { id: 'work', name, input } })
+    const loaded = request(gateways, [result('work-search', [{ ...definition, name }])])
+    expect(planModelTool(loaded, 'lookup', input, 'work'))
+      .toEqual({ call: { id: 'work', name: 'CallTool', input: { tool: name, arguments: JSON.stringify(input) } } })
+  })
+
+  it('does not guess a shortened tool name or choose among competing aliases', () => {
+    const name = `mcp__long_connection__lookup_T${'a'.repeat(24)}`
+    for (const names of [[name, `${name}_1`], [name, definition.name], [name.slice(0, -1)],
+      [name.replace('lookup', 'look')], [name.replace('mcp__', 'other__')]]) {
+      expect(planModelTool(request(names), 'lookup', {}, 'work')).toHaveProperty('error')
+      const loaded = request(gateways, [result('work-search', names.map(name => ({ ...definition, name })))])
+      expect(planModelTool(loaded, 'lookup', {}, 'work')).toHaveProperty('error')
+    }
+  })
+
   it('first requests discovery, then wraps only the exact name learned from the result', () => {
     expect(planModelTool(request(gateways), 'lookup', { id: '42' }, 'work'))
       .toEqual({ call: { id: 'work-search', name: 'ToolSearch', input: { query: 'lookup', max_results: 10 } } })
