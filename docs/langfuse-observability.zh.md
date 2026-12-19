@@ -66,8 +66,10 @@ observer，并带上所属应用 id 与 `automation` 渠道。**按设计不存�
 - 每回合一个 OTLP trace；POST 返回 2xx 即视为「已接受」。任何目的地都没有
   可靠的即时回读（v4 摄入是异步的），因此不做回读——写后立即读会 404 把
   已接受的 trace 误判为失败。
-- 失败随后续导出重试，最多 3 次后告警丢弃。内存中的待重试队列有上限
-  （50 条；溢出时丢弃最旧的等待中条目，绝不在途丢弃）。
+- 失败随后续导出重试，累计最多 3 次尝试后告警丢弃；关闭开关或更改目的地会丢弃
+  待发送队列——已离开的目的地不会继续收到全内容 trace。内存中的待重试队列有双重
+  上限（最多 50 条 且 保留字节 ≤64MB）；在途条目永不被逐出，无法在途后容纳的新到
+  trace 会被告警丢弃；单条目超出整个预算时独占准入、按次计数。
 - 请求带超时（`AbortSignal.timeout`，10 秒），挂死的端点不会卡死上报。
 - 单回合超出 4MB 请求上限时，超大的字符串属性带标记截断而不是丢失整个回合。
 
@@ -90,7 +92,7 @@ observer，并带上所属应用 id 与 `automation` 渠道。**按设计不存�
 - **Langfuse v4（默认）**：`POST {baseUrl}/api/public/otel/v1/traces`，
   请求头 `x-langfuse-ingestion-version: 4`；`Authorization: Basic base64(publicKey:secretKey)`
   （由密钥对推导项目）或仅有 secret key 时 `Bearer <secretKey>`。generation span
-  携带 v4 识别 generation 的 `gen_ai.*` 核心属性；缓存明细走 `halo.usage.*`。
+  携带 v4 识别 generation 的 `gen_ai.*` 核心属性；缓存明细走 `usage.cache_read` / `usage.cache_creation`（与 `usage.input/output/total` 并列）。
 - **通用 OTLP / HTTP**：`POST {baseUrl}/v1/traces`，无厂商请求头——任意
   OTLP/HTTP 采集器。
 - **LangSmith**：`POST {baseUrl}/otel/v1/traces`，请求头 `x-api-key: <secretKey>`
@@ -140,7 +142,7 @@ API 请求（如 429）在任何地方都不消耗 token，两条路径都不记
 - **完全没有上报**：开关按回合解析——数字人级 > 全局 > 不启用；缺少
   baseUrl/secret 时降级为关闭并告警，绝不影响回合本身。查看日志中的
   `[Observability]` 行。
-- **目标不可达/超时**：请求 10 秒超时，重试 3 次后告警丢弃；队列上限 50 条。
+- **目标不可达/超时**：请求 10 秒超时；累计最多 3 次尝试后告警丢弃；队列上限 50 条 + 64MB 保留字节。
 
 ## 回滚
 

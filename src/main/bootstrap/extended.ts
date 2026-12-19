@@ -1825,6 +1825,10 @@ export function initializeExtendedServices(): void {
  */
 export async function cleanupExtendedServices(): Promise<void> {
   let cacheShutdown: Promise<void> | null = null
+  // Observability flush starts FIRST but is only awaited at the very end
+  // (bounded) — it runs concurrently with all unrelated teardown below.
+  const observabilityFlush = disposeExporter()
+    .catch(error => console.error('[Bootstrap] Observability shutdown failed:', error))
   // Withdraw tool credentials first: nothing may use them once quitting starts.
   shutdownEnterpriseIdentity()
   const runtimeManagerShutdown = shutdownExternalRuntimes().catch(error => console.error('[Bootstrap] External runtime shutdown failed:', error))
@@ -1855,14 +1859,6 @@ export async function cleanupExtendedServices(): Promise<void> {
     digitalHumanConversations = null
     disposeConversationInterop()
     disposeSpaceMemoryConsolidation()
-
-    // Observability: flush pending turn exports best-effort with a short
-    // total bound — the app has a ~5s quit budget, and unrelated teardown
-    // must not serialize behind up to 50 serialized network requests.
-    await Promise.race([
-      disposeExporter().catch(error => console.error('[Bootstrap] Observability shutdown failed:', error)),
-      new Promise(resolve => setTimeout(resolve, 3_000)),
-    ])
 
     // Team: Tear down the service + runtime accessor and the data layer before
     // the App Manager goes away (the service holds an App Manager reference).
@@ -1951,6 +1947,14 @@ export async function cleanupExtendedServices(): Promise<void> {
   } finally {
     await (cacheShutdown ?? cleanupAllCaches())
   }
+
+  // Observability: the flush STARTED concurrently with teardown above and is
+  // only awaited now, bounded — a stalled receiver must not delay unrelated
+  // cleanup inside the ~5s quit budget.
+  await Promise.race([
+    observabilityFlush,
+    new Promise(resolve => setTimeout(resolve, 3_000)),
+  ])
 
   console.log('[Bootstrap] Extended services cleaned up')
 }

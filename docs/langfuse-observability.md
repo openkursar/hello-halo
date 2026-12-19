@@ -20,19 +20,24 @@ is not implemented.
 |---|---|
 | Enable | Master switch, default off. Applies to new turns. |
 | Base URL | Langfuse host (e.g. `https://cloud.langfuse.com` or a self-hosted installation) or an OTLP host (e.g. `https://api.smith.langchain.com`). |
-| Public Key | Langfuse `pk-lf-...`. In OTLP format it is sent as the `Langsmith-Project` header (project name). |
-| Secret Key | Langfuse `sk-lf-...` or LangSmith `lsv2_...`. Not required for the generic OTLP target (a collector may not use authentication). Encrypted at rest (`gmcred:v2:`) when `credentialAtRestSafe` is on; masked to `***` on remote-output paths (HTTP), while the desktop renderer reads it back in plaintext per the existing credential convention so it stays editable; diagnostics show at most the public key's first 8 characters. |
+| Public Key | Required for Langfuse (`pk-lf-...`). For the LangSmith target it is the project name (sent as the `Langsmith-Project` header). The generic OTLP target sends no auth headers. |
+| Secret Key | Langfuse `sk-lf-...` or LangSmith `lsv2_...`. Not used by the generic OTLP target (a collector may not use authentication). Encrypted at rest (`gmcred:v2:`) when `credentialAtRestSafe` is on; masked to `***` on remote-output paths (HTTP), while the desktop renderer reads it back in plaintext per the existing credential convention so it stays editable; never logged. Changing the destination (target or host) clears the stored key rather than forwarding it across vendors/hosts. |
 | Export target | `Langfuse` (v4 OTLP, default), `Generic OTLP / HTTP collector`, or `LangSmith`. |
 
-**Scope**: digital-human override > global > off. Each digital human can
-follow the global switch, force reporting on, or force it off
-(its settings → Advanced). Connection fields are global only. Turning a
-digital human on asks the same privacy confirmation the global switch asks on
-every enable (there is deliberately no persisted acknowledgement — each
-off→on re-confirms). The enable toggle and Save are guarded: without a Base
-URL, Secret Key (and Public Key for the Langfuse target; plain `http://` is
+**Scope**: digital-human override > global > off — a digital human set to
+**On keeps exporting even when the global switch reads off** (the section
+copy states this explicitly). Each digital human can follow the global
+switch, force reporting on, or force it off (its settings → Advanced).
+Connection fields are global only; a digital-human On validates them first
+and refuses with an inline hint when they are missing. Every effective
+false→true transition asks the same privacy confirmation the global switch
+asks on every enable (there is deliberately no persisted acknowledgement —
+each off→on re-confirms), including Off → Follow global while the global
+switch is on. The enable toggle and Save are guarded: without a Base URL,
+Secret Key (and Public Key for the Langfuse target; plain `http://` is
 refused off-loopback) they refuse with an inline hint instead of silently
-skipping every turn.
+skipping every turn. A destination change (target or host) clears the stored
+Secret Key rather than forwarding it to the new vendor/host.
 
 ## Architecture
 
@@ -76,25 +81,31 @@ exactly one generation covering the turn.
 
 ### Delivery contract
 
-Learned from production pitfalls, encoded and unit-tested:
-
-- Batches are chunked to ≤ 40 events and ≤ 400 KB — over-limit batches are
-  **silently dropped** by Langfuse (success response, nothing persisted).
-- `trace-create` precedes its children, otherwise children are accepted but
-  never attached.
-- Observation ids are globally unique and embed the trace id —
-  `observation-create` ignores an existing id instead of updating it, so
-  retries reuse the same id and never collide.
-- Write-after-read: after acceptance the trace is fetched back; a miss keeps
-  the turn in the pending queue and it is retried with the next export (up to
-  3 attempts, then dropped with a warning). The OTLP channel has no uniform
-  read-back API, so a 2xx accept counts as synced there.
-- Requests carry a timeout (`AbortSignal.timeout`, 10s) and the in-memory
-  pending queue is bounded (50 traces, oldest dropped with a warning) so a
-  hung endpoint cannot wedge reporting or grow memory without limit.
-- A single event over 400 KB (e.g. a huge tool output) is truncated with a
-  marker rather than dropped — otherwise it would fail every retry and lose
-  the whole trace.
+- One OTLP trace per turn; 2xx on the POST is "accepted". No destination
+  offers a reliable immediate read-back (v4 ingestion is asynchronous), so
+  none is attempted — a read-after-write 404 would spuriously drop accepted
+  traces. (The retired v3 ingestion batching rules — 40-event/400 KB chunks,
+  `trace-create` ordering, write-after-read — do not apply to this exporter
+  and are not implemented.)
+- Failures retry with later exports, up to 3 attempts in total, then the
+  trace is dropped with a warning. Disabling the switch or changing the
+  destination discards the pending queue — full-content traces never keep
+  draining to a destination the user left.
+- The in-memory queue is bounded two ways: at most 50 traces AND 64 MB of
+  retained content (original records plus prepared payloads). A stalled
+  receiver with large results therefore cannot grow memory without limit.
+  The in-flight entry is never evicted; when it alone blocks admission, new
+  arrivals are dropped with a warning. An entry larger than the whole budget
+  is admitted alone, attempted up to 3 times, and counted from admission.
+- Requests carry a timeout (`AbortSignal.timeout`, 10s). Shutdown starts the
+  flush concurrently with unrelated teardown and only races it at the end
+  (3s bound) — a stalled receiver never serializes cleanup inside the ~5s
+  quit budget.
+- A single turn over the 4 MB request budget has its content fields
+  budgeted per field (1 MB each for input/output/thinking) with a marker,
+  then omitted entirely if still too large; identity, status and usage
+  attributes are never touched. Payloads are prepared once before queueing
+  so retries never repeat the work.
 
 ## Per-engine capability matrix
 
@@ -117,7 +128,7 @@ no adapter change is needed for reporting.
   `x-langfuse-ingestion-version: 4`; `Authorization: Basic base64(publicKey:secretKey)`
   (project derived from the key pair) or `Bearer <secretKey>` when only a
   secret key is set. Generation spans carry the `gen_ai.*` core attributes
-  v4 surfaces as generations; cache detail rides `halo.usage.*`.
+  v4 surfaces as generations; cache detail rides `usage.cache_read` / `usage.cache_creation` alongside `usage.input/output/total`.
 - **Generic OTLP / HTTP**: `POST {baseUrl}/v1/traces`, no vendor headers —
   any OTLP/HTTP collector.
 - **LangSmith**: `POST {baseUrl}/otel/v1/traces`, headers `x-api-key: <secretKey>`
@@ -166,9 +177,10 @@ from one normalized usage record.
 - **401 on Langfuse ingestion**: almost always an organization-level API key
   used where a **project** key (pk-lf-... / sk-lf-...) was required. Create
   project keys in Langfuse → Project → Settings → API Keys.
-- **Traces accepted but nothing shows**: check the 40-events/400KB limits
-  (handled by chunking) and the write-after-read path in the logs
-  (`[Observability] ... not synced` → retried next turn).
+- **Nothing exported**: check the `[Observability]` log lines — the switch
+  resolves per turn (digital-human override > global > off), missing
+  connection fields degrade to off with a warning, and failed deliveries
+  retry up to 3 attempts before dropping with a warning.
 - **Nothing exported at all**: the switch resolves per turn — digital-human
   override > global > off — and a missing baseUrl/secret degrades to off with a
   warning instead of breaking turns. Check `[Observability]` log lines.

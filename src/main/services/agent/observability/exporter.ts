@@ -1,7 +1,8 @@
 /**
- * Observability — exporter contract, shared queue machinery, and factory.
+ * Observability — exporter factory.
  *
- * The contract and bounds live here so every target shares one definition.
+ * The contract and bounds live in queued-exporter.ts so every target shares
+ * one definition.
  * All targets are OTLP/HTTP variations (the legacy Langfuse v3 JSON ingestion
  * API was sunset by Langfuse Cloud in Nov 2026 and is not implemented):
  *
@@ -50,7 +51,12 @@ function cacheKey(resolved: ResolvedObservability): string {
 }
 
 export function getExporter(resolved: ResolvedObservability): ObservabilityExporter | null {
-  if (!resolved.enabled || !resolved.config) return null
+  if (!resolved.enabled || !resolved.config) {
+    // Disabled: full-content traces must not keep draining to the old
+    // destination after the switch flips — drop the queue.
+    cached?.exporter.discard()
+    return null
+  }
   const key = cacheKey(resolved)
   if (cached && cached.key === key) return cached.exporter
   const previous = cached
@@ -63,7 +69,9 @@ export function getExporter(resolved: ResolvedObservability): ObservabilityExpor
         ? new LangsmithExporter(resolved.config)
         : new LangfuseV4Exporter(resolved.config),
   }
-  if (previous) void previous.exporter.dispose()
+  // Destination changed: discard the old queue rather than draining
+  // full-content traces to a destination the user just moved away from.
+  if (previous) previous.exporter.discard()
   return cached.exporter
 }
 

@@ -52,7 +52,7 @@ describe('getExporter', () => {
     expect(getExporter(resolved('otlp'))?.kind).toBe('otlp')
   })
 
-  it('recreates the exporter when the connection values change and drains the old one', async () => {
+  it('recreates the exporter when the connection values change and discards the old queue', async () => {
     const fetchMock = vi.fn().mockImplementation(async () => new Response('', { status: 500 }))
     vi.stubGlobal('fetch', fetchMock)
 
@@ -61,11 +61,27 @@ describe('getExporter', () => {
     expect(fetchMock.mock.calls.length).toBe(1)
     const after = getExporter(resolved('langfuse', { secretKey: 'sk-rotated' }))
     expect(after).not.toBe(before)
-    // The replaced exporter's drain is fire-and-forget; let its microtasks land.
     await new Promise(r => setTimeout(r, 10))
     await disposeExporter()
+    // A destination change must NOT drain full-content traces to the old
+    // endpoint: the queue was discarded, so no retry posts for the pending trace.
     const pendingPosts = fetchMock.mock.calls.filter(c => (c[1]?.body as string | undefined)?.includes('marker-pending'))
-    expect(pendingPosts.length).toBeGreaterThanOrEqual(2) // initial + drain retry against the old config
+    expect(pendingPosts).toHaveLength(1) // only the initial attempt
+  })
+
+  it('disabling discards the pending queue instead of draining it', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response('', { status: 500 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const exporter = getExporter(resolved('langfuse'))!
+    await exporter.export(makeTrace({ id: 'trace-off', name: 'marker-off' }))
+    expect(fetchMock.mock.calls.length).toBe(1)
+    // The switch flips off: the queue must not keep retrying to the destination.
+    expect(getExporter({ enabled: false, config: null, format: 'langfuse' })).toBeNull()
+    await new Promise(r => setTimeout(r, 10))
+    const posts = fetchMock.mock.calls.filter(c => (c[1]?.body as string | undefined)?.includes('marker-off'))
+    expect(posts).toHaveLength(1)
+    // Re-enabling for the same destination reuses the (now empty) exporter.
+    expect(getExporter(resolved('langfuse'))).toBe(exporter)
   })
 
   it('disposeExporter flushes pending retries and clears the cache', async () => {

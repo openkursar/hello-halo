@@ -1,15 +1,16 @@
 /**
  * ObservabilitySection — Settings > Advanced > Observability.
  *
- * Langfuse (primary) / OTLP-HTTP (second channel) export settings. The secret
- * key round-trips per the existing credential convention: the desktop config
- * read returns the plaintext value (editable), while remote clients see the
- * '***' mask; the save path preserves the stored value when the client sends
- * the sentinel (or an empty input) back, and the explicit Clear action sends
- * ''.
+ * Langfuse (primary) / OTLP-HTTP export settings. The secret key round-trips
+ * per the existing credential convention: the desktop config read returns the
+ * plaintext value (editable), while remote clients see the '***' mask; the
+ * save path preserves the stored value when the client sends the sentinel (or
+ * an empty input) back, and the explicit Clear action sends ''.
  *
- * Enabling shows a one-time privacy confirmation: conversation and tool-call
- * content leaves this machine for a third-party service.
+ * A change of destination (target or host) never forwards the stored
+ * credential across vendors/hosts — it is cleared and must be re-entered.
+ * Enabling asks for privacy confirmation every time; transport validation
+ * gates the enable on the fields the selected target actually sends.
  */
 
 import { useEffect, useState } from 'react'
@@ -20,10 +21,18 @@ import type { HaloConfig } from '../../types'
 import { Switch, switchRowHover } from '../ui/Switch'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import type { ObservabilityFormat } from '../../../shared/types/observability'
+import { destinationProblems, isDestinationChange } from './observability-targets'
 
 interface ObservabilitySectionProps {
   config: HaloConfig | null
   setConfig: (config: HaloConfig) => void
+}
+
+const PROBLEM_TEXT_KEYS: Record<string, string> = {
+  'invalid-url': 'a valid Base URL (http:// or https:// with a host)',
+  'http-not-loopback': 'an https:// Base URL (http:// is only allowed on localhost)',
+  'secret': 'a Secret Key',
+  'public-key': 'a Public Key',
 }
 
 export function ObservabilitySection({ config, setConfig }: ObservabilitySectionProps) {
@@ -57,43 +66,49 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stored])
 
-  const isLoopback = (url: string): boolean => /^(https?:\/\/)?(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(url.trim())
-
-  const missingFields = (targetFormat: ObservabilityFormat = formatDraft): string[] => {
-    const missing: string[] = []
-    if (!baseUrl.trim()) missing.push(t('Base URL'))
-    else if (!isLoopback(baseUrl) && !/^https:\/\//i.test(baseUrl.trim())) missing.push(t('an https:// Base URL'))
-    if (targetFormat === 'otlp') return missing // a collector may not use authentication at all
-    const hasSecret = secretDraft.length > 0 || (secretConfigured && !clearSecret)
-    if (!hasSecret) missing.push(t('Secret Key'))
-    if (targetFormat === 'langfuse' && !publicKey.trim()) missing.push(t('Public Key'))
-    return missing
+  const validationProblems = (targetFormat: ObservabilityFormat): string[] => {
+    const hasSecret = secretDraft.trim().length > 0 || (secretConfigured && !clearSecret && !isDestinationChange(
+      { baseUrl: langfuse?.baseUrl, format: storedFormat },
+      { baseUrl: baseUrl.trim(), format: targetFormat },
+    ))
+    return destinationProblems({ baseUrl, publicKey, secretKey: hasSecret ? 'present' : '' }, targetFormat)
+      .map(problem => t(PROBLEM_TEXT_KEYS[problem]))
   }
+
+  const hintFor = (problems: string[]): string =>
+    t('Set {{fields}} before enabling observability.', { fields: problems.join(', ') })
 
   const save = async (patch: Record<string, unknown>) => {
     setSaveFailed(false)
+    const nextFormat = (patch.format as ObservabilityFormat | undefined) ?? formatDraft
     // Saving an enabled-but-incomplete configuration would show "on" while
     // every turn is silently skipped — refuse with an inline hint instead.
     // The format being saved (not the stale state) decides what is required.
     const willBeEnabled = (patch.enabled as boolean | undefined) ?? enabled
-    if (willBeEnabled && missingFields((patch.format as ObservabilityFormat | undefined) ?? formatDraft).length > 0) {
-      setEnableHint(t('Set the Base URL, Public Key, and Secret Key before enabling observability.'))
+    const problems = validationProblems(nextFormat)
+    if (willBeEnabled && problems.length > 0) {
+      setEnableHint(hintFor(problems))
       return false
     }
-    setEnableHint(null)
-    // Preserve the stored secret unless this save explicitly changes it.
-    const preserved = secretConfigured && !clearSecret ? { secretKey: langfuse!.secretKey } : {}
-    const cleared = clearSecret ? { secretKey: '' } : {}
+    // A destination change never forwards the stored credential across
+    // vendors/hosts: it is cleared, and the user re-enters it for the new
+    // destination. (While enabled without a fresh secret, the validation
+    // above already refused.)
+    const destinationChanged = isDestinationChange(
+      { baseUrl: langfuse?.baseUrl, format: storedFormat },
+      { baseUrl: baseUrl.trim(), format: nextFormat },
+    )
+    const secretValue = secretDraft.trim() || (clearSecret || destinationChanged ? '' : (secretConfigured ? langfuse!.secretKey : ''))
+    setEnableHint(destinationChanged && !secretDraft.trim() && secretConfigured && !clearSecret
+      ? t('Destination changed — the stored Secret Key was cleared. Re-enter it for the new destination.')
+      : null)
     const body = {
       enabled,
       baseUrl: baseUrl.trim(),
       publicKey: publicKey.trim(),
       format: formatDraft,
-      ...preserved,
-      ...cleared,
+      secretKey: secretValue,
       ...patch,
-      // A freshly typed secret wins over preserve/clear.
-      ...(secretDraft ? { secretKey: secretDraft } : {}),
     }
     try {
       const result = await api.setConfig({ observability: { langfuse: body } })
@@ -113,8 +128,9 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
     if (checked) {
       // Enabling without a place to send would show "on" while every turn is
       // silently skipped — say so here instead.
-      if (missingFields().length > 0) {
-        setEnableHint(t('Set the Base URL, Public Key, and Secret Key before enabling observability.'))
+      const problems = validationProblems(formatDraft)
+      if (problems.length > 0) {
+        setEnableHint(hintFor(problems))
         return
       }
       const confirmed = await showConfirm({
@@ -128,6 +144,8 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
     }
     await save({ enabled: checked })
   }
+
+  const secretShown = formatDraft !== 'otlp' // a generic collector receives no auth header
 
   return (
     <div className="pt-4 border-t border-border">
@@ -152,7 +170,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
         {open && (
           <div id="observability-panel" className="border-t border-border px-4 py-3 space-y-3">
             <p className="text-xs text-muted-foreground">
-              {t('Export every AI turn (prompts, replies, tool calls, token usage) to Langfuse or any OTLP-compatible service for debugging and cost analysis. Digital humans can override the switch in their own settings.')}
+              {t('Export every AI turn (prompts, replies, tool calls, token usage) to Langfuse, an OTLP-compatible collector, or LangSmith for debugging and cost analysis. Digital humans can override the switch in their own settings. A digital human set to On keeps exporting even when this switch is off.')}
             </p>
 
             <div className={`flex items-start justify-between py-1 ${switchRowHover}`}>
@@ -162,7 +180,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
                   {t('Applies to new turns. Existing work is not interrupted.')}
                 </p>
               </div>
-              <Switch checked={enabled} onCheckedChange={handleToggle} size="sm" className="mt-0.5" />
+              <Switch checked={enabled} onCheckedChange={handleToggle} size="sm" className="mt-0.5" ariaLabel={t('Enable observability')} />
             </div>
 
             <label className="block">
@@ -176,41 +194,47 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
               />
             </label>
 
-            <label className="block">
-              <span className="text-xs text-muted-foreground">{t('Public Key')}</span>
-              <input
-                type="text"
-                value={publicKey}
-                onChange={e => setPublicKey(e.target.value)}
-                placeholder={t('pk-lf-... (Langfuse) or project name (OTLP / LangSmith)')}
-                className="mt-1 w-full px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg focus:outline-none focus:border-primary/50"
-              />
-            </label>
-
-            <label className="block" htmlFor="observability-secret-key">
-              <span className="text-xs text-muted-foreground">{t('Secret Key')}</span>
-              <div className="mt-1 flex items-center gap-2">
+            {formatDraft !== 'otlp' && (
+              <label className="block">
+                <span className="text-xs text-muted-foreground">
+                  {formatDraft === 'langsmith' ? t('Project') : t('Public Key')}
+                </span>
                 <input
-                  id="observability-secret-key"
-                  type="password"
-                  value={secretDraft}
-                  onChange={e => { setSecretDraft(e.target.value); setClearSecret(false) }}
-                  placeholder={secretConfigured && !clearSecret ? t('Configured — leave empty to keep it') : t('sk-lf-... / lsv2_...')}
-                  autoComplete="off"
-                  className="flex-1 px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg focus:outline-none focus:border-primary/50"
+                  type="text"
+                  value={publicKey}
+                  onChange={e => setPublicKey(e.target.value)}
+                  placeholder={formatDraft === 'langsmith' ? t('Project name (default)') : t('pk-lf-...')}
+                  className="mt-1 w-full px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg focus:outline-none focus:border-primary/50"
                 />
+              </label>
+            )}
+
+            {secretShown && (
+              <div>
+                <label className="block" htmlFor="observability-secret-key">
+                  <span className="text-xs text-muted-foreground">{t('Secret Key')}</span>
+                  <input
+                    id="observability-secret-key"
+                    type="password"
+                    value={secretDraft}
+                    onChange={e => { setSecretDraft(e.target.value); setClearSecret(false) }}
+                    placeholder={secretConfigured && !clearSecret ? t('Configured — leave empty to keep it') : t('sk-lf-... / lsv2_...')}
+                    autoComplete="new-password"
+                    className="mt-1 w-full px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg focus:outline-none focus:border-primary/50"
+                  />
+                </label>
                 {secretConfigured && !clearSecret && (
                   <button
                     type="button"
                     onClick={() => { setClearSecret(true); setSecretDraft('') }}
-                    className="px-2.5 py-1.5 text-xs rounded-md bg-secondary text-muted-foreground hover:text-foreground hover:bg-secondary/80"
+                    className="mt-1 px-2.5 py-1 text-xs rounded-md bg-secondary text-muted-foreground hover:text-foreground hover:bg-secondary/80"
                   >
                     {t('Clear')}
                   </button>
                 )}
+                {clearSecret && <p className="mt-1 text-xs text-halo-warning">{t('The stored key will be removed when you save.')}</p>}
               </div>
-              {clearSecret && <p className="mt-1 text-xs text-halo-warning">{t('The stored key will be removed when you save.')}</p>}
-            </label>
+            )}
 
             <label className="block">
               <span className="text-xs text-muted-foreground">{t('Export target')}</span>
@@ -220,7 +244,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
                 className="mt-1 w-full px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg focus:outline-none focus:border-primary/50"
               >
                 <option value="langfuse">{t('Langfuse (v4 OTLP, default)')}</option>
-                <option value="otlp">{t('Generic OTLP / HTTP collector')}</option>
+                <option value="otlp">{t('Generic OTLP / HTTP collector (no auth)')}</option>
                 <option value="langsmith">{t('LangSmith')}</option>
               </select>
             </label>

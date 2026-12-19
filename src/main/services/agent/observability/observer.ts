@@ -156,7 +156,6 @@ function extractText(content: unknown): string | undefined {
     const b = asRecord(block)
     if (!b) continue
     if (b.type === 'text' && typeof b.text === 'string') parts.push(b.text)
-    else if (typeof b === 'string') parts.push(b)
   }
   return parts.length > 0 ? parts.join('\n') : undefined
 }
@@ -562,8 +561,12 @@ class RecordingObserver implements TurnObserver {
       // attributed per call, so it stays unattributed rather than wrong.
       const lone = this.generations[0]
       lone.usage = usage
-      lone.startedAt = this.turnStart()
-      lone.endedAt ??= this.resultEndedAt
+      // Stretch to the turn only when the interval stays consistent.
+      const turnStart = this.turnStart()
+      if (lone.endedAt === undefined || Date.parse(lone.endedAt) >= Date.parse(turnStart)) {
+        lone.startedAt = turnStart
+        lone.endedAt ??= this.resultEndedAt
+      }
     }
   }
 
@@ -624,11 +627,18 @@ class RecordingObserver implements TurnObserver {
     if (!exporter) return
     // engineVersion: known version or omitted — a fresh external probe per
     // turn just to enrich a trace is not worth it. Memoized per engine.
+    // Every branch ends in .catch: reporting must never surface as an
+    // unhandled rejection.
     const engine = this.ctx.engineId
+    const safeExport = (): Promise<void> => exporter.export(trace).catch(error => {
+      console.warn(`[Observability] Export failed (trace ${trace.id}):`, error instanceof Error ? error.message : error)
+    })
     if (engine) {
-      void enrichEngineVersion(trace, engine).then(() => exporter.export(trace))
+      void enrichEngineVersion(trace, engine).then(safeExport).catch(error => {
+        console.warn(`[Observability] Engine-version enrichment failed:`, error instanceof Error ? error.message : error)
+      })
     } else {
-      void exporter.export(trace)
+      void safeExport()
     }
   }
 }

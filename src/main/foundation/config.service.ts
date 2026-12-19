@@ -1622,11 +1622,19 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
   }
   // observability: shallow merge — a partial patch must not wipe the
   // connection fields it does not mention (the secret key above all).
+  // Shape is validated: remote clients can POST arbitrary JSON.
   if (config.observability !== undefined) {
+    if (config.observability === null || typeof config.observability !== 'object') {
+      throw new Error('Invalid observability config: expected an object')
+    }
+    const incoming = config.observability
+    if (incoming.langfuse !== undefined && (incoming.langfuse === null || typeof incoming.langfuse !== 'object')) {
+      throw new Error('Invalid observability.langfuse config: expected an object')
+    }
     newConfig.observability = {
       ...currentConfig.observability,
-      ...config.observability,
-      langfuse: { ...currentConfig.observability?.langfuse, ...config.observability.langfuse },
+      ...incoming,
+      langfuse: { ...currentConfig.observability?.langfuse, ...incoming.langfuse },
     }
   }
   // browser: shallow merge

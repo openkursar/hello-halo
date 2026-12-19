@@ -194,7 +194,7 @@ describe('payload budgeting', () => {
 
   it('handles multibyte text without splitting code points', () => {
     const trace = makeTrace()
-    trace.toolCalls[0].output = '界'.repeat(200 * 1024)
+    trace.toolCalls[0].output = '😀'.repeat(200 * 1024) // astral plane: surrogate-pair walk in utf8Slice
     const payload = preparePayload(trace, 'generic', 64 * 1024)!
     const json = JSON.stringify(payload)
     expect(Buffer.byteLength(json, 'utf8')).toBeLessThanOrEqual(64 * 1024)
@@ -253,17 +253,21 @@ describe('retained-bytes bound', () => {
     }] })
     const first = exporter.export(head)
     await new Promise(r => setTimeout(r, 10)) // head in flight, gate held
-    // Push small traces past the 64 MiB retained bound while the head stalls.
-    // The head's original record (70 MiB) plus its prepared payload counts
-    // toward the bound, so a handful of pushes must trigger eviction even
-    // though the record count is far below the cap.
+    const headBytes = exporter.retainedSize()
+    expect(headBytes).toBeGreaterThan(64 * 1024 * 1024)
+    // Small arrivals behind the in-flight head must NOT evict it: they are
+    // dropped as incoming instead.
     const fillers: Promise<void>[] = []
     for (let i = 0; i < 20; i++) {
       fillers.push(exporter.export(makeTrace({ id: `filler-${i}`, name: `filler-${i}`, generations: [], toolCalls: [] })))
     }
-    expect(warn.mock.calls.filter(c => String(c[0]).includes('Pending bound reached')).length).toBeGreaterThan(0)
+    expect(warn.mock.calls.filter(c => String(c[0]).includes('dropping incoming trace')).length).toBe(20)
+    expect(warn.mock.calls.filter(c => String(c[0]).includes('marker-head')).length).toBe(0)
+    expect(exporter.retainedSize()).toBe(headBytes) // head intact, still counted
     release()
     await Promise.all([first, ...fillers])
+    await new Promise(r => setTimeout(r, 20))
+    expect(exporter.retainedSize()).toBe(0)
   }, 20_000)
 })
 
@@ -303,17 +307,13 @@ describe('retained-size accounting', () => {
     const held = new Promise<void>(r => { gateRelease = r })
     const fetchMock = vi.fn().mockImplementation(async () => { await held; return new Response('', { status: 200 }) })
     const exporter = new LangsmithExporter({ baseUrl: 'http://ls', publicKey: 'p', secretKey: 's' }, fetchMock)
-    const big = sizedTrace('big', 1024)
+    // Oversized as the FIRST entry: admitted alone over the budget.
     const huge = sizedTrace('huge', 70 * 1024 * 1024)
-    const first = exporter.export(big)
-    await new Promise(r => setTimeout(r, 5)) // 'big' held in flight
-    const second = exporter.export(huge) // evicts 'big', admitted alone over the budget
+    const first = exporter.export(huge)
+    await new Promise(r => setTimeout(r, 5))
     expect(exporter.retainedSize()).toBeGreaterThan(64 * 1024 * 1024)
-    await new Promise(r => setTimeout(r, 5))
-    gateRelease() // let the huge attempt finish
-    await Promise.all([first, second])
-    await new Promise(r => setTimeout(r, 5))
-    await exporter.dispose()
+    gateRelease()
+    await first
     expect(exporter.retainedSize()).toBe(0)
   })
 })

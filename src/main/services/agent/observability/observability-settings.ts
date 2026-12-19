@@ -77,15 +77,15 @@ export function resolveObservability(appId?: string): ResolvedObservability {
   const baseUrl = config?.baseUrl?.trim().replace(/\/+$/, '')
   const secretKey = config?.secretKey
   // A generic OTLP collector may not use authentication at all — only the
-  // vendor targets require a secret. Base URL is required for every target.
-  if (!baseUrl || (format !== 'otlp' && !secretKey)) {
+  // vendor targets require keys. Base URL is required for every target, and
+  // the Langfuse target requires its public key (same contract the UI gates
+  // on — one contract, not two).
+  const missing = !baseUrl
+    || (format !== 'otlp' && !secretKey)
+    || (format === 'langfuse' && !config?.publicKey)
+  if (missing) {
     console.warn('[Observability] Enabled but required connection fields missing — turn reporting skipped')
     return { enabled: false, config, format }
-  }
-  if (format === 'langfuse' && !config?.publicKey) {
-    // Basic (pk:sk) auth derives the project from the key pair; without a
-    // public key we fall back to Bearer and the server may not resolve it.
-    console.warn('[Observability] Langfuse target without a public key — falling back to Bearer auth')
   }
   return { enabled: true, config, format }
 }

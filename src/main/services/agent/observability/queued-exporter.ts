@@ -22,6 +22,8 @@ export interface ObservabilityExporter {
   export(trace: NormalizedTrace): Promise<void>
   /** Flush pending retries (best effort — each attempt is bounded by the request timeout). */
   dispose(): Promise<void>
+  /** Drop every queued trace without sending (disable / destination change). */
+  discard(): void
 }
 
 /** Attempts (initial send + retries) before a trace is dropped with a warning. */
@@ -62,13 +64,15 @@ export abstract class QueuedExporter implements ObservabilityExporter {
 
   private retainedBytes = 0
 
-  /** Evict the oldest WAITING entry (never the in-flight head) and account its bytes. */
+  /** Evict the oldest WAITING entry and account its bytes. The in-flight
+   * head is selected only when no drain is running (then pending[0] is
+   * waiting, not in flight). */
   private evictOldestWaiting(): void {
     const evictIndex = this.drainPromise && this.pending.length > 1 ? 1 : 0
     const evicted = this.pending.splice(evictIndex, 1)[0]
     if (evicted) {
       this.retainedBytes -= evicted.bytes
-      console.warn(`[Observability] Pending bound reached — dropping oldest trace ${evicted.trace.id}`)
+      console.warn(`[Observability] Pending bound reached — dropping waiting trace ${evicted.trace.id}`)
     }
   }
 
@@ -78,17 +82,39 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     // Bound BOTH record count and retained bytes; a stalled receiver with
     // large results must not grow memory without limit. A failed send keeps
     // counting until the entry is actually released (removal subtracts); the
-    // in-flight head counts from admission to removal.
-    while (this.pending.length > 0 &&
-           (this.pending.length >= MAX_PENDING_TRACES || this.retainedBytes + bytes > MAX_PENDING_BYTES)) {
-      this.evictOldestWaiting()
+    // in-flight head counts from admission until its send settles.
+    if (this.drainPromise && this.pending.length > 0) {
+      // A drain is running: pending[0] is in flight and is NEVER evicted.
+      // Make room from the waiting entries; if the incoming trace still
+      // cannot fit behind the in-flight head, drop the incoming one.
+      while (this.pending.length > 1 &&
+             (this.pending.length >= MAX_PENDING_TRACES || this.retainedBytes + bytes > MAX_PENDING_BYTES)) {
+        this.evictOldestWaiting()
+      }
+      if (this.pending.length >= MAX_PENDING_TRACES || this.retainedBytes + bytes > MAX_PENDING_BYTES) {
+        console.warn(`[Observability] Pending bound reached — dropping incoming trace ${trace.id}`)
+        return Promise.resolve()
+      }
+    } else {
+      // No drain running: pending[0] (if any) is waiting and may be evicted.
+      while (this.pending.length > 0 &&
+             (this.pending.length >= MAX_PENDING_TRACES || this.retainedBytes + bytes > MAX_PENDING_BYTES)) {
+        this.evictOldestWaiting()
+      }
     }
     // An entry larger than the entire budget is admitted alone: everything
-    // older has been evicted above (or nothing was queued), it is attempted
-    // up to MAX_ATTEMPTS, and its own bytes are accounted from admission.
+    // older has been evicted above (or nothing was queued, or the in-flight
+    // head stays and later arrivals are dropped), it is attempted up to
+    // MAX_ATTEMPTS, and its own bytes are accounted from admission.
     this.retainedBytes += bytes
     this.pending.push({ trace, attempts: 0, prepared, bytes })
     return this.ensureDrain()
+  }
+
+  /** Discard every queued trace without sending (disable/destination change). */
+  discard(): void {
+    this.pending.length = 0
+    this.retainedBytes = 0
   }
 
   /** Currently retained bytes (original records + prepared payloads). Test-visible. */
