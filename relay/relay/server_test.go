@@ -26,7 +26,7 @@ func newTestServer(t *testing.T) (*Server, string, string) {
 		t.Fatal(err)
 	}
 	s := New(Config{Store: store, Auth: auth.Header{}, ACL: authz.New("", ""), TunnelPort: 1234}, tunnel.NewHub())
-	code, _, err := store.IssuePairing(deviceA, binding.Metadata{Hostname: "PC", ProductName: "Halo"})
+	code, _, _, err := store.IssuePairing(deviceA, binding.Metadata{Hostname: "PC", ProductName: "Halo"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestPairingErrors(t *testing.T) {
 		}
 		s.cfg.Store = store
 		issue := func(d string) string {
-			c, _, e := store.IssuePairing(d, binding.Metadata{Hostname: "PC", ProductName: "Halo"})
+			c, _, _, e := store.IssuePairing(d, binding.Metadata{Hostname: "PC", ProductName: "Halo"})
 			if e != nil {
 				t.Fatal(e)
 			}

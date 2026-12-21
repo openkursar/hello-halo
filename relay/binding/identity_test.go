@@ -20,15 +20,18 @@ func TestV2Reservation(t *testing.T) {
 	}
 	ch := make(chan result, 24)
 	for i := 0; i < cap(ch); i++ {
-		go func() { c, k, e := s.IssuePairing(id, m); ch <- result{c, k, e} }()
+		go func() { c, k, _, e := s.IssuePairing(id, m); ch <- result{c, k, e} }()
 	}
 	var winner result
 	for i := 0; i < cap(ch); i++ {
 		r := <-ch
-		if r.err == nil && winner.code == "" {
+		if r.err != nil {
+			t.Fatalf("issue error: %v", r.err)
+		}
+		if winner.code == "" {
 			winner = r
-		} else if r.err != ErrPending {
-			t.Fatal("duplicate reservation")
+		} else if r.code != winner.code || r.key != winner.key {
+			t.Fatal("concurrent duplicate reservation")
 		}
 	}
 	if winner.code == "" {
@@ -44,7 +47,7 @@ func TestV2Reservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := s.BindingID("owner", id)
-	if _, _, err := s.IssuePairing(id, m); err != ErrBound {
+	if _, _, _, err := s.IssuePairing(id, m); err != ErrBound {
 		t.Fatal("replaced bound device")
 	}
 	if _, _, err := s.Pair("other", winner.code); err == nil {
@@ -70,11 +73,11 @@ func TestV2Reservation(t *testing.T) {
 	if _, err := s.Claim(id, winner.key); err == nil {
 		t.Fatal("unbound claim")
 	}
-	code, _, _ := s.IssuePairing(id, m)
+	code, _, _, _ := s.IssuePairing(id, m)
 	p := s.pending[code]
 	p.expires = time.Now().Add(-time.Second)
 	s.pending[code] = p
-	if _, _, err := s.IssuePairing(id, m); err != nil {
+	if _, _, _, err := s.IssuePairing(id, m); err != nil {
 		t.Fatal("expired reservation")
 	}
 	if err := os.WriteFile(path, []byte(`{"users":{}}`), 0600); err != nil {

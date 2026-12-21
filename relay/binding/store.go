@@ -49,6 +49,10 @@ type Store struct {
 
 type pendingCode struct {
 	Metadata
+	// The raw claim key is kept in memory so a same-device re-request can
+	// return the identical, still-valid pairing instead of a 409; the hash
+	// below is what claim submission is checked against.
+	key      string
 	keyHash  string
 	deviceId string
 	expires  time.Time
@@ -163,37 +167,45 @@ func (s *Store) saveUsers(users map[string]*Entry) error {
 	return nil
 }
 
-func (s *Store) IssuePairing(deviceId string, meta Metadata) (string, string, error) {
+// IssuePairing reserves a pairing code for a device. A re-request from the
+// same device while its code is still valid is idempotent: the existing code,
+// claim key and expiry come back unchanged, so a desktop restart does not
+// wait out the previous code's TTL. A distinct second code for one device is
+// never issued (ErrPending), and an already-bound device is refused.
+func (s *Store) IssuePairing(deviceId string, meta Metadata) (string, string, time.Time, error) {
 	if !ValidIdentity(deviceId, meta) {
-		return "", "", ErrInvalid
+		return "", "", time.Time{}, ErrInvalid
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.gcPending()
 	if _, ok := s.byDeviceID[deviceId]; ok {
-		return "", "", ErrBound
+		return "", "", time.Time{}, ErrBound
 	}
-	for _, p := range s.pending {
+	for c, p := range s.pending {
 		if p.deviceId == deviceId {
-			return "", "", ErrPending
+			// Idempotent re-request: hand back the identical, still-valid
+			// pairing so a desktop restart does not wait out the TTL.
+			return c, p.key, p.expires, nil
 		}
 	}
 	key, err := randomToken()
 	if err != nil {
-		return "", "", err
+		return "", "", time.Time{}, err
 	}
 	for i := 0; i < 32; i++ {
 		code, err := randomCode()
 		if err != nil {
-			return "", "", err
+			return "", "", time.Time{}, err
 		}
 		if _, ok := s.pending[code]; ok {
 			continue
 		}
-		s.pending[code] = pendingCode{deviceId: deviceId, Metadata: meta, keyHash: hashToken(key), expires: time.Now().Add(pairingTTL)}
-		return code, key, nil
+		expires := time.Now().Add(pairingTTL)
+		s.pending[code] = pendingCode{deviceId: deviceId, Metadata: meta, key: key, keyHash: hashToken(key), expires: expires}
+		return code, key, expires, nil
 	}
-	return "", "", errors.New("no available pairing code")
+	return "", "", time.Time{}, errors.New("no available pairing code")
 }
 
 // Pair consumes a single-use code and enrolls an additional device with a fresh token.

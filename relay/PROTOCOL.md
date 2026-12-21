@@ -8,7 +8,7 @@ All operations are POST with `application/x-www-form-urlencoded`, at most 16 KiB
 
 | Path | Additional request fields | Success |
 | --- | --- | --- |
-| `/desktop/code` | `hostname`, `productName` | 200 JSON `code` (six digits), `claimKey` (64 hex), `ttlSeconds` (300). 409 pending or bound is not a new identity. |
+| `/desktop/code` | `hostname`, `productName` | 200 JSON `code` (six digits), `claimKey` (64 hex), `expiresAt` (epoch ms), `ttlSeconds` (remaining seconds). Re-requesting with the same `deviceId` while its code is live returns the identical pairing (idempotent), so a restart never waits out the previous TTL. 409 pending or bound is not a new identity. |
 | `/desktop/claim` | `claimKey` | 200 JSON `deviceId`, `token` (64 hex). Single claim after browser pairing; 403 when unavailable. Persist a fresh random 32-byte `grantEpoch` with the token. |
 | `/desktop/ticket` | `hostname`, `productName`; one `Authorization: Bearer <device token>` | 200 JSON `version:1`, `ticket` (64 hex), `port` (1–65535). Use only the configured control hostname. 401 invalidates the device credential; network errors and 5xx do not. |
 

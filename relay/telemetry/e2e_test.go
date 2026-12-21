@@ -100,7 +100,7 @@ func TestE2ERelayTelemetry(t *testing.T) {
 		}
 		return w
 	}
-	code, key, err := store.IssuePairing(device, binding.Metadata{Hostname: "PC", ProductName: "Halo"})
+	code, key, _, err := store.IssuePairing(device, binding.Metadata{Hostname: "PC", ProductName: "Halo"})
 	if err != nil {
 		t.Fatal(err)
 	}

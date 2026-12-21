@@ -6,6 +6,7 @@ import (
 	"github.com/openkursar/hello-halo/relay/telemetry"
 	"net/http"
 	"strconv"
+	"time"
 	"strings"
 )
 
@@ -34,7 +35,7 @@ func (s *Server) HandleDesktopCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	device := r.PostFormValue("deviceId")
-	code, key, err := s.cfg.Store.IssuePairing(device, binding.Metadata{Hostname: r.PostFormValue("hostname"), ProductName: r.PostFormValue("productName")})
+	code, key, expires, err := s.cfg.Store.IssuePairing(device, binding.Metadata{Hostname: r.PostFormValue("hostname"), ProductName: r.PostFormValue("productName")})
 	switch err {
 	case nil:
 	case binding.ErrInvalid:
@@ -48,7 +49,11 @@ func (s *Server) HandleDesktopCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cfg.Audit.Event("pair_code", map[string]any{"deviceId": device, "ip": clientIP(r)})
-	writeJSON(w, 200, map[string]any{"code": code, "claimKey": key, "ttlSeconds": 300})
+	remaining := time.Until(expires)
+	if remaining < 0 {
+		remaining = 0
+	}
+	writeJSON(w, 200, map[string]any{"code": code, "claimKey": key, "expiresAt": expires.UnixMilli(), "ttlSeconds": int(remaining.Seconds())})
 }
 func (s *Server) HandleDesktopClaim(w http.ResponseWriter, r *http.Request) {
 	if !desktopForm(w, r) {

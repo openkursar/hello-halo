@@ -9,7 +9,7 @@ func TestRevokeBrowsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	const id = "00000000-0000-4000-8000-000000000001"
-	code, _, err := s.IssuePairing(id, Metadata{Hostname: "PC", ProductName: "Halo"})
+	code, _, _, err := s.IssuePairing(id, Metadata{Hostname: "PC", ProductName: "Halo"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestRevocationWriteFailureDoesNotRestoreAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	const id = "00000000-0000-4000-8000-000000000001"
-	code, _, err := s.IssuePairing(id, Metadata{Hostname: "PC", ProductName: "Halo"})
+	code, _, _, err := s.IssuePairing(id, Metadata{Hostname: "PC", ProductName: "Halo"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestBrowserGrantsFollowEnrollment(t *testing.T) {
 	}
 	s := open()
 	pair := func(deviceId string) string {
-		code, _, err := s.IssuePairing(deviceId, Metadata{Hostname: "PC", ProductName: "Halo"})
+		code, _, _, err := s.IssuePairing(deviceId, Metadata{Hostname: "PC", ProductName: "Halo"})
 		if err != nil {
 			t.Fatal(err)
 		}

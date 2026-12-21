@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStateVersion(t *testing.T) {
@@ -43,7 +44,7 @@ func newTestStoreAt(t *testing.T, path string) *Store {
 func TestPairAndLookup(t *testing.T) {
 	s := newTestStore(t)
 
-	code, _, err := s.IssuePairing("00000000-0000-4000-8000-000000000003", Metadata{Hostname: "PC", ProductName: "Halo"})
+	code, _, _, err := s.IssuePairing("00000000-0000-4000-8000-000000000003", Metadata{Hostname: "PC", ProductName: "Halo"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +77,7 @@ func TestPairAndLookup(t *testing.T) {
 
 func TestPairCodeOneTimeUse(t *testing.T) {
 	s := newTestStore(t)
-	code, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000003", Metadata{Hostname: "PC", ProductName: "Halo"})
+	code, _, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000003", Metadata{Hostname: "PC", ProductName: "Halo"})
 
 	if _, _, err := s.Pair("sample-user-a", code); err != nil {
 		t.Fatal(err)
@@ -88,10 +89,10 @@ func TestPairCodeOneTimeUse(t *testing.T) {
 
 func TestPairSecondDeviceAppends(t *testing.T) {
 	s := newTestStore(t)
-	code1, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000003", Metadata{Hostname: "PC", ProductName: "Halo"})
+	code1, _, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000003", Metadata{Hostname: "PC", ProductName: "Halo"})
 	deviceId1, token1, _ := s.Pair("sample-user-a", code1)
 
-	code2, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000004", Metadata{Hostname: "PC", ProductName: "Halo"})
+	code2, _, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000004", Metadata{Hostname: "PC", ProductName: "Halo"})
 	deviceId2, token2, err := s.Pair("sample-user-a", code2)
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +120,7 @@ func TestPairSecondDeviceAppends(t *testing.T) {
 
 func TestGuestUserIDRejected(t *testing.T) {
 	s := newTestStore(t)
-	code, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000003", Metadata{Hostname: "PC", ProductName: "Halo"})
+	code, _, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000003", Metadata{Hostname: "PC", ProductName: "Halo"})
 	if _, _, err := s.Pair("v_waixiao", code); !errors.Is(err, ErrPairingFailed) {
 		t.Fatalf("v_ userid must be ErrPairingFailed, got %v", err)
 	}
@@ -131,7 +132,7 @@ func TestPersistenceRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	code, _, _ := s1.IssuePairing("00000000-0000-4000-8000-000000000003", Metadata{Hostname: "PC", ProductName: "Halo"})
+	code, _, _, _ := s1.IssuePairing("00000000-0000-4000-8000-000000000003", Metadata{Hostname: "PC", ProductName: "Halo"})
 	deviceId, token, _ := s1.Pair("sample-user-a", code)
 
 	s2, err := New(path, 100)
@@ -157,16 +158,16 @@ func TestUserLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c1, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000003", Metadata{Hostname: "PC", ProductName: "Halo"})
+	c1, _, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000003", Metadata{Hostname: "PC", ProductName: "Halo"})
 	if _, _, err := s.Pair("u1", c1); err != nil {
 		t.Fatal(err)
 	}
 	// The user limit applies at redemption because issuance doesn't identify the user.
-	c2, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000004", Metadata{Hostname: "PC", ProductName: "Halo"})
+	c2, _, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000004", Metadata{Hostname: "PC", ProductName: "Halo"})
 	if _, _, err := s.Pair("u2", c2); err == nil {
 		t.Fatal("expected limit error on second enrollment")
 	}
-	c3, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000005", Metadata{Hostname: "PC", ProductName: "Halo"})
+	c3, _, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000005", Metadata{Hostname: "PC", ProductName: "Halo"})
 	if _, _, err := s.Pair("u1", c3); err != nil {
 		t.Fatalf("existing user adding a device: %v", err)
 	}
@@ -183,9 +184,9 @@ func readFile(t *testing.T, path string) string {
 
 func TestUnbind(t *testing.T) {
 	s := newTestStore(t)
-	code1, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000003", Metadata{Hostname: "PC", ProductName: "Halo"})
+	code1, _, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000003", Metadata{Hostname: "PC", ProductName: "Halo"})
 	deviceId1, _, _ := s.Pair("sample-user-a", code1)
-	code2, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000004", Metadata{Hostname: "PC", ProductName: "Halo"})
+	code2, _, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000004", Metadata{Hostname: "PC", ProductName: "Halo"})
 	deviceId2, _, _ := s.Pair("sample-user-a", code2)
 
 	if err := s.Unbind("sample-user-a", deviceId1); err != nil {
@@ -217,7 +218,7 @@ func TestUnbindPersists(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bindings.json")
 	s := newTestStoreAt(t, path)
-	code, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000003", Metadata{Hostname: "PC", ProductName: "Halo"})
+	code, _, _, _ := s.IssuePairing("00000000-0000-4000-8000-000000000003", Metadata{Hostname: "PC", ProductName: "Halo"})
 	s.Pair("sample-user-a", code)
 	if err := s.Unbind("sample-user-a", "00000000-0000-4000-8000-000000000003"); err != nil {
 		t.Fatal(err)
@@ -225,5 +226,42 @@ func TestUnbindPersists(t *testing.T) {
 	s2 := newTestStoreAt(t, path)
 	if _, ok := s2.LookupDeviceID("sample-user-a"); ok {
 		t.Fatal("unbind must persist across store reload")
+	}
+}
+
+func TestIssuePairingIdempotent(t *testing.T) {
+	s := newTestStore(t)
+	const id = "00000000-0000-4000-8000-000000000003"
+
+	code1, key1, exp1, err := s.IssuePairing(id, Metadata{Hostname: "PC", ProductName: "Halo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Same device re-request while pending: identical code/key/expiry.
+	code2, key2, exp2, err := s.IssuePairing(id, Metadata{Hostname: "PC", ProductName: "Halo"})
+	if err != nil {
+		t.Fatalf("re-issue failed: %v", err)
+	}
+	if code1 != code2 || key1 != key2 || !exp1.Equal(exp2) {
+		t.Fatalf("re-issue not idempotent: %q/%q vs %q/%q", code1, key1[:6], code2, key2[:6])
+	}
+	if time.Until(exp1) <= 0 || time.Until(exp1) > pairingTTL {
+		t.Fatalf("expiry out of range: %v", exp1)
+	}
+	// A different device still gets its own code.
+	other, _, _, err := s.IssuePairing("00000000-0000-4000-8000-000000000004", Metadata{Hostname: "PC", ProductName: "Halo"})
+	if err != nil || other == code1 {
+		t.Fatalf("distinct device must get distinct code: %q %v", other, err)
+	}
+	// After the pending code expires, the same device can obtain a fresh one.
+	p := s.pending[code1]
+	p.expires = time.Now().Add(-time.Second)
+	s.pending[code1] = p
+	code3, _, _, err := s.IssuePairing(id, Metadata{Hostname: "PC", ProductName: "Halo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code3 == code1 {
+		t.Fatal("expired pending code was reused")
 	}
 }

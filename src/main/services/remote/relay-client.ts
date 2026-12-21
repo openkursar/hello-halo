@@ -131,7 +131,10 @@ async function loop(endpoint: URL, deviceId: string, hostname: string, productNa
         if (signal.aborted) return
         if (res.status === 409 && body.error === 'pending') { await wait(30000, signal); continue }
         if (!res.ok || !/^\d{6}$/.test(body.code) || !hex.test(body.claimKey)) return stop(body.error === 'bound' ? boundError : refusedError)
-        const expiresAt = Date.now() + 300000
+        // Server-reported expiry (idempotent re-issues return the original
+        // deadline, not a fresh five minutes); fall back locally when absent.
+        const serverExpires = typeof body.expiresAt === 'number' ? body.expiresAt : 0
+        const expiresAt = serverExpires > Date.now() && serverExpires <= Date.now() + 300000 ? serverExpires : Date.now() + 300000
         display({ name, code: body.code, expiresAt })
         while (!signal.aborted && Date.now() < expiresAt) {
           await wait(2000, signal)
