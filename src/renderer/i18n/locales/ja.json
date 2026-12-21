@@ -2733,6 +2733,8 @@
   "Provider": "プロバイダー",
   "Proxy": "プロキシ",
   "Public Address": "公開アドレス",
+  "Relay Address": "リレーアドレス",
+  "This address is provided by the relay gateway and stays the same across restarts.": "このアドレスはリレーゲートウェイから提供され、再起動後も変わりません。",
   "Publish App": "アプリを公開",
   "Publish app to store": "アプリをストアに公開",
   "Publish branch": "ブランチを公開",

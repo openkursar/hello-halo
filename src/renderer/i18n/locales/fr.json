@@ -2863,6 +2863,8 @@
   "Provider": "Fournisseur",
   "Proxy": "Proxy",
   "Public Address": "Adresse publique",
+  "Relay Address": "Adresse de relais",
+  "This address is provided by the relay gateway and stays the same across restarts.": "Cette adresse est fournie par la passerelle de relais et reste identique après les redémarrages.",
   "Publish App": "Publier l'application",
   "Publish app to store": "Publier l'application dans la boutique",
   "Publish branch": "Publier la branche",

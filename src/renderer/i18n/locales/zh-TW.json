@@ -2744,6 +2744,8 @@
   "Provider": "供應商",
   "Proxy": "代理伺服器",
   "Public Address": "公開位址",
+  "Relay Address": "中繼地址",
+  "This address is provided by the relay gateway and stays the same across restarts.": "該地址由中繼閘道提供，重新啟動後保持不變。",
   "Publish App": "發佈應用",
   "Publish app to store": "發布應用到商店",
   "Publish branch": "發佈分支",

@@ -2733,6 +2733,8 @@
   "Provider": "Anbieter",
   "Proxy": "Proxy",
   "Public Address": "Öffentliche Adresse",
+  "Relay Address": "Relay-Adresse",
+  "This address is provided by the relay gateway and stays the same across restarts.": "Diese Adresse wird vom Relay-Gateway bereitgestellt und bleibt über Neustarts hinweg unverändert.",
   "Publish App": "App veröffentlichen",
   "Publish app to store": "App im Store veröffentlichen",
   "Publish branch": "Branch veröffentlichen",

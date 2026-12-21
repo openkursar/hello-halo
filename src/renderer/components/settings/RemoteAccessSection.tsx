@@ -467,7 +467,9 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
                       >
                         {remoteStatus.tunnel.mode === 'named'
                           ? t('Permanent Address')
-                          : t('Public Address')}
+                          : remoteStatus.tunnel.mode === 'relay'
+                            ? t('Relay Address')
+                            : t('Public Address')}
                         {remoteStatus.tunnel.status === 'starting' && (
                           <span className="ml-2 text-xs text-amber-500 animate-pulse">
                             {t('Connecting...')}
@@ -493,6 +495,10 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
                     {remoteStatus.tunnel.status === 'starting' ? (
                       <p className="text-xs text-muted-foreground">
                         {t('Your address is ready — establishing the connection, usually a few seconds.')}
+                      </p>
+                    ) : remoteStatus.tunnel.mode === 'relay' ? (
+                      <p className="text-xs text-muted-foreground">
+                        {t('This address is provided by the relay gateway and stays the same across restarts.')}
                       </p>
                     ) : remoteStatus.tunnel.mode === 'named' ? (
                       <p className="text-xs text-muted-foreground">
