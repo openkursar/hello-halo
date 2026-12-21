@@ -151,6 +151,16 @@ Select `provider` or `providerConfig` explicitly; the older `apiKey` /
 `anthropicBaseUrl` convenience path still selects Anthropic rather than inferring
 a protocol from an arbitrary URL.
 
+For endpoints with a request size limit, set `anthropicMaxRequestBytes` on the
+session to a positive integer byte count. This is off by default. The built-in
+Anthropic transport measures the final UTF-8 JSON body and replaces the oldest
+base64 images (including tool results) with text notices only until it fits.
+The newest image is never removed. If the body still cannot fit, the request
+fails locally. A non-context HTTP 413 before output can trigger up to three
+smaller attempts, preferring to keep the latest image-bearing message intact.
+Neither path changes recorded history or re-executes tools. Other providers
+ignore this setting.
+
 Anthropic-specific beta selection lives in `crates/halo-core/src/llm/anthropic_request.rs`. Ordinary
 caching and `output_config.effort` use stable request fields without an automatic
 beta header. Adaptive thinking also does not add the legacy interleaved-thinking

@@ -1,3 +1,4 @@
+mod anthropic_payload;
 pub mod anthropic_request;
 pub mod cache;
 pub mod provider;
@@ -11,6 +12,28 @@ pub mod execution;
 pub mod tool_calling;
 pub mod stream_parser;
 mod sse;
+
+pub(crate) fn context_rejection_message(message: &str) -> bool {
+    let message = message.to_lowercase();
+    [
+        "prompt is too long",
+        "input is too long",
+        "input tokens exceed the maximum",
+        "输入长度超过模型最大限制",
+        "超出最大上下文长度",
+        "context_window_exceeded",
+        "context_length_exceeded",
+        "prompt_too_long",
+        "maximum context length",
+        "context window exceeded",
+        "context window limit exceeded",
+        "exceeds the context window",
+        "exceeds the model's context window",
+        "exceeds the available context size",
+    ]
+    .iter()
+    .any(|phrase| message.contains(phrase))
+}
 
 fn context_rejection(status: u16, body: &str) -> bool {
     if !matches!(status, 400 | 413 | 422) {

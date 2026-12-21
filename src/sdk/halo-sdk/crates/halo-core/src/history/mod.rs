@@ -41,6 +41,30 @@ pub fn transcript_path(session_id: &str, options: &Value) -> PathBuf {
         .join(format!("{session_id}.jsonl"))
 }
 
+pub(crate) const UNSUPPORTED_MEDIA_VERSION: &str = "UNSUPPORTED_MEDIA_VERSION";
+
+fn unsupported_media() -> Error {
+    tracing::warn!(code = UNSUPPORTED_MEDIA_VERSION, "Transcript requires a newer media reader");
+    Error::new(
+        UNSUPPORTED_MEDIA_VERSION,
+        "This conversation uses a newer image format. Upgrade the application to continue.",
+    )
+}
+
+fn check_media_prefix(line: &[u8]) -> Result<()> {
+    if line.starts_with(b"{\"mediaVersion\":") {
+        return Err(unsupported_media());
+    }
+    Ok(())
+}
+
+fn check_media_record(entry: &Value) -> Result<()> {
+    if entry.get("mediaVersion").is_some() {
+        return Err(unsupported_media());
+    }
+    Ok(())
+}
+
 pub fn resume_error(reason: &str) -> Error {
     Error::new(
         "RESUME_HISTORY_UNAVAILABLE",
@@ -408,8 +432,10 @@ pub async fn read_report_with_harness(
             .split(|byte| *byte == b'\n')
             .next()
             .unwrap_or(&[]);
+        check_media_prefix(first)?;
         tool_context = first.starts_with(b"{\"toolContextVersion\":");
         if let Ok(first) = serde_json::from_slice::<Value>(first) {
+            check_media_record(&first)?;
             sidechain = Some(first["type"] == "agent_task" || first["isSidechain"] == true);
             tool_context |= first["message"].get("toolContext").is_some()
                 || first["checkpointVersion"].as_f64() == Some(2.0);
@@ -433,6 +459,7 @@ pub async fn read_report_with_harness(
         if count == 0 {
             break;
         }
+        check_media_prefix(&line)?;
         if count as u64 > MAX_LINE_BYTES {
             omitted += 1;
             if !line.ends_with(b"\n") {
@@ -457,6 +484,7 @@ pub async fn read_report_with_harness(
                 continue;
             }
         };
+        check_media_record(&entry)?;
         if sidechain.is_some_and(|value| value != (entry["isSidechain"] == true)) {
             continue;
         }

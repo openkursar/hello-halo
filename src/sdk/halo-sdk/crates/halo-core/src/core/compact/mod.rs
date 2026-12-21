@@ -72,25 +72,7 @@ pub fn is_context_exceeded(error: &Error) -> bool {
     if details["contextExceeded"] == true {
         return true;
     }
-    let message = error.message.to_lowercase();
-    [
-        "prompt is too long",
-        "input is too long",
-        "input tokens exceed the maximum",
-        "输入长度超过模型最大限制",
-        "超出最大上下文长度",
-        "context_window_exceeded",
-        "context_length_exceeded",
-        "prompt_too_long",
-        "maximum context length",
-        "context window exceeded",
-        "context window limit exceeded",
-        "exceeds the context window",
-        "exceeds the model's context window",
-        "exceeds the available context size",
-    ]
-    .iter()
-    .any(|phrase| message.contains(phrase))
+    crate::llm::context_rejection_message(&error.message)
 }
 #[async_trait]
 pub trait SummaryProvider: Send + Sync {

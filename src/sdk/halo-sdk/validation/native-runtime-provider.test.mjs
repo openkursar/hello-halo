@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -11,12 +11,19 @@ const entry = pathToFileURL(join(compiled, 'native/index.js')).href;
 const { createNativeRuntime } = await import(entry);
 
 async function endpoint() {
-  const requests = [];
+  const requests = [], payloads = [];
   const server = createServer(async (request, response) => {
-    let raw = '';
-    for await (const chunk of request) raw += chunk;
-    const body = JSON.parse(raw);
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const raw = Buffer.concat(chunks);
+    const body = JSON.parse(raw.toString());
+    payloads.push({ body, bytes: raw.length });
     requests.push({ path: request.url, key: request.headers.authorization ?? request.headers['x-api-key'], model: body.model });
+    if (request.url.startsWith('/reject-once/') && payloads.length === 1) {
+      response.writeHead(413);
+      response.end('Request body too large');
+      return;
+    }
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     const emit = value => response.write(`data: ${JSON.stringify(value)}\n\n`);
     if (request.url.endsWith('/messages')) {
@@ -36,7 +43,7 @@ async function endpoint() {
     response.end();
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  return { requests, url: `http://127.0.0.1:${server.address().port}`,
+  return { requests, payloads, url: `http://127.0.0.1:${server.address().port}`,
     async close() { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); } };
 }
 
@@ -66,6 +73,31 @@ async function consume(events) {
   assert.equal(result?.result, 'Fixture reply.');
 }
 
+test('a newer image journal refuses fallback, anchored writes and session ID reuse before model work', async () => {
+  const { isResumeHistoryError } = await import(entry);
+  await fixture(async ({ runtime, options, root, ambient }) => {
+    const directory = join(root, 'state', 'projects', root.replace(/[^a-z0-9]/gi, '-'));
+    await mkdir(directory, { recursive: true });
+    const file = join(directory, 'review.jsonl');
+    const saved = [
+      { type: 'user', uuid: 'before', message: { role: 'user', content: 'Hello' } },
+      { mediaVersion: 1, type: 'assistant', message: { role: 'assistant', content: 'Hello' } },
+    ].map(record => JSON.stringify(record)).join('\n') + '\n';
+    await writeFile(file, saved);
+    for (const target of [{ sessionId: 'review' }, { resume: 'review', resumeSessionAt: 'before' },
+      { resume: 'review' }, { resume: 'review', strictResume: true }]) {
+      await assert.rejects(runtime.createSession({ ...options, ...target, persistSession: true }), error => {
+        assert.equal(isResumeHistoryError(error), false);
+        assert.equal(error.code, 'UNSUPPORTED_MEDIA_VERSION');
+        assert.match(error.message, /Upgrade/);
+        return true;
+      });
+      assert.equal(await readFile(file, 'utf8'), saved);
+    }
+    assert.equal(ambient.requests.length, 0);
+  });
+});
+
 test('native runtime sessions and queries honor explicit provider configuration over ambient credentials', { timeout: 10_000 }, async () => {
   await fixture(async ({ runtime, options, ambient, selected }) => {
     for (const type of ['openai-compat', 'anthropic']) {
@@ -81,6 +113,55 @@ test('native runtime sessions and queries honor explicit provider configuration 
       path: type === 'anthropic' ? '/v1/messages' : '/v1/chat/completions',
       key: type === 'anthropic' ? `synthetic-${type}-key` : `Bearer synthetic-${type}-key`, model: 'configured-model',
     }))));
+  });
+});
+
+test('native and worker sessions enforce the optional Anthropic byte limit on the wire', { timeout: 20_000 }, async () => {
+  const { createWorkerRuntime } = await import(pathToFileURL(join(compiled, 'worker/index.js')).href);
+  await fixture(async ({ runtime, options, selected }) => {
+    const worker = createWorkerRuntime();
+    const image = value => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: value.repeat(32768) } });
+    const message = { role: 'user', content: [image('A'), image('B'), { type: 'text', text: 'Compare.' }] };
+    const limit = 49152;
+    try {
+      for (const backend of [runtime, worker]) {
+        const connection = backend === runtime ? { apiKey: 'fixture', anthropicBaseUrl: selected.url }
+          : { providerConfig: { type: 'anthropic', apiKey: 'fixture', baseUrl: selected.url } };
+        const session = await backend.createSession({ ...options, ...connection, anthropicMaxRequestBytes: limit });
+        try { await session.send(message); await consume(session.stream()); }
+        finally { await session.close(); }
+        const { body, bytes } = selected.payloads.at(-1);
+        assert.ok(bytes <= limit);
+        const blocks = body.messages.flatMap(item => item.content);
+        assert.deepEqual(blocks.filter(block => block.type === 'image').map(block => block.source.data), ['B'.repeat(32768)]);
+        assert.ok(blocks.some(block => block.text === '[Image omitted to fit the request size limit.]'));
+        assert.equal(message.content[0].source.data, 'A'.repeat(32768));
+      }
+      assert.equal(selected.payloads.length, 2);
+    } finally { await worker.close(); }
+  });
+});
+
+test('an upstream 413 can recover, but a local limit never silently drops the only image', { timeout: 10_000 }, async () => {
+  await fixture(async ({ runtime, options, selected }) => {
+    const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(8192) } };
+    const connection = { ...options, apiKey: 'fixture', anthropicBaseUrl: `${selected.url}/reject-once` };
+    const retry = await runtime.createSession({ ...connection, anthropicMaxRequestBytes: 32768 });
+    try {
+      await retry.send({ role: 'user', content: [image, image] });
+      await consume(retry.stream());
+    } finally { await retry.close(); }
+    assert.equal(selected.payloads.length, 2);
+    assert.ok(selected.payloads[1].bytes < selected.payloads[0].bytes);
+    const refused = await runtime.createSession({ ...connection, anthropicMaxRequestBytes: 4096 });
+    try {
+      await refused.send({ role: 'user', content: [image] });
+      let result;
+      for await (const event of refused.stream()) if (event.type === 'result') result = event;
+      assert.equal(result?.is_error, true);
+      assert.match(JSON.stringify(result), /4096-byte limit/);
+    } finally { await refused.close(); }
+    assert.equal(selected.payloads.length, 2);
   });
 });
 

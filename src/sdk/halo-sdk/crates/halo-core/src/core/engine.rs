@@ -143,7 +143,8 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
                     }
                     messages = repaired;
                 }
-                Err(error) if options["strictResume"] == true => return Err(error),
+                Err(error) if options["strictResume"] == true
+                    || error.code == crate::history::UNSUPPORTED_MEDIA_VERSION => return Err(error),
                 Err(error) => {
                     tracing::warn!(session_id=%session.session_id, code=%error.code, "Resume history unavailable; starting without history")
                 }
@@ -154,6 +155,15 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
         .as_object_mut()
         .unwrap()
         .shift_remove("nativeCheckpoint");
+    // A supplied ID or an earlier resume boundary can append to a journal whose tail was not read.
+    let reused = session.explicit_session_id || options["resume"].is_string();
+    let read_tail = options["resume"].is_string() && !imported_history && !options["resumeSessionAt"].is_string();
+    if reused && !read_tail && options["persistSession"] != false && options["nativeQuery"] != true {
+        let path = transcript_path(&session.session_id, &options);
+        if tokio::fs::try_exists(&path).await? {
+            crate::history::read_report(&path, None).await?;
+        }
+    }
     let mut journal = Journal::new(&session.session_id, &options).await?;
     *session.transcript.lock().unwrap() = Some(journal.clone());
     // A recorded empty history holds no legacy records, so it adopts discovery like a new session.

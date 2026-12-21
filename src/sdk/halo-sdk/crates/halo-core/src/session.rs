@@ -57,6 +57,7 @@ pub struct NativeSession {
     pub(crate) harness: Arc<crate::harness::Harness>,
     pub(crate) controls: crate::core::command_runtime::SessionControls,
     pub(crate) session_id: String,
+    pub(crate) explicit_session_id: bool,
     inbox: Mutex<Inbox>,
     pub(crate) wake: Notify,
     pub(crate) lifetime: CancellationToken,
@@ -303,6 +304,7 @@ impl NativeSession {
         if options["env"].is_null() {
             options["env"] = json!({});
         }
+        let explicit_session_id = options["sessionId"].is_string();
         let session_id = if options["nativeQuery"] == true
             || (options["forkSession"] == true && options["resume"].is_string())
         {
@@ -349,6 +351,7 @@ impl NativeSession {
             controls: crate::core::command_runtime::SessionControls::new(&options),
             options,
             session_id,
+            explicit_session_id,
             inbox: Mutex::new(Inbox {
                 closed: false,
                 stream_requested: false,

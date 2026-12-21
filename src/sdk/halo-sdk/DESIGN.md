@@ -32,10 +32,12 @@ the Worker runtime's preparation order. An explicit configuration overrides the
 legacy Anthropic credential path; an incomplete configuration fails before
 session creation instead of selecting ambient credentials.
 
-Providers preserve the caller's image payload without an SDK-wide image-count,
-aggregate base64 or serialized request-body budget. Hosts own image pruning and
-compression; endpoint responses establish the provider's actual limits. Image
-format validation and bounded tool-result ingestion remain separate concerns.
+Providers preserve the caller's image payload by default. Hosts own compression
+and can opt into `anthropicMaxRequestBytes` on sessions using the built-in
+Anthropic transport. Only the outbound copy is reduced, at the serialized JSON
+boundary, including on bounded pre-output HTTP 413 recovery. History and other
+providers are unaffected. Image format validation and bounded tool-result
+ingestion remain separate concerns.
 
 The JavaScript facade owns JavaScript callbacks and public iterator objects.
 Pure redaction helpers use an explicit versioned wire document into `JsValue` and

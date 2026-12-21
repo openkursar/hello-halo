@@ -112,7 +112,7 @@ impl Provider {
         }
         let http = AttemptClient::new(transport, bridge.clone());
         let builtin = &descriptor["__haloSdkNativeBuiltinProvider"];
-        let config = if builtin.is_object() {
+        let mut config = if builtin.is_object() {
             builtin["config"].clone()
         } else {
             let environment = &options["env"];
@@ -136,7 +136,16 @@ impl Provider {
             }
             config
         };
-        match builtin["kind"].as_str().unwrap_or("anthropic") {
+        let kind = builtin["kind"].as_str().unwrap_or("anthropic");
+        if kind == "anthropic" {
+            let limit = &options["anthropicMaxRequestBytes"];
+            if !limit.is_null() && !crate::js::is_undefined(limit) {
+                let bytes = limit.as_f64().filter(|n| n.fract() == 0.0 && (1.0..=9_007_199_254_740_991.0).contains(n))
+                    .ok_or_else(|| Error::new("INVALID_OPTIONS", "anthropicMaxRequestBytes must be a positive safe integer."))?;
+                config["anthropicMaxRequestBytes"] = json!(bytes as u64);
+            }
+        }
+        match kind {
             "anthropic" => Ok(Self {
                 id: "anthropic".into(),
                 name: "Anthropic".into(),
@@ -184,7 +193,7 @@ impl Provider {
         };
         let inner = match &self.kind {
             ProviderKind::Anthropic(provider) => {
-                RawProviderStream::Anthropic(provider.stream(request, cancellation).await?)
+                RawProviderStream::Anthropic(provider.stream_with_harness(request, cancellation, &harness).await?)
             }
             ProviderKind::OpenAi { config, http } => {
                 RawProviderStream::OpenAi(OpenAiStream::with_http(
