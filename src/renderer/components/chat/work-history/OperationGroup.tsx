@@ -64,7 +64,10 @@ export const OperationGroup = memo(function OperationGroup({ steps, live, childG
   const view = useWorkViewScope()
   const [chosen, setOpen] = useRememberedOpen(key, defaultOpen)
   // A step the person opened is not folded away when the next step joins it into a stretch.
-  const open = chosen || (view?.steps.get(key) === undefined && steps.some(step => view?.steps.get(step.id) === true))
+  const open = view?.steps.get(key) ?? (chosen || steps.some(step =>
+    view?.steps.get(step.id) === true || (live && step.type === 'thinking' && view?.steps.get(step.id) !== false)
+  ))
+  if (view && open && !view.steps.has(key)) view.steps.set(key, true)
   const panelId = useId()
   const headingId = `${panelId}-heading`
   const [earlier, setEarlier] = useState(0)
@@ -121,8 +124,18 @@ function GroupSteps({ steps, live, childGroups, baseDir, panelId, headingId, ear
   const [pageEnd, setPageEnd] = useState(() => Math.max(GROUP_PAGE, steps.length))
   const end = Math.min(pageEnd, steps.length)
   const start = Math.max(0, end - GROUP_PAGE - earlier)
+  let currentReasoning: Thought | undefined
+  if (live) {
+    for (let index = steps.length - 1; index >= end; index--) {
+      if (steps[index].type === 'thinking') {
+        currentReasoning = steps[index]
+        break
+      }
+    }
+  }
   const scrollable = end - start > INLINE_STEPS
   const position = useRef<number | 'end' | null>('end')
+  const following = useRef(true)
 
   useLayoutEffect(() => {
     const el = list.current
@@ -131,6 +144,11 @@ function GroupSteps({ steps, live, childGroups, baseDir, panelId, headingId, ear
     position.current = null
   }, [start, end])
 
+  useLayoutEffect(() => {
+    const el = list.current
+    if (el && following.current && currentReasoning) el.scrollTop = el.scrollHeight
+  }, [currentReasoning])
+
   return (
     <div
       id={panelId}
@@ -138,6 +156,10 @@ function GroupSteps({ steps, live, childGroups, baseDir, panelId, headingId, ear
       role={scrollable ? 'group' : undefined}
       aria-labelledby={scrollable ? headingId : undefined}
       tabIndex={scrollable ? 0 : undefined}
+      onScroll={event => {
+        const el = event.currentTarget
+        following.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 2
+      }}
       className={`mb-1.5 ml-[7px] mt-px border-l border-border-soft pl-2.5 ${scrollable
         ? 'max-h-[min(50dvh,20rem)] overflow-y-auto px-2.5 py-0.5 scrollbar-thin focus-visible:outline focus-visible:outline-1 focus-visible:outline-primary' : ''}`}
     >
@@ -169,6 +191,9 @@ function GroupSteps({ steps, live, childGroups, baseDir, panelId, headingId, ear
         }} className={PAGE_ACTION}>
           {t('Back to latest')}
         </button>
+      )}
+      {currentReasoning && (
+        <OperationRow thought={currentReasoning} live={live} childThoughts={childGroups.get(currentReasoning.id)} baseDir={baseDir} />
       )}
     </div>
   )

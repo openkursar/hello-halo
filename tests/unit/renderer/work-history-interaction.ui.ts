@@ -57,20 +57,27 @@ beforeAll(async () => {
         const read = index => ({ ...tool('t' + index, '', index), toolName: 'Read', toolInput: { file_path: 'record-' + index + '.md' } });
         const [steps, setSteps] = useState(() => Array.from({ length: 50 }, (_, index) => read(index + 1)));
         window.addStep = () => setSteps(current => [...current, read(current.length + 1)]);
+        window.addReasoning = () => setSteps(current => [...current, { id: 'r1', type: 'thinking', content: 'Live reasoning in the viewport', isStreaming: true, timestamp: at(51) }]);
+        window.finishReasoning = () => setSteps(current => [...current.map(step => step.id === 'r1' ? { ...step, isStreaming: false } : step), read(52)]);
         return <ThoughtProcess thoughts={steps} isThinking={true} />;
       }
-      function Saved({ open }) {
+      function LiveReasoning() {
+        const [steps, setSteps] = useState([tool('t1', 'first', 1), tool('t2', 'second', 2), { id: 'r1', type: 'thinking', content: 'First reasoning', isStreaming: true, timestamp: at(3) }]);
+        window.updateReasoning = () => setSteps(current => current.map(step => step.id === 'r1' ? { ...step, content: 'Updated reasoning' } : step));
+        return <ThoughtProcess thoughts={steps} isThinking={true} />;
+      }
+      function Saved({ open, empty }) {
         const [memory] = useState(() => { const memory = new WorkViewMemory(); if (open) memory.view('reply-1').open = true; return memory; });
         const load = () => { window.reads++; return new Promise(done => setTimeout(() => done([say('s1', 'Checking the edges.', 1), tool('t1', 'npm test', 2), tool('t2', 'npm run lint', 3)]), 150)); };
         return <WorkViewMemoryProvider memory={memory}>
-          <LazyCollapsedThoughtProcess messageId="reply-1" answer="Done." thoughtsSummary={{ count: 3, types: { text: 1, tool_use: 2 }, duration: 2 }} onLoadThoughts={load} />
+          <LazyCollapsedThoughtProcess messageId="reply-1" answer="Done." thoughtsSummary={empty ? { count: 1, types: { text: 1 }, duration: 2 } : { count: 3, types: { text: 1, tool_use: 2 }, duration: 2 }} onLoadThoughts={load} />
         </WorkViewMemoryProvider>;
       }
       function Narrow() {
         return <ThoughtProcess isThinking={false} thoughts={[say('s1', 'Checking.', 1), tool('t1', 'grep -rn "handOff" src/main/apps/runtime/x.ts', 2)]} />;
       }
       const scene = window.scene;
-      createRoot(document.getElementById('root')).render(scene === 'long-live' ? <LongLive /> : scene === 'live' ? <Live /> : scene === 'narrow' ? <Narrow /> : <Saved open={scene === 'reopen'} />);
+      createRoot(document.getElementById('root')).render(scene === 'reasoning' ? <LiveReasoning /> : scene === 'long-live' ? <LongLive /> : scene === 'live' ? <Live /> : scene === 'narrow' ? <Narrow /> : <Saved open={scene === 'reopen' || scene === 'empty-open'} empty={scene === 'empty-open'} />);
     `, resolveDir: root, loader: 'tsx' },
     bundle: true, write: false, format: 'iife', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' },
     plugins: [{ name: 'work-history-scenes', setup(builder) {
@@ -98,6 +105,18 @@ afterEach(async () => { await page?.close() })
 afterAll(async () => { await browser?.close() })
 
 describe('what the person opened stays open', () => {
+  it('shows streaming reasoning in a group and respects folding it', async () => {
+    await open('reasoning')
+    await page.getByRole('button', { name: /Working/ }).click()
+    const reasoning = page.getByRole('button', { name: /^Reasoning/ })
+    await page.locator('p', { hasText: 'First reasoning' }).waitFor()
+    await page.evaluate(() => (window as any).updateReasoning())
+    await page.locator('p', { hasText: 'Updated reasoning' }).waitFor()
+    await reasoning.click()
+    expect(await page.locator('p', { hasText: 'Updated reasoning' }).count()).toBe(0)
+    await page.evaluate(() => (window as any).updateReasoning())
+    expect(await page.locator('p', { hasText: 'Updated reasoning' }).count()).toBe(0)
+  })
   it('keeps a step they are reading in view when the next step joins it into a stretch', async () => {
     await open('live')
     await page.getByRole('button', { name: /^Executing / }).click()
@@ -137,6 +156,35 @@ describe('what the person opened stays open', () => {
     await page.getByRole('button', { name: /^Work process/ }).click()
     await page.getByRole('button', { name: /^Ran 2 commands/ }).waitFor()
     expect(await page.evaluate(() => (window as any).reads)).toBe(1)
+  })
+
+  it('follows new reasoning at the bottom without moving someone reading earlier steps', async () => {
+    await open('long-live')
+    await page.getByRole('button', { name: /^Reading / }).click()
+    await page.getByRole('button', { name: 'Read 50 files' }).click()
+    const list = page.getByRole('group', { name: /Read \d+ files/ })
+    await page.evaluate(() => (window as any).addReasoning())
+    const reasoning = list.locator('p', { hasText: 'Live reasoning in the viewport' })
+    await reasoning.waitFor()
+    const visible = async () => reasoning.evaluate(el => {
+      const parent = el.closest('[role="group"]')!.getBoundingClientRect()
+      const rect = el.getBoundingClientRect()
+      return rect.top < parent.bottom && rect.bottom > parent.top
+    })
+    expect(await visible()).toBe(true)
+    await page.evaluate(() => (window as any).finishReasoning())
+    await page.getByRole('button', { name: 'Read 51 files' }).waitFor()
+    expect(await visible()).toBe(true)
+    await list.evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')) })
+    await page.evaluate(() => (window as any).addStep())
+    expect(await list.evaluate(el => el.scrollTop)).toBe(0)
+  })
+
+  it('does not read work for an answer-only reply even when its view was open', async () => {
+    await open('empty-open')
+    await page.waitForTimeout(300)
+    expect(await page.evaluate(() => (window as any).reads)).toBe(0)
+    expect(await page.getByRole('button', { name: /^Work process/ }).count()).toBe(0)
   })
 
   it('reads work left open once, as soon as it is drawn again', async () => {

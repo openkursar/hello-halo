@@ -26,10 +26,12 @@ interface CollapsedThoughtProcessProps {
   showOperations?: boolean
   /** The message these thoughts belong to; while expanded, its loaded thoughts are kept. */
   messageId?: string
+  streamedThoughts?: Thought[]
 }
 
-export function CollapsedThoughtProcess({ thoughts, answer, defaultExpanded = false, showOperations = false, messageId }: CollapsedThoughtProcessProps) {
+export function CollapsedThoughtProcess({ thoughts, answer, defaultExpanded = false, showOperations = false, messageId, streamedThoughts }: CollapsedThoughtProcessProps) {
   const memory = useWorkViewMemory()
+  if (memory && messageId && streamedThoughts) memory.reconcileSteps(messageId, streamedThoughts, thoughts)
   const view = memory && messageId ? memory.view(messageId) : null
   const [isExpanded, setIsExpanded] = useWorkOpen(view, defaultExpanded)
   useEffect(() => (messageId && isExpanded ? holdOpenThoughts(messageId) : undefined), [messageId, isExpanded])
@@ -94,6 +96,7 @@ export function LazyCollapsedThoughtProcess({ thoughtsSummary, onLoadThoughts, a
   const onLoadRef = useRef(onLoadThoughts)
   onLoadRef.current = onLoadThoughts
   const reading = useRef<Promise<void> | null>(null)
+  const hasWork = !!arrivals?.length || summaryHasWork(thoughtsSummary, answer)
   const reopenOnMount = useRef(!!memory && !!messageId && memory.isOpen(messageId))
   const [mayStandIn] = useState(() => !!memory && !!messageId && memory.carriedOpen(messageId))
   const standIn = !loadedThoughts && mayStandIn && streamedThoughts?.length ? streamedThoughts : null
@@ -119,14 +122,14 @@ export function LazyCollapsedThoughtProcess({ thoughtsSummary, onLoadThoughts, a
   }, [memory, messageId])
 
   useEffect(() => {
-    if (!reopenOnMount.current) return
+    if (!reopenOnMount.current || !hasWork) return
     reopenOnMount.current = false
     void load()
-  }, [load])
+  }, [hasWork, load])
 
   // Loaded, or standing in while that read runs: render expanded — the person asked for it
   if (mergedThoughts && mergedThoughts.length > 0) {
-    return <CollapsedThoughtProcess thoughts={mergedThoughts} answer={answer} showOperations={showOperations} messageId={messageId} defaultExpanded />
+    return <CollapsedThoughtProcess thoughts={mergedThoughts} answer={answer} showOperations={showOperations} messageId={messageId} streamedThoughts={streamedThoughts} defaultExpanded />
   }
 
   // Empty array is truthy: without the length check above, a message with
@@ -134,7 +137,7 @@ export function LazyCollapsedThoughtProcess({ thoughtsSummary, onLoadThoughts, a
   // showing the unavailable state.
   const unavailable = loadedThoughts !== null
   const notices = thoughtsSummary.skillNotices?.map((code, index) => <SkillNotice key={`${index}:${code}`} code={code} />)
-  if (!unavailable && !arrivals?.length && !summaryHasWork(thoughtsSummary, answer)) return <>{notices}</>
+  if (!unavailable && !hasWork) return <>{notices}</>
 
   return (
     <div className="mb-2">
