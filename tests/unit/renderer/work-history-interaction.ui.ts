@@ -59,6 +59,11 @@ beforeAll(async () => {
         window.addStep = () => setSteps(current => [...current, read(current.length + 1)]);
         return <ThoughtProcess thoughts={steps} isThinking={true} />;
       }
+      function LiveReasoning() {
+        const [steps, setSteps] = useState([tool('t1', 'first', 1), tool('t2', 'second', 2), { id: 'r1', type: 'thinking', content: 'First reasoning', isStreaming: true, timestamp: at(3) }]);
+        window.updateReasoning = () => setSteps(current => current.map(step => step.id === 'r1' ? { ...step, content: 'Updated reasoning' } : step));
+        return <ThoughtProcess thoughts={steps} isThinking={true} />;
+      }
       function Saved({ open }) {
         const [memory] = useState(() => { const memory = new WorkViewMemory(); if (open) memory.view('reply-1').open = true; return memory; });
         const load = () => { window.reads++; return new Promise(done => setTimeout(() => done([say('s1', 'Checking the edges.', 1), tool('t1', 'npm test', 2), tool('t2', 'npm run lint', 3)]), 150)); };
@@ -70,7 +75,7 @@ beforeAll(async () => {
         return <ThoughtProcess isThinking={false} thoughts={[say('s1', 'Checking.', 1), tool('t1', 'grep -rn "handOff" src/main/apps/runtime/x.ts', 2)]} />;
       }
       const scene = window.scene;
-      createRoot(document.getElementById('root')).render(scene === 'long-live' ? <LongLive /> : scene === 'live' ? <Live /> : scene === 'narrow' ? <Narrow /> : <Saved open={scene === 'reopen'} />);
+      createRoot(document.getElementById('root')).render(scene === 'reasoning' ? <LiveReasoning /> : scene === 'long-live' ? <LongLive /> : scene === 'live' ? <Live /> : scene === 'narrow' ? <Narrow /> : <Saved open={scene === 'reopen'} />);
     `, resolveDir: root, loader: 'tsx' },
     bundle: true, write: false, format: 'iife', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' },
     plugins: [{ name: 'work-history-scenes', setup(builder) {
@@ -98,6 +103,18 @@ afterEach(async () => { await page?.close() })
 afterAll(async () => { await browser?.close() })
 
 describe('what the person opened stays open', () => {
+  it('shows streaming reasoning in a group and respects folding it', async () => {
+    await open('reasoning')
+    await page.getByRole('button', { name: /Working/ }).click()
+    const reasoning = page.getByRole('button', { name: /^Reasoning/ })
+    await page.locator('p', { hasText: 'First reasoning' }).waitFor()
+    await page.evaluate(() => (window as any).updateReasoning())
+    await page.locator('p', { hasText: 'Updated reasoning' }).waitFor()
+    await reasoning.click()
+    expect(await page.locator('p', { hasText: 'Updated reasoning' }).count()).toBe(0)
+    await page.evaluate(() => (window as any).updateReasoning())
+    expect(await page.locator('p', { hasText: 'Updated reasoning' }).count()).toBe(0)
+  })
   it('keeps a step they are reading in view when the next step joins it into a stretch', async () => {
     await open('live')
     await page.getByRole('button', { name: /^Executing / }).click()

@@ -95,7 +95,11 @@ export function WorkViewScope({ view, children }: { view: WorkViewState | null; 
  */
 export function useRememberedOpen(id: string, fallback: boolean): [boolean, (open: boolean) => void] {
   const view = useContext(ScopeContext)
-  const [state, setState] = useState(() => ({ open: view?.steps.get(id) ?? fallback }))
+  const [state, setState] = useState(() => {
+    const open = view?.steps.get(id) ?? fallback
+    if (view && open && !view.steps.has(id)) view.steps.set(id, true)
+    return { open }
+  })
   const set = (next: boolean) => {
     view?.steps.set(id, next)
     setState({ open: next })

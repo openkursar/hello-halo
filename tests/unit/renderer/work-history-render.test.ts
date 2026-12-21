@@ -40,6 +40,8 @@ import { ThoughtProcess } from '../../../src/renderer/components/chat/ThoughtPro
 import { StreamingSection } from '../../../src/renderer/components/chat/StreamingSection'
 import { nextThoughtPanelModel } from '../../../src/renderer/components/chat/thought-utils'
 import { parseTodoInput } from '../../../src/renderer/utils/thought-activity'
+import { WorkViewMemory, LIVE_WORK, WorkViewMemoryProvider } from '../../../src/renderer/components/chat/work-history/view-memory'
+import { useWorkViewPrefs } from '../../../src/renderer/stores/work-view-prefs.store'
 import type { Thought } from '../../../src/renderer/types'
 
 let seq = 0
@@ -74,6 +76,33 @@ function work(thoughts: Thought[], props: Partial<Parameters<typeof WorkHistory>
     model, todos: latest ? parseTodoInput(latest) : null, live: false, open: false, onToggle: () => {}, ...props,
   }))
 }
+
+describe('following live reasoning', () => {
+  it('shows reasoning inside a group while keeping tool results folded', () => {
+    const thoughts = [tool('Read', { file_path: '/repo/a' }, 1), think('Full live reasoning', 2), tool('Read', { file_path: '/repo/b' }, 3)]
+    const html = work(thoughts, { live: true, open: true })
+    expect(html).toContain('Full live reasoning')
+    expect(html).not.toContain('<output>')
+  })
+
+  it('keeps an explicitly folded reasoning step folded', () => {
+    const reasoning = think('Full live reasoning', 1)
+    const view = { steps: new Map([[reasoning.id, false]]) }
+    const html = work([reasoning], { live: true, open: true, view })
+    expect(html).not.toContain('Full live reasoning</p>')
+  })
+
+  it('carries an automatically opened live view to the saved reply', () => {
+    useWorkViewPrefs.setState({ openWhileRunning: true })
+    const memory = new WorkViewMemory()
+    renderToStaticMarkup(createElement(WorkViewMemoryProvider, { memory, children: createElement(ThoughtProcess, {
+      workKey: LIVE_WORK, isThinking: true, thoughts: [think('Checking', 1)],
+    }) }))
+    memory.settle('reply')
+    expect(memory.isOpen('reply')).toBe(true)
+    useWorkViewPrefs.setState({ openWhileRunning: false })
+  })
+})
 
 describe('work history', () => {
   it('folds a finished reply’s work to one line with how long it took', () => {
