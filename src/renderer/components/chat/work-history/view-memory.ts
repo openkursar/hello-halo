@@ -10,6 +10,7 @@
  */
 
 import { createContext, createElement, useContext, useRef, useState, type ReactNode } from 'react'
+import type { Thought } from '../../../types'
 
 export interface WorkViewState {
   /** The work opened or folded by the person; unset until they choose. */
@@ -25,6 +26,7 @@ export class WorkViewMemory {
   private readonly replies = new Map<string, WorkViewState>()
   /** The saved reply whose view was carried over from the running one, until the next turn. */
   private carried: string | null = null
+  private reconciled: string | null = null
 
   /** The view of `key`'s work, created on first use. */
   view(key: string): WorkViewState {
@@ -59,10 +61,36 @@ export class WorkViewMemory {
     return this.carried === replyId && this.isOpen(replyId)
   }
 
+  /** Carry live step choices onto the reconstructed steps of the just-finished reply. */
+  reconcileSteps(replyId: string, streamed: readonly Thought[], saved: readonly Thought[]): void {
+    if (this.carried !== replyId || this.reconciled === replyId || streamed === saved) return
+    if (streamed.length === saved.length && streamed.every((step, index) => step.id === saved[index].id)) return
+    const view = this.replies.get(replyId)
+    if (!view) return
+    const key = (step: Thought) => JSON.stringify([step.type, step.type === 'tool_use' ? step.toolName : step.content, step.type === 'tool_use' ? step.toolInput : undefined])
+    const matches = new Map<string, Thought[]>()
+    for (const step of streamed) {
+      const identity = key(step)
+      const group = matches.get(identity) ?? []
+      group.push(step)
+      matches.set(identity, group)
+    }
+    for (const step of saved) {
+      const original = matches.get(key(step))?.shift()
+      if (!original) continue
+      for (const prefix of ['', 'group:']) {
+        const choice = view.steps.get(prefix + original.id)
+        if (choice !== undefined && !view.steps.has(prefix + step.id)) view.steps.set(prefix + step.id, choice)
+      }
+    }
+    this.reconciled = replyId
+  }
+
   /** A new turn starts with its work as first drawn. */
   startTurn(): void {
     this.replies.delete(LIVE_WORK)
     this.carried = null
+    this.reconciled = null
   }
 }
 

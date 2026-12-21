@@ -299,13 +299,21 @@ test('a live work choice follows the person across conversations and restarts', 
   await openDigitalHumanConversation(page, seeded.name, seeded.turns[0].reply.slice(0, 20))
   const personFolded = await start(false)
   await personFolded.work.click()
+  const personReasoning = page.getByRole('button', { name: /^Reasoning/ }).last()
+  await expect(personReasoning).toHaveAttribute('aria-expanded', 'true')
+  await personReasoning.click()
   await finish(personFolded.turn)
+  const foldedReply = page.locator('[data-transcript-index]').filter({ hasText: 'Answer marker 5' }).last()
+  await expect(foldedReply.getByRole('button', { name: /^Reasoning/ })).toHaveAttribute('aria-expanded', 'false')
   const personFollowing = await start(true)
+  await expect(page.locator('p', { hasText: 'Reasoning marker 6' })).toBeVisible()
   await finish(personFollowing.turn)
+  const openReply = page.locator('[data-transcript-index]').filter({ hasText: 'Answer marker 6' }).last()
+  await expect(openReply.locator('p', { hasText: 'Reasoning marker 6' })).toBeVisible()
   await info.attach('work-preference-journey', { body: JSON.stringify({ completedTurns: sequence }), contentType: 'application/json' })
 })
 
-test('grouped live reasoning respects a folded step as more reasoning arrives', acceptance('chat.work-history.live-preference'), async ({ window, model }) => {
+test('grouped live reasoning respects a folded step as more reasoning arrives', acceptance('chat.work-history.live-preference'), async ({ window, model }, info) => {
   const continuation = createModelGate()
   const finish = createModelGate()
   const space = await seedManagedSpace(window, 'Grouped live reasoning')
@@ -328,6 +336,16 @@ test('grouped live reasoning respects a folded step as more reasoning arrives', 
   await expect(window.getByRole('button', { name: /group-one/ })).toHaveAttribute('aria-expanded', 'false')
   await expect(window.getByRole('button', { name: /group-two/ })).toHaveAttribute('aria-expanded', 'false')
   await expect(reasoning).toHaveAttribute('aria-expanded', 'true')
+  for (const width of [1280, 390]) {
+    await window.setViewportSize({ width, height: 844 })
+    for (const theme of ['dark', 'light'] as const) {
+      await setTheme(window, theme)
+      await reasoning.scrollIntoViewIfNeeded()
+      await noSidewaysScroll(window)
+      await info.attach(`live-reasoning-${width}-${theme}`, { body: await window.screenshot(), contentType: 'image/png' })
+    }
+  }
+  await window.setViewportSize({ width: 1280, height: 844 })
   await reasoning.click()
   await expect(reasoning).toHaveAttribute('aria-expanded', 'false')
   continuation.release()
@@ -378,6 +396,73 @@ test('reopening a conversation loads each saved work only when opened', acceptan
   await first.getByRole('button', { name: /^Work process/ }).click()
   await expect(first.getByRole('button', { name: /Reasoning.*Saved reasoning 1/ })).toBeVisible()
   expect(await thoughtCount(second)).toBeNull()
+})
+
+test('answer-only replies do not request saved work with the live preference enabled', acceptance('chat.work-history.answer-only-no-read'), async ({ acceptanceApp, model }) => {
+  test.setTimeout(240000)
+  let page = acceptanceApp.window
+  const space = await seedManagedSpace(page, 'Answer only work')
+  const preferenceChat = await seedManagedConversation(page, space.id, 'Set work preference', [])
+  const answerChat = await seedManagedConversation(page, space.id, 'Answer only chat', [])
+  const gate = createModelGate()
+  model.respond(request => request.lastUserText.includes('Set preference')
+    ? { reasoning: 'Preference reasoning', text: 'Preference answer', hold: gate.promise }
+    : { text: 'Only the answer' })
+  await openManagedConversation(page, preferenceChat.title, space.id, { empty: true })
+  const preferenceTurn = await sendAcceptanceMessage(page, 'Set preference')
+  await expect(page.getByText('Preference answer', { exact: true })).toBeVisible({ timeout: 30000 })
+  const work = page.locator('.group\\/work').filter({ has: page.locator('svg.animate-spin') }).last()
+  await work.click()
+  await expect(page.locator('p', { hasText: 'Preference reasoning' })).toBeVisible()
+  gate.release()
+  await waitForAcceptanceIdle(page, preferenceTurn.conversationId, { timeout: 60000 })
+  const preferenceOpen = () => page.evaluate(() => JSON.parse(localStorage.getItem('halo-work-view-prefs') ?? '{}').state?.openWhileRunning)
+  await expect.poll(preferenceOpen).toBe(true)
+
+  const observeDetailRequests = async () => {
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Runtime.enable')
+    await cdp.send('Debugger.enable')
+    const fn = await cdp.send('Runtime.evaluate', { expression: 'window.halo.getMessageThoughts' })
+    if (!fn.result.objectId) throw new Error('Cannot observe the work detail API')
+    await cdp.send('Debugger.setBreakpointOnFunctionCall', { objectId: fn.result.objectId })
+    let calls = 0
+    cdp.on('Debugger.paused', () => { calls++; void cdp.send('Debugger.resume') })
+    return { calls: () => calls, close: () => cdp.detach() }
+  }
+  const hasSeparatedWork = async () => page.locator('[data-transcript-index]').filter({ hasText: 'Only the answer' }).last().evaluate(element => {
+    const key = Object.keys(element).find(name => name.startsWith('__reactFiber$'))
+    const queue = key ? [(element as any)[key]] : []
+    while (queue.length) {
+      const fiber = queue.shift()
+      if (fiber.memoizedProps?.thoughtsSummary && typeof fiber.memoizedProps.onLoadThoughts === 'function') return true
+      if (fiber.child) queue.push(fiber.child)
+      if (fiber.sibling) queue.push(fiber.sibling)
+    }
+    return false
+  })
+
+  await openManagedConversation(page, answerChat.title, space.id, { empty: true })
+  let observer = await observeDetailRequests()
+  const turn = await sendAcceptanceMessage(page, 'Give only the answer')
+  await waitForAcceptanceIdle(page, turn.conversationId, { timeout: 60000 })
+  await expect(page.getByText('Only the answer', { exact: true })).toBeVisible()
+  await expect.poll(hasSeparatedWork).toBe(true)
+  await page.waitForTimeout(500)
+  expect(observer.calls()).toBe(0)
+  await observer.close()
+
+  page = await acceptanceApp.restart()
+  await expect.poll(preferenceOpen).toBe(true)
+  observer = await observeDetailRequests()
+  await openManagedConversation(page, answerChat.title, space.id)
+  await expect(page.getByText('Only the answer', { exact: true })).toBeVisible()
+  await expect.poll(hasSeparatedWork).toBe(true)
+  await page.waitForTimeout(500)
+  expect(observer.calls()).toBe(0)
+  await page.evaluate(({ spaceId, conversationId }) => window.halo.getMessageThoughts(spaceId, conversationId, 'observation-check'), { spaceId: space.id, conversationId: turn.conversationId })
+  expect(observer.calls()).toBe(1)
+  await observer.close()
 })
 
 test('a digital human stopped mid-sentence keeps the words it had shown after the app restarts',

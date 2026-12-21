@@ -108,6 +108,26 @@ scenarios:
     expected:
       - en: Both replies start without loaded thoughts. Opening the first shows its saved reasoning while the second remains unloaded.
         zh: 两条回复起初均没有加载推理内容。展开第一条后显示其已保存的推理，第二条仍未加载。
+  - id: chat.work-history.answer-only-no-read
+    title:
+      en: Do not read work for an answer-only reply
+      zh: 只有答案的回复不读取工作详情
+    verifies: [live-preference, answer-first]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: The client default is set to open running work, and the model returns an answer without work.
+        zh: 客户端默认展开运行中的工作经过，模型返回只有答案的回复。
+    steps:
+      - en: Read the reply, restart the client and reopen the conversation while observing requests for saved work.
+        zh: 查看回复，重启客户端并重新打开会话，同时观察已保存工作详情的请求。
+    expected:
+      - en: No work detail request is made for the answer-only reply, before or after the restart.
+        zh: 对只有答案的回复，重启前后均不请求工作详情。
   - id: chat.work-history.finished
     title:
       en: Read a finished reply's answer, words and operations
