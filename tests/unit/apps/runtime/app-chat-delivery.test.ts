@@ -60,7 +60,7 @@ vi.mock('../../../../src/main/services/analytics/team-events', () => ({
   trackDigitalHumanCommunication: (input: Record<string, unknown>) => { communication.push(input) },
 }))
 
-import { createAppChatDelivery, isPersonRequest, reportAdmittedCommunication } from '../../../../src/main/apps/runtime/app-chat-delivery'
+import { createAppChatDelivery, createChatInputReceipts, isPersonRequest, reportAdmittedCommunication, trackChatInput } from '../../../../src/main/apps/runtime/app-chat-delivery'
 import { acquireAppWorkspaceChange } from '../../../../src/main/apps/runtime/workspace-admission'
 
 const KEY = 'app-chat:person'
@@ -115,6 +115,49 @@ describe('digital-human message admission', () => {
     expect(run).toHaveBeenCalledOnce()
     expect(run.mock.calls[0][0].message).toBe('and keep the logs')
     expect(delivery.withdraw(KEY, 'and keep the logs')).toBe(false)
+    delivery.dispose()
+  })
+
+  it('limits reconnect lookups to recent outcomes in the exact conversation', () => {
+    const receipts = createChatInputReceipts()
+    const key = { conversationId: KEY, correlationId: '0' }
+    receipts.begin(key.conversationId, key.correlationId)
+    vi.advanceTimersByTime(16 * 60_000)
+    expect(receipts.isPending(key)).toBe(true)
+    expect(receipts.isPending({ ...key, conversationId: 'another' })).toBe(false)
+    receipts.remember({ ...key, status: 'failed' })
+    expect(receipts.isPending(key)).toBe(false)
+    expect(receipts.read({ ...key, conversationId: 'another' })).toBeUndefined()
+    expect(receipts.read(key)?.status).toBe('failed')
+    for (let i = 1; i <= 1024; i++) receipts.remember({ ...key, correlationId: String(i), status: 'recorded' })
+    expect(receipts.read(key)).toBeUndefined()
+    const latest = { ...key, correlationId: '1024' }
+    expect(receipts.read(latest)?.status).toBe('recorded')
+    vi.advanceTimersByTime(15 * 60_000)
+    expect(receipts.read(latest)).toBeUndefined()
+  })
+
+  it('distinguishes withdrawn, recorded and failed inputs in a batch whose startup fails', async () => {
+    env.busy = true
+    env.identity = 'colleague'
+    const receipts = vi.fn()
+    const delivery = createAppChatDelivery(async batch => {
+      expect(batch.recordedMessages?.map(item => item.teamOrigin?.correlationId)).toEqual(['one', 'two'])
+      batch.onInputRecorded?.('one')
+      expect(delivery.withdraw(KEY, { correlationId: 'two' })).toBe(false)
+      throw new Error('model initialization failed')
+    })
+    const send = (correlationId: string) => trackChatInput(request('same', {
+      humanInput: true, teamContext: { teamId: 't', epochId: 'e', correlationId, fromAppId: null, wait: false },
+    }), delivery.send, receipts)
+    const results = Promise.allSettled(['one', 'two', 'three'].map(send))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(delivery.withdraw(KEY, { correlationId: 'three' })).toBe(true)
+    await idle()
+    expect((await results).map(item => item.status)).toEqual(['rejected', 'rejected', 'fulfilled'])
+    expect(receipts.mock.calls.map(([item]) => [item.correlationId, item.status])).toEqual([
+      ['three', 'withdrawn'], ['one', 'recorded'], ['two', 'failed'],
+    ])
     delivery.dispose()
   })
 

@@ -114,11 +114,11 @@ export function createTaskEndNotice(deps: TaskEndNoticeDeps): TaskEndNotice {
   /** The task, when it is one this machine announces: hosted here, a person's task or a run. */
   function scopeOf(teamId: string, epochId: string): { team: Team; epoch: TeamEpoch } | null {
     const team = store.getTeamById(teamId)
-    const epoch = store.getEpochById(epochId)
-    if (!team || !epoch || epoch.teamId !== teamId) return null
     // A joined machine sees only its own members' turns; a temporary collaboration
     // is announced by the space conversation that coordinates it.
-    if (team.hostNodeId != null || team.ephemeral) return null
+    if (!team || team.hostNodeId != null || team.ephemeral) return null
+    const epoch = store.getEpochById(epochId)
+    if (!epoch || epoch.teamId !== teamId) return null
     // IM chats are answered in the IM app and member side-threads are not tasks.
     if (epoch.lifecycle !== 'run' && !isNativeConversationChatKey(epoch.chatKey ?? '')) return null
     return { team, epoch }
@@ -152,11 +152,7 @@ export function createTaskEndNotice(deps: TaskEndNoticeDeps): TaskEndNotice {
     return own.length > 0 && store.getConversationStats(team.id, own, [epoch.id], false).involved.has(epoch.id)
   }
 
-  function watch(teamId: string, epochId: string): Watch | null {
-    const existing = watches.get(epochId)
-    if (existing) return existing
-    const scope = scopeOf(teamId, epochId)
-    if (!scope || !isOpen(scope.epoch)) return null
+  function startWatch(teamId: string, epochId: string): Watch {
     const created: Watch = { teamId, since: now(), prompted: awaitingAnswer.delete(epochId) }
     watches.set(epochId, created)
     return created
@@ -198,7 +194,7 @@ export function createTaskEndNotice(deps: TaskEndNoticeDeps): TaskEndNotice {
 
   /** A failure that happened in this round and nothing has answered since, as the task list reads it. */
   function newFailure(teamId: string, epochId: string, since: number): { appId: string; reason: string } | null {
-    const rows = store.listActivityOfFailedEpochs(teamId, [epochId])
+    const rows = store.listActivityOfFailedEpochs(teamId, [epochId]).filter(row => !row.turnRecovered)
     if (!rows.length) return null
     const failure = openMemberFailures(rows, new Set()).values().next().value
     if (!failure) return null
@@ -256,10 +252,13 @@ export function createTaskEndNotice(deps: TaskEndNoticeDeps): TaskEndNotice {
   function noteWorkChanged(teamId: string, epochId: string): void {
     try {
       if (!enabled()) return
-      const working = deps.isWorking(teamId, epochId)
-      const current = working ? watch(teamId, epochId) : watches.get(epochId)
-      if (!current) return
-      if (working) {
+      const current = watches.get(epochId)
+      if (!current) {
+        const scope = scopeOf(teamId, epochId)
+        if (scope && isOpen(scope.epoch) && deps.isWorking(teamId, epochId)) startWatch(teamId, epochId)
+        return
+      }
+      if (deps.isWorking(teamId, epochId)) {
         if (current.timer) { clearTimeout(current.timer); current.timer = undefined }
         return
       }
@@ -278,11 +277,11 @@ export function createTaskEndNotice(deps: TaskEndNoticeDeps): TaskEndNotice {
   function noteTurnEnded(turn: TaskEndNoticeTurn): void {
     try {
       if (!enabled()) return
-      const current = watch(turn.teamId, turn.epochId)
-      if (!current) return
-      if (isPrompt(turn.triggerKind)) current.prompted = true
       const scope = scopeOf(turn.teamId, turn.epochId)
-      if (scope && turn.appId === frontOf(scope.team, scope.epoch)) {
+      if (!scope || !isOpen(scope.epoch)) return
+      const current = watches.get(turn.epochId) ?? startWatch(turn.teamId, turn.epochId)
+      if (isPrompt(turn.triggerKind)) current.prompted = true
+      if (turn.appId === frontOf(scope.team, scope.epoch)) {
         current.front = { fate: turn.fate, ...(turn.finalReply ? { reply: turn.finalReply } : {}) }
       }
     } catch (error) {

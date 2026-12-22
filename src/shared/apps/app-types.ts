@@ -45,6 +45,21 @@ export interface AppChatSendReceipt {
   correlationId?: string
 }
 
+export type AppChatInputKey = {
+  conversationId: string
+  correlationId: string
+}
+
+export type AppChatInputReceipt = AppChatInputKey & {
+  status: 'recorded' | 'failed' | 'withdrawn'
+}
+
+export interface AppChatWithdrawResult {
+  withdrawn: boolean
+  /** Web hosts can distinguish a dispatched input from an expired receipt. */
+  status?: AppChatInputReceipt['status'] | 'pending' | 'unconfirmed'
+}
+
 export interface AppChatWithdrawRequest {
   appId: string
   conversationId: string

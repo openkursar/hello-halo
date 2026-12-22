@@ -110,6 +110,37 @@ impl Execution {
         ));
     }
 
+    fn defer_before_dispatch(&self, prepared: &Prepared) -> Option<Value> {
+        if !self.tools.has_live_input() {
+            return None;
+        }
+        // An authorized host answer is already an outcome; the built-in only renders it.
+        if prepared.definition.as_ref().is_some_and(|tool| {
+            self.tools.is_answered_question(tool, &prepared.call["input"])
+        }) {
+            return None;
+        }
+        Some(self.deferred_result(&prepared.call))
+    }
+    fn deferred_result(&self, call: &Value) -> Value {
+        tracing::warn!(session_id=%self.session_id, tool_use_id=%call["id"], "Tool not dispatched because live input is pending");
+        let mut result = denied(call, self.truncate(self.harness.text(TextId::ToolsMcpStaleNotExecuted)));
+        result["deferredForInput"] = json!(true);
+        self.completed.lock().unwrap().insert(
+            call["id"].as_str().unwrap_or("").into(), result.clone(),
+        );
+        result
+    }
+
+    pub(super) fn is_unhooked_read(&self, call: &Value) -> bool {
+        call["name"].as_str().is_some_and(|name| {
+            !name.is_empty()
+                && self.tools.permission_level(name) == "readonly"
+                && !self.tools.requires_user_interaction(name)
+                && !hooks::has_tool_hooks(&self.options, Some(name))
+        })
+    }
+
     pub async fn concurrency_safe(&self, call: &Value) -> bool {
         if call["name"] == "ToolSearch"
             && self
@@ -143,6 +174,11 @@ impl Execution {
             note: None,
             definition: None,
         };
+        check(&self.cancellation)?;
+        if self.tools.has_live_input() {
+            prepared.rejected = Some(self.deferred_result(&prepared.call));
+            return Ok(prepared);
+        }
         let outcome = self.prepare_inner(&mut prepared, unreadable).await;
         if let Err(error) = outcome {
             if self.cancellation.is_cancelled() || error.is_abort() {
@@ -163,7 +199,6 @@ impl Execution {
         Ok(prepared)
     }
     async fn prepare_inner(&self, prepared: &mut Prepared, unreadable: Option<&str>) -> Result<()> {
-        check(&self.cancellation)?;
         let name = prepared.call["name"].as_str().unwrap_or("").to_owned();
         let tool_id = prepared.call["id"].as_str().unwrap_or("").to_owned();
         if let Some(unreadable) = unreadable {
@@ -290,6 +325,10 @@ impl Execution {
             return Ok(());
         }
         if !skip && can_use_tool {
+            if self.tools.has_live_input() {
+                prepared.rejected = Some(self.deferred_result(&prepared.call));
+                return Ok(());
+            }
             let decision = self.bridge.call("permissions.call", json!({"callbackId":self.options["canUseTool"]["__haloSdkNativeCallback"],"name":name,"input":prepared.call["input"],"toolUseId":tool_id,"sessionId":self.session_id}), &self.cancellation).await;
             let decision = decision.and_then(|reply| {
                 if let Some(input) = reply.get("input") {
@@ -382,17 +421,19 @@ impl Execution {
             tool_input::validate_with_harness(&name, schema, &prepared.call["input"], &self.harness)
         };
         if let Some(problem) = problem {
-            prepared.rejected = Some(denied(
+            let mut result = denied(
                 &prepared.call,
                 prepared
                     .note
                     .as_ref()
                     .map(|note| format!("{note}\n\n{problem}"))
                     .unwrap_or(problem),
-            ));
+            );
+            result["invalidArguments"] = json!(true);
             if deferred {
-                prepared.rejected.as_mut().unwrap()["formatRecovery"] = json!(true);
+                result["formatRecovery"] = json!(true);
             }
+            prepared.rejected = Some(result);
         }
         Ok(())
     }
@@ -405,6 +446,13 @@ impl Execution {
     }
     pub async fn run(&self, prepared: Prepared) -> Result<Value> {
         check(&self.cancellation)?;
+        if let Some(result) = &prepared.rejected {
+            if result["deferredForInput"] == true {
+                return Ok(result.clone());
+            }
+        } else if let Some(result) = self.defer_before_dispatch(&prepared) {
+            return Ok(result);
+        }
         let started = Instant::now();
         self.progress(&prepared.call, None).await?;
         let result = self.run_inner(&prepared).await;
@@ -484,6 +532,9 @@ impl Execution {
         check(&self.cancellation)?;
         if let Some(result) = &prepared.rejected {
             return Ok(result.clone());
+        }
+        if let Some(result) = self.defer_before_dispatch(prepared) {
+            return Ok(result);
         }
         let call = &prepared.call;
         let name = call["name"].as_str().unwrap_or("");
@@ -669,7 +720,7 @@ pub(super) mod tests {
         options["permissionMode"] = options.get("permissionMode").cloned().unwrap_or(json!("bypassPermissions"));
         options["tools"] = json!([]);
         options["customTools"] = json!([
-            {"name":"Safe","description":"safe","inputSchema":{"type":"object","properties":{"value":{"type":"string"}}},"isConcurrencySafe":{"__haloSdkNativeCallback":"safe"}},
+            {"name":"Safe","description":"safe","permissionLevel":"readonly","inputSchema":{"type":"object","properties":{"value":{"type":"string"}}},"isConcurrencySafe":{"__haloSdkNativeCallback":"safe"}},
             {"name":"Exclusive","description":"exclusive","inputSchema":{"type":"object"}}
         ]);
         let (sender, receiver) = mpsc::unbounded_channel();

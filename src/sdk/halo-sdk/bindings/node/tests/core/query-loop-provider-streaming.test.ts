@@ -43,11 +43,15 @@ function sse(response: ServerResponse, events: unknown[]) {
 }
 
 describe('native provider output allowances', () => {
-  it.each(['anthropic', 'openai'] as const)('corrects a pre-content HTTP refusal through the real %s adapter', async protocol => {
+  it.each([
+    ['anthropic', 'max_tokens must be between 1 and 393216', 393_216],
+    ['openai', 'max_tokens must be between 1 and 393216', 393_216],
+    ['anthropic', '[1210][max_tokens参数非法：限制数值范围[1,131072]][fixture-1]', 131_072],
+  ] as const)('corrects a pre-content HTTP refusal through the real %s adapter: %s', async (protocol, reason, ceiling) => {
     const endpoint = await loopback(({ call, response }) => {
       if (call === 0) {
         response.writeHead(400, { 'Content-Type': 'application/json' });
-        response.end(JSON.stringify({ error: { message: 'max_tokens must be between 1 and 393216' } }));
+        response.end(JSON.stringify({ error: { message: reason } }));
         return;
       }
       const events = protocol === 'anthropic' ? [
@@ -73,9 +77,26 @@ describe('native provider output allowances', () => {
     const events: SDKMessage[] = [];
     for await (const event of queryLoop(cfg, provider, [], 'Hello.')) events.push(event);
     expect(events.at(-1)).toMatchObject({ is_error: false });
-    expect(bodies.map(body => body.max_tokens)).toEqual([640_000, 393_216]);
+    expect(bodies.map(body => body.max_tokens)).toEqual([640_000, ceiling]);
     expect(bodies[1].messages).toEqual(bodies[0].messages);
     expect(cfg.maxTokens).toBe(640_000);
+  });
+
+  it('does not replay an output range error delivered inside a successful HTTP stream', async () => {
+    const endpoint = await loopback(({ response }) => {
+      sse(response, [
+        { type: 'message_start', message: { id: 'started', model: 'fixture', usage: { input_tokens: 20, output_tokens: 0 } } },
+        { type: 'error', error: { type: 'invalid_request_error', message: '[1210][max_tokens参数非法：限制数值范围[1,131072]][fixture-1]' } },
+      ]);
+    });
+    const cfg = resolveQueryConfig({ model: 'fixture', cwd: '/tmp', systemPrompt: 'Fixture', settingSources: [],
+      contextWindow: 1_000_000, maxOutputTokens: 640_000, thinking: { type: 'disabled' },
+      turnEndChecks: { openWork: false, completion: false } });
+    const events: SDKMessage[] = [];
+    const provider = new AnthropicProvider({ apiKey: 'fixture-only', baseUrl: endpoint.url });
+    for await (const event of queryLoop(cfg, provider, [], 'Hello.')) events.push(event);
+    expect(events.at(-1)).toMatchObject({ is_error: true });
+    expect(endpoint.bodies.map(body => body.max_tokens)).toEqual([640_000]);
   });
 
   it.each(['text', 'thinking', 'tool_use'] as const)('does not replay a summary when the Anthropic stream fails after %s starts', async kind => {

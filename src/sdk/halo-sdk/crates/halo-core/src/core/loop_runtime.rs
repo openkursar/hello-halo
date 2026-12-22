@@ -133,6 +133,7 @@ pub(crate) async fn turn(
     discovery: &mut Option<Arc<Mutex<super::tool_context::State>>>,
 ) -> Result<Option<(String, u32, Option<String>, u64)>> {
     let mut transient = Vec::<usize>::new();
+    let mut delivered = 0;
     let outcome=async {
     let mut active_options = options.clone();
     let mut model_revision = 0;
@@ -146,7 +147,9 @@ pub(crate) async fn turn(
     let mut stagnation=super::stagnation::StagnationDetector::default();
     let recitation_interval=crate::prompt::constants()["GOAL_RECITATION_INTERVAL"].as_u64().unwrap_or(25);
     let mut turns_since_goal=recitation_interval;
-    let mut open_checked:Option<String>=None;
+    let mut open_checked: Option<String> = None;
+    // A discarded response can consume the transient notice without answering the check.
+    let mut open_notice: Option<usize> = None;
     let mut run_worked=false;
     let mut todo_watch=super::turn_end::TodoWatch::default();
     let todo_interval=crate::prompt::constants()["TODO_REMINDER_INTERVAL"].as_u64().unwrap_or(15) as u32;
@@ -159,6 +162,7 @@ pub(crate) async fn turn(
     let mut format_failures=HashSet::new();
     let mut recovery=FailureRecovery::default();
     let mut own_replies=HashSet::new();
+    let mut turn_start = messages.len().saturating_sub(1);
     loop {
         if turn_index as f64+1.0+completed_turns as f64>max_turns {break;}
         turn_index+=1;
@@ -218,12 +222,52 @@ pub(crate) async fn turn(
         let new_work=history_tokens-boundary>=budget.available_input_tokens()*0.1;
         let must_recover=overflow_pending||estimate>=budget.available_input_tokens();
         if must_recover||(budget.should_compact_request(&request)&&new_work){
-            if (overflow_pending&&reactive_compactions>=1)||(!overflow_pending&&must_recover&&capacity_recovery){return Err(super::compact::compact_error_template("capacity",TextId::ContextExecutionCapacityAfterRecovery,&[]));}
+            let minimal = (overflow_pending && reactive_compactions > 0)
+                || (!overflow_pending && must_recover && capacity_recovery);
+            if minimal && reactive_compactions >= 2 {
+                return Err(super::compact::compact_error_template("capacity",TextId::ContextExecutionCapacityAfterRecovery,&[]));
+            }
             let mut attachments=working_attachments(session,tools,discovery,messages,&mut active_skills,&context.harness).await?;
             if let Some(state)=super::compact::collaboration::attachment(session,tools,&cancellation,&context.harness).await?{attachments.push(state);}
             let snapshot=discovery.as_ref().map(|state|state.lock().unwrap().snapshot());
-            match super::compact::session::compact_request(session,options,provider,messages,budget,&request,&injected,&attachments,snapshot,allowance.clone(),&cancellation,super::compact::session::CompactTrigger::Automatic { reactive: must_recover }).await {
-                Ok(result)=>{own_replies=result.retained_indices(&own_replies);transient.clear();turns_since_goal=0;context.compaction.deferred_history_tokens=None;context.compaction.compacted_history_tokens=Some(budget.estimate_request(&json!({"messages":messages})));if overflow_pending{reactive_compactions+=1;}else if must_recover{capacity_recovery=true;}overflow_pending=false;turn_index-=1;continue;},
+            // Summary requests cannot acknowledge instructions intended for the work model.
+            let pending: Vec<_> = transient[delivered..].iter().map(|&index| messages[index].clone()).collect();
+            let trigger = super::compact::session::CompactTrigger::Automatic {
+                reactive: must_recover, turn_start, minimal, transient: &transient, pending: &pending,
+            };
+            match super::compact::session::compact_request(session,options,provider,messages,budget,&request,&injected,&attachments,snapshot,allowance.clone(),&cancellation,trigger).await {
+                Ok(result)=>{
+                    turn_start = result.origins.iter().position(|origin| matches!(origin,
+                        Some(super::compact::MessageOrigin::History { index }) if *index >= turn_start))
+                        .unwrap_or_else(|| messages.len().saturating_sub(1));
+                    own_replies = result.retained_indices(&own_replies);
+                    // Only the pending suffix is reattached to the next work request.
+                    if let Some(index) = open_notice {
+                        open_notice = index.checked_sub(delivered);
+                        if open_notice.is_none() {
+                            tracing::warn!(session_id=%session.session_id, "Compaction removed an unanswered open-work check; it remains eligible on later work");
+                        }
+                    }
+                    transient.clear();
+                    delivered = 0;
+                    for notice in pending {
+                        push_transient(messages, &mut transient, notice);
+                    }
+                    turns_since_goal = 0;
+                    context.compaction.deferred_history_tokens = None;
+                    context.compaction.compacted_history_tokens = Some(budget.estimate_request(&json!({"messages":messages})));
+                    if minimal {
+                        reactive_compactions = 2;
+                        capacity_recovery = true;
+                    } else if overflow_pending {
+                        reactive_compactions += 1;
+                    } else if must_recover {
+                        capacity_recovery = true;
+                    }
+                    overflow_pending = false;
+                    turn_index -= 1;
+                    continue;
+                },
                 Err(error) if error.code=="COMPACT_ERROR"&&!cancellation.is_cancelled()&&!must_recover=>{context.compaction.deferred_history_tokens=Some(history_tokens);tracing::warn!(reason=%error.message,input_tokens=estimate,"Proactive summary was unusable; continuing with retained context below the input capacity");turn_index-=1;continue;},
                 Err(error)=>{
                     if recovery.recover(&error,true,false,None,session,&mut active_options,context,budget,messages,&own_replies,&allowance,&mut reactive_compactions,&mut capacity_recovery,&mut overflow_pending,&cancellation).await?{turn_index-=1;continue;}
@@ -418,10 +462,12 @@ pub(crate) async fn turn(
             session.turn_count.store(turn_index,std::sync::atomic::Ordering::Relaxed);
         }
         if failure.is_none(){
+            delivered = transient.len();
             recovery.retry_attempt=0;
             reactive_compactions=0;capacity_recovery=false;overflow_pending=false;
             let mut notice=None;
             for result in &results{
+                if result["deferredForInput"] == true { continue; }
                 if let Some(call)=calls.iter().find(|call|call["id"]==result["toolUseId"]){
                     let content=result["content"].as_str().unwrap_or("");let mut record=json!({"toolName":call["name"],"inputDigest":super::stagnation::content_digest(&crate::js::stringify(&call["input"])),"isError":result["isError"]==true,"resultDigest":super::stagnation::content_digest(content)});
                     if result["isError"]==true{record["errorType"]=json!(crate::js::utf16_prefix(content,80));}
@@ -567,8 +613,21 @@ pub(crate) async fn turn(
         let no_answer = accumulated.has_no_answer_or_call();
         let stop_details = accumulated.stop_details.take();
         let stop=accumulated.stop;
+        let empty_call = calls.is_empty()
+            && matches!(crate::js::trim_js(&text), "<CallTool>" | "<CallTool></CallTool>")
+            && discovery.as_ref().is_some_and(|state| state.lock().unwrap().enabled());
+        if open_notice.is_some() && !cancellation.is_cancelled() && !discard_response
+            && !empty_call && accumulated.unreadable_tool_call.is_none()
+            && accumulated.unreadable.is_empty() && accumulated.format_rejections.is_empty()
+            && !results.iter().any(|result| result["invalidArguments"] == true || result["formatRecovery"] == true)
+            && !matches!(stop.as_deref(), Some("refusal" | "content_filtered" | "max_tokens"))
+            && (!no_answer || stop.as_deref() == Some("end_turn"))
+        {
+            context.turn_end.acknowledge();
+            open_notice = None;
+        }
         if calls.is_empty(){
-            if discovery.as_ref().is_some_and(|state| state.lock().unwrap().enabled()) && matches!(crate::js::trim_js(&text), "<CallTool>" | "<CallTool></CallTool>") {
+            if empty_call {
                 if format_recoveries >= 2 || !format_failures.insert("text:CallTool".into()) {
                     tracing::warn!(session_id=%session.session_id, "Repeated empty CallTool text could not be recovered");
                     return Err(Error::template("TOOL_FORMAT_RECOVERY", TextId::ContextDiscoveryRecoveryExhausted, &[]));
@@ -603,18 +662,42 @@ pub(crate) async fn turn(
             let(prevent,blocking)=hooks::stop_with_harness(options,&session.session_id,session.as_ref(),session.as_ref(),&cancellation,&context.harness).await?;
             if prevent{return Ok(None);}
             if !blocking.is_empty(){for mut message in blocking{message["isMeta"]=json!(true);push_transient(messages,&mut transient,message);}max_tokens_recovery=0;continue;}
-            let mut check=None;
-            if options["turnEndChecks"]["openWork"]!=false{
-                let goal=session.owner.goal(tools).await?;let todos=session.owner.todos(tools).await?;let todos=todos.as_array().map(Vec::as_slice).unwrap_or(&[]);
-                let text=super::goal_reminders::open_work_check_text_with_harness(&goal,todos,&context.harness);let key=super::goal_reminders::open_work_state_key(&goal,todos);
-                if text.is_none(){context.turn_end.asked=None;}
-                // The same unfinished state is asked about once; a turn without work on it (a plain question) does not ask again.
-                else if open_checked.as_ref()!=Some(&key)&&(run_worked||context.turn_end.asked.as_ref()!=Some(&key)){open_checked=Some(key.clone());context.turn_end.asked=Some(key);check=text;}
+            let mut check = None;
+            if options["turnEndChecks"]["openWork"] != false {
+                let goal = session.owner.goal(tools).await?;
+                let todos = session.owner.todos(tools).await?;
+                let todos = todos.as_array().map(Vec::as_slice).unwrap_or(&[]);
+                if let Some(reminder) = super::goal_reminders::open_work_check_text_with_harness(&goal, todos, &context.harness) {
+                    let key = super::goal_reminders::open_work_state_key(&goal, todos);
+                    if open_checked.as_ref() != Some(&key)
+                        && context.turn_end.queue(&key, run_worked, goal["status"] == "active")
+                    {
+                        open_checked = Some(key);
+                        open_notice = None;
+                        check = Some((reminder, true));
+                    }
+                } else {
+                    context.turn_end = Default::default();
+                    open_notice = None;
+                }
             }
-            if check.is_none()&&options["turnEndChecks"]["completion"]==true&&!completion_checked{completion_checked=true;check=Some(super::goal_reminders::completion_check_text(&context.harness).into());}
-            if let Some(check)=check{
-                if !crate::js::trim_js(&text).is_empty(){answer_before_check=text;}
-                if let Some(notice)=super::loop_notices::build_notice_message_with_harness(&[json!({"label":context.harness.text(crate::harness::TextId::ContextNoticesBackgroundUpdates),"items":session.owner.notices(tools).await?}),json!({"text":check})],&context.harness){push_transient(messages,&mut transient,notice);}max_tokens_recovery=0;continue;
+            if check.is_none() && options["turnEndChecks"]["completion"] == true && !completion_checked {
+                completion_checked = true;
+                check = Some((super::goal_reminders::completion_check_text(&context.harness).into(), false));
+            }
+            if let Some((check, open_work)) = check {
+                if !crate::js::trim_js(&text).is_empty() { answer_before_check = text; }
+                if let Some(notice) = super::loop_notices::build_notice_message_with_harness(&[
+                    json!({"label":context.harness.text(TextId::ContextNoticesBackgroundUpdates),"items":session.owner.notices(tools).await?}),
+                    json!({"text":check}),
+                ], &context.harness) {
+                    if open_work && !check.is_empty() {
+                        open_notice = Some(transient.len());
+                    }
+                    push_transient(messages, &mut transient, notice);
+                }
+                max_tokens_recovery = 0;
+                continue;
             }
             let change=session.owner.goal_change(tools).await?;if !change.is_null(){
                 if let Some(notice)=super::loop_notices::build_notice_message_with_harness(&[json!({"text":super::goal_reminders::goal_change_notice_text_with_harness(&change["previous"],&change["current"],&context.harness)})],&context.harness){push_transient(messages,&mut transient,notice);}
@@ -868,7 +951,7 @@ pub(crate) fn result_event(
 }
 /// The error a refusal becomes. The provider's explanation is what a person
 /// needs; without it the stop reason alone says nothing actionable.
-fn refusal_error(details: Option<&Value>) -> Error {
+pub(super) fn refusal_error(details: Option<&Value>) -> Error {
     let explanation = details
         .and_then(|details| details["explanation"].as_str())
         .map(str::trim)
@@ -1072,9 +1155,10 @@ impl FailureRecovery {
             }
         }
         if !compacting
+            && !content_started
             && request.is_some()
             && super::compact::is_context_exceeded(error)
-            && *reactive < 1
+            && *reactive < 2
         {
             *overflow = true;
             return Ok(true);

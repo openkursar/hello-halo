@@ -680,9 +680,8 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   // Local command-line tools
   cliToolsOverview: CliToolsRpcClient['cliToolsOverview']
   cliToolsGuide: CliToolsRpcClient['cliToolsGuide']
-  cliToolsSetCurrent: CliToolsRpcClient['cliToolsSetCurrent']
   cliToolsSetDisabled: CliToolsRpcClient['cliToolsSetDisabled']
-  cliToolsRemoveVersion: CliToolsRpcClient['cliToolsRemoveVersion']
+  cliToolsRestorePreset: CliToolsRpcClient['cliToolsRestorePreset']
   cliToolsRemoveTool: CliToolsRpcClient['cliToolsRemoveTool']
   cliToolsPickPackage: CliToolsRpcClient['cliToolsPickPackage']
   cliToolsConfirmImport: CliToolsRpcClient['cliToolsConfirmImport']
@@ -717,6 +716,7 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   appClearMemory: (appId: string) => Promise<IpcResponse<{ filesRemoved: number }>>
   appGetMemoryStatus: (appId: string) => Promise<IpcResponse<MemoryStatus>>
   appConsolidateMemory: (appId: string) => Promise<IpcResponse<{ started: boolean; reason?: string }>>
+  appReminderCounts: (appIds: string[]) => Promise<IpcResponse<import('../shared/apps/conversation-reminders').ReminderCounts[]>>
   appListReminders: (appId: string) => Promise<IpcResponse<import('../shared/apps/conversation-reminders').ConversationReminderView[]>>
   appCancelReminder: (input: { appId: string; reminderId: string }) => Promise<IpcResponse>
   appMoveSpace: (input: { appId: string; newSpaceId: string | null }) => Promise<IpcResponse>
@@ -724,12 +724,12 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   // App Chat
   // conversationId addresses a specific native/local session; omit for the app's
   // native default session.
-  appChatSend: (request: { appId: string; spaceId: string; message: string; images?: ImageAttachment[]; thinkingEnabled?: boolean; reasoningEffort?: ReasoningEffortLevel; canvasContext?: CanvasContext; references?: ContentReference[]; conversationId?: string; teamContext?: unknown }) => Promise<IpcResponse<import('../shared/apps/app-types').AppChatSendReceipt>>
+  appChatSend: (request: { appId: string; spaceId: string; message: string; images?: ImageAttachment[]; thinkingEnabled?: boolean; reasoningEffort?: ReasoningEffortLevel; canvasContext?: CanvasContext; references?: ContentReference[]; conversationId?: string; teamContext?: unknown; trackInput?: boolean }) => Promise<IpcResponse<import('../shared/apps/app-types').AppChatSendReceipt>>
   appChatStop: (appId: string, conversationId?: string) => Promise<IpcResponse>
   // Add a message to the running turn; delivered:false when no turn was in flight
   appChatInject: (input: AppChatInjectRequest) => Promise<IpcResponse<import('../shared/apps/app-types').AppChatInjectResult>>
   // Take back a message waiting behind a turn that serves someone else (afterTurn above)
-  appChatWithdraw: (input: import('../shared/apps/app-types').AppChatWithdrawRequest) => Promise<IpcResponse<{ withdrawn: boolean }>>
+  appChatWithdraw: (input: import('../shared/apps/app-types').AppChatWithdrawRequest) => Promise<IpcResponse<import('../shared/apps/app-types').AppChatWithdrawResult>>
   appChatStatus: (appId: string, conversationId?: string) => Promise<IpcResponse<{ isGenerating: boolean; conversationId: string; servesOther?: 'colleague' | 'guest' }>>
   appChatMessages: (input: { appId: string; spaceId: string; conversationId?: string }) => Promise<IpcResponse<import('../shared/types/transcript').TranscriptMessage[]> & import('../shared/apps/app-types').AppChatEngineMetadata>
   // Paged read, newest page first; messages carry thoughts:null (see appChatMessageThoughts)
@@ -752,6 +752,7 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   appSessionDelete: (input: { appId: string; spaceId: string; conversationId: string }) => Promise<IpcResponse>
 
   // App Event Listeners
+  onAppChatReceipt: (callback: (data: import('../shared/apps/app-types').AppChatInputReceipt) => void) => () => void
   onAppStatusChanged: (callback: (data: unknown) => void) => () => void
   onAppListChanged: (callback: (data: unknown) => void) => () => void
   onAppActivityEntry: (callback: (data: unknown) => void) => () => void
@@ -795,6 +796,7 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   /** Run history (epochs), newest first. */
   teamListEpochs: (teamId: string) => Promise<IpcResponse>
   /** Tasks/findings/members snapshot for one past run. */
+  teamCheckModels: (input: { teamId: string; epochId: string }) => Promise<IpcResponse>
   teamEpochBoard: (input: { teamId: string; epochId: string }) => Promise<IpcResponse>
   teamEpochRoster: (input: { teamId: string; epochId: string }) => Promise<IpcResponse<EpochRoster | null>>
   /** Products produced during one specific run. */
@@ -831,7 +833,7 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   teamListConversations: (teamId: string, query?: import('../shared/apps/team-types').TeamConversationQuery) => Promise<IpcResponse>
   teamOpenConversation: (input: { teamId: string; title?: string; memberAppId?: string }) => Promise<IpcResponse>
   teamRenameConversation: (input: { teamId: string; epochId: string; title: string | null }) => Promise<IpcResponse>
-  teamArchiveConversation: (input: { teamId: string; epochId: string }) => Promise<IpcResponse>
+  teamArchiveConversation: (input: import('../shared/apps/team-types').TeamArchiveInput) => Promise<IpcResponse>
   /** One-shot pull of an invite link that arrived via halo:// before the renderer was up. */
   teamConsumePendingInvite: () => Promise<IpcResponse>
 
@@ -913,6 +915,7 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   gitListRepositories: GitRpcClient['gitListRepositories']
   gitDiscoverRepository: GitRpcClient['gitDiscoverRepository']
   gitOpenRepository: GitRpcClient['gitOpenRepository']
+  gitRemoveRepository: GitRpcClient['gitRemoveRepository']
   gitGetStatus: GitRpcClient['gitGetStatus']
   gitGetChanges: GitRpcClient['gitGetChanges']
   gitGetFileContents: GitRpcClient['gitGetFileContents']
@@ -1228,6 +1231,7 @@ const api: HaloAPI = {
   onEnterpriseIdentityChanged: (callback) => createEventListener(ENTERPRISE_IDENTITY_CHANGED_EVENT, callback),
 
   // App Event Listeners
+  onAppChatReceipt: (callback) => createEventListener('app:chat-receipt', callback),
   onAppStatusChanged: (callback) => createEventListener('app:status_changed', callback),
   onAppListChanged: (callback) => createEventListener('app:list_changed', callback),
   onAppActivityEntry: (callback) => createEventListener('app:activity_entry:new', callback),
@@ -1262,6 +1266,7 @@ const api: HaloAPI = {
   teamRemoveTrigger: (input) => ipcRenderer.invoke(TEAM_IPC.removeTrigger, input),
   teamChatMessages: (input) => ipcRenderer.invoke('team:chat-messages', input),
   teamListEpochs: (teamId) => ipcRenderer.invoke('team:list-epochs', teamId),
+  teamCheckModels: (input) => ipcRenderer.invoke('team:check-models', input),
   teamEpochBoard: (input) => ipcRenderer.invoke('team:epoch-board', input),
   teamEpochRoster: (input) => ipcRenderer.invoke('team:epoch-roster', input),
   teamEpochArtifacts: (input) => ipcRenderer.invoke('team:epoch-artifacts', input),

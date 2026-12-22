@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 
 const compiled = process.env.SDK_BEHAVIOR_TEST_ROOT ?? fileURLToPath(new URL('../dist', import.meta.url));
-const { createSession, queryLoop, getSessionMessages } = await import(pathToFileURL(join(compiled, 'index.js')).href);
+const { createSession, queryLoop, getSessionMessages, ProviderError } = await import(pathToFileURL(join(compiled, 'index.js')).href);
 
 const capabilities = { streaming: true, toolCalling: true, thinking: false, imageInput: false, pdfInput: false, audioInput: false,
   videoInput: false, caching: false, systemPromptStyle: 'top_level' };
@@ -205,19 +205,166 @@ test('a reply that resumes real work shows its text before the tool and its fina
   assert.equal(deltas.length, 1);
 });
 
-test('the same unfinished state is asked about once; a plain question does not ask again, work on it does', deadline, async t => {
+for (const activeGoal of [false, true]) test(`only an active goal reopens an acknowledged checklist (goal=${activeGoal})`, deadline, async t => {
   const { session, requests } = await fixture(t, step => ({
     1: [todos(['step one', 'pending'])], 2: [text('ANSWER 1')], 3: [text('ok')],
     4: [text('ANSWER 2')],
     5: [call('work', 'Glob', { pattern: '*' })], 6: [text('ANSWER 3')], 7: [text('ok again')],
-  })[step]);
+  })[step], activeGoal ? { goal: { objective: 'Inventory the workspace' } } : {});
   assert.equal(resultOf(await turn(session, 'Plan it.')), 'ok');
   assert.equal(requests.length, 3);
+  assert.match(requests[2], /work still open/);
   assert.equal(resultOf(await turn(session, 'A question.')), 'ANSWER 2');
   assert.equal(requests.length, 4, 'no check: the state is unchanged and the turn did no work');
-  assert.equal(resultOf(await turn(session, 'Do some work.')), 'ok again');
-  assert.equal(requests.length, 7, 'a turn with work asks again');
-  assert.match(requests[6], /work still open/);
+  const events = await turn(session, 'List the files.');
+  assert.ok(toolFeedback(requests[5], 'work'));
+  assert.equal(resultOf(events), activeGoal ? 'ok again' : 'ANSWER 3');
+  assert.equal(requests.length, activeGoal ? 7 : 6);
+  assert.equal(events.find(event => event.type === 'result').num_turns, activeGoal ? 3 : 2);
+  if (activeGoal) assert.match(requests[6], /work still open/);
+});
+
+test('a later checklist change prompts another check even without a goal', deadline, async t => {
+  const { session, requests } = await fixture(t, step => ({
+    1: [todos(['Inspect files', 'pending'])], 2: [text('Plan ready.')], 3: [],
+    4: [todos(['Inspect files', 'in_progress'])], 5: [text('Started.')],
+    6: [call('inspect', 'Glob', { pattern: '*' })], 7: [text('Inspected.')],
+  })[step]);
+  assert.equal(resultOf(await turn(session, 'Plan the work.')), 'Plan ready.');
+  assert.equal(resultOf(await turn(session, 'Start the inspection.')), 'Inspected.');
+  assert.equal(requests.length, 7);
+  assert.match(requests[5], /work still open/);
+  assert.ok(toolFeedback(requests[6], 'inspect'));
+});
+
+async function verifyLaterWork(session, requests, retry) {
+  const start = requests.length;
+  assert.equal(resultOf(await turn(session, 'What is two plus two?')), 'Four.');
+  assert.equal(requests.length, start + 1);
+  assert.doesNotMatch(requests.at(-1), /work still open/);
+  for (const [id, pattern] of [['continued', '*.md'], ['later', '*.js']]) {
+    const before = requests.length;
+    const events = await turn(session, `List ${pattern}.`);
+    const expectedCheck = retry && id === 'continued';
+    assert.equal(resultOf(events), `Listed ${pattern}.`);
+    assert.equal(requests.length - before, expectedCheck ? 3 : 2);
+    assert.deepEqual(assistantBlocks(events).filter(block => block.type === 'tool_use').map(block => block.id), [id]);
+    assert.ok(toolFeedback(requests[before + 1], id));
+    assert.deepEqual(requests.slice(before).map(request => request.includes('work still open')),
+      expectedCheck ? [false, false, true] : [false, false]);
+  }
+}
+
+function laterWork(step, retry) {
+  return [
+    [text('Four.')],
+    [call('continued', 'Glob', { pattern: '*.md' })], [text('Listed *.md.')],
+    ...(retry ? [[]] : []),
+    [call('later', 'Glob', { pattern: '*.js' })], [text('Listed *.js.')],
+  ][step - 1];
+}
+
+for (const deferred of [false, true]) test(`invalid arguments do not acknowledge a checklist (deferred=${deferred})`, deadline, async t => {
+  let effects = 0;
+  const server = {
+    listTools: () => [{ name: 'record', description: 'Record a value.', inputSchema: {
+      type: 'object', properties: { value: { type: 'string' } }, required: ['value'],
+    } }],
+    async callTool() { effects++; return { content: [] }; },
+  };
+  const script = [
+    ...(deferred ? [[call('find', 'ToolSearch', { query: 'select:mcp__records__record' })]] : []),
+    [todos(['Inspect files', 'pending'])], [text('Plan ready.')],
+    [deferred ? call('invalid', 'CallTool', { tool: 'mcp__records__record', arguments: {} }) : call('invalid', 'Glob')],
+  ];
+  const { session, requests } = await fixture(t, step => script[step - 1] ?? laterWork(step - script.length, true), {
+    maxTurns: script.length,
+    ...(deferred ? {
+      mcpServers: { records: { type: 'sdk', name: 'records', instance: server } },
+      toolDiscovery: { services: { records: { identity: 'fixture:records', loading: 'deferred', summary: 'Record values' } } },
+    } : {}),
+  });
+  const events = await turn(session, 'Plan an inspection.');
+  assert.equal(events.find(event => event.type === 'result').subtype, 'error_max_turns');
+  assert.match(requests.at(-1), /work still open/);
+  await verifyLaterWork(session, requests, true);
+  const rejected = toolFeedback(requests[script.length], 'invalid');
+  assert.equal(rejected.is_error, true);
+  assert.match(rejected.content, deferred ? /value/ : /pattern/);
+  assert.equal(effects, 0);
+});
+
+for (const failure of ['limit', 'provider', 'interrupt']) test(`an unanswered checklist is retried on later work after ${failure}`, deadline, async t => {
+  const maxTurns = failure === 'limit' ? 3 : 4;
+  let entered, release;
+  const checking = new Promise(resolve => { entered = resolve; });
+  const paused = new Promise(resolve => { release = resolve; });
+  const { session, requests } = await fixture(t, async step => {
+    if (step === 1) return [call('initial', 'Glob', { pattern: '*' })];
+    if (step === 2) return [todos(['Inspect files', 'pending'])];
+    if (step === 3) return [text('First answer.')];
+    if (step > maxTurns) return laterWork(step - maxTurns, true);
+    if (failure === 'provider') throw new ProviderError('Check unavailable', { statusCode: 400, retryable: false });
+    entered();
+    await paused;
+    return [text('Late reply.')];
+  }, { maxTurns });
+  const first = turn(session, 'Inspect the workspace and track progress.');
+  if (failure === 'interrupt') {
+    t.signal.addEventListener('abort', release, { once: true });
+    try {
+      await Promise.race([checking, first.then(() => assert.fail('Turn ended before the check'))]);
+      await session.interrupt();
+    } finally { release(); }
+  }
+  const events = await first;
+  assert.equal(events.find(event => event.type === 'result').subtype,
+    failure === 'limit' ? 'error_max_turns' : 'error_during_execution');
+  if (failure === 'interrupt') assert.match(resultOf(events), /abort|interrupt/i);
+  if (failure === 'provider') assert.match(resultOf(events), /Check unavailable/);
+  assert.equal(requests.length, maxTurns);
+  assert.equal(requests.filter(request => request.includes('work still open')).length, failure === 'limit' ? 0 : 1);
+  assert.deepEqual(assistantBlocks(events).filter(block => block.type === 'tool_use').map(block => block.name), ['Glob', 'TodoWrite']);
+  await verifyLaterWork(session, requests, true);
+});
+
+for (const invalid of [false, true]) test(`only a work request carrying the check can acknowledge it across compaction (invalid=${invalid})`, deadline, async t => {
+  const requests = [], summaries = [];
+  const overflow = invalid ? 4 : 3;
+  const provider = scripted(step => {
+    if (step === 1) return [todos(['Inspect files', 'pending'])];
+    if (step === 2) return [text('Recorded evidence. '.repeat(1000))];
+    if (step === overflow) throw ProviderError.contextWindowExceeded();
+    if (step === 3) return [];
+    if (step === overflow + 1) return [text('After compaction.')];
+    return laterWork(step - overflow - 1, invalid);
+  }, requests);
+  const stream = provider.createMessageStream.bind(provider);
+  provider.createMessageStream = async function* (request) {
+    for await (const event of stream(request)) {
+      if (invalid && requests.length === 3 && event.type === 'message_delta') yield { ...event, stopReason: 'tool_use' };
+      else yield event;
+    }
+  };
+  provider.createMessage = async request => {
+    summaries.push(JSON.stringify(request.messages));
+    return { id: 'summary', model: request.model, content: [text('The inspection is pending.')],
+      stopReason: 'end_turn', usage: { input_tokens: 11, output_tokens: 3 } };
+  };
+  const { session } = await fixture(t, () => [], { provider, contextWindow: 80_000, maxOutputTokens: 2048 });
+  const events = await turn(session, 'Plan the inspection.');
+  assert.equal(resultOf(events), 'After compaction.');
+  assert.equal(requests.length, overflow + 1);
+  assert.equal(events.filter(event => event.subtype === 'compact_boundary').length, 1);
+  assert.equal(summaries.length, 1);
+  assert.match(summaries[0], /work still open/);
+  for (const request of requests.slice(2, overflow)) assert.match(request, /work still open/);
+  assert.equal(requests.at(-1).split('work still open').length - 1, invalid ? 0 : 1);
+  assert.deepEqual(assistantBlocks(events).filter(block => block.type === 'tool_use').map(block => block.name), ['TodoWrite']);
+  const result = events.find(event => event.type === 'result');
+  assert.equal(result.usage.input_tokens, 11 + overflow);
+  assert.equal(result.usage.output_tokens, 3 + overflow);
+  await verifyLaterWork(session, requests, invalid);
 });
 
 test('an empty check reply keeps the preceding answer and counts both responses once', deadline, async t => {
@@ -568,6 +715,20 @@ test('Grep reports the searched path, honours a glob with a directory part and n
   assert.match(results[2], /^2:\/\/ needle in src/, 'one explicit file is printed without its name, as rg does');
   assert.match(results[3], /No matches found.*with glob "docs\/\*\*\/\*\.ts"/);
   assert.match(results[4], /missing/);
+});
+
+test('background controls fit alongside the task receipt', deadline, async t => {
+  const { session, requests } = await fixture(t, step => step === 1
+    ? [call('launch', 'Bash', { command: 'printf ready', run_in_background: true, timeout: 9000 })]
+    : [text('Started.')], { tools: ['Bash', 'TaskOutput', 'TaskStop', 'Read'], toolResultBudget: 450 });
+  await turn(session, 'Start the background task.');
+  const receipt = toolFeedback(requests[1], 'launch').content;
+  assert.ok(receipt.length <= 450);
+  const id = /ID: (bash-[\da-f-]{36})/.exec(receipt)?.[1];
+  assert.ok(id, receipt);
+  assert.ok(receipt.includes(`${id}.output\n`), receipt);
+  assert.match(receipt, /Execution deadline: 9000ms from launch\./);
+  assert.doesNotMatch(receipt, /omitted|truncated/i);
 });
 
 test('zsh passes a pattern that matches nothing on to the command, as bash does', deadline, async t => {

@@ -3,6 +3,8 @@ import { ArrowUpRight, ChevronRight, Loader2, MinusCircle } from 'lucide-react'
 import type { TeamActivity, TeamConversation, TeamDetail, TeamPendingEscalation } from '../../../../shared/apps/team-types'
 import { parseSpaceCoordinatorAppId } from '../../../../shared/apps/team-types'
 import { useTranslation } from '../../../i18n'
+import { canCheckModel } from '../../../../shared/apps/team-failures'
+import { useTaskModelCheck } from '../workbench/useTaskModelCheck'
 import { formatTimeAgo } from '../../../utils/format-time'
 import { formatRowTime } from '../../chat/conversation-row-format'
 import { markdownPreview } from '../../../utils/markdown-preview'
@@ -21,6 +23,7 @@ import { isLive, isQuiet, isTeamWork, taskState, type TaskStateKey } from './sta
 import { endedText, MoreToggle, sourceLabel, taskOrigin, taskSource } from './task-ui'
 import { DECISION_ANCHOR, STEPS_HIDDEN_KEY, stepsHidden, TaskSteps } from './TaskSteps'
 import { TeamScene } from './TeamScene'
+import { EpochChecksChip } from '../EpochChecksChip'
 
 const OUTPUT_LIMIT = 6
 const SECTION = 'mt-8'
@@ -38,10 +41,10 @@ export interface TaskOverview {
 export function useTaskOverview(detail: TeamDetail, task: TeamConversation, data: TaskActivityData): TaskOverview {
   const listedKey = taskState(detail, task).key
   const progress = useMemo(() => taskProgress({
-    epochId: task.epochId, roster: detail.roster, leadAppId: detail.team.leadAppId ?? null, activities: data.activities, tasks: data.tasks,
+    joined: detail.team.hostNodeId != null, epochId: task.epochId, roster: detail.roster, leadAppId: detail.team.leadAppId ?? null, activities: data.activities, tasks: data.tasks,
     decisions: data.pending.map(row => ({ id: row.entryId, appId: row.appId, question: row.question })),
-    waitingAppIds: task.waitingMemberAppIds ?? [], participants: data.participants, completed: !!task.completed || task.finishedAt !== undefined || listedKey === 'done',
-  }), [listedKey, task.epochId, task.waitingMemberAppIds, task.completed, task.finishedAt, detail.roster, detail.team.leadAppId, data.activities, data.tasks, data.pending, data.participants])
+    resolvedTurnIds: task.resolvedTurnIds, recoveredFailureIds: task.recoveredFailureIds, waitingAppIds: task.waitingMemberAppIds ?? [], participants: data.participants, completed: !!task.completed || task.finishedAt !== undefined || listedKey === 'done',
+  }), [listedKey, task.epochId, task.resolvedTurnIds, task.recoveredFailureIds, task.waitingMemberAppIds, task.completed, task.finishedAt, detail.roster, detail.team.hostNodeId, detail.team.leadAppId, data.activities, data.tasks, data.pending, data.participants])
   const lastActs = useMemo(() => latestActs(data.activities), [data.activities])
   const outputs = useMemo(() => newestOutputs(data.artifacts.list, data.findings), [data.artifacts.list, data.findings])
   return { progress, stateKey: progress.finished ? 'done' : listedKey, lastActs, outputs }
@@ -154,14 +157,24 @@ function StatusLine({ detail, task, stateKey, data, onWaits }: { detail: TeamDet
     : ended ? lastActive
     : stateKey !== 'running' && !finished ? lastActive
     : span === null ? null : finished ? t('Took {{time}}', { time: formatSpan(span, t) }) : t('Running for {{time}}', { time: formatSpan(span, t) })
-  return <p className="mt-1 flex min-w-0 items-center gap-1.5 text-[12.5px] text-subtle-foreground">
+  return <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[12.5px] text-subtle-foreground">
     {ended ? <><MinusCircle size={14} aria-hidden="true" className="shrink-0 text-faint-foreground" /><span className="shrink-0 text-subtle-foreground">{endedText(task.endedBy, task.endedByMe, t)}</span><span aria-hidden="true">·</span></>
       : finished && <><CompletedMark /><span className="shrink-0 text-subtle-foreground">{t('Completed')}</span><span aria-hidden="true">·</span></>}
     <span className="min-w-0 truncate">
       {[taskOrigin(detail, task, t) ?? sourceLabel(taskSource(task), t), time].filter(Boolean).join(' · ')}
       {waits && <> · <button onClick={onWaits} className="rounded underline decoration-faint-foreground/50 underline-offset-[3px] transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{waits}</button></>}
     </span>
-  </p>
+    <EpochChecksChip detail={detail} epochId={task.epochId} placement="status" />
+  </div>
+}
+
+function ModelCheckButton({ task }: { task: TeamConversation }) {
+  const { t } = useTranslation()
+  const { status, check } = useTaskModelCheck(task)
+  return <button type="button" className={`${ATTENTION_ACTION} px-4 py-2`} disabled={status === 'checking'} onClick={check}>
+    {status === 'checking' ? t('Testing...') : status === 'unavailable' ? t('Check failed — tap to retry')
+      : status === 'checked' ? t('Check again') : t('Test connection')}
+  </button>
 }
 
 /** Where the task stands right now; a finished task with nothing beyond its status line has none. */
@@ -239,12 +252,22 @@ function Brief({ detail, task, data, progress, stateKey, onOpenMember, onContinu
   const working = isLive(stateKey) ? subtaskBoard(data.tasks, progress.members).groups.find(group => group.id === 'working')?.tasks ?? [] : []
   const footer = working.length > 0 ? <WorkingFooter working={working} roster={roster} onOpenMember={onOpenMember} />
     : single && canOpen(single.appId) && <HeldFooter name={nameOf(single.appId)} onOpen={() => onOpenMember(single.appId)} />
-  if (rows.length) return <AttentionCard title={title} rows={rows} footer={footer || undefined} className={card} onOpenMember={appId => canOpen(appId) && onOpenMember(appId)} />
+  if (rows.length) {
+    const checkable = !task.completed && task.finishedAt === undefined && failed.some(row =>
+      row.activityId && !parseSpaceCoordinatorAppId(row.appId) && canCheckModel({ ...row, activityId: row.activityId }) &&
+      detail.members.some(member => member.appId === row.appId && !('isTemporary' in member && member.isTemporary)))
+    const actions = checkable ? <div className="min-w-0 flex-1">
+      <ModelCheckButton key={task.epochId} task={task} />
+      {footer}
+    </div> : footer
+    return <AttentionCard title={title} rows={rows} footer={actions || undefined} className={card} onOpenMember={appId => canOpen(appId) && onOpenMember(appId)} />
+  }
 
   const items: ReactNode[] = []
   if (stalled) {
     const open = data.tasks.filter(row => row.status === 'pending' || row.status === 'in_progress')
-    const text = open.length === 1 ? t('Stopped at “{{step}}”; no one has carried it on since.', { step: open[0].title })
+    const text = task.recoveredFailureIds?.length ? t('Connection succeeded at the last check')
+      : open.length === 1 ? t('Stopped at “{{step}}”; no one has carried it on since.', { step: open[0].title })
       : open.length > 1 ? t('{{count}} subtasks left; no one has carried it on since.', { count: open.length })
         : t('Stopped partway; no one has carried it on since.')
     items.push(<BriefItem key="stalled" text={<>{text}{onContinue && <button onClick={onContinue} className="ml-1 inline-flex items-center gap-0.5 whitespace-nowrap rounded text-subtle-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">

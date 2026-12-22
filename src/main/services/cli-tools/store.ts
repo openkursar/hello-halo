@@ -24,20 +24,22 @@ import { isAbsolute, join } from 'path'
 import { DEFAULT_ARCHIVE_LIMITS, type ArchiveLimits } from './contract/archive'
 import { CliToolError } from './contract/errors'
 import { integrityOf, scanPayload } from './contract/payload'
+import { matchesArchive } from './physical-files'
 import { Emitter } from '../../platform/event'
 import { validateCredentialBinding, type CliCredentialBinding } from './launchers/credentials'
 import type { CliSupportFilesConfig } from './support-files'
 import type { CliToolContext } from './context'
 import {
-  assignInstallIds, currentToolRecords, currentToolsRevision, dropLegacyGuideFields, readStateFile, writeFileAtomic,
-  type CliDeliveryFailure, type CliToolInstallRecord, type CliToolState,
+  assignInstallIds, currentToolRecords, currentToolsRevision, dropLegacyGuideFields, readStateFile, serializeState, writeFileAtomic,
+  type CliDeliveryFailure, type CliToolInstallRecord, type CliToolRecord, type CliToolState,
 } from './state'
 import {
-  importLocked, matchInstalledBundle, previewPackage, type ImportOptions, type ImportResult, type PackagePreview,
+  activateDeliveryLocked, importLocked, importBundleLocked, realignBundleLocked, previewPackage, verifyInstalledPreset,
+  type ImportOptions, type ImportResult, type PackagePreview,
 } from './importer'
 import type { VerifiedBundle } from './contract/bundle'
 import {
-  activateVersion, collectPendingCleanup, removeTool, removeVersion, setDisabled, setRevoked,
+  activateVersion, collectPendingCleanup, removeTool, removeVersion, restorePreset, setDisabled, setRevoked,
 } from './lifecycle'
 import { checkExternals, reconfirmExternal, registerExternal, type RegisterExternalOptions } from './externals'
 import { applyCatalogStatus, recordDeliveryFailure, type CatalogToolStatus } from './catalog-status'
@@ -61,10 +63,13 @@ export interface CliToolStoreOptions {
   /** Tools whose process receives a host-held credential (see credentials.ts). */
   credentialBindings?: CliCredentialBinding[]
   supportFiles?: CliSupportFilesConfig
+  /** Publish the committed selection before batched listeners run, without rereading state.json. */
+  onSelectionCommitted?: (state: CliToolState) => void
 }
 
 export class CliToolStore {
   private readonly ctx: CliToolContext
+  private readonly onSelectionCommitted: CliToolStoreOptions['onSelectionCommitted']
   private readonly currentToolsChanged = new Emitter<string>()
   readonly onDidChangeCurrentTools = this.currentToolsChanged.event
   private currentRevision: string | undefined
@@ -75,6 +80,7 @@ export class CliToolStore {
   constructor(options: CliToolStoreOptions) {
     if (!isAbsolute(options.root)) throw new Error('cli-tools root must be absolute')
     const root = options.root
+    this.onSelectionCommitted = options.onSelectionCommitted
     const log = options.log ?? console
     const bindings = new Map<string, CliCredentialBinding>()
     for (const candidate of options.credentialBindings ?? []) {
@@ -131,11 +137,14 @@ export class CliToolStore {
     state.currentToolsRevision = revision
     state.currentToolsFingerprint = fingerprint
     await fsp.mkdir(this.ctx.root, { recursive: true })
-    await writeFileAtomic(this.ctx.path('state.json'), `${JSON.stringify(state, null, 2)}\n`)
+    await writeFileAtomic(this.ctx.path('state.json'), serializeState(state))
     this.currentRevision = revision
     this.currentFingerprint = fingerprint
     if (syncLaunchers || previousFingerprint !== fingerprint) await syncLaunchersLocked(this.ctx, state)
-    if (revision !== previous) this.currentToolsChanged.fire(revision)
+    if (revision !== previous) {
+      this.onSelectionCommitted?.(state)
+      this.currentToolsChanged.fire(revision)
+    }
   }
 
   /**
@@ -164,12 +173,18 @@ export class CliToolStore {
     return this.serialize(() => importLocked(this.ctx, archivePath, options))
   }
 
-  /**
-   * The result importing this verified bundle would have when it changes
-   * nothing (see `matchInstalledBundle`); null when it must be imported.
-   */
-  matchInstalledBundle(bundle: VerifiedBundle, activate: boolean): Promise<ImportResult | null> {
-    return this.serialize(() => matchInstalledBundle(this.ctx, bundle, activate))
+  /** Reuse installed content or publish a verified bundle as one transaction. */
+  importBundle(
+    bundle: VerifiedBundle, source: 'preset' | 'catalog', activate: boolean, assertListed?: () => void, firstInstall?: AbortSignal,
+  ): Promise<ImportResult> {
+    return this.serialize(async () => importBundleLocked(this.ctx, bundle, source, activate, {
+      state: await this.readState(), assertListed, firstInstall,
+    }))
+  }
+
+  /** A background delivery may change only the installation it planned for. */
+  realignBundle(bundle: VerifiedBundle, expected: CliToolRecord | null, assertListed?: () => void): Promise<boolean> {
+    return this.serialize(() => realignBundleLocked(this.ctx, bundle, expected, assertListed))
   }
 
   /**
@@ -186,6 +201,15 @@ export class CliToolStore {
   /** Make an installed version current (upgrade or rollback). A command already running finishes on its version. */
   activateVersion(id: string, version: string): Promise<{ current: string; previous: string | null }> {
     return this.serialize(() => activateVersion(this.ctx, id, version))
+  }
+
+  restorePreset(id: string, snapshot: string): Promise<void> {
+    return this.serialize(() => restorePreset(this.ctx, id, snapshot, verifyInstalledPreset))
+  }
+
+  /** Recheck a previously installed target before a catalog-driven switch. */
+  activateDelivery(id: string, version: string, expected: CliToolRecord, assertListed: () => void): Promise<boolean> {
+    return this.serialize(() => activateDeliveryLocked(this.ctx, id, version, expected, assertListed))
   }
 
   /** Exclude (or re-admit) a tool for new executions. A command already running finishes. */
@@ -256,8 +280,7 @@ export class CliToolStore {
    * tool: its revocation flag (any source). For tools with catalog-sourced
    * versions: `delisted` when the catalog has neither an approved version
    * nor a revocation entry for it, `withdrawn` per version the catalog no
-   * longer lists, and `catalogUpdate` when an approved version this device
-   * can install is above every installed one. A delivered tool whose versions are all withdrawn
+   * longer lists. A delivered tool whose versions are all withdrawn
    * stays listed, so it is not delisted. Skills arrive only with bundles, so
    * nothing here changes one. Nothing is downloaded. Returns the ids that
    * changed.
@@ -266,17 +289,20 @@ export class CliToolStore {
     return this.serialize(() => applyCatalogStatus(this.ctx, catalog))
   }
 
-  /** Remember that a delivered version was refused here, so background reads do not try it again. */
-  recordDeliveryFailure(id: string, version: string, failure: Omit<CliDeliveryFailure, 'at'>): Promise<void> {
-    return this.serialize(() => recordDeliveryFailure(this.ctx, id, version, failure))
+  /** Check the delivery snapshot and remember only permanent refusals. */
+  recordDeliveryFailure(
+    id: string, version: string, failure: Omit<CliDeliveryFailure, 'at'> | null, expected?: CliToolRecord | null, isCurrent?: () => boolean,
+  ): Promise<boolean> {
+    return this.serialize(() => recordDeliveryFailure(this.ctx, id, version, failure, expected, isCurrent))
   }
 
   /** Re-hash an installed version and compare it with its recorded integrity. */
   async verifyVersion(id: string, version: string): Promise<boolean> {
     const record = (await this.readState()).tools[id]?.versions[version]
     if (!record) throw new CliToolError('NOT_FOUND', `${id}@${version} is not installed`)
-    const files = await scanPayload(this.ctx.path(...record.dir.split('/'), 'payload'), false)
-    const ok = integrityOf(files) === record.integrity
+    const ok = record.asar
+      ? await matchesArchive(join(await fsp.realpath(this.ctx.root), record.dir), record.asar)
+      : integrityOf(await scanPayload(this.ctx.path(record.dir, 'payload'), false)) === record.integrity
     if (!ok) this.ctx.log.error('[CliTools] Installed version no longer matches its integrity', { tool: `${id}@${version}` })
     return ok
   }

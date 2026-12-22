@@ -32,6 +32,7 @@ import { AISourcesSection } from '../../../src/renderer/components/settings/AISo
 import { AISourceCard } from '../../../src/renderer/components/settings/AISourceCard'
 import { AISourceInlinePanel } from '../../../src/renderer/components/settings/AISourceInlinePanel'
 import { OAuthAccountEditor } from '../../../src/renderer/components/settings/OAuthAccountEditor'
+import { AccountSelect } from '../../../src/renderer/components/settings/AccountForm'
 import { ProviderSelector } from '../../../src/renderer/components/settings/ProviderSelector'
 import { ModelConfigPanel } from '../../../src/renderer/components/settings/ModelConfigPanel'
 import { SetupPage } from '../../../src/renderer/pages/SetupPage'
@@ -72,7 +73,7 @@ class ComponentRunner {
   unmount() { for (const effect of this.effects.values()) effect.cleanup?.() }
 }
 /** Hook-free child components render inline so their markup is part of the tree. */
-const INLINE_COMPONENTS = new Set<unknown>([OAuthRedirectLogin, AISourceCard, AISourceInlinePanel])
+const INLINE_COMPONENTS = new Set<unknown>([OAuthRedirectLogin, AISourceCard, AISourceInlinePanel, AccountSelect])
 function children(tree: any): any[] {
   if (INLINE_COMPONENTS.has(tree.type)) return [tree.type(tree.props)]
   return [tree.props?.children, tree.props?.editor].flat(Infinity)

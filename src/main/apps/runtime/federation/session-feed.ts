@@ -110,6 +110,7 @@ export function historyRowFingerprint(msg: SerializedHistoryMessage): string {
     // Only when present, so messages without one keep the fingerprints already published.
     ...(msg.ending ? { ending: msg.ending } : {}),
     ...(msg.teamTurnTimeoutMs ? { teamTurnTimeoutMs: msg.teamTurnTimeoutMs } : {}),
+    ...(msg.teamTurnSucceededAt ? { teamTurnSucceededAt: msg.teamTurnSucceededAt } : {}),
     ...(msg.teamTurnNotice ? { teamTurnNotice: msg.teamTurnNotice } : {}),
     ...(msg.role === 'user' && msg.teamInputAuthor ? { teamInputAuthor: msg.teamInputAuthor } : {}),
   })
@@ -176,7 +177,7 @@ export interface SessionFeedDeps {
    * panel picks up rows that arrived while it was not live-streaming (late
    * replication after an outage, another node's turn, a revision).
    */
-  onApplied?: (info: { ownerNodeId: NodeId; appId: string; epochId: string }) => void
+  onApplied?: (info: { ownerNodeId: NodeId; appId: string; epochId: string }, message: SerializedHistoryMessage) => void
   /**
    * Origin gate for inbound feed-entries: whether `from` may carry entries of a
    * feed authored by `author`. The manager encodes the topology trust (author
@@ -366,7 +367,7 @@ export function createSessionFeed(deps: SessionFeedDeps): SessionFeed {
       writeMirrorRow(feedKey, entry)
       mirrorGrew.add(feedKey)
     }
-    deps.onApplied?.({ ownerNodeId: id.author, appId: parsed.appId, epochId: parsed.epochId })
+    deps.onApplied?.({ ownerNodeId: id.author, appId: parsed.appId, epochId: parsed.epochId }, msg)
   }
 
   const consumer: FeedConsumer = createFeedConsumer({

@@ -38,10 +38,46 @@ activity plus epoch id. Page projection reads only selected-epoch statistics,
 without transcripts or artifact counts. This is separate from the workbench's
 complete per-team list. IPC and remote HTTP expose the same service contract.
 
+A clean member turn can supersede an older execution failure without posting a
+team message. `team_member_last_success` keeps one owner-scoped success per
+member and epoch, even before a failure arrives. Live success uses the start of
+the turn; transcript evidence uses the recorded result time, never the read time.
+A remote sender can file an error on a different clock. `team_turn_failure_origin`
+links its correlation id to the execution failure recorded by the member's own
+machine. Only times on that machine are comparable. All nodes group execution
+failures by sender, including when selecting recovery receipts for a snapshot.
+An unrelated closing reply cannot retire it by wall time. Missing cross-node evidence
+keeps the warning open until a matching receipt arrives. The local revision is
+not a shared clock. Only the current owner publishes an internal
+`turn_recovered` receipt for that exact failure. A joiner does not insert an
+optimistic receipt: its own evidence survives lost writes and catch-up retries
+pending receipts even when the log delta is empty. A replicated receipt is the
+confirmation. Receipts are excluded from the visible timeline, activity counts
+and agent history. They cannot acknowledge an undelivered message.
+The existing history read can recover a successful result from its final reply,
+including an intact cached span when the member is offline;
+list reads never open transcripts. `resolvedTurnIds` is separate from connectivity:
+a successful turn retires the old alert without implying that open assignments closed.
+
+Only an explicit connection test in task progress requests `team:check-models`
+(the remote-control POST is internal). `model-recovery.ts` rechecks the outstanding
+failure and owner before accepting a receipt. The owner's saved-model validator
+sends fixed test text without tools or task content, sharing requests for the same
+credentials for 30 seconds. Reuse requires a probe started after the failure on
+that owner's clock. Without a local timestamp, only a new probe counts; the
+cooldown still applies. Only the exact failed activity is retired in memory;
+no task, history or activity timestamp changes. `modelCheckEpochId` refreshes that
+row in each view, leaving unfinished work available to continue.
+
 For the task panel, `attentionSince` narrows `mine` to candidates before paging:
 local questions, busy work, failures and newly updated or finished tasks. Sparse
 indexes on failures and finishes (v30) keep older exceptions reachable. The
-client follows the cursor and applies its own read times to the shared state.
+client advances its checkpoint only after the last page and keeps IDs of unsettled
+and unread work for targeted reconciliation. Replicated changes also qualify by
+local arrival time, independently of peer clocks. The latest arrival per task is
+stored in the same transaction as the epoch (v31), never sent to peers, and
+queried by team and checkpoint. Replaying identical state does not advance it.
+There is no historical backfill: earlier arrivals have no known local time.
 Work pulses with known task IDs and individual failures refresh only those IDs
 under `mine`; membership changes and unscoped events reconcile the full selection.
 The client saves its baseline when a team first appears. Read times do not expire
@@ -112,6 +148,7 @@ under the isolated migration namespace `app_team`.
 | `blackboard_findings` | append-only | per-epoch; retained after seal for history |
 | `team_activity` | append-only | per-epoch; retained after seal (it IS the history) |
 | `team_epochs` | one row per run OR conversation, including business task metadata | retained for history; resource teardown does not imply business completion |
+| `team_epoch_arrivals` | latest local arrival per replicated task | local-only; removed with the epoch or team |
 | `team_triggers` | one row per trigger | long-lived definition |
 | `team_checks` | one row per periodic check | per-epoch; deleted when its epoch ends |
 | `team_tool_audit` | append-only | local-only; pruned by age, never replicated |
@@ -533,8 +570,15 @@ so the list can tell it apart from finished work. Work handed out by message alo
 is read as done by the list from the exchanges, but that reading is a projection
 and never written as an end state. `task_ended_by` keeps the viewer identity
 of who closed it (cleared whenever the task opens again). Only the hosting node
-archives: a joined node refuses, since its seal would never reach the host, and
-office-member credentials cannot reach the archive route. Only a human request
+archives. A joined starter requests that operation from the host, which checks the
+verified node against the saved creator and records the starter as the ender.
+If the end is visible but its receipt is missing, a separate check names the
+original end time. It can finish pending cleanup, never close reopened work.
+An end withdraws outstanding decisions even if a child or session fails to stop.
+Concurrent checks share one teardown. Recent successful receipts are bounded and
+local: after a restart or eviction a matching check repeats cleanup without
+rewriting or republishing the end. A resource-only stop keeps pending decisions.
+Office-member credentials cannot reach the archive or check route. Only a human request
 may reopen a completed task; a background wake cannot unarchive it. Work ended by hand
 (`isEndedByHand`) is reopened only by its owner: a colleague's message (`outsider`,
 an office credential's send or a turn whose trigger carries an origin) is refused,

@@ -58,16 +58,21 @@ export function openTeamConversation(spaceId: string, target: TeamChatTarget): b
   return opened
 }
 
-export function localTeamSpace(detail: TeamDetail): string | null {
+export function localTeamSpace(detail: TeamDetail, preferredSpaceId?: string | null): string | null {
   if (!detail.team.hostNodeId) return detail.team.owningSpaceId
   const spaces = useSpaceStore.getState()
   const local = detail.roster.filter(member => member.sameMachine !== false && member.spaceId)
+  if (preferredSpaceId && local.some(member => member.spaceId === preferredSpaceId) &&
+    (spaces.currentSpace?.id === preferredSpaceId || spaces.haloSpace?.id === preferredSpaceId || spaces.spaces.some(space => space.id === preferredSpaceId))) {
+    return preferredSpaceId
+  }
   return local.find(member => member.spaceId === spaces.currentSpace?.id)?.spaceId ?? local[0]?.spaceId ?? null
 }
 
 export interface TeamWorkTarget {
   teamId: string
   epochId: string
+  preferredSpaceId?: string | null
   /** The member who asked or reported; the conversation opens on them. */
   appId?: string
   /** A waiting decision to scroll to and focus. */
@@ -90,7 +95,7 @@ export async function openTeamWork(target: TeamWorkTarget, loaded?: TeamDetail):
       detail = result.data as TeamDetail
     }
     if (detail.team.ephemeral) return openCollabWork(detail, target)
-    const spaceId = localTeamSpace(detail)
+    const spaceId = localTeamSpace(detail, target.preferredSpaceId)
     if (!spaceId) return false
     const opened = tryOpenTeamConversation(spaceId, {
       teamId: target.teamId,
@@ -148,7 +153,10 @@ export async function openTeamTask(target: { teamId: string; epochId: string; sp
     if (result.success && result.data) {
       const detail = result.data as TeamDetail
       const decision = detail.pendingEscalations?.find(item => item.epochId === target.epochId)
-      if (await openTeamWork({ teamId: target.teamId, epochId: target.epochId, ...(decision ? { appId: decision.appId, decisionEntryId: decision.entryId } : {}) }, detail)) return true
+      if (await openTeamWork({
+        teamId: target.teamId, epochId: target.epochId, preferredSpaceId: target.spaceId,
+        ...(decision ? { appId: decision.appId, decisionEntryId: decision.entryId } : {}),
+      }, detail)) return true
     }
   } catch (error) {
     console.warn('[TeamNavigation] Team could not be read for its task', { teamId: target.teamId, error })

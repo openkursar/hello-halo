@@ -11,7 +11,7 @@ const markSeen = vi.hoisted(() => vi.fn())
 vi.mock('../../../src/renderer/stores/team-chat-seen.store', () => ({ useTeamChatSeenStore: { getState: () => ({ since: 1, seen: {}, markSeen }) } }))
 vi.mock('../../../src/renderer/stores/team.store', () => ({
   TeamViewContext: { Provider: 'provider' },
-  useTeamStore: { getState: () => ({ retainTeamView: () => () => {} }) },
+  useTeamStore: { getState: () => ({ retainTeamView: () => () => {}, retainTask: () => () => {} }) },
   useTeamView: (select: any) => select({ detail, conversations: env.conversations }),
 }))
 vi.mock('../../../src/renderer/stores/chat.store', () => ({ useChatStore: { getState: () => ({

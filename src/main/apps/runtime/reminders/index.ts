@@ -17,7 +17,7 @@
 import { randomUUID } from 'crypto'
 import type { RunOutcome, Schedule, SchedulerJob, SchedulerService } from '../../../platform/scheduler'
 import { computeNextRun, parseEveryString } from '../../../platform/scheduler'
-import { REMINDER_TURN_PREFIX, type ReminderSchedule } from '../../../../shared/apps/conversation-reminders'
+import { REMINDER_TURN_PREFIX, type ReminderCounts, type ReminderSchedule } from '../../../../shared/apps/conversation-reminders'
 import { parseAppChatKey } from '../../../../shared/apps/im-keys'
 import { formatLocalTime } from '../local-time'
 
@@ -104,6 +104,7 @@ export interface ConversationReminders {
   }): ConversationReminder
   listForConversation(appId: string, conversationId: string): ConversationReminder[]
   listForApp(appId: string): ConversationReminder[]
+  counts(appIds: readonly string[]): ReminderCounts[]
   /** Cancel one; `conversationId` limits it to that conversation's reminders. */
   cancel(appId: string, reminderId: string, conversationId?: string): boolean
   removeForApp(appId: string): number
@@ -228,7 +229,7 @@ export function createConversationReminders(deps: ConversationRemindersDeps): Co
   const now = deps.now ?? (() => Date.now())
 
   function reminderJobs(): SchedulerJob[] {
-    return scheduler.listJobs().filter(job => job.kind === REMINDER_JOB_KIND)
+    return scheduler.listJobs({ kind: REMINDER_JOB_KIND })
   }
 
   function listActive(filter: (reminder: ConversationReminder) => boolean): ConversationReminder[] {
@@ -327,6 +328,18 @@ export function createConversationReminders(deps: ConversationRemindersDeps): Co
 
     listForConversation(appId, conversationId) {
       return listActive(r => r.appId === appId && r.conversationId === conversationId)
+    },
+
+    counts(appIds) {
+      const byApp = new Map<string, ReminderCounts>(appIds.map(id => [id, Object.create(null)]))
+      for (const job of reminderJobs()) {
+        if (!job.enabled || job.nextRunAtMs <= 0) continue
+        const reminder = fromJob(job)
+        if (!reminder) continue
+        const counts = byApp.get(reminder.appId)
+        if (counts) counts[reminder.conversationId] = (counts[reminder.conversationId] ?? 0) + 1
+      }
+      return appIds.map(id => byApp.get(id)!)
     },
 
     listForApp(appId) {

@@ -146,7 +146,9 @@ Bootstrap owns cross-module subscriptions and disposes them before their stores.
   app ids behind names that every tool takes instead. Two rules keep the
   compression honest: nothing is truncated (long text is reflowed onto one line,
   a table cell holding no newline), and only unusable identifiers are dropped (a
-  task id stays — `team_update_task` needs it verbatim; activity/finding row ids
+  task id stays — `team_update_task` prefers it in full and resolves an eight-hex
+  UUID prefix only when unique on the current board, before validating any ref;
+  activity/finding row ids
   and app ids go). An empty section still prints with "None.", because a missing
   heading reads as "not included here", which is a different claim from "there is
   none". `renderActivityTable` is shared with the archive so a live row and an

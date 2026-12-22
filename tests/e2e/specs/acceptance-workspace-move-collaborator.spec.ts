@@ -161,7 +161,7 @@ for (const placement of ['default'] as const) {
         expect(request.text).toContain(assignment)
         expect(request.messages.some(message => message.role === 'assistant' && contentText(message.content).includes(childReply))).toBe(true)
         const system = contentText(request.body.system) || request.messages.filter(message => ['system', 'developer'].includes(message.role)).map(message => contentText(message.content)).join('\n')
-        expect(system).toContain('You are an exceptional autonomous agent')
+        expect(system).toContain('You are a trusted partner for thinking things through and getting work done.')
         expect(system).toContain('temporary collaborator')
       }
       expect(nativeMemberBinding(transcriptTarget)).toEqual(native)

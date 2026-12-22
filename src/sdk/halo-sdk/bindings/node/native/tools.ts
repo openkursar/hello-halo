@@ -31,6 +31,8 @@ export async function releaseNativeToolOwner(sessionId: string): Promise<void> {
 }
 async function execute(name: string, input: Record<string, unknown>, context: ToolContext): Promise<ToolResult> {
   const active = toolAuthority(context); if (active) return active(name, input);
+  // A reused direct context may carry an old abort. After dispatch any abort belongs to this call.
+  const signal = (name === 'Read' || name === 'Glob') && context.abortSignal?.aborted ? undefined : context.abortSignal;
   const callbacks = new NativeCallbacks(); callbacks.bindDirectContext(context);
   const readState = context.readFileState;
   const data = { sessionId: context.sessionId, cwd: context.cwd, env: context.env, currentTurn: context.currentTurn, toolUseId: context.toolUseId,
@@ -41,7 +43,7 @@ async function execute(name: string, input: Record<string, unknown>, context: To
   };
   pending++;
   try {
-    return await runPublic<ToolResult>('tools.execute', data, input, context.abortSignal, { callbacks, advisoryCancellation: true,
+    return await runPublic<ToolResult>('tools.execute', data, input, signal, { callbacks, advisoryCancellation: true,
       createHandle: (options, payload) => owner(context.sessionId).execute(name, payload, options,
         readState ? path => callbacks.captureDirectReadState(path) : undefined) });
   } finally { pending--; }

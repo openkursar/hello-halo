@@ -172,7 +172,8 @@ export const MessageRow = memo(function MessageRow({
   }
 
   // A reply a reminder's coming-due drew: one quiet line, as a team check's reply is.
-  if (reminderRun && message.role === 'assistant' && !message.error) {
+  if (reminderRun && message.role === 'assistant' && !message.error && !message.metadata?.ending
+    && !injectionMessages?.length && !arrivals?.length && !openers?.length && !openersLine) {
     return (
       <div className={`pb-3 ${className}`}>
         <ReminderRunLine message={message} />

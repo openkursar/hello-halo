@@ -9,10 +9,13 @@
  * - findings append-only ordering
  * - epoch start/end and current-epoch lookup
  *
- * Uses :memory: databases for speed and isolation.
+ * Uses isolated databases, file-backed only for restart coverage.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createDatabaseManager } from '../../../../src/main/platform/store/database-manager'
 import type { DatabaseManager } from '../../../../src/main/platform/store/types'
 import { TeamStore } from '../../../../src/main/apps/team/store'
@@ -244,6 +247,78 @@ describe('TeamStore', () => {
           workItem: createdBy === null ? undefined : { id, teamId, createdAt: lastActivityAt, title: id, status: 'open', createdBy, entryAppId: null, updatedAt: lastActivityAt },
         }), 'event')
       const ids = (s: NativeTaskScope, limit = 20) => store.listNativeTaskEpochs(SPACE_A, ['mine-app'], limit, undefined, undefined, s).map(row => row.id)
+
+      it('recovers only late arrivals after reopening an upgraded database, even after snapshot replay', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'team-arrivals-'))
+        const file = join(dir, 'halo.db')
+        const v30 = migrations.filter(migration => migration.version <= 30)
+        const now = vi.spyOn(Date, 'now')
+        let manager = createDatabaseManager(file)
+        try {
+          const db = manager.getAppDatabase()
+          manager.runMigrations(db, MIGRATION_NAMESPACE, v30)
+          const legacy = new TeamStore(db)
+          legacy.insertTeam(makeTeam({ hostNodeId: 'host' }))
+          legacy.addMember(makeMember({ appId: 'mine-app' }))
+          const native = (id: string) => makeEpoch({ id, lifecycle: 'conversation', chatKey: `native:${id}`, startedAt: 90 })
+          legacy.insertEpoch(native('late'))
+          legacy.insertEpoch({ ...native('read'), endedAt: 150, endReason: 'completed' })
+          manager.runMigrations(db, MIGRATION_NAMESPACE, migrations)
+          const replica = new TeamStore(db)
+          const query = (source: TeamStore, since: number, apps = ['mine-app']) =>
+            source.listNativeTaskEpochs(SPACE_A, apps, 20, undefined, undefined, scope({ attentionSince: since }))
+          expect(query(replica, 100).map(row => row.id)).toEqual(['read'])
+          expect(query(replica, 300)).toEqual([])
+          const completed = { ...native('late'), endedAt: 200, endReason: 'completed' as const }
+          now.mockReturnValue(350)
+          replica.upsertEpoch(completed)
+          manager.closeAll()
+
+          manager = createDatabaseManager(file)
+          const reopened = manager.getAppDatabase()
+          expect(() => manager.runMigrations(reopened, MIGRATION_NAMESPACE, v30)).toThrow(/schema v32.*up to v30/)
+          manager.runMigrations(reopened, MIGRATION_NAMESPACE, migrations)
+          const restored = new TeamStore(reopened)
+          expect(query(restored, 300, [])).toEqual([])
+          expect(query(restored, 300)).toMatchObject([{ id: 'late', endedAt: 200, lastActivityAt: 90 }])
+          now.mockReturnValue(450)
+          restored.upsertEpoch(completed)
+          restored.upsertEpoch(restored.getEpochById('read')!)
+          expect(query(restored, 400)).toEqual([])
+          expect(query(restored, 300).map(row => row.id)).toEqual(['late'])
+          restored.purgeJoinedOffice('team-1')
+          expect(reopened.prepare('SELECT * FROM team_epoch_arrivals').all()).toEqual([])
+        } finally {
+          now.mockRestore()
+          manager.closeAll()
+          rmSync(dir, { recursive: true, force: true })
+        }
+      })
+
+      it('seeks by arrival time and looks up only candidate epochs instead of walking team history', () => {
+        const db = dbManager.getAppDatabase()
+        const prepare = vi.spyOn(db, 'prepare')
+        ids(scope({ attentionSince: NOW }))
+        const sql = prepare.mock.calls.find(([query]) => query.includes('team_epoch_arrivals'))?.[0]
+        prepare.mockRestore()
+        const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all({
+          teamId: 'team-1', since: NOW, busy: '[]', attention: '[]', viewer: 'me', involved: '[]', involvedSince: NOW - WEEK, limit: 20,
+        }) as { detail: string }[]
+        const steps = plan.map(row => row.detail).join('\n')
+        expect(steps).toMatch(/SEARCH team_epoch_arrivals .*\(team_id=\? AND arrived_at>\?\)/)
+        expect(steps).toMatch(/SEARCH candidate .*\(id=\?\)/)
+      })
+
+      it('includes a late replica update without changing the remote completion time', () => {
+        task('late', 'me', NOW - 100)
+        task('read', 'me', NOW - 100)
+        const query = scope({ attentionSince: NOW })
+        expect(ids(query)).toEqual([])
+        store.upsertEpoch({ ...store.getEpochById('late')!, endedAt: NOW - 50, endReason: 'completed' })
+        expect(ids(query)).toEqual(['late'])
+        expect(store.getEpochById('late')?.endedAt).toBe(NOW - 50)
+        expect(ids(scope({ attentionSince: Date.now() + 1 }))).toEqual([])
+      })
 
       beforeEach(() => {
         store.insertTeam(makeTeam())
@@ -829,6 +904,16 @@ describe('TeamStore', () => {
       expect(store.getEpochById('epoch-1')!.firstHumanTurnAt).toBe(4000)
       store.upsertEpoch({ ...stamped, id: 'replica', firstHumanTurnAt: 7000 })
       expect(store.getEpochById('replica')!.firstHumanTurnAt).toBe(7000)
+    })
+
+    it('does not grant end rights or accept a task end through a member rename', () => {
+      store.insertTeam(makeTeam())
+      store.insertEpoch(makeEpoch())
+      const open = store.getEpochById('epoch-1')!
+      const workItem = { ...open.workItem!, createdBy: 'peer', updatedAt: Date.now() }
+      expect(store.applyMemberEpoch({ ...open, workItem }, false).workItem?.createdBy).toBeNull()
+      expect(() => store.applyMemberEpoch({ ...open, endReason: 'ended', endedAt: 500, workItem }, false)).toThrow('host')
+      expect(store.getEpochById(open.id)?.endedAt).toBeNull()
     })
 
     it.each([-1000, 1000])('replicates a late rename without reopening manually ended work (clock offset %i)', offset => {

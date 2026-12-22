@@ -4,6 +4,7 @@
   "description": "AI that gets things done",
   "type": "module",
   "main": "./out/main/index.cjs",
+  "haloCliPresetAsar": 1,
   "author": "Halo Team",
   "license": "MIT",
   "engines": {
@@ -393,7 +394,7 @@
       "icon": "resources/icon.ico",
       "extraResources": [
         {
-          "from": "resources/git-bash",
+          "from": "resources/git-bash/runtime",
           "to": "git-bash"
         },
         {

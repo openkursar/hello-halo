@@ -735,6 +735,10 @@ Consequences that matter:
   failure callback: unexpected termination checkpoints the user message and failure,
   emits error/completion synchronously, then discards delayed predecessor failures.
   An empty interrupted/errored turn rejects rather than leaving an IM stream open.
+  An inbound IM request opts into a reply even if the model finishes normally
+  without text. The channel closes its reply with a notice once; this neither
+  replays work nor writes placeholder content into model history. An explicit
+  stop, a question already delivered or a quiet end does not need that notice.
 - **A turn that stopped short says so** (`turn-ending.ts`). Reaching the step
   limit, or being cut off other than by the person's own stop, leaves the answer
   unfinished. The round hands its caller the ending with whatever was written
@@ -1673,7 +1677,11 @@ create a digital human for a reminder.
   (the session registry cascades, as for pending relays) or an uninstalled digital human,
   and is not stopped by "Pause automatic tasks" — the paused digital human
   still answers its chats, and a reminder it promised must not fall silent.
-  Its page lists every reminder (Trigger group) with a cancel.
+  Its page lists every reminder (Trigger group) with a cancel. Conversation list
+  rows request only counts (`app:reminder-counts`, `POST /api/apps/reminder-counts`)
+  in batches of visible digital humans. Rows share their digital human’s nonzero
+  conversation counts until a session update or cancellation refreshes them.
+  Only the open chat or settings reads bodies.
 - **Stopping or clearing a chat leaves its reminders.** `/stop` stops the turn
   that is running, not a reminder: one that came due and was waiting for the
   chat starts its turn as soon as the stopped turn has wound down — it is due,
@@ -1820,8 +1828,24 @@ behind that turn, and the renderer says so (`WaitingAfterTurn`). Such a queued
 message can be taken back while it still waits: `app:chat-withdraw` /
 `POST /api/apps/:appId/chat/withdraw` asks `app-chat-delivery.withdraw`, which drops
 it from the buffer if it has not been dispatched and answers `false` once it has.
-It matches the message by its text, so a message that carries only images or
-references cannot be withdrawn yet. A refusal while the owner's own turn is live
+Withdrawal uses the host-assigned correlation ID (text only for legacy clients).
+For a queued send with `trackInput`, `app:chat-receipt` returns just that ID,
+conversation and status to the desktop or authenticated web clients. A record or
+live acceptance settles it independently of the reply; only failure before both
+allows restoring the input. The renderer subscribes before submission, retaining
+unsent inputs across member changes until recovery without replacing newer drafts.
+Remote clients reconnecting with unresolved sends query `POST /api/apps/chat/receipts`
+by conversation and host-issued correlation ID after WebSocket authentication.
+Only the last 1,024 remote outcomes are available for up to 15 minutes in memory;
+no input content is retained there. While a tracked Web input is in flight, its
+ID and conversation distinguish pending work from an expired outcome. A missing
+receipt alone never settles an input. When withdrawal also finds neither a queued
+nor an in-flight input and no record confirms it, the person can restore the
+unconfirmed input into an empty composer. This never resends it. A late receipt
+or matching record still settles the item until it is restored.
+An accepted live addition marks the run's first human participation through the
+same epoch publication as a normal send, without reopening work or starting a turn.
+A refusal while the owner's own turn is live
 (`refused`) hands the draft back to the composer rather than starting a new turn;
 this differs from a space conversation, whose late refusal starts the next turn.
 

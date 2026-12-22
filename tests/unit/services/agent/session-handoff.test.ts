@@ -45,13 +45,14 @@ vi.mock('../../../../src/main/services/agent/stored-session', async (importOrigi
 }))
 vi.mock('../../../../src/main/openai-compat-router', async () => ({
   ...await import('../../../../src/main/openai-compat-router/utils/config'),
+  ROUTER_MAX_REQUEST_BYTES: 50 * 1024 * 1024,
   ensureOpenAICompatRouter: vi.fn(async () => ({ baseUrl: 'http://127.0.0.1:1', port: 1 })),
 }))
 // Source authentication is external; the real helpers still capture pins, epochs and routing descriptors.
 vi.mock('../../../../src/main/services/ai-sources', async () => {
   const { getConfig } = await import('../../../../src/main/foundation/config.service')
   const getSource = (id: string) => getConfig().aiSources?.sources.find(source => source.id === id) ?? null
-  return { ...await import('../../../../src/main/services/ai-sources/subagent-models'), getGroup: () => null, getAISourceManager: () => ({
+  return { ...await import('../../../../src/main/services/ai-sources/subagent-models'), getImageSource: () => undefined, getGroup: () => null, getAISourceManager: () => ({
     ensureInitialized: async () => {},
     getCurrentSourceConfig: () => getSource(getConfig().aiSources!.currentId!),
     getSourceConfig: getSource,
@@ -148,6 +149,10 @@ vi.mock('../../../../src/main/services/notification.service', () => ({ notifyTas
 vi.mock('../../../../src/main/foundation/logging', () => ({ isDeveloperMode: () => false }))
 vi.mock('../../../../src/main/foundation/window.service', () => ({ sendToRenderer: vi.fn() }))
 vi.mock('../../../../src/main/http/websocket', () => ({ broadcastToAll: vi.fn() }))
+// The first chat would otherwise load every HTTP route and open a loopback listener.
+vi.mock('../../../../src/main/http/self-api', () => ({
+  ensureSelfApiServer: async () => ({ url: 'http://127.0.0.1:1', token: 'fixture-self-api' }),
+}))
 
 // Digital-human persistence, channel services and tool servers share the same harness as space chat.
 vi.mock('../../../../src/main/apps/manager', () => ({ getAppManager: () => ({ getApp: () => m.app }) }))

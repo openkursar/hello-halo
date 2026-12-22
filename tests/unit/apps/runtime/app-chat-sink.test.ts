@@ -107,6 +107,20 @@ function feedThinkingOnly(sink: ReturnType<typeof makeSink>) {
   })
 }
 
+it('reports only a clean team turn, even if an interrupted turn produced text', async () => {
+  const sink = makeSink()
+  const onTeamTurnSucceeded = vi.fn()
+  for (const outcome of [{ wasAborted: true }, { reachedMaxTurns: true }, { isInterrupted: true }, { hasErrorThought: true }, {}]) {
+    const round = sink.beginRound({ onTeamTurnSucceeded })
+    sink.onTurnStart()
+    feedText(sink, 'draft')
+    sink.onTurnComplete(makeResult(outcome))
+    await round.done
+  }
+  expect(onTeamTurnSucceeded).toHaveBeenCalledTimes(1)
+  disposeAppChatSink(IM_KEY)
+})
+
 describe('disposed chat writers', () => {
   it('rejects late output and binding writes after workspace sinks were retired', () => {
     const sink = makeSink()
@@ -443,6 +457,29 @@ describe('app-chat sink turn ownership', () => {
     sink.onTurnComplete(makeResult({ wasAborted: true, stopReason, hasMeaningfulContent: false,
       hasErrorThought: true, errorThought: { type: 'error', content: reason } }))
     await expect(round.done).rejects.toThrow(reason)
+    expect(onReply).not.toHaveBeenCalled()
+  })
+
+  it('closes an unanswered inbound message once even when another message joined the turn', async () => {
+    const sink = makeSink()
+    const onReply = vi.fn()
+    const round = sink.beginRound({ onReply, replyOnEmpty: true })
+    sink.onTurnStart()
+    const joined = sink.observeLiveTurn({ onReply, replyOnEmpty: true })
+    feedThinkingOnly(sink)
+    sink.onTurnComplete(makeResult({ hasMeaningfulContent: false }))
+    await Promise.all([round.done, joined.done])
+    expect(onReply.mock.calls).toEqual([['']])
+  })
+
+  it.each(['asked', 'stopped', 'quiet', 'no recipient'])('does not manufacture an empty reply when the turn was %s', async mode => {
+    const sink = makeSink()
+    const onReply = vi.fn()
+    const round = sink.beginRound({ onReply, replyOnEmpty: mode !== 'no recipient' })
+    sink.onTurnStart()
+    if (mode === 'asked') sink.noteAskedUser()
+    sink.onTurnComplete(makeResult({ hasMeaningfulContent: false, wasAborted: mode === 'stopped', endedQuietly: mode === 'quiet' }))
+    await round.done
     expect(onReply).not.toHaveBeenCalled()
   })
 

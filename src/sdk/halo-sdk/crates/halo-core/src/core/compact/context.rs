@@ -26,11 +26,14 @@ pub fn strip(message: &mut Value) {
     }
 }
 
-/// Keeps the context created for this compaction and drops any carried over from an earlier one.
-pub fn reconcile(mut candidate: CompactCandidate) -> CompactCandidate {
+/// The loop delivers pending notices separately; a checkpoint must not replay them on resume.
+pub fn reconcile(mut candidate: CompactCandidate, transient: &[usize]) -> CompactCandidate {
     let mut messages = Vec::new();
     let mut origins = Vec::new();
     for (message, origin) in candidate.messages.into_iter().zip(candidate.origins) {
+        if matches!(&origin, Some(MessageOrigin::History { index }) if transient.binary_search(index).is_ok()) {
+            continue;
+        }
         if is_context(&message) && !matches!(origin, Some(MessageOrigin::Attachment { .. })) {
             continue;
         }
@@ -55,7 +58,7 @@ mod tests {
         candidate.extend_attachments(&[fresh.clone()]);
         candidate.push(old, Some(MessageOrigin::History { index: 3 }));
         candidate.push(json!({"role":"user","content":"recent"}), Some(MessageOrigin::History { index: 4 }));
-        let reconciled = reconcile(candidate);
+        let reconciled = reconcile(candidate, &[]);
         assert_eq!(reconciled.messages.len(), 3);
         assert_eq!(reconciled.messages[1], fresh);
         assert_eq!(reconciled.messages[2]["content"], "recent");

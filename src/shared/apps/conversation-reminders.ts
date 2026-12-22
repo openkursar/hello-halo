@@ -4,6 +4,11 @@
  * new turn. Shared by the runtime that keeps them and the page that lists them.
  */
 
+export const REMINDER_COUNT_BATCH = 200
+
+/** Nonzero conversation counts for one digital human. */
+export type ReminderCounts = Record<string, number>
+
 export type ReminderSchedule =
   | { kind: 'once'; at: number }
   | { kind: 'every'; every: string }

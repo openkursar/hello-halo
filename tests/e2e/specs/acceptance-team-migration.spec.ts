@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { Page } from '@playwright/test'
 import type { HaloAPI } from '../../../src/preload'
 import type { EpochBoard, Team, TeamConversation, TeamDetail } from '../../../src/shared/apps/team-types'
@@ -13,6 +14,8 @@ import {
   teamHistory, teamProfileDatabase, teamSchemaIdentity, type TeamMigrationIdentity,
 } from '../fixtures/acceptance-team-migration'
 
+// Distribution-specific installs can add unrelated manager rows between restarts.
+test.use({ productConfigPath: fileURLToPath(new URL('../../../product.example.json', import.meta.url)) })
 test.setTimeout(180000)
 
 async function detail(page: Page, teamId: string) {

@@ -167,9 +167,9 @@ interface InputAreaProps {
   onSend: (content: string, images?: ImageAttachment[], thinkingEnabled?: boolean, options?: ComposerSendOptions) => void | Promise<void | boolean>
   /**
    * Called when user submits a message while generation is in progress (mid-turn inject).
-   * Resolving false means nothing was added: the text and cards come back.
+   * A synchronous refusal leaves the composer intact. A later false hands the draft back.
    */
-  onInject?: (content: string, references?: ContentReference[], images?: ImageAttachment[]) => Promise<void | boolean>
+  onInject?: (content: string, references?: ContentReference[], images?: ImageAttachment[]) => false | Promise<void | boolean>
   supportsImageInjection?: boolean
   /** Stop the current generation. Omit for inject-only inputs that cannot stop the
    *  underlying process (e.g. the automation run-detail supplement input); the Stop
@@ -254,6 +254,17 @@ interface InputDraft { content: string; images: ImageAttachment[] }
 const inputDrafts = new Map<string, InputDraft>()
 // A failed send can settle after its original input has been replaced.
 const draftRecoverySubscribers = new Map<string, Set<(draft: InputDraft) => void>>()
+/** A queued message is independent of anything composed since. Restore the whole input or leave both untouched. */
+export function restoreUnsentInput(key: string, referenceKey: string, input: { content: string; images?: ImageAttachment[]; references?: ContentReference[] }): boolean {
+  const cards = useComposerReferencesStore.getState()
+  if (inputDrafts.has(key) || cards.drafts.get(referenceKey)?.length) return false
+  const draft = { content: input.content, images: input.images ?? [] }
+  inputDrafts.set(key, draft)
+  cards.restore(referenceKey, input.references ?? [])
+  draftRecoverySubscribers.get(key)?.forEach(listener => listener(draft))
+  return true
+}
+
 // Cards of a composer with no draft key live under a key of its own, gone with it.
 let composerInstanceSeq = 0
 
@@ -1074,9 +1085,13 @@ export const InputArea = memo(function InputArea({ onSend, onInject, supportsIma
       if (isProcessingImages) return
       const sentImages = supportsImageInjection ? images : []
       if ((textToSend || referenceCount > 0 || sentImages.length > 0) && onInject) {
-        trackSend(textToSend, sentImages, true)
         const injected = useComposerReferencesStore.getState().take(referenceKey)
         const result = onInject(textToSend, injected.length > 0 ? injected : undefined, sentImages.length > 0 ? sentImages : undefined)
+        if (result === false) {
+          useComposerReferencesStore.getState().restore(referenceKey, injected)
+          return
+        }
+        trackSend(textToSend, sentImages, true)
         if (draftKey && supportsImageInjection) inputDrafts.delete(draftKey)
         handBackIfRefused(result, sentImages, injected, true)
         setContent('')

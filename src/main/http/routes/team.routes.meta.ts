@@ -16,6 +16,7 @@ export const MODULE: RouteModuleMeta = {
   file: 'team',
   routes: {
     'GET /api/teams/native-tasks': { expose: 'internal' },
+    'POST /api/teams/:teamId/epochs/:epochId/check-models': { expose: 'internal' },
     'GET /api/teams': {
       expose: 'ai',
       group: 'team',
@@ -162,6 +163,7 @@ export const MODULE: RouteModuleMeta = {
       notes: 'Send "title": null to go back to the derived label.',
       impact: 'reversible',
     },
+    'POST /api/teams/:teamId/conversations/:epochId/archive-check': { expose: 'internal' },
     'DELETE /api/teams/:teamId/conversations/:epochId': {
       expose: 'ai',
       group: 'team',

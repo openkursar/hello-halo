@@ -33,10 +33,29 @@ promises:
   manage:
     en: Under Command-line tools I see each tool the way I see a skill or an MCP server — what it is, whether it runs and one switch — with its commands and guide one click away. A tool that came with Halo is marked built in and keeps itself current without a version to pick, and its skill is not listed again among my skills.
     zh: 在「命令行工具」里，每个工具像技能、MCP 一样呈现——是什么、能不能用、一个开关——命令和使用指南点一下就能看到。随 Halo 自带的工具标为内置，自己保持最新，不需要挑版本；它的技能不会在我的技能里再出现一次。
+  restore-preset:
+    en: If an earlier Halo used my import instead of a built-in copy, I can confirm removal of all my imports of that tool and restore the verified built-in version without changing whether it is enabled.
+    zh: 如果旧版 Halo 使用了我导入的副本而非内置版本，我可以确认移除该工具的所有个人导入，恢复经校验的内置版并保留启停设置。
+  delivery-notices:
+    en: The library explains the shared signing policy for store tools. I can see when a local import would replace my imported copy. If an update fails, I can tell which copy I still have and why the update failed.
+    zh: 能力库说明商店工具共用的签名策略。本地导入前我能看到是否会替换自己导入的副本。更新失败时，我能看出原有副本仍在，也能知道失败原因。
   preparation:
     en: While bundled tools are being prepared I can browse installed tools and read their guides. Only tools that are new to this device show waiting or installing; an installed tool stays usable, and a change I make meanwhile applies once preparation is done, without leaving its detail or submitting the same change twice.
     zh: 随包工具准备期间，我仍能浏览已安装工具并阅读指南；只有这台机器上还没有的工具会显示等待或安装中；已安装工具保持可用，我此时做的变更会在准备结束后生效，不需离开详情页，也不会重复提交。
 scenarios:
+  - id: capabilities.command-line-tools.restore-preset
+    title: Restore a built-in command after using a personal import in an earlier release
+    verifies: [restore-preset]
+    platforms: [darwin, linux, win32]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    steps:
+      - Open a disabled tool with both an active personal import and a built-in version. Inspect and cancel the confirmation, then confirm and restart.
+    expected:
+      - The dialog identifies the affected tool, personal copies and built-in version. Cancel keeps the import. Confirmation restores the built-in copy without enabling the tool or removing the original package. Restart retains the choice.
+    notes: The isolated fixture seeds an earlier mixed installation while the app is closed. The UI, validation, mutation and restart use real application services.
   - id: capabilities.command-line-tools.browse-preparing
     title:
       en: Read and change an installed tool while bundled tools prepare
@@ -48,6 +67,21 @@ scenarios:
     mode: scripted
     automation: automated
     notes: The isolated Electron UI receives controlled preparation snapshots that list only tools new to the device and a completion event. Requests are counted at the application boundary; actual imports and persistence are not exercised.
+  - id: capabilities.command-line-tools.delivery-notices
+    title:
+      en: Understand signing limits and distinguish an update failure from a missing version
+      zh: 看清签名检查范围，区分已有版本更新失败和新版本未安装
+    verifies: [delivery-notices]
+    platforms: [darwin, linux, win32]
+    profiles: [regression]
+    evidence: ui
+    mode: scripted
+    automation: automated
+    steps:
+      - Open the import preview and expand Details with publisher checks off. Close it, then inspect the library and an installed tool when the signing keys are unusable and two deliveries failed.
+    expected:
+      - The import note and library warning apply to all store tools. The preview warns before replacing my imported copy and offers no version choice. The installed version is marked unchanged after its update fails; a different version is marked not installed. Both messages give a reason.
+    notes: Controlled Electron IPC responses supply the preview, key status and failures. These UI checks do not exercise a native file picker, signature verification, installation or persistence.
   - id: capabilities.command-line-tools.library
     title:
       en: See, open and turn off a built-in tool in the capability library
@@ -149,8 +183,8 @@ scenarios:
       - en: A packaged application connected to a local administrator catalog with an approved tool.
         zh: 打包应用连接本地管理目录，其中有一个已批准的工具。
     steps:
-      - en: Install the tool, update it, roll it back, disable and enable it, then revoke it.
-        zh: 安装工具，更新、回滚、停用再启用，最后撤权。
+      - en: Install the tool. The administrator approves a newer version and then withdraws it. Refresh after each change, disable and enable the tool, then revoke it and remove it.
+        zh: 安装工具；管理员批准新版后再撤回。每次变更后刷新，停用再启用工具，最后撤权并移除。
     expected:
       - en: The next run uses the current version; a disabled or revoked tool has neither launcher nor skill; a skill I edited is kept as mine.
         zh: 下一次运行使用当前版本；停用或撤权的工具既无启动器也无技能；我修改过的技能保留为我的技能。

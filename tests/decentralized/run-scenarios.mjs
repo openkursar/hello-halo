@@ -92,6 +92,7 @@ export const acceptanceCases = declareClusterCases('federation', import.meta.url
   { nativeId: 'L2', caseId: 'offices.cluster.remote-lead', title: 'A remote member can become lead consistently' },
   { nativeId: 'M1', caseId: 'offices.cluster.task-creation', title: 'A task created by a joined node is replicated office-wide' },
   { nativeId: 'M2', caseId: 'offices.cluster.task-rename', title: 'A task rename converges across nodes', requires: ['M1'] },
+  { nativeId: 'M3', caseId: 'offices.cluster.task-end', title: 'Only the host and starter can end shared work' },
 ])
 
 function parseArgs(argv) {
@@ -1107,6 +1108,24 @@ async function categoryL(host, joiners) {
 // the conversation epoch replicates over the existing authority single-writer +
 // replication plane, so no model reply is required.
 async function categoryM(host, joiners) {
+  if (want('M3')) {
+    const [starter, peer] = joiners
+    if (!peer) return reporter.fail('M3', 'need two joined nodes')
+    const { officeId } = await buildOffice(host, [starter, peer], 'End')
+    const path = `/api/teams/${officeId}/conversations`
+    const nodes = [host, starter, peer]
+    const open = await api(starter, 'POST', path, { title: 'Shared draft' })
+    const id = open.json?.data?.epochId
+    const read = async node => (await api(node, 'GET', path)).json?.data?.find(item => item.epochId === id)
+    const shared = id && await pollUntil(async () => (await Promise.all(nodes.map(read))).every(item => item && !item.completed), { timeoutMs: 15000 })
+    if (!shared) return reporter.fail('M3', 'joined task did not replicate')
+    const denied = await api(peer, 'DELETE', `${path}/${id}`)
+    if (denied.json?.success !== false || (await read(host))?.completed !== false) return reporter.fail('M3', 'peer refusal not established')
+    const result = await api(starter, 'DELETE', `${path}/${id}`)
+    const synced = result.json?.success && await pollUntil(async () => (await Promise.all(nodes.map(read))).every((item, index) =>
+      item?.endedManually && item.completed && !!item.endedByMe === (index === 1)), { timeoutMs: 15000 })
+    reporter[synced ? 'pass' : 'fail']('M3', synced ? 'peer refused; starter credited across three nodes' : `end did not converge: ${result.status} ${result.json?.error ?? ''}`)
+  }
   if (!['M1', 'M2'].some(want)) return
   if (joiners.length < 1) { reporter.skip('M1', 'need >=1 joiner'); return }
   const joiner = joiners[0]

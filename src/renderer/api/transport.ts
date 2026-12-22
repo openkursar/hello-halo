@@ -190,7 +190,8 @@ export function clearAuthToken(): void {
 export async function httpRequest<T>(
   method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH',
   path: string,
-  body?: Record<string, unknown>
+  body?: Record<string, unknown>,
+  confirmsSuccess?: (data: T | undefined) => boolean
 ): Promise<{ success: boolean; data?: T; error?: string; code?: string }> {
   const token = getAuthToken()
   const baseUrl = getRemoteServerUrl()
@@ -252,11 +253,22 @@ export async function httpRequest<T>(
       console.warn(`[HTTP] ${method} ${path.split('?')[0]} - expected JSON, received ${contentType || 'no content type'} (HTTP ${response.status})`)
       return {
         success: false,
+        ...(method === 'POST' ? { code: 'RESPONSE_UNCONFIRMED' } : {}),
         error: i18n.t('The server returned a non-JSON response (HTTP {{status}}). Check the server deployment and reverse proxy configuration.', { status: response.status }),
       }
     }
 
     const data = await response.json()
+
+    // A gateway can answer with JSON even when the host's reply was lost.
+    if (confirmsSuccess) {
+      const rejected = data?.success === false && typeof data.error === 'string' && data.error.trim() &&
+        response.status !== 502 && response.status !== 504
+      if (!rejected && (!response.ok || data?.success !== true || !confirmsSuccess(data.data))) {
+        console.warn(`[HTTP] ${method} ${path.split('?')[0]} - no confirmed result (HTTP ${response.status})`)
+        return { success: false, code: 'RESPONSE_UNCONFIRMED' }
+      }
+    }
 
     if (!response.ok) {
       console.warn(`[HTTP] ${method} ${path} - error:`, data.error)
@@ -267,6 +279,7 @@ export async function httpRequest<T>(
     console.error(`[HTTP] ${method} ${path} - exception:`, error)
     return {
       success: false,
+      ...(method === 'POST' ? { code: 'RESPONSE_UNCONFIRMED' } : {}),
       error: error instanceof Error ? error.message : 'Network error'
     }
   }
@@ -560,6 +573,7 @@ export function onEvent<T = unknown>(channel: string, callback: (data: T) => voi
       'artifact:changed-batch': 'onArtifactChangedBatch',
       'perf:snapshot': 'onPerfSnapshot',
       'perf:warning': 'onPerfWarning',
+      'app:chat-receipt': 'onAppChatReceipt',
       'app:status_changed': 'onAppStatusChanged',
       'app:list_changed': 'onAppListChanged',
       'app:activity_entry:new': 'onAppActivityEntry',

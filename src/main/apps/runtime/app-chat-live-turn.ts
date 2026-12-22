@@ -506,7 +506,8 @@ export async function injectIntoAppChatWhenLive(
   provenance?: TranscriptProvenance,
   references?: ContentReference[],
   images?: ImageAttachment[],
-  clientChannel: 'desktop' | 'remote_web' | 'mobile_app' | 'http_api' = 'http_api'
+  clientChannel: 'desktop' | 'remote_web' | 'mobile_app' | 'http_api' = 'http_api',
+  noteLiveHumanInput?: (teamId: string, epochId: string) => void
 ): Promise<AppChatAdditionOutcome> {
   if (!hasLiveTurn(conversationId) && isAppChatConversationGenerating(conversationId)) {
     console.log(`${LOG_TAG} Waiting for the turn of ${conversationId} to begin before adding to it`)
@@ -537,6 +538,10 @@ export async function injectIntoAppChatWhenLive(
 
   // A real-time addition is its own original user message.
   const team = parseTeamSessionKey(conversationId)
+  if (team) {
+    try { noteLiveHumanInput?.(team.teamId, team.epochId) }
+    catch (error) { console.error(`${LOG_TAG} Could not mark participation after acceptance: conversation=${conversationId}`, error) }
+  }
   const appId = team?.appId ?? parseAppChatKey(conversationId)?.appId ?? parseNativeChatKey(conversationId)?.appId
   if (appId) {
     try {

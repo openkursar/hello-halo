@@ -14,7 +14,7 @@ export function ToolReadRetry({ catalog = false }: { catalog?: boolean }) {
   return <p role="alert" className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
     {catalogError ? cliCatalogErrorText(t, catalogError) : t('Failed to load command-line tools')}
     <button type="button" className="text-primary" onClick={() => {
-      if (overviewFailed) void load()
+      if (overviewFailed) void load(false, catalog ? 'store' : 'library')
       if (catalogError) void loadCatalog()
     }}>{t('Retry')}</button>
   </p>

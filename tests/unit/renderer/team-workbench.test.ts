@@ -365,15 +365,37 @@ describe('conversation progress', () => {
     expect(progressSummary(pending, 'lead')).toEqual({ kind: 'waiting', count: 1 })
     expect(taskProgress(sealed).finished).toBe(true)
   })
-  it('shows a lost message until the recipient acts again, and a decision only its owner can answer', () => {
+  it('keeps a lost message across unrelated activity and preserves a separate decision', () => {
     const lost = { ...activity, id: 'lost', actorAppId: 'lead', targetAppId: 'writer', status: 'undelivered', createdAt: 1000 } as TeamActivity
     const failed = taskProgress({ ...base, activities: [lost], waitingAppIds: ['analyst'] })
     expect(failed.members.find(row => row.appId === 'writer')).toMatchObject({ state: 'failed', activityId: 'lost', senderAppId: 'lead' })
     expect(failed.members.find(row => row.appId === 'analyst')).toEqual({ appId: 'analyst', state: 'waiting' })
-    const recovered = taskProgress({ ...base, activities: [lost, { ...activity, id: 'later', actorAppId: 'writer', targetAppId: 'lead', createdAt: 2000 } as TeamActivity] })
-    expect(recovered.members.find(row => row.appId === 'writer')?.state).not.toBe('failed')
+    const later = taskProgress({ ...base, activities: [lost, { ...activity, id: 'later', actorAppId: 'writer', targetAppId: 'lead', createdAt: 2000 } as TeamActivity] })
+    expect(later.members.find(row => row.appId === 'writer')?.state).toBe('failed')
     const turn = taskProgress({ ...base, activities: [{ ...activity, id: 'turn', kind: 'reply', actorAppId: 'analyst', targetAppId: 'lead', status: 'error', createdAt: 1000 } as TeamActivity] })
     expect(turn.members.find(row => row.appId === 'analyst')).toEqual({ appId: 'analyst', state: 'failed', activityId: 'turn', reason: 'Investigate' })
+  })
+  it('distinguishes finished and manually ended work from an earlier member failure', () => {
+    const turn = { ...activity, id: 'timeout', kind: 'reply', actorAppId: 'writer', status: 'timeout' } as TeamActivity
+    const input = { ...base, activities: [turn], tasks: [work('draft', 'writer', 'blocked')] }
+    const stopped = taskProgress(input)
+    expect(progressSummary(stopped, 'lead')).toEqual({ kind: 'failed', count: 1 })
+    expect(progressSummary({ ...stopped, finished: true }, 'lead')).toEqual({ kind: 'done' })
+    expect(progressSummary(taskProgress({ ...input, completed: true, endedManually: true }), 'lead')).toEqual({ kind: 'ended' })
+    expect(progressSummary(taskProgress({ ...input, completed: true, waitingAppIds: ['analyst'] }), 'lead')).toEqual({ kind: 'decision', count: 1 })
+  })
+  it('keeps a quota error across board closure until a successful turn leaves only the decision', () => {
+    const turn = { ...activity, id: 'quota', kind: 'reply', actorAppId: 'writer', status: 'error', subject: '429', createdAt: 100 } as TeamActivity
+    const input = { ...base, activities: [turn], tasks: [work('draft', 'writer', 'done', 80), work('review', 'analyst', 'done', 120)], waitingAppIds: ['analyst'] }
+    expect(taskProgress(input).members.find(row => row.appId === 'writer')?.state).toBe('failed')
+    const recovered = { ...input, resolvedTurnIds: ['quota'] }
+    const lost = { ...turn, id: 'lost', status: 'undelivered' as const, targetAppId: 'lead', createdAt: 90 }
+    const mixed = taskProgress({ ...recovered, activities: [lost, turn] })
+    expect(mixed.members.find(row => row.appId === 'writer')).toMatchObject({ state: 'failed', activityId: 'lost' })
+    expect(progressSummary(taskProgress(recovered), 'lead')).toEqual({ kind: 'decision', count: 1 })
+    expect(progressSummary(taskProgress({ ...recovered, waitingAppIds: [] }), 'lead')).toEqual({ kind: 'done' })
+    expect(progressSummary(taskProgress({ ...input, activities: [{ ...turn, createdAt: 130 }] }), 'lead')).toEqual({ kind: 'failed', count: 1 })
+    expect(progressSummary(taskProgress({ ...base, activities: [turn], completed: true }), 'lead')).toEqual({ kind: 'done' })
   })
   it('keeps why a turn failed and tells what kind of trouble it was', () => {
     const failedTurn = (subject: string, status: TeamActivity['status'] = 'error') => taskProgress({ ...base, activities: [{ ...activity, id: 'turn', kind: 'reply', actorAppId: 'analyst', targetAppId: 'lead', status, subject, createdAt: 1000 } as TeamActivity] })

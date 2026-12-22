@@ -54,6 +54,71 @@ afterEach(() => {
   removeTree(dir)
 })
 
+describe('restoring a built-in tool from an older mixed installation', () => {
+  async function mixed() {
+    const store = newStore()
+    for (const version of ['1.0.0', '2.0.0', '2.1.0', '3.0.0', '4.0.0']) {
+      await store.importPackage(writePackage(pkgs, { version }), { source: 'preset' })
+    }
+    const state = await store.readState()
+    const tool = state.tools[ID]
+    tool.versions['2.1.0'].source = 'catalog'
+    tool.versions['3.0.0'].source = 'user-import'
+    tool.versions['4.0.0'].source = 'user-import'
+    writeFileSync(join(root, 'state.json'), JSON.stringify(state))
+    const plan = buildToolViews(state)[0].presetRestore!
+    expect(plan).toMatchObject({ version: '2.0.0', imports: 2 })
+    return { store, state, tool, plan }
+  }
+
+  it('removes only personal copies, switches launchers and defers files used by running commands', async () => {
+    const { store, tool, plan } = await mixed()
+    const personal = join(root, tool.versions['4.0.0'].dir)
+    await expect(store.activateVersion(ID, plan.version)).rejects.toMatchObject({ code: 'VERSION_CONFLICT' })
+    await store.restorePreset(ID, plan.snapshot)
+    const restored = (await store.readState()).tools[ID]
+    expect(restored).toMatchObject({ current: '2.0.0', installId: tool.installId })
+    expect(Object.keys(restored.versions)).toEqual(['1.0.0', '2.0.0', '2.1.0'])
+    expect((await store.readInstallRecord(ID))?.version).toBe('2.0.0')
+    expect(buildToolViews(await store.readState())[0].presetRestore).toBeUndefined()
+    await expect(store.restorePreset(ID, plan.snapshot)).rejects.toMatchObject({ code: 'VERSION_CONFLICT' })
+    expect(existsSync(personal)).toBe(true)
+    await newStore().collectPendingCleanup()
+    expect(existsSync(personal)).toBe(false)
+  })
+
+  it('refuses stale confirmations, preserves disablement and never reopens a revoked tool', async () => {
+    const { store, plan } = await mixed()
+    await store.setDisabled(ID, true)
+    await expect(store.restorePreset(ID, plan.snapshot)).rejects.toMatchObject({ code: 'VERSION_CONFLICT' })
+    const disabled = buildToolViews(await store.readState())[0].presetRestore!
+    await store.setRevoked(ID, true)
+    await expect(store.restorePreset(ID, disabled.snapshot)).rejects.toMatchObject({ code: 'VERSION_CONFLICT' })
+    expect(buildToolViews(await store.readState())[0].presetRestore).toBeUndefined()
+    await store.setRevoked(ID, false)
+    await store.restorePreset(ID, buildToolViews(await store.readState())[0].presetRestore!.snapshot)
+    expect((await store.readState()).tools[ID]).toMatchObject({ current: '2.0.0', disabled: true })
+    expect(await store.readInstallRecord(ID)).toBeNull()
+  })
+
+  it('never deletes an import added after the dialog opened', async () => {
+    const { store, plan } = await mixed()
+    await store.importPackage(writePackage(pkgs, { version: '5.0.0' }), { source: 'user-import', activate: false })
+    await expect(store.restorePreset(ID, plan.snapshot)).rejects.toMatchObject({ code: 'VERSION_CONFLICT' })
+    expect(Object.keys((await store.readState()).tools[ID].versions)).toHaveLength(6)
+  })
+
+  it('keeps the personal version when the built-in files were damaged', async () => {
+    const { store, plan, tool } = await mixed()
+    const file = join(root, tool.versions[plan.version].dir, 'payload/bin/tool.js')
+    chmodSync(file, 0o644)
+    writeFileSync(file, 'changed')
+    await expect(store.restorePreset(ID, plan.snapshot)).rejects.toMatchObject({ code: 'DIGEST_MISMATCH' })
+    expect((await store.readState()).tools[ID]).toEqual(tool)
+    expect((await store.readInstallRecord(ID))?.version).toBe('4.0.0')
+  })
+})
+
 describe('cli-tools store: import transaction', () => {
   it('installs v1 as current into a content-addressed read-only directory', async () => {
     const store = newStore()
@@ -573,7 +638,8 @@ describe('cli-tools store: tool skills', () => {
     const store = newStore()
     const hcli = guidedPackage()
     await store.importPackage(hcli, { source: 'user-import' })
-    await store.importPackage(hcli, { source: 'catalog', bundle: await bundleOf(hcli, 1, { 'SKILL.md': 'x' }) })
+    await expect(store.importPackage(hcli, { source: 'catalog', bundle: await bundleOf(hcli, 1, { 'SKILL.md': 'x' }) }))
+      .rejects.toMatchObject({ code: 'VERSION_CONFLICT' })
     const record = (await store.readState()).tools[ID].versions['1.0.0']
     expect(record.source).toBe('user-import')
     expect(record.skill).toBeUndefined()

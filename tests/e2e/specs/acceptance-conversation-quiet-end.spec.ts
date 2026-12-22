@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test'
 import { test, expect, acceptance, readAcceptanceConversation, readAcceptanceErrors, sendAcceptanceMessage, waitForAcceptanceIdle } from '../fixtures/acceptance-app'
 import { conversationRow, seedManagedConversation } from '../fixtures/acceptance-management'
 import type { ModelReply, ModelRequest } from '../fixtures/acceptance-model'
-import { navigateToChat, navigateToSettings } from '../fixtures/helpers'
+import { navigateToChat, navigateToSettings, setTheme } from '../fixtures/helpers'
 
 test.setTimeout(120000)
 
@@ -72,7 +72,7 @@ test('a notice that needs no reply ends the recipient turn without an error or a
       // No reply after it: the received line on its own.
       await expect(window.getByText(`Received a message from “${sender.title}”`, { exact: true }), visit).toBeVisible()
       await expect(window.getByText('Model response interrupted', { exact: true }), visit).toHaveCount(0)
-      await expect(window.getByText(/Unexpected empty response/), visit).toHaveCount(0)
+      await expect(window.getByText(/Unexpected empty response|No answer was produced/), visit).toHaveCount(0)
       await expect(window.getByRole('button', { name: /^Work process/ }), visit).toHaveCount(0)
     }
     expect(requests.filter(item => item.side === 'target')).toHaveLength(1)
@@ -80,7 +80,20 @@ test('a notice that needs no reply ends the recipient turn without an error or a
     const asked = await sendAcceptanceMessage(window, followUp)
     expect(asked.conversationId).toBe(target.id)
     await waitForAcceptanceIdle(window, target.id, { expectedErrors: [emptyAnswer] })
-    await expect(window.getByText('Model response interrupted', { exact: true })).toBeVisible()
+    await expect(window.getByText('Model response interrupted', { exact: true })).toHaveCount(0)
+    for (const width of [1280, 390]) {
+      await window.setViewportSize({ width, height: 840 })
+      for (const theme of ['dark', 'light'] as const) {
+        await window.emulateMedia({ colorScheme: theme })
+        await setTheme(window, theme)
+        const notice = window.getByText('No answer was produced.', { exact: true })
+        await expect(notice).toBeVisible()
+        await notice.scrollIntoViewIfNeeded()
+        await expect(notice).toBeInViewport()
+        await expect(window.getByText('Send a message to continue.', { exact: true })).toBeVisible()
+        await info.attach(`empty-answer-${theme}-${width}`, { body: await window.screenshot({ animations: 'disabled' }), contentType: 'image/png' })
+      }
+    }
     expect(requests.filter(item => item.side === 'target')).toHaveLength(2)
     expect(await readAcceptanceErrors(window)).toEqual([emptyAnswer])
   } finally {

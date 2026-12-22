@@ -1,5 +1,6 @@
 import { Fragment, memo, type ReactNode } from 'react'
-import { CheckCircle2, ChevronDown, ChevronRight, MinusCircle, Timer } from 'lucide-react'
+import { CheckCircle2, ChevronDown, ChevronRight, MinusCircle } from 'lucide-react'
+import { TaskCheckPreview } from '../EpochChecksChip'
 import type { TFunction } from 'i18next'
 import type { RosterMember, TeamConversation, TeamDetail } from '../../../../shared/apps/team-types'
 import { useTranslation } from '../../../i18n'
@@ -175,29 +176,31 @@ export const TaskRow = memo(function TaskRow({ detail, task, selected = false, o
     ? '' : state.fact.kind === 'stalled' ? stalledText(task, t) : factText(state.key, state.fact, detail.roster, t)
   // A run someone started by hand says nothing its row needs.
   const origin = task.kind === 'run' && (task.triggerType ?? 'manual') === 'manual' ? null : taskOrigin(detail, task, t)
-  const time = formatListTime(task.lastActivityAt, t, undefined, i18n.language)
+  const checks = task.checkCount ? (detail.checks ?? []).filter(check => check.epochId === task.epochId) : []
+  // A periodic run refreshes the displayed time without moving the task in the list.
+  const displayAt = checks.reduce((latest, check) => Math.max(latest, check.lastRunAt ?? latest), task.lastActivityAt)
+  const time = formatListTime(displayAt, t, undefined, i18n.language)
   // Between its runs, a task kept going by a periodic check says so in place of an idle or
   // finished state: its last round's work being done does not finish the task while a check stands.
-  const checks = task.checkCount && (state.key === 'idle' || state.key === 'done') ? (detail.checks ?? []).filter(check => check.epochId === task.epochId) : []
-  const scheduled = checks.length ? [t('Periodic check'), describeRhythm(checks[0].schedule, t, i18n.language), t('Runs so far: {{n}}', { n: checks.reduce((sum, check) => sum + check.runCount, 0) })].join(' · ') : ''
+  const rowState = task.checkCount && state.key === 'done' ? 'idle' : state.key
+  const scheduled = rowState === 'idle' && checks.length ? [t('Periodic check'), describeRhythm(checks[0].schedule, t, i18n.language), t('Runs so far: {{n}}', { n: checks.reduce((sum, check) => sum + check.runCount, 0) })].join(' · ') : ''
   const line = [origin, scheduled, fact].filter(Boolean).join(' · ')
   // A row's words stay grey whatever its state: its dot and group already say a failure or a question
   // for the person, so a long group does not read as a wall of red or orange.
   const tone = state.fact.kind === 'stalled' ? 'text-muted-foreground' : ''
   const parts = [origin, scheduled, fact && <span className={tone}>{fact}</span>].filter(Boolean)
-  return <button onClick={() => onOpen(task.epochId)} aria-current={selected ? 'true' : undefined} title={[title, line, formatFullTime(task.lastActivityAt, i18n.language)].filter(Boolean).join(' · ')}
+  return <button onClick={() => onOpen(task.epochId)} aria-current={selected ? 'true' : undefined} title={[title, line, formatFullTime(displayAt, i18n.language)].filter(Boolean).join(' · ')}
     className={`task-row relative -mx-3 flex w-[calc(100%+24px)] items-start gap-3 rounded-[10px] px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${selected ? 'bg-secondary' : 'hover:bg-secondary/60'}`}>
     <span className="flex h-[22px] shrink-0 items-center">
-      {scheduled ? <span className="grid size-[18px] place-items-center text-subtle-foreground" aria-hidden="true"><Timer size={14} strokeWidth={1.8} /></span> : <StateIcon state={state.key} ended={state.fact.kind === 'ended'} />}
+      <StateIcon state={rowState === 'stalled' && task.recoveredFailureIds?.length ? 'idle' : rowState} ended={state.fact.kind === 'ended'} />
     </span>
     <span className="min-w-0 flex-1">
       <span className="flex h-[22px] min-w-0 items-center gap-2">
         <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-foreground">{title}</span>
-        {/* A static mark: this task has periodic checks standing in it. */}
-        {!!task.checkCount && !scheduled && <span role="img" aria-label={t('Periodic checks: {{n}}', { n: task.checkCount })} className="shrink-0 text-faint-foreground"><Timer size={12} strokeWidth={1.8} aria-hidden="true" /></span>}
+        {!!task.checkCount && <TaskCheckPreview detail={detail} epochId={task.epochId} count={task.checkCount} />}
       </span>
       <span className="task-row-line block min-w-0 truncate text-xs text-subtle-foreground">
-        {(!fact || state.fact.kind === 'summary') && <span className="sr-only">{stateLabel(state.key, t)} · </span>}
+        {(!fact || state.fact.kind === 'summary') && <span className="sr-only">{stateLabel(rowState, t)} · </span>}
         {parts.map((part, index) => <Fragment key={index}>{index > 0 && ' · '}{part}</Fragment>)}
       </span>
     </span>

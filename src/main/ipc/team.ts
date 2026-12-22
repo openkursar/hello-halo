@@ -13,6 +13,7 @@ import type { OfficeScope } from '../apps/federation/index'
 import type {
   CreateTeamInput,
   TeamListNativeTasksInput,
+  TeamArchiveInput,
   TeamConversationQuery,
   UpdateTeamInput,
   TeamMemberInput,
@@ -245,13 +246,17 @@ export function registerTeamIpc(): void {
   )
   ipcMain.handle(
     TEAM_IPC.archiveConversation,
-    async (_e, input: { teamId: string; epochId: string }) =>
-      handle('team:archive-conversation', (s) => s.archiveConversation(input.teamId, input.epochId))
+    async (_e, input: TeamArchiveInput) =>
+      handle('team:archive-conversation', (s) => s.archiveConversation(input.teamId, input.epochId, undefined, input.expectedEnd))
   )
 
   // ── team:list-epochs — run history (newest first) ─────────────────────────
   ipcMain.handle('team:list-epochs', async (_e, teamId: string) =>
     handle('team:list-epochs', (s) => s.listEpochs(teamId))
+  )
+
+  ipcMain.handle('team:check-models', async (_e, input: { teamId: string; epochId: string }) =>
+    handle('team:check-models', (s) => s.checkTaskModels(input.teamId, input.epochId))
   )
 
   // ── team:epoch-board — tasks/findings/roster snapshot for a past run ──────

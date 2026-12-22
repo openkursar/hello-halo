@@ -151,6 +151,16 @@ Select `provider` or `providerConfig` explicitly; the older `apiKey` /
 `anthropicBaseUrl` convenience path still selects Anthropic rather than inferring
 a protocol from an arbitrary URL.
 
+For endpoints with a request size limit, set `anthropicMaxRequestBytes` on the
+session to a positive integer byte count. This is off by default. The built-in
+Anthropic transport measures the final UTF-8 JSON body and replaces the oldest
+base64 images (including tool results) with text notices only until it fits.
+The newest image is never removed. If the body still cannot fit, the request
+fails locally. A non-context HTTP 413 before output can trigger up to three
+smaller attempts, preferring to keep the latest image-bearing message intact.
+Neither path changes recorded history or re-executes tools. Other providers
+ignore this setting.
+
 Anthropic-specific beta selection lives in `crates/halo-core/src/llm/anthropic_request.rs`. Ordinary
 caching and `output_config.effort` use stable request fields without an automatic
 beta header. Adaptive thinking also does not add the legacy interleaved-thinking
@@ -453,10 +463,12 @@ these responses; the SDK does not concatenate or rank them.
 A completed list or repeated list updates do not end the loop themselves. Normal
 completion still passes through the Stop hook and pending-input checks.
 
-The same unfinished state is not checked again within the turn. Across turns,
-an unchanged state is checked again only after a tool other than `Goal` or
-`TodoWrite` was called, so a plain follow-up question does not repeat the check.
-A changed unfinished state remains eligible for a new check.
+The same unfinished state is checked at most once per turn. In the same live
+session, a plain follow-up does not repeat that check. A later turn using a tool
+other than `Goal` or `TodoWrite` can recheck an active goal or retry an unanswered
+reminder. It does not reopen an unchanged checklist after a successful response.
+A changed unfinished state remains eligible for a new check. A request that fails
+or never runs because of a limit does not count as a response.
 
 While a todo list has unfinished items, the harness reminds the model of it after
 15 model requests without a change to the list, whether or not a goal is set. The
@@ -465,9 +477,9 @@ context only.
 
 ## Workflows and Prompt Profiles
 
-`ultraEffort` adds a fullest-effort instruction and changes the response to failed
-attempts. In the normal mode, a failed attempt leads to a correction without
-repetitive retries or scope expansion. UltraEffort encourages fullest effort,
+The default preset distinguishes discussion from delegated work and asks for
+verification proportionate to the request and its risks. `ultraEffort` adds
+instructions for sustained effort and recovery from failed attempts. It encourages
 different approaches and method combinations, and useful parallel collaboration
 with no more than four active agents in total, including the source agent. The
 agent-count wording is guidance, not a runtime admission limit. Identity and all
@@ -870,7 +882,11 @@ await session.flush();
 
 `session.sendIntoLiveTurn(message)` synchronously accepts the same text or
 multimodal envelope as `send`. The query loop combines messages in arrival order
-before the next model step after the current tools finish. Input arriving while
+before the next model step. Pending live input defers calls that have not yet
+been dispatched: each gets a result saying it did not run, without automatic
+replay. Dispatched actions finish normally. A blocking built-in `TaskOutput`
+returns the current status early; the background command keeps its original
+ID and deadline. Input arriving while
 the model finishes its answer keeps the query running. If the result already
 escaped, re-entering `stream()` immediately consumes the pending continuation.
 `hasPendingInput()` identifies that gap so a host must not mark the session idle

@@ -1,56 +1,29 @@
-/**
- * The owner's words waiting behind a member's turn that serves someone else.
- *
- * A turn a colleague (or an IM guest) asked for never takes the owner's
- * additions — it runs on what was granted to them and reports back to them.
- * What the owner sends meanwhile is their own next message instead: it waits
- * in the runtime's mailbox and opens a turn of its own once that one ends.
- * This shows it waiting, says why, and lets the owner take it back before the
- * member reads it.
- *
- * Kept per conversation outside the component: the member panel is remounted
- * per member, and a message still waits while someone else is looked at.
- */
-
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { Clock } from 'lucide-react'
 import { api } from '../../api'
+import { getServerUrl, isElectron, onServerUrlChange, onWsAuthenticated } from '../../api/transport'
 import { useTranslation } from '../../i18n'
 import type { Message } from '../../types'
+import { createWaitingMessages, type TurnServesOther, type WaitingMessage } from './waiting-messages'
+export type { TurnServesOther, WaitingMessage } from './waiting-messages'
 
-export type TurnServesOther = 'colleague' | 'guest'
-
-export interface WaitingMessage {
-  key: string
-  content: string
-  correlationId?: string
-  hasImages?: boolean
-  at: number
-  servesOther?: TurnServesOther
-}
-
-const kept = new Map<string, WaitingMessage[]>()
-const readers = new Map<string, number>()
-const retired = new Set<string>()
-
-// Only the display copy can expire. The runtime owns delivery and the transcript.
-function retire(conversationId: string) {
-  if (readers.has(conversationId) || !kept.has(conversationId)) return
-  retired.add(conversationId)
-  for (const id of retired) {
-    if (retired.size <= 32) break
-    retired.delete(id)
-    kept.delete(id)
-  }
-}
-/** A record written this long before the send still counts as its own (clock skew). */
+const queue = createWaitingMessages(receive => api.onAppChatReceipt(receive), isElectron() ? undefined : {
+  server: getServerUrl,
+  onServerChange: onServerUrlChange,
+  onAuthenticated: onWsAuthenticated,
+  async lookup(keys) {
+    const result = await api.remoteChatReceipts(keys)
+    if (!result.success || !Array.isArray(result.data)) throw new Error('Chat receipts unavailable')
+    return result.data
+  },
+})
 const RECORD_SLACK_MS = 2000
 
-/** Waiting messages whose own turn has not written them into the transcript yet. */
+/** Only older hosts without receipts need text matching with a clock-skew allowance. */
 export function stillWaiting(waiting: readonly WaitingMessage[], messages: readonly Message[]): WaitingMessage[] {
-  const recorded = messages.filter(message => message.role === 'user')
-  const left = [...recorded]
+  const left = messages.filter(message => message.role === 'user')
   return waiting.filter(item => {
+    if (item.failed && !(item.unconfirmed && item.correlationId)) return true
     const index = left.findIndex(message => item.correlationId
       ? message.metadata?.correlationId === item.correlationId
       : (message.content ?? '').trim() === item.content.trim() && Date.parse(message.timestamp) >= item.at - RECORD_SLACK_MS)
@@ -66,48 +39,18 @@ export function useWaitingAfterTurn({ appId, conversationId, messages, isGenerat
   conversationId: string
   messages: readonly Message[]
   isGenerating: boolean
-  /** A locally run session with a conversation to send into. */
   enabled: boolean
 }) {
-  const [waiting, setWaitingState] = useState<WaitingMessage[]>(() => kept.get(conversationId) ?? [])
+  const subscribe = useCallback((notify: () => void) => queue.subscribe(conversationId, notify), [conversationId])
+  const waiting = useSyncExternalStore(subscribe, () => queue.get(conversationId))
   const [servesOther, setServesOther] = useState<TurnServesOther | undefined>()
 
-  const setWaiting = useCallback((update: (prev: WaitingMessage[]) => WaitingMessage[]) => {
-    const prev = kept.get(conversationId) ?? []
-    const next = update(prev)
-    if (next === prev) return
-    if (next.length) {
-      kept.set(conversationId, next)
-      retire(conversationId)
-    } else {
-      kept.delete(conversationId)
-      retired.delete(conversationId)
-    }
-    setWaitingState(next)
-  }, [conversationId])
-
   useEffect(() => {
-    retired.delete(conversationId)
-    readers.set(conversationId, (readers.get(conversationId) ?? 0) + 1)
-    setWaitingState(kept.get(conversationId) ?? [])
-    return () => {
-      const remaining = (readers.get(conversationId) ?? 1) - 1
-      if (remaining) readers.set(conversationId, remaining)
-      else readers.delete(conversationId)
-      retire(conversationId)
-    }
-  }, [conversationId])
+    if (!waiting.length || queue.get(conversationId) !== waiting) return
+    const next = stillWaiting(waiting, messages)
+    if (next.length !== waiting.length) queue.update(conversationId, next)
+  }, [conversationId, messages, waiting])
 
-  // Gone from here once its own turn has recorded it.
-  useEffect(() => {
-    setWaiting(prev => {
-      if (prev.length === 0) return prev
-      const next = stillWaiting(prev, messages)
-      return next.length === prev.length ? prev : next
-    })
-  }, [messages, setWaiting, waiting])
-
-  // Whose request the running turn serves, so the composer can say so before anything is typed.
   useEffect(() => {
     if (!enabled || !isGenerating) {
       setServesOther(undefined)
@@ -122,36 +65,29 @@ export function useWaitingAfterTurn({ appId, conversationId, messages, isGenerat
     return () => { cancelled = true }
   }, [appId, conversationId, enabled, isGenerating, turnStartedAt])
 
-  const add = useCallback((item: Omit<WaitingMessage, 'key'>) => {
-    const key = item.correlationId ?? `waiting-${item.at}-${Math.random().toString(36).slice(2, 8)}`
-    if (item.servesOther) setServesOther(item.servesOther)
-    setWaiting(prev => [...prev, { ...item, key }])
-  }, [setWaiting])
-
   const remove = useCallback((key: string) => {
-    setWaiting(prev => prev.filter(item => item.key !== key))
-  }, [setWaiting])
+    queue.update(conversationId, queue.get(conversationId).filter(item => item.key !== key))
+  }, [conversationId])
 
-  /** False when it was no longer waiting: its turn had begun. */
   const withdraw = useCallback(async (item: WaitingMessage): Promise<boolean> => {
     const response = await api.appChatWithdraw({ appId, conversationId, message: item.content, correlationId: item.correlationId })
     if (!response.success || typeof response.data?.withdrawn !== 'boolean') throw new Error('Withdrawal not confirmed')
-    if (!response.data.withdrawn) return false
-    remove(item.key)
-    return true
-  }, [appId, conversationId, remove])
+    return queue.applyWithdrawal(conversationId, item, response.data)
+  }, [appId, conversationId])
 
-  return { waiting, servesOther, add, remove, withdraw }
+  return { waiting, servesOther: servesOther ?? waiting.find(item => !item.failed)?.servesOther, send: queue.send, remove, withdraw }
 }
 
-export function WaitingAfterTurnPanel({ waiting, onWithdraw }: {
+export function WaitingAfterTurnPanel({ waiting, onWithdraw, onRestore }: {
   waiting: readonly WaitingMessage[]
   onWithdraw: (item: WaitingMessage) => Promise<boolean>
+  onRestore: (item: WaitingMessage) => boolean
 }) {
   const { t } = useTranslation()
   const [late, setLate] = useState<string | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
   const [pending, setPending] = useState<string | null>(null)
+  const [occupied, setOccupied] = useState<string | null>(null)
   const withdraw = async (item: WaitingMessage) => {
     setPending(item.key)
     setFailed(null)
@@ -165,39 +101,42 @@ export function WaitingAfterTurnPanel({ waiting, onWithdraw }: {
     }
   }
   if (waiting.length === 0) return null
-  const serves = waiting.find(item => item.servesOther)?.servesOther
+  const queued = waiting.filter(item => !item.failed)
   return (
-    // The same quiet surface as the queued additions it stands in for.
     <div className="mt-2 rounded-lg border border-border-soft bg-card px-3.5 py-2">
-      <div className="mb-1 flex select-none items-center gap-1.5 text-xs text-subtle-foreground">
+      {queued.length > 0 && <div className="mb-1 flex select-none items-center gap-1.5 text-xs text-subtle-foreground">
         <Clock className="h-3 w-3" />
         <span>{t('After this turn')}</span>
-      </div>
+      </div>}
       <div className="space-y-0.5">
         {waiting.map(item => (
-          <div key={item.key} className="group/waiting flex items-start gap-1.5 text-xs text-subtle-foreground">
+          <div key={item.key} className="flex items-start gap-1.5 text-xs text-subtle-foreground">
             <span className="mt-px shrink-0 select-none">↳</span>
-            <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">{item.content || (item.hasImages ? t('Image') : t('References'))}</span>
-            {late !== item.key && <button
+            <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+              {item.failed && <span className="text-halo-warning">{item.unconfirmed ? t('Delivery unconfirmed. Check the conversation before sending again.') : t('Not sent')} · </span>}
+              {item.content || (item.images?.length ? t('Image') : t('References'))}
+              {item.failed && occupied === item.key && <span className="block">{t('Finish your current draft before restoring this message.')}</span>}
+            </span>
+            {(item.failed || late !== item.key) && <button
               type="button"
               disabled={pending !== null}
-              onClick={() => void withdraw(item)}
+              onClick={() => item.failed ? setOccupied(onRestore(item) ? null : item.key) : void withdraw(item)}
               className="shrink-0 rounded px-1 text-subtle-foreground transition-colors ease-halo hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             >
-              {t('Withdraw')}
+              {item.failed ? t('Restore') : t('Withdraw')}
             </button>}
           </div>
         ))}
       </div>
-      <p className="mt-1 text-[11px] leading-4 text-subtle-foreground">
-        {failed && waiting.some(item => item.key === failed)
+      {queued.length > 0 && <p className="mt-1 text-[11px] leading-4 text-subtle-foreground">
+        {failed && queued.some(item => item.key === failed)
           ? t('Could not confirm whether your message was unsent. Try again.')
-          : late && waiting.some(item => item.key === late)
+          : late && queued.some(item => item.key === late)
           ? t('Already being handled — it can no longer be withdrawn')
-          : serves === 'guest'
+          : queued.some(item => item.servesOther === 'guest')
             ? t('It is working on a guest’s request; this won’t be added to it')
             : t('It is working on a colleague’s request; this won’t be added to it')}
-      </p>
+      </p>}
     </div>
   )
 }

@@ -146,7 +146,19 @@ export async function validateApiConnection(params: ValidateApiParams): Promise<
   }
   const testModel = model || DEFAULT_MODEL
 
-  // Step 4: Get headless Electron path (same as agent module, used for executable fallback)
+  return validateSession({ baseUrl: wire.url, apiKey, model: testModel, provider }, normalizedUrl, anthropicBaseUrl, anthropicApiKey, testModel)
+}
+
+/** Use the saved account's complete routing descriptor, including OAuth, headers and proxy policy. */
+export async function validateSavedModel(credentials: import('./agent').ApiCredentials): Promise<boolean> {
+  if (credentials.delegatedAuth || !credentials.model) return false
+  const { resolveCredentialsForSdk } = await import('./agent')
+  const route = await resolveCredentialsForSdk(credentials, undefined, 'halo')
+  return (await validateSession(credentials, credentials.baseUrl, route.anthropicBaseUrl, route.anthropicApiKey, route.sdkModel)).valid
+}
+
+async function validateSession(credentials: import('./agent').ApiCredentials, normalizedUrl: string, anthropicBaseUrl: string, anthropicApiKey: string, testModel: string): Promise<ValidateApiResult> {
+  const { apiKey } = credentials
   const electronPath = getHeadlessElectronPath()
 
   // Step 5: Create temporary SDK session with same pattern as session-manager.ts
@@ -185,7 +197,7 @@ export async function validateApiConnection(params: ValidateApiParams): Promise<
     const sdkOptions: Record<string, unknown> = {
       engineId: 'halo',
       model: testModel,
-      apiCredentials: { baseUrl: wire.url, apiKey, model: testModel, provider },
+      apiCredentials: credentials,
       // Halo's own temp space, never the OS temp dir: on macOS the latter is the
       // shared $TMPDIR that Chromium fills with short-lived `.<bundle-id>.XXXXXX`
       // files, and a CLI subprocess rooted there races their deletion (ENOENT).

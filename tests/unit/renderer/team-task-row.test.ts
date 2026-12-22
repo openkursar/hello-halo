@@ -41,6 +41,23 @@ describe('task row', () => {
     expect(html).toMatch(/Shipped the brief<\/span><\/span><\/span><span class="[^"]*min-w-\[4\.5rem\][^"]*tabular-nums[^"]*">just now<\/span><\/button>/)
   })
 
+  it('shows the latest activity for this task without changing its sort time', () => {
+    const now = Date.now()
+    const checks = [
+      { epochId: 'e', lastRunAt: now - 5 * 60_000 },
+      { epochId: 'e', lastRunAt: null },
+      { epochId: 'e', lastRunAt: now - 10 * 60_000 },
+      { epochId: 'other', lastRunAt: now },
+    ] as TeamDetail['checks']
+    for (const [minutes, expected] of [[60, '5m ago'], [2, '2m ago']] as const) {
+      const lastActivityAt = now - minutes * 60_000
+      const item = task({ active: true, checkCount: 3, lastActivityAt })
+      const html = renderToStaticMarkup(createElement(TaskRow, { detail: { ...detail, checks }, task: item, onOpen: vi.fn() }))
+      expect(html).toContain(`>${expected}</span>`)
+      expect(item.lastActivityAt).toBe(lastActivityAt)
+    }
+  })
+
   it('shows a summary as it reads, without its Markdown marks', () => {
     const html = shown({ active: true, summary: '**交付件** - 正文：`report.md`' })
     expect(html).toContain('交付件 - 正文：report.md')

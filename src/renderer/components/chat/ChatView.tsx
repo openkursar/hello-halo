@@ -84,13 +84,14 @@ import { isConversationCollabEnabled } from '../../../shared/apps/app-types'
 interface ChatViewProps {
   isCompact?: boolean
   isVisible?: boolean
+  promptSlot?: HTMLElement | null
   collaboration: {
     Bar: ComponentType<{ spaceId: string; conversationId?: string; onOpenMember: (appId: string, focus?: CollabMemberFocus) => void }>
     MemberView: ComponentType<{ spaceId: string; conversationId: string; appId: string; focus?: CollabMemberFocus; onSelect: (appId: string) => void; onReturn: () => void }>
   }
 }
 
-export function ChatView({ isCompact = false, isVisible = true, collaboration }: ChatViewProps) {
+export function ChatView({ isCompact = false, isVisible = true, collaboration, promptSlot }: ChatViewProps) {
   const { Bar: TeamCollabBar, MemberView: TeamCollabMemberView } = collaboration
   const { t } = useTranslation()
   const { currentSpace } = useSpaceStore()
@@ -690,6 +691,8 @@ export function ChatView({ isCompact = false, isVisible = true, collaboration }:
                 isCompact={isCompact}
                 pendingQuestion={pendingQuestion}
                 onAnswerQuestion={activeConversationId ? (answers) => answerQuestion(activeConversationId, answers) : undefined}
+                promptNavigation={isVisible}
+                promptSlot={promptSlot}
                 onAtBottomStateChange={handleAtBottomStateChange}
                 onLoadEarlier={hasEarlier ? handleLoadEarlier : undefined}
                 footerExtra={isDigitalHuman && realMessages.length > 0 && !isGenerating && activeConversationId

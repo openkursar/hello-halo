@@ -21,6 +21,9 @@ paths:
   - src/renderer/hooks/useSidebarCandidates.ts
   - src/renderer/stores/conversation-categories.store.ts
   - src/renderer/stores/sidebar-candidates.store.ts
+  - src/renderer/components/chat/PromptNavigation.tsx
+  - src/renderer/components/chat/PromptPicker.tsx
+  - src/renderer/components/chat/transcript/**
   - src/renderer/stores/conversation-list-prefs.store.ts
   - src/renderer/stores/chat.store.ts
   - src/renderer/stores/app-chat-sessions.ts

@@ -234,6 +234,8 @@ export interface TeamEpochRow {
   last_activity_at?: number | null
   /** First person-written turn into a run; added in migration v27 (null → never). */
   first_human_turn_at?: number | null
+  task_status?: NonNullable<TeamEpoch['workItem']>['status'] | null
+  task_created_by?: string | null
 }
 
 /** Row shape from the `team_triggers` table. */
@@ -287,6 +289,7 @@ export interface NativeTaskScope {
   /** Tasks a decision is waiting on the viewer for. */
   attentionEpochIds: string[]
   attentionSince?: number
+  attentionTeamId?: string
   busyEpochIds?: (teamId: string) => string[]
   /**
    * Every digital human of the viewer on this computer, whatever space it is in:
@@ -433,6 +436,8 @@ export interface TeamStore {
   // ── blackboard_tasks ──────────────────────────
   insertTask(task: BlackboardTask): void
   getTaskById(taskId: string): BlackboardTask | null
+  /** At most two IDs: enough to distinguish a unique UUID prefix from a collision. */
+  findTaskIdsByPrefix(teamId: string, epochId: string, prefix: string): string[]
   updateTask(taskId: string, patch: TaskPatch, updatedAt: number): void
   /** Remove one task by id (no-op if absent). Used to roll back a rejected
    *  optimistic write and to reconcile a replica against an authority snapshot. */
@@ -468,8 +473,13 @@ export interface TeamStore {
   listUnansweredDecisionMembers(teamId: string, epochIds?: string[]): Map<string, string[]>
   /** Exchanges needed to settle delegations, oldest first, without bodies. */
   listExchangesByEpochs(teamId: string, epochIds: string[]): TeamActivity[]
-  /** Latest unanswered failure per member, oldest first, without bodies. */
-  listActivityOfFailedEpochs(teamId: string, epochIds: string[]): TeamActivity[]
+  /** Latest unanswered delivery per member and failed turn per sender clock, without bodies. */
+  listActivityOfFailedEpochs(teamId: string, epochIds: string[], turnActor?: string): (TeamActivity & { turnRecovered?: boolean })[]
+  listTurnReceipts(teamId: string, epochIds: string[]): TeamActivity[]
+  recordLocalTurnFailure(teamId: string, epochId: string, appId: string, correlationId: string): void
+  localTurnFailureTime(teamId: string, epochId: string, appId: string, activityId: string): number | null
+  saveTurnSuccess(teamId: string, epochId: string, appId: string, owner: string, startedAt: number, turnId?: string): { failureId: string | null } | undefined
+  pendingTurnRecoveries(teamId: string, epochId?: string, appId?: string): Array<{ epochId: string; appId: string; failureId: string }>
   /** Conversations people started here, and runs a person has since written into. */
   listNativeTaskEpochs(spaceId: string, localAppIds: string[], limit: number, cursor?: { at: number; id: string }, epochIds?: string[], scope?: NativeTaskScope): TeamEpoch[]
   /** Which of the given digital humans took part in each given task (activity either way, board work created or taken). */

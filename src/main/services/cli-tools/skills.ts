@@ -255,8 +255,10 @@ async function renderToolSkill(ctx: CliToolContext, id: string, installId: strin
     attachments,
     body: renderCliSkill({ toolId: id, launches, guide }),
     contentKey,
-    // The launchers run this installation's runtime: without it the skill names a tool that cannot start.
-    dependsOn: [...launches.flatMap(launch => [launch.path, ...(launch.cmdPath ? [launch.cmdPath] : [])]), ctx.runtimePath],
+    dependsOn: [
+      ...launches.flatMap(launch => [launch.path, ...(launch.cmdPath ? [launch.cmdPath] : [])]),
+      record.nativePlatform ? ctx.path(record.dir, 'payload', record.commands[0].entry) : ctx.runtimePath,
+    ],
   }
 }
 

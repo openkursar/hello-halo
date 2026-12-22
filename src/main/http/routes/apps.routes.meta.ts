@@ -232,6 +232,7 @@ export const MODULE: RouteModuleMeta = {
       impact: 'reversible',
       notes: 'Returns once started; runs in the background with the digital human\'s model. Keeps a restorable snapshot.',
     },
+    'POST /api/apps/reminder-counts': { expose: 'internal' },
     'GET /api/apps/:appId/reminders': {
       expose: 'ai',
       group: 'digital-human',
@@ -386,6 +387,7 @@ export const MODULE: RouteModuleMeta = {
     'POST /api/apps/:appId/chat/withdraw': {
       expose: 'internal',
     },
+    'POST /api/apps/chat/receipts': { expose: 'internal' },
     'GET /api/apps/:appId/chat/status': {
       expose: 'ai',
       group: 'digital-human',

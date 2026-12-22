@@ -4,6 +4,7 @@
  * store always had for them, gathered behind the backend interface.
  */
 import { api } from '../internal'
+import { selectActiveConversationId } from '../active'
 import type { Conversation, ConversationMeta, Message, Thought } from '../internal'
 import i18n from '../../../i18n'
 import { useNotificationStore } from '../../notification.store'
@@ -79,8 +80,8 @@ async function open(ctx: BackendContext, { spaceId, conversationId }: { spaceId:
     const anchor = cached.messages.findLast(message => !isPendingMessage(message))?.id
     await refresh(ctx, { spaceId, conversationId }, anchor)
   }
-  if (options?.warm === false) return
-  scheduleWarm(spaceId, conversationId)
+  if (options?.warm === false || !cached) return
+  scheduleWarm(ctx, spaceId, conversationId)
 }
 
 /**
@@ -91,13 +92,18 @@ async function open(ctx: BackendContext, { spaceId, conversationId }: { spaceId:
  * starts the session itself, as it does for any cold conversation.
  */
 export const WARM_DWELL_MS = 1200
-let pendingWarm: { conversationId: string; timer: ReturnType<typeof setTimeout> } | null = null
+let pendingWarm: ReturnType<typeof setTimeout> | undefined
 
-function scheduleWarm(spaceId: string, conversationId: string): void {
-  if (pendingWarm?.conversationId === conversationId) return
-  if (pendingWarm) clearTimeout(pendingWarm.timer)
-  const timer = setTimeout(() => {
-    if (pendingWarm?.timer === timer) pendingWarm = null
+function scheduleWarm(ctx: BackendContext, spaceId: string, conversationId: string): void {
+  const selected = () => {
+    const state = ctx.get()
+    return state.currentSpaceId === spaceId && selectActiveConversationId(state) === conversationId
+  }
+  if (!selected()) return
+  clearTimeout(pendingWarm)
+  pendingWarm = setTimeout(() => {
+    pendingWarm = undefined
+    if (!selected() || ctx.get().visibleConversationId !== conversationId) return
     // A ready V2 session means the first message does not pay the cold start.
     try {
       api.ensureSessionWarm(spaceId, conversationId)
@@ -106,7 +112,6 @@ function scheduleWarm(spaceId: string, conversationId: string): void {
       console.error('[ChatStore] Failed to trigger session warm up:', error)
     }
   }, WARM_DWELL_MS)
-  pendingWarm = { conversationId, timer }
 }
 
 /**

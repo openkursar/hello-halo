@@ -63,6 +63,17 @@ afterEach(async () => {
 const jobOf = (id: string) => scheduler.getJob(`app-reminder:${id}`)!
 
 describe('setting a reminder', () => {
+  it('counts visible chats across digital humans with one scheduler query', () => {
+    const other = 'app-chat:app-2'
+    for (const conversationId of [MAIN, GROUP, GROUP, other]) {
+      reminders.set({ appId: conversationId === other ? 'app-2' : APP, conversationId, message: 'Private', when: { afterMinutes: 60 } })
+    }
+    const query = vi.spyOn(scheduler, 'listJobs')
+    expect(reminders.counts(['app-2', APP, 'none'])).toEqual([{ [other]: 1 }, { [MAIN]: 1, [GROUP]: 2 }, {}])
+    expect(query).toHaveBeenCalledTimes(1)
+    expect(query).toHaveBeenCalledWith({ kind: REMINDER_JOB_KIND })
+  })
+
   it('keeps it on the scheduler, due when asked, and lists it for its conversation only', () => {
     const reminder = reminders.set({ appId: APP, conversationId: GROUP, message: 'Tell the group the hour is up.', when: { afterMinutes: 60 }, setBy: { id: 'u-1', name: 'Li' } })
 

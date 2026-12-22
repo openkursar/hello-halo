@@ -7,6 +7,9 @@
 
 import { describe, expect, it, vi } from 'vitest'
 
+const { sendMail } = vi.hoisted(() => ({ sendMail: vi.fn(async () => ({ messageId: 'fixture' })) }))
+vi.mock('nodemailer', () => ({ createTransport: () => ({ sendMail }) }))
+
 vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({
   tool: (name: string, _description: string, _schema: unknown, handler: (input: unknown) => unknown) => ({ name, handler }),
   createSdkMcpServer: (options: { name: string; tools: Array<{ name: string }> }) => ({ type: 'sdk', name: options.name, tools: options.tools }),
@@ -14,6 +17,7 @@ vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({
 
 import { accountFromChannel, type EmailAccount, type EmailAccountSource, type MailConnection } from '../../../../src/main/services/email-mcp/accounts'
 import { Mailboxes, MailboxChoiceError } from '../../../../src/main/services/email-mcp/mailboxes'
+import { ImapClient } from '../../../../src/main/services/email-mcp/imap-client'
 import { formatMessageId, parseMessageId } from '../../../../src/main/services/email-mcp/message-id'
 import { createEmailMcpServer } from '../../../../src/main/services/email-mcp'
 import type { EmailChannelConfig } from '../../../../src/shared/types/notification-channels'
@@ -38,10 +42,29 @@ function source(accounts: EmailAccount[]): EmailAccountSource & { accounts: Emai
 }
 
 describe('message ids', () => {
-  it('name the mailbox, the folder and the UID, and read back the same', () => {
-    const ref = { address: 'me@example.com', folder: 'INBOX/Projects/2026', uid: 4021 }
-    expect(formatMessageId(ref)).toBe('me@example.com/INBOX/Projects/2026/4021')
-    expect(parseMessageId(formatMessageId(ref))).toEqual(ref)
+  it('survive address masking and a new session with reordered mailboxes and changed credentials', async () => {
+    const ref = { address: 'me@example.com', folder: 'INBOX/项目/2026', uid: 4021 }
+    const id = formatMessageId(ref).replace('me@example.com', 'm***@example.com')
+    const mail = new Mailboxes(source([account('other@example.com'), account('ME@example.com', { revision: 'r2' })]))
+    const located = await mail.locate(id)
+    expect(located.mailbox.account.address).toBe('ME@example.com')
+    expect(located.ref).toEqual({ ...ref, address: 'ME@example.com' })
+    expect(id).not.toContain('@')
+  })
+
+  it('reject altered ids and revoked or ambiguous mailboxes, even after using a cached connection', async () => {
+    const ref = { address: 'me@example.com', folder: 'Projects/owner@example.com', uid: 4021 }
+    const id = formatMessageId(ref)
+    const accounts = source([account(ref.address)])
+    const mail = new Mailboxes(accounts)
+    expect((await mail.locate(id)).ref).toEqual(ref)
+    expect(id).not.toContain('@')
+    await expect(mail.locate(id + '1')).rejects.toThrow('List or search again')
+    accounts.accounts.push(account('ME@example.com'))
+    await expect(mail.locate(id)).rejects.toThrow('List or search again')
+    accounts.accounts = [account('other@example.com')]
+    await expect(mail.locate(id)).rejects.toThrow('List or search again')
+    await expect(mail.locate('m***@example.com/INBOX/4021')).rejects.toThrow('List or search again')
   })
 
   it('refuse a bare UID or anything that does not name a mailbox', () => {
@@ -52,8 +75,14 @@ describe('message ids', () => {
     expect(parseMessageId('me@example.com/INBOX/abc')).toBeNull()
   })
 
-  it('also name a mailbox the settings hold by its bare name', () => {
-    expect(parseMessageId('zhangsan/INBOX/7')).toEqual({ address: 'zhangsan', folder: 'INBOX', uid: 7 })
+  it('keep legacy bare account names distinct from ids with an invalid version, folder or UID', async () => {
+    const mail = new Mailboxes(source([account('zhangsan')]))
+    const ref = { address: 'zhangsan', folder: 'INBOX/Work', uid: 7 }
+    expect((await mail.locate('zhangsan/INBOX/Work/7')).ref).toEqual(ref)
+    expect((await mail.locate(formatMessageId(ref))).ref).toEqual(ref)
+    for (const invalid of ['m2.0123456789abcdef.SU5CT1g.7', 'm1.0123456789abcdef._w.7', 'm1.0123456789abcdef.SU5CT1g.4294967296']) {
+      expect(parseMessageId(invalid)).toBeNull()
+    }
   })
 })
 
@@ -101,11 +130,16 @@ describe('choosing a mailbox', () => {
 
   it('groups several ids by mailbox and folder', async () => {
     const mail = new Mailboxes(source([account('me@qq.com'), account('me@work.example')]))
-    const groups = await mail.locateMany(['me@qq.com/INBOX/1', 'me@work.example/INBOX/2', 'me@qq.com/INBOX/3', 'me@qq.com/Sent/4'])
+    const groups = await mail.locateMany([
+      'me@qq.com/INBOX/1',
+      formatMessageId({ address: 'me@work.example', folder: 'INBOX', uid: 1 }),
+      formatMessageId({ address: 'me@qq.com', folder: 'INBOX', uid: 3 }),
+      formatMessageId({ address: 'me@qq.com', folder: 'Sent', uid: 1 }),
+    ])
     expect(groups.map(group => [group.mailbox.account.address, group.folder, group.uids])).toEqual([
       ['me@qq.com', 'INBOX', [1, 3]],
-      ['me@work.example', 'INBOX', [2]],
-      ['me@qq.com', 'Sent', [4]],
+      ['me@work.example', 'INBOX', [1]],
+      ['me@qq.com', 'Sent', [1]],
     ])
   })
 
@@ -162,6 +196,29 @@ describe('the email tools', () => {
   it('come with the calendar tools only when some mailbox has a calendar', () => {
     expect(toolsOf([]).map(tool => tool.name)).toEqual([...EMAIL_TOOLS, 'calendar_list', 'calendar_create', 'calendar_delete'])
     expect(toolsOf([], false).map(tool => tool.name)).toEqual(EMAIL_TOOLS)
+  })
+
+  it.each(['email_reply', 'email_forward'])('%s uses the original mailbox, and stops if it is revoked', async name => {
+    const ref = { address: 'me@work.example', folder: 'Projects/Work', uid: 7 }
+    const accounts = [account('me@example.com'), account(ref.address)]
+    const tool = toolsOf(accounts).find(item => item.name === name)!
+    const input = { email_id: formatMessageId(ref), body: 'Noted', to: 'recipient@example.com' }
+    const raw = vi.spyOn(ImapClient.prototype, 'getRawMessage').mockResolvedValue({
+      envelope: { from: [{ address: 'sender@example.com' }], subject: 'Review' },
+      source: Buffer.from('Subject: Review\r\n\r\nHello'),
+    })
+    sendMail.mockClear()
+    try {
+      expect((await tool.handler(input)).isError).toBeFalsy()
+      expect(raw).toHaveBeenCalledWith(ref)
+      expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({
+        from: expect.stringContaining(`<${ref.address}>`), to: name === 'email_reply' ? 'sender@example.com' : input.to,
+      }))
+      accounts.pop()
+      expect((await tool.handler(input)).isError).toBe(true)
+      expect(raw).toHaveBeenCalledTimes(1)
+      expect(sendMail).toHaveBeenCalledTimes(1)
+    } finally { raw.mockRestore() }
   })
 
   it('refuse to send from one of several mailboxes nobody named', async () => {

@@ -3,6 +3,7 @@
 import { orderSemver } from '../../../shared/semver'
 import { EXTERNAL_VERSION, toolBlock, type CliToolState } from './state'
 import type { PackagePreview } from './importer'
+import { presetRestore } from './lifecycle'
 import type { CliToolSkillSummary } from './skills'
 import type {
   CliDeliveryFailureView,
@@ -43,7 +44,6 @@ export function buildToolViews(
         ...(record.auth ? { auth: record.auth } : {}),
         ...(record.withdrawn ? { withdrawn: true } : {}),
         inUse: tool.current !== version && !!record.dir && launched.has(record.dir),
-        removable: tool.current !== version && record.source !== 'preset' && !(record.source === 'catalog' && tool.autoInstall),
         ...(record.external
           ? {
               external: {
@@ -65,8 +65,8 @@ export function buildToolViews(
       disabled: tool.disabled === true,
       revoked: tool.revoked,
       delisted: tool.delisted === true,
-      ...(tool.catalogUpdate ? { catalogUpdate: tool.catalogUpdate } : {}),
       hasPreset: Object.values(tool.versions).some(v => v.source === 'preset'),
+      presetRestore: presetRestore(id, tool),
       adminManaged: tool.autoInstall === true,
       commands: current?.commands.map(c => c.name) ?? [],
       ...(skills[id] ? { skill: { ...skills[id] } } : {}),

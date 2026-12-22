@@ -12,7 +12,7 @@
  */
 
 import { lazy, Suspense, useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, memo } from 'react'
-import { useAppRemindersStore, useConversationReminders } from '../../stores/app-reminders.store'
+import { useAppRemindersStore, useReminderCount } from '../../stores/app-reminders.store'
 import { createPortal } from 'react-dom'
 import { useShallow } from 'zustand/react/shallow'
 import { Plus } from '../icons/ToolIcons'
@@ -99,7 +99,7 @@ function hoverCardFor(
   status: TaskStatus,
 ): RowHoverCard {
   if (row.type === 'dh-item') {
-    const reminders = (useAppRemindersStore.getState().byApp[row.row.appId] ?? []).filter(reminder => reminder.conversationId === row.row.id && reminder.nextAt !== null).length
+    const reminders = useAppRemindersStore.getState().counts[row.row.appId]?.[row.row.id] ?? 0
     return {
       label: appChatSessionLabel(row.row, t),
       ...(reminders ? { checks: t('Reminders: {{n}}', { n: reminders }) } : {}),
@@ -439,7 +439,7 @@ const AppChatItemRow = memo(function AppChatItemRow({ row, standalone, status, a
 }) {
   const { t } = useTranslation()
   const sessionLabel = appChatSessionLabel(row, t)
-  const reminders = useConversationReminders(row.uninstalled ? null : row.appId, row.id).length
+  const reminders = useReminderCount(row.uninstalled ? null : row.appId, row.id)
   return (
     <div
       onClick={() => !edit && !row.uninstalled && onSelect(row)}

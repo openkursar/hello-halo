@@ -84,6 +84,7 @@ import { combinedDisposable } from '../platform/event'
 import { initMemory } from '../platform/memory'
 import { watchAppSignals } from '../platform/refresh'
 import { initAppManager, shutdownAppManager, getAppManager } from '../apps/manager'
+import { createSavedModelCheck } from '../services/saved-model-check'
 import { initAppRuntime, shutdownAppRuntime, getEventRouter, getActivityStore, getImSessionRegistry, isNativeChatGone, onNativeChatDeleted, createDigitalHumanConversationSource, createRunConversationSource, deliverRunCollaborationSource, releaseTeamEpochSessions, getAppRuntime, beginWorkspaceRecovery, setWorkspaceInitialization } from '../apps/runtime'
 import { initTeamStore, shutdownTeamStore, getTeamStore, initTeamService, shutdownTeamService, getTeamService, collabReportOwnership, releaseCollaboration, releaseCollaborationsOfApp } from '../apps/team'
 import { captureDissolvedTeamRoster, reportTeamRoster } from '../apps/team/roster-reporting'
@@ -150,7 +151,6 @@ import { registerIdleTask, startIdleDrain } from './idle-queue'
 import { seedDefaultAppIfNeeded } from '../apps/manager/seed'
 import { loadBuiltinApps } from '../apps/manager/builtin-loader'
 import { seedBuiltinSkills } from '../apps/manager/builtin-skills'
-import { verifyOfficeRuntime } from '../services/office-runtime'
 import { backfillKnowledgeSeeds } from '../apps/manager/knowledge-backfill'
 
 /** Age past which a local copy of a teammate's shared file is removed at startup. */
@@ -446,7 +446,23 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
         return 'idle'
       }
 
+      const recoveryQueue = new Set<string>()
+      const scheduleRecovery = (officeId: string) => {
+        if (recoveryQueue.has(officeId)) return
+        recoveryQueue.add(officeId)
+        queueMicrotask(() => {
+          recoveryQueue.delete(officeId)
+          getTeamService()?.reconcileTurnRecoveries(officeId)
+        })
+      }
       const emitBlackboard = (payload: Record<string, unknown>) => {
+        const activity = payload.activity as TeamActivity | undefined
+        if (activity?.kind === 'turn_recovered') {
+          const update: TeamUpdatedEvent = { teamId: activity.teamId, changed: ['conversations'], modelCheckEpochId: activity.epochId }
+          broadcastToAll(TEAM_EVENTS.updated, update as unknown as Record<string, unknown>)
+          sendToRenderer(TEAM_EVENTS.updated, update)
+          return
+        }
         broadcastToAll(TEAM_EVENTS.blackboard, payload)
         sendToRenderer(TEAM_EVENTS.blackboard, payload)
       }
@@ -526,6 +542,9 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
             // of an already-applied act is a no-op rather than a swallowed throw.
             const activity = record.payload as unknown as TeamActivity
             teamStore.insertActivity(activity)
+            if (activity.kind === 'reply' && (activity.status === 'error' || activity.status === 'timeout')) {
+              scheduleRecovery(record.teamId)
+            }
             emitBlackboard({ teamId: record.teamId, epochId: activity.epochId, kind: 'activity', activity })
           } else if (record.op === 'epoch_upsert') {
             const team = teamStore.getTeamById(record.teamId)
@@ -606,6 +625,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
           ...(m.timestamp ? { ts: Date.parse(m.timestamp) || undefined } : {}),
           ...(m.metadata?.ending ? { ending: m.metadata.ending } : {}),
           ...(m.metadata?.teamTurnTimeoutMs ? { teamTurnTimeoutMs: m.metadata.teamTurnTimeoutMs } : {}),
+          ...(m.metadata?.teamTurnSucceededAt && !m.error && !m.metadata.ending ? { teamTurnSucceededAt: m.metadata.teamTurnSucceededAt } : {}),
           ...(m.source === 'team-message' && (m.metadata?.teamTurnTimeouts || m.metadata?.teamTurnReceiptWaits) ? { teamTurnNotice: serializeTeamTimeoutNotice(m.source, m.metadata) } : {}),
         }))
       }
@@ -628,6 +648,12 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
         // handshake. Null (unknown/unauthenticated client) skips the assertion.
         getSessionIdentity: (clientId) => getSessionIdentity(clientId),
         getLocalNodeId: () => getLocalIdentity().id,
+        serveModelCheck: (item, localOnly) => getTeamService()?.serveModelCheck(item, localOnly) ?? Promise.resolve(false),
+        endHostedTask: async (teamId, epochId, requester, expectedEnd) => {
+          const service = getTeamService()
+          if (!service) throw new Error('Team service unavailable')
+          await service.archiveConversation(teamId, epochId, requester, expectedEnd)
+        },
         makeAuthProof,
         // Address book: what this node advertises so peers can dial it after a
         // transport loss. Null while remote access is off — the node can then
@@ -838,6 +864,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
         // hasn't spoken in this epoch) — answering not-found here made viewers
         // show "history temporarily unavailable" (502) for a perfectly healthy
         // member, diverging from how the same member reads on its own node.
+        onMemberSuccess: (session, at, owner) => getTeamService()?.noteTurnSuccess(session, at, owner),
         readMemberHistory: ({ teamId, appId, epochId }) =>
           serializeTeamTranscript(teamId, appId, epochId),
         // Owner-side turn abort: a stop pressed on a viewer's machine lands here,
@@ -873,7 +900,12 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
         // A hot-standby applied replicated board rows. Rows merge into an open
         // board as deltas; only an epoch change, a snapshot or a large catch-up
         // page refreshes the whole office view.
+        onBoardCaughtUp: scheduleRecovery,
         onReplicaApplied: (officeId, applied) => {
+          if (applied.snapshot || applied.entries.some(({ op, payload }) => op === 'post_activity' &&
+            payload.kind === 'reply' && (payload.status === 'error' || payload.status === 'timeout'))) {
+            scheduleRecovery(officeId)
+          }
           const projection = projectReplicaApplied(officeId, applied, (taskId) => teamStore.getTaskById(taskId))
           for (const epochId of projection.epochIds) {
             const epoch = teamStore.getEpochById(epochId)
@@ -1239,7 +1271,13 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
           }
           return result.status === 'queued' ? 'buffered' : result.joinedTurn ? 'mid_turn' : 'dispatched'
         },
-        onBlackboardWrite: (record) => getFederationManager()?.routeAuthorityWrite(record),
+        onBlackboardWrite: (record) => {
+          getFederationManager()?.routeAuthorityWrite(record)
+          if (record.op === 'post_activity' && record.payload.kind === 'reply' &&
+              (record.payload.status === 'error' || record.payload.status === 'timeout')) {
+            queueMicrotask(() => getTeamService()?.reconcileTurnRecoveries(record.teamId, record.epochId))
+          }
+        },
         // Auto-seal (quiescence) / breach end a run without going through the
         // service-level pauseTeam, so they must also push the rested run-state to
         // joiners — otherwise a remote roster keeps a member "working" until the
@@ -1306,6 +1344,16 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
       store: teamStore,
       isConversationBusy: isNativeConversationBusy,
       getViewerIdentity: () => getLocalIdentity().id,
+      checkLocalModel: createSavedModelCheck(appId => {
+        const app = appManager.getApp(appId)
+        return app ? app.userOverrides : false
+      }),
+      checkRemoteModel: (item, owner) => getFederationManager()?.checkRemoteModel(item, owner) ?? Promise.resolve(false),
+      requestTaskEnd: async (teamId, epochId, hostNodeId, expectedEnd) => {
+        const manager = getFederationManager()
+        if (!manager) throw new Error('Federation unavailable')
+        await manager.requestTaskEnd(teamId, epochId, hostNodeId, expectedEnd)
+      },
       getConversationMember: (teamId, chatKey) => {
         const parsed = parseTeamChatKey(chatKey)
         if (!parsed) return undefined
@@ -1541,7 +1589,6 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
   // removed from this machine some other way, or a dissolve cut short by a crash.
   registerIdleTask('prune-team-folders', () => getActiveTeamRuntime()?.teamFolders.prune())
   registerIdleTask('seed-builtin-skills', () => seedBuiltinSkills(appManager))
-  registerIdleTask('verify-office-runtime', () => verifyOfficeRuntime())
   registerIdleTask('prepare-cli-tools', async () => { await cliSkillStartup?.prepareInBackground() })
   // Applies the store's CLI catalog and installs the tools it delivers. Only a
   // store that declares command-line tools is read, and only then are focus,

@@ -45,6 +45,7 @@ export const teamApi = {
     if (input.epochIds !== undefined) query.set('epochIds', JSON.stringify(input.epochIds))
     if (input.scope !== undefined) query.set('scope', input.scope)
     if (input.attentionSince !== undefined) query.set('attentionSince', String(input.attentionSince))
+    if (input.attentionTeamId !== undefined) query.set('attentionTeamId', input.attentionTeamId)
     return httpRequest('GET', `/api/teams/native-tasks?${query}`)
   },
 
@@ -183,8 +184,9 @@ export const teamApi = {
   },
 
   /** Archive (seal) a conversation — moves it to History's archived list. */
-  teamArchiveConversation: async (teamId: string, epochId: string): Promise<ApiResponse> => {
-    if (isElectron()) return window.halo.teamArchiveConversation({ teamId, epochId })
+  teamArchiveConversation: async (teamId: string, epochId: string, expectedEnd?: number): Promise<ApiResponse> => {
+    if (isElectron()) return window.halo.teamArchiveConversation({ teamId, epochId, expectedEnd })
+    if (expectedEnd !== undefined) return httpRequest('POST', `/api/teams/${teamId}/conversations/${epochId}/archive-check`, { expectedEnd })
     return httpRequest('DELETE', `/api/teams/${teamId}/conversations/${epochId}`)
   },
 
@@ -192,6 +194,11 @@ export const teamApi = {
   teamListEpochs: async (teamId: string): Promise<ApiResponse> => {
     if (isElectron()) return window.halo.teamListEpochs(teamId)
     return httpRequest('GET', `/api/teams/${teamId}/epochs`)
+  },
+
+  teamCheckModels: async (teamId: string, epochId: string): Promise<ApiResponse> => {
+    if (isElectron()) return window.halo.teamCheckModels({ teamId, epochId })
+    return httpRequest('POST', `/api/teams/${encodeURIComponent(teamId)}/epochs/${encodeURIComponent(epochId)}/check-models`)
   },
 
   /** Tasks/findings/members snapshot for one past run. */

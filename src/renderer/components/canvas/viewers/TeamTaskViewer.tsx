@@ -16,7 +16,9 @@ export function TeamTaskViewer({ tab }: { tab: TabState }) {
   tabId.current = tab.id
   const target = tab.teamTask
   const teamId = target?.teamId
-  useEffect(() => (teamId ? useTeamStore.getState().retainTeamView(teamId) : undefined), [teamId])
+  const epochId = target?.epochId
+  useEffect(() => teamId ? useTeamStore.getState().retainTeamView(teamId, 'task') : undefined, [teamId])
+  useEffect(() => teamId && epochId ? useTeamStore.getState().retainTask(teamId, epochId) : undefined, [teamId, epochId])
   const detail = useTeamStore(state => (teamId ? state.views[teamId]?.detail ?? null : null))
   const loading = useTeamStore(state => (teamId ? state.views[teamId]?.isLoadingDetail ?? true : false))
   const error = useTeamStore(state => (teamId ? state.views[teamId]?.error ?? null : null))

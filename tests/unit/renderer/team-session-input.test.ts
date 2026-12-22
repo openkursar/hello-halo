@@ -27,6 +27,13 @@ describe('local team session supplements', () => {
     expect(fallback).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps the response loss distinct when the turn ended just before injection', async () => {
+    inject.mockResolvedValue({ success: true, data: { delivered: false } })
+    const fallback = vi.fn(async () => ({ unconfirmed: true }))
+    expect(await injectTeamSessionMessage(input, fallback)).toEqual({ unconfirmed: true })
+    expect(fallback).toHaveBeenCalledTimes(1)
+  })
+
   it('returns the draft when the owner stopped without restarting the work', async () => {
     inject.mockResolvedValue({ success: true, data: { delivered: false, stopped: true } })
     const fallback = vi.fn(async () => true)
@@ -48,6 +55,15 @@ describe('local team session supplements', () => {
     const fallback = vi.fn(async () => true)
     expect(await injectTeamSessionMessage(input, fallback)).toBe(true)
     expect(fallback).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([true, false])('does not send a follow-up to another server (afterTurn: %s)', async afterTurn => {
+    inject.mockResolvedValue({ success: true, data: { delivered: false, afterTurn } })
+    const fallback = vi.fn(async () => true)
+    const behind = vi.fn(async () => true)
+    expect(await injectTeamSessionMessage(input, fallback, behind, () => false)).toBe(false)
+    expect(fallback).not.toHaveBeenCalled()
+    expect(behind).not.toHaveBeenCalled()
   })
 
   it('keeps an authority refusal visible instead of falling back to a new privileged turn', async () => {

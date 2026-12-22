@@ -287,6 +287,8 @@ export interface TeamRuntime {
   maybeAutoNameConversation(teamId: string, epochId: string, fromHuman: boolean, message: string): string | undefined
   /** A turn is entering this epoch: stamp its activity, and wake it if hibernated. */
   noteEpochTurn(teamId: string, epochId: string, fromHuman?: boolean, options?: { ambient?: boolean; outsider?: boolean }): boolean
+  /** Record an accepted addition without waking or reopening the task. */
+  noteLiveHumanInput(teamId: string, epochId: string): void
   /** Release a deleting scope's local resources without changing its business history; caller closes descendants first. */
   closeEpochResources(teamId: string, epochId: string): Promise<void>
   /** Tear down a replicated closed task locally without publishing another epoch. */
@@ -524,6 +526,16 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     reservationTtlMs: (deps.turnTimeoutMs ?? TEAM_DEFAULT_TURN_TIMEOUT_MS) * 2,
   })
 
+  function rememberFailedTurn({ teamId, epochId, appId, correlationId, fate }: NoteTurnEndedInput) {
+    if (!correlationId || (fate.kind !== 'timeout' && fate.kind !== 'error') || (fate.kind === 'error' && fate.receiptWaitMs)) return
+    try {
+      const member = store.getMember(teamId, appId, epochId)
+      if (member && !isRemoteMember(member)) store.recordLocalTurnFailure(teamId, epochId, appId, correlationId)
+    } catch (error) {
+      console.warn(`[TeamRecovery] Could not link local failure team=${teamId} epoch=${epochId} member=${appId}`, error)
+    }
+  }
+
   const turnReport = createTurnReport({ store, bus,
     requestAllowed: requestId => getTeamService()?.participants.requestAllowed(requestId) ?? true,
     onPendingSettled: (teamId, epochId) => orchestration?.notePendingWorkChanged(teamId, epochId),
@@ -555,7 +567,10 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     getMemberDescription: deps.getMemberDescription,
     teamFolders,
     renderDigest: (teamId, epochId, viewerAppId) => digest.render({ teamId, epochId, viewerAppId }),
-    noteTurnEnded: (input) => turnReport.noteTurnEnded(input),
+    noteTurnEnded: (input) => {
+      rememberFailedTurn(input)
+      turnReport.noteTurnEnded(input)
+    },
     // A 'stopped' epoch (pause) is reopenable — noteEpochTurn wakes it back up
     // on the next message — so its periodic checks must survive the seal.
     // Every other end reason (completed/ended/timeout/error) ends the run: a person's
@@ -613,7 +628,7 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
   const blackboard: Blackboard = {
     ...routedBlackboard,
     postActivity: (input) => {
-      turnReport.noteAct(input)
+      if (input.kind !== 'turn_recovered') turnReport.noteAct(input)
       return routedBlackboard.postActivity(input)
     },
   }
@@ -700,6 +715,7 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
       },
     })),
     noteMemberTurnEnded: (params, options) => {
+      rememberFailedTurn(params)
       orchestration!.noteMemberTurnEnded(params)
       if (options?.report !== false) turnReport.noteTurnEnded(params)
       taskEndNotice?.noteTurnEnded(params)
@@ -717,6 +733,7 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     maybeAutoNameConversation: (teamId, epochId, fromHuman, message) =>
       orchestration!.maybeAutoNameConversation(teamId, epochId, fromHuman, message),
     noteEpochTurn: (teamId, epochId, fromHuman, options) => orchestration!.noteEpochTurn(teamId, epochId, fromHuman, options),
+    noteLiveHumanInput: (teamId, epochId) => orchestration!.noteLiveHumanInput(teamId, epochId),
     closeEpochResources: async (teamId, epochId) => {
       store.recipientFences.clearEpoch(teamId, epochId)
       checks?.clearEpoch(teamId, epochId, { replicate: false })
@@ -738,10 +755,8 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
       deps.onEpochSealed?.(teamId, epochId)
     },
     sealEpoch: (teamId, reason, summary) => orchestration!.sealEpoch(teamId, reason, summary),
-    sealConversationEpoch: async (teamId, epochId, reason, summary) => {
-      if (reason === 'completed' || reason === 'ended' || reason === 'cleared') deps.onTaskClosed?.(teamId, epochId)
-      await orchestration!.sealConversationEpoch(teamId, epochId, reason, summary)
-    },
+    sealConversationEpoch: (teamId, epochId, reason, summary) =>
+      orchestration!.sealConversationEpoch(teamId, epochId, reason, summary),
     captureReport: (correlationId, outcome) => orchestration!.captureReport(correlationId, outcome),
     buildPromptContext: (teamId, selfAppId, epochId) =>
       orchestration!.buildPromptContext(teamId, selfAppId, epochId),

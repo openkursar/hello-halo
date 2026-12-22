@@ -129,8 +129,8 @@ scenarios:
     expected:
       - en: After the notice, the recipient shows the attributed message and nothing after it, with no error; reopening keeps it so, and its model was asked once.
         zh: 来件之后，接收方只显示带来源的消息，其后无回复、无报错；重开后依旧，接收方模型只被请求一次。
-      - en: After the person's own message, the empty answer is reported as before.
-        zh: 人自己发消息后，空回答仍照旧提示。
+      - en: After the person's own message, the chat reports that no answer was produced and offers to continue, without claiming the response was interrupted.
+        zh: 人自己发消息后，界面说明没有生成回答，可以继续对话，不误报为响应中断。
     notes:
-      en: Only the model endpoint is scripted, behind the real OpenAI-compatible router, which repairs an empty reply with blank text as it does for GPT models. Digital-human chats do not accept a quiet end yet, so this covers space conversations only.
-      zh: 仅替换模型端点，经过真实的 OpenAI 兼容转发层；它像对 GPT 模型那样用空白文字修补空回复。数字人对话尚未接受安静结束，本场景只覆盖空间对话。
+      en: Only the model endpoint is scripted, behind the real OpenAI-compatible router. This covers space conversations, not digital-human chats.
+      zh: 仅替换模型端点，经过真实的 OpenAI 兼容转发层。本场景只覆盖空间对话，不覆盖数字人对话。

@@ -213,6 +213,8 @@ export type ReplyEnding = 'stopped' | 'interrupted' | 'step-limit'
 export interface TranscriptMessageMetadata extends TranscriptProvenanceMetadata {
   /** Set on a reply whose turn ended before its answer was done (assistant replies only). */
   ending?: ReplyEnding
+  /** Owner-recorded successful result, never inferred from a partial reply. */
+  teamTurnSucceededAt?: number
   /** The enforced deadline for this reply, only when the team timer actually expired. */
   teamTurnTimeoutMs?: number
   /** Source input settings inherited by automatic continuations, including explicit off. */

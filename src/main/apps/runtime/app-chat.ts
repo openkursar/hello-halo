@@ -203,7 +203,7 @@ import { getPendingConversationInputIds } from '../../services/conversation-inte
 import { holdConversationAfterStop } from '../../services/conversation-interop'
 import { getKnowledgeReadDirsForApp } from '../../services/tlon'
 import { getImStreamHandle, clearImStreamHandle } from './im-stream-registry'
-import { createAppChatDelivery, isPersonRequest, reportAdmittedCommunication } from './app-chat-delivery'
+import { createAppChatDelivery, createChatInputReceipts, isPersonRequest, reportAdmittedCommunication, trackChatInput } from './app-chat-delivery'
 import { awaitWorkspaceDrain, pendingWorkspaceChange, pendingWorkspaceRecovery } from './workspace-admission'
 
 /** Why a turn into a closed task was refused, in the words the person reads. */
@@ -268,6 +268,10 @@ export interface AppChatRequest {
   teamInputAuthor?: import('../../../shared/types/transcript').TeamInputAuthor
   /** Reports mailbox admission, independently of the model turn's eventual result. */
   onAdmitted?: (disposition: import('../../platform/turn-gate').DeliverDisposition) => void
+  /** A client waiting for this input needs its outcome independently of the model reply. */
+  trackInput?: boolean
+  onInputRecorded?: (correlationId: string) => void
+  onWithdrawn?: () => void
   /** App ID */
   appId: string
   /** Space ID (where the App is installed) */
@@ -314,6 +318,7 @@ export interface AppChatRequest {
    * written, possibly nothing.
    */
   onReply?: (finalContent: string, ending?: AppChatTurnEnding) => boolean | void
+  replyOnEmpty?: boolean
   /**
    * The final response text for a caller that needs the answer but delivers it
    * nowhere. Unlike `onReply`, it fires even when this message joined a turn
@@ -584,12 +589,40 @@ interface ChatTurnContext {
 
 let chatDelivery: ReturnType<typeof createAppChatDelivery> | undefined
 
+let remoteReceipts: ReturnType<typeof createChatInputReceipts> | undefined
+
+/** Look up a final outcome for an authorized remote conversation. */
+export function readRemoteChatInputReceipt(key: import('../../../shared/apps/app-types').AppChatInputKey) {
+  return remoteReceipts?.read(key)
+}
+
+export function remoteChatInputStatus(key: import('../../../shared/apps/app-types').AppChatInputKey) {
+  if (remoteReceipts?.isPending(key)) return 'pending'
+  return readRemoteChatInputReceipt(key)?.status ?? 'unconfirmed'
+}
+
 export function disposeAppChatDelivery(): void {
   chatDelivery?.dispose()
   chatDelivery = undefined
+  remoteReceipts = undefined
 }
 
 export function sendAppChatMessage(request: AppChatRequest): Promise<void> {
+  if (request.trackInput && request.teamContext && request.conversationId) {
+    const receipts = request.clientChannel === 'desktop' ? undefined : (remoteReceipts ??= createChatInputReceipts())
+    receipts?.begin(request.conversationId, request.teamContext.correlationId)
+    return trackChatInput(request, submitAppChatMessage, receipt => {
+      if (!receipts) sendToRenderer('app:chat-receipt', receipt)
+      else {
+        receipts.remember(receipt)
+        broadcastToAll('app:chat-receipt', receipt)
+      }
+    })
+  }
+  return submitAppChatMessage(request)
+}
+
+function submitAppChatMessage(request: AppChatRequest): Promise<void> {
   const changing = pendingWorkspaceRecovery() ?? pendingWorkspaceChange(request.appId)
   if (changing) {
     const start = request.turnStart
@@ -604,7 +637,7 @@ export function sendAppChatMessage(request: AppChatRequest): Promise<void> {
       emitAgentEvent('agent:complete', request.spaceId, conversationId, { type: 'complete', duration: 0 })
       return Promise.resolve()
     }
-    return afterWorkspaceMaintenance(request, changing, sendAppChatMessage)
+    return afterWorkspaceMaintenance(request, changing, submitAppChatMessage)
   }
   try { assertCollaborationDelivery(request) } catch (error) { return Promise.reject(error) }
   const human = request.humanInput === true || ((!request.teamContext || request.teamContext.personalChat || (request.teamContext.kind ?? 'human_message') === 'human_message')
@@ -1668,19 +1701,23 @@ async function runAppChatTurn(
     if (userMessageRecorded) return
     userMessageRecorded = true
     if (request.inputRecorded) return
+    const recorded = (record: TranscriptMessage, correlationId?: string) => {
+      userRecords.push(record)
+      if (request.onInputRecorded && correlationId && sink.getRecordedInputIds([record])[0]) request.onInputRecorded(correlationId)
+    }
     if (request.recordedMessages) {
       for (const original of request.recordedMessages) {
-        userRecords.push(sink.writeUserMessage(original.content, original.images, original.teamOrigin, original.provenance, original.references))
+        recorded(sink.writeUserMessage(original.content, original.images, original.teamOrigin, original.provenance, original.references), original.teamOrigin?.correlationId)
       }
       return
     }
-    userRecords.push(sink.writeUserMessage(
+    recorded(sink.writeUserMessage(
       request.recorded?.content ?? message,
       images,
       teamContext ? { kind: teamContext.kind ?? 'human_message', correlationId: teamContext.correlationId, author: request.teamInputAuthor } : undefined,
       request.recorded?.provenance,
       request.references
-    ))
+    ), teamContext?.correlationId)
   }
   // Held back on its way by a person's stop: its sender decides what becomes of
   // it; a person's own words with nobody to tell stay in the record, marked.
@@ -1889,7 +1926,11 @@ async function runAppChatTurn(
     // round, not the start, is what holds the conversation.
     round = sink.beginRound({
       onProgress, onWorkProgress: request.onWorkProgress, onMessageAccepted, onResult: request.onResult,
+      onTeamTurnSucceeded: startedTeamSession ? at => getTeamService()?.recordTurnSuccess(
+        startedTeamSession, at, sink.getRecordedInputIds(userRecords)[0] ?? teamContext?.correlationId
+      ) : undefined,
       readTeamTurnTimeoutMs: request.readTeamTurnTimeoutMs,
+      replyOnEmpty: request.replyOnEmpty,
       onReply: (content, ending) => {
         finalReply = content
         // Answered with what was written, but its team hears of a failure.
@@ -2337,7 +2378,12 @@ export function readTeamMemberMessages(appId: string, teamId: string, epochId: s
   const spacePath = chatRecordPath(appId, conversationId, getSpace(spaceId)?.path ?? '')
   if (!spacePath) return []
   const runId = deriveRunId(conversationId, appId)
-  return from === undefined ? readSessionMessages(spacePath, appId, runId) : readSessionMessagesFrom(spacePath, appId, runId, from)
+  const messages = from === undefined ? readSessionMessages(spacePath, appId, runId) : readSessionMessagesFrom(spacePath, appId, runId, from)
+  const last = messages[messages.length - 1]
+  if (last?.role === 'assistant' && last.metadata?.teamTurnSucceededAt && !last.error && !last.metadata.ending && !last.metadata.teamTurnTimeoutMs) {
+    getTeamService()?.noteTurnSuccess({ teamId, epochId, appId }, last.metadata.teamTurnSucceededAt)
+  }
+  return messages
 }
 
 /**

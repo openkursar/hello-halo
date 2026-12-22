@@ -19,6 +19,9 @@ promises:
   cancel:
     en: Cancellation prevents a pending reminder from being delivered.
     zh: 取消会阻止未投递提醒。
+  history:
+    en: A reminder reply never hides what I added or whether the work stopped.
+    zh: 提醒触发的回复不会隐藏我追加的内容及停止状态。
   active:
     en: A compatible reminder can join active work at the normal next-step boundary.
     zh: 权限兼容提醒可在正常下一步边界加入活动任务。
@@ -48,6 +51,25 @@ scenarios:
     expected:
       - en: The reminder reaches only that conversation with current valid authority.
         zh: 提醒仅送达该对话，并使用当前有效权限。
+  - id: automation.reminders.mixed-history
+    title:
+      en: Reopen a reminder turn with an unhandled addition
+      zh: 重新打开含未处理追加消息的提醒对话
+    verifies: [history]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    preconditions:
+      - en: A saved reminder turn contains tool use and an addition with an image that a stop left unhandled.
+        zh: 已保存的提醒轮次包含工具调用和停止时未处理的图文追加消息。
+    steps:
+      - en: Restart Halo and open the original conversation at desktop and phone widths.
+        zh: 重启 Halo，在桌面和手机宽度打开原对话。
+    expected:
+      - en: The addition, image chip and stop note are visible without expanding the reminder.
+        zh: 不展开提醒也能看到追加文字、图片标签和停止提示。
   - id: automation.reminders.cancel
     title:
       en: Cancel a pending reminder

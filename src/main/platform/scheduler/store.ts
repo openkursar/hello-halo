@@ -273,6 +273,10 @@ export class SchedulerStore {
     const conditions: string[] = []
     const params: Record<string, unknown> = {}
 
+    if (filter?.kind !== undefined) {
+      conditions.push('kind = @kind')
+      params.kind = filter.kind
+    }
     if (filter?.status) {
       conditions.push('status = @status')
       params.status = filter.status

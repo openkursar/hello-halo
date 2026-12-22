@@ -12,14 +12,16 @@ organization sign-in brings; this module never imports either.
 - One mailbox is used without naming it; with several, a tool that writes
   (send) refuses until the model names one by address, and reading tools take
   an optional `account`.
-- A message id carries its mailbox and folder: `<address>/<folder>/<uid>`
-  (message-id.ts). That is what lets a reply or forward go out from the mailbox
-  the original is in, and lets read/move/mark/delete work without a `folder`
-  parameter. The parser splits at the first and the last `/`, so a folder name
-  with `/` is safe; an id only acts on a mailbox the current caller lists.
-  Older bare UIDs (`10841`) are refused with "list again", which the model
-  recovers from on its own. Single-mailbox users therefore saw the parameters
-  and id format change once; the tool descriptions stayed the same length.
+- Message ids are opaque to the model. `m1.<fingerprint>.<folder>.<uid>`
+  (message-id.ts) survives address masking and session rebuilds. The folder
+  is the exact IMAP name from list/search in base64url; only user-supplied
+  folder choices need alias resolution. The fingerprint is the first 96 bits
+  of SHA-256 over the normalized address, folder and UID. It detects copying
+  errors, not forgery: access comes only from the current caller's list, and
+  exactly one mailbox must match before a message can be read or acted on.
+- Legacy `<address>/<folder>/<uid>` ids, including bare account names and
+  nested folders, still work. Masked or stale addresses never fall back to a
+  different mailbox; the model must list or search again, as for bare UIDs.
 
 ## Calendar
 

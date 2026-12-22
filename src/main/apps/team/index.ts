@@ -41,6 +41,7 @@ export type {
 } from './types'
 
 export type { TeamService, TeamServiceDeps } from './service'
+export type { ModelCheck } from './model-recovery'
 export type { TeamParticipants, ParticipantExecution } from './participants'
 export type { ParticipantService, ParticipantSource, CollaborationCaller, ParticipantMaintenance, ParticipantMaintenanceScope } from './participant-service'
 export { participantName } from './participant-names'
@@ -160,6 +161,9 @@ interface InitTeamServiceDeps {
   getPendingEscalations?: TeamServiceDeps['getPendingEscalations']
   describeChatKey?: TeamServiceDeps['describeChatKey']
   getViewerIdentity?: TeamServiceDeps['getViewerIdentity']
+  checkLocalModel?: TeamServiceDeps['checkLocalModel']
+  checkRemoteModel?: TeamServiceDeps['checkRemoteModel']
+  requestTaskEnd?: TeamServiceDeps['requestTaskEnd']
   getConversationMember?: TeamServiceDeps['getConversationMember']
   isConversationBusy?: TeamServiceDeps['isConversationBusy']
 }
@@ -191,6 +195,9 @@ export function initTeamService(deps: InitTeamServiceDeps): TeamService {
     getPendingEscalations: deps.getPendingEscalations,
     describeChatKey: deps.describeChatKey,
     getViewerIdentity: deps.getViewerIdentity,
+    checkLocalModel: deps.checkLocalModel,
+    checkRemoteModel: deps.checkRemoteModel,
+    requestTaskEnd: deps.requestTaskEnd,
     getConversationMember: deps.getConversationMember,
     isConversationBusy: deps.isConversationBusy,
   })

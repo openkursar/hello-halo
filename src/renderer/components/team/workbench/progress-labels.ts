@@ -52,6 +52,7 @@ export function progressSummaryText(summary: ProgressSummary, outputCount: numbe
     case 'decision': return t('{{count}} waiting for a decision', { count: summary.count })
     case 'working': return t('{{count}} working', { count: summary.count })
     case 'done': return [t('Completed'), ...(outputCount ? [t('{{count}} outputs', { count: outputCount })] : [])].join(' · ')
+    case 'ended': return t('Ended manually')
     case 'idle': return t('Team progress')
   }
 }

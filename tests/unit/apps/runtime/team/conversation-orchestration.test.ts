@@ -10,6 +10,9 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 
 const { broadcastToAll, sendToRenderer } = vi.hoisted(() => ({
   broadcastToAll: vi.fn(),
@@ -21,6 +24,10 @@ vi.mock('../../../../../src/main/foundation/window.service', () => ({ sendToRend
 import { createDatabaseManager } from '../../../../../src/main/platform/store/database-manager'
 import type { DatabaseManager } from '../../../../../src/main/platform/store/types'
 import { TeamStore } from '../../../../../src/main/apps/team/store'
+import { migrations as managerMigrations } from '../../../../../src/main/apps/manager/migrations'
+import { migrations as runtimeMigrations } from '../../../../../src/main/apps/runtime/migrations'
+import { ActivityStore } from '../../../../../src/main/apps/runtime/store'
+import { createTeamService, type TeamServiceDeps } from '../../../../../src/main/apps/team/service'
 import { MIGRATION_NAMESPACE, migrations } from '../../../../../src/main/apps/team/migrations'
 import { createMessageBus } from '../../../../../src/main/apps/runtime/team/message-bus'
 import type { MessageBus } from '../../../../../src/main/apps/runtime/team/message-bus'
@@ -121,6 +128,104 @@ describe('conversation + outcome orchestration', () => {
     expect(orch.noteEpochTurn(TEAM_ID, finished.id, true, { outsider: true })).toBe(true)
   })
 
+  function archiveService(orch: Orchestration) {
+    return createTeamService({ store, getRuntime: () => orch, getViewerIdentity: () => 'host',
+      appManager: {}, spaces: {} } as unknown as TeamServiceDeps)
+  }
+
+  it.each(['children', 'session'])('retries failed %s cleanup through archive without rewriting the end', async stage => {
+    const children = vi.fn(async () => {})
+    const closeSession = vi.fn(async () => {})
+    const closed = vi.fn()
+    const orch = build(undefined, { closeSession, closePrivateCollaborations: children, onTaskClosed: closed })
+    const service = archiveService(orch)
+    const { id } = orch.ensureConversationEpoch(TEAM_ID, nativeConversationChatKey('retry'), 'Title', 'starter')
+    const persist = vi.spyOn(store, 'endEpoch')
+    const failing = stage === 'children' ? children : closeSession
+    failing.mockRejectedValueOnce(new Error('busy'))
+    await expect(service.archiveConversation(TEAM_ID, id, 'starter')).rejects.toThrow()
+    const first = store.getEpochById(id)!
+    expect(first.workItem?.endedBy).toBe('starter')
+    expect(first.endedAt).not.toBeNull()
+    expect(closed).toHaveBeenCalledWith(TEAM_ID, id)
+    const check = () => service.archiveConversation(TEAM_ID, id, 'starter', first.endedAt!)
+    await expect(service.archiveConversation(TEAM_ID, id, 'other', first.endedAt!)).rejects.toThrow('starter')
+    await expect(service.archiveConversation(TEAM_ID, id, 'starter', first.endedAt! + 1)).rejects.toThrow('changed')
+    await Promise.all([check(), service.archiveConversation(TEAM_ID, id)])
+    await check()
+    expect(store.getEpochById(id)).toEqual(first)
+    expect(persist).toHaveBeenCalledTimes(1)
+    expect(children).toHaveBeenCalledTimes(2)
+    expect(closed).toHaveBeenCalledTimes(2)
+    expect(closeSession).toHaveBeenCalledTimes(stage === 'children' ? 2 : 4)
+  })
+
+  it.each(['children', 'session'])('withdraws durable decisions despite %s failure and rechecks after restart', async stage => {
+    const db = dbManager.getAppDatabase()
+    dbManager.runMigrations(db, 'app_manager', managerMigrations)
+    dbManager.runMigrations(db, 'app_runtime', runtimeMigrations)
+    db.prepare(`INSERT INTO installed_apps(id, spec_id, space_id, spec_json, installed_at) VALUES (?, 'spec', ?, '{"type":"automation"}', 1)`).run(LEAD_APP, SPACE)
+    let activity = new ActivityStore(db)
+    function ask(entryId: string, epochId: string) {
+      activity.insertRun({ runId: entryId, appId: LEAD_APP, sessionKey: entryId, status: 'waiting_user', triggerType: 'manual', startedAt: Date.now() })
+      activity.insertEntry({ id: entryId, appId: LEAD_APP, runId: entryId, type: 'escalation', ts: Date.now(),
+        content: { summary: 'Proceed?', teamContext: { teamId: TEAM_ID, epochId } } })
+    }
+    const onTaskClosed = (teamId: string, epochId: string) => activity.closeTaskEscalations(teamId, epochId)
+    const fail = vi.fn(async () => {}).mockRejectedValueOnce(new Error('busy'))
+    const orch = build(undefined, { onTaskClosed, ...(stage === 'children' ? { closePrivateCollaborations: fail } : { closeSession: fail }) })
+    const { id } = orch.ensureConversationEpoch(TEAM_ID, nativeConversationChatKey('restart'), 'Task', 'starter')
+    ask('original', id)
+    ask('other', 'another-task')
+    await expect(archiveService(orch).archiveConversation(TEAM_ID, id, 'starter')).rejects.toThrow()
+    const recorded = store.getEpochById(id)!
+    expect(activity.getEntry('original')?.content.resolution?.reason).toBe('task_closed')
+    expect(() => activity.acceptDecision(LEAD_APP, 'original', { ts: 1, text: 'yes' })).toThrow(/closed/)
+    ask('late', id)
+
+    store = new TeamStore(db)
+    activity = new ActivityStore(db)
+    epochMutations.length = 0
+    const children = vi.fn(async () => {}).mockRejectedValueOnce(new Error('still busy'))
+    const closeSession = vi.fn(async () => {})
+    const restarted = build(undefined, { onTaskClosed, closeSession, closePrivateCollaborations: children })
+    const service = archiveService(restarted)
+    const check = (actor = 'starter') => service.archiveConversation(TEAM_ID, id, actor, recorded.endedAt!)
+    await expect(check('other')).rejects.toThrow('starter')
+    expect(children).not.toHaveBeenCalled()
+    await expect(check()).rejects.toThrow('still busy')
+    expect(activity.getEntry('late')?.content.resolution?.reason).toBe('task_closed')
+    const checks = Promise.all([check(), check()])
+    expect(restarted.noteEpochTurn(TEAM_ID, id, true)).toBe(false)
+    await checks
+    await check()
+    expect(children).toHaveBeenCalledTimes(2)
+    expect(closeSession).toHaveBeenCalledTimes(2)
+    expect(store.getEpochById(id)).toEqual(recorded)
+    expect(epochMutations).toEqual([])
+    expect(restarted.noteEpochTurn(TEAM_ID, id, true)).toBe(true)
+    ask('new', id)
+    await expect(check()).rejects.toThrow('changed')
+    expect(activity.getAllPendingEscalations().map(row => row.id).sort()).toEqual(['new', 'other'])
+    expect(closeSession).toHaveBeenCalledTimes(2)
+  })
+
+  it('refuses an archive retry after the owner reopened the work', async () => {
+    const children = vi.fn(async () => {}).mockRejectedValueOnce(new Error('busy'))
+    const closeSession = vi.fn(async () => {})
+    const orch = build(undefined, { closeSession, closePrivateCollaborations: children })
+    const service = archiveService(orch)
+    const { id } = orch.ensureConversationEpoch(TEAM_ID, nativeConversationChatKey('reopened'))
+    await expect(service.archiveConversation(TEAM_ID, id)).rejects.toThrow('busy')
+    const end = store.getEpochById(id)!.endedAt!
+    expect(orch.noteEpochTurn(TEAM_ID, id, true)).toBe(true)
+    await expect(service.archiveConversation(TEAM_ID, id, undefined, end)).rejects.toThrow('changed')
+    await expect(service.archiveConversation(TEAM_ID, id)).rejects.toThrow('changed')
+    await expect(service.archiveConversation(TEAM_ID, id, undefined, end)).rejects.toThrow('changed')
+    expect(store.getEpochById(id)?.endedAt).toBeNull()
+    expect(closeSession).not.toHaveBeenCalled()
+  })
+
   it('awaits private assistant teardown before releasing a completed parent and retries failures', async () => {
     let release!: () => void
     const blocked = new Promise<void>(resolve => { release = resolve })
@@ -158,7 +263,7 @@ describe('conversation + outcome orchestration', () => {
     closeSession.mockRejectedValueOnce(new Error('Session busy'))
     await expect(orch.closeEpochResources(TEAM_ID, epoch.id, { disposing: true })).rejects.toThrow(/retained/)
     expect(store.getEpochById(epoch.id)).toEqual(history)
-    expect(closed).not.toHaveBeenCalled()
+    expect(closed).toHaveBeenCalledWith(TEAM_ID, epoch.id)
     await orch.closeEpochResources(TEAM_ID, epoch.id, { disposing: true })
     expect(children).not.toHaveBeenCalled()
     expect(closed).toHaveBeenCalledWith(TEAM_ID, epoch.id)
@@ -331,6 +436,38 @@ describe('conversation + outcome orchestration', () => {
     expect(busy[0].kind).toBe('conversation')
     // A member direct-chat labels as the member's name (main-side resolved).
     expect(busy[0].label).toBe('researcher')
+  })
+
+  it('publishes the first live participation once, survives a store reload and never reopens a closed run', async () => {
+    const orch = build()
+    const run = await orch.startEpoch(TEAM_ID)
+    const home = (reader: TeamStore) => reader.listNativeTaskEpochs(SPACE, [LEAD_APP], 10).map(row => row.id)
+    expect(home(store)).toEqual([])
+    epochMutations.length = 0
+    orch.noteLiveHumanInput(TEAM_ID, run.id)
+    orch.noteLiveHumanInput(TEAM_ID, run.id)
+    expect(epochMutations).toHaveLength(1)
+    expect(epochMutations[0].firstHumanTurnAt).toEqual(expect.any(Number))
+    expect(home(new TeamStore(dbManager.getAppDatabase()))).toEqual([run.id])
+    const directory = mkdtempSync(join(tmpdir(), 'halo-live-participation-'))
+    const replica = createDatabaseManager(join(directory, 'state.db'))
+    try {
+      const db = replica.getAppDatabase()
+      replica.runMigrations(db, MIGRATION_NAMESPACE, migrations)
+      const peer = new TeamStore(db)
+      seedTeam(peer)
+      peer.upsertEpoch(epochMutations[0])
+      expect(home(peer)).toEqual([run.id])
+      replica.closeAll()
+      expect(home(new TeamStore(replica.getAppDatabase()))).toEqual([run.id])
+    } finally {
+      replica.closeAll()
+      rmSync(directory, { recursive: true, force: true })
+    }
+    await orch.sealEpoch(TEAM_ID, 'completed')
+    const closed = store.getEpochById(run.id)
+    orch.noteLiveHumanInput(TEAM_ID, run.id)
+    expect(store.getEpochById(run.id)).toEqual(closed)
   })
 
   it('seals the conversation it was given, leaving an open run untouched', async () => {

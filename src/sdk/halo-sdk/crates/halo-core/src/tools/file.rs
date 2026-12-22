@@ -1,6 +1,7 @@
 use super::{failure, file_range, success, ToolContext};
 use crate::{
     error::{Error, Result},
+    filesystem::bounded::{self, Lane, Progress, Stall},
     harness::{ResolvedHarness, TextId},
 };
 use base64::Engine;
@@ -138,8 +139,7 @@ impl Drop for FileGuard {
 fn file_identity(path: &Path) -> String {
     folded(&real_path(path))
 }
-fn file_lock(path: &Path) -> (Arc<FileLock>, FileLockEntry) {
-    let key = file_identity(path);
+fn file_lock(key: String) -> (Arc<FileLock>, FileLockEntry) {
     let lock = {
         let mut map = FILE_LOCKS
             .get_or_init(Default::default)
@@ -163,6 +163,7 @@ fn file_lock(path: &Path) -> (Arc<FileLock>, FileLockEntry) {
     };
     (lock, entry)
 }
+#[cfg(test)]
 async fn lock(path: &Path) -> FileGuard {
     FileReservation::new(path).acquire().await
 }
@@ -185,7 +186,10 @@ impl Drop for FileReservation {
 }
 impl FileReservation {
     fn new(path: &Path) -> Self {
-        let (lock, entry) = file_lock(path);
+        Self::for_identity(file_identity(path))
+    }
+    fn for_identity(key: String) -> Self {
+        let (lock, entry) = file_lock(key);
         let mut revision = lock.revision.load(Ordering::Acquire);
         let mut pending = Box::pin(lock.mutex.clone().lock_owned());
         let mut context = Context::from_waker(futures::task::noop_waker_ref());
@@ -313,6 +317,9 @@ pub fn denied(path: &Path, roots: &[PathBuf]) -> bool {
     denied_real(&real_path(path), roots)
 }
 pub fn denied_real(path: &Path, roots: &[PathBuf]) -> bool {
+    if roots.is_empty() {
+        return false;
+    }
     let target = PathBuf::from(folded(path));
     roots
         .iter()
@@ -689,6 +696,29 @@ fn size_error() -> Error {
         &[("limit", MAX_BYTES.to_string().into())],
     )
 }
+fn read_snapshot(path: &Path, progress: &Progress) -> Result<Snapshot> {
+    let check = || progress.advance().then_some(()).ok_or_else(Error::cancelled);
+    check()?;
+    let mut file = std::fs::File::open(path)?;
+    check()?;
+    let before = file.metadata()?;
+    if !before.is_file() {
+        return Err(Error::template("FILE_READ", TextId::ToolsFileNotRegular, &[("path", path.to_string_lossy().into_owned().into())]));
+    }
+    check()?;
+    let bytes = bounded::read_bytes(&mut file, MAX_BYTES, progress)?;
+    check()?;
+    let after = file.metadata()?;
+    check()?;
+    let current = std::fs::File::open(path)?;
+    check()?;
+    let current = current.metadata()?;
+    if !same(&before, &after) || !same(&after, &current) {
+        return Err(Error::template("FILE_CHANGED", TextId::ToolsFileChanged, &[]));
+    }
+    Ok(Snapshot { bytes, metadata: after })
+}
+
 async fn snapshot(path: &Path) -> Result<Snapshot> {
     let mut file = File::open(path).await.map_err(Error::from)?;
     let before = file.metadata().await.map_err(Error::from)?;
@@ -842,6 +872,9 @@ async fn replace_contents(file: &mut File, bytes: &[u8]) -> std::io::Result<()> 
 }
 impl FileTools {
     pub fn new(options: &Value, bridge: Arc<dyn crate::bridge::HostBridge>) -> Self {
+        Self::with_denials(options, bridge, deny_roots(options))
+    }
+    pub(super) fn with_denials(options: &Value, bridge: Arc<dyn crate::bridge::HostBridge>, deny: Vec<PathBuf>) -> Self {
         Self {
             reads: Arc::new(FileReadStateStore::default()),
             track_reads: options["nativeOwner"]["readFileStatePresent"] != false,
@@ -858,7 +891,7 @@ impl FileTools {
                     .as_u64()
                     .map(|value| value as usize)
             },
-            deny: deny_roots(options),
+            deny,
             record_change: options["nativeOwner"]["recordFileChange"]["__haloSdkNativeCallback"]
                 .as_str()
                 .map(|callback| (bridge.clone(), callback.to_owned())),
@@ -912,7 +945,31 @@ impl FileTools {
         let Some(raw) = input["file_path"].as_str().filter(|s| !s.is_empty()) else {
             return Ok(failure(harness.text(TextId::ToolsFileMissingPath)));
         };
-        let path = resolve_tool_path(&ctx.cwd, raw);
+        let path = if name == "Read" && admitted.is_none() {
+            let cwd = ctx.cwd.clone();
+            let raw = raw.to_owned();
+            match bounded::run(&ctx.cancellation, Lane::Read, move |progress| {
+                let path = resolve_tool_path(&cwd, &raw);
+                if !progress.advance() {
+                    return None;
+                }
+                let key = file_identity(&path);
+                Some((path, key))
+            }).await {
+                Ok(Some((path, key))) => {
+                    admitted = Some(FileAdmission {
+                        captured: None,
+                        receipt: None,
+                        reservation: FileReservation::for_identity(key),
+                    });
+                    path
+                }
+                Ok(None) => return Ok(failure(harness.text(TextId::ToolsFileCancelled))),
+                Err(reason) => return Ok(failure(reason.text(harness))),
+            }
+        } else {
+            resolve_tool_path(&ctx.cwd, raw)
+        };
         let read_state = captures_read_state(name, input);
         let receipt = admitted
             .as_mut()
@@ -930,9 +987,25 @@ impl FileTools {
         } else {
             None
         };
-        let mut guard = match admitted {
-            Some(admitted) => admitted.reservation.acquire().await,
-            None => lock(&path).await,
+        let reservation = admitted.map(|call| call.reservation)
+            .unwrap_or_else(|| FileReservation::new(&path));
+        let mut guard = if name == "Read" {
+            tokio::select! {
+                biased;
+                _ = ctx.cancellation.cancelled() => {
+                    tracing::warn!("Read cancelled while waiting for file access");
+                    return Ok(failure(harness.text(TextId::ToolsFileCancelled)));
+                }
+                result = tokio::time::timeout(bounded::IDLE, reservation.acquire()) => match result {
+                    Ok(guard) => guard,
+                    Err(_) => {
+                        tracing::warn!("Read timed out waiting for another file operation");
+                        return Ok(failure(Stall::Busy.text(harness)));
+                    }
+                }
+            }
+        } else {
+            reservation.acquire().await
         };
         if ctx.cancellation.is_cancelled() {
             return Ok(failure(harness.text(TextId::ToolsFileCancelled)));
@@ -950,7 +1023,40 @@ impl FileTools {
             identity: guard.identity().to_owned(),
         };
         let result = match name {
-            "Read" => Ok(self.read(&target, input, harness, &mut exported, &ctx.cancellation).await),
+            "Read" => {
+                let mut request = FileRead {
+                    read_token_limit: self.read_token_limit,
+                    explicit_result_budget: self.explicit_result_budget,
+                    deny: self.deny.clone(),
+                    state: ReadUpdate::None,
+                };
+                let owned_path = path.clone();
+                let identity = target.identity.clone();
+                let input = input.clone();
+                let profile = ctx.harness.clone();
+                let read = bounded::run(&ctx.cancellation, Lane::Read, move |progress| {
+                    let value = request.read(&owned_path, &identity, &input, &profile, progress);
+                    #[cfg(test)]
+                    if let Some(pause) = bounded::pause::take(Some(&owned_path)) {
+                        pause();
+                    }
+                    (value, request.state)
+                }).await;
+                let (value, update) = match read {
+                    Ok(result) => result,
+                    Err(reason) => return Ok(failure(reason.text(harness))),
+                };
+                if ctx.cancellation.is_cancelled() {
+                    tracing::warn!("Discarded a cancelled Read before recording its result");
+                    return Ok(failure(harness.text(TextId::ToolsFileCancelled)));
+                }
+                match update {
+                    ReadUpdate::None => {}
+                    ReadUpdate::Forget => self.forget(&target, &mut exported),
+                    ReadUpdate::Record(state) => self.record_public(&target, state),
+                }
+                Ok(value)
+            }
             "Write" => self.write(&target, input, ctx, captured, &mut exported, &mut guard).await,
             "Edit" => self.edit(&target, input, ctx, captured, &mut exported, &mut guard).await,
             _ => unreachable!(),
@@ -1080,15 +1186,31 @@ impl FileTools {
     pub fn shared_read_state(&self) -> Arc<FileReadStateStore> {
         self.reads.clone()
     }
-    async fn read(
-        &self,
-        target: &Target<'_>,
+}
+
+// A detached read must never authorize a later edit or invalidate a newer snapshot.
+enum ReadUpdate {
+    None,
+    Forget,
+    Record(Value),
+}
+
+struct FileRead {
+    read_token_limit: usize,
+    explicit_result_budget: Option<usize>,
+    deny: Vec<PathBuf>,
+    state: ReadUpdate,
+}
+
+impl FileRead {
+    fn read(
+        &mut self,
+        path: &Path,
+        identity: &str,
         input: &Value,
         harness: &ResolvedHarness,
-        exported: &mut ReadExport,
-        cancellation: &tokio_util::sync::CancellationToken,
+        progress: &Progress,
     ) -> Value {
-        let path = target.path;
         for key in ["offset", "limit"] {
             if let Some(v) = input
                 .get(key)
@@ -1107,18 +1229,31 @@ impl FileTools {
                 }
             }
         }
-        if denied(path, &self.deny) {
+        let current = real_path(path);
+        if denied_real(&current, &self.deny) {
             return failure(harness.render(
                 TextId::ToolsFileDenied,
                 &[("path", &path.to_string_lossy())],
             ));
         }
-        let stat = match fs::metadata(path).await {
+        if folded(&current) != identity {
+            tracing::warn!("Read refused a path retargeted while waiting for access");
+            return failure(harness.text(TextId::ToolsFileReadRetargeted));
+        }
+        if !progress.advance() {
+            return failure(harness.text(TextId::ToolsFileCancelled));
+        }
+        let stat = match std::fs::metadata(path) {
             Ok(m) => m,
             Err(error) => {
                 if error.kind() == std::io::ErrorKind::NotFound {
                     // Seeing the file missing replaces any earlier record; otherwise Write could not recreate it.
-                    self.forget(target, exported);
+                    self.state = ReadUpdate::Forget;
+                } else {
+                    tracing::warn!(kind=?error.kind(), "Read could not inspect the file");
+                    return failure(harness.render(TextId::ToolsFileReadFailed, &[
+                        ("path", &path.to_string_lossy()), ("error", &error.to_string()),
+                    ]));
                 }
                 return failure(harness.render(
                     TextId::ToolsFileNotFound,
@@ -1132,13 +1267,20 @@ impl FileTools {
                 &[("path", &path.to_string_lossy())],
             ));
         }
+        if !stat.is_file() {
+            tracing::warn!("Read refused a non-regular file");
+            return failure(harness.render(TextId::ToolsFileNotRegular, &[("path", &path.to_string_lossy())]));
+        }
+        if !progress.advance() {
+            return failure(harness.text(TextId::ToolsFileCancelled));
+        }
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_lowercase();
         if ["png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "ico"].contains(&ext.as_str()) {
-            return image(path, &stat, &ext, harness).await;
+            return image(path, &stat, &ext, harness, progress);
         }
         if ext == "pdf" {
             return pdf(path, stat.len(), input.get("pages"), harness);
@@ -1147,12 +1289,11 @@ impl FileTools {
         let limit = crate::js::safe_integer(&input["limit"]).unwrap_or(2000) as usize;
         let start = offset.saturating_sub(1);
         if stat.len() > MAX_BYTES as u64 && ext != "ipynb" {
-            return self
-                .read_range(target, input, harness, offset, limit, start, cancellation)
-                .await;
+            return self.read_range(path, input, harness, offset, limit, start, progress);
         }
-        let snap = match snapshot(path).await {
+        let snap = match read_snapshot(path, progress) {
             Ok(s) => s,
+            Err(e) if e.is_abort() => return failure(harness.text(TextId::ToolsFileReadCancelled)),
             Err(e) => {
                 tracing::warn!(file_path = %path.display(), error = %e, "file snapshot failed");
                 return failure(harness.render(
@@ -1194,7 +1335,7 @@ impl FileTools {
             match notebook(&content, harness) {
                 Ok(text) => {
                     let state = json!({"content":text,"contentHash":hash(&snap.bytes),"timestamp":modified(&snap.metadata),"isPartialView":true});
-                    self.record_public(target, state);
+                    self.state = ReadUpdate::Record(state);
                     return success(
                         match notice {
                             Some(notice) => format!("{text}\n{notice}"),
@@ -1211,7 +1352,7 @@ impl FileTools {
             }
         }
         if content.is_empty() && complete_prefix.is_none() {
-            self.record_public(target, json!({"content":"","contentHash":hash(&snap.bytes),"timestamp":modified(&snap.metadata),"offset":input.get("offset").cloned().unwrap_or_else(crate::js::undefined),"limit":input.get("limit").cloned().unwrap_or_else(crate::js::undefined)}));
+            self.state = ReadUpdate::Record(json!({"content":"","contentHash":hash(&snap.bytes),"timestamp":modified(&snap.metadata),"offset":input.get("offset").cloned().unwrap_or_else(crate::js::undefined),"limit":input.get("limit").cloned().unwrap_or_else(crate::js::undefined)}));
             return success(harness.text(TextId::ToolsFileEmpty), None);
         }
         let lines: Vec<&str> = content.split('\n').collect();
@@ -1369,7 +1510,7 @@ impl FileTools {
         } else {
             json!(content)
         };
-        self.record_public(target, json!({"content":retained,"contentHash":hash(&snap.bytes),"timestamp":modified(&snap.metadata),"offset":input.get("offset").cloned().unwrap_or_else(crate::js::undefined),"limit":input.get("limit").cloned().unwrap_or_else(crate::js::undefined),"isPartialView":if partial {json!(true)}else{crate::js::undefined()}}));
+        self.state = ReadUpdate::Record(json!({"content":retained,"contentHash":hash(&snap.bytes),"timestamp":modified(&snap.metadata),"offset":input.get("offset").cloned().unwrap_or_else(crate::js::undefined),"limit":input.get("limit").cloned().unwrap_or_else(crate::js::undefined),"isPartialView":if partial {json!(true)}else{crate::js::undefined()}}));
         let mut result = success(output, None);
         result["__haloSdkNativeOutput"] = json!("read_text");
         result
@@ -1399,27 +1540,29 @@ impl FileTools {
         (notice, body_limit)
     }
 
-    async fn read_range(
-        &self,
-        target: &Target<'_>,
+    fn read_range(
+        &mut self,
+        path: &Path,
         input: &Value,
         harness: &ResolvedHarness,
         offset: usize,
         limit: usize,
         start: usize,
-        cancellation: &tokio_util::sync::CancellationToken,
+        progress: &Progress,
     ) -> Value {
-        let path = target.path;
         let request = file_range::RangeRequest {
             path,
             start: start + 1,
             limit,
             token_limit: self.read_token_limit,
             character_limit: self.explicit_result_budget,
-            cancellation,
+            cancellation: progress.cancellation(),
             harness,
         };
-        match file_range::read(&request).await {
+        match file_range::scan(&request, progress) {
+            Ok(outcome) if outcome.cancelled || !progress.advance() => {
+                failure(harness.text(TextId::ToolsFileReadCancelled))
+            }
             Ok(outcome) if outcome.beyond_end => {
                 let total = outcome.total.unwrap_or(0);
                 return failure(harness.render(
@@ -1430,11 +1573,8 @@ impl FileTools {
                     ],
                 ));
             }
-            Ok(outcome) if outcome.cancelled && outcome.text.is_empty() => {
-                return failure(harness.text(TextId::ToolsFileReadCancelled));
-            }
             Ok(outcome) => {
-                let metadata = fs::metadata(path).await.ok();
+                let metadata = std::fs::metadata(path).ok();
                 let timestamp = metadata
                     .as_ref()
                     .map(modified)
@@ -1475,7 +1615,7 @@ impl FileTools {
                 if let Some(total) = outcome.total {
                     state["totalLines"] = json!(total);
                 }
-                self.record_public(target, state);
+                self.state = ReadUpdate::Record(state);
                 let mut result = success(text, None);
                 result["__haloSdkNativeOutput"] = json!("read_text");
                 result
@@ -1494,6 +1634,9 @@ impl FileTools {
         }
     }
 
+}
+
+impl FileTools {
     async fn write(
         &self,
         target: &Target<'_>,
@@ -1916,11 +2059,12 @@ fn short_read_output(limit: usize, harness: &ResolvedHarness) -> String {
     crate::js::utf16_prefix_without_split(harness.text(TextId::ContextTruncationEllipsis), limit)
 }
 
-async fn image(
+fn image(
     path: &Path,
     stat: &std::fs::Metadata,
     ext: &str,
     harness: &ResolvedHarness,
+    progress: &Progress,
 ) -> Value {
     if stat.len() > 5 * 1024 * 1024 {
         return failure(harness.render(
@@ -1943,8 +2087,8 @@ async fn image(
             )
         }
     }
-    match File::open(path).await {
-        Ok(mut file) => match crate::filesystem::read_bounded(&mut file, 5 * 1024 * 1024).await {
+    match std::fs::File::open(path) {
+        Ok(mut file) => match bounded::read_bytes(&mut file, 5 * 1024 * 1024, progress) {
             Ok(bytes) => {
                 let Some(mime) = crate::images::read_mime(&bytes) else {
                     tracing::warn!(file_path=%path.display(), bytes=bytes.len(), "Image read refused: empty, unsupported or incomplete image data");

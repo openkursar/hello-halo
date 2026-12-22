@@ -248,6 +248,11 @@ export function useTeamConversationRows(spaceId: string | null | undefined, enab
     void load()
     const off = api.onTeamUpdated(data => {
       const event = data as TeamUpdatedEvent
+      if (event.modelCheckEpochId) {
+        const key = teamTaskKey(event.teamId, event.modelCheckEpochId)
+        if (tasks.get(key)) { tasks.invalidate(key); refreshTasks() }
+        return
+      }
       if (event.removed) {
         removed.add(event.teamId)
         teams = teams.filter(team => team.id !== event.teamId)
@@ -300,10 +305,10 @@ export function useTeamConversationRows(spaceId: string | null | undefined, enab
       }
     })
     const offBoard = api.onTeamBlackboard(data => {
-      const { teamId, epochId, activity } = data as TeamBlackboardEvent
+      const { teamId, epochId, activity, task: assignment } = data as TeamBlackboardEvent
       const key = teamTaskKey(teamId, epochId)
       const task = tasks.get(key)
-      if (task && activity && (isFailedActivity(activity) || task.failure)) {
+      if (task && ((activity && isFailedActivity(activity)) || ((activity || assignment) && (task.failure || task.recoveredFailureIds?.length)))) {
         tasks.invalidate(key)
         refreshTasks()
       }

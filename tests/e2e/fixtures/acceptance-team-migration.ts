@@ -7,7 +7,7 @@ import Database from 'better-sqlite3'
 
 export const teamTables = ['teams', 'team_members', 'team_edges', 'blackboard_tasks', 'blackboard_findings', 'team_epochs', 'team_triggers', 'team_checks', 'team_activity', 'team_tool_audit'] as const
 export const legacyTeamVersion = 19
-export const currentTeamVersion = 30
+export const currentTeamVersion = 32
 /** Columns appended by migrations after the frozen checkpoint; rows that predate them hold NULL. */
 export const columnsAddedSinceFrozen: Partial<Record<typeof teamTables[number], readonly string[]>> = {
   teams: ['saved_team_id', 'roster_revision'],
@@ -48,6 +48,8 @@ export function frozenLayout(db: Database.Database, table: typeof teamTables[num
 function frozenRecord(table: typeof teamTables[number], record: Row) {
   const added = columnsAddedSinceFrozen[table] ?? []
   for (const column of added) {
+    // Creating the fixture team can report its first roster; v19 had no reporting counter.
+    if (table === 'teams' && column === 'roster_revision' && record[column] === 1) continue
     const expected = addedDefaults[table]?.[column] ?? null
     assert.equal(record[column] ?? expected, expected, `${table}.${column} must be empty before historical data can be prepared`)
   }
@@ -115,25 +117,47 @@ function readState(db: Database.Database) {
 
 export type TeamMigrationState = ReturnType<typeof readState>
 
+/**
+ * Tables the current migrations add after the frozen checkpoint.
+ *
+ * A current profile carries them; a profile written at the frozen version does not.
+ * Leaving them behind makes the replayed upgrade collide on its own `CREATE TABLE`
+ * and roll back, which reads as a product migration failure. The source is parsed
+ * rather than imported because this fixture runs through a CommonJS transform that
+ * cannot load the product module's ESM-only SDK entry.
+ */
+function tablesAddedAfterFrozenCheckpoint() {
+  const source = readFileSync(new URL('../../../src/main/apps/team/migrations.ts', import.meta.url), 'utf8')
+  const sections = source.split(/\n\s*\{\s*\n\s*version:\s*(\d+),/)
+  const names = new Set<string>()
+  for (let index = 1; index < sections.length; index += 2) {
+    if (Number(sections[index]) <= legacyTeamVersion) continue
+    for (const match of sections[index + 1].matchAll(/CREATE TABLE\s+(?:IF NOT EXISTS\s+)?["`]?([A-Za-z_][A-Za-z0-9_]*)/gi)) names.add(match[1])
+  }
+  assert.ok(names.size > 0, 'The frozen team checkpoint must be older than at least one table-creating migration')
+  return [...names]
+}
+
 export function readTeamMigration(file: string) {
   const db = new Database(file, { readonly: true, fileMustExist: true })
   try { return readState(db) } finally { db.close() }
 }
 
-const tablesAddedSinceFrozen = [
-  'team_participants', 'collaboration_requests', 'collaboration_request_heads', 'collaboration_request_sources',
-  'collaboration_source_bindings', 'collaboration_recipient_fences', 'collaboration_recipient_epochs',
-]
-
 function namespaceControls(db: Database.Database) {
+  const teamNamespace = new Set<string>([...teamTables, ...tablesAddedAfterFrozenCheckpoint()])
   const tables = db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as Array<{ name: string; sql: string }>
-  return tables.filter(table => !teamTables.includes(table.name as typeof teamTables[number]) && !tablesAddedSinceFrozen.includes(table.name) && table.name !== '_migrations')
+  return tables.filter(table => !teamNamespace.has(table.name) && table.name !== '_migrations')
     .map(table => ({ ...table, sha256: createHash('sha256').update(JSON.stringify(rows(db, table.name))).digest('hex') }))
 }
 
 export function prepareLegacyTeam(profile: string, child: Pick<ChildProcess, 'exitCode' | 'signalCode'>, ids: TeamMigrationIdentity) {
   assert.ok(child.exitCode != null || child.signalCode != null, 'Historical team preparation requires the owned process to have exited')
   const db = new Database(teamProfileDatabase(profile), { fileMustExist: true })
+  try { return prepareLegacyTeamDatabase(db, ids, Date.now() - 600000) } finally { db.close() }
+}
+
+/** Rewinds an open current database to the frozen team namespace, keeping every other namespace intact. */
+export function prepareLegacyTeamDatabase(db: Database.Database, ids: TeamMigrationIdentity, timestamp: number) {
   const oldLayout = new Database(':memory:')
   try {
     installFrozenTeamSchema(oldLayout)
@@ -151,9 +175,10 @@ export function prepareLegacyTeam(profile: string, child: Pick<ChildProcess, 'ex
     task.end_reason = 'completed'
     for (const table of teamTables) assert.deepEqual(frozenLayout(db, table), oldLayout.pragma(`table_info(${table})`), `Review changed table layout: ${table}`)
     const controls = namespaceControls(db)
+    const addedTables = tablesAddedAfterFrozenCheckpoint()
     db.pragma('foreign_keys = OFF')
     db.transaction(() => {
-      for (const table of tablesAddedSinceFrozen) {
+      for (const table of addedTables) {
         const records = rows(db, table)
         if (table === 'collaboration_recipient_epochs') {
           const incarnation = records[0]?.incarnation
@@ -162,12 +187,13 @@ export function prepareLegacyTeam(profile: string, child: Pick<ChildProcess, 'ex
         } else {
           assert.deepEqual(records, [], `Cannot represent ${table} records in v19`)
         }
-        db.exec(`DROP TABLE ${table}`)
       }
-      for (const table of [...teamTables].reverse()) db.exec(`DROP TABLE ${table}`)
+      // SQLite drops attached triggers with their table, but leaves dependent views behind.
+      db.exec('DROP VIEW team_turn_failures')
+      for (const table of [...teamTables, ...addedTables].reverse()) db.exec(`DROP TABLE "${table}"`)
       installFrozenTeamSchema(db)
       for (const table of teamTables) for (const record of before.tables[table]) insert(db, table, frozenRecord(table, record))
-      addFrozenTeamHistory(db, ids, Date.now() - 600000)
+      addFrozenTeamHistory(db, ids, timestamp)
       db.prepare("UPDATE _migrations SET version = ? WHERE namespace = 'app_team'").run(legacyTeamVersion)
     })()
     db.pragma('foreign_keys = ON')
@@ -178,7 +204,7 @@ export function prepareLegacyTeam(profile: string, child: Pick<ChildProcess, 'ex
     assert.deepEqual(old.foreignKeyViolations, [])
     assert.equal(old.integrity, 'ok')
     return { old, controls }
-  } finally { oldLayout.close(); db.close() }
+  } finally { oldLayout.close() }
 }
 
 export function expectedTeamRows(old: TeamMigrationState['tables']) {

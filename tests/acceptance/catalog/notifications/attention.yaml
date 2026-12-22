@@ -39,14 +39,16 @@ scenarios:
     mode: none
     automation: automated
     preconditions:
-      - en: A team member has asked me to make a decision. More than thirty newer tasks in the same space need no attention.
-        zh: 团队成员在一项任务中提出了需要我决定的问题，同一空间还有三十多项更新的任务不需要处理。
+      - en: A member asks me for a decision in a run where nobody has sent a human message. More than thirty newer tasks in the same space need no attention.
+        zh: 团队成员在一项还没有人发言的运行任务中提出了需要我决定的问题，同一空间还有三十多项更新的任务不需要处理。
     steps:
-      - en: Open Tasks and select the task marked as needing my reply for that team.
-        zh: 打开任务面板，选择该团队中标记为需要我回复的任务。
+      - en: Open Tasks, select the task marked as needing my reply for that team and answer the question.
+        zh: 打开任务面板，选择该团队中标记为需要我回复的任务并回答问题。
     expected:
       - en: The task conversation opens directly with the member who asked selected and the answer field for that question focused.
         zh: 直接进入对应的任务对话，已选中提问的成员，光标落在该问题的答复框中。
+      - en: Answering removes the entry from Tasks without adding the run to the Home list.
+        zh: 回答后该条目从任务面板消失，运行任务不会因此加入首页列表。
   - id: notifications.attention.status
     title:
       en: Follow a task as its status changes

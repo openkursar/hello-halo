@@ -1244,6 +1244,20 @@ scenarios:
       en: The driver uses real HTTP, WebSocket, SQLite and process lifecycle. This evidence does not
         verify renderer interactions or physical cross-machine network behavior.
       zh: 驱动使用真实 HTTP、WebSocket、SQLite 和进程生命周期；此证据不验证界面交互或真实跨机器网络行为。
+  - id: offices.cluster.task-end
+    title:
+      en: A joined starter ends a shared task after a different member is refused
+      zh: 其他成员结束任务被拒后，加入团队的发起人能结束任务
+    verifies: [records]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: integration
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    expected:
+      - en: The host and both joined processes agree on the manual end and only the starter sees themselves as the ender.
+        zh: 主机和两台加入方均看到任务已人工结束，只有发起人看到由自己结束。
   - id: offices.cluster.task-rename
     title:
       en: A task rename converges across nodes

@@ -35,6 +35,7 @@ const teamExecution = vi.hoisted(() => ({ ready: true }))
 const sendAppChatMessage = vi.fn<[Record<string, unknown>], Promise<void>>()
 const injectIntoAppChatWhenLive = vi.fn()
 const withdrawWaiting = vi.fn()
+const readReceipt = vi.fn()
 const stopAppChat = vi.fn<[string], Promise<void>>()
 const stopAppChatConversation = vi.fn<[string], Promise<void>>()
 const clearAppChat = vi.fn<[string, string, string | undefined], Promise<void>>()
@@ -87,6 +88,7 @@ vi.mock('../../../../src/main/http/routes/_shared', () => {
       : outcome === 'after_turn' ? { delivered: false, afterTurn: true, servesOther: 'colleague' } : { delivered: outcome === 'delivered' },
     appChatTurnServesOther: () => undefined,
     withdrawWaitingAppChatMessage: (...args: unknown[]) => withdrawWaiting(...args),
+    readRemoteChatInputReceipt: (key: unknown) => readReceipt(key),
     stopAppChat: (appId: string) => stopAppChat(appId),
     stopAppChatConversation: (conversationId: string) => stopAppChatConversation(conversationId),
     writeMcpCommandBlockedResponse: vi.fn(),
@@ -173,6 +175,27 @@ beforeEach(() => {
 // ── 1. A team session is reachable over HTTP at all ──────────────────────────
 
 describe('team sessions over the remote HTTP path', () => {
+  it('returns only requested owner receipts and refuses invalid batches and self-API access', async () => {
+    const path = '/api/apps/chat/receipts'
+    const key = { conversationId: TEAM_KEY, correlationId: 'one' }
+    const receipt = { ...key, status: 'failed' }
+    readReceipt.mockImplementation(input => input.correlationId === 'one' ? receipt : undefined)
+    await withServer(async base => {
+      expect((await post(base, path, { keys: Array(129).fill(key) })).status).toBe(400)
+      expect((await post(base, path, { keys: [null] })).status).toBe(400)
+      expect(readReceipt).not.toHaveBeenCalled()
+      const response = await post(base, path, { keys: [key, { ...key, correlationId: 'missing' }] })
+      expect(await response.json()).toEqual({ success: true, data: [receipt] })
+      getMember.mockReturnValue(null)
+      expect(await (await post(base, path, { keys: [key] })).json()).toEqual({ success: true, data: [] })
+    })
+    await withServer(async base => {
+      expect((await post(base, path, { keys: [key] })).status).toBe(403)
+    }, 'another-app')
+    expect(readReceipt).toHaveBeenCalledTimes(2)
+    expect(sendAppChatMessage).not.toHaveBeenCalled()
+  })
+
   it('refuses a digital human on team sends but keeps its ordinary chats available', async () => {
     await withServer(async base => {
       const path = `/api/apps/${LEAD_APP}/chat/send`
@@ -250,6 +273,7 @@ describe('team sessions over the remote HTTP path', () => {
       const res = await post(base, `/api/apps/${LEAD_APP}/chat/send`, {
         spaceId: 'space-a',
         message: 'one more instruction',
+        trackInput: true,
         conversationId: TEAM_KEY,
       })
 
@@ -262,6 +286,7 @@ describe('team sessions over the remote HTTP path', () => {
         appId: LEAD_APP,
         spaceId: 'space-a',
         message: 'one more instruction',
+        trackInput: true,
         conversationId: TEAM_KEY,
       })
     })

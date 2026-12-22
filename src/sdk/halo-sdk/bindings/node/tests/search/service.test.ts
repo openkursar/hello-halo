@@ -22,6 +22,7 @@ beforeEach(async () => {
   const modulePath = join(testDirectory, 'backend.mjs');
   await writeFile(modulePath, `
     import { join } from 'node:path';
+    import { existsSync } from 'node:fs';
     import { writeFile } from 'node:fs/promises';
     let indexes = 0;
     export async function createZvecGrep(options) {
@@ -33,7 +34,11 @@ beforeEach(async () => {
           indexes++;
         },
         async context({query}) {
-          if (query === 'hang') { await writeFile(join(root, 'hang-started'), ''); await new Promise(() => {}); }
+          if (query === 'hang' || query === 'held') {
+            await writeFile(join(root, 'started'), String(process.pid));
+            if (query === 'hang') await new Promise(() => {});
+            while (!existsSync(join(root, 'release'))) await new Promise(resolve => setTimeout(resolve, 10));
+          }
           if (query === 'slow') await new Promise(resolve => setTimeout(resolve, 70));
           if (query === 'crash') process.exit(9);
           if (query === 'invalid') return {items:null};
@@ -59,7 +64,14 @@ function service(extra: Partial<CodeSearchOptions> = {}) {
   return instance;
 }
 function details(result: Awaited<ReturnType<CodeSearchService['search']>>) { return JSON.parse(result.hits[0].snippet); }
-const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+async function waitForBackend() {
+  return vi.waitFor(async () => {
+    const pid = Number(await readFile(join(root, 'started'), 'utf8'));
+    expect(pid).toBeGreaterThan(0);
+    expect(getCodeSearchDiagnostics().running).toBe(1);
+    return pid;
+  }, { timeout: options.timeoutMs, interval: 20 });
+}
 
 describe('optional code search service', () => {
   it('does no work until search and rejects overlapping read restrictions before indexing', async () => {
@@ -106,28 +118,26 @@ describe('optional code search service', () => {
 
   it('terminates active inference on cancellation and can restart', async () => {
     const search = service();
-    const before = details(await search.search({root,query:'ready'}));
     const controller = new AbortController();
     const pending = search.search({root,query:'hang',signal:controller.signal});
     const rejected = expect(pending).rejects.toThrow(/cancelled/);
-    await pause(30); controller.abort(); await rejected;
+    const activePid = await waitForBackend();
+    controller.abort(); await rejected;
     const after = details(await search.search({root,query:'restart'}));
-    expect(after.pid).not.toBe(before.pid);
+    expect(after.pid).not.toBe(activePid);
   });
 
   it('cancels a queued request without killing another caller', async () => {
     const search = service();
-    const before = details(await search.search({root,query:'ready'}));
-    const running = search.search({root,query:'slow'});
-    for (let i = 0; i < 100 && !getCodeSearchDiagnostics().running; i++) await pause(1);
-    expect(getCodeSearchDiagnostics().running).toBe(1);
+    const running = search.search({root,query:'held'});
+    const activePid = await waitForBackend();
     const controller = new AbortController();
     const queued = search.search({root,query:'never-run',signal:controller.signal});
     const rejected = expect(queued).rejects.toThrow(/cancelled/);
-    for (let i = 0; i < 100 && getCodeSearchDiagnostics().pending < 2; i++) await pause(1);
-    expect(getCodeSearchDiagnostics().pending).toBe(2);
+    await vi.waitFor(() => expect(getCodeSearchDiagnostics().pending).toBe(2));
     controller.abort(); await rejected;
-    expect(details(await running).pid).toBe(before.pid);
+    await writeFile(join(root, 'release'), '');
+    expect(details(await running).pid).toBe(activePid);
   });
 
   it('stops a timed-out backend and reports the timeout', async () => {
@@ -167,7 +177,7 @@ describe('optional code search service', () => {
     const controller = new AbortController();
     const pending = search.search({root,query:'hang',signal:controller.signal});
     const rejected = expect(pending).rejects.toThrow(/cancelled/);
-    for (let i = 0; i < 100 && !getCodeSearchDiagnostics().running; i++) await pause(1);
+    await waitForBackend();
     const other = join(root,'..','other-source');
     await mkdir(other);
     await expect(search.search({root:other,query:'another workspace'})).rejects.toThrow(/workers are busy/);
@@ -199,21 +209,30 @@ describe('optional code search service', () => {
   });
 
   it('removes cancelled queued jobs immediately instead of retaining a full promise chain', async () => {
-    const search = service();
-    await search.search({root,query:'warm'});
+    const search = service({ timeoutMs: 10_000 });
     const active = new AbortController();
     const running = search.search({root,query:'hang',signal:active.signal}).catch(error => error);
-    await vi.waitFor(async () => { await expect(access(join(root,'hang-started'))).resolves.toBeUndefined(); });
+    await waitForBackend();
     const controllers = Array.from({length:31}, () => new AbortController());
     const waiting = controllers.map(controller => search.search({root,query:'queued',signal:controller.signal}).catch(error => error));
-    await vi.waitFor(() => expect(getCodeSearchDiagnostics().pending).toBe(32));
+    // Each request resolves its filesystem scope before admission. Bound stalled progress, not all 31 lookups together.
+    let pending = 1;
+    while (pending < 32) {
+      pending = await vi.waitFor(() => {
+        const count = getCodeSearchDiagnostics().pending;
+        expect(count).toBeGreaterThan(pending);
+        return count;
+      }, { interval: 20 });
+    }
+    expect(pending).toBe(32);
     controllers.forEach(controller => controller.abort());
     const errors = await Promise.all(waiting);
     expect(errors.every(error => error instanceof Error && /cancelled/.test(error.message))).toBe(true);
     expect(getCodeSearchDiagnostics().pending).toBe(1);
     const replacement = search.search({root,query:'replacement'});
     await vi.waitFor(() => expect(getCodeSearchDiagnostics().pending).toBe(2));
-    active.abort(); await running;
+    active.abort();
+    expect(await running).toMatchObject({ message: expect.stringMatching(/cancelled/) });
     expect((await replacement).hits).toHaveLength(1);
   });
 

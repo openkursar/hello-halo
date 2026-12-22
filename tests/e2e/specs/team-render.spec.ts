@@ -9,6 +9,7 @@
  */
 
 import { test, expect } from '../fixtures/electron'
+import { buildTeamSessionKey } from '../../../src/shared/apps/im-keys'
 import { navigateToApps, setTheme } from '../fixtures/helpers'
 import type { ElectronApplication, Locator, Page } from '@playwright/test'
 import { openHomepageTeamGroup, openTaskConversation, openTeamWorkbench, selectTaskMember, taskMemberRail } from '../fixtures/team-workbench'
@@ -162,10 +163,11 @@ test.describe('Team render — §2 automatable subset', () => {
 test.describe('Task workbench interaction', () => {
   test.setTimeout(60000)
 
-  async function captureTeamView(window: Page, surface: string, control: Locator) {
+  async function captureTeamView(window: Page, surface: string, control: Locator, prepare?: (width: number) => Promise<void>) {
     await window.mouse.move(0, 0)
     for (const width of [1440, 390]) {
       await window.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
+      await prepare?.(width)
       await expect(control).toBeInViewport()
       for (const theme of ['light', 'dark'] as const) {
         await setTheme(window, theme)
@@ -298,10 +300,110 @@ test.describe('Task workbench interaction', () => {
     await expect(error).toHaveCount(0)
   })
 
+  test('only an explicit connection test can clear a model warning without resuming work', ui('teams.tasks.model-check'), async ({ electronApp, window }) => {
+    await openTeamWorkbench(electronApp, window, { recoveredTurn: 'model' })
+    const panel = window.getByRole('region', { name: 'Task details', exact: true })
+    const check = panel.getByRole('button', { name: 'Test connection', exact: true })
+    const pending = () => electronApp.evaluate(() => typeof (globalThis as any).completeModelCheck === 'function')
+    await expect(panel).toContainText('Its model quota or rate limit was hit')
+    await captureTeamView(window, 'manual-check', check)
+    expect(await pending()).toBe(false)
+    await openHomepageTeam(window)
+    const row = window.getByRole('button', { name: 'Product research', exact: true })
+    await expect(row.locator('..').locator('[aria-label="error"]')).toBeVisible()
+    await row.click()
+    await expect(taskMemberRail(window)).toBeVisible()
+    expect(await pending()).toBe(false)
+    await navigateToApps(window)
+    await window.getByRole('button', { name: /^Teams\b|^团队/ }).click()
+    await expect(window.getByRole('heading', { name: 'Workbench review' })).toBeVisible()
+    await window.getByRole('button', { name: /^Product research/ }).first().click()
+    await expect(check).toBeEnabled()
+    expect(await pending()).toBe(false)
+    await check.click()
+    await expect(panel.getByRole('button', { name: 'Testing...', exact: true })).toBeDisabled()
+    await expect.poll(pending).toBe(true)
+    await electronApp.evaluate(() => (globalThis as any).completeModelCheck(false))
+    await expect(panel).toContainText('Its model quota or rate limit was hit')
+    await panel.getByRole('button', { name: 'Check failed — tap to retry' }).click()
+    await expect.poll(pending).toBe(true)
+    await electronApp.evaluate(() => (globalThis as any).completeModelCheck(true))
+    await expect(panel).toContainText('Connection succeeded at the last check')
+    await expect(panel).not.toContainText('Its model quota or rate limit was hit')
+    await captureTeamView(window, 'model-check', panel.getByText('Continue in conversation', { exact: true }))
+    await openHomepageTeam(window)
+    await expect(row).toBeVisible()
+    await expect(row.locator('..').locator('.pulse-dot')).toHaveCount(0)
+    expect(await pending()).toBe(false)
+    await window.screenshot({ path: test.info().outputPath('team-model-check-home.png') })
+  })
+
+  test('partial recovery keeps the task check pending and temporary failures do not offer a test', ui('teams.tasks.model-check-members'), async ({ electronApp, window }) => {
+    await openTeamWorkbench(electronApp, window, { recoveredTurn: 'model', temporaryParticipants: true })
+    const panel = window.getByRole('region', { name: 'Task details', exact: true })
+    const warning = (id: string) => panel.locator(`[data-link-app="${id}"]`).getByText('Its model quota or rate limit was hit', { exact: true })
+    const testing = panel.getByRole('button', { name: 'Testing...', exact: true })
+    for (const id of ['research', 'remote', 'temporary-remote']) await expect(warning(id)).toBeVisible()
+    await panel.getByRole('button', { name: 'Test connection', exact: true }).click()
+    await expect(testing).toBeDisabled()
+    await expect.poll(() => electronApp.evaluate(() => typeof (globalThis as any).completeModelCheck)).toBe('function')
+    await electronApp.evaluate(() => (globalThis as any).completeModelCheck('partial'))
+    await expect(warning('research')).toHaveCount(0)
+    await expect(warning('remote')).toBeVisible()
+    await expect(testing).toBeDisabled()
+    await captureTeamView(window, 'partial-check', testing, async () => {
+      await expect(testing).toBeDisabled()
+    })
+    await expect(testing).toBeDisabled()
+    await electronApp.evaluate(() => (globalThis as any).completeModelCheck(true))
+    await expect(warning('remote')).toHaveCount(0)
+    await expect(warning('temporary-remote')).toBeVisible()
+    await expect(panel.getByRole('button', { name: /^(Test connection|Testing\.\.\.|Check again|Check failed — tap to retry)$/ })).toHaveCount(0)
+    await captureTeamView(window, 'temporary-warning', warning('temporary-remote'))
+  })
+
+  test('a later successful Lead reply supersedes a failure after the board closed', ui('teams.tasks.recovered-reply'), async ({ electronApp, window }) => {
+    await openTeamWorkbench(electronApp, window, { remoteDecision: true, recoveredTurn: 'reply' })
+    const panel = window.getByRole('region', { name: 'Task details', exact: true })
+    const waiting = panel.getByText(/Waiting for Taylor to confirm/).first()
+    await expect(waiting).toBeVisible()
+    await expect(panel).not.toContainText('Its last turn failed')
+    await expect(panel).not.toContainText('Connection succeeded at the last check')
+    await captureTeamView(window, 'recovered-reply', waiting)
+  })
+
+  test('completed work leaves only the outstanding decision, not an old quota warning', ui('teams.tasks.recovered-turn'), async ({ electronApp, window }) => {
+    await openTeamWorkbench(electronApp, window, { remoteDecision: true, recoveredTurn: true })
+    const panel = window.getByRole('region', { name: 'Task details', exact: true })
+    const waiting = panel.getByText(/Waiting for Taylor to confirm/).first()
+    await expect(waiting).toBeVisible()
+    await expect(panel).not.toContainText('Its model quota or rate limit was hit')
+    await expect(panel).not.toContainText('Its message never arrived')
+    await expect(panel).not.toContainText('Needs Research to resend')
+    await captureTeamView(window, 'recovered-turn', waiting)
+  })
+
   test('a teammate decision is visible in context without becoming my action item', ui('teams.decisions.teammate-question'), async ({ electronApp, window }) => {
-    await openTeamWorkbench(electronApp, window, { remoteDecision: true })
+    await openTeamWorkbench(electronApp, window, { remoteDecision: 'with-check' })
     const others = window.locator('section').filter({ has: window.getByRole('button', { name: /^Waiting on others/ }) })
-    await expect(others.getByRole('button', { name: /Product research/ })).toBeVisible()
+    const task = others.getByRole('button', { name: /Product research/ })
+    await expect(task).toContainText(/\d+m ago/)
+    await task.getByRole('img', { name: 'Periodic checks: 1' }).hover()
+    const checks = window.getByRole('dialog').filter({ hasText: 'Review outstanding evidence.' })
+    await expect(checks).toContainText('Runs so far: 3')
+    await expect(checks).not.toContainText('Check release notes.')
+    await expect(checks.getByRole('button', { name: 'Stop' })).toHaveCount(0)
+    await window.mouse.move(0, 0)
+    await expect(checks).toBeHidden()
+    const panel = window.getByRole('region', { name: 'Task details', exact: true })
+    await captureTeamView(window, 'task-checks', checks, async width => {
+      await expect(panel.getByRole('button', { name: width === 390 ? 'Back' : 'Close details', exact: true })).toBeVisible()
+      await panel.getByRole('button', { name: 'Periodic checks: 1' }).click()
+      await expect(checks).toContainText('Taylor’s computer is offline')
+      await expect(checks).not.toContainText('Check release notes.')
+      await expect(checks.getByRole('button', { name: 'Stop' })).toBeVisible()
+    })
+    await expect(panel.getByRole('button', { name: 'Close details' })).toBeVisible()
     const room = await openTaskConversation(window)
     await selectTaskMember(window, 'Remote Analyst')
     const card = room.getByRole('article').filter({ hasText: 'Should Taylor approve the collected evidence before publication?' })
@@ -318,7 +420,7 @@ test.describe('Task workbench interaction', () => {
   }
 
   test('homepage task identity, drafts and old-entry navigation stay together', { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: 'teams.tasks.homepage', evidence: 'ui', mode: 'none', variant: { entry: 'desktop', width: 'wide' } }) } }, async ({ electronApp, window }) => {
-    await openTeamWorkbench(electronApp, window, { remoteLead: true })
+    await openTeamWorkbench(electronApp, window, { remoteLead: true, withDecision: 'other-tasks' })
     await openHomepageTeam(window)
     await window.getByRole('button', { name: 'Product research', exact: true }).click()
     const room = window.getByRole('region', { name: 'Conversation' })
@@ -333,7 +435,9 @@ test.describe('Task workbench interaction', () => {
     const order = await labels()
     await selectTaskMember(window, 'Research')
     expect(await labels()).toEqual(order)
-    const input = room.locator('textarea')
+    await expect(room.getByRole('button', { name: /Needs your answer in Release notes/ })).toBeVisible()
+    await expect(room.getByRole('button', { name: /Needs your answer in Budget review/ })).toBeVisible()
+    const input = room.getByPlaceholder(/Message Research/)
     const selectorBounds = await rail.boundingBox()
     const inputBounds = await input.boundingBox()
     expect(selectorBounds!.y).toBeLessThan(inputBounds!.y)
@@ -362,6 +466,8 @@ test.describe('Task workbench interaction', () => {
     await window.getByRole('button', { name: 'Product research', exact: true }).click()
     await expect(current).toHaveAccessibleName(/^Research( · |$)/)
     await expect(input).toHaveValue('Product task draft')
+    await room.getByRole('button', { name: /Needs your answer in Budget review/ }).click()
+    await expect(room.getByRole('textbox', { name: 'Approve Budget review?' })).toBeFocused()
   })
 
   test('a new team conversation opens without task onboarding', { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: 'teams.tasks.conversation-entry', evidence: 'ui', mode: 'none', variant: { entry: 'desktop', width: 'wide' } }) } }, async ({ electronApp, window }) => {
@@ -693,6 +799,133 @@ test.describe('Task workbench interaction', () => {
     await expect(room.getByRole('textbox')).toHaveCount(0)
   })
 
+  test('a Web withdrawal with an expired receipt offers manual recovery only', ui('teams.tasks.queue-expired'), async ({ electronApp, window }) => {
+    await openTeamWorkbench(electronApp, window)
+    const room = await openTaskConversation(window)
+    const turn = { conversationId: buildTeamSessionKey('lead', 'render-team', 'epoch-0'), spaceId: 'halo-temp' }
+    await electronApp.evaluate(({ ipcMain, BrowserWindow }, turn) => {
+      for (const channel of ['app:chat-status', 'app:chat-send', 'app:chat-inject', 'app:chat-withdraw']) ipcMain.removeHandler(channel)
+      const counts = (globalThis as any).queuedInputCounts = { inject: 0, send: 0 }
+      ipcMain.handle('app:chat-status', () => ({ success: true, data: { isGenerating: true, servesOther: 'colleague' } }))
+      ipcMain.handle('app:chat-inject', () => {
+        counts.inject++
+        return { success: true, data: { delivered: false, afterTurn: true, servesOther: 'colleague' } }
+      })
+      ipcMain.handle('app:chat-send', (_event, input) => {
+        counts.send++
+        return { success: input.trackInput && input.images?.length === 1, data: { conversationId: turn.conversationId, correlationId: 'expired' } }
+      })
+      ipcMain.handle('app:chat-withdraw', (_event, input) => ({ success: input.correlationId === 'expired', data: { withdrawn: false, status: 'unconfirmed' } }))
+      for (const view of BrowserWindow.getAllWindows()) view.webContents.send('agent:turn-start', turn)
+    }, turn)
+    const input = room.locator('textarea')
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=', 'base64')
+    await room.locator('input[type="file"]').setInputFiles({ name: 'dates.png', mimeType: 'image/png', buffer: png })
+    const image = room.getByTitle('Remove image', { exact: true })
+    await expect(image).toBeVisible()
+    await input.fill('Check the dates in this image')
+    await input.press('Enter')
+    await expect(image).toHaveCount(0)
+    await input.fill('A newer draft')
+    await room.getByRole('button', { name: 'Withdraw', exact: true }).click()
+    await expect(room.getByText('Delivery unconfirmed.', { exact: false })).toBeVisible()
+    await expect(room.getByText(/Already being handled|Not sent|After this turn/)).toHaveCount(0)
+    const restore = room.getByRole('button', { name: 'Restore', exact: true })
+    await restore.click()
+    await expect(input).toHaveValue('A newer draft')
+    await expect(image).toHaveCount(0)
+    await expect(room.getByText('Finish your current draft before restoring this message.')).toBeVisible()
+    await captureTeamView(window, 'queue-expired', restore)
+    await input.fill('')
+    await restore.click()
+    await expect(input).toHaveValue('Check the dates in this image')
+    await expect(image).toBeVisible()
+    await expect(restore).toHaveCount(0)
+    expect(await electronApp.evaluate(() => (globalThis as any).queuedInputCounts)).toEqual({ inject: 1, send: 1 })
+  })
+
+  test('a failed queued input survives switching and does not replace a later draft', ui('teams.tasks.queue-recovery'), async ({ electronApp, window }) => {
+    await openTeamWorkbench(electronApp, window)
+    const room = await openTaskConversation(window)
+    const turn = { conversationId: buildTeamSessionKey('lead', 'render-team', 'epoch-0'), spaceId: 'halo-temp' }
+    await electronApp.evaluate(({ ipcMain, BrowserWindow }, turn) => {
+      for (const channel of ['app:chat-status', 'app:chat-send', 'app:chat-inject']) ipcMain.removeHandler(channel)
+      ipcMain.handle('app:chat-status', () => ({ success: true, data: { isGenerating: true, servesOther: 'colleague' } }))
+      ipcMain.handle('app:chat-inject', () => ({ success: true, data: { delivered: false, afterTurn: true, servesOther: 'colleague' } }))
+      ipcMain.handle('app:chat-send', (_event, input) => ({ success: input.trackInput === true, data: { conversationId: input.conversationId, correlationId: 'queued' } }))
+      for (const view of BrowserWindow.getAllWindows()) view.webContents.send('agent:turn-start', turn)
+    }, turn)
+    const input = room.locator('textarea')
+    const message = 'Check the final dates'
+    await input.fill(message)
+    await input.press('Enter')
+    await expect(room.getByText('After this turn', { exact: true })).toBeVisible()
+    await input.fill('A different draft')
+    await selectTaskMember(window, 'Research')
+    await electronApp.evaluate(({ BrowserWindow }, turn) => {
+      for (const view of BrowserWindow.getAllWindows()) view.webContents.send('app:chat-receipt', { ...turn, correlationId: 'queued', status: 'failed' })
+    }, turn)
+    await expect(room.getByText('Not sent', { exact: false })).toHaveCount(0)
+    await selectTaskMember(window, 'Lead')
+    const restore = room.getByRole('button', { name: 'Restore', exact: true })
+    await expect(room.getByText('After this turn', { exact: true })).toHaveCount(0)
+    await restore.click()
+    await expect(input).toHaveValue('A different draft')
+    await expect(room.getByText('Finish your current draft before restoring this message.')).toBeVisible()
+    await captureTeamView(window, 'queue-recovery', restore)
+    await expect(room.getByRole('group', { name: 'Team members', exact: true }).getByRole('button', { name: /^Research ·/ })).toBeVisible()
+    await expect(input).toHaveValue('A different draft')
+    await input.fill('')
+    await expect(input).toHaveValue('')
+    await restore.click()
+    await expect(input).toHaveValue(message)
+    await expect(restore).toHaveCount(0)
+    await electronApp.evaluate(({ ipcMain, BrowserWindow }, turn) => {
+      ipcMain.removeHandler('app:chat-send')
+      ipcMain.handle('app:chat-send', () => ({ success: false, code: 'RESPONSE_UNCONFIRMED' }))
+      for (const view of BrowserWindow.getAllWindows()) view.webContents.send('agent:turn-start', turn)
+    }, turn)
+    await input.fill('Please check the budget')
+    await input.press('Enter')
+    await expect(room.getByText('Delivery unconfirmed.', { exact: false })).toBeVisible()
+    await expect(room.getByText('Not sent', { exact: false })).toHaveCount(0)
+    await expect(input).toHaveValue('')
+    await captureTeamView(window, 'queue-unconfirmed', restore)
+    await restore.click()
+    await expect(input).toHaveValue('Please check the budget')
+    await electronApp.evaluate(({ ipcMain, BrowserWindow }, turn) => {
+      ipcMain.removeHandler('app:chat-inject')
+      ipcMain.handle('app:chat-inject', () => ({ success: true, data: { delivered: false } }))
+      for (const view of BrowserWindow.getAllWindows()) view.webContents.send('agent:turn-start', turn)
+    }, turn)
+    await input.fill('One last addition')
+    await input.press('Enter')
+    await expect(room.getByText('Delivery unconfirmed.', { exact: false })).toBeVisible()
+    await expect(room.getByText('Not sent', { exact: false })).toHaveCount(0)
+    await expect(input).toHaveValue('')
+    await restore.click()
+    await expect(input).toHaveValue('One last addition')
+    await electronApp.evaluate(({ ipcMain, BrowserWindow }, turn) => {
+      ipcMain.removeHandler('app:chat-inject')
+      ipcMain.removeHandler('app:chat-send')
+      const calls = (globalThis as any).unconfirmedAdditionCalls = { inject: 0, send: 0 }
+      ipcMain.handle('app:chat-inject', () => {
+        calls.inject++
+        return { success: false, code: 'RESPONSE_UNCONFIRMED' }
+      })
+      ipcMain.handle('app:chat-send', () => { calls.send++; return { success: true } })
+      for (const view of BrowserWindow.getAllWindows()) view.webContents.send('agent:turn-start', turn)
+    }, turn)
+    await input.fill('Check the plan')
+    await input.press('Enter')
+    await expect(room.getByText('Delivery unconfirmed.', { exact: false })).toBeVisible()
+    await expect(room.getByText('Not sent', { exact: false })).toHaveCount(0)
+    await expect(input).toHaveValue('')
+    await restore.click()
+    await expect(input).toHaveValue('Check the plan')
+    expect(await electronApp.evaluate(() => (globalThis as any).unconfirmedAdditionCalls)).toEqual({ inject: 1, send: 0 })
+  })
+
   test('a rejected send restores the draft after switching members', { annotation: ['teams.tasks.send-rejected', 'teams.tasks.member-draft'].map(caseId => ({ type: 'acceptance', description: JSON.stringify({ caseId, evidence: 'ui', mode: 'none', variant: {} }) })) }, async ({ electronApp, window }) => {
     await openTeamWorkbench(electronApp, window, { sendFailure: true })
     const room = await openTaskConversation(window)
@@ -778,6 +1011,32 @@ test.describe('Task workbench interaction', () => {
     await expect(window.getByTitle('View team goal', { exact: true })).toHaveCount(0)
   })
 
+  test('a joined member can end their own stalled work but not a teammate’s', ui('teams.tasks.end-unfinished'), async ({ electronApp, window }) => {
+    await openTeamWorkbench(electronApp, window, { endable: 'joined', remoteLead: true })
+    const panel = window.getByRole('region', { name: 'Task details', exact: true })
+    const endTask = panel.getByRole('button', { name: 'End task', exact: true })
+    await window.getByRole('button', { name: /Survey partner pricing/ }).click()
+    await expect(panel.getByRole('heading', { name: 'Survey partner pricing' })).toBeVisible()
+    await expect(endTask).toHaveCount(0)
+    await window.getByRole('button', { name: /Stalled draft 7/ }).click()
+    await captureTeamView(window, 'joined-end', endTask)
+    await endTask.click()
+    const confirm = window.getByRole('alertdialog')
+    await expect(confirm).toContainText('Only the team owner can reopen')
+    await confirm.getByRole('button', { name: 'End task', exact: true }).click()
+    await expect(panel).toContainText('Ended by me')
+    await expect(endTask).toHaveCount(0)
+    await electronApp.evaluate(() => (globalThis as any).loseEndReceipt())
+    const check = panel.getByRole('button', { name: 'Check again', exact: true })
+    await expect(panel.getByRole('alert')).toContainText("The task ended, but we haven't received confirmation from the team host.")
+    await expect(panel).not.toContainText('Could not end this task')
+    await captureTeamView(window, 'joined-end-check', check)
+    await check.click()
+    await expect(panel.getByRole('alert')).toHaveCount(0)
+    await expect(panel).toContainText('Ended by me')
+    await expect(endTask).toHaveCount(0)
+  })
+
   test('stopped work opens a step at a time and can be ended, naming who started it', { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: 'teams.tasks.end-unfinished', evidence: 'ui', mode: 'none', variant: {} }) } }, async ({ electronApp, window }) => {
     await openTeamWorkbench(electronApp, window, { endable: true })
     const stopped = window.locator('section').filter({ has: window.getByRole('button', { name: /^Errored or stopped/ }) })
@@ -812,5 +1071,15 @@ test.describe('Task workbench interaction', () => {
     await expect(endTask).toHaveCount(0)
     await expect(window.getByText(/’s summary$/)).toHaveCount(0)
     await window.screenshot({ path: test.info().outputPath('team-end-task-ended.png') })
+    await openHomepageTeam(window)
+    await window.getByRole('button', { name: /^\d+ more$/ }).click()
+    await window.getByRole('button', { name: 'Archive the old wiki', exact: true }).click()
+    const status = taskMemberRail(window).locator('.member-rail-status')
+    await expect(status).toContainText('Ended manually')
+    await captureTeamView(window, 'ended-rail', status)
+    await window.getByRole('button', { name: 'Publish pricing', exact: true }).click()
+    await expect(status).toContainText('Completed')
+    await expect(status).toContainText('1/1')
+    await captureTeamView(window, 'completed-rail', status)
   })
 })

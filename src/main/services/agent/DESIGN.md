@@ -290,6 +290,13 @@ The space-chat input path keeps a leading slash command ahead of automatic canva
 context for the Halo engine. The SDK owns local command dispatch and manual
 compaction; ordinary messages and the other engine inputs retain canvas context.
 
+For Halo sessions routed through the local Messages endpoint, `sdk-config.ts`
+passes the parser's uncompressed JSON limit as `anthropicMaxRequestBytes`.
+The SDK fits the outgoing request before loopback transmission. A vision route
+must not apply a second aggregate image allowance: attachment bytes are not
+visual tokens. Non-vision routes still filter images. A transport 413 must
+reach the sender as 413, distinct from a model context-window rejection.
+
 `tool-discovery.ts` owns Halo's MCP context-loading policy. The installed-app
 conversion tags each server object with its stable installation identity and
 effective context preference in a WeakMap; transport records, process environment

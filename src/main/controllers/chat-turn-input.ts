@@ -165,6 +165,7 @@ export function toAppChatRequest(
       ...(target.teamContext ? {
         teamContext: target.teamContext,
         teamInputAuthor: localTeamInputAuthor(),
+        ...(fields.trackInput === true ? { trackInput: true } : {}),
       } : {}),
     },
   }

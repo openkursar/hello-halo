@@ -1,12 +1,12 @@
 /**
  * The delivery bundle (`halo.cli.bundle/1`): one zip carrying a tool's
- * unchanged `.hcli` package and the skill that goes with it, so both arrive,
+ * `.hcli` delivery and the skill that goes with it, so both arrive,
  * are checked and are switched together. Catalog delivery and the build's
  * presets use only this form.
  *
  *   bundle.json   strict description: id, version, revision, CLI digests, skill digest
  *   bundle.sig    optional Ed25519 signature over bundle.json (see signature.ts)
- *   cli.hcli      the approved `halo.cli/1` package, byte for byte
+ *   cli.hcli      original package or server-built JS archive variant
  *   skill/        SKILL.md and its files; absent when the tool has no skill
  *
  * `readBundle` runs the checks in the agreed order and stops at the first
@@ -43,6 +43,10 @@ export interface BundleReference {
   id: string
   version: string
   revision: number
+  /** Selected by the catalog host for a partner's platform-specific bundle only. */
+  nativePlatform?: string
+  /** A catalog-selected, server-built JS payload, never a package manifest option. */
+  asar?: true
   /** Lowercase hex sha256 of the whole zip. */
   sha256: string
   size: number
@@ -67,6 +71,18 @@ export interface VerifiedBundle {
   /** The `.hcli` package exactly as approved. */
   hcli: Uint8Array
   skill: BundleSkill | null
+}
+
+// An import option or a record copied from JSON must never grant native execution.
+const verifiedNative = new WeakMap<object, { platform: string; archiveSha256: string }>()
+const verifiedAsars = new WeakMap<object, string>()
+
+export function asarDelivery(bundle?: object): string | undefined {
+  return bundle && verifiedAsars.get(bundle)
+}
+
+export function nativeDelivery(bundle?: object) {
+  return bundle && verifiedNative.get(bundle)
 }
 
 const bundleJsonSchema = z.object({
@@ -152,6 +168,8 @@ function parseJson(bytes: Uint8Array, name: string): unknown {
  */
 export async function readBundle(bytes: Uint8Array, expected: BundleReference, trust: TrustStore): Promise<VerifiedBundle> {
   const label = `${expected.id}@${expected.version} r${expected.revision}`
+  const platform = expected.nativePlatform
+  if (expected.asar && platform !== undefined) throw invalid(`${label} cannot combine JS and native delivery`)
   if (bytes.byteLength > BUNDLE_MAX_BYTES) throw invalid(`${label} bundle exceeds its size limit`)
   const digest = bytes.byteLength === expected.size ? await sha256Sliced(bytes) : null
   if (digest !== expected.sha256) {
@@ -215,7 +233,7 @@ export async function readBundle(bytes: Uint8Array, expected: BundleReference, t
     skill = { sha256: info.skill.sha256, source: info.skill.source, files }
   }
 
-  return {
+  const bundle = {
     id: info.id,
     version: info.version,
     revision: info.revision,
@@ -224,4 +242,7 @@ export async function readBundle(bytes: Uint8Array, expected: BundleReference, t
     hcli,
     skill,
   }
+  if (platform !== undefined) verifiedNative.set(bundle, { platform, archiveSha256: info.cli.archiveSha256 })
+  if (expected.asar) verifiedAsars.set(bundle, info.cli.archiveSha256)
+  return bundle
 }

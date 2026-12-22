@@ -64,6 +64,9 @@ export type PrepareAppChatInput = (text: string, images?: ImageAttachment[]) => 
 
 /** Per-round callbacks supplied by whoever sent the message. */
 export interface AppChatRoundHooks {
+  /** An inbound chat still needs to close its stream when the model finishes without text. */
+  replyOnEmpty?: boolean
+  onTeamTurnSucceeded?: (startedAt: number) => void
   readTeamTurnTimeoutMs?: () => number | undefined
   onProgress?(event: ProgressEvent): void
   onWorkProgress?(event: WorkProgressEvent): void
@@ -185,6 +188,7 @@ class AppChatSink implements TurnSink {
    * and an unclaimed turn is proof of liveness just the same.
    */
   private turnRunning = false
+  private teamTurnStartedAt = 0
 
   constructor(
     private readonly appId: string,
@@ -412,6 +416,7 @@ class AppChatSink implements TurnSink {
     if (this.disposed) return
     this.turn = newTurnState()
     this.current = this.queue.shift() ?? null
+    this.teamTurnStartedAt = this.current?.hooks.onTeamTurnSucceeded ? Date.now() : 0
     this.turnRunning = true
     // The engine is producing again; whatever is still queued is waiting on
     // this turn rather than on a session that will never answer.
@@ -525,6 +530,13 @@ class AppChatSink implements TurnSink {
 
     const round = this.takeCurrentRound()
     if (round) round.askedUser = this.turn.askedUser
+    if (round && this.teamTurnStartedAt && !ending && !timeoutMs && !replyEnding && !reported.wasAborted && !this.turn.askedUser) {
+      try {
+        round.hooks.onTeamTurnSucceeded?.(this.teamTurnStartedAt)
+      } catch (error) {
+        console.warn(`[AppChat] Could not refresh recovered turn: conversation=${this.conversationId}`, error)
+      }
+    }
     const observers = hasPendingSessionInput(this.conversationId) ? [] : this.takeLiveRounds()
     console.log(
       `[AppChat][${this.appId}] Turn complete (${round ? 'solicited' : 'autonomous'}): ` +
@@ -555,11 +567,7 @@ class AppChatSink implements TurnSink {
   private settleReply(round: Round, replyContent: string, ending: AppChatTurnEnding | undefined, result: StreamResult): boolean {
     round.settled = true
 
-    // Fire onReply whenever content exists — including the whitespace-only
-    // empty-response placeholder — because the bridge's onReply is what
-    // terminates a streaming IM session. Whether the placeholder is shown or
-    // replaced with a notice is the bridge's decision, not ours.
-    if (replyContent) {
+    if (replyContent.trim() || (replyContent && !round.hooks.replyOnEmpty)) {
       return this.reply(round, replyContent, ending)
     }
 
@@ -575,6 +583,9 @@ class AppChatSink implements TurnSink {
     // The step limit came before any text: the reply is that it stopped.
     if (ending) {
       return this.reply(round, '', ending)
+    }
+    if (round.hooks.replyOnEmpty && !result.wasAborted && !result.endedQuietly && !this.turn.askedUser) {
+      return this.reply(round, '', undefined)
     }
     round.resolve()
     return false

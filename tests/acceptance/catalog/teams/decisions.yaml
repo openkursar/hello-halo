@@ -115,9 +115,13 @@ scenarios:
       - en: Use the isolated fixture described by the referenced executable test.
         zh: 使用引用测试中定义的隔离测试资料。
     steps:
-      - en: Open a fixture task with another owner’s pending question.
-        zh: 打开含另一主人待决问题的测试任务。
+      - en: Find and open a task with a periodic check and another owner’s pending question.
+        zh: 找到并打开已设置定期检查、正在等另一位主人确认的任务。
     expected:
+      - en: The task appears under Waiting on others. Hovering its timer previews only this task’s checks without a stop action. Opening the timer in task details shows those checks, offline warnings and a stop action.
+        zh: 任务列在“等待他人”下。悬停列表闹钟只预览本任务的定期检查，不提供停止操作。点击任务详情中的闹钟可查看这些检查、离线提示和停止入口。
+      - en: The row shows the newer of regular activity and this task’s latest periodic run. A check alone does not move the task up the list.
+        zh: 任务行显示常规活动与本任务最近一次巡检中较新的时间。巡检本身不会把任务顶到列表前面。
       - en: The question and owner appear, with no answer action for this viewer.
         zh: 显示问题及主人，当前查看者没有回答操作。
   - id: teams.decisions.history-retry

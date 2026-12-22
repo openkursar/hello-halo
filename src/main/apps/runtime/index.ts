@@ -129,6 +129,8 @@ export { Semaphore } from './concurrency'
 // Re-export app chat functions
 export {
   sendAppChatMessage,
+  readRemoteChatInputReceipt,
+  remoteChatInputStatus,
   stopAppChat,
   stopAppChatConversation,
   withdrawWaitingAppChatMessage,
@@ -155,7 +157,11 @@ export {
   renameChatSession,
 } from './app-chat'
 export type { AppChatRequest, NativeSessionResult } from './app-chat'
-export { injectIntoAppChatWhenLive, getAppChatTurnIdentity, appChatTurnServesOther, appChatAdditionResult } from './app-chat-live-turn'
+import { injectIntoAppChatWhenLive as injectWhenLive } from './app-chat-live-turn'
+export { getAppChatTurnIdentity, appChatTurnServesOther, appChatAdditionResult } from './app-chat-live-turn'
+export const injectIntoAppChatWhenLive: typeof injectWhenLive = (id, text, provenance, references, images, channel) =>
+  injectWhenLive(id, text, provenance, references, images, channel,
+    (teamId, epochId) => getActiveTeamRuntime()?.noteLiveHumanInput(teamId, epochId))
 export type { AppChatAdditionResult } from './app-chat-live-turn'
 export { createDigitalHumanConversationSource } from './conversation-source'
 export { createRunConversationSource } from './run-conversation-source'
@@ -201,7 +207,7 @@ export { ImSessionRegistry } from './im-session-registry'
 export { getDigitalHumanMemoryStatus, consolidateDigitalHumanMemoryNow } from './memory-control'
 
 // Reminders a digital human set in its conversations, as its page lists them (called by IPC/HTTP)
-export { listAppReminders, cancelAppReminder } from './reminders/view'
+export { countAppReminders, listAppReminders, cancelAppReminder } from './reminders/view'
 
 // Clearing all of a digital human's conversations at once, as /clear does each (called by IPC/HTTP)
 export { countClearableChats, clearAllChats } from './chat-reset'

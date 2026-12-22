@@ -75,7 +75,7 @@ function pauseTemporarySync() {
 
 describe('repository records', () => {
   it('reads missing records without creating files or directories', async () => {
-    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots: [] })
+    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ manualRoots: [], roots: [] })
     expect(existsSync(data)).toBe(false)
   })
 
@@ -88,12 +88,12 @@ describe('repository records', () => {
     const rename = vi.spyOn(fsPromises, 'rename')
     const open = vi.spyOn(fsPromises, 'open')
     const mkdir = vi.spyOn(fsPromises, 'mkdir')
-    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots })
+    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots, manualRoots: [] })
     for (const selected of roots) {
       expect(await repositoryStore.rememberRepositoryRoot('s', root, selected)).toBe(true)
       expect(await repositoryStore.rememberRepositoryRoot('s', root, selected)).toBe(true)
     }
-    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots })
+    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots, manualRoots: [] })
     expect(readFileSync(store, 'utf8')).toBe(before)
     expect(statSync(store)).toMatchObject({ ino: info.ino, mtimeMs: info.mtimeMs, mode: info.mode })
     expect(rename).not.toHaveBeenCalled()
@@ -109,9 +109,9 @@ describe('repository records', () => {
     const rename = vi.spyOn(fsPromises, 'rename')
     expect(await repositoryStore.rememberRepositoryRoot('s', root, selected)).toBe(true)
     const saved = JSON.parse(readFileSync(store, 'utf8'))
-    expect(saved).toEqual({ version: 3, workingDir: root, roots: [...roots, ...dismissedRoots, selected] })
+    expect(saved).toEqual({ version: 4, manualRoots: [], workingDir: root, roots: [...roots, ...dismissedRoots, selected] })
     expect(saved).not.toHaveProperty('dismissedRoots')
-    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots: saved.roots })
+    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ manualRoots: [], roots: saved.roots })
     expect(rename).toHaveBeenCalledTimes(1)
   })
 
@@ -126,10 +126,10 @@ describe('repository records', () => {
     const lstat = vi.spyOn(fsPromises, 'lstat')
     const open = vi.spyOn(fsPromises, 'open')
     const rename = vi.spyOn(fsPromises, 'rename')
-    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots: [remembered, selected, missing] })
+    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ manualRoots: [], roots: [remembered, selected, missing] })
     vi.resetModules()
     const reloaded = await import('../../../../src/main/services/git/repository-store')
-    expect(await reloaded.readRepositoryRecords('s', root)).toEqual({ roots: [remembered, selected, missing] })
+    expect(await reloaded.readRepositoryRecords('s', root)).toEqual({ manualRoots: [], roots: [remembered, selected, missing] })
     expect(await reloaded.rememberRepositoryRoot('s', root, missing)).toBe(true)
     expect(readFileSync(store, 'utf8')).toBe(before)
     expect(rename).not.toHaveBeenCalled()
@@ -146,7 +146,7 @@ describe('repository records', () => {
     const open = vi.spyOn(fsPromises, 'open')
     const mkdir = vi.spyOn(fsPromises, 'mkdir')
     expect(await repositoryStore.rememberRepositoryRoot('s', root, selected)).toBe(true)
-    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots: [selected] })
+    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ manualRoots: [], roots: [selected] })
     expect(await repositoryStore.rememberRepositoryRoot('s', root, selected)).toBe(true)
     expect(lstat.mock.calls.every(([file]) => file === store)).toBe(true)
     expect(open.mock.calls.every(([file]) => file === store || (String(file).startsWith(`${store}.`) && String(file).endsWith('.tmp')))).toBe(true)
@@ -158,7 +158,7 @@ describe('repository records', () => {
   it('serializes concurrent writes for different roots without losing entries', async () => {
     const roots = Array.from({ length: 8 }, (_, index) => join(root, `project-${index}`))
     expect(await Promise.all(roots.map((selected) => repositoryStore.rememberRepositoryRoot('s', root, selected)))).toEqual(roots.map(() => true))
-    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots })
+    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots, manualRoots: [] })
   })
 
   it('serializes duplicate saves without reordering or rewriting known roots', async () => {
@@ -166,7 +166,7 @@ describe('repository records', () => {
     const selections = [roots[0], roots[1], roots[0], roots[2], roots[1]]
     const rename = vi.spyOn(fsPromises, 'rename')
     expect(await Promise.all(selections.map((selected) => repositoryStore.rememberRepositoryRoot('s', root, selected)))).toEqual(selections.map(() => true))
-    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots })
+    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots, manualRoots: [] })
     expect(rename).toHaveBeenCalledTimes(3)
   })
 
@@ -174,17 +174,79 @@ describe('repository records', () => {
     spaces.get('s')!.isTemp = true
     expect(await repositoryStore.rememberRepositoryRoot('s', root, root)).toBe(true)
     expect(existsSync(store)).toBe(false)
-    expect(JSON.parse(readFileSync(join(data, 'git', 'repositories.json'), 'utf8'))).toEqual({ version: 3, workingDir: root, roots: [root] })
+    expect(JSON.parse(readFileSync(join(data, 'git', 'repositories.json'), 'utf8'))).toEqual({ version: 4, manualRoots: [], workingDir: root, roots: [root] })
   })
 
   it.each([1, 2, 3] as const)('ignores version %i records from an old working directory until a new save', async (version) => {
     const before = writeStore({ version, workingDir: root, roots: [join(root, 'project')], ...(version === 2 ? { dismissedRoots: [join(root, 'previously-hidden')] } : {}) })
     const other = join(base, 'other')
     spaces.get('s')!.workingDir = other
-    expect(await repositoryStore.readRepositoryRecords('s', other)).toEqual({ roots: [] })
+    expect(await repositoryStore.readRepositoryRecords('s', other)).toEqual({ manualRoots: [], roots: [] })
     expect(readFileSync(store, 'utf8')).toBe(before)
     expect(await repositoryStore.rememberRepositoryRoot('s', other, other)).toBe(true)
-    expect(JSON.parse(readFileSync(store, 'utf8'))).toEqual({ version: 3, workingDir: other, roots: [other] })
+    expect(JSON.parse(readFileSync(store, 'utf8'))).toEqual({ version: 4, manualRoots: [], workingDir: other, roots: [other] })
+  })
+})
+
+describe('repository origin and removal', () => {
+  const current = () => true
+
+  it('serializes promotions and removals without downgrading a manual root or losing other records', async () => {
+    const selected = join(root, 'group', 'selected')
+    const other = join(root, 'other')
+    const stale = join(root, 'stale')
+    writeStore({ version: 2, workingDir: root, roots: [root, selected], dismissedRoots: [stale] })
+    const rename = vi.spyOn(fsPromises, 'rename')
+    expect(await Promise.all([
+      repositoryStore.removeRepositoryRoot('s', root, stale, 'manual', current),
+      repositoryStore.rememberRepositoryRoot('s', root, selected, current, true),
+      repositoryStore.rememberRepositoryRoot('s', root, selected),
+      repositoryStore.removeRepositoryRoot('s', root, selected, 'missing', current),
+      repositoryStore.rememberRepositoryRoot('s', root, other, current, true),
+      repositoryStore.removeRepositoryRoot('s', root, stale, 'missing', current),
+    ])).toEqual([false, true, true, false, true, true])
+    expect(rename).toHaveBeenCalledTimes(3)
+    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots: [root, selected, other], manualRoots: [selected, other] })
+    expect(await repositoryStore.removeRepositoryRoot('s', root, selected, 'manual', current)).toBe(true)
+    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots: [root, other], manualRoots: [other] })
+  })
+
+  it.each([false, true])('clears only the reopened shallow dismissal (manual: %s)', async (manual) => {
+    const selected = join(root, 'selected')
+    const dismissedRoots = Array.from({ length: 320 }, (_, i) => join(root, `dismissed-${i}`))
+    writeStore({ version: 4, workingDir: root, roots: [selected], manualRoots: [selected], dismissedRoots })
+    expect(await repositoryStore.removeRepositoryRoot('s', root, selected, 'manual', current)).toBe(true)
+    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({
+      roots: [], manualRoots: [], dismissedRoots: [...dismissedRoots.slice(1), selected],
+    })
+    expect(await repositoryStore.rememberRepositoryRoot('s', root, selected, current, manual)).toBe(true)
+    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({
+      roots: [selected], manualRoots: manual ? [selected] : [], dismissedRoots: dismissedRoots.slice(1),
+    })
+  })
+
+  it('never dismisses the space root or removes outside paths', async () => {
+    await repositoryStore.rememberRepositoryRoot('s', root, root, current, true)
+    for (const path of [root, join(base, 'outside')]) {
+      for (const mode of ['manual', 'missing'] as const) {
+        await expect(repositoryStore.removeRepositoryRoot('s', root, path, mode, current)).rejects.toMatchObject({ code: 'GIT_INVALID_ARGUMENT' })
+      }
+    }
+    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots: [root], manualRoots: [] })
+  })
+
+  it('leaves the original file intact when removal expires before rename', async () => {
+    const selected = join(root, 'selected')
+    const before = writeStore({ version: 4, workingDir: root, roots: [selected], manualRoots: [selected] })
+    const { started, release } = pauseTemporarySync()
+    let valid = true
+    const removing = track(repositoryStore.removeRepositoryRoot('s', root, selected, 'manual', () => valid))
+    await started
+    valid = false
+    release()
+    expect(await removing).toBe(false)
+    expect(readFileSync(store, 'utf8')).toBe(before)
+    expect(readdirSync(dirname(store))).toEqual(['repositories.json'])
   })
 })
 
@@ -212,7 +274,7 @@ describe('obsolete repository requests', () => {
     expect(await writing).toBe(true)
     expect(await queued).toBe(false)
     expect(isCurrent).toHaveBeenCalledTimes(1)
-    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots: [first] })
+    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ manualRoots: [], roots: [first] })
   })
 
   it('does not acknowledge an unchanged root if validity expires during its read', async () => {
@@ -254,7 +316,7 @@ describe('obsolete repository requests', () => {
       repositoryStore.rememberRepositoryRoot('s', root, late, () => false),
       repositoryStore.rememberRepositoryRoot('s', root, second),
     ])).toEqual([true, false, true])
-    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots: [root, first, second] })
+    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ manualRoots: [], roots: [root, first, second] })
   })
 })
 
@@ -262,7 +324,13 @@ describe('repository record validation and capacity', () => {
   it.each([
     ['invalid JSON', (): string => '{broken'],
     ['null', (): string => 'null'],
-    ['unknown version', () => ({ version: 4, workingDir: root, roots: [] })],
+    ['unknown version', () => ({ version: 5, workingDir: root, roots: [], manualRoots: [] })],
+    ['missing manual roots', () => ({ version: 4, workingDir: root, roots: [] })],
+    ['manual space root', () => ({ version: 4, workingDir: root, roots: [root], manualRoots: [root] })],
+    ['unknown manual root', () => ({ version: 4, workingDir: root, roots: [root], manualRoots: [join(root, 'other')] })],
+    ['dismissed space root', () => ({ version: 4, workingDir: root, roots: [], manualRoots: [], dismissedRoots: [root] })],
+    ['dismissed deep root', () => ({ version: 4, workingDir: root, roots: [], manualRoots: [], dismissedRoots: [join(root, 'a', 'b')] })],
+    ['dismissed known root', () => ({ version: 4, workingDir: root, roots: [join(root, 'a')], manualRoots: [], dismissedRoots: [join(root, 'a')] })],
     ['relative working directory', () => ({ version: 3, workingDir: 'relative', roots: [] })],
     ['unnormalized working directory', () => ({ version: 3, workingDir: `${root}${sep}`, roots: [] })],
     ['missing roots', () => ({ version: 3, workingDir: root })],
@@ -330,14 +398,14 @@ describe('repository record validation and capacity', () => {
     const open = vi.spyOn(fsPromises, 'open')
     const rename = vi.spyOn(fsPromises, 'rename')
     const mkdir = vi.spyOn(fsPromises, 'mkdir')
-    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots: known })
+    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ manualRoots: [], roots: known })
     for (const selected of [roots[0], roots[63], dismissedRoots[0], dismissedRoots[255]]) {
       expect(await repositoryStore.rememberRepositoryRoot('s', root, selected)).toBe(true)
     }
     await expect(repositoryStore.rememberRepositoryRoot('s', root, join(root, 'one-more'))).rejects.toMatchObject({
       code: 'GIT_FAILED', message: expect.stringContaining('At most 320 repositories'),
     })
-    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots: known })
+    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ manualRoots: [], roots: known })
     expect(readFileSync(store, 'utf8')).toBe(before)
     expect(lstat.mock.calls.every(([file]) => file === store)).toBe(true)
     expect(open.mock.calls.every(([file, flags]) => file === store && flags === 'r')).toBe(true)
@@ -353,13 +421,13 @@ describe('repository record validation and capacity', () => {
     const rename = vi.spyOn(fsPromises, 'rename')
     expect(await repositoryStore.rememberRepositoryRoot('s', root, selected)).toBe(true)
     const before = readFileSync(store, 'utf8')
-    expect(JSON.parse(before)).toEqual({ version: 3, workingDir: root, roots: known })
+    expect(JSON.parse(before)).toEqual({ version: 4, manualRoots: [], workingDir: root, roots: known })
     expect(await repositoryStore.rememberRepositoryRoot('s', root, roots[0])).toBe(true)
     expect(await repositoryStore.rememberRepositoryRoot('s', root, selected)).toBe(true)
     await expect(repositoryStore.rememberRepositoryRoot('s', root, join(root, 'one-more'))).rejects.toMatchObject({
       code: 'GIT_FAILED', message: expect.stringContaining('At most 320 repositories'),
     })
-    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ roots: known })
+    expect(await repositoryStore.readRepositoryRecords('s', root)).toEqual({ manualRoots: [], roots: known })
     expect(readFileSync(store, 'utf8')).toBe(before)
     expect(rename).toHaveBeenCalledTimes(1)
   })

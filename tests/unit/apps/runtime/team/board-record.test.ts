@@ -327,6 +327,15 @@ describe('office record + board digest', () => {
       expect(text).not.toContain('answered')
     })
 
+    it.each(['error', 'timeout'] as const)('keeps a %s receipt without claiming an answer', status => {
+      store.insertActivity({ id: 'receipt', teamId: TEAM_ID, epochId: EPOCH_ID, kind: 'reply', status,
+        actorAppId: RESEARCHER_APP, targetAppId: LEAD_APP, subject: 'Receipt detail', body: null,
+        refId: null, correlationId: 'c-1', createdAt: Date.now() })
+      const text = createBoardDigest({ store }).render({ teamId: TEAM_ID, epochId: EPOCH_ID, viewerAppId: LEAD_APP })
+      expect(text).toContain('Receipt detail')
+      expect(text).not.toContain('answered')
+    })
+
     it('folds traffic between two other members into a count, keeping their words off the digest', () => {
       addWriter(store)
       const digest = createBoardDigest({ store })

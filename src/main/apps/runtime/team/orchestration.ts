@@ -230,6 +230,7 @@ export interface Orchestration {
    * An `ambient` check runs without moving the conversation up the list.
    */
   noteEpochTurn(teamId: string, epochId: string, fromHuman?: boolean, options?: { ambient?: boolean; outsider?: boolean }): boolean
+  noteLiveHumanInput(teamId: string, epochId: string): void
   closeEpochResources(teamId: string, epochId: string, options?: { disposing?: boolean }): Promise<void>
   sealEpoch(teamId: string, endReason: EpochEndReason, summary?: string | null): Promise<void>
   /** Seal a single conversation epoch (e.g. an IM chat cleared by the user). */
@@ -407,11 +408,7 @@ export interface OrchestrationDeps {
    * by the runtime factory. Absent → turns carry no digest.
    */
   renderDigest?: (teamId: string, epochId: string, viewerAppId: string) => string | null
-  /**
-   * A run or conversation was archived. Periodic checks are scoped to the thing
-   * they were set inside, so they end with it. Late-bound by the runtime factory
-   * (checks are constructed after orchestration). Never thrown into the seal path.
-   */
+  /** Withdraw durable decisions for a closed task, including those raised during teardown. */
   onTaskClosed?: (teamId: string, epochId: string) => void
   closePrivateCollaborations?: (teamId: string, epochId: string) => Promise<void>
   /**
@@ -1676,9 +1673,10 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
   ): Promise<void> {
     store.endEpoch(epochId, Date.now(), endReason, summary, outcome)
     publishEpoch(epochId)
-    // Release admission before asynchronous resource cleanup can yield.
-    forgetRun(teamId, epochId)
+    await finishArchive(teamId, epochId, endReason)
+  }
 
+  async function finishArchive(teamId: string, epochId: string, endReason: EpochEndReason): Promise<void> {
     await closeEpochResources(teamId, epochId)
 
     try {
@@ -1686,14 +1684,6 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     } catch (err) {
       console.error(`${LOG_TAG} onEpochArchived observer failed:`, err)
     }
-
-    // Escalation waiters deliberately SURVIVE the seal (P0-5): a decision the
-    // user has not made yet keeps the member marked waiting_user (and the
-    // attention chain alive) until it is answered — resumeFromEscalation clears
-    // the marker and reactivates the epoch. The persisted activity entry is the
-    // cross-restart truth; this set is only the live-window mirror.
-    clearTimeout(idleTimers.get(epochId))
-    idleTimers.delete(epochId)
   }
 
   function closeEpochResources(teamId: string, epochId: string, options?: { disposing?: boolean }): Promise<void> {
@@ -1736,14 +1726,44 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
         }
       }
       if (failures.length) throw new AggregateError(failures, 'Some team sessions could not be closed. Their work was retained.')
-      const closedEpoch = store.getEpochById(epochId)
-      if (closedEpoch?.teamId === teamId && (options?.disposing || closedEpoch.endReason === 'cleared' || closedEpoch.workItem?.status === 'completed')) {
-        escalationWaiters.delete(epochId)
-        deps.onTaskClosed?.(teamId, epochId)
+    }).then(() => withdrawDecisions(true), error => {
+      try { withdrawDecisions(false) }
+      catch (withdrawalError) {
+        console.error(`${LOG_TAG} Decision withdrawal failed: team=${teamId} epoch=${epochId}`, withdrawalError)
+        throw new AggregateError([error, withdrawalError], 'Task cleanup and decision withdrawal failed.')
       }
+      throw error
     }).finally(() => { closingEpochs.delete(epochId) })
+
+    function withdrawDecisions(resourcesClosed: boolean): void {
+      const epoch = store.getEpochById(epochId)
+      if (epoch?.teamId !== teamId) return
+      // A failed disposal can leave work open. A persisted business end still withdraws its decisions.
+      const terminal = epoch.endReason === 'cleared' || epoch.workItem?.status === 'completed'
+      if (!terminal && !options?.disposing) return
+      if (!resourcesClosed && (!terminal || epoch.endedAt === null)) return
+      escalationWaiters.delete(epochId)
+      deps.onTaskClosed?.(teamId, epochId)
+    }
+
     closingEpochs.set(epochId, closing)
     return closing
+  }
+
+  function recordParticipation(epoch: TeamEpoch): void {
+    if (epoch.lifecycle === 'run' && epoch.firstHumanTurnAt == null && store.markRunHumanTurn(epoch.id, Date.now())) {
+      publishEpoch(epoch.id)
+      emitTeamUpdated(epoch.teamId)
+    }
+  }
+
+  function noteLiveHumanInput(teamId: string, epochId: string): void {
+    const epoch = store.getEpochById(epochId)
+    if (!epoch || epoch.teamId !== teamId || closingEpochs.has(epochId) || epoch.endedAt !== null || epoch.workItem?.status === 'completed') {
+      console.warn(`${LOG_TAG} Ignored live participation for missing or closed task: team=${teamId} epoch=${epochId}`)
+      return
+    }
+    recordParticipation(epoch)
   }
 
   function noteEpochTurn(teamId: string, epochId: string, fromHuman = false, options?: { ambient?: boolean; outsider?: boolean }): boolean {
@@ -1764,10 +1784,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     if (!options?.ambient) store.touchEpoch(epochId, Date.now())
     // A run a person has written into joins their conversations from then on,
     // on every node: the stamp travels with the epoch row.
-    if (fromHuman && epoch.lifecycle === 'run' && store.markRunHumanTurn(epochId, Date.now())) {
-      publishEpoch(epochId)
-      emitTeamUpdated(teamId)
-    }
+    if (fromHuman) recordParticipation(epoch)
     const reopeningTask = epoch.workItem?.status === 'completed'
     if (reopeningTask) store.updateWorkItem(epochId, { status: 'open' })
     // Resume activity without changing the identity of this work.
@@ -1797,7 +1814,11 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     if (epoch.endedAt !== null && endReason === 'stopped') return
 
     console.log(`${LOG_TAG} sealEpochById: team=${teamId} epoch=${epochId} reason=${endReason}`)
-    await archiveEpoch(teamId, epochId, endReason, summary, classifyEpochOutcome(teamId, epoch, endReason))
+    if (epoch.endedAt !== null && epoch.endReason === endReason && (endReason === 'completed' || endReason === 'ended')) {
+      await finishArchive(teamId, epochId, endReason)
+    } else {
+      await archiveEpoch(teamId, epochId, endReason, summary, classifyEpochOutcome(teamId, epoch, endReason))
+    }
     releaseRunActivity(teamId, epochId)
   }
 
@@ -2212,6 +2233,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     renameConversationEpoch,
     maybeAutoNameConversation,
     noteEpochTurn,
+    noteLiveHumanInput,
     closeEpochResources,
     activeRunEpochId,
     recoverInterruptedRuns,

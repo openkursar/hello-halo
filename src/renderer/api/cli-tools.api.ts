@@ -11,9 +11,8 @@ async function desktop<T>(operation: () => Promise<T>): Promise<T> {
 const requests: RpcClient<typeof cliToolsRpc> = {
   cliToolsOverview: () => isElectron() ? desktop(() => window.halo.cliToolsOverview()) : httpRequest('POST', '/api/cli-tools/overview', {}),
   cliToolsGuide: input => isElectron() ? desktop(() => window.halo.cliToolsGuide(input)) : httpRequest('POST', '/api/cli-tools/guide', { ...input }),
-  cliToolsSetCurrent: input => isElectron() ? desktop(() => window.halo.cliToolsSetCurrent(input)) : httpRequest('POST', '/api/cli-tools/set-current', { ...input }),
   cliToolsSetDisabled: input => isElectron() ? desktop(() => window.halo.cliToolsSetDisabled(input)) : httpRequest('POST', '/api/cli-tools/set-disabled', { ...input }),
-  cliToolsRemoveVersion: input => isElectron() ? desktop(() => window.halo.cliToolsRemoveVersion(input)) : httpRequest('POST', '/api/cli-tools/remove-version', { ...input }),
+  cliToolsRestorePreset: input => isElectron() ? desktop(() => window.halo.cliToolsRestorePreset(input)) : httpRequest('POST', '/api/cli-tools/restore-preset', { ...input }),
   cliToolsRemoveTool: input => isElectron() ? desktop(() => window.halo.cliToolsRemoveTool(input)) : httpRequest('POST', '/api/cli-tools/remove-tool', { ...input }),
   cliToolsPickPackage: () => isElectron() ? desktop(() => window.halo.cliToolsPickPackage()) : httpRequest('POST', '/api/cli-tools/pick-package', {}),
   cliToolsConfirmImport: input => isElectron() ? desktop(() => window.halo.cliToolsConfirmImport(input)) : httpRequest('POST', '/api/cli-tools/confirm-import', { ...input }),

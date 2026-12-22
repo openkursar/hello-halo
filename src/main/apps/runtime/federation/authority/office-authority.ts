@@ -134,6 +134,7 @@ export interface OfficeAuthorityDeps {
    * with the board rows it changed. Passed through to replication.
    */
   onReplicaApplied?: (officeId: string, applied: ReplicaAppliedBatch) => void
+  onBoardCaughtUp?: (officeId: string) => void
 
   // ── first host ──
   /**
@@ -191,6 +192,7 @@ export interface OfficeAuthority {
   ownerTenure: OwnerTenure | null
   isAuthoritySelf: () => boolean
   isPaused: () => boolean
+  canWriteForNode: (nodeId: NodeId) => boolean
   getTerm: () => number
   getCommittedSeq: () => number
   stop: () => void
@@ -310,7 +312,10 @@ export function createOfficeAuthority(deps: OfficeAuthorityDeps): OfficeAuthorit
     onReplicaApplied: deps.onReplicaApplied
       ? (applied) => deps.onReplicaApplied!(officeId, applied)
       : undefined,
-    onCatchupComplete: (from, term) => handover.confirmAuthority(from, term),
+    onCatchupComplete: (from, term) => {
+      handover.confirmAuthority(from, term)
+      deps.onBoardCaughtUp?.(officeId)
+    },
     deferCatchup: (from, answer) => ownerTenure?.deferCatchup(from, answer) ?? false,
     onCatchupTimeout: (from) => {
       if (handover.isPaused() && from === termState.getAuthorityNodeId()
@@ -601,6 +606,7 @@ export function createOfficeAuthority(deps: OfficeAuthorityDeps): OfficeAuthorit
     ownerTenure,
     isAuthoritySelf: () => handover.isAuthoritySelf(),
     isPaused: () => handover.isPaused(),
+    canWriteForNode: nodeId => resolveWritingMemberOfNode(officeId, nodeId) !== null,
     getTerm: () => termState.getTerm(),
     getCommittedSeq: () => termState.getCommittedSeq(),
     stop: () => {

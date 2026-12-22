@@ -820,6 +820,10 @@
     "group": "digital-human"
   },
   {
+    "method": "POST",
+    "path": "/api/apps/reminder-counts"
+  },
+  {
     "method": "GET",
     "path": "/api/apps/:appId/reminders",
     "group": "digital-human"
@@ -935,6 +939,10 @@
     "method": "POST",
     "path": "/api/apps/:appId/chat/send",
     "group": "digital-human"
+  },
+  {
+    "method": "POST",
+    "path": "/api/apps/chat/receipts"
   },
   {
     "method": "POST",
@@ -1112,6 +1120,10 @@
     "group": "team"
   },
   {
+    "method": "POST",
+    "path": "/api/teams/:teamId/conversations/:epochId/archive-check"
+  },
+  {
     "method": "DELETE",
     "path": "/api/teams/:teamId/conversations/:epochId",
     "group": "team"
@@ -1120,6 +1132,10 @@
     "method": "GET",
     "path": "/api/teams/:teamId/epochs",
     "group": "team"
+  },
+  {
+    "method": "POST",
+    "path": "/api/teams/:teamId/epochs/:epochId/check-models"
   },
   {
     "method": "GET",
@@ -1525,6 +1541,10 @@
   },
   {
     "method": "POST",
+    "path": "/api/git/remove-repository"
+  },
+  {
+    "method": "POST",
     "path": "/api/git/status"
   },
   {
@@ -1665,15 +1685,11 @@
   },
   {
     "method": "POST",
-    "path": "/api/cli-tools/set-current"
-  },
-  {
-    "method": "POST",
     "path": "/api/cli-tools/set-disabled"
   },
   {
     "method": "POST",
-    "path": "/api/cli-tools/remove-version"
+    "path": "/api/cli-tools/restore-preset"
   },
   {
     "method": "POST",

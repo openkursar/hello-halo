@@ -3,6 +3,7 @@ import { Activity, AlertCircle, ArrowLeft, ArrowRight, Pencil, Check, X } from '
 import type { RosterMember, TeamConversation, TeamDetail } from '../../../../shared/apps/team-types'
 import { parseSpaceCoordinatorAppId } from '../../../../shared/apps/team-types'
 import { buildTeamSessionKey } from '../../../../shared/apps/im-keys'
+import { api } from '../../../api'
 import { useMemberPresence, useTeamStore } from '../../../stores/team.store'
 import { useAppsStore } from '../../../stores/apps.store'
 import { useChatStore } from '../../../stores/chat.store'
@@ -24,6 +25,36 @@ import { AutomationAvatar } from '../../apps/AutomationAvatar'
 import { ownedTaskMembers } from './members'
 import { navigateToConversation } from '../../../utils/conversation-navigation'
 import { ConversationReferenceScope } from '../../references'
+
+function DecisionLinks({ teamId, homepage, tasks, ids, onTask }: {
+  teamId: string; homepage: boolean; tasks: TeamConversation[]; ids: string[]; onTask: (id: string, decision: boolean) => void
+}) {
+  const { t } = useTranslation()
+  const [labels, setLabels] = useState<Map<string, string>>()
+  const [first, second] = homepage ? [...new Set(ids.filter(id => !tasks.some(task => task.epochId === id)))] : []
+  useEffect(() => {
+    if (!first) return
+    let active = true
+    void api.teamListConversations(teamId, { epochIds: second ? [first, second] : [first] }).then(result => {
+      if (!active) return
+      if (!result.success || !Array.isArray(result.data)) {
+        console.warn('[TaskRoom] Decision titles unavailable', { teamId })
+        return
+      }
+      const rows = (result.data as TeamConversation[]).filter(row => row.kind === 'native' || row.kind === 'run')
+      setLabels(new Map(rows.map(row => [row.epochId, row.label])))
+    }).catch(() => console.warn('[TaskRoom] Could not load decision titles', { teamId }))
+    return () => { active = false }
+  }, [teamId, first, second])
+  const anotherConversation = t('Another conversation')
+  const anotherTask = t('Another task')
+  return <>{ids.map((id, index) => {
+    const label = tasks.find(item => item.epochId === id)?.label ?? labels?.get(id)
+    return <button key={`${id}:${index}`} onClick={() => onTask(id, true)} className="block min-h-8 rounded text-left text-xs text-halo-warning hover:underline">
+      {homepage ? t('Needs your answer in {{name}}', { name: label ?? anotherConversation }) : t('Needs your answer in {{task}}', { task: label ?? anotherTask })} →
+    </button>
+  })}</>
+}
 
 export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreated, onActivity, onProfile, boardState, decisionTarget, decisionSeq, tasks, onTask, onExecution, blocked = false, homepageConversation = false, returnToMain, viewOnly }: {
   blocked?: boolean; homepageConversation?: boolean
@@ -101,16 +132,14 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
   }
   const [lastConversation, setLastConversation] = useState<{ epochId: string | null; appId: string } | null>(null)
   const rememberConversation = useCallback((id: string) => setLastConversation(previous => previous?.epochId === epochId && previous.appId === id ? previous : { epochId, appId: id }), [epochId])
-  // Fallback names sit outside the sentences they fill, so the string extractor finds them.
-  const anotherConversation = t('Another conversation')
-  const anotherTask = t('Another task')
-  const otherDecisions = (detail.pendingEscalations ?? []).filter(entry => entry.appId === appId && entry.epochId && entry.epochId !== epochId)
+  const otherDecisions = (detail.pendingEscalations ?? []).filter(entry => entry.appId === appId && entry.epochId && entry.epochId !== epochId).slice(0, 2)
   const emptyActions = <div className="mt-3 space-y-2">
     {lastConversation && lastConversation.epochId === epochId && lastConversation.appId !== appId && <button onClick={() => {
       const target = detail.roster.find(item => item.appId === lastConversation.appId)
       if (target) onSelectMember(target)
     }} className="block min-h-8 rounded text-left text-xs text-primary hover:underline">{t('Return to your conversation with {{name}}', { name: detail.roster.find(item => item.appId === lastConversation.appId)?.memberName ?? t('Former member') })} →</button>}
-    {otherDecisions.slice(0, 2).map(entry => <button key={entry.entryId} onClick={() => onTask(entry.epochId!, true)} className="block min-h-8 rounded text-left text-xs text-halo-warning hover:underline">{homepageConversation ? t('Needs your answer in {{name}}', { name: tasks.find(item => item.epochId === entry.epochId)?.label ?? anotherConversation }) : t('Needs your answer in {{task}}', { task: tasks.find(item => item.epochId === entry.epochId)?.label ?? anotherTask })} →</button>)}
+    {otherDecisions.length > 0 && <DecisionLinks teamId={detail.team.id} homepage={homepageConversation} tasks={tasks} onTask={onTask}
+      ids={otherDecisions.map(entry => entry.epochId!)} />}
   </div>
   const busy = !!member?.busy?.some(row => row.epochId === epochId)
   const generating = useChatStore(s => !!appId && !!epochId && s.getSession(buildTeamSessionKey(appId, detail.team.id, epochId)).isGenerating)

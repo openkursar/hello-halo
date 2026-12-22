@@ -19,8 +19,9 @@ interface TeamConversationProps { spaceId: string; target: TeamChatTarget; isVis
 
 /** Homepage host; team records and execution remain owned by the team module. */
 export function TeamConversationHost(props: TeamConversationProps) {
-  const { teamId } = props.target
-  useEffect(() => useTeamStore.getState().retainTeamView(teamId), [teamId])
+  const { teamId, epochId } = props.target
+  useEffect(() => useTeamStore.getState().retainTeamView(teamId, 'task'), [teamId])
+  useEffect(() => epochId ? useTeamStore.getState().retainTask(teamId, epochId) : undefined, [teamId, epochId])
   return <TeamViewContext.Provider value={teamId}>
     <TeamConversationView key={teamId} {...props} />
   </TeamViewContext.Provider>
@@ -120,9 +121,10 @@ function TeamConversationRoom({ spaceId, target, teamDetail, isVisible = true }:
   }
   const onTask = (epochId: string, decisionEntry = false) => {
     const next = conversations.find(item => item.epochId === epochId)
-    if (!next || (next.kind !== 'native' && next.kind !== 'run')) return
-    const decision = decisionEntry ? detail.pendingEscalations?.find(item => item.epochId === epochId) : undefined
-    select({ teamId: target.teamId, epochId, teamName: detail.team.name, label: next.label,
+    const decision = decisionEntry ? detail.pendingEscalations?.find(item => item.epochId === epochId && item.appId === selectedAppId) : undefined
+    if (!decision && !next) return
+    if (next && next.kind !== 'native' && next.kind !== 'run') return
+    select({ teamId: target.teamId, epochId, teamName: detail.team.name, label: next?.label,
       ...(decision ? { appId: decision.appId, entryId: decision.entryId, decision: true } : {}) })
   }
 

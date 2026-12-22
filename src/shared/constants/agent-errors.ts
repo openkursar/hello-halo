@@ -4,6 +4,8 @@
  * reader still gets readable English.
  */
 
+export const EMPTY_MODEL_RESPONSE = 'Unexpected empty response. Check logs in Settings > System > Logs.'
+
 export const COMMAND_ENVIRONMENT_NOT_INSTALLED_ERROR =
   'Command execution environment not installed. Please restart the app and complete setup, or install manually in settings.'
 

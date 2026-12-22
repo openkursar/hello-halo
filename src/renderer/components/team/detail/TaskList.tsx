@@ -70,10 +70,11 @@ export function TaskList({ wide, compact = false, detail, tasks, filters, onFilt
     let chatState: TaskStateKey | undefined
     for (const task of sorted) {
       const key = states.get(task.epochId)!.key
-      // A periodic check keeps the task going between its runs, so it stays with the work in progress
-      // whatever it is doing right now; only a question or failure for the person files it higher.
-      if (task.checkCount && !needsUser(key)) moving.push(task)
-      else if (!isTeamWork(task) && !needsUser(key)) {
+      // Periodic checks keep work in progress between runs unless a decision or failure takes priority.
+      if (task.checkCount && !needsUser(key)) {
+        if (key === 'waiting_member') others.push(task)
+        else moving.push(task)
+      } else if (!isTeamWork(task) && !needsUser(key)) {
         chats.push(task)
         if (!chatState && isMoving(key)) chatState = key
       } else if (key === 'waiting_user' || asksUser(detail, task)) yours.push(task)

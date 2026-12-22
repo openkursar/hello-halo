@@ -4,7 +4,7 @@ import { join } from 'path'
 import * as fsPromises from 'fs/promises'
 
 vi.mock('fs/promises', async (importOriginal) => ({ ...await importOriginal<typeof import('fs/promises')>() }))
-import { discoverRepository, getWorkingTreeStatus, listRepositories, openRepository, resolveRepository } from '../../../../src/main/services/git'
+import { discoverRepository, getWorkingTreeStatus, listRepositories, openRepository, removeRepository, resolveRepository } from '../../../../src/main/services/git'
 import * as cli from '../../../../src/main/services/git/cli'
 import { readRepositoryRecords, rememberRepositoryRoot } from '../../../../src/main/services/git/repository-store'
 import { initRepo, isolateGit, makeTempDir } from './_repo'
@@ -262,20 +262,64 @@ describe('shared repository records', () => {
   it('persists unique roots without probing unavailable paths during listing', async () => {
     const repo = deepRepo()
     await Promise.all(Array.from({ length: 5 }, () => openRepository('s', repo.root)))
-    expect(JSON.parse(readFileSync(store, 'utf8'))).toEqual({ version: 3, workingDir: root, roots: [repo.root] })
+    expect(JSON.parse(readFileSync(store, 'utf8'))).toEqual({ version: 4, workingDir: root, roots: [repo.root], manualRoots: [repo.root] })
     expect((await readRepositoryRecords('s', root)).roots).toEqual([repo.root])
-    expect((await listRepositories('s')).repositories).toEqual([{ root: repo.root, name: 'app', relativePath: 'projects/nested/app', remembered: true }])
+    expect((await listRepositories('s')).repositories).toEqual([{ root: repo.root, name: 'app', relativePath: 'projects/nested/app', remembered: true, removable: true }])
     const before = readFileSync(store, 'utf8')
     renameSync(repo.root, `${repo.root}-moved`)
     const run = vi.spyOn(cli, 'runGit')
     for (let i = 0; i < 2; i++) {
-      expect((await listRepositories('s')).repositories).toEqual([{ root: repo.root, name: 'app', relativePath: 'projects/nested/app', remembered: true }])
+      expect((await listRepositories('s')).repositories).toEqual([{ root: repo.root, name: 'app', relativePath: 'projects/nested/app', remembered: true, removable: true }])
     }
     expect(run).not.toHaveBeenCalled()
     expect(readFileSync(store, 'utf8')).toBe(before)
     await expect(resolveRepository('s', repo.root)).rejects.toMatchObject({ code: 'GIT_NOT_A_REPOSITORY' })
-    expect(await readRepositoryRecords('s', root)).toEqual({ roots: [repo.root] })
+    expect(await readRepositoryRecords('s', root)).toEqual({ roots: [repo.root], manualRoots: [repo.root] })
     expect(existsSync(`${repo.root}-moved/.git`)).toBe(true)
+  })
+
+  it('retires a removed worktree on selection, including its cached discovery', async () => {
+    const main = initRepo(root)
+    main.write('a.txt', 'base')
+    main.commitAll('base')
+    const linked = join(root, 'projects', 'linked')
+    main.git('worktree', 'add', '-q', '--detach', linked)
+    const file = join(linked, 'a.txt')
+    expect(await discoverRepository('s', file)).toMatchObject({ remembered: true })
+    await expect(removeRepository('s', linked)).rejects.toMatchObject({ code: 'GIT_INVALID_ARGUMENT' })
+    main.git('worktree', 'remove', linked)
+    expect((await listRepositories('s')).repositories.map((entry) => entry.root)).toContain(linked)
+    await expect(getWorkingTreeStatus('s', linked)).rejects.toMatchObject({ code: 'GIT_REPOSITORY_GONE' })
+    expect((await listRepositories('s')).repositories.map((entry) => entry.root)).toEqual([root])
+    expect(await discoverRepository('s', file)).toBeNull()
+    expect((await readRepositoryRecords('s', root)).roots).toEqual([])
+  })
+
+  it('keeps missing ancestors and damaged metadata retryable but retires a missing legacy leaf', async () => {
+    const repo = deepRepo()
+    mkdirSync(join(data, '.halo/git'), { recursive: true })
+    writeFileSync(store, JSON.stringify({ version: 3, workingDir: root, roots: [repo.root] }))
+    renameSync(join(root, 'projects'), join(root, 'offline'))
+    await expect(getWorkingTreeStatus('s', repo.root)).rejects.toMatchObject({ code: 'GIT_NOT_A_REPOSITORY' })
+    renameSync(join(root, 'offline'), join(root, 'projects'))
+    renameSync(join(repo.root, '.git'), join(repo.root, 'metadata'))
+    await expect(getWorkingTreeStatus('s', repo.root)).rejects.toMatchObject({ code: 'GIT_NOT_A_REPOSITORY' })
+    expect((await readRepositoryRecords('s', root)).roots).toEqual([repo.root])
+    renameSync(repo.root, `${repo.root}-moved`)
+    await expect(getWorkingTreeStatus('s', repo.root)).rejects.toMatchObject({ code: 'GIT_REPOSITORY_GONE' })
+    expect((await readRepositoryRecords('s', root)).roots).toEqual([])
+  })
+
+  it('keeps manual removal effective across shallow scans and allows reopening', async () => {
+    initRepo(root)
+    const child = initRepo(join(root, 'child'))
+    await openRepository('s', root)
+    await expect(removeRepository('s', root)).rejects.toMatchObject({ code: 'GIT_INVALID_ARGUMENT' })
+    await openRepository('s', child.root)
+    await removeRepository('s', child.root)
+    expect((await listRepositories('s', { shallow: true })).repositories.map((entry) => entry.root)).toEqual([root])
+    await openRepository('s', child.root)
+    expect((await listRepositories('s')).repositories).toContainEqual(expect.objectContaining({ root: child.root, removable: true }))
   })
 
   it('restores previously hidden default and deep repositories without probing or changing files', async () => {
@@ -307,10 +351,10 @@ describe('shared repository records', () => {
     mkdirSync(other)
     spaces.get('s')!.workingDir = other
     expect((await listRepositories('s')).repositories).toEqual([])
-    expect(await readRepositoryRecords('s', other)).toEqual({ roots: [] })
+    expect(await readRepositoryRecords('s', other)).toEqual({ roots: [], manualRoots: [] })
     const next = initRepo(join(other, 'deep', 'new'))
     await openRepository('s', next.root)
-    expect(JSON.parse(readFileSync(store, 'utf8'))).toEqual({ version: 3, workingDir: other, roots: [next.root] })
+    expect(JSON.parse(readFileSync(store, 'utf8'))).toEqual({ version: 4, workingDir: other, roots: [next.root], manualRoots: [next.root] })
   })
 
   it('serializes writes for different roots and stores temporary-space records beside conversations', async () => {

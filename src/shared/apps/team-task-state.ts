@@ -22,7 +22,7 @@ export const TEAM_TASK_STATE_PRIORITY: Record<TeamTaskStateKey, number> = {
 }
 
 type TaskFields = Pick<TeamConversation,
-  'completed' | 'finishedAt' | 'failure' | 'stuckMemberAppId' | 'active' | 'waitingForMe' | 'waitingMemberAppIds'
+  'completed' | 'finishedAt' | 'failure' | 'recoveredFailureIds' | 'stuckMemberAppId' | 'active' | 'waitingForMe' | 'waitingMemberAppIds'
   | 'subtasks' | 'summary' | 'kind' | 'startedAt' | 'lastActivityAt'>
 
 /** What a page with the team's live roster knows beyond the task's own fields. */
@@ -49,7 +49,7 @@ export function teamTaskStateKey(task: TaskFields, hints: TeamTaskStateHints = {
   if (task.waitingMemberAppIds?.length) return 'waiting_member'
   if (task.active || hints.working) return 'running'
   // Steps left open with nobody on them: the work stopped partway, it did not finish.
-  if (task.subtasks?.open) return 'stalled'
+  if (task.subtasks?.open || task.recoveredFailureIds?.length) return 'stalled'
   // Quiet, nothing open, nothing failed, nothing asked: the team answered, as a regular conversation is done once its reply is in.
   if (task.lastActivityAt > task.startedAt || task.subtasks || task.summary || task.kind === 'run') return 'done'
   return 'idle'

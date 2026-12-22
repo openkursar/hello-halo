@@ -336,6 +336,13 @@ export interface TeamConversationQuery {
   cursor?: string
 }
 
+export interface TeamArchiveInput {
+  teamId: string
+  epochId: string
+  /** Check cleanup for this recorded end only, never end open work. */
+  expectedEnd?: number
+}
+
 /** Work a person ended before it was finished, and nobody has picked up since. */
 export function isEndedByHand(epoch: Pick<TeamEpoch, 'endReason' | 'workItem'>): boolean {
   return epoch.endReason === 'ended' && epoch.workItem?.status === 'completed'
@@ -482,6 +489,10 @@ export interface TeamConversation {
   waitingMemberAppIds?: string[]
   /** The newest failure still holding up unfinished work, read from the task's whole record. */
   failure?: TeamMemberFailure
+  /** Failures followed by a successful execution in the same member session. */
+  resolvedTurnIds?: string[]
+  /** Connectivity returned, but the failed work has not been retried. */
+  recoveredFailureIds?: string[]
   /**
    * A member still serving this unfinished task whose live status reads failed:
    * its failure is not on the record yet, so lists would otherwise read it as running.
@@ -1119,6 +1130,7 @@ export interface TeamUpdatedEvent {
   team?: Team
   /** Absent → treat everything as changed (every emitter predating the hint). */
   changed?: TeamUpdatedChange[]
+  modelCheckEpochId?: string
   /**
    * The office's status as a viewer observes it, which `team.status` is not:
    * that field is the persisted RUN status and knows nothing about a member
@@ -1411,6 +1423,8 @@ export interface TeamListNativeTasksInput {
   scope?: 'mine'
   /** Include older questions and failures alongside work updated or finished after this time. */
   attentionSince?: number
+  /** Backfill a newly visible team without replaying unrelated teams in this space. */
+  attentionTeamId?: string
 }
 
 export type NativeTeamTask = TeamNativeTaskPage['items'][number]
@@ -1423,6 +1437,8 @@ export interface NativeTaskElsewhere {
 }
 
 export interface TeamNativeTaskPage {
+  /** Server time before the first attention page, exclusive of simultaneous writes. */
+  attentionThrough?: number
   items: (TeamConversation & {
     teamName: string
     spaceId: string

@@ -13,6 +13,7 @@ const sendAppChatMessage = vi.fn()
 const team = vi.hoisted(() => ({ ready: false, remote: false }))
 vi.mock('../../../../src/main/http/identity/device-key', () => ({ getLocalIdentity: () => ({ id: 'local', displayName: 'Owner' }) }))
 
+vi.mock('../../../../src/main/apps/runtime', () => ({}))
 vi.mock('../../../../src/main/http/routes/_shared', () => ({
   AppAlreadyInstalledError: class extends Error {},
   McpCommandBlockedError: class extends Error {},
@@ -26,6 +27,10 @@ vi.mock('../../../../src/main/http/routes/_shared', () => ({
     : outcome === 'after_turn' ? { delivered: false, afterTurn: true, servesOther: 'colleague' } : { delivered: outcome === 'delivered' },
   appChatTurnServesOther: () => undefined,
   withdrawWaitingAppChatMessage: (...args: unknown[]) => withdrawWaiting(...args),
+  remoteChatInputStatus: (key: { conversationId: string; correlationId: string }) => {
+    expect(key.conversationId).toBe('app-chat:app-1:team:t1:e1')
+    return key.correlationId === 'expired' ? 'unconfirmed' : 'pending'
+  },
   sendAppChatMessage: (...args: unknown[]) => sendAppChatMessage(...args),
 }))
 vi.mock('../../../../src/main/apps/team', () => ({ getTeamService: () => team.ready ? { participants: {} } : null, getTeamStore: () => team.ready ? {
@@ -149,6 +154,11 @@ describe('POST chat/inject', () => {
       expect(withdrawWaiting).toHaveBeenLastCalledWith(receipt.conversationId, { correlationId: receipt.correlationId })
       expect((await post('/api/apps/app-1/chat/withdraw', { ...receipt, message: 'duplicate', correlationId: 7 })).status).toBe(400)
       expect(withdrawWaiting).toHaveBeenCalledTimes(2)
+      withdrawWaiting.mockReturnValue(false)
+      for (const [correlationId, status] of [['expired', 'unconfirmed'], ['dispatched', 'pending']]) {
+        const response = await post('/api/apps/app-1/chat/withdraw', { ...receipt, correlationId })
+        expect(response.body.data).toEqual({ withdrawn: false, status })
+      }
     })
   })
 

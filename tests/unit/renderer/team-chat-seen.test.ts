@@ -9,6 +9,14 @@ const failure = { appId: 'a', activityId: 'x' }
 const t = (key: string, opts?: Record<string, unknown>) => (opts && 'count' in opts ? `${key}:${opts.count}` : key)
 
 describe('a team task\'s state in the list', () => {
+  it('leaves recovered work stopped, not failed or silently completed', () => {
+    const recovered = { recoveredFailureIds: ['old'] }
+    expect(teamTaskStatus(task(recovered), 150, 0)).toBe('idle')
+    expect(teamTaskHoverCard(task(recovered), t).status).toBeUndefined()
+    expect(teamTaskHoverCard(task(recovered), t).outcome).toBeUndefined()
+    expect(teamTaskStatus(task({ ...recovered, failure }), 150, 0)).toBe('error')
+    expect(teamTaskStatus(task({ ...recovered, waitingForMe: true }), 150, 0)).toBe('waiting')
+  })
   it('asks first, then shows work under way', () => {
     expect(teamTaskStatus(task({ waitingForMe: true, active: true }), undefined, 0)).toBe('waiting')
     expect(teamTaskStatus(task({ active: true, failure }), undefined, 0)).toBe('generating')
@@ -41,6 +49,29 @@ describe('a team task\'s state in the list', () => {
       vi.unstubAllGlobals()
       vi.resetModules()
     }
+  })
+  it('preserves reads in another tab before storage notification and never rolls a read back', async () => {
+    const storage = new Map<string, string>()
+    const setItem = vi.fn((key: string, value: string) => storage.set(key, value))
+    vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null, setItem })
+    const key = 'halo-team-chat-seen'
+    storage.set(key, JSON.stringify({ state: { since: 1, seen: {} }, version: 0 }))
+    try {
+      vi.resetModules()
+      const a = await import('../../../src/renderer/stores/team-chat-seen.store')
+      vi.resetModules()
+      const b = await import('../../../src/renderer/stores/team-chat-seen.store')
+      a.useTeamChatSeenStore.getState().markSeen('one', 300)
+      b.useTeamChatSeenStore.getState().markSeen('two', 200)
+      b.useTeamChatSeenStore.getState().markSeen('one', 150)
+      setItem.mockClear()
+      a.syncTeamReads({ key, newValue: storage.get(key) } as StorageEvent)
+      expect(a.useTeamChatSeenStore.getState().seen).toEqual({ one: 300, two: 200 })
+      expect(setItem).not.toHaveBeenCalled()
+      vi.resetModules()
+      const reopened = await import('../../../src/renderer/stores/team-chat-seen.store')
+      expect(reopened.useTeamChatSeenStore.getState().seen).toEqual({ one: 300, two: 200 })
+    } finally { vi.unstubAllGlobals(); vi.resetModules() }
   })
   it('tells finished work until the person looks at it', () => {
     expect(teamTaskStatus(task(), 50, 0)).toBe('completed-unseen')

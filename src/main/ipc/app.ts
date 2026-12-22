@@ -94,6 +94,7 @@ import {
   deleteNativeChatSession,
   getDigitalHumanMemoryStatus,
   consolidateDigitalHumanMemoryNow,
+  countAppReminders,
   listAppReminders,
   cancelAppReminder,
   countClearableChats,
@@ -1259,6 +1260,14 @@ export function registerAppHandlers(): void {
     },
 
     // ── app:reminders-list / app:reminder-cancel ───────────────────────────
+    appReminderCounts: async (ids: string[]) => {
+      try {
+        return { success: true, data: countAppReminders(ids) }
+      } catch (error) {
+        console.error('[AppIPC] Reminder counts unavailable:', error)
+        return { success: false, error: (error as Error).message }
+      }
+    },
     appListReminders: async (appId: string) => {
       try {
         return { success: true, data: listAppReminders(appId) }

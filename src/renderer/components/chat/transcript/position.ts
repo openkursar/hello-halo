@@ -33,10 +33,11 @@ export function captureTranscriptPosition(scroller: HTMLElement, following: bool
  * scrollTop that puts `row` in the middle of `scroller` (its top, if taller
  * than the view), clamped to what the scroller can reach.
  */
-function centeredTop(scroller: HTMLElement, row: HTMLElement): number {
+function targetTop(scroller: HTMLElement, row: HTMLElement, prompt = false): number {
   const box = scroller.getBoundingClientRect()
   const rect = row.getBoundingClientRect()
-  const top = scroller.scrollTop + (rect.top - box.top) - Math.max(0, (box.height - rect.height) / 2)
+  const inset = prompt ? box.height * 0.2 : Math.max(0, (box.height - rect.height) / 2)
+  const top = scroller.scrollTop + (rect.top - box.top) - inset
   return Math.min(Math.max(0, top), Math.max(0, scroller.scrollHeight - scroller.clientHeight))
 }
 
@@ -46,7 +47,7 @@ function centeredTop(scroller: HTMLElement, row: HTMLElement): number {
  * programmatically scrollable and would shift the whole layout.
  */
 export function centerRowInView(scroller: HTMLElement, row: HTMLElement, behavior: ScrollBehavior = 'auto'): void {
-  scroller.scrollTo({ top: centeredTop(scroller, row), behavior })
+  scroller.scrollTo({ top: targetTop(scroller, row), behavior })
 }
 
 /** Frames spent converging on a far jump target. */
@@ -61,17 +62,34 @@ const SETTLE_FRAMES = 10
  * instant and re-aimed each frame until it holds still. A near target (already
  * measured) honors `behavior`.
  */
-export function revealRowInView(scroller: HTMLElement, row: HTMLElement, behavior: ScrollBehavior = 'auto'): void {
-  const distance = Math.abs(centeredTop(scroller, row) - scroller.scrollTop)
-  if (behavior === 'smooth' && distance <= scroller.clientHeight) {
-    centerRowInView(scroller, row, 'smooth')
+export function revealRowInView(
+  scroller: HTMLElement, row: HTMLElement, behavior: ScrollBehavior = 'auto',
+  controller = new AbortController(), prompt = false
+): void {
+  const { signal } = controller
+  if (signal.aborted) return
+  const top = targetTop(scroller, row, prompt)
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  const smooth = !reduced && behavior === 'smooth' && Math.abs(top - scroller.scrollTop) <= scroller.clientHeight
+  const cancel = () => controller.abort()
+  for (const event of ['wheel', 'pointerdown', 'touchstart', 'keydown']) {
+    scroller.addEventListener(event, cancel, { signal, passive: true })
+  }
+  if (prompt && !reduced) {
+    const bubble = row.querySelector('[data-message-id]')
+    bubble?.animate([{ backgroundColor: 'hsl(var(--primary) / 0.13)' }, { backgroundColor: 'transparent' }], 750)
+  }
+  if (smooth) {
+    signal.addEventListener('abort', () => scroller.scrollTo({ top: scroller.scrollTop, behavior: 'instant' }), { once: true })
+    scroller.addEventListener('scrollend', cancel, { signal, once: true })
+    scroller.scrollTo({ top, behavior: 'smooth' })
     return
   }
   let frame = 0
   let steady = 0
   const step = () => {
-    if (!row.isConnected) return
-    const target = centeredTop(scroller, row)
+    if (signal.aborted || !row.isConnected) return cancel()
+    const target = targetTop(scroller, row, prompt)
     if (Math.abs(target - scroller.scrollTop) > 1) {
       scroller.scrollTop = target
       steady = 0
@@ -79,6 +97,7 @@ export function revealRowInView(scroller: HTMLElement, row: HTMLElement, behavio
       steady++
     }
     if (steady < 2 && ++frame < SETTLE_FRAMES) requestAnimationFrame(step)
+    else cancel()
   }
   step()
 }

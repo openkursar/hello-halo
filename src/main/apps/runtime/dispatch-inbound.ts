@@ -19,6 +19,8 @@
 
 import type { InboundMessage, ReplyHandle, ProgressEvent } from '../../../shared/types/inbound-message'
 import { randomUUID } from 'crypto'
+import { app as electronApp } from 'electron'
+import { resolveLocalizedText } from '../../../shared/types/ai-sources'
 import type { TranscriptMessage } from '../../../shared/types/transcript'
 import { buildTeamSessionKey } from '../../../shared/apps/team-types'
 import { buildTeamChatKey } from '../../../shared/apps/im-keys'
@@ -71,12 +73,10 @@ import { onAgentEvent } from '../../services/agent'
 
 const LOG_TAG = '[Dispatch]'
 
-/**
- * Shown when the model produced no usable answer (only the whitespace
- * empty-response repair placeholder). A streaming IM session must still be
- * terminated, so we finish it with this notice instead of an empty bubble.
- */
-const EMPTY_RESPONSE_NOTICE = 'The model returned an empty response. Please send your message again.'
+const EMPTY_RESPONSE_NOTICE = {
+  en: 'No answer was produced. Send a message to continue.',
+  zh: '这次没有生成回答。发条消息即可继续。',
+}
 
 /**
  * Immediate ack for non-streaming IM channels — the final reply arrives as a
@@ -1213,6 +1213,7 @@ export async function dispatchInboundMessage(
     }
     await sendAppChatMessage({
       humanInput: true,
+      replyOnEmpty: true,
       collaborationRequestId: acceptedInput.requestId,
       messageId: imMessageId,
       // A merged flush already counted each original message when it was buffered.
@@ -1294,16 +1295,10 @@ export async function dispatchInboundMessage(
           specId: app.specId,
         })
 
-        // Decouple "must terminate the stream" from "has a real answer".
-        // A whitespace-only payload is the empty-response repair placeholder:
-        // we must still finish the streaming session (the only normal-path
-        // terminator), but surface a notice rather than a blank message.
-        // A turn that stopped short says so, after what it wrote or alone.
-        // Handed over whole: what one message can carry is the channel's to
-        // know, and it sends a longer answer in parts.
+        // An empty answer must still close the channel's live reply.
         const replyText = ending
           ? imTurnReply(finalContent, ending)
-          : finalContent.trim() ? finalContent : EMPTY_RESPONSE_NOTICE
+          : finalContent.trim() ? finalContent : resolveLocalizedText(EMPTY_RESPONSE_NOTICE, electronApp.getLocale())
         const sendFn = reply.streaming
           ? () => reply.streaming!.finish(replyText)
           : () => reply.send(replyText)

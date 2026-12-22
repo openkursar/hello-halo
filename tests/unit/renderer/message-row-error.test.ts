@@ -17,7 +17,7 @@ vi.mock('../../../src/renderer/components/chat/CollapsedThoughtProcess', () => (
   CollapsedThoughtProcess: () => createElement('div', { 'data-process': 'inline' }, 'Thought process'),
   LazyCollapsedThoughtProcess: () => createElement('div', { 'data-process': 'lazy' }, 'Thought process'),
 }))
-vi.mock('../../../src/renderer/components/chat/InjectionAnnotation', () => ({ InjectionAnnotation: () => null }))
+vi.mock('../../../src/renderer/components/apps/ConversationReminders', () => ({ ReminderRunLine: () => 'Compact reminder' }))
 vi.mock('../../../src/renderer/components/chat/ArrivalCard', () => ({ TrailingArrivals: () => null }))
 vi.mock('../../../src/renderer/components/chat/transcript', () => ({ mergeArrivalThoughts: () => [], toArrivalThought: () => null }))
 vi.mock('../../../src/renderer/components/chat/cross-conversation', () => ({
@@ -41,6 +41,19 @@ function processFields(name: 'inline' | 'lazy', type: 'error' | 'thinking' | 'to
   const thought: Thought = { id: 'process', type, content: 'Recorded process', timestamp, ...(type === 'tool_use' ? { toolName: 'Read' } : {}) }
   return name === 'inline' ? { thoughts: [thought] } : { thoughts: null, thoughtsSummary: { count: 1, types: { [type]: 1 }, duration: 0 } }
 }
+
+it('folds only pure reminders and shows persisted additions and stop information', () => {
+  const message: Message = { id: 'reply', role: 'assistant', content: 'Checking', timestamp, ...processFields('lazy', 'tool_use') }
+  expect(renderToStaticMarkup(createElement(MessageRow, { message, reminderRun: true }))).toContain('Compact reminder')
+  const html = renderToStaticMarkup(createElement(MessageRow, { message, reminderRun: true,
+    injectionMessages: [{ id: 'later', role: 'user', content: 'Include May too', timestamp, metadata: { inputOutcome: 'stopped' } }],
+  }))
+  expect(html).toContain('Include May too')
+  expect(html).toContain('Stopped, not handled')
+  expect(renderToStaticMarkup(createElement(MessageRow, {
+    message: { ...message, metadata: { ending: 'stopped' } }, reminderRun: true,
+  }))).toContain('Stopped.')
+})
 
 describe('remote team transcript inputs', () => {
   const message: Message = { id: 'input', role: 'user', content: 'Check the figures', timestamp }

@@ -140,7 +140,16 @@ new row pointing back at the message it answers — so there is no update op,
 apply is idempotent by id, and a rejected shadow write rolls back to a delete.
 The catch-up snapshot carries the open epochs' recent rows (not per task,
 because an epoch can consist entirely of messages); applying it only adds rows,
-so a standby keeps the older record it already holds.
+so a standby keeps the older record it already holds. The receipt for each member's
+latest execution failure travels outside the recent-row limit so a reconnecting
+standby can retire an older failure it still holds.
+
+Protocol 4 peers that predate closing notes call every successful `reply` an
+answer. `authority/activity-wire.ts` sends a closing note as `turn_end`, with
+no subject or recipient, for member writes, replication and catch-up. Those
+peers ignore it in digests and can relay its body and asker (`refId`) through
+an ordinary activity snapshot. Updated receivers restore the local timeline
+row before applying it. Deliberate messages and failure receipts are unchanged.
 
 **Who receives what**
 
@@ -327,6 +336,12 @@ reconnect or election.
   travels to the node actually running the member's turn — same pending table,
   host relay and ownership gate as the transcript pull, answering a fact rather
   than a payload).
+
+`model-check` and `model-result` are optional, transient requests. A viewer asks
+the office authority, which checks membership and routes to the member owner.
+The owner verifies its own failure record and runs a fixed connectivity check.
+Only identifiers and a boolean travel; no endpoint, credentials or prompt. An
+unreachable or older peer gives no receipt, leaving the warning unchanged.
 
 ## Compatibility policy
 

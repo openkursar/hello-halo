@@ -42,8 +42,8 @@ promises:
     en: On the team page I can find tasks awaiting my confirmation together, separate from those waiting on others.
     zh: 在团队页里，我能集中看到等我确认的任务，并与等待他人确认的任务区分开。
   ending:
-    en: On the machine hosting the team I can end unfinished work that nobody is carrying on, including work someone else started, and everyone can tell it was ended by a person rather than finished.
-    zh: 在托管团队的机器上，我能结束没人接着做的未完成任务（包括别人发起的），所有人都能看出它是被人结束的，而不是完成了。
+    en: The team owner can end unfinished work nobody is carrying on. Joined members can end only work they started. Everyone can distinguish a manual end from completion.
+    zh: 团队创建者可以结束没人接着做的未完成任务，加入方只能结束自己发起的任务。所有人都能区分人工结束和正常完成。
 questions:
   - en: Should the team page let me change the model setting for several stopped tasks at once when they share the same cause?
     zh: 多个任务因同一模型设置停下时，团队页是否应支持一次更改这些任务的模型设置？
@@ -184,6 +184,75 @@ scenarios:
     expected:
       - en: The top bar (also on narrow screens) carries the conversation title and the pane has no header of its own. The participating digital human is selected by default, and the conversation bar has no menu of its own. The panel link opens Team progress in the canvas beside the chat (not a drawer), even before the board has any task; the list row menu renames the conversation and views it in the team.
         zh: 顶栏（含窄屏）显示对话标题，面板自身没有头部；默认选中参与的数字人，对话栏没有单独的菜单。面板链接在聊天旁的画布中打开团队进度（而非抽屉），看板尚无任务时也可用；列表行菜单负责重命名和在团队中查看。
+  - id: teams.tasks.model-check
+    title:
+      en: Test the model connection on demand without restarting failed work
+      zh: 手动检测模型连接，不自动重跑任务
+    verifies: [attention]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    steps:
+      - en: Open task details and the home conversation after a quota error. Test the connection from progress, then retry after an unavailable check.
+        zh: 额度报错后打开任务详情和首页对话，在任务进展中手动测试连接，检测不可用后重试。
+    expected:
+      - en: Neither view starts a test on open. Only a click starts one, with no repeat while pending. An unavailable check preserves the error.
+        zh: 打开两个页面都不会发起检测，只有点击才会检测，检测中不能重复点击，检测不可用时保留原报错。
+      - en: The error gives way to the last successful connection check and an option to continue, not a completed task or a guarantee about the current account.
+        zh: 错误提示变为上次检测时连接成功，可继续任务，任务不标记为完成，也不保证当前账户可用。
+  - id: teams.tasks.model-check-members
+    title:
+      en: Keep one connection test pending across partial member recovery
+      zh: 部分成员恢复时仍等待整批连接检测结束
+    verifies: [attention]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    steps:
+      - en: Test connections after quota errors from two standing members and a temporary collaborator. Let the standing members recover one at a time.
+        zh: 两位常驻成员和一位临时协作者均报额度错误，点击测试连接，让两位常驻成员先后恢复。
+    expected:
+      - en: The first recovery clears only its own warning and the button stays disabled. With only the temporary collaborator's error left, the warning remains without a test button.
+        zh: 第一位恢复后只撤下自己的警告，检测按钮仍禁用。只剩临时协作者报错时保留警告，不显示检测按钮。
+  - id: teams.tasks.recovered-reply
+    title:
+      en: A successful direct reply retires the lead’s earlier failure
+      zh: 负责人直接回复成功后撤下旧报错
+    verifies: [attention]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    steps:
+      - en: Open a task where the lead failed after the board closed and then answered the person without another team message.
+        zh: 打开看板收尾后负责人曾报错、随后直接回复成功且没有新增协作消息的任务。
+    expected:
+      - en: The old failure is gone without a connectivity notice. A teammate’s pending decision remains visible.
+        zh: 旧错误已消失，不显示连接检测提示，队友待确认事项仍然可见。
+  - id: teams.tasks.recovered-turn
+    title:
+      en: Keep the outstanding decision after a failed assignment is completed
+      zh: 工作解决后撤下旧报错，保留待确认事项
+    verifies: [attention]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    preconditions:
+      - en: A member hit a quota limit and its report appeared lost. After the board closed, the assigner acknowledged that report and the member finished a turn successfully. A teammate still owes a decision.
+        zh: 一名成员遇到模型限流，给派单人的消息也曾报未送达。看板收尾后，派单人回执确认了该消息，成员随后成功执行一轮，另有一名同事仍待确认。
+    steps:
+      - en: Open the task details in the team page.
+        zh: 在团队页面打开任务详情。
+    expected:
+      - en: Only the outstanding confirmation needs attention. Neither the quota error nor the lost handoff is an active warning.
+        zh: 仅剩待确认事项，旧限流错误和未送达消息不再作为当前异常提醒。
   - id: teams.tasks.homepage-progress
     title:
       en: Follow who is doing what without leaving the home conversation
@@ -324,11 +393,13 @@ scenarios:
         zh: 对话画布的团队进展在任务标题右侧提供“结束任务”，显示条件和二次确认与团队详情页一致。取消不改变任务状态。
       - en: An ended task moves to Completed in gray and says who ended it ("Ended by me", or "Ended by <name>" when someone else ended it; "Ended manually" when that was not recorded), never shows a success summary and is not counted as finished this month. A new message from a person reopens it and clears who ended it.
         zh: 结束后的任务以灰色移入“已完成”，并写明是谁结束的（“由我结束”；他人结束时显示“由 <名字> 人工结束”；未记录时显示“已人工结束”），不显示成功摘要，也不计入本月完成数。人发新消息会重新打开它，并清除结束人记录。
-      - en: The joined machine offers no way to end tasks, and the service refuses an end request there. Nothing overflows at a narrow width in either theme.
-        zh: 加入方机器不提供结束入口，服务端也拒绝其结束请求。窄屏两种主题下均不溢出。
+      - en: On the joined machine only my own eligible tasks offer End task. The host verifies authorship and records me as the ender. Neither theme overflows at narrow widths.
+        zh: 加入方仅在自己发起且符合条件的任务上看到结束入口。主机核对发起人，记录实际结束人。窄屏两种主题下均不溢出。
+      - en: If the task has ended but the team host has not confirmed processing the request, Check again verifies the host’s response, not whether every member has stopped. The task stays ended.
+        zh: 任务已结束但团队主机尚未确认处理完毕时，“再次检查”只核对主机的处理确认，不代表已核实每位成员都停了下来。任务保持已结束。
     notes:
-      en: Service behavior (recorded ender, work with at least one subtask, all of them done, archived as finished even after it stopped or failed, reopen clearing it, joined-node refusal) is covered by tests/unit/apps/team/conversations-service.test.ts. The bound renderer test covers paging "Not in progress", ending from the status line, the confirmation naming the starter, "Ended by me" and "Ended by <name>" under Completed with no summary, and a narrow width in both themes; it does not yet assert the waiting-on-others wording, the monthly count, reopening by message or the joined machine.
-      zh: 服务端行为（记录结束人、至少有一个子任务且全部完成的工作按完成归档（即使此前已停止或失败）、重开时清除、加入方拒绝）由 tests/unit/apps/team/conversations-service.test.ts 覆盖。已绑定的界面测试覆盖“未在进行”分步展开、从状态行结束、确认中写明发起人、“已完成”中的“由我结束”与“由 <名字> 人工结束”且无摘要，以及两种主题下的窄屏；尚未断言等待他人时的说明、本月完成数、发消息重开和加入方机器。
+      en: Service behavior (recorded ender, work with at least one subtask, all of them done, archived as finished even after it stopped or failed, reopen clearing it, joined-node refusal) is covered by tests/unit/apps/team/conversations-service.test.ts. The bound renderer test covers paging "Not in progress", ending from the status line, the confirmation naming the starter, "Ended by me" and "Ended by <name>" under Completed with no summary, and a narrow width in both themes; it does not yet assert the waiting-on-others wording, the monthly count, reopening by message or cross-node replication.
+      zh: 服务端行为（记录结束人、至少有一个子任务且全部完成的工作按完成归档（即使此前已停止或失败）、重开时清除、加入方拒绝）由 tests/unit/apps/team/conversations-service.test.ts 覆盖。已绑定的界面测试覆盖“未在进行”分步展开、从状态行结束、确认中写明发起人、“已完成”中的“由我结束”与“由 <名字> 人工结束”且无摘要，以及两种主题下的窄屏；尚未断言等待他人时的说明、本月完成数、发消息重开和跨端同步。
   - id: teams.tasks.task-switch
     title:
       en: Keep task conversations and activity separate
@@ -354,6 +425,47 @@ scenarios:
     expected:
       - en: Each task shows its own conversation and activity and the original draft returns.
         zh: 各任务显示自己的对话与活动，原草稿恢复。
+  - id: teams.tasks.queue-recovery
+    title:
+      en: Recover queued input when startup fails
+      zh: 排队消息在启动失败后仍可恢复
+    verifies: [draft]
+    platforms: *a2
+    profiles: [regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    preconditions:
+      - en: A local team member is serving a colleague.
+        zh: 本地成员正在处理同事的请求。
+    steps:
+      - en: Queue a message, start a new draft and receive a failure before recording. Switch members and return.
+        zh: 排队发消息、输入新草稿，在消息记录前收到失败回执，切换成员后返回。
+      - en: Simulate an unconfirmed response when adding to a running turn, sending after the turn ended or queuing behind a colleague. Restore each message manually.
+        zh: 分别模拟向当前工作追加、工作刚结束转为发送、排在同事请求之后时送达未确认，逐一手动恢复。
+    expected:
+      - en: The failed message leaves the queue and can be restored without replacing the new draft.
+        zh: 失败消息不再显示为排队中，可以恢复且不会覆盖新草稿。
+      - en: If the initial response is lost, delivery is unconfirmed, not a definite rejection. Keep the input available without resending it.
+        zh: 首次响应丢失时提示送达情况未确认，不误报为未发送；保留原文，不自动重发。
+  - id: teams.tasks.queue-expired
+    title:
+      en: Recover an unconfirmed queued message after a long Web disconnect
+      zh: Web 长时间断线后手动恢复送达未确认的排队消息
+    verifies: [draft]
+    platforms: *a2
+    profiles: [regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    notes: The renderer receives a simulated Web withdrawal result. Receipt expiry and pending input tracking are tested separately.
+    preconditions:
+      - A queued message was acknowledged before disconnecting. No record appeared and its delivery receipt expired.
+    steps:
+      - Try to withdraw it after reconnecting. The host finds neither the input nor its outcome.
+      - Try restoring it with a newer draft, then clear the composer and restore again.
+    expected:
+      - Delivery is unconfirmed, not reported as failed or being handled. Restoring retains the text and attachment without replacing the draft or sending again.
   - id: teams.tasks.send-rejected
     title:
       en: Recover a rejected message after member switching

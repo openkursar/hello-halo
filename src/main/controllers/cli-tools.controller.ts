@@ -20,8 +20,7 @@ import {
   reconfirmExternalProgram,
   registerExternalProgram,
   removeCliTool,
-  removeCliToolVersion,
-  setCliToolCurrent,
+  restoreCliToolPreset,
   setCliToolDisabled,
 } from '../services/cli-tools'
 import type {
@@ -81,14 +80,18 @@ export async function guide(input: { id: string }): Promise<CliToolsResult<CliTo
   }
 }
 
-export const setCurrent = (input: { id: string; version: string }) =>
-  withOverview(() => setCliToolCurrent(String(input.id), String(input.version)))
-
 export const setDisabled = (input: { id: string; disabled: boolean }) =>
   withOverview(() => setCliToolDisabled(String(input.id), input.disabled === true))
 
-export const removeVersion = (input: { id: string; version: string }) =>
-  withOverview(() => removeCliToolVersion(String(input.id), String(input.version)))
+export const restorePreset = (input: { id: string; snapshot: string }) => withOverview(async () => {
+  const id = String(input?.id ?? '')
+  try {
+    await restoreCliToolPreset(id, input?.snapshot)
+  } catch (error) {
+    if (isCliToolError(error)) console.warn('[CliTools] Built-in restore refused', { id, code: error.code })
+    throw error
+  }
+})
 
 export const removeTool = (input: { id: string }) => withOverview(() => removeCliTool(String(input.id)))
 
@@ -133,10 +136,10 @@ export async function pickPackage(): Promise<CliToolsResult<CliPackagePreviewVie
 }
 
 /** Import the previewed file; the archive must still have the previewed digest. */
-export async function confirmImport(input: { previewId: string; makeCurrent: boolean }): Promise<CliToolsResult<CliToolsOverview>> {
+export async function confirmImport(input: { previewId: string }): Promise<CliToolsResult<CliToolsOverview>> {
   const pick = take(String(input.previewId), 'package')
   if (!pick?.archiveSha256) return { ok: false, code: 'EXPIRED', message: 'the preview expired; choose the file again' }
-  return withOverview(() => importUserPackage(pick.path, { archiveSha256: pick.archiveSha256!, makeCurrent: input.makeCurrent === true }))
+  return withOverview(() => importUserPackage(pick.path, { archiveSha256: pick.archiveSha256!, makeCurrent: true }))
 }
 
 export async function cancelImport(input: { previewId: string }): Promise<void> {

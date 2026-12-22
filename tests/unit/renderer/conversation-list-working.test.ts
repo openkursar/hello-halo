@@ -29,7 +29,7 @@ vi.mock('../../../src/renderer/stores/chat.store', () => ({
 vi.mock('../../../src/renderer/stores/apps.store', () => ({ useAppsStore: (select: any) => select(env.apps) }))
 vi.mock('../../../src/renderer/stores/space.store', () => ({ useSpaceStore: { getState: () => ({ currentSpace: { id: 's1' } }) } }))
 vi.mock('../../../src/renderer/stores/app.store', () => ({ useAppStore: Object.assign((select: any) => select({ config: null }), { getState: () => ({ config: null }) }) }))
-vi.mock('../../../src/renderer/stores/app-reminders.store', () => ({ useConversationReminders: () => [], useAppRemindersStore: { getState: () => ({ byApp: {} }) } }))
+vi.mock('../../../src/renderer/stores/app-reminders.store', () => ({ useReminderCount: () => 0, useAppRemindersStore: { getState: () => ({ counts: {} }) } }))
 vi.mock('../../../src/renderer/stores/app-chat-pins.store', () => ({ useAppChatPinsStore: (select: any) => select({ toggleAppChatPin: vi.fn() }) }))
 vi.mock('../../../src/renderer/stores/conversation-list-prefs.store', async original => ({
   ...await original<typeof import('../../../src/renderer/stores/conversation-list-prefs.store')>(),

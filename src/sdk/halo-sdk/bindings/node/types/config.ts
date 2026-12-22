@@ -618,6 +618,12 @@ export interface Options {
    */
   anthropicBaseUrl?: string;
   /**
+   * Optional positive UTF-8 JSON byte limit for the built-in Anthropic transport.
+   * Omit older base64 images on the wire to fit or recover from HTTP 413;
+   * never remove the newest image or change session history. Off by default.
+   */
+  anthropicMaxRequestBytes?: number;
+  /**
    * Optional request identity injected into every Anthropic API request.
    * When provided, custom headers, a system-prompt prefix block, and
    * body-level metadata are included. The SDK ships no provider-specific

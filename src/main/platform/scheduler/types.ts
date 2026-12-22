@@ -218,6 +218,7 @@ export type JobDueHandler = (job: SchedulerJob) => Promise<RunOutcome>
 // ---------------------------------------------------------------------------
 
 export interface JobFilter {
+  kind?: string
   /** Filter by job status. */
   status?: JobStatus
   /** Filter by metadata key-value match (shallow equality). */

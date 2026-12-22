@@ -1,13 +1,12 @@
 /** Delivery bundle install from bytes, checked under the build's signature trust file. */
 
-import { randomUUID } from 'crypto'
-import { promises as fsp } from 'fs'
 import { join } from 'path'
 import { getHostOptions } from './instance'
 import type { CliToolStore } from './store'
 import type { ImportResult } from './importer'
 import { readBundle, type BundleReference } from './contract/bundle'
 import { TRUSTED_KEYS_FILE, loadTrustStore, type TrustMode } from './contract/signature'
+import { CliToolError } from './contract/errors'
 
 /**
  * Verify a bundle and import its CLI package with the bundle's revision and
@@ -21,25 +20,16 @@ export async function importBundleBytes(
   source: 'preset' | 'catalog',
   activate: boolean,
 ): Promise<ImportResult> {
-  const bundle = await readBundle(bytes, ref, await loadTrustStore(trustFile()))
-  const unchanged = await cliStore.matchInstalledBundle(bundle, activate)
-  if (unchanged) return unchanged
-  const dir = join(getHostOptions()!.root, 'downloads')
-  const archive = join(dir, `${randomUUID()}.hcli`)
-  await fsp.mkdir(dir, { recursive: true })
-  try {
-    await fsp.writeFile(archive, bundle.hcli, { flag: 'wx' })
-    return await cliStore.importPackage(archive, {
-      source,
-      expectedArchiveSha256: bundle.cli.archiveSha256,
-      expectedIntegrity: bundle.cli.integrity,
-      expectedTool: { id: ref.id, version: ref.version },
-      activate,
-      bundle,
-    })
-  } finally {
-    await fsp.rm(archive, { force: true }).catch(() => undefined)
+  return cliStore.importBundle(await verifyDelivery(bytes, ref, source), source, activate)
+}
+
+export async function verifyDelivery(bytes: Uint8Array, ref: BundleReference, source: 'preset' | 'catalog') {
+  const expected = { ...ref }
+  if (expected.nativePlatform !== undefined && source !== 'catalog') {
+    throw new CliToolError('RUNTIME_KIND_UNSUPPORTED', 'native bundles cannot be installed as presets')
   }
+  const trust = await loadTrustStore(trustFile())
+  return readBundle(bytes, expected, trust)
 }
 
 function trustFile(): string | null {

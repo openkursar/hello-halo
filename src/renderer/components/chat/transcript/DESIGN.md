@@ -34,14 +34,14 @@ Do not reintroduce a virtualizer for transcripts. Fixed-height lists
 "Never unmount" held DOM and React work proportional to everything the reader
 had scrolled through — a 2,000-message conversation read to the top is ~230k
 nodes. The window therefore keeps a live range of at most `MAX_LIVE_ROWS`
-(300) rows. A row leaving the range is measured first (one
-`getBoundingClientRect` per retired row) and replaced by an empty element of
-exactly that height, keyed like the row, so nothing around it moves. This is
-not virtualization: a placeholder's height is the row's own last real height,
-never an estimate, and rows above the oldest mounted one are still not
-rendered at all. The one exception is a row appended while the reader is far
-up (the live range does not reach the end): it has never rendered, so its
-placeholder uses the row estimate until the reader comes near and it mounts.
+(300) rows. A row leaving the range is measured first. `HistoryHeights`
+keeps those heights by row key, aggregating adjacent placeholders into one
+spacer on each side. Rows skipped by a jump or appended while reading earlier
+history use their tier estimate until measured. Both spacer sizes and scrollbar
+hits use the same sums, cached in blocks and invalidated on measurement or
+from the first rebuilt row. A scrollbar hit inside a spacer restores the row
+and its offset, not the spacer element. No rows above `start` are represented.
+Explicit jumps start with the initial window budget, not the live-row cap.
 
 - Scrolling up past the live range mounts the rows above it again (or older
   history) and retires rows at the bottom; scrolling down does the reverse
@@ -87,7 +87,13 @@ stay one per message.
 
 Only these hooks write the transcript's `scrollTop`. Surfaces call
 `scrollToBottom` / `scrollToMessage` on `MessageListHandle` rather than
-touching the scroller. Jumps center the row on the scroller directly
+touching the scroller. Space and digital-human chats also expose the loaded
+standalone user rows through `PromptNavigation`. Its index follows the same
+tail rebuild as the rows. A mark can cover several prompts; precise selection
+then uses a fixed-height list. Only the open grouped picker searches, and only
+on input, across loaded user prompts. Matches retain the original prompt index
+and text offset, never a copy of the transcript. Hover never mounts history. A prompt jump leaves
+room below for the answer; search jumps center the row on the scroller directly
 (`revealRowInView`); `Element.scrollIntoView` would also scroll the app shell's
 `overflow: hidden` ancestors. A far jump is instant and re-aimed for a few
 frames, because the rows it crosses change from estimated to real heights as

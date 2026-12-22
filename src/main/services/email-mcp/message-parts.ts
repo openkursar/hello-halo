@@ -79,6 +79,19 @@ export function planMessageParts(structure: BodyStructureNode | undefined): Mess
   return { plainPart: plain[0]?.part, htmlPart: html[0]?.part, attachments }
 }
 
+/** IMAP may omit disposition. Infer file parts as for a read, without counting inline resources in summaries. */
+export function detectAttachments(node: BodyStructureNode | undefined, related = false): boolean {
+  if (!node) return false
+  const { type, disposition } = node
+  if (disposition === 'attachment') return true
+  if (!type || type.startsWith('multipart/') || isEmbeddedMessage(node)) {
+    const nested = related || type === 'multipart/related'
+    return node.childNodes?.some(child => detectAttachments(child, nested)) ?? false
+  }
+  // A forwarded message is itself a file. A Content-ID alone does not make a file inline.
+  return disposition !== 'inline' && !(related && node.id) && isAttachment(type, disposition)
+}
+
 /** mailparser's rule: anything but inline body text is an attachment. */
 function isAttachment(type: string, disposition: string | undefined): boolean {
   let effective = disposition

@@ -85,6 +85,7 @@ import type {
 import { isEndedByHand, isRemoteMember, toLocalMembers } from '../../../shared/apps/team-types'
 import { delegatedTasks } from '../../../shared/apps/team-delegations'
 import { openMemberFailures } from '../../../shared/apps/team-failures'
+import { createModelRecovery, type ModelCheck } from './model-recovery'
 import { directoryExcludedIds } from '../../../shared/apps/people-directory'
 import { capabilityPolicyFromPreset } from '../../../shared/apps/capability-policy'
 import { parseSpaceCollabChatKey, parseTeamSessionKey } from '../../../shared/apps/im-keys'
@@ -102,6 +103,9 @@ class MemberDeliveryDenied extends Error {}
 export interface TeamServiceDeps {
   store: TeamStore
   getViewerIdentity?: () => string
+  checkLocalModel?: (appId: string, failedAt: number | null) => Promise<boolean>
+  checkRemoteModel?: (item: ModelCheck, owner: string) => Promise<boolean>
+  requestTaskEnd?: (teamId: string, epochId: string, hostNodeId: string, expectedEnd?: number) => Promise<void>
   getConversationMember?: (teamId: string, chatKey: string) => string | undefined
   /** Live occupancy of the original space conversation, including its reserved turn. */
   isConversationBusy?: (conversationId: string) => boolean
@@ -331,6 +335,11 @@ export interface TeamService {
    */
   listToolAudit(teamId: string, options?: { appId?: string; limit?: number }): TeamToolAudit[]
   listEpochs(teamId: string): TeamEpochSummary[]
+  noteTurnSuccess: ReturnType<typeof createModelRecovery>['noteTurnSuccess']
+  recordTurnSuccess(session: Pick<ModelCheck, 'teamId' | 'epochId' | 'appId'>, startedAt: number, turnId?: string): void
+  reconcileTurnRecoveries(teamId: string, epochId?: string): void
+  checkTaskModels(teamId: string, epochId: string): Promise<void>
+  serveModelCheck(item: ModelCheck, localOnly: boolean): Promise<boolean>
   getEpochBoard(teamId: string, epochId: string): EpochBoard | null
   getEpochRoster(teamId: string, epochId: string): EpochRoster | null
   /**
@@ -366,7 +375,7 @@ export interface TeamService {
   /** Rename a conversation (office-shared: replicated to every node). */
   renameConversation(teamId: string, epochId: string, title: string | null): void
   /** Archive (seal) a single conversation — it moves to the History archived list. */
-  archiveConversation(teamId: string, epochId: string): Promise<void>
+  archiveConversation(teamId: string, epochId: string, requester?: string, expectedEnd?: number): Promise<void>
   /** Decisions currently waiting on the user in this office (survives run seal, P0-5). */
   listPendingEscalations(teamId: string): TeamPendingEscalation[]
 }
@@ -432,6 +441,15 @@ export interface StopMemberResult {
 export function createTeamService(deps: TeamServiceDeps): TeamService {
   const { store, appManager, getRuntime, spaces } = deps
 
+  const recovery = createModelRecovery({
+    store, checkLocal: deps.checkLocalModel, checkRemote: deps.checkRemoteModel,
+    publish: ({ teamId, epochId, appId, activityId }) => requireRuntime().blackboard.postActivity({
+      id: `turn-recovered:${activityId}`, teamId, epochId, actorAppId: appId,
+      kind: 'turn_recovered', refId: activityId, status: 'ok', subject: '',
+    }),
+    busy: (teamId, epochId) => busyByEpochOf(requireTeam(teamId), store.listMembersByTeam(teamId)).get(epochId) ?? new Set(),
+    changed: (teamId, modelCheckEpochId) => emitUpdated(teamId, { changed: ['conversations'], modelCheckEpochId }),
+  })
   const dissolvingTeams = new Set<string>()
   const dissolutionTasks = new Map<string, Promise<void>>()
 
@@ -1691,6 +1709,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     for (const check of store.listChecksByTeam(teamId)) rt?.checks.cancelById(check.id)
     const sources = store.listSavedTeamSources(teamId)
     store.deleteTeam(teamId)
+    for (const epochId of epochIds) pendingArchives.delete(epochId)
     reportDissolved?.()
     for (const source of sources) emitUpdated(source.id, { team: requireTeam(source.id) })
     await rt?.teamFolders.remove(teamId, epochIds)
@@ -2170,6 +2189,10 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     if (input.attentionSince !== undefined && (input.scope !== 'mine' || input.epochIds !== undefined || !Number.isSafeInteger(input.attentionSince) || input.attentionSince < 0)) {
       throw new Error('attentionSince requires a valid timestamp and a personal task page')
     }
+    if (input.attentionTeamId !== undefined && (input.attentionSince === undefined || typeof input.attentionTeamId !== 'string' || !input.attentionTeamId.trim())) {
+      throw new Error('attentionTeamId requires a team and an attention page')
+    }
+    const attentionThrough = Date.now() - 1
     // A space lists the teams its own digital humans are in; within those, a task
     // is the person's when any of their digital humans took part, wherever it is
     // kept — people think of their work, not of which space holds which helper.
@@ -2190,6 +2213,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
           attentionEpochIds: [...new Set(pending.filter(e => e.epochId && (hereIds.has(e.appId) || elsewhereApps.has(e.appId))).map(e => e.epochId!))],
           involvedAppIds: [...appIds, ...elsewhereApps.keys()],
           attentionSince: input.attentionSince,
+          attentionTeamId: input.attentionTeamId,
           busyEpochIds: teamId => [...busyByEpochOf(requireTeam(teamId), store.listMembersByTeam(teamId)).keys()],
         }
       : undefined
@@ -2208,6 +2232,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     }
     const last = page.at(-1)
     return {
+      ...(input.attentionSince !== undefined && !cursor ? { attentionThrough } : {}),
       items: page.map(epoch => projected.get(epoch.id)!),
       nextCursor: input.epochIds === undefined && rows.length > limit && last
         ? Buffer.from(JSON.stringify({ spaceId: input.spaceId, at: last.lastActivityAt ?? last.startedAt, id: last.id })).toString('base64url')
@@ -2311,16 +2336,29 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     // A cleared IM chat takes no further turns, so a failure left in it is history, not a stop to act on.
     const unfinished = openEpochs.filter(epoch => epoch.workItem?.status !== 'completed' && !(epoch.endedAt !== null && (epoch.endReason === 'completed' || epoch.endReason === 'cleared'))).map(epoch => epoch.id)
     // The list names a stopped task's failure from its whole record, as the task panel does.
-    const failedRecords = new Map<string, TeamActivity[]>()
+    const failedRecords = new Map<string, ReturnType<TeamStore['listActivityOfFailedEpochs']>>()
     for (const row of store.listActivityOfFailedEpochs(teamId, unfinished)) {
       const rows = failedRecords.get(row.epochId)
       if (rows) rows.push(row)
       else failedRecords.set(row.epochId, [row])
     }
     const failures = new Map<string, TeamMemberFailure>()
+    const recovered = new Map<string, string[]>()
+    const resolved = new Map<string, string[]>()
     for (const [epochId, rows] of failedRecords) {
-      const failure = openMemberFailures(rows, busyByEpoch.get(epochId) ?? new Set()).values().next().value
-      if (failure) failures.set(epochId, failure)
+      const outstanding = rows.filter(row => {
+        if (row.status === 'undelivered') return true
+        const successful = row.turnRecovered
+        if (!successful) recovery.observeFailure(teamId, epochId, row.actorAppId, row.createdAt)
+        if (!successful && !recovery.isRecovered(teamId, epochId, { appId: row.actorAppId, activityId: row.id })) return true
+        const retired = successful ? resolved : recovered
+        const ids = retired.get(epochId) ?? []
+        ids.push(row.id)
+        retired.set(epochId, ids)
+        return false
+      })
+      const latest = openMemberFailures(outstanding, busyByEpoch.get(epochId) ?? new Set()).values().next().value
+      if (latest) failures.set(epochId, latest)
     }
     const joinedStatuses = isJoined ? store.getJoinedMemberStatuses(teamId) : null
     const membersByAppId = new Map(members.map(member => [member.appId, member]))
@@ -2409,6 +2447,8 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
         waitingForMe: localWaiting.length > 0,
         ...(waitingMembers.length > 0 ? { waitingMemberAppIds: waitingMembers } : {}),
         ...(failures.has(epoch.id) ? { failure: failures.get(epoch.id) } : {}),
+        ...(resolved.has(epoch.id) ? { resolvedTurnIds: resolved.get(epoch.id) } : {}),
+        ...(recovered.has(epoch.id) ? { recoveredFailureIds: recovered.get(epoch.id) } : {}),
         ...(stuck.has(epoch.id) ? { stuckMemberAppId: stuck.get(epoch.id) } : {}),
       }
     })
@@ -2448,20 +2488,67 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     requireRuntime().renameConversationEpoch(teamId, epochId, title)
   }
 
-  async function archiveConversation(teamId: string, epochId: string): Promise<void> {
-    // Tasks are ended where the team is hosted, by its owner; a joined node's seal would never reach the host.
+  const pendingArchives = new Map<string, { endedAt: number } | { closing: Promise<void> }>()
+  // A recorded end is not a cleanup receipt. Missing or evicted receipts require idempotent teardown on check.
+  const confirmedArchives = new Map<string, number>()
+
+  async function archiveConversation(teamId: string, epochId: string, requester?: string, expectedEnd?: number): Promise<void> {
     const team = requireTeam(teamId)
-    if (team.hostNodeId != null) throw new Error('Only the team’s host can end its tasks')
     const epoch = store.getEpochById(epochId)
     if (!epoch || epoch.teamId !== teamId) throw new Error('Task not found in this team')
-    if (epoch.endedAt !== null && (epoch.endReason === 'completed' || epoch.endReason === 'ended')) return
-    // Only the board decides a stored end state: at least one subtask and all of them done files the work as
-    // finished, even when it was stopped or failed before. Work handed out by message alone has no such record,
-    // so it is ended by a person unfinished; the list may still read it as done from the exchanges themselves.
-    const subtasks = store.getSubtaskStats(teamId, [epochId]).subtasks.get(epochId)
-    const reason = subtasks && subtasks.done > 0 && !subtasks.open ? 'completed' : 'ended'
-    store.updateWorkItem(epochId, { status: 'completed', ...(reason === 'ended' ? { endedBy: deps.getViewerIdentity?.() ?? null } : {}) })
-    await requireRuntime().sealConversationEpoch(teamId, epochId, reason)
+    if (expectedEnd !== undefined && (!Number.isSafeInteger(expectedEnd) || epoch.endedAt !== expectedEnd ||
+      epoch.workItem?.status !== 'completed' || (epoch.endReason !== 'completed' && epoch.endReason !== 'ended'))) {
+      console.warn(`${LOG_TAG} Archive check refused: team=${teamId} epoch=${epochId} reason=end-mismatch`)
+      throw new Error('The task changed after it was ended.')
+    }
+    const actor = requester ?? deps.getViewerIdentity?.()
+    if (requester !== undefined || team.hostNodeId != null) {
+      if (!actor || actor !== epoch.workItem?.createdBy || conversationKindOf(epoch.chatKey ?? '') === 'im') {
+        throw new Error('Only the host or task starter can end this task')
+      }
+      if (team.hostNodeId != null) {
+        if (requester !== undefined || !deps.requestTaskEnd) throw new Error('Task host unavailable')
+        return deps.requestTaskEnd(teamId, epochId, team.hostNodeId, expectedEnd)
+      }
+    }
+    const pending = pendingArchives.get(epochId)
+    if (pending && 'closing' in pending) return pending.closing
+    let reason: 'completed' | 'ended'
+    if (pending) {
+      if (epoch.endedAt !== pending.endedAt || epoch.workItem?.status !== 'completed' ||
+        (epoch.endReason !== 'completed' && epoch.endReason !== 'ended')) {
+        pendingArchives.delete(epochId)
+        console.warn(`${LOG_TAG} Refused stale archive retry: team=${teamId} epoch=${epochId}`)
+        throw new Error('The task changed after it was ended. Review it before ending it again.')
+      }
+      reason = epoch.endReason
+    } else if (epoch.endedAt !== null && (epoch.endReason === 'completed' || epoch.endReason === 'ended')) {
+      if (expectedEnd === undefined || confirmedArchives.get(epochId) === expectedEnd) return
+      reason = epoch.endReason
+    } else {
+      confirmedArchives.delete(epochId)
+      // Only a nonempty board with every subtask done proves completion. Message exchanges are a display projection.
+      const subtasks = store.getSubtaskStats(teamId, [epochId]).subtasks.get(epochId)
+      reason = subtasks && subtasks.done > 0 && !subtasks.open ? 'completed' : 'ended'
+      store.updateWorkItem(epochId, { status: 'completed', ...(reason === 'ended' ? { endedBy: actor ?? null } : {}) })
+    }
+    const closing = requireRuntime().sealConversationEpoch(teamId, epochId, reason)
+    pendingArchives.set(epochId, { closing })
+    try {
+      await closing
+      pendingArchives.delete(epochId)
+      const recorded = store.getEpochById(epochId)
+      if (recorded?.endReason === reason && recorded.endedAt !== null) {
+        confirmedArchives.set(epochId, recorded.endedAt)
+        if (confirmedArchives.size > 64) confirmedArchives.delete(confirmedArchives.keys().next().value!)
+      }
+    } catch (error) {
+      const recorded = store.getEpochById(epochId)
+      if (recorded?.endReason === reason && recorded.endedAt !== null) pendingArchives.set(epochId, { endedAt: recorded.endedAt })
+      else pendingArchives.delete(epochId)
+      console.error(`${LOG_TAG} Archive incomplete: team=${teamId} epoch=${epochId} reason=${reason}`, error)
+      throw error
+    }
     console.log(`${LOG_TAG} archiveConversation: team=${teamId} epoch=${epochId} reason=${reason}`)
   }
 
@@ -2499,6 +2586,11 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     openArtifact,
     listToolAudit,
     listEpochs,
+    noteTurnSuccess: recovery.noteTurnSuccess,
+    recordTurnSuccess: recovery.recordTurnSuccess,
+    reconcileTurnRecoveries: recovery.reconcileTurnRecoveries,
+    checkTaskModels: recovery.enter,
+    serveModelCheck: recovery.serve,
     getEpochBoard,
     getEpochRoster,
     sendToMember,

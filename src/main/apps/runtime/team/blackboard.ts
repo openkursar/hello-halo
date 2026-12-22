@@ -39,6 +39,7 @@ export const SNAPSHOT_ACTIVITY_LIMIT = 99
 
 export interface Blackboard {
   postTask(input: PostTaskInput): { taskId: string }
+  resolveTaskId(teamId: string, epochId: string, id: string): string
   updateTask(input: UpdateTaskInput): void
   postFinding(input: PostFindingInput): { findingId: string }
   /**
@@ -109,6 +110,7 @@ export function createBlackboard(deps: BlackboardDeps): Blackboard {
     onWrite: deps.onWrite,
     onChange: (payload) => {
       const activity = payload.kind === 'activity' ? payload.activity : undefined
+      if (activity?.kind === 'turn_recovered') return
       const timeout = activity?.kind === 'reply' && activity.status === 'timeout' && activity.correlationId
         ? deps.getLastTurnTimeout?.(activity.teamId, activity.epochId, activity.actorAppId) : undefined
       const change = timeout && timeout.correlationId === activity?.correlationId
@@ -203,5 +205,20 @@ export function createBlackboard(deps: BlackboardDeps): Blackboard {
     return { memberName: member?.memberName ?? 'another teammate' }
   }
 
-  return { postTask, updateTask, postFinding, postActivity, readBoard, findPublishedRefConflict }
+  function resolveTaskId(teamId: string, epochId: string, id: string): string {
+    const epoch = store.getEpochById(epochId)
+    if (!epoch || epoch.teamId !== teamId || epoch.endedAt !== null || epoch.workItem?.status === 'completed') {
+      throw new Error('This collaboration is closed or unavailable. Do not retry the update here.')
+    }
+    const task = store.getTaskById(id)
+    if (task?.teamId === teamId && task.epochId === epochId) return task.id
+    if (!task && /^[0-9a-f]{8}$/i.test(id)) {
+      const matches = store.findTaskIdsByPrefix(teamId, epochId, id.toLowerCase())
+      if (matches.length === 1) return matches[0]
+      if (matches.length > 1) throw new Error('Multiple tasks match. Use team_read_board and retry with the full task ID.')
+    }
+    throw new Error('Task not found on this board. Check team_read_board and use the full ID only if the assignment is listed here. A finding does not update task status.')
+  }
+
+  return { postTask, resolveTaskId, updateTask, postFinding, postActivity, readBoard, findPublishedRefConflict }
 }

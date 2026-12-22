@@ -51,6 +51,7 @@ const getEpochBoard = vi.fn<[string, string], unknown>()
 const sendToMember = vi.fn<[unknown], Promise<unknown>>()
 const stopMember = vi.fn<[unknown], Promise<unknown>>()
 const listConversations = vi.fn<[string], unknown[]>()
+const archiveConversation = vi.fn()
 const openArtifact = vi.fn()
 const listArtifacts = vi.fn<[string, string?], Promise<unknown[]>>()
 const listOutputs = vi.fn<[string, { offset?: number; limit?: number; producers?: string[] }?], unknown>()
@@ -70,6 +71,7 @@ vi.mock('../../../../src/main/apps/team', async () => ({
     sendToMember: (input: unknown) => sendToMember(input),
     stopMember: (input: unknown) => stopMember(input),
     listConversations: (teamId: string) => listConversations(teamId),
+    archiveConversation,
     openArtifact,
     listArtifacts: (teamId: string, epochId?: string) => listArtifacts(teamId, epochId),
     listOutputs: (teamId: string, page?: { offset?: number; limit?: number; producers?: string[] }) => listOutputs(teamId, page),
@@ -170,6 +172,19 @@ it('binds the test listener to the IPv4 address used by its client', async () =>
   await withServer(app, async base => {
     const response = await fetch(`${base}/listener`)
     expect(await response.json()).toEqual({ address: '127.0.0.1', family: 'IPv4' })
+  })
+})
+
+it('checks only an explicit recorded end for a remote owner, not an office credential', async () => {
+  const check = (base: string, expectedEnd?: number) => fetch(`${base}/api/teams/X/conversations/task/archive-check`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ expectedEnd }),
+  })
+  await withServer(buildApp('X'), async base => { expect((await check(base, 100)).status).toBe(403) })
+  await withServer(buildApp(null), async base => {
+    expect((await check(base)).status).toBe(400)
+    expect(archiveConversation).not.toHaveBeenCalled()
+    expect(await (await check(base, 100)).json()).toEqual({ success: true })
+    expect(archiveConversation).toHaveBeenCalledWith('X', 'task', undefined, 100)
   })
 })
 
@@ -317,6 +332,16 @@ describe('GET /api/teams/native-tasks', () => {
       expect(listNativeTasks).not.toHaveBeenCalled()
     },
   )
+
+  it('keeps a membership backfill scoped to one team and returns the server watermark', async () => {
+    const page = { items: [], nextCursor: null, attentionThrough: 42 }
+    listNativeTasks.mockReturnValueOnce(page)
+    await withServer(buildApp(null), async base => {
+      const response = await fetch(`${base}/api/teams/native-tasks?spaceId=s&scope=mine&attentionSince=12&attentionTeamId=T`)
+      expect(await response.json()).toEqual({ success: true, data: page })
+    })
+    expect(listNativeTasks).toHaveBeenCalledWith({ spaceId: 's', scope: 'mine', attentionSince: 12, attentionTeamId: 'T' })
+  })
 
   it('rejects office credentials before enumerating local tasks', async () => {
     await withServer(buildApp('X'), async base => {

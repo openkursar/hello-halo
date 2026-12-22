@@ -38,7 +38,7 @@ vi.mock('../../../../src/main/services/agent/session-manager', () => ({
 vi.mock('../../../../src/main/apps/runtime/app-chat-sink', () => ({
   hasActiveAppChatRound: (conversationId: string) => rounds.has(conversationId),
   peekAppChatSink: (conversationId: string) =>
-    conversationId === 'convo-with-sink' ? { writeUserMessage: writeTrigger, announceLiveInputs, markInputsStopped, getTurnIdentity: () => livePreparation.identity, get prepareLiveInput() { return livePreparation.handler } } : undefined,
+    conversationId === 'convo-with-sink' || conversationId === teamSession ? { writeUserMessage: writeTrigger, announceLiveInputs, markInputsStopped, getTurnIdentity: () => livePreparation.identity, get prepareLiveInput() { return livePreparation.handler } } : undefined,
   onAppChatRoundChange: (listener: (conversationId: string) => void) => {
     sinkEvents.emit = listener
     return () => {}
@@ -60,6 +60,8 @@ import {
   onAppChatConversationChange,
 } from '../../../../src/main/apps/runtime/app-chat-live-turn'
 
+import { buildTeamSessionKey } from '../../../../src/shared/apps/im-keys'
+const teamSession = buildTeamSessionKey('member', 'team', 'run')
 const CONVO = 'convo-with-sink'
 
 /** A conversation with a live session AND a turn the consumer is processing. */
@@ -380,6 +382,20 @@ describe('injectIntoAppChatWhenLive — a person adding to a turn that may not h
     turnBegins(send)
     expect(send).not.toHaveBeenCalled()
     expect(writeTrigger).not.toHaveBeenCalled()
+  })
+
+  it('counts the first accepted team addition but not a rejected one', async () => {
+    const note = vi.fn()
+    const send = vi.fn()
+    liveTurn(teamSession, send)
+    const add = () => injectIntoAppChatWhenLive(teamSession, 'one more thing', { source: 'injection' }, undefined, undefined, 'desktop', note)
+    livePreparation.handler = () => false
+    expect(await add()).toBe('refused')
+    expect(note).not.toHaveBeenCalled()
+    livePreparation.handler = undefined
+    expect(await add()).toBe('delivered')
+    expect(send).toHaveBeenCalledOnce()
+    expect(note).toHaveBeenCalledWith('team', 'run')
   })
 
   it('adds to a turn that is already running without waiting', async () => {

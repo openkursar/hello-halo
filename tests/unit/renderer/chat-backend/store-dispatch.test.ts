@@ -1092,6 +1092,7 @@ describe('opening a space conversation that is not cached', () => {
     apiMock.getConversation.mockReturnValue(new Promise((r) => { resolve = r }))
 
     const selecting = store.getState().selectConversation('c2')
+    store.getState().setVisibleConversation('c2')
     const opening = store.getState().openConversation('c2')
     resolve({ success: true, data: full('c2') })
     await Promise.all([selecting, opening])
@@ -1103,6 +1104,28 @@ describe('opening a space conversation that is not cached', () => {
     await vi.waitFor(() => expect(apiMock.ensureSessionWarm).toHaveBeenCalledTimes(1), { timeout: 3000 })
     expect(store.getState().conversationCache.has('c2')).toBe(true)
     expect(store.getState().isLoadingConversation).toBe(false)
+  })
+
+  it('warms the selection even when the previous read finishes last, and skips a hidden chat', async () => {
+    vi.useFakeTimers()
+    try {
+      const store = twoConversations()
+      let resolve!: (value: unknown) => void
+      apiMock.getConversation.mockReturnValueOnce(new Promise(r => { resolve = r }))
+      const slow = store.getState().selectConversation('c2')
+      await store.getState().selectConversation('c1')
+      store.getState().setVisibleConversation('c1')
+      resolve({ success: true, data: full('c2') })
+      await slow
+      vi.advanceTimersByTime(1500)
+      expect(apiMock.ensureSessionWarm).toHaveBeenCalledWith(SPACE, 'c1')
+      await store.getState().selectConversation('c2')
+      store.getState().setVisibleConversation(null)
+      vi.advanceTimersByTime(1500)
+      expect(apiMock.ensureSessionWarm).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('records a failed read so the page can show it, and a successful retry clears it', async () => {

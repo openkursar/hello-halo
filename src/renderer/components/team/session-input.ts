@@ -10,15 +10,20 @@ import i18n from '../../i18n'
  * sent as the owner's next message, waiting for that turn to end. Without it
  * that case falls back to `sendAfterTurn`, which waits the same way.
  */
-export async function injectTeamSessionMessage(
+export async function injectTeamSessionMessage<T = boolean>(
   input: Parameters<typeof api.appChatInject>[0],
-  sendAfterTurn: () => Promise<boolean>,
-  waitBehindTurn?: (servesOther: 'colleague' | 'guest' | undefined) => Promise<boolean>
-): Promise<boolean> {
+  sendAfterTurn: () => Promise<boolean | { unconfirmed: boolean }>,
+  waitBehindTurn?: (servesOther: 'colleague' | 'guest' | undefined) => Promise<T>,
+  isCurrent: () => boolean = () => true,
+): Promise<boolean | { unconfirmed: boolean } | T> {
   const response = await api.appChatInject(input)
-  if (!response.success) throw new Error(response.error || i18n.t('Failed to add message'))
+  if (!response.success) throw Object.assign(new Error(response.error || i18n.t('Failed to add message')), { code: response.code })
   if (response.data?.delivered !== false) return true
   if (response.data.stopped) return false
+  if (!isCurrent()) {
+    console.warn('[TeamSessionChat] Cancelled follow-up send: server changed')
+    return false
+  }
   if (response.data.afterTurn && waitBehindTurn) return waitBehindTurn(response.data.servesOther)
   return sendAfterTurn()
 }

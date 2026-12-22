@@ -53,7 +53,7 @@ if (waitingTeamTask) {
   const epochId = 'launch-decision'
   const appId = 'person-000'
   const runId = 'launch-decision-run'
-  teams.insertEpoch({ id: epochId, teamId, title: waitingTeamTask, startedAt: now, endedAt: null, endReason: null, summary: null, lifecycle: 'conversation', chatKey: `native:${epochId}`, outcome: null, triggerType: 'manual' })
+  teams.insertEpoch({ id: epochId, teamId, title: waitingTeamTask, startedAt: now, endedAt: null, endReason: null, summary: null, lifecycle: 'run', chatKey: null, outcome: null, triggerType: 'manual' })
   for (let i = 1; i <= 31; i++) {
     const id = `later-task-${i}`
     teams.insertEpoch({ id, teamId, title: `Later task ${i}`, startedAt: now + i, endedAt: null, endReason: null, summary: null, lifecycle: 'conversation', chatKey: `native:${id}`, outcome: null, triggerType: 'manual' })

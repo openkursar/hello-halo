@@ -21,6 +21,65 @@ import { getAppManager } from '../manager'
 import { reportingTeamName } from '../team'
 import { trackDigitalHumanCommunication } from '../../services/analytics/team-events'
 
+type InputReceipt = import('../../../shared/apps/app-types').AppChatInputReceipt
+
+const RECEIPT_TTL_MS = 15 * 60_000
+const MAX_RECEIPTS = 1024
+
+/** A dispatched input can leave the queue before it has a final receipt. */
+export function createChatInputReceipts() {
+  const pending = new Map<string, string>()
+  const entries = new Map<string, { receipt: InputReceipt; expires: number }>()
+  return {
+    begin(conversationId: string, correlationId: string) {
+      pending.set(correlationId, conversationId)
+    },
+    isPending({ conversationId, correlationId }: Omit<InputReceipt, 'status'>) {
+      return pending.get(correlationId) === conversationId
+    },
+    remember(receipt: InputReceipt) {
+      pending.delete(receipt.correlationId)
+      if (entries.size >= MAX_RECEIPTS) entries.delete(entries.keys().next().value!)
+      entries.set(receipt.correlationId, { receipt, expires: Date.now() + RECEIPT_TTL_MS })
+    },
+    read({ conversationId, correlationId }: Omit<InputReceipt, 'status'>): InputReceipt | undefined {
+      const entry = entries.get(correlationId)
+      if (!entry || entry.receipt.conversationId !== conversationId) return
+      if (entry.expires > Date.now()) return entry.receipt
+      entries.delete(correlationId)
+    },
+  }
+}
+
+/** A reply can fail long after the input was recorded. Only an unclaimed input is safe to recover. */
+export async function trackChatInput(
+  request: AppChatRequest,
+  submit: (request: AppChatRequest) => Promise<void>,
+  publish: (receipt: InputReceipt) => void,
+): Promise<void> {
+  const conversationId = request.conversationId!
+  const correlationId = request.teamContext!.correlationId
+  let settled = false
+  const settle = (status: InputReceipt['status']) => {
+    if (settled) return
+    settled = true
+    try { publish({ conversationId, correlationId, status }) }
+    catch (error) { console.error(`[AppChatDelivery] Receipt failed: conversation=${conversationId} status=${status}`, error) }
+  }
+  try {
+    await submit({
+      ...request,
+      onInputRecorded: () => settle('recorded'),
+      onMessageAccepted: () => settle('recorded'),
+      onWithdrawn: () => settle('withdrawn'),
+    })
+    settle('recorded')
+  } catch (error) {
+    settle('failed')
+    throw error
+  }
+}
+
 interface PendingChatMessage {
   request: AppChatRequest
   resolve(): void
@@ -263,7 +322,7 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
       })) return false
       for (const message of messages) {
         const observation = sink.observeLiveTurn({
-          onReply: message.request.onReply, onResult: message.request.onResult,
+          onReply: message.request.onReply, onResult: message.request.onResult, replyOnEmpty: message.request.replyOnEmpty,
           onProgress: message.request.onProgress, onWorkProgress: message.request.onWorkProgress,
         })
         observations.push(observation)
@@ -313,6 +372,8 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
           }
         }
       }
+      const recordedCallbacks = requests.length > 1 && requests.some(item => item.onInputRecorded)
+        ? new Map(requests.map(item => [item.teamContext?.correlationId, item.onInputRecorded])) : undefined
       const request: AppChatRequest = requests.length === 1 ? first : {
         ...first,
         message: requests.map(item => formatCanvasContext(item.canvasContext) + item.message).join('\n\n'),
@@ -329,14 +390,16 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
         }]),
         inputRecorded: undefined,
         recordedInputIds: requests.flatMap(item => item.recordedInputIds ?? []),
+        onInputRecorded: recordedCallbacks ? correlationId => recordedCallbacks.get(correlationId)?.(correlationId) : undefined,
         onMessageAccepted: () => notify(item => item.onMessageAccepted?.()),
         onProgress: event => notify(item => item.onProgress?.(event)),
         onWorkProgress: requests.find(item => item.onWorkProgress)?.onWorkProgress,
         onResult: (content, ending) => notify(item => item.onResult?.(content, ending)),
+        replyOnEmpty: requests.some(item => item.replyOnEmpty),
         // Every merged item shares this conversation's chat: push the one reply once.
         onReply: (content, ending) => {
           for (const target of requests) {
-            if (!target.onReply) continue
+            if (!target.onReply || (!content && !ending && !target.replyOnEmpty)) continue
             try { if (target.onReply(content, ending) !== false) return true }
             catch (error) {
               console.error(`[AppChatDelivery] Delivery callback failed: conversation=${conversationId}`, error)
@@ -355,6 +418,7 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
     getCoalescingKey: job => job.messages.length === 1 ? job.messages[0].request.coalescingKey : undefined,
     onDiscard: (job, reason) => {
       for (const message of job.messages) {
+        if (reason === WITHDRAWN) message.request.onWithdrawn?.()
         if (reason === 'superseded' || reason === 'no longer valid' || reason === STOPPED_UNREAD || reason === WITHDRAWN) message.resolve()
         else message.reject(new Error(`Pending chat message cancelled: ${reason}`))
       }

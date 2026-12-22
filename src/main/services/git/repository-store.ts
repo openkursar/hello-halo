@@ -11,10 +11,12 @@ const MAX_PENDING_WRITES = 128
 
 export interface RepositoryRecords {
   roots: string[]
+  manualRoots: string[]
+  dismissedRoots?: string[]
 }
 
 interface RepositoryFile extends RepositoryRecords {
-  version: 3
+  version: 4
   workingDir: string
 }
 
@@ -35,6 +37,11 @@ function isNormalizedPath(value: unknown): value is string {
 function isInside(workingDir: string, root: string): boolean {
   const path = relative(workingDir, root)
   return path === '' || (path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path))
+}
+
+function isDirectChild(workingDir: string, root: string): boolean {
+  const path = relative(workingDir, root)
+  return path !== '' && !path.includes(sep)
 }
 
 function isRootList(value: unknown, workingDir: string, limit: number): value is string[] {
@@ -70,9 +77,9 @@ async function readRecords(file: string, workingDir: string): Promise<Repository
     } finally {
       await handle.close()
     }
-    const value = JSON.parse(text) as { version?: unknown; workingDir?: unknown; roots?: unknown; dismissedRoots?: unknown } | null
-    if ((value?.version !== 1 && value?.version !== 2 && value?.version !== 3) || !isNormalizedPath(value.workingDir) ||
-        !isRootList(value.roots, value.workingDir, value.version === 3 ? MAX_ROOTS : 64)) {
+    const value = JSON.parse(text) as Record<string, unknown> | null
+    if ((value?.version !== 1 && value?.version !== 2 && value?.version !== 3 && value?.version !== 4) ||
+        !isNormalizedPath(value.workingDir) || !isRootList(value.roots, value.workingDir, value.version >= 3 ? MAX_ROOTS : 64)) {
       throw new Error('Unexpected repository records format')
     }
     let roots = value.roots
@@ -84,9 +91,25 @@ async function readRecords(file: string, workingDir: string): Promise<Repository
       // Previously hidden paths are still known repositories, including unavailable ones.
       roots = [...roots, ...dismissedRoots]
     }
-    return { roots: value.workingDir === workingDir ? roots : [] }
+    const records: RepositoryRecords = { roots, manualRoots: [] }
+    if (value.version === 4) {
+      const known = new Set(roots)
+      const dir = value.workingDir
+      const { manualRoots, dismissedRoots } = value
+      if (!isRootList(manualRoots, dir, roots.length) || manualRoots.some((root) => !known.has(root) || !relative(dir, root))) {
+        throw new Error('Unexpected manual repository roots')
+      }
+      records.manualRoots = manualRoots
+      if (dismissedRoots !== undefined) {
+        if (!isRootList(dismissedRoots, dir, MAX_ROOTS) || dismissedRoots.some((root) => known.has(root) || !isDirectChild(dir, root))) {
+          throw new Error('Unexpected dismissed repository roots')
+        }
+        if (dismissedRoots.length) records.dismissedRoots = dismissedRoots
+      }
+    }
+    return value.workingDir === workingDir ? records : { roots: [], manualRoots: [] }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { roots: [] }
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { roots: [], manualRoots: [] }
     throw new GitError('GIT_FAILED', `Cannot read saved repositories ${file}: ${(error as Error).message}`)
   }
 }
@@ -103,6 +126,55 @@ export async function rememberRepositoryRoot(
   workingDir: string,
   root: string,
   isCurrent?: () => boolean,
+  manual = false,
+): Promise<boolean> {
+  return updateRecords(spaceId, workingDir, root, isCurrent, ({ roots, manualRoots, dismissedRoots }) => {
+    const known = roots.includes(root)
+    const promote = manual && relative(workingDir, root) !== '' && !manualRoots.includes(root)
+    if (known && !promote) return true
+    if (!known && roots.length >= MAX_ROOTS) {
+      throw new GitError('GIT_FAILED', `At most ${MAX_ROOTS} repositories can be saved in a space`)
+    }
+    return {
+      roots: known ? roots : [...roots, root],
+      manualRoots: promote ? [...manualRoots, root] : manualRoots,
+      dismissedRoots: dismissedRoots?.filter((path) => path !== root),
+    }
+  })
+}
+
+/** Recheck the record's origin inside the write queue; a concurrent open can promote a missing root. */
+export async function removeRepositoryRoot(
+  spaceId: string,
+  workingDir: string,
+  root: string,
+  mode: 'manual' | 'missing',
+  isCurrent: () => boolean,
+): Promise<boolean> {
+  if ((mode !== 'manual' && mode !== 'missing') || !isNormalizedPath(root) || !isNormalizedPath(workingDir) || !relative(workingDir, root)) {
+    throw new GitError('GIT_INVALID_ARGUMENT', 'Only a manual or missing child repository can be removed')
+  }
+  return updateRecords(spaceId, workingDir, root, isCurrent, ({ roots, manualRoots, dismissedRoots }) => {
+    if (!roots.includes(root) || manualRoots.includes(root) !== (mode === 'manual')) {
+      console.warn(`[Git] Skipping ${mode} repository removal in space ${spaceId}: no matching record for ${root}`)
+      return false
+    }
+    return {
+      roots: roots.filter((path) => path !== root),
+      manualRoots: manualRoots.filter((path) => path !== root),
+      dismissedRoots: mode === 'manual' && isDirectChild(workingDir, root)
+        ? [...(dismissedRoots ?? []), root].slice(-MAX_ROOTS)
+        : dismissedRoots,
+    }
+  })
+}
+
+async function updateRecords(
+  spaceId: string,
+  workingDir: string,
+  root: string,
+  isCurrent: (() => boolean) | undefined,
+  update: (records: RepositoryRecords) => RepositoryRecords | boolean,
 ): Promise<boolean> {
   if (!isNormalizedPath(workingDir) || !isNormalizedPath(root) || !isInside(workingDir, root)) {
     throw new GitError('GIT_INVALID_ARGUMENT', 'A normalized absolute repository root inside the space is required')
@@ -124,15 +196,10 @@ export async function rememberRepositoryRoot(
     const records = await readRecords(file, workingDir)
     if (obsolete()) return false
     requireSpaceIdentity(spaceId, workingDir, file)
-    if (records.roots.includes(root)) return true
-    if (records.roots.length >= MAX_ROOTS) {
-      throw new GitError('GIT_FAILED', `At most ${MAX_ROOTS} repositories can be saved in a space`)
-    }
-    const content: RepositoryFile = {
-      version: 3,
-      workingDir,
-      roots: [...records.roots, root],
-    }
+    const result = update(records)
+    if (typeof result === 'boolean') return result
+    const content: RepositoryFile = { version: 4, workingDir, ...result }
+    if (!content.dismissedRoots?.length) delete content.dismissedRoots
     const text = `${JSON.stringify(content, null, 2)}\n`
     if (Buffer.byteLength(text, 'utf8') > MAX_FILE_BYTES) throw new GitError('GIT_FAILED', 'Repository records exceed the file size limit')
     const temporary = `${file}.${randomUUID()}.tmp`

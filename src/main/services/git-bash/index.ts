@@ -1,12 +1,6 @@
 /**
- * Git Bash module — Windows bash execution environment for Claude Code CLI.
- *
- * Claude Code on Windows runs its shell tools through Git Bash. This module
- * owns the whole provisioning story: detecting an existing install, downloading
- * a portable copy when none exists, and a mock fallback that keeps the CLI
- * usable (chat-only, degraded mode) when the user skips setup.
- *
- * On non-Windows platforms detection short-circuits to /bin/bash.
+ * Windows shell discovery and recovery. Packaged builds include a ready-to-run
+ * Git Bash; the installer and chat-only fallback support missing runtimes.
  */
 
 export {

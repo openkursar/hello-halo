@@ -2,10 +2,10 @@
 
 ## Purpose and boundary
 
-This service keeps command-line tools that agents can call. A tool is a
-pure-JavaScript Node program delivered as a `.hcli` package. It runs on the
-runtime that ships with the app (Electron as Node), so users install no Node.js
-and tools never use the user's global Node, npm or PATH.
+This service keeps command-line tools that agents can call. Ordinary `.hcli`
+packages are pure JavaScript run by the bundled runtime (Electron as Node),
+without global Node or npm. A verified partner delivery from the catalog may
+instead carry one executable for this host. It runs directly.
 
 An installed tool is one unit, like an editor extension: its package, its
 launchers and its skill are installed, updated and removed together. The skill
@@ -87,9 +87,8 @@ Required manifest fields:
   `.mjs` or `.cjs` file under `payload/`, or an extensionless script as npm
   `bin` entries often are. Command names cannot begin with
   `halo-`, because that prefix is reserved for conflict aliases.
-- `runtime.kind`: a reserved enum. This version accepts only `halo-node`.
-  `binary` returns `RUNTIME_KIND_UNSUPPORTED`. A later per-platform binary
-  package can therefore be added without changing existing packages.
+- `runtime.kind`: `halo-node` for ordinary imports; `binary` only with the
+  platform-specific catalog delivery described below.
 - `platforms`: `any` or `os-arch` values.
 - `integrity`: see "Integrity".
 
@@ -125,9 +124,38 @@ following:
 - an OS/CPU-pinned package;
 - per-platform optional dependencies.
 
-These checks are static heuristics, and nothing in the package is executed
-during import. Native code is out of scope: it would have to be built for
-Electron's ABI or shipped with its own runtime.
+These checks are static heuristics. Nothing in a package runs during import.
+
+### Platform-specific delivery
+
+Only the catalog host selects `BundleReference.nativePlatform` from a partner's
+`platformBundles`. Native and JS deliveries share the build's `trusted-keys.json`
+policy below. Without configured keys the catalog digest checks integrity, not
+publisher identity. There is no fallback to another platform or to JS.
+The unchanged `bundle.json` binds the exact
+`.hcli` archive, including its manifest. Only the verified in-memory bundle
+can authorize that archive during import. A preset, local import, ordinary
+catalog reference or serialized bundle metadata cannot grant this authority.
+
+The manifest must use `runtime: {kind: "binary"}` without `minNode`, one
+`platforms` value matching both the selected target and the host OS and CPU,
+and one command. Its name follows the ordinary rule without dots or Windows
+reserved device names. Its entry is `bin/<name>` (`bin/<name>.exe` on Windows),
+the only payload file. `contract/native.ts` checks a thin 64-bit Mach-O, ELF64
+or PE32+ executable header and architecture, then hashes the file in bounded
+chunks for the same integrity contract. These are static checks, not an OS
+code signature, a sandbox or a guarantee that the executable will run.
+
+The installed record retains `nativePlatform`; its immutable directory adds
+`-native-<archive digest12>` to the ordinary path. For the same verified archive,
+target and payload integrity, a repeated installation or skill revision checks
+the existing executable's layout, header and digest instead of writing and
+extracting the inner archive again. Each download still checks the outer bundle,
+archive and skill digests and the signature when configured. Only the entry is made executable
+(0555 on POSIX); the launcher runs that exact file with the caller's environment,
+without Node support files, preloads or credential bindings. The skill depends
+on the executable rather than Electron. Version switching, disable, revocation,
+skill lifecycle and deferred deletion follow the common store rules.
 
 ### Frozen rules and shared vectors
 
@@ -154,12 +182,12 @@ Package checks run in this order, and the first failure decides the code:
 3. No `manifest.json`: `MANIFEST_INVALID`.
 4. Archive sha256 differs from an expected value: `DIGEST_MISMATCH`.
 5. Manifest is not JSON or fails the strict schema: `MANIFEST_INVALID`.
-6. `runtime.kind` is `binary`: `RUNTIME_KIND_UNSUPPORTED`.
+6. `runtime.kind` is `binary` outside verified platform delivery: `RUNTIME_KIND_UNSUPPORTED`.
 7. Host checks, client only: `RUNTIME_VERSION_UNSUPPORTED`, then
    `PLATFORM_UNSUPPORTED`. A registry does not apply them, because the
    uploading machine is not the installing machine.
 8. No `payload/` entry: `PACKAGE_INVALID`.
-9. Pure-JS rule: `NATIVE_NOT_ALLOWED`. Then integrity: `DIGEST_MISMATCH`.
+9. Pure-JS rule: `NATIVE_NOT_ALLOWED`, or native layout and header checks: `PACKAGE_INVALID`. Then integrity: `DIGEST_MISMATCH`.
 10. A command entry that is not a file under `payload/`: `MANIFEST_INVALID`.
 11. A `guide` that is not a file: `MANIFEST_INVALID`.
 
@@ -234,8 +262,8 @@ per file, 32 entries) with no linked path segments. Targets use portable
 forward-slash paths outside package-owned roots and cannot collide. Invalid
 sources, malformed lists, colliding targets and incomplete placement refuse the
 whole set, even if none of the declared files can be loaded. Imports fail
-transactionally. Preset, catalog and user-import packages share this rule;
-registered external programs are not changed. Archive and payload integrity
+transactionally. Preset, catalog and user-import JS packages share this rule;
+native binaries and registered external programs are not changed. Archive and payload integrity
 checks are unchanged.
 
 A deployment may also list in `cliTools.browserHost` the tools whose programs
@@ -250,7 +278,7 @@ payload. If a later product deployment changes or removes the support files,
 identical re-import or the next launcher write publishes a runtime root at
 `support/<id>/<version>-<digest12>/<supportDigest>/`. It copies only the original
 package entries, using filesystem copy-on-write when available, and places the
-new files beside the real `payload/` directory. The launchers name the chosen
+new files beside `payload/` or `payload.asar`. The launchers name the chosen
 root, and its support digest is part of what they are written from. Neither the
 base nor any earlier root is rewritten. Removing a version reclaims its entire
 variant family under the same deferred-cleanup rule as the base. Expected sizes
@@ -312,7 +340,7 @@ registered programs, and removes the `views/` and `locks/` directories of
 earlier builds. A directory is built beside the live one and swapped in, so a
 command started meanwhile finds either set, never half of each. A tool whose
 launchers cannot be written keeps the ones it had; the failure is logged and
-the next change retries. A missing runtime writes nothing.
+the next change retries. A missing Node runtime does not prevent native launcher updates or removals.
 
 Launchers for the bundled runtime set `ELECTRON_RUN_AS_NODE` and clear
 `NODE_PATH` so neither user paths nor Office's packaged modules affect CLI
@@ -351,9 +379,9 @@ such a version `inUse`, and the UI keeps that housekeeping to itself.
 ### Delivery bundles (`contract/bundle.ts`)
 
 A delivery bundle is a zip holding `bundle.json`, an optional `bundle.sig`,
-`cli.hcli` (the approved package, byte for byte) and `skill/` (SKILL.md and
-its files; absent when the tool has none). It is identified by `(id, version,
-revision)` and never changes; the Registry issues a new revision of an
+`cli.hcli` (the approved package or its server-built JS archive representation)
+and `skill/` (SKILL.md and its files; absent when the tool has none). It is
+identified by `(id, version, revision, representation)` and never changes; the Registry issues a new revision of an
 approved version when its skill or the signing key changes, never for a new
 CLI. `readBundle(bytes, reference, trust)` checks, stopping at the first
 failure:
@@ -387,11 +415,25 @@ Revocation takes a tool's launchers and skill away; a command already running
 finishes. It is not credential revocation: a tool's authorization is checked
 when the tool uses its identity.
 
+### Prebuilt JavaScript payloads
+
+The original author package and user import contract stay frozen. Only a verified
+JS delivery selected as `asarBundle` (or `bundle.asar: true` in a build snapshot)
+replaces the inner `payload/` tree with `payload.asar` beside `manifest.json`.
+The Registry builds it once; the build and the client do not reconstruct it.
+The bundle still authenticates the exact inner zip. The client checks the index,
+each logical path and file, the pure-JS rules, command entries and the original
+file-tree integrity before publication. The archive is read-only; launchers name
+its virtual entries directly. Store operations use physical files, never Electron's
+virtual directory view. Re-selecting a cached version verifies the physical
+archive against the one inspected at import. Unchanged startup does not scan it.
+An installation without an archive record keeps its original directory layout.
+
 ### Credential bindings
 
 `CliToolStoreOptions.credentialBindings` lists tools whose process receives a
 host-held credential (`launchers/credentials.ts`; supplied by enterprise-identity, see
-its DESIGN.md). A binding applies only to a version whose source is `preset` or
+its DESIGN.md). A binding applies only to a JS version whose source is `preset` or
 `catalog`; a user import or a registered program of the same id never gets
 one. Invalid bindings (reserved or malformed variable names such as `PATH`,
 `NODE_OPTIONS`, `DYLD_*`, a relative file, a NUL in a value) are ignored and
@@ -404,8 +446,9 @@ credential file only when the file holds an unexpired token. The binding is
 part of the `launchKey`, so only the bound tool's launchers change when a
 binding appears. How to sign in reaches the agent through the organization
 status reminder (`services/agent/org-context.ts`), not the skill. That reminder
-names every organization tool (current version from a preset or the catalog),
-bound or not: they all reach the organization's systems through the sign-in.
+names every organization JS tool (current version from a preset or the catalog),
+bound or not. Native partner tools manage their own authorization and stay
+out of that reminder; their skills and usability are unaffected.
 
 ### Tool skills (`skills.ts`)
 
@@ -460,7 +503,10 @@ reports an error and can be retried.
   may not list a bundled tool's skill yet. Once it settles (prepared, nothing
   to prepare, or failed, when the tools of the last state are read back)
   `isCliToolSnapshotPrepared()` turns true, so callers can tell "not usable"
-  from "not known yet".
+  from "not known yet". `isToolSkillCurrent` checks the tool and installation
+  id from memory. A committed selection updates this view before batched change
+  notifications, without waiting for organization skill metadata or allowing
+  an earlier asynchronous refresh to restore an obsolete selection.
 - **Progress for the pages.** Until preparation settles,
   `peekCliToolPreparation()` gives, from memory, each bundled tool the build
   catalog names that has no installed version and is not revoked, as `waiting`
@@ -481,7 +527,7 @@ reports an error and can be retried.
   installation with `recordCliToolSkill`. A tool that stops being usable has
   its skill removed. The idle task never waits for the App Manager.
 - **Organization tools.** `peekOrganizationTools()` returns, from memory, the
-  usable tools whose current version came from the build or an administrator
+  usable JS tools whose current version came from the build or an administrator
   catalog and whose installation records an installed skill: id, display name
   and skill name. It is refreshed after every change and skill record, for the
   organization status reminder.
@@ -509,8 +555,15 @@ reports an error and can be retried.
 - **Catalog bundles.** `installCatalogBundle(bytes, reference)` installs a
   bundle the store downloaded with source `catalog` and makes it current, or
   only takes its skill when that CLI content is installed. Any refusal leaves
-  the installed versions unchanged. The verified CLI package is written to
-  `downloads/` only for the import and removed after it.
+  the installed versions unchanged. `realignCatalogBundle` applies the live
+  target in either direction, including same-version revisions, only to the
+  installation and selection observed before download. Only a built-in JS
+  tool explicitly marked for administrator delivery may start absent. The
+  same store queue guards activation of a matching installed target. A device
+  with signature verification enabled must download it for verification under
+  the current keys before switching. The catalog's synchronous eligibility
+  check runs before state is committed. The importer reads the verified inner
+  package from the bundle buffer without writing a second zip to disk.
 - **Catalog revocation.** `applyCatalogRevocations({ id: revoked })` sets the
   revocation flag of each installed tool the catalog lists, whatever its
   source; tools the catalog does not list are untouched. The catalog is the
@@ -541,14 +594,14 @@ for 10 minutes. `preview` and `register` take that id.
 - `importUserPackage(path, { archiveSha256, makeCurrent })` re-imports from
   the file, and requires the archive digest to equal the previewed one. A file
   replaced between preview and confirm fails with `DIGEST_MISMATCH`.
-- Import never takes over a current version unless the user ticks
-  "make current". The tool must have no current version for an import to
-  become current without that.
+- Confirming a local import makes it current. Managed packages (preset and
+  catalog), user imports and registered programs cannot take over each other's
+  IDs. Preview checks this and writes enforce it again under serialization.
 - User packages carry no signature. The dialog says so.
 
 **Current, disable, delete.**
-- `setCliToolCurrent` uses the existing `activateVersion`. The launchers and
-  skill follow at once; the next run of the command uses that version.
+- Version activation and single-version removal are internal operations only.
+  The launchers and skill follow the current version, so the next command uses it.
 - `disabled` is the user's switch. `revoked` is the catalog's and is never
   touched by the user's action, and vice versa. Either one takes the tool's
   launchers and skill away.
@@ -559,6 +612,7 @@ for 10 minutes. `preview` and `register` take that id.
   tool itself, are refused the same way (`ADMIN_MANAGED`): the next catalog
   read would install them again. Disabling still works; a disabled delivered
   tool keeps receiving updates.
+- `restorePreset` is only for an older installation currently using a personal import alongside a preset. The library confirms removal of all imported copies; no version or path can be supplied. Under the store lock the installation must still match the confirmed snapshot and must not be revoked or delisted. The newest non-withdrawn installed preset must pass runtime, manifest, support, payload and bundled skill checks before one state change selects it and removes only the imports. The disabled flag and other sources are preserved. No startup migration runs.
 - **Deferred deletion.** The record is removed first, which also removes the
   launchers. A store directory this process gave launchers to, or one that
   cannot be deleted now, is written to `state.pendingCleanup` instead of being
@@ -572,8 +626,8 @@ for 10 minutes. `preview` and `register` take that id.
 - A program is stored as a version named `external` with `external: { path,
   interpreter, size, mtimeMs, sha256 }` and no store directory. It is never
   copied, modified or deleted; removing it only drops the record.
-- It can be a tool of its own (`external.<command>`) or an extra version of an
-  installed tool (`toolId`).
+- It has its own ID (`external.<command>`). An existing managed package or
+  local import cannot be replaced with a registration.
 - `interpreter` is `halo-node` for `.js/.mjs/.cjs` (run with the bundled Node,
   like packaged tools). Otherwise it is `null` and the file must be executable;
   the launcher `exec`s it directly. The command name follows the manifest rules
@@ -592,13 +646,16 @@ For each tool with a catalog version installed:
 - `revoked` is as before.
 - `delisted` is set when the catalog no longer lists the tool, or lists it
   with no version and no revocation. It loses its launchers and skill. Tools
-  that never came from the catalog are never delisted.
-- Each catalog version that is no longer listed gets `withdrawn`. This is
-  advice only: it does not disable the version, and the UI suggests updating.
-- `catalogUpdate` holds the newest listed version this device can install
-  (its platform and the bundled runtime's Node) that is higher than every
-  installed one. A revoked tool gets none. Nothing is downloaded until the
-  user confirms; the UI then calls the store's `installCliTool`.
+  that never came from the catalog are never delisted. A temporary delivery
+  outage (`unavailableVersions`) preserves an already approved installed native
+  partner version, without offering it for installation or restoring lost access.
+- A withdrawn version is marked `withdrawn`; the flag alone does not disable
+  execution. Sync moves to the platform's remaining target. If the live catalog
+  explicitly names a temporarily unavailable native target, the previous
+  usable native installation stays in place until delivery resumes. An older
+  catalog without this signal only preserves matching unavailable versions.
+  Revoking the tool blocks all versions. The old manual `catalogUpdate` offer
+  is discarded on the next successful catalog read.
 - `autoInstall` mirrors the catalog's mark (administrator delivery, see
   `store/DESIGN.md` §3.13). It is kept while the catalog lists the tool with
   no version, so the store can still fall back to the preset copy, and
@@ -609,37 +666,54 @@ For each tool with a catalog version installed:
   installed here; without one the page shows the ID.
   `recordDeliveryFailure` writes it; a catalog read drops entries whose
   version is no longer listed with the same bundle sha256; a successful
-  import of that version drops it too. The
-  overview returns them for the tools page.
+  import or removal of that version drops it too, including a successful
+  switch that reuses unchanged bundle metadata. A refusal is recorded only
+  while the source, target, bundle and originating installation still match. Catalog reads clear orphaned refusals left by older builds, except
+  where administrator delivery can fail before installation.
+  The overview returns them for the tools page.
+- `autoCached` marks only a new store directory created by automatic delivery.
+  A successful switch keeps the current and immediately preceding selections.
+  Any other marked catalog copy is retired in the same state write and queued
+  in `pendingCleanup`, including its support variants. Existing unmarked files,
+  explicit installs and presets are not candidates. Explicit or bundled reuse
+  clears the mark. A rollback before cleanup cancels the queued path. Automatic
+  reuse preserves the mark only for a path this store retired automatically
+  in this process, never inferred from the cleanup queue alone.
 - A failed catalog read changes nothing.
 
 **Signatures (A07).** `contract/signature.ts` checks a bundle's `bundle.sig`
 (`{alg: 'ed25519', keyId, value}`) with Ed25519 over
 `"halo.cli.bundle/1\n"` followed by the raw bytes of its `bundle.json`. Trust
-comes from `<presetDir>/trusted-keys.json` (`halo.cli.trust/1`, raw 32-byte
+for both JS and native deliveries comes from `<presetDir>/trusted-keys.json` (`halo.cli.trust/1`, raw 32-byte
 base64 public keys), which the main build ships with the presets. A private
 deployment only injects the file.
 
-| Trust file | Mode | Bundle install (catalog and preset) |
+| Trust file | Mode | Catalog and preset bundles |
 |---|---|---|
-| absent, or `keys: []` | `off` | `bundle.sig` is ignored; digests alone. UI shows "signature verification not enabled" |
+| absent, or `keys: []` | `off` | `bundle.sig` is ignored; digests alone |
 | at least one valid key | `on` | needs a valid signature from a listed key, otherwise `SIGNATURE_MISSING` / `SIGNATURE_INVALID` |
 | unreadable, wrong schema, bad key | `broken` | every bundle is refused (`SIGNATURE_INVALID`) — fail closed |
 
 The check runs inside `readBundle`, so a caller that skips the store layer is
 still checked. Plain `.hcli` presets and user imports carry no signature. The
-skill is inside the signed `bundle.json` digest, so it needs no signature of
+skill digest is inside `bundle.json`, so the skill needs no signature of
 its own. `signature.test.ts` holds a vector the Registry's
 `signing.VerifyBundle` also accepts.
 
 **State compatibility.** All new fields are optional, and `schema` stays 1.
+Native versions store `nativeCommand` with an empty `commands` array on disk:
+older builds cannot create Node launchers for them. `readStateFile` reconstructs
+the single entry from its name and verified target on a native-aware build.
 An older build reads the state, ignores `disabled`, `delisted`, `withdrawn`,
 `catalogUpdate`, `bundle`, `skill`, `pendingCleanup`, `autoInstall`,
 `deliveryFailures` and `installId`, and would treat an `external` version as
 a broken store version: it fails that tool, not the session. A downgrade
 therefore loses disables, a registered program stops working until the newer
 build is back, and the older build's own session views come back alongside
-`tools/`.
+`tools/`. An older client can still fetch the original JS delivery. It cannot
+run an archive installed by a newer build in the same data directory. Servers
+can ship first. Only deployments that switch between builds against the same
+data directory need read support in both before installing archives.
 
 **UI entry point.** Capability library (`AppsPage` → Library) has a third
 segment, "Command-line tools", next to Skills and MCP connections. A tool is a
@@ -650,9 +724,8 @@ store; the library shows installed tools from every source, plus their catalog
 status and updates. A tool's skill belongs to the tool and is not listed in the
 skill library (`apps/skills/DESIGN.md`); the tool's detail shows its guide
 (`cliToolsGuide`). A tool shipped with the build or delivered by the
-administrator is "built in" to the user, keeps itself current and offers no
-version choice; versions are offered only where the user brought one (an
-installed store tool, an imported package or a registered program beside it).
+administrator is "built in" to the user. Installed marketplace tools also
+follow the platform automatically. No tool exposes a version picker.
 
 ## Relation to external-runtime
 
@@ -689,9 +762,10 @@ hashed in 4 MiB slices, so a large delivery never stalls windows or IPC.
 - **Import:** hashing is proportional to the package (tens of MB for the
   tested tools) and yields between slices; extraction inflates off the main
   thread, bounded by the limits above. A bundle is read into memory once (its size is checked
-  first); a skill-only revision of installed content costs that read and the
-  skill write, no package extraction, and a bundle already taken costs only the
-  read and its checks. Import log lines carry per-stage milliseconds.
+  first). A native skill-only revision also hashes the installed executable,
+  but skips inner extraction. A JS bundle already taken costs the read and its
+  checks; a changed JS bundle still passes through full import validation.
+  Import log lines carry per-stage milliseconds.
 - **A change to the usable set:** one `install.json` read per usable tool and
   a launcher write for each changed tool; Apps then reads the skill (the
   stored bundle skill, re-hashed, or the package guide up to 64 KiB) of each

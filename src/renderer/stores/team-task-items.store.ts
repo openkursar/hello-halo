@@ -19,7 +19,8 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { api } from '../api'
 import { useSpaceStore } from './space.store'
 import { teamTaskKey } from './team-chat-pins.store'
-import { rememberTeamBaseline, teamTaskStatus, useTeamChatSeenStore } from './team-chat-seen.store'
+import { reconcileTeamTasks } from './team-task-reconciliation'
+import { rememberTeamBaseline, syncTeamReads, teamTaskStatus, useTeamChatSeenStore } from './team-chat-seen.store'
 import type { NativeTeamTask, TeamBlackboardEvent, TeamListItem, TeamUpdatedEvent } from '../../shared/apps/team-types'
 import { isFailedActivity } from '../../shared/apps/team-failures'
 import type { TaskStatus } from '../types'
@@ -34,6 +35,7 @@ let reading = false
 let again = false
 let stop: (() => void) | null = null
 let spacesByTeam: Map<string, string[]> | undefined
+const teamsBySpace = new Map<string, TeamListItem[]>()
 const pages = new Map<string, NativeTeamTask[]>()
 // A null entry supersedes individual updates when the list itself may have changed.
 const changedTeams = new Map<string, Set<string> | null>()
@@ -88,7 +90,17 @@ async function read() {
       const teams = await api.teamList()
       if (!users) return
       if (!teams.success || !Array.isArray(teams.data)) throw new Error('Team list unavailable')
-      spacesByTeam = new Map((teams.data as TeamListItem[]).map(team => [team.id, team.taskSpaceIds ?? local]))
+      spacesByTeam = new Map()
+      teamsBySpace.clear()
+      for (const team of teams.data as TeamListItem[]) {
+        const ids = team.taskSpaceIds ?? local
+        spacesByTeam.set(team.id, ids)
+        for (const id of ids) {
+          const listing = teamsBySpace.get(id) ?? []
+          listing.push(team)
+          teamsBySpace.set(id, listing)
+        }
+      }
     }
     if (spacesByTeam!.size) rememberTeamBaseline()
     const affected = new Set(all ? [...spacesByTeam!.values()].flat() : changed.flatMap(([id]) => spacesByTeam?.get(id) ?? []))
@@ -100,23 +112,12 @@ async function read() {
         const updates = changed.filter(([id]) => spacesByTeam?.get(id)?.includes(spaceId))
         const targeted = !all && pages.has(spaceId) && updates.every(([, ids]) => ids !== null)
         const ids = new Set(targeted ? updates.flatMap(([, keys]) => [...keys!]) : [])
-        const items = targeted ? pages.get(spaceId)!.filter(task => !ids.has(task.epochId)) : []
-        const pending = [...ids]
-        let cursor: string | undefined
-        let start = 0
-        do {
-          const query = targeted ? { epochIds: pending.slice(start, start + 100) } : { attentionSince: since, cursor }
-          const page = await api.teamListNativeTasks({ spaceId, limit: 100, scope: 'mine', ...query })
-          if (!users) return
-          if (!page.success || !page.data) throw new Error('Task list unavailable')
-          for (const task of page.data.items) {
-            const status = teamTaskStatus(task, seen[teamTaskKey(task.teamId, task.epochId)], since)
-            if (task.active || status === 'waiting' || status === 'error' || status === 'completed-unseen') items.push(task)
-          }
-          if (cursor && page.data.nextCursor === cursor) throw new Error('Task cursor did not advance')
-          cursor = page.data.nextCursor ?? undefined
-          start += 100
-        } while (targeted ? start < pending.length : cursor)
+        const items = await reconcileTeamTasks(spaceId, teamsBySpace.get(spaceId) ?? [], since, seen, async query => {
+          const page = await api.teamListNativeTasks(query)
+          if (!users || !page.success || !page.data) throw new Error('Task list unavailable')
+          return page.data
+        }, targeted ? { previous: pages.get(spaceId)!, ids } : undefined)
+        if (!users) return
         pages.set(spaceId, items)
       } catch {
         refreshAll = true
@@ -170,6 +171,7 @@ function refreshTeam(teamId: string, epochIds?: string[]) {
 
 function onTeamUpdated(data: unknown) {
   const event = data as TeamUpdatedEvent
+  if (event.modelCheckEpochId) return refreshTeam(event.teamId, [event.modelCheckEpochId])
   if (event.removed || !event.changed || event.changed.includes('members')) return refreshMembership()
   if (!teamEventMatters(event, tasks)) return
   if (event.activeEpochIds && event.changed.every(key => key === 'status' || key === 'work')) {
@@ -179,9 +181,9 @@ function onTeamUpdated(data: unknown) {
 }
 
 function onBoard(data: unknown) {
-  const activity = (data as TeamBlackboardEvent).activity
-  // A failure is recorded as an activity; the next thing the member does clears it.
-  if (activity && (isFailedActivity(activity) || tasks.some(task => task.epochId === activity.epochId && task.failure))) refreshTeam(activity.teamId, [activity.epochId])
+  const { activity, task: assignment } = data as TeamBlackboardEvent
+  const row = activity ?? assignment
+  if (row && ((activity && isFailedActivity(activity)) || tasks.some(task => task.epochId === row.epochId && (task.failure || task.recoveredFailureIds?.length)))) refreshTeam(row.teamId, [row.epochId])
 }
 
 function onDecision(data: unknown) {
@@ -192,19 +194,26 @@ function onDecision(data: unknown) {
 
 function start() {
   refreshAll = true
+  syncTeamReads()
   void read()
   const offTeam = api.onTeamUpdated(onTeamUpdated)
   const offBoard = api.onTeamBlackboard(onBoard)
   const offAsked = api.onAppEscalation(onDecision)
   const offAnswered = api.onAppEscalationResolved(onDecision)
+  const offConnection = api.onWsStateChange(state => {
+    if (state === 'connected') refreshMembership()
+  })
+  window.addEventListener('storage', syncTeamReads)
   const offSpaces = useSpaceStore.subscribe((state, previous) => {
     if (state.spaces !== previous.spaces || state.haloSpace !== previous.haloSpace) refreshMembership()
   })
   stop = () => {
-    offTeam(); offBoard(); offAsked(); offAnswered(); offSpaces()
+    offTeam(); offBoard(); offAsked(); offAnswered(); offSpaces(); offConnection()
+    window.removeEventListener('storage', syncTeamReads)
     clearTimeout(timer)
     timer = undefined
     spacesByTeam = undefined
+    teamsBySpace.clear()
     changedTeams.clear()
     pages.clear()
   }

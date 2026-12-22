@@ -1,8 +1,7 @@
 /**
  * Command-line tools on screen, drawn like skills and MCP servers: a card says
  * what a tool is and whether it runs, with no status or delivery pills; the
- * detail holds the commands, the guide and — only where the user brought one —
- * a choice of versions. The store tab browses cards and installs from a
+ * detail holds the commands and the guide. The store tab installs from a
  * detail. Failures are said in the person's language where they happened.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -29,6 +28,7 @@ const api = vi.hoisted(() => ({
   cliToolsOverview: vi.fn(),
   cliToolsGuide: vi.fn(),
   cliToolsSetDisabled: vi.fn(),
+  cliToolsReconfirmExternal: vi.fn(),
 }))
 const toast = vi.hoisted(() => vi.fn())
 
@@ -43,7 +43,7 @@ vi.mock('react', async original => {
   }
 })
 vi.mock('../../../src/renderer/api', () => ({ api }))
-vi.mock('../../../src/renderer/api/transport', () => ({ isElectron: () => env.electron }))
+vi.mock('../../../src/renderer/api/transport', () => ({ isElectron: () => env.electron, onServerUrlChange: vi.fn() }))
 vi.mock('../../../src/renderer/i18n', () => ({
   useTranslation: () => ({ t: (text: string, values?: Record<string, unknown>) => text.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name] ?? '')) }),
   getCurrentLanguage: () => 'en',
@@ -113,7 +113,7 @@ const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve()
 const t = (value: string, values?: Record<string, unknown>) => value.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name] ?? ''))
 
 function version(patch: Partial<CliToolVersionView>): CliToolVersionView {
-  return { version: '1.0.0', source: 'catalog', current: true, commands: ['example'], importedAt: '', inUse: false, removable: false, ...patch }
+  return { version: '1.0.0', source: 'catalog', current: true, commands: ['example'], importedAt: '', inUse: false, ...patch }
 }
 function tool(patch: Partial<CliToolView> = {}): CliToolView {
   return {
@@ -161,13 +161,14 @@ describe('display rules', () => {
     expect(labels.toolSourceLabel(t, tool({ adminManaged: false, versions: [version({ source: 'external', version: 'external' })] }))).toBe('Program on this computer')
   })
 
-  it('offer versions only where the user brought one', () => {
-    const presets = [version({ version: '1.1.5-halo.4', source: 'preset' }), version({ version: '1.1.5-halo.3', source: 'preset', current: false, inUse: true })]
-    expect(labels.offersVersionChoice(tool({ adminManaged: false, hasPreset: true, versions: presets }))).toBe(false)
-    expect(labels.offersVersionChoice(tool({ versions: [version({ version: '1.1.0' }), version({ version: '1.0.0', current: false })] }))).toBe(false)
-    expect(labels.offersVersionChoice(tool({ hasPreset: true, versions: [...presets, version({ version: 'external', source: 'external', current: false })] }))).toBe(true)
-    expect(labels.offersVersionChoice(tool({ adminManaged: false, versions: [version({ version: '1.1.0' }), version({ version: '1.0.0', current: false })] }))).toBe(true)
-    expect(labels.offersVersionChoice(tool({ adminManaged: false }))).toBe(false)
+  it('does not guess a target from history when the catalog has no usable target', () => {
+    const entry = catalogTool()
+    for (const latest of ['', '1.2.0']) {
+      expect(labels.catalogToolPresentation({ ...entry, latest }).target).toBeUndefined()
+    }
+    const old = { ...entry.versions[0], version: '1.0.0' }
+    expect(labels.catalogToolPresentation({ ...entry, versions: [{ ...entry.versions[0], supported: false }, old] }).target).toBeUndefined()
+    expect(labels.catalogToolPresentation({ ...entry, versions: [old, ...entry.versions] }).target?.version).toBe(entry.latest)
   })
 
   it('name only a problem the user may act on, never the normal state', () => {
@@ -266,25 +267,21 @@ describe('the capability library wall', () => {
     const render = await wall()
     render().find(node => node.type === 'button' && node.props['aria-label'] === 'More').props.onClick()
     render().find(node => node.type === 'button' && text(node) === 'Delete').props.onClick()
-    expect(render().find(node => node.type === ConfirmDialog)?.props.message).toBe('All its versions will be removed.')
+    expect(render().find(node => node.type === ConfirmDialog)?.props.message).toBe('This removes the tool and its skill from Halo. Files you added from your computer are not deleted.')
     env.cli.overview = overview({ tools: [tool({ adminManaged: false, versions: [version({ source: 'external', version: 'external' })] })] })
     const external = await wall()
     external().find(node => node.type === 'button' && node.props['aria-label'] === 'More').props.onClick()
     external().find(node => node.type === 'button' && text(node) === 'Delete').props.onClick()
     expect(external().find(node => node.type === ConfirmDialog)?.props.message)
-      .toBe('All its versions will be removed. A program you added from this computer is not deleted.')
+      .toBe('Only the registration is removed. The program file on your computer is not deleted.')
   })
 
-  it('updates from the card without a confirmation and answers on that card', async () => {
-    env.cli.overview = overview({ tools: [tool({ catalogUpdate: '1.1.0' })] })
-    api.storeInstallCliTool.mockResolvedValue({ success: true, data: catalogTool({ installed: { current: '1.1.0', versions: ['1.0.0', '1.1.0'], revoked: false } }) })
-    const render = await wall()
-    render().find(node => node.type === 'button' && text(node).includes('Update to v1.1.0')).props.onClick({ stopPropagation() {} })
-    expect(render().some(node => node.type === ConfirmDialog)).toBe(false)
-    await flush()
-    expect(api.storeInstallCliTool).toHaveBeenCalledWith({ id: 'example.tool', version: '1.1.0' })
-    expect(render().find(node => node.props?.role === 'status' && text(node) === 'Example Tool 1.1.0 installed.')).toBeDefined()
-    expect(env.cli.load).toHaveBeenCalled()
+  it('offers no manual update even when an older server still advertises one', async () => {
+    env.cli.overview = overview({ tools: [{ ...tool({ adminManaged: false }), catalogUpdate: '1.1.0' } as CliToolView] })
+    const shown = text(card((await wall())()))
+    expect(shown).toContain('v1.0.0')
+    expect(shown).not.toMatch(/Update|1\.1\.0/)
+    expect(api.storeInstallCliTool).not.toHaveBeenCalled()
     expect(toast).not.toHaveBeenCalled()
   })
 
@@ -425,7 +422,7 @@ describe('the capability library wall', () => {
   it('names broken signing keys on the wall', async () => {
     env.cli.overview = overview({ signature: 'broken' })
     const shown = renderToStaticMarkup((await wall())()[0] as never)
-    expect(shown).toContain('signing keys cannot be used')
+    expect(shown).toContain('Command-line tools from the store cannot be installed because the signing keys cannot be used')
   })
 })
 
@@ -437,6 +434,13 @@ describe('a tool\'s detail', () => {
     return () => nodes(runner.render(() => CliToolDetail({ toolId })))
   }
   const words = (tree: any[]) => tree.map(text).join('|')
+
+  it('distinguishes a rejected revision of an installed version from a failed new install', async () => {
+    env.cli.overview = overview({ deliveryFailures: ['1.0.0', '2.0.0'].map(version => ({ id: 'example.tool', version, code: 'DIGEST_MISMATCH' as const })) })
+    const shown = words((await detail())())
+    expect(shown).toContain('Update failed for 1.0.0. The installed copy is unchanged:')
+    expect(shown).toContain('Version 2.0.0 from your administrator was not installed:')
+  })
 
   it('shows the commands and the guide the AI reads, read when it opens', async () => {
     const tree = (await detail())()
@@ -457,15 +461,29 @@ describe('a tool\'s detail', () => {
     expect(shown).not.toContain('|Delete|')
   })
 
-  it('lets a developer switch to a program they added, and back', async () => {
-    env.cli.overview = overview({ tools: [tool({ hasPreset: true, adminManaged: false, versions: [
-      version({ version: '1.0.0', source: 'preset' }),
-      version({ version: 'external', source: 'external', current: false, removable: true, external: { path: '/work/tool.js', interpreter: 'halo-node', registeredAt: '' } }),
+  it('shows the registered path and lets the user re-confirm a changed standalone program', async () => {
+    env.cli.overview = overview({ tools: [tool({ current: 'external', status: 'external-changed', adminManaged: false, versions: [
+      version({ version: 'external', source: 'external', external: { path: '/work/tool.js', interpreter: 'halo-node', registeredAt: '', changed: 'modified' } }),
     ] })] })
     const tree = (await detail())()
-    expect(words(tree)).toContain('Versions')
-    expect(tree.filter(node => node.type === 'button' && text(node) === 'Set as current')).toHaveLength(1)
     expect(words(tree)).toContain('/work/tool.js')
+    expect(words(tree)).toContain('Not managed by Halo')
+    expect(words(tree)).not.toMatch(/Versions|Set as current|vexternal/)
+    api.cliToolsReconfirmExternal.mockResolvedValueOnce({ success: true, data: { ok: true, data: overview() } })
+    tree.find(node => node.type === 'button' && text(node) === 'Re-confirm').props.onClick()
+    await flush()
+    expect(api.cliToolsReconfirmExternal).toHaveBeenCalledWith({ id: 'example.tool' })
+  })
+
+  it.each(['catalog', 'user-import'] as const)('manages the whole %s tool without exposing old versions', async source => {
+    env.cli.overview = overview({ tools: [tool({ adminManaged: false, versions: [
+      version({ source }), version({ source, version: '1.1.0', current: false }),
+      version({ source: 'external', version: 'external', current: false, external: { path: '/old/tool', interpreter: null, registeredAt: '' } }),
+    ] })] })
+    const tree = (await detail())()
+    expect(words(tree)).toContain('v1.0.0')
+    expect(words(tree)).not.toMatch(/Versions|Set as current|Update to|1\.1\.0|\/old\/tool/)
+    expect(tree.filter(node => node.type === 'button' && text(node) === 'Delete')).toHaveLength(1)
   })
 
   it('says when a tool brings no guide, and offers a retry when the guide cannot be read', async () => {
@@ -501,8 +519,38 @@ describe('a tool\'s detail', () => {
 describe('the store tab', () => {
   function storeTab() {
     const runner = new Runner()
-    return () => nodes(runner.render(() => StoreCliTools({})))
+    return (reloadKey = 0) => nodes(runner.render(() => StoreCliTools({ reloadKey })))
   }
+
+  it.each([
+    { revoked: true, refresh: false }, { revoked: false, refresh: false },
+    { revoked: true, refresh: true }, { revoked: false, refresh: true },
+  ])('uses the catalog decision after parallel reads (revoked: $revoked, refresh during read: $refresh)', async ({ revoked, refresh }) => {
+    const { useCliToolsStore } = await vi.importActual<typeof import('../../../src/renderer/stores/cli-tools.store')>('../../../src/renderer/stores/cli-tools.store')
+    const entry = (revoked: boolean) => catalogTool({ revoked, installed: { current: '1.0.0', versions: ['1.0.0'], revoked } })
+    useCliToolsStore.setState({ catalog: [entry(!revoked)] })
+    let respond!: (value: unknown) => void
+    api.storeGetCliCatalog.mockReturnValueOnce(new Promise(resolve => { respond = resolve }))
+    api.cliToolsOverview.mockResolvedValue({ success: true, data: overview({ tools: [tool({ revoked: !revoked })] }) })
+    env.cli = useCliToolsStore.getState()
+    const render = storeTab()
+    render()
+    await flush()
+    const reloadKey = refresh ? 1 : 0
+    if (refresh) {
+      env.cli = useCliToolsStore.getState()
+      render(reloadKey)
+      await flush()
+    }
+    respond({ success: true, data: { tools: [entry(revoked)] } })
+    await flush()
+    env.cli = useCliToolsStore.getState()
+    const card = render(reloadKey).find(node => node.props?.['data-testid'] === 'store-cli-tool-example.tool')
+    expect(text(card).includes('Revoked')).toBe(revoked)
+    expect(env.cli.catalog[0].installed.revoked).toBe(revoked)
+    expect(api.storeGetCliCatalog).toHaveBeenCalledTimes(1)
+    expect(api.cliToolsOverview).toHaveBeenCalledTimes(1)
+  })
 
   it('shows a failed list read by its code and asks for no sign-in', () => {
     env.cli.catalogError = 'CLI_CATALOG_INVALID'
@@ -540,10 +588,39 @@ describe('the store tab', () => {
     expect(tree.some(node => node.props?.['data-testid'] === 'store-cli-tool-example.tool')).toBe(true)
   })
 
-  it('says an update is available instead of installed when the store has a newer version', () => {
-    env.cli.catalog = [catalogTool({ installed: { current: '1.0.0', versions: ['1.0.0'], revoked: false } })]
-    const shown = text(storeTab()().find(node => node.props?.['data-testid'] === 'store-cli-tool-example.tool'))
-    expect(shown).toContain('Update available')
+  it.each([
+    { state: 'restored after sync', catalog: true, installed: false, revoked: false },
+    { state: 'revoked after sync', catalog: false, installed: true, revoked: true },
+    { state: 'revoked while preparing', catalog: true, installed: false, preparing: true, revoked: true },
+    { state: 'not restored while preparing', catalog: false, installed: true, preparing: true, revoked: true },
+    { state: 'native delivery paused', catalog: false, installed: true, paused: true, revoked: true },
+    { state: 'not installed', catalog: true, installed: null, revoked: true },
+  ])('shows consistent access on the card and detail when $state', ({ catalog, installed, preparing, paused, revoked }) => {
+    env.cli.catalog = [catalogTool({
+      revoked: catalog,
+      ...(paused ? { source: 'partner', latest: '' } : {}),
+      installed: installed === null ? null : { current: '1.0.0', versions: ['1.0.0'], revoked: installed },
+    })]
+    if (preparing) env.cli.catalogPreparation = { pending: { other: 'waiting' } }
+    const card = storeTab()().find(node => node.props?.['data-testid'] === 'store-cli-tool-example.tool')
+    const detail = nodes(new Runner().render(() => StoreCliToolDetail({ toolId: 'example.tool' })))
+    expect(text(card).includes('Revoked')).toBe(revoked)
+    expect(text(detail[0]).includes('Revoked by your administrator. It can no longer be run.')).toBe(revoked)
+    expect(detail.find(node => node.type === 'button' && text(node) === (revoked ? 'Revoked' : 'Installed'))?.props.disabled).toBe(true)
+    expect(detail.some(node => node.type === 'button' && text(node) === 'Install')).toBe(false)
+  })
+
+  it.each(['1.0.0', '1.2.0'])('shows installed %s while a different store target is pending', current => {
+    env.cli.catalog = [catalogTool({ installed: { current, versions: [current], revoked: false } })]
+    const card = storeTab()().find(node => node.props?.['data-testid'] === 'store-cli-tool-example.tool')
+    const detail = nodes(new Runner().render(() => StoreCliToolDetail({ toolId: 'example.tool' })))
+    for (const shown of [text(card), text(detail[0])]) {
+      expect(shown).toContain('Installed')
+      expect(shown).toContain(`v${current}`)
+      expect(shown).not.toMatch(/Update|1\.1\.0/)
+    }
+    expect(detail.find(node => node.type === 'button' && text(node) === 'Installed')?.props.disabled).toBe(true)
+    expect(detail.some(node => node.type === 'button' && text(node) === 'Install')).toBe(false)
   })
 })
 
@@ -576,7 +653,7 @@ describe('a store tool\'s detail', () => {
   })
 
   it('does not submit a second install or a conflicting toggle after navigating between the card and detail', async () => {
-    env.cli.overview = overview({ tools: [tool({ catalogUpdate: '1.1.0' })] })
+    env.cli.overview = overview({ tools: [tool({ adminManaged: false })] })
     env.cli.catalog = [catalogTool()]
     let finish!: () => void
     api.storeInstallCliTool.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ success: true, data: catalogTool() }) }))
@@ -685,7 +762,24 @@ describe('the import and add-program dialogs', () => {
     expect(external).toContain('Add a program on this computer')
   })
 
-  it('tell in the import details, not on the wall, that this build checks no publisher signatures', () => {
+  it('warns before replacing an imported copy and blocks taking over another source', () => {
+    const preview = {
+      previewId: 'p', fileName: 'example.hcli', id: 'example.tool', name: 'Example Tool', version: '2.0.0',
+      commands: [], platforms: ['any'], archiveBytes: 10, payloadBytes: 20, files: 2,
+      skill: { name: 'example', description: 'Runs the example', source: 'package' as const }, sameVersion: null,
+    }
+    for (const currentSource of ['catalog', 'preset', 'external', 'user-import'] as const) {
+      const tree = nodes(new Runner().render(() => CliImportDialog({
+        preview: { ...preview, existing: { current: '1.0.0', currentSource } }, onClose: vi.fn(), onConfirm: vi.fn(),
+      })))
+      expect(tree.some(node => node.type === 'input' && node.props.type === 'checkbox')).toBe(false)
+      const blocked = currentSource !== 'user-import'
+      expect(tree.find(node => node.type === 'button' && text(node) === 'Trust and import')?.props.disabled).toBe(blocked)
+      expect(text(tree[0])).toContain(blocked ? 'cannot replace a tool from another source' : 'replace the copy you imported (v1.0.0)')
+    }
+  })
+
+  it('describes the shared unsigned store policy only when checks are off', () => {
     const preview = {
       previewId: 'p', fileName: 'example-1.0.0.hcli', id: 'example.tool', name: 'Example Tool', version: '1.0.0',
       commands: [{ name: 'example', clash: null }], platforms: ['any'], archiveBytes: 10, payloadBytes: 20, files: 2,
@@ -694,7 +788,7 @@ describe('the import and add-program dialogs', () => {
     const runner = new Runner()
     const details = (signatureUnchecked: boolean) => nodes(runner.render(() => CliImportDialog({ preview, signatureUnchecked, onClose: vi.fn(), onConfirm: vi.fn() })))
       .find(node => node.type === Disclosure)
-    expect(text(details(true))).toContain('This build does not check publisher signatures.')
-    expect(text(details(false))).not.toContain('publisher signatures')
+    expect(text(details(true))).toContain('store tools against the store record, not a publisher signature')
+    expect(text(details(false))).not.toContain('publisher signature')
   })
 })

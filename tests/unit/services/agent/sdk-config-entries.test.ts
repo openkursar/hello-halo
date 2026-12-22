@@ -98,6 +98,8 @@ describe('buildUserSessionSdkOptions', () => {
     expect(hostSystemPromptText(cc.systemPrompt)).toBe(hostSystemPromptText(halo.systemPrompt))
     expect(cc.workerGroup).toBe('space-1')
     expect(cc).not.toHaveProperty('haloRequestIdentity')
+    expect(cc).not.toHaveProperty('anthropicMaxRequestBytes')
+    expect(halo.anthropicMaxRequestBytes).toBe(50 * 1024 * 1024)
     expect(halo.engineId).toBe('halo')
     expect(halo.systemPrompt).toMatchObject({ type: 'preset', preset: 'default' })
     expect(halo.workerGroup).toBe('space-1')

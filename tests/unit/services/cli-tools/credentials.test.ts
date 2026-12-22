@@ -113,15 +113,15 @@ describe.skipIf(process.platform === 'win32')('cli-tools credential binding', ()
     }
   })
 
-  it('switches to the bound launcher when the catalog version becomes current, and back', async () => {
+  it('does not let a local package take over a bound tool or inherit its credentials after removal', async () => {
     const store = newStore()
     await store.importPackage(writePackage(pkgs, { payload: printEnv('1.0.0') }), { source: 'catalog' })
-    await store.importPackage(writePackage(pkgs, { version: '2.0.0', payload: printEnv('2.0.0') }), { source: 'user-import' })
+    const local = writePackage(pkgs, { version: '2.0.0', payload: printEnv('2.0.0') })
     writeCredential(SECRET, Date.now() + 60_000)
-    expect(run(binOf())).toMatchObject({ v: '2.0.0', token: null })
-    await store.activateVersion(ID, '1.0.0')
+    await expect(store.importPackage(local, { source: 'user-import' })).rejects.toMatchObject({ code: 'VERSION_CONFLICT' })
     expect(run(binOf())).toMatchObject({ v: '1.0.0', token: SECRET })
-    await store.activateVersion(ID, '2.0.0')
+    await store.removeTool(ID)
+    await store.importPackage(local, { source: 'user-import' })
     expect(run(binOf())).toMatchObject({ v: '2.0.0', token: null })
   })
 

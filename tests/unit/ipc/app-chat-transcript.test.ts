@@ -12,6 +12,7 @@ const env = vi.hoisted(() => ({
   loadChatMessageThoughts: vi.fn(),
   respondToEscalation: vi.fn(),
   injectIntoAppChatWhenLive: vi.fn(),
+  sendAppChatMessage: vi.fn(async (_request: unknown) => {}),
   engineMetadata: {} as import('../../../src/shared/apps/app-types').AppChatEngineMetadata,
   space: { id: 'space-a', path: '/spaces/a' } as { id: string; path: string } | null,
 }))
@@ -26,6 +27,7 @@ vi.mock('../../../src/main/apps/skill-discovery', () => ({ listAvailableSkills: 
 vi.mock('../../../src/main/apps/runtime', async () => ({
   EscalationAnswerValidationError: (await import('../../../src/main/apps/runtime/errors')).EscalationAnswerValidationError,
   getAppRuntime: () => ({ respondToEscalation: env.respondToEscalation }),
+  sendAppChatMessage: env.sendAppChatMessage,
   injectIntoAppChatWhenLive: env.injectIntoAppChatWhenLive,
   appChatAdditionResult: (outcome: string) => outcome === 'stopped' ? { delivered: false, stopped: true }
     : outcome === 'after_turn' ? { delivered: false, afterTurn: true, servesOther: 'colleague' } : { delivered: outcome === 'delivered' },
@@ -40,6 +42,14 @@ vi.mock('../../../src/main/apps/runtime', async () => ({
 }))
 vi.mock('../../../src/main/services/space.service', () => ({ getSpace: () => env.space }))
 vi.mock('../../../src/main/http/websocket', () => ({ broadcastToAll: vi.fn() }))
+vi.mock('../../../src/main/http/identity', () => ({ getLocalIdentity: () => ({ id: 'owner', displayName: 'Owner' }) }))
+vi.mock('../../../src/main/apps/team', () => ({
+  getTeamService: () => ({ participants: {} }),
+  getTeamStore: () => ({
+    getEpochById: () => ({ teamId: 'team', id: 'run' }), getTeamById: () => null,
+    getMember: () => ({ appId: 'a1', origin: 'local' }), recipientFences: { read: () => undefined },
+  }),
+}))
 vi.mock('../../../src/main/controllers/app.controller', () => ({}))
 vi.mock('../../../src/main/services/analytics/analytics.service', () => ({ analytics: {} }))
 vi.mock('../../../src/main/ipc/rpc', () => ({ registerRawRpcHandlers: (_c: unknown, impl: any) => { env.handlers = impl } }))
@@ -65,6 +75,17 @@ it.each(['refused', 'no_turn', 'stopped', 'delivered'])('preserves the injection
   expect(res).toEqual(outcome === 'refused'
     ? { success: false, error: expect.stringContaining('not been sent') }
     : { success: true, data: { delivered: outcome === 'delivered', ...(outcome === 'stopped' ? { stopped: true } : {}) } })
+})
+
+it('tracks queued desktop input by its host-issued receipt, ignoring any client-provided identity', async () => {
+  const conversationId = 'app-chat:a1:team:team:run'
+  const result = await env.handlers.appChatSend({ appId: 'a1', spaceId: 'space-a', message: 'same', conversationId,
+    trackInput: true, teamContext: { correlationId: 'spoof' } })
+  expect(result).toMatchObject({ success: true, data: { conversationId, correlationId: expect.any(String) } })
+  expect(result.data.correlationId).not.toBe('spoof')
+  expect(env.sendAppChatMessage).toHaveBeenCalledWith(expect.objectContaining({
+    clientChannel: 'desktop', trackInput: true, teamContext: expect.objectContaining({ correlationId: result.data.correlationId }),
+  }))
 })
 
 it('reads the default session when no conversationId is given, passing the paging request', async () => {

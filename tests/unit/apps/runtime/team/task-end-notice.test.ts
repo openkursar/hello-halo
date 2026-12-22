@@ -14,7 +14,7 @@ vi.mock('../../../../../src/main/apps/runtime/team/board-archive', () => ({
 }))
 
 import { createTeamRuntime, setActiveTeamRuntime, type TeamRuntime } from '../../../../../src/main/apps/runtime/team'
-import { firstLine, TASK_NOTICE_REPEAT_WINDOW_MS, TASK_QUIET_CONFIRM_MS, type TaskEndNoticeSink } from '../../../../../src/main/apps/runtime/team/task-end-notice'
+import { createTaskEndNotice, firstLine, TASK_NOTICE_REPEAT_WINDOW_MS, TASK_QUIET_CONFIRM_MS, type TaskEndNoticeSink } from '../../../../../src/main/apps/runtime/team/task-end-notice'
 import { createDatabaseManager } from '../../../../../src/main/platform/store/database-manager'
 import { TeamStore } from '../../../../../src/main/apps/team/store'
 import { MIGRATION_NAMESPACE, migrations } from '../../../../../src/main/apps/team/migrations'
@@ -131,6 +131,24 @@ describe('team task end notifications', () => {
     expect(notify.mock.calls[0][1]).toBe('Lead: All done.')
   })
 
+  it('rejects ineligible work before walking child collaborations', () => {
+    addTeam('joined', { hostNodeId: 'host' })
+    const joined = task(ME, 'joined')
+    const im = runtime.ensureConversationEpoch('team', 'wecom:group').id
+    const closed = task()
+    store.endEpoch(closed, Date.now(), 'ended', null)
+    const isWorking = vi.fn(() => true)
+    const notice = createTaskEndNotice({ store, isWorking, isWaitingOnPerson: () => false,
+      sink: { viewerIdentity: () => ME, completionEnabled: () => true, notify } })
+    notice.noteWorkChanged('joined', joined)
+    notice.noteWorkChanged('team', im)
+    notice.noteWorkChanged('team', closed)
+    expect(isWorking).not.toHaveBeenCalled()
+    notice.noteWorkChanged('team', task())
+    expect(isWorking).toHaveBeenCalledTimes(1)
+    notice.dispose()
+  })
+
   it('respects muted task notifications on failure', () => {
     completionEnabled = false
     turn(task(), { kind: 'error', message: 'Model quota exceeded' })
@@ -195,6 +213,22 @@ describe('team task end notifications', () => {
     expect(notify).toHaveBeenCalledTimes(1)
     expect(notify).toHaveBeenCalledWith('Launch · Plan the launch', 'First: rate limited',
       { appId: 'first', teamId: 'team', epochId }, 'failed')
+  })
+
+  it.each([false, true])('retires a recovered member error without hiding an independent delivery failure (lost=%s)', lost => {
+    const epochId = task()
+    runtime.noteMemberTurnStarted({ appId: 'lead', teamId: 'team', epochId })
+    const failure = { id: 'failed-turn', teamId: 'team', epochId, kind: 'reply' as const, actorAppId: 'first', targetAppId: 'lead',
+      subject: '429 quota', body: null, refId: null, correlationId: 'attempt', status: 'error' as const, createdAt: Date.now() }
+    if (lost) store.insertActivity({ ...failure, id: 'lost', status: 'undelivered', subject: 'Not delivered', correlationId: 'unrelated' })
+    store.insertActivity(failure)
+    vi.advanceTimersByTime(10)
+    store.saveTurnSuccess('team', epochId, 'first', 'SELF', Date.now())
+    runtime.noteMemberTurnEnded({ appId: 'lead', teamId: 'team', epochId, fate: { kind: 'ended' }, finalReply: 'Ready.' })
+    settle()
+    expect(notify).toHaveBeenCalledTimes(1)
+    expect(notify.mock.calls[0][3]).toBe(lost ? 'failed' : 'completed')
+    expect(notify.mock.calls[0][1]).not.toContain('429 quota')
   })
 
   it('announces a task sealed on an error', async () => {

@@ -22,8 +22,6 @@ export interface CliToolVersionView {
   withdrawn?: boolean
   /** Pinned by a running task; deleting it defers its files. */
   inUse: boolean
-  /** Whether a delete action is offered (not current, not shipped with Halo or delivered by the administrator). */
-  removable: boolean
   external?: {
     path: string
     interpreter: 'halo-node' | null
@@ -42,10 +40,10 @@ export interface CliToolView {
   disabled: boolean
   revoked: boolean
   delisted: boolean
-  /** Higher approved catalog version this device can install; one click installs it. */
-  catalogUpdate?: string
   /** Holds a version shipped with Halo: the tool can be disabled, not removed. */
   hasPreset: boolean
+  /** Only for an older installation using a personal import over a built-in tool. */
+  presetRestore?: { version: string; snapshot: string; imports: number }
   /** The administrator delivers it to every device and keeps it updated; it can be disabled, not removed. */
   adminManaged: boolean
   /** Commands the current version exposes. */

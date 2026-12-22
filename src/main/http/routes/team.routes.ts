@@ -224,11 +224,12 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
     try {
       const service = getServiceOrFail(res)
       if (!service) return
-      const { spaceId, limit, cursor, epochIds, scope } = req.query
+      const { spaceId, limit, cursor, epochIds, scope, attentionTeamId } = req.query
       if (typeof spaceId !== 'string' || (limit !== undefined && typeof limit !== 'string') ||
           (cursor !== undefined && typeof cursor !== 'string') ||
           (epochIds !== undefined && typeof epochIds !== 'string') ||
           (req.query.attentionSince !== undefined && (typeof req.query.attentionSince !== 'string' || !/^\d+$/.test(req.query.attentionSince))) ||
+          (attentionTeamId !== undefined && typeof attentionTeamId !== 'string') ||
           (scope !== undefined && scope !== 'mine')) {
         console.warn('[TeamRoutes] Homepage task listing refused: invalid query shape')
         res.status(400).json({ success: false, error: 'Invalid native task query' })
@@ -255,6 +256,7 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
         ...(limit !== undefined ? { limit: Number(limit) } : {}),
         ...(cursor !== undefined ? { cursor } : {}),
         ...(scope === 'mine' ? { scope } : {}),
+        ...(typeof attentionTeamId === 'string' ? { attentionTeamId } : {}),
         ...(req.query.attentionSince !== undefined ? { attentionSince: Number(req.query.attentionSince) } : {}),
       }) })
     } catch (error) {
@@ -783,6 +785,28 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
     }
   })
 
+  if (!options.assistant) app.post('/api/teams/:teamId/conversations/:epochId/archive-check', async (req: Request, res: Response) => {
+    try {
+      if (getOfficeCredential(req)) {
+        console.warn('[TeamRoutes] Archive check refused for office credential')
+        res.status(403).json({ success: false, error: 'Forbidden' })
+        return
+      }
+      const service = getServiceOrFail(res)
+      if (!service) return
+      const expectedEnd = req.body?.expectedEnd
+      if (!Number.isSafeInteger(expectedEnd)) {
+        console.warn('[TeamRoutes] Archive check refused: invalid end time')
+        res.status(400).json({ success: false, error: 'Invalid end time' })
+        return
+      }
+      await service.archiveConversation(req.params.teamId, req.params.epochId, undefined, expectedEnd)
+      res.json({ success: true })
+    } catch (error) {
+      res.json({ success: false, error: (error as Error).message })
+    }
+  })
+
   // DELETE /api/teams/:teamId/conversations/:epochId — archive (seal).
   app.delete('/api/teams/:teamId/conversations/:epochId', async (req: Request, res: Response) => {
     try {
@@ -806,6 +830,23 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
       res.json({ success: true, data: service.listEpochs(req.params.teamId) })
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
+    }
+  })
+
+  if (!options.assistant) app.post('/api/teams/:teamId/epochs/:epochId/check-models', async (req: Request, res: Response) => {
+    if (getOfficeCredential(req)) {
+      console.warn('[TeamRoutes] Model check refused for office credential')
+      res.status(403).json({ success: false, error: 'Forbidden' })
+      return
+    }
+    const service = getServiceOrFail(res)
+    if (!service) return
+    try {
+      await service.checkTaskModels(req.params.teamId, req.params.epochId)
+      res.json({ success: true })
+    } catch {
+      console.warn('[TeamRoutes] Task model check unavailable')
+      res.json({ success: false, error: 'Model check unavailable' })
     }
   })
 

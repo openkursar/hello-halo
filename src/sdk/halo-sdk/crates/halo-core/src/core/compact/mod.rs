@@ -3,6 +3,7 @@ pub mod session;
 pub(crate) mod collaboration;
 pub(crate) mod context;
 mod summary;
+mod recovery;
 use crate::{
     error::{Error, Result},
     llm::provider::Provider,
@@ -68,18 +69,10 @@ pub fn is_context_exceeded(error: &Error) -> bool {
     if ![Some(400), Some(413), Some(422)].contains(&status) {
         return false;
     }
-    let message = error.message.to_lowercase();
-    [
-        "prompt is too long",
-        "context_window_exceeded",
-        "context_length_exceeded",
-        "prompt_too_long",
-        "maximum context length",
-        "context window",
-        "exceeds the available context size",
-    ]
-    .iter()
-    .any(|phrase| message.contains(phrase))
+    if details["contextExceeded"] == true {
+        return true;
+    }
+    crate::llm::context_rejection_message(&error.message)
 }
 #[async_trait]
 pub trait SummaryProvider: Send + Sync {
@@ -263,6 +256,64 @@ pub async fn auto_compact(
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn context_recovery_requires_an_input_limit_not_an_arbitrary_parameter_error() {
+        let provider = |status, text: &str| Error::new("PROVIDER_ERROR", text)
+            .with_details(json!({"statusCode":status}));
+        assert!(is_context_exceeded(&provider(400, "输入长度超过模型最大限制")));
+        assert!(is_context_exceeded(&provider(422, "Input tokens exceed the maximum allowed limit")));
+        let exhausted = "max_tokens must be between 1 and 4096 (context window exhausted)";
+        assert!(is_context_exceeded(&provider(400, exhausted)));
+        assert!(!is_context_exceeded(&provider(429, exhausted)));
+        assert!(!is_context_exceeded(&provider(400, "max_tokens must be between 1 and 4096")));
+        assert!(!is_context_exceeded(&provider(400, "This account cannot change the context window")));
+        assert!(!is_context_exceeded(&provider(401, "context_length_exceeded")));
+        assert!(!is_context_exceeded(&provider(413, "Image payload too large")));
+    }
+
+    #[test]
+    fn bracketed_output_range_needs_a_rejected_oversized_request() {
+        let request = json!({"model":"fixture", "maxTokens":196608});
+        let reason = "[1210][max_tokens参数非法：限制数值范围[1,131072]][fixture-id]";
+        let refused = |message: &str| {
+            Error::new("PROVIDER_ERROR", message)
+                .with_details(json!({"statusCode":400, "requestRejected":true}))
+        };
+        let mut allowance = session::OutputAllowance::default();
+        for invalid in [
+            "[1210][max_tokens参数非法：限制数值范围[0,131072]][fixture-id]",
+            "[1210][max_tokens参数非法：限制数值范围[1,0]][fixture-id]",
+            "[1210][input_tokens + max_tokens参数非法：限制数值范围[1,131072]][fixture-id]",
+            "[1210][max_tokens参数非法：限制数值范围[1,131072]][fixture-id] context length",
+            "[1210][max_tokens参数非法：限制数值范围[1,131072]][bad id]",
+            "[1234][max_tokens参数非法：限制数值范围[1,131072]][fixture-id]",
+        ] {
+            assert_eq!(allowance.correct(&request, &refused(invalid), "test"), None);
+        }
+        for details in [
+            json!({"statusCode":400}),
+            json!({"statusCode":400, "requestRejected":false}),
+            json!({"statusCode":500, "requestRejected":true}),
+        ] {
+            assert_eq!(allowance.correct(&request, &refused(reason).with_details(details), "test"), None);
+        }
+        for incompatible in [
+            json!({"maxTokens":131072}),
+            json!({"maxTokens":64000}),
+            json!({"maxTokens":196608, "thinking":{"type":"enabled", "budgetTokens":131072}}),
+        ] {
+            assert_eq!(allowance.correct(&incompatible, &refused(reason), "test"), None);
+        }
+        assert_eq!(allowance.limit, None);
+        assert_eq!(allowance.correct(&request, &refused(reason), "test"), Some(131072.0));
+        let lower = refused("[1210][max_tokens参数非法：限制数值范围[1,65536]][next-id]");
+        assert_eq!(allowance.correct(&request, &lower, "test"), None);
+        assert_eq!(allowance.limit, Some(131072.0));
+        let mut fresh = session::OutputAllowance::default();
+        assert_eq!(fresh.correct(&request, &lower, "test"), Some(65536.0));
+    }
+
     struct FixtureProvider {
         behavior: String,
         calls: Mutex<usize>,

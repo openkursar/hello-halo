@@ -9,11 +9,8 @@ use crate::{
     harness::{ResolvedHarness, TextId},
     js::utf16_len,
 };
-use std::path::Path;
-use tokio::{
-    fs::File,
-    io::{AsyncReadExt, AsyncSeekExt},
-};
+use crate::filesystem::bounded::Progress;
+use std::{fs::File, io::{Read, Seek}, path::Path};
 use tokio_util::sync::CancellationToken;
 
 const CHUNK_BYTES: usize = 32 * 1024;
@@ -90,8 +87,9 @@ pub fn budget_text(
     }
 }
 
-struct Cursor {
+struct Cursor<'a> {
     file: File,
+    progress: &'a Progress,
     buffer: Vec<u8>,
     position: usize,
     eof: bool,
@@ -111,10 +109,11 @@ enum LineEnd {
     File,
 }
 
-impl Cursor {
-    fn new(file: File) -> Self {
+impl<'a> Cursor<'a> {
+    fn new(file: File, progress: &'a Progress) -> Self {
         Self {
             file,
+            progress,
             buffer: Vec::new(),
             position: 0,
             eof: false,
@@ -148,35 +147,29 @@ impl Cursor {
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
-    async fn fill(&mut self, cancellation: &CancellationToken) -> Result<bool> {
+    fn fill(&mut self, cancellation: &CancellationToken) -> Result<bool> {
         if self.position < self.buffer.len() {
             return Ok(true);
         }
         if self.eof {
             return Ok(false);
         }
-        if cancellation.is_cancelled() {
+        if cancellation.is_cancelled() || !self.progress.advance() {
             return Err(Error::cancelled());
         }
-        self.buffer.clear();
         self.position = 0;
-        let mut chunk = vec![0u8; CHUNK_BYTES];
-        let count = self
-            .file
-            .read(&mut chunk)
-            .await
-            .map_err(Error::from)?;
+        self.buffer.resize(CHUNK_BYTES, 0);
+        let count = self.file.read(&mut self.buffer)?;
+        self.buffer.truncate(count);
         if count == 0 {
             self.eof = true;
             return Ok(false);
         }
-        chunk.truncate(count);
-        self.buffer = chunk;
         Ok(true)
     }
 
     /// Returns the next source line, or `None` after EOF.
-    async fn next(
+    fn next(
         &mut self,
         store: bool,
         cancellation: &CancellationToken,
@@ -186,9 +179,8 @@ impl Cursor {
         }
         let number = self.line;
         let mut bytes = Vec::new();
-        let mut bounded = false;
         loop {
-            if !self.fill(cancellation).await? {
+            if !self.fill(cancellation)? {
                 self.done = true;
                 if bytes.is_empty() {
                     if self.last_terminated {
@@ -198,7 +190,7 @@ impl Cursor {
                     return Ok(None);
                 }
                 self.line += 1;
-                return Ok(Some((number, self.decode(bytes, LineEnd::File), bounded)));
+                return Ok(Some((number, self.decode(bytes, LineEnd::File), false)));
             }
             let byte = self.buffer[self.position];
             self.position += 1;
@@ -209,14 +201,13 @@ impl Cursor {
                 if bytes.last() == Some(&b'\r') {
                     bytes.pop();
                 }
-                return Ok(Some((number, self.decode(bytes, LineEnd::Newline), bounded)));
+                return Ok(Some((number, self.decode(bytes, LineEnd::Newline), false)));
             }
             self.last_terminated = false;
             if store {
                 if bytes.len() < MAX_LINE_BYTES {
                     bytes.push(byte);
                 } else {
-                    bounded = true;
                     self.done = true;
                     self.abandoned = true;
                     self.line += 1;
@@ -226,7 +217,7 @@ impl Cursor {
         }
     }
 
-    async fn has_more(&mut self, cancellation: &CancellationToken) -> Result<bool> {
+    fn has_more(&mut self, cancellation: &CancellationToken) -> Result<bool> {
         if self.done || self.abandoned {
             return Ok(false);
         }
@@ -236,7 +227,7 @@ impl Cursor {
         if self.eof {
             return Ok(self.last_terminated);
         }
-        Ok(self.fill(cancellation).await?)
+        Ok(self.fill(cancellation)?)
     }
 }
 
@@ -311,9 +302,24 @@ fn fits(
     )
 }
 
-pub async fn read(request: &RangeRequest<'_>) -> Result<RangeOutcome> {
-    let mut file = File::open(request.path).await.map_err(Error::from)?;
-    let before = file.metadata().await.map_err(Error::from)?;
+pub(super) fn scan(request: &RangeRequest<'_>, progress: &Progress) -> Result<RangeOutcome> {
+    match scan_lines(request, progress) {
+        Err(error) if error.is_abort() => Ok(RangeOutcome { cancelled: true, ..Default::default() }),
+        result => result,
+    }
+}
+
+fn scan_lines(request: &RangeRequest<'_>, progress: &Progress) -> Result<RangeOutcome> {
+    let check = || {
+        if request.cancellation.is_cancelled() || !progress.advance() {
+            return Err(Error::cancelled());
+        }
+        Ok(())
+    };
+    check()?;
+    let mut file = File::open(request.path)?;
+    check()?;
+    let before = file.metadata()?;
     if !before.is_file() {
         return Err(Error::new("FILE_READ", "").with_harness(
             TextId::ToolsFileNotRegular,
@@ -323,7 +329,8 @@ pub async fn read(request: &RangeRequest<'_>) -> Result<RangeOutcome> {
     let mut head = [0u8; 3];
     let mut filled = 0;
     while filled < head.len() {
-        match file.read(&mut head[filled..]).await.map_err(Error::from)? {
+        check()?;
+        match file.read(&mut head[filled..])? {
             0 => break,
             count => filled += count,
         }
@@ -339,10 +346,9 @@ pub async fn read(request: &RangeRequest<'_>) -> Result<RangeOutcome> {
         ));
     }
     let body = if encoding == file::text::Encoding::Utf8Bom { 3 } else { 0 };
-    file.seek(std::io::SeekFrom::Start(body))
-        .await
-        .map_err(Error::from)?;
-    let mut cursor = Cursor::new(file);
+    check()?;
+    file.seek(std::io::SeekFrom::Start(body))?;
+    let mut cursor = Cursor::new(file, progress);
     let mut lines: Vec<(usize, String, bool)> = Vec::new();
     let mut estimated = 0.0;
     let mut characters = 0usize;
@@ -351,21 +357,10 @@ pub async fn read(request: &RangeRequest<'_>) -> Result<RangeOutcome> {
     let mut truncated_line = None;
     let mut truncated_kind = None;
     let mut budget_stop = false;
-    let mut cancelled = false;
     let mut beyond_end = true;
 
     loop {
-        let next = match cursor
-            .next(number_selected(request, cursor.line), request.cancellation)
-            .await
-        {
-            Ok(next) => next,
-            Err(error) if error.is_abort() => {
-                cancelled = true;
-                break;
-            }
-            Err(error) => return Err(error),
-        };
+        let next = cursor.next(number_selected(request, cursor.line), request.cancellation)?;
         let Some((number, content, bounded)) = next else {
             break;
         };
@@ -389,14 +384,7 @@ pub async fn read(request: &RangeRequest<'_>) -> Result<RangeOutcome> {
                 characters += utf16_len(&content) + number.to_string().len() + 2;
                 lines.push((number, content, false));
                 if lines.len() == request.limit {
-                    more = match cursor.has_more(request.cancellation).await {
-                        Ok(more) => more,
-                        Err(error) if error.is_abort() => {
-                            cancelled = true;
-                            false
-                        }
-                        Err(error) => return Err(error),
-                    };
+                    more = cursor.has_more(request.cancellation)?;
                     if !more {
                         total = Some(if cursor.last_terminated {
                             number + 1
@@ -417,18 +405,7 @@ pub async fn read(request: &RangeRequest<'_>) -> Result<RangeOutcome> {
                 truncated_line = Some(number);
                 truncated_kind = Some(kind);
                 lines.push((number, prefix, true));
-                more = if bounded {
-                    false
-                } else {
-                    match cursor.has_more(request.cancellation).await {
-                        Ok(more) => more,
-                        Err(error) if error.is_abort() => {
-                            cancelled = true;
-                            false
-                        }
-                        Err(error) => return Err(error),
-                    }
-                };
+                more = !bounded && cursor.has_more(request.cancellation)?;
                 break;
             }
             Some(_) => {
@@ -524,13 +501,12 @@ pub async fn read(request: &RangeRequest<'_>) -> Result<RangeOutcome> {
         ));
         text.push('\n');
     }
-    let after = cursor.file.metadata().await.map_err(Error::from)?;
-    let current = File::open(request.path)
-        .await
-        .map_err(Error::from)?
-        .metadata()
-        .await
-        .map_err(Error::from)?;
+    check()?;
+    let after = cursor.file.metadata()?;
+    check()?;
+    let current = File::open(request.path)?;
+    check()?;
+    let current = current.metadata()?;
     let changed = !file::same(&before, &after) || !file::same(&after, &current);
     if changed && !lines.is_empty() {
         text.push_str(&request.harness.render(
@@ -550,10 +526,10 @@ pub async fn read(request: &RangeRequest<'_>) -> Result<RangeOutcome> {
         more,
         changed,
         line_truncated: truncated_line.is_some(),
-        cancelled,
+        cancelled: false,
         beyond_end: beyond_end && lines.is_empty(),
         undecodable: cursor.undecodable,
-        incomplete_end: cursor.incomplete_end && !more && truncated_line.is_none() && !cancelled,
+        incomplete_end: cursor.incomplete_end && !more && truncated_line.is_none(),
     })
 }
 
@@ -583,6 +559,10 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::path::PathBuf;
+
+    async fn read(request: &RangeRequest<'_>) -> Result<RangeOutcome> {
+        scan(request, &Progress::new(CancellationToken::new()))
+    }
 
     async fn fixture(content: &str, name: &str) -> (PathBuf, std::path::PathBuf) {
         let root =

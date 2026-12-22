@@ -44,6 +44,18 @@ const toolResult = (id: string, n: number): StoredEvent => ({
 })
 const result = (t: string, n: number): StoredEvent => ({ _ts: ts(n), type: 'result', result: t })
 
+it('requires an explicit team result, not a partial reply, child result, stop or timeout', () => {
+  const start = [user('continue', 1, { _teamOrigin: { kind: 'human_message' } }), assistant([text('draft')], 2)]
+  const ok = { ...result('draft', 3), subtype: 'success', is_error: false }
+  const receipt = (...tail: StoredEvent[]) => convertEventsToMessages([...start, ...tail]).at(-1)?.metadata?.teamTurnSucceededAt
+  expect(receipt()).toBeUndefined()
+  expect(receipt(ok)).toBe(Date.parse(ts(3)))
+  expect(receipt({ ...ok, parent_tool_use_id: 'nested' })).toBeUndefined()
+  expect(receipt({ ...ok, is_error: true })).toBeUndefined()
+  expect(receipt(ok, { type: 'reply_ending', _ts: ts(4), ending: 'stopped' })).toBeUndefined()
+  expect(receipt(ok, { type: 'reply_ending', _ts: ts(4), teamTurnTimeoutMs: 5000 })).toBeUndefined()
+})
+
 /** A run with a tool-heavy first turn, an injection, and a second turn. */
 function sampleRun(): StoredEvent[] {
   return [

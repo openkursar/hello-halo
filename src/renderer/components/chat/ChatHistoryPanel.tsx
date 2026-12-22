@@ -528,9 +528,6 @@ export function ChatHistoryPanel() {
               <span className="text-xs text-muted-foreground shrink-0">
                 {formatRelativeTime(new Date(row.updatedAt).toISOString(), t)}
               </span>
-              {row.status === 'paused' && (
-                <span className="text-xs text-muted-foreground shrink-0">{t('Paused')}</span>
-              )}
             </div>
           </div>
 

@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { execFileSync } from 'child_process'
 import { generateKeyPairSync, sign } from 'crypto'
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { CliToolStore } from '../../../../src/main/services/cli-tools'
 import { signedBundleBytes } from '../../../../src/main/services/cli-tools/contract/signature'
-import { buildBundle, makeTempDir, removeTree, writePackage, type Files } from './helpers'
+import { buildBundle, makeTempDir, nativeImage, removeTree, writePackage, type Files } from './helpers'
 
 const ID = 'com.example.tool'
 
@@ -79,7 +80,7 @@ describe('cli-tools host: launchers and skills', () => {
     preset('1.0.0')
     const host = await startHost()
     await host.prepareCliTools()
-    await directStore().importPackage(writePackage(pkgs, { version: '2.0.0' }), { source: 'user-import' })
+    await directStore().importPackage(writePackage(pkgs, { version: '2.0.0' }), { source: 'catalog' })
     expect(readFileSync(launcherOf(), 'utf-8')).toContain('2.0.0-')
 
     removeTree(root)
@@ -140,7 +141,7 @@ describe('cli-tools host: launchers and skills', () => {
 })
 
 describe('cli-tools host: bundled tools across launches', () => {
-  it('upgrades a bundled version but keeps a version the user chose', async () => {
+  it('upgrades a bundled version without letting an older build roll back the live catalog', async () => {
     preset('1.0.0')
     await (await startHost()).prepareCliTools()
     rmPreset()
@@ -148,7 +149,7 @@ describe('cli-tools host: bundled tools across launches', () => {
     await (await startHost()).prepareCliTools()
     expect((await directStore().readState()).tools[ID].current).toBe('1.1.0')
 
-    await directStore().importPackage(writePackage(pkgs, { version: '3.0.0' }), { source: 'user-import' })
+    await directStore().importPackage(writePackage(pkgs, { version: '3.0.0' }), { source: 'catalog' })
     rmPreset()
     preset('2.0.0')
     await (await startHost()).prepareCliTools()
@@ -462,6 +463,14 @@ describe('cli-tools host: a bundle the version already took', () => {
     expect((await directStore().readState()).tools[ID].versions['1.0.0'].bundle).toEqual({ revision: 3, sha256: next.ref.sha256 })
   })
 
+  it('does not let a stale preset roll back an installed skill revision', async () => {
+    const { file, record } = await installed()
+    const older = buildBundle({ hcli: file, revision: 1, skill: { 'SKILL.md': 'Earlier guide' } })
+    shipBundle(older.bytes, older.ref)
+    await (await startHost()).prepareCliTools()
+    expect((await directStore().readState()).tools[ID].versions['1.0.0']).toEqual(record)
+  })
+
   it('is still verified first: a bundle no longer trusted is refused', async () => {
     const trusted = signingKey('trusted')
     const signed = buildBundle({ hcli: writePackage(pkgs, { version: '1.0.0' }), sign: trusted.sign })
@@ -499,6 +508,155 @@ function signingKey(keyId: string) {
   }
 }
 
+describe('cli-tools host: platform-specific catalog deliveries', () => {
+  const nativePlatform = `${process.platform}-${process.arch}`
+  const entry = process.platform === 'win32' ? 'bin/tool.exe' : 'bin/tool'
+  const key = signingKey('partner')
+  const nativeManifest = { runtime: { kind: 'binary' }, platforms: [nativePlatform] }
+  const trust = JSON.stringify({ schema: 'halo.cli.trust/1', keys: [key.entry] })
+
+  function binary(payload: Files, manifest: Record<string, unknown> = {}) {
+    return writePackage(pkgs, { commands: [{ name: 'tool', entry }], payload, manifest: { ...nativeManifest, ...manifest } })
+  }
+
+  it('rechecks signatures and local executable integrity without extracting an identical archive for a skill revision', async () => {
+    const host = await startHost()
+    const archive = await import('../../../../src/main/services/cli-tools/contract/archive')
+    const extract = vi.spyOn(archive, 'extractPackageArchive')
+    writeFileSync(join(presetDir, 'trusted-keys.json'), trust)
+    const image = nativeImage(process.platform, process.arch === 'arm64')
+    const hcli = binary({ [entry]: image })
+    const first = buildBundle({ hcli, sign: key.sign })
+    await host.installCatalogBundle(first.bytes, { ...first.ref, nativePlatform })
+    expect(extract).toHaveBeenCalledTimes(1)
+    const before = (await host.readCliToolState())!.tools[ID]
+    const second = buildBundle({ hcli, sign: key.sign, revision: 2, skill: { 'SKILL.md': 'Revised instructions' } })
+    const revise = (bundle = second) => host.realignCatalogBundle(bundle.bytes, { ...bundle.ref, nativePlatform }, before)
+    await expect(revise(buildBundle({ hcli, revision: 2 }))).rejects.toMatchObject({ code: 'SIGNATURE_MISSING' })
+    expect(await revise()).toBe(true)
+    expect((await host.readCliToolGuide(ID)).guide).toBe('Revised instructions')
+    const after = (await host.readCliToolState())!.tools[ID]
+    const record = after.versions['1.0.0']
+    expect(record.importedAt).toBe(before.versions['1.0.0'].importedAt)
+    expect(record.bundle?.revision).toBe(2)
+    const path = join(root, record.dir, 'payload', entry)
+    chmodSync(path, 0o755)
+    image[image.length - 1] ^= 1
+    writeFileSync(path, image)
+    const third = buildBundle({ hcli, sign: key.sign, revision: 3 })
+    await expect(host.realignCatalogBundle(third.bytes, { ...third.ref, nativePlatform }, after)).rejects.toMatchObject({ code: 'DIGEST_MISMATCH' })
+    expect((await host.readCliToolState())!.tools[ID]).toEqual(after)
+    expect(extract).toHaveBeenCalledTimes(1)
+  })
+
+  it('accepts an intact native catalog delivery without keys but never trusts a changed archive', async () => {
+    const host = await startHost()
+    const hcli = binary({ [entry]: nativeImage(process.platform, process.arch === 'arm64') })
+    const { ref, bytes } = buildBundle({ hcli })
+    const damaged = bytes.slice()
+    damaged[0] ^= 1
+    await expect(host.installCatalogBundle(damaged, { ...ref, nativePlatform })).rejects.toMatchObject({ code: 'DIGEST_MISMATCH' })
+    expect((await host.installCatalogBundle(bytes, { ...ref, nativePlatform })).installed).toBe(true)
+    writeFileSync(join(presetDir, 'trusted-keys.json'), JSON.stringify({ schema: 'halo.cli.trust/1', keys: [] }))
+    expect((await host.installCatalogBundle(bytes, { ...ref, nativePlatform })).installed).toBe(false)
+  })
+
+  it('enforces the build trust file for native deliveries and never allows direct imports', async () => {
+    const host = await startHost()
+    const hcli = binary({ [entry]: nativeImage(process.platform, process.arch === 'arm64') })
+    const signed = buildBundle({ hcli, sign: key.sign })
+    const install = (bundle = signed) => host.installCatalogBundle(bundle.bytes, { ...bundle.ref, nativePlatform })
+    const file = join(presetDir, 'trusted-keys.json')
+    writeFileSync(file, '{')
+    await expect(install()).rejects.toMatchObject({ code: 'SIGNATURE_INVALID' })
+    writeFileSync(file, trust)
+    await expect(install(buildBundle({ hcli }))).rejects.toMatchObject({ code: 'SIGNATURE_MISSING' })
+    await expect(install(buildBundle({ hcli, sign: signingKey('partner').sign }))).rejects.toMatchObject({ code: 'SIGNATURE_INVALID' })
+    await expect(host.installCatalogBundle(signed.bytes, signed.ref)).rejects.toMatchObject({ code: 'RUNTIME_KIND_UNSUPPORTED' })
+    await expect(host.previewUserPackage(hcli)).rejects.toMatchObject({ code: 'RUNTIME_KIND_UNSUPPORTED' })
+    for (const source of ['preset', 'catalog', 'user-import'] as const) {
+      await expect(directStore().importPackage(hcli, {
+        source, bundle: { revision: 1, sha256: signed.ref.sha256, skill: null },
+      })).rejects.toMatchObject({ code: 'RUNTIME_KIND_UNSUPPORTED' })
+    }
+    expect((await host.readCliToolState())!.tools).toEqual({})
+  })
+
+  it('rejects signed scripts, extra files, incorrect platform, wrong layout and JS substitution without changing the current tool', async () => {
+    const host = await startHost()
+    writeFileSync(join(presetDir, 'trusted-keys.json'), trust)
+    const js = buildBundle({ hcli: writePackage(pkgs, { version: '0.9.0' }), sign: key.sign })
+    await host.installCatalogBundle(js.bytes, js.ref)
+    const before = await host.readCliToolState()
+    const payload = { [entry]: '#!/bin/sh\necho rejected\n'.repeat(10) }
+    for (const [hcli, code] of [
+      [binary(payload), 'PACKAGE_INVALID'],
+      [binary({ ...payload, extra: 'unexpected' }), 'PACKAGE_INVALID'],
+      [binary(payload, { platforms: ['any'] }), 'PLATFORM_UNSUPPORTED'],
+      [binary(payload, { platforms: [nativePlatform, 'linux-x64'] }), 'PLATFORM_UNSUPPORTED'],
+      [binary(payload, { commands: [{ name: 'different', entry }] }), 'MANIFEST_INVALID'],
+      [binary(payload, { runtime: { kind: 'binary', minNode: '18' } }), 'MANIFEST_INVALID'],
+      [writePackage(pkgs), 'MANIFEST_INVALID'],
+    ]) {
+      const { bytes, ref } = buildBundle({ hcli, sign: key.sign })
+      await expect(host.installCatalogBundle(bytes, { ...ref, nativePlatform })).rejects.toMatchObject({ code })
+    }
+    expect(await host.readCliToolState()).toEqual(before)
+    expect(existsSync(join(root, 'downloads'))).toBe(false)
+  })
+
+  it.skipIf(process.platform === 'win32')('executes a signed native program directly and retires it with the skill and launchers', async () => {
+    const host = await startHost()
+    writeFileSync(join(presetDir, 'trusted-keys.json'), trust)
+    const program = join(dir, 'echo')
+    if (process.platform === 'darwin') {
+      execFileSync('/usr/bin/clang', ['-x', 'c', '-', '-arch', process.arch === 'arm64' ? 'arm64' : 'x86_64', '-o', program], {
+        input: '#include <stdio.h>\nint main(int n,char **v){for(int i=1;i<n;i++)printf("%s%s",v[i],i+1<n?" ":"\\n");return 0;}\n',
+      })
+    }
+    const image = readFileSync(process.platform === 'darwin' ? program : '/bin/echo')
+    const hcli = binary({ [entry]: image })
+    const { bytes, ref } = buildBundle({ hcli, sign: key.sign })
+    const install = () => host.installCatalogBundle(bytes, { ...ref, nativePlatform })
+    expect((await install()).installed).toBe(true)
+    const record = (await host.readCliToolState())!.tools[ID].versions['1.0.0']
+    const executable = join(root, record.dir, 'payload', entry)
+    const disk = JSON.parse(readFileSync(join(root, 'state.json'), 'utf8'))
+    expect(disk.tools[ID].versions['1.0.0']).toMatchObject({ commands: [], nativeCommand: 'tool' })
+    expect(statSync(executable).mode & 0o777).toBe(0o555)
+    expect(readFileSync(launcherOf(), 'utf8')).not.toContain('ELECTRON_RUN_AS_NODE')
+    const args = ['hello world', '$HOME', 'x;y']
+    expect(execFileSync(launcherOf(), args, { encoding: 'utf8' })).toBe(`${args.join(' ')}\n`)
+    const skill = await (await directStore().readCurrentToolSkills()).skills[0].describe()
+    expect(skill.dependsOn).toEqual([launcherOf(), executable])
+    expect(skill.body).toContain(launcherOf())
+    expect((await install()).installed).toBe(false)
+    await expect(host.installCatalogBundle(bytes, ref)).rejects.toMatchObject({ code: 'RUNTIME_KIND_UNSUPPORTED' })
+    const next = buildBundle({ hcli: binary({ [entry]: image }, { version: '1.1.0' }), sign: key.sign })
+    await host.installCatalogBundle(next.bytes, { ...next.ref, nativePlatform })
+    expect(readFileSync(launcherOf(), 'utf8')).toContain('1.1.0-')
+    expect(readFileSync(launcherOf(), 'utf8')).not.toContain(executable)
+    await host.setCliToolCurrent(ID, '1.0.0')
+    expect(readFileSync(launcherOf(), 'utf8')).toContain(executable)
+    await host.setCliToolDisabled(ID, true)
+    expect(existsSync(launcherOf())).toBe(false)
+    const restarted = await startHost()
+    await restarted.prepareCliTools()
+    expect(existsSync(launcherOf())).toBe(false)
+    await restarted.setCliToolDisabled(ID, false)
+    expect(existsSync(launcherOf())).toBe(true)
+    await restarted.applyCatalogRevocations({ [ID]: true })
+    expect(existsSync(launcherOf())).toBe(false)
+    await restarted.applyCatalogRevocations({ [ID]: false })
+    expect(await restarted.removeCliTool(ID)).toEqual({ deferred: 1 })
+    expect((await directStore().readCurrentToolSkills()).skills).toEqual([])
+    expect(existsSync(launcherOf())).toBe(false)
+    expect(existsSync(executable)).toBe(true)
+    await (await startHost()).prepareCliTools()
+    expect(existsSync(executable)).toBe(false)
+  })
+})
+
 describe('cli-tools host: administrator catalog', () => {
   it('reports no state and refuses an install before the host is initialized', async () => {
     vi.resetModules()
@@ -520,7 +678,22 @@ describe('cli-tools host: administrator catalog', () => {
     expect(state!.tools[ID].current).toBe('1.1.0')
     expect(state!.tools[ID].versions['1.1.0']).toMatchObject({ source: 'catalog', bundle: { revision: 4, sha256: ref.sha256 } })
     expect(state!.tools[ID].versions['1.0.0']).toBeTruthy()
-    expect(readdirSync(join(root, 'downloads'))).toEqual([])
+    expect(existsSync(join(root, 'downloads'))).toBe(false)
+  })
+
+  it('keeps a reused automatic copy when an explicit installation takes ownership', async () => {
+    const host = await startHost()
+    const builds = ['1.0.0', '2.0.0', '3.0.0', '4.0.0'].map(version => buildBundle({ hcli: writePackage(pkgs, { version }) }))
+    await host.installCatalogBundle(builds[0].bytes, builds[0].ref)
+    for (const build of builds.slice(1)) {
+      const before = (await host.readCliToolState())!.tools[ID]
+      expect(await host.realignCatalogBundle(build.bytes, build.ref, before)).toBe(true)
+      if (build === builds[1]) await host.installCatalogBundle(build.bytes, build.ref)
+    }
+    const { versions } = (await host.readCliToolState())!.tools[ID]
+    expect(versions['2.0.0'].autoCached).toBeUndefined()
+    expect(versions['3.0.0'].autoCached).toBe(true)
+    expect(versions['4.0.0'].autoCached).toBe(true)
   })
 
   it('leaves the installed versions untouched when the bundle differs from the catalog', async () => {
@@ -561,40 +734,33 @@ function rmPreset(name?: string): void {
 }
 
 describe('cli-tools host: local management', () => {
-  it('previews against what is installed and imports without preempting the current choice', async () => {
-    preset('1.0.0')
+  it('rejects a user import when a managed installation arrives after preview', async () => {
     const host = await startHost()
     const file = writePackage(pkgs, { version: '2.0.0' })
     const preview = await host.previewUserPackage(file)
-    expect(preview).toMatchObject({
-      id: ID,
-      version: '2.0.0',
-      existing: { current: '1.0.0', currentSource: 'preset' },
-      sameVersion: null,
-      clashes: { tool: null },
-    })
-    expect((await host.readCliToolState())!.tools[ID].versions['2.0.0']).toBeUndefined()
+    const shipped = buildBundle({ hcli: writePackage(pkgs) })
+    await host.installCatalogBundle(shipped.bytes, shipped.ref)
+    await expect(host.previewUserPackage(file)).rejects.toMatchObject({ code: 'VERSION_CONFLICT' })
+    await expect(host.importUserPackage(file, { archiveSha256: preview.archiveSha256, makeCurrent: true }))
+      .rejects.toMatchObject({ code: 'VERSION_CONFLICT' })
+    const tool = (await host.readCliToolState())!.tools[ID]
+    expect(tool.current).toBe('1.0.0')
+    expect(tool.versions['2.0.0']).toBeUndefined()
+  })
 
-    await host.importUserPackage(file, { archiveSha256: preview.archiveSha256, makeCurrent: false })
-    let state = await host.readCliToolState()
-    expect(state!.tools[ID].current).toBe('1.0.0')
-    expect(state!.tools[ID].versions['2.0.0'].source).toBe('user-import')
-
-    await host.setCliToolCurrent(ID, '2.0.0')
-    state = await host.readCliToolState()
-    expect(state!.tools[ID].current).toBe('2.0.0')
-
-    // A later bundled upgrade does not take over the user's choice.
+  it('does not let a later build or catalog take over a local tool', async () => {
+    const host = await startHost()
+    const file = writePackage(pkgs)
+    const preview = await host.previewUserPackage(file)
+    await host.importUserPackage(file, { archiveSha256: preview.archiveSha256, makeCurrent: true })
+    const shipped = buildBundle({ hcli: writePackage(pkgs, { version: '2.0.0' }) })
+    await expect(host.installCatalogBundle(shipped.bytes, shipped.ref)).rejects.toMatchObject({ code: 'VERSION_CONFLICT' })
     preset('1.5.0')
     const next = await startHost()
     await next.prepareCliTools()
-    expect((await next.readCliToolState())!.tools[ID].current).toBe('2.0.0')
-
-    const same = await next.previewUserPackage(file)
-    expect(same.sameVersion).toBe('identical')
+    expect((await next.previewUserPackage(file)).sameVersion).toBe('identical')
     const overview = await next.getCliToolsOverview()
-    expect(overview).toMatchObject({ available: true, signature: 'off' })
-    expect(overview.tools[0].versions.map(v => v.source)).toEqual(['user-import', 'preset', 'preset'])
+    expect(overview.tools[0].versions.map(v => v.source)).toEqual(['user-import'])
   })
 
   it('reads the guide of the current version for its detail: the bundle skill, else the package guide, without frontmatter or launcher paths', async () => {
@@ -612,6 +778,7 @@ describe('cli-tools host: local management', () => {
     await host.importUserPackage(guided, { archiveSha256: preview.archiveSha256, makeCurrent: true })
     expect(await host.readCliToolGuide(ID)).toEqual({ guide: '# Example\nRun `tool --check` first.', truncated: false })
 
+    await host.removeCliTool(ID)
     const { bytes, ref } = buildBundle({ hcli: writePackage(pkgs, { version: '1.2.0' }), skill: { 'SKILL.md': '---\ndescription: From the bundle.\n---\nBundle usage.\n' } })
     await host.installCatalogBundle(bytes, ref)
     const guide = await host.readCliToolGuide(ID)

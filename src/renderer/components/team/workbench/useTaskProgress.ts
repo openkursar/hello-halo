@@ -27,8 +27,8 @@ export function useTaskProgress({ detail, task, boardState, decisions }: {
       epochId: task.epochId, activities: boardState.activities, tasks, findings, roster: detail.roster, reports: [],
       memberAppIds: [...answerable.map(row => row.appId), ...waitingAppIds],
     })
-    const progress = taskProgress({ epochId: task.epochId, roster: detail.roster, leadAppId, activities: boardState.activities, tasks, decisions: answerable, waitingAppIds, participants, completed: !!task.completed || task.finishedAt !== undefined })
+    const progress = taskProgress({ joined: detail.team.hostNodeId != null, resolvedTurnIds: task.resolvedTurnIds, recoveredFailureIds: task.recoveredFailureIds, epochId: task.epochId, roster: detail.roster, leadAppId, activities: boardState.activities, tasks, decisions: answerable, waitingAppIds, participants, completed: !!task.completed || task.finishedAt !== undefined, endedManually: task.endedManually })
     return progress.members.some(row => row.appId !== leadAppId) || progress.total ? progress : null
     // eslint-disable-next-line react-hooks/exhaustive-deps -- decisions is rebuilt each render; its ids carry the change
-  }, [task?.epochId, task?.waitingMemberAppIds, task?.completed, task?.finishedAt, decisionKey, boardState.activities, tasks, findings, detail.roster, leadAppId])
+  }, [task?.epochId, task?.resolvedTurnIds, task?.recoveredFailureIds, task?.waitingMemberAppIds, task?.completed, task?.finishedAt, task?.endedManually, decisionKey, boardState.activities, tasks, findings, detail.team.hostNodeId, detail.roster, leadAppId])
 }
